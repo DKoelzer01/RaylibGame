@@ -387,6 +387,7 @@ int main(int argc, char** argv)
     bool menuOk = true;
     bool menuEsc = false; // --test-menus: an Esc press for the in-game Esc check, as if the key went down this frame
     int menuBakesBeforeLoad = 0; // --test-menus: erosion bakes before Load Game (#505: the load must not bake)
+    double lastQuitMs = 0.0;     // how long the last quit to the menu took to unload the world (#270)
     int wallPhase = 0; bool wallOk = true;
     double wallStart = 0.0, wallMaxStep = 0.0, wallMaxStepAt = 0.0;
     float wallMaxImpact = 0.0f, wallMinHealth = 100.0f, wallMaxSpeed = 0.0f; int wallCamInside = 0; // frames with the camera inside terrain (#255)
@@ -7148,9 +7149,23 @@ int main(int argc, char** argv)
                 // The loading screen still ends on its own once the world is built (0.5 s minimum on entering).
                 const bool ended = !loading && gameState == 1;
                 menuOk &= ended;
-                printf("bench: menus: the loading screen then ends by itself after %.2f s: %s -> %s\n", GetTime() - loadStart,
-                       ended ? "yes" : "NO", menuOk ? "PASS" : "FAIL");
+                printf("bench: menus: the loading screen then ends by itself after %.2f s: %s\n", GetTime() - loadStart, ended ? "yes" : "NO");
                 loading = false;
+                // #270: quit while the world streams hard (a far teleport: thousands of builds queued and running).
+                if (Planetoid* p0 = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get())) {
+                    player.flyMode = false;
+                    player.spawnOn(world, *p0, p0->dirToWorld(Vector3Negate(StartSpawnDirLocal(*p0)))); // the far side
+                }
+                menuStep = 9; menuFrames = 0;
+            } else if (menuStep == 9 && menuFrames == 20) {
+                printf("bench: menus: quitting while streaming: %zu jobs queued, %d running, %d GPU batches\n", WorldJobs().queued(), WorldJobs().running(), TerrainGpu_Pending());
+                pendingMenu.action = MenuAction::SaveAndQuit; menuStep = 10; menuFrames = 0;
+            } else if (menuStep == 10 && menuFrames == 3) {
+                const bool fast = lastQuitMs < 1000.0;
+                const bool down = gameState == 0 && WorldJobs().queued() == 0 && TerrainGpu_Pending() == 0 && TerrainArena_Stats().vertexCapacity == 0;
+                menuOk &= fast && down;
+                printf("bench: menus: quit to the menu while streaming took %.0f ms (under 1 s), torn down (#270): %s -> %s\n", lastQuitMs,
+                       fast && down ? "yes" : "NO", menuOk ? "PASS" : "FAIL");
                 benchMenus = false;
             }
         }
@@ -7196,7 +7211,8 @@ int main(int argc, char** argv)
                     // streaming, bodies and their GPU meshes, animals, particles. New Game and Load build a world again.
                     if (telescope.active) Telescope_SetActive(world, false);
                     player.flyMode = false;
-                    unloadWorld(world);
+                    { const double q0 = GetTime(); unloadWorld(world); lastQuitMs = (GetTime() - q0) * 1000.0; } // (#270: must never block for seconds)
+                    if (bench) printf("bench: quit to the menu: the world unloaded in %.0f ms\n", lastQuitMs);
                     Animals_Reset();
                     Particles_Clear();
                     worldFresh = false;
