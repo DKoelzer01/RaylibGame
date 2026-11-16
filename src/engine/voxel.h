@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include "SimplexNoise.h"
+#include "worldgenparams.h"
 
 extern const int CHUNK_SIZE;          // cells per chunk edge (samples per edge = CHUNK_SIZE + 1)
 // The finest terrain cell (body-local units, metres on planets): the edit lattice spacing and the
@@ -188,6 +189,9 @@ public:
     float mantleRadius;           // edits stop below this
     bool moon;
     float minElevation, maxElevation; // the surface stays inside [radius + min, radius + max]
+    WorldGenParams gen;           // the world's generation parameters (#504): defaults = the terrain as before
+    // Before any sampling or the erosion bake: the parameters, and the elevation bounds they need (taller ranges).
+    void setGenParams(const WorldGenParams& p);
     bool foliage = false;         // grows trees (planets with life); the terrain paints distant canopy
     unsigned int foliageSeed = 0; // the tree system's seed (TreeCanopy matches its forests)
     unsigned int oreSeed = 0;     // ore deposits (oreKind)
@@ -237,6 +241,8 @@ public:
     // or 0 when the lake is large (infinite) or there is no bake.
     uint64_t drainableLake(int lakeId) const;
     WaterSource waterSourceAt(Vector3 dir) const;
+    // Tests: the bake's ponds (#487: 309 ponds on seed 42, none near the start).
+    std::vector<Vector3> bakePondsByDistance(Vector3 dir) const; // their centres, nearest first (empty without a bake)
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above
     // the sea, solid ground underfoot (no cave mouth). Deterministic for a seed.
     Vector3 findSpawnDir(unsigned int seed) const;
@@ -418,6 +424,7 @@ struct ChunkMeshData {
     std::vector<unsigned short> waterIndices;
     std::vector<float> grass;              // grass tufts (foliage.h: kGrassFloats each), finest level only
     std::vector<unsigned short> indices;
+    std::vector<unsigned char> arenaAttr;  // #302: the terrain arena's packed attributes, filled on the worker (TerrainArena_Pack)
     bool overflow = false;                 // > 65535 vertices: mesh dropped
     float buildMs = 0.0f;
     float sampleMs = 0.0f;                 // part of buildMs spent sampling the density field

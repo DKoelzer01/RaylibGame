@@ -62,7 +62,9 @@ namespace {
         ~ForegroundToken() { --gForegroundBuilds; }
     };
     std::vector<ChunkMeshData> results;        // filled by workers
-    std::deque<ChunkMeshData> pendingUploads;  // main thread only
+    std::vector<ChunkMeshData> pendingUploads; // main thread only; unordered (#387: worldUpdate picks the nearest each frame)
+    constexpr size_t kUploadBacklogCap = 4096; // results waiting for upload past which no new GPU batches go out (#387)
+    double gUploadMaxMs = 0.0, gUploadLoopMs = 0.0, gWaterUpdMs = 0.0; // the [jobs] line: the slowest upload, the loop total, the slowest UpdateWater (#509)
     std::vector<ChunkMeshData> waterResults;   // water-only rebuilds (#360), filled by workers (resultsMutex)
     std::atomic<long long> gWaterBuilds{ 0 };  // water-only rebuilds done, and their worker time (ms x 1000)
     std::atomic<long long> gWaterUs{ 0 };
@@ -507,6 +509,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     // height grid and submits; the main thread's pump dispatches batches and queues the second half
     // (edits, marching cubes) back on the workers. Identical results to the CPU path.
     const bool gpu = TerrainGpu_Available();
+    JobSystem::tagNext(JobTag::ChunkPrep);
     Jobs().submit(priority, [field, edits, id, key, version, wanted, gpu, priority, token] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
@@ -530,6 +533,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 auto shared = std::make_shared<ChunkMeshData>(std::move(data));
                 auto grid = std::make_shared<const PlanetField::BlockGrid>(job.grid); // the materials read the surface from it (#148)
                 job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid](std::shared_ptr<const float> batch, size_t offset) {
+                    JobSystem::tagNext(JobTag::ChunkMesh);
                     Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid] {
                         if (wanted->load() != version) { ++gSkipped; return; }
                         BuildChunkMeshFromBase(*field, *edits, *shared, batch.get() + offset, prepMs, grid.get(), grid);
@@ -988,6 +992,7 @@ static void UpdatePreload(Planetoid& p, Vector3 cameraRender, int& spare) {
         ring.complete = false;
         std::vector<NodeKey> roots;
         ForEachRoot(p, c, [&](const NodeKey& k) { roots.push_back(k); });
+        JobSystem::tagNext(JobTag::RingCollect);
         Jobs().submit(0.0f, /* background (#296): not counted by WorldIdle */ [rp, job, roots] {
             PROFILE_SCOPE("Preload ring");
             for (const NodeKey& k : roots) CollectRing(rp, k, job->keys);
@@ -1056,7 +1061,7 @@ static void IntegrateResult(const ChunkMeshData& r) {
     buildMsTotal += r.buildMs;
     sampleMsTotal += r.sampleMs;
     buildCount++;
-    if (r.overflow) logger.logf("[ERROR] Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
+    if (r.overflow) LOG_ERROR("World", "Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
     const bool wasReady = it->second->ready;
     it->second->setMesh(r);
     if (!wasReady && it->second->inRing)
@@ -1188,6 +1193,7 @@ static void RequestWater(Planetoid& p, Chunk& c, float priority) {
     const uint64_t id = p.id;
     const NodeKey key = c.key;
     auto token = std::make_shared<WaterToken>();
+    JobSystem::tagNext(JobTag::WaterRebuild);
     Jobs().submit(priority, [field, cache, id, key, token] {
         ChunkMeshData d;
         d.planetoidId = id;
@@ -1271,8 +1277,14 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     TerrainGpu_SetBackground(kBackgroundPriority, !gPreloadUrgent); // preload-ring blocks: gently, except during the spawn preload
     TerrainGpu_Pump(); // GPU density blocks (Plan 6 step 4): finished batches back to the workers, the next batch out
     GpuTimer_CpuMark("w-gpu-pump");
-    // Ring rocks near the camera become voxel bodies (and back) before this frame's LOD selection.
-    for (auto& ring : Rings()) ring->update(world, world.renderOrigin + world.camera.position);
+    // Ring rocks near the camera and near every interest centre (every player, #318) become voxel bodies (and back)
+    // before this frame's LOD selection.
+    if (!Rings().empty()) {
+        std::vector<DVec3> foci{ world.renderOrigin + world.camera.position };
+        for (const InterestCentre& c : gInterestCentres)
+            if (const Planetoid* b = Planetoid::find(c.body)) foci.push_back(b->toWorldD(DVec3(c.local)));
+        for (auto& ring : Rings()) ring->update(world, foci);
+    }
 
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
@@ -1282,7 +1294,13 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
 
     // Uploads nearest first (#258): edits, then by the distance from the camera now (the queue was FIFO, so near
     // ground waited behind far nodes requested earlier). Nodes nobody wants any more drop out in IntegrateResult.
-    if (pendingUploads.size() > 1 && !gStreamOld) {
+    // #387: only the few that fit this frame are picked (an O(n) rank + nth_element), not the whole backlog sorted and
+    // moved every frame (15-26 ms a frame at 12-18k pending, which slowed the frames that drain it: a spiral).
+    static const float kBudgetOverride = getenv("RAYLIBGAME_UPLOAD_BUDGET_MS") ? (float)atof(getenv("RAYLIBGAME_UPLOAD_BUDGET_MS")) : -1.0f; // tests: force a backlog
+    if (kBudgetOverride >= 0.0f) uploadBudgetMs = kBudgetOverride;
+    const size_t kPick = gPreloadUrgent ? 1024 : 64; // at most this many uploads a frame (the spawn preload takes more)
+    std::vector<size_t> pick;
+    if (!pendingUploads.empty()) {
         std::unordered_map<uint64_t, Vector3> camOf;
         for (auto& obj : world.objects)
             if (auto* p = dynamic_cast<Planetoid*>(obj.get())) camOf[p->id] = p->toLocal(world.camera.position);
@@ -1296,27 +1314,43 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         };
         std::vector<std::pair<float, size_t>> order;
         order.reserve(pendingUploads.size());
-        for (size_t i = 0; i < pendingUploads.size(); ++i) order.push_back({ rank(pendingUploads[i]), i });
-        std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        std::deque<ChunkMeshData> sorted;
-        for (const auto& o : order) sorted.push_back(std::move(pendingUploads[o.second]));
-        pendingUploads.swap(sorted);
+        for (size_t i = 0; i < pendingUploads.size(); ++i) order.push_back({ gStreamOld ? (float)i : rank(pendingUploads[i]), i });
+        const size_t k = std::min(kPick, order.size());
+        auto byRank = [](const auto& a, const auto& b) { return a.first < b.first || (a.first == b.first && a.second < b.second); };
+        if (k < order.size()) std::nth_element(order.begin(), order.begin() + (k - 1), order.end(), byRank);
+        std::sort(order.begin(), order.begin() + k, byRank);
+        for (size_t i = 0; i < k; ++i) pick.push_back(order[i].second);
     }
     // GPU uploads are the only main-thread cost; cap them per frame so streaming never hitches.
     const auto t0 = std::chrono::steady_clock::now();
     int uploads = 0;
-    // Preload-ring results (sorted last) get at most 1 ms of it outside the spawn preload: spare time only (#296).
+    // Preload-ring results (ranked last) get at most 1 ms of it outside the spawn preload: spare time only (#296).
     const float backgroundBudgetMs = gPreloadUrgent ? uploadBudgetMs : std::min(uploadBudgetMs, 1.0f);
-    while (!pendingUploads.empty()) {
+    std::vector<size_t> done;
+    for (size_t idx : pick) {
         const float elapsed = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (uploads > 0 && pendingUploads.front().priority >= kBackgroundPriority && elapsed > backgroundBudgetMs) break;
-        IntegrateResult(pendingUploads.front());
-        pendingUploads.pop_front();
+        if (uploads > 0 && pendingUploads[idx].priority >= kBackgroundPriority && elapsed > backgroundBudgetMs) break;
+        const auto u0 = std::chrono::steady_clock::now();
+        IntegrateResult(pendingUploads[idx]);
+        gUploadMaxMs = std::max(gUploadMaxMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count());
+        done.push_back(idx);
         uploads++;
         if (std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() > uploadBudgetMs) break;
     }
+    // Out of the backlog: swap-remove, highest index first so the indices still to remove stay valid.
+    std::sort(done.begin(), done.end(), std::greater<size_t>());
+    for (size_t idx : done) {
+        if (idx + 1 != pendingUploads.size()) pendingUploads[idx] = std::move(pendingUploads.back());
+        pendingUploads.pop_back();
+    }
+    // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
+    // collected), so results can't pile up faster than frames take them.
+    TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
 
+    const auto w0 = std::chrono::steady_clock::now();
     UpdateWater(world); // simulated water: chunks redraw their water surface (#360)
+    gUploadLoopMs += std::chrono::duration<double, std::milli>(w0 - t0).count();
+    gWaterUpdMs = std::max(gWaterUpdMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
     GpuTimer_CpuMark("w-uploads");
     // LOD after uploads, so this frame's draw list already includes nodes that just finished.
     // Terrain detail (#297): the player's setting, at most fastFactor while the camera moves fast against the nearest
@@ -1408,10 +1442,39 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             stats.edits += (int)p->edits->strokes;
         }
     }
+    if (gJobLog) {
+        // #387: every second, the job queue and what was submitted / finished per kind, to log.txt and stdout.
+        static double t0 = -1.0;
+        static long long sub0[(int)JobTag::Count] = {}, done0[(int)JobTag::Count] = {};
+        static long long req0 = 0, built0 = 0;
+        static long long staged0 = 0, direct0 = 0;
+        static double ftSum = 0.0, ftMax = 0.0; static int ftN = 0;
+        ftSum += GetFrameTime(); ftMax = std::max(ftMax, (double)GetFrameTime()); ++ftN;
+        const double now = GetTime();
+        if (t0 < 0.0) t0 = now;
+        if (now - t0 >= 1.0) {
+            std::string mix;
+            for (int k = 0; k < (int)JobTag::Count; ++k) {
+                const JobTag tg = (JobTag)k;
+                const long long s = Jobs().submittedOf(tg), d = Jobs().doneOf(tg), q = Jobs().queuedOf(tg);
+                if (s - sub0[k] || d - done0[k] || q)
+                    mix += TextFormat(" %s q%lld +%lld -%lld", JobTagName(tg), q, s - sub0[k], d - done0[k]);
+                sub0[k] = s; done0[k] = d;
+            }
+            const ArenaStats as = TerrainArena_Stats();
+            const char* line = TextFormat("[jobs] %.0f s: frame avg %.1f max %.1f ms; queued %d running %d fg %s | gpu pending %d, uploads pending %d%s (staged +%lld direct +%lld, slowest %.1f ms, loop %.0f ms, water max %.1f ms) | requests +%lld built +%lld, nodes %d |%s\n",
+                                          now, 1000.0 * ftSum / std::max(1, ftN), 1000.0 * ftMax, (int)Jobs().queued(), Jobs().running(), Jobs().foregroundIdle() ? "idle" : "busy", TerrainGpu_Pending(),
+                                          (int)pendingUploads.size(), pendingUploads.size() > kUploadBacklogCap ? " (hold)" : "", as.staged - staged0, as.direct - direct0, gUploadMaxMs, gUploadLoopMs, gWaterUpdMs, (long long)gRequests - req0, (long long)gBuilt - built0, stats.nodes, mix.c_str());
+            printf("%s", line);
+            LOG_INFO("Perf", "%s", line);
+            req0 = gRequests; built0 = gBuilt; staged0 = as.staged; direct0 = as.direct; gUploadMaxMs = gUploadLoopMs = gWaterUpdMs = 0.0; ftSum = ftMax = 0.0; ftN = 0;
+            t0 = now;
+        }
+    }
 
     if (generationStart >= 0.0 && PipelineIdle() && !AnyLodPending(world)) {
         stats.lastGenerationSeconds = (float)(GetTime() - generationStart);
-        logger.logf("[World] ready in %.2f s (%d meshes drawn, %d nodes, avg build %.2f ms on %d threads)\n",
+        LOG_INFO("World", "ready in %.2f s (%d meshes drawn, %d nodes, avg build %.2f ms on %d threads)\n",
                     stats.lastGenerationSeconds, stats.chunks, stats.nodes, stats.avgBuildMs, stats.workerThreads);
         TraceLog(LOG_WARNING, "World ready in %.2f s (%d meshes)", stats.lastGenerationSeconds, stats.chunks);
         generationStart = -1.0;
@@ -1630,10 +1693,9 @@ void worldHandler(Scene& world) {
     world.camera.projection = CAMERA_PERSPECTIVE;
 
     world.loadTerrainTextures();
-    generateWorld(world);
     loadWorld(world);
-    // Start out looking at the first planetoid.
-    if (!world.objects.empty()) world.camera.target = world.objects[0]->position;
+    // No bodies yet (#503): New Game generates them (the erosion bake behind its screen), Load Game rebuilds them from the
+    // save, a multiplayer client on its first join. Benches generate at start (main.cpp).
 }
 
 bool ReloadSystemDef() {
@@ -1641,10 +1703,10 @@ bool ReloadSystemDef() {
     const bool ok = LoadSystemDef(worldGen.bodiesPath, sys);
     if (!ok) {
         if (worldGen.systemLoaded) {
-            logger.logf("[Bodies] keeping the current system\n");
+            LOG_INFO("Bodies", "keeping the current system\n");
             return false;
         }
-        logger.logf("[Bodies] falling back to the built-in start system\n");
+        LOG_WARN("Bodies", "falling back to the built-in start system\n");
         sys = LegacySystemDef(8, 50, 1500.0f, 3.0f, { 64.0f, 0.0f, 0.0f });
     }
     // Command-line overrides (bench): first single body and first ring.
@@ -1684,7 +1746,7 @@ void generateWorld(Scene& world) {
     worldGen.lastSeed = worldGen.seed ? worldGen.seed : rd();
     gen.seed(worldGen.lastSeed);
     GameRng_Seed(worldGen.lastSeed); // gameplay rolls follow the seed (a load restores the saved stream, #316)
-    logger.logf("Generating world (seed %u, %zu definitions from %s)...\n", worldGen.lastSeed, worldGen.system.bodies.size(), worldGen.bodiesPath.c_str());
+    LOG_INFO("World", "Generating world (seed %u, %zu definitions from %s)...\n", worldGen.lastSeed, worldGen.system.bodies.size(), worldGen.bodiesPath.c_str());
 
     // Every body draws the same values in the same order (3 position values, its terrain seed,
     // a size value for ring members, a spin value), so a seed reproduces the system exactly.
@@ -1698,7 +1760,8 @@ void generateWorld(Scene& world) {
             // Planet terrain: radius is sea level, where gravity's reference surface sits too; the
             // LOD root must also cover the highest mountains.
             auto field = std::make_shared<PlanetField>(seed, radius, kind == BodyKind::Moon);
-            if (gErosionPrototype && kind == BodyKind::Planet) {
+            if (kind == BodyKind::Planet) field->setGenParams(WorldGenParams_ForSave(WorldSavePath())); // #504: the New World screen's choice (defaults without one)
+            if (gErosionPrototype && kind == BodyKind::Planet && field->gen.erosion) {
                 // Plan 7 (#355): the save's bake, or a new one (~60 s). On a thread (#362, the #355 review): the main
                 // thread keeps drawing the loading screen through gWorldGenWait instead of freezing the window. The field
                 // is only shared (p->field below) once the bake is done.
@@ -1706,7 +1769,8 @@ void generateWorld(Scene& world) {
                 std::atomic<bool> baked{ false };
                 std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
                 while (!baked.load()) {
-                    if (gWorldGenWait) gWorldGenWait(ErosionBakeProgress(), "Shaping the world (erosion)");
+                    // A cache read (a save's own bake) is "loading"; only a real bake says it shapes the world (#505).
+                    if (gWorldGenWait) gWorldGenWait(ErosionBaking() ? ErosionBakeProgress() : 0.0f, ErosionBaking() ? "Shaping the world (erosion)" : "Loading the world's terrain");
                     else std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 bake.join();
@@ -1782,7 +1846,7 @@ void generateWorld(Scene& world) {
         for (auto& obj : world.objects)
             if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->orbitParent && p->ringRock < 0) {
                 const int n = ring->clearLane(p->orbitRadius, p->orbitHeight, p->radius * p->scale);
-                if (n > 0) logger.logf("[World] %s clears %d rocks from ring %s\n", p->name.c_str(), n, ring->name.c_str());
+                if (n > 0) LOG_INFO("World", "%s clears %d rocks from ring %s\n", p->name.c_str(), n, ring->name.c_str());
             }
     world.syncRenderPositions();
     generationStart = GetTime();
@@ -1792,13 +1856,37 @@ void generateWorld(Scene& world) {
 
 void BeginWorldStreaming() { generationStart = GetTime(); buildMsTotal = sampleMsTotal = 0.0; buildCount = 0; }
 
+// #387: everything queued for the old world's streaming: the GPU density queue (its blocks stayed wanted and kept the old
+// world and its bake alive), finished results and the upload backlog (18k stayed pending at the menu after a quit).
+void World_ClearStreamingQueues() {
+    TerrainGpu_ClearQueued();
+    { std::lock_guard<std::mutex> lock(resultsMutex); results.clear(); waterResults.clear(); }
+    pendingUploads.clear();
+    TerrainGpu_SetHold(false);
+}
+
 void unloadWorld(Scene& world) {
     Jobs().clearQueued();  // in-flight jobs finish; their results are dropped (planetoid ids are gone)
+    World_ClearStreamingQueues(); // #387 (first: nothing queued to wait for; again below for what lands meanwhile)
+    // Let the running builds finish now (#270: they kept the workers busy behind the main menu). A worker can be waiting on
+    // a GPU density batch, so keep pumping those meanwhile (only batches in flight: the queue was just cleared). Bounded: a
+    // stuck job must not hang the quit.
+    for (int i = 0; i < 3000 && (Jobs().running() > 0 || TerrainGpu_Pending() > 0); ++i) {
+        TerrainGpu_Pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     Factory::Reset();      // machines belong to the old bodies
     Fluid::Reset();        // so does flowing water
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
-    world.objects.clear(); // releases chunk meshes
+    world.objects.clear(); // releases chunk meshes (and their arena ranges)
+    World_ClearStreamingQueues(); // #387: queued GPU blocks, results and uploads of the old world
+    gPreload.clear();      // the preload rings and cache counts of the old bodies
+    gCachedCount.clear();
+    // The GPU side of the old world (#270): the terrain arena (grown to the last world's size: hundreds of MB) and the GPU
+    // density batches (they point at the old field). Both come back on the next world's first use.
+    TerrainArena_Unload();
+    TerrainGpu_Unload();
 }
 
 void regenerateWorld(Scene& world) {
@@ -1932,7 +2020,7 @@ static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     // steps: scaled down on load.
     // RGN1-4 sit on the old 1 m lattice: their edits would land in the wrong place on the kVoxelSize one
     // (a save-breaking change, 2026-11-12), so they are skipped.
-    if (ok && memcmp(magic, "RGN5", 4) != 0) { logger.logf("[World] %s: terrain edits on the old 1 m lattice, skipped\n", path.c_str()); fclose(f); return true; }
+    if (ok && memcmp(magic, "RGN5", 4) != 0) { LOG_WARN("World", "%s: terrain edits on the old 1 m lattice, skipped\n", path.c_str()); fclose(f); return true; }
     const bool v4 = ok && memcmp(magic, "RGN5", 4) == 0; // + the placed-material channel
     const bool rle = ok && (v4 || memcmp(magic, "RGN3", 4) == 0 || memcmp(magic, "RGN2", 4) == 0);
     const int legacy = ok && !v4 && memcmp(magic, "RGN3", 4) != 0 ? 4 : 1;
@@ -2004,7 +2092,7 @@ std::shared_ptr<const TerrainDeltas> LoadRegionsFor(int body, const std::string&
         FilePathList files = LoadDirectoryFiles(dir.c_str());
         for (unsigned int i = 0; i < files.count; ++i)
             if (std::string(GetFileName(files.paths[i])).rfind(prefix, 0) == 0 && !ReadRegion(files.paths[i], b))
-                logger.logf("[World] %s: damaged region file\n", files.paths[i]);
+                LOG_ERROR("World", "%s: damaged region file\n", files.paths[i]);
         UnloadDirectoryFiles(files);
     }
     b.state().strokes = strokes;
@@ -2054,7 +2142,7 @@ bool SaveWorld(Scene& world) {
     // v10: ring rocks a visit changed (edits, plots), whether they are voxel bodies now or not.
     for (auto& ring : gRings) ring->save(f, dir);
     fclose(f);
-    logger.logf("[World] saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
+    LOG_INFO("World", "saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
     return true;
 }
 
@@ -2064,7 +2152,7 @@ bool LoadWorldSave(Scene& world) {
     int version = 0;
     if (fscanf(f, "RAYLIBGAME_SAVE %d", &version) != 1 || version < 2 || version > 12) {
         fclose(f);
-        logger.logf("[World] %s: unsupported save version %d\n", SAVE_PATH, version);
+        LOG_ERROR("World", "%s: unsupported save version %d\n", SAVE_PATH, version);
         return false;
     }
     Fluid::Reset(); // the save carries its own water
@@ -2087,7 +2175,7 @@ bool LoadWorldSave(Scene& world) {
                 std::string s(line);
                 while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
                 ok = ParseBodyDef(s, d, error);
-                if (!ok) logger.logf("[World] %s: body %zu: %s\n", SAVE_PATH, i, error.c_str());
+                if (!ok) LOG_WARN("World", "%s: body %zu: %s\n", SAVE_PATH, i, error.c_str());
                 else sys.bodies.push_back(d);
             }
         }
@@ -2102,7 +2190,7 @@ bool LoadWorldSave(Scene& world) {
     double savedTime = 0.0;
     if (ok && version >= 5) ok = fscanf(f, " time %lf", &savedTime) == 1;
     ok = ok && fscanf(f, " camera %lf %lf %lf %lf %lf %lf", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) == 6;
-    if (!ok) { fclose(f); logger.logf("[World] %s: could not read the header\n", SAVE_PATH); return false; }
+    if (!ok) { fclose(f); LOG_ERROR("World", "%s: could not read the header\n", SAVE_PATH); return false; }
 
     worldTime = savedTime; // before regenerating: orbiting bodies are placed for this time
     worldGen.seed = seed;
@@ -2156,7 +2244,7 @@ bool LoadWorldSave(Scene& world) {
         }
         // v8: build plots.
         auto plots = std::make_unique<PlotSet>();
-        if (version >= 8 && !plots->load(f)) logger.logf("[World] %s: damaged plot data\n", SAVE_PATH);
+        if (version >= 8 && !plots->load(f)) LOG_ERROR("World", "%s: damaged plot data\n", SAVE_PATH);
         if (body) body->plots = plots->plots.empty() ? nullptr : std::move(plots);
         if (version >= 9) Factory::Load(f, body ? body->id : 0); // machine contents, applied when the layouts reach the simulation
         if (version >= 11) Fluid::Load(f, body ? body->id : 0); // flowing water (classified again as it loads)
@@ -2177,13 +2265,13 @@ bool LoadWorldSave(Scene& world) {
         else { PlotSet skip; skip.load(f); Factory::ReadSaved(f); }
     }
     fclose(f);
-    logger.logf("[World] loaded %s (seed %u)\n", SAVE_PATH, seed);
+    LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     return true;
 }
 
 void loadWorld(Scene& world) {
     // Load the world scene from a file or initialize it
-    logger.logf("Loading world scene...\n");
+    LOG_INFO("Scene", "Loading world scene...\n");
     std::ifstream file("assets/scenes/world");
     if (!file.is_open()) {
         std::cerr << "Failed to open world scene file." << std::endl;
@@ -2194,7 +2282,7 @@ void loadWorld(Scene& world) {
     while (getline(file, line)) {
         if (line.empty()) continue; // Skip empty lines
 
-        logger.logf("Processing line: %s\n", line.c_str());
+        LOG_DEBUG("Scene", "Processing line: %s\n", line.c_str());
         std::stringstream ss(line);
         std::string cell;
         std::vector<std::string> result;
@@ -2213,7 +2301,7 @@ void loadWorld(Scene& world) {
             float scale = std::stof(result[12]);
 
             if (type == "gameobject") {
-                logger.logf("Creating GameObject: %s\n", name.c_str());
+                LOG_DEBUG("Scene", "Creating GameObject: %s\n", name.c_str());
                 std::string modelPath = "assets/models/" + name + "/" + name + ".obj";
                 std::string texturePath = "assets/models/" + name + "/diffuse.png";
                 Model model;
@@ -2222,8 +2310,8 @@ void loadWorld(Scene& world) {
                     continue;
                 } else {
                     model = LoadModel(modelPath.c_str());
-                    logger.logf("meshCount: %d, materialCount: %d, boneCount: %d\n", model.meshCount, model.materialCount, model.boneCount);
-                    logger.logf("bones: %p, bindPose: %p\n", model.bones, model.bindPose);
+                    LOG_DEBUG("Scene", "meshCount: %d, materialCount: %d, boneCount: %d\n", model.meshCount, model.materialCount, model.boneCount);
+                    LOG_DEBUG("Scene", "bones: %p, bindPose: %p\n", model.bones, model.bindPose);
                     if (model.boneCount > 0 && (model.bones == nullptr || model.bindPose == nullptr)) {
                         model.boneCount = 0;
                         model.bones = nullptr;
@@ -2239,10 +2327,10 @@ void loadWorld(Scene& world) {
                 if (FileExists(texturePath.c_str()) && model.materials != nullptr && model.materials[0].maps != nullptr) {
                     model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = LoadTexture(texturePath.c_str());
                 } else {
-                    logger.logf("Texture file does not exist or materials/maps not allocated: %s\n", texturePath.c_str());
+                    LOG_WARN("Scene", "Texture file does not exist or materials/maps not allocated: %s\n", texturePath.c_str());
                 }
                 world.objects.push_back(std::make_unique<GameObject>(type, name, position, rotation, color, scale, model));
-                logger.logf("GameObject created: %s\n", name.c_str());
+                LOG_DEBUG("Scene", "GameObject created: %s\n", name.c_str());
             } else if (type == "text") {
                 world.uiObjects.push_back(std::make_unique<TextObject>(name, position, rotation, color, scale, static_cast<int>(scale * 20))); // Assuming scale is used for font size
             } else if (type == "cube" || type == "sphere") {
