@@ -767,8 +767,15 @@ const RiverNetwork* PlanetField::rivers() const {
         // With the bake, the network sees the baked surface itself: land() adds the gullies (+-75 m at this footprint),
         // whose troughs read as closed basins: phantom lakes 130 m under the ground and canyons cut to them (#360).
         const PlanetErosion* ero = erosion();
+        // Canyon lines (#544) cost the router less (#547): the routing height dips up to kCanyonPull m along them, so the
+        // drainage prefers them - a river ran along a canyon's edge, and only 3-5% of the canyon lines carried one. The
+        // terrain and the river levels are not touched (the levels follow the fine ground). RAYLIBGAME_CANYON_RIVERS=0: off.
+        static const bool canyonPull = !(getenv("RAYLIBGAME_CANYON_RIVERS") && getenv("RAYLIBGAME_CANYON_RIVERS")[0] == '0');
+        constexpr float kCanyonPull = 15.0f;
         riverState->net = std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
-            return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
+            float h = ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
+            if (ero && canyonPull && h > 2.0f) h -= kCanyonPull * Smoothstep(0.3f, 0.6f, canyonFault(d.x * radius, d.y * radius, d.z * radius));
+            return h;
         }, rp);
         LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m)\n", std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(),
                riverState->net->stats().cells, riverState->net->stats().cellSize);
