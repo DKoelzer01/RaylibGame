@@ -891,6 +891,7 @@ void ApplyCommand(const Command& c) {
                     left -= add;
                     Touch(b);
                 }
+        if (left > 0.0f && EnvFlag("DBFILL")) printf("dbfill: a pour found no room for %.2f m^3 (of %.2f)\n", left * WaterField::CellVolume() / 255.0f, c.m3); // TEMP #680
         return;
     }
     // Take: from the wettest cells within the radius (sources are free: they refill).
