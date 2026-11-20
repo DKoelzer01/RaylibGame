@@ -91,6 +91,15 @@ float divRN(float a, float b) {
     precise float rem = fma(-b, q, a);
     return fma(rem, r, q);
 }
+// A/B switches for the cell path's exact arithmetic (#968): divRN / precise, or the GLSL defaults.
+#define DIV_COL(a, b) divRN(a, b)
+#define DIV_FACE(a, b) divRN(a, b)
+#define DIV_GIVE(a, b) divRN(a, b)
+#define DIV_CLIP(a, b) divRN(a, b)
+#define PREC_COL precise
+#define PREC_FACE precise
+#define PREC_OUT precise
+#define PREC_GIVE precise
 uint F(uint c) { return c & 255u; }
 uint FL(uint c) { return (c >> 8) & 255u; }
 uint TG(uint c) { return (c >> 16) & 255u; }
@@ -197,7 +206,7 @@ bool submerged(int g, uint c) {
 }
 // The depth of the water column a surface cell tops (m): its own water and the full cells under it.
 float columnDepth(int g, uint c) {
-    precise float d = divRN(float(F(c)), HU); // divRN (#968)
+    PREC_COL float d = DIV_COL(float(F(c)), HU); // divRN (#968)
     uint kind = KIND(c);
     uint s; int x, y, z;
     cellPos(g, s, x, y, z);
@@ -207,7 +216,7 @@ float columnDepth(int g, uint c) {
         if (gb < 0) break;
         uint b = readCell(gb, p);
         if (!sameWater(b, kind) || F(b) < CAP(b)) break;
-        d += divRN(float(F(b)), HU);
+        d += DIV_COL(float(F(b)), HU);
         cellPos(gb, s, x, y, z);
     }
     return d;
@@ -235,7 +244,7 @@ void faceFlow(int ga, uint a, int gb, uint b, float qp, out float qTot, out floa
     bool under = submerged(gd, d);
     // (#968: the cell path's arithmetic as the CPU kernel rounds it - divRN for every division, `precise` so no a*b+c is fused
     // into an fma the CPU never does; the column path got the same in #680.)
-    precise float colDepth = under ? divRN(float(F(d)), HU) : columnDepth(gd, d);
+    PREC_FACE float colDepth = under ? DIV_FACE(float(F(d)), HU) : columnDepth(gd, d);
     if (colDepth * HU < float(minSpread[kd])) return;
     uint ds, rs; int dx, dy, dz, rx, ry, rz;
     cellPos(gd, ds, dx, dy, dz); cellPos(gr, rs, rx, ry, rz);
@@ -251,21 +260,21 @@ void faceFlow(int ga, uint a, int gb, uint b, float qp, out float qTot, out floa
     else if (localDiff >= visc[kd]) share = float(localDiff / visc[kd]);
     // The momentum flow: the face's wetted height (1 m wide) is the giver's column for a surface cell, its own water for a cell
     // under water (a leak into an open cell beside it: a pool dug into from the side).
-    precise float depth = colDepth;
-    precise float dh = divRN(float(abs(ha - hb)), HU);            // m, giver over taker
-    precise float q = max(qp * sgn, 0.0);                         // momentum along the slope only (no overshoot)
-    precise float speed = divRN(q, cellSize * max(depth, 0.02)); // m/s through the face (cellSize wide)
+    PREC_FACE float depth = colDepth;
+    PREC_FACE float dh = DIV_FACE(float(abs(ha - hb)), HU);            // m, giver over taker
+    PREC_FACE float q = max(qp * sgn, 0.0);                         // momentum along the slope only (no overshoot)
+    PREC_FACE float speed = DIV_FACE(q, cellSize * max(depth, 0.02)); // m/s through the face (cellSize wide)
     // Water deeper than a film builds on 2 units of head (#680: the viscosity's 5-unit gate held a 1.6% slope for ever - a pool
     // stopped 0.3 m over an open hole; on 1 unit deep water never slept); a film (< 5 cm) keeps the 5-unit gate and rests.
     int gate = colDepth < 0.05 ? visc[kd] : 2;
-    precise float accel = abs(ha - hb) >= gate ? dt * G * depth * dh : 0.0;
-    precise float fric = frictionLin[kd] + divRN(frictionQuad[kd] * speed, max(depth, 0.02));
-    precise float denom = 1.0 + dt * fric;
-    q = divRN(q + accel, denom);
-    precise float moved = q * dt * UNITS;
+    PREC_FACE float accel = abs(ha - hb) >= gate ? dt * G * depth * dh : 0.0;
+    PREC_FACE float fric = frictionLin[kd] + DIV_FACE(frictionQuad[kd] * speed, max(depth, 0.02));
+    PREC_FACE float denom = 1.0 + dt * fric;
+    q = DIV_FACE(q + accel, denom);
+    PREC_FACE float moved = q * dt * UNITS;
     if (accel == 0.0 && moved < 0.05) q = 0.0;                    // coasted out: at rest
     qMom = q * sgn;
-    precise float shareQ = divRN(share, dt * UNITS);
+    PREC_FACE float shareQ = DIV_FACE(share, dt * UNITS);
     qTot = max(q, shareQ) * sgn;
 }
 
@@ -276,26 +285,26 @@ void outward(int g, out float amt[4]) {
     cellPos(g, s, x, y, z);
     vec4 own = loadN(g);
     // precise (#968): no fused multiply-add - the CPU kernel rounds the product, then the sum
-    precise float a1 = own.x * dt * UNITS + own.z;
-    precise float a3 = own.y * dt * UNITS + own.w;
+    PREC_OUT float a1 = own.x * dt * UNITS + own.z;
+    PREC_OUT float a3 = own.y * dt * UNITS + own.w;
     amt[1] = a1; amt[3] = a3;
     bool p; int face;
     int gx = neighbour(s, x, y, z, -1, 0, 0, p, face);
     vec4 nx = gx >= 0 && p ? loadN(gx) : vec4(0.0);
-    precise float a0 = nx.x * dt * UNITS + nx.z;
+    PREC_OUT float a0 = nx.x * dt * UNITS + nx.z;
     amt[0] = -a0;
     int gy = neighbour(s, x, y, z, 0, -1, 0, p, face);
     vec4 ny = gy >= 0 && p ? loadN(gy) : vec4(0.0);
-    precise float a2 = ny.y * dt * UNITS + ny.w;
+    PREC_OUT float a2 = ny.y * dt * UNITS + ny.w;
     amt[2] = -a2;
 }
 // A giver's scale (it never gives more than it holds) and a taker's share of its room per inflowing face.
 float giveScale(int g, uint c) {
     float a[4]; outward(g, a);
-    precise float total = max(a[0], 0.0) + max(a[1], 0.0) + max(a[2], 0.0) + max(a[3], 0.0);
+    PREC_GIVE float total = max(a[0], 0.0) + max(a[1], 0.0) + max(a[2], 0.0) + max(a[3], 0.0);
     // divRN (#968): GLSL's float division may be off by an ulp, and floor(mag * scale) turned that into a whole unit - the
     // cell model's CPU and GPU runs parted at the first tick.
-    return total > float(F(c)) ? divRN(float(F(c)), total) : 1.0;
+    return total > float(F(c)) ? DIV_GIVE(float(F(c)), total) : 1.0;
 }
 uint roomShare(int g, uint c) {
     float a[4]; outward(g, a);
@@ -708,7 +717,7 @@ void main() {
         if (k == 1 || k == 3) {
             float qMom = k == 1 ? loadM(g).x : loadM(g).y;            // the momentum part carries on
             float flowAxis = qMom * sc;
-            if (clipped) flowAxis = sign(flowAxis) * min(abs(flowAxis), divRN(float(units), dt * UNITS)); // divRN (#968)
+            if (clipped) flowAxis = sign(flowAxis) * min(abs(flowAxis), DIV_CLIP(float(units), dt * UNITS)); // divRN (#968)
             if (k == 1) { applied.x = flowAxis; applied.z = dirAxis * carry; }
             else { applied.y = flowAxis; applied.w = dirAxis * carry; }
         }
