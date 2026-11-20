@@ -2759,7 +2759,47 @@ std::string Fluid::DebugAwake() {
             }
         }
     }
-    return TextFormat("pending %d, awake %d (unready %d, no slot %d, settled %d, steady %d, upload %d)%s", pending, awake, unready,
+    { // where the water goes: the bricks whose volume grew most since the last call (awake or not)
+        static std::map<std::tuple<int, int, int>, float> lastVol;
+        std::vector<std::pair<float, std::tuple<int, int, int>>> grew;
+        for (auto& s : sites)
+            for (auto& kv : s->bricks) {
+                const Brick& b = *kv.second;
+                const auto key = std::make_tuple(b.bi, b.bj, b.bk);
+                const float v = b.statVolume, was = lastVol.count(key) ? lastVol[key] : v;
+                if (v - was > 0.001f) grew.push_back({ -(v - was), key });
+                lastVol[key] = v;
+            }
+        std::sort(grew.begin(), grew.end());
+        std::string g = "grew:";
+        for (size_t q = 0; q < grew.size() && q < 4; ++q)
+            g += TextFormat(" [%d %d %d] +%.3f m^3", std::get<0>(grew[q].second), std::get<1>(grew[q].second), std::get<2>(grew[q].second), -grew[q].first);
+        // In the brick that grew most: the cells whose fill rose (x y z fill, D dug, under: the cell below's fill / S solid).
+        static std::map<std::tuple<int, int, int>, std::array<uint8_t, B3>> lastFill;
+        if (!grew.empty())
+            for (auto& s : sites)
+                for (auto& kv : s->bricks) {
+                    const Brick& b = *kv.second;
+                    if (std::make_tuple(b.bi, b.bj, b.bk) != grew[0].second) continue;
+                    auto it = lastFill.find(grew[0].second);
+                    if (it != lastFill.end()) {
+                        int shown = 0, rose = 0;
+                        for (int i = 0; i < B3; ++i)
+                            if (b.fill[i] > it->second[i]) {
+                                ++rose;
+                                if (shown++ < 6) {
+                                    const int x = i % B, y = (i / B) % B, z = i / (B * B);
+                                    const std::string under = z > 0 ? ((b.flags[i - B * B] & kSolid) ? std::string("S") : std::to_string(b.fill[i - B * B])) : std::string("?");
+                                    g += TextFormat(" (%d %d %d: %d->%d%s under %s)", x, y, z, it->second[i], b.fill[i], (b.flags[i] & kDug) ? " D" : "", under.c_str());
+                                }
+                            }
+                        g += TextFormat(" %d cells rose", rose);
+                    }
+                }
+        for (auto& s : sites) for (auto& kv : s->bricks) lastFill[std::make_tuple(kv.second->bi, kv.second->bj, kv.second->bk)] = kv.second->fill;
+        first = g + ";" + first; // first: TextFormat cuts long strings
+    }
+    return TextFormat("pending %d, awake %d (unready %d, no slot %d, settled %d, steady %d, upload %d) %s", pending, awake, unready,
                       noSlot, settled, steady, upload, first.c_str());
 }
 
