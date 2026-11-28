@@ -129,7 +129,7 @@ namespace {
             ImGui::Indent(); RecipeLine(r.in, r.out, uid); // on its own line: machine recipes ran off the page
             if (!r.chance.empty()) { // (#1734) outputs by chance: "and sometimes Iron ore (8%), ..."
                 std::string s = "and sometimes";
-                for (size_t k = 0; k < r.chance.size(); ++k) { const ItemDef* d = itemDB.find(r.chance[k].first); s += TextFormat("%s %s (%d%%)", k ? "," : "", d ? d->name.c_str() : r.chance[k].first.c_str(), r.chance[k].second); }
+                for (size_t k = 0; k < r.chance.size(); ++k) { const ItemDef* d = itemDB.find(r.chance[k].first); s += TextFormat("%s %s (%g%%)", k ? "," : "", d ? d->name.c_str() : r.chance[k].first.c_str(), (double)r.chance[k].second); }
                 ImGui::TextDisabled("%s", s.c_str());
             }
             ImGui::Unindent();
