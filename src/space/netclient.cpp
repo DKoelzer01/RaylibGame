@@ -65,11 +65,13 @@ namespace {
         if (c.bakeFile) fclose(c.bakeFile);
         c.bakeFile = nullptr;
         uint64_t hash = 0;
-        if (whole && PlanetErosion::PeekHash(c.bakeTmp, hash) && hash == c.welcome.bakeHash) {
+        uint64_t there = 0;
+        if (whole && PlanetErosion::PeekHash(c.bakePath, there) && there == c.welcome.bakeHash) remove(c.bakeTmp.c_str()); // (another client on this PC got it first)
+        else if (whole && PlanetErosion::PeekHash(c.bakeTmp, hash) && hash == c.welcome.bakeHash) {
             remove(c.bakePath.c_str()); // (rename does not replace a file on Windows)
             whole = rename(c.bakeTmp.c_str(), c.bakePath.c_str()) == 0;
-        } else whole = false;
-        if (!whole) remove(c.bakeTmp.c_str());
+            if (!whole) remove(c.bakeTmp.c_str());
+        } else { whole = false; remove(c.bakeTmp.c_str()); }
         c.bake = whole ? NetClient::Bake::Done : NetClient::Bake::Failed;
     }
     void End(NetClient& c, NetClient::State s) {
