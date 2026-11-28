@@ -44,8 +44,11 @@ else
   else agentcmd='timeout 2700 python3 /bench/mini_agent.py --api "$API" --model "$LABEL" --ctx-chars "${CTX_CHARS:-80000}" > /run/agent.out 2>&1'; fi
   inner="$agentcmd"'; echo "agent exit $?"
          bash /bench/testcmd.sh final > /run/final.out; echo "final exit $?"
-         [ "$KIND" = unit ] || cmake --build /cache/out/build -j "$JOBS" --target game_tests > /run/hidden-build.log 2>&1
-         timeout 300 /cache/out/bin/game_tests --gtest_brief=1 > /run/hidden.log 2>&1; echo "hidden exit $?"
+         if [ "$KIND" = plain ]; then echo "hidden exit skipped"   # a script/static check: no game build to test
+         else
+           [ "$KIND" = unit ] || cmake --build /cache/out/build -j "$JOBS" --target game_tests > /run/hidden-build.log 2>&1
+           timeout 300 /cache/out/bin/game_tests --gtest_brief=1 > /run/hidden.log 2>&1; echo "hidden exit $?"
+         fi
          if [ "$KIND" = testwrite ]; then   # (#2215) the model'"'"'s test must fail with the fix reverted
            if git apply -R --whitespace=nowarn /task/ref.patch 2>/dev/null; then bash /bench/testcmd.sh mutant > /run/mutant.out; echo "mutant exit $?"
              git apply --whitespace=nowarn /task/ref.patch   # the fix back: model.diff is the model'"'"'s change only
@@ -67,6 +70,8 @@ d() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
 m1p=$(metric prompt_tokens_total); m1g=$(metric tokens_predicted_total); m1ps=$(metric prompt_seconds_total); m1gs=$(metric tokens_predicted_seconds_total)
 code_of() { grep -E "^$1 exit" "$RUN/inner.log" | awk '{print $3}'; }
 allowed=$(jq -r '.files[]' "$T/task.json")
+# new files count too (git diff ignores untracked files): mark the ones under the source folders as intent-to-add
+git -C "$WORK" add -N -- src tests resources tools docs 2>/dev/null || true
 touched=$(git -C "$WORK" diff --name-only "$start")
 scope_bad=$(comm -13 <(echo "$allowed" | sort) <(echo "$touched" | sed '/^$/d' | sort) | tr '\n' ' ')
 lines=$(git -C "$WORK" diff --numstat "$start" | awk '{s+=$1+$2} END{print s+0}')

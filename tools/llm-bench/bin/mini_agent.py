@@ -29,7 +29,7 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string", "description": "file or folder, default src"}}, "required": ["pattern"]}}},
     {"type": "function", "function": {"name": "read", "description": "Read lines start..end (1-based, at most 250 lines) of a file, numbered.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}}, "required": ["path", "start", "end"]}}},
-    {"type": "function", "function": {"name": "edit", "description": "Replace the exact text `old` (must occur once) with `new` in a file the task allows.",
+    {"type": "function", "function": {"name": "edit", "description": "Replace the exact text `old` (must occur once) with `new` in a file the task allows. To create a new allowed file: old=\"\" and the whole file as `new`.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["path", "old", "new"]}}},
     {"type": "function", "function": {"name": "test", "description": "Build the game and run the task's test. Returns build errors or the test output. Limited runs.",
         "parameters": {"type": "object", "properties": {}}}},
@@ -67,6 +67,15 @@ class Agent:
         if os.path.normpath(path) not in [os.path.normpath(f) for f in self.task["files"]]:
             self.stats["out_of_scope"] += 1
             return f"refused: {path} is not one of the files this task allows ({', '.join(self.task['files'])})"
+        if not os.path.exists(path):
+            # a new file the task allows: `old` must be empty and `new` is the whole content
+            if old.strip():
+                self.stats["edit_errors"] += 1
+                return f"{path} doesn't exist: to create it, call edit with old=\"\" and the whole file as `new`."
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            open(path, "w", newline="").write(new)
+            self.stats["edits"] += 1
+            return "created"
         data = open(path, "rb").read().decode("utf-8", "replace")
         crlf = "\r\n" in data
         if crlf:

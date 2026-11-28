@@ -31,7 +31,13 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   if git -C "$B/repo" fetch -q origin "$base_ref" 2>/dev/null; then sha=$(git -C "$B/repo" rev-parse FETCH_HEAD)
   else sha=$(git -C "$B/repo" rev-parse --verify -q "$base_ref^{commit}" 2>/dev/null); fi
   if [ -z "$sha" ]; then status "$id" error "base $base_ref not found on GitHub (push the branch first)"; continue; fi
-  kind=scenario; jq -r .test_cmd "$job" | grep -q 'TESTS' && kind=unit
+  # unit: runs $TESTS; scenario: runs $GAME --scenario (the verdict is read from results.json); game: other $GAME runs;
+  # plain: anything else (scripts, static checks), no game build
+  tc=$(jq -r .test_cmd "$job")
+  if echo "$tc" | grep -q 'TESTS'; then kind=unit
+  elif echo "$tc" | grep -q -- '--scenario'; then kind=scenario
+  elif echo "$tc" | grep -q 'GAME'; then kind=game
+  else kind=plain; fi
   jq --arg sha "$sha" --arg kind "$kind" '{id: ("job-" + .id), base: $sha, kind: $kind, difficulty: "job", subject: .name,
       files: .files, test_cmd: .test_cmd, ref_lines_changed: null}' "$job" > "$T/task.json"
   { jq -r .spec "$job"; echo "$INVARIANTS"; } > "$T/spec.md"
