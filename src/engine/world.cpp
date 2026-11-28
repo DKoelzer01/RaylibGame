@@ -2922,7 +2922,7 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     const float fl = Vector3Length(flow);
     if (fl < 1e-4f) return { 0, 0, 0 };
     const float speed = sqrtf(std::max(0.0f, 1.0f - h.dist / (h.halfWidth + 3.0f))); // as water.fs shows it (voxel.cpp)
-    return p->dirToWorld(Vector3Scale(flow, speed / fl));
+    return Vector3Scale(p->dirToWorld(Vector3Scale(flow, 1.0f / fl)), speed); // dirToWorld normalizes: scale after (#2205)
 }
 
 bool IsUnderwater(Scene& world, Vector3 renderPoint) {
