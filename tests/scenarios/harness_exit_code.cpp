@@ -6,7 +6,7 @@
 #include "envflag.h"
 
 SCENARIO("harness/exit-code") {
-    s.tags = { "harness" };
+    s.tags = { "world", "harness" };
     s.world = ScenarioWorld::Sandbox;
     s.step("one check, failed on purpose by RAYLIBGAME_SCENARIO_SELFTEST_FAIL", 10.0, [](ScenarioCtx& c) {
         if (c.T < 0.5) return false;
