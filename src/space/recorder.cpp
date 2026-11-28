@@ -1,6 +1,8 @@
 #include "recorder.h"
 #include "world.h"
 #include "gameui.h" // (#1119) the start and stop toasts
+#include "menus.h"        // (#2263) settings.captureDir
+#include "utils/logger.h"
 
 #include <raylib.h>
 #include "external/msf_gif.h" // raylib bundles msf_gif (its own GIF recording) and exports it
@@ -20,6 +22,32 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+    // (#2263) a file can be created in d (made if missing)
+    bool CanWriteIn(const std::string& d) {
+        std::error_code ec;
+        std::filesystem::create_directories(d, ec);
+        if (!std::filesystem::is_directory(d, ec)) return false;
+        const std::string probe = d + "/.write-test";
+        FILE* f = fopen(probe.c_str(), "wb");
+        if (!f) return false;
+        const bool wrote = fputs("ok", f) >= 0;
+        const bool closed = fclose(f) == 0;
+        std::filesystem::remove(probe, ec);
+        return wrote && closed;
+    }
+}
+
+std::string Recorder_PickCaptureRoot(const std::vector<std::string>& candidates, const std::string& fallback) {
+    for (const std::string& c : candidates) {
+        if (CanWriteIn(c)) { LOG_INFO("Recorder", "captures go to %s", c.c_str()); return c; }
+        LOG_WARN("Recorder", "can't write captures to %s: trying the next place", c.c_str());
+    }
+    CanWriteIn(fallback);
+    LOG_INFO("Recorder", "captures go to %s (the fallback)", fallback.c_str());
+    return fallback;
+}
 
 namespace {
     // Settings (command line, or the F10 defaults).
@@ -58,6 +86,10 @@ namespace {
     // when the writer is behind instead of waiting; --record waits (its frames are numbered).
     struct Job { Image img; std::string path; bool gif = false; bool end = false; int centis = 2; bool frame = false; int index = 0; float t = 0.0f; };
     std::atomic<int> dropped{0};
+    // (#2263) files of the current recording that failed to write (PNGs, the GIF, the sheet); Finish hands the count to
+    // the main thread through failNotice, which Recorder_Update shows (GameUI_Toast is for the main thread)
+    std::atomic<int> writeFails{0};
+    std::atomic<int> failNotice{0};
     std::deque<Job> pngQueue;
     std::mutex pngM;
     std::condition_variable pngCv, pngRoom;
@@ -74,7 +106,7 @@ namespace {
                 pngQueue.pop_front();
             }
             pngRoom.notify_all();
-            ExportImage(j.img, j.path.c_str());
+            if (!ExportImage(j.img, j.path.c_str())) ++writeFails;
             UnloadImage(j.img);
         }
     }
@@ -184,7 +216,7 @@ namespace {
                 pngPool.clear();
                 if (gifStarted) {
                     MsfGifResult r = msf_gif_end(&gifState);
-                    if (r.data) { if (FILE* f = fopen(gifPath.c_str(), "wb")) { fwrite(r.data, r.dataSize, 1, f); fclose(f); } }
+                    if (r.data) { if (FILE* f = fopen(gifPath.c_str(), "wb")) { fwrite(r.data, r.dataSize, 1, f); fclose(f); } else ++writeFails; }
                     msf_gif_free(r);
                     gifStarted = false;
                 }
@@ -194,7 +226,7 @@ namespace {
                 if (!gifStarted) { msf_gif_begin(&gifState, j.img.width, j.img.height); gifStarted = true; }
                 msf_gif_frame(&gifState, (uint8_t*)j.img.data, j.centis, 16, j.img.width * 4);
             } else {
-                ExportImage(j.img, j.path.c_str());
+                if (!ExportImage(j.img, j.path.c_str())) ++writeFails;
             }
             UnloadImage(j.img);
         }
@@ -212,18 +244,21 @@ namespace {
     }
 
     // Captures live outside the repo, one folder per calendar day (user 2026-11-14): <root>/<YYYY-MM-DD>/<name>. The root is
-    // RAYLIBGAME_CAPTURE_ROOT (e.g. \\DEWEYSERVER\files\raylib-captures) or %USERPROFILE%\RaylibCaptures; an absolute
-    // --record path is used as it is.
+    // the first place a file can be written in (#2263: the laptop could list the share but not write to it, and F10 lost
+    // the clip without a word): RAYLIBGAME_CAPTURE_ROOT, settings.txt "capture_dir", the Claude media store on deweyserver
+    // (user 2026-11-14), else saves/captures beside the game. Chosen once a run (an offline server can take seconds to time
+    // out). An absolute --record path is used as it is.
     std::string CaptureRoot() {
-        if (const char* r = getenv("RAYLIBGAME_CAPTURE_ROOT"); r && r[0]) return r;
-        // The Claude media store on deweyserver's 8 TB drive (user 2026-11-14), when reachable (checked once a run: an
-        // offline server can take a few seconds to time out); else a local folder.
-        static int server = -1;
-        static const char* kServer = "//DEWEYSERVER/files/claude-media/raylib-captures";
-        if (server < 0) { std::error_code ec; server = std::filesystem::is_directory(kServer, ec) ? 1 : 0; }
-        if (server == 1) return kServer;
-        const char* home = getenv("USERPROFILE");
-        return std::string(home && home[0] ? home : ".") + "/RaylibCaptures";
+        static std::string root;
+        if (root.empty()) {
+            std::vector<std::string> places;
+            const char* env = getenv("RAYLIBGAME_CAPTURE_ROOT");
+            if (env && env[0]) places.push_back(env);
+            if (!settings.captureDir.empty()) places.push_back(settings.captureDir);
+            places.push_back("//DEWEYSERVER/files/claude-media/raylib-captures");
+            root = Recorder_PickCaptureRoot(places, "saves/captures");
+        }
+        return root;
     }
     std::string Today(const char* fmt) {
         char s[32];
@@ -285,7 +320,7 @@ namespace {
         clockStart = GetTime();
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
-        active = true; finished = false; captured = 0; rendered = 0; dropped = 0;
+        active = true; finished = false; captured = 0; rendered = 0; dropped = 0; writeFails = 0;
         waiting = startDelay > 0.0f || cli; waitStart = GetTime();
         firstHash = lastHash = 0;
         thumbs.clear(); thumbStride = 1;
@@ -322,13 +357,18 @@ namespace {
                 ImageDrawText(&sheet, TextFormat("#%d  %.2f s", t.frame, t.t), x + 2, y + 3, 16, RAYWHITE);
             }
             sheetPath = dir + "/sheet.png";
-            ExportImage(sheet, sheetPath.c_str());
+            if (!ExportImage(sheet, sheetPath.c_str())) ++writeFails;
             UnloadImage(sheet);
         }
         for (Thumb& t : thumbs) UnloadImage(t.img);
         thumbs.clear();
         printf("record: %s frames=%d gif=%s sheet=%s hash=%016llx..%016llx\n", dir.c_str(), captured, wantGif && captured > 0 ? gifPath.c_str() : "-",
                sheetPath.c_str(), (unsigned long long)firstHash, (unsigned long long)lastHash);
+        LOG_INFO("Recorder", "recording saved: %s (%d frames)", dir.c_str(), captured);
+        if (writeFails > 0) {
+            LOG_ERROR("Recorder", "%d files of the recording in %s failed to save", writeFails.load(), dir.c_str());
+            if (!cli) failNotice = writeFails.load();
+        }
         if (dropped > 0) printf("record: skipped %d frames / PNGs while the writer was behind (F10 keeps the game running, #537)\n", dropped.load());
         fflush(stdout);
         if (diffFrames > 0) printf("record: compared with %s: %d frames, %.3f%% of pixels differ on average, worst %.3f%% (frame %d)\n", compareDir.c_str(), diffFrames, diffSum / diffFrames, diffMax, diffWorst);
@@ -382,6 +422,8 @@ namespace {
             const bool ok = ExportImage(img, (d + "/screenshot.png").c_str()) && ExportImage(img, (d + "/sheet.png").c_str());
             UnloadImage(img);
             printf("screenshot: %s %s\n", d.c_str(), ok ? "saved" : "FAILED");
+            if (ok) LOG_INFO("Recorder", "screenshot saved: %s", d.c_str());
+            else { LOG_ERROR("Recorder", "screenshot to %s failed to save", d.c_str()); failNotice = 1; }
             Prune(d);
         }).detach();
     }
@@ -405,6 +447,7 @@ void Recorder_SetShotExtra(std::function<std::string(const Image&)> f) { shotExt
 void Recorder_Cue() { cued = true; }
 
 void Recorder_Update(bool worldReady) {
+    if (const int n = failNotice.exchange(0); n > 0) GameUI_Toast(TextFormat("Capture: %d file(s) failed to save (see log.txt)", n)); // (#2263)
     if (IsKeyPressed(KEY_F2)) shotWanted = true; // a screenshot into the captures store (#579)
     if (IsKeyPressed(KEY_F10) && !cli) { // normal play: start / stop a recording for a bug report
         if (active) End(true);
@@ -415,10 +458,20 @@ void Recorder_Update(bool worldReady) {
             // (#1119) until F10 again (or the safety cap, or a nearly full disk): every 2nd frame; the GIF is its first 30 s
             framesWanted = INT_MAX; every = 2; startDelay = 0.0f; hudFrames = true; wantGif = true; wantSheet = true; gifMaxFrames = 900;
             const std::string where = Resolve(Today("%H%M%S"));
-            if (FreeBytes(where) < kF10MinFreeBytes) { GameUI_Toast("Not recording: the disk is nearly full"); return; }
+            if (FreeBytes(where) < kF10MinFreeBytes) { GameUI_Toast("Not recording: the disk is nearly full"); LOG_WARN("Recorder", "F10: not recording, %s is nearly full", where.c_str()); return; }
+            { // (#2263) a folder that can't be made: say so instead of recording into nothing
+                std::error_code ec;
+                std::filesystem::create_directories(where, ec);
+                if (!std::filesystem::is_directory(where, ec)) {
+                    GameUI_Toast(TextFormat("Not recording: can't write to %s", where.c_str()));
+                    LOG_ERROR("Recorder", "F10: can't create %s, not recording", where.c_str());
+                    return;
+                }
+            }
             Begin(where);
             waiting = false;
             GameUI_Toast(TextFormat("Recording to %s (F10 stops)", FolderName(dir).c_str())); // (#1119)
+            LOG_INFO("Recorder", "F10 recording to %s", dir.c_str());
         }
     }
     if (active && waiting && GetTime() - waitStart >= startDelay && worldReady && (!onCue || cued)) { waiting = false; gGameClock = 0.0; clockStart = GetTime(); } // animation clocks start with the capture
@@ -455,3 +508,37 @@ bool Recorder_Finished() { return finished; }
 bool Recorder_Active() { return active; }
 void Recorder_Shutdown() { End(); if (finisher.joinable()) finisher.join(); }
 std::string Recorder_LastDir() { std::lock_guard<std::mutex> lk(lastDirM); return lastDir; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2263): where captures go ----
+#include <gtest/gtest.h>
+
+TEST(RecorderCaptureRoot, TakesTheFirstWritablePlace) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::temp_directory_path() / "rg-capture-root-first";
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+    const std::string a = (base / "a").string(), b = (base / "b").string(), fb = (base / "fallback").string();
+    EXPECT_EQ(Recorder_PickCaptureRoot({ a, b }, fb), a);
+    EXPECT_TRUE(fs::is_directory(a)) << "a missing folder is created";
+    EXPECT_FALSE(fs::exists(a + "/.write-test")) << "the probe file is removed";
+    EXPECT_FALSE(fs::exists(b)) << "later places are not touched";
+    fs::remove_all(base, ec);
+}
+
+TEST(RecorderCaptureRoot, AnUnwritablePlaceFallsBack) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::temp_directory_path() / "rg-capture-root-fallback";
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+    // a folder below a regular file can't be created on any OS: the stand-in for the share that refused writes
+    if (FILE* f = fopen((base / "file").string().c_str(), "wb")) { fputs("x", f); fclose(f); }
+    const std::string blocked = (base / "file" / "captures").string(), fb = (base / "fallback").string();
+    EXPECT_EQ(Recorder_PickCaptureRoot({ blocked }, fb), fb);
+    EXPECT_TRUE(fs::is_directory(fb)) << "the fallback is created";
+    EXPECT_EQ(Recorder_PickCaptureRoot({}, fb), fb) << "no places: the fallback";
+    fs::remove_all(base, ec);
+}
+#endif
