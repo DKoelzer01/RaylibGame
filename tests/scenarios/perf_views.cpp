@@ -6,6 +6,7 @@
 #include "biomevariants.h"
 #include "fluid.h"
 #include "profiler.h"
+#include "terraingpu.h"
 #include "trees.h"
 #include "world.h"
 #include <raymath.h>
@@ -73,6 +74,7 @@ void TerrainLoadMetrics(ScenarioCtx& c, const std::string& tag, Vector3 eye, Vec
     std::string perLevel;
     for (int l = 0; l <= maxLevel; ++l) perLevel += TextFormat("%sL%d %.0fk", l ? ", " : "", l, levelTris[l] / 1000.0);
     c.note(tag + ": triangles in view per level: " + perLevel);
+    c.metric(tag + ": density GPU time a block (since start)", TerrainGpu_Stats().gpuMsPerBlock, "ms");
 }
 
 // Shared shape: settle (the world idle), then hold a view for `seconds` of sim time, timing every frame.

@@ -69,6 +69,8 @@ namespace {
         std::vector<size_t> outOffset;      // per job (samples)
         size_t outCount = 0;
         double t0 = 0.0;
+        GLuint query[2] = { 0, 0 };         // (#1924) GPU timestamps before the uploads and after the readback copy
+        bool timed = false;
     };
 
     struct State {
@@ -89,6 +91,9 @@ namespace {
         bool disabled = false;                 // a GPU / CPU mismatch turned the GPU path off
         long long blocks = 0, batches = 0;
         double latencyMs = 0.0;
+        // (#1924) GPU cost per block: a running average for the frame budget (0 until a batch was timed), and totals.
+        double msPerBlock = 0.0, timedMs = 0.0;
+        long long timedBlocks = 0;
     } S;
 
     void Ensure(ComputeBuffer& b, size_t bytes) {
@@ -134,6 +139,13 @@ namespace {
 
     // Uploads the slot's jobs (all of one field) and dispatches them; sets the fence.
     void Dispatch(Slot& sl, bool readback = false) { // readback: into the mapped ring when it can (the streaming pump)
+        // (#1924) Streaming batches are timed for the frame budget: timestamps, not a GL_TIME_ELAPSED query (GpuTimer's
+        // segments are those, and they don't nest).
+        sl.timed = readback && glad_glQueryCounter && glad_glGetQueryObjectui64v;
+        if (sl.timed) {
+            if (!sl.query[0]) glGenQueries(2, sl.query);
+            glQueryCounter(sl.query[0], GL_TIMESTAMP);
+        }
         const PlanetField& pf = *sl.jobs.front().field;
         SetField(pf);
         std::vector<BlockGpu> blocks;
@@ -190,6 +202,7 @@ namespace {
             glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
             // (coherent mapping: the fence wait makes the copy visible; no client-mapped barrier needed)
         }
+        if (sl.timed) glQueryCounter(sl.query[1], GL_TIMESTAMP);
         sl.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         glFlush();
         sl.t0 = GetTime();
@@ -234,6 +247,8 @@ void TerrainGpu_SetBackground(float from, bool throttle) { gBackgroundFrom = fro
 // batch in every free slot every frame, and the density compute plus its uploads ate the frame (66 FPS at 250 m/s).
 static int gLaunchLimit = kSlots;
 void TerrainGpu_SetLaunchLimit(int n) { gLaunchLimit = n; }
+static float gFrameBudgetMs = 0.0f;
+void TerrainGpu_SetFrameBudget(float ms) { gFrameBudgetMs = ms; }
 
 void TerrainGpu_Pump() {
     if (!S.ok) return;
@@ -242,6 +257,20 @@ void TerrainGpu_Pump() {
         if (!sl.fence || !Done(sl, 0)) continue;
         glDeleteSync(sl.fence);
         sl.fence = nullptr;
+        if (sl.timed && !sl.jobs.empty()) { // (#1924) the batch's GPU time (complete: its fence has signalled)
+            GLint ready = 0;
+            glGetQueryObjectiv(sl.query[1], GL_QUERY_RESULT_AVAILABLE, &ready);
+            if (ready) {
+                GLuint64 a = 0, b = 0;
+                glGetQueryObjectui64v(sl.query[0], GL_QUERY_RESULT, &a);
+                glGetQueryObjectui64v(sl.query[1], GL_QUERY_RESULT, &b);
+                const double ms = b > a ? (double)(b - a) * 1e-6 : 0.0, per = ms / (double)sl.jobs.size();
+                S.msPerBlock = S.msPerBlock > 0.0 ? 0.75 * S.msPerBlock + 0.25 * per : per;
+                S.timedMs += ms;
+                S.timedBlocks += (long long)sl.jobs.size();
+            }
+            sl.timed = false;
+        }
         // A CPU buffer from a pool (a fresh multi-MB zero-filled vector per batch was allocated on the main thread);
         // it comes back when the last worker drops its slice.
         static std::mutex poolM;
@@ -327,14 +356,23 @@ void TerrainGpu_Pump() {
     // blocks (#296) only come after the rest; while throttled, one small batch of them a frame.
     bool backgroundSent = false;
     int launched = 0; // (#1122) batches started this frame
+    double budgetLeft = gFrameBudgetMs; // (#1924) GPU ms this frame's new batches may take
     for (Slot& sl : S.slots) {
         if (sl.fence || !sl.jobs.empty()) continue;
         if (launched >= gLaunchLimit) break;                         // (#1122) the frame's share
+        // (#1924) The blocks that fit the frame's GPU budget at the measured cost: at least one a frame (streaming never
+        // stops), and no budget until a batch has been timed.
+        int maxBlocks = kMaxBlocks;
+        if (gFrameBudgetMs > 0.0f && S.msPerBlock > 0.0) {
+            const int fit = (int)(budgetLeft / S.msPerBlock);
+            if (fit < 1 && launched > 0) break;
+            maxBlocks = std::clamp(fit, 1, kMaxBlocks);
+        }
         {
             std::lock_guard<std::mutex> lock(S.m);
             const PlanetField* f = nullptr;
             int background = 0, skipped = 0;
-            for (auto it = S.queue.begin(); it != S.queue.end() && (int)sl.jobs.size() < kMaxBlocks;) {
+            for (auto it = S.queue.begin(); it != S.queue.end() && (int)sl.jobs.size() < maxBlocks;) {
                 GpuBlockJob& j = it->second;
                 if (gHold.load() && j.priority >= 0.0f) break; // #387 back-pressure: only edits while the uploads catch up
                 if (j.wanted && !j.wanted()) { it = S.queue.erase(it); continue; }
@@ -355,6 +393,7 @@ void TerrainGpu_Pump() {
         }
         if (sl.jobs.empty()) break;
         ++launched;
+        budgetLeft -= (double)sl.jobs.size() * S.msPerBlock;
         if (S.disabled) {
             // Turned off after a mismatch: whatever was still queued is sampled on the CPU (once; new builds
             // no longer come here, TerrainGpu_Available is false).
@@ -403,6 +442,8 @@ TerrainGpuStats TerrainGpu_Stats() {
     TerrainGpuStats s;
     s.blocks = S.blocks; s.batches = S.batches;
     s.avgLatencyMs = S.batches ? S.latencyMs / (double)S.batches : 0.0;
+    s.gpuMsPerBlock = S.timedBlocks ? S.timedMs / (double)S.timedBlocks : 0.0;
+    s.budgetMs = gFrameBudgetMs;
     return s;
 }
 
@@ -417,6 +458,9 @@ void TerrainGpu_Unload() {
         sl.jobs.clear();
         sl.outOffset.clear();
         sl.grid.destroy(); sl.islands.destroy(); sl.out.destroy(); sl.blocks.destroy(); sl.caves.destroy();
+        if (sl.query[0]) glDeleteQueries(2, sl.query);
+        sl.query[0] = sl.query[1] = 0;
+        sl.timed = false;
     }
     S.prog.unload();
     std::lock_guard<std::mutex> lock(S.m);
