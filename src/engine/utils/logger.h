@@ -62,6 +62,7 @@ void Log_Write(LogLevel l, const char* category, const char* fmt, ...)
     __attribute__((format(gnu_printf, 3, 4))) // gnu_printf: MinGW's plain printf check rejects %zu, which the UCRT handles
 #endif
     ;
+int Log_LinesIn(const char* category); // (#2245) lines written in this category so far, any level (tests)
 [[noreturn]] void Log_FatalExit(); // flush, message box, abort (also when logging is compiled out)
 
 #define LOG_DISCARD_(...) ((void)sizeof(logdetail::Unused(__VA_ARGS__)))

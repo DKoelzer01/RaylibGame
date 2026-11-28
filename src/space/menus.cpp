@@ -16,6 +16,7 @@
 #include "headless.h"
 #include "bugreport.h"
 #include "simclock.h"
+#include "utils/logger.h"
 
 #include <raylib.h>
 #include <algorithm>
@@ -34,6 +35,18 @@ namespace {
     constexpr float kDefaultMouse = 0.003f, kDefaultShipMouse = 0.0025f;
     enum class Page { Main, Load, Settings, Multiplayer, Join, Host };
     Page mainPage = Page::Main, pausePage = Page::Main;
+    // (#2245) A debug line when a menu shows another page (checked as it draws: the pages change in many places).
+    const char* PageName(Page p) {
+        switch (p) { case Page::Main: return "main"; case Page::Load: return "load"; case Page::Settings: return "settings";
+                     case Page::Multiplayer: return "multiplayer"; case Page::Join: return "join"; case Page::Host: return "host"; }
+        return "?";
+    }
+    void LogPage(const char* menu, Page p, int& last) {
+        if ((int)p == last) return;
+        last = (int)p;
+        LOG_DEBUG("Menu", "%s menu: %s page", menu, PageName(p));
+    }
+    int loggedMain = -1, loggedPause = -1;
 
     struct SaveEntry { std::string path, name, when; fs::file_time_type time; };
     std::vector<SaveEntry> saves;
@@ -496,7 +509,11 @@ namespace {
         k.backWord = ctrl && back;
         k.backspace = !ctrl && back;
         k.deselect = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_HOME) || IsKeyPressed(KEY_END);
-        if (k.paste) { const char* clip = GetClipboardText(); k.clipboard = clip ? clip : ""; } // (null: nothing that is text)
+        if (k.paste) {
+            const char* clip = GetClipboardText(); // (null: nothing that is text)
+            k.clipboard = clip ? clip : "";
+            LOG_DEBUG("Menu", "clipboard read: %s, %zu bytes", clip ? "text" : "no text", k.clipboard.size()); // (#2245) not the text
+        }
         return k;
     }
 
@@ -507,7 +524,10 @@ namespace {
         DrawText(label, (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
         const Rectangle box = { r.x + r.width * 0.34f, r.y, r.width * 0.66f, r.height };
         const bool hover = CheckCollisionPointRec(GetMousePosition(), box);
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { if (hover) focus = id; else if (focus == id) focus = -1; }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (hover) { if (focus != id) LOG_DEBUG("Menu", "field '%s' focused", label); focus = id; } // (#2245)
+            else if (focus == id) { LOG_DEBUG("Menu", "field '%s' unfocused", label); focus = -1; }
+        }
         if (focus != id && selectedField == id) selectedField = -1; // (#2238) a selection ends with the field's focus
         DrawRectangleRounded(box, 0.18f, 6, focus == id ? kHover : kButton);
         const int tx = (int)(box.x + 12 * s), ty = (int)(box.y + (box.height - fs) * 0.5f);
@@ -610,6 +630,7 @@ namespace {
             const bool ok = nameOk && !settings.mpAddress.empty();
             if (Button(bGo, "Join", ok) || (ok && focus >= 0 && IsKeyPressed(KEY_ENTER))) {
                 r.action = MenuAction::JoinGame; r.address = settings.mpAddress; r.name = settings.mpName; r.password = mpPassword; r.suitColor = settings.mpSuit;
+                LOG_DEBUG("Menu", "join %s as '%s'%s", r.address.c_str(), r.name.c_str(), r.password.empty() ? "" : " (with a password)"); // (#2245)
                 mpMessage = TextFormat("Joining %s ...", settings.mpAddress.c_str()); mpMessageBad = false; focus = -1;
                 Settings_Save();
             }
@@ -640,6 +661,11 @@ void Menu_RememberServer(const std::string& address) {
 void Menu_TestMultiplayer(int page) { mainPage = page == 1 ? Page::Join : page == 2 ? Page::Host : Page::Multiplayer; if (page == 2) { RefreshSaves(); hostWorld = -1; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); } }
 void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k) {
     auto ok = [&](char c) { return c != 0 && strchr(allowed, c) != nullptr; };
+    // (#2245) Each frame with a key: what came in, never the characters (a password field uses this too).
+    if (!k.typed.empty() || k.selectAll || k.paste || k.backspace || k.backWord || k.deselect)
+        LOG_DEBUG("Menu", "text keys: %zu typed%s%s%s%s%s (field %zu chars%s)", k.typed.size(), k.selectAll ? ", Ctrl+A" : "",
+                  k.paste ? ", paste" : "", k.backspace ? ", Backspace" : "", k.backWord ? ", Ctrl+Backspace" : "", k.deselect ? ", arrow/Home/End" : "",
+                  value.size(), selected ? ", all selected" : "");
     if (k.selectAll) { selected = !value.empty(); return; }
     if (k.deselect) selected = false;
     std::string in;
@@ -667,6 +693,7 @@ uint32_t Menu_SuitColor(int i) { return i >= 0 && i < kSuitCount ? kSuits[i] : 0
 
 MenuResult Menu_Main() {
     MenuResult r;
+    LogPage("main", mainPage, loggedMain);
     Backdrop("PLANETOID");
     const float s = Scale();
     { // #501: which build this is (branch + commit), bottom right, on every main-menu page
@@ -743,6 +770,7 @@ bool Menu_TestSaves() { return TestSaveOps(); }
 
 MenuResult Menu_Pause() {
     MenuResult r;
+    LogPage("pause", pausePage, loggedPause);
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.65f));
     const float s = Scale();
     const int fs = (int)(52 * s);

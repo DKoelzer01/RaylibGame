@@ -1041,6 +1041,17 @@ void Player::CacheNetState(const Scene& world) {
     netCached = true;
 }
 
+const Planetoid* Player::bodyLocal(DVec3& local) const {
+    if (netCached && netCacheSpawns == spawns)
+        if (const Planetoid* b = Planetoid::findNet(netCache.body)) { local = netCache.local; return b; }
+    const Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+    if (!b) return nullptr;
+    if (grounded && groundBody == b) local = groundLocal; // (#856: see netState)
+    else if (!grounded && airBody == b) local = airLocal;
+    else local = b->toLocalD(position);
+    return b;
+}
+
 bool Player::netState(const Scene& world, NetState& s) const {
     if (!netCached || netCacheSpawns != spawns) { // never stepped since a spawn: as it stands now
         Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;

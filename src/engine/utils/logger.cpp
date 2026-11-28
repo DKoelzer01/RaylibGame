@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <mutex>
 #include <exception>
 #include <new>
@@ -35,6 +36,7 @@
 //   a hung, killed process that still holds it writes into the old run's log, never into the middle of the new one.
 namespace {
     std::mutex gMutex;
+    std::map<std::string, int> gCategoryLines; // (#2245) Log_LinesIn: lines written per category, for tests
 #ifdef _WIN32
     HANDLE gOut = INVALID_HANDLE_VALUE;
 #else
@@ -430,6 +432,7 @@ void Log_Write(LogLevel l, const char* category, const char* fmt, ...) {
         std::unique_lock<std::mutex> lock(gMutex);
         // A full buffer is flushed first (in order, WriteMutex before gMutex): the line always fits after that.
         while (LogOpen() && gLen + headLen + n + 1 > sizeof(gBuf)) { lock.unlock(); Log_Flush(); lock.lock(); }
+        ++gCategoryLines[category ? category : ""];
         if (LogOpen()) {
             AppendLocked(head, headLen);
             AppendLocked(msg, n);
@@ -442,6 +445,12 @@ void Log_Write(LogLevel l, const char* category, const char* fmt, ...) {
     }
     if (flushNow) Log_Flush();
     if (urgent) { fputs(head, stderr); fputs(msg, stderr); fputc('\n', stderr); }
+}
+
+int Log_LinesIn(const char* category) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const auto it = gCategoryLines.find(category ? category : "");
+    return it == gCategoryLines.end() ? 0 : it->second;
 }
 
 void Log_FatalExit() {
