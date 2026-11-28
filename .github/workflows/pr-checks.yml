@@ -309,6 +309,8 @@ jobs:
         with:
           path: build/nogl-bin
           key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
+          # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's binary (same commit) serves.
+          restore-keys: nogl-bin-${{ github.run_id }}-
           fail-on-cache-miss: true
       - name: Scenarios (null GL, sandbox world)
         timeout-minutes: 16
