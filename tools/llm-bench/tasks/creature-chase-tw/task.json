@@ -1,0 +1,16 @@
+{
+  "id": "creature-chase-tw",
+  "commit": "f3dd8a785158837adfcef95ccb92b5a7b2f3b177",
+  "base": "f3dd8a785158837adfcef95ccb92b5a7b2f3b177",
+  "subject": "write the test: Creatures: a target taken within range= is chased out to chase= (it gave up at range=) (#1851)",
+  "kind": "testwrite",
+  "difficulty": "medium",
+  "files": [
+    "src/space/creatures.cpp"
+  ],
+  "test_cmd": "out=$($TESTS --gtest_brief=1 --gtest_filter=Creatures.ChaseKeptToChaseRange 2>&1); echo \"$out\" | tail -25; echo \"$out\" | grep -qE '\\[  PASSED  \\] [1-9]' && ! echo \"$out\" | grep -q '\\[  FAILED  \\]'",
+  "ref_lines_changed": 1,
+  "file_tokens_k": {
+    "src/space/creatures.cpp": 8.5
+  }
+}
