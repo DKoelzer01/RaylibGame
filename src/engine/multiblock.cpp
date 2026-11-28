@@ -875,8 +875,8 @@ TEST(Multiblock, GrowOutlinesTheNextSegment) {
     EXPECT_TRUE(rl.grow.empty()); // below the minimum the ghost shows the minimum only
 }
 
-// (#2224) The next segment's outline lands on the right world cells for every facing.
-// (#2224) Checks that MbResult::grow lists the correct WORLD cells for all four controller facings.
+// (#2224) The next segment's outline lands on the right world cells for every facing: the new repeat one above the
+// current one, the top one cell higher, each turned with the controller.
 TEST(Multiblock, GrowOutlineTurnsWithTheController) {
     const MbCatalog cat = Multiblock_Parse(Tank(), nullptr);
     ASSERT_NE(cat.find("large_tank"), nullptr);
