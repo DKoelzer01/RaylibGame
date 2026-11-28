@@ -2,7 +2,8 @@
 // the item input hatch, water in at the fluid input hatch, steam out of the fluid output hatches on its roof) built whole
 // beside the player, a steam engine set on a roof steam hatch driving a shaft and a press. The wrench forms it; coal into
 // its item input hatch, water piped into its fluid input hatch: it heats up to its full heat (800, twice a boiler's), the
-// engine turns and the press makes iron plates. The camera holds the roof for the capture.
+// engine turns and the press makes iron plates. The camera holds the roof for the capture,
+// then the firebox door at the back (#2285: it glows while the boiler burns).
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -131,5 +132,17 @@ SCENARIO("factory/large-boiler") {
         c.gt("the engine turns its shaft (RPM)", maxRpm, 1.0);
         c.check("the controller read working meanwhile", sawWorking);
         return c.t >= 1.0; // (a moment on the press for the recording)
+    });
+    s.step("the firebox door at the back, lit while it burns", 10.0, [](ScenarioCtx& c) {
+        Water(c);
+        // Behind the item input hatch, looking at it: away from the controller's front, over the firebox.
+        const Int3 ih = plot->parts[inHatch].origin;
+        const float dx = (float)(ih.x - ctl.x), dz = (float)(ih.z - ctl.z);
+        const float len = std::max(0.001f, sqrtf(dx * dx + dz * dz));
+        const float ox = dx / len, oz = dz / len;
+        c.camera(At(ih.x + 0.5f + 5.0f * ox, ih.y + 2.0f, ih.z + 0.5f + 5.0f * oz), At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f), Up());
+        if (c.t < 2.0) return false;
+        c.check("still burning: the firebox door lit", Factory::Working(c.body->id, plot->id, ctlPart));
+        return true;
     });
 }
