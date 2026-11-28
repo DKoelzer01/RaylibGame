@@ -1117,6 +1117,24 @@ TEST(Multiblock, TheGameFileParses) {
     EXPECT_GE(cat.defs.size(), 1u);
 }
 
+// (#2260) the large boiler: four boilers in one, fuel by an item hatch, water by a fluid hatch, steam by up to three
+TEST(Multiblock, TheLargeBoilerRunsFourBoilers) {
+    const MbCatalog& cat = Multiblock_All();
+    const MbDef* d = cat.find("large_boiler");
+    ASSERT_NE(d, nullptr);
+    EXPECT_EQ(d->name, "Large boiler");
+    EXPECT_EQ(d->tier, 3);
+    EXPECT_EQ(d->machine, "boiler");
+    EXPECT_EQ(d->parallel, 4);
+    ASSERT_EQ(d->layers.size(), 3u);
+    EXPECT_EQ(d->hatchLimits.at("item_in"), std::make_pair(1, 1));
+    EXPECT_EQ(d->hatchLimits.at("fluid_in"), std::make_pair(1, 1));
+    EXPECT_EQ(d->hatchLimits.at("fluid_out"), std::make_pair(1, 3));
+    PartType t = PartType::Count; int m = -1;
+    EXPECT_TRUE(Multiblock_ItemPart("large_boiler_controller", t, m));
+    EXPECT_EQ((int)t, (int)PartType::MbController);
+}
+
 // (#1429 PR 2) every id of the real catalog's three lists is a part item, and back
 TEST(Multiblock, PartItemsRoundTrip) {
     const MbCatalog& cat = Multiblock_All();
