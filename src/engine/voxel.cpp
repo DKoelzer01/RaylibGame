@@ -4093,9 +4093,9 @@ int PlanetField::oreKind(Vector3 p, float depth) const {
     };
     if (const int k = in(depositOf(cx, cy, cz)); k >= 0) return k;
     if (const int k = in(gemFormationOf(cx, cy, cz)); k >= 0) return k; // (#1474) a gem formation where no ore is
-    // (#1474) A crystal cave's lining and giant crystals (only in the crystal region's depths: the walls of a chamber
-    // centred past crystalMin reach at most ~30 m above it).
-    if (depth > kDepth.crystalMin - 40.0f && CavesGraph()) {
+    // (#1474) A crystal cave's lining and giant crystals (only as deep as chambers: their walls reach at most ~30 m above
+    // the centre; the crystal region's own depth is its region cell's, not the point's, so it can't gate this).
+    if (depth > kDepth.chamberMin - 40.0f && CavesGraph()) {
         const std::vector<CrystalCave>& caves = CrystalCavesNear(*this, fieldSeed, p);
         if (!caves.empty()) {
             int quartz = -1, amethyst = -1; // (looked up here, not cached: ores.txt may load after a first call)
