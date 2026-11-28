@@ -385,7 +385,8 @@ struct Machine {
     std::map<int, int> reserved;            // an item output hatch: item -> count running recipes will put in it (their room is kept)
     // A controller (MbController): formed (the plot says so and it validates), the machine whose recipes it runs, its jobs
     // (parallel recipes: inputs claimed at their start, outputs' room reserved), its hatches (indices into the plot's machines)
-    struct MbJob { int recipe = -1, progress = 0, euCarry = 0; std::vector<std::pair<int, Stack>> res; }; // res: hatch part, its reserved stack
+    // res: hatch part, its reserved stack; lucky (#2253): the outputs by chance this job won when it started (saved)
+    struct MbJob { int recipe = -1, progress = 0, euCarry = 0; std::vector<std::pair<int, Stack>> res; std::vector<Stack> lucky; };
     bool mbFormed = false;
     PartType mbMachine = PartType::Count;
     int mbParallel = 1;
@@ -1191,6 +1192,10 @@ void ApplyLayout(const LayoutMsg& L) {
                     const int r = atoi(s[k].c_str()); const std::string out = s[k + 1]; const int p = atoi(s[k + 2].c_str()); k += 3;
                     if (r >= 0 && r < (int)tables.recipes.size() && !tables.recipes[r].out.empty() && tables.name(tables.recipes[r].out[0].item) == out) { Machine::MbJob j; j.recipe = r; j.progress = std::max(0, p); m.jobs.push_back(j); }
                 }
+                else if (tag == "mbluck" && k + 1 < s.size()) { // (#2253) the last job's won outputs by chance
+                    const int id = tables.item(s[k]); const int n = atoi(s[k + 1].c_str()); k += 2;
+                    if (!m.jobs.empty() && id >= 0 && n > 0) { Stack w; w.item = id; w.count = n; m.jobs.back().lucky.push_back(w); }
+                }
             }
             // Saves from before the fuel slot (#194) kept fuel in the inputs: move fuel no recipe of this machine wants
             // into the fuel slot (#229 review), so an old boiler or furnace still burns it.
@@ -1482,14 +1487,16 @@ void MbTakePower(PlotSim& ps) {
         }
     }
 }
-// Reserve room for recipe r's outputs in c's output hatches (an output may spread over several), against what is in them and
-// already reserved. False (nothing reserved) when it does not all fit.
+// Reserve room for recipe r's outputs and the job's lucky ones in c's output hatches (an output may spread over several),
+// against what is in them and already reserved. False (nothing reserved) when it does not all fit.
 static bool MbReserve(PlotSim& ps, const Machine& c, const Recipe& r, Machine::MbJob& job) {
     std::vector<int> outs;
     MbHatchesOf(ps, c, kHatchItemOut, outs);
     std::map<int, std::map<int, int>> res; // hatch machine -> its reservations with this job's
     std::vector<std::pair<int, Stack>> plan;
-    for (const Stack& s : r.out) {
+    std::vector<Stack> all = r.out;
+    all.insert(all.end(), job.lucky.begin(), job.lucky.end());
+    for (const Stack& s : all) {
         int left = s.count;
         for (int h : outs) {
             if (left <= 0) break;
@@ -1526,7 +1533,16 @@ static bool MbStart(PlotSim& ps, Machine& c, bool& outFull) {
         for (const Stack& s : r.in) have &= pooled(s.item) >= s.count;
         if (!have) continue;
         Machine::MbJob job; job.recipe = ri;
+        // (#2253) outputs by chance: rolled against the controller's carry as a single machine rolls them (#2211), the
+        // carry kept only if the job starts
+        std::map<int, int> carry = c.chanceCarry;
+        for (const Stack& s : r.chance) {
+            const int u = carry[s.item] + s.count;
+            carry[s.item] = u % kChanceUnit;
+            if (u >= kChanceUnit) { Stack w; w.item = s.item; w.count = u / kChanceUnit; job.lucky.push_back(w); }
+        }
         if (!MbReserve(ps, c, r, job)) { outFull = true; continue; }
+        if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); c.chanceCarry = std::move(carry); }
         for (const Stack& s : r.in) { // claimed now, from the hatches in order
             int need = s.count;
             for (int h : ins) {
@@ -1590,6 +1606,7 @@ void MbStep(PlotSim& ps, int dt, long long& made, int& active) {
                 h.dirty = true;
             }
             for (const Stack& s : r.out) { made += s.count; ps.stats.items[s.item].made.add(s.count); if (ps.completed.size() < 4096) ps.completed.emplace_back(s.item, s.count); }
+            for (const Stack& s : j.lucky) { made += s.count; ps.stats.items[s.item].made.add(s.count); if (ps.completed.size() < 4096) ps.completed.emplace_back(s.item, s.count); }
             for (const Stack& s : r.in) ps.stats.items[s.item].used.add(s.count);
             ++c.crafts[j.recipe];
             c.jobs.erase(c.jobs.begin() + (std::ptrdiff_t)ji);
@@ -3424,7 +3441,10 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             for (const auto& [id, c] : m.disCarry) if (c > 0) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
             for (const auto& [id, c] : m.chanceCarry) if (c > 0) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
             for (const Machine::MbJob& j : m.jobs) // (#1429 PR 4) a structure's running recipes (their inputs are claimed)
-                if (j.recipe >= 0 && !tables.recipes[j.recipe].out.empty()) fprintf(f, " mbjob %d %s %d", j.recipe, tables.name(tables.recipes[j.recipe].out[0].item).c_str(), j.progress);
+                if (j.recipe >= 0 && !tables.recipes[j.recipe].out.empty()) {
+                    fprintf(f, " mbjob %d %s %d", j.recipe, tables.name(tables.recipes[j.recipe].out[0].item).c_str(), j.progress);
+                    for (const Stack& s : j.lucky) fprintf(f, " mbluck %s %d", tables.name(s.item).c_str(), s.count); // (#2253)
+                }
             // (#1302) a plot in the summary sim: its caps (recipe index with its first output, to check it on load), so loaded
             // far it goes on in the summary at once instead of measuring for a minute
             if (summary) {
@@ -5261,6 +5281,77 @@ TEST(Factory, AStructuresJobsSaveAndARemovedControllerGivesBackItsClaimedInputs)
     int back = 0;
     for (const ItemOut& r : refunds) if (r.item == tables.item("coal")) back += r.count;
     EXPECT_EQ(back, coke->in[0].count);
+    MbReset();
+}
+
+// (#2253) A large macerator gives its recipes' outputs by chance as a single macerator does (#2211): 800 granite at 0.25%
+// amethyst and 0.5% quartz give exactly 2 and 4, and a running job's won gem survives a save.
+TEST(Factory, AStructureGivesItsRecipesChanceOutputsExactlyAndSavesThem) {
+    LoadRecipes();
+    MbReset();
+    const auto* gr = RecipeFor(PartType::Macerator, "granite");
+    ASSERT_TRUE(gr);
+    const int granite = tables.item("granite"), sand = tables.item("sand"), amethyst = tables.item("amethyst"), quartz = tables.item("quartz");
+    int amUnits = 0, qzUnits = 0;
+    for (const Stack& s : gr->chance) { if (s.item == amethyst) amUnits = s.count; if (s.item == quartz) qzUnits = s.count; }
+    ASSERT_EQ(amUnits, 25) << "0.25% (machine_recipes.txt)";
+    ASSERT_EQ(qzUnits, 50) << "0.5%";
+    const std::vector<std::pair<PartType, uint8_t>> parts = { { PartType::Generator, kHatchNone }, { PartType::MbHatch, kHatchEnergy }, { PartType::MbController, kHatchNone },
+                                                              { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut } };
+    const LayoutMsg L = MbLayout(6, parts, { MbOf(2, PartType::Macerator, 8, { 1, 3, 4 }, 0) }, Row(0, 2, -1));
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 6);
+    auto M = [&](int part) -> Machine& { return ps->machines[ps->byPart.at(part)]; };
+    int b = 0;
+    long long made = 0; int active = 0;
+    int fed = 0, gotSand = 0, gotAm = 0, gotQz = 0;
+    auto drain = [&] {
+        Machine& o = M(4);
+        const int s = CountItems(o.out, kSlots, sand), a = CountItems(o.out, kSlots, amethyst), q = CountItems(o.out, kSlots, quartz);
+        TakeItems(o.out, kSlots, sand, s); TakeItems(o.out, kSlots, amethyst, a); TakeItems(o.out, kSlots, quartz, q);
+        gotSand += s; gotAm += a; gotQz += q;
+    };
+    for (int t = 0; t < 200000 && gotSand < 2 * 800; ++t) {
+        if (fed < 800 && CountItems(M(3).in.data(), kSlots, granite) < 32) { const int n = std::min(64, 800 - fed); InsertInto(M(3), granite, n, false, b); fed += n; }
+        if (M(0).fuel.count < 4) InsertInto(M(0), tables.item("coal"), 16, true, b);
+        TickPlot(*ps, 1, made, active);
+        drain();
+    }
+    EXPECT_EQ(gotSand, 2 * 800) << "all 800 granite crushed";
+    EXPECT_EQ(gotAm, 800 * amUnits / kChanceUnit) << "exactly 2 amethyst";
+    EXPECT_EQ(gotQz, 800 * qzUnits / kChanceUnit) << "exactly 4 quartz";
+    EXPECT_TRUE(M(2).chanceCarry.empty()) << "800 crafts pay whole gems: nothing carried";
+    // One stone short of a whole amethyst carried: the next job wins it at its start, and keeps it through a save.
+    M(2).chanceCarry[amethyst] = kChanceUnit - amUnits;
+    InsertInto(M(3), granite, 1, false, b);
+    TickPlot(*ps, 1, made, active);
+    ASSERT_EQ((int)M(2).jobs.size(), 1);
+    ASSERT_EQ((int)M(2).jobs[0].lucky.size(), 1);
+    EXPECT_EQ(M(2).jobs[0].lucky[0].item, amethyst);
+    EXPECT_EQ(M(2).chanceCarry.count(amethyst), 0u) << "the carry spent on the win";
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_mb_chance_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    MbReset();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(L);
+    ps = FindPlot(9, 6);
+    ASSERT_TRUE(ps);
+    ASSERT_EQ((int)M(2).jobs.size(), 1) << "the job came back";
+    ASSERT_EQ((int)M(2).jobs[0].lucky.size(), 1) << "with its won amethyst";
+    gotAm = 0;
+    for (int t = 0; t < 4 * gr->ticks && M(2).jobs.size() > 0; ++t) {
+        if (M(0).fuel.count < 4) InsertInto(M(0), tables.item("coal"), 16, true, b);
+        TickPlot(*ps, 1, made, active);
+        drain();
+    }
+    EXPECT_TRUE(M(2).jobs.empty());
+    EXPECT_EQ(gotAm, 1) << "the loaded job finished with its amethyst";
     MbReset();
 }
 
