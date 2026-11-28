@@ -34,4 +34,13 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     { echo "### Null-GL scenarios, shard $shard of $count: $passes passed, $fails failed"
       grep -E -- '^scenario: [^ ]+ -> (FAIL|TIMEOUT|ERROR)' "$out/run.log" | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY"
 fi
-[ "$rc" = 0 ] && [ "$fails" = 0 ] && [ "$passes" -gt 0 ]
+selftest=0
+if [ "$shard" = 1 ]; then
+    # (#2137) A single-name run's exit code carries its verdict: harness/exit-code with its failure switch on must exit 1.
+    RAYLIBGAME_SCENARIO_SELFTEST_FAIL=1 "$game" --scenario harness/exit-code --scenario-no-record --scenario-out "$out/selftest" \
+        > "$out/selftest.log" 2>&1
+    src=$?
+    if [ "$src" = 1 ]; then echo "nogl: harness/exit-code self-test: a FAIL exits 1 (ok)"
+    else echo "nogl: harness/exit-code self-test: a FAIL exited $src, want 1 (#2137)"; selftest=1; fi
+fi
+[ "$rc" = 0 ] && [ "$fails" = 0 ] && [ "$passes" -gt 0 ] && [ "$selftest" = 0 ]
