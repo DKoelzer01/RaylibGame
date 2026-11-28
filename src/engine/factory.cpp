@@ -5738,6 +5738,35 @@ TEST(Factory, ALargeBoilersHatchesTakeWaterAndItsHeatSaves) {
     MbReset();
 }
 
+TEST(Factory, ALargeBoilerWithoutWaterCoolsAndItsEnginesStop) {
+    LoadRecipes();
+    MbReset();
+    BoilerParts p;
+    ApplyLayout(BoilerLayout(true, p));
+    PlotSim* ps = FindPlot(7, 91);
+    ASSERT_TRUE(ps);
+    auto M = [&](int part) -> Machine& { return ps->machines[ps->byPart.at(part)]; };
+    long long made = 0;
+    int active = 0;
+    BoilerStart(*ps, p);
+    for (int t = 0; t < 800; ++t) { M(p.fluidIn).water = kWaterTank; M(p.refBoiler).water = kWaterTank; BoilerTick(*ps, p, made, active); }
+    ASSERT_EQ(M(p.ctl).heat, kMbBoilerHeatMax);
+    M(p.ctl).water = 0;
+    M(p.fluidIn).water = 0;
+    for (int t = 0; t < 10; ++t) { M(p.refBoiler).water = kWaterTank; BoilerTick(*ps, p, made, active); }
+    EXPECT_EQ(M(p.ctl).status, MachineStatus::NoWater);
+    EXPECT_EQ(M(p.ctl).heat, kMbBoilerHeatMax - 10) << "it cools a heat a tick";
+    for (int e : p.engines) EXPECT_EQ(M(e).status, MachineStatus::NoWater);
+    // Unformed: no structure, no steam.
+    BoilerParts q;
+    ApplyLayout(BoilerLayout(false, q));
+    ps = FindPlot(7, 91);
+    ASSERT_TRUE(ps);
+    EXPECT_FALSE(MbBoiler(M(q.ctl)));
+    for (int e : q.engines) EXPECT_EQ(M(e).boiler, -1) << "no structure: no steam";
+    MbReset();
+}
+
 // (#1735 PR 3) Belts in the factory. Machines are one cell each: part 0 at cell (0,0,0), part 1 at (4,0,0), part 2 at
 // (2,0,3). Belt 1 runs from part 0's E face (slot 6, #2051) to part 1's W face (slot 32) along z = 4; belt 2 from part 2's N
 // face (z = 24) down to belt 1's centreline at x = 20 (a side merge).
