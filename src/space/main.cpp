@@ -207,6 +207,40 @@ extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 using namespace std;
 static bool gLogLevelFromArgs = false; // --log-level given: settings.txt's log_level does not apply (#514)
 
+// (#2245) raylib's own level follows ours: at TRACE its debug lines, at DEBUG its info lines (GL, GLFW, window, textures),
+// written into log.txt as [raylib] lines; otherwise only its warnings, on stdout as before.
+static void RaylibToLog(int level, const char* text, va_list args) {
+    char msg[1024];
+    vsnprintf(msg, sizeof(msg), text, args);
+    // The game's own notes go through TraceLog(LOG_WARNING) ("Shader loaded", "World ready"): INFO in the log, not WARN, and
+    // still on stdout as without the callback (scripts read it). (raylib exits after a FATAL itself.)
+    const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
+                                                                                                                      : LogLevel::Error;
+    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : "ERROR", msg);
+    Log_Write(l, "raylib", "%s", msg);
+}
+static void RaylibLogLevel() {
+    const LogLevel l = Log_Level();
+    if (l > LogLevel::Debug) { SetTraceLogCallback(nullptr); SetTraceLogLevel(LOG_WARNING); return; } // the noise stays out
+    SetTraceLogCallback(RaylibToLog);
+    SetTraceLogLevel(l == LogLevel::Trace ? LOG_DEBUG : LOG_INFO);
+}
+
+// (#2245) At debug level, once a second: frames, the mean and the worst frame, and the screen; a log that stops on a hang
+// shows when and where. Every screen (menus, loading, play) runs through the main loop's end.
+static void FrameHeartbeat(int gameState) {
+    if (!Log_Enabled(LogLevel::Debug)) return;
+    static double since = -1.0, worst = 0.0, sum = 0.0;
+    static int frames = 0;
+    const double now = GetTime(), dt = GetFrameTime();
+    if (since < 0.0) since = now;
+    ++frames; sum += dt; worst = std::max(worst, (double)dt);
+    if (now - since < 1.0) return;
+    LOG_DEBUG("Frame", "%d frames in %.2f s: mean %.1f ms, worst %.1f ms (state %d)", frames, now - since, 1000.0 * sum / frames,
+              1000.0 * worst, gameState);
+    since = now; frames = 0; sum = 0.0; worst = 0.0;
+}
+
 
 int gameState = 0; // 0: Main Menu, 1: Game, 2: Pause Menu, 3: New World screen (#504)
 
@@ -1311,6 +1345,7 @@ int main(int argc, char** argv)
     auto windowTitle = [&](const char* mode) {
         return std::string(TextFormat("RaylibGame%s%s - %s", mode[0] ? " " : "", mode, kGameVersion)) + (driver.empty() ? "" : " - " + driver);
     };
+    if (Log_Level() <= LogLevel::Debug) RaylibLogLevel(); // (#2245) before InitWindow: its GL and GLFW lines too (else stdout as before)
     if (gHeadless) { // #311: a hidden window for the GL context the loaders still need; nothing is drawn into it
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(320, 180, windowTitle("headless").c_str());
@@ -1374,7 +1409,7 @@ int main(int argc, char** argv)
                       "resources/compute/fluid_pack.comp", "resources/compute/fluid_flowpack.comp", "resources/compute/fluid_groups.comp",
                       "resources/compute/chunk_cull.comp", "resources/compute/tree_cull.comp" });
     SetExitKey(KEY_NULL);
-    SetTraceLogLevel(LOG_WARNING); // Set log level to warning to reduce output noise
+    RaylibLogLevel(); // warnings only, unless log_level is debug or trace (#2245)
     rlSetClipPlanes(0.5, 60000.0); // space scale: see other bodies kilometres away (0.2 m near walls: see the frame loop)
     
     DebugUI_Init();
@@ -14173,6 +14208,8 @@ int main(int argc, char** argv)
             if (Recorder_WantsFrame(true)) Recorder_Capture(); // the finished frame, HUD included (#375)
             Recorder_DrawIndicator(); // (#1119) after the capture: on screen, never in the recording
             Recorder_FrameDone();
+            FrameHeartbeat(gameState); // (#2245)
+            Compute_PrewarmLog();
         if (gSoakOn) { // (#348) before the frame-rate wait
             const double workMs = (GetTime() - gFrameWorkStart) * 1000.0, cpuMs = (ThreadCpuSeconds() - gFrameCpuStart) * 1000.0;
             gSoakWorkMs.push_back((float)workMs);
