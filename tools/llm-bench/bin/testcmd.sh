@@ -8,7 +8,7 @@ OUT=/cache/out; JOBS=${JOBS:-4}
 t0=$(date +%s.%N)
 bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1
 rc=$?
-if [ $rc = 0 ] && [ "$KIND" = unit ]; then
+if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; }; then
   cmake --build "$OUT/build" -j "$JOBS" --target game_tests >> /run/build-last.log 2>&1; rc=$?
 fi
 t1=$(date +%s.%N)

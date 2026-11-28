@@ -96,7 +96,8 @@ class Agent:
         if self.a.no_think:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         req = urllib.request.Request(f"{self.a.api}/chat/completions", json.dumps(body).encode(),
-                                     {"Content-Type": "application/json", "Authorization": "Bearer x"})
+                                     {"Content-Type": "application/json",
+                                      "Authorization": f"Bearer {os.environ.get('LLM_API_KEY', 'x')}"})
         t0 = time.time()
         with urllib.request.urlopen(req, timeout=600) as r:
             j = json.load(r)
@@ -107,10 +108,14 @@ class Agent:
         return j["choices"][0]["message"]
 
     def trim(self, messages, budget_chars):
-        """Keep the conversation under the slot's context: shorten the oldest tool results first."""
+        """Keep the conversation under the slot's context: shorten the oldest tool results first. Only when over the
+        budget, and then down to 60 % of it in one go: every edit to an early message makes llama.cpp re-process the
+        prompt from there (hybrid Qwen models restore from context checkpoints), so rare large cuts keep the cache."""
         size = lambda: sum(len(json.dumps(m)) for m in messages)
+        if size() <= budget_chars:
+            return
         i = 2
-        while size() > budget_chars and i < len(messages) - 4:
+        while size() > 0.6 * budget_chars and i < len(messages) - 4:
             m = messages[i]
             if m["role"] == "tool" and len(m["content"]) > 200:
                 m["content"] = m["content"][:120] + "\n[older output trimmed]"

@@ -35,10 +35,32 @@ AGENT=aider ./run-all.sh <label> [task ...]                # Aider
 ./baseline.sh <task ...>                                   # unit tests failing with the reference
 python3 report.py results.jsonl --label <label>            # tables (+ reviews-<label>.json)
 ```
-Environment assumptions (deweyserver): the model at `localhost:8095` (`~/llm/docker-compose.yml`), the repo clone and
+Environment assumptions (deweyserver): the model at `192.168.4.29:8095` (LAN address only, API key in
+`~/llm/secrets/api-key`, passed to containers through `api-key.env`; `~/llm/docker-compose.yml`), the repo clone and
 ccache of the build sandbox (`~/rg-sandbox`), the runners' GPU lock (`~/runner-stack/cache-1`), the 2080 SUPER's UUID
 in `run.sh`/`mutant.sh`. `repo/`, `work1/`, `out1/`, `runs/` and `results.jsonl` are created there and not kept here.
 
 ## Tasks
 `*-v2` tasks have stronger tests that catch the defects the first runs got past (an unseen target chased, a centre with
 x == 0 ignored). `mining-yield` was dropped (its scenario fails with the reference fix at that commit).
+`*-tw` tasks (kind `testwrite`, #2215): the tree has the fix but not its test; the model writes the test from the spec.
+It passes only if its test passes on the fix **and fails with the fix reverted** (`git apply -R ref.patch`); if the
+revert no longer applies, the model changed the implementation and the task fails. The test command requires at least
+one test to have run (an empty gtest filter passes otherwise).
+
+## local_code (#2214): the pilot queue
+Sessions call the deweyserver MCP tools `local_code(base, name, spec, files, test_cmd)` and `local_code_status(job)`;
+the MCP writes the job to `~/llm/jobs/<id>/job.json`. `worker.sh` (claude's crontab, every minute, one job at a time)
+fetches the base from GitHub, runs `run.sh` with our agent (~20K-token budget) and the project invariants appended to
+the spec, checks scope and size (`out_of_scope`, `too_large` over 300 lines), and publishes the change as one commit in a
+git bundle (`~/srv/raylibgame/local-code/<id>.bundle`, also served on :8787). The result's `apply` command stages it
+uncommitted in the session's checkout (via scp; line endings follow the checkout). Sessions review every diff. Usage
+notes for the pilot sessions: `\\DEWEYSERVER\files\claude-media\research\inputs\local_code-pilot-notes.md`.
+
+## Server pieces (`server/`)
+- `shell_mcp.py`, `setup-llm-user.sh`: the model's own Linux user `llm` and its shell/render MCP (run, read_file,
+  write_file, list_dir, chart, publish, screenshot, gallery); `setup-llm-net.sh` (root): no internet for `llm`.
+- `lockdown.sh`: API key, LAN bind, same-origin CORS, the official Qwen chat templates, model checksums, `-cms 2048`.
+- `mcp-patches/`: the changes to the deweyserver MCP (`local_summarize` with a Haiku fallback, `local_code`), whose
+  source isn't in this repo.
+Logs on the PC: `tools/local_summarize.sh <file> [focus]` (#2213; reads the key from `~/.config/deweyserver/llm-api-key`).

@@ -12,7 +12,7 @@ files=$(jq -r '.files[]' /task/task.json)
   echo "no debug prints, no unrelated changes, don't change the test."
 } > /run/aider-message.md
 t0=$(date +%s)
-aider --model openai/local --openai-api-base "$API" --openai-api-key x \
+aider --model openai/local --openai-api-base "$API" --openai-api-key "${LLM_API_KEY:-x}" \
   --model-metadata-file /bench/aider-models.json --model-settings-file /bench/aider-settings.yml \
   --edit-format "${AIDER_EDIT_FORMAT:-diff}" --map-tokens 2048 \
   --message-file /run/aider-message.md --test-cmd "bash /bench/testcmd.sh aider" --auto-test \

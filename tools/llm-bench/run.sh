@@ -7,7 +7,9 @@
 set -uo pipefail
 B=$HOME/llm/bench; tid=${1:?task}; label=${2:?label}
 T=$B/tasks/$tid; [ -f "$T/task.json" ] || { echo "no task $tid"; exit 1; }
-API=${LLM_API:-http://host.docker.internal:8095/v1}
+# llama.cpp listens on the LAN address only, with an API key (~/llm/secrets/api-key; the env-file form for containers)
+LLM_HOST=${LLM_HOST:-http://192.168.4.29:8095}; API=${LLM_API:-$LLM_HOST/v1}
+KEYFILE=$HOME/llm/secrets/api-key; KEYENV=$HOME/llm/secrets/api-key.env
 exec 7> "$B/slot1.lock"; flock -w 3600 7 || { echo "bench busy"; exit 3; }
 REPO=$B/repo; WORK=$B/work1; OUT=$B/out1
 [ -d "$REPO/.git" ] || { git clone -q "$HOME/rg-sandbox/repo" "$REPO" && git -C "$REPO" remote set-url origin https://github.com/DKoelzer01/RaylibGame.git; }
@@ -18,14 +20,23 @@ git -C "$REPO" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$REPO" fetch 
 [ -d "$WORK/.git" ] && [ -f "$WORK/.git/objects/info/alternates" ] && rm -rf "$WORK"
 [ -d "$WORK/.git" ] || git clone -q "$REPO" "$WORK"; git -C "$WORK" fetch -q "$REPO" "$base"
 mkdir -p "$OUT"
-cd "$WORK" && git checkout -q -f --detach "$base" && git clean -qfdx && git apply --whitespace=nowarn "$T/test.patch" \
-  && git add -A && git -c user.name=bench -c user.email=bench@local commit -qm "bench: task tests" || { echo "setup failed"; exit 1; }
+# testwrite (#2215): the tree has the fix but not its test (test.patch reverted); otherwise the base plus the task's
+# tests (an empty test.patch: the test is already in the base, as in local_code jobs)
+if [ "$kind" = testwrite ]; then apply_tests() { git apply -R --whitespace=nowarn "$T/test.patch"; }
+else apply_tests() { [ ! -s "$T/test.patch" ] || git apply --whitespace=nowarn "$T/test.patch"; }; fi
+cd "$WORK" && git checkout -q -f --detach "$base" && git clean -qfdx && apply_tests \
+  && git add -A && git -c user.name=bench -c user.email=bench@local commit -q --allow-empty -m "bench: task tests" || { echo "setup failed"; exit 1; }
 start=$(git rev-parse HEAD)
 RUN=$B/runs/$(date +%Y%m%d-%H%M%S)-$tid-$label; mkdir -p "$RUN"; : > "$RUN/rounds.tsv"
-metric() { curl -s localhost:8095/metrics | awk -v k="llamacpp:$1" '$1==k{print $2}'; }
+metric() { curl -s -H "Authorization: Bearer $(cat "$KEYFILE" 2>/dev/null)" "$LLM_HOST/metrics" | awk -v k="llamacpp:$1" '$1==k{print $2}'; }
 m0p=$(metric prompt_tokens_total); m0g=$(metric tokens_predicted_total); m0ps=$(metric prompt_seconds_total); m0gs=$(metric tokens_predicted_seconds_total)
 t0=$(date +%s)
-if [ "$label" = validate ]; then
+if [ "$label" = validate ] && [ "$kind" = testwrite ]; then
+  # no test yet: fails; the real test: passes; the real test with the fix reverted: fails (the test catches the bug)
+  inner='bash /bench/testcmd.sh base > /run/base.out; echo "base exit $?"
+         git apply --whitespace=nowarn /task/test.patch && bash /bench/testcmd.sh ref > /run/ref.out; echo "ref exit $?"
+         git apply -R --whitespace=nowarn /task/ref.patch && bash /bench/testcmd.sh mutant > /run/mutant.out; echo "mutant exit $?"'
+elif [ "$label" = validate ]; then
   inner='bash /bench/testcmd.sh base > /run/base.out; echo "base exit $?"; git apply --whitespace=nowarn /task/ref.patch && bash /bench/testcmd.sh ref > /run/ref.out; echo "ref exit $?"'
 else
   # AGENT=mini (default: bin/mini_agent.py) or aider (bin/aider_agent.sh); CTX_CHARS = the mini agent's conversation budget
@@ -34,9 +45,14 @@ else
   inner="$agentcmd"'; echo "agent exit $?"
          bash /bench/testcmd.sh final > /run/final.out; echo "final exit $?"
          [ "$KIND" = unit ] || cmake --build /cache/out/build -j "$JOBS" --target game_tests > /run/hidden-build.log 2>&1
-         timeout 300 /cache/out/bin/game_tests --gtest_brief=1 > /run/hidden.log 2>&1; echo "hidden exit $?"'
+         timeout 300 /cache/out/bin/game_tests --gtest_brief=1 > /run/hidden.log 2>&1; echo "hidden exit $?"
+         if [ "$KIND" = testwrite ]; then   # (#2215) the model'"'"'s test must fail with the fix reverted
+           if git apply -R --whitespace=nowarn /task/ref.patch 2>/dev/null; then bash /bench/testcmd.sh mutant > /run/mutant.out; echo "mutant exit $?"
+             git apply --whitespace=nowarn /task/ref.patch   # the fix back: model.diff is the model'"'"'s change only
+           else echo "mutant exit revert_failed"; fi
+         fi'
 fi
-docker run --rm --name "llm-bench-$$" --add-host host.docker.internal:host-gateway \
+docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$KEYENV" ) \
   --gpus device=GPU-26c7bdf7-5620-6610-af3f-b4b131814584 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
   --cpus 4 --cpu-shares 512 --memory 12g --pids-limit 4096 --security-opt no-new-privileges --cap-drop ALL \
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$T:/task:ro" -v "$RUN:/run" \
@@ -72,13 +88,14 @@ git -C "$WORK" diff "$start" > "$RUN/model.diff"
 build_s=$(awk -F'\t' '{s+=$4} END{printf "%.0f", s}' "$RUN/rounds.tsv")
 agent='{}'; [ -f "$RUN/agent.json" ] && agent=$(cat "$RUN/agent.json")
 jq -nc --arg task "$tid" --arg label "$label" --arg run "$(basename "$RUN")" --argjson wall "$wall" \
-  --arg final "$(code_of final)" --arg hidden "$(code_of hidden)" --arg basex "$(code_of base)" --arg refx "$(code_of ref)" \
+  --arg final "$(code_of final)" --arg hidden "$(code_of hidden)" --arg basex "$(code_of base)" --arg refx "$(code_of ref)" --arg mut "$(code_of mutant)" \
   --arg scope "$scope_bad" --argjson lines "$lines" --argjson crlf "$crlf_bad" --argjson debug "$debug" --argjson warn "$warn" \
   --argjson build_s "${build_s:-0}" --argjson agent "$agent" \
   --arg pt "$(d "${m0p:-0}" "${m1p:-0}")" --arg gt "$(d "${m0g:-0}" "${m1g:-0}")" --arg ps "$(d "${m0ps:-0}" "${m1ps:-0}")" --arg gs "$(d "${m0gs:-0}" "${m1gs:-0}")" \
   --slurpfile tj "$T/task.json" \
   '{time: (now|todate), task: $task, label: $label, run: $run, kind: $tj[0].kind, difficulty: $tj[0].difficulty,
-    pass: ($final == "0"), hidden_pass: ($hidden == "0"), base_exit: $basex, ref_exit: $refx,
+    pass: ($final == "0" and ($tj[0].kind != "testwrite" or ($mut != "" and $mut != "0" and $mut != "revert_failed"))),
+    mutant_exit: $mut, hidden_pass: ($hidden == "0"), base_exit: $basex, ref_exit: $refx,
     wall_s: $wall, build_test_s: $build_s, rounds: ($agent.tests // null), steps: ($agent.steps // null), finished: ($agent.finished // null),
     edit_errors: ($agent.edit_errors // null), out_of_scope_attempts: ($agent.out_of_scope // null),
     scope_violations: $scope, lines_changed: $lines, ref_lines: $tj[0].ref_lines_changed, crlf_bad_lines: $crlf, debug_lines: $debug, new_warnings: $warn,
