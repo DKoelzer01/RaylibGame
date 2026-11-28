@@ -9,7 +9,7 @@ t0=$(date +%s.%N)
 # KIND plain (scripts, static checks: no $GAME/$TESTS in the command) needs no game build
 if [ "$KIND" = plain ]; then : > /run/build-last.log; rc=0
 else bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1; rc=$?; fi
-if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; }; then
+if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ] || [ "$KIND" = mixed ]; }; then
   cmake --build "$OUT/build" -j "$JOBS" --target game_tests >> /run/build-last.log 2>&1; rc=$?
 fi
 t1=$(date +%s.%N)
@@ -20,10 +20,10 @@ if [ $rc != 0 ]; then
   exit 2
 fi
 export GAME="$OUT/bin/game" TESTS="$OUT/bin/game_tests"
-if [ "$KIND" = scenario ]; then exec 9>> /gpulock/gpu.lock; flock -s -w 1200 9 || true; rm -rf /run/scenario-out; fi
+if [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; then exec 9>> /gpulock/gpu.lock; flock -s -w 1200 9 || true; rm -rf /run/scenario-out; fi
 timeout 600 bash -c "$TEST_CMD" > /run/test-last.log 2>&1
 trc=$?
-if [ "$KIND" = scenario ] && [ $trc = 0 ]; then
+if { [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; } && [ $trc = 0 ]; then
   # (#2137) a single-name scenario run exits 0 even when its verdict is FAIL: the verdict in results.json decides
   n=0; bad=0
   for f in $(find /run/scenario-out -name results.json 2>/dev/null); do

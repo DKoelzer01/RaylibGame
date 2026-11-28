@@ -36,6 +36,9 @@ if [ "$label" = validate ] && [ "$kind" = testwrite ]; then
   inner='bash /bench/testcmd.sh base > /run/base.out; echo "base exit $?"
          git apply --whitespace=nowarn /task/test.patch && bash /bench/testcmd.sh ref > /run/ref.out; echo "ref exit $?"
          git apply -R --whitespace=nowarn /task/ref.patch && bash /bench/testcmd.sh mutant > /run/mutant.out; echo "mutant exit $?"'
+elif [ "$label" = check ]; then
+  # (#2214) a local_code batch's combined result: no agent, the test command on the given commit
+  inner='bash /bench/testcmd.sh final > /run/final.out; echo "final exit $?"'
 elif [ "$label" = validate ]; then
   inner='bash /bench/testcmd.sh base > /run/base.out; echo "base exit $?"; git apply --whitespace=nowarn /task/ref.patch && bash /bench/testcmd.sh ref > /run/ref.out; echo "ref exit $?"'
 else
