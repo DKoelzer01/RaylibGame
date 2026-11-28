@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-enum class MenuAction { None, NewGame, LoadGame, Resume, Save, SaveAndQuit, Exit, ReportBug, HostGame, JoinGame }; // ReportBug: the bug report window (#169)
+enum class MenuAction { None, NewGame, LoadGame, Resume, Save, SaveAndQuit, Exit, ReportBug, HostGame, JoinGame, CancelLoad }; // ReportBug: the bug report window (#169); CancelLoad: the loading screen's Cancel (#2249)
 struct MenuResult {
     MenuAction action = MenuAction::None;
     std::string path;            // LoadGame: the save file; HostGame: the world to host ("": a new one)
@@ -24,6 +24,10 @@ struct MenuResult {
     int port = 27015, maxPlayers = 8;
     uint32_t suitColor = 0;
 };
+
+// (#2249) Tests: a menu action as if its button were clicked (the main loop takes it next frame, when no click is pending);
+// a load from it shows the loading screen, as the player's does.
+inline MenuResult gMenuRequest;
 
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
