@@ -57,7 +57,7 @@ The runners (three ephemeral GPU runners in Docker on deweyserver, all with the 
 free) need: the packages of `tools/linux/Dockerfile.build` (build-essential, cmake, git,
 curl, libssl-dev, libegl1) plus ccache, the NVIDIA container runtime with `NVIDIA_VISIBLE_DEVICES=all` and
 `NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility` (the GPU step fails loudly on the null GL), and the labels
-`raylibgame-linux` and `gpu`. Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
+`raylibgame-linux` and `gpu`. (#2144) A CPU-only build runner (`raylibgame-runner@c1`: no GPU, labels `raylibgame-linux`, `cpu`, its own cache) takes the package job. Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
 **Slots (#1410):** jobs run at once on several runners, which may share that volume, so each job claims a slot,
 `ci-persist/slotN` with its own `out/` (the build and binary) and `run/` (saves, the bake, test scratch), held by a
 `flock` for the whole job (`tools/ci/selfhosted_env.sh`); ccache is shared. A job's log starts with its runner, the

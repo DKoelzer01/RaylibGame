@@ -12,7 +12,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
     half of the regression (`tools/regression.sh planet --only headless`, #1028; nightly, or add `-f regression=headless`).
     Runs on pushes to staging/develop and nightly; for your own branch, dispatch it: `gh workflow run
     selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests here.
-    Three ephemeral runners (raylibgame-runner@1-3, 4 CPU/10 GB each) share one `ci-persist` volume; each job takes a
+    Three ephemeral runners (raylibgame-runner@1-3, 4 CPU/10 GB each) and a CPU-only one for the package job (raylibgame-runner@c1, #2144) share one `ci-persist` volume; each job takes a
     flock'd slot (`ci-persist/slotN`) with its own out/ and run/ (#1411: shared dirs made join tests stall each other).
     The GPU gate (#1394) runs the GPU checks only when shader, terrain, fluid, render or build files change. Static
     checks also enforce scenario placement (check 5) and the renderOrigin ratchet (check 4) (#1420, #1423).
