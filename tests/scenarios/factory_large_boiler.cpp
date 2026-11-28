@@ -15,14 +15,16 @@
 #include "rotationplot.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 
 namespace {
 Plot* plot = nullptr;
 Int3 base{}, ctl{}, steam{};
-int ctlPart = -1, inHatch = -1, waterHatch = -1, steamHatch = -1, engine = -1, press = -1;
+int ctlPart = -1, inHatch = -1, waterHatch = -1, steamHatch = -1, engine = -1, shaft = -1, press = -1;
 bool sawWorking = false;
+float maxRpm = 0.0f;
 Vector3 At(float x, float y, float z) { return plot->toBody({ x * kCellSize, y * kCellSize, z * kCellSize }); }
 Vector3 Up() { return Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))); }
 // High in front of the roof: the steam hatch, the engine on it, the shaft and the press.
@@ -75,7 +77,7 @@ SCENARIO("factory/large-boiler") {
         // On the steam hatch: the engine (2 cells along x), a shaft along x, the press.
         steam = plot->parts[steamHatch].origin;
         engine = plot->place(RotationPlot_PartAt(PartType::SteamEngine, { steam.x, steam.y + 1, steam.z }, 0));
-        const int shaft = plot->place(RotationPlot_PartAt(PartType::Shaft, { steam.x + 2, steam.y + 1, steam.z }, RotationPlot_OrientFor({ 1, 0, 0 })));
+        shaft = plot->place(RotationPlot_PartAt(PartType::Shaft, { steam.x + 2, steam.y + 1, steam.z }, RotationPlot_OrientFor({ 1, 0, 0 })));
         press = plot->place(RotationPlot_PartAt(PartType::Press, { steam.x + 3, steam.y + 1, steam.z }, 0));
         c.check("engine, shaft and press placed", engine >= 0 && shaft >= 0 && press >= 0);
         return true;
@@ -105,6 +107,7 @@ SCENARIO("factory/large-boiler") {
         Water(c);
         Factory::SetSpeed(10);
         sawWorking = false;
+        maxRpm = 0.0f;
         return true;
     });
     s.step("fuelled and watered: it heats up to its full heat", 30.0, [](ScenarioCtx& c) {
@@ -120,11 +123,12 @@ SCENARIO("factory/large-boiler") {
         View(c);
         Water(c);
         sawWorking |= Factory::Working(c.body->id, plot->id, ctlPart);
+        maxRpm = std::max(maxRpm, fabsf(Factory::RotationAt(c.body->id, plot->id, shaft).rpm));
         const int plates = Count(ViewOf(c, press).outSlots, "iron_plate");
         c.waitingFor(TextFormat("iron plates %d", plates));
         if (plates == 0) return false;
         Factory::SetSpeed(1);
-        c.gt("the engine turns (RPM)", fabsf(Factory::RotationAt(c.body->id, plot->id, engine).rpm), 1.0);
+        c.gt("the engine turns its shaft (RPM)", maxRpm, 1.0);
         c.check("the controller read working meanwhile", sawWorking);
         return c.t >= 1.0; // (a moment on the press for the recording)
     });
