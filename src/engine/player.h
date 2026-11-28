@@ -125,6 +125,9 @@ struct Player {
     bool restoreFrame(const FramePos& f);
     // Ride along with body from the next update on (else one slow frame leaves you behind its spin).
     void anchorTo(Planetoid& body);
+    // (#2256) Where the player is on its body, as netState reports it: the last step's spot, or (not stepped since a spawn
+    // or a record load) the ground or air anchor's, never the stale world position of a player the server has not stepped.
+    const Planetoid* bodyLocal(DVec3& local) const;
     // Multiplayer (#327): everything a step depends on, in the nearest body's frame (time-independent: the server and a
     // predicting client step the same input at different times). vel is relative to the surface under the feet, on body
     // axes. applyNetState sets the player to it with the ground or air anchor update() expects, so the next step goes on
