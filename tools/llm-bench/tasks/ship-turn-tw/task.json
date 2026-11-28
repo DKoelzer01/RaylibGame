@@ -1,0 +1,16 @@
+{
+  "id": "ship-turn-tw",
+  "commit": "0823ee3440d287fa8f8fcf73e14a5843b857f8c6",
+  "base": "0823ee3440d287fa8f8fcf73e14a5843b857f8c6",
+  "subject": "write the test: Ship: the autopilot turns toward a target dead behind (a half turn about up), its orientation kept unit (#1856 M22)",
+  "kind": "testwrite",
+  "difficulty": "medium",
+  "files": [
+    "src/space/ship.cpp"
+  ],
+  "test_cmd": "out=$($TESTS --gtest_brief=1 --gtest_filter=Ship.TurnsTowardATargetDeadBehind 2>&1); echo \"$out\" | tail -25; echo \"$out\" | grep -qE '\\[  PASSED  \\] [1-9]' && ! echo \"$out\" | grep -q '\\[  FAILED  \\]'",
+  "ref_lines_changed": 1,
+  "file_tokens_k": {
+    "src/space/ship.cpp": 3.3
+  }
+}

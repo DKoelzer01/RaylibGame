@@ -97,6 +97,7 @@ std::string ComputeSource(const std::string& p) {
 }
 // (#1047) Compiles started early by Compute_Prewarm, by path; load() takes its program from here.
 std::unordered_map<std::string, std::pair<AsyncProgram, double>> gPending; // the program, when it was started
+int gPrewarmStarted = 0; // (#2240) every one started, taken by load() or not
 
 // (#1769) The linked program's binary on disk, keyed by the expanded source and the driver: a cold driver cache made every
 // scenario process (and the runner, and a fresh install) compile fluid_step.comp (~8 s) and terrain_density.comp (~5 s) again.
@@ -198,8 +199,11 @@ int Compute_Prewarm(const std::vector<std::string>& paths) {
         if (a.started()) { gPending[p] = { a, GetTime() }; ++n; LOG_DEBUG("Compute", "queued %s (background compile)", p.c_str()); }
     }
     if (n) LOG_INFO("Compute", "%d compute shaders compiling in the background\n", n);
+    gPrewarmStarted += n;
     return n;
 }
+
+int Compute_PrewarmStarted() { return gPrewarmStarted; }
 
 int Compute_PrewarmPending() {
     int n = 0;

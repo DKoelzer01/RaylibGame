@@ -57,6 +57,7 @@ struct ComputeBuffer {
 // were started (0 without the extension: load compiles as before). Compute_PrewarmPending: those not finished yet.
 int Compute_Prewarm(const std::vector<std::string>& paths);
 int Compute_PrewarmPending();
+int Compute_PrewarmStarted(); // (#2240) every background compile started this run (the progress bar's total)
 // (#2245) Once a frame: debug lines for the background compiles that finished, and once a second the ones still running.
 void Compute_PrewarmLog();
 

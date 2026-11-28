@@ -54,6 +54,7 @@
 #include "recorder.h"
 #include "scenario.h"
 #include "cliptelemetry.h"
+#include "shaderprogress.h"
 #include "slideshow.h"
 #include "bugreport.h"
 #include "progression_test.h"
@@ -190,6 +191,14 @@ static void Server_KickRefused() {
     }
 }
 #include "worldgenparams.h"
+
+#ifdef _WIN32
+// (#2251) Hybrid-GPU laptops (NVIDIA Optimus, AMD PowerXpress) put unknown OpenGL apps on the integrated GPU; these
+// exports from the exe itself ask the drivers for the discrete one. The build checks they are in game.exe's export table
+// (cmake/check_gpu_exports.cmake).
+extern "C" __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
 
 #if defined(PLATFORM_DESKTOP)
     #define GLSL_VERSION            330
@@ -1377,6 +1386,7 @@ int main(int argc, char** argv)
         DrawRectangle(bx, by, (int)(bw * std::clamp(progress, 0.02f, 1.0f)), 14, SKYBLUE);
         if (strncmp(what, "Shaping", 7) == 0) // a real bake (a cache read is quick and says "Loading", #505)
             DrawText("A new world's terrain is shaped once (about a minute); loading it later is quick.", bx, by + 26, 16, Fade(RAYWHITE, 0.6f));
+        ShaderProgress_Draw(); // (#2240)
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         EndDrawing();
     };
@@ -1628,6 +1638,7 @@ int main(int argc, char** argv)
                 Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
                 DrawText(waiting.c_str(), 40, 40, 30, RAYWHITE);
                 if (retrySeconds > 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
+                ShaderProgress_Draw(); // (#2240)
                 EndDrawing();
             }
             if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose()) break;
@@ -14190,6 +14201,7 @@ int main(int argc, char** argv)
                 rlImGuiEnd();
                 GpuTimer_Mark("imgui");
             }
+            if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
