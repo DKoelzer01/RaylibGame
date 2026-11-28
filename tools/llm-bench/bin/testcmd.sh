@@ -8,8 +8,11 @@ OUT=/cache/out; JOBS=${JOBS:-4}
 t0=$(date +%s.%N)
 # KIND plain (scripts, static checks: no $GAME/$TESTS in the command) needs no game build
 if [ "$KIND" = plain ]; then : > /run/build-last.log; rc=0
+elif { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; } && [ -f "$OUT/build/CMakeCache.txt" ]; then
+  # unit tests need only game_tests (the game's libraries, not the game program); cmake re-configures by itself
+  : > /run/build-last.log; rc=0
 else bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1; rc=$?; fi
-if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ] || [ "$KIND" = mixed ]; }; then
+if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ] || [ "$KIND" = mixed ] || [ "$KIND" = warm ]; }; then
   cmake --build "$OUT/build" -j "$JOBS" --target game_tests >> /run/build-last.log 2>&1; rc=$?
 fi
 t1=$(date +%s.%N)

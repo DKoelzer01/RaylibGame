@@ -11,7 +11,10 @@ T=$B/tasks/$tid; [ -f "$T/task.json" ] || { echo "no task $tid"; exit 1; }
 LLM_HOST=${LLM_HOST:-http://192.168.4.29:8095}; API=${LLM_API:-$LLM_HOST/v1}
 KEYFILE=$HOME/llm/secrets/api-key; KEYENV=$HOME/llm/secrets/api-key.env
 exec 7> "$B/slot1.lock"; flock -w 3600 7 || { echo "bench busy"; exit 3; }
-REPO=$B/repo; WORK=$B/work1; OUT=$B/out1
+# BUILD_KEY (code_worker, #2214): a work tree and build folder per base branch (staging, ladder...), so switching
+# bases doesn't rebuild the difference between them; unset (the benchmark): work1/out1
+REPO=$B/repo
+if [ -n "${BUILD_KEY:-}" ]; then WORK=$B/work-$BUILD_KEY; OUT=$B/out-$BUILD_KEY; else WORK=$B/work1; OUT=$B/out1; fi
 [ -d "$REPO/.git" ] || { git clone -q "$HOME/rg-sandbox/repo" "$REPO" && git -C "$REPO" remote set-url origin https://github.com/DKoelzer01/RaylibGame.git; }
 base=$(jq -r .base "$T/task.json"); kind=$(jq -r .kind "$T/task.json"); test_cmd=$(jq -r .test_cmd "$T/task.json")
 git -C "$REPO" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$REPO" fetch -q origin
@@ -60,7 +63,7 @@ else
 fi
 docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$KEYENV" ) \
   --gpus device=GPU-26c7bdf7-5620-6610-af3f-b4b131814584 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
-  --cpus 4 --cpu-shares 512 --memory 12g --pids-limit 4096 --security-opt no-new-privileges --cap-drop ALL \
+  --cpus 4 --cpu-shares "${CPU_SHARES:-512}" --memory 12g --pids-limit 4096 --security-opt no-new-privileges --cap-drop ALL \
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$T:/task:ro" -v "$RUN:/run" \
   -v "$B/bin:/bench:ro" -v "$HOME/runner-stack/cache-1:/gpulock" \
   -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=3G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -109,4 +112,5 @@ jq -nc --arg task "$tid" --arg label "$label" --arg run "$(basename "$RUN")" --a
     scope_violations: $scope, lines_changed: $lines, ref_lines: $tj[0].ref_lines_changed, crlf_bad_lines: $crlf, debug_lines: $debug, new_warnings: $warn,
     prompt_tokens: ($pt|tonumber), gen_tokens: ($gt|tonumber), prompt_s: ($ps|tonumber), gen_s: ($gs|tonumber),
     gen_tok_s: (if ($gs|tonumber) > 0 then (($gt|tonumber)/($gs|tonumber)*10|round/10) else null end),
-    prompt_tok_s: (if ($ps|tonumber) > 0 then (($pt|tonumber)/($ps|tonumber)|round) else null end)}' | tee -a "$B/results.jsonl"
+    prompt_tok_s: (if ($ps|tonumber) > 0 then (($pt|tonumber)/($ps|tonumber)|round) else null end)}' |
+  if [ "$label" = check ]; then cat; else tee -a "$B/results.jsonl"; fi   # batch checks and pre-warms aren't results

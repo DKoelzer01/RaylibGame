@@ -22,6 +22,36 @@ Project invariants (a change that breaks one is rejected):
 - Use the spec'"'"'s exact values, names, conditions and inputs. Never simplify, rename, reorder or replace them, even if
   you think another value is better: if the spec looks wrong, implement it as written and say so in the done summary.'
 
+WARM_REFS="staging ladder"   # the shared branches with their own build folder (out-<ref>), kept warm while idle
+build_key() {  # <base ref> <sha>: a shared branch's name, else the shared branch the commit is fewest commits ahead of
+  local r best="" n bestn=
+  for r in $WARM_REFS; do [ "$1" = "$r" ] && { echo "$r"; return; }; done
+  for r in $WARM_REFS; do
+    n=$(git -C "$B/repo" rev-list --count "refs/remotes/origin/$r..$2" 2>/dev/null) || continue
+    if [ -z "$bestn" ] || [ "$n" -lt "$bestn" ]; then best=$r; bestn=$n; fi
+  done
+  echo "${best:-other}"
+}
+prewarm() {  # one shared branch whose tip moved: build it (game + game_tests) at low priority, so jobs start warm
+  local r tip T
+  for r in $WARM_REFS; do
+    git -C "$B/repo" fetch -q origin "+refs/heads/$r:refs/remotes/origin/$r" 2>/dev/null || continue
+    tip=$(git -C "$B/repo" rev-parse "refs/remotes/origin/$r")
+    [ "$(cat "$B/warm-$r" 2>/dev/null)" = "$tip" ] && continue
+    T="$B/tasks/warm-$r"; rm -rf "$T"; mkdir -p "$T"; : > "$T/test.patch"; : > "$T/ref.patch"; echo warm > "$T/spec.md"
+    jq -n --arg id "warm-$r" --arg h "$tip" \
+      '{id: $id, base: $h, kind: "warm", difficulty: "warm", subject: "pre-warm", files: [], test_cmd: "true", ref_lines_changed: null}' > "$T/task.json"
+    BUILD_KEY=$r CPU_SHARES=256 timeout 3600 "$B/run.sh" "warm-$r" check > "$B/warm-$r.log" 2>&1 && echo "$tip" > "$B/warm-$r"
+    return   # one per minute: a job queued meanwhile waits for at most one warm build
+  done
+}
+any_queued() {
+  local d
+  for d in "$J"/*/; do
+    [ -f "$d/job.json" ] && [ "$(jq -r '.state // "queued"' "$d/status.json" 2>/dev/null || echo queued)" = queued ] && return 0
+  done
+  return 1
+}
 pending_in_batch() {  # another job of this batch still queued?
   local d
   for d in "$J"/*/; do
@@ -43,7 +73,7 @@ batch_check() {  # every passed chunk's test on the batch's combined result -> b
   rm -rf "$T"; mkdir -p "$T"; : > "$T/test.patch"; : > "$T/ref.patch"; echo "batch check" > "$T/spec.md"
   jq -n --arg id "$tid" --arg h "$head" --arg k "$kind" --arg c "$cmds" \
     '{id: $id, base: $h, kind: $k, difficulty: "batch", subject: "batch check", files: [], test_cmd: $c, ref_lines_changed: null}' > "$T/task.json"
-  timeout 3600 "$B/run.sh" "$tid" check > "$BD/check.log" 2>&1
+  BUILD_KEY=$(cat "$BD/key" 2>/dev/null || echo other) timeout 3600 "$B/run.sh" "$tid" check > "$BD/check.log" 2>&1
   row=$(grep -E '^\{"time"' "$BD/check.log" | tail -1); run=$(echo "$row" | jq -r '.run // empty')
   jq -n --arg h "$head" --argjson row "${row:-null}" --rawfile chunks "$BD/chunks" \
      --arg tail "$( [ -n "$run" ] && { tail -20 "$B/runs/$run/test-last.log"; grep -E 'error' "$B/runs/$run/build-last.log" | head -8; } )" \
@@ -76,6 +106,9 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
     sha=$(cat "$BD/head")
     git -C "$B/repo" cat-file -e "$sha^{commit}" 2>/dev/null || { status "$id" error "the batch's head $sha is missing"; continue; }
   fi
+  # the build folder: the batch's, or the shared branch this base is closest to
+  key=$( [ -n "$BD" ] && cat "$BD/key" 2>/dev/null ); [ -n "$key" ] || key=$(build_key "$base_ref" "$sha")
+  [ -n "$BD" ] && echo "$key" > "$BD/key"
   # unit: runs $TESTS; scenario: runs $GAME --scenario (the verdict is read from results.json); game: other $GAME runs;
   # plain: anything else (scripts, static checks), no game build
   tc=$(jq -r .test_cmd "$job")
@@ -87,7 +120,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
       files: .files, test_cmd: .test_cmd, ref_lines_changed: null}' "$job" > "$T/task.json"
   { jq -r .spec "$job"; echo "$INVARIANTS"; } > "$T/spec.md"
   : > "$T/test.patch"; : > "$T/ref.patch"
-  CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
+  BUILD_KEY=$key CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
   row=$(grep -E '^\{"time"' "$jd/run.log" | tail -1)
   run=$(echo "$row" | jq -r '.run // empty')
   if [ -z "$run" ]; then status "$id" error "the runner failed: $(tail -3 "$jd/run.log" | tr '\n' ' ')"; continue; fi
@@ -137,3 +170,5 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   # the batch's queue is empty: check every passed chunk's test on the combined result
   if [ -n "$BD" ] && [ -s "$BD/chunks" ] && ! pending_in_batch "$batch"; then batch_check "$batch"; fi
 done
+# idle: build a shared branch whose tip moved, so the next job on it starts warm
+any_queued || prewarm
