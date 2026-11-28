@@ -18,7 +18,9 @@ Project invariants (a change that breaks one is rejected):
 - Planet-scale positions stay double (DVec3, toLocalD/toWorldD, the body'"'"'s localModel); render-space floats are relative to world.renderOrigin.
 - GL calls only on the main thread. The factory sim stays deterministic (integer math, fixed order).
 - Match the surrounding style: comments say why, numbers carry units. No debug prints, no commented-out code, no unrelated changes.
-- No save-format or network-protocol changes and no new public headers unless the spec lists them.'
+- No save-format or network-protocol changes and no new public headers unless the spec lists them.
+- Use the spec'"'"'s exact values, names, conditions and inputs. Never simplify, rename, reorder or replace them, even if
+  you think another value is better: if the spec looks wrong, implement it as written and say so in the done summary.'
 
 for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   id=$(basename "$jd"); [ -f "$jd/job.json" ] || continue
@@ -27,9 +29,13 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   status "$id" running "started"
   job="$jd/job.json"; tid="job-$id"; T="$B/tasks/$tid"; rm -rf "$T"; mkdir -p "$T"
   base_ref=$(jq -r .base "$job")
-  # a branch or a commit on GitHub (GitHub serves any commit by its hash)
-  if git -C "$B/repo" fetch -q origin "$base_ref" 2>/dev/null; then sha=$(git -C "$B/repo" rev-parse FETCH_HEAD)
+  # a branch or a commit on GitHub (GitHub serves any commit by its hash). (#2214) The commit is pinned in job.json
+  # (base_sha) the first time, by the MCP at submission or here, so a re-run uses the same base, not a moved branch tip.
+  sha=$(jq -r '.base_sha // empty' "$job")
+  if [ -n "$sha" ]; then git -C "$B/repo" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$B/repo" fetch -q origin "$sha" 2>/dev/null
+  elif git -C "$B/repo" fetch -q origin "$base_ref" 2>/dev/null; then sha=$(git -C "$B/repo" rev-parse FETCH_HEAD)
   else sha=$(git -C "$B/repo" rev-parse --verify -q "$base_ref^{commit}" 2>/dev/null); fi
+  [ -n "$sha" ] && ! jq -e '.base_sha' "$job" >/dev/null 2>&1 && jq --arg s "$sha" '. + {base_sha: $s}' "$job" > "$job.tmp" && mv "$job.tmp" "$job"
   if [ -z "$sha" ]; then status "$id" error "base $base_ref not found on GitHub (push the branch first)"; continue; fi
   # unit: runs $TESTS; scenario: runs $GAME --scenario (the verdict is read from results.json); game: other $GAME runs;
   # plain: anything else (scripts, static checks), no game build

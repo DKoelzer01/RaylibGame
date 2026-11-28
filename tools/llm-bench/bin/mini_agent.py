@@ -138,6 +138,12 @@ class Agent:
         tools = {"grep": self.t_grep, "read": self.t_read, "edit": self.t_edit, "test": self.t_test}
         while self.stats["steps"] < self.a.max_steps:
             self.stats["steps"] += 1
+            if self.a.max_steps - self.stats["steps"] == 15 and self.stats["tests"] == 0:
+                # (#2214) a nudge before the step cap: make the change and test it, rather than keep reading
+                messages.append({"role": "user", "content": (
+                    "15 steps left. Call test now." if self.stats["edits"] else
+                    "15 steps left and no change made yet: make the edit now (a new file: edit with old=\"\" and the "
+                    "whole file as new), then call test.")})
             self.trim(messages, self.a.ctx_chars)
             try:
                 msg = self.chat(messages)
@@ -157,6 +163,13 @@ class Agent:
                 except json.JSONDecodeError:
                     args = None
                 if name == "done":
+                    # (#2214) a change is not done before its test ran: the pilot's worst job edited for 60 steps and
+                    # never tested, so it had nothing to fix from
+                    if self.stats["edits"] > 0 and self.stats["tests"] == 0:
+                        self.stats["done_refused"] = self.stats.get("done_refused", 0) + 1
+                        messages.append({"role": "tool", "tool_call_id": c.get("id", name),
+                                         "content": "Not done yet: you changed files but never ran the test. Call test, fix what fails, then done."})
+                        continue
                     self.stats["finished"], self.stats["summary"] = True, (args or {}).get("summary", "")
                     self.stats["stop"] = "done"
                     break
