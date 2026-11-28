@@ -21,7 +21,8 @@ systemctl daemon-reload
 systemctl restart llm-shell-mcp llm-www
 sleep 2
 systemctl is-active llm-shell-mcp llm-www
-echo "LAN (Grafana):   $(sudo -u llm curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://192.168.4.29:3030/login || echo blocked)  (from a login session; the services get the same rule)"
-echo "internet:        $(sudo -u llm curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://huggingface.co || echo blocked)"
-systemd-run --quiet --wait --pipe --uid=llm -p IPAddressDeny=any -p 'IPAddressAllow=localhost 192.168.4.0/24' \
-  curl -s -o /dev/null -w 'internet from a unit with the rule: %{http_code}\n' --max-time 5 https://huggingface.co || echo "internet from a unit with the rule: blocked (expected)"
+# what systemd applied (`sudo -u llm curl` would run outside these units and their slice, so it can't test the rule)
+for u in llm-shell-mcp.service llm-www.service user-$UID_LLM.slice; do
+  echo "$u: $(systemctl show "$u" -p IPAddressDeny -p IPAddressAllow | tr '\n' ' ')"
+done
+echo "expected: IPAddressAllow=127.0.0.0/8 ::1/128 192.168.4.0/24 IPAddressDeny=::/0 0.0.0.0/0 on all three"
