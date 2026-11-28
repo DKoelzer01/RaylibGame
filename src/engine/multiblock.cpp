@@ -875,6 +875,36 @@ TEST(Multiblock, GrowOutlinesTheNextSegment) {
     EXPECT_TRUE(rl.grow.empty()); // below the minimum the ghost shows the minimum only
 }
 
+// (#2224) The next segment's outline lands on the right world cells for every facing.
+// (#2224) Checks that MbResult::grow lists the correct WORLD cells for all four controller facings.
+TEST(Multiblock, GrowOutlineTurnsWithTheController) {
+    const MbCatalog cat = Multiblock_Parse(Tank(), nullptr);
+    ASSERT_NE(cat.find("large_tank"), nullptr);
+    const MbDef& d = *cat.find("large_tank");
+    const MbInt3 at{ 10, 5, 10 };
+    for (const auto& f : kFacings) {
+        const int fx = f[0], fz = f[1];
+        World w;
+        Stamp(w, d, at, fx, fz);
+        const MbResult r = Multiblock_Validate(d, cat, Look(w), at, fx, fz, true);
+        ASSERT_TRUE(r.formed) << r.problem << " facing " << fx << "," << fz;
+        EXPECT_EQ(r.grow.size(), 18u) << "facing " << fx << "," << fz;
+        std::set<std::tuple<int, int, int>> want;
+        for (int z = 0; z < 3; ++z) {
+            for (int x = 0; x < 3; ++x) {
+                MbInt3 p = Cell(d, { x, 1, z }, at, fx, fz, 1);
+                p.y += 1;
+                want.insert({ p.x, p.y, p.z });
+                const MbInt3 q = Cell(d, { x, 2, z }, at, fx, fz, 1);
+                want.insert({ q.x, q.y, q.z });
+            }
+        }
+        std::set<std::tuple<int, int, int>> got;
+        for (const MbCellResult& c : r.grow) got.insert({ c.world.x, c.world.y, c.world.z });
+        EXPECT_EQ(got, want) << "facing " << fx << "," << fz;
+    }
+}
+
 // (#2224) A controller above the stretch layer stays put: one more repeat moves the base and the repeats down a cell (the
 // top does not move). (#2233) And the same structure fully stretched reads as fully stretched.
 TEST(Multiblock, GrowWithControllerAboveStretch) {
