@@ -13,7 +13,9 @@ on:
     branches: [develop]
   schedule:
     - cron: "0 5 * * *"     # nightly, 05:00 UTC: tier full (the schedule fires from the default branch's copy of this file)
-    - cron: "30 */4 * * *"  # the batched run of the integration branch every 4 h (GUESS: 4-6 h), only when it moved
+    # the batched run of the integration branch every 4 h (GUESS: 4-6 h), only when it moved; no 04:30 slot, which built
+    # the same commit as the 05:00 nightly beside it (#2117)
+    - cron: "30 0,8,12,16,20 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -53,9 +55,20 @@ on:
 permissions:
   contents: read
 
+# (#2117, user 2026-11-28) A newer run cancels the one it supersedes, queued or running. One group per branch the run
+# builds (the ref input, the integration branch for a schedule, else the branch it was started on), in three classes so
+# nothing cancels a run that covers more than it does:
+#   full   the nightly, a push to develop, tier=full: a newer full run supersedes it;
+#   timed  the 4-h batch and tier=scheduled: never cancelled; a duplicate queues and its plan step skips the commit the
+#          one before covered (tools/ci/ci_plan.sh's markers, also written by nightly, manual batch and full runs);
+#   run    everything else (a PR's evidence, manual batches): the newest dispatch on the branch wins. The merge bot's
+#          runner-evidence check reads the run on the PR's head SHA, which is the newest one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false # one GPU run at a time; a newer push waits instead of killing a run mid-test
+  group: >-
+    ${{ github.workflow }}-${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging')) || github.ref_name }}-${{
+    ((github.event_name == 'push' || inputs.tier == 'full' || github.event.schedule == '0 5 * * *') && 'full') ||
+    ((github.event_name == 'schedule' || inputs.tier == 'scheduled') && 'timed') || 'run' }}
+  cancel-in-progress: ${{ !((github.event_name == 'schedule' && github.event.schedule != '0 5 * * *') || inputs.tier == 'scheduled') }}
 
 # The nightly run builds this branch (a schedule always starts on the default branch, main, which lags); a manual run
 # builds its `ref` input, else the branch it was started on.
@@ -70,8 +83,13 @@ jobs:
   plan:
     name: Plan (tier, affected scenarios)
     if: ${{ vars.SELF_HOSTED_ENABLED == 'true' && github.repository == 'DKoelzer01/RaylibGame' }}
-    runs-on: [self-hosted, linux, raylibgame-linux, gpu]
+    # (#2144) A hosted runner: a checkout and a shell script need no GPU, and a run that plans "skip" or "no scenarios" no
+    # longer waits 30-80 min behind the GPU jobs. The repository is public, so hosted minutes are free.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: write # the timed runs' skip markers: a commit status self-hosted/<kind> (tools/ci/ci_plan.sh)
     outputs:
       tier: ${{ steps.plan.outputs.tier }}
       skip: ${{ steps.plan.outputs.skip }}
@@ -92,7 +110,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           TIER_INPUT: ${{ inputs.tier || 'auto' }}
           REGRESSION_INPUT: ${{ inputs.regression || 'none' }}
-          PERSIST: ${{ runner.workspace }}/ci-persist
+          GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/ci_plan.sh
 
   # The server package on its own (#1028): its result is what tools/ci/deweyserver-update-server.sh looks at, so a failing
@@ -141,6 +159,9 @@ jobs:
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
+      # (#2121) The slow scenarios and the twins run in the full tier only (tools/ci/nightly_scenarios.txt): the batch and
+      # affected tiers' tag:X and all selections leave them out; a scenario named outright still runs.
+      RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -281,8 +302,8 @@ jobs:
           done
           echo "scenarios part 1: exit $rc1; part 2: exit $rc2 (run in parallel)" | tee -a "$GITHUB_STEP_SUMMARY"
           [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]
-      - name: Pose twins (frames/*-pose, rocket/*-pose; nightly and integration branches only, #1768)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.FULL_RUN == 'true' }}
+      - name: Pose twins (frames/*-pose, rocket/*-pose; the full tier only, #1768, #2121)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 30
         working-directory: ${{ env.RUN }}

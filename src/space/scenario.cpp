@@ -43,6 +43,20 @@ namespace fs = std::filesystem;
 void Scenario_LegacySetup();  // (below: the legacyDrives mode)
 void Scenario_LegacyFinish();
 
+std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
+    constexpr int kNamed = 3; // more names would push the timing tail of the verdict line out of the logs' grep width
+    int failed = 0;
+    std::string names;
+    for (const auto& k : checks) {
+        if (k.pass) continue;
+        if (failed++ < kNamed) names += (names.empty() ? "" : "; ") + k.name;
+    }
+    std::string r = std::to_string(failed) + " of " + std::to_string(checks.size()) + " checks failed";
+    if (failed > 0) r += ": " + names;
+    if (failed > kNamed) r += " and " + std::to_string(failed - kNamed) + " more";
+    return r;
+}
+
 namespace {
 
 struct Entry { std::string name, file; ScenarioBuild build; };
@@ -60,14 +74,41 @@ std::vector<ScenarioDef> AllDefs() {
     std::sort(out.begin(), out.end(), [](const ScenarioDef& a, const ScenarioDef& b) { return a.name < b.name; });
     return out;
 }
+// (#2121) RAYLIBGAME_SCENARIO_SKIP_FILE: a file of scenario names (one a line, # comments; tools/ci/nightly_scenarios.txt)
+// that a tag:TAG or all selection leaves out. A scenario named outright still runs (a PR's own scenarios, the nightly's list).
+static std::set<std::string> SkipList() {
+    std::set<std::string> out;
+    const char* path = getenv("RAYLIBGAME_SCENARIO_SKIP_FILE");
+    if (!path || !*path) return out;
+    FILE* f = fopen(path, "r");
+    if (!f) { printf("scenario: skip list %s not found: nothing is skipped\n", path); return out; }
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        std::string s(line);
+        if (const size_t h = s.find('#'); h != std::string::npos) s.resize(h);
+        const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+        if (a != std::string::npos) out.insert(s.substr(a, b - a + 1));
+    }
+    fclose(f);
+    return out;
+}
 // sel: a name, tag:TAG, all, or several of those separated by commas.
 std::vector<ScenarioDef> Matching(const std::string& sel) {
     std::vector<std::string> parts;
     for (size_t a = 0; a <= sel.size();) { const size_t b = std::min(sel.find(',', a), sel.size()); if (b > a) parts.push_back(sel.substr(a, b - a)); a = b + 1; }
+    const std::set<std::string> skip = SkipList();
     std::vector<ScenarioDef> out;
-    for (ScenarioDef& d : AllDefs())
-        for (const std::string& p : parts)
-            if (p == "all" || p == d.name || (p.rfind("tag:", 0) == 0 && d.hasTag(p.substr(4)))) { out.push_back(std::move(d)); break; }
+    std::string skipped;
+    for (ScenarioDef& d : AllDefs()) {
+        bool named = false, byTag = false;
+        for (const std::string& p : parts) {
+            if (p == d.name) named = true;
+            else if (p == "all" || (p.rfind("tag:", 0) == 0 && d.hasTag(p.substr(4)))) byTag = true;
+        }
+        if (!named && byTag && skip.count(d.name)) { skipped += (skipped.empty() ? "" : ", ") + d.name; continue; }
+        if (named || byTag) out.push_back(std::move(d));
+    }
+    if (!skipped.empty()) printf("scenario: left out by the skip list (#2121, nightly only): %s\n", skipped.c_str());
     return out;
 }
 
@@ -421,6 +462,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
         for (const char* x : { "--record", R.capture.c_str(), "--record-every", "4", "--record-continue", "--sheet", "--record-hud", "0" }) a.push_back(x);
         a.push_back("--frames"); a.push_back(std::to_string(frames));
     } else { a.push_back("--fixed-dt"); a.push_back("0.0166666667"); }
+    if (R.def.lod > 0.0) { a.push_back("--lod"); a.push_back(Num(R.def.lod)); } // (#2126) before args and rest: a later --lod wins
     for (const std::string& x : R.def.args) a.push_back(x);
     for (const std::string& x : rest) a.push_back(x);
     for (size_t i = 1; i < a.size(); ++i) R.args += (i > 1 ? " " : "") + a[i];
@@ -507,7 +549,7 @@ bool Scenario_Frame(Scene& world) {
         R.stepSim = SimTime(); R.stepWall = now;
         if (++R.step >= (int)R.def.steps.size()) {
             int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
-            Finish(failed || R.checks.empty() ? "FAIL" : "PASS", failed ? std::to_string(failed) + " of " + std::to_string(R.checks.size()) + " checks failed" : R.checks.empty() ? "no checks" : "");
+            Finish(failed || R.checks.empty() ? "FAIL" : "PASS", failed ? FailedChecksReason(R.checks) : R.checks.empty() ? "no checks" : "");
             return false;
         }
     } else if (c.clock > st.deadline) {
@@ -524,13 +566,15 @@ void Scenario_Loading() {
     if (!R.active || R.finished || R.simStart < 0.0) return;
     const double now = Wall();
     gLastTouch = now;
+    // A legacy scenario (a bench drives it) has no steps: don't index past the list.
+    const std::string stepName = R.step >= 0 && R.step < (int)R.def.steps.size() ? R.def.steps[R.step].name : std::string("(legacy bench)");
     if (now - R.lastBeat >= 5.0) {
         R.lastBeat = now;
         printf("scenario: %s heartbeat: a loading screen during step %d/%zu '%s' (wall %.0f s)\n", R.def.name.c_str(), R.step + 1, R.def.steps.size(),
-               R.def.steps[R.step].name.c_str(), now - R.wallStart);
+               stepName.c_str(), now - R.wallStart);
     }
     if (now - R.wallStart > R.def.timeout * WallFactor()) {
-        Finish("TIMEOUT", "a loading screen held step '" + R.def.steps[R.step].name + "' past the scenario's wall backstop (" + Num(R.def.timeout * WallFactor()) + " s)");
+        Finish("TIMEOUT", "a loading screen held step '" + stepName + "' past the scenario's wall backstop (" + Num(R.def.timeout * WallFactor()) + " s)");
         fflush(stdout);
         std::_Exit(3);
     }
@@ -716,3 +760,19 @@ void Scenario_LegacyFinish() {
     int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
     Finish(failed || R.checks.empty() ? "FAIL" : "PASS", failed ? std::to_string(failed) + " of " + std::to_string(R.checks.size()) + " shots differ from their baselines" : "");
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2187) ----
+#include <gtest/gtest.h>
+
+TEST(ScenarioVerdict, FailedChecksAreNamed) {
+    auto check = [](const char* name, bool pass) { ScenarioCheck k; k.name = name; k.pass = pass; return k; };
+    // the prefix stays "<n> of <m> checks failed", so the known lines written before the names keep matching
+    EXPECT_EQ(FailedChecksReason({ check("hash cranked edits", true), check("hash flowing water", false) }),
+              "1 of 2 checks failed: hash flowing water");
+    EXPECT_EQ(FailedChecksReason({ check("a", false), check("b", true), check("c", false) }), "2 of 3 checks failed: a; c");
+    EXPECT_EQ(FailedChecksReason({ check("a", false), check("b", false), check("c", false), check("d", false), check("e", false) }),
+              "5 of 5 checks failed: a; b; c and 2 more");
+    EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
+}
+#endif
