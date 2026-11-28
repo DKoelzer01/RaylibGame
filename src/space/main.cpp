@@ -13611,9 +13611,17 @@ int main(int argc, char** argv)
             static double t0 = -1.0, clock0 = 0.0, sim0 = 0.0;
             static Vector3 spin0{};
             static Image first{};
+            static DVec3 feet0{};        // (#1923) the player's feet, body-local, as the menu opened
+            static double world0 = 0.0;
+            static bool airAtEsc = false;
             ++pf;
-            if (pf == 30) menuEsc = true; // as the key going down
-            if (pf == 60) { first = LoadImageFromScreen(); clock0 = GameClock(); sim0 = SimTime(); t0 = GetTime(); if (!world.objects.empty()) spin0 = world.objects[0]->rotation; }
+            if (pf == 22) player.autoJump = true; // (#1923) in the air as the menu opens: behind a shared menu it must still fall
+            if (pf == 30) { menuEsc = true; airAtEsc = !player.grounded; } // as the key going down
+            if (pf == 60) {
+                first = LoadImageFromScreen(); clock0 = GameClock(); sim0 = SimTime(); t0 = GetTime(); world0 = WorldTime();
+                if (!world.objects.empty()) spin0 = world.objects[0]->rotation;
+                if (player.nearest) feet0 = player.nearest->toLocalD(player.position);
+            }
             if (t0 >= 0.0 && GetTime() - t0 > 3.0) {
                 Image now = LoadImageFromScreen();
                 long moved = 0, total = 0;
@@ -13629,11 +13637,17 @@ int main(int argc, char** argv)
                 const bool shared = gNetRole != NetRole::Offline;
                 const Vector3 spin1 = world.objects.empty() ? spin0 : world.objects[0]->rotation;
                 const bool turned = spin1.x != spin0.x || spin1.y != spin0.y || spin1.z != spin0.z;
-                const bool ok = shared ? gameState == 2 && SimTime() - sim0 > 2.0 && turned
-                                       : gameState == 2 && GameClock() == clock0 && SimTime() == sim0 && pct < 0.02; // (grass swaying in the bench view: ~0.07%)
-                printf("bench: pause: %s, paused %d; over %.1f s the animation clock moved %.3f s, the simulation %.3f s, the planet turned %d, %.3f%% of pixels changed: %s\n",
+                // (#1923) The player behind a shared menu: carried by the planet (on the same spot of it, not left behind in
+                // the world frame: ~100 m/s at the surface) and, jumped as the menu opened, back on the ground (gravity ran).
+                const DVec3 feet1 = player.nearest ? player.nearest->toLocalD(player.position) : feet0;
+                const double slid = (feet1 - feet0).length();
+                const bool playerOk = !shared || (slid < 3.0 && player.grounded && GameClock() - clock0 > 2.0 && WorldTime() - world0 > 2.0);
+                const bool ok = playerOk && (shared ? gameState == 2 && SimTime() - sim0 > 2.0 && turned
+                                                    : gameState == 2 && GameClock() == clock0 && SimTime() == sim0 && pct < 0.02); // (grass swaying in the bench view: ~0.07%)
+                printf("bench: pause: %s, paused %d; over %.1f s the animation clock moved %.3f s, the simulation %.3f s, world time %.3f s, the planet turned %d, "
+                       "%.3f%% of pixels changed; the player (in the air at Esc %d) moved %.2f m on the planet, grounded %d: %s\n",
                        shared ? "shared (the world must run on)" : "single player (everything must stop)", (int)(gameState == 2), GetTime() - t0,
-                       GameClock() - clock0, SimTime() - sim0, (int)turned, pct, ok ? "PASS" : "FAIL");
+                       GameClock() - clock0, SimTime() - sim0, WorldTime() - world0, (int)turned, pct, (int)airAtEsc, slid, (int)player.grounded, ok ? "PASS" : "FAIL");
                 benchPause = false;
             }
         }
