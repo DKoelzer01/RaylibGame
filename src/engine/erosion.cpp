@@ -1557,6 +1557,16 @@ bool PlanetErosion::save(const std::string& path) const {
     return rename(tmp.c_str(), path.c_str()) == 0;
 }
 
+bool PlanetErosion::PeekHash(const std::string& path, uint64_t& hash) { // (#998) the header's hash, as load reads it
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[4];
+    // magic, paramsKey (8), N, NF, FM (4 each), fineMetres, R (4 each), seed (4): the hash at byte 36
+    const bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "ERO9", 4) == 0 && fseek(f, 36, SEEK_SET) == 0 && fread(&hash, sizeof(hash), 1, f) == 1;
+    fclose(f);
+    return ok;
+}
+
 bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned int wantSeed, uint64_t wantKey) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
