@@ -41,6 +41,40 @@ struct Timing {
     }
 };
 
+// (#1924) What the terrain pass is given: the body's LOD-selected chunks and their triangles, all of them and those in
+// the view cone (the GPU cull's frustum, approximated by the cone through the screen corners), with the view cone's
+// share per level. Splits a terrain GPU cost into geometry (triangles) and pixels (same triangles, other resolution).
+void TerrainLoadMetrics(ScenarioCtx& c, const std::string& tag, Vector3 eye, Vector3 at) {
+    const Vector3 fwd = Vector3Normalize(Vector3Subtract(at, eye));
+    const float aspect = (float)GetScreenWidth() / (float)std::max(1, GetScreenHeight());
+    const float halfV = 0.5f * c.world.camera.fovy * DEG2RAD;
+    const float halfCone = atanf(tanf(halfV) * sqrtf(1.0f + aspect * aspect));
+    double chunks = 0, tris = 0, viewChunks = 0, viewTris = 0;
+    double levelTris[16] = {};
+    int maxLevel = 0;
+    for (const Chunk* ch : c.body->drawList) {
+        if (!ch->hasMesh()) continue;
+        const double t = ch->arena.valid() ? ch->arena.iCount / 3.0 : (double)ch->mesh.triangleCount;
+        chunks += 1; tris += t;
+        const float size = ch->key.size();
+        const Vector3 centre = Vector3Add(ch->key.origin(), Vector3Scale({ 1, 1, 1 }, 0.5f * size));
+        const Vector3 d = Vector3Subtract(centre, eye);
+        const float dist = Vector3Length(d), radius = 0.8660254f * size;
+        const bool inView = dist <= radius || acosf(std::clamp(Vector3DotProduct(d, fwd) / dist, -1.0f, 1.0f)) <= halfCone + asinf(std::min(1.0f, radius / dist));
+        if (!inView) continue;
+        viewChunks += 1; viewTris += t;
+        const int l = std::clamp(ch->key.level, 0, 15);
+        levelTris[l] += t; maxLevel = std::max(maxLevel, l);
+    }
+    c.metric(tag + ": terrain chunks drawn", chunks, "");
+    c.metric(tag + ": terrain triangles drawn", tris, "");
+    c.metric(tag + ": terrain chunks in view", viewChunks, "");
+    c.metric(tag + ": terrain triangles in view", viewTris, "");
+    std::string perLevel;
+    for (int l = 0; l <= maxLevel; ++l) perLevel += TextFormat("%sL%d %.0fk", l ? ", " : "", l, levelTris[l] / 1000.0);
+    c.note(tag + ": triangles in view per level: " + perLevel);
+}
+
 // Shared shape: settle (the world idle), then hold a view for `seconds` of sim time, timing every frame.
 void PerfView(ScenarioDef& s, double seconds, float height, float lookAhead) {
     struct V { Timing timing; Vector3 eye{}, at{}, up{}; };
@@ -64,6 +98,8 @@ void PerfView(ScenarioDef& s, double seconds, float height, float lookAhead) {
         c.waitingFor("the timed window");
         if (c.t <= seconds) return false;
         v.timing.report(c);
+        c.metric("gpu:terrain", std::max(0.0, Profiler_ZoneMeanMs("gpu:terrain")), "ms");
+        TerrainLoadMetrics(c, "view", v.eye, v.at);
         return true;
     });
 }
@@ -291,8 +327,9 @@ SCENARIO("perf/horizon-view") {
             double sum = 0.0; for (double v : s) sum += v;
             c.metric(tag + ": frame mean", s.empty() ? 0.0 : sum / s.size(), "ms");
             c.metric(tag + ": frame p95", s.empty() ? 0.0 : s[std::min(s.size() - 1, (size_t)(0.95 * s.size()))], "ms");
-            for (const char* pass : { "gpu:trees", "gpu:shadow", "gpu:near", "gpu:far", "gpu:grass", "Main pass" })
+            for (const char* pass : { "gpu:trees", "gpu:shadow", "gpu:near", "gpu:far", "gpu:grass", "gpu:terrain", "gpu:parts", "gpu:sky", "Main pass" })
                 c.metric(tag + ": " + pass, std::max(0.0, Profiler_ZoneMeanMs(pass)), "ms");
+            TerrainLoadMetrics(c, tag, h.eye, h.at);
             if (c.body->trees) {
                 c.metric(tag + ": tree instances drawn", (double)c.body->trees->instanceCount(), "");
                 c.metric(tag + ": tree tiles loaded", (double)c.body->trees->loadedTiles(), "");
