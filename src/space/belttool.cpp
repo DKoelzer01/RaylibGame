@@ -363,7 +363,11 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
             drag = Drag{};
             planned = ConduitRun{};
             if (run.points.size() < 2) return true;
-            if (gBuildToolNetEdit) { GameUI_Toast("Belts can't be placed on a server yet"); Audio_Play(Sfx::Error, 0.5f); return true; }
+            if (gBeltToolNetEdit && check.ok) { // (#2054) joined: the server checks, charges and lays it for everyone
+                gBeltToolNetEdit(*body, *dp, run, 0);
+                Audio_Play(Sfx::Build, 0.5f, 1.2f);
+                return true;
+            }
             std::string why;
             if (check.ok && BeltTool_Place(*body, *dp, run, true, &why)) {
                 Audio_Play(Sfx::Build, 0.5f, 1.2f);
@@ -383,7 +387,7 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
         return true;
     }
     if (hover.belt && in.hit(Act::Primary)) {
-        if (gBuildToolNetEdit) { GameUI_Toast("Belts can't be taken up on a server yet"); Audio_Play(Sfx::Error, 0.5f); return true; }
+        if (gBeltToolNetEdit) { gBeltToolNetEdit(*body, *hover.plot, ConduitRun{}, hover.belt); Audio_Play(Sfx::Dig, 0.5f, 1.3f); hover.belt = 0; return true; } // (#2054)
         if (BeltTool_Remove(*body, *hover.plot, hover.belt, true)) Audio_Play(Sfx::Dig, 0.5f, 1.3f);
         hover.belt = 0;
         return true;
