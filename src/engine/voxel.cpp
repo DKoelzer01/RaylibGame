@@ -2029,6 +2029,31 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                     out.insert(out.end(), e, e + 24);
                 }
             }
+    // (#1474) Geodes: the gem formations of shape geode (gem_formations.txt) carve a small round hollow, a segment of kind
+    // geode (cavekinds.h) at the formation's centre. Through this list both the CPU density and the GPU's block list get
+    // it, so the two stay bit-exact. RAYLIBGAME_GEODES=0: none (A/B).
+    static const bool geodes = !(getenv("RAYLIBGAME_GEODES") && getenv("RAYLIBGAME_GEODES")[0] == '0');
+    if (!geodes || f.moon) return;
+    constexpr float kGeodeMaxR = 3.0f; // m (the lining's GUESS sizes are 1-2.5)
+    const float pad = 3.0f * kGeodeMaxR + 2.0f + reach + kVeinReach;
+    const int g0[3] = { (int)floorf((lo.x - pad) / kVeinCell), (int)floorf((lo.y - pad) / kVeinCell), (int)floorf((lo.z - pad) / kVeinCell) };
+    const int g1[3] = { (int)floorf((hi.x + pad) / kVeinCell), (int)floorf((hi.y + pad) / kVeinCell), (int)floorf((hi.z + pad) / kVeinCell) };
+    const auto& gems = GemFormations_All();
+    for (int z = g0[2]; z <= g1[2]; ++z)
+        for (int y = g0[1]; y <= g1[1]; ++y)
+            for (int x = g0[0]; x <= g1[0]; ++x) {
+                const VeinDeposit d = f.gemFormationOf(x, y, z);
+                if (!d.exists || d.shape != VeinShape::Geode || d.family < 0 || d.family >= (int)gems.size()) continue;
+                const float r = std::min(d.size, kGeodeMaxR);
+                const float rr = 3.0f * r + 2.0f + reach; // (the segment bound above, for a small bore)
+                const Vector3 up = Vector3Normalize(d.centre);
+                const Vector3 a = Vector3Subtract(d.centre, Vector3Scale(up, 0.25f)), b = Vector3Add(d.centre, Vector3Scale(up, 0.25f)); // (a short axis: never a zero length)
+                const Vector3 slo = Vector3SubtractValue(Vector3Min(a, b), rr), shi = Vector3AddValue(Vector3Max(a, b), rr);
+                if (shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z) continue;
+                const float e[24] = { a.x, a.y, a.z, r, b.x, b.y, b.z, r, up.x, up.y, up.z, 1.0f,
+                                      slo.x, slo.y, slo.z, (float)CaveKind::Geode, shi.x, shi.y, shi.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+                out.insert(out.end(), e, e + 24);
+            }
 }
 
 bool PlanetField::nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector3& outward, int kind) const {
@@ -4138,7 +4163,7 @@ VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
     const Key key{ this, seed, cx, cy, cz };
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     if (cache.size() > 65536) cache.clear();
-    const VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
+    VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
         VeinSite s;
         const float r = Vector3Length(c);
         const Vector3 dir = Vector3Scale(c, 1.0f / std::max(r, 1.0f));
@@ -4149,6 +4174,10 @@ VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
         s.region = UndergroundRegion_Name(Underground_RegionAt(*this, c)); // (#1548) the underground region map
         return s;
     }, gem ? &GemFormations_All() : nullptr, gem ? kGemFormationChance : 0.35f);
+    // A geode's hollow is a cave segment, and caves stop mantleClearance above the mantle (caveDistance): one lower would
+    // be a solid ball of crystal, so it isn't there.
+    if (gem && d.exists && d.shape == VeinShape::Geode && Vector3Length(d.centre) - OreVeins_GeodeLining(d.size) < mantleRadius + kDepth.mantleClearance)
+        d.exists = false;
     cache.emplace(key, d);
     return d;
 }
