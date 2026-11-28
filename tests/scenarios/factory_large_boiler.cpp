@@ -15,6 +15,7 @@
 #include "plots.h"
 #include "rotationplot.h"
 #include "world.h"
+#include "locallights.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -143,6 +144,11 @@ SCENARIO("factory/large-boiler") {
         c.camera(At(ih.x + 0.5f + 5.0f * ox, ih.y + 2.0f, ih.z + 0.5f + 5.0f * oz), At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f), Up());
         if (c.t < 2.0) return false;
         c.check("still burning: the firebox door lit", Factory::Working(c.body->id, plot->id, ctlPart));
+        // (#2285) its glow: a local light within a cell and a half of the hatch's centre
+        const Vector3 door = c.body->toWorld(At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f));
+        bool lit = false;
+        for (const LocalLight& L : c.world.localLights) if (Vector3Distance(L.position, door) < 1.5f * kCellSize + 0.5f) lit = true;
+        c.check("a firebox light at the door", lit);
         return true;
     });
 }

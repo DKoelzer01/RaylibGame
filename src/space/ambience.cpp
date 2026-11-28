@@ -1,6 +1,7 @@
 #include "ambience.h"
 #include "lightlevel.h"
 #include "machinemodels.h"
+#include "multiblockmodels.h"
 #include "weather.h"
 #include "particles.h"
 #include "factory.h"
@@ -211,6 +212,23 @@ void Ambience_Update(Scene& world, float dt) {
     smokeClock = 0.0f;
     for (auto& plot : body->plots->plots) {
         if (Vector3Distance(plot->toBody({ 0, 0, 0 }), local) > 160.0f) continue;
+        { // (#2285) a working formed structure with a firebox door smokes from its roof (the first free cell over it)
+            static std::vector<MbFireDoor> doors;
+            MultiblockModels_FireDoors(body->id, plot->id, doors);
+            for (const MbFireDoor& d : doors) {
+                if (!Factory::Working(body->id, plot->id, d.controller)) continue;
+                const Int3* cell = nullptr;
+                for (const Int3& c : d.smoke) if (plot->partAt(c) < 0) { cell = &c; break; }
+                if (!cell) continue;
+                const Vector3 at = plot->toBody({ (cell->x + 0.5f) * kCellSize, cell->y * kCellSize + 0.06f, (cell->z + 0.5f) * kCellSize });
+                if (Vector3Distance(at, local) > 120.0f) continue;
+                ParticleBurst smoke;
+                smoke.kind = ParticleKind::Smoke; smoke.color = { 150, 148, 145, 255 };
+                smoke.count = std::max(1, (int)(tick * 8.0f)); smoke.size = 0.5f; smoke.life = 4.5f; smoke.speed = 0.9f; smoke.spread = 0.25f;
+                smoke.dir = plot->up;
+                Particles_Emit(*body, at, smoke);
+            }
+        }
         for (size_t i = 0; i < plot->parts.size(); ++i) {
             const Part& part = plot->parts[i];
             if (part.type == PartType::Torch) { // a placed torch's flame (#558: particles, it was two glowing boxes)
@@ -319,6 +337,19 @@ void Ambience_GatherLights(Scene& world) {
                 else { L.range = 6.0f; L.color = { 0.75f, 0.85f, 1.0f }; L.intensity = 1.2f * flicker; }
             }
             world.localLights.push_back(L);
+        }
+        { // (#2285) a working formed structure's firebox door: a fire machine's glow, a little out from the door
+            static std::vector<MbFireDoor> doors;
+            MultiblockModels_FireDoors(body->id, plot->id, doors);
+            for (const MbFireDoor& d : doors) {
+                const Vector3 at = plot->toBody(Vector3Add(d.centre, Vector3Scale(d.out, 0.3f)));
+                if (Vector3Distance(at, cam) > 110.0f || !Factory::Working(body->id, plot->id, d.controller)) continue;
+                const float flicker = settings.fireFlicker ? 0.82f + 0.12f * sinf(t * 11.0f + d.controller) + 0.06f * sinf(t * 27.3f + 2.0f * d.controller) : 0.82f;
+                LocalLight L;
+                L.position = body->toWorld(at);
+                L.range = 6.0f; L.color = { 1.0f, 0.5f, 0.2f }; L.intensity = 1.1f * flicker;
+                world.localLights.push_back(L);
+            }
         }
     }
     // (#972, user 2026-11-19) Room bounce light: sunlit floor patches under a roof (the sun in through a door or a window)

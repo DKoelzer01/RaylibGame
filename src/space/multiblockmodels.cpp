@@ -77,6 +77,26 @@ void Seams(Vector3 lo, Vector3 hi, Color c) {
 
 int MultiblockModels_DrawnCount() { return drawn; }
 
+void MultiblockModels_FireDoors(uint64_t bodyId, uint32_t plotId, std::vector<MbFireDoor>& out) {
+    out.clear();
+    const auto it = cache.find(PlotKey(bodyId, plotId));
+    if (it == cache.end()) return;
+    for (const MbLook& look : it->second.looks) {
+        if (!look.formed || look.fire.empty()) continue;
+        for (size_t k = 1; k < look.lamps.size(); ++k) {
+            const MbLamp& l = look.lamps[k];
+            if (l.kind != look.fire) continue;
+            MbFireDoor d;
+            d.controller = look.controller;
+            d.out = { (float)l.out.x, (float)l.out.y, (float)l.out.z };
+            d.centre = { (l.cell.x + 0.5f + 0.5f * l.out.x) * kCellSize, (l.cell.y + 0.5f + 0.5f * l.out.y) * kCellSize, (l.cell.z + 0.5f + 0.5f * l.out.z) * kCellSize };
+            d.smoke[0] = { l.cell.x, look.hi.y + 1, l.cell.z };
+            d.smoke[1] = { (look.lo.x + look.hi.x) / 2, look.hi.y + 1, (look.lo.z + look.hi.z) / 2 };
+            out.push_back(d);
+        }
+    }
+}
+
 void MultiblockModels_Draw3D(Scene& world) {
     drawn = 0;
     const float t = (float)GameClock();
