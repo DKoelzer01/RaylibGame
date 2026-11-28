@@ -1747,6 +1747,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 } else if (def.power == Power::Battery) sources.push_back({ node, (long long)std::min(m.energy, kBatteryRate * dt) }), srcMachine.push_back(-1);
                 else if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) { sinks.push_back({ node, (long long)JobEu(m) * dt }); sinkMachine.push_back(mi); }
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) { sinks.push_back({ node, (long long)Rotation::kMotorEuPerTick * dt }); sinkMachine.push_back(mi); }
+                else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) { sinks.push_back({ node, std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy) }); sinkMachine.push_back(mi); } // (#2072) a cache's lock on the cables
             }
             std::vector<int64_t> srcFlow;
             std::vector<int64_t> reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow);
@@ -1778,12 +1779,11 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             // (sinks without a cable node stay uncapped: add what they want back)
             for (int mi : net.machines) {
                 const Machine& m = ps.machines[mi];
-                // (sync, #2072) a sealed cache is never a cable sink: its want counts whole, cables or not
-                if (m.type == PartType::RuinCache) { if (m.status == MachineStatus::Working) capped += std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy); continue; }
                 if (!m.powerNodes.empty()) continue;
                 const MachineDef& def = Def(m.type);
                 if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) capped += (long long)JobEu(m) * dt;
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) capped += (long long)Rotation::kMotorEuPerTick * dt;
+                else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) capped += std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy); // (#2072) e.g. on a battery bank
             }
         }
         // Generators burn for the consumers and the batteries' room, in a fixed order (#229: not whatever the load).
@@ -1825,8 +1825,8 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 m.received = (int)(capped <= avail ? cap : cap * avail / std::max(1LL, capped));
                 if (m.received > 0) ps.stats.euUsed[(int)m.type].add(m.received);
             } else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) { // (#2072) its share, into the lock
-                // (sync) its share of capped, as everyone's: a cache is never a cable sink, so its want is added to capped whole
-                const long long need = std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy);
+                const long long want = std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy);
+                const long long need = m.reach >= 0 ? std::min(want, m.reach) : want; // (#1620 C2b) what its cables bring it
                 m.received = (int)(capped <= avail ? need : need * avail / std::max(1LL, capped));
                 m.energy += m.received;
                 if (m.received > 0) ps.stats.euUsed[(int)m.type].add(m.received);
