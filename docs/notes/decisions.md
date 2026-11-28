@@ -311,7 +311,8 @@ Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling n
   - Ruin caches (#2072 comment 7232931559): a cache opens with power, a specific part or a tool (later also a key from an
     enemy or the ruin); each cache names its opener kinds. The 3 s hold is confirmed. Power comes from a real grid,
     not the suit battery: a small cache opens from a deployed battery bank, better and deeper ones need enough power
-    for a line run down into the caves (amounts: GUESS, from UI/UX and Progression). Density is confirmed: one small
+    for a line run down into the caves (amounts: Progression's table in cache_openers.txt, 2000/20000/100000 EU at
+    8/32/128 EU/t, confirmed 2026-11-28). Density is confirmed: one small
     cache in most ruin sets, a vault in larger ones, deep vaults only underground.
   - The flare recipe and light (#2062) and the tunnel lurker's dry-cave regions (#1740) are confirmed.
 - Fluids:
