@@ -2125,7 +2125,45 @@ int main(int argc, char** argv)
             }
             printf("bench: terrain gpu: %d blocks (%d skipped: off the band or too many segments; %d with cave segments), %lld samples, %lld exact, %lld over 1e-4, worst %.3g; per block cpu %.2f ms, gpu %.2f ms (sync, incl. upload + readback) -> %s\n",
                    blocks, skipped, withCaves, samples, bExact, bOver, bWorst, cpuBlockMs / std::max(1, blocks), gpuBlockMs / std::max(1, blocks), bOver == 0 ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 ? 0 : 1;
+            // (#1474) Geodes (gem formations of shape geode, a cave segment of kind geode): blocks centred on the first 12
+            // within 1.5 km of the start: each one hollow at its centre, and the blocks round it at 0.25-1 m strides bit-exact.
+            int geodes = 0, hollow = 0, gBlocks = 0; long long gOver = 0;
+            {
+                const Vector3 hc = Vector3Scale(home, pf->radius + pf->elevation(home));
+                const int c0[3] = { (int)floorf(hc.x / kVeinCell), (int)floorf(hc.y / kVeinCell), (int)floorf(hc.z / kVeinCell) };
+                constexpr int R = 16; // cells: ~1.5 km
+                for (int z = -R; z <= R && geodes < 12; ++z)
+                    for (int y = -R; y <= R && geodes < 12; ++y)
+                        for (int x = -R; x <= R && geodes < 12; ++x) {
+                            const VeinDeposit dep = pf->gemFormationOf(c0[0] + x, c0[1] + y, c0[2] + z);
+                            if (!dep.exists || dep.shape != VeinShape::Geode) continue;
+                            const Vector3 dd = Vector3Normalize(dep.centre);
+                            if (pf->radius + pf->elevation(dd) - Vector3Length(dep.centre) < 6.0f) continue; // (under the ground)
+                            ++geodes;
+                            // Hollow: the CPU density at the exact centre (a block's middle sample sits half a stride off it, and
+                            // deep geodes lie below the surface band, where chunks take the per-sample path and no block exists).
+                            const float dc = pf->baseDensityLod(dep.centre, 0.25f);
+                            hollow += dc < ISO_LEVEL;
+                            if (dc >= ISO_LEVEL)
+                                printf("bench: terrain gpu: geode solid at the centre: r %.2f m, %.1f m deep, density %.3f\n",
+                                       dep.size, pf->radius + pf->elevation(dd) - Vector3Length(dep.centre), dc);
+                            // Bit-exact: the blocks round it that take the block path (inside the surface band).
+                            for (float stride : { 0.25f, 0.5f, 1.0f }) {
+                                const Vector3 o = Vector3AddValue(dep.centre, -0.5f * stride * (E - 1));
+                                const float fp = std::max(stride, 1.0f);
+                                PlanetField::BlockGrid g;
+                                if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                                pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                                if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: geode block dispatch failed -> FAIL\n"); return 1; }
+                                ++gBlocks;
+                                for (size_t k = 0; k < cpuB.size(); ++k) gOver += fabs((double)gpuB[k] - cpuB[k]) > 1e-4;
+                            }
+                        }
+            }
+            const bool gPass = geodes > 0 && hollow == geodes && gBlocks > 0 && gOver == 0;
+            printf("bench: terrain gpu: geodes: %d within 1.5 km, %d hollow at the centre; %d blocks in the surface band, %lld samples over 1e-4 -> %s\n",
+                   geodes, hollow, gBlocks, gOver, gPass ? "PASS" : "FAIL");
+            return over == 0 && bOver == 0 && gPass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {

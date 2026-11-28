@@ -42,6 +42,8 @@ int OreVeins_PickFamily(const std::vector<OreFamily>& fams, const VeinSite& s, f
 // Is p inside the deposit's shape? n1: lumpiness noise in about [-1, 1] at p (the old blob's); n2: the stockwork's vein
 // field at p / size (only read for a stockwork; |n2| small is a vein).
 bool OreVeins_Inside(const VeinDeposit& d, Vector3 p, float n1, float n2);
+// (#1474) A geode's lining reaches this far from its centre: past the hollow's swell (up to 1.3 x its radius) by 0.6 m (GUESS).
+inline float OreVeins_GeodeLining(float radius) { return 1.3f * radius + 0.6f; }
 // The ore kind at p inside the deposit: its family's member by weight, per 2 m block (clumps, not speckle). -1: none.
 int OreVeins_Member(const VeinDeposit& d, Vector3 p);
 uint32_t OreVeins_Hash(int x, int y, int z, uint32_t seed);

@@ -15,5 +15,9 @@ basalt_sapphire    | sapphire 2, quartz 1      | basalt                         
 volcanic_glass     | obsidian 3, peridot 1     | basalt                         | 4 150  | any    | volcanic 4            | 0.20   | seam  | 1 2
 # Kimberlite pipes: diamonds with peridot, deep only, in any rock.
 kimberlite         | diamond 1, peridot 4      | any                            | 150 -  | any    | any                   | 0.05   | pipe  | 2 4
-# Quartz and amethyst vugs (crystal-lined pockets; the hollow geodes are #1474 step 2).
+# Quartz and amethyst vugs (crystal-lined pockets in solid rock).
 quartz_vug         | quartz 3, amethyst 1      | rock limestone sandstone basalt | 8 -   | any    | karst 2, crystal 3    | 0.30   | blob  | 1.5 3
+# Geodes (#1474 step 2): a round hollow of radius 1-2.5 m (a cave segment of kind geode carves it, on the CPU and
+# the GPU alike), lined with crystals. Amethyst in basalt gas cavities and limestone; quartz in the rest.
+amethyst_geode     | amethyst 3, quartz 2      | basalt limestone               | 8 -    | any    | volcanic 2, karst 2, crystal 3 | 0.25 | geode | 1 2.5
+quartz_geode       | quartz 3, amethyst 1      | rock sandstone granite         | 8 -    | any    | crystal 2             | 0.15   | geode | 1 2
