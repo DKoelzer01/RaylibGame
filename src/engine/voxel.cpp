@@ -3969,7 +3969,7 @@ VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
     const Key key{ this, seed, cx, cy, cz };
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     if (cache.size() > 65536) cache.clear();
-    const VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
+    VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
         VeinSite s;
         const float r = Vector3Length(c);
         const Vector3 dir = Vector3Scale(c, 1.0f / std::max(r, 1.0f));
@@ -3980,6 +3980,10 @@ VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
         s.region = UndergroundRegion_Name(Underground_RegionAt(*this, c)); // (#1548) the underground region map
         return s;
     }, gem ? &GemFormations_All() : nullptr, gem ? kGemFormationChance : 0.35f);
+    // A geode's hollow is a cave segment, and caves stop mantleClearance above the mantle (caveDistance): one lower would
+    // be a solid ball of crystal, so it isn't there.
+    if (gem && d.exists && d.shape == VeinShape::Geode && Vector3Length(d.centre) - OreVeins_GeodeLining(d.size) < mantleRadius + kDepth.mantleClearance)
+        d.exists = false;
     cache.emplace(key, d);
     return d;
 }
