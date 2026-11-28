@@ -233,11 +233,13 @@ void Foliage_Upload(FoliageGpu& g, const std::vector<float>& inst) {
     int first = 0;
     for (int v = 0; v < kGrassVariants; ++v) {
         if (!g.count[v]) continue;
-        // One VAO per variant: the shared mesh, and the instance buffer from this variant's first instance.
+        // One VAO per variant: the shared mesh from this variant's first vertex, and the instance buffer from its first
+        // instance. (#2168) The mesh offset lives here because raylib's rlDrawVertexArrayInstanced ignores its offset
+        // (glDrawArraysInstanced from 0): every variant drew the sparse tuft's vertices first.
         g.vao[v] = rlLoadVertexArray();
         rlEnableVertexArray(g.vao[v]);
         rlEnableVertexBuffer(tuftVbo);
-        rlSetVertexAttribute(0, 3, RL_FLOAT, false, 0, 0);
+        rlSetVertexAttribute(0, 3, RL_FLOAT, false, 0, variantFirst[v] * 3 * (int)sizeof(float));
         rlEnableVertexAttribute(0);
         rlEnableVertexBuffer(g.vbo);
         rlSetVertexAttribute(10, 4, RL_FLOAT, false, stride, first * stride);                       // position + scale
@@ -265,7 +267,7 @@ void Foliage_Draw(const FoliageGpu& g, Shader shader, int modelLoc, const Matrix
     for (int v = 0; v < kGrassVariants; ++v) {
         if (!g.vao[v] || !g.count[v]) continue;
         rlEnableVertexArray(g.vao[v]);
-        rlDrawVertexArrayInstanced(variantFirst[v], variantCount[v], g.count[v]);
+        rlDrawVertexArrayInstanced(0, variantCount[v], g.count[v]); // the VAO starts at the variant's mesh (#2168)
     }
     rlDisableVertexArray();
 }
