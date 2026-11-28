@@ -17,8 +17,9 @@
 #include <cmath>
 #include <map>
 
+BeltToolNetEdit gBeltToolNetEdit;
+
 namespace {
-constexpr const char* kBeltMaterial = "basic";
 constexpr int kMaxRunSlots = 32 * 8;   // GUESS: a drag reaches at most 32 cells (16 m) along each axis
 constexpr float kDragReach = 24.0f;    // m: how far the drag's floor plane is followed along the view
 
@@ -192,7 +193,7 @@ int BeltTool_Cost(const ConduitRun& run) {
     return mat ? Conduit_Cost(run, *mat) : 0;
 }
 
-static const char* BeltItem(const ConduitRun& run) {
+const char* BeltTool_Item(const ConduitRun& run) {
     const ConduitMaterial* mat = Conduit_Materials().find(run.material.empty() ? kBeltMaterial : run.material);
     return mat ? mat->item.c_str() : "conveyor";
 }
@@ -209,7 +210,7 @@ bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, st
         return false;
     }
     const int cost = BeltTool_Cost(run);
-    const char* item = BeltItem(run);
+    const char* item = BeltTool_Item(run);
     if (charge && !terrainTool.creative && !inventory.remove(item, cost)) {
         if (why) *why = TextFormat("needs %d %s (have %d)", cost, item, inventory.count(item));
         return false;
@@ -227,7 +228,7 @@ bool BeltTool_Remove(Planetoid& body, Plot& plot, int id, bool refund) {
     const auto it = std::find_if(plot.belts.begin(), plot.belts.end(), [id](const ConduitRun& b) { return b.id == id; });
     if (it == plot.belts.end()) return false;
     const int cost = BeltTool_Cost(*it);
-    const std::string item = BeltItem(*it);
+    const std::string item = BeltTool_Item(*it);
     if (!plot.removeBelt(id)) return false;
     // The items riding it come back through the factory's refunds (a removed run's items go to the plot's refundTo).
     if (refund && !terrainTool.creative) inventory.add(item, cost);
@@ -362,7 +363,11 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
             drag = Drag{};
             planned = ConduitRun{};
             if (run.points.size() < 2) return true;
-            if (gBuildToolNetEdit) { GameUI_Toast("Belts can't be placed on a server yet"); Audio_Play(Sfx::Error, 0.5f); return true; }
+            if (gBeltToolNetEdit && check.ok) { // (#2054) joined: the server checks, charges and lays it for everyone
+                gBeltToolNetEdit(*body, *dp, run, 0);
+                Audio_Play(Sfx::Build, 0.5f, 1.2f);
+                return true;
+            }
             std::string why;
             if (check.ok && BeltTool_Place(*body, *dp, run, true, &why)) {
                 Audio_Play(Sfx::Build, 0.5f, 1.2f);
@@ -382,7 +387,7 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
         return true;
     }
     if (hover.belt && in.hit(Act::Primary)) {
-        if (gBuildToolNetEdit) { GameUI_Toast("Belts can't be taken up on a server yet"); Audio_Play(Sfx::Error, 0.5f); return true; }
+        if (gBeltToolNetEdit) { gBeltToolNetEdit(*body, *hover.plot, ConduitRun{}, hover.belt); Audio_Play(Sfx::Dig, 0.5f, 1.3f); hover.belt = 0; return true; } // (#2054)
         if (BeltTool_Remove(*body, *hover.plot, hover.belt, true)) Audio_Play(Sfx::Dig, 0.5f, 1.3f);
         hover.belt = 0;
         return true;

@@ -190,6 +190,8 @@ namespace {
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
+                } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove) { // (#2054) the server's belt layout
+                    NetClient_ApplyBeltEdit(*plot, e);
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
@@ -714,6 +716,34 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
     q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     q.partIndex = partIndex < 0 ? 0u : (uint32_t)partIndex;
     if (remove && !plot) return 0;
+    SendMsg(c, q);
+    return q.seq;
+}
+
+bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
+    if (e.op == NetPartOp::BeltRemove) return plot.removeBelt((int)e.belt.id);
+    if (e.op != NetPartOp::BeltAdd || e.belt.id == 0) return false;
+    ConduitRun run;
+    run.material = e.belt.material;
+    for (size_t i = 0; i + 2 < e.belt.points.size(); i += 3) run.points.push_back({ e.belt.points[i], e.belt.points[i + 1], e.belt.points[i + 2] });
+    const int id = plot.addBelt(std::move(run));
+    if (id == 0) return false;
+    // The server's id (the same one when both plots hold the same belts: addBelt gives the next free id); kept so a
+    // later BeltRemove finds it either way.
+    if (id != (int)e.belt.id) for (ConduitRun& b : plot.belts) if (b.id == id) b.id = (int)e.belt.id;
+    return true;
+}
+
+uint32_t NetClient_RequestBelt(NetClient& c, const Planetoid& body, const Plot& plot, const ConduitRun& run, int removeId) {
+    if (c.state != NetClient::State::Joined) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.body = body.netId; q.plot = plot.id;
+    if (removeId > 0) { q.op = NetPartOp::BeltRemove; q.belt.id = (uint32_t)removeId; }
+    else {
+        if (run.points.size() < 2 || run.points.size() > kNetBeltPointsMax) return 0;
+        q.op = NetPartOp::BeltAdd; q.belt.material = run.material;
+        for (const CInt3& p : run.points) { q.belt.points.push_back(p.x); q.belt.points.push_back(p.y); q.belt.points.push_back(p.z); }
+    }
     SendMsg(c, q);
     return q.seq;
 }
