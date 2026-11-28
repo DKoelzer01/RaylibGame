@@ -57,6 +57,7 @@ struct ComputeBuffer {
 // were started (0 without the extension: load compiles as before). Compute_PrewarmPending: those not finished yet.
 int Compute_Prewarm(const std::vector<std::string>& paths);
 int Compute_PrewarmPending();
+int Compute_PrewarmStarted(); // (#2240) every background compile started this run (the progress bar's total)
 
 // glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT) and friends.
 void Compute_Barrier();
