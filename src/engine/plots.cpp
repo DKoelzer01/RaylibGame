@@ -1114,6 +1114,22 @@ bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* cont
                     auto it = cells.find({ x, y, z });
                     if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || (parts[it->second.part].type == PartType::Ladder && !solidLadders)) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it; #1731: the player meets its frame)
                     const CellShape& s = it->second.shape;
+                    if (parts[it->second.part].type == PartType::Ladder) {
+                        // (#1731) A ladder's frame as a one-way face: straight out along its facing, and only while the centre
+                        // is in front of the frame's back and over the cell's face (not past its sides or top). A box's
+                        // edges turned W into a slide along the wall off a ladder strip, and its top edge was a ledge.
+                        const Vector3 lo = { (float)x, (float)y, (float)z };
+                        const Vector3 n = Vector3Normalize(s.n[0]);
+                        const float front = (s.d[0] + Vector3DotProduct(s.n[0], lo)) / Vector3Length(s.n[0]);
+                        const float out = Vector3DotProduct(n, p) - front; // the centre in front of the frame's face
+                        const float back = front - 0.15f;                   // the frame's depth (PartCells: 15% of the cell)
+                        const Vector3 c = { std::clamp(p.x, lo.x, lo.x + 1), std::clamp(p.y, lo.y, lo.y + 1), std::clamp(p.z, lo.z, lo.z + 1) };
+                        const Vector3 side = Vector3Subtract(Vector3Subtract(p, c), Vector3Scale(n, Vector3DotProduct(n, Vector3Subtract(p, c))));
+                        if (Vector3DotProduct(n, p) < back || Vector3LengthSqr(side) > 1e-8f || out >= rc) continue;
+                        const float depth = rc - out;
+                        if (depth > deepest) { deepest = depth; bestN = n; }
+                        continue;
+                    }
                     const Vector3 q = ClosestInCell(p, { x, y, z }, s);
                     Vector3 d = Vector3Subtract(p, q);
                     float len = Vector3Length(d);
