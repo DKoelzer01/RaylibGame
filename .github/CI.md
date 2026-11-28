@@ -110,20 +110,21 @@ tier first; its summary line says which and why.
   deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
 - **Until `selfhosted.yml` is on `main`** no cron fires (see "The nightly trigger" below): the timed batch waits for
   that (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
-  (`-f tier=scheduled` skips it when staging hasn't moved).
+  (`-f tier=scheduled` skips it when staging's tip already has a passing run).
 - `vars.INTEGRATION_BRANCH` names the integration branch (default `staging`).
 - **The plan job runs on `ubuntu-latest` (#2144)**, so a run that plans a skip or no scenarios never waits for a GPU
-  runner. Its skip markers are commit statuses (`self-hosted/batch`, `self-hosted/nightly`) on the commit a run started
-  on, the same for every runner (they were files in each runner's `ci-persist`, which disagreed). When the statuses
-  can't be read, the run doesn't skip.
+  runner. **A timed batch skips a commit that already has a passing run (#2219, user 2026-11-28):** the `passed` job
+  posts the commit status `self-hosted/passed` after a batch or full run passes (known failures allowed: 0 NEW in the
+  GPU job's marks; the regression passed or didn't run). A failed, cancelled or unfinished run posts nothing, so the
+  next batch tests that commit again. **The nightly always runs**, so a release candidate is tested on a quiet day too.
+  When the statuses can't be read, the batch doesn't skip.
 - **Superseded runs are cancelled (#2117, user 2026-11-28).** `concurrency` groups runs by the branch they build and
   by class: `full` (the nightly, a push to `develop`, `tier=full`), `timed` (the 4-h batch, `tier=scheduled`) and `run`
   (everything else, e.g. a PR's evidence). In `full` and `run` the newer run cancels the older one, queued or running:
   dispatching a PR branch again for a new head drops the old head's run, and the merge bot reads the new head's run.
   Two dispatches on one branch in the same class also cancel each other, so don't start a second run on a branch
   whose run you still need (e.g. an `extra_scenarios` run beside a PR's evidence run). `timed` runs never cancel:
-  a duplicate queues and its plan step skips a commit already covered (`ci_plan.sh` marks the commit for the next
-  timed batch after the nightly, a manual batch or a full run too). The 4-h cron leaves out 04:30, beside the
+  a duplicate queues and its plan step skips a commit that already has a passing run. The 4-h cron leaves out 04:30, beside the
   05:00 nightly. Hosted PR checks cancel per PR (or per pushed branch) the same way.
 
 ## The regression, split (#1028)
