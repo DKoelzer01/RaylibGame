@@ -13,7 +13,7 @@ fails=0; cases=0
 # repo <dir>: a fresh repo with an owners file (harness/ -> Tools, water/ -> Water) and one owned scenario, committed
 repo() {
     mkdir -p "$1/tests/scenarios" "$1/tools/ci"
-    git -C "$1" init -q; git -C "$1" config user.email t@t; git -C "$1" config user.name t
+    git -C "$1" init -q; git -C "$1" config user.email t@t; git -C "$1" config user.name t; git -C "$1" config core.autocrlf false
     printf '# owners\n^harness/ | Tools\n^water/ | Water\n' > "$1/tools/ci/scenario_owners.txt"
     printf 'SCENARIO("harness/one") {}\n' > "$1/tests/scenarios/harness_one.cpp"
     git -C "$1" add -A; git -C "$1" commit -q -m base
