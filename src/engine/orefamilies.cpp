@@ -214,14 +214,14 @@ TEST(OreFamilies, ValidateNamesEachProblem) {
 }
 
 // The game's file: every family checks out, and every ore in ores.txt with no deposit or pocket share of its own is in
-// at least one family (else nothing would ever place it).
+// at least one family (else nothing would ever place it). The gems are the gem formations' (#1474, the test below).
 TEST(OreFamilies, TheGamesFamiliesAreValidAndPlaceEveryNewOre) {
     const auto& f = OreFamilies_All();
     ASSERT_FALSE(f.empty());
     EXPECT_EQ(OreFamilies_Validate(f), "");
     for (int k = 0; k < Ores_Count(); ++k) {
         const OreDef* o = Ores_Get(k);
-        if (o->deposit > 0.0f || o->pocket > 0.0f) continue;
+        if (o->deposit > 0.0f || o->pocket > 0.0f || GemFormations_IsGemKind(k)) continue;
         bool found = false;
         for (const OreFamily& fam : f) for (const OreFamilyMember& m : fam.members) found = found || m.kind == k;
         EXPECT_TRUE(found) << o->id << ": in no family";
