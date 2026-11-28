@@ -10,3 +10,4 @@
 ^(rocket|space)/              | Space
 ^(ui|input|saves|net|audio|player|survival|quests|adventure|hazards)/ | UI/UX
 ^perf/                        | Tools
+^harness/                     | Tools
