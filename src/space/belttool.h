@@ -46,7 +46,13 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot);
 ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const std::function<bool(CInt3 cell)>& ground);
 std::function<bool(CInt3 cell)> BeltTool_Ground(const Planetoid& body, const Plot& plot);
 int BeltTool_RunAt(const Plot& plot, CInt3 slot);   // the belt whose slots hold `slot` (or the slot above it), 0 none
+constexpr const char* kBeltMaterial = "basic";      // conduits.txt: the belt a run without a material is
 int BeltTool_Cost(const ConduitRun& run);           // conveyor items (conduits.txt's basic belt)
+const char* BeltTool_Item(const ConduitRun& run);   // the item BeltTool_Cost counts
+// (#2054) Joined to a server: the tool asks it to lay `run` (removeId 0) or take up belt `removeId`; the server checks,
+// charges and tells everyone (MsgPlotEdit BeltAdd / BeltRemove). Null when not joined (the tool edits the plot itself).
+using BeltToolNetEdit = std::function<void(Planetoid& body, Plot& plot, const ConduitRun& run, int removeId)>;
+extern BeltToolNetEdit gBeltToolNetEdit;
 // Places it (checked, charged unless creative or !charge; research gates the conveyor part); false and `why` when not.
 bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, std::string* why);
 bool BeltTool_Remove(Planetoid& body, Plot& plot, int id, bool refund);
