@@ -2405,7 +2405,6 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
     const double du = (double)std::max(stride, fp) / radius;
     const long long i0 = (long long)floor(umin / du) - 1, j0 = (long long)floor(vmin / du) - 1;
     const int nu = (int)std::min<long long>(256, (long long)ceil(umax / du) + 2 - i0), nv = (int)std::min<long long>(256, (long long)ceil(vmax / du) + 2 - j0);
-    umin = (float)(i0 * du); vmin = (float)(j0 * du);
     const float su = (float)du, sv = (float)du;
     std::vector<float>& h = g.h;
     std::vector<Column3D>& cols = g.cols;
@@ -2434,7 +2433,11 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
             sh.map.emplace(key, GridNodeCache::Node{ e, col });
         }
     g.n = n; g.t1 = t1; g.t2 = t2;
-    g.umin = umin; g.vmin = vmin; g.su = su; g.sv = sv; g.nu = nu; g.nv = nv;
+    // (#2152) The first node's global index, not its coordinate: a sample's grid position is (u / su) - i0, where u / su
+    // depends on the sample alone and the subtraction is exact, so every block puts a shared sample at the same spot. With
+    // (u - umin) / su, each block's float umin rounded differently and neighbours interpolated their shared samples up to
+    // ~0.1 m apart on cliffs: the overlap clip (world.cpp) then showed sky through the seam.
+    g.i0 = (float)i0; g.j0 = (float)j0; g.su = su; g.sv = sv; g.nu = nu; g.nv = nv;
     return true;
 }
 
@@ -2444,8 +2447,8 @@ bool PlanetField::gridSurface(const BlockGrid& g, Vector3 p, float& elev, Column
     if (g.nu < 2 || g.nv < 2 || d < radius + minElevation - 4.0f || d > radius + maxElevation + 4.0f) return false;
     const float s = Vector3DotProduct(p, g.n);
     if (s <= 0.0f) return false;
-    const float fu = std::clamp((Vector3DotProduct(p, g.t1) / s - g.umin) / g.su, 0.0f, (float)(g.nu - 1) - 1e-3f);
-    const float fv = std::clamp((Vector3DotProduct(p, g.t2) / s - g.vmin) / g.sv, 0.0f, (float)(g.nv - 1) - 1e-3f);
+    const float fu = std::clamp(Vector3DotProduct(p, g.t1) / s / g.su - g.i0, 0.0f, (float)(g.nu - 1) - 1e-3f);
+    const float fv = std::clamp(Vector3DotProduct(p, g.t2) / s / g.sv - g.j0, 0.0f, (float)(g.nv - 1) - 1e-3f);
     const int iu = (int)fu, iv = (int)fv;
     const float au = fu - iu, av = fv - iv;
     const float* r0 = &g.h[(size_t)iv * g.nu + iu];
@@ -2466,7 +2469,7 @@ void PlanetField::sampleBlock(Vector3 o, float stride, int S, float fp, const Bl
     CaveSegScope caveScope(CavesGraph() ? &caveSegs : nullptr);
     const float outer = radius + maxElevation, inner = radius + minElevation;
     const Vector3 n = g.n, t1 = g.t1, t2 = g.t2;
-    const float umin = g.umin, vmin = g.vmin, su = g.su, sv = g.sv;
+    const float i0 = g.i0, j0 = g.j0, su = g.su, sv = g.sv;
     const int nu = g.nu, nv = g.nv;
     const std::vector<float>& h = g.h;
     const std::vector<Column3D>& cols = g.cols;
@@ -2481,8 +2484,8 @@ void PlanetField::sampleBlock(Vector3 o, float stride, int S, float fp, const Bl
                 Column3D col;
                 if (d >= inner - 4.0f) {
                     const float s = Vector3DotProduct(p, n);
-                    const float fu = std::clamp((Vector3DotProduct(p, t1) / s - umin) / su, 0.0f, (float)(nu - 1) - 1e-3f);
-                    const float fv = std::clamp((Vector3DotProduct(p, t2) / s - vmin) / sv, 0.0f, (float)(nv - 1) - 1e-3f);
+                    const float fu = std::clamp(Vector3DotProduct(p, t1) / s / su - i0, 0.0f, (float)(nu - 1) - 1e-3f);
+                    const float fv = std::clamp(Vector3DotProduct(p, t2) / s / sv - j0, 0.0f, (float)(nv - 1) - 1e-3f);
                     const int iu = (int)fu, iv = (int)fv;
                     const float au = fu - iu, av = fv - iv;
                     const float* r0 = &h[(size_t)iv * nu + iu];
@@ -4189,6 +4192,48 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
     constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
+}
+
+// (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's
+// height grid sits on the face's global lattice, and a sample's grid position must not depend on which block asks. With a
+// float grid origin per block they differed (up to ~0.1 on cliffs): neighbouring chunks' meshes disagreed at the seam.
+TEST(Voxel, NeighbouringBlocksAgreeOnTheirSharedFace) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 32000.0f, false);
+    static const int kDirs[6][3] = { { 1, 0, 0 }, { 2, 1, 3 }, { -3, 1, 2 }, { 1, -2, -2 }, { 3, 2, 1 }, { -1, 3, -2 } };
+    constexpr int S = 17; // samples a side (16 cells)
+    std::vector<float> a((size_t)S * S * S), b((size_t)S * S * S);
+    long long compared = 0, differ = 0, faceEdges = 0;
+    for (const auto& dv : kDirs)
+        for (float stride : { 1.0f, 4.0f, 16.0f })
+            for (int axis = 0; axis < 3; ++axis) {
+                const Vector3 dir = Vector3Normalize({ (float)dv[0], (float)dv[1], (float)dv[2] });
+                const Vector3 at = Vector3Scale(dir, f.radius + f.elevation(dir));
+                const float cell = stride * (S - 1);
+                // On the lattice of chunk origins (whole multiples of the block size), the surface inside the first block.
+                const Vector3 oa = { floorf(at.x / cell) * cell, floorf(at.y / cell) * cell, floorf(at.z / cell) * cell };
+                Vector3 ob = oa;
+                (axis == 0 ? ob.x : axis == 1 ? ob.y : ob.z) += cell;
+                f.baseDensityBlock(oa, stride, S, stride, a.data());
+                f.baseDensityBlock(ob, stride, S, stride, b.data());
+                // Both on one cube face's lattice (the pair on a cube edge, -y beside -z, joins two lattices: a known seam
+                // of a few mm, not this test's subject).
+                PlanetField::BlockGrid ga, gb;
+                ASSERT_TRUE(f.prepareBlock(oa, stride, S, stride, ga) && f.prepareBlock(ob, stride, S, stride, gb));
+                if (Vector3DistanceSqr(ga.n, gb.n) > 0.0f) { ++faceEdges; continue; }
+                for (int i = 0; i < S; ++i)
+                    for (int j = 0; j < S; ++j) {
+                        auto at3 = [](int x, int y, int z) { return (size_t)x + (size_t)S * ((size_t)y + (size_t)S * (size_t)z); };
+                        const size_t ia = axis == 0 ? at3(S - 1, i, j) : axis == 1 ? at3(i, S - 1, j) : at3(i, j, S - 1);
+                        const size_t ib = axis == 0 ? at3(0, i, j) : axis == 1 ? at3(i, 0, j) : at3(i, j, 0);
+                        ++compared;
+                        if (memcmp(&a[ia], &b[ib], sizeof(float)) != 0) ++differ;
+                    }
+            }
+    PlanetField::tIgnoreBake = false;
+    EXPECT_LE(faceEdges, 3); // (one direction of the six lies on a cube edge)
+    EXPECT_GT(compared, 10000);
+    EXPECT_EQ(differ, 0) << differ << " of " << compared << " shared-face samples differ between neighbouring blocks";
 }
 
 // (#2153) A cave query round the planet's centre (a player whose body-local place was never set, from a stale save):
