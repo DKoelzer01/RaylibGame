@@ -1,5 +1,5 @@
-// caves/geode-view (#1474): a look inside a geode - the eye at the centre of the nearest geode (a gem formation of shape
-// geode) to the start, lit by a light at the eye (RAYLIBGAME_CAMERA_LIGHT), turned to four sides and up once the terrain
+// caves/geode-view (#1474): a look inside a geode - the eye at the centre of the largest geode (a gem formation of shape
+// geode) within 1.5 km of the start, lit by a light at the eye (RAYLIBGAME_CAMERA_LIGHT), turned to four sides and up once the terrain
 // there is built. Checks that the centre is hollow and that the wall is lined with the formation's gem ore.
 #include "scenario.h"
 #include "oreveins.h"
@@ -32,9 +32,9 @@ SCENARIO("caves/geode-view") {
                     const VeinDeposit d = c.field->gemFormationOf(c0[0] + x, c0[1] + y, c0[2] + z);
                     if (!d.exists || d.shape != VeinShape::Geode) continue;
                     const float depth = c.field->radius + c.field->elevation(Vector3Normalize(d.centre)) - Vector3Length(d.centre);
-                    const float dist = Vector3Distance(d.centre, hc);
-                    if (depth < 6.0f || dist >= best) continue;
-                    best = dist; S.found = true; S.at = d.centre; S.r = d.size;
+                    // the largest (room for the eye: a 1 m one puts every wall inside the 0.5 m clip flag, #1442)
+                    if (depth < 6.0f || d.size <= S.r) continue;
+                    best = Vector3Distance(d.centre, hc); S.found = true; S.at = d.centre; S.r = d.size;
                 }
         if (!c.check("a geode within 1.5 km of the start", S.found)) { c.fail("no geode"); return true; }
         S.up = Vector3Normalize(S.at);
@@ -77,8 +77,7 @@ SCENARIO("caves/geode-view") {
             if (k == 0 && c.t < 0.05) c.cue();
             const float a = 1.5707963f * k;
             const Vector3 dir = k == 4 ? S.up : Vector3Add(Vector3Scale(S.e1, cosf(a)), Vector3Scale(S.e2, sinf(a)));
-            const Vector3 eye = Vector3Subtract(S.at, Vector3Scale(dir, 0.3f * S.r)); // back a little: more of the far wall
-            c.camera(eye, Vector3Add(eye, Vector3Scale(dir, 5.0f)), k == 4 ? S.e1 : S.up);
+            c.camera(S.at, Vector3Add(S.at, Vector3Scale(dir, 5.0f)), k == 4 ? S.e1 : S.up);
             if (c.t > 1.5) c.grab("look" + std::to_string(k));
             return c.t > 2.0;
         });
