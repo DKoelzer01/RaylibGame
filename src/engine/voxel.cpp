@@ -1334,7 +1334,11 @@ constexpr float kCavernShare = 0.006f;  // (#1465) the share of deep (100 m+) ma
 constexpr float kSheetShare = 0.03f;    // (#1465) the share of main-passage vertices 30-120 m down (in layered rock) with a sheet cave (GUESS)
 struct CaveSeg { Vector3 a, b, up; float ra, rb, flat; int kind = 0; }; // kind: 0 passage, 1 mouth (rougher, rubble floor), 2 rubble apron (solid)
 struct CaveMouth { Vector3 at, out; int kind = 0; float radius = 0.0f, depth = 0.0f; }; // radius, depth: shafts (kind 1, #1067) // (#615 step 3) an entrance: its axis point at the face, outward; kind 0 hillside, 1 karst sink (#1052: at the doline floor, out = up), 2 resurgence; 3 a chamber's centre (#1058: not an entrance)
-struct CaveCellData { std::vector<CaveSeg> segs; std::vector<CaveMouth> mouths; };
+// (#1474) A crystal cave: a chamber in the crystal region (underground.h). a, b: the chamber segment's ends; r, flat: its
+// radius and height ratio; up: the local vertical. spikes: its giant crystals (also solid segments in segs), a, b, radius.
+struct CrystalSpike { Vector3 a, b; float r; };
+struct CrystalCave { Vector3 a, b, up; float r = 0.0f, flat = 1.0f; std::vector<CrystalSpike> spikes; };
+struct CaveCellData { std::vector<CaveSeg> segs; std::vector<CaveMouth> mouths; std::vector<CrystalCave> crystals; };
 // (#1055) A cell depends on more than (seed, cell): on the field's land (its gen params: caveEpoch, renewed by setGenParams /
 // setSandbox and unique per field) and on whether the erosion bake was visible when it was built. Both are in the key
 // (equality only: the hash and so the cell's random numbers stay (seed, cell)), so a read before the bake is attached, or
@@ -1394,8 +1398,9 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         auto add = [&](Vector3 a, Vector3 b, float ra, float rb, float fl, int kind) {
             CaveSeg sg; sg.a = a; sg.b = b; sg.ra = ra; sg.rb = rb; sg.flat = fl; sg.up = up; sg.kind = kind; segs->push_back(sg);
         };
-        add(Vector3Subtract(c, Vector3Scale(hd, 0.2f * r)), Vector3Add(c, Vector3Scale(hd, 0.2f * r)), r, r, flat, 3);
-        data->mouths.push_back({ c, up, 3 });                            // (for tests: --test-caves RAYLIBGAME_CAVES_CHAMBER=1)
+        const Vector3 chA = Vector3Subtract(c, Vector3Scale(hd, 0.2f * r)), chB = Vector3Add(c, Vector3Scale(hd, 0.2f * r));
+        add(chA, chB, r, r, flat, 3);
+        data->mouths.push_back({ c, up, 3 });                          // (for tests: --test-caves RAYLIBGAME_CAVES_CHAMBER=1)
         const float floorH = -0.4f * r * flat;
         auto onFloor = [&](float dist, float ang, float h) {
             return Vector3Add(c, Vector3Add(Vector3Add(Vector3Scale(hd, dist * det::Cosf(ang)), Vector3Scale(sd, dist * det::Sinf(ang))), Vector3Scale(up, h)));
@@ -1412,6 +1417,36 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const float ang = 2.0f * PI * Ug(g), dist = 0.6f * r * sqrtf(Ug(g)), cr = 1.5f + 2.5f * Ug(g);
             if (solidsTest) add(onFloor(dist, ang, floorH - 1.0f), onFloor(dist, ang, 1.4f * r * flat), cr, cr, 1.0f, 2);
         }
+        // (#1474) A crystal cave: a chamber in the crystal region gets 8-16 giant crystals (solid segments, so the CPU and
+        // the GPU carve them alike) growing from the walls, roof and floor toward the middle, each set 1 m into the rock so
+        // nothing floats; the walls are lined with quartz and amethyst (oreKind). Its own numbers (a hash of the centre),
+        // so the cell's walk and every other cave come out as before. RAYLIBGAME_CRYSTAL_CAVES=0: none (A/B).
+        static const bool crystalsOn = !(getenv("RAYLIBGAME_CRYSTAL_CAVES") && getenv("RAYLIBGAME_CRYSTAL_CAVES")[0] == '0');
+        if (!crystalsOn || Underground_RegionAt(f, c) != UndergroundRegion::Crystal) return;
+        CrystalCave cc; cc.a = chA; cc.b = chB; cc.up = up; cc.r = r; cc.flat = flat;
+        std::mt19937 gc(OreVeins_Hash((int)floorf(c.x), (int)floorf(c.y), (int)floorf(c.z), 0xc7157a1u));
+        std::uniform_real_distribution<float> Uc(0.0f, 1.0f);
+        const int spikes = 8 + (int)(9.0f * Uc(gc));
+        for (int i = 0; i < spikes; ++i) {
+            const float ang = 2.0f * PI * Uc(gc), el = asinf(2.0f * Uc(gc) - 1.0f); // a direction from the centre, uniform
+            const float len = 4.0f + 8.0f * Uc(gc) * Uc(gc), sr = 0.4f + 0.8f * Uc(gc);        // m (GUESS)
+            const float tx = Uc(gc) - 0.5f, ty = Uc(gc) - 0.5f;                                 // the tilt off the inward axis
+            const Vector3 horiz = Vector3Add(Vector3Scale(hd, cosf(ang)), Vector3Scale(sd, sinf(ang)));
+            Vector3 base, axis;
+            const float h = sinf(el) * r * flat;
+            if (h < floorH) { // on the floor: standing up, leaning a little
+                base = onFloor(r * 0.85f * sqrtf(Uc(gc)), ang, floorH - 1.0f);
+                axis = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(hd, 0.8f * tx), Vector3Scale(sd, 0.8f * ty))));
+            } else {          // on the wall or roof (1 m into the rock): toward the middle
+                base = Vector3Add(c, Vector3Add(Vector3Scale(horiz, cosf(el) * (r + 1.0f)), Vector3Scale(up, h + (h > 0.0f ? 1.0f : 0.0f))));
+                axis = Vector3Normalize(Vector3Add(Vector3Normalize(Vector3Subtract(c, base)), Vector3Add(Vector3Scale(hd, 0.6f * tx), Vector3Scale(sd, 0.6f * ty))));
+            }
+            const float reachIn = 0.6f * Vector3Distance(base, c); // never across the room
+            const Vector3 tip = Vector3Add(base, Vector3Scale(axis, std::min(len + 1.0f, reachIn)));
+            add(base, tip, sr, 0.2f * sr, 1.0f, 2); // tapering to a point (round capsules read as blobs)
+            cc.spikes.push_back({ base, tip, sr });
+        }
+        data->crystals.push_back(std::move(cc));
     };
     // (#1465 cave variety) A large cavern at a rare deep main-passage vertex: the chamber's shape scaled up (half-width
     // 50-150 m, mostly the smaller; height x0.3-0.4), kind 4 (cavekinds.h: the chamber's rules, so the same walls and the
@@ -1985,6 +2020,55 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
 // is out of reach of every sample anyway, so the density is unchanged (--cave-stats R D hashes match with
 // RAYLIBGAME_CAVE_RADIAL_CULL=0, the A/B).
 static const bool gCaveRadialCull = !(getenv("RAYLIBGAME_CAVE_RADIAL_CULL") && getenv("RAYLIBGAME_CAVE_RADIAL_CULL")[0] == '0');
+// (#1474) The crystal caves of the cells within reach of p's cell (by its sea-level projection, as GatherCaveSegs), kept
+// per thread for the last cell asked (oreKind runs per mesh vertex: a chunk's vertices share a cell). Few: chambers are 2%
+// of deep vertices and the crystal region about 12% of the deep rock.
+static const std::vector<CrystalCave>& CrystalCavesNear(const PlanetField& f, unsigned seed, Vector3 p) {
+    struct Cache { std::vector<CrystalCave> list; int x = 0, y = 0, z = 0; unsigned seed = 0, epoch = 0; bool baked = false, ok = false; const void* f = nullptr; };
+    thread_local Cache* cache = nullptr; if (!cache) cache = new Cache(); // (never destroyed: MinGW, #485)
+    const float d = Vector3Length(p);
+    const Vector3 s = Vector3Scale(p, f.radius / std::max(d, 1.0f));
+    const int cx = (int)floorf(s.x / kCaveCell), cy = (int)floorf(s.y / kCaveCell), cz = (int)floorf(s.z / kCaveCell);
+    Cache& k = *cache;
+    if (!k.ok || k.x != cx || k.y != cy || k.z != cz || k.seed != seed || k.f != &f || k.epoch != f.caveEpoch || k.baked != f.caveBaked()) {
+        k.list.clear();
+        for (int z = cz - kCaveCellReach; z <= cz + kCaveCellReach; ++z)
+            for (int y = cy - kCaveCellReach; y <= cy + kCaveCellReach; ++y)
+                for (int x = cx - kCaveCellReach; x <= cx + kCaveCellReach; ++x)
+                    for (const CrystalCave& cv : CaveCell(f, seed, x, y, z)->crystals) k.list.push_back(cv);
+        k.ok = true; k.x = cx; k.y = cy; k.z = cz; k.seed = seed; k.f = &f; k.epoch = f.caveEpoch; k.baked = f.caveBaked();
+    }
+    return k.list;
+}
+
+// (#1474) The gem a crystal cave puts at p: its giant crystals are quartz (one in four amethyst), and its walls and floor
+// are lined with quartz and amethyst from just inside the carved wall (what the cave carved is air anyway) to ~2.5 m behind
+// it: amethyst where `patch` (a smooth noise in about [-1, 1], ~5 m patches) is over 0.25 (~30%, GUESS; 2 m hash blocks
+// read as a checkerboard). -1: none.
+static int CrystalCaveGemAt(const std::vector<CrystalCave>& caves, Vector3 p, float patch, int quartz, int amethyst) {
+    for (const CrystalCave& cv : caves) {
+        const Vector3 ab = Vector3Subtract(cv.b, cv.a);
+        const float t = std::clamp(Vector3DotProduct(Vector3Subtract(p, cv.a), ab) / std::max(Vector3DotProduct(ab, ab), 1e-6f), 0.0f, 1.0f);
+        const Vector3 q = Vector3Subtract(p, Vector3Add(cv.a, Vector3Scale(ab, t)));
+        if (Vector3Length(q) > 1.4f * cv.r + 4.0f) continue;
+        for (size_t i = 0; i < cv.spikes.size(); ++i) {
+            const CrystalSpike& sp = cv.spikes[i];
+            const Vector3 sab = Vector3Subtract(sp.b, sp.a);
+            const float st = std::clamp(Vector3DotProduct(Vector3Subtract(p, sp.a), sab) / std::max(Vector3DotProduct(sab, sab), 1e-6f), 0.0f, 1.0f);
+            const float rAt = sp.r * (1.0f - 0.8f * st); // (tapered as the solid)
+            if (Vector3Distance(p, Vector3Add(sp.a, Vector3Scale(sab, st))) < 1.4f * rAt + 0.3f) return i % 4 == 3 ? amethyst : quartz; // (1.4: the solid's rubble swell)
+        }
+        const float v = Vector3DotProduct(q, cv.up);
+        const Vector3 h = Vector3Subtract(q, Vector3Scale(cv.up, v));
+        const float e = sqrtf(Vector3DotProduct(h, h) + (v / cv.flat) * (v / cv.flat)) / cv.r; // 1 at the bore's wall
+        const bool wall = e > 0.75f && e < 1.0f + 2.5f / cv.r;
+        const bool floor = e < 1.3f && v < -0.4f * cv.r * cv.flat + 0.3f && v > -0.4f * cv.r * cv.flat - 2.5f;
+        if (!wall && !floor) continue;
+        return patch > 0.25f ? amethyst : quartz;
+    }
+    return -1;
+}
+
 static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vector3 hi, float reach, std::vector<float>& out) {
     out.clear();
     int clo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, chi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
@@ -4204,6 +4288,20 @@ int PlanetField::oreKind(Vector3 p, float depth) const {
     };
     if (const int k = in(depositOf(cx, cy, cz)); k >= 0) return k;
     if (const int k = in(gemFormationOf(cx, cy, cz)); k >= 0) return k; // (#1474) a gem formation where no ore is
+    // (#1474) A crystal cave's lining and giant crystals (only as deep as chambers: their walls reach at most ~30 m above
+    // the centre; the crystal region's own depth is its region cell's, not the point's, so it can't gate this).
+    if (depth > kDepth.chamberMin - 40.0f && CavesGraph()) {
+        const std::vector<CrystalCave>& caves = CrystalCavesNear(*this, fieldSeed, p);
+        if (!caves.empty()) {
+            int quartz = -1, amethyst = -1; // (looked up here, not cached: ores.txt may load after a first call)
+            for (int i = 0; i < Ores_Count(); ++i) {
+                if (Ores_Get(i)->item == "quartz") quartz = i;
+                if (Ores_Get(i)->item == "amethyst") amethyst = i;
+            }
+            if (quartz >= 0 && amethyst >= 0)
+                if (const int k = CrystalCaveGemAt(caves, p, veins.fractal(2, p.x * 6.0f + 211.0f, p.y * 6.0f, p.z * 6.0f), quartz, amethyst); k >= 0) return k;
+        }
+    }
     // Scattered pockets of the common ores and coal, more of them near the surface.
     const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
     const float threshold = 0.72f + kDepth.pocketFadeThreshold * std::clamp((depth - kDepth.pocketFadeStart) / kDepth.pocketFadeSpan, 0.0f, 1.0f) - 0.08f * (gen.resources - 1.0f); // #504: richer, more pockets
