@@ -304,8 +304,8 @@ void DrawStructureGhosts(Scene& world) {
         const int ctl = GhostController(g, body, plot);
         if (ctl < 0 || body != player.nearest) continue;
         const MbDef* def = nullptr;
-        const MbResult r = Multiblock_CheckController(*plot, ctl, &def);
-        if (!def || r.nextLayer < 0) continue; // formed, or only hatch counts short: nothing to draw
+        const MbResult r = Multiblock_CheckController(*plot, ctl, &def, true);
+        if (!def || (r.nextLayer < 0 && r.grow.empty())) continue; // every cell right, and no optional segment to add
         const MbPlan plan = Multiblock_Plan(*def, Multiblock_All(), r);
         rlDrawRenderBatchActive();
         rlPushMatrix();
@@ -332,6 +332,22 @@ void DrawStructureGhosts(Scene& world) {
                 for (size_t k = 0; k < poly.size(); ++k) DrawLine3D(toPlot(poly[k]), toPlot(poly[(k + 1) % poly.size()]), edge);
                 if (bad && poly.size() == 4) { DrawLine3D(toPlot(poly[0]), toPlot(poly[2]), edge); DrawLine3D(toPlot(poly[1]), toPlot(poly[3]), edge); } // (#1432) not by colour alone
             }
+        }
+        // (#2224) The next optional segment, once every cell is right: edges only, faint, in the part's colour (a cell to clear
+        // or rebuild where the top is now reads the same: the whole outline is "the structure one repeat taller").
+        for (const MbCellResult& c : r.grow) {
+            const MbLegend* l = def->key(c.key);
+            if (!l || l->role == MbRole::Air) continue; // air to clear: the parts around it outline the shape
+            const ItemDef* item = (l->role == MbRole::Casing || l->role == MbRole::Part) ? itemDB.find(l->id) : nullptr;
+            const Color edge = Fade(item ? item->color : Ui().good, 0.35f);
+            const float scale = 1.0f - 0.16f / kCellSize; // 8 cm in each side: inside a part still standing there
+            const Vector3 lo = { (float)c.world.x, (float)c.world.y, (float)c.world.z };
+            auto toPlot = [&](Vector3 v) {
+                const Vector3 s = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), scale), { 0.5f, 0.5f, 0.5f });
+                return Vector3Scale(Vector3Add(lo, s), kCellSize);
+            };
+            for (const auto& poly : faces)
+                for (size_t k = 0; k < poly.size(); ++k) DrawLine3D(toPlot(poly[k]), toPlot(poly[(k + 1) % poly.size()]), edge);
         }
         rlDrawRenderBatchActive();
         rlEnableDepthMask();
@@ -1230,8 +1246,12 @@ void Machine_DrawHUD() {
         const bool on = cp && std::binary_search(cp->formed.begin(), cp->formed.end(), machineAim.part);
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         if (on || !cd) {
-            DrawRectangle(x - 8, y - 6, 400, 52, Fade(BLACK, 0.55f));
-            DrawText(TextFormat("%s controller: %s", cd ? cd->name.c_str() : "multiblock", on ? "formed" : "not formed"), x, y, 20, SKYBLUE);
+            DrawRectangle(x - 8, y - 6, 480, 52, Fade(BLACK, 0.55f));
+            // (#2224) A stretchable one says how far it is stretched: "3 of 6 layers".
+            std::string layers;
+            if (on && cd && cd->stretchLayer >= 0)
+                layers = TextFormat(", %d of %d layers", Multiblock_CheckController(*cp, machineAim.part).stretch, cd->stretchMax);
+            DrawText(TextFormat("%s controller: %s%s", cd ? cd->name.c_str() : "multiblock", on ? "formed" : "not formed", layers.c_str()), x, y, 20, SKYBLUE);
             DrawText(on ? "break a part of the structure to unform it" : "wrench + RMB to form the structure", x, y + 24, 16, RAYWHITE);
             return;
         }

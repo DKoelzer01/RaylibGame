@@ -2,7 +2,8 @@
 // parts list (15 bronze casings, 8 glass, a fluid in and a fluid out hatch). The parts go in where the ghost says, a layer at
 // a time with the camera on them (the ghost shrinks as they land), the two hatch spots left empty; then I on the controller
 // ("Craft missing") crafts the two hatches through the planner: the first from a casing carried, the second from a casing
-// it crafts first (each plan sees what the one before leaves). The hatches placed, the tank validates; E hides the ghost.
+// it crafts first (each plan sees what the one before leaves). The hatches placed, the tank validates and the ghost turns
+// into the faint outline of the next optional glass layer (#2224); E hides the ghost.
 #include "scenario.h"
 #include "buildtool.h"
 #include "gameui.h"
@@ -148,10 +149,10 @@ SCENARIO("build/multiblock-ghost") {
         c.eq("plates left", inventory.count("bronze_plate"), 0);
         return true;
     });
-    s.step("the hatches placed, the tank validates; E hides the ghost", 10.0, [](ScenarioCtx& c) {
+    s.step("the hatches placed, the tank validates, the next layer outlined; E hides the ghost", 10.0, [](ScenarioCtx& c) {
         static bool done = false;
         if (c.t < 0.05) done = false;
-        c.camera(At(base.x + 4.5f, base.y + 4.0f, base.z + 7.0f), At(base.x + 1.5f, base.y + 1.2f, base.z + 1.5f), Up());
+        c.camera(At(base.x + 4.5f, base.y + 4.5f, base.z + 7.0f), At(base.x + 1.5f, base.y + 1.8f, base.z + 1.5f), Up()); // (a cell higher: the outlined top)
         if (c.t < 0.2) return false; // (past the reset frames above: once)
         if (!done) {
             done = true;
@@ -168,8 +169,13 @@ SCENARIO("build/multiblock-ghost") {
             c.note(r.problem.empty() ? "validates" : r.problem.c_str());
             c.check("the tank validates", r.formed);
             c.check("nothing left on the parts list", PlanNow().need.empty());
+            // (#2224) 1 of 6 glass layers: the ghost now outlines one more (glass where the top is, the top a cell higher).
+            const MbResult g = Multiblock_CheckController(*plot, ctlPart, nullptr, true);
+            c.eq("glass layers", g.stretch, 1);
+            c.eq("cells in the next segment's outline", (int)g.grow.size(), 18);
+            c.check("the ghost is still shown", BuildTool_GhostShown(c.body->id, plot->id, ctl));
         }
-        if (c.t < 1.5) return false; // (the finished tank, no ghost left, in view)
+        if (c.t < 2.5) return false; // (the finished tank and the faint outline of a taller one, in view)
         LookAtController(c);
         PressOnController(c, Act::Use);
         c.check("E again hides the ghost", !BuildTool_GhostShown(c.body->id, plot->id, ctl));

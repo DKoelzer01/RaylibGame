@@ -78,12 +78,16 @@ struct MbResult {
     int nextLayer = -1;                // the lowest layer index (in the stretched structure) with a cell not Ok; -1 none
     std::map<std::string, int> hatchCount;
     std::string problem;               // the first problem in words ("layer 2: 3 cells missing", "needs at least 1 fluid_in hatch"), "" when formed
+    // (#2224) With `withGrow`, once every cell is right (nextLayer < 0) and the stretch layer has min..max-1 repeats: the
+    // cells of the structure with one more repeat that are not right yet (the new repeat where the top is now, the layers
+    // above it one higher), for the ghost's faint outline of the next optional segment. Empty otherwise.
+    std::vector<MbCellResult> grow;
 };
 
 // lookup(world cell) -> the part id there, "" = empty. controllerAt = the controller's world cell; facing = the
 // controller's front as a horizontal unit vector (fx,fz) in {(0,1),(1,0),(0,-1),(-1,0)}.
 MbResult Multiblock_Validate(const MbDef& def, const MbCatalog& cat, const std::function<std::string(MbInt3)>& lookup,
-                             MbInt3 controllerAt, int fx, int fz);
+                             MbInt3 controllerAt, int fx, int fz, bool withGrow = false);
 // (#1429 PR 5) What to build where, for the ghost and the controller's parts list. A hatch spot gets a hatch while the
 // structure is short of that kind's minimum (the catalog's first hatch of the kind), else its fallback casing; a shortfall
 // left when every hatch spot is already filled (with casings) is still counted in `need`, as hatches to swap in.
@@ -99,7 +103,7 @@ MbPlan Multiblock_Plan(const MbDef& def, const MbCatalog& cat, const MbResult& r
 // `def` (if not null) gets the definition used, nullptr when the part is not a controller with a definition.
 class Plot;
 struct Part;
-MbResult Multiblock_CheckController(const Plot& plot, int partIndex, const MbDef** def = nullptr);
+MbResult Multiblock_CheckController(const Plot& plot, int partIndex, const MbDef** def = nullptr, bool withGrow = false);
 const MbDef* Multiblock_DefForController(const Part& controller); // nullptr when the part is not a controller with a definition
 // Mark / unmark a controller as formed (keeps Plot::formed sorted and unique); true when the list changed.
 bool Multiblock_SetFormed(Plot& plot, int partIndex, bool formed);

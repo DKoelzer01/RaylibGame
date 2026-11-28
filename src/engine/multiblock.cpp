@@ -295,7 +295,7 @@ MbInt3 Multiblock_ToWorld(const MbDef& def, MbInt3 defCell, MbInt3 controllerAt,
 }
 
 MbResult Multiblock_Validate(const MbDef& def, const MbCatalog& cat, const std::function<std::string(MbInt3)>& lookup,
-                             MbInt3 controllerAt, int fx, int fz) {
+                             MbInt3 controllerAt, int fx, int fz, bool withGrow) {
     MbResult r;
     const MbLegend* ctl = def.key(def.layers.empty() ? 0 : def.layers[def.controller.y][def.controller.z][def.controller.x]);
     const bool controllerOk = ctl && lookup(controllerAt) == ctl->id;
@@ -432,6 +432,19 @@ MbResult Multiblock_Validate(const MbDef& def, const MbCatalog& cat, const std::
         }
     }
     r.formed = r.problem.empty();
+
+    // (#2224) The structure with one more repeat, the whole of it: with the controller above the stretch layer the layers
+    // below move down instead of the top moving up, so nothing is assumed to stay put. Its cells not right are the outline.
+    if (withGrow && sl >= 0 && r.nextLayer < 0 && stretch >= def.stretchMin && stretch < def.stretchMax) {
+        std::vector<MbCellResult> ext;
+        sinkCounts.clear();
+        for (int y = 0; y < layerCount; ++y) {
+            if (y < sl) evalLayer(y, stretch, 0, y, ext, sinkCounts);
+            else if (y == sl) for (int k = 0; k <= stretch; ++k) evalLayer(sl, stretch, k, sl + k, ext, sinkCounts);
+            else evalLayer(y, stretch, 0, y + stretch, ext, sinkCounts);
+        }
+        for (const MbCellResult& c : ext) if (c.status != MbCell::Ok) r.grow.push_back(c);
+    }
     return r;
 }
 
@@ -497,7 +510,7 @@ const MbDef* Multiblock_DefForController(const Part& controller) {
     return nullptr;
 }
 
-MbResult Multiblock_CheckController(const Plot& plot, int partIndex, const MbDef** defOut) {
+MbResult Multiblock_CheckController(const Plot& plot, int partIndex, const MbDef** defOut, bool withGrow) {
     MbResult r;
     if (defOut) *defOut = nullptr;
     if (partIndex < 0 || partIndex >= (int)plot.parts.size()) { r.problem = "no controller"; return r; }
@@ -517,7 +530,7 @@ MbResult Multiblock_CheckController(const Plot& plot, int partIndex, const MbDef
         const int i = plot.partAt({ c.x, c.y, c.z });
         return i < 0 || i >= (int)plot.parts.size() || plot.parts[i].type == PartType::Count ? std::string() : std::string(PartItem(plot.parts[i]));
     };
-    return Multiblock_Validate(*def, Multiblock_All(), lookup, { at.x, at.y, at.z }, fx, fz);
+    return Multiblock_Validate(*def, Multiblock_All(), lookup, { at.x, at.y, at.z }, fx, fz, withGrow);
 }
 
 bool Multiblock_SetFormed(Plot& plot, int partIndex, bool formed) {
@@ -820,6 +833,44 @@ TEST(Multiblock, PlanCountsTheParts) {
     World whole;
     Stamp(whole, d, at, 0, 1);
     EXPECT_TRUE(Multiblock_Plan(d, cat, Multiblock_Validate(d, cat, Look(whole), at, 0, 1)).need.empty());
+}
+
+// (#2224) The next optional segment: a formed tank with 1 of 6 glass layers outlines one more: glass where its top is now
+// (8 casings there are wrong, its hatch blocks the air in the middle) and the top one cell higher (9 missing). None at the
+// maximum, none below the minimum, none unless asked for.
+TEST(Multiblock, GrowOutlinesTheNextSegment) {
+    const MbCatalog cat = Multiblock_Parse(Tank(), nullptr);
+    const MbDef& d = *cat.find("large_tank");
+    const MbInt3 at{ 10, 5, 10 };
+    World w;
+    Stamp(w, d, at, 0, 1);
+    EXPECT_TRUE(Multiblock_Validate(d, cat, Look(w), at, 0, 1).grow.empty()); // not asked for: the factory's checks
+    const MbResult r = Multiblock_Validate(d, cat, Look(w), at, 0, 1, true);
+    ASSERT_TRUE(r.formed) << r.problem;
+    EXPECT_EQ(r.stretch, 1);
+    std::map<MbCell, int> by;
+    for (const MbCellResult& c : r.grow) ++by[c.status];
+    EXPECT_EQ(by[MbCell::Wrong], 8);
+    EXPECT_EQ(by[MbCell::Blocked], 1);
+    EXPECT_EQ(by[MbCell::Missing], 9);
+    EXPECT_EQ(r.grow.size(), 18u);
+    const MbInt3 newTop = Cell(d, { 1, 2, 1 }, at, 0, 1, 1); // the top's hatch spot, raised by the extra repeat
+    EXPECT_TRUE(std::any_of(r.grow.begin(), r.grow.end(), [&](const MbCellResult& c) { return c.world == newTop && c.status == MbCell::Missing; }));
+
+    World full;
+    Stamp(full, d, at, 0, 1, 6);
+    const MbResult rf = Multiblock_Validate(d, cat, Look(full), at, 0, 1, true);
+    EXPECT_TRUE(rf.formed) << rf.problem;
+    EXPECT_EQ(rf.stretch, 6);
+    EXPECT_TRUE(rf.grow.empty());
+
+    const MbCatalog cat3 = Multiblock_Parse(Tank("3"), nullptr);
+    const MbDef& d3 = *cat3.find("large_tank");
+    World low;
+    Stamp(low, d3, at, 0, 1, 2);
+    const MbResult rl = Multiblock_Validate(d3, cat3, Look(low), at, 0, 1, true);
+    EXPECT_FALSE(rl.formed);
+    EXPECT_TRUE(rl.grow.empty()); // below the minimum the ghost shows the minimum only
 }
 
 TEST(Multiblock, MissingWrongBlocked) {

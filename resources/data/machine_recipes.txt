@@ -25,6 +25,12 @@ furnace         | iron_ingot 1     | iron_dust 1               | 100 | 8
 furnace         | copper_ingot 1   | copper_dust 1             | 100 | 8
 furnace         | glass 1          | sand 4                    | 160 | 8
 macerator       | sand 2           | stone 1                   | 100 | 4
+# (#2211) Gems as a rare byproduct of crushing their host stone (the user, 2026-11-28: formations, #1474, are the main
+# source; mining stone drops none). Carried exactly per machine: 0.25% = one gem every 400 stones. GUESS rates.
+macerator       | sand 2, amethyst 0.25%, quartz 0.5% | granite 1   | 100 | 4
+macerator       | sand 2, ruby 0.25%                  | marble 1    | 100 | 4
+macerator       | sand 2, sapphire 0.25%              | basalt 1    | 100 | 4
+macerator       | sand 2, emerald 0.25%               | limestone 1 | 100 | 4
 macerator       | gravel 2         | concrete 1                | 100 | 4
 # Milestone 8. Ore processing (#996, ladder L4): the LV macerator alone gives x1.5 (2 ore -> 3 crushed, smelted 1:1); the MV
 # chain (washer: 3 crushed -> 4 purified; centrifuge: dust + byproduct; dust smelted 1:1) gives x2 plus the byproducts.

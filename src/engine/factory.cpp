@@ -87,12 +87,14 @@ constexpr int kSlots = 4;
 constexpr int kFeedMax = 64;
 constexpr int kChestSlots = Inventory::kGrid; // as many cells as the player's main inventory (#495: 50, drawn 10 wide)
 
+constexpr int kChanceUnit = 10000; // (#2211) a recipe's outputs by chance count in ten-thousandths of an item a craft
 struct Recipe {
     PartType machine;
     std::vector<Stack> in, out;
-    // (#1734) Outputs by chance ("iron_ore 8%" in machine_recipes.txt): count = hundredths of an item per craft. A machine
-    // carries the fractions (Machine::disCarry, saved), so every machine gives exactly its share, deterministically: the
-    // 13th sieved gravel of a machine always gives its first iron ore. Single machines only (a multiblock's jobs drop them).
+    // (#1734) Outputs by chance ("iron_ore 8%", "ruby 0.25%" in machine_recipes.txt): count = kChanceUnit-ths of an item
+    // per craft (#2211: ten-thousandths, so a rare byproduct can be a fraction of a percent). A machine carries the fractions
+    // (Machine::chanceCarry, saved), so every machine gives exactly its share, deterministically: the 13th sieved gravel of
+    // a machine always gives its first iron ore. Single machines only (a multiblock's jobs drop them).
     std::vector<Stack> chance;
     int ticks = 0, eu = 0;   // generators: ticks of burn per fuel item, EU per tick produced
     int tier = -1;           // (#1427 L7a) its voltage tier (machine_recipes.txt's sixth column; else its machine's first)
@@ -221,7 +223,10 @@ void LoadRecipes() {
             std::stringstream ps(part);
             std::string name, n;
             if (!(ps >> name >> n) || name == "-") continue;
-            if (chance && n.back() == '%') { if (atoi(n.c_str()) > 0) chance->push_back({ tables.item(name), atoi(n.c_str()) }); } // (#1734) "8%": hundredths per craft
+            if (chance && n.back() == '%') { // (#1734, #2211) "8%", "0.25%": kChanceUnit-ths per craft
+                const int units = (int)std::lround(atof(n.c_str()) * (kChanceUnit / 100));
+                if (units > 0) chance->push_back({ tables.item(name), units });
+            }
             else out.push_back({ tables.item(name), atoi(n.c_str()) });
         }
     };
@@ -373,6 +378,7 @@ struct Machine {
     int disSlot = -1, disTicks = 0, disEu = 0;
     std::map<int, int> disCarry;
     uint32_t disRng = 0;
+    std::map<int, int> chanceCarry; // (#1734, #2211) outputs by chance: the fractions carried (kChanceUnit-ths, by item id; saved)
     // (#1429 PR 4) Multiblocks. A hatch (MbHatch) is a machine of its own: an item input hatch a buffer conveyors and hands fill
     // (its inputs), an item output hatch one they empty (its outputs), an energy hatch a consumer on its cables drawing what its
     // structures ask (hatchDemand, EU a tick) and passing them their share. Every block may be shared (the user, 2026-11-23).
@@ -1200,6 +1206,7 @@ void ApplyLayout(const LayoutMsg& L) {
                 else if (tag == "dis") { m.disSlot = std::clamp(num(), -1, kSlots - 1); m.progress = std::max(0, num()); m.recipe = -1; } // (#1427 L7c)
                 else if (tag == "drng" && k < s.size()) m.disRng = (uint32_t)strtoul(s[k++].c_str(), nullptr, 10);
                 else if (tag == "dc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.disCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, 99); k += 2; }
+                else if (tag == "cc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.chanceCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, kChanceUnit - 1); k += 2; } // (#2211)
                 else if (tag == "sum") ps->loadedSummary = true; // (#1302) it was in the summary sim: its caps follow
                 else if (tag == "cap" && k + 2 < s.size()) { // a cap, kept only if that recipe is still this machine's with that output
                     const int r = atoi(s[k].c_str()); const std::string out = s[k + 1]; const int c = atoi(s[k + 2].c_str()); k += 3;
@@ -1965,14 +1972,14 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 }
                 if (AddItems(trial, kSlots, s.item, s.count) > 0) { fits = false; break; }
             }
-            std::map<int, int> carry; // (#1734) outputs by chance: the machine's carried hundredths, kept only if all fits
+            std::map<int, int> carry; // (#1734) outputs by chance: the machine's carried fractions, kept only if all fits
             std::vector<std::pair<int, int>> lucky;
             if (fits && !r.chance.empty()) {
-                carry = m.disCarry;
+                carry = m.chanceCarry;
                 for (const Stack& s : r.chance) {
                     const int c = carry[s.item] + s.count;
-                    carry[s.item] = c % 100;
-                    if (c >= 100) { lucky.push_back({ s.item, c / 100 }); if (AddItems(trial, kSlots, s.item, c / 100) > 0) { fits = false; break; } }
+                    carry[s.item] = c % kChanceUnit;
+                    if (c >= kChanceUnit) { lucky.push_back({ s.item, c / kChanceUnit }); if (AddItems(trial, kSlots, s.item, c / kChanceUnit) > 0) { fits = false; break; } }
                 }
             }
             // (#2071) a drill: a richer deposit's grade pays whole extra ore, the fraction carried (kept only if all fits)
@@ -1987,7 +1994,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 m.depBudget = std::max(0, m.depBudget - 1); m.gradeCarry = gradeCarry;
                 if (gradeExtra > 0) { made += gradeExtra; ps.stats.items[r.out[0].item].made.add(gradeExtra); if (ps.completed.size() < 4096) ps.completed.emplace_back(r.out[0].item, gradeExtra); }
             }
-            if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); m.disCarry = std::move(carry); }
+            if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); m.chanceCarry = std::move(carry); }
             for (const auto& [id, n] : lucky) { made += n; ps.stats.items[id].made.add(n); if (ps.completed.size() < 4096) ps.completed.emplace_back(id, n); }
             m.quality = 100; // (#1446 2c) used
             for (const Stack& s : r.in) TakeItems(m.in.data(), kSlots, s.item, s.count); // consumed now, at the end (#193)
@@ -2282,7 +2289,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             for (const SumNode& n : nodes) {
                 const Recipe& r = tables.recipes[n.recipe];
                 for (const Stack& s : r.out) made[{ netOf(n.mi), s.item }] += n.rate * s.count;
-                for (const Stack& s : r.chance) made[{ netOf(n.mi), s.item }] += n.rate * s.count / 100; // (#1734) hundredths a craft
+                for (const Stack& s : r.chance) made[{ netOf(n.mi), s.item }] += n.rate * s.count / kChanceUnit; // (#1734) a fraction a craft
                 nodeNeeds(n, needs);
                 for (const auto& [item, need] : needs) if (!own[n.mi].count(item)) want[{ netOf(n.mi), item }] += need;
             }
@@ -2363,7 +2370,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 const Recipe& r = tables.recipes[nodes[k].recipe];
                 const int mi = nodes[k].mi;
                 for (const Stack& s : r.out) makeN[{ netOf(mi), s.item }] += crafts[k] * s.count;
-                for (const Stack& s : r.chance) makeN[{ netOf(mi), s.item }] += crafts[k] * s.count / 100; // (#1734; the carry may add one)
+                for (const Stack& s : r.chance) makeN[{ netOf(mi), s.item }] += crafts[k] * s.count / kChanceUnit; // (#1734; the carry may add one)
                 for (const Stack& s : r.in) ownNeed[mi][s.item] += crafts[k] * s.count;
                 if (nodes[k].fuelItem >= 0) ownNeed[mi][nodes[k].fuelItem] += (crafts[k] * r.ticks + fuelOf(nodes[k].fuelItem) - 1) / fuelOf(nodes[k].fuelItem);
             }
@@ -2429,10 +2436,10 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             if (nodes[k].fuelItem >= 0) { const long long nf = (crafts[k] * r.ticks + fuelOf(nodes[k].fuelItem) - 1) / fuelOf(nodes[k].fuelItem); const long long left = takeFrom(mi, nodes[k].fuelItem, nf); if (left) fromNet[{ netOf(mi), nodes[k].fuelItem }] += left; ps.stats.items[nodes[k].fuelItem].used.add(nf); }
             for (const Stack& s : r.out) { makeN[{ netOf(mi), s.item }] += crafts[k] * s.count; ps.stats.items[s.item].made.add(crafts[k] * s.count); }
             for (const Stack& s : r.chance) { // (#1734) outputs by chance: the machine's carry, as when it runs near
-                int& c = ps.machines[mi].disCarry[s.item];
+                int& c = ps.machines[mi].chanceCarry[s.item];
                 const long long all = c + crafts[k] * s.count;
-                c = (int)(all % 100);
-                if (all >= 100) { makeN[{ netOf(mi), s.item }] += all / 100; ps.stats.items[s.item].made.add(all / 100); }
+                c = (int)(all % kChanceUnit);
+                if (all >= kChanceUnit) { makeN[{ netOf(mi), s.item }] += all / kChanceUnit; ps.stats.items[s.item].made.add(all / kChanceUnit); }
             }
         }
         for (size_t g = 0; g < gens.size(); ++g) if (genFuel[g] > 0) { const long long left = takeFrom(gens[g].mi, gens[g].fuelItem, genFuel[g]); if (left) fromNet[{ netOf(gens[g].mi), gens[g].fuelItem }] += left; ps.stats.items[gens[g].fuelItem].used.add(genFuel[g]); }
@@ -3396,7 +3403,7 @@ std::vector<Factory::RecipeInfo> Factory::RecipeList() {
         ri.machine = r.machine; ri.ticks = r.ticks; ri.eu = r.eu; ri.tier = r.tier; // (#1427 L7d: tier)
         for (const Stack& s : r.in) ri.in.push_back({ tables.name(s.item), s.count });
         for (const Stack& s : r.out) ri.out.push_back({ tables.name(s.item), s.count });
-        for (const Stack& s : r.chance) ri.chance.push_back({ tables.name(s.item), s.count });
+        for (const Stack& s : r.chance) ri.chance.push_back({ tables.name(s.item), s.count * 100.0f / kChanceUnit }); // (percent)
         out.push_back(std::move(ri));
     }
     return out;
@@ -3511,6 +3518,7 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             if (m.disSlot >= 0) fprintf(f, " dis %d %d", m.disSlot, m.progress);
             if (m.disRng != 0) fprintf(f, " drng %u", m.disRng);
             for (const auto& [id, c] : m.disCarry) if (c > 0) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
+            for (const auto& [id, c] : m.chanceCarry) if (c > 0) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
             for (const Machine::MbJob& j : m.jobs) // (#1429 PR 4) a structure's running recipes (their inputs are claimed)
                 if (j.recipe >= 0 && !tables.recipes[j.recipe].out.empty()) fprintf(f, " mbjob %d %s %d", j.recipe, tables.name(tables.recipes[j.recipe].out[0].item).c_str(), j.progress);
             // (#1302) a plot in the summary sim: its caps (recipe index with its first output, to check it on load), so loaded
@@ -3989,15 +3997,15 @@ TEST(Factory, ARotarySieveGivesItsChanceOutputsExactly) {
     InsertInto(m, gravel, 12, false, buckets);
     runUntil(12);
     ASSERT_EQ(CountItems(m.out, kSlots, sand), 12) << "12 gravel sifted";
-    EXPECT_EQ(CountItems(m.out, kSlots, iron), 0) << "12 x 8% = 96 hundredths: no iron ore yet";
-    EXPECT_EQ(m.disCarry[iron], 96);
+    EXPECT_EQ(CountItems(m.out, kSlots, iron), 0) << "12 x 8% = 0.96 of one: no iron ore yet";
+    EXPECT_EQ(m.chanceCarry[iron], 96 * kChanceUnit / 100);
     InsertInto(m, gravel, 88, false, buckets);
     runUntil(100);
     ASSERT_EQ(CountItems(m.out, kSlots, sand), 100);
     EXPECT_EQ(CountItems(m.out, kSlots, iron), 8) << "8% of 100 gravel";
     EXPECT_EQ(CountItems(m.out, kSlots, tables.item("copper_ore")), 6);
     EXPECT_EQ(CountItems(m.out, kSlots, tables.item("tin_ore")), 4);
-    EXPECT_TRUE(m.disCarry.empty()) << "100 gravel leave nothing carried";
+    EXPECT_TRUE(m.chanceCarry.empty()) << "100 gravel leave nothing carried";
 }
 
 // (#1734 PR 3) The rotary pump makes a water unit (0.5 m^3) in 500 ticks at its rated 32 RPM (20 L/s); on a motor's 64 RPM
@@ -4111,6 +4119,54 @@ LayoutMsg OracleLayout(uint32_t plotId, const std::vector<OraclePart>& machines,
     return L;
 }
 std::vector<Int3> Row(int x0, int x1, int z) { std::vector<Int3> r; for (int x = x0; x <= x1; ++x) r.push_back({ x, 0, z }); return r; }
+// (#2211) Gems as a rare byproduct of crushing their host stone: each host stone's macerator recipe carries its gem by
+// chance (a fraction of a percent: data, machine_recipes.txt), parsed in ten-thousandths, carried exactly, and saved.
+TEST(Factory, HostStonesGiveTheirGemsAsARareByproduct) {
+    LoadRecipes();
+    const std::pair<const char*, const char*> hosts[] = { { "granite", "amethyst" }, { "marble", "ruby" }, { "basalt", "sapphire" }, { "limestone", "emerald" } };
+    for (const auto& [stone, gem] : hosts) {
+        const Recipe* found = nullptr;
+        for (int ri : recipesOf[(int)PartType::Macerator]) {
+            const Recipe& r = tables.recipes[ri];
+            if (r.in.size() == 1 && r.in[0].item == tables.item(stone)) found = &r;
+        }
+        ASSERT_TRUE(found) << stone << ": a macerator recipe";
+        int units = 0;
+        for (const Stack& s : found->chance) if (s.item == tables.item(gem)) units = s.count;
+        EXPECT_GT(units, 0) << stone << " gives " << gem << " by chance";
+        EXPECT_LT(units, kChanceUnit / 100) << gem << " is rarer than 1% a stone: formations stay the main source";
+    }
+    // A macerator on granite: the stone that completes a whole amethyst gives it, none before.
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(31, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 } }, {}, Row(0, 4, -1));
+    ApplyLayout(layout);
+    PlotSim& ps = *FindPlot(9, 31);
+    Machine& m = ps.machines[ps.byPart.at(1)];
+    int b = 0;
+    InsertInto(ps.machines[ps.byPart.at(0)], tables.item("coal"), 64, true, b);
+    const int granite = tables.item("granite"), amethyst = tables.item("amethyst"), sand = tables.item("sand");
+    int unitsPer = 0;
+    for (int ri : recipesOf[(int)PartType::Macerator]) {
+        const Recipe& rr = tables.recipes[ri];
+        if (rr.in.size() == 1 && rr.in[0].item == granite) for (const Stack& s : rr.chance) if (s.item == amethyst) unitsPer = s.count;
+    }
+    ASSERT_GT(unitsPer, 0);
+    const int stones = (kChanceUnit + unitsPer - 1) / unitsPer; // the first stone that pays a whole gem
+    long long made = 0; int active = 0;
+    int crushed = 0, gemsAt = -1;
+    for (int t = 0; t < 2000000 && crushed < stones; ++t) {
+        if (CountItems(m.in.data(), InSlots(m), granite) == 0) InsertInto(m, granite, 1, false, b); // one at a time: count each
+        TickPlot(ps, 1, made, active);
+        const int s = CountItems(m.out, kSlots, sand);
+        if (s > 0) { crushed += s / 2; TakeItems(m.out, kSlots, sand, s); } // (the sand taken away: room)
+        if (gemsAt < 0 && CountItems(m.out, kSlots, amethyst) > 0) gemsAt = crushed;
+    }
+    ASSERT_EQ(crushed, stones);
+    EXPECT_EQ(gemsAt, stones) << "the first amethyst comes with the stone that completes a whole one, not before";
+    EXPECT_EQ(CountItems(m.out, kSlots, amethyst), 1);
+    plots.clear(); plotIndexDirty = true;
+}
+
 
 // Four plots: (1) a steady chain, chest of stone -> macerator -> chest; (2) a power-limited line, one generator for six
 // macerators wanting 48 EU/t of its 32, their ore in their own slots (which run dry: an event); (3) a chest with only 20
