@@ -1088,18 +1088,18 @@ bool Plot::collideSphere(Vector3& bodyCentre, float r, Vector3& normalOut, Conta
     return true;
 }
 
-bool Plot::collideSphereD(const DVec3& bodyCentre, float r, Vector3& pushOut, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const {
+bool Plot::collideSphereD(const DVec3& bodyCentre, float r, Vector3& pushOut, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders) const {
     if (contacts) contacts->count = 0;
     if (cells.empty()) return false;
     const Vector3 p0 = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units: plot-relative, small, exact enough
     Vector3 p = p0;
-    if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos)) return false;
+    if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos, solidLadders)) return false;
     const Vector3 d = Vector3Scale(Vector3Subtract(p, p0), kCellSize);
     pushOut = Vector3Add(Vector3Add(Vector3Scale(east, d.x), Vector3Scale(up, d.y)), Vector3Scale(north, d.z));
     return true;
 }
 
-bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const {
+bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders) const {
     auto toBodyDir = [&](Vector3 n) { return Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(east, n.x), Vector3Scale(up, n.y)), Vector3Scale(north, n.z))); };
     bool hit = false;
     Vector3 nSum = { 0, 0, 0 };
@@ -1112,7 +1112,7 @@ bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* cont
             for (int y = (int)floorf(p.y - rc); y <= (int)floorf(p.y + rc); ++y)
                 for (int x = (int)floorf(p.x - rc); x <= (int)floorf(p.x + rc); ++x) {
                     auto it = cells.find({ x, y, z });
-                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || parts[it->second.part].type == PartType::Ladder) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it)
+                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || (parts[it->second.part].type == PartType::Ladder && !solidLadders)) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it; #1731: the player meets its frame)
                     const CellShape& s = it->second.shape;
                     const Vector3 q = ClosestInCell(p, { x, y, z }, s);
                     Vector3 d = Vector3Subtract(p, q);
