@@ -171,6 +171,9 @@ amethyst_block 1     = amethyst 4
 ruby_block 1         = ruby 4
 sapphire_block 1     = sapphire 4
 emerald_block 1      = emerald 4
+peridot_block 1      = peridot 4
+obsidian_block 1     = obsidian 4
+diamond_block 1      = diamond 4
 # Moon and ring tiers (M24).
 ev_hull 1            = titanium_alloy_plate 4, superconductor 4, iridium_ingot 1
 fusion_reactor 1     = ev_hull 1, superconductor 8, advanced_circuit 2, platinum_ingot 2

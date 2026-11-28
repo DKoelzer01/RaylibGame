@@ -83,7 +83,7 @@ SCENARIO("terrain/mine-fragment-yield") {
         const double g1 = inventory.amount("gravel");
         for (int n = 0; n < 20; ++n) if (AimAt(c, centreRender, centreRender, near)) TerrainTool_Stroke(true);
         c.eq("20 more swings yield nothing", inventory.amount("gravel") - g1, 0.0, 1e-6);
-        const DigYield probe = TerrainTool_DigYield(*c.body, fill.center, radius, fill.center, true, 0.0f);
+        const DigYield probe = TerrainTool_DigYield(*c.body, fill.center, radius, fill.center, true);
         float left = 0.0f;
         for (const auto& kv : probe.items) left += kv.second;
         for (const auto& kv : probe.placed) left += kv.second;

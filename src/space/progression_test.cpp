@@ -71,7 +71,7 @@ namespace {
     // those too (M21, M22), and a full grid refuses a craft's output.
     void Stash() {
         static const char* kStash[] = { "granite", "basalt", "sandstone", "limestone", "marble",
-                                        "quartz", "amethyst", "ruby", "sapphire", "emerald", "grain_seeds", "root_seeds", "flax_seeds", "berries" };
+                                        "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond", "grain_seeds", "root_seeds", "flax_seeds", "berries" };
         for (const char* id : kStash) { const int n = inventory.count(id); if (n > 0) inventory.remove(id, n); }
     }
     // Saw one log (of whatever wood is carried) into planks; false with no logs.

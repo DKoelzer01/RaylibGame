@@ -1794,7 +1794,7 @@ namespace {
         std::map<std::string, double> before;
         if (dig) {
             const bool softOnly = tool.type != ToolType::Pickaxe;
-            DigYield got = TerrainTool_DigYield(*p, centre, q.radius, hit, softOnly, stat("gem_chance")); // (#920) the player's perks
+            DigYield got = TerrainTool_DigYield(*p, centre, q.radius, hit, softOnly); // (#920) the player's perks: the yields below
             TerrainTool_ScaleYield(got, stat("ore_yield"), stat("stone_yield"));
             for (const auto& [item, amt] : got.items) { before.emplace(item, rm.inventory.amount(item)); }
             if (got.gem) before.emplace(got.gem, rm.inventory.amount(got.gem));

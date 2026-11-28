@@ -33,6 +33,10 @@ struct OreFamily {
 std::vector<OreFamily> OreFamilies_Parse(const std::string& text);
 const std::vector<OreFamily>& OreFamilies_All();
 const OreFamily* OreFamilies_Find(const std::string& id);
+// (#1474, user 2026-11-28) The gem formations (gem_formations.txt, the same format): gems come only from these, in their
+// own layer of the 96 m cells (PlanetField::gemFormationOf), so the ore deposits stay where they were.
+const std::vector<OreFamily>& GemFormations_All();
+bool GemFormations_IsGemKind(int oreKind); // a member of some gem formation (the suit scan shows those only with gem_eye)
 // A member by a uniform r in [0, 1): weighted, in row order. nullptr for a family without members.
 const OreFamilyMember* OreFamilies_Member(const OreFamily& f, float r);
 // The family's weight in a cell: rarity x its biome multiplier x its region multiplier. Names match case-insensitively

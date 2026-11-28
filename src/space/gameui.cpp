@@ -1959,7 +1959,7 @@ static void DrawYou() {
 static const char* PerkStatName(const std::string& stat) {
     static const struct { const char* id; const char* name; } kNames[] = {
         { "rock_speed", "Rock strokes" }, { "ore_speed", "Ore strokes" }, { "rock_radius", "Rock stroke reach" }, { "ore_yield", "Ore per stroke" },
-        { "stone_yield", "Stone of the rock's kind" }, { "gem_chance", "Gem odds" }, { "pick_wear", "Pick wear" },
+        { "stone_yield", "Stone of the rock's kind" }, { "gem_sense", "Gem formations in the ore scan" }, { "pick_wear", "Pick wear" },
         // (#919) the other trees
         { "soil_speed", "Soil strokes" }, { "soil_radius", "Soil stroke reach" }, { "shovel_wear", "Shovel wear" },
         { "chop_speed", "Chops" }, { "log_yield", "Logs per tree" }, { "axe_wear", "Axe wear" },

@@ -652,7 +652,7 @@ void PaintItem(Canvas& cv, const ItemDef& d) {
     if (ends("_circuit")) { Circuit(cv, c, starts("advanced") ? 6 : starts("good") ? 4 : 2); return; }
     if (ends("_suit")) { Suit(cv, c); return; }
     if (ends("_seeds")) { Seeds(cv, c); return; }
-    if (is({ "quartz", "amethyst", "ruby", "sapphire", "emerald" })) { Gem(cv, c); return; }
+    if (is({ "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" })) { Gem(cv, c); return; }
     if (is({ "granite", "basalt", "sandstone", "limestone", "marble" })) { Cube(cv, c, Pat::Stone); return; }
     if (id == "brick" || ends("_brick")) { Cube(cv, c, Pat::Brick); return; } // fired and dressed stone (#1098)
     if (id == "heat_shield_tile") { Cube(cv, c, Pat::Tiles); return; }
