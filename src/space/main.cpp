@@ -1254,6 +1254,7 @@ int main(int argc, char** argv)
         else LOG_WARN("Log", "settings.txt: unknown log_level '%s'", settings.logLevel.c_str());
     }
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--headless") gHeadless = true; // #311: simulate, draw nothing
+    gNoRender = EnvFlag("RAYLIBGAME_NO_RENDER"); // (#2130) a scenario checking no picture: the world updates, nothing is drawn
     bool hostDraw = false; // --host-draw (tests, #750): a --host run keeps its window and draws (to record the in-process clients' avatars)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--host-draw") hostDraw = true;
     if (benchHeadless || (!hostSave.empty() && !hostDraw)) gHeadless = true; // a dedicated server (--host) draws nothing either
@@ -1478,6 +1479,7 @@ int main(int argc, char** argv)
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); }); // (#2062) a burning flare stays in its world
+    int scenarioExit = 0; // (#2137) Scenario_Shutdown's verdict, returned after CloseWindow
     {   // Scenes own GPU resources: keep them in a scope that ends before CloseWindow().
     Scene mainMenu("mainMenu", true); // Main menu scene;
     Scene world("world", false);
@@ -14037,9 +14039,9 @@ int main(int argc, char** argv)
                 ClipTelemetry_Frame(world, SimTime(), GetFrameTime()); // (#1442) the camera that drew this frame, in solid?
                 if (Recorder_Active()) ClipTelemetry_DrawTag();       // a recorded frame says so ("CLIPPED")
                 player.recordFly(world); // after the fly camera's input (in drawScene): the pose to carry next frame
-                if (!noHud && !gHeadless) Viewmodel_Draw(world);   // the hands, over the world
+                if (!noHud && !gHeadless && !gNoRender) Viewmodel_Draw(world);   // the hands, over the world
                 if (Recorder_WantsFrame(false)) { rlDrawRenderBatchActive(); Recorder_Capture(); } // --record-hud 0: before the UI
-                if (!noHud && !gHeadless) { // --no-hud: clean shots (the menu slides, #386); --headless: nothing (#311)
+                if (!noHud && !gHeadless && !gNoRender) { // --no-hud: clean shots (the menu slides, #386); --headless: nothing (#311); no-render (#2130)
                 Avatar_DrawNameplates(world, gAvatars);
                 // (#889 follow-up) While the game window is open the HUD is not drawn: its toasts, pickup lines and
                 // readouts showed through the window's panels. (The window draws its own toasts over it: GameUI_Draw.)
@@ -14187,7 +14189,7 @@ int main(int argc, char** argv)
     }
     LOG_INFO("Main", "main loop ended: %s\n", WindowShouldClose() ? "the window was closed" : "Exit chosen (or a test or server stop)"); // (#1153) a clean exit says so
     Recorder_Shutdown(); // the frames still queued, the GIF and the contact sheet (#375)
-    Scenario_Shutdown(); // (#870) results.json; the capture kept on a failure, deleted on a pass
+    scenarioExit = Scenario_Shutdown(); // (#870) results.json; the capture kept on a failure, deleted on a pass
     if (Profiler_On() && !Scenario_Active()) { // (#886) the play session's profile
         std::error_code ec;
         std::filesystem::create_directories("saves/logs", ec);
@@ -14207,6 +14209,7 @@ int main(int argc, char** argv)
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns
+    return scenarioExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
 }
 
 
