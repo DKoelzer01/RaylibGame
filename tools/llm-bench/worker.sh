@@ -10,7 +10,16 @@ set -uo pipefail
 B=$HOME/llm/bench; J=$HOME/llm/jobs; PUB=$HOME/srv/raylibgame/code-worker; URL=http://192.168.4.29:8787/code-worker
 MAX_LINES=300
 mkdir -p "$J" "$PUB"
-exec 8> "$J/worker.lock"; flock -n 8 || exit 0
+# (#2214) two lanes, one job each at a time (the model server has two slots): cron starts a worker every minute and it
+# takes the first free lane. Lane 1 keeps the original lock and folders; lane 2 has its own (suffix -2).
+LANE=""
+for l in 1 2; do
+  exec 8> "$J/worker$( [ $l = 1 ] || echo "-$l" ).lock"
+  if flock -n 8; then LANE=$l; break; fi
+  exec 8>&-
+done
+[ -n "$LANE" ] || exit 0
+SUF=$( [ "$LANE" = 1 ] || echo "-$LANE" ); export LANE
 status() { jq -n --arg s "$2" --arg m "${3:-}" '{state: $s, message: $m, at: (now|todate)}' > "$J/$1/status.json"; }
 
 INVARIANTS='
@@ -35,13 +44,13 @@ build_key() {  # <base ref> <sha>: a shared branch's name, else the shared branc
 prewarm() {  # one shared branch whose tip moved: build it (game + game_tests) at low priority, so jobs start warm
   local r tip T
   for r in $WARM_REFS; do
-    git -C "$B/repo" fetch -q origin "+refs/heads/$r:refs/remotes/origin/$r" 2>/dev/null || continue
+    git -C "$B/repo" fetch -q --no-write-fetch-head origin "+refs/heads/$r:refs/remotes/origin/$r" 2>/dev/null || continue
     tip=$(git -C "$B/repo" rev-parse "refs/remotes/origin/$r")
-    [ "$(cat "$B/warm-$r" 2>/dev/null)" = "$tip" ] && continue
-    T="$B/tasks/warm-$r"; rm -rf "$T"; mkdir -p "$T"; : > "$T/test.patch"; : > "$T/ref.patch"; echo warm > "$T/spec.md"
-    jq -n --arg id "warm-$r" --arg h "$tip" \
+    [ "$(cat "$B/warm-$r$SUF" 2>/dev/null)" = "$tip" ] && continue
+    T="$B/tasks/warm-$r$SUF"; rm -rf "$T"; mkdir -p "$T"; : > "$T/test.patch"; : > "$T/ref.patch"; echo warm > "$T/spec.md"
+    jq -n --arg id "warm-$r$SUF" --arg h "$tip" \
       '{id: $id, base: $h, kind: "warm", difficulty: "warm", subject: "pre-warm", files: [], test_cmd: "true", ref_lines_changed: null}' > "$T/task.json"
-    BUILD_KEY=$r CPU_SHARES=256 timeout 3600 "$B/run.sh" "warm-$r" check > "$B/warm-$r.log" 2>&1 && echo "$tip" > "$B/warm-$r"
+    BUILD_KEY=$r CPU_SHARES=256 timeout 3600 "$B/run.sh" "warm-$r$SUF" check > "$B/warm-$r$SUF.log" 2>&1 && echo "$tip" > "$B/warm-$r$SUF"
     return   # one per minute: a job queued meanwhile waits for at most one warm build
   done
 }
@@ -52,11 +61,20 @@ any_queued() {
   done
   return 1
 }
-pending_in_batch() {  # another job of this batch still queued?
+pending_in_batch() {  # another job of this batch still queued or running (on the other lane)?
+  local d s
+  for d in "$J"/*/; do
+    [ -f "$d/job.json" ] && [ "$(jq -r '.batch // empty' "$d/job.json")" = "$1" ] || continue
+    s=$(jq -r '.state // "queued"' "$d/status.json" 2>/dev/null || echo queued)
+    [ "$s" = queued ] || [ "$s" = running ] && return 0
+  done
+  return 1
+}
+batch_running() {  # a chunk of this batch running now: the next chunk must wait for its result
   local d
   for d in "$J"/*/; do
     [ -f "$d/job.json" ] && [ "$(jq -r '.batch // empty' "$d/job.json")" = "$1" ] &&
-      [ "$(jq -r '.state // "queued"' "$d/status.json" 2>/dev/null || echo queued)" = queued ] && return 0
+      [ "$(jq -r '.state // empty' "$d/status.json" 2>/dev/null)" = running ] && return 0
   done
   return 1
 }
@@ -85,14 +103,20 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   id=$(basename "$jd"); [ -f "$jd/job.json" ] || continue
   st=$(jq -r '.state // "queued"' "$jd/status.json" 2>/dev/null || echo queued)
   [ "$st" = queued ] || continue
-  status "$id" running "started"
+  # chunks of one batch run one after another, each on the previous one's result: skip while one of them runs
+  # (the check and the claim under one lock, so the two lanes can't start two chunks of a batch at once)
+  exec 9> "$J/claim.lock"; flock 9
+  b=$(jq -r '.batch // empty' "$jd/job.json")
+  if { [ -n "$b" ] && batch_running "$b"; } || ! mkdir "$jd/.claim" 2>/dev/null; then flock -u 9; continue; fi
+  status "$id" running "started (lane $LANE)"; flock -u 9
   job="$jd/job.json"; tid="job-$id"; T="$B/tasks/$tid"; rm -rf "$T"; mkdir -p "$T"
   base_ref=$(jq -r .base "$job")
   # a branch or a commit on GitHub (GitHub serves any commit by its hash). (#2214) The commit is pinned in job.json
   # (base_sha) the first time, by the MCP at submission or here, so a re-run uses the same base, not a moved branch tip.
   sha=$(jq -r '.base_sha // empty' "$job")
-  if [ -n "$sha" ]; then git -C "$B/repo" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$B/repo" fetch -q origin "$sha" 2>/dev/null
-  elif git -C "$B/repo" fetch -q origin "$base_ref" 2>/dev/null; then sha=$(git -C "$B/repo" rev-parse FETCH_HEAD)
+  # (a lane's own ref, not FETCH_HEAD: the two lanes share this repo)
+  if [ -n "$sha" ]; then git -C "$B/repo" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$B/repo" fetch -q --no-write-fetch-head origin "$sha" 2>/dev/null
+  elif git -C "$B/repo" fetch -q --no-write-fetch-head origin "+$base_ref:refs/worker/lane$LANE" 2>/dev/null; then sha=$(git -C "$B/repo" rev-parse "refs/worker/lane$LANE")
   else sha=$(git -C "$B/repo" rev-parse --verify -q "$base_ref^{commit}" 2>/dev/null); fi
   [ -n "$sha" ] && ! jq -e '.base_sha' "$job" >/dev/null 2>&1 && jq --arg s "$sha" '. + {base_sha: $s}' "$job" > "$job.tmp" && mv "$job.tmp" "$job"
   if [ -z "$sha" ]; then status "$id" error "base $base_ref not found on GitHub (push the branch first)"; continue; fi
@@ -126,7 +150,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   if [ -z "$run" ]; then status "$id" error "the runner failed: $(tail -3 "$jd/run.log" | tr '\n' ' ')"; continue; fi
   R="$B/runs/$run"
   # the change as one commit on the base: a bundle the session fetches (line endings follow its checkout) + a .patch
-  W="$B/jobwork"; [ -d "$W/.git" ] || git clone -q "$B/repo" "$W"
+  W="$B/jobwork$SUF"; [ -d "$W/.git" ] || git clone -q "$B/repo" "$W"
   git -C "$W" fetch -q "$B/repo" "$sha" && git -C "$W" checkout -q -f --detach "$sha" && git -C "$W" clean -qfdx
   bundle=""
   if [ -s "$R/model.diff" ] && git -C "$W" apply --whitespace=nowarn "$R/model.diff"; then
@@ -147,7 +171,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   # a passing batch chunk becomes the batch's new head; the batch bundle holds one commit per passed chunk
   if [ -n "$BD" ] && [ "$s" = tests_pass ] && [ -n "$bundle" ]; then
     new=$(git -C "$W" rev-parse "job-$id")
-    git -C "$B/repo" fetch -q "$W" "job-$id"   # the next chunk's checkout needs these objects
+    git -C "$B/repo" fetch -q --no-write-fetch-head "$W" "job-$id"   # the next chunk's checkout needs these objects
     echo "$new" > "$BD/head"; echo "$id" >> "$BD/chunks"
     git -C "$W" branch -f "batch-$batch" "$new"
     git -C "$W" bundle create -q "$PUB/batch-$batch.bundle" "batch-$batch" "^$(cat "$BD/base")"

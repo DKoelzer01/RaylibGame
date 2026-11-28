@@ -10,14 +10,16 @@ T=$B/tasks/$tid; [ -f "$T/task.json" ] || { echo "no task $tid"; exit 1; }
 # llama.cpp listens on the LAN address only, with an API key (~/llm/secrets/api-key; the env-file form for containers)
 LLM_HOST=${LLM_HOST:-http://192.168.4.29:8095}; API=${LLM_API:-$LLM_HOST/v1}
 KEYFILE=$HOME/llm/secrets/api-key; KEYENV=$HOME/llm/secrets/api-key.env
-exec 7> "$B/slot1.lock"; flock -w 3600 7 || { echo "bench busy"; exit 3; }
+# LANE (code_worker, #2214): lane 2 has its own lock and folders; the benchmark and lane 1 share slot 1
+L2=$( [ "${LANE:-1}" = 1 ] || echo "-$LANE" )
+exec 7> "$B/slot${LANE:-1}.lock"; flock -w 3600 7 || { echo "bench busy"; exit 3; }
 # BUILD_KEY (code_worker, #2214): a work tree and build folder per base branch (staging, ladder...), so switching
 # bases doesn't rebuild the difference between them; unset (the benchmark): work1/out1
 REPO=$B/repo
-if [ -n "${BUILD_KEY:-}" ]; then WORK=$B/work-$BUILD_KEY; OUT=$B/out-$BUILD_KEY; else WORK=$B/work1; OUT=$B/out1; fi
+if [ -n "${BUILD_KEY:-}" ]; then WORK=$B/work-$BUILD_KEY$L2; OUT=$B/out-$BUILD_KEY$L2; else WORK=$B/work1; OUT=$B/out1; fi
 [ -d "$REPO/.git" ] || { git clone -q "$HOME/rg-sandbox/repo" "$REPO" && git -C "$REPO" remote set-url origin https://github.com/DKoelzer01/RaylibGame.git; }
 base=$(jq -r .base "$T/task.json"); kind=$(jq -r .kind "$T/task.json"); test_cmd=$(jq -r .test_cmd "$T/task.json")
-git -C "$REPO" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$REPO" fetch -q origin
+git -C "$REPO" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$REPO" fetch -q --no-write-fetch-head origin
 # a standalone clone with its own objects (hardlinked): a worktree's .git and a --shared clone's alternates point
 # outside the container's mount, and Aider reads the repo through GitPython
 [ -d "$WORK/.git" ] && [ -f "$WORK/.git/objects/info/alternates" ] && rm -rf "$WORK"
