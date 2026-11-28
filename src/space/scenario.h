@@ -37,6 +37,9 @@ class PlanetField;
 enum class ScenarioWorld { Sandbox, Planet };
 
 struct ScenarioCheck { std::string name, op, expected, detail; double value = 0.0; bool pass = false; };
+// (#2187) The verdict reason for failed checks: "<n> of <m> checks failed: <name>; <name>; <name> and N more". It names
+// the failed checks so a known-failure line (tools/ci/known_failures*.txt) can match one check, not the whole scenario.
+std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks);
 struct ScenarioMetric { std::string name, unit; double value = 0.0; bool lowerIsBetter = true; };
 
 struct ScenarioCtx {
@@ -115,6 +118,10 @@ struct ScenarioDef {
     // (#2130) The scenario looks at the screen (c.shot, a picture it reads): it draws even when the tier skips drawing
     // (RAYLIBGAME_SCENARIO_NO_RENDER=1). The visual/, light/ and perf/ areas and legacy benches count as set.
     bool needsRender = false;
+    // (#2126) Terrain detail (--lod, the default is 2.5): 1.5 builds ~2.6x fewer chunks and runs a settle-heavy scenario
+    // 20-38% faster. A coarser world than players see, so only for scenarios that check no terrain shape, lighting or
+    // rendering. 0: the game's default. A --lod on the command line still wins.
+    double lod = 0.0;
     std::vector<ScenarioStep> steps;
     void step(const std::string& name, double deadline, std::function<bool(ScenarioCtx&)> run) { steps.push_back({ name, deadline, std::move(run) }); }
     bool hasTag(const std::string& t) const { for (const auto& x : tags) if (x == t) return true; return false; }

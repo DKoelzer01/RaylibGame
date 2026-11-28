@@ -86,8 +86,13 @@ jobs:
   plan:
     name: Plan (tier, affected scenarios)
     if: ${{ vars.SELF_HOSTED_ENABLED == 'true' && github.repository == 'DKoelzer01/RaylibGame' }}
-    runs-on: [self-hosted, linux, raylibgame-linux, gpu]
+    # (#2144) A hosted runner: a checkout and a shell script need no GPU, and a run that plans "skip" or "no scenarios" no
+    # longer waits 30-80 min behind the GPU jobs. The repository is public, so hosted minutes are free.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: write # the timed runs' skip markers: a commit status self-hosted/<kind> (tools/ci/ci_plan.sh)
     outputs:
       tier: ${{ steps.plan.outputs.tier }}
       skip: ${{ steps.plan.outputs.skip }}
@@ -108,7 +113,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           TIER_INPUT: ${{ inputs.tier || 'auto' }}
           REGRESSION_INPUT: ${{ inputs.regression || 'none' }}
-          PERSIST: ${{ runner.workspace }}/ci-persist
+          GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/ci_plan.sh
 
   # The server package on its own (#1028): its result is what tools/ci/deweyserver-update-server.sh looks at, so a failing
@@ -157,6 +162,9 @@ jobs:
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
+      # (#2121) The slow scenarios and the twins run in the full tier only (tools/ci/nightly_scenarios.txt): the batch and
+      # affected tiers' tag:X and all selections leave them out; a scenario named outright still runs.
+      RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -289,8 +297,8 @@ jobs:
           done
           echo "scenarios part 1: exit $rc1; part 2: exit $rc2 (run in parallel)" | tee -a "$GITHUB_STEP_SUMMARY"
           [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]
-      - name: Pose twins (frames/*-pose, rocket/*-pose; nightly and integration branches only, #1768)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.FULL_RUN == 'true' }}
+      - name: Pose twins (frames/*-pose, rocket/*-pose; the full tier only, #1768, #2121)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
         timeout-minutes: 30
         working-directory: ${{ env.RUN }}
         env:
