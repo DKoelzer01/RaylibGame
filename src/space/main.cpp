@@ -7991,11 +7991,13 @@ int main(int argc, char** argv)
                             // downstream, slower near the bank, none on dry land.
                             const Vector3 dd = damDir; // mid-channel by the search (a point 60 m along a straight line left the meandering river)
                             const float lv = pf->waterSourceAt(dd).level;
-                            const Vector3 mid = p->dirToLocal(RiverCurrent(p, p->toWorld(at(dd, lv - 0.5f))));
-                            const Vector3 bank = p->dirToLocal(RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 1.5f), lv - 0.3f))));
-                            const Vector3 dry = p->dirToLocal(RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 20.0f), lv + 3.0f))));
+                            // Speeds from the world vectors: dirToLocal normalizes, so it gives only the direction (#2205:
+                            // through it every speed read 1.00 and bank < mid passed only on float noise).
+                            const Vector3 mid = RiverCurrent(p, p->toWorld(at(dd, lv - 0.5f)));
+                            const Vector3 bank = RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 1.5f), lv - 0.3f)));
+                            const Vector3 dry = RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 20.0f), lv + 3.0f)));
                             const float ms = Vector3Length(mid), bs = Vector3Length(bank), ds = Vector3Length(dry);
-                            const float along = ms > 0.0f ? Vector3DotProduct(mid, damDown) / ms : 0.0f;
+                            const float along = ms > 0.0f ? Vector3DotProduct(p->dirToLocal(mid), damDown) : 0.0f;
                             damDrift = (ms > 0.6f && ms < 1.5f && along > 0.9f && bs < ms && ds == 0.0f) ? ms : 0.0f;
                             printf("bench: dam: the current at the dam site: %.2f m/s mid-channel (%.2f along the river), %.2f by the bank, %.2f on dry land -> %s\n",
                                    ms, along, bs, ds, damDrift > 0.0f ? "PASS" : "FAIL");
