@@ -52,15 +52,19 @@ float Factor(const std::vector<OreFamilyBias>& list, const std::string& name) {
     return 1.0f;
 }
 
-std::vector<OreFamily> Load() {
-    std::ifstream f("resources/data/ore_families.txt");
-    if (!f) { LOG_ERROR("OreFamilies", "resources/data/ore_families.txt: not found: no families\n"); return {}; }
+std::vector<OreFamily> Load(const char* path) {
+    std::ifstream f(path);
+    if (!f) { LOG_ERROR("OreFamilies", "%s: not found: no families\n", path); return {}; }
     std::stringstream ss;
     ss << f.rdbuf();
     return OreFamilies_Parse(ss.str());
 }
 const std::vector<OreFamily>& T() {
-    static const std::vector<OreFamily> t = Load(); // (thread-safe: the mesher's workers ask too)
+    static const std::vector<OreFamily> t = Load("resources/data/ore_families.txt"); // (thread-safe: the mesher's workers ask too)
+    return t;
+}
+const std::vector<OreFamily>& Gems() {
+    static const std::vector<OreFamily> t = Load("resources/data/gem_formations.txt");
     return t;
 }
 } // namespace
@@ -113,6 +117,11 @@ std::vector<OreFamily> OreFamilies_Parse(const std::string& text) {
 }
 
 const std::vector<OreFamily>& OreFamilies_All() { return T(); }
+const std::vector<OreFamily>& GemFormations_All() { return Gems(); }
+bool GemFormations_IsGemKind(int oreKind) {
+    for (const OreFamily& f : Gems()) for (const OreFamilyMember& m : f.members) if (m.kind == oreKind) return true;
+    return false;
+}
 const OreFamily* OreFamilies_Find(const std::string& id) {
     for (const OreFamily& f : T()) if (f.id == id) return &f;
     return nullptr;
@@ -205,17 +214,37 @@ TEST(OreFamilies, ValidateNamesEachProblem) {
 }
 
 // The game's file: every family checks out, and every ore in ores.txt with no deposit or pocket share of its own is in
-// at least one family (else nothing would ever place it).
+// at least one family (else nothing would ever place it). The gems are the gem formations' (#1474, the test below).
 TEST(OreFamilies, TheGamesFamiliesAreValidAndPlaceEveryNewOre) {
     const auto& f = OreFamilies_All();
     ASSERT_FALSE(f.empty());
     EXPECT_EQ(OreFamilies_Validate(f), "");
     for (int k = 0; k < Ores_Count(); ++k) {
         const OreDef* o = Ores_Get(k);
-        if (o->deposit > 0.0f || o->pocket > 0.0f) continue;
+        if (o->deposit > 0.0f || o->pocket > 0.0f || GemFormations_IsGemKind(k)) continue;
         bool found = false;
         for (const OreFamily& fam : f) for (const OreFamilyMember& m : fam.members) found = found || m.kind == k;
         EXPECT_TRUE(found) << o->id << ": in no family";
     }
+}
+
+// (#1474, user 2026-11-28) Gems come only from their formations: gem_formations.txt checks out, holds every gem of
+// items.txt's set (the three new ones too), and no gem kind has an ore deposit or pocket share or an ore family.
+TEST(GemFormations, TheFormationsHoldEveryGemAndTheOreLayerNone) {
+    const auto& g = GemFormations_All();
+    ASSERT_FALSE(g.empty());
+    EXPECT_EQ(OreFamilies_Validate(g), "");
+    for (const char* gem : { "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" }) {
+        int kind = -1;
+        for (int k = 0; k < Ores_Count(); ++k) if (Ores_Get(k)->item == gem) kind = k;
+        ASSERT_GE(kind, 0) << gem << ": no ores.txt kind";
+        EXPECT_TRUE(GemFormations_IsGemKind(kind)) << gem << ": in no formation";
+        EXPECT_EQ(Ores_Get(kind)->deposit, 0.0f) << gem;
+        EXPECT_EQ(Ores_Get(kind)->pocket, 0.0f) << gem;
+        EXPECT_LT(Ores_Get(kind)->yield, 0.1f) << gem << ": a formation pays a handful, not thousands";
+        for (const OreFamily& fam : OreFamilies_All()) for (const OreFamilyMember& m : fam.members) EXPECT_NE(m.kind, kind) << gem << " in ore family " << fam.id;
+    }
+    EXPECT_FALSE(GemFormations_IsGemKind(0)) << "iron";
+    EXPECT_FLOAT_EQ(Ores_YieldOfItem("iron_ore"), 1.0f);
 }
 #endif

@@ -26,14 +26,17 @@ struct VeinDeposit {
     uint32_t seed = 0;        // the member pick's
     float sizeRoll = 0.0f;    // (#2071) its size roll in [0, 1): the drills' pool size class (deposits.h)
     float depth = 0.0f;       // (#2071) m: its centre under the ground (the site's), for its depth band
+    const std::vector<OreFamily>* fams = nullptr; // (#1474) the table `family` indexes: nullptr = OreFamilies_All() (gem formations: GemFormations_All())
 };
 
 // What the deposit's centre sits in, for the family pick (PlanetField looks these up once per cell).
 struct VeinSite { std::string rock = "rock", biome = "meadow", region = "none"; float depth = 0.0f; };
 
 // The cell's deposit from its hash h (the old deposit's rolls in the same order: existence 35%, the centre; then the size,
-// the family and the orientation). `site` is asked only for an existing deposit, with its centre.
-VeinDeposit OreVeins_Make(int cx, int cy, int cz, uint32_t h, const std::function<VeinSite(Vector3 centre)>& site);
+// the family and the orientation). `site` is asked only for an existing deposit, with its centre. (#1474) `fams` / `chance`:
+// another family table and existence chance (the gem formations' layer); nullptr = OreFamilies_All() at 35%.
+VeinDeposit OreVeins_Make(int cx, int cy, int cz, uint32_t h, const std::function<VeinSite(Vector3 centre)>& site,
+                          const std::vector<OreFamily>* fams = nullptr, float chance = 0.35f);
 // The family among those that fit the site, by rarity x biome x region; r uniform in [0, 1). -1: none fits.
 int OreVeins_PickFamily(const std::vector<OreFamily>& fams, const VeinSite& s, float r);
 // Is p inside the deposit's shape? n1: lumpiness noise in about [-1, 1] at p (the old blob's); n2: the stockwork's vein

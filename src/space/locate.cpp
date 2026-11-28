@@ -95,7 +95,7 @@ const char* Locate_CompassPoint(float bearing) {
 }
 
 std::string Locate_FeatureList() {
-    std::string s = "cave, hillside, sinkhole, resurgence, chamber, karst, tube, volcano, ruin, dungeon, camp, wreck, wonder, spring, oilseep, lake, river, ore, ore:<kind>, biome:<name>";
+    std::string s = "cave, hillside, sinkhole, resurgence, chamber, karst, tube, volcano, ruin, dungeon, camp, wreck, wonder, spring, oilseep, lake, river, ore, ore:<kind>, gem, biome:<name>";
     // (#1467) the ore kinds, from ores.txt (the new vein families' ores too)
     s += " (ore kinds:";
     for (int k = 0; k < Ores_Count(); ++k) {
@@ -210,6 +210,31 @@ bool Locate_Find(const Planetoid& body, Vector3 from, const std::string& feature
                 char what[160];
                 if (fam) snprintf(what, sizeof what, "%s deposit (%s, %s), ~%.0f m across, %.0f m down", PlanetField::OreKindName(kind), fam->id.c_str(), OreFamilies_ShapeName(fam->shape), 2.0f * r, down);
                 else snprintf(what, sizeof what, "%s deposit, ~%.0f m across, %.0f m down", PlanetField::OreKindName(kind), 2.0f * r, down);
+                add(Ground(*pf, Vector3Normalize(c)), what);
+            }
+        }
+    } else if (feature == "gem") {
+        // (#1474) Gem formations (gem_formations.txt, the cells' second layer): pegmatite, corundum in marble, volcanic glass,
+        // kimberlite pipes, quartz vugs. Same grid as the deposits above (kimberlite starts 150 m down).
+        std::vector<Vector3> centres;
+        Vector3 north, east; Frame(home, north, east);
+        constexpr float kStep = 96.0f, kRange = 1500.0f;
+        for (float a = -kRange; a <= kRange; a += kStep)
+        for (float b = -kRange; b <= kRange; b += kStep) {
+            if (a * a + b * b > kRange * kRange) continue;
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(home, pf->radius), Vector3Add(Vector3Scale(east, a), Vector3Scale(north, b))));
+            const float ground = pf->radius + pf->elevation(d);
+            for (float depth = 5.0f; depth <= 250.0f; depth += 48.0f) {
+                Vector3 c; int kind;
+                if (!pf->gemFormationNear(Vector3Scale(d, ground - depth), 48.0f, c, kind)) continue;
+                const float down = pf->radius + pf->elevation(Vector3Normalize(c)) - Vector3Length(c);
+                if (down < 2.0f) continue;
+                bool seen = false;
+                for (const Vector3& o : centres) if (Vector3Distance(o, c) < 1.0f) { seen = true; break; }
+                if (seen) continue;
+                centres.push_back(c);
+                char what[160];
+                snprintf(what, sizeof what, "%s gem formation, %.0f m down", PlanetField::OreKindName(kind), down);
                 add(Ground(*pf, Vector3Normalize(c)), what);
             }
         }

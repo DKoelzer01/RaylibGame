@@ -5183,30 +5183,60 @@ int main(int argc, char** argv)
                         const Vector3 me = p->toLocalOf(player.position, world.renderOrigin);
                         const Vector3 up = Vector3Normalize(me);
                         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, up);
-                        // A spot of each stone kind within 20 km, then dig it until its gem turns up.
-                        std::map<std::string, Vector3> spot;
+                        // (#1474, user 2026-11-28) Gems come only from their formations: plain rock of each stone kind gives
+                        // none, and the formations within 1.5 km (gem_formations.txt) hold gems of several kinds.
+                        const char* gems[8] = { "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" };
+                        auto gemCount = [&]() { int n = 0; for (const char* g : gems) n += inventory.count(g); return n; };
+                        inventory.add("iron_pickaxe", 1);
+                        terrainTool.heldTool = "iron_pickaxe";
+                        std::map<std::string, Vector3> spot; // plain rock: a spot of each stone kind, no formation within 30 m
                         for (int i = 0; i < 2000 && spot.size() < 5; ++i) {
                             const float a = ((i * 37) % 200 - 100) * 200.0f, b = ((i * 91) % 200 - 100) * 200.0f;
                             const Vector3 d = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
                             const float surf = pf->radius + pf->elevation(d);
-                            for (float depth : { 8.0f, 30.0f, 80.0f }) { const Vector3 q = Vector3Scale(d, surf - depth); spot.emplace(pf->stoneKind(q), q); }
+                            for (float depth : { 8.0f, 30.0f, 80.0f }) {
+                                const Vector3 q = Vector3Scale(d, surf - depth); Vector3 c; int k;
+                                if (!pf->gemFormationNear(q, 30.0f, c, k)) spot.emplace(pf->stoneKind(q), q);
+                            }
                         }
-                        inventory.add("stone_pickaxe", 1);
-                        terrainTool.heldTool = "stone_pickaxe";
-                        const char* gems[5] = { "quartz", "amethyst", "ruby", "sapphire", "emerald" };
-                        terrainTool.gemBoost = 75; // gems are rare in play (about 1 in 3000 strokes); the test checks each stone holds one
-                        int g0[5]; for (int k = 0; k < 5; ++k) g0[k] = inventory.count(gems[k]);
+                        const int g0 = gemCount();
                         int digs = 0;
                         for (const auto& kv : spot) {
                             const Vector3 dir = Vector3Normalize(kv.second);
                             for (int k = 0; k < 160; ++k, ++digs) TerrainTool_DigAt(*p, Vector3Subtract(kv.second, Vector3Scale(dir, 0.5f * (k % 40))));
                         }
+                        check(spot.size() >= 4, "plain rock of several stone kinds");
+                        check(gemCount() == g0, "plain rock gives no gems");
+                        // The formations near the start: dig a 0.75 m grid through each one's middle (DigAt pays a gem
+                        // kind's yield, a fraction of a gem a dig).
+                        std::vector<Vector3> forms;
+                        for (float a = -1500.0f; a <= 1500.0f; a += 96.0f)
+                            for (float b = -1500.0f; b <= 1500.0f; b += 96.0f) {
+                                const Vector3 d = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
+                                const float surf = pf->radius + pf->elevation(d);
+                                for (float depth = 10.0f; depth <= 250.0f; depth += 48.0f) {
+                                    Vector3 c; int k;
+                                    if (!pf->gemFormationNear(Vector3Scale(d, surf - depth), 48.0f, c, k)) continue;
+                                    bool seen = false; for (const Vector3& o : forms) seen = seen || Vector3Distance(o, c) < 1.0f;
+                                    if (!seen && pf->radius + pf->elevation(Vector3Normalize(c)) - Vector3Length(c) > 3.0f) forms.push_back(c);
+                                }
+                            }
+                        int inGem = 0, g1 = gemCount();
+                        std::set<int> gemKinds;
+                        for (const Vector3& c : forms)
+                            for (float x = -3.0f; x <= 3.0f; x += 0.75f) for (float y = -3.0f; y <= 3.0f; y += 0.75f) for (float z = -3.0f; z <= 3.0f; z += 0.75f) {
+                                const Vector3 q = Vector3Add(c, { x, y, z });
+                                const int k = pf->oreKind(q, pf->radius + pf->elevation(Vector3Normalize(q)) - Vector3Length(q));
+                                if (k < 0 || !GemFormations_IsGemKind(k)) continue;
+                                ++inGem; gemKinds.insert(k);
+                                if (TerrainTool_DigAt(*p, q)) ++digs;
+                            }
                         terrainTool.heldTool.clear();
-                        terrainTool.gemBoost = 1;
-                        int kinds = 0;
-                        for (int k = 0; k < 5; ++k) { decorGems += inventory.count(gems[k]) - g0[k]; kinds += inventory.count(gems[k]) > g0[k] ? 1 : 0; }
-                        decorGemKinds = kinds; decorDigs = digs;
-                        check(kinds >= 3, "rock gives gems of several kinds");
+                        decorGems = gemCount() - g1; decorGemKinds = (int)gemKinds.size(); decorDigs = digs;
+                        printf("bench: decor: %d plain-rock spots; %d gem formations within 1.5 km, %d gem samples of %d kinds\n", (int)spot.size(), (int)forms.size(), inGem, (int)gemKinds.size());
+                        check(forms.size() >= 4, "gem formations near the start");
+                        check(gemKinds.size() >= 3, "gem formations of several kinds");
+                        check(decorGems >= 1, "digging a formation gives gems");
                         // Dyes, plaster, stained glass, gem blocks, lamps.
                         inventory.add("limestone", 40); inventory.add("sand", 30); inventory.add("charcoal", 6); inventory.add("berries", 24); inventory.add("grain", 16);
                         inventory.add("fibre", 18); inventory.add("flax_seeds", 24); inventory.add("roots", 8); inventory.add("glass", 24); inventory.add("power_cell", 2);
@@ -5245,8 +5275,7 @@ int main(int argc, char** argv)
                         const char* gl[4] = { "red_glass", "yellow_glass", "green_glass", "blue_glass" };
                         for (int x = 0; x < 8; ++x) put(PartType::Pane, { x, 2, 0 }, gl[x % 4]);
                         for (int x = 0; x < 8; ++x) put(PartType::Panel, { x, 3, 0 }, x % 2 ? "lamp" : "white_plaster");
-                        const char* gb[5] = { "quartz_block", "amethyst_block", "ruby_block", "sapphire_block", "emerald_block" };
-                        for (int x = 0; x < 5; ++x) put(PartType::Cube, { 1 + x, 4, 0 }, gb[x]);
+                        for (int x = 0; x < 8; ++x) put(PartType::Cube, { x, 4, 0 }, TextFormat("%s_block", gems[x]));
                         check(placed == tried, "the wall built");
                         decorPlaced = placed;
                         const Vector3 wc = wall->toBody({ 2.0f, 1.2f, 0.0f });
@@ -5260,7 +5289,7 @@ int main(int argc, char** argv)
                         player.position = world.renderOrigin + world.camera.position;
                         if (GetTime() - decorStart > 2.0) {
                             TakeScreenshot("bench_decor.png");
-                            printf("bench: decor: %d gems of %d kinds in %d digs; 8 dyes, 8 plasters, 4 stained glasses, lamps, 5 gem blocks; a wall of %d parts -> %s\n",
+                            printf("bench: decor: %d gems of %d kinds in %d digs; 8 dyes, 8 plasters, 4 stained glasses, lamps, 8 gem blocks; a wall of %d parts -> %s\n",
                                    decorGems, decorGemKinds, decorDigs, decorPlaced, decorOk ? "PASS" : "FAIL");
                             benchDecor = false;
                         }
@@ -5335,8 +5364,10 @@ int main(int argc, char** argv)
                     auto ids = [&](const std::string& list) { std::vector<std::string> out; for (const std::string& e : split(list, ',')) { char id[64] = {}; if (e != "-" && sscanf(e.c_str(), "%63s", id) == 1) out.push_back(id); } return out; };
                     std::set<std::string> have = { "anorthite", "nickel_iron_ore", "platinum_ore", "iridium_ore", "maple_log", "spruce_log", "fibre", "berries", "bitterroot", "grain_seeds", "root_seeds", "flax_seeds", "dirt", "gravel", "stone", "sand", "clay",
                                                    "ice", "regolith", "telescope", "map", "basic_suit",
-                                                   "oak_log", "birch_log", "pine_log", "granite", "basalt", "sandstone", "limestone", "marble",
-                                                   "quartz", "amethyst", "ruby", "sapphire", "emerald" };
+                                                   "oak_log", "birch_log", "pine_log", "granite", "basalt", "sandstone", "limestone", "marble" };
+                    // (#1474) The gems: every member of a gem formation (gem_formations.txt)
+                    for (const OreFamily& fam : GemFormations_All())
+                        for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
                     // (#1467) The ores the world places: ores.txt kinds with a deposit or pocket share of their own, and
                     // every member of an ore family (ore_families.txt)
                     for (const OreDef& o : Ores_All()) if (o.deposit > 0.0f || o.pocket > 0.0f) have.insert(o.item);

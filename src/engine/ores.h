@@ -17,6 +17,7 @@ struct OreDef {
     float minDepth = 4.0f;
     float deposit = 0.0f, pocket = 0.0f; // shares
     int roll = 0;                        // the deposit roll's order
+    float yield = 1.0f;                  // (#1474) x the items a m^3 of it gives when mined (gems: a few per formation)
 };
 
 constexpr int kOresMax = 64; // the shader's ore table (lighting.fs kOres)
@@ -28,6 +29,8 @@ const OreDef* Ores_Get(int kind);
 // with a share takes the rest). -1 when no ore has a share.
 int Ores_DepositKind(float r);
 int Ores_PocketKind(float r);
+// (#1474) The yield factor of the ore kind whose item this is; 1 for any other item.
+float Ores_YieldOfItem(const char* item);
 // The shader's table: colours (3 per kind) and pattern ids, kOresMax entries (unused ones zero).
 void Ores_ShaderTable(float* colours, int* patterns);
 
