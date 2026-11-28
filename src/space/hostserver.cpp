@@ -17,6 +17,7 @@
 #include "netclient.h"
 #include "terraintool.h"
 #include "buildtool.h"
+#include "belttool.h" // (#2054) belt runs laid and taken up for clients
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "plots.h"
 #include "machinetiers.h"
@@ -1866,6 +1867,59 @@ namespace {
             SendToJoined(f);
         }
     }
+    // (#2054) A client's belt tool: lay a run (checked as the local tool checks it: open floor, ports, length; the team's
+    // research; the conveyors charged) or take one up (refunded; the items riding it go back through the factory's refunds,
+    // to this player). Everyone gets the edit, so every client's Plot::belts matches; the items on them resync by themselves
+    // (the layout changes the plot's belt epoch: a fresh BeltSnapshot, #2059).
+    void OnBeltRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
+        Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
+        if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
+        auto slotAt = [&](int x, int y, int z) { return plot->toBody({ (x + 0.5f) * kCellSize / 8.0f, (y + 0.5f) * kCellSize / 8.0f, (z + 0.5f) * kCellSize / 8.0f }); };
+        std::map<std::string, double> before;
+        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = q.op; out.body = q.body; out.plot = plot->id;
+        if (q.op == NetPartOp::BeltRemove) {
+            const auto it = std::find_if(plot->belts.begin(), plot->belts.end(), [&](const ConduitRun& b) { return b.id == (int)q.belt.id; });
+            if (q.belt.id == 0 || it == plot->belts.end()) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            const CInt3 a = it->points.front();
+            const Vector3 at = slotAt(a.x, a.y, a.z);
+            if (!InBuildReach(world, rm, q.body, at, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+            const int cost = BeltTool_Cost(*it);
+            const std::string item = BeltTool_Item(*it);
+            plot->refundTo = session; // (the items riding it: the factory's next layout refunds them to this player)
+            if (!plot->removeBelt((int)q.belt.id)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (!rm.creative) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.add(item, cost); }
+            out.belt.id = q.belt.id;
+        } else {
+            ConduitRun run;
+            run.kind = ConduitKind::Belt; run.size = kBeltWidth;
+            run.material = q.belt.material.empty() ? std::string(kBeltMaterial) : q.belt.material;
+            for (size_t i = 0; i + 2 < q.belt.points.size(); i += 3) run.points.push_back({ q.belt.points[i], q.belt.points[i + 1], q.belt.points[i + 2] });
+            const ConduitMaterial* mat = Conduit_Materials().find(run.material);
+            if (!mat || mat->kind != ConduitKind::Belt) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+            const CInt3 a = run.points.front(), b = run.points.back();
+            const Vector3 atA = slotAt(a.x, a.y, a.z), atB = slotAt(b.x, b.y, b.z);
+            if (!InBuildReach(world, rm, q.body, atA, p.scale) && !InBuildReach(world, rm, q.body, atB, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            if (ClaimBlocks(session, &p, atA) || ClaimBlocks(session, &p, atB)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+            const ConduitPlaceResult res = BeltTool_Check(*plot, run, BeltTool_Ground(p, *plot));
+            if (!res.ok) { SendMsg(conn, MsgChat{ 0, "Can't lay the belt: " + res.why }); RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+            if (!rm.creative && ResearchGate_On()) if (const int team = TeamOfSession(session); team && !ResearchGate_PartAllowed(Research_Team(team), PartType::Conveyor)) {
+                SendMsg(conn, MsgChat{ 0, "Your team hasn't researched conveyors yet (Research tab)" });
+                RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
+            }
+            const int cost = BeltTool_Cost(run);
+            const std::string item = BeltTool_Item(run);
+            if (!rm.creative && rm.inventory.count(item.c_str()) < cost) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
+            const int id = plot->addBelt(run);
+            if (id == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (the check passed Conduit_ValidRun: not reached)
+            if (!rm.creative) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.remove(item.c_str(), cost); }
+            out.belt.id = (uint32_t)id; out.belt.material = run.material; out.belt.points = q.belt.points;
+        }
+        SendToJoined(out);
+        rm.partTokens -= 1.0;
+        SendInventoryDeltas(conn, rm.inventory, before);
+        ++partsApplied;
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
@@ -1875,6 +1929,7 @@ namespace {
         rm.partTokensAt = SimTime();
         if (rm.partTokens < 0.999) { RefusePart(conn, q.seq, NetPartRefusal::Rate); return; }
         std::map<std::string, double> before;
+        if (q.op == NetPartOp::BeltAdd || q.op == NetPartOp::BeltRemove) { OnBeltRequest(world, conn, session, rm, *p, q); return; }
         if (q.op == NetPartOp::Form) { // (#1429 PR 3) the wrench on a multiblock controller: the server validates and tells everyone
             Plot* plot = p->plots ? p->plots->byId(q.plot) : nullptr;
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }

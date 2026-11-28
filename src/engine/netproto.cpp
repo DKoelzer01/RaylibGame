@@ -415,22 +415,49 @@ static void ReadPart(NetReader& r, NetPart& p) {
     p.orient = r.u8(); p.material = r.u8();
     if (p.orient >= 24) r.ok = false;
 }
+// (#2054) A belt run: its id; BeltAdd also its material and corners.
+static bool IsBeltOp(NetPartOp op) { return op == NetPartOp::BeltAdd || op == NetPartOp::BeltRemove; }
+static void WriteBelt(NetWriter& w, NetPartOp op, const NetBelt& b) {
+    w.varu(b.id);
+    if (op != NetPartOp::BeltAdd) return;
+    w.str(b.material);
+    const size_t n = std::min(b.points.size() / 3, kNetBeltPointsMax);
+    w.varu(n);
+    for (size_t i = 0; i < n * 3; ++i) w.vari(b.points[i]);
+}
+static void ReadBelt(NetReader& r, NetPartOp op, NetBelt& b) {
+    const uint64_t id = r.varu();
+    if (id > 0xFFFFFFFFull) r.ok = false;
+    b.id = (uint32_t)id;
+    if (op != NetPartOp::BeltAdd) return;
+    b.material = r.str(32);
+    const uint64_t n = r.varu();
+    if (n < 2 || n > kNetBeltPointsMax) { r.ok = false; return; }
+    b.points.resize((size_t)n * 3);
+    for (int32_t& v : b.points) {
+        const int64_t s = r.vari();
+        if (std::llabs(s) > 8000000) r.ok = false; // slots: 1/8 of ReadPart's cell bound
+        v = (int32_t)s;
+    }
+}
 static void ReadAnchor(NetReader& r, float a[3]) { a[0] = r.f32(); a[1] = r.f32(); a[2] = r.f32(); for (int i = 0; i < 3; ++i) if (!(std::fabs(a[i]) < 1e8f)) r.ok = false; }
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
     w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::Place) { if (m.plot == 0) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); } WritePart(w, m.part); }
+    else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPartRequest& m) {
     m.seq = r.u32();
     const uint8_t op = r.u8();
-    if (op > (uint8_t)NetPartOp::Remove && op != (uint8_t)NetPartOp::Form) r.ok = false;
+    if (op >= (uint8_t)NetPartOp::Count || op == (uint8_t)NetPartOp::NewPlot) r.ok = false; // (NewPlot: the server's, never asked for)
     m.op = (NetPartOp)op; m.body = r.varu();
     const uint64_t plot = r.varu();
     if (plot > 0xFFFFFFFFull) r.ok = false;
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::Place) { if (m.plot == 0) ReadAnchor(r, m.anchor); ReadPart(r, m.part); }
+    else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
     else {
         const uint64_t i = r.varu();
         if (i > 0xFFFFFFFFull || m.plot == 0) r.ok = false;
@@ -452,6 +479,7 @@ void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     w.varu(m.session); w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::NewPlot) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); }
     else if (m.op == NetPartOp::Place) WritePart(w, m.part);
+    else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPlotEdit& m) {
@@ -465,6 +493,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::NewPlot) ReadAnchor(r, m.anchor);
     else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
+    else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
     else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; } }
     return Done(r);
 }
@@ -683,6 +712,19 @@ bool NetProto_Test() {
         samples.push_back(s);
         MsgPartRequest h, k; h.seq = 6; h.op = NetPartOp::Form; h.body = 2; h.plot = 9; h.partIndex = 40; h.formed = 1;
         check(RoundTrip(h, k, &s) && k.op == NetPartOp::Form && k.plot == 9 && k.partIndex == 40 && k.formed == 1, "part request (form)");
+        samples.push_back(s);
+        // (#2054) belt runs: an L-shaped run laid, then taken up
+        MsgPartRequest bq, bk; bq.seq = 7; bq.op = NetPartOp::BeltAdd; bq.body = 2; bq.plot = 9; bq.belt.material = "basic"; bq.belt.points = { 6, 0, 4, 48, 0, 4, 48, 0, -20 };
+        check(RoundTrip(bq, bk, &s) && bk.op == NetPartOp::BeltAdd && bk.belt.material == "basic" && bk.belt.points == bq.belt.points, "part request (belt add)");
+        samples.push_back(s);
+        MsgPlotEdit be, bg; be.session = 2; be.seq = 7; be.op = NetPartOp::BeltAdd; be.body = 2; be.plot = 9; be.belt = bq.belt; be.belt.id = 3;
+        check(RoundTrip(be, bg, &s) && bg.op == NetPartOp::BeltAdd && bg.belt.id == 3 && bg.belt.points == bq.belt.points, "plot edit (belt add)");
+        samples.push_back(s);
+        be.op = NetPartOp::BeltRemove; be.belt = NetBelt{}; be.belt.id = 3;
+        check(RoundTrip(be, bg, &s) && bg.op == NetPartOp::BeltRemove && bg.belt.id == 3, "plot edit (belt remove)");
+        samples.push_back(s);
+        bq.op = NetPartOp::BeltRemove; bq.belt = NetBelt{}; bq.belt.id = 3;
+        check(RoundTrip(bq, bk, &s) && bk.op == NetPartOp::BeltRemove && bk.belt.id == 3, "part request (belt remove)");
         samples.push_back(s);
     }
     { MsgChat a{ 3, "hello, world" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.from == 3 && b.text == "hello, world", "chat"); samples.push_back(s); }
@@ -1406,6 +1448,22 @@ TEST(NetProto, BitFlipsNeverCrash) {
 // (#1365) The largest value each sender writes must read back: a read range left at an older maximum drops the message on
 // the receiving side without a trace (a till's flag 16 on every client; a campfire's machine action 10 on the server).
 // Widen a range here and in its NetRead together when a new flag, kind or action is added.
+TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
+    MsgPartRequest q, back; q.seq = 1; q.op = NetPartOp::BeltAdd; q.body = 2; q.plot = 9; q.belt.material = "basic";
+    q.belt.points = { 0, 0, 0, 8, 0, 0 };
+    EXPECT_TRUE(RoundTrip(q, back)) << "two corners: the shortest run";
+    q.belt.points = { 0, 0, 0 };
+    EXPECT_FALSE(RoundTrip(q, back)) << "one corner is no run";
+    q.belt.points.assign(kNetBeltPointsMax * 3, 0);
+    EXPECT_TRUE(RoundTrip(q, back));
+    q.belt.points = { 0, 0, 0, 9000000, 0, 0 };
+    EXPECT_FALSE(RoundTrip(q, back)) << "a corner far off any plot";
+    q.belt.points = { 0, 0, 0, 8, 0, 0 }; q.plot = 0;
+    EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
+    q.plot = 9; q.op = NetPartOp::NewPlot;
+    EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
 TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgTerrainEdit till; till.body = 1; till.center = { 10.0, 60000.0, -2.0 }; till.radius = 0.6f; till.flags = 16; till.session = 2; till.seq = 1;
     MsgTerrainEdit tillBack;
