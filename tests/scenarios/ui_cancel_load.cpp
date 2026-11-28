@@ -32,6 +32,23 @@ SCENARIO("ui/cancel-load") {
     s.realTime = true; // the loading screen's minimum (0.5 s) and the join's connect wait are wall time
     s.needsWorld = false; // the middle steps run at the main menu
     s.timeout = 150.0;
+    // What the player sees, as screenshots in the run's folder: the loading screen with its Cancel button (before the
+    // click), then the dialog. This hook runs before the frame draws, so the screen holds an earlier frame: each shot
+    // waits until a few frames have drawn what it shows.
+    s.loading = [] {
+        static int openFrames = 0;
+        static bool buttonShot = false, dialogShot = false;
+        auto grab = [](const char* name) {
+            const std::string path = Scenario_RunDir() + "/" + name;
+            Image im = LoadImageFromScreen();
+            ExportImage(im, path.c_str());
+            UnloadImage(im);
+            printf("scenario: screenshot: %s\n", path.c_str());
+        };
+        openFrames = LoadCancel_DialogOpen() ? openFrames + 1 : 0;
+        if (!buttonShot && !LoadCancel_DialogOpen() && LoadCancel_FramesShown() >= 4) { buttonShot = true; grab("cancel-button.png"); }
+        if (!dialogShot && openFrames >= 4) { dialogShot = true; grab("cancel-dialog.png"); }
+    };
     s.step("save, then load it again with the dialog's answers queued", 20.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (!c.body || !WorldIdle()) return false;
@@ -41,9 +58,11 @@ SCENARIO("ui/cancel-load") {
         S.saved = std::filesystem::last_write_time(S.save, ec);
         LoadCancel_Counts(S.opened0, S.confirmed0);
         // The first frames of a load restart its screen (the load's spawn): wait those out, then the player's clicks.
-        for (LoadCancelInput in : { LoadCancelInput::None, LoadCancelInput::None, LoadCancelInput::None, LoadCancelInput::ClickCancel,
-                                    LoadCancelInput::ClickKeep, LoadCancelInput::Esc, LoadCancelInput::Enter })
-            LoadCancel_Inject(in);
+        // The dialog stays open 10 frames after Cancel (the loading hook's screenshot of it).
+        for (int i = 0; i < 8; ++i) LoadCancel_Inject(LoadCancelInput::None);
+        LoadCancel_Inject(LoadCancelInput::ClickCancel);
+        for (int i = 0; i < 10; ++i) LoadCancel_Inject(LoadCancelInput::None);
+        for (LoadCancelInput in : { LoadCancelInput::ClickKeep, LoadCancelInput::Esc, LoadCancelInput::Enter }) LoadCancel_Inject(in);
         gMenuRequest.action = MenuAction::LoadGame; gMenuRequest.path = S.save;
         return true;
     });

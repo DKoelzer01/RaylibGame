@@ -582,6 +582,7 @@ void Scenario_Loading() {
     if (!R.active || R.finished || R.simStart < 0.0) return;
     const double now = Wall();
     gLastTouch = now;
+    if (R.def.loading) R.def.loading();
     // A legacy scenario (a bench drives it) has no steps: don't index past the list.
     const std::string stepName = R.step >= 0 && R.step < (int)R.def.steps.size() ? R.def.steps[R.step].name : std::string("(legacy bench)");
     if (now - R.lastBeat >= 5.0) {

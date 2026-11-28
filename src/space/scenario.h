@@ -124,6 +124,8 @@ struct ScenarioDef {
     // rendering. 0: the game's default. A --lod on the command line still wins.
     double lod = 0.0;
     std::vector<ScenarioStep> steps;
+    // (#2249) Each frame of a loading screen during the run (steps don't run then): e.g. a screenshot of what it shows.
+    std::function<void()> loading;
     void step(const std::string& name, double deadline, std::function<bool(ScenarioCtx&)> run) { steps.push_back({ name, deadline, std::move(run) }); }
     bool hasTag(const std::string& t) const { for (const auto& x : tags) if (x == t) return true; return false; }
 };

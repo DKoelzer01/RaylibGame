@@ -18,5 +18,6 @@ void LoadCancel_Reset();     // a new waiting screen: the dialog closed (queued 
 enum class LoadCancelInput { None, Esc, Enter, ClickCancel, ClickYes, ClickKeep };
 void LoadCancel_Inject(LoadCancelInput in);
 void LoadCancel_Counts(int& opened, int& confirmed);
+int LoadCancel_FramesShown(); // LoadCancel_Frame calls since the last Reset: the button (or dialog) has been on screen
 
 #endif

@@ -6,10 +6,10 @@
 
 namespace {
 // The menus' colours (menus.cpp), so the dialog reads as part of them.
-const Color kPanel = { 18, 24, 34, 235 }, kButton = { 44, 58, 80, 255 }, kHover = { 70, 96, 132, 255 }, kText = { 230, 236, 245, 255 };
+const Color kPanel = { 18, 24, 34, 255 }, kButton = { 44, 58, 80, 255 }, kHover = { 70, 96, 132, 255 }, kText = { 230, 236, 245, 255 };
 bool open = false;
 std::deque<LoadCancelInput> injected; // test inputs, one a frame
-int opens = 0, confirms = 0;
+int opens = 0, confirms = 0, shown = 0;
 
 float Scale() { return std::max(1.0f, GetScreenHeight() / 1080.0f); }
 
@@ -34,11 +34,13 @@ const char* Detail(LoadCancelKind k) {
 }
 
 bool LoadCancel_DialogOpen() { return open; }
-void LoadCancel_Reset() { open = false; }
+void LoadCancel_Reset() { open = false; shown = 0; }
+int LoadCancel_FramesShown() { return shown; }
 void LoadCancel_Inject(LoadCancelInput in) { injected.push_back(in); }
 void LoadCancel_Counts(int& opened, int& confirmed) { opened = opens; confirmed = confirms; }
 
 bool LoadCancel_Frame(LoadCancelKind kind) {
+    ++shown;
     const LoadCancelInput in = injected.empty() ? LoadCancelInput::None : injected.front();
     if (!injected.empty()) injected.pop_front();
     const bool esc = IsKeyPressed(KEY_ESCAPE) || in == LoadCancelInput::Esc;
