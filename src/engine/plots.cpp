@@ -358,6 +358,10 @@ namespace {
         { "brick", "Brick", { 158, 74, 52, 255 } }, // #1098: was "clay" (terrain only); old parts become fired brick
         { "ice", "Ice", { 176, 214, 240, 255 } },
         { "coal", "Coal", { 36, 36, 40, 255 } },
+        // (#1474) The gems of the formations, appended (parts save the index).
+        { "peridot_block", "Peridot", { 140, 190, 40, 255 } },
+        { "obsidian_block", "Obsidian", { 30, 26, 36, 255 } },
+        { "diamond_block", "Diamond", { 220, 236, 244, 255 } },
     };
 }
 int BuildMaterialCount() { return (int)(sizeof(kBuildMaterials) / sizeof(kBuildMaterials[0])); }

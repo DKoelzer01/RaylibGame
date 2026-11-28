@@ -6,7 +6,8 @@
 #   min_depth: m under the original surface before deposits of it appear
 #   deposit:   its share of the 96 m deposit cells' blobs; deposits roll in `roll` order (lowest first), the last takes the rest
 #   pocket:    its share of the scattered pockets (row order, the last with a share takes the rest)
-# id       | item         | colour            | pattern     | min_depth | deposit | roll | pocket
+#   yield:     (optional, 1 when absent) x the items a m^3 of it gives when mined (#1474: gems, a few per formation)
+# id       | item         | colour            | pattern     | min_depth | deposit | roll | pocket | yield
 iron       | iron_ore     | 0.58, 0.27, 0.08  | veins       | 4         | 0.22    | 1    | 0.35
 copper     | copper_ore   | 0.10, 0.42, 0.30  | veins_crust | 4         | 0.20    | 2    | 0.25
 tin        | tin_ore      | 0.62, 0.62, 0.64  | speckle     | 4         | 0.12    | 3    | 0.15
@@ -24,3 +25,13 @@ cinnabar    | cinnabar_ore    | 0.62, 0.10, 0.09  | crystals    | 15        | 0 
 chromite    | chromite_ore    | 0.11, 0.10, 0.09  | nodules     | 80        | 0       | 12   | 0
 wolframite  | wolframite_ore  | 0.20, 0.16, 0.13  | crystals    | 90        | 0       | 13   | 0
 gold        | gold_ore        | 0.85, 0.66, 0.16  | veins       | 30        | 0       | 14   | 0
+# (#1474, user 2026-11-28) The gems: no deposit or pocket share of their own. They appear only in the gem formations
+# (gem_formations.txt), the cells' second layer, and never at random from rock. yield GUESS: a formation gives a handful.
+quartz      | quartz          | 0.85, 0.83, 0.88  | crystals    | 4         | 0       | 15   | 0      | 0.03
+amethyst    | amethyst        | 0.30, 0.13, 0.55  | crystals    | 8         | 0       | 16   | 0      | 0.02
+emerald     | emerald         | 0.02, 0.43, 0.15  | crystals    | 15        | 0       | 17   | 0      | 0.02
+ruby        | ruby            | 0.55, 0.02, 0.06  | crystals    | 20        | 0       | 18   | 0      | 0.02
+sapphire    | sapphire        | 0.03, 0.08, 0.55  | crystals    | 20        | 0       | 19   | 0      | 0.02
+peridot     | peridot         | 0.35, 0.55, 0.05  | crystals    | 20        | 0       | 20   | 0      | 0.02
+obsidian    | obsidian        | 0.02, 0.02, 0.03  | nodules     | 4         | 0       | 21   | 0      | 0.04
+diamond     | diamond         | 0.80, 0.85, 0.90  | crystals    | 150       | 0       | 22   | 0      | 0.005

@@ -4117,7 +4117,16 @@ namespace {
 // (#1467) A cell's deposit: a vein family picked by the rock, depth, biome and region at its centre (oreveins.h). Those
 // lookups are dear and oreKind runs per mesh vertex on the workers, so each thread keeps the cells it has seen (the result
 // is a pure function of the field and the cell: no locks). Bounded: cleared past 65536 cells.
-VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const {
+VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const { return cachedDeposit(cx, cy, cz, false); }
+VeinDeposit PlanetField::gemFormationOf(int cx, int cy, int cz) const { return cachedDeposit(cx, cy, cz, true); }
+
+// (#1474) The gem layer's seed and existence chance per 96 m cell (GUESS: a formation in roughly one cell in eight before
+// the host rock and depth gates; most cells' rock fits no formation).
+constexpr uint32_t kGemSeedSalt = 0x6e3a1474u;
+constexpr float kGemFormationChance = 0.12f;
+
+VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
+    // (the seed tells the layers apart in one cache: the gem layer's is the ore seed with kGemSeedSalt)
     struct Key { const PlanetField* f; uint32_t seed; int x, y, z; bool operator==(const Key& o) const { return f == o.f && seed == o.seed && x == o.x && y == o.y && z == o.z; } };
     struct KeyHash { size_t operator()(const Key& k) const { return (size_t)OreVeins_Hash(k.x, k.y, k.z, k.seed ^ (uint32_t)(uintptr_t)k.f); } };
     // (#1802) Never destroyed: a thread_local with a destructor crashed at thread exit under MinGW (#485), and its
@@ -4125,10 +4134,11 @@ VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const {
     thread_local std::unordered_map<Key, VeinDeposit, KeyHash>* cacheP = nullptr;
     if (!cacheP) cacheP = new std::unordered_map<Key, VeinDeposit, KeyHash>();
     auto& cache = *cacheP;
-    const Key key{ this, oreSeed, cx, cy, cz };
+    const uint32_t seed = gem ? oreSeed ^ kGemSeedSalt : oreSeed;
+    const Key key{ this, seed, cx, cy, cz };
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     if (cache.size() > 65536) cache.clear();
-    const VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, oreSeed), [&](Vector3 c) {
+    const VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
         VeinSite s;
         const float r = Vector3Length(c);
         const Vector3 dir = Vector3Scale(c, 1.0f / std::max(r, 1.0f));
@@ -4138,7 +4148,7 @@ VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const {
         s.biome = BiomeName(biomeAt(dir, elev));
         s.region = UndergroundRegion_Name(Underground_RegionAt(*this, c)); // (#1548) the underground region map
         return s;
-    });
+    }, gem ? &GemFormations_All() : nullptr, gem ? kGemFormationChance : 0.35f);
     cache.emplace(key, d);
     return d;
 }
@@ -4154,16 +4164,17 @@ int PlanetField::oreKind(Vector3 p, float depth) const {
     // A deposit of a vein family in its shape (#1467; every shape stays inside its own cell: centre at least 24 m from the
     // edges, kVeinReach 22 m), each point one of the family's ores
     const int cx = (int)floorf(p.x / kDepositCell), cy = (int)floorf(p.y / kDepositCell), cz = (int)floorf(p.z / kDepositCell);
-    const VeinDeposit d = depositOf(cx, cy, cz);
-    if (d.exists && Vector3Distance(p, d.centre) < kVeinReach + 1.0f) {
+    auto in = [&](const VeinDeposit& d) {
+        if (!d.exists || Vector3Distance(p, d.centre) >= kVeinReach + 1.0f) return -1;
         const float n1 = veins.fractal(2, p.x * 3.0f, p.y * 3.0f, p.z * 3.0f);
         const float s = d.shape == VeinShape::Stockwork ? 30.0f / std::max(d.size, 1.0f) : 0.0f; // (veins is 1/30 m: veins d.size apart)
         const float n2 = d.shape == VeinShape::Stockwork ? veins.fractal(1, p.x * s + 517.0f, p.y * s, p.z * s) : 1.0f;
-        if (OreVeins_Inside(d, p, n1, n2)) {
-            const int k = OreVeins_Member(d, p);
-            if (k >= 0 && depth >= MinDepth(k)) return k;
-        }
-    }
+        if (!OreVeins_Inside(d, p, n1, n2)) return -1;
+        const int k = OreVeins_Member(d, p);
+        return k >= 0 && depth >= MinDepth(k) ? k : -1;
+    };
+    if (const int k = in(depositOf(cx, cy, cz)); k >= 0) return k;
+    if (const int k = in(gemFormationOf(cx, cy, cz)); k >= 0) return k; // (#1474) a gem formation where no ore is
     // Scattered pockets of the common ores and coal, more of them near the surface.
     const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
     const float threshold = 0.72f + kDepth.pocketFadeThreshold * std::clamp((depth - kDepth.pocketFadeStart) / kDepth.pocketFadeSpan, 0.0f, 1.0f) - 0.08f * (gen.resources - 1.0f); // #504: richer, more pockets
@@ -4220,6 +4231,25 @@ StrataColumn PlanetField::bakeStrataColumn(Vector3 dir, float h0) const {
         col.kMul = m.k; col.talusMul = m.talus; col.creepMul = m.creep; col.glacialMul = m.glacial;
     }
     return col;
+}
+
+bool PlanetField::gemFormationNear(Vector3 p, float reach, Vector3& centre, int& kind) const {
+    if (moon) return false;
+    const auto& fams = GemFormations_All();
+    const int x0 = (int)floorf((p.x - reach) / kDepositCell), x1 = (int)floorf((p.x + reach) / kDepositCell);
+    const int y0 = (int)floorf((p.y - reach) / kDepositCell), y1 = (int)floorf((p.y + reach) / kDepositCell);
+    const int z0 = (int)floorf((p.z - reach) / kDepositCell), z1 = (int)floorf((p.z + reach) / kDepositCell);
+    float bestD = 1e30f;
+    bool found = false;
+    for (int z = z0; z <= z1; ++z)
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                const VeinDeposit d = gemFormationOf(x, y, z);
+                if (!d.exists || d.family < 0 || d.family >= (int)fams.size() || fams[d.family].members.empty()) continue;
+                const float dist = Vector3Distance(p, d.centre) - d.envelope;
+                if (dist < reach && dist < bestD) { bestD = dist; centre = d.centre; kind = fams[d.family].members[0].kind; found = true; }
+            }
+    return found;
 }
 
 bool PlanetField::depositBelow(Vector3 base, float reach, VeinDeposit& out, int& ocx, int& ocy, int& ocz) const {
@@ -4316,14 +4346,6 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
 // The rock item at a point: its stratum's (#587: one data source with the bake and the surface material).
 const char* PlanetField::stoneKind(Vector3 p) const { return Strata_Item(rockTypeAt(p)); }
 
-const char* GemForStone(const char* stone) {
-    if (!stone) return nullptr;
-    if (strcmp(stone, "granite") == 0) return "amethyst";
-    if (strcmp(stone, "marble") == 0) return "ruby";
-    if (strcmp(stone, "basalt") == 0) return "sapphire";
-    if (strcmp(stone, "limestone") == 0) return "emerald";
-    return nullptr;
-}
 
 
 std::string PlanetField::debugColumn(Vector3 dir) const {

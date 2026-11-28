@@ -239,11 +239,14 @@ sandstone_brick    | Sandstone brick   |   999 | 212,182,132 | Dressed sandstone
 limestone_brick    | Limestone brick   |   999 | 206,202,186 | Dressed limestone (2 limestone). Build any shape with it.
 marble_brick       | Marble brick      |   999 | 236,234,230 | Dressed marble (2 marble). Build any shape with it.
 # Decoration (plan 3, M22): gems from rock, dyes from plants and minerals, and what they make.
-quartz             | Quartz             |   999 | 240,236,244 | A clear crystal, now and then in any rock. Glass and lamps; polish into quartz blocks.
-amethyst           | Amethyst           |   999 | 150,100,200 | A violet gem in granite. Polish into amethyst blocks; a purple dye.
-ruby               | Ruby               |   999 | 196,40,70   | A red gem in marble. Polish into ruby blocks.
-sapphire           | Sapphire           |   999 | 50,80,196   | A blue gem in basalt. Polish into sapphire blocks.
-emerald            | Emerald            |   999 | 40,176,110  | A green gem in limestone. Polish into emerald blocks.
+quartz             | Quartz             |   999 | 240,236,244 | A clear crystal from pegmatite dikes and crystal-lined vugs. Glass and lamps; polish into quartz blocks.
+amethyst           | Amethyst           |   999 | 150,100,200 | A violet gem lining vugs in limestone, sandstone and basalt. Polish into amethyst blocks; a purple dye.
+ruby               | Ruby               |   999 | 196,40,70   | A red gem in corundum lenses in marble. Polish into ruby blocks.
+sapphire           | Sapphire           |   999 | 50,80,196   | A blue gem in marble lenses and deep basalt. Polish into sapphire blocks.
+emerald            | Emerald            |   999 | 40,176,110  | A green gem in granite pegmatite dikes. Polish into emerald blocks.
+peridot            | Peridot            |   999 | 140,190,40  | An olive-green gem from the mantle: volcanic basalt and kimberlite pipes. Polish into peridot blocks.
+obsidian           | Obsidian           |   999 | 30,26,36    | Black volcanic glass in basalt flows, most of it near volcanoes. Polish into obsidian blocks.
+diamond            | Diamond            |   999 | 220,236,244 | The hardest gem, from kimberlite pipes 150 m down and deeper. Polish into diamond blocks.
 white_dye          | White dye          |   999 | 240,240,236 | From limestone. Paints plaster.
 black_dye          | Black dye          |   999 | 34,34,38    | From charcoal. Paints plaster.
 red_dye            | Red dye            |   999 | 190,40,40   | From berries. Paints plaster and glass.
@@ -270,6 +273,9 @@ amethyst_block     | Amethyst block     |   999 | 150,100,200 | Polished amethys
 ruby_block         | Ruby block         |   999 | 196,40,70   | Polished ruby: build any shape with it.
 sapphire_block     | Sapphire block     |   999 | 50,80,196   | Polished sapphire: build any shape with it.
 emerald_block      | Emerald block      |   999 | 40,176,110  | Polished emerald: build any shape with it.
+peridot_block      | Peridot block      |   999 | 140,190,40  | Polished peridot: build any shape with it.
+obsidian_block     | Obsidian block     |   999 | 30,26,36    | Polished obsidian: build any shape with it.
+diamond_block      | Diamond block      |   999 | 220,236,244 | Polished diamond: build any shape with it.
 # Moon and ring (M24, tiers 9-10): materials carried home to build Terra's EV machines.
 anorthite          | Anorthite          |   999 | 222,220,212 | Pale moon rock. The arc furnace smelts it into aluminium.
 helium3            | Helium-3           |   999 | 200,232,255 | Fusion fuel: a trace in moon regolith that the centrifuge separates.

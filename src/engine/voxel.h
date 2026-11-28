@@ -260,6 +260,14 @@ public:
     bool depositAt(Vector3 p, Vector3& centre, float& radius, int& kind) const;
     const char* depositFamilyAt(Vector3 p) const; // (#1467) its vein family's id (ore_families.txt), nullptr if none
     VeinDeposit depositOf(int cx, int cy, int cz) const; // (#1467) a 96 m cell's deposit (oreveins.h), cached per thread
+    // (#1474) Gem formations: the same cells' second layer (gem_formations.txt, its own seed), so gems never move an ore
+    // deposit. Drills don't see them (depositBelow reads only the ore layer): gems are mined by hand.
+    VeinDeposit gemFormationOf(int cx, int cy, int cz) const;
+    // The nearest gem formation whose envelope comes within `reach` m of p: its centre and main gem's ore kind. False: none.
+    bool gemFormationNear(Vector3 p, float reach, Vector3& centre, int& kind) const;
+private:
+    VeinDeposit cachedDeposit(int cx, int cy, int cz, bool gem) const; // depositOf / gemFormationOf
+public:
     // The kind of stone that rock is here (M21, building variety): an item id - marble in rare deep
     // pockets, basalt deep down and under the sea, granite in the mountains, sandstone on low coastal
     // land, limestone elsewhere (in broad regions).
@@ -458,9 +466,6 @@ private:
     float broadLand(const Land& l, Vector3 dir, float smoothFootprint) const; // the land without fine hills and detail
 };
 
-// Gems (M22): the rare gem a stone kind holds (granite amethyst, marble ruby, basalt sapphire,
-// limestone emerald), or nullptr; any rock may also give quartz.
-const char* GemForStone(const char* stone);
 
 // No terrain at all: a body that only carries a build plot (a rocket in flight, rocket.h).
 class EmptyField : public DensityField {

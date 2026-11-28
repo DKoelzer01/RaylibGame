@@ -27,4 +27,3 @@ space/luna-walk -> FAIL                 | #2000 | [Space, until 2026-12-05] the 
 world/spawn-by-water -> FAIL            | #2002 | [Tools, until 2026-12-05] the load takes 11.8 s against the 10 s limit in ~5% of runs (19/20; run 46106594620)
 net/late-join-lag -> FAIL               | #1972 | [Tools, until 2026-12-05] the sim runs ahead of the wall-clock join (step deadline, or bob not in yet) (14/20 recent runs pass); PR #2132 (#2119) is the fix to try
 caves/islands -> FAIL                    | #2025 | [L&G, until 2026-12-05] floating rock over budget (825 > 760 m^3) since staging's terrain work reached ladder: a real change, not a flake
-combat/weapons-composed -> FAIL: 1 of [0-9]+ checks failed: then the slash bleeds | #2229 | [L&G, until 2026-12-05] on the staging+ladder sync (#2103) with #2221's recipes the light slash no longer bleeds (ladder alone passes); only this one check
