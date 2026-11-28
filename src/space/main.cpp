@@ -192,6 +192,14 @@ static void Server_KickRefused() {
 }
 #include "worldgenparams.h"
 
+#ifdef _WIN32
+// (#2251) Hybrid-GPU laptops (NVIDIA Optimus, AMD PowerXpress) put unknown OpenGL apps on the integrated GPU; these
+// exports from the exe itself ask the drivers for the discrete one. The build checks they are in game.exe's export table
+// (cmake/check_gpu_exports.cmake).
+extern "C" __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
+
 #if defined(PLATFORM_DESKTOP)
     #define GLSL_VERSION            330
 #endif
