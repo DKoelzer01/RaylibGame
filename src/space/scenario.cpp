@@ -596,8 +596,8 @@ void Scenario_Loading() {
     }
 }
 
-void Scenario_Shutdown() {
-    if (!R.active) return;
+int Scenario_Shutdown() {
+    if (!R.active) return 0;
     Scenario_LegacyFinish(); // (legacyDrives: the shots against their baselines)
     if (!R.finished) Finish("ERROR", "the game ended before the scenario finished");
     std::error_code ec;
@@ -610,6 +610,8 @@ void Scenario_Shutdown() {
     if (R.record && !keep) fs::remove_all(R.capture, ec);
     WriteResults();
     printf("scenario: results %s/results.json%s\n", R.runDir.c_str(), keep ? (", capture kept: " + R.capture).c_str() : "");
+    // (#2137) A single-name run checked by hand reads its exit code; RunMany's children are judged by results.json.
+    return R.verdict == "PASS" ? 0 : 1;
 }
 
 // ---- ScenarioCtx ----
