@@ -1802,8 +1802,8 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             const char* line = TextFormat("[jobs] %.0f s: frame avg %.1f max %.1f ms; queued %d running %d fg %s | gpu pending %d, uploads pending %d%s (staged +%lld direct +%lld, slowest %.1f ms, loop %.0f ms, water max %.1f ms) | requests +%lld built +%lld, nodes %d |%s\n",
                                           now, 1000.0 * ftSum / std::max(1, ftN), 1000.0 * ftMax, (int)Jobs().queued(), Jobs().running(), Jobs().foregroundIdle() ? "idle" : "busy", TerrainGpu_Pending(),
                                           (int)pendingUploads.size(), pendingUploads.size() > kUploadBacklogCap ? " (hold)" : "", as.staged - staged0, as.direct - direct0, gUploadMaxMs, gUploadLoopMs, gWaterUpdMs, (long long)gRequests - req0, (long long)gBuilt - built0, stats.nodes, mix.c_str());
-            { PROFILE_SCOPE("jobs log: stdout"); printf("%s", line); }
-            { PROFILE_SCOPE("jobs log: log.txt"); LOG_INFO("Perf", "%s", line); }
+            Log_Echo(line); // (#2265) stdout from the log's writer thread: never a slow console's wait here
+            LOG_INFO("Perf", "%s", line);
             req0 = gRequests; built0 = gBuilt; staged0 = as.staged; direct0 = as.direct; gUploadMaxMs = gUploadLoopMs = gWaterUpdMs = 0.0; ftSum = ftMax = 0.0; ftN = 0;
             t0 = now;
         }

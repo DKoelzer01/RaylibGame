@@ -161,17 +161,25 @@ int Particles_DrawnCount() { return drawnLast; }
 float Particles_SkyAt(const Planetoid& body, Vector3 local) { return SkyAt(body, local); }
 bool Particles_LastDrawLit() { return lastDrawLit; }
 
+static void LoadSprite() {
+    if (sprite.id != 0) return;
+    Image img = GenImageGradientRadial(32, 32, 0.0f, WHITE, BLANK);
+    GpuMemTag gm134_("particles"); // VRAM accounting (#302)
+    sprite = LoadTextureFromImage(img);
+    UnloadImage(img);
+    SetTextureFilter(sprite, TEXTURE_FILTER_BILINEAR);
+}
+
+void Particles_Preload() {
+    LoadSprite();
+    litShader.reloadIfChanged();
+}
+
 void Particles_Draw(Scene& world) {
     lastDrawLit = false;
     drawnLast = 0;
     if (pool.empty()) return;
-    if (sprite.id == 0) {
-        Image img = GenImageGradientRadial(32, 32, 0.0f, WHITE, BLANK);
-        GpuMemTag gm134_("particles"); // VRAM accounting (#302)
-        sprite = LoadTextureFromImage(img);
-        UnloadImage(img);
-        SetTextureFilter(sprite, TEXTURE_FILTER_BILINEAR);
-    }
+    LoadSprite();
     const Camera3D& cam = world.camera;
     const Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
     const Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, cam.up));

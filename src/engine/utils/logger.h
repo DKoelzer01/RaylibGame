@@ -53,6 +53,9 @@ bool Log_Interactive();           // a person may be watching: stdout is a conso
 void Log_TestCrash(const char* kind);
 void Log_SetThreadName(const char* name); // this thread's name in its lines (default t1, t2, ...)
 void Log_Flush();                 // a bug report reads log.txt mid-run (#169)
+// (#2265) Text for stdout, printed by the log's writer thread (within 0.5 s): a periodic line that must never hold the
+// calling thread on a slow console. Before Log_Open: printed at once.
+void Log_Echo(const char* text);
 void Log_StartupChecks();         // warnings every log should carry (e.g. the debugger's debug heap)
 void Log_Write(LogLevel l, const char* category, const char* fmt, ...)
 #if defined(__GNUC__)
