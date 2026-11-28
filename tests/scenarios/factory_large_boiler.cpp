@@ -27,8 +27,8 @@ bool sawWorking = false;
 float maxRpm = 0.0f;
 Vector3 At(float x, float y, float z) { return plot->toBody({ x * kCellSize, y * kCellSize, z * kCellSize }); }
 Vector3 Up() { return Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))); }
-// High in front of the roof: the steam hatch, the engine on it, the shaft and the press.
-void View(ScenarioCtx& c) { c.camera(At(steam.x + 2.5f, steam.y + 5.0f, steam.z + 6.0f), At(steam.x + 2.0f, steam.y + 1.0f, steam.z), Up()); }
+// High in front, far enough back for the whole boiler, the engine on its roof, the shaft and the press.
+void View(ScenarioCtx& c) { c.camera(At(steam.x + 4.0f, steam.y + 8.0f, steam.z + 14.0f), At(steam.x + 2.0f, steam.y - 1.0f, steam.z - 1.0f), Up()); }
 int Count(const std::vector<std::pair<std::string, int>>& slots, const char* item) { int n = 0; for (const auto& [i, k] : slots) if (i == item) n += k; return n; }
 MachineView ViewOf(ScenarioCtx& c, int part) { // (View follows one machine: the first call after a switch is stale)
     Factory::View(c.body->id, plot->id, part); Factory::WaitTicks(2);
