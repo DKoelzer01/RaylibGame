@@ -5288,7 +5288,7 @@ int main(int argc, char** argv)
                         player.position = world.renderOrigin + world.camera.position;
                         if (GetTime() - decorStart > 2.0) {
                             TakeScreenshot("bench_decor.png");
-                            printf("bench: decor: %d gems of %d kinds in %d digs; 8 dyes, 8 plasters, 4 stained glasses, lamps, 5 gem blocks; a wall of %d parts -> %s\n",
+                            printf("bench: decor: %d gems of %d kinds in %d digs; 8 dyes, 8 plasters, 4 stained glasses, lamps, 8 gem blocks; a wall of %d parts -> %s\n",
                                    decorGems, decorGemKinds, decorDigs, decorPlaced, decorOk ? "PASS" : "FAIL");
                             benchDecor = false;
                         }
