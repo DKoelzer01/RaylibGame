@@ -9,7 +9,6 @@
 join: creature \(                      | #1421 | [UI/UX, until 2026-12-05] clients spend the join sync while the creature lives (fix in review)
 bench: join \([a-z]+, session          | #1421 | [UI/UX, until 2026-12-05] each session's verdict includes the creature check above
 join: team \(                          | #1421 | [UI/UX, until 2026-12-05] the creature killed a player, who respawned far from the other (the fix keeps them alive)
-test_join: the creature bit nobody    | #1421 | [UI/UX, until 2026-12-05] the join test's creature never bit (the host counts its bites): the #1421 symptom, NEW in run 46141728963
 parity fluid/                          | #968  | [Water, until never] CPU vs GPU fluid paths part by a unit (diagnostic, informational)
 bench: half:                           | #968  | [Water, until never] the exact-halfway rounding check (diagnostic)
 fluid/flow-meter                       | #1447 | [Water, until never] the runner's GPU fluid step is ~35x slower; local-only since #1448
