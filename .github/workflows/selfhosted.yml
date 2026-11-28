@@ -100,6 +100,7 @@ jobs:
       server: ${{ steps.plan.outputs.server }}
       regression: ${{ steps.plan.outputs.regression }}
       base: ${{ steps.plan.outputs.base }}
+      sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,6 +157,9 @@ jobs:
     needs: [plan, package]
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 120
+    outputs: # (#2219) the `passed` job: a run red only on known failures still passes
+      new: ${{ steps.marks.outputs.new }}
+      known: ${{ steps.marks.outputs.known }}
     env:
       # (#1768, #1871) The slow report and twin steps (fluid parity, pose twins, perf budgets) run in the batch and full tiers;
       # a PR's run (the affected tier) skips them.
@@ -391,6 +395,7 @@ jobs:
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh
       - name: Failures, known or NEW (#1479)
+        id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # Each "-> FAIL" line of the run's logs, marked "known (#N)" from tools/ci/known_failures.txt or "NEW", into the job
         # summary (the runner-check skill's matching). Labels only: the steps above carry the verdicts.
@@ -502,3 +507,31 @@ jobs:
             ${{ env.RUN }}/regression-summary-${{ matrix.shard }}.md
           retention-days: 14
           if-no-files-found: ignore
+
+  # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the GPU job's marks) covers
+  # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
+  # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
+  passed:
+    name: Mark the commit as passed (the timed batch's skip)
+    needs: [plan, package, linux-gpu, regression]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' && needs.plan.outputs.sha != ''
+      && needs.package.result == 'success'
+      && (needs.linux-gpu.result == 'success' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post self-hosted/passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TIER: ${{ needs.plan.outputs.tier }}
+          KNOWN: ${{ needs.linux-gpu.outputs.known }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=self-hosted/passed \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            -f description="a $TIER run passed on this commit (${KNOWN:-0} known failures): the timed batch skips it" > /dev/null
+          echo "self-hosted/passed on ${SHA:0:8} ($TIER run, ${KNOWN:-0} known failures)" >> "$GITHUB_STEP_SUMMARY"
