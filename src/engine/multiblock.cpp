@@ -1127,6 +1127,8 @@ TEST(Multiblock, TheLargeBoilerRunsFourBoilers) {
     EXPECT_EQ(d->machine, "boiler");
     EXPECT_EQ(d->parallel, 4);
     ASSERT_EQ(d->layers.size(), 3u);
+    EXPECT_EQ(d->layers[2][1], "sss") << "the steam hatches on the roof";
+    EXPECT_EQ(d->layers[1][1], "c.c");
     EXPECT_EQ(d->hatchLimits.at("item_in"), std::make_pair(1, 1));
     EXPECT_EQ(d->hatchLimits.at("fluid_in"), std::make_pair(1, 1));
     EXPECT_EQ(d->hatchLimits.at("fluid_out"), std::make_pair(1, 3));

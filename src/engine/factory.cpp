@@ -5591,6 +5591,153 @@ TEST(Factory, AStructureGivesItsRecipesChanceOutputsExactlyAndSavesThem) {
     MbReset();
 }
 
+// (#2260) The large boiler: a formed structure running the boiler is four boilers in one.
+
+namespace {
+struct BoilerParts { int ctl = -1, itemIn = -1, fluidIn = -1, refBoiler = -1, refEngine = -1; std::vector<int> outs, engines, presses; };
+
+LayoutMsg BoilerLayout(bool formed, BoilerParts& p) {
+    LayoutMsg L{}; L.body = 7; L.plot = 91; L.version = 1; int part = 0; const int xAxis = RotationPlot_OrientFor({ 1, 0, 0 });
+    auto add = [&](PartType t, Int3 at, int orient = 0) {
+        const Part pt = RotationPlot_PartAt(t, at, orient);
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(pt, fp);
+        if (IsMachine(t)) {
+            std::vector<Int3> cells;
+            for (const auto& c : fp) cells.push_back(c.first);
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            L.machineHatch.push_back(kHatchNone);
+        }
+        RotationPartMsg rm;
+        if (RotationPlot_Describe(pt, part, rm)) L.rotation.push_back(rm);
+        return part++;
+    };
+    auto mb = [&](PartType t, Int3 at, uint8_t hatch) {
+        L.machines.push_back({ part, t }); L.machineCells.push_back({ at }); L.machineVariant.push_back(""); L.machineHatch.push_back(hatch);
+        return part++;
+    };
+    for (int k = 0; k < 4; ++k) {
+        p.outs.push_back(mb(PartType::MbHatch, { 0, 0, 4 * k }, kHatchFluidOut));
+        p.engines.push_back(add(PartType::SteamEngine, { 1, 0, 4 * k }));
+        add(PartType::Shaft, { 3, 0, 4 * k }, xAxis);
+        p.presses.push_back(add(PartType::Press, { 4, 0, 4 * k }));
+    }
+    p.ctl = mb(PartType::MbController, { 0, 0, 20 }, kHatchNone);
+    p.itemIn = mb(PartType::MbHatch, { 2, 0, 20 }, kHatchItemIn);
+    p.fluidIn = mb(PartType::MbHatch, { 4, 0, 20 }, kHatchFluidIn);
+    p.refBoiler = add(PartType::Boiler, { 0, 0, 30 });
+    p.refEngine = add(PartType::SteamEngine, { 2, 0, 30 });
+    add(PartType::Shaft, { 4, 0, 30 }, xAxis);
+    p.presses.push_back(add(PartType::Press, { 5, 0, 30 }));
+    if (formed) {
+        std::vector<int> h = { p.itemIn, p.fluidIn };
+        h.insert(h.end(), p.outs.begin(), p.outs.end());
+        L.structures = { MbOf(p.ctl, PartType::Boiler, 4, h) };
+    }
+    return L;
+}
+
+void BoilerTick(PlotSim& ps, const BoilerParts& p, long long& made, int& active) {
+    for (int q : p.presses) {
+        Machine& m = ps.machines[ps.byPart.at(q)];
+        int b = 0;
+        if (CountItems(m.in.data(), kSlots, tables.item("iron_ingot")) < 8) InsertInto(m, tables.item("iron_ingot"), 8, false, b);
+        const int plates = CountItems(m.out, kSlots, tables.item("iron_plate"));
+        if (plates > 0) TakeItems(m.out, kSlots, tables.item("iron_plate"), plates);
+    }
+    TickPlot(ps, 1, made, active);
+}
+
+void BoilerStart(PlotSim& ps, const BoilerParts& p) {
+    int b = 0;
+    Machine& itemIn = ps.machines[ps.byPart.at(p.itemIn)];
+    InsertInto(itemIn, tables.item("coal"), 64, false, b);
+    Machine& fluidIn = ps.machines[ps.byPart.at(p.fluidIn)];
+    fluidIn.water = kWaterTank;
+    Machine& refBoiler = ps.machines[ps.byPart.at(p.refBoiler)];
+    InsertInto(refBoiler, tables.item("coal"), 64, true, b);
+    refBoiler.water = kWaterTank;
+}
+} // namespace
+
+TEST(Factory, ALargeBoilerHeatsUpAndDrivesFourEnginesAtFullSpeed) {
+    LoadRecipes();
+    MbReset();
+    BoilerParts p;
+    ApplyLayout(BoilerLayout(true, p));
+    PlotSim& ps = *FindPlot(7, 91);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    const int coal = tables.item("coal");
+    long long made = 0;
+    int active = 0;
+    EXPECT_TRUE(MbBoiler(M(p.ctl)));
+    for (int e : p.engines) EXPECT_EQ(M(e).boiler, ps.byPart.at(p.ctl)) << "the engine finds the large boiler through its steam hatch";
+    EXPECT_EQ(M(p.refEngine).boiler, ps.byPart.at(p.refBoiler));
+    BoilerStart(ps, p);
+    BoilerTick(ps, p, made, active);
+    EXPECT_EQ(CountItems(M(p.itemIn).in.data(), kSlots, coal), 0) << "the fuel went to the controller";
+    EXPECT_EQ(M(p.ctl).fuel.item, coal);
+    EXPECT_EQ(M(p.ctl).fuel.count, 63) << "one coal lit";
+    EXPECT_EQ(M(p.fluidIn).water, 0) << "its water went to the controller's tank";
+    EXPECT_EQ(M(p.ctl).heat, 1);
+    int t = 1;
+    auto run = [&](int until) { for (; t < until; ++t) { M(p.fluidIn).water = kWaterTank; M(p.refBoiler).water = kWaterTank; BoilerTick(ps, p, made, active); } };
+    run(400);
+    EXPECT_EQ(M(p.ctl).heat, 400) << "half warm when a boiler is full";
+    EXPECT_EQ(M(p.refBoiler).heat, kHeatMax);
+    run(800);
+    EXPECT_EQ(M(p.ctl).heat, kMbBoilerHeatMax);
+    run(1200);
+    const int ref = ps.rot.SpeedMilli(p.refEngine);
+    EXPECT_GT(ref, 0);
+    for (int e : p.engines) {
+        EXPECT_EQ(ps.rot.SpeedMilli(e), ref) << "each of four engines gets a whole boiler's steam";
+        EXPECT_EQ(M(e).status, MachineStatus::Working);
+    }
+    EXPECT_EQ(M(p.ctl).status, MachineStatus::Working);
+    MbReset();
+}
+
+TEST(Factory, ALargeBoilersHatchesTakeWaterAndItsHeatSaves) {
+    LoadRecipes();
+    const MbCatalog& cat = Multiblock_All();
+    int fin = -1, iin = -1;
+    for (int i = 0; i < (int)cat.hatchIds.size(); ++i) { if (cat.hatchIds[i] == "fluid_in_hatch") fin = i; if (cat.hatchIds[i] == "item_in_hatch") iin = i; }
+    ASSERT_GE(fin, 0); ASSERT_GE(iin, 0);
+    EXPECT_TRUE(Factory::TakesWater(PartType::MbHatch, fin));
+    EXPECT_FALSE(Factory::TakesWater(PartType::MbHatch, iin));
+    EXPECT_TRUE(Factory::TakesWater(PartType::Boiler, 0));
+    MbReset(); BoilerParts p; const LayoutMsg L = BoilerLayout(true, p); ApplyLayout(L);
+    PlotSim* ps = FindPlot(7, 91); ASSERT_TRUE(ps);
+    auto M = [&](int part) -> Machine& { return ps->machines[ps->byPart.at(part)]; };
+    int b = 0;
+    EXPECT_EQ(InsertInto(M(p.fluidIn), WaterBucketItem(), 2, false, b), 0);
+    EXPECT_EQ(b, 2) << "two empty buckets back";
+    EXPECT_EQ(M(p.fluidIn).water, 2 * kBucketLitres);
+    long long made = 0; int active = 0;
+    BoilerStart(*ps, p);
+    for (int t = 0; t < 100; ++t) { M(p.fluidIn).water = kWaterTank; BoilerTick(*ps, p, made, active); }
+    const int heat = M(p.ctl).heat, water = M(p.ctl).water, fuel = M(p.ctl).fuel.count;
+    ASSERT_EQ(heat, 100);
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_large_boiler_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 7);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    MbReset();
+    Factory::LoadSaved(7, lines);
+    ApplyLayout(L);
+    ps = FindPlot(7, 91);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(M(p.ctl).heat, heat);
+    EXPECT_EQ(M(p.ctl).water, water);
+    EXPECT_EQ(M(p.ctl).fuel.count, fuel) << "the large boiler's heat, water and fuel save with its controller";
+    MbReset();
+}
+
 // (#1735 PR 3) Belts in the factory. Machines are one cell each: part 0 at cell (0,0,0), part 1 at (4,0,0), part 2 at
 // (2,0,3). Belt 1 runs from part 0's E face (slot 6, #2051) to part 1's W face (slot 32) along z = 4; belt 2 from part 2's N
 // face (z = 24) down to belt 1's centreline at x = 20 (a side merge).
