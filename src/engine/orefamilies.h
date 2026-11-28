@@ -11,7 +11,8 @@
 #include <string>
 #include <vector>
 
-enum class VeinShape { Blob = 0, Sheet, Pipe, Seam, Stockwork }; // blob: today's deposits; sheet: a dike or vein plane
+// geode (#1474): a hollow (a cave segment of kind geode carves it, GatherCaveSegs) lined with crystals; size = its radius
+enum class VeinShape { Blob = 0, Sheet, Pipe, Seam, Stockwork, Geode }; // blob: today's deposits; sheet: a dike or vein plane
 
 struct OreFamilyMember { std::string ore; float weight = 1.0f; int kind = -1; }; // kind: its ores.txt row (-1 unknown)
 struct OreFamilyBias { std::string name; float factor = 1.0f; };                 // a biome or region and its multiplier

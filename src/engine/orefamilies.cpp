@@ -24,7 +24,7 @@ std::vector<std::string> Split(const std::string& s, char c) {
     return out;
 }
 std::string Lower(std::string s) { for (char& c : s) c = (char)std::tolower((unsigned char)c); return s; }
-const char* kShapes[] = { "blob", "sheet", "pipe", "seam", "stockwork" };
+const char* kShapes[] = { "blob", "sheet", "pipe", "seam", "stockwork", "geode" };
 // The rock strata a family can sit in (VoxelMaterial, voxel.h), the surface biomes (Biome / BiomeName, voxel.h) and the
 // underground regions (#1547), lower case
 const std::set<std::string> kHosts = { "rock", "granite", "basalt", "sandstone", "limestone", "marble" };

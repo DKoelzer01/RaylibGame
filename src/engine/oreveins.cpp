@@ -58,7 +58,7 @@ VeinDeposit OreVeins_Make(int cx, int cy, int cz, uint32_t h, const std::functio
     } else {
         d.axis = up; // a pipe runs along it, a seam lies across it
     }
-    d.envelope = d.shape == VeinShape::Blob ? d.size : kVeinReach;
+    d.envelope = d.shape == VeinShape::Blob ? d.size : d.shape == VeinShape::Geode ? OreVeins_GeodeLining(d.size) : kVeinReach;
     d.seed = h;
     return d;
 }
@@ -87,6 +87,11 @@ bool OreVeins_Inside(const VeinDeposit& d, Vector3 p, float n1, float n2) {
         }
         case VeinShape::Stockwork: // thin veins (where the vein field crosses zero) through a 20 m envelope
             return Vector3Length(q) < (kVeinReach - 2.0f) * (1.0f + 0.1f * n1) && fabsf(n2) < 0.09f;
+        case VeinShape::Geode: { // (#1474) the crystal lining round the hollow: from inside the carved wall's reach (the wall
+            // noise grows rock up to ~0.55 of the bore inward) out past its swell; what the cave carved is air anyway
+            const float l = Vector3Length(q);
+            return l > 0.4f * d.size && l < OreVeins_GeodeLining(d.size) + 0.3f * n1;
+        }
     }
     return false;
 }
