@@ -12,6 +12,8 @@
 #include "world.h"
 #include "profiler.h"
 #include "gputimer.h"
+#include "envflag.h"
+#include "headless.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -74,14 +76,41 @@ std::vector<ScenarioDef> AllDefs() {
     std::sort(out.begin(), out.end(), [](const ScenarioDef& a, const ScenarioDef& b) { return a.name < b.name; });
     return out;
 }
+// (#2121) RAYLIBGAME_SCENARIO_SKIP_FILE: a file of scenario names (one a line, # comments; tools/ci/nightly_scenarios.txt)
+// that a tag:TAG or all selection leaves out. A scenario named outright still runs (a PR's own scenarios, the nightly's list).
+static std::set<std::string> SkipList() {
+    std::set<std::string> out;
+    const char* path = getenv("RAYLIBGAME_SCENARIO_SKIP_FILE");
+    if (!path || !*path) return out;
+    FILE* f = fopen(path, "r");
+    if (!f) { printf("scenario: skip list %s not found: nothing is skipped\n", path); return out; }
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        std::string s(line);
+        if (const size_t h = s.find('#'); h != std::string::npos) s.resize(h);
+        const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+        if (a != std::string::npos) out.insert(s.substr(a, b - a + 1));
+    }
+    fclose(f);
+    return out;
+}
 // sel: a name, tag:TAG, all, or several of those separated by commas.
 std::vector<ScenarioDef> Matching(const std::string& sel) {
     std::vector<std::string> parts;
     for (size_t a = 0; a <= sel.size();) { const size_t b = std::min(sel.find(',', a), sel.size()); if (b > a) parts.push_back(sel.substr(a, b - a)); a = b + 1; }
+    const std::set<std::string> skip = SkipList();
     std::vector<ScenarioDef> out;
-    for (ScenarioDef& d : AllDefs())
-        for (const std::string& p : parts)
-            if (p == "all" || p == d.name || (p.rfind("tag:", 0) == 0 && d.hasTag(p.substr(4)))) { out.push_back(std::move(d)); break; }
+    std::string skipped;
+    for (ScenarioDef& d : AllDefs()) {
+        bool named = false, byTag = false;
+        for (const std::string& p : parts) {
+            if (p == d.name) named = true;
+            else if (p == "all" || (p.rfind("tag:", 0) == 0 && d.hasTag(p.substr(4)))) byTag = true;
+        }
+        if (!named && byTag && skip.count(d.name)) { skipped += (skipped.empty() ? "" : ", ") + d.name; continue; }
+        if (named || byTag) out.push_back(std::move(d));
+    }
+    if (!skipped.empty()) printf("scenario: left out by the skip list (#2121, nightly only): %s\n", skipped.c_str());
     return out;
 }
 
@@ -114,6 +143,7 @@ std::string Quote(const std::string& s) { return s.find_first_of(" \t\"") == std
 // The active run (one scenario per process).
 struct Run {
     bool active = false, finished = false, keep = false, record = true;
+    bool noRender = false; // (#2130) this run draws nothing (RAYLIBGAME_SCENARIO_NO_RENDER and a scenario without pictures)
     ScenarioDef def;
     std::string outDir, runDir, scratch, capture, verdict = "RUNNING", reason, keepReason, waiting, args;
     std::vector<ScenarioCheck> checks;
@@ -357,6 +387,14 @@ ScenarioRegistrar::ScenarioRegistrar(const char* name, const char* file, Scenari
 
 bool Scenario_Active() { return R.active; }
 
+// (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
+// perf/ measures frame and pass times, and the draw is most of what they time.
+static bool NeedsPictures(const ScenarioDef& d) {
+    if (d.needsRender || d.legacyDrives || d.hasTag("visual")) return true;
+    for (const char* area : { "visual/", "light/", "perf/" }) if (d.name.rfind(area, 0) == 0) return true;
+    return false;
+}
+
 void Scenario_PrepareArgs(int& argc, char**& argv) {
     std::string sel, outDir;
     bool list = false, parity = false;
@@ -422,6 +460,11 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     SetEnv("RAYLIBGAME_FLUID_LOCKSTEP", "1");
     SetEnv("RAYLIBGAME_BENCH_WARMUP", "0");
     for (const auto& kv : R.def.env) SetEnv(kv.first, kv.second);
+    // (#2130) RAYLIBGAME_SCENARIO_NO_RENDER=1 (the PR tiers): a scenario that takes no picture and keeps no recording skips
+    // the drawing (headless.h: NoRender), about a quarter of its frame time. Pictures: the visual/, light/ and perf/ areas,
+    // a legacy bench's shots, or s.needsRender.
+    R.noRender = EnvFlag("RAYLIBGAME_SCENARIO_NO_RENDER") && !R.record && !NeedsPictures(R.def);
+    SetEnv("RAYLIBGAME_NO_RENDER", R.noRender ? "1" : "0");
 
     // RAYLIBGAME_SCENARIO_SEED: another world (a place a playtest saw, its save's seed); results then aren't comparable.
     const char* seedEnv = getenv("RAYLIBGAME_SCENARIO_SEED");
@@ -435,6 +478,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
         for (const char* x : { "--record", R.capture.c_str(), "--record-every", "4", "--record-continue", "--sheet", "--record-hud", "0" }) a.push_back(x);
         a.push_back("--frames"); a.push_back(std::to_string(frames));
     } else { a.push_back("--fixed-dt"); a.push_back("0.0166666667"); }
+    if (R.def.lod > 0.0) { a.push_back("--lod"); a.push_back(Num(R.def.lod)); } // (#2126) before args and rest: a later --lod wins
     for (const std::string& x : R.def.args) a.push_back(x);
     for (const std::string& x : rest) a.push_back(x);
     for (size_t i = 1; i < a.size(); ++i) R.args += (i > 1 ? " " : "") + a[i];
@@ -445,7 +489,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     argc = (int)gArgStore.size();
     argv = gArgPtrs.data();
     printf("scenario: %s (%s) -> %s\n", R.def.name.c_str(), R.def.file.c_str(), R.runDir.c_str());
-    printf("scenario: args %s\n", R.args.c_str());
+    printf("scenario: args %s%s\n", R.args.c_str(), R.noRender ? " (no-render, #2130)" : "");
     // (#871) The profiler records every scenario (RAYLIBGAME_PROFILE=0: off, the A/B overhead check's other side).
     if (const char* e = getenv("RAYLIBGAME_PROFILE"); !(e && e[0] == '0')) Profiler_Enable(true);
     WriteResults(); // RUNNING: a crash leaves this behind
@@ -552,8 +596,8 @@ void Scenario_Loading() {
     }
 }
 
-void Scenario_Shutdown() {
-    if (!R.active) return;
+int Scenario_Shutdown() {
+    if (!R.active) return 0;
     Scenario_LegacyFinish(); // (legacyDrives: the shots against their baselines)
     if (!R.finished) Finish("ERROR", "the game ended before the scenario finished");
     std::error_code ec;
@@ -566,6 +610,8 @@ void Scenario_Shutdown() {
     if (R.record && !keep) fs::remove_all(R.capture, ec);
     WriteResults();
     printf("scenario: results %s/results.json%s\n", R.runDir.c_str(), keep ? (", capture kept: " + R.capture).c_str() : "");
+    // (#2137) A single-name run checked by hand reads its exit code; RunMany's children are judged by results.json.
+    return R.verdict == "PASS" ? 0 : 1;
 }
 
 // ---- ScenarioCtx ----
@@ -701,6 +747,7 @@ void CompareLegacyShots() {
 }
 }
 bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
+    if (NoRender()) { fail("c.shot('" + name + "') in a no-render run (#2130): set s.needsRender = true"); return false; }
     std::error_code ec;
     fs::create_directories(R.runDir + "/shots", ec);
     const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
@@ -712,7 +759,7 @@ bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
 }
 void ScenarioCtx::grab(const std::string& name) {
     const char* dir = getenv("RAYLIBGAME_SLIDE_SHOTS");
-    if (!dir || !*dir) return;
+    if (!dir || !*dir || NoRender()) return; // (#2130: nothing drawn, nothing to grab)
     static std::set<std::string> taken; // once per name: steps call it every frame
     if (!taken.insert(name).second) return;
     std::string base = R.def.name;

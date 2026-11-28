@@ -17,7 +17,7 @@ class Planetoid;
 class Inventory;
 struct PartEdit;
 
-constexpr float kCacheHoldSeconds = 3.0f;   // GUESS (the user confirms): how long E is held to open one
+constexpr float kCacheHoldSeconds = 3.0f;   // how long E is held to open one (the user confirmed 3 s, #2072)
 constexpr float kCacheReach = 4.0f;         // m: the host's reach check (as machine actions)
 
 inline CacheKind CacheKindOf(const Part& p) { const int k = p.material & 3; return k > 2 ? CacheKind::Small : (CacheKind)k; }
