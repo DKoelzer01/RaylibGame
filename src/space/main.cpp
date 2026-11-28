@@ -203,8 +203,11 @@ static bool gLogLevelFromArgs = false; // --log-level given: settings.txt's log_
 static void RaylibToLog(int level, const char* text, va_list args) {
     char msg[1024];
     vsnprintf(msg, sizeof(msg), text, args);
-    const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Warn
-                                                                                                                      : LogLevel::Error; // (raylib exits after a FATAL itself)
+    // The game's own notes go through TraceLog(LOG_WARNING) ("Shader loaded", "World ready"): INFO in the log, not WARN, and
+    // still on stdout as without the callback (scripts read it). (raylib exits after a FATAL itself.)
+    const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
+                                                                                                                      : LogLevel::Error;
+    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : "ERROR", msg);
     Log_Write(l, "raylib", "%s", msg);
 }
 static void RaylibLogLevel() {
