@@ -73,7 +73,7 @@ test; add a line when something goes wrong).
   protocol/save touches, static checks).
 - **Summaries before raw output (#2213, user 2026-11-28):** don't read raw CI logs, runner logs or long build/test
   output into your context. CI: `gh_ci_summary`, `ci_summary`, `runner_digest`. Logs on deweyserver: the MCP's
-  `local_summarize(path=...)`. Logs on this PC: `tools/local_summarize.sh <file> [focus]`. They return <=15 lines with
+  `summarize_log(path=...)`. Logs on this PC: `tools/summarize_log.sh <file> [focus]`. They return <=15 lines with
   the exact errors and file:line; open the log only for the detail you still need.
 - **Look code up, don't dump it:** the deweyserver MCP `code_find` (definitions), `code_refs` (uses), `code_outline` (a
   file's symbols with lines) and `code_grep` answer for staging/ladder/develop in a few lines (#1875); then Read only
