@@ -10692,8 +10692,11 @@ int main(int argc, char** argv)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
-        if (gameState == 1) {
-            // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315).
+        if (simState == 1) {
+            // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
+            // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet
+            // carried them on), a client stopped reading the server and a listen host stopped serving its clients. The
+            // input in here is gameInput's, which the menu clears.
             if (ship.piloted) ship.applyChaseCamera(world);
             if (!loading) Nav_Update(world, !bench && Nav_MapOpen(), !bench && gameInput && !Nav_MapOpen()); // exploration, the map, the minimap zoom (#278)
             if (!loading) MachineAct_Update(); // (#854) a joined client's cursor takes from machines
@@ -11005,10 +11008,10 @@ int main(int argc, char** argv)
         if (crackCheck) noHud = true; // #725: no HUD or hands: their text and shapes boxed in bits of the magenta sky, which then read as holes
         if (crackCheck) world.clearColor = MAGENTA;
         while (world.lights.size() < 4) world.lights.push_back(Light{});
-        LightLevel_Update(world, gameState == 1); // (#1739) torches and lamp blocks through the light grid
-        if (gameState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
-        if (getenv("RAYLIBGAME_CAMERA_LIGHT") && gameState == 1) { LocalLight L; L.position = world.camera.position; L.range = 60.0f; L.color = { 1.0f, 0.95f, 0.85f }; L.intensity = 2.5f; world.localLights.push_back(L); } // (#615 captures) a light at the eye, to see caves
-        if (gameState == 1 && Potion_NightVision()) { LocalLight L; L.position = world.camera.position; L.range = 40.0f; L.color = { 0.75f, 0.95f, 0.8f }; L.intensity = 1.6f; world.localLights.push_back(L); } // (#1254) the night-eye draught: the dark around you shows
+        LightLevel_Update(world, simState == 1); // (#1739) torches and lamp blocks through the light grid
+        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
+        if (getenv("RAYLIBGAME_CAMERA_LIGHT") && simState == 1) { LocalLight L; L.position = world.camera.position; L.range = 60.0f; L.color = { 1.0f, 0.95f, 0.85f }; L.intensity = 2.5f; world.localLights.push_back(L); } // (#615 captures) a light at the eye, to see caves
+        if (simState == 1 && Potion_NightVision()) { LocalLight L; L.position = world.camera.position; L.range = 40.0f; L.color = { 0.75f, 0.95f, 0.8f }; L.intensity = 1.6f; world.localLights.push_back(L); } // (#1254) the night-eye draught: the dark around you shows
         {   // Slot 3: a torch in hand (#218), a flickering point light at the hand. (#1093, the user) Torches never burn out,
             // held or placed: the burn timer took one a few minutes and, in the off hand, the whole stack.
             Light& torch = world.lights[3];
@@ -11022,7 +11025,7 @@ int main(int argc, char** argv)
             const bool offTorch = !handTorch && isLight(offId);
             const std::string& held = offTorch ? offId : inHand;
             const bool fibre = held == "fibre_torch", lantern = held == "lantern", lit = (handTorch || offTorch) && inventory.count(held) > 0;
-            torch.enabled = gameState == 1 && lit && !ship.piloted && !survival.dead;
+            torch.enabled = simState == 1 && lit && !ship.piloted && !survival.dead;
             if (torch.enabled) {
                 const float t = (float)GetTime();
                 const float flicker = settings.fireFlicker && !lantern ? 0.85f + 0.1f * sinf(t * 13.0f) + 0.05f * sinf(t * 31.7f + 1.3f) : 0.85f; // #558: steady when off
@@ -11037,7 +11040,7 @@ int main(int argc, char** argv)
         {
             Light& lamp = world.lights[1];
             lamp.type = LIGHT_SPOT;
-            lamp.enabled = gameState == 1 && survival.headlamp && !survival.dead;
+            lamp.enabled = simState == 1 && survival.headlamp && !survival.dead;
             if (lamp.enabled) {
                 const float range = ship.piloted ? 60.0f : 35.0f * Suit_Stats().lamp; // the lamp upgrade reaches further
                 Vector3 from, dir;
@@ -13648,9 +13651,18 @@ int main(int argc, char** argv)
             static double t0 = -1.0, clock0 = 0.0, sim0 = 0.0;
             static Vector3 spin0{};
             static Image first{};
+            static DVec3 feet0{};        // (#1923) the player's feet, body-local, as the menu opened
+            static double world0 = 0.0;
+            static bool airAtEsc = false;
             ++pf;
-            if (pf == 30) menuEsc = true; // as the key going down
-            if (pf == 60) { first = LoadImageFromScreen(); clock0 = GameClock(); sim0 = SimTime(); t0 = GetTime(); if (!world.objects.empty()) spin0 = world.objects[0]->rotation; }
+            if (pf == 1) player.flyMode = false; // (a bench starts flying: no gravity to test)
+            if (pf == 22) player.autoJump = true; // (#1923) in the air as the menu opens: behind a shared menu it must still fall
+            if (pf == 30) { menuEsc = true; airAtEsc = !player.grounded; } // as the key going down
+            if (pf == 60) {
+                first = LoadImageFromScreen(); clock0 = GameClock(); sim0 = SimTime(); t0 = GetTime(); world0 = WorldTime();
+                if (!world.objects.empty()) spin0 = world.objects[0]->rotation;
+                if (player.nearest) feet0 = player.nearest->toLocalD(player.position);
+            }
             if (t0 >= 0.0 && GetTime() - t0 > 3.0) {
                 Image now = LoadImageFromScreen();
                 long moved = 0, total = 0;
@@ -13666,11 +13678,20 @@ int main(int argc, char** argv)
                 const bool shared = gNetRole != NetRole::Offline;
                 const Vector3 spin1 = world.objects.empty() ? spin0 : world.objects[0]->rotation;
                 const bool turned = spin1.x != spin0.x || spin1.y != spin0.y || spin1.z != spin0.z;
-                const bool ok = shared ? gameState == 2 && SimTime() - sim0 > 2.0 && turned
-                                       : gameState == 2 && GameClock() == clock0 && SimTime() == sim0 && pct < 0.02; // (grass swaying in the bench view: ~0.07%)
-                printf("bench: pause: %s, paused %d; over %.1f s the animation clock moved %.3f s, the simulation %.3f s, the planet turned %d, %.3f%% of pixels changed: %s\n",
+                // (#1923) The player behind a shared menu: carried by the planet (on the same spot of it, not left behind in
+                // the world frame: ~100 m/s at the surface) and, jumped as the menu opened, back on the ground (gravity ran).
+                const DVec3 feet1 = player.nearest ? player.nearest->toLocalD(player.position) : feet0;
+                const double slid = (feet1 - feet0).length();
+                // And the view on them: the camera at the player's head, not left where the menu opened (the per-frame view
+                // was skipped behind the menu, so the player looked frozen while the planet carried them on).
+                const float camOff = Vector3Distance(world.camera.position, (player.position - world.renderOrigin).toFloat());
+                const bool playerOk = !shared || (slid < 3.0 && player.grounded && camOff < 4.0f && GameClock() - clock0 > 2.0 && WorldTime() - world0 > 2.0);
+                const bool ok = playerOk && (shared ? gameState == 2 && SimTime() - sim0 > 2.0 && turned
+                                                    : gameState == 2 && GameClock() == clock0 && SimTime() == sim0 && pct < 0.02); // (grass swaying in the bench view: ~0.07%)
+                printf("bench: pause: %s, paused %d; over %.1f s the animation clock moved %.3f s, the simulation %.3f s, world time %.3f s, the planet turned %d, "
+                       "%.3f%% of pixels changed; the player (in the air at Esc %d) moved %.2f m on the planet, grounded %d, the camera %.2f m from the feet: %s\n",
                        shared ? "shared (the world must run on)" : "single player (everything must stop)", (int)(gameState == 2), GetTime() - t0,
-                       GameClock() - clock0, SimTime() - sim0, (int)turned, pct, ok ? "PASS" : "FAIL");
+                       GameClock() - clock0, SimTime() - sim0, WorldTime() - world0, (int)turned, pct, (int)airAtEsc, slid, (int)player.grounded, camOff, ok ? "PASS" : "FAIL");
                 benchPause = false;
             }
         }
