@@ -33,9 +33,12 @@ echo "test_join: host up after ${SECONDS} s ($tmp)"
 # The clients regenerate the same world: hand them the host's erosion bake (the cache is keyed on the bake's parameters,
 # so a mismatch just bakes again), as scenarios do with saves/bench.sav.erosion. Without it two cold bakes side by side
 # outran the clients' 600 s on the deweyserver runner (#1028).
+# (#2261) Since then the clients keep one bake per world (saves/mp_cache/world_<seed>_<key>.erosion) and adopt a per-name
+# one: the world's file is removed first, so carol (below, no file of her own) can load only what alice and bob adopted.
+mkdir -p saves/mp_cache
+rm -f saves/mp_cache/world_42_*.erosion saves/mp_cache/client_carol.sav*
 if [ -f "$tmp/host.sav.erosion" ]; then
-    mkdir -p saves
-    for n in alice bob; do mkdir -p saves/mp_cache; cp "$tmp/host.sav.erosion" "saves/mp_cache/client_$n.sav.erosion"; done
+    for n in alice bob; do cp "$tmp/host.sav.erosion" "saves/mp_cache/client_$n.sav.erosion"; done
 fi
 cpids=()
 for n in alice bob; do
@@ -48,6 +51,19 @@ for n in alice bob; do
     cpids+=($!)
 done
 for c in "${cpids[@]}"; do wait "$c"; done
+# (#2261) A later join under a new name loads the world's bake (the playtest's rejoin baked 284 s): carol has no
+# client_carol.sav.erosion, so "loaded" can only be the world_* file alice and bob share.
+fail_cache=""
+if [ -f "$tmp/host.sav.erosion" ]; then
+    RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 RAYLIBGAME_JOIN_LINGER=0 RAYLIBGAME_JOIN_TEAM=0 RAYLIBGAME_JOIN_CREATURE=0 \
+        timeout 300 "$exe" --join "127.0.0.1:$port" --name carol --bench 3 --test-join > "$tmp/carol.log" 2>&1
+    caches=$(grep -h "^join: erosion cache" "$tmp/alice.log" "$tmp/bob.log" "$tmp/carol.log" | sort -u | wc -l)
+    if grep -q "baked the planet" "$tmp/carol.log" || ! grep -q "loaded saves/mp_cache/world_" "$tmp/carol.log" || [ "$caches" != 1 ]; then
+        echo "test_join: rejoin cache (#2261): carol $(grep -ho 'baked the planet.*in [0-9.]* s\|loaded saves/mp_cache/[^ ]*' "$tmp/carol.log" | head -1), $caches distinct cache paths -> FAIL"; fail_cache=1
+    else
+        echo "test_join: rejoin cache (#2261): carol $(grep -ho 'loaded saves/mp_cache/[^ ]* ([^)]*) in [0-9]* ms' "$tmp/carol.log" | head -1) -> PASS"
+    fi
+fi
 sleep 1
 kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
 grep -h "^join:\|^bench: join" "$tmp/alice.log" "$tmp/bob.log"
@@ -57,4 +73,4 @@ grep -h "^join: creature" "$tmp/alice.log" "$tmp/bob.log"
 if [ "${CREATURE:-1}" = "1" ] && ! grep -q "^host: creature: fell (bites on players [1-9]" "$tmp/host.log"; then echo "test_join: the creature bit nobody (the host counts its bites) -> FAIL"; fail_bite=1; fi
 pass=$(cat "$tmp/alice.log" "$tmp/bob.log" | grep "^bench: join" | grep -c "PASS"); fail=$((2 - pass))
 echo "=== test_join: $pass PASS, $fail FAIL (logs in $tmp)"
-[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ]
+[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ] && [ -z "$fail_cache" ]

@@ -1665,6 +1665,13 @@ int main(int argc, char** argv)
         // real world, and the Host page (newest first) offered it: hosting it again started a fresh world and player.
         { std::error_code ec; std::filesystem::create_directories("saves/mp_cache", ec); }
         SetWorldSavePath(TextFormat("saves/mp_cache/client_%s.sav", joinName.c_str()));
+        { // (#2261) The erosion bake is the server's world, not this player's: keyed by the seed, settings and bodies the
+          // Welcome sent, so a join under another name (or another account on this PC) loads it instead of baking ~5 min.
+            // (a per-name cache from before #2261, or the join test scripts' seeded bake, is adopted)
+            const std::string bake = JoinedErosionCachePath("saves/mp_cache", gJoin.welcome.seed, gJoin.welcome.worldgen, gJoin.welcome.bodies, std::string(WorldSavePath()) + ".erosion");
+            SetErosionCachePath(bake.c_str());
+            printf("join: erosion cache %s\n", bake.c_str());
+        }
         // #757: the server's world-gen settings become this save's sidecar (generateWorld reads it), and its sandbox flag.
         const WorldGenParams joinParams = WorldGenParams_FromText(gJoin.welcome.worldgen);
         WorldGenParams_Save(WorldSavePath(), joinParams);
