@@ -395,7 +395,7 @@ MbResult Multiblock_Validate(const MbDef& def, const MbCatalog& cat, const std::
     const int top = sl >= 0 ? std::max(stretch, def.stretchMin) - 1 : 0;
 
     for (int y = 0; y < layerCount; ++y) {
-        if (sl < 0 || y < sl) evalLayer(y, 0, 0, y, r.cells, counts);
+        if (sl < 0 || y < sl) evalLayer(y, top, 0, y, r.cells, counts); // (#2233) top: under a controller above, these move down
         else if (y == sl) {
             for (int k = 0; k < stretch; ++k) evalLayer(sl, top, k, sl + k, r.cells, counts);
             if (stretch < def.stretchMin) evalLayer(sl, top, stretch, sl + stretch, r.cells, counts); // the next layer to build
