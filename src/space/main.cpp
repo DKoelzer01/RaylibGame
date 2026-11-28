@@ -54,6 +54,7 @@
 #include "recorder.h"
 #include "scenario.h"
 #include "cliptelemetry.h"
+#include "shaderprogress.h"
 #include "slideshow.h"
 #include "bugreport.h"
 #include "progression_test.h"
@@ -191,12 +192,54 @@ static void Server_KickRefused() {
 }
 #include "worldgenparams.h"
 
+#ifdef _WIN32
+// (#2251) Hybrid-GPU laptops (NVIDIA Optimus, AMD PowerXpress) put unknown OpenGL apps on the integrated GPU; these
+// exports from the exe itself ask the drivers for the discrete one. The build checks they are in game.exe's export table
+// (cmake/check_gpu_exports.cmake).
+extern "C" __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
+
 #if defined(PLATFORM_DESKTOP)
     #define GLSL_VERSION            330
 #endif
 
 using namespace std;
 static bool gLogLevelFromArgs = false; // --log-level given: settings.txt's log_level does not apply (#514)
+
+// (#2245) raylib's own level follows ours: at TRACE its debug lines, at DEBUG its info lines (GL, GLFW, window, textures),
+// written into log.txt as [raylib] lines; otherwise only its warnings, on stdout as before.
+static void RaylibToLog(int level, const char* text, va_list args) {
+    char msg[1024];
+    vsnprintf(msg, sizeof(msg), text, args);
+    // The game's own notes go through TraceLog(LOG_WARNING) ("Shader loaded", "World ready"): INFO in the log, not WARN, and
+    // still on stdout as without the callback (scripts read it). (raylib exits after a FATAL itself.)
+    const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
+                                                                                                                      : LogLevel::Error;
+    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : "ERROR", msg);
+    Log_Write(l, "raylib", "%s", msg);
+}
+static void RaylibLogLevel() {
+    const LogLevel l = Log_Level();
+    if (l > LogLevel::Debug) { SetTraceLogCallback(nullptr); SetTraceLogLevel(LOG_WARNING); return; } // the noise stays out
+    SetTraceLogCallback(RaylibToLog);
+    SetTraceLogLevel(l == LogLevel::Trace ? LOG_DEBUG : LOG_INFO);
+}
+
+// (#2245) At debug level, once a second: frames, the mean and the worst frame, and the screen; a log that stops on a hang
+// shows when and where. Every screen (menus, loading, play) runs through the main loop's end.
+static void FrameHeartbeat(int gameState) {
+    if (!Log_Enabled(LogLevel::Debug)) return;
+    static double since = -1.0, worst = 0.0, sum = 0.0;
+    static int frames = 0;
+    const double now = GetTime(), dt = GetFrameTime();
+    if (since < 0.0) since = now;
+    ++frames; sum += dt; worst = std::max(worst, (double)dt);
+    if (now - since < 1.0) return;
+    LOG_DEBUG("Frame", "%d frames in %.2f s: mean %.1f ms, worst %.1f ms (state %d)", frames, now - since, 1000.0 * sum / frames,
+              1000.0 * worst, gameState);
+    since = now; frames = 0; sum = 0.0; worst = 0.0;
+}
 
 
 int gameState = 0; // 0: Main Menu, 1: Game, 2: Pause Menu, 3: New World screen (#504)
@@ -584,6 +627,7 @@ int main(int argc, char** argv)
     bool benchShower = false;      // --test-shower (#316): one world-wide meteor shower, rolled by the authority
     std::string hostSave;          // --host <save> (#311): a dedicated server: load (or create) the save, run headless, listen
     std::string joinAddr, joinName = "player"; // --join <ip[:port]> [--name N] (#341 core): a client of a running --host
+    bool joinNameGiven = false; // (#2262) no --name: settings.txt's mp_name (the menu's), so a --join is the same character
     std::string joinPassword;      // --join-password P (#341)
     uint32_t joinSuit = 0;         // --suit RRGGBB (#341): the suit colour others see
     bool hostedHere = false;       // (#341) the menu's Host started a server process this game joined: stopped when we leave
@@ -872,7 +916,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--seed" && i + 1 < argc) worldGen.seed = (unsigned int)strtoul(argv[i + 1], nullptr, 10);
         if (std::string(argv[i]) == "--host" && i + 1 < argc) hostSave = argv[i + 1];
         if (std::string(argv[i]) == "--join" && i + 1 < argc) { joinAddr = argv[i + 1]; if (joinAddr.find(':') == std::string::npos) joinAddr += ":" + std::to_string(kDefaultHostPort); }
-        if (std::string(argv[i]) == "--name" && i + 1 < argc) joinName = argv[i + 1];
+        if (std::string(argv[i]) == "--name" && i + 1 < argc) { joinName = argv[i + 1]; joinNameGiven = true; }
         if (std::string(argv[i]) == "--join-password" && i + 1 < argc) joinPassword = argv[i + 1]; // (#341)
         if (std::string(argv[i]) == "--suit" && i + 1 < argc) joinSuit = (uint32_t)strtoul(argv[i + 1], nullptr, 16) & 0xFFFFFFu;
         if (std::string(argv[i]) == "--test-join") benchJoin = true;
@@ -1248,6 +1292,7 @@ int main(int argc, char** argv)
     bool msaa = true;
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--no-msaa") msaa = false;
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
+    if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
         LogLevel l;
         if (Log_ParseLevel(settings.logLevel.c_str(), l)) { Log_SetLevel(l); LOG_INFO("Log", "log level %s (settings.txt)", Log_LevelName(l)); }
@@ -1302,6 +1347,7 @@ int main(int argc, char** argv)
     auto windowTitle = [&](const char* mode) {
         return std::string(TextFormat("RaylibGame%s%s - %s", mode[0] ? " " : "", mode, kGameVersion)) + (driver.empty() ? "" : " - " + driver);
     };
+    if (Log_Level() <= LogLevel::Debug) RaylibLogLevel(); // (#2245) before InitWindow: its GL and GLFW lines too (else stdout as before)
     if (gHeadless) { // #311: a hidden window for the GL context the loaders still need; nothing is drawn into it
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(320, 180, windowTitle("headless").c_str());
@@ -1342,6 +1388,7 @@ int main(int argc, char** argv)
         DrawRectangle(bx, by, (int)(bw * std::clamp(progress, 0.02f, 1.0f)), 14, SKYBLUE);
         if (strncmp(what, "Shaping", 7) == 0) // a real bake (a cache read is quick and says "Loading", #505)
             DrawText("A new world's terrain is shaped once (about a minute); loading it later is quick.", bx, by + 26, 16, Fade(RAYWHITE, 0.6f));
+        ShaderProgress_Draw(); // (#2240)
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         EndDrawing();
     };
@@ -1364,7 +1411,7 @@ int main(int argc, char** argv)
                       "resources/compute/fluid_pack.comp", "resources/compute/fluid_flowpack.comp", "resources/compute/fluid_groups.comp",
                       "resources/compute/chunk_cull.comp", "resources/compute/tree_cull.comp" });
     SetExitKey(KEY_NULL);
-    SetTraceLogLevel(LOG_WARNING); // Set log level to warning to reduce output noise
+    RaylibLogLevel(); // warnings only, unless log_level is debug or trace (#2245)
     rlSetClipPlanes(0.5, 60000.0); // space scale: see other bodies kilometres away (0.2 m near walls: see the frame loop)
     
     DebugUI_Init();
@@ -1593,6 +1640,7 @@ int main(int argc, char** argv)
                 Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
                 DrawText(waiting.c_str(), 40, 40, 30, RAYWHITE);
                 if (retrySeconds > 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
+                ShaderProgress_Draw(); // (#2240)
                 EndDrawing();
             }
             if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose()) break;
@@ -7991,11 +8039,13 @@ int main(int argc, char** argv)
                             // downstream, slower near the bank, none on dry land.
                             const Vector3 dd = damDir; // mid-channel by the search (a point 60 m along a straight line left the meandering river)
                             const float lv = pf->waterSourceAt(dd).level;
-                            const Vector3 mid = p->dirToLocal(RiverCurrent(p, p->toWorld(at(dd, lv - 0.5f))));
-                            const Vector3 bank = p->dirToLocal(RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 1.5f), lv - 0.3f))));
-                            const Vector3 dry = p->dirToLocal(RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 20.0f), lv + 3.0f))));
+                            // Speeds from the world vectors: dirToLocal normalizes, so it gives only the direction (#2205:
+                            // through it every speed read 1.00 and bank < mid passed only on float noise).
+                            const Vector3 mid = RiverCurrent(p, p->toWorld(at(dd, lv - 0.5f)));
+                            const Vector3 bank = RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 1.5f), lv - 0.3f)));
+                            const Vector3 dry = RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 20.0f), lv + 3.0f)));
                             const float ms = Vector3Length(mid), bs = Vector3Length(bank), ds = Vector3Length(dry);
-                            const float along = ms > 0.0f ? Vector3DotProduct(mid, damDown) / ms : 0.0f;
+                            const float along = ms > 0.0f ? Vector3DotProduct(p->dirToLocal(mid), damDown) : 0.0f;
                             damDrift = (ms > 0.6f && ms < 1.5f && along > 0.9f && bs < ms && ds == 0.0f) ? ms : 0.0f;
                             printf("bench: dam: the current at the dam site: %.2f m/s mid-channel (%.2f along the river), %.2f by the bank, %.2f on dry land -> %s\n",
                                    ms, along, bs, ds, damDrift > 0.0f ? "PASS" : "FAIL");
@@ -14153,12 +14203,15 @@ int main(int argc, char** argv)
                 rlImGuiEnd();
                 GpuTimer_Mark("imgui");
             }
+            if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
             if (Recorder_WantsFrame(true)) Recorder_Capture(); // the finished frame, HUD included (#375)
             Recorder_DrawIndicator(); // (#1119) after the capture: on screen, never in the recording
             Recorder_FrameDone();
+            FrameHeartbeat(gameState); // (#2245)
+            Compute_PrewarmLog();
         if (gSoakOn) { // (#348) before the frame-rate wait
             const double workMs = (GetTime() - gFrameWorkStart) * 1000.0, cpuMs = (ThreadCpuSeconds() - gFrameCpuStart) * 1000.0;
             gSoakWorkMs.push_back((float)workMs);

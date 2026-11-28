@@ -83,6 +83,20 @@ void Menu_MultiplayerFailed(bool host, const std::string& why);
 void Menu_RememberServer(const std::string& address); // a server joined: first in the recent list
 // Tests (--test-mp-menu): open a multiplayer page (0 the Multiplayer page, 1 Join, 2 Host).
 void Menu_TestMultiplayer(int page);
+// (#2238) One frame of keys for a menu text field (name, address, password, port): what was typed, and the shortcuts.
+struct MenuTextKeys {
+    std::string typed;        // GetCharPressed's characters (GLFW sends none for Ctrl+letter)
+    bool selectAll = false;   // Ctrl+A: the whole text selected; typing, a paste or Backspace replaces it
+    bool paste = false;       // Ctrl+V (or Shift+Insert): the clipboard's allowed characters, whitespace dropped
+    bool backspace = false;   // Backspace (or its repeat): one character, or the selection
+    bool backWord = false;    // Ctrl+Backspace: back to the previous separator (an address's '.' or ':')
+    bool deselect = false;    // an arrow, Home or End: the selection ends, the text stays
+    std::string clipboard;    // what a paste reads
+};
+// Applies one frame's keys to a field's text; `selected` is the Ctrl+A state, kept per field by the caller.
+void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k);
+// Tests (ui/join-field): run the Join page's address field on these frames, from `start`; returns what it holds after.
+std::string Menu_TestJoinAddress(const std::string& start, const std::vector<MenuTextKeys>& frames);
 // The suit colours the Join page offers (0xRRGGBB; the first, 0, is the default suit).
 int Menu_SuitColorCount();
 uint32_t Menu_SuitColor(int i);
