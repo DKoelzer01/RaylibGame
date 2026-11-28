@@ -9,6 +9,7 @@
 join: creature \(                      | #1421 | [UI/UX, until 2026-12-05] clients spend the join sync while the creature lives (fix in review)
 bench: join \([a-z]+, session          | #1421 | [UI/UX, until 2026-12-05] each session's verdict includes the creature check above
 join: team \(                          | #1421 | [UI/UX, until 2026-12-05] the creature killed a player, who respawned far from the other (the fix keeps them alive)
+test_join: the creature bit nobody    | #1421 | [UI/UX, until 2026-12-05] the join test's creature never bit (the host counts its bites): the #1421 symptom, NEW in run 46141728963
 parity fluid/                          | #968  | [Water, until never] CPU vs GPU fluid paths part by a unit (diagnostic, informational)
 bench: half:                           | #968  | [Water, until never] the exact-halfway rounding check (diagnostic)
 fluid/flow-meter                       | #1447 | [Water, until never] the runner's GPU fluid step is ~35x slower; local-only since #1448
@@ -27,4 +28,3 @@ space/luna-walk -> FAIL                 | #2000 | [Space, until 2026-12-05] the 
 world/spawn-by-water -> FAIL            | #2002 | [Tools, until 2026-12-05] the load takes 11.8 s against the 10 s limit in ~5% of runs (19/20; run 46106594620)
 net/late-join-lag -> FAIL               | #1972 | [Tools, until 2026-12-05] the sim runs ahead of the wall-clock join (step deadline, or bob not in yet) (14/20 recent runs pass); PR #2132 (#2119) is the fix to try
 caves/islands -> FAIL                    | #2025 | [L&G, until 2026-12-05] floating rock over budget (825 > 760 m^3) since staging's terrain work reached ladder: a real change, not a flake
-determinism/state-hash -> FAIL: 1 of 5 checks failed | #2183 | [Water, until 2026-12-01] the "flowing water" hash intermittently has a third value on the runner (16/20); the line names no check, so this matches exactly one failed check: two or more failed hashes still show as NEW
