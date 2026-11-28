@@ -86,7 +86,7 @@ SCENARIO("world/ladder") {
     s.step("settle on the ground", 5.0, [](ScenarioCtx& c) { FollowCam(c); return c.t > 1.0 && player.grounded; });
     s.step("climb 1.5 m and push off (Space with S, #1731)", 8.0, [](ScenarioCtx& c) {
         FollowCam(c); Trace(c); FaceWall(c);
-        if (Height(c) < 1.5) { Hold(kW); return false; }
+        if (pushFrom == 0.0 && Height(c) < 1.5) { Hold(kW); return false; } // (not again after the push: it falls below 1.5 m)
         if (pushFrom == 0.0) { pushFrom = Off(c); Hold(kJump | kS); t0 = c.t; return false; }
         Hold(0);
         if (c.t - t0 < 0.6) return false;

@@ -611,7 +611,8 @@ void Player::stepPhysics(Scene& world, float dt, Vector3 wish, bool jetUp, bool 
         if (climbJump) {
             Vector3 back = Vector3Subtract(forward, Vector3Scale(up, Vector3DotProduct(forward, up)));
             back = Vector3LengthSqr(back) > 1e-6f ? Vector3Scale(Vector3Normalize(back), -kLadderPushOff) : Vector3{ 0, 0, 0 };
-            velocity = Vector3Add(velocity, Vector3Add(back, Vector3Scale(up, 2.0f)));
+            // (#1731) Not the climb: the push-off's S (held with Space) would also climb down and cancel its lift.
+            velocity = Vector3Add(Vector3Add(surface, side), Vector3Add(back, Vector3Scale(up, 2.0f)));
             climbJump = false; ladderCooldown = 0.4f; onLadder = false;
         }
     }
