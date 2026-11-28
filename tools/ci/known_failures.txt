@@ -27,3 +27,4 @@ space/luna-walk -> FAIL                 | #2000 | [Space, until 2026-12-05] the 
 world/spawn-by-water -> FAIL            | #2002 | [Tools, until 2026-12-05] the load takes 11.8 s against the 10 s limit in ~5% of runs (19/20; run 46106594620)
 net/late-join-lag -> FAIL               | #1972 | [Tools, until 2026-12-05] the sim runs ahead of the wall-clock join (step deadline, or bob not in yet) (14/20 recent runs pass); PR #2132 (#2119) is the fix to try
 caves/islands -> FAIL                    | #2025 | [L&G, until 2026-12-05] floating rock over budget (825 > 760 m^3) since staging's terrain work reached ladder: a real change, not a flake
+determinism/state-hash -> FAIL: 1 of 5 checks failed | #2116 | [Water, until 2026-12-05] on the staging+ladder merge (#2103) the CPU water path gives "flowing water" 7e7bb1e5abf02a77 against the b042bc80 golden; the line matches one failed check only, so a second failed hash still shows as NEW
