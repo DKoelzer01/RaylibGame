@@ -20,6 +20,7 @@ SCENARIO("ui/trace-log") {
     s.world = ScenarioWorld::Sandbox;
     s.lod = 1.5;
     s.args = { "--log-level", "trace" };
+    s.realTime = true; // (#2273) the Frame line is once a second of wall time; headless, 10 s of sim passed in 0.7 s
     s.step("the startup lines: raylib's and the shader loads", 5.0, [](ScenarioCtx& c) {
         c.eq("the level is trace", (int)Log_Level(), (int)LogLevel::Trace);
         c.check("raylib's own lines (GL, window) are in the log", Log_LinesIn("raylib") > 0, std::to_string(Log_LinesIn("raylib")) + " lines");
