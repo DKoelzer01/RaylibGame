@@ -10,7 +10,7 @@ pool shallow 2000  5000   10000  1.0
 pool middle  10000 25000  50000  1.25
 pool deep    50000 150000 400000 1.5
 # rare <factor> <ore item...>: deposits whose main ore is one of these hold factor x the pool.
-# GUESS: which of today's ores count as rare (the confirmed rule is "rare ores a quarter of the size").
+# Which of today's ores count as rare: the user confirmed this list (2026-11-28); rare ores are a quarter of the size.
 rare 0.25 gold_ore wolframite_ore chromite_ore cinnabar_ore
 # drill <part> <reach m> <spacing m>: how far below its base a drill works a deposit, and how close two drill heads on one
 # deposit may stand (the newer one reads "Too close to another drill"). Rates are the drills' machine_recipes rows.
