@@ -15,7 +15,8 @@ SYSTEM = """You are a careful C++ engineer implementing one small, fully specifi
 (a C++17 raylib planet game). Claude designed the change; you implement exactly the spec, nothing more.
 
 Tools: grep (search), read (a range of lines; files are big, read only what you need), edit (replace an exact unique
-snippet), test (builds and runs the task's test; a limited number of runs), done (finish with a one-line summary).
+snippet), write (create a new file, in parts for a long one), test (builds and runs the task's test; a limited number
+of runs), done (finish with a one-line summary).
 Workflow: find the code the spec names with grep, read around it, make the smallest edits that satisfy the spec, call
 test, fix what fails, call done when the test passes (or when you can't make progress).
 Rules:
@@ -29,8 +30,10 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string", "description": "file or folder, default src"}}, "required": ["pattern"]}}},
     {"type": "function", "function": {"name": "read", "description": "Read lines start..end (1-based, at most 250 lines) of a file, numbered.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}}, "required": ["path", "start", "end"]}}},
-    {"type": "function", "function": {"name": "edit", "description": "Replace the exact text `old` (must occur once) with `new` in a file the task allows. To create a new allowed file: old=\"\" and the whole file as `new`.",
+    {"type": "function", "function": {"name": "edit", "description": "Replace the exact text `old` (must occur once) with `new` in an existing file the task allows.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["path", "old", "new"]}}},
+    {"type": "function", "function": {"name": "write", "description": "Create a NEW file the task allows with `content`. For a file over ~60 lines, write it in parts of at most ~60 lines: the first call creates it, then call again with append=true for each next part, in order.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}}, "required": ["path", "content"]}}},
     {"type": "function", "function": {"name": "test", "description": "Build the game and run the task's test. Returns build errors or the test output. Limited runs.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "done", "description": "Finish. Give a one-line summary of the change.",
@@ -68,14 +71,13 @@ class Agent:
             self.stats["out_of_scope"] += 1
             return f"refused: {path} is not one of the files this task allows ({', '.join(self.task['files'])})"
         if not os.path.exists(path):
-            # a new file the task allows: `old` must be empty and `new` is the whole content
             if old.strip():
                 self.stats["edit_errors"] += 1
-                return f"{path} doesn't exist: to create it, call edit with old=\"\" and the whole file as `new`."
-            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            open(path, "w", newline="").write(new)
-            self.stats["edits"] += 1
-            return "created"
+                return f"{path} doesn't exist: create it with write (in parts of ~60 lines for a long file)."
+            return self.t_write(path, new)
+        if not old:
+            self.stats["edit_errors"] += 1
+            return "edit failed: `old` is empty. Copy the exact lines to replace (read them first)."
         data = open(path, "rb").read().decode("utf-8", "replace")
         crlf = "\r\n" in data
         if crlf:
@@ -89,6 +91,31 @@ class Agent:
         self.stats["edits"] += 1
         return "ok"
 
+    def t_write(self, path, content, append=False):
+        """A new file (#2214: the pilot's 130-line scenario never got written in one edit call). Appending is allowed
+        only to a file this run created, so existing files still go through edit."""
+        if os.path.normpath(path) not in [os.path.normpath(f) for f in self.task["files"]]:
+            self.stats["out_of_scope"] += 1
+            return f"refused: {path} is not one of the files this task allows ({', '.join(self.task['files'])})"
+        created = self.stats.setdefault("created", [])
+        if os.path.exists(path) and path not in created:
+            self.stats["edit_errors"] += 1
+            return f"{path} already exists: change it with edit."
+        if append and path not in created:
+            self.stats["edit_errors"] += 1
+            return "append=true needs a file you created with write first."
+        if not content.strip():
+            self.stats["edit_errors"] += 1
+            return "write failed: `content` is empty."
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a" if append else "w", newline="") as f:
+            f.write(content if content.endswith("\n") else content + "\n")
+        if path not in created:
+            created.append(path)
+        self.stats["edits"] += 1
+        n = sum(1 for _ in open(path, errors="replace"))
+        return f"{'appended' if append else 'created'}: {path} now has {n} lines"
+
     def t_test(self):
         if self.stats["tests"] >= self.a.max_tests:
             return f"no test runs left ({self.a.max_tests} used): call done."
@@ -101,7 +128,8 @@ class Agent:
 
     # ---------------------------------------------------------------- model
     def chat(self, messages):
-        body = {"model": self.a.model, "messages": messages, "tools": TOOLS, "temperature": 0.2, "max_tokens": 2048}
+        # 6144: room for a ~60-line write or edit plus the model's thinking (2048 cut long tool calls off, #2214)
+        body = {"model": self.a.model, "messages": messages, "tools": TOOLS, "temperature": 0.2, "max_tokens": 6144}
         if self.a.no_think:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         req = urllib.request.Request(f"{self.a.api}/chat/completions", json.dumps(body).encode(),
@@ -114,7 +142,11 @@ class Agent:
         u = j.get("usage", {})
         self.stats["prompt_tokens"] += u.get("prompt_tokens", 0)
         self.stats["completion_tokens"] += u.get("completion_tokens", 0)
-        return j["choices"][0]["message"]
+        msg = j["choices"][0]["message"]
+        if j["choices"][0].get("finish_reason") == "length":
+            self.stats["cut_off"] = self.stats.get("cut_off", 0) + 1
+            msg["_cut_off"] = True
+        return msg
 
     def trim(self, messages, budget_chars):
         """Keep the conversation under the slot's context: shorten the oldest tool results first. Only when over the
@@ -135,15 +167,15 @@ class Agent:
         user = (f"{self.spec}\n\nFiles you may edit: {files}\nThe test: {self.task['test_cmd']} "
                 f"(already in the tree; the `test` tool builds and runs it).")
         messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
-        tools = {"grep": self.t_grep, "read": self.t_read, "edit": self.t_edit, "test": self.t_test}
+        tools = {"grep": self.t_grep, "read": self.t_read, "edit": self.t_edit, "write": self.t_write, "test": self.t_test}
         while self.stats["steps"] < self.a.max_steps:
             self.stats["steps"] += 1
             if self.a.max_steps - self.stats["steps"] == 15 and self.stats["tests"] == 0:
                 # (#2214) a nudge before the step cap: make the change and test it, rather than keep reading
                 messages.append({"role": "user", "content": (
                     "15 steps left. Call test now." if self.stats["edits"] else
-                    "15 steps left and no change made yet: make the edit now (a new file: edit with old=\"\" and the "
-                    "whole file as new), then call test.")})
+                    "15 steps left and no change made yet: make the edit now (a new file: write, in parts of ~60 "
+                    "lines), then call test.")})
             self.trim(messages, self.a.ctx_chars)
             try:
                 msg = self.chat(messages)
@@ -153,6 +185,15 @@ class Agent:
             messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls") and v})
             self.log.write(json.dumps({"step": self.stats["steps"], "assistant": msg}) + "\n")
             calls = msg.get("tool_calls") or []
+            if msg.get("_cut_off"):
+                # a reply over max_tokens: its tool call is incomplete, so don't run it (and don't keep it, or the
+                # chat template expects a tool result for it)
+                messages[-1].pop("tool_calls", None)
+                messages[-1]["content"] = messages[-1].get("content") or "(reply cut off)"
+                messages.append({"role": "user", "content": (
+                    "Your last reply was cut off (too long), so its tool call did not run. Send smaller pieces: write a "
+                    "new file in parts of ~60 lines (append=true after the first), and keep each edit to a few lines.")})
+                continue
             if not calls:
                 messages.append({"role": "user", "content": "Use the tools: continue, or call done."})
                 continue
@@ -165,10 +206,14 @@ class Agent:
                 if name == "done":
                     # (#2214) a change is not done before its test ran: the pilot's worst job edited for 60 steps and
                     # never tested, so it had nothing to fix from
-                    if self.stats["edits"] > 0 and self.stats["tests"] == 0:
+                    # (#2214) nor before any change: three pilot chunks stopped with no edit at all. After 3 refusals
+                    # done is accepted (the model may truly be stuck; the session sees no_change and re-specs).
+                    if (self.stats["edits"] == 0 or self.stats["tests"] == 0) and self.stats.get("done_refused", 0) < 3:
                         self.stats["done_refused"] = self.stats.get("done_refused", 0) + 1
-                        messages.append({"role": "tool", "tool_call_id": c.get("id", name),
-                                         "content": "Not done yet: you changed files but never ran the test. Call test, fix what fails, then done."})
+                        why = ("you haven't changed anything yet. Make the change the spec asks for (edit, or write for "
+                               "a new file), then call test." if self.stats["edits"] == 0 else
+                               "you changed files but never ran the test. Call test, fix what fails, then done.")
+                        messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": f"Not done yet: {why}"})
                         continue
                     self.stats["finished"], self.stats["summary"] = True, (args or {}).get("summary", "")
                     self.stats["stop"] = "done"
