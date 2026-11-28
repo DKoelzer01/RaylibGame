@@ -19,6 +19,7 @@
 
 #include <raylib.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -479,6 +480,25 @@ namespace {
     bool mpMessageBad = false;
     int hostWorld = -1;                   // the save to host: an index into `saves`, -1 a new world
     std::string portText, maxText;
+    int selectedField = -1;               // (#2238) the field whose whole text Ctrl+A selected
+    constexpr size_t kAddrMax = 64;       // the Join page's address field
+
+    // (#2238) This frame's keys for the focused field. Ctrl+letter brings no character (GLFW drops codepoints below 32),
+    // so the shortcuts are read as keys.
+    MenuTextKeys ReadTextKeys() {
+        MenuTextKeys k;
+        for (int c = GetCharPressed(); c > 0; c = GetCharPressed()) if (c < 128) k.typed += (char)c;
+        const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+        const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+        const bool back = IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE);
+        k.selectAll = ctrl && IsKeyPressed(KEY_A);
+        k.paste = (ctrl && IsKeyPressed(KEY_V)) || (shift && IsKeyPressed(KEY_INSERT));
+        k.backWord = ctrl && back;
+        k.backspace = !ctrl && back;
+        k.deselect = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_HOME) || IsKeyPressed(KEY_END);
+        if (k.paste) { const char* clip = GetClipboardText(); k.clipboard = clip ? clip : ""; } // (null: nothing that is text)
+        return k;
+    }
 
     // One line of text: click to type; `allowed` the characters it takes.
     void TextField(Rectangle r, const char* label, std::string& value, int id, size_t maxLen, const char* allowed, bool hidden = false) {
@@ -488,15 +508,19 @@ namespace {
         const Rectangle box = { r.x + r.width * 0.34f, r.y, r.width * 0.66f, r.height };
         const bool hover = CheckCollisionPointRec(GetMousePosition(), box);
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { if (hover) focus = id; else if (focus == id) focus = -1; }
+        if (focus != id && selectedField == id) selectedField = -1; // (#2238) a selection ends with the field's focus
         DrawRectangleRounded(box, 0.18f, 6, focus == id ? kHover : kButton);
+        const int tx = (int)(box.x + 12 * s), ty = (int)(box.y + (box.height - fs) * 0.5f);
         if (focus == id) {
             DrawRectangleRoundedLinesEx(box, 0.18f, 6, 2.0f, Fade(SKYBLUE, 0.8f));
-            for (int c = GetCharPressed(); c > 0; c = GetCharPressed())
-                if (c < 128 && strchr(allowed, c) && value.size() < maxLen) value += (char)c;
-            if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !value.empty()) value.pop_back();
+            MenuTextKeys k = ReadTextKeys();
+            bool selected = selectedField == id;
+            Menu_EditText(value, selected, maxLen, allowed, k);
+            selectedField = selected ? id : -1;
         }
-        const std::string shown = hidden ? std::string(value.size(), '*') : value;
-        DrawText(TextFormat("%s%s", shown.c_str(), focus == id && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(box.x + 12 * s), (int)(box.y + (box.height - fs) * 0.5f), fs, kText);
+        const std::string now = hidden ? std::string(value.size(), '*') : value;
+        if (selectedField == id && !now.empty()) DrawRectangle(tx - 2, ty - 2, MeasureText(now.c_str(), fs) + 4, fs + 4, Fade(SKYBLUE, 0.45f));
+        DrawText(TextFormat("%s%s", now.c_str(), focus == id && selectedField != id && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), tx, ty, fs, kText);
     }
     // The suit colour swatches; returns true when one was picked.
     bool SuitPicker(Rectangle r, uint32_t& suit) {
@@ -548,7 +572,7 @@ namespace {
         int i = 0;
         TextField(row(i++), "Your name", settings.mpName, 1, 24, kNameChars);
         if (join) {
-            TextField(row(i++), "Address", settings.mpAddress, 2, 64, kAddrChars);
+            TextField(row(i++), "Address", settings.mpAddress, 2, kAddrMax, kAddrChars);
             TextField(row(i++), "Password", mpPassword, 3, 32, kPassChars, true);
         } else {
             { // the world to host: the saves, or a new one
@@ -614,6 +638,30 @@ void Menu_RememberServer(const std::string& address) {
     Settings_Save();
 }
 void Menu_TestMultiplayer(int page) { mainPage = page == 1 ? Page::Join : page == 2 ? Page::Host : Page::Multiplayer; if (page == 2) { RefreshSaves(); hostWorld = -1; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); } }
+void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k) {
+    auto ok = [&](char c) { return c != 0 && strchr(allowed, c) != nullptr; };
+    if (k.selectAll) { selected = !value.empty(); return; }
+    if (k.deselect) selected = false;
+    std::string in;
+    for (char c : k.typed) if (ok(c)) in += c;
+    if (k.paste) for (char c : k.clipboard) if (c > ' ' && ok(c)) in += c; // whitespace (a copied line's newline) dropped
+    if (selected && (k.backspace || k.backWord || !in.empty())) { value.clear(); selected = false; }
+    else if (k.backWord) { // the last run of letters and digits, or the separator before it
+        size_t n = value.size();
+        while (n > 0 && !isalnum((unsigned char)value[n - 1])) --n;
+        while (n > 0 && isalnum((unsigned char)value[n - 1])) --n;
+        value.resize(n);
+    } else if (k.backspace && !value.empty()) value.pop_back();
+    for (char c : in) if (value.size() < maxLen) value += c;
+}
+
+std::string Menu_TestJoinAddress(const std::string& start, const std::vector<MenuTextKeys>& frames) {
+    std::string value = start;
+    bool selected = false;
+    for (const MenuTextKeys& k : frames) Menu_EditText(value, selected, kAddrMax, kAddrChars, k);
+    return value;
+}
+
 int Menu_SuitColorCount() { return kSuitCount; }
 uint32_t Menu_SuitColor(int i) { return i >= 0 && i < kSuitCount ? kSuits[i] : 0; }
 
