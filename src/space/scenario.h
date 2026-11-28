@@ -124,6 +124,9 @@ struct ScenarioDef {
     // up to 50x real time, so a sim-time deadline expired before the work could finish, and a loaded machine runs it slower
     // than real time. With this set, the step deadlines and the timeout count ScenarioCtx::clock, the lesser of sim and wall.
     bool realTime = false;
+    // (#2130) The scenario looks at the screen (c.shot, a picture it reads): it draws even when the tier skips drawing
+    // (RAYLIBGAME_SCENARIO_NO_RENDER=1). The visual/, light/ and perf/ areas and legacy benches count as set.
+    bool needsRender = false;
     // (#2126) Terrain detail (--lod, the default is 2.5): 1.5 builds ~2.6x fewer chunks and runs a settle-heavy scenario
     // 20-38% faster. A coarser world than players see, so only for scenarios that check no terrain shape, lighting or
     // rendering. 0: the game's default. A --lod on the command line still wins.
@@ -149,7 +152,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv);
 void Scenario_Setup();
 bool Scenario_Frame(Scene& world);
 void Scenario_Loading(); // (#1422) each frame of a loading screen: heartbeats and the wall backstop for a run held there
-void Scenario_Shutdown();
+int Scenario_Shutdown(); // the process exit code (#2137): 0 for a PASS or no scenario, 1 for any other verdict
 bool Scenario_Active();
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
