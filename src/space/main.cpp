@@ -305,7 +305,7 @@ static void FpsLog_Frame(const char* state) {
     auto flush = [&] {
         if (cur && n > 0) {
             const char* line = TextFormat("[fps] %.0f s %s: %d frames in %.1f s (%.0f FPS), avg %.1f ms, worst %.1f ms\n", now, cur, n, now - t0, n / std::max(1e-3, now - t0), 1000.0 * sum / n, 1000.0 * worst);
-            printf("%s", line);
+            Log_Echo(line); // (#2265) stdout from the log's writer thread
             LOG_INFO("Perf", "%s", line); // (#1378) the category came first: "%s" was taken as one and the line as the format
         }
         cur = state; t0 = now; sum = worst = 0.0; n = 0;
@@ -1410,6 +1410,7 @@ int main(int argc, char** argv)
     Compute_Prewarm({ "resources/compute/terrain_density.comp", "resources/compute/fluid_step.comp", "resources/compute/fluid_delta.comp",
                       "resources/compute/fluid_pack.comp", "resources/compute/fluid_flowpack.comp", "resources/compute/fluid_groups.comp",
                       "resources/compute/chunk_cull.comp", "resources/compute/tree_cull.comp" });
+    Particles_Preload(); // (#2265) its lit shader compiled on the first puff of smoke: a 172 ms frame mid-walk
     SetExitKey(KEY_NULL);
     RaylibLogLevel(); // warnings only, unless log_level is debug or trace (#2245)
     rlSetClipPlanes(0.5, 60000.0); // space scale: see other bodies kilometres away (0.2 m near walls: see the frame loop)

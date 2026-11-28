@@ -89,6 +89,42 @@ SCENARIO("perf/planet-view") {
     PerfView(s, 20.0, 40.0f, 300.0f); // as a plain planet --bench: 40 m over the start, looking along the ground
 }
 
+// (#2265) Standing still on the planet for 60 s with the world idle: the laptop profile had periodic 92-132 ms main-thread
+// frames in worldUpdate there (not streaming). The eye at head height over the start, looking along the ground; no frame
+// may pass 50 ms.
+SCENARIO("perf/idle-stand") {
+    s.tags = { "perf", "planet" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.timeout = 180.0;
+    s.record = false;
+    struct V { Timing timing; Vector3 eye{}, at{}, up{}; };
+    static V v;
+    s.step("settle", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 2.0 || !WorldIdle()) return false;
+        v.up = c.spawnDirLocal();
+        const Vector3 ax = Vector3Normalize(Vector3CrossProduct(v.up, { 0, 1, 0 }));
+        const float r = c.field->radius + std::max(0.0f, c.field->elevation(v.up));
+        v.eye = Vector3Scale(v.up, r + 2.0f);
+        v.at = Vector3Add(Vector3Scale(v.up, r + 1.5f), Vector3Scale(ax, 50.0f));
+        c.camera(v.eye, v.at, v.up);
+        return true;
+    });
+    s.step("warm", 15.0, [](ScenarioCtx& c) { c.camera(v.eye, v.at, v.up); c.waitingFor("streaming to settle"); return c.t > 3.0 && WorldIdle(); });
+    s.step("measure", 70.0, [](ScenarioCtx& c) {
+        if (c.t < 0.02) Profiler_Reset();
+        c.camera(v.eye, v.at, v.up);
+        v.timing.frame();
+        c.waitingFor("60 s standing still");
+        if (c.t <= 60.0) return false;
+        v.timing.report(c);
+        const double worst = *std::max_element(v.timing.ms.begin(), v.timing.ms.end());
+        c.timingLt("no frame over 50 ms standing still", worst, 50.0);
+        return true;
+    });
+}
+
 // (#1995 phase 3) Dense flora at eye height: the start's bushes, stones, grass and trees filling the view (the small
 // flora's size classes and their instancing budget, before/after).
 SCENARIO("perf/flora-view") {
