@@ -2151,7 +2151,14 @@ int main(int argc, char** argv)
                                 ++gBlocks;
                                 for (size_t k = 0; k < cpuB.size(); ++k) gOver += fabs((double)gpuB[k] - cpuB[k]) > 1e-4;
                                 const int m = (E - 1) / 2;
-                                centreAir = centreAir || cpuB[((size_t)m * E + m) * E + m] < ISO_LEVEL;
+                                const float dc = cpuB[((size_t)m * E + m) * E + m];
+                                centreAir = centreAir || dc < ISO_LEVEL;
+                                if (dc >= ISO_LEVEL) {
+                                    float dmin = 1e30f;
+                                    for (float v : cpuB) dmin = std::min(dmin, v);
+                                    printf("bench: terrain gpu: geode solid at the centre: r %.2f m, %.1f m deep, stride %.2f, %d segs, centre %.3f, block min %.3f\n",
+                                           dep.size, pf->radius + pf->elevation(dd) - Vector3Length(dep.centre), stride, (int)(cav.size() / 24), dc, dmin);
+                                }
                             }
                             hollow += centreAir;
                         }
