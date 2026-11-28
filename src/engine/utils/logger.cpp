@@ -1,4 +1,5 @@
 #include "logger.h"
+#include "../profiler.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -402,7 +403,7 @@ void Log_Write(LogLevel l, const char* category, const char* fmt, ...) {
             AppendLocked(head, (size_t)std::clamp(hn, 0, (int)sizeof(head) - 1));
             AppendLocked(msg, n);
             AppendLocked("\n", 1);
-            if (urgent || run - gLastFlush > 1.0) { FlushLocked(); gLastFlush = run; }
+            if (urgent || run - gLastFlush > 1.0) { PROFILE_SCOPE("log flush"); FlushLocked(); gLastFlush = run; } // (#2265) named in hitches
         }
     }
     if (urgent) { fputs(head, stderr); fputs(msg, stderr); fputc('\n', stderr); }
