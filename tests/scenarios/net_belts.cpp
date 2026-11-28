@@ -61,6 +61,7 @@ SCENARIO("net/belts") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--host", "saves/scenario-net-belts.sav", "--port", std::to_string(kPort), "--day" };
     s.timeout = 120.0;
+    s.realTime = true; // (#1972, sync #2103) the join is over real sockets: a no-render run (#2130) outpaces it in sim time
     s.step("join as belter", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
@@ -68,11 +69,11 @@ SCENARIO("net/belts") {
             c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
             S.skip = true; return true;
         }
-        if (S.cl.state == NetClient::State::Idle) { NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", kPort), "belter"); S.t0 = c.t; }
+        if (S.cl.state == NetClient::State::Idle) { NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", kPort), "belter"); S.t0 = c.clock; }
         RealTime(); NetClient_Update(S.cl);
         c.waitingFor("the client to join and get its state");
         if (S.cl.state != NetClient::State::Joined || !S.cl.haveOwn) {
-            if (c.t - S.t0 > 30.0) c.fail(TextFormat("not joined after 30 s (state %d)", (int)S.cl.state));
+            if (c.clock - S.t0 > 30.0) c.fail(TextFormat("not joined after 30 s (state %d)", (int)S.cl.state));
             return false;
         }
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
