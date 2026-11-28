@@ -11,9 +11,11 @@ set -euo pipefail
 UID_LLM=$(id -u llm)
 RULE='IPAddressDeny=any
 IPAddressAllow=localhost 192.168.4.0/24'
+# the two services also accept Tailscale clients (the user away from home); login sessions keep the LAN-only rule
+SVC_RULE="$RULE 100.64.0.0/10"
 for u in llm-shell-mcp.service llm-www.service; do
   mkdir -p /etc/systemd/system/$u.d
-  printf '[Service]\n%s\n' "$RULE" > /etc/systemd/system/$u.d/60-llm-net.conf
+  printf '[Service]\n%s\n' "$SVC_RULE" > /etc/systemd/system/$u.d/60-llm-net.conf
 done
 mkdir -p /etc/systemd/system/user-$UID_LLM.slice.d
 printf '[Slice]\n%s\n' "$RULE" > /etc/systemd/system/user-$UID_LLM.slice.d/60-llm-net.conf
@@ -25,4 +27,4 @@ systemctl is-active llm-shell-mcp llm-www
 for u in llm-shell-mcp.service llm-www.service user-$UID_LLM.slice; do
   echo "$u: $(systemctl show "$u" -p IPAddressDeny -p IPAddressAllow | tr '\n' ' ')"
 done
-echo "expected: IPAddressAllow=127.0.0.0/8 ::1/128 192.168.4.0/24 IPAddressDeny=::/0 0.0.0.0/0 on all three"
+echo "expected: IPAddressAllow=127.0.0.0/8 ::1/128 192.168.4.0/24 (+ 100.64.0.0/10 on the two services) IPAddressDeny=::/0 0.0.0.0/0"

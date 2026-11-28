@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lock down the local model's server (research F21-F23, #2213 follow-up): API key, LAN bind, same-origin CORS, the
+# Lock down the local model's server (research F21-F23, #2213 follow-up): API key (all interfaces: LAN + Tailscale), same-origin CORS, the
 # official chat template, model checksums, -cms 2048; switch every client to the key. Leaves the 9B running.
 set -e
 cd ~/llm
@@ -22,7 +22,7 @@ cp -p docker-compose.yml docker-compose.yml.bak-2026-11-28-lockdown
 python3 - <<'EOF'
 p = "docker-compose.yml"; s = open(p).read()
 import os
-s = s.replace('  ports: ["8095:8080"]', '  ports: ["192.168.4.29:8095:8080"]   # LAN address only (no other interface)', 1)
+pass  # all interfaces (LAN + Tailscale, the user away from home): the API key protects it
 s = s.replace('volumes: ["/home/claude/models:/models:ro", "./webui-config.json:/config/webui-config.json:ro"]',
               'volumes: ["/home/claude/models:/models:ro", "./webui-config.json:/config/webui-config.json:ro",\n'
               '            "./secrets/api-key:/config/api-key:ro", "./templates:/templates:ro"]', 1)
