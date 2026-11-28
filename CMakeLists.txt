@@ -200,6 +200,11 @@ function(add_game target dir)
     if(MINGW)
         # Self-contained exe: no libstdc++/libgcc DLLs needed next to it.
         target_link_options(${target} PRIVATE -static)
+        if(CMAKE_OBJDUMP) # (#2251) the hybrid-GPU exports must be in the exe's export table
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -DOBJDUMP=${CMAKE_OBJDUMP} -DEXE=$<TARGET_FILE:${target}> -P ${CMAKE_SOURCE_DIR}/cmake/check_gpu_exports.cmake
+                VERBATIM)
+        endif()
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # glibc stays shared (dlopen of libEGL needs it); the C++ runtime goes in, so any glibc 2.36+ distro runs it.
         target_link_options(${target} PRIVATE -static-libstdc++ -static-libgcc)
