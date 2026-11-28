@@ -21,7 +21,7 @@ git -C "$REPO" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$REPO" fetch 
 [ -d "$WORK/.git" ] || git clone -q "$REPO" "$WORK"; git -C "$WORK" fetch -q "$REPO" "$base"
 mkdir -p "$OUT"
 # testwrite (#2215): the tree has the fix but not its test (test.patch reverted); otherwise the base plus the task's
-# tests (an empty test.patch: the test is already in the base, as in local_code jobs)
+# tests (an empty test.patch: the test is already in the base, as in code_worker jobs)
 if [ "$kind" = testwrite ]; then apply_tests() { git apply -R --whitespace=nowarn "$T/test.patch"; }
 else apply_tests() { [ ! -s "$T/test.patch" ] || git apply --whitespace=nowarn "$T/test.patch"; }; fi
 cd "$WORK" && git checkout -q -f --detach "$base" && git clean -qfdx && apply_tests \
@@ -37,7 +37,7 @@ if [ "$label" = validate ] && [ "$kind" = testwrite ]; then
          git apply --whitespace=nowarn /task/test.patch && bash /bench/testcmd.sh ref > /run/ref.out; echo "ref exit $?"
          git apply -R --whitespace=nowarn /task/ref.patch && bash /bench/testcmd.sh mutant > /run/mutant.out; echo "mutant exit $?"'
 elif [ "$label" = check ]; then
-  # (#2214) a local_code batch's combined result: no agent, the test command on the given commit
+  # (#2214) a code_worker batch's combined result: no agent, the test command on the given commit
   inner='bash /bench/testcmd.sh final > /run/final.out; echo "final exit $?"'
 elif [ "$label" = validate ]; then
   inner='bash /bench/testcmd.sh base > /run/base.out; echo "base exit $?"; git apply --whitespace=nowarn /task/ref.patch && bash /bench/testcmd.sh ref > /run/ref.out; echo "ref exit $?"'

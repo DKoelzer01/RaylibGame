@@ -2,7 +2,7 @@
 local_code_batch(batch) reports every chunk, the combined check and the one-step apply command. Idempotent."""
 import sys
 p = sys.argv[1]; s = open(p).read()
-if "def local_code_batch" in s:
+if "def local_code_batch" in s or "def code_worker_batch" in s:
     print("already patched"); sys.exit(0)
 old = 'def local_code(base: str, name: str, spec: str, files: list[str], test_cmd: str, ctx: Context) -> dict:'
 assert s.count(old) == 1

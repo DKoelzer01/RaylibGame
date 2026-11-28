@@ -1,12 +1,12 @@
 #!/bin/bash
-# Summarize a log or tool output with the local model before it reaches a Claude session (#2213).
-#   tools/local_summarize.sh <file | -> [focus]        e.g.  tools/local_summarize.sh build/logs/x.log "why the build failed"
+# Summarize a log or tool output on deweyserver before it reaches a Claude session (#2213).
+#   tools/summarize_log.sh <file | -> [focus]        e.g.  tools/summarize_log.sh build/logs/x.log "why the build failed"
 # Prints a <=15-line summary (outcome, first error, failing tests, exact messages with file:line) and the log's path.
 # The input is prefiltered first (error/FAIL/warning lines with context, the head and the tail), so any size works.
-# Falls back to that prefilter alone (no model) when the model is busy or down. Env: LOCAL_LLM (default the deweyserver
+# Falls back to that prefilter alone (no model) when the summarizer is busy or down. Env: LOCAL_LLM (default the deweyserver
 # llama.cpp endpoint), LOCAL_SUMMARIZE_TIMEOUT (seconds, default 90).
 set -uo pipefail
-src=${1:?usage: local_summarize.sh <file|-> [focus]}; focus=${2:-}
+src=${1:?usage: summarize_log.sh <file|-> [focus]}; focus=${2:-}
 API=${LOCAL_LLM:-http://192.168.4.29:8095}; TO=${LOCAL_SUMMARIZE_TIMEOUT:-90}
 # the server's API key: LOCAL_LLM_KEY, or the file the setup copied to this PC
 KEY=${LOCAL_LLM_KEY:-$(cat "$HOME/.config/deweyserver/llm-api-key" 2>/dev/null)}

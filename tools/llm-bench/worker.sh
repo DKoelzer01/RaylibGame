@@ -1,13 +1,13 @@
 #!/bin/bash
-# local_code worker (#2214): runs queued jobs from ~/llm/jobs one at a time with the benchmark's runner (our agent,
+# code_worker (#2214): runs queued jobs from ~/llm/jobs one at a time with the benchmark's runner (our agent,
 # ~20K-token budget), checks the guardrails and publishes the result for the session to review. Run from cron each
 # minute (`* * * * * ~/llm/bench/worker.sh`); flock keeps one worker. Never pushes or merges anything.
 #
 # A job is ~/llm/jobs/<id>/job.json: {id, session, name, base (a branch or commit on GitHub), spec, files[], test_cmd}.
 # The worker writes status.json ({state: queued|running|done|error, ...}) and result.json, and publishes
-# ~/srv/raylibgame/local-code/<id>.{patch,bundle} (served at http://192.168.4.29:8787/local-code/).
+# ~/srv/raylibgame/code-worker/<id>.{patch,bundle} (served at http://192.168.4.29:8787/code-worker/).
 set -uo pipefail
-B=$HOME/llm/bench; J=$HOME/llm/jobs; PUB=$HOME/srv/raylibgame/local-code; URL=http://192.168.4.29:8787/local-code
+B=$HOME/llm/bench; J=$HOME/llm/jobs; PUB=$HOME/srv/raylibgame/code-worker; URL=http://192.168.4.29:8787/code-worker
 MAX_LINES=300
 mkdir -p "$J" "$PUB"
 exec 8> "$J/worker.lock"; flock -n 8 || exit 0
@@ -98,9 +98,9 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   bundle=""
   if [ -s "$R/model.diff" ] && git -C "$W" apply --whitespace=nowarn "$R/model.diff"; then
     git -C "$W" add -A
-    git -C "$W" -c user.name="local model" -c user.email=local-model@deweyserver commit -qm "local_code $id: $(jq -r .name "$job")"
-    git -C "$W" branch -f "local-$id" HEAD
-    git -C "$W" bundle create -q "$PUB/$id.bundle" "local-$id" "^$sha" && bundle="$URL/$id.bundle"
+    git -C "$W" -c user.name="code worker" -c user.email=code-worker@deweyserver commit -qm "code_worker $id: $(jq -r .name "$job")"
+    git -C "$W" branch -f "job-$id" HEAD
+    git -C "$W" bundle create -q "$PUB/$id.bundle" "job-$id" "^$sha" && bundle="$URL/$id.bundle"
   fi
   cp "$R/model.diff" "$PUB/$id.patch" 2>/dev/null
   # guardrails and the status (tests_pass / tests_fail / build_fail / out_of_scope / too_large / no_change)
@@ -113,8 +113,8 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   else s=tests_fail; fi
   # a passing batch chunk becomes the batch's new head; the batch bundle holds one commit per passed chunk
   if [ -n "$BD" ] && [ "$s" = tests_pass ] && [ -n "$bundle" ]; then
-    new=$(git -C "$W" rev-parse "local-$id")
-    git -C "$B/repo" fetch -q "$W" "local-$id"   # the next chunk's checkout needs these objects
+    new=$(git -C "$W" rev-parse "job-$id")
+    git -C "$B/repo" fetch -q "$W" "job-$id"   # the next chunk's checkout needs these objects
     echo "$new" > "$BD/head"; echo "$id" >> "$BD/chunks"
     git -C "$W" branch -f "batch-$batch" "$new"
     git -C "$W" bundle create -q "$PUB/batch-$batch.bundle" "batch-$batch" "^$(cat "$BD/base")"
@@ -128,10 +128,10 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
        lines_changed: $row.lines_changed, out_of_scope: $row.scope_violations, new_warnings: $row.new_warnings,
        debug_lines: $row.debug_lines, summary: (($agent | fromjson? // {}) .summary // ""),
        diff: $diff, test_output_tail: $tail, patch_url: $patch, bundle_url: $bundle,
-       apply: (if $bundle == "" then "" else "mkdir -p build && C:/Windows/System32/OpenSSH/scp.exe -q -o BatchMode=yes deweyserver:srv/raylibgame/local-code/\($id).bundle build/\($id).bundle && git fetch -q build/\($id).bundle local-\($id) && git cherry-pick -n FETCH_HEAD" end),
-       apply_http: (if $bundle == "" then "" else "curl -s -o build/\($id).bundle \($bundle) && git fetch -q build/\($id).bundle local-\($id) && git cherry-pick -n FETCH_HEAD" end),
+       apply: (if $bundle == "" then "" else "mkdir -p build && C:/Windows/System32/OpenSSH/scp.exe -q -o BatchMode=yes deweyserver:srv/raylibgame/code-worker/\($id).bundle build/\($id).bundle && git fetch -q build/\($id).bundle job-\($id) && git cherry-pick -n FETCH_HEAD" end),
+       apply_http: (if $bundle == "" then "" else "curl -s -o build/\($id).bundle \($bundle) && git fetch -q build/\($id).bundle job-\($id) && git cherry-pick -n FETCH_HEAD" end),
        batch: (if $batch == "" then null else {name: $batch, in_batch_result: ($s == "tests_pass"),
-         status_tool: "local_code_batch(\"\($batch)\")"} end),
+         status_tool: "code_worker_batch(\"\($batch)\")"} end),
        note: "Review the diff against the spec before applying (passing tests do not prove the change correct)."}' > "$jd/result.json"
   status "$id" done "$s"
   # the batch's queue is empty: check every passed chunk's test on the combined result
