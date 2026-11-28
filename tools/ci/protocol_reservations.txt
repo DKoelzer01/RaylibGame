@@ -28,7 +28,7 @@
 61 | ladder          | #2097 | staging and ladder merged (57 staging, 58 and 60 open PRs #2047/#2101, 59 ladder #1735)
 60 | staging         | #2072 | the ruin cache part type in NetPart; MachineAction 13 opens a cache
 65 | staging         | #1886 | MapPin and ResearchQueue: a client's map pins and research queue changes, for its team (58 before staging passed it; 61-64 are open PRs')
-66 | ladder          | #2103 | staging and ladder merged again (65 staging #1886, 63 ladder #2071, 60 staging #2072)
+67 | ladder          | #2103 | staging and ladder merged again (66 staging #2169 via #2160, 65 staging #1886, 63 ladder #2071, 60 staging #2072)
 
 # kSaveVersion reservations (#1881), the same way: reserve the next save version here, in your PR, BEFORE bumping
 # kSaveVersion (src/engine/saveversion.h) and adding its migration step; a static check fails a branch whose kSaveVersion
