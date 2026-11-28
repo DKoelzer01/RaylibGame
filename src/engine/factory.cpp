@@ -1,4 +1,5 @@
 #include "factory.h"
+#include "cacheopeners.h"
 #include "inventory.h"
 #include "plots.h"
 #include "machinetiers.h"
@@ -349,8 +350,9 @@ struct Machine {
     int pick = -1;                          // (#1271 L6c) the recipe output a player chose for a machine of several recipes (-1: any)
     int quality = 100;                      // (#1446 2c) the craft in progress' quality % for a composed output (T2: the anvil's bar sets it; back to 100 after)
     int recipe = -1, progress = 0;         // generators use progress as the banked-fire tick counter
-    int energy = 0;                         // battery charge / generator fuel ticks left
+    int energy = 0;                         // battery charge / generator fuel ticks left / a ruin cache's lock charge (EU)
     int fuelEU = 0;                         // generator: EU per tick of the current fuel
+    int lockEU = 0, lockCap = 0, lockVolts = 0; // (#2072) a sealed ruin cache's power opener: EU to open, EU a tick at most, min volts
     int tier = 0;                           // (#1427 L7a) its voltage tier (machine_tiers.txt: 0 LV, 1 MV ...; -1 under LV), from its part
     int variant = -1;                       // item id: a miner only makes the ore of the deposit under it
     // (#2071) A drill (deposits.txt): the deposit it works (Deposits_Id, 0: none in reach), the units granted from its pool
@@ -385,7 +387,8 @@ struct Machine {
     std::map<int, int> reserved;            // an item output hatch: item -> count running recipes will put in it (their room is kept)
     // A controller (MbController): formed (the plot says so and it validates), the machine whose recipes it runs, its jobs
     // (parallel recipes: inputs claimed at their start, outputs' room reserved), its hatches (indices into the plot's machines)
-    struct MbJob { int recipe = -1, progress = 0, euCarry = 0; std::vector<std::pair<int, Stack>> res; }; // res: hatch part, its reserved stack
+    // res: hatch part, its reserved stack; lucky (#2253): the outputs by chance this job won when it started (saved)
+    struct MbJob { int recipe = -1, progress = 0, euCarry = 0; std::vector<std::pair<int, Stack>> res; std::vector<Stack> lucky; };
     bool mbFormed = false;
     PartType mbMachine = PartType::Count;
     int mbParallel = 1;
@@ -453,6 +456,7 @@ struct PlotSim {
     enum class Mode : uint8_t { Near, Measuring, Summary } mode = Mode::Near;
     long long modeSince = 0; // the tick the current mode (and the measuring window) began
     long long lastAdvance = 0; // (Summary) the tick its buffers were last advanced to
+    bool hasCaches = false;     // (#2072) a sealed cache with a power lock among its machines (its charge is published)
     bool loadedSummary = false; // (#1302) loaded from a save while in the summary sim: far, it goes on there with its saved caps
     long long bucketSince = 0; bool bucketFull = false; // (#1261) the near crafts' current 30 s bucket began; a whole one before it
     std::vector<std::pair<int, int>> completed;         // (#1728) (item, count) of recipes this plot really finished since the last hand-over (TickPlot only: never the summary sim); emptied under viewMutex
@@ -724,6 +728,7 @@ std::unordered_map<std::string, uint64_t> sentFormed;    // (#1429 PR 4) main th
 // moved plot: plotIndexDirty); every hit is checked against the plot itself. Sim thread (and callers under simMutex).
 std::unordered_map<uint64_t, size_t> plotIndex;
 bool plotIndexDirty = true;
+void ForgetCacheCharges(uint64_t body, uint32_t plot); // (#2072, with TickPlot)
 uint64_t PlotHash(uint64_t body, uint32_t plot) { return body * 0x9E3779B97F4A7C15ull ^ (uint64_t)plot; }
 PlotSim* FindPlot(uint64_t body, uint32_t plot) {
     if (plotIndexDirty) {
@@ -927,6 +932,25 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     };
     flood(L.conveyors, ps.itemNets, false);
     flood(L.cables, ps.powerNets, true);
+    // (#2072) A battery bank against a sealed cache charges it without a cable: the cache joins the battery's network (a
+    // battery on no cable gets one of its own).
+    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (size_t i = 0; i < ps.machines.size(); ++i) {
+        Machine& cache = ps.machines[i];
+        if (cache.type != PartType::RuinCache || cache.powerNet >= 0) continue;
+        for (const Int3& c : cache.cells) {
+            for (const Int3& d : dirs) {
+                auto at = machineAt.find({ c.x + d.x, c.y + d.y, c.z + d.z });
+                if (at == machineAt.end() || Def(ps.machines[at->second].type).power != Power::Battery) continue;
+                Machine& bat = ps.machines[at->second];
+                if (bat.powerNet < 0) { bat.powerNet = (int)ps.powerNets.size(); ps.powerNets.push_back({}); ps.powerNets.back().machines.push_back(at->second); }
+                cache.powerNet = bat.powerNet;
+                ps.powerNets[bat.powerNet].machines.push_back((int)i);
+                break;
+            }
+            if (cache.powerNet >= 0) break;
+        }
+    }
     // (#1620 C2b) The cables as a conduit graph: each cable cell is a centred 1x1 copper run (the design's conversion), so a
     // network's cables carry at most 32 EU/t a path. Runs join neighbouring cells; a machine's port is the face slot of a
     // cable cell touching it (only for the network the machine joined). Without the copper material: no graph, no capping.
@@ -949,7 +973,6 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
             if (cableCells.count({ c.x, c.y, c.z + 1 })) addRun(centre(c), centre({ c.x, c.y, c.z + 1 }));
         }
         std::vector<ConduitPortHit> hits;
-        const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
         for (const Int3& c : cs) {
             const auto cn = ps.cableNet.find(c);
             if (cn == ps.cableNet.end()) continue;
@@ -988,7 +1011,6 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     std::unordered_map<Int3, int> boilerAt;
     for (size_t i = 0; i < ps.machines.size(); ++i)
         if (Def(ps.machines[i].type).power == Power::Steam) for (const Int3& c : ps.machines[i].cells) boilerAt[c] = (int)i;
-    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     for (Machine& m : ps.machines) {
         m.boiler = -1;
         if (Def(m.type).power != Power::Engine) continue;
@@ -1139,6 +1161,11 @@ void ApplyLayout(const LayoutMsg& L) {
         m.variant = i < L.machineVariant.size() && !L.machineVariant[i].empty() ? tables.item(L.machineVariant[i]) : -1;
         m.tier = i < L.machineTier.size() ? L.machineTier[i] : MachineTiers_PartTier(type, 0, Def(type).volts); // (#1427 L7a)
         m.hatch = i < L.machineHatch.size() ? L.machineHatch[i] : kHatchNone; // (#1429 PR 4)
+        if (type == PartType::RuinCache) { // (#2072) its variant is its power opener's id (Sync sends only those)
+            const CacheOpener* o = i < L.machineVariant.size() ? CacheOpener_Find(L.machineVariant[i]) : nullptr;
+            m.variant = -1;
+            m.lockEU = o ? (int)std::min<long long>(o->eu, INT32_MAX) : 0; m.lockCap = o ? o->capEUt : 0; m.lockVolts = o ? o->minVolts : 0;
+        }
         if (i < L.machineDrill.size() && L.machineDrill[i].drill) { // (#2071)
             const LayoutMsg::Drill& d = L.machineDrill[i];
             if (m.deposit != d.deposit) { if (m.deposit && m.depBudget > 0) depositLeft[{ L.body, m.deposit }] += m.depBudget; m.depBudget = 0; m.gradeCarry = 0; } // (the old deposit's grant goes back)
@@ -1190,6 +1217,10 @@ void ApplyLayout(const LayoutMsg& L) {
                 else if (tag == "mbjob" && k + 2 < s.size()) { // (#1429 PR 4) a controller's job: recipe (checked by its first output), progress
                     const int r = atoi(s[k].c_str()); const std::string out = s[k + 1]; const int p = atoi(s[k + 2].c_str()); k += 3;
                     if (r >= 0 && r < (int)tables.recipes.size() && !tables.recipes[r].out.empty() && tables.name(tables.recipes[r].out[0].item) == out) { Machine::MbJob j; j.recipe = r; j.progress = std::max(0, p); m.jobs.push_back(j); }
+                }
+                else if (tag == "mbluck" && k + 1 < s.size()) { // (#2253) the last job's won outputs by chance
+                    const int id = tables.item(s[k]); const int n = atoi(s[k + 1].c_str()); k += 2;
+                    if (!m.jobs.empty() && id >= 0 && n > 0) { Stack w; w.item = id; w.count = n; m.jobs.back().lucky.push_back(w); }
                 }
             }
             // Saves from before the fuel slot (#194) kept fuel in the inputs: move fuel no recipe of this machine wants
@@ -1254,6 +1285,9 @@ void ApplyLayout(const LayoutMsg& L) {
             }
             j.res = std::move(kept);
         }
+    ps->hasCaches = false;
+    for (const Machine& m : ps->machines) ps->hasCaches |= m.type == PartType::RuinCache;
+    ForgetCacheCharges(L.body, L.plot); // (#2072) published again at its next tick
     if (!ps->nearPlayer) BeginMeasuring(*ps, tickCount.load()); // (#1261) a layout change while far measures again
     ps->byPart = std::move(byPart);
     BuildNets(*ps, L);
@@ -1386,6 +1420,20 @@ static void DisassembleStep(PlotSim& ps, Machine& m, int dt, long long& made, in
     m.dirty = true;
 }
 
+// (#2072) Sealed caches' lock charge (0..1) by (body, plot, part), as of their plot's last tick: the cache prompt reads it
+// each frame, so it has its own lock (the sim holds simMutex for a whole tick; plots tick on several workers).
+std::mutex cacheChargeMutex;
+std::map<std::tuple<uint64_t, uint32_t, int>, float> cacheCharge;
+void PublishCacheCharges(const PlotSim& ps) {
+    std::lock_guard<std::mutex> lock(cacheChargeMutex);
+    for (const Machine& m : ps.machines)
+        if (m.type == PartType::RuinCache) cacheCharge[{ ps.body, ps.plot, m.part }] = m.lockEU > 0 ? std::min(1.0f, (float)m.energy / (float)m.lockEU) : 0.0f;
+}
+void ForgetCacheCharges(uint64_t body, uint32_t plot) { // a new layout: part indices may have moved
+    std::lock_guard<std::mutex> lock(cacheChargeMutex);
+    for (auto it = cacheCharge.begin(); it != cacheCharge.end();) it = std::get<0>(it->first) == body && std::get<1>(it->first) == plot ? cacheCharge.erase(it) : std::next(it);
+}
+
 // One step of dt ticks for a plot.
 // (#1219, user 2026-11-22) The anvil's own jobs on a composed copy in its inputs, hammered as a recipe is (a player's strikes):
 //   repair: with a unit of its head's material beside it (its ingot; any stone for a stone head): its wear down by half its
@@ -1482,14 +1530,16 @@ void MbTakePower(PlotSim& ps) {
         }
     }
 }
-// Reserve room for recipe r's outputs in c's output hatches (an output may spread over several), against what is in them and
-// already reserved. False (nothing reserved) when it does not all fit.
+// Reserve room for recipe r's outputs and the job's lucky ones in c's output hatches (an output may spread over several),
+// against what is in them and already reserved. False (nothing reserved) when it does not all fit.
 static bool MbReserve(PlotSim& ps, const Machine& c, const Recipe& r, Machine::MbJob& job) {
     std::vector<int> outs;
     MbHatchesOf(ps, c, kHatchItemOut, outs);
     std::map<int, std::map<int, int>> res; // hatch machine -> its reservations with this job's
     std::vector<std::pair<int, Stack>> plan;
-    for (const Stack& s : r.out) {
+    std::vector<Stack> all = r.out;
+    all.insert(all.end(), job.lucky.begin(), job.lucky.end());
+    for (const Stack& s : all) {
         int left = s.count;
         for (int h : outs) {
             if (left <= 0) break;
@@ -1526,7 +1576,16 @@ static bool MbStart(PlotSim& ps, Machine& c, bool& outFull) {
         for (const Stack& s : r.in) have &= pooled(s.item) >= s.count;
         if (!have) continue;
         Machine::MbJob job; job.recipe = ri;
+        // (#2253) outputs by chance: rolled against the controller's carry as a single machine rolls them (#2211), the
+        // carry kept only if the job starts
+        std::map<int, int> carry = c.chanceCarry;
+        for (const Stack& s : r.chance) {
+            const int u = carry[s.item] + s.count;
+            carry[s.item] = u % kChanceUnit;
+            if (u >= kChanceUnit) { Stack w; w.item = s.item; w.count = u / kChanceUnit; job.lucky.push_back(w); }
+        }
         if (!MbReserve(ps, c, r, job)) { outFull = true; continue; }
+        if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); c.chanceCarry = std::move(carry); }
         for (const Stack& s : r.in) { // claimed now, from the hatches in order
             int need = s.count;
             for (int h : ins) {
@@ -1590,6 +1649,7 @@ void MbStep(PlotSim& ps, int dt, long long& made, int& active) {
                 h.dirty = true;
             }
             for (const Stack& s : r.out) { made += s.count; ps.stats.items[s.item].made.add(s.count); if (ps.completed.size() < 4096) ps.completed.emplace_back(s.item, s.count); }
+            for (const Stack& s : j.lucky) { made += s.count; ps.stats.items[s.item].made.add(s.count); if (ps.completed.size() < 4096) ps.completed.emplace_back(s.item, s.count); }
             for (const Stack& s : r.in) ps.stats.items[s.item].used.add(s.count);
             ++c.crafts[j.recipe];
             c.jobs.erase(c.jobs.begin() + (std::ptrdiff_t)ji);
@@ -1684,6 +1744,9 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             } else if (def.power == Power::Motor) { // (#1271 L3) a motor draws while its shaft network has work
                 if (VoltsOf(m) < net.voltage) { m.status = MachineStatus::Overvoltage; continue; }
                 if (ps.rot.NetHasLoad(m.part)) demand += (long long)Rotation::kMotorEuPerTick * dt;
+            } else if (m.type == PartType::RuinCache) { // (#2072) a sealed cache's lock: at its voltage or more, up to its cap
+                m.status = m.lockEU <= 0 || m.energy >= m.lockEU ? MachineStatus::Idle : net.voltage < m.lockVolts ? MachineStatus::NoPower : MachineStatus::Working;
+                if (m.status == MachineStatus::Working) demand += std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy);
             }
         }
         // (#1620 C2b) What the cables can carry: sources (generators, dynamos, batteries) to sinks (the consumers that want
@@ -1708,6 +1771,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 } else if (def.power == Power::Battery) sources.push_back({ node, (long long)std::min(m.energy, kBatteryRate * dt) }), srcMachine.push_back(-1);
                 else if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) { sinks.push_back({ node, (long long)JobEu(m) * dt }); sinkMachine.push_back(mi); }
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) { sinks.push_back({ node, (long long)Rotation::kMotorEuPerTick * dt }); sinkMachine.push_back(mi); }
+                else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) { sinks.push_back({ node, std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy) }); sinkMachine.push_back(mi); } // (#2072) a cache's lock on the cables
             }
             std::vector<int64_t> srcFlow;
             std::vector<int64_t> reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow);
@@ -1743,6 +1807,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 const MachineDef& def = Def(m.type);
                 if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) capped += (long long)JobEu(m) * dt;
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) capped += (long long)Rotation::kMotorEuPerTick * dt;
+                else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) capped += std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy); // (#2072) e.g. on a battery bank
             }
         }
         // Generators burn for the consumers and the batteries' room, in a fixed order (#229: not whatever the load).
@@ -1783,6 +1848,12 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 const long long cap = m.reach >= 0 ? std::min(need, m.reach) : need;
                 m.received = (int)(capped <= avail ? cap : cap * avail / std::max(1LL, capped));
                 if (m.received > 0) ps.stats.euUsed[(int)m.type].add(m.received);
+            } else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) { // (#2072) its share, into the lock
+                const long long want = std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy);
+                const long long need = m.reach >= 0 ? std::min(want, m.reach) : want; // (#1620 C2b) what its cables bring it
+                m.received = (int)(capped <= avail ? need : need * avail / std::max(1LL, capped));
+                m.energy += m.received;
+                if (m.received > 0) ps.stats.euUsed[(int)m.type].add(m.received);
             }
         }
         net.supply = supply + fromBatteries; net.demand = demand; net.carried = capped; net.ticks = std::max(1, dt); // for the cable tooltip (#570)
@@ -1798,6 +1869,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     }
     MbTakePower(ps); // (#1429 PR 4) the structures' share of their energy hatches'
     MbStep(ps, dt, made, active);
+    if (ps.hasCaches) PublishCacheCharges(ps); // (#2072)
     // Machines: start recipes, progress (EU received, fuel burnt, or by themselves), finish into
     // the outputs.
     for (Machine& m : ps.machines) {
@@ -1822,6 +1894,10 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             m.status = rpm > 0 ? MachineStatus::Working : m.powerNet < 0 ? MachineStatus::NoPower : ps.rot.NetHasLoad(m.part) ? MachineStatus::NoPower : MachineStatus::NoLoad;
             if (rpm > 0) ++active;
             if (m.powerNet < 0) m.received = 0;
+            continue;
+        }
+        if (m.type == PartType::RuinCache) { // (#2072) no recipes: charged in the power step (a cache on no network: idle)
+            if (m.powerNet < 0) m.status = MachineStatus::Idle;
             continue;
         }
         // (#1214) asleep (nothing could start, nothing changed since): the same answer as a search, without one
@@ -2458,7 +2534,7 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
         v.progress = j.progress; v.duration = TicksOf(m, tables.recipes[j.recipe]);
     }
     v.energy = m.energy;
-    v.energyMax = m.type == PartType::Battery ? kBatteryCapacity : 0;
+    v.energyMax = m.type == PartType::Battery ? kBatteryCapacity : m.type == PartType::RuinCache ? m.lockEU : 0; // (#2181) a cache: its lock's EU, for a joined client's prompt
     v.hasFuelSlot = HasFuelSlot(m.type);
     v.hotOutputs = HeatsItems(m.type);
     v.canLight = m.type == PartType::Campfire;
@@ -2586,6 +2662,11 @@ void SimLoop() {
                     continue;
                 }
                 if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count); continue; } // (#1270) a water wheel's or windmill's sampled speed
+                if (im.kind == 15) { // (#2072) a cache opened: its lock's charge spent (13 is the anvil's strike, ladder's)
+                    auto c = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
+                    if (p && c != p->byPart.end() && p->machines[c->second].type == PartType::RuinCache) p->machines[c->second].energy = 0;
+                    continue;
+                }
                 auto it = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
                 if (!p || it == p->byPart.end()) {
                     if (im.kind == 0 || im.kind == 9) back.push_back({ im.item, im.count, im.to, im.centi }); // (#1849) and its fraction
@@ -2850,6 +2931,7 @@ uint64_t StateHash(const PlotSim& ps) {
 void Factory::Start() {
     if (running) return;
     LoadRecipes();
+    Factory::InstallCachePower(); // (#2072) caches' power locks charge from the plots' networks
     running = true;
     simThread = std::thread(SimLoop);
 }
@@ -2862,6 +2944,7 @@ void Factory::Stop() {
 }
 
 void Factory::Reset() {
+    { std::lock_guard<std::mutex> lock(cacheChargeMutex); cacheCharge.clear(); } // (#2072)
     std::lock_guard<std::mutex> q(queueMutex);
     resetRequested = true;
     layoutQueue.clear();
@@ -2954,6 +3037,17 @@ void Factory::Sync(Scene& world) {
                         if (part.type == PartType::ManaSiphon) variant = "jar_none"; // (#1252) idle until the game finds the ley node it stands on
                         L.machineVariant.push_back(variant);
                         L.machineTier.push_back(MachineTiers_PartTier(part.type, part.material, Def(part.type).volts)); // (#1427 L7a) its variant
+                    } else if (part.type == PartType::RuinCache && !CacheOpened(part)) { // (#2072) a sealed cache with a power lock
+                        const CacheOpener* o = CacheOpenerOf(part);
+                        if (o && o->kind == OpenerKind::Power) {
+                            Plot::Footprint(part, fp);
+                            std::vector<Int3> cells;
+                            for (auto& c : fp) cells.push_back(c.first);
+                            L.machines.push_back({ (int)i, part.type });
+                            L.machineCells.push_back(std::move(cells));
+                            L.machineVariant.push_back(o->id);
+                            L.machineTier.push_back(MachineTiers_PartTier(part.type, 0, Def(part.type).volts)); // (sync) machineTier is per machine
+                        }
                     } else if (part.type == PartType::Conveyor) L.conveyors.push_back(part.origin);
                     else if (part.type == PartType::Cable) L.cables.push_back(part.origin);
                     if (RotationPartMsg rm; RotationPlot_Describe(part, (int)i, rm)) L.rotation.push_back(std::move(rm)); // (#1269)
@@ -3239,6 +3333,25 @@ void Factory::Strike(uint64_t body, uint32_t plot, int part) { // (#1271 L2)
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 13, body, plot, part, -1, 0 });
 }
+float Factory::CacheCharged(uint64_t body, uint32_t plot, int part) { // (#2072)
+    if (remoteMode) { // (#2181) a joined client simulates none of the host's plots: the host's view of the cache (View asks
+                      // the host to watch it, so the prompt's first frames read 0 until the view arrives, ~0.2 s)
+        const MachineView v = View(body, plot, part);
+        return v.energyMax > 0 ? std::min(1.0f, (float)v.energy / (float)v.energyMax) : 0.0f;
+    }
+    std::lock_guard<std::mutex> lock(cacheChargeMutex);
+    auto it = cacheCharge.find({ body, plot, part });
+    return it != cacheCharge.end() ? it->second : 0.0f;
+}
+void Factory::CacheSpend(uint64_t body, uint32_t plot, int part) { // (#2072) at once here (no second open on a stale charge), in the sim next tick
+    { std::lock_guard<std::mutex> lock(cacheChargeMutex); cacheCharge.erase({ body, plot, part }); }
+    std::lock_guard<std::mutex> q(queueMutex);
+    itemQueue.push_back(ItemMsg{ 15, body, plot, part, -1, 0 }); // (15: 13 is the anvil strike)
+}
+void Factory::InstallCachePower() { // (#2072)
+    CacheOpeners_SetPower({ [](const Planetoid& b, const Plot& p, int part) { return CacheCharged(b.id, p.id, part); },
+                            [](Planetoid& b, Plot& p, int part) { CacheSpend(b.id, p.id, part); } });
+}
 void Factory::Crank(uint64_t body, uint32_t plot, int part) { // (#1269)
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 11, body, plot, part, -1, 0 });
@@ -3424,7 +3537,10 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             for (const auto& [id, c] : m.disCarry) if (c > 0) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
             for (const auto& [id, c] : m.chanceCarry) if (c > 0) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
             for (const Machine::MbJob& j : m.jobs) // (#1429 PR 4) a structure's running recipes (their inputs are claimed)
-                if (j.recipe >= 0 && !tables.recipes[j.recipe].out.empty()) fprintf(f, " mbjob %d %s %d", j.recipe, tables.name(tables.recipes[j.recipe].out[0].item).c_str(), j.progress);
+                if (j.recipe >= 0 && !tables.recipes[j.recipe].out.empty()) {
+                    fprintf(f, " mbjob %d %s %d", j.recipe, tables.name(tables.recipes[j.recipe].out[0].item).c_str(), j.progress);
+                    for (const Stack& s : j.lucky) fprintf(f, " mbluck %s %d", tables.name(s.item).c_str(), s.count); // (#2253)
+                }
             // (#1302) a plot in the summary sim: its caps (recipe index with its first output, to check it on load), so loaded
             // far it goes on in the summary at once instead of measuring for a minute
             if (summary) {
@@ -4266,6 +4382,80 @@ TEST(Factory, AMachineWithFullOutputsDrawsNoPower) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#2072) A sealed cache's power lock (cache_openers.txt): a generator on a cable charges a small cache at its cap (8 EU a
+// tick) up to its 2000 EU and no further; a deep vault (128 V or more) refuses a 32 V network; a battery bank against a
+// cache charges it with no cable. The charge is published for the cache prompt, and spent when the cache opens.
+TEST(Factory, ACachesLockChargesAtItsCapAndVoltage) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const CacheOpener* small = CacheOpener_Find("small_power");
+    const CacheOpener* deep = CacheOpener_Find("deep_power");
+    ASSERT_TRUE(small && deep);
+    LayoutMsg a = OracleLayout(4, { { PartType::Generator, 0, 0 }, { PartType::RuinCache, 3, 0 } }, {}, Row(0, 4, -1));
+    a.machineVariant[1] = small->id;
+    LayoutMsg b = OracleLayout(5, { { PartType::Generator, 0, 0 }, { PartType::RuinCache, 3, 0 } }, {}, Row(0, 4, -1));
+    b.machineVariant[1] = deep->id;
+    LayoutMsg c = OracleLayout(6, { { PartType::Battery, 0, 0 }, { PartType::RuinCache, 2, 0 } }, {}, {}); // touching, no cable
+    c.machineVariant[1] = small->id;
+    for (const LayoutMsg* L : { &a, &b, &c }) ApplyLayout(*L);
+    PlotSim& pa = *FindPlot(9, 4); PlotSim& pb = *FindPlot(9, 5); PlotSim& pc = *FindPlot(9, 6);
+    int bk = 0;
+    InsertInto(pa.machines[pa.byPart.at(0)], tables.item("coal"), 64, true, bk);
+    InsertInto(pb.machines[pb.byPart.at(0)], tables.item("coal"), 64, true, bk);
+    pc.machines[pc.byPart.at(0)].energy = 10000;
+    const Machine& ca = pa.machines[pa.byPart.at(1)]; const Machine& cb = pb.machines[pb.byPart.at(1)]; const Machine& cc = pc.machines[pc.byPart.at(1)];
+    EXPECT_EQ(ca.lockEU, small->eu);
+    EXPECT_EQ(cc.powerNet, pc.machines[pc.byPart.at(0)].powerNet) << "the cache joined the battery's network";
+    ASSERT_GE(cc.powerNet, 0);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 100; ++t) for (PlotSim* p : { &pa, &pb, &pc }) TickPlot(*p, 1, made, active);
+    EXPECT_LE(ca.energy, 100 * small->capEUt) << "at most its cap a tick";
+    EXPECT_GE(ca.energy, 95 * small->capEUt) << "the generator keeps up with 8 EU a tick";
+    EXPECT_EQ(ca.status, MachineStatus::Working);
+    EXPECT_EQ(cb.energy, 0) << "a 32 V network can't charge a 128 V lock";
+    EXPECT_EQ(cb.status, MachineStatus::NoPower);
+    EXPECT_EQ(cc.energy, 100 * small->capEUt) << "the battery bank charges it";
+    EXPECT_EQ(pc.machines[pc.byPart.at(0)].energy, 10000 - 100 * small->capEUt);
+    for (int t = 0; t < 300; ++t) TickPlot(pa, 1, made, active);
+    EXPECT_EQ(ca.energy, small->eu) << "full, and no further";
+    EXPECT_EQ(ca.status, MachineStatus::Idle);
+    EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 4, 1), 1.0f);
+    EXPECT_NEAR(Factory::CacheCharged(9, 6, 1), 800.0f / small->eu, 1e-4);
+    EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 5, 1), 0.0f);
+    Factory::CacheSpend(9, 4, 1);
+    EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 4, 1), 0.0f) << "spent at once (the sim empties it next tick)";
+    { std::lock_guard<std::mutex> q(queueMutex); itemQueue.clear(); }
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#2181) A joined client simulates none of the host's plots: the cache's view carries its lock (energy of energyMax EU)
+// and the client's CacheCharged reads the host's view of it, not its own empty sim.
+TEST(Factory, AJoinedClientReadsACachesChargeFromTheHostsView) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const CacheOpener* small = CacheOpener_Find("small_power");
+    ASSERT_TRUE(small);
+    LayoutMsg a = OracleLayout(7, { { PartType::Battery, 0, 0 }, { PartType::RuinCache, 2, 0 } }, {}, {});
+    a.machineVariant[1] = small->id;
+    ApplyLayout(a);
+    PlotSim& pa = *FindPlot(9, 7);
+    pa.machines[pa.byPart.at(0)].energy = 10000;
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 50; ++t) TickPlot(pa, 1, made, active);
+    MachineView v;
+    FillView(pa, 1, v); // (the host's view, as WatchMany publishes it to a watching client)
+    EXPECT_EQ(v.energyMax, small->eu) << "a cache's view carries its lock's size";
+    EXPECT_EQ(v.energy, 50 * small->capEUt);
+    plots.clear(); plotIndexDirty = true; // the client's own sim: nothing of the host's plots
+    { std::lock_guard<std::mutex> l(cacheChargeMutex); cacheCharge.clear(); }
+    Factory::SetRemote(true);
+    EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 7, 1), 0.0f) << "no view yet (View asks the host to watch it)";
+    Factory::SetRemoteView({ 9, 7, 1 }, v);
+    EXPECT_NEAR(Factory::CacheCharged(9, 7, 1), 50.0f * small->capEUt / small->eu, 1e-4) << "the host's charge";
+    Factory::SetRemote(false);
+    EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 7, 1), 0.0f) << "offline again: the local sim";
+}
+
 // (#2071) Drills share their deposit's finite pool: two miners 20 m apart mine a 20-unit pool at grade 1.5 (30 ore between
 // them) and stop "depleted"; a third 2 m from the first is too close and mines nothing. The pool left (with the unmined
 // grants) is saved and loads back.
@@ -4867,6 +5057,7 @@ TEST(Factory, AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone) {
 // (#1612) Every ore kind the world places (ores.txt: today's six and the vein families' new ones) is good for something: a
 // machine recipe (or a hand recipe) takes it.
 TEST(Factory, EveryOreKindHasARecipeThatTakesIt) {
+    UnitTest::EnsureItemDB(); // (#2258) the hand recipes (gem blocks) too, not only what an earlier test happened to load
     LoadRecipes();
     ASSERT_GE(Ores_Count(), 6);
     for (int k = 0; k < Ores_Count(); ++k) {
@@ -5261,6 +5452,77 @@ TEST(Factory, AStructuresJobsSaveAndARemovedControllerGivesBackItsClaimedInputs)
     int back = 0;
     for (const ItemOut& r : refunds) if (r.item == tables.item("coal")) back += r.count;
     EXPECT_EQ(back, coke->in[0].count);
+    MbReset();
+}
+
+// (#2253) A large macerator gives its recipes' outputs by chance as a single macerator does (#2211): 800 granite at 0.25%
+// amethyst and 0.5% quartz give exactly 2 and 4, and a running job's won gem survives a save.
+TEST(Factory, AStructureGivesItsRecipesChanceOutputsExactlyAndSavesThem) {
+    LoadRecipes();
+    MbReset();
+    const auto* gr = RecipeFor(PartType::Macerator, "granite");
+    ASSERT_TRUE(gr);
+    const int granite = tables.item("granite"), sand = tables.item("sand"), amethyst = tables.item("amethyst"), quartz = tables.item("quartz");
+    int amUnits = 0, qzUnits = 0;
+    for (const Stack& s : gr->chance) { if (s.item == amethyst) amUnits = s.count; if (s.item == quartz) qzUnits = s.count; }
+    ASSERT_EQ(amUnits, 25) << "0.25% (machine_recipes.txt)";
+    ASSERT_EQ(qzUnits, 50) << "0.5%";
+    const std::vector<std::pair<PartType, uint8_t>> parts = { { PartType::Generator, kHatchNone }, { PartType::MbHatch, kHatchEnergy }, { PartType::MbController, kHatchNone },
+                                                              { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut } };
+    const LayoutMsg L = MbLayout(6, parts, { MbOf(2, PartType::Macerator, 8, { 1, 3, 4 }, 0) }, Row(0, 2, -1));
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 6);
+    auto M = [&](int part) -> Machine& { return ps->machines[ps->byPart.at(part)]; };
+    int b = 0;
+    long long made = 0; int active = 0;
+    int fed = 0, gotSand = 0, gotAm = 0, gotQz = 0;
+    auto drain = [&] {
+        Machine& o = M(4);
+        const int s = CountItems(o.out, kSlots, sand), a = CountItems(o.out, kSlots, amethyst), q = CountItems(o.out, kSlots, quartz);
+        TakeItems(o.out, kSlots, sand, s); TakeItems(o.out, kSlots, amethyst, a); TakeItems(o.out, kSlots, quartz, q);
+        gotSand += s; gotAm += a; gotQz += q;
+    };
+    for (int t = 0; t < 200000 && gotSand < 2 * 800; ++t) {
+        if (fed < 800 && CountItems(M(3).in.data(), kSlots, granite) < 32) { const int n = std::min(64, 800 - fed); InsertInto(M(3), granite, n, false, b); fed += n; }
+        if (M(0).fuel.count < 4) InsertInto(M(0), tables.item("coal"), 16, true, b);
+        TickPlot(*ps, 1, made, active);
+        drain();
+    }
+    EXPECT_EQ(gotSand, 2 * 800) << "all 800 granite crushed";
+    EXPECT_EQ(gotAm, 800 * amUnits / kChanceUnit) << "exactly 2 amethyst";
+    EXPECT_EQ(gotQz, 800 * qzUnits / kChanceUnit) << "exactly 4 quartz";
+    EXPECT_TRUE(M(2).chanceCarry.empty()) << "800 crafts pay whole gems: nothing carried";
+    // One stone short of a whole amethyst carried: the next job wins it at its start, and keeps it through a save.
+    M(2).chanceCarry[amethyst] = kChanceUnit - amUnits;
+    InsertInto(M(3), granite, 1, false, b);
+    TickPlot(*ps, 1, made, active);
+    ASSERT_EQ((int)M(2).jobs.size(), 1);
+    ASSERT_EQ((int)M(2).jobs[0].lucky.size(), 1);
+    EXPECT_EQ(M(2).jobs[0].lucky[0].item, amethyst);
+    EXPECT_EQ(M(2).chanceCarry.count(amethyst), 0u) << "the carry spent on the win";
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_mb_chance_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    MbReset();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(L);
+    ps = FindPlot(9, 6);
+    ASSERT_TRUE(ps);
+    ASSERT_EQ((int)M(2).jobs.size(), 1) << "the job came back";
+    ASSERT_EQ((int)M(2).jobs[0].lucky.size(), 1) << "with its won amethyst";
+    gotAm = 0;
+    for (int t = 0; t < 4 * gr->ticks && M(2).jobs.size() > 0; ++t) {
+        if (M(0).fuel.count < 4) InsertInto(M(0), tables.item("coal"), 16, true, b);
+        TickPlot(*ps, 1, made, active);
+        drain();
+    }
+    EXPECT_TRUE(M(2).jobs.empty());
+    EXPECT_EQ(gotAm, 1) << "the loaded job finished with its amethyst";
     MbReset();
 }
 
