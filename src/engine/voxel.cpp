@@ -1443,7 +1443,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             }
             const float reachIn = 0.6f * Vector3Distance(base, c); // never across the room
             const Vector3 tip = Vector3Add(base, Vector3Scale(axis, std::min(len + 1.0f, reachIn)));
-            add(base, tip, sr, sr, 1.0f, 2);
+            add(base, tip, sr, 0.2f * sr, 1.0f, 2); // tapering to a point (round capsules read as blobs)
             cc.spikes.push_back({ base, tip, sr });
         }
         data->crystals.push_back(std::move(cc));
@@ -2042,9 +2042,10 @@ static const std::vector<CrystalCave>& CrystalCavesNear(const PlanetField& f, un
 }
 
 // (#1474) The gem a crystal cave puts at p: its giant crystals are quartz (one in four amethyst), and its walls and floor
-// are lined with quartz and amethyst (7:3 per 2 m block, GUESS) from just inside the carved wall (what the cave carved is
-// air anyway) to ~2.5 m behind it. -1: none.
-static int CrystalCaveGemAt(const std::vector<CrystalCave>& caves, Vector3 p, int quartz, int amethyst) {
+// are lined with quartz and amethyst from just inside the carved wall (what the cave carved is air anyway) to ~2.5 m behind
+// it: amethyst where `patch` (a smooth noise in about [-1, 1], ~5 m patches) is over 0.25 (~30%, GUESS; 2 m hash blocks
+// read as a checkerboard). -1: none.
+static int CrystalCaveGemAt(const std::vector<CrystalCave>& caves, Vector3 p, float patch, int quartz, int amethyst) {
     for (const CrystalCave& cv : caves) {
         const Vector3 ab = Vector3Subtract(cv.b, cv.a);
         const float t = std::clamp(Vector3DotProduct(Vector3Subtract(p, cv.a), ab) / std::max(Vector3DotProduct(ab, ab), 1e-6f), 0.0f, 1.0f);
@@ -2054,7 +2055,8 @@ static int CrystalCaveGemAt(const std::vector<CrystalCave>& caves, Vector3 p, in
             const CrystalSpike& sp = cv.spikes[i];
             const Vector3 sab = Vector3Subtract(sp.b, sp.a);
             const float st = std::clamp(Vector3DotProduct(Vector3Subtract(p, sp.a), sab) / std::max(Vector3DotProduct(sab, sab), 1e-6f), 0.0f, 1.0f);
-            if (Vector3Distance(p, Vector3Add(sp.a, Vector3Scale(sab, st))) < 1.4f * sp.r) return i % 4 == 3 ? amethyst : quartz; // (1.4: the solid's rubble swell)
+            const float rAt = sp.r * (1.0f - 0.8f * st); // (tapered as the solid)
+            if (Vector3Distance(p, Vector3Add(sp.a, Vector3Scale(sab, st))) < 1.4f * rAt + 0.3f) return i % 4 == 3 ? amethyst : quartz; // (1.4: the solid's rubble swell)
         }
         const float v = Vector3DotProduct(q, cv.up);
         const Vector3 h = Vector3Subtract(q, Vector3Scale(cv.up, v));
@@ -2062,8 +2064,7 @@ static int CrystalCaveGemAt(const std::vector<CrystalCave>& caves, Vector3 p, in
         const bool wall = e > 0.75f && e < 1.0f + 2.5f / cv.r;
         const bool floor = e < 1.3f && v < -0.4f * cv.r * cv.flat + 0.3f && v > -0.4f * cv.r * cv.flat - 2.5f;
         if (!wall && !floor) continue;
-        uint32_t hb = OreVeins_Hash((int)floorf(p.x / 2.0f), (int)floorf(p.y / 2.0f), (int)floorf(p.z / 2.0f), 0xc7157a2u);
-        return OreVeins_Unit(hb) < 0.3f ? amethyst : quartz;
+        return patch > 0.25f ? amethyst : quartz;
     }
     return -1;
 }
@@ -4298,7 +4299,7 @@ int PlanetField::oreKind(Vector3 p, float depth) const {
                 if (Ores_Get(i)->item == "amethyst") amethyst = i;
             }
             if (quartz >= 0 && amethyst >= 0)
-                if (const int k = CrystalCaveGemAt(caves, p, quartz, amethyst); k >= 0) return k;
+                if (const int k = CrystalCaveGemAt(caves, p, veins.fractal(2, p.x * 6.0f + 211.0f, p.y * 6.0f, p.z * 6.0f), quartz, amethyst); k >= 0) return k;
         }
     }
     // Scattered pockets of the common ores and coal, more of them near the surface.
