@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
-// Multiblock animation (#1429 PR 6). See multiblockmodels.h.
+// Multiblock animation (#1429 PR 6, PR 10). See multiblockmodels.h.
 
 namespace {
 
@@ -119,6 +119,14 @@ void MultiblockModels_Draw3D(Scene& world) {
                 for (size_t k = 0; k < look.lamps.size(); ++k) {
                     const MbLamp& l = look.lamps[k];
                     if (k == 0) { Lamp(centreOf(l.cell), l.out, 0.16f, ControllerColor(state, t)); continue; }
+                    if (look.formed && !look.fire.empty() && l.kind == look.fire) {
+                        // (#1429 PR 10) The firebox door: the hatch's whole face, flickering orange while the structure burns,
+                        // a dull ember when it doesn't (as a furnace's door, machinemodels.cpp).
+                        const Color door = state == MbLampState::Working ? Color{ (unsigned char)(220 + 35 * sinf(t * 7.0f - (float)k)), 120, 40, 255 }
+                                                                         : Color{ 70, 30, 12, 255 };
+                        Lamp(centreOf(l.cell), l.out, 0.8f * kCellSize, door);
+                        continue;
+                    }
                     // Lit while the structure works, each hatch a little out of step (a flow along the structure); dim when idle.
                     const float lit = state == MbLampState::Working ? 0.7f + 0.3f * sinf(t * 5.0f - 1.3f * (float)k) : 0.3f;
                     Lamp(centreOf(l.cell), l.out, 0.12f, Scale(KindColor(l.kind), lit));
