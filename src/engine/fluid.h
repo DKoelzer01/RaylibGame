@@ -144,6 +144,7 @@ namespace Fluid {
         long long ticks = 0, dispatches = 0, flowReads = 0; // (#1407 diagnostics) ticks started by Update, GpuTick calls, flux readbacks for watches
     };
     Stats GetStats();
+    double SimSeconds(); // simulated seconds since the start: the springs and cells advance by these, not by wall time (#2205)
     bool GpuMode(); // the step runs on compute shaders (else the CPU kernel, #654)
     void WaitIdle();            // tests: until no step job is running
     void SetSpeed(int steps);   // tests: steps per tick (1 = 20 Hz real time)

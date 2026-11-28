@@ -2668,6 +2668,7 @@ namespace {
 }
 
 float Fluid::GravityScale(const Planetoid& body) { return FluidGravityScale(body); }
+double Fluid::SimSeconds() { return (double)stepCount * 0.05 / kSubsteps; } // kSubsteps steps a simulated 50 ms
 
 float Fluid::PressureAt(const Planetoid& body, Vector3 local) {
     const float kRhoG = 1000.0f * 9.81f * FluidGravityScale(body); // Pa per metre of water (the body's g, #1942)
