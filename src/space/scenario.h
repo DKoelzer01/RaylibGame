@@ -140,7 +140,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv);
 void Scenario_Setup();
 bool Scenario_Frame(Scene& world);
 void Scenario_Loading(); // (#1422) each frame of a loading screen: heartbeats and the wall backstop for a run held there
-void Scenario_Shutdown();
+int Scenario_Shutdown(); // the process exit code (#2137): 0 for a PASS or no scenario, 1 for any other verdict
 bool Scenario_Active();
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
