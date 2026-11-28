@@ -17,8 +17,9 @@
 #include <cmath>
 #include <map>
 
+BeltToolNetEdit gBeltToolNetEdit;
+
 namespace {
-constexpr const char* kBeltMaterial = "basic";
 constexpr int kMaxRunSlots = 32 * 8;   // GUESS: a drag reaches at most 32 cells (16 m) along each axis
 constexpr float kDragReach = 24.0f;    // m: how far the drag's floor plane is followed along the view
 
@@ -192,7 +193,7 @@ int BeltTool_Cost(const ConduitRun& run) {
     return mat ? Conduit_Cost(run, *mat) : 0;
 }
 
-static const char* BeltItem(const ConduitRun& run) {
+const char* BeltTool_Item(const ConduitRun& run) {
     const ConduitMaterial* mat = Conduit_Materials().find(run.material.empty() ? kBeltMaterial : run.material);
     return mat ? mat->item.c_str() : "conveyor";
 }
@@ -209,7 +210,7 @@ bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, st
         return false;
     }
     const int cost = BeltTool_Cost(run);
-    const char* item = BeltItem(run);
+    const char* item = BeltTool_Item(run);
     if (charge && !terrainTool.creative && !inventory.remove(item, cost)) {
         if (why) *why = TextFormat("needs %d %s (have %d)", cost, item, inventory.count(item));
         return false;
@@ -227,7 +228,7 @@ bool BeltTool_Remove(Planetoid& body, Plot& plot, int id, bool refund) {
     const auto it = std::find_if(plot.belts.begin(), plot.belts.end(), [id](const ConduitRun& b) { return b.id == id; });
     if (it == plot.belts.end()) return false;
     const int cost = BeltTool_Cost(*it);
-    const std::string item = BeltItem(*it);
+    const std::string item = BeltTool_Item(*it);
     if (!plot.removeBelt(id)) return false;
     // The items riding it come back through the factory's refunds (a removed run's items go to the plot's refundTo).
     if (refund && !terrainTool.creative) inventory.add(item, cost);
