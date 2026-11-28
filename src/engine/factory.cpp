@@ -4887,6 +4887,7 @@ TEST(Factory, AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone) {
 // (#1612) Every ore kind the world places (ores.txt: today's six and the vein families' new ones) is good for something: a
 // machine recipe (or a hand recipe) takes it.
 TEST(Factory, EveryOreKindHasARecipeThatTakesIt) {
+    UnitTest::EnsureItemDB(); // (#2258) the hand recipes (gem blocks) too, not only what an earlier test happened to load
     LoadRecipes();
     ASSERT_GE(Ores_Count(), 6);
     for (int k = 0; k < Ores_Count(); ++k) {
