@@ -931,10 +931,9 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
                             if (j == i || std::find(stem, stem + nStem, j) != stem + nStem) continue;
                             const Piece& q = pieces[j];
                             if (q.inLake || Vector3Distance(p, q.mid) - q.halfLen >= kValleyReach) continue;
-                            float s;
-                            const float dist = SegDist(p, q.a, q.b, s);
+                            float dist, s;
+                            const float lv = valleyLevel(q, p, dist, s);
                             if (dist >= kValleyReach) continue;
-                            const float lv = q.fallT < 0.0f ? q.la + (q.lb - q.la) * s : s < q.fallT ? q.la : q.lb;
                             cut = std::max(cut, ero.valleyCut(d, base, dist, lv, q.wa + (q.wb - q.wa) * s));
                         }
                         return base - cut;
@@ -1016,16 +1015,30 @@ bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vecto
     return true;
 }
 
+float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t) const {
+    d = SegDist(p, pc.a, pc.b, t);
+    const float level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb;
+    if (t > 0.0f) return level;
+    // #631: upstream of the link's start, its water would be higher by its fall per metre. The level at the start held the
+    // valley floor of every steep link's upstream neighbour under that neighbour's own water (the deepest valley wins):
+    // 85k samples of river bed over 3 m above the ground on seed 2554. A bigger river a tributary joins falls gently, so
+    // its valley still cuts the slope under the tributary.
+    const Vector3 ab = Vector3Subtract(pc.b, pc.a);
+    const float len = Vector3Length(ab);
+    const float behind = len > 0.0f ? -Vector3DotProduct(Vector3Subtract(p, pc.a), ab) / len : 0.0f;
+    return level + std::max(0.0f, behind) * pc.reachSlope;
+}
+
 void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const {
     const auto& list = index[cellOf(dir)];
     const Vector3 p = Vector3Scale(dir, R);
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
-        float t;
-        const float d = SegDist(p, pc.a, pc.b, t);
+        float d, t;
+        const float lv = valleyLevel(pc, p, d, t);
         if (d >= reach) continue;
-        fn(d, pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb, pc.wa + (pc.wb - pc.wa) * t);
+        fn(d, lv, pc.wa + (pc.wb - pc.wa) * t);
     }
 }
 

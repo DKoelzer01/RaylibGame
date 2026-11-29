@@ -161,6 +161,8 @@ private:
     mutable std::atomic<bool> flowAny{ false };         // some piece is off its natural flow (readers skip the lookup otherwise)
     mutable std::mutex flowMx;                     // writers (stepFlow, setReachFlow, setFlowState)
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
+    // The water level a piece's valley floors at for a point p (body-local m), with its distance and segment parameter (#631).
+    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t) const;
 };
 
 #endif
