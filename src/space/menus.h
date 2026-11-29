@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-enum class MenuAction { None, NewGame, LoadGame, Resume, Save, SaveAndQuit, Exit, ReportBug, HostGame, JoinGame }; // ReportBug: the bug report window (#169)
+enum class MenuAction { None, NewGame, LoadGame, Resume, Save, SaveAndQuit, Exit, ReportBug, HostGame, JoinGame, CancelLoad }; // ReportBug: the bug report window (#169); CancelLoad: the loading screen's Cancel (#2249)
 struct MenuResult {
     MenuAction action = MenuAction::None;
     std::string path;            // LoadGame: the save file; HostGame: the world to host ("": a new one)
@@ -24,6 +24,10 @@ struct MenuResult {
     int port = 27015, maxPlayers = 8;
     uint32_t suitColor = 0;
 };
+
+// (#2249) Tests: a menu action as if its button were clicked (the main loop takes it next frame, when no click is pending);
+// a load from it shows the loading screen, as the player's does.
+inline MenuResult gMenuRequest;
 
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
@@ -54,6 +58,7 @@ struct GameSettings {
     float brightness = 0.0f;        // (#1166) an exposure offset in stops, -1..+1 (0: as tuned): nights darker or brighter
     int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights)
     std::string logLevel;           // settings.txt "log_level trace|debug|info|warn|error|fatal|off" (#514; --log-level wins); empty: the build default
+    std::string captureDir;         // (#2263) settings.txt "capture_dir <folder>" (one word, no spaces): where F10 and F2 captures go; empty: the default order (recorder.cpp)
     // Multiplayer (#341): what the Host and Join pages last used (passwords are never kept).
     std::string mpName = "player", mpAddress = "127.0.0.1:27015";
     uint32_t mpSuit = 0;            // 0xRRGGBB; 0 the default suit

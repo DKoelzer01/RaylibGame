@@ -357,6 +357,7 @@ void Settings_Load() {
         while (fscanf(f, " %63s %63s", key, val) == 2) { // values are numbers, except log_level's word (#514)
             const float v = strtof(val, nullptr);
             if (!strcmp(key, "log_level")) { settings.logLevel = val; continue; }
+            if (!strcmp(key, "capture_dir")) { settings.captureDir = val; continue; } // (#2263)
             // Multiplayer (#341): words (a name, addresses), the suit colour in hex.
             if (!strcmp(key, "player_uuid")) { settings.playerUuid = val; continue; } // (#346)
             if (!strncmp(key, "bind_", 5)) { Act a; if (PlayerInput_ActFromId(key + 5, a)) PlayerInput_SetBinding(a, atoi(val)); continue; } // (#821) a key binding
@@ -428,6 +429,7 @@ void Settings_Save() {
     for (int a = 0; a < (int)Act::Count; ++a) // (#821) only the key bindings changed from their defaults
         if (PlayerInput_Binding((Act)a) != PlayerInput_DefaultBinding((Act)a)) fprintf(f, "bind_%s %d\n", PlayerInput_ActId((Act)a), PlayerInput_Binding((Act)a));
     if (!settings.logLevel.empty()) fprintf(f, "log_level %s\n", settings.logLevel.c_str()); // set by hand in the file (#514)
+    if (!settings.captureDir.empty()) fprintf(f, "capture_dir %s\n", settings.captureDir.c_str()); // (#2263) set by hand in the file
     // Multiplayer (#341; never the password).
     if (!settings.mpName.empty()) fprintf(f, "mp_name %s\n", settings.mpName.c_str());
     if (!settings.mpAddress.empty()) fprintf(f, "mp_address %s\n", settings.mpAddress.c_str());
