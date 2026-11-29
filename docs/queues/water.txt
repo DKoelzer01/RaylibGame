@@ -1,0 +1,7 @@
+# Water queue (#2466): first is next
+#423 triangle clipping at the terrain contact (plan on the issue; split with Lighting's shore mesh half)
+#1469 lava fluid kind: the rest (obsidian rule)
+#2037 fluid pressure pass ignores body gravity: after an Opus design pass (options on the issue)
+#879 --test-pond swim: the player placed in the flooded pit
+#1703 Plan 11 rendering track (after F8a #2114)
+#1698 Plan 11 F6: animals and other bodies in frames (after F8a)

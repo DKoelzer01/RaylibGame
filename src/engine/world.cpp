@@ -8,6 +8,7 @@
 #include "player.h"
 #include "jobsystem.h"
 #include "utils/logger.h"
+#include "startphases.h"
 #include "worldtypes.h"
 #include "factory.h"
 #include "fluid.h"
@@ -1887,6 +1888,10 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         LOG_INFO("World", "ready in %.2f s (%d meshes drawn, %d nodes, avg build %.2f ms on %d threads)\n",
                     stats.lastGenerationSeconds, stats.chunks, stats.nodes, stats.avgBuildMs, stats.workerThreads);
         TraceLog(LOG_WARNING, "World ready in %.2f s (%d meshes)", stats.lastGenerationSeconds, stats.chunks);
+        // (#2433) the streaming-in of the first chunks (spawn preload and the visible nodes), with the average chunk build
+        char sb[80];
+        snprintf(sb, sizeof sb, "%d nodes, avg build %.2f ms", stats.nodes, stats.avgBuildMs);
+        StartPhases::Add("world-stream", stats.lastGenerationSeconds * 1000.0, sb);
         generationStart = -1.0;
     }
 }

@@ -25,6 +25,8 @@ $allow = @(
     "PR #2472 is up and green. Needs your decision on the hook.",
     "Restarting me for the handoff; the handoff file is current.",
     "Fixed it. Tests pass: 5 of 5.",
+    'The classifier now refuses `I''ll carry on with the queue` and `Next: X`.',
+    'It refuses "I will start on it now" as a test case; done.',
     ""
 )
 foreach ($t in $refuse) { Check "refuses: $($t.Split("`n")[-1])" ((Test-StopAnnounce $t) -ne '') }

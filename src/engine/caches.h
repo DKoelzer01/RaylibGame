@@ -13,7 +13,7 @@
 #include <vector>
 
 enum class CacheKind : uint8_t { Small, Vault, DeepVault };
-enum class CacheReward : uint8_t { Parts, Blueprint, Alt, Boost };
+enum class CacheReward : uint8_t { Parts, Blueprint, Alt, Boost, Page }; // Page (#2405): a tome page, free, only with magic on
 enum class CacheRarity : uint8_t { Common, Uncommon, Rare };
 
 struct CacheTeam {                          // the opening team's progress, as the host holds it
@@ -23,13 +23,15 @@ struct CacheTeam {                          // the opening team's progress, as t
     std::vector<std::string> alts;          // alternate recipe ids it has
     struct Node { std::string id, name; int tier = 0, units = 1; bool core = false; };
     std::vector<Node> frontier;             // research nodes it could start now (not done, every prerequisite done)
+    bool magic = false;                     // (#2405) magic is on: only then can a cache hold a tome page (and the roll draws one more weight)
+    std::vector<std::string> pagesOpen;     // (#2405) tome pages it could be given now: not owned, its pages and research done
 };
 
 struct CacheRoll {
     CacheReward kind = CacheReward::Parts;
     CacheRarity rarity = CacheRarity::Common;
     std::vector<std::pair<std::string, int>> items; // Parts: item, count
-    std::string id;                         // Blueprint: preset id; Alt: alternate recipe id; Boost: research node id
+    std::string id;                         // Blueprint: preset id; Alt: alternate recipe id; Boost: research node id; Page: tome page id
     int units = 0;                          // Boost: units added (25% of the node, at least 5)
     std::string text;                       // the result screen's line, e.g. "Alternate recipe: Packed coke (coke oven)"
 };
@@ -45,6 +47,8 @@ bool Caches_LoadText(const std::string& text, std::string& error);
 bool Caches_Load(const char* path = "resources/data/caches.txt");
 struct CacheBlueprint { std::string id, name; int tier = 0; };
 struct CacheAlt { std::string id, name; int tier = 0; };
+struct CachePage { std::string id, name; };      // (#2405) a tome page a cache can hold (tome.txt names it)
+const std::vector<CachePage>& Caches_Pages();
 const std::vector<CacheBlueprint>& Caches_Blueprints();
 const std::vector<CacheAlt>& Caches_Alts();
 const CacheAlt* Caches_FindAlt(const std::string& id);
