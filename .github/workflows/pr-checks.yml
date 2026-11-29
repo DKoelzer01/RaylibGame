@@ -5,9 +5,9 @@ name: PR checks
 
 on:
   pull_request:
-    branches: [staging, develop, main, ladder]
+    branches: [staging, develop, main]
   push:
-    branches: [staging, develop, ladder]
+    branches: [staging, develop]
   workflow_dispatch:
 
 permissions:
