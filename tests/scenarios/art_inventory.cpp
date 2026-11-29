@@ -150,7 +150,7 @@ void Compose(ScenarioCtx& c, const Subject& s) {
 }
 
 SCENARIO("art/inventory") {
-    s.tags = { "art" }; // not in the runner's tiers: run by hand (#2451)
+    s.tags = { "art", "local" }; // local: needs this PC's display, not in the runner's tiers; run by hand (#2451)
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day", "--no-hud" };
     s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" } }; // clear: rain streaks hide the subjects
