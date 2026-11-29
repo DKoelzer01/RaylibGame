@@ -1001,15 +1001,24 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         for (size_t i = 0; i < pieces.size(); ++i)
             if (newT[i] >= 0.0f) { ++st.valleyLipsMoved; pieces[i].fallT = newT[i]; }
     }
-    // (#631) Each link's valley ends behind its start at the top of a fall on its main stream upstream (valleyLevel).
+    // (#631) Each link's valley ends behind its start at the top of the nearest fall on its main stream upstream (valleyLevel).
+    // Every link down to the valley's reach, not only the next one: a gentle link two down cut its valley back up the slope
+    // to its own water extrapolated (770 m, 25 m behind a 784.7 m lip on seed 42), so the lip stood 14 m over the ground.
     if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
         for (int k = 0; k < M; ++k) {
-            const int p = nodeParent[k];
             const Piece& c = pieces[nodePiece[k]];
-            if (p < 0 || mainChildN[p] != k || c.fallT < 0.0f) continue;
-            Piece& down = pieces[nodePiece[p]];
-            down.backTop = c.la;
-            down.backDist = (1.0f - c.fallT) * 2.0f * c.halfLen;
+            if (c.fallT < 0.0f || c.inLake) continue;
+            float dist = (1.0f - c.fallT) * 2.0f * c.halfLen; // m from the lip to this link's end
+            for (int x = k; dist < 175.0f;) {                  // valleyCut reaches under 170 m
+                const int p = nodeParent[x];
+                if (p < 0 || mainChildN[p] != x) break;
+                Piece& down = pieces[nodePiece[p]];
+                if (down.inLake) break;
+                if (down.backTop < -1e29f || dist < down.backDist) { down.backTop = c.la; down.backDist = dist; }
+                if (down.fallT >= 0.0f) break; // its own fall is nearer for every link below it
+                dist += 2.0f * down.halfLen;
+                x = p;
+            }
         }
     // The longest river (source to sea), for stats and tests.
     std::vector<float> len(M, 0.0f);
