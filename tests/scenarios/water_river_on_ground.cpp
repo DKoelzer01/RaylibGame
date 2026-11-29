@@ -5,7 +5,8 @@
 // the start every 10 m and every waterfall there: the bed (level - depth) over the ground, and each lip's ground just upstream
 // (a lip over falling ground is a sheet hanging in the air). Field queries only: no chunks needed.
 // Budgets (seed 42): staging had 11.7% of the bed over 3 m and 18 of 18 falls hanging; the #631 fix 2.0% and 1 of 18 (plus
-// 3 ledges). The limits 3% and 0.1 are GUESSES with some margin.
+// 3 ledges), its gorge heads under a staircase's lips 1.9% and none. The limits 3% and 0.1 of the falls hanging or on a
+// ledge are GUESSES with some margin.
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"
@@ -13,6 +14,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace {
 constexpr float kReach = 6000.0f; // m from the start
@@ -50,14 +52,24 @@ SCENARIO("water/river-on-ground") {
             ++falls;
             // The ground 4 and 12 m upstream of the lip: the water runs on it there. More than 3 m under the top at both is a
             // sheet standing out over ground that fell well before the lip (hanging); at 4 m only, the lip sits a few metres
-            // past the cliff's edge (a ledge: counted, not judged).
+            // past the cliff's edge (a ledge).
             auto at = [&](float m) { return c.field->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R))), 0.0f); };
             const float hang = f.top - at(-4.0f);
-            if (hang > 3.0f && f.top - at(-12.0f) <= 3.0f) ++ledges;
-            if (hang > 3.0f && f.top - at(-12.0f) > 3.0f) {
-                ++hanging;
-                c.note(TextFormat("hanging fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
-                                  f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
+            if (hang > 3.0f) {
+                const bool ledge = f.top - at(-12.0f) <= 3.0f;
+                ++(ledge ? ledges : hanging);
+                // What cut the ground 4 m upstream: the ground before the rivers' valleys and the links lower than the fall
+                // whose valleys reach there (how far off, their water and half width).
+                const Vector3 up4 = Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, -4.0f / R)));
+                std::string near;
+                const float base = c.field->elevationBase(up4, 0.0f);
+                net->forEachPieceNear(up4, 175.0f, [&](float dist, float plv, float hw) {
+                    if (plv < f.top - 3.0f) near += TextFormat(" [%.0f m off, water %.1f, half %.1f]", dist, plv, hw);
+                });
+                c.note(TextFormat("  4 m upstream: before water %.1f, river ground %.1f; links within 175 m with water under the top - 3:%s", base,
+                                  c.field->riverBankHeight(up4), near.c_str()));
+                c.note(TextFormat("%s fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
+                                  ledge ? "ledge" : "hanging", f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
                                   asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
             }
             worstLip = std::max(worstLip, hang);
@@ -72,7 +84,7 @@ SCENARIO("water/river-on-ground") {
         c.metric("falls with a ledge over 3 m at 4 m only", ledges, "falls");
         c.check("sampled river points near the start", n > 0);
         c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 3.0);
-        c.lt("share of falls hanging over 3 m (GUESS budget)", falls ? (double)hanging / falls : 0.0, 0.1);
+        c.lt("share of falls hanging or on a ledge over 3 m (GUESS budget)", falls ? (double)(hanging + ledges) / falls : 0.0, 0.1);
         return true;
     });
 }

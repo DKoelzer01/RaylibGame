@@ -1006,7 +1006,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // (#631) Each link's valley ends behind its start at the top of the nearest fall on its main stream upstream (valleyLevel).
     // Every link down to the valley's reach, not only the next one: a gentle link two down cut its valley back up the slope
     // to its own water extrapolated (770 m, 25 m behind a 784.7 m lip on seed 42), so the lip stood 14 m over the ground.
-    if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
+    // The links below also keep their nearest kBackFalls lips within that reach (a staircase of falls), for the gorge heads.
+    if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0')) {
+        std::vector<std::array<float, kBackFalls>> backD(pieces.size());
+        for (auto& a : backD) a.fill(1e30f);
         for (int k = 0; k < M; ++k) {
             const Piece& c = pieces[nodePiece[k]];
             if (c.fallT < 0.0f || c.inLake) continue;
@@ -1014,18 +1017,26 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             for (int x = k; dist < 175.0f;) {                  // valleyCut reaches under 170 m
                 const int p = nodeParent[x];
                 if (p < 0 || mainChildN[p] != x) break;
-                Piece& down = pieces[nodePiece[p]];
+                const int di = nodePiece[p];
+                Piece& down = pieces[di];
                 if (down.inLake) break;
-                if (down.backTop < -1e29f || dist < down.backDist) {
+                if (down.backTop < -1e29f || dist < down.backDist) { // (a link below its own fall: that fall is nearer)
                     down.backTop = c.la; down.backDist = dist;
                     down.backLip = Vector3Lerp(c.a, c.b, c.fallT);
                     down.backDir = Vector3Normalize(Vector3Subtract(c.b, c.a));
                 }
-                if (down.fallT >= 0.0f) break; // its own fall is nearer for every link below it
+                // Insert by distance into the nearest kBackFalls (the list stays sorted; -1 ends it).
+                int s = kBackFalls;
+                while (s > 0 && dist < backD[di][s - 1]) --s;
+                if (s < kBackFalls) {
+                    for (int j = kBackFalls - 1; j > s; --j) { backD[di][j] = backD[di][j - 1]; down.backFalls[j] = down.backFalls[j - 1]; }
+                    backD[di][s] = dist; down.backFalls[s] = nodePiece[k];
+                }
                 dist += 2.0f * down.halfLen;
                 x = p;
             }
         }
+    }
     // The longest river (source to sea), for stats and tests.
     std::vector<float> len(M, 0.0f);
     for (int k : topo) {
@@ -1084,24 +1095,44 @@ bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vecto
     return true;
 }
 
-float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t) const {
+float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley) const {
     d = SegDist(p, pc.a, pc.b, t);
     const float level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb;
     static const bool old = getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'; // A/B (#631)
-    if (t > 0.0f || old) return level;
-    // #631: upstream of the link's start, its water would be higher by its fall per metre. The level at the start held the
-    // valley floor of every steep link's upstream neighbour under that neighbour's own water (the deepest valley wins):
-    // 85k samples of river bed over 3 m above the ground on seed 2554. A bigger river a tributary joins falls gently, so
-    // its valley still cuts the slope under the tributary.
-    const Vector3 ab = Vector3Subtract(pc.b, pc.a);
-    const float len = Vector3Length(ab);
-    const float behind = len > 0.0f ? -Vector3DotProduct(Vector3Subtract(p, pc.a), ab) / len : 0.0f;
-    // Behind the lip of a fall just upstream, the water is the fall's top: the round end of this valley cut a notch under it
-    // (17 of 18 lips near seed 42's start stood over 3 m above the ground just upstream). "Behind the lip" is upstream of the
-    // plane through it across the fall, not this link's axis: down a bending cascade of 30-45 m links the axis put the lip
-    // nearer than it is, and the ground 4-12 m above six lips was still cut under them.
-    const bool aboveLip = pc.backTop > -1e29f && Vector3DotProduct(Vector3Subtract(p, pc.backLip), pc.backDir) < 0.0f;
-    return std::max(level + std::max(0.0f, behind) * pc.reachSlope, aboveLip ? pc.backTop : -1e30f);
+    if (old) return level;
+    float lv = level;
+    if (t <= 0.0f) {
+        // #631: upstream of the link's start, its water would be higher by its fall per metre. The level at the start held the
+        // valley floor of every steep link's upstream neighbour under that neighbour's own water (the deepest valley wins):
+        // 85k samples of river bed over 3 m above the ground on seed 2554. A bigger river a tributary joins falls gently, so
+        // its valley still cuts the slope under the tributary.
+        const Vector3 ab = Vector3Subtract(pc.b, pc.a);
+        const float len = Vector3Length(ab);
+        const float behind = len > 0.0f ? -Vector3DotProduct(Vector3Subtract(p, pc.a), ab) / len : 0.0f;
+        // Behind the lip of a fall just upstream, the water is the fall's top: the round end of this valley cut a notch under
+        // it (17 of 18 lips near seed 42's start stood over 3 m above the ground just upstream). "Behind the lip" is upstream
+        // of the plane through it across the fall, not this link's axis: down a bending cascade of 30-45 m links the axis put
+        // the lip nearer than it is, and the ground 4-12 m above six lips was still cut under them.
+        const bool aboveLip = pc.backTop > -1e29f && Vector3DotProduct(Vector3Subtract(p, pc.backLip), pc.backDir) < 0.0f;
+        lv = std::max(level + std::max(0.0f, behind) * pc.reachSlope, aboveLip ? pc.backTop : -1e30f);
+    }
+    static const bool noHead = getenv("RAYLIBGAME_RIVER_GORGE_HEAD") && getenv("RAYLIBGAME_RIVER_GORGE_HEAD")[0] == '0'; // A/B
+    if (!valley || noHead) return lv; // the channel stays on its own water
+    // Down a staircase of falls a link floors only at the nearest one's top, and a link two or three falls down still cut its
+    // valley wall (54-65 m off) 6-7 m under the top 4 m before three higher lips on seed 42: each sheet started past the
+    // cliff's edge. Behind each of its nearest lips upstream the valley floors at a gorge head: the top within kHeadFlat of
+    // the lip, falling kHeadSlope per metre beyond, and never over a wall rising kHeadSlope per metre from this link's line
+    // (its own floor stays at its water).
+    constexpr float kHeadFlat = 6.0f, kHeadSlope = 1.0f; // m, m/m (GUESS: a 45-degree gorge head)
+    for (int bi : pc.backFalls) {
+        if (bi < 0) break;
+        const Piece& f = pieces[bi];
+        const Vector3 lip = Vector3Lerp(f.a, f.b, f.fallT);
+        if (Vector3DotProduct(Vector3Subtract(p, lip), Vector3Subtract(f.b, f.a)) >= 0.0f) continue; // past it
+        const float head = f.la - kHeadSlope * std::max(0.0f, Vector3Distance(p, lip) - kHeadFlat);
+        lv = std::max(lv, std::min(head, level + kHeadSlope * d));
+    }
+    return lv;
 }
 
 void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const {
@@ -1111,7 +1142,7 @@ void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::functio
         const Piece& pc = pieces[i];
         if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
         float d, t;
-        const float lv = valleyLevel(pc, p, d, t);
+        const float lv = valleyLevel(pc, p, d, t, true);
         if (d >= reach) continue;
         fn(d, lv, pc.wa + (pc.wb - pc.wa) * t);
     }
