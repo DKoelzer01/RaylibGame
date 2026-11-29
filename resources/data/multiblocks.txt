@@ -81,3 +81,24 @@ multiblock large_macerator | Large macerator | tier 4
   layer ccc / c.c / ccc
   layer -c- / cic / -c-
 end
+
+# (#1429 PR 9, #2260) Four boilers in one block of bronze casings (GUESS: four boilers, the shape and the controller's
+# recipe; it heats up over twice a boiler's time; the user tunes them). Fuel in by the item input hatch at the back of the
+# firebox, water in by a fluid input hatch (pipes or buckets), steam out of the fluid output hatches on its roof (the steam drum) to
+# the steam engines set on top of them.
+multiblock large_boiler | Large boiler | tier 3
+  legend C controller:large_boiler_controller
+  legend c casing:bronze_casing
+  legend i hatch:item_in casing:bronze_casing
+  legend w hatch:fluid_in casing:bronze_casing
+  legend s hatch:fluid_out casing:bronze_casing
+  legend . air
+  machine boiler
+  parallel 4
+  hatches item_in 1..1
+  hatches fluid_in 1..1
+  hatches fluid_out 1..3
+  layer cic / ccc / cCc
+  layer cwc / c.c / ccc
+  layer csc / sss / csc
+end

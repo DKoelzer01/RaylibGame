@@ -196,7 +196,8 @@ namespace Factory {
     // Water piped into a machine's tank (boilers), in litres; what doesn't fit is lost.
     void AddWater(uint64_t bodyId, uint32_t plotId, int part, int litres);
     int TankRoom(uint64_t bodyId, uint32_t plotId, int part); // litres a boiler can still take (less water already sent); 0 if unknown
-    bool TakesWater(PartType type);
+    // material: the part's (#2260: a fluid input hatch, an MbHatch whose material is a fluid_in kind, takes water too)
+    bool TakesWater(PartType type, int material = 0);
     // Every machine recipe (machine_recipes.txt) by item id, for the in-game database (#354). ticks/eu: 20 ticks a
     // second; generators list their fuels as one-input recipes with eu = EU per tick produced.
     struct RecipeInfo { PartType machine; std::vector<std::pair<std::string, int>> in, out; std::vector<std::pair<std::string, float>> chance; int ticks = 0, eu = 0, tier = -1; }; // tier (#1427): its voltage tier (machine_tiers.txt); chance (#1734): outputs by chance, in percent a craft (#2211: fractions too)

@@ -39,7 +39,7 @@ void Waterworks_Update(Scene& world, float dt) {
                 else if (part.type == PartType::Pipe || part.type == PartType::Outlet) {
                     Plot::Footprint(part, fp);
                     for (auto& c : fp) (part.type == PartType::Pipe ? pipes : outlets)[CellKey(c.first)] = i;
-                } else if (Factory::TakesWater(part.type)) {
+                } else if (Factory::TakesWater(part.type, part.material)) { // (#2260: fluid input hatches too)
                     Plot::Footprint(part, fp);
                     for (auto& c : fp) tanks[CellKey(c.first)] = i;
                 }

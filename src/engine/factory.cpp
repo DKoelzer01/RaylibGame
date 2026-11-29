@@ -396,8 +396,13 @@ struct Machine {
     std::vector<MbJob> jobs;
     long long mbEu = 0;                     // EU its energy hatches passed it this step
 };
-constexpr uint8_t kHatchNone = 0, kHatchItemIn = 1, kHatchItemOut = 2, kHatchEnergy = 3, kHatchOther = 4; // other: fluid, rotation (not in the factory yet)
-uint8_t HatchOf(const std::string& kind) { return kind == "item_in" ? kHatchItemIn : kind == "item_out" ? kHatchItemOut : kind == "energy" ? kHatchEnergy : kHatchOther; }
+// other: rotation (not in the factory yet). (#2260) fluid_in: a water tank a large boiler draws from; fluid_out: a large
+// boiler's steam, for the steam engines touching it.
+constexpr uint8_t kHatchNone = 0, kHatchItemIn = 1, kHatchItemOut = 2, kHatchEnergy = 3, kHatchOther = 4, kHatchFluidIn = 5, kHatchFluidOut = 6;
+uint8_t HatchOf(const std::string& kind) {
+    return kind == "item_in" ? kHatchItemIn : kind == "item_out" ? kHatchItemOut : kind == "energy" ? kHatchEnergy
+         : kind == "fluid_in" ? kHatchFluidIn : kind == "fluid_out" ? kHatchFluidOut : kHatchOther;
+}
 // (#1427 L7a) A recipe in a machine: overclocked by the tiers it is under the machine (machine_tiers.txt), its time down
 // and its EU a tick up; and the voltage a machine takes (a tiered variant's, else machines.txt's).
 static int StepsOf(const Machine& m, const Recipe& r) { return std::max(0, MachineTiers_Steps(m.tier, r.tier)); }
@@ -806,14 +811,27 @@ bool AcceptsIn(const Machine& m, int item) {
     return m.mode == 1 && m.type == PartType::LvAssembler ? Disassembles(item) : Accepts(m.type, item);
 }
 
+// (#2260) A large boiler: a formed structure running the boiler (its `parallel` = how many boilers in one). It heats up over
+// twice a boiler's time (GUESS: the user tunes it).
+constexpr int kMbBoilerHeatMax = 2 * kHeatMax;
+bool MbBoiler(const Machine& m) { return m.type == PartType::MbController && m.mbFormed && Def(m.mbMachine).waterPerTick > 0; }
+// The litres of water a machine holds (0: none): a boiler's tank, a fluid input hatch's (one boiler's), a large boiler's
+// (one per boiler in it).
+int WaterTankOf(const Machine& m) {
+    if (Def(m.type).waterPerTick > 0) return kWaterTank;
+    if (m.type == PartType::MbHatch && m.hatch == kHatchFluidIn) return kWaterTank;
+    if (MbBoiler(m)) return kWaterTank * m.mbParallel;
+    return 0;
+}
+
 // Puts items into a machine: water buckets empty into a boiler's tank (the empty bucket comes back), fuel that no
 // recipe of the machine wants goes to its fuel slot, the rest to its inputs (toFuel: the fuel slot whatever, e.g. logs
 // for a kiln that also takes them as an input). Returns how many did not fit; `buckets` counts empties given back.
 int InsertInto(Machine& m, int item, int count, bool toFuel, int& buckets) {
     const MachineDef& def = Def(m.type);
     buckets = 0;
-    if (def.waterPerTick > 0 && item == WaterBucketItem()) {
-        while (count > 0 && m.water + kBucketLitres <= kWaterTank) { m.water += kBucketLitres; --count; ++buckets; }
+    if ((def.waterPerTick > 0 || m.hatch == kHatchFluidIn) && item == WaterBucketItem()) { // (#2260) a fluid input hatch too
+        while (count > 0 && m.water + kBucketLitres <= WaterTankOf(m)) { m.water += kBucketLitres; --count; ++buckets; }
         return count;
     }
     // Fuel goes to the fuel slot. An item that is also a recipe input (logs in a campfire, which chars them) lights an
@@ -862,29 +880,37 @@ int BurnFuel(Machine& m, const MachineDef& def, int maxTicks) {
 // it cools. Returns the EU made. (#1205) A fuel generator keeps the EU of a burnt tick that nothing drew (m.fuelEU, at most
 // one tick's output) and serves the next demand from it first: fuel burns in proportion to the EU drawn (a whole tick per
 // tick under a 4 EU/t load wasted 88% of it).
-long long GeneratorStep(Machine& m, const MachineDef& def, int dt, long long needEU) {
+// (#2260) A large boiler is `boilers` boilers in one (their steam, water and fuel a tick) that heats up over heatMax ticks.
+long long GeneratorStep(Machine& m, const MachineDef& def, int dt, long long needEU, int boilers = 1, int heatMax = kHeatMax) {
     const bool steam = def.waterPerTick > 0;
+    const int euOut = def.euOut * boilers, waterPerTick = def.waterPerTick * boilers;
     long long fromBuffer = 0;
     if (!steam) { fromBuffer = std::min<long long>(std::max(0, m.fuelEU), std::max(0LL, needEU)); m.fuelEU -= (int)fromBuffer; needEU -= fromBuffer; }
     int want;
-    if (steam && m.heat < kHeatMax) want = dt;                                             // warming up
-    else want = needEU > 0 ? (int)std::min<long long>(dt, (needEU + def.euOut - 1) / std::max(1, def.euOut)) : 0;
+    if (steam && m.heat < heatMax) want = dt;                                              // warming up
+    else want = needEU > 0 ? (int)std::min<long long>(dt, (needEU + euOut - 1) / std::max(1, euOut)) : 0;
     bool banked = false;
     if (steam && want == 0) { m.progress += dt; want = m.progress / 8; m.progress %= 8; banked = true; }
-    if (steam) want = std::min(want, m.water / def.waterPerTick);
-    const int burnt = BurnFuel(m, def, want);
+    if (steam) want = std::min(want, m.water / waterPerTick);
+    int burnt;
+    if (boilers == 1) burnt = BurnFuel(m, def, want);
+    else { // `boilers` ticks of fuel a tick; a part tick's fuel stays in the fire
+        const int units = BurnFuel(m, def, want * boilers);
+        burnt = units / boilers;
+        if (burnt > 0 || m.fuel.count > 0) m.energy += units % boilers; // (out of fuel short of a whole tick: the fire goes out)
+    }
     long long eu = 0;
     if (steam) {
-        m.water -= burnt * def.waterPerTick;
-        if (!banked) eu = (long long)burnt * def.euOut * std::min(m.heat + burnt, kHeatMax) / kHeatMax;
-        m.heat = std::min(kHeatMax, m.heat + burnt);
+        m.water -= burnt * waterPerTick;
+        if (!banked) eu = (long long)burnt * euOut * std::min(m.heat + burnt, heatMax) / heatMax;
+        m.heat = std::min(heatMax, m.heat + burnt);
     } else {
         const long long made = (long long)burnt * def.euOut;
         const long long drawn = std::min(made, std::max(0LL, needEU));
         m.fuelEU = (int)std::min<long long>(def.euOut, m.fuelEU + (made - drawn)); // (#1205) what was not drawn waits for the next demand
         eu = fromBuffer + drawn;
     }
-    const bool noWater = steam && m.water < def.waterPerTick;
+    const bool noWater = steam && m.water < waterPerTick;
     const bool noFuel = m.energy <= 0 && m.fuel.count <= 0;
     if (steam && (noWater || noFuel)) m.heat = std::max(0, m.heat - dt);             // the fire is out: it cools
     m.status = noWater ? MachineStatus::NoWater : (noFuel && eu == 0) ? MachineStatus::NoFuel
@@ -1011,6 +1037,12 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     std::unordered_map<Int3, int> boilerAt;
     for (size_t i = 0; i < ps.machines.size(); ++i)
         if (Def(ps.machines[i].type).power == Power::Steam) for (const Int3& c : ps.machines[i].cells) boilerAt[c] = (int)i;
+    // (#2260) a large boiler's steam: its fluid output hatches' cells (a hatch two structures share: the lower-numbered)
+    for (size_t i = 0; i < ps.machines.size(); ++i)
+        if (MbBoiler(ps.machines[i]))
+            for (int h : ps.machines[i].mbHatches)
+                if (ps.machines[h].hatch == kHatchFluidOut)
+                    for (const Int3& c : ps.machines[h].cells) { auto [it, fresh] = boilerAt.emplace(c, (int)i); if (!fresh) it->second = std::min(it->second, (int)i); }
     for (Machine& m : ps.machines) {
         m.boiler = -1;
         if (Def(m.type).power != Power::Engine) continue;
@@ -1295,6 +1327,29 @@ void ApplyLayout(const LayoutMsg& L) {
     ps->rot.Set(L.rotation); // (#1269)
 }
 
+// (#2260) A large boiler takes water from its fluid input hatches into its own tank, and fuel it burns from its item input
+// hatches into its fuel slot (one kind at a time, as a boiler), each in hatch order.
+static void MbBoilerFill(PlotSim& ps, Machine& c) {
+    const MachineDef& def = Def(c.mbMachine);
+    for (int h : c.mbHatches) {
+        Machine& hm = ps.machines[h];
+        if (hm.hatch == kHatchFluidIn) {
+            const int k = std::min(hm.water, WaterTankOf(c) - c.water);
+            if (k > 0) { hm.water -= k; c.water += k; }
+        } else if (hm.hatch == kHatchItemIn) {
+            for (int s = 0; s < kSlots; ++s) {
+                Stack& st = hm.in[s];
+                if (st.count <= 0 || !IsFuel(def, st.item) || (c.fuel.count > 0 && c.fuel.item != st.item)) continue;
+                const int k = std::min(st.count, tables.cap(st.item) - c.fuel.count);
+                if (k <= 0) continue;
+                c.fuel.item = st.item; c.fuel.count += k;
+                st.count -= k; if (st.count == 0) st = Stack{};
+                hm.dirty = true;
+            }
+        }
+    }
+}
+
 // (#1269) Rotation before power: rotation machines with a recipe load their network, then one solve per plot.
 void RotationStep(PlotSim& ps, int dt) {
     // (#1271 L3) Boilers: one with steam engines burns for the engines whose networks have work (shared equally), the rest
@@ -1305,6 +1360,11 @@ void RotationStep(PlotSim& ps, int dt) {
     std::vector<long long> steamOf(ps.machines.size(), 0);
     for (size_t i = 0; i < ps.machines.size(); ++i) {
         Machine& b = ps.machines[i];
+        if (MbBoiler(b)) { // (#2260) a large boiler: water and fuel from its hatches, then `parallel` boilers' step
+            MbBoilerFill(ps, b);
+            steamOf[i] = GeneratorStep(b, Def(b.mbMachine), dt, (long long)wanting[i] * Rotation::kEngineSteamPerTick * dt, b.mbParallel, kMbBoilerHeatMax);
+            continue;
+        }
         const MachineDef& def = Def(b.type);
         if (def.power != Power::Steam) continue;
         steamOf[i] = GeneratorStep(b, def, dt, (long long)wanting[i] * Rotation::kEngineSteamPerTick * dt);
@@ -1605,7 +1665,7 @@ static bool MbStart(PlotSim& ps, Machine& c, bool& outFull) {
 // The structures' work this step: jobs progress and finish into their reserved room, then the controllers take turns to start.
 void MbStep(PlotSim& ps, int dt, long long& made, int& active) {
     std::vector<int> ctl;
-    for (size_t i = 0; i < ps.machines.size(); ++i) if (ps.machines[i].type == PartType::MbController) ctl.push_back((int)i);
+    for (size_t i = 0; i < ps.machines.size(); ++i) if (ps.machines[i].type == PartType::MbController && !MbBoiler(ps.machines[i])) ctl.push_back((int)i); // (#2260 a large boiler steps in RotationStep)
     if (ctl.empty()) return;
     std::vector<bool> worked(ctl.size(), false), full(ctl.size(), false);
     for (size_t q = 0; q < ctl.size(); ++q) {
@@ -2547,6 +2607,8 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
     }
     if (m.fuel.count > 0) v.fuelSlot = { tables.name(m.fuel.item), m.fuel.count };
     if (Def(m.type).waterPerTick > 0) { v.water = m.water; v.waterMax = kWaterTank; v.heat = m.heat; v.heatMax = kHeatMax; }
+    else if (MbBoiler(m)) { v.water = m.water; v.waterMax = WaterTankOf(m); v.heat = m.heat; v.heatMax = kMbBoilerHeatMax; } // (#2260)
+    else if (m.hatch == kHatchFluidIn) { v.water = m.water; v.waterMax = WaterTankOf(m); }
     auto list = [](const Stack* s, int n) { // totals per item in slot order (#567: a chest of coal is "coal x3200", not 50 entries)
         std::vector<std::pair<int, int>> total;
         for (int i = 0; i < n; ++i) {
@@ -2726,7 +2788,7 @@ void SimLoop() {
                 } else if (im.kind == 10) { // (#1103) light or put out a campfire
                     if (m.type == PartType::Campfire) m.fire = im.count ? kFireLit : kFireOut;
                 } else if (im.kind == 7) {
-                    if (Def(m.type).waterPerTick > 0) m.water = std::min(kWaterTank, m.water + im.count); // Waterworks sends only the room (TankRoom)
+                    if (const int tank = WaterTankOf(m); tank > 0) m.water = std::min(tank, m.water + im.count); // Waterworks sends only the room (TankRoom)
                     filled.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
                 } else if (im.kind == 3) {
                     if (m.type == PartType::Chest) { const int k = std::min(im.count, CountItems(m.in.data(), kChestSlots, im.item)); TakeItems(m.in.data(), kChestSlots, im.item, k); if (k > 0) { back.push_back({ im.item, k, im.to }); p->stats.items[im.item].handOut.add(k); } }
@@ -2805,7 +2867,7 @@ void SimLoop() {
                 // Boilers' tank room and pumps' water (every plot; few machines): one pass.
                 for (const PlotSim& ps : plots)
                     for (const Machine& m : ps.machines) {
-                        if (Def(m.type).waterPerTick > 0) tankView[std::make_tuple(ps.body, ps.plot, m.part)] = kWaterTank - m.water;
+                        if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) tankView[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
                         else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; pumpView[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
                     }
                 PublishRotation(reset || viewsRebuild); // (#1269)
@@ -3411,7 +3473,10 @@ void Factory::AddWater(uint64_t body, uint32_t plot, int part, int litres) {
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back({ 7, body, plot, part, -1, litres });
 }
-bool Factory::TakesWater(PartType type) { LoadRecipes(); return Def(type).waterPerTick > 0; }
+bool Factory::TakesWater(PartType type, int material) {
+    LoadRecipes();
+    return Def(type).waterPerTick > 0 || (type == PartType::MbHatch && HatchOf(Multiblock_HatchKind(material)) == kHatchFluidIn);
+}
 std::vector<Factory::RecipeInfo> Factory::RecipeList() {
     LoadRecipes();
     std::vector<RecipeInfo> out;
@@ -5523,6 +5588,182 @@ TEST(Factory, AStructureGivesItsRecipesChanceOutputsExactlyAndSavesThem) {
     }
     EXPECT_TRUE(M(2).jobs.empty());
     EXPECT_EQ(gotAm, 1) << "the loaded job finished with its amethyst";
+    MbReset();
+}
+
+// (#2260) The large boiler: a formed structure running the boiler is four boilers in one.
+
+namespace {
+struct BoilerParts { int ctl = -1, itemIn = -1, fluidIn = -1, refBoiler = -1, refEngine = -1; std::vector<int> outs, engines, presses; };
+
+LayoutMsg BoilerLayout(bool formed, BoilerParts& p) {
+    LayoutMsg L{}; L.body = 7; L.plot = 91; L.version = 1; int part = 0; const int xAxis = RotationPlot_OrientFor({ 1, 0, 0 });
+    auto add = [&](PartType t, Int3 at, int orient = 0) {
+        const Part pt = RotationPlot_PartAt(t, at, orient);
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(pt, fp);
+        if (IsMachine(t)) {
+            std::vector<Int3> cells;
+            for (const auto& c : fp) cells.push_back(c.first);
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            L.machineHatch.push_back(kHatchNone);
+        }
+        RotationPartMsg rm;
+        if (RotationPlot_Describe(pt, part, rm)) L.rotation.push_back(rm);
+        return part++;
+    };
+    auto mb = [&](PartType t, Int3 at, uint8_t hatch) {
+        L.machines.push_back({ part, t }); L.machineCells.push_back({ at }); L.machineVariant.push_back(""); L.machineHatch.push_back(hatch);
+        return part++;
+    };
+    for (int k = 0; k < 4; ++k) {
+        p.outs.push_back(mb(PartType::MbHatch, { 0, 0, 4 * k }, kHatchFluidOut));
+        p.engines.push_back(add(PartType::SteamEngine, { 1, 0, 4 * k }));
+        add(PartType::Shaft, { 3, 0, 4 * k }, xAxis);
+        p.presses.push_back(add(PartType::Press, { 4, 0, 4 * k }));
+    }
+    p.ctl = mb(PartType::MbController, { 0, 0, 20 }, kHatchNone);
+    p.itemIn = mb(PartType::MbHatch, { 2, 0, 20 }, kHatchItemIn);
+    p.fluidIn = mb(PartType::MbHatch, { 4, 0, 20 }, kHatchFluidIn);
+    p.refBoiler = add(PartType::Boiler, { 0, 0, 30 });
+    p.refEngine = add(PartType::SteamEngine, { 2, 0, 30 });
+    add(PartType::Shaft, { 4, 0, 30 }, xAxis);
+    p.presses.push_back(add(PartType::Press, { 5, 0, 30 }));
+    if (formed) {
+        std::vector<int> h = { p.itemIn, p.fluidIn };
+        h.insert(h.end(), p.outs.begin(), p.outs.end());
+        L.structures = { MbOf(p.ctl, PartType::Boiler, 4, h) };
+    }
+    return L;
+}
+
+void BoilerTick(PlotSim& ps, const BoilerParts& p, long long& made, int& active) {
+    for (int q : p.presses) {
+        Machine& m = ps.machines[ps.byPart.at(q)];
+        int b = 0;
+        if (CountItems(m.in.data(), kSlots, tables.item("iron_ingot")) < 8) InsertInto(m, tables.item("iron_ingot"), 8, false, b);
+        const int plates = CountItems(m.out, kSlots, tables.item("iron_plate"));
+        if (plates > 0) TakeItems(m.out, kSlots, tables.item("iron_plate"), plates);
+    }
+    TickPlot(ps, 1, made, active);
+}
+
+void BoilerStart(PlotSim& ps, const BoilerParts& p) {
+    int b = 0;
+    Machine& itemIn = ps.machines[ps.byPart.at(p.itemIn)];
+    InsertInto(itemIn, tables.item("coal"), 64, false, b);
+    Machine& fluidIn = ps.machines[ps.byPart.at(p.fluidIn)];
+    fluidIn.water = kWaterTank;
+    Machine& refBoiler = ps.machines[ps.byPart.at(p.refBoiler)];
+    InsertInto(refBoiler, tables.item("coal"), 64, true, b);
+    refBoiler.water = kWaterTank;
+}
+} // namespace
+
+TEST(Factory, ALargeBoilerHeatsUpAndDrivesFourEnginesAtFullSpeed) {
+    LoadRecipes();
+    MbReset();
+    BoilerParts p;
+    ApplyLayout(BoilerLayout(true, p));
+    PlotSim& ps = *FindPlot(7, 91);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    const int coal = tables.item("coal");
+    long long made = 0;
+    int active = 0;
+    EXPECT_TRUE(MbBoiler(M(p.ctl)));
+    for (int e : p.engines) EXPECT_EQ(M(e).boiler, ps.byPart.at(p.ctl)) << "the engine finds the large boiler through its steam hatch";
+    EXPECT_EQ(M(p.refEngine).boiler, ps.byPart.at(p.refBoiler));
+    BoilerStart(ps, p);
+    BoilerTick(ps, p, made, active);
+    EXPECT_EQ(CountItems(M(p.itemIn).in.data(), kSlots, coal), 0) << "the fuel went to the controller";
+    EXPECT_EQ(M(p.ctl).fuel.item, coal);
+    EXPECT_EQ(M(p.ctl).fuel.count, 63) << "one coal lit";
+    EXPECT_EQ(M(p.fluidIn).water, 0) << "its water went to the controller's tank";
+    EXPECT_EQ(M(p.ctl).heat, 1);
+    int t = 1;
+    auto run = [&](int until) { for (; t < until; ++t) { M(p.fluidIn).water = kWaterTank; M(p.refBoiler).water = kWaterTank; BoilerTick(ps, p, made, active); } };
+    run(400);
+    EXPECT_EQ(M(p.ctl).heat, 400) << "half warm when a boiler is full";
+    EXPECT_EQ(M(p.refBoiler).heat, kHeatMax);
+    run(800);
+    EXPECT_EQ(M(p.ctl).heat, kMbBoilerHeatMax);
+    run(1200);
+    const int ref = ps.rot.SpeedMilli(p.refEngine);
+    EXPECT_GT(ref, 0);
+    for (int e : p.engines) {
+        EXPECT_EQ(ps.rot.SpeedMilli(e), ref) << "each of four engines gets a whole boiler's steam";
+        EXPECT_EQ(M(e).status, MachineStatus::Working);
+    }
+    EXPECT_EQ(M(p.ctl).status, MachineStatus::Working);
+    MbReset();
+}
+
+TEST(Factory, ALargeBoilersHatchesTakeWaterAndItsHeatSaves) {
+    LoadRecipes();
+    const MbCatalog& cat = Multiblock_All();
+    int fin = -1, iin = -1;
+    for (int i = 0; i < (int)cat.hatchIds.size(); ++i) { if (cat.hatchIds[i] == "fluid_in_hatch") fin = i; if (cat.hatchIds[i] == "item_in_hatch") iin = i; }
+    ASSERT_GE(fin, 0); ASSERT_GE(iin, 0);
+    EXPECT_TRUE(Factory::TakesWater(PartType::MbHatch, fin));
+    EXPECT_FALSE(Factory::TakesWater(PartType::MbHatch, iin));
+    EXPECT_TRUE(Factory::TakesWater(PartType::Boiler, 0));
+    MbReset(); BoilerParts p; const LayoutMsg L = BoilerLayout(true, p); ApplyLayout(L);
+    PlotSim* ps = FindPlot(7, 91); ASSERT_TRUE(ps);
+    auto M = [&](int part) -> Machine& { return ps->machines[ps->byPart.at(part)]; };
+    int b = 0;
+    EXPECT_EQ(InsertInto(M(p.fluidIn), WaterBucketItem(), 2, false, b), 0);
+    EXPECT_EQ(b, 2) << "two empty buckets back";
+    EXPECT_EQ(M(p.fluidIn).water, 2 * kBucketLitres);
+    long long made = 0; int active = 0;
+    BoilerStart(*ps, p);
+    for (int t = 0; t < 100; ++t) { M(p.fluidIn).water = kWaterTank; BoilerTick(*ps, p, made, active); }
+    const int heat = M(p.ctl).heat, water = M(p.ctl).water, fuel = M(p.ctl).fuel.count;
+    ASSERT_EQ(heat, 100);
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_large_boiler_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 7);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    MbReset();
+    Factory::LoadSaved(7, lines);
+    ApplyLayout(L);
+    ps = FindPlot(7, 91);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(M(p.ctl).heat, heat);
+    EXPECT_EQ(M(p.ctl).water, water);
+    EXPECT_EQ(M(p.ctl).fuel.count, fuel) << "the large boiler's heat, water and fuel save with its controller";
+    MbReset();
+}
+
+TEST(Factory, ALargeBoilerWithoutWaterCoolsAndItsEnginesStop) {
+    LoadRecipes();
+    MbReset();
+    BoilerParts p;
+    ApplyLayout(BoilerLayout(true, p));
+    PlotSim* ps = FindPlot(7, 91);
+    ASSERT_TRUE(ps);
+    auto M = [&](int part) -> Machine& { return ps->machines[ps->byPart.at(part)]; };
+    long long made = 0;
+    int active = 0;
+    BoilerStart(*ps, p);
+    for (int t = 0; t < 800; ++t) { M(p.fluidIn).water = kWaterTank; M(p.refBoiler).water = kWaterTank; BoilerTick(*ps, p, made, active); }
+    ASSERT_EQ(M(p.ctl).heat, kMbBoilerHeatMax);
+    M(p.ctl).water = 0;
+    M(p.fluidIn).water = 0;
+    for (int t = 0; t < 10; ++t) { M(p.refBoiler).water = kWaterTank; BoilerTick(*ps, p, made, active); }
+    EXPECT_EQ(M(p.ctl).status, MachineStatus::NoWater);
+    EXPECT_EQ(M(p.ctl).heat, kMbBoilerHeatMax - 10) << "it cools a heat a tick";
+    for (int e : p.engines) EXPECT_EQ(M(e).status, MachineStatus::NoWater);
+    // Unformed: no structure, no steam.
+    BoilerParts q;
+    ApplyLayout(BoilerLayout(false, q));
+    ps = FindPlot(7, 91);
+    ASSERT_TRUE(ps);
+    EXPECT_FALSE(MbBoiler(M(q.ctl)));
+    for (int e : q.engines) EXPECT_EQ(M(e).boiler, -1) << "no structure: no steam";
     MbReset();
 }
 

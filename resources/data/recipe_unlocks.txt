@@ -50,4 +50,5 @@ lv_energy_hatch | tier 4
 large_tank_controller | tier 3
 coke_oven_battery_controller | tier 3
 large_macerator_controller | tier 4
+large_boiler_controller | tier 3
 wrench | tier 3
