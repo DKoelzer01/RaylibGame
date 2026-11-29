@@ -901,56 +901,103 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // mid-air in front of the hill (seed 2554: 840 m water over 818 m ground for 35 m). Each fall's lip moves up to where
     // the ground with the other rivers' valleys cut first falls under its level. Links without a fall stay rapids (making
     // falls of them held their water level over the slope above the new lip: more water over the ground, not less).
+    // Levels first: a node standing over ground another river's valley cut away (seed 2554: a stream's node at 840 m over
+    // 831 m ground, a river at 804 m 145 m off) is lowered onto it (0.3 m under, as the banks hold levels), and levels
+    // downstream never rise over it; the links it ends or starts take the new levels and their falls are placed again.
     // RAYLIBGAME_RIVER_FALL_CUT=0: off (A/B).
     if (params.fineHeight && ero.bFace >= 0 && !(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0')) {
         constexpr float kValleyReach = 175.0f; // m: as elevation() gathers the valleys (valleyCut stays under 170 m)
         constexpr float kUnder = 1.0f;         // m under the level: the carved bed is ~1 m down, not a drop
-        std::vector<float> newT(pieces.size(), -1.0f);
         const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
-        std::vector<std::thread> pool;
-        for (int t = 0; t < T; ++t)
-            pool.emplace_back([&, t] {
-                for (int i = t; i < (int)pieces.size(); i += T) {
+        auto parallel = [&](int count, const std::function<void(int)>& fn) {
+            std::vector<std::thread> pool;
+            for (int t = 0; t < T; ++t) pool.emplace_back([&, t] { for (int i = t; i < count; i += T) fn(i); });
+            for (auto& th : pool) th.join();
+        };
+        // Its own river further down (the links it is the main stream of, ~400 m): their valleys follow its own fall
+        // (counting them turned every steep link into a step, 111k new falls on seed 2554). Piece k = node k.
+        auto stemOf = [&](int i, int stem[8]) {
+            int n = 0;
+            for (int x = i; n < 8;) {
+                const int p = nodeParent[x];
+                if (p < 0 || mainChildN[p] != x) break;
+                stem[n++] = p;
+                x = p;
+            }
+            return n;
+        };
+        // The ground at d with the other rivers' valleys cut (not link `self` nor its stem).
+        auto cutGround = [&](Vector3 d, int self, const int* stem, int nStem) {
+            const Vector3 p = Vector3Scale(d, R);
+            const float base = params.fineHeight(d);
+            float cut = 0.0f;
+            for (int j : index[cellOf(d)]) {
+                if (j == self || std::find(stem, stem + nStem, j) != stem + nStem) continue;
+                const Piece& q = pieces[j];
+                if (q.inLake || Vector3Distance(p, q.mid) - q.halfLen >= kValleyReach) continue;
+                float dist, s;
+                const float lv = valleyLevel(q, p, dist, s);
+                if (dist >= kValleyReach) continue;
+                cut = std::max(cut, ero.valleyCut(d, base, dist, lv, q.wa + (q.wb - q.wa) * s));
+            }
+            return base - cut;
+        };
+        std::vector<float> lv(M);
+        parallel(M, [&](int k) {
+            const Piece& pc = pieces[nodePiece[k]];
+            lv[k] = pc.la;
+            if (pc.inLake || fillLevel.count(nodeCell[k])) return; // lakes and filled basins keep the flood's level
+            int stem[8];
+            const int nStem = stemOf(k, stem);
+            const float g = cutGround(pos[k], nodePiece[k], stem, nStem);
+            if (g < pc.la - kUnder) lv[k] = g - 0.3f;
+        });
+        for (int k : topo) { const int p = nodeParent[k]; if (p >= 0) lv[p] = std::min(lv[p], lv[k]); } // sources first
+        std::vector<char> changed(pieces.size(), 0);
+        for (int k = 0; k < M; ++k) {
+            Piece& pc = pieces[nodePiece[k]];
+            const int p = nodeParent[k];
+            const float la = lv[k], lb = p >= 0 ? lv[p] : std::min(pc.lb, la);
+            if (la == pc.la && lb == pc.lb) continue;
+            if (la < pc.la) ++st.nodesLowered;
+            pc.la = la; pc.lb = lb;
+            pc.reachSlope = std::max(0.0f, la - lb) / std::max(1.0f, 2.0f * pc.halfLen);
+            changed[nodePiece[k]] = 1;
+        }
+        // The changed links' falls again, as the network places them (steep links only, never near a head), on the cut ground.
+        parallel((int)pieces.size(), [&](int i) {
+            if (!changed[i]) return;
+            Piece& pc = pieces[i];
+            pc.fallT = -1.0f;
+            if (pc.inLake || headRamp(area[i]) < 1.0f || pc.la - pc.lb <= std::max(kFallMin, 0.8f * pc.halfLen)) return;
+            int stem[8];
+            const int nStem = stemOf(i, stem);
+            auto ground = [&](float u) { return cutGround(Vector3Normalize(Vector3Lerp(pc.a, pc.b, u)), i, stem, nStem); };
+            float lo = 0.0f, hi = 1.0f;
+            for (int s = 1; s <= 8; ++s) if (ground(s / 8.0f) < pc.la) { hi = s / 8.0f; lo = (s - 1) / 8.0f; break; }
+            if (hi < 1.0f) for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (ground(m) < pc.la ? hi : lo) = m; }
+            pc.fallT = hi;
+        });
+        // Then every fall's lip up to where the cut ground first falls under its level.
+        std::vector<float> newT(pieces.size(), -1.0f);
+        parallel((int)pieces.size(), [&](int i) {
+                {
                     const Piece& pc = pieces[i];
-                    if (pc.inLake || pc.fallT < 0.0f) continue;
-                    // Its own river further down (the links it is the main stream of, ~400 m): their valleys follow its own
-                    // fall (counting them turned every steep link into a step, 111k new falls on seed 2554). Piece k = node k.
-                    int stem[8], nStem = 0;
-                    for (int x = i; nStem < 8;) {
-                        const int p = nodeParent[x];
-                        if (p < 0 || mainChildN[p] != x) break;
-                        stem[nStem++] = p;
-                        x = p;
-                    }
-                    // The ground at u along the link with the other rivers' valleys cut.
-                    auto sample = [&](float u) {
-                        const Vector3 d = Vector3Normalize(Vector3Lerp(pc.a, pc.b, u));
-                        const Vector3 p = Vector3Scale(d, R);
-                        const float base = params.fineHeight(d);
-                        float cut = 0.0f;
-                        for (int j : index[cellOf(d)]) {
-                            if (j == i || std::find(stem, stem + nStem, j) != stem + nStem) continue;
-                            const Piece& q = pieces[j];
-                            if (q.inLake || Vector3Distance(p, q.mid) - q.halfLen >= kValleyReach) continue;
-                            float dist, s;
-                            const float lv = valleyLevel(q, p, dist, s);
-                            if (dist >= kValleyReach) continue;
-                            cut = std::max(cut, ero.valleyCut(d, base, dist, lv, q.wa + (q.wb - q.wa) * s));
-                        }
-                        return base - cut;
-                    };
+                    if (pc.inLake || pc.fallT < 0.0f) return;
+                    int stem[8];
+                    const int nStem = stemOf(i, stem);
+                    auto sample = [&](float u) { return cutGround(Vector3Normalize(Vector3Lerp(pc.a, pc.b, u)), i, stem, nStem); };
                     constexpr int kSteps = 16;
                     float lo = 0.0f, hi = -1.0f;
                     for (int s = 1; s <= kSteps && (float)(s - 1) / kSteps < pc.fallT; ++s) {
                         const float u = std::min(pc.fallT, (float)s / kSteps);
                         if (sample(u) < pc.la - kUnder) { hi = u; lo = (float)(s - 1) / kSteps; break; }
                     }
-                    if (hi < 0.0f) continue;
+                    if (hi < 0.0f) return;
                     for (int it = 0; it < 6; ++it) { const float m = 0.5f * (lo + hi); (sample(m) < pc.la - kUnder ? hi : lo) = m; }
                     if (hi < pc.fallT) newT[i] = hi;
                 }
             });
-        for (auto& th : pool) th.join();
         for (size_t i = 0; i < pieces.size(); ++i)
             if (newT[i] >= 0.0f) { ++st.valleyLipsMoved; pieces[i].fallT = newT[i]; }
     }
