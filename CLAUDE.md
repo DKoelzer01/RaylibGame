@@ -116,6 +116,12 @@ test; add a line when something goes wrong).
   then `restart <id|name>`. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
   `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
+- **code_worker (#2214, user 2026-11-28):** hand well-defined chunks to the deweyserver MCP `code_worker`, batched
+  (`batch="<name>"`, several independent chunks at once): unit tests, data changes, a single function, a scenario file.
+  Design, multi-file changes, protocol/save changes and visual work stay with you. Pin every value, name, input and the
+  test in the spec; for files over ~1,000 lines give the function, its line range and the insertion point. Review every
+  diff (passing tests don't prove it right); nits only: apply as-is. `code_worker_batch(name)` gives one `apply`
+  command. Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
