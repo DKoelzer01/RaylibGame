@@ -36,6 +36,11 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   fluids, seed 42, a scratch save dir, a heartbeat every 5 s and a low-res recording (deleted on PASS, kept on FAIL); results go
   to `<--scenario-out DIR>/<name>/results.json`. `game.exe --scenario-report DIR [out.html]` makes the HTML report and appends to
   the history on the share. Several names or a tag run each scenario in its own process. New tests are scenarios, not flags.
+- **No-render (#2130):** with `RAYLIBGAME_SCENARIO_NO_RENDER=1` (the runner's PR tiers; the nightly still draws), a scenario
+  that checks no picture and keeps no recording draws nothing (no shadow, main pass, viewmodel or HUD); the world, camera,
+  audio and uploads run as in play. A scenario that reads the screen sets `s.needsRender = true` (visual/, light/, perf/ and
+  legacy benches count as set); `c.shot` fails under no-render. Water remeshes are wall-clock paced, so a water-mesh check
+  sees fewer rebuilds per sim second there (water/diagonal-corner keeps drawing for that, #1773).
 - **Profiler (#871):** without Tracy, `PROFILE_SCOPE` records into a per-thread ring (~20 ns a zone on, ~1 ns off); scenarios
   turn it on (`RAYLIBGAME_PROFILE=1` for any run) and results.json gets its summary (zones p50/p95/p99, frame histogram, hitches
   over 20 ms with their top zones, gputimer's cpu:/gpu: passes, counters, peak commit/VRAM). A/B timing:
@@ -43,6 +48,10 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   report always shows the numbers and fails only on +15% mean frame time or a new hitch over 30 ms against recent passes.
   In play (not a scenario), `RAYLIBGAME_PROFILE=1` writes the session's summary on quit to saves/logs/profile-<date-time>.txt and
   .json (#886): zones, GPU passes, the frame histogram, and every hitch with its game time, top zones and what was going on.
+- **Bench `gpu per frame` lines average the whole run, load included (#2142):** a pass that only works while the world streams
+  (chunk uploads, density batches) shows up as ~1 ms a frame there but ~0 in the scenario's timed window. Read per-pass costs
+  from results.json's `gpu:`/`cpu:` zones (the timed window). `RAYLIBGAME_GPU_FINE=1` makes every CPU mark a GPU segment
+  too, splitting a GPU span over update code by name (GL_TIME_ELAPSED does not count GPU idle: a CPU-only span reads ~0).
 - **Perf budgets (#1690):** four reference scenes tagged `budget` (`perf/planet-view`, `perf/creatures-60`, `perf/water-shore`,
   `perf/factory-base`: 5 s warm-up, ~20 s on a fixed camera path; metrics "frame mean", "frame p95" and the scene's own cost).
   The runner's "Perf budgets" step runs them 3 times under `gpu_lock.sh exclusive` and `tools/ci/perf_budgets.sh` judges the
@@ -107,6 +116,14 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   large-scale regression (`tools/regression.sh`). Wrap the whole batch, not only each test: `timeout 900 bash -c '...'`
   (per-test `timeout` inside it as well), and give every wait or poll loop its own deadline (`until <check> || [ $SECONDS
   -gt 900 ]`), never an open-ended `until grep ...`. Split longer work into several batches.
+- **`tools/testrun.sh` instead of hand-written wait loops (#2290):** `tools/testrun.sh start <label> -- <command...>` runs
+  the command in the background through quiet.sh (state and the full log in `build/testruns/<label>/`) and returns at
+  once; `status <label>` is the 15-45 s check (running or done, elapsed, the last line, FAIL lines so far); `wait <label>
+  [deadline_s]` (default 900 s; run it with the Bash tool's run_in_background, which notifies once when it ends) prints
+  quiet.sh's summary and, for a scenario, the verdict and failed checks from its results.json, and exits with the run's
+  code (1 when a scenario did not pass though the code was 0, #2137; 124 at the deadline, the run goes on). `--sample
+  "<ERE>" N` on start adds every Nth matching line (a time series such as the dam test's ` t=` lines, the last 20).
+  `stop <label>` ends the run's process tree, `list` shows every run. The slot rules apply to the command as to any run.
 - `--test-planet-walk M` (#363, user 2026-11-14): M metres as 100 m legs at places drawn from the seed (teleports
   between legs, hovering while each place loads; every other leg prefers ground above 300 m). PASS = most legs walked
   and never under the surface or inside solid; a leg lost to a death or a 45 s timeout on rough ground is not a failure.
@@ -128,6 +145,7 @@ Every line a session reads stays in its context and is re-read on each later tur
   distinct warnings (capped), every FAIL verdict, a PASS count (`--all` lists them), bench and scenario summary lines,
   and the last lines when it failed without any of those. Exits with the command's code, so `&&` gating still works.
   Example: `tools/quiet.sh -- cmake --build build/check -j 4 && tools/quiet.sh -- build/check/bin/game.exe --seed 42 --bench 3 --test-pump`.
+- `tools/testrun.sh start|status|wait|stop|list` (#2290): quiet.sh for background runs (see the test-batch rules above).
 - `tools/ci/prereview.sh [BASE] [--files a,dir/,*.glob] [--max-lines N] [--committed]` (#1877): a mechanical review of
   the diff since merge-base(BASE, HEAD) (default BASE origin/staging), work tree included: files outside `--files`,
   the diff size, CR in `.sh` files (blocker) and mixed line endings elsewhere, debug leftovers in added lines, changes

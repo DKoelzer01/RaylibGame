@@ -313,10 +313,14 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
         const float vUp = Vector3DotProduct((fxActive ? velocity : Vector3Subtract(velocity, nearest->surfaceVelocity(at))), up);
         if (vUp < -12.0f) hovering = true;
     }
-    // (#1105) A ladder's input for the physics steps: W climbs, S descends; Space pushes off (not also a ground jump)
-    climbInput = in.enabled && !flyMode ? (in.down(Act::Forward) ? 1.0f : in.down(Act::Back) ? -1.0f : 0.0f) : 0.0f;
-    climbJump = onLadder && jump;
-    if (climbJump) jump = false;
+    // (#1105) A ladder's input for the physics steps: W climbs, S descends. (#1731, playtest) Holding Space climbs too, as W;
+    // pushing off is Space pressed with S held (away from the ladder). On a ladder Space is never also a ground jump or the
+    // jetpack.
+    const bool climbSpace = onLadder && in.enabled && !flyMode && in.down(Act::Jump);
+    const bool climbBack = in.enabled && !flyMode && in.down(Act::Back);
+    climbInput = in.enabled && !flyMode ? (in.down(Act::Forward) || (climbSpace && !climbBack) ? 1.0f : climbBack ? -1.0f : 0.0f) : 0.0f;
+    climbJump = onLadder && jump && climbBack;
+    if (onLadder) { jump = false; if (climbSpace) jetUp = false; }
     // Jump buffer: a press is remembered briefly, so it is not lost on a frame where "grounded"
     // flickers off over bumpy ground (see coyote time in stepPhysics).
     if (jump) jumpBuffer = 0.15f;
@@ -607,7 +611,8 @@ void Player::stepPhysics(Scene& world, float dt, Vector3 wish, bool jetUp, bool 
         if (climbJump) {
             Vector3 back = Vector3Subtract(forward, Vector3Scale(up, Vector3DotProduct(forward, up)));
             back = Vector3LengthSqr(back) > 1e-6f ? Vector3Scale(Vector3Normalize(back), -kLadderPushOff) : Vector3{ 0, 0, 0 };
-            velocity = Vector3Add(velocity, Vector3Add(back, Vector3Scale(up, 2.0f)));
+            // (#1731) Not the climb: the push-off's S (held with Space) would also climb down and cancel its lift.
+            velocity = Vector3Add(Vector3Add(surface, side), Vector3Add(back, Vector3Scale(up, 2.0f)));
             climbJump = false; ladderCooldown = 0.4f; onLadder = false;
         }
     }
@@ -777,8 +782,9 @@ bool Player::collideBody(Planetoid& p, const float* offsets, int kSamples, Vecto
                     Vector3 moved, nl;
                     Plot::Contacts hits;
                     // The spheres above the feet meet a part's top edge as a wall (#1732); the feet sphere keeps its slope
-                    // over a lip, which steps up onto a slab.
-                    if (!pl->collideSphereD(centre, radius / p.scale, moved, nl, &hits, si > 0 ? walkableCos : 0.0f)) continue;
+                    // over a lip, which steps up onto a slab. (#1731) A ladder's frame is solid to the player (climbing, it was
+                    // the only thing between them and the far side when no block stood behind it); flying passes it.
+                    if (!pl->collideSphereD(centre, radius / p.scale, moved, nl, &hits, si > 0 ? walkableCos : 0.0f, !flyMode)) continue;
                     const float len = Vector3Length(moved) * p.scale;
                     if (len > 1e-6f) feet = Vector3Add(feet, Vector3Scale(p.dirToWorld(Vector3Normalize(moved)), len));
                     // Each surface touched on its own (#1732): the sum of a floor's and a wall's normals is a 45-degree
@@ -1039,6 +1045,17 @@ void Player::CacheNetState(const Scene& world) {
     netCache.vel = Vector3RotateByQuaternion(rel, toLocal);
     netCacheSpawns = spawns;
     netCached = true;
+}
+
+const Planetoid* Player::bodyLocal(DVec3& local) const {
+    if (netCached && netCacheSpawns == spawns)
+        if (const Planetoid* b = Planetoid::findNet(netCache.body)) { local = netCache.local; return b; }
+    const Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+    if (!b) return nullptr;
+    if (grounded && groundBody == b) local = groundLocal; // (#856: see netState)
+    else if (!grounded && airBody == b) local = airLocal;
+    else local = b->toLocalD(position);
+    return b;
 }
 
 bool Player::netState(const Scene& world, NetState& s) const {

@@ -1605,6 +1605,11 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
                    wallMs, gFrameBusyMs, gTargetFrameMs, heldByCap ? 1 : 0, slack ? 1 : 0, limit, TerrainGpu_Pending());
         }
         TerrainGpu_SetLaunchLimit(limit);
+        // (#1924) And by their GPU time: the batches a frame launches take only the blocks that fit kDensityMs of GPU at the
+        // measured cost per block. A laptop GPU (RTX 2060 Mobile) had the "pre-draw" span at 24.8 ms p95 while streaming: a
+        // full batch landed on one frame. Same exceptions as the launch limit. RAYLIBGAME_GPU_DENSITY_MS=N sets it (0: off).
+        static const float kDensityMs = getenv("RAYLIBGAME_GPU_DENSITY_MS") ? (float)atof(getenv("RAYLIBGAME_GPU_DENSITY_MS")) : 2.0f; // GUESS
+        TerrainGpu_SetFrameBudget(budgetOn && !gPreloadUrgent && !gZoomUrgent && generationStart < 0.0 && !slack ? kDensityMs : 0.0f);
     }
     TerrainGpu_Pump(); // GPU density blocks (Plan 6 step 4): finished batches back to the workers, the next batch out
     GpuTimer_CpuMark("w-gpu-pump");
@@ -1616,6 +1621,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             if (const Planetoid* b = Planetoid::find(c.body)) foci.push_back(b->toWorldD(DVec3(c.local)));
         for (auto& ring : Rings()) ring->update(world, foci);
     }
+    GpuTimer_CpuMark("w-rings");
 
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
@@ -1677,12 +1683,13 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
     // collected), so results can't pile up faster than frames take them.
     TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
+    GpuTimer_CpuMark("w-integrate");
 
     const auto w0 = std::chrono::steady_clock::now();
     UpdateWater(world); // simulated water: chunks redraw their water surface (#360)
     gUploadLoopMs += std::chrono::duration<double, std::milli>(w0 - t0).count();
     gWaterUpdMs = std::max(gWaterUpdMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
-    GpuTimer_CpuMark("w-uploads");
+    GpuTimer_CpuMark("w-water");
     // LOD after uploads, so this frame's draw list already includes nodes that just finished.
     // Terrain detail (#297): the player's setting, at most fastFactor while the camera moves fast against the nearest
     // body (hysteresis between slowSpeed and fastSpeed). A change re-selects every body; a changed setting also
@@ -1760,6 +1767,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         }
 
     GpuTimer_CpuMark("w-trees");
+    PROFILE_SCOPE("world stats"); // (#2265) the tail: a 1 Hz 50-125 ms stall on a laptop landed here; zones name its part
     stats.queuedJobs = (int)Jobs().queued();
     stats.runningJobs = Jobs().running();
     stats.pendingUploads = (int)pendingUploads.size();
@@ -1799,13 +1807,14 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             const char* line = TextFormat("[jobs] %.0f s: frame avg %.1f max %.1f ms; queued %d running %d fg %s | gpu pending %d, uploads pending %d%s (staged +%lld direct +%lld, slowest %.1f ms, loop %.0f ms, water max %.1f ms) | requests +%lld built +%lld, nodes %d |%s\n",
                                           now, 1000.0 * ftSum / std::max(1, ftN), 1000.0 * ftMax, (int)Jobs().queued(), Jobs().running(), Jobs().foregroundIdle() ? "idle" : "busy", TerrainGpu_Pending(),
                                           (int)pendingUploads.size(), pendingUploads.size() > kUploadBacklogCap ? " (hold)" : "", as.staged - staged0, as.direct - direct0, gUploadMaxMs, gUploadLoopMs, gWaterUpdMs, (long long)gRequests - req0, (long long)gBuilt - built0, stats.nodes, mix.c_str());
-            printf("%s", line);
+            Log_Echo(line); // (#2265) stdout from the log's writer thread: never a slow console's wait here
             LOG_INFO("Perf", "%s", line);
             req0 = gRequests; built0 = gBuilt; staged0 = as.staged; direct0 = as.direct; gUploadMaxMs = gUploadLoopMs = gWaterUpdMs = 0.0; ftSum = ftMax = 0.0; ftN = 0;
             t0 = now;
         }
     }
 
+    PROFILE_SCOPE("world idle checks");
     if (gZoomUrgent && !AnyLodPending(world)) gZoomUrgent = false; // (#1424) the zoomed (or unzoomed) view is in: budget again
     if (generationStart >= 0.0 && PipelineIdle() && !AnyLodPending(world)) {
         stats.lastGenerationSeconds = (float)(GetTime() - generationStart);
@@ -2920,7 +2929,7 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     const float fl = Vector3Length(flow);
     if (fl < 1e-4f) return { 0, 0, 0 };
     const float speed = sqrtf(std::max(0.0f, 1.0f - h.dist / (h.halfWidth + 3.0f))); // as water.fs shows it (voxel.cpp)
-    return p->dirToWorld(Vector3Scale(flow, speed / fl));
+    return Vector3Scale(p->dirToWorld(Vector3Scale(flow, 1.0f / fl)), speed); // dirToWorld normalizes: scale after (#2205)
 }
 
 bool IsUnderwater(Scene& world, Vector3 renderPoint) {

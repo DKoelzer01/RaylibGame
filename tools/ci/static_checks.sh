@@ -19,6 +19,8 @@
 #      origin/ladder or in an open PR into them (tools/ci/reservation_clash.sh, #2009): an error against BASE.
 #   8. Every tools/ci/known_failures.txt line's note starts "[<owner>, until <date>]", at most 7 days ahead (#2122): else an
 #      error; a line past its date is a warning.
+#   9. Every scenario (SCENARIO("...") in tests/scenarios) has an owner in tools/ci/scenario_owners.txt (#2127):
+#      tools/ci/scenario_owners.sh, an error for a scenario added or renamed against BASE, else a warning (#2223).
 #
 # Exit code 1 only for errors (duplicate / unparsable ids, checks 3 and 5). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
@@ -284,7 +286,7 @@ fi
 # ---- 7. (#2009) a number this branch reserves is not reserved for another issue on the other base or in an open PR ----
 # (check 6 reads only this branch's copy). RESERVATION_CLASH=0 skips it (offline).
 if [ "${RESERVATION_CLASH:-1}" != 0 ]; then
-    rc_out=$(bash tools/ci/reservation_clash.sh "$BASE" 2>&1)
+    rc_out=$("$BASH" tools/ci/reservation_clash.sh "$BASE" 2>&1)
     rc_rc=$?
     printf '%s\n' "$rc_out" | grep -E '^(::|reservation_clash:)'
     sum ""; sum "**Reservation clashes (check 7):** $(printf '%s\n' "$rc_out" | grep '^reservation_clash:' | sed 's/^reservation_clash: //')"
@@ -321,6 +323,16 @@ if [ -f "$KF" ]; then
     [ "$kf_rc" -ne 0 ] && errors=$((errors + 1))
 fi
 done
+
+# ---- 9. (#2127) every scenario has an owner (tools/ci/scenario_owners.txt), so a flake is routed to a session ----
+SO=tools/ci/scenario_owners.txt
+if [ -f "$SO" ]; then
+    so_out=$("$BASH" tools/ci/scenario_owners.sh "$BASE")
+    so_rc=$?
+    printf '%s\n' "$so_out" | grep -E '^::'
+    sum ""; sum "**Scenario owners (check 9):** $(printf '%s\n' "$so_out" | grep '^owners:' | sed 's/^owners: //')"
+    [ "$so_rc" -ne 0 ] && errors=$((errors + 1))
+fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

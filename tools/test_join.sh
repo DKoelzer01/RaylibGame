@@ -21,6 +21,12 @@ fi
 sandbox=""; [ "${SANDBOX:-0}" = "1" ] && sandbox="--sandbox"
 # (#1223/#1224) A creature on the brain: the host spawns a thornback by the first player, it bites, the host wears it down;
 # both clients must see its health fall and its death (CREATURE=0: off).
+# (#2294) The host's world from a warm erosion bake: seed 42's from the benches (the runner keeps one in its run folder:
+# EROSION_CACHE). The cache is keyed on the bake's parameters, so a WORLDGEN or SANDBOX world that doesn't match bakes
+# again; without one, the host bakes cold (minutes on the runner) and the wait below can run out.
+cache="${EROSION_CACHE:-saves/bench.sav.erosion}"
+if [ -f "$cache" ]; then cp "$cache" "$tmp/host.sav.erosion"; echo "test_join: the host starts from the erosion bake $cache"
+else echo "test_join: no erosion bake at $cache: the host bakes from cold"; fi
 export RAYLIBGAME_JOIN_CREATURE="${CREATURE:-1}"
 "$exe" --host "$tmp/host.sav" --seed 42 $sandbox --bench 600 --port "$port" > "$tmp/host.log" 2>&1 &
 hp=$!

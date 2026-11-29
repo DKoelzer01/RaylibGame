@@ -49,8 +49,17 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       printf '%s' "$marked"
       [ $new -gt 0 ] && echo "" && echo "NEW failures need a fix, or an issue and a line in \`tools/ci/known_failures_nogl.txt\`."; } >> "$GITHUB_STEP_SUMMARY"
 fi
+selftest=0
+if [ "$shard" = 1 ]; then
+    # (#2137) A single-name run's exit code carries its verdict: harness/exit-code with its failure switch on must exit 1.
+    RAYLIBGAME_SCENARIO_SELFTEST_FAIL=1 "$game" --scenario harness/exit-code --scenario-no-record --scenario-out "$out/selftest" \
+        > "$out/selftest.log" 2>&1
+    src=$?
+    if [ "$src" = 1 ]; then echo "nogl: harness/exit-code self-test: a FAIL exits 1 (ok)"
+    else echo "nogl: harness/exit-code self-test: a FAIL exited $src, want 1 (#2137)"; selftest=1; fi
+fi
 # Red unless every picked scenario printed a verdict (a crash cuts the list short) and the exit code is 0, or 1 (the
 # game's "some scenario failed") with only known failures.
 picked=$(echo "$pick" | tr ',' '\n' | grep -c .)
 if [ $((passes + new + old)) -ne "$picked" ]; then echo "nogl: $((passes + new + old)) verdicts for $picked scenarios (exit $rc): a crash?"; exit 1; fi
-[ $new = 0 ] && { [ "$rc" = 0 ] || { [ "$rc" = 1 ] && [ $old -gt 0 ]; }; }
+[ "$selftest" = 0 ] && [ $new = 0 ] && { [ "$rc" = 0 ] || { [ "$rc" = 1 ] && [ $old -gt 0 ]; }; }

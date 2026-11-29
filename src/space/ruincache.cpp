@@ -1,8 +1,10 @@
 #include "ruincache.h"
 #include "buildtool.h"
+#include "cacheopeners.h"
 #include "inventory.h"
 #include "worldtypes.h"
 #include "research.h"
+#include "survival.h"
 #include "uipalette.h"
 #include "voxel.h"
 
@@ -32,20 +34,20 @@ const char* CacheKindName(CacheKind k) {
     }
 }
 
-std::string CacheNeedText(CacheKind k) {
-    switch (k) {
-    case CacheKind::Vault: return "needs a crowbar";
-    case CacheKind::DeepVault: return "needs a crowbar and a power cell";
-    default: return "needs a power cell";
+std::string CacheMissing(const Planetoid& body, const Plot& plot, int part, const Inventory& inv) {
+    if (part < 0 || part >= (int)plot.parts.size()) return "";
+    const CacheOpener* o = CacheOpenerOf(plot.parts[part]);
+    if (!o) return "Sealed: nothing opens it"; // an empty or broken cache_openers.txt (logged at load)
+    switch (o->kind) {
+    case OpenerKind::Power: {
+        const float charge = CacheOpener_Charge(body, plot, part);
+        if (charge >= 1.0f) return "";
+        if (charge > 0.0f) return TextFormat("Charging %d%%: %s", (int)(charge * 100.0f), CacheOpener_NeedText(*o).c_str());
+        return "Sealed: its lock " + CacheOpener_NeedText(*o);
     }
-}
-
-std::string CacheMissing(const Inventory& inv, CacheKind k) {
-    const bool cell = k != CacheKind::Vault, bar = k != CacheKind::Small;
-    const bool noCell = cell && inv.count("power_cell") <= 0, noBar = bar && inv.count("crowbar") <= 0;
-    if (noCell && noBar) return "Sealed: it needs a crowbar and a power cell";
-    if (noBar) return "Sealed: it needs a crowbar to pry it open";
-    if (noCell) return "Sealed: its lock needs a power cell";
+    case OpenerKind::Tool:
+    case OpenerKind::Part: return inv.count(o->item) > 0 ? "" : "Sealed: it " + CacheOpener_NeedText(*o);
+    }
     return "";
 }
 
@@ -65,6 +67,12 @@ CacheTeam CacheTeamOf(int team) {
     t.researched.assign(rs.done.begin(), rs.done.end());
     for (const std::string& id : rs.done)
         if (const ResearchNode* n = Research_Find(id)) t.tier = std::max(t.tier, n->tier);
+    // (#2072) The ladder tier: the host's book (a dedicated server's teams have their own books: a known gap, their research
+    // tier stands in from tier 3).
+    t.tier = std::max(t.tier, QuestBook_Tier());
+    for (const ResearchNode& n : Research_Nodes())
+        if (Research_CanStart(rs, n)) t.frontier.push_back({ n.id, n.name, n.tier, n.units, n.core });
+    t.alts.assign(Caches_TeamAlts(team).begin(), Caches_TeamAlts(team).end());
     return t;
 }
 
@@ -75,9 +83,12 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
     const Part p = plot.parts[part];
     if (CacheOpened(p)) return no("Opened already: empty");
     const CacheKind kind = CacheKindOf(p);
-    const std::string missing = CacheMissing(inv, kind);
+    const std::string missing = CacheMissing(body, plot, part, inv);
     if (!missing.empty()) return no(missing);
-    if (kind != CacheKind::Vault) inv.remove("power_cell", 1); // the crowbar is kept
+    if (const CacheOpener* o = CacheOpenerOf(p)) { // a tool is kept
+        if (o->kind == OpenerKind::Power) CacheOpener_Spend(body, plot, part); // the lock's charge, emptied
+        else if (o->kind == OpenerKind::Part) inv.remove(o->item, 1);
+    }
     const int band = 0; // surface ruins only so far: the depth bands come with the underground templates (#1468)
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
     rolls = Caches_Roll(pf ? (uint64_t)pf->foliageSeed : 0, CacheId(body, plot, p), kind, band, CacheTeamOf(team));
@@ -101,6 +112,23 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
 void RuinCache_ShowResult(CacheKind kind, const std::vector<std::string>& lines) { shown = lines; shownKind = kind; shownAt = GetTime(); }
 void RuinCache_SetHold(float progress) { hold = progress; holdAt = GetTime(); }
 const std::vector<std::string>& RuinCache_LastResult() { return shown; }
+// A joined client's result comes from the host as chat lines: "Opened the <kind>:", then "  <reward>" for each.
+static double hostResultAt = -1.0;
+bool RuinCache_TakeHostLine(const std::string& text) {
+    static const std::string kHead = "Opened the ";
+    if (text.size() > kHead.size() + 1 && text.rfind(kHead, 0) == 0 && text.back() == ':') {
+        const std::string name = text.substr(kHead.size(), text.size() - kHead.size() - 1);
+        for (CacheKind k : { CacheKind::Small, CacheKind::Vault, CacheKind::DeepVault })
+            if (name == CacheKindName(k)) { RuinCache_ShowResult(k, {}); hostResultAt = GetTime(); return true; }
+        return false;
+    }
+    if (hostResultAt >= 0.0 && GetTime() - hostResultAt < 5.0 && text.size() > 2 && text.rfind("  ", 0) == 0) { // its rewards follow at once
+        shown.push_back(text.substr(2));
+        shownAt = GetTime();
+        return true;
+    }
+    return false;
+}
 
 void RuinCache_DrawHUD() {
     const int sw = GetScreenWidth(), sh = GetScreenHeight();
