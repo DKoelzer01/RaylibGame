@@ -1,5 +1,6 @@
 #include "alchemy.h"
 
+#include "machineact.h" // (#1400) a joined client asks the host to pour
 #include "plots.h"
 #include "tome.h"
 
@@ -435,22 +436,37 @@ void Alchemy_Update(Scene& world, double now) {
 }
 
 bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, const std::string& held) {
+    if (!Alchemy_IsPhialUse(type, held)) return false;
+    if (gNetRole == NetRole::Client) { // (#1400) the server owns the vessel and the inventory: it pours and sends the deltas
+        if (gMachineRequest) gMachineRequest(body, plot, part, kMachineActPhial, held, 0, 0, 0);
+        return true;
+    }
+    std::string say;
+    Alchemy_UsePhialsFor(inventory, body, plot, part, type, held, say);
+    if (!say.empty()) GameUI_Toast(say.c_str());
+    return true;
+}
+
+bool Alchemy_IsPhialUse(PartType type, const std::string& held) {
+    if (type == PartType::EssenceTank && !Alchemy_AspectOfJar(held).empty()) return true;
+    if (!Alchemy_IsVessel(type)) return false;
+    return held == "phial" || (!Alchemy_AspectOfItem(held).empty() && held.rfind("phial_", 0) == 0);
+}
+
+bool Alchemy_UsePhialsFor(Inventory& inventory, uint64_t body, uint32_t plot, int part, PartType type, const std::string& held, std::string& say) {
+    if (!Alchemy_IsPhialUse(type, held)) return false;
     if (type == PartType::EssenceTank && !Alchemy_AspectOfJar(held).empty()) {
-        if (gNetRole == NetRole::Client) { GameUI_Toast("Jars work only on the host for now"); return true; }
         const int have = inventory.count(held);
         if (have <= 0) return true;
         const Factory::MachineKey key = std::make_tuple(body, plot, part);
         std::string refusal;
         const int n = Alchemy_PourJars(key, type, held, have, refusal);
-        if (!refusal.empty()) GameUI_Toast(refusal.c_str());
+        if (!refusal.empty()) say = refusal;
         if (n > 0 && inventory.remove(held, n)) inventory.add("mana_jar", n);
         return true;
     }
-    if (!Alchemy_IsVessel(type)) return false;
     const std::string heldAspect = Alchemy_AspectOfItem(held);
-    const bool empty = held == "phial", full = !heldAspect.empty() && held.rfind("phial_", 0) == 0;
-    if (!empty && !full) return false;
-    if (gNetRole == NetRole::Client) { GameUI_Toast("Phials work only on the host for now"); return true; }
+    const bool empty = held == "phial";
     const int have = inventory.count(held);
     if (have <= 0) return true;
     const Factory::MachineKey key = std::make_tuple(body, plot, part);
@@ -462,28 +478,28 @@ bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, co
     if (empty) { // fill: from its biggest essence
         const std::pair<std::string, int>* best = nullptr;
         for (const auto& st : stacks) if (!best || st.second > best->second) best = &st;
-        if (!best || best->second <= 0) { GameUI_Toast("Nothing to fill a phial with"); return true; }
+        if (!best || best->second <= 0) { say = "Nothing to fill a phial with"; return true; }
         Factory::FluidMove fm; fm.hasFrom = true; fm.from = key; fm.fromWhich = which; fm.item = best->first; fm.count = std::min(have, best->second);
         const int n = Factory::MoveFluids({ fm })[0];
         if (n > 0 && inventory.remove("phial", n)) inventory.add(Alchemy_PhialItem(Alchemy_AspectOfItem(fm.item)), n);
         return true;
     }
     // Pour: a tank of one aspect, or a cauldron's brew; never into a distillery.
-    if (type == PartType::Distillery) { GameUI_Toast("A distillery only gives essence"); return true; }
+    if (type == PartType::Distillery) { say = "A distillery only gives essence"; return true; }
     const std::string item = Alchemy_EssenceItem(heldAspect);
     int cap = s.feedMeasures;
     if (type == PartType::EssenceTank) {
         for (const auto& st : stacks)
-            if (st.second > 0 && st.first != item) { GameUI_Toast(TextFormat("This tank holds %s essence: aspects never mix", AspectName(Alchemy_AspectOfItem(st.first)).c_str())); return true; }
+            if (st.second > 0 && st.first != item) { say = TextFormat("This tank holds %s essence: aspects never mix", AspectName(Alchemy_AspectOfItem(st.first)).c_str()); return true; }
         cap = s.tankMeasures;
     } else {
         bool wanted = false;
         for (const PotionDef& p : Alchemy_Potions()) for (const auto& [a, n] : p.brew) wanted = wanted || a == heldAspect;
-        if (!wanted) { GameUI_Toast(TextFormat("No brew uses %s essence", AspectName(heldAspect).c_str())); return true; }
+        if (!wanted) { say = TextFormat("No brew uses %s essence", AspectName(heldAspect).c_str()); return true; }
     }
     Factory::FluidMove fm; fm.hasTo = true; fm.to = key; fm.toWhich = 0; fm.item = item; fm.count = have; fm.cap = cap;
     const int n = Factory::MoveFluids({ fm })[0];
-    if (n <= 0) { GameUI_Toast("It's full"); return true; }
+    if (n <= 0) { say = "It's full"; return true; }
     if (inventory.remove(held, n)) inventory.add("phial", n);
     return true;
 }

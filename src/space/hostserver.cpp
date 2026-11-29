@@ -18,6 +18,7 @@
 #include "terraintool.h"
 #include "buildtool.h"
 #include "belttool.h" // (#2054) belt runs laid and taken up for clients
+#include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "plots.h"
 #include "machinetiers.h"
@@ -848,6 +849,12 @@ namespace {
                 for (const Factory::RecipeInfo& r : Factory::RecipeList()) known = known || (r.machine == type && !r.out.empty() && r.out[0].first == a.item);
                 if (!known) { refuse("That machine makes no such thing"); return; }
                 Factory::SetPick(b->id, plot->id, a.part, a.item);
+                break;
+            }
+            case kMachineActPhial: { // (#1400) a phial or full jar on an alchemy vessel: the host pours; the deltas go back below
+                std::string say;
+                if (!Alchemy_UsePhialsFor(inv, b->id, plot->id, a.part, type, a.item, say)) { refuse("That isn't a phial use"); return; }
+                if (!say.empty()) SendMsg(conn, MsgChat{ 0, say });
                 break;
             }
             default: return;
