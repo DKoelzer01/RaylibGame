@@ -1,6 +1,7 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
 #include "cliptelemetry.h"
+#include "erosion.h"
 #include "survival.h"
 #include "fluid.h"
 #include "player.h"
@@ -619,10 +620,22 @@ int Scenario_Shutdown() {
     Scenario_LegacyFinish(); // (legacyDrives: the shots against their baselines)
     if (!R.finished) Finish("ERROR", "the game ended before the scenario finished");
     std::error_code ec;
-    // Give the planet's erosion bake back to the bench save, so the next run doesn't bake again.
+    // Give the planet's erosion bake back to the bench save, so the next run doesn't bake again. (#2300) Also over a stale
+    // one: when this run baked, the shared cache it borrowed didn't match (another bake version, or another branch's key on
+    // the runner). Kept only when missing, a stale cache stayed, and every planet scenario after it baked from cold (25+ min
+    // each on the runner: a part ran out of its hour). Through a temp name per process, renamed whole: other scenarios copy
+    // the shared file while this one replaces it.
     const std::string bake = R.scratch + "/world.sav.erosion";
     const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
-    if (fs::exists(bake, ec) && !fs::exists(shared, ec)) { fs::create_directories("saves", ec); fs::copy_file(bake, shared, ec); }
+    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || ErosionBakeCount() > 0)) {
+        fs::create_directories("saves", ec);
+        const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
+        if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
+            fs::rename(tmp, shared, ec);
+            if (ec) fs::remove(tmp, ec);
+            else printf("scenario: gave this run's erosion bake back to %s\n", shared);
+        }
+    }
     fs::remove_all(R.scratch, ec);
     const bool keep = R.record && (R.verdict != "PASS" || R.keep);
     if (R.record && !keep) fs::remove_all(R.capture, ec);
