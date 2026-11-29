@@ -54,9 +54,9 @@ inline SeedStats Measure(unsigned seed, float radius) {
     st.seed = seed;
     st.samples = kSamples;
     PlanetField field(seed, radius, false);
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
     field.bakeErosion(""); // no cache: always the bake this code makes
-    const auto t1 = std::chrono::steady_clock::now();
+    const auto t1 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
     st.bakeSec = std::chrono::duration<double>(t1 - t0).count();
     st.hash = field.erosionHash();
 
@@ -104,7 +104,7 @@ inline SeedStats Measure(unsigned seed, float radius) {
     const Vector3 spawn = field.findSpawnDir(seed);
     st.spawnElev = field.elevation(spawn);
     st.spawnBiome = field.biomeAt(spawn, st.spawnElev);
-    st.sampleSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+    st.sampleSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(); // wall-clock: a timing metric
     return st;
 }
 

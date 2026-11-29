@@ -690,6 +690,10 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     const Vector3 pL = column ? toLocal(ctx.cullAxisPoint) : Vector3{}, dL = column ? dirToLocal(ctx.cullAxisDir) : Vector3{};
     const float rL = column ? ctx.cullAxisRadius / std::max(scale, 1e-6f) : 0.0f;
     for (Chunk* c : drawList) {
+        // (#2340) A node fading out (#243) casts no shadow: the main pass splits the pixels between it and its replacement
+        // by screen noise, but the shadow map would hold both surfaces, and where the old one lies in front of the new one
+        // it shadows the new one's pixels: dithered dark patches on cliffs for the fade's 0.35 s.
+        if (c->fadeOut) continue;
         if (column) {
             // Cheap and drops most of the list: done here, so the GPU pass gets no zero-instance commands for them.
             const float h = c->key.size() * 0.5f;

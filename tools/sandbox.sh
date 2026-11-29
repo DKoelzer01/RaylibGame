@@ -11,6 +11,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 #   tools/sandbox.sh '$GAME --seed 42 --bench 1 --test-terrain-gpu'  CPU = GPU terrain (bit-exact)
 #   tools/sandbox.sh '$GAME --seed 42 --cave-stats 800'           cave counts + the density hash
 #   tools/sandbox.sh '$GAME --scenario tag:caves --scenario-no-record'
+#   SANDBOX_GNS=1 tools/sandbox.sh '$GAME --scenario net/alt-recipe --scenario-no-record'   with GNS (net scenarios run)
 # Single-quote the command so $GAME stays for the server. One sandbox job at a time; ~5-15 min with a warm cache.
 # Visual checks (captures, screenshots) still need this PC and a machine slot.
 set -u
@@ -31,4 +32,7 @@ ssh="C:/Windows/System32/OpenSSH/ssh.exe"; [ -x "$ssh" ] || ssh=ssh
 q=${1:-}; [ -n "$q" ] && q="export RAYLIBGAME_SHADER_CACHE=\${RAYLIBGAME_SHADER_CACHE:-/cache/shaders}; $q"
 # the command goes to the server as one argument, single-quoted for its shell
 q=${q//\'/\'\\\'\'}
-"$ssh" deweyserver "~/rg-sandbox/rb.sh '$ref' -- '$q'"
+# (#2345) SANDBOX_GNS=1: build with GameNetworkingSockets, so the net scenarios run instead of SKIP (own build folder; the
+# first build also builds GNS and OpenSSL, ~10 min more). Default: no GNS.
+gns=""; [ "${SANDBOX_GNS:-0}" = 1 ] && gns="--gns "
+"$ssh" deweyserver "~/rg-sandbox/rb.sh '$ref' ${gns}-- '$q'"
