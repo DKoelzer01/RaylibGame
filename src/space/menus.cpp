@@ -163,6 +163,7 @@ namespace {
     // the save's name, not its row: a copy, rename or delete re-sorts the list, and a row index then pointed at another save.
     std::string renaming, deleting;
     std::string renameText;
+bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     double deleteAsked = 0.0;
     std::string saveMessage;
 
@@ -701,6 +702,18 @@ std::string Menu_TestJoinAddress(const std::string& start, const std::vector<Men
     return value;
 }
 
+MenuTextKeys Menu_ReadTextKeys() { return ReadTextKeys(); }
+const char* const kSeedChars = "0123456789";
+// Printable ASCII (SaveNameOk rejects the ones a file name can't hold, and shows the name orange).
+const char* const kSaveNameChars = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+std::string Menu_TestEditText(const std::string& start, size_t maxLen, const char* allowed, const std::vector<MenuTextKeys>& frames) {
+    std::string value = start;
+    bool selected = false;
+    for (const MenuTextKeys& k : frames) Menu_EditText(value, selected, maxLen, allowed, k);
+    return value;
+}
+
 int Menu_SuitColorCount() { return kSuitCount; }
 uint32_t Menu_SuitColor(int i) { return i >= 0 && i < kSuitCount ? kSuits[i] : 0; }
 
@@ -738,9 +751,9 @@ MenuResult Menu_Main() {
                 DrawRectangleRounded(main, 0.18f, 6, kHover);
                 const bool ok = SaveNameOk(renameText);
                 const int tfs = (int)(main.height * 0.45f);
-                DrawText(TextFormat("%s%s", renameText.c_str(), fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(main.x + 14 * s), (int)(main.y + (main.height - tfs) * 0.5f), tfs, ok || renameText == e.name ? kText : ORANGE);
-                for (int c = GetCharPressed(); c > 0; c = GetCharPressed()) if (c < 128 && renameText.size() < 40) renameText += (char)c;
-                if (IsKeyPressed(KEY_BACKSPACE) && !renameText.empty()) renameText.pop_back();
+                if (renameSelected && !renameText.empty()) DrawRectangle((int)(main.x + 14 * s) - 2, (int)(main.y + (main.height - tfs) * 0.5f) - 2, MeasureText(renameText.c_str(), tfs) + 4, tfs + 4, Fade(SKYBLUE, 0.45f));
+                DrawText(TextFormat("%s%s", renameText.c_str(), !renameSelected && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(main.x + 14 * s), (int)(main.y + (main.height - tfs) * 0.5f), tfs, ok || renameText == e.name ? kText : ORANGE);
+                Menu_EditText(renameText, renameSelected, 40, kSaveNameChars, Menu_ReadTextKeys());
                 if ((IsKeyPressed(KEY_ENTER) || Button(bRen, "OK")) && ok) {
                     saveMessage = SaveRename(e.name, renameText) ? TextFormat("Renamed to %s", renameText.c_str()) : "Rename failed";
                     renaming.clear(); changed = true;
@@ -749,7 +762,7 @@ MenuResult Menu_Main() {
                 continue;
             }
             if (Button(main, TextFormat("%s   %s", e.name.c_str(), e.when.c_str()))) { r.action = MenuAction::LoadGame; r.path = e.path; mainPage = Page::Main; }
-            if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; deleting.clear(); }
+            if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; renameSelected = false; deleting.clear(); }
             if (Button(bCopy, "Copy")) {
                 std::string to = e.name + " copy";
                 for (int k = 2; !SaveNameOk(to) && k < 100; ++k) to = TextFormat("%s copy %d", e.name.c_str(), k);

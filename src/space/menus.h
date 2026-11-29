@@ -101,6 +101,13 @@ struct MenuTextKeys {
 };
 // Applies one frame's keys to a field's text; `selected` is the Ctrl+A state, kept per field by the caller.
 void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k);
+// This frame's keys from the keyboard, for the field that has focus (every menu field reads them here, #2238).
+MenuTextKeys Menu_ReadTextKeys();
+// The characters the seed field and the save-rename field take.
+extern const char* const kSeedChars;
+extern const char* const kSaveNameChars;
+// Tests: run any field (its characters and length limit) on these frames, from `start`; returns what it holds after.
+std::string Menu_TestEditText(const std::string& start, size_t maxLen, const char* allowed, const std::vector<MenuTextKeys>& frames);
 // Tests (ui/join-field): run the Join page's address field on these frames, from `start`; returns what it holds after.
 std::string Menu_TestJoinAddress(const std::string& start, const std::vector<MenuTextKeys>& frames);
 // The suit colours the Join page offers (0xRRGGBB; the first, 0, is the default suit).
