@@ -36,6 +36,7 @@ struct Image {
 };
 
 struct Material {   // glTF metallic-roughness; -1 = no texture
+    std::string name;  // the Blender material name: the game tints by it ("suit", "head"; #2452, ArtTint)
     float baseColor[4] = {1, 1, 1, 1};
     float metallic = 1.0f, roughness = 1.0f; // glTF defaults
     float emissive[3] = {0, 0, 0};
@@ -95,7 +96,9 @@ struct ArtModel {
     BoundingBox animBounds{};  // bounds united with every clip's bounds: cull with this one
     int triangles = 0;
     std::vector<std::string> warnings;  // features in the file that the loader ignores (TEXCOORD_1, morphs...), once each
-    int clipIndex(const std::string& name) const;  // -1 if absent
+    int clipIndex(const std::string& name) const;      // -1 if absent
+    int materialIndex(const std::string& name) const;  // -1 if absent
+    int nodeIndex(const std::string& name) const;      // -1 if absent (e.g. "hand_R": where the avatar holds a tool)
 };
 
 // Loads and decodes a .glb (raylib's cgltf and image decoders; no GL) on any thread. Returns null with *err set when
