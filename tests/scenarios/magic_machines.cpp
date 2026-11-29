@@ -16,11 +16,14 @@
 
 namespace {
 Plot* plot = nullptr;
-int siphon = -1, dynamo = -1;
+int siphon = -1, dynamo = -1, siphon2 = -1;
 std::string jar;
 Vector3 nodeGround{}, nodeUp{}, east{};
 int PartAt(Int3 c) { return plot ? plot->partAt(c) : -1; }
 int Count(const std::vector<std::pair<std::string, int>>& slots, const std::string& item) { int n = 0; for (const auto& [id, k] : slots) if (id == item) n += k; return n; }
+double turnsStart = -1;
+bool seen1 = false, seen2 = false;
+int bothAt = 0;
 }
 
 SCENARIO("magic/machines") {
@@ -28,7 +31,7 @@ SCENARIO("magic/machines") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
-    s.timeout = 90.0;
+    s.timeout = 240.0;
     s.step("a siphon, a dynamo and a research table on the nearest ley node", 15.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
         c.note("step 1: building the mana field"); // (#1422) breadcrumbs: a hang names the last one (the watchdog)
@@ -86,5 +89,39 @@ SCENARIO("magic/machines") {
         c.check("a jar of mana is the dynamo's fuel", true);
         Factory::SetSpeed(1);
         return true;
+    });
+    s.step("two siphons on one node take turns", 150.0, [](ScenarioCtx& c) {
+        if (turnsStart < 0) {
+            c.camera(Vector3Add(nodeGround, Vector3Add(Vector3Scale(east, -4.0f), Vector3Scale(nodeUp, 3.0f))), Vector3Add(nodeGround, Vector3Scale(nodeUp, 0.5f)), nodeUp);
+            Factory::Sync(c.world);
+            const bool placed = BuildTool_Place(*c.body, *plot, { PartType::ManaSiphon, { 8, 0, 0 }, 0 }, false);
+            if (!c.check("second siphon placed", placed)) return true;
+            siphon2 = PartAt({ 8, 0, 0 });
+            if (siphon2 < 0) return true;
+            Factory::Sync(c.world);
+            Factory::WaitTicks(3);
+            Factory::SetSpeed(1);
+            Factory::Insert(c.body->id, plot->id, siphon2, "mana_jar", 4);
+            turnsStart = c.T;
+            return false;
+        }
+        c.camera(Vector3Add(nodeGround, Vector3Add(Vector3Scale(east, -4.0f), Vector3Scale(nodeUp, 3.0f))), Vector3Add(nodeGround, Vector3Scale(nodeUp, 0.5f)), nodeUp);
+        Factory::Sync(c.world);
+        MagicMachines_Update(c.world, c.T);
+        const MachineView a = Factory::View(c.body->id, plot->id, siphon);
+        const MachineView b = Factory::View(c.body->id, plot->id, siphon2);
+        const bool wa = a.status == MachineStatus::Working;
+        const bool wb = b.status == MachineStatus::Working;
+        seen1 = seen1 || wa;
+        seen2 = seen2 || wb;
+        if (wa && wb) ++bothAt;
+        else bothAt = 0;
+        c.waitingFor(TextFormat("siphon turns: first %d second %d", (int)seen1, (int)seen2));
+        if (c.T - turnsStart >= 80.0) {
+            c.check("both siphons got a turn", seen1 && seen2);
+            c.check("never working together for long (a handover frame or two is fine)", bothAt < 30);
+            return true;
+        }
+        return false;
     });
 }
