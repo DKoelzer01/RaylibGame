@@ -42,6 +42,7 @@
 #include "raymath.h"
 #include "debugui.h"
 #include "profiler.h"
+#include "mainbudget.h"
 #include "terraintool.h"
 #include "player.h"
 #include "inventory.h"
@@ -10842,6 +10843,7 @@ int main(int argc, char** argv)
         // A spawn or teleport: the loading screen until the terrain there is built (play and tests pause).
         if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
         GpuTimer_CpuMark("bench-logic");
+        MainBudget_SetLoading(loading || gameState != 1); // (#2437) overruns count in play only (not loading screens, not menus)
         // Benches that place the camera themselves (shots, tours): take that as the pose the fly-follow carries, or the
         // carry in player.update put the camera back where it was last frame (#298: since 4720ba4 the biome and machine
         // shots all showed the start, and --bench-fly never moved).
@@ -11018,12 +11020,17 @@ int main(int argc, char** argv)
             if (!loading) Survival_Update(world, simDt, PlayerInput_If(gameInput, stepIn));
             if (!loading) inventory.cool(simDt); // hot items cool (#580)
             GpuTimer_CpuMark("step: player, survival"); // (#348: the server tick's breakdown; benches and --perf-log)
-            if (!loading) Farm_Update(world, simDt * timeScale * gDebugTimeScale * Rocket_Warp()); // crops grow on world time
+            // (#2437) MAIN_BUDGET: each system's main-thread budget (mainbudget.h): twice its worst p99 over seven
+            // scenarios (planet, idle, flyby, factory, water, creatures, structure site; RTX PC, -O3, 2026-11-29), at least 1 ms.
+            // host: not measured (no scenario hosts), a GUESS.
+            if (!loading) { MAIN_BUDGET("farm", 1.0); Farm_Update(world, simDt * timeScale * gDebugTimeScale * Rocket_Warp()); } // crops grow on world time
             GpuTimer_CpuMark("step: farm");
-            if (!loading) Animals_Update(world, simDt, simDt * timeScale * gDebugTimeScale * Rocket_Warp(), gameInput && alive && !ship.piloted);
-            if (!loading) Flares_Update(world, simDt); // (#2062) thrown flares fall, land and burn out
+            if (!loading) { MAIN_BUDGET("animals", 16.0); Animals_Update(world, simDt, simDt * timeScale * gDebugTimeScale * Rocket_Warp(), gameInput && alive && !ship.piloted);
+                            Flares_Update(world, simDt); } // (#2062) thrown flares fall, land and burn out
             GpuTimer_CpuMark("step: animals");
-            if (!loading) Weather_Update(world, simDt * timeScale * gDebugTimeScale, simDt); // the sky, rain and snow, lightning (the gusts on real time, #888)
+            if (!loading) { MAIN_BUDGET("weather", 12.0); Weather_Update(world, simDt * timeScale * gDebugTimeScale, simDt); } // the sky, rain and snow, lightning (the gusts on real time, #888)
+            {
+            MAIN_BUDGET("factory", 1.0); // the factory's main-thread side: sync, research, magic, blueprints
             Factory::Sync(world);                                // machine layouts in, items out
             ResearchLabs_Update(world, SimTime());                // (#1193) labs: steered to their team's queue, their units counted
             ResearchGate_Update();                                // (#1271 L6b) machine recipes the research has not unlocked
@@ -11034,11 +11041,15 @@ int main(int argc, char** argv)
             Factory::Advance(simDt);                             // the factory thread runs its ticks on the sim clock (#315)
             if (!loading && !survival.dead && player.nearest) // (#1018) blueprint ghosts within reach build themselves from the inventory
                 Blueprint_UpdateGhosts(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), SimTime());
+            }
             GpuTimer_CpuMark("step: weather, factory");
             GpuTimer_Mark("w-sim-pre");                          // (benches: the fluid's own share below)
+            {
+            MAIN_BUDGET("fluids", 1.0);
             Fluid::Update(world, simDt);                         // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
+            }
             GpuTimer_CpuMark("step: fluids, waterworks");
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
@@ -11055,7 +11066,7 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Nav_Update"); Nav_Update(world, !bench && Nav_MapOpen(), !bench && gameInput && !Nav_MapOpen()); } // exploration, the map, the minimap zoom (#278)
             if (!loading) { PROFILE_SCOPE("gu: MachineAct_Update"); MachineAct_Update(); } // (#854) a joined client's cursor takes from machines
             if (!loading) { PROFILE_SCOPE("gu: Viewmodel_Update"); Viewmodel_Update(world, Combat_HitStop(LocalSession(), settings.reduceMotion) ? 0.0f : frameDt); } // hit-stop (#165)
-            if (!loading) { PROFILE_SCOPE("gu: Structures_Update"); Structures_Update(world); } // ruins, wrecks and wonders near the player (#164)
+            if (!loading) { MAIN_BUDGET("structures", 4.0); Structures_Update(world); } // ruins, wrecks and wonders near the player (#164)
             if (!loading) { PROFILE_SCOPE("gu: Fishing_Update"); Fishing_Update(world, frameDt, gameInput && alive && !ship.piloted && !Interact_RmbConsumed()); } // (#176)
             if (!loading) { PROFILE_SCOPE("gu: Trapping_Update"); Trapping_Update(world); } // snares (#176)
             // (#822) Q: the off hand's food (eaten, when not full) or consumable (an oxygen canister, a power cell), one at a time
@@ -11070,7 +11081,7 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: DungeonTraps_Update"); DungeonTraps_Update(world); } // dungeon traps (#719)
             if (!loading) { PROFILE_SCOPE("gu: CaveGas_Update"); CaveGas_Update(world); } // cave gas pockets (#1472)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
-            if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
+            if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
             if (!hostSave.empty() && getenv("RAYLIBGAME_SOAK_PLAYERS")) {
@@ -11186,7 +11197,7 @@ int main(int argc, char** argv)
             }
             if (!loading) { PROFILE_SCOPE("gu: Ambience_Update"); Ambience_Update(world, frameDt); } // rain splashes, fireflies, machine smoke
             if (!loading) { PROFILE_SCOPE("gu: Waterfalls_Update"); Waterfalls_Update(world, frameDt); } // falls near the camera: sheets, mist and spray (#540)
-            { PROFILE_SCOPE("gu: Particles_Update"); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
+            { MAIN_BUDGET("particles", 1.0); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
             // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
@@ -11200,7 +11211,7 @@ int main(int argc, char** argv)
             if (!ship.piloted && !Rocket_Boarded()) { if (!gScenarioCamera) player.applyToCamera(world); Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); } // hit shake (#165); a scenario's own camera (#1105)
             else if (Rocket_Boarded()) Rocket_View(world, PlayerInput_If(gameInput && alive, PlayerInput_Frame()), SimAlpha());
             if (bench && benchTelescope > 0.0f && !ship.piloted) AimAtTelescopeTarget(world); // after the camera is placed (#1337)
-            { PROFILE_SCOPE("gu: Machine_Update"); Machine_Update(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); } // after the camera: aims with this frame's view (#285, as #222)
+            { MAIN_BUDGET("machines", 1.0); Machine_Update(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); } // after the camera: aims with this frame's view (#285, as #222)
             { PROFILE_SCOPE("gu: Telescope_Update"); Telescope_Update(world, gameInput && alive && !Rocket_Boarded(), !ship.piloted && !player.flyMode && alive && !buildTool.active); } // aboard, T moves fuel
             if (bench && benchTelescope > 0.0f) { Telescope_SetActive(world, true); telescope.zoom = benchTelescope; Telescope_Update(world, false, !ship.piloted); }
         }
@@ -11212,7 +11223,7 @@ int main(int argc, char** argv)
         // workers instead of following the frame rate.
         // Unfocused (#510) takes the loading budget too (its frames are capped at ~30 a second).
         const float uploadBudgetMs = (loading || !focused) ? std::min(30.0f, 0.7f * std::max(1000.0f / 60.0f, GetFrameTime() * 1000.0f)) : 3.0f; // at most 30 ms: Esc stays responsive
-        { const double w0 = GetTime(); worldUpdate(world, uploadBudgetMs); if (benchMeasuring) benchUpdateMs += (GetTime() - w0) * 1000.0; } // LOD + streaming (bodies were spun at the start of the frame)
+        { MAIN_BUDGET("world", 40.0); const double w0 = GetTime(); worldUpdate(world, uploadBudgetMs); if (benchMeasuring) benchUpdateMs += (GetTime() - w0) * 1000.0; } // LOD + streaming (bodies were spun at the start of the frame)
 
         // Slot 1: headlamp (suit lamp from the eye, or the ship's nose light while piloting).
         // Slot 2: soft glow around the player while the inventory is open.
