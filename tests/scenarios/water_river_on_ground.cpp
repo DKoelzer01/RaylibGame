@@ -13,6 +13,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace {
 constexpr float kReach = 6000.0f; // m from the start
@@ -59,9 +60,11 @@ SCENARIO("water/river-on-ground") {
                 // What cut the ground 4 m upstream: the ground before the rivers' valleys, and the lowest water of a link
                 // whose valley reaches there (its distance off).
                 const Vector3 up4 = Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, -4.0f / R)));
-                float lowLv = 1e30f, lowD = 0.0f;
-                net->forEachPieceNear(up4, 175.0f, [&](float dist, float plv, float) { if (plv < lowLv) { lowLv = plv; lowD = dist; } });
-                c.note(TextFormat("  4 m upstream: before water %.1f, lowest water near %.1f %.0f m off", c.field->elevationBase(up4, 0.0f), lowLv, lowD));
+                std::string near;
+                net->forEachPieceNear(up4, 80.0f, [&](float dist, float plv, float hw) {
+                    if (plv < f.top - 3.0f) near += TextFormat(" [%.0f m off, water %.1f, half %.1f]", dist, plv, hw);
+                });
+                c.note(TextFormat("  4 m upstream: before water %.1f; links within 80 m with water under the top - 3:%s", c.field->elevationBase(up4, 0.0f), near.c_str()));
                 c.note(TextFormat("%s fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
                                   ledge ? "ledge" : "hanging", f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
                                   asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
