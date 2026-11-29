@@ -30,6 +30,7 @@ namespace {
         float contactStrength = 0.0f;             // 0: none this frame (night, overcast, no shadows)
         bool ssao = true;                         // #933 layer 3: RAYLIBGAME_SSAO=0 off
         float ssaoStrength = 1.0f, ssaoRadius = 1.0f; // RAYLIBGAME_SSAO_STRENGTH, RAYLIBGAME_SSAO_RADIUS (m)
+        float groundStrength = 0.75f; // #137: the SSAO pass's grounding term, RAYLIBGAME_GROUNDING_STRENGTH (0: off)
         // Hi-Z (#134): a min-depth pyramid (reverse-Z: min = farthest) of the resolved depth, built at the end of each frame
         // for the next frame's terrain occlusion cull, with the view-projection that depth was drawn with.
         bool hiz = true;                          // RAYLIBGAME_HIZ=0: off
@@ -183,7 +184,9 @@ float contactShadow() {
 // separate ambient buffer, so sun-facing pixels take it at 40% (mostly the ambient share shows it).
 uniform float ssaoStrength; // 0: off (RAYLIBGAME_SSAO=0)
 uniform float ssaoRadius;   // m (RAYLIBGAME_SSAO_RADIUS)
-uniform int ssaoDebug;      // RAYLIBGAME_SSAO_DEBUG=1: the AO term alone, grey
+uniform int ssaoDebug;      // RAYLIBGAME_SSAO_DEBUG=1: the AO term alone, grey; 2: the grounding term alone (#137)
+uniform float groundStrength; // #137 (RAYLIBGAME_GROUNDING_STRENGTH; 0: off)
+float groundTerm = 1.0;     // ssao()'s grounding factor, kept for the debug view
 float ssao() {
     vec2 size = vec2(textureSize(depthTex, 0));
     vec2 uv = gl_FragCoord.xy / size;
@@ -220,7 +223,36 @@ float ssao() {
     occ = clamp(occ / 4.0 * 1.6, 0.0, 1.0);
     occ *= 1.0 - smoothstep(25.0, 35.0, dist);
     float sunFacing = smoothstep(0.05, 0.3, dot(n, sunView)) * (contactStrength > 0.0 ? 1.0 : 0.0);
-    return 1.0 - occ * ssaoStrength * mix(1.0, 0.4, sunFacing);
+    // Grounding (#137): the dark line where something sits on the ground, whatever the sun angle. The wide search
+    // above is cut to 40% on sunlit pixels, which is exactly where those contacts are; this one looks only 0.25 m
+    // around (4 directions x 3 steps) and applies in full. Only one or two directions face a wall at its base, so the
+    // sum is scaled up rather than averaged. No per-pixel jitter: with no blur pass it speckles grass, and at 0.25 m
+    // fixed taps show no banding. Within 10 m, faded out by 15 m.
+    float gPx = 0.25 * projP.x / dist * 0.5 * size.x;
+    float g = 0.0;
+    if (groundStrength > 0.0 && gPx >= 2.0 && dist < 15.0) {
+        gPx = min(gPx, 40.0);
+        for (int k = 0; k < 4; ++k) {
+            float a = (float(k) + 0.5) * 1.5707963;             // the diagonals
+            vec2 dir = vec2(cos(a), sin(a));
+            float horizon = 0.0;
+            for (int i = 1; i <= 3; ++i) {
+                vec2 s = (gl_FragCoord.xy + dir * gPx * float(i) / 3.0) / size;
+                if (any(lessThan(s, vec2(0.0))) || any(greaterThan(s, vec2(1.0)))) break;
+                float ds = texture(depthTex, s).r;
+                if (ds <= 0.0) continue;
+                vec3 v = viewAt(s, ds) - p;
+                float l = length(v);
+                if (l < 1e-4) continue;
+                float r = clamp(l / 0.25, 0.0, 1.0);
+                horizon = max(horizon, max(dot(n, v / l) - 0.1, 0.0) * (1.0 - r * r)); // 0.1: gentle slopes stay unshaded
+            }
+            g += horizon;
+        }
+        g = clamp(g / 4.0 * 3.0, 0.0, 1.0) * (1.0 - smoothstep(10.0, 15.0, dist));
+    }
+    groundTerm = 1.0 - g * ssaoStrength * groundStrength;
+    return (1.0 - occ * ssaoStrength * mix(1.0, 0.4, sunFacing)) * groundTerm;
 }
 void main() {
     vec3 c = texelFetch(scene, ivec2(gl_FragCoord.xy), 0).rgb;
@@ -228,6 +260,7 @@ void main() {
     vec3 lin = pow(max(c, vec3(0.0)), vec3(2.2));
     if (contactStrength > 0.0) lin *= contactShadow();
     if (ssaoDebug == 1) { color = vec4(vec3(ssaoStrength > 0.0 ? ssao() : 1.0), 1.0); return; }
+    if (ssaoDebug == 2) { if (ssaoStrength > 0.0) ssao(); color = vec4(vec3(groundTerm), 1.0); return; }
     if (ssaoStrength > 0.0) lin *= ssao(); // #933
     if (bloomStrength > 0.0) lin = mix(lin, texture(bloomTex, gl_FragCoord.xy / vec2(textureSize(scene, 0))).rgb / bloomLevels, bloomStrength); // #140
     lin = lin * (exposure > 0.0 ? exposure : 1.0) * exp2(brightnessEV); // (#1166) the player's brightness
@@ -530,6 +563,7 @@ void main() {
         if (const char* c = getenv("RAYLIBGAME_CONTACT_SHADOWS"); c && c[0] == '0') S.contact = false; // #137
         if (const char* c = getenv("RAYLIBGAME_SSAO"); c && c[0] == '0') S.ssao = false; // #933
         S.ssaoStrength = envF("RAYLIBGAME_SSAO_STRENGTH", S.ssaoStrength); S.ssaoRadius = envF("RAYLIBGAME_SSAO_RADIUS", S.ssaoRadius);
+        S.groundStrength = std::clamp(envF("RAYLIBGAME_GROUNDING_STRENGTH", S.groundStrength), 0.0f, 1.0f); // #137
         if (const char* t = getenv("RAYLIBGAME_TONEMAP")) S.tonemap = !strcmp(t, "aces") ? 1 : !strcmp(t, "clip") ? 2 : 0;
         if (const char* a = getenv("RAYLIBGAME_AUTO_EXPOSURE"); a && a[0] == '0') S.autoExposure = false;
         S.key = envF("RAYLIBGAME_EXPOSURE_KEY", S.key);
@@ -773,6 +807,7 @@ void SceneTarget_End() {
         glUniform3fv(glGetUniformLocation(S.prog, "projP"), 1, S.proj);
         glUniform1f(glGetUniformLocation(S.prog, "ssaoStrength"), ssaoOn ? S.ssaoStrength : 0.0f); // #933
         glUniform1f(glGetUniformLocation(S.prog, "ssaoRadius"), S.ssaoRadius);
+        glUniform1f(glGetUniformLocation(S.prog, "groundStrength"), S.groundStrength); // #137
         static const int ssaoDbg = getenv("RAYLIBGAME_SSAO_DEBUG") ? atoi(getenv("RAYLIBGAME_SSAO_DEBUG")) : 0;
         glUniform1i(glGetUniformLocation(S.prog, "ssaoDebug"), ssaoDbg);
     }
