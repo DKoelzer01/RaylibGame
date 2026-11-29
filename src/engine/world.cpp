@@ -1059,11 +1059,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     p.lodDirty = false;
     p.lodCamLocal = camLocal;
     std::vector<NodeKey> desired;
-    static std::unordered_map<uint64_t, SplitSet> gSplit; // (#1603) per body: the last selection's split nodes
-    SplitSet nextSplit;
-    if (LodHysteresisOn()) { view.prevSplit = &gSplit[p.id]; view.split = &nextSplit; nextSplit.reserve(gSplit[p.id].size() + 64); }
     { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
-    if (view.split) gSplit[p.id].swap(nextSplit);
     { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
     static FlatKeySet desiredSet;
     desiredSet.reset(desired.size());
