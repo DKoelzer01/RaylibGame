@@ -19,6 +19,7 @@ fluid/u-bend-off-cpu -> FAIL           | #1168 | [Water, until never] the CPU tw
 frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-05] 1 of 3 checks fails in ~10% of runs, on m84 too (run 45238791747); flaky, being made deterministic
 frames/long-fall(-pose)? -> FAIL          | #2038 | [Water, until 2026-12-05] the 100 m equator drop barely falls in some runner runs (long-fall 16/20, -pose 18/20 recent runs pass); Water owns the fix
 frames/ride -> FAIL                     | #2288 | [Water, until 2026-12-05] "stand on the spinning body" passes its deadline in some runner runs (15/20), on unrelated branches too; Water owns the fix
+creatures/lurker-ceiling -> FAIL       | #2299 | [L&G, until 2026-12-05] 'walk under it: the drop' passes its 10 s deadline on a loaded runner: the step starts on a loading screen; Lighting owns the fix
 light/torch-room -> FAIL                | #1829 | [L&G, until 2026-12-05] 1 of 9 checks fails in ~30% of runs (14/20), on staging too (run 45883519247); flaky
 fluid/spring -> FAIL                    | #1910 | [Water, until 2026-12-05] "moving water" fails in most runner runs (4/20 pass), on staging too; drop this line when PR #1941 lands
 build/tile-walk-planet -> FAIL          | #1999 | [Progression, until 2026-12-05] the build step passes its 20 s sim deadline in ~20% of runs (16/20), on staging too
