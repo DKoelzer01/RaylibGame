@@ -4,6 +4,8 @@
 #include "inventory.h"
 #include "worldtypes.h"
 #include "research.h"
+#include "magic.h"
+#include "tome.h"
 #include "survival.h"
 #include "uipalette.h"
 #include "voxel.h"
@@ -73,6 +75,18 @@ CacheTeam CacheTeamOf(int team) {
     for (const ResearchNode& n : Research_Nodes())
         if (Research_CanStart(rs, n)) t.frontier.push_back({ n.id, n.name, n.tier, n.units, n.core });
     t.alts.assign(Caches_TeamAlts(team).begin(), Caches_TeamAlts(team).end());
+    // (#2405) Tome pages: only with magic on. One it could be given now is not owned, and its pages and research are done
+    // (as Tome_CanUnlock asks, less the aspects: a found page costs none); the late burden pages are never found.
+    t.magic = Magic_Enabled();
+    if (t.magic) {
+        const TomeState& tome = Tome_Team(team);
+        for (const TomePage& pg : Tome_Pages()) {
+            bool ok = !tome.Has(pg.id) && pg.minBurden <= 0.0f;
+            for (const std::string& n : pg.needs) ok = ok && tome.Has(n);
+            for (const std::string& n : pg.research) ok = ok && rs.Done(n);
+            if (ok) t.pagesOpen.push_back(pg.id);
+        }
+    }
     return t;
 }
 

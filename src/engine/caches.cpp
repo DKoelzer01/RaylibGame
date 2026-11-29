@@ -9,7 +9,7 @@
 
 // (#2072) The cache reward pool (resources/data/caches.txt) and the roll.
 namespace {
-struct KindDef { int rolls = 1; int weight[4] = { 1, 0, 0, 0 }; }; // weights by CacheReward
+struct KindDef { int rolls = 1; int weight[5] = { 1, 0, 0, 0, 0 }; }; // weights by CacheReward
 struct PartEntry { std::string item; int lo = 1, hi = 1; };
 struct Pool {
     bool loaded = false;
@@ -19,6 +19,7 @@ struct Pool {
     int maxTier = 0;
     std::vector<CacheBlueprint> blueprints;
     std::vector<CacheAlt> alts;
+    std::vector<CachePage> pages;
     int boostShare = 25, boostMin = 5;
 };
 Pool pool;
@@ -105,6 +106,7 @@ bool Caches_LoadText(const std::string& text, std::string& error) {
                 else if (Keyed(f[i], "blueprint", v)) d.weight[(int)CacheReward::Blueprint] = v;
                 else if (Keyed(f[i], "alt", v)) d.weight[(int)CacheReward::Alt] = v;
                 else if (Keyed(f[i], "boost", v)) d.weight[(int)CacheReward::Boost] = v;
+                else if (Keyed(f[i], "page", v)) d.weight[(int)CacheReward::Page] = v;
                 else return bad("unknown field '" + f[i] + "'");
             }
             if (d.rolls < 1 || d.rolls > 8 || d.weight[0] <= 0) return bad("a cache needs 1-8 rolls and a parts weight");
@@ -132,6 +134,10 @@ bool Caches_LoadText(const std::string& text, std::string& error) {
             int tier = -1;
             if (id.empty() || f.size() != 3 || !Keyed(f[1], "tier", tier) || tier < 0 || f[2].empty()) return bad(word + " <id> | tier <n> | <shown name>");
             if (word == "blueprint") p.blueprints.push_back({ id, f[2], tier }); else p.alts.push_back({ id, f[2], tier });
+        } else if (word == "page") { // page <tome page id> | <shown name>: a page a cache can hold (#2405)
+            std::string id; head >> id;
+            if (id.empty() || f.size() != 2 || f[1].empty()) return bad("page <id> | <shown name>");
+            p.pages.push_back({ id, f[1] });
         } else if (word == "boost") {
             for (size_t i = 1; i < f.size(); ++i) {
                 int v = 0;
@@ -160,6 +166,7 @@ bool Caches_Load(const char* path) {
 
 const std::vector<CacheBlueprint>& Caches_Blueprints() { EnsureLoaded(); return pool.blueprints; }
 const std::vector<CacheAlt>& Caches_Alts() { EnsureLoaded(); return pool.alts; }
+const std::vector<CachePage>& Caches_Pages() { EnsureLoaded(); return pool.pages; }
 const CacheAlt* Caches_FindAlt(const std::string& id) {
     for (const CacheAlt& a : Caches_Alts()) if (a.id == id) return &a;
     return nullptr;
@@ -182,12 +189,14 @@ std::vector<CacheRoll> Caches_Roll(uint64_t worldSeed, uint64_t cacheId, CacheKi
     const int T = team.tier + deep;
     std::set<std::string> gotBp(team.blueprints.begin(), team.blueprints.end()), gotAlt(team.alts.begin(), team.alts.end());
     std::set<std::string> boosted; // one boost per node per cache
+    std::set<std::string> pagesGot; // and one of each page
+    const int cats = team.magic ? 5 : 4; // without magic the roll is as it was before pages (the same team and point roll the same)
     std::vector<CacheRoll> out;
     for (int slot = 0; slot < def.rolls; ++slot) {
         CacheRoll got;
         bool done = false;
         for (int attempt = 0; attempt < 4 && !done; ++attempt) { // a category with nothing left re-rolls, up to 3 times
-            const CacheReward cat = (CacheReward)rng.pick(def.weight, 4);
+            const CacheReward cat = (CacheReward)rng.pick(def.weight, cats);
             if (cat == CacheReward::Parts) {
                 const CacheRarity rar = (CacheRarity)rng.pick(pool.rarity, 3);
                 int tier = T;
@@ -204,6 +213,16 @@ std::vector<CacheRoll> Caches_Roll(uint64_t worldSeed, uint64_t cacheId, CacheKi
                 got = {}; got.kind = cat; got.rarity = CacheRarity::Rare; got.id = id;
                 got.text = (cat == CacheReward::Blueprint ? "Blueprint: " : "Alternate recipe: ") + name;
                 (cat == CacheReward::Blueprint ? gotBp : gotAlt).insert(id);
+                done = true;
+            } else if (cat == CacheReward::Page) { // a tome page the team could be given now, free (#2405)
+                std::vector<const CachePage*> can;
+                for (const CachePage& pg : pool.pages)
+                    if (!pagesGot.count(pg.id) && std::find(team.pagesOpen.begin(), team.pagesOpen.end(), pg.id) != team.pagesOpen.end()) can.push_back(&pg);
+                if (can.empty()) continue;
+                const CachePage& pg = *can[(size_t)rng.below((int)can.size())];
+                got = {}; got.kind = CacheReward::Page; got.rarity = CacheRarity::Rare; got.id = pg.id;
+                got.text = "Tome page: " + pg.name;
+                pagesGot.insert(pg.id);
                 done = true;
             } else { // Boost
                 std::vector<const CacheTeam::Node*> can;
@@ -295,6 +314,54 @@ TEST(Caches, TheRollIsDeterministicAndSizedByKind) {
     differ = 0;
     for (uint64_t id = 100; id < 120; ++id) differ += same(Caches_Roll(42, id, CacheKind::Vault, 0, t), Caches_Roll(42, id, CacheKind::Vault, 0, more)) ? 0 : 1;
     EXPECT_GT(differ, 10) << "the same cache rolls anew for a team further on";
+}
+
+// (#2405) A tome page is rolled only with magic on, and only one the team could be given now; once per cache; the roll
+// without magic is exactly what it was before pages (a page weight changes nothing there).
+TEST(Caches, TomePagesRollOnlyWithMagicAndOnlyOpenOnes) {
+    std::string error;
+    const std::string pool =
+        "cache small | rolls 2 | parts 40 | blueprint 10 | alt 5 | boost 10 | page 30\n"
+        "cache deep_vault | rolls 4 | parts 40 | blueprint 10 | alt 5 | boost 10 | page 30\n"
+        "parts 3 common | steel_plate 4-10\nparts 3 uncommon | vacuum_tube 1-3\nparts 3 rare | boiler 1-1\n"
+        "page far_sight | Far Sight\npage shrine | The Shrine\npage insight | Insight\n"
+        "boost | share 25 | min 5\n";
+    ASSERT_TRUE(Caches_LoadText(pool, error)) << error;
+    ASSERT_EQ(Caches_Pages().size(), 3u);
+    EXPECT_EQ(Caches_Pages()[0].id, "far_sight");
+    CacheTeam t = TeamAt(3);
+    t.pagesOpen = { "far_sight", "shrine" }; // insight is not open to this team
+    auto pages = [](const std::vector<CacheRoll>& rolls) {
+        std::vector<std::string> ids;
+        for (const CacheRoll& r : rolls) if (r.kind == CacheReward::Page) ids.push_back(r.id);
+        return ids;
+    };
+    // Magic off: never a page, and the rolls are those of the same pool with no page weight at all.
+    t.magic = false;
+    std::string noPageWeight = pool;
+    for (size_t at; (at = noPageWeight.find(" | page 30")) != std::string::npos;) noPageWeight.erase(at, 10);
+    std::vector<std::vector<CacheRoll>> off;
+    for (uint64_t id = 1; id <= 60; ++id) { off.push_back(Caches_Roll(9, id, CacheKind::DeepVault, 0, t)); EXPECT_TRUE(pages(off.back()).empty()); }
+    ASSERT_TRUE(Caches_LoadText(noPageWeight, error)) << error;
+    for (uint64_t id = 1; id <= 60; ++id) {
+        const auto base = Caches_Roll(9, id, CacheKind::DeepVault, 0, t);
+        ASSERT_EQ(base.size(), off[id - 1].size());
+        for (size_t i = 0; i < base.size(); ++i) EXPECT_EQ(base[i].text, off[id - 1][i].text) << "magic off rolls as before pages, cache " << id;
+    }
+    // Magic on: pages come, only the open ones, each at most once per cache.
+    ASSERT_TRUE(Caches_LoadText(pool, error)) << error;
+    t.magic = true;
+    int got = 0;
+    for (uint64_t id = 1; id <= 60; ++id) {
+        const std::vector<std::string> p = pages(Caches_Roll(9, id, CacheKind::DeepVault, 0, t));
+        got += (int)p.size();
+        for (const std::string& s : p) EXPECT_TRUE(s == "far_sight" || s == "shrine") << "a page the team could not be given: " << s;
+        EXPECT_LE(p.size(), 2u) << "each page once per cache";
+    }
+    EXPECT_GT(got, 20) << "pages are common enough at weight 30 of 95 (got " << got << " in 60 deep vaults)";
+    t.pagesOpen.clear(); // nothing open: the category re-rolls into the others
+    for (uint64_t id = 1; id <= 60; ++id) EXPECT_TRUE(pages(Caches_Roll(9, id, CacheKind::DeepVault, 0, t)).empty());
+    ASSERT_TRUE(Caches_LoadText("cache small | rolls 1 | parts 40 | page 5\nparts 0 common | stone 1-2\npage x\n", error) == false) << "a page line needs a name";
 }
 
 // (#2072) Parts come from the team's tier (common one below now and then); the deep band rolls a tier up; a boost names a

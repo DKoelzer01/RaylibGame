@@ -149,6 +149,14 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
                 c.rare.push_back({ f[0], (int)n, ch });
             }
         }
+        else if (k == "essence") { // aspect:n:chance,... (#2405)
+            for (const std::string& p : SplitOn(v, ',')) {
+                const auto f = SplitOn(p, ':');
+                float n = 1.0f, ch = 0.0f;
+                if (f.size() != 3 || f[0].empty() || !ToFloat(f[1], n) || !ToFloat(f[2], ch)) { ok = false; break; }
+                c.rare.push_back({ "essence_" + f[0], (int)n, ch, true });
+            }
+        }
         else if (k == "ceiling") c.ceiling = v == "1" || v == "yes";
         else if (k == "drop") ok = num(c.dropScale);
         else if (k == "droprange") ok = num(c.dropRange);
@@ -689,6 +697,20 @@ TEST(Creatures, ThrowAimLands) {
 }
 
 // #1227: a light sleeper sleeps through a player near in the dark, wakes at a light (or a hit), and stays awake a minute.
+// (#2405) essence=aspect:n:chance is a rare drop of essence_<aspect>, flagged for magic worlds only; a bad one is refused;
+// the shipped creatures' essences are real items (once the alchemy items are loaded, as the game does) and chances are odds.
+TEST(Creatures, EssenceDropsAreRareAndMagicOnly) {
+    if (Faction_Player() < 0 || Factions().find("undead") < 0) GTEST_SKIP() << "factions.txt not found";
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("lost_miner | undead | aggro=territorial rare=map_fragment:1:0.25 essence=rot:1:0.2,void:2:0.05", c, &err)) << err;
+    ASSERT_EQ(c.rare.size(), 3u);
+    EXPECT_FALSE(c.rare[0].magicOnly);
+    EXPECT_EQ(c.rare[1].item, "essence_rot"); EXPECT_TRUE(c.rare[1].magicOnly); EXPECT_FLOAT_EQ(c.rare[1].chance, 0.2f);
+    EXPECT_EQ(c.rare[2].item, "essence_void"); EXPECT_EQ(c.rare[2].n, 2);
+    CreatureSpec bad;
+    EXPECT_FALSE(Creatures_ParseLine("x | undead | aggro=territorial essence=rot:1", bad, &err)) << "an essence is aspect:n:chance";
+}
+
 TEST(Creatures, LightSleeperAndShieldKeys) {
     if (Faction_Player() < 0 || Factions().find("undead") < 0) GTEST_SKIP() << "factions.txt not found";
     CreatureSpec c; std::string err;
