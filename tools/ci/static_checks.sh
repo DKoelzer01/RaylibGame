@@ -403,6 +403,15 @@ printf '%s\n' "$as_out" | grep -E '^::'
 sum ""; sum "**Art assets (check 12):** $(printf '%s\n' "$as_out" | grep '^assets:' | sed 's/^assets: //')"
 [ "$as_rc" -ne 0 ] && errors=$((errors + 1))
 
+# ---- 13. (#2468) the verdict script's own tests: a missing scenario log is judged by its part's results, never by the exit code alone ----
+mf_out=$("$BASH" tools/ci/mark_failures.tests.sh 2>&1)
+mf_rc=$?
+if [ "$mf_rc" -ne 0 ]; then
+    printf '%s\n' "$mf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/mark_failures.sh::mark_failures test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**mark_failures tests (check 13):** $(printf '%s\n' "$mf_out" | grep -c '^ok') ok, $(printf '%s\n' "$mf_out" | grep -c '^FAIL') failed"
+
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
     echo "static_checks: $errors error(s)"
