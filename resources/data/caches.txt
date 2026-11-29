@@ -1,5 +1,5 @@
-# Ruin cache rewards (#2072; the user's request on the underground plan #1465). Every number here is a GUESS for the user
-# to confirm. A cache is rolled when it is opened, from the world seed, the cache and the opening team's progress, so it
+# Ruin cache rewards (#2072; the user's request on the underground plan #1465). The user confirmed these numbers
+# (2026-11-27, #2072). A cache is rolled when it is opened, from the world seed, the cache and the opening team's progress, so it
 # always fits where the team is; the same team at the same point gets the same roll.
 #
 # cache <kind> | rolls <n> | parts <w> | blueprint <w> | alt <w> | boost <w>

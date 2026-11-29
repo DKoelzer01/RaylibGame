@@ -33,8 +33,9 @@ struct Player {
     static constexpr float kDoubleTapFly = 0.3f;
     int spawns = 0;                   // counts spawnOn/placeAt: the game raises the loading screen on a new one
     float jetpackFuel = 1.0f;         // 0..1, recharges on the ground
-    // (#1105) Ladders: touching one (the capsule overlaps a ladder's cell) turns gravity off; W climbs, S descends, nothing
-    // holds; Space pushes off. climbInput / climbJump are this frame's input, set by update() for the physics steps.
+    // (#1105) Ladders: touching one (the capsule overlaps a ladder's cell) turns gravity off; W (or holding Space, #1731)
+    // climbs, S descends, nothing holds; Space with S pushes off. Its frame is solid to the player (#1731). climbInput /
+    // climbJump are this frame's input, set by update() for the physics steps.
     bool onLadder = false;
     float climbInput = 0.0f;          // +1 W, -1 S, 0 holds
     bool climbJump = false;

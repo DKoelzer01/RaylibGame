@@ -102,6 +102,7 @@ struct ScenarioDef {
     std::string legacyFlag;                   // the --test-* flag it replaces (the report pairs their verdicts)
     bool record = true;                       // the temporary recording (perf scenarios: off, it costs frame time)
     bool needsPlanetField = true;             // body 0 must have a PlanetField (false: any body, e.g. the asteroid system, #667)
+    bool needsWorld = true;                   // (#2249) false: steps may run with no world (back at the main menu); c.body is then null
     // A legacy bench drives the run (its flag in args, e.g. --shot-graves): the scenario has no steps and never holds the
     // bench; when the game ends, every bench_*.png it wrote (or just `shots`, if listed) is compared with its baseline, as
     // c.shot does, and those checks are the verdict. The way to move a screenshot bench without rewriting it (#870).
@@ -123,6 +124,8 @@ struct ScenarioDef {
     // rendering. 0: the game's default. A --lod on the command line still wins.
     double lod = 0.0;
     std::vector<ScenarioStep> steps;
+    // (#2249) Each frame of a loading screen during the run (steps don't run then): e.g. a screenshot of what it shows.
+    std::function<void()> loading;
     void step(const std::string& name, double deadline, std::function<bool(ScenarioCtx&)> run) { steps.push_back({ name, deadline, std::move(run) }); }
     bool hasTag(const std::string& t) const { for (const auto& x : tags) if (x == t) return true; return false; }
 };
