@@ -65,6 +65,11 @@ volume's device and inode, and its slot. (Before, concurrent jobs shared one `ou
 other's binary and saves mid-run: the failures of 2026-11-21 from ~15:30 UTC, #1407, #1406.)
 After the tests, the GPU job's summary lists every `-> FAIL` line of its logs marked **known (#N)** from
 `tools/ci/known_failures.txt` or **NEW** (`tools/ci/mark_failures.sh`, #1479; the runner-check skill's matching).
+**The GPU job is red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
+step decides: it fails when a failed scenario (the runner's `=== NAME FAIL` line, so crashes count) has no known line
+matching its result, or a scenario step broke (non-zero exit with no failed scenario listed, or ended by its own
+timeout). The build, GPU check, server and join steps still fail the job themselves. A green GPU job with amber steps
+means known failures only; read them in the summary.
 **The merge train** (#2297, user 2026-11-28; the bot's source is `tools/mergebot/`, tests in `test_mergebot.py`; `TRAIN=1`
 turns it on): a PR into a train base (`TRAIN_BASES`, default staging) merges on hosted "CI ok" alone, `runner-evidence` is
 advice only. The bot dispatches one `tier=batch` run on the base's new tip whenever none is queued or running, so a batch
