@@ -607,6 +607,8 @@ std::vector<RiverNetwork::Fall> RiverNetwork::waterfalls() const {
         f.drop = pc.la - pc.lb;
         f.top = pc.la;
         f.halfWidth = pc.wa + (pc.wb - pc.wa) * pc.fallT;
+        f.t = pc.fallT;
+        f.linkLen = 2.0f * pc.halfLen;
         out.push_back(f);
     }
     return out;

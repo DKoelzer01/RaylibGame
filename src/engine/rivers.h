@@ -100,7 +100,7 @@ public:
     struct Link { Vector3 a, b; float la, lb, wa, wb, da, db; bool inLake; };
     void forEachLink(const std::function<void(const Link&)>& fn) const;
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
-    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f; };
+    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f; }; // t: the lip's fraction along its link of linkLen m
     std::vector<Fall> waterfalls() const;
 
     static constexpr float kMaxReach = 300.0f; // valley carving reaches at most this far from a centreline
