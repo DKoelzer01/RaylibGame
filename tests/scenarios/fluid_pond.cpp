@@ -137,6 +137,7 @@ SCENARIO("fluid/pond") {
         return true;
     });
     s.step("reload", 250.0, [](ScenarioCtx& c) {
+        S.pf = c.field; // the load rebuilt the world: the field the dig step cached is gone (#879)
         S.camera(c);
         c.waitingFor("the water asleep after the load");
         const double ft = FluidSeconds();
@@ -148,6 +149,7 @@ SCENARIO("fluid/pond") {
         return true;
     });
     s.step("top-up", 45.0, [](ScenarioCtx& c) {
+        S.pf = c.field;
         const float surf = Fluid::SurfaceAbove(*c.body, S.pit, 12.0f);
         if (S.topping < 0) S.topping = surf < 1.2f ? 1 : 0;
         if (S.topping && c.t < 40.0 && (c.t - S.lastPour < 2.0 || surf < 1.6f)) {
@@ -162,6 +164,7 @@ SCENARIO("fluid/pond") {
         return true;
     });
     s.step("swim", 5.0, [](ScenarioCtx& c) {
+        S.pf = c.field;
         const float h = Vector3Length(c.body->toLocal((player.position - c.world.renderOrigin).toFloat()));
         if (c.t < 0.5 || S.h0 == 0.0f) { S.h0 = h; S.inWater = S.frames = 0; return false; }
         ++S.frames; S.inWater += player.inWater ? 1 : 0;
