@@ -41,6 +41,14 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   audio and uploads run as in play. A scenario that reads the screen sets `s.needsRender = true` (visual/, light/, perf/ and
   legacy benches count as set); `c.shot` fails under no-render. Water remeshes are wall-clock paced, so a water-mesh check
   sees fewer rebuilds per sim second there (water/diagonal-corner keeps drawing for that, #1773).
+- **Deadlines are sim time, minus wall-clock work (#2119, #2335):** no-render runs the sim up to 40x wall time, a loaded
+  machine slower than it. A step's deadline (and the run's timeout) doesn't count the frames while the world streams or
+  builds or a loading screen runs, for every step. A step that waits on other wall-clock work (real sockets, the factory's
+  20 Hz thread, a once-a-second log line, the audio device) calls `c.waitingForWall("what")`: its frames count the lesser
+  of sim and wall time (`s.realTime` does that for every step). Never read the wall clock to decide a wait: static check
+  10 (`tools/ci/wall_clock_check.sh`) refuses `GetTime()`, `std::chrono ...::now()`, `clock()`, `c.wall` and the like in
+  tests/scenarios without a `wall-clock: <why>` comment (a timing metric, socket pacing). Before a harness-wide change
+  merges, run the full set 3x on the sandbox (no-render) and compare the pass sets with its base.
 - **Profiler (#871):** without Tracy, `PROFILE_SCOPE` records into a per-thread ring (~20 ns a zone on, ~1 ns off); scenarios
   turn it on (`RAYLIBGAME_PROFILE=1` for any run) and results.json gets its summary (zones p50/p95/p99, frame histogram, hitches
   over 20 ms with their top zones, gputimer's cpu:/gpu: passes, counters, peak commit/VRAM). A/B timing:
