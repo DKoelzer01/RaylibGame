@@ -1016,7 +1016,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
                 if (p < 0 || mainChildN[p] != x) break;
                 Piece& down = pieces[nodePiece[p]];
                 if (down.inLake) break;
-                if (down.backTop < -1e29f || dist < down.backDist) { down.backTop = c.la; down.backDist = dist; }
+                if (down.backTop < -1e29f || dist < down.backDist) {
+                    down.backTop = c.la; down.backDist = dist;
+                    down.backLip = Vector3Lerp(c.a, c.b, c.fallT);
+                    down.backDir = Vector3Normalize(Vector3Subtract(c.b, c.a));
+                }
                 if (down.fallT >= 0.0f) break; // its own fall is nearer for every link below it
                 dist += 2.0f * down.halfLen;
                 x = p;
@@ -1093,8 +1097,11 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t) 
     const float len = Vector3Length(ab);
     const float behind = len > 0.0f ? -Vector3DotProduct(Vector3Subtract(p, pc.a), ab) / len : 0.0f;
     // Behind the lip of a fall just upstream, the water is the fall's top: the round end of this valley cut a notch under it
-    // (17 of 18 lips near seed 42's start stood over 3 m above the ground just upstream).
-    return std::max(level + std::max(0.0f, behind) * pc.reachSlope, behind > pc.backDist ? pc.backTop : -1e30f);
+    // (17 of 18 lips near seed 42's start stood over 3 m above the ground just upstream). "Behind the lip" is upstream of the
+    // plane through it across the fall, not this link's axis: down a bending cascade of 30-45 m links the axis put the lip
+    // nearer than it is, and the ground 4-12 m above six lips was still cut under them.
+    const bool aboveLip = pc.backTop > -1e29f && Vector3DotProduct(Vector3Subtract(p, pc.backLip), pc.backDir) < 0.0f;
+    return std::max(level + std::max(0.0f, behind) * pc.reachSlope, aboveLip ? pc.backTop : -1e30f);
 }
 
 void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const {
