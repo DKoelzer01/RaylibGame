@@ -62,7 +62,9 @@ File > Export > glTF 2.0, with:
   origin where the game places the model (the base centre for things that stand on the ground).
 - Geometry: **Apply Modifiers** on, UVs on, normals on, tangents off (the game computes them), vertex colours only if
   the model uses them.
-- Materials: export; images **Automatic** (PNG or JPEG embedded). Keep textures at 512 x 512 or less.
+- Materials: export; images **PNG** (the loader refuses JPEG: not every raylib build decodes it). Keep textures at
+  512 x 512 or less. One UV map (TEXCOORD_0); no KHR_texture_transform, morph targets or more than 4 bone
+  influences: the loader ignores them and lists them in `ArtModel::warnings`.
 - Animation (rigged models): **Animation** on, **Group by NLA Track**, one action per clip named after the game's clip
   (`idle`, `walk`, `run`, `attack`...); **Always Sample Animations** on; skinning on, at most 4 bone influences.
 - Compression: off for now (Draco needs a decoder in the game; gltfpack may be used later in the export step, #2454).

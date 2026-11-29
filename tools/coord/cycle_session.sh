@@ -166,7 +166,8 @@ restart)
         if [ -n "$nl" ]; then
             IFS=$'\t' read -r nid nsid _ nstatus nstate _ <<< "$nl"
             nt=$(transcript "$nsid")
-            if [ -n "$nt" ] && grep -q '"type":"tool_use"' "$nt" 2>/dev/null; then health=ok; break; fi
+            # a tool RESULT: a call with no result is a permission prompt waiting (the 9 h Progression case)
+            if [ -n "$nt" ] && grep -q '"type":"tool_result"' "$nt" 2>/dev/null; then health=ok; break; fi
         fi
         sleep 10
     done

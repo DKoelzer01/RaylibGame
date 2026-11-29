@@ -1,0 +1,7 @@
+# Lighting and Graphics queue (#2466): first is next
+#423 water edges: the shore mesh / rendering half (agree the split with Water on the issue)
+#511 pause does not fully pause single player (grass and other animation)
+#2454 renderer side of the .glb pipeline: GPU upload, shaders, shadow casters, culling (split agreed with Art)
+#1924 low-end laptop: Medium preset LOD / far field
+#2299 creatures/lurker-ceiling times out on loaded runners
+#1996 Blender refinement pass (moves to Art after the style test #2452)

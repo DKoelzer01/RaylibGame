@@ -99,7 +99,9 @@ struct CreatureSpec {
     float frontShield = 0.0f, shieldArcDeg = 60.0f;
     bool wakeByLight = false;
     float wakeRange = 10.0f;
-    struct Rare { std::string item; int n; float chance; };
+    // essence=aspect:n:chance,... (#2405) is a rare drop of essence_<aspect> that falls only in a world with magic on (the
+    // essence items exist without it, and would be dead weight).
+    struct Rare { std::string item; int n; float chance; bool magicOnly = false; };
     std::vector<Rare> rare;
     // Sound names per event (sound_idle= ... sound_death=; empty: none). The audio side (#1246) maps names to sounds; this
     // framework only names them and raises Creature_Event.

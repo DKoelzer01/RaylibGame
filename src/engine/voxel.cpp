@@ -1042,6 +1042,8 @@ const RiverNetwork* PlanetField::rivers() const {
         LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m; %d nodes lowered onto and %d falls' lips moved up to another river's valley)\n",
                  std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(), riverState->net->stats().cells,
                  riverState->net->stats().cellSize, riverState->net->stats().nodesLowered, riverState->net->stats().valleyLipsMoved);
+        StartPhases::Add("river-network", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+                         std::to_string(riverState->net->stats().cells) + " cells"); // (#2433)
     });
     return riverState->net.get();
 }
@@ -3708,9 +3710,11 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                 if (!genKind) continue;
                 if (pf) {
                     // Underground: where the original ground stands over the water (a cave or tunnel under a river, or
-                    // below sea level) the generated water surface is not open water. Rivers used to line the cave walls.
+                    // below sea level) the generated water surface is not open water. Rivers used to line the cave walls. The margin is the
+                    // density's own (exact(), 1 m or 2 strides): at 0.15 m the height map (smoother than the terrain mesh the shore
+                    // is clipped on) cut a toothed waterline out of the clipped slivers on every beach (#423).
                     const float wl = Vector3Length(wc);
-                    if (wl > 1.0f && groundAt(wc, Vector3Scale(wc, 1.0f / wl)) > wl - sea + (stride <= 2.0f ? 0.15f : 1.0f)) continue; // near: only over the original bed
+                    if (wl > 1.0f && groundAt(wc, Vector3Scale(wc, 1.0f / wl)) > wl - sea + std::max(1.0f, 2.0f * stride)) continue; // near: only over the original bed
                     // Steep: generated water lies (nearly) flat - a river's rapids slope at most ~0.4. A steep surface is the
                     // level lattice interpolated across a waterfall's drop: blobs in the rock behind the fall, and from far
                     // LODs (their lattice is coarse) a giant slanted sheet (#613). The fall's own sheet draws the water there.
