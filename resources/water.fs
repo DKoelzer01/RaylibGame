@@ -6,7 +6,7 @@ in vec3 fragPosition;
 in vec3 fragNormal;
 in vec3 fragTexPos;
 in vec3 fragChunkPos;
-in float fragDepth;            // depth to the sea floor (m)
+in float fragDepth;            // depth to the sea floor (m); generated water: signed, negative where the floor is above (#423)
 flat in int fragKind;          // fluid kind (fluids.txt; 0 water)
 in vec4 fragFlow;              // the current (#361): xyz direction (body-aligned), w speed m/s (0: still water)
 in vec3 fragFlowW;             // its direction in world (render) space, as fragNormal
@@ -191,7 +191,7 @@ void main()
     vec3 shallow = vec3(0.02, 0.12, 0.11) * body;
     // (#1164 part 2) Absorbed per channel over the depth (red first, then green): shallows teal-green, a metre or two
     // blue-green, deeper water the dark body; the clarity (how much the bed shows, the alpha) follows the light left.
-    vec3 Tr = exp(-fragDepth * vec3(0.7, 0.28, 0.2));
+    vec3 Tr = exp(-max(fragDepth, 0.0) * vec3(0.7, 0.28, 0.2));
     float clarity = dot(Tr, vec3(0.2, 0.5, 0.3));
     vec3 rdir = reflect(-v, n);
     vec3 refl = SkyPhysToward(rdir, skyColor);
@@ -212,7 +212,9 @@ void main()
     // where the reflection is flat; foam is lit, pale and mostly opaque.
     color *= 1.0 + streak * 0.8 * flowAmt;
     // (#1164 part 2) Shore foam on the sea and lakes (generated water: dug pools and streams have none): a lacy band where
-    // the water is under ~0.4 m deep, surging in and out, out to ~90 m.
+    // the water is under ~0.4 m deep, surging in and out, out to ~90 m. (#423) The depth is signed (negative under the
+    // sand), so the band's edge is where the interpolated depth crosses 0.03 m inside each triangle: a straight line along
+    // the real shore. Clamped at 0 it covered whole triangles past the shore, and the foam ran in their 0.5-1 m stairs.
     if (fragGen > 0.5 && fragKind == 0) {
         float shore = 1.0 - smoothstep(0.03, 0.4, fragDepth);
         float lace = wNoise(p.xz * 1.7 + vec2(time * 0.25, -time * 0.18), 34.0);

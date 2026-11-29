@@ -3800,9 +3800,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                         if (genKind && pf) depth = std::max(depth, Vector3Length(bp) - sea - groundAt(bp, radial));
                     } else if (pf) {
                         genVert = true;
-                        // Depth to the sea floor from the height map (the shader grades clarity and colour by it).
+                        // Depth to the sea floor from the height map (the shader grades clarity and colour by it). Signed
+                        // (#423): negative where the floor is above the surface (vertices under the sand), so the shore foam's
+                        // edge interpolates to a straight line along the shore instead of following the triangles (the
+                        // shader clamps it at 0 for the colour).
                         const float surfaceE = Vector3Length(bp) - sea; // the water surface's height above sea level
-                        depth = std::max(0.0f, surfaceE - groundAt(bp, radial));
+                        depth = std::max(-2.0f, surfaceE - groundAt(bp, radial));
                     }
                     out.waterPositions.insert(out.waterPositions.end(), { lp.x, lp.y, lp.z });
                     out.waterNormals.insert(out.waterNormals.end(), { n.x, n.y, n.z });
