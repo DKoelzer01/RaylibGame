@@ -14,7 +14,8 @@ game="$1"; shift
 here="$(cd "$(dirname "$0")" && pwd)"
 export RAYLIBGAME_NO_GL=1
 all="$("$game" --scenario-list 2>/dev/null)" || { echo "nogl: --scenario-list failed" >&2; exit 1; }
-exclude="$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e 's/\r$//' "$here/nogl_exclude.txt" | grep -v '^$' || true)"
+exclude="$({ sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e 's/\r$//' "$here/nogl_exclude.txt"
+    bash "$here/quarantine_list.sh" --names; } | grep -v '^$' || true)" # (#2328) quarantined scenarios never run on the hosted shards
 names="$(echo "$all" | awk '$2 == "sandbox" && $0 !~ /tags [^ ]*(perf|visual|light|fx|local)/ {print $1}' | sort |
     grep -vxF -f <(echo "${exclude:-#none}") || true)"
 [ -n "$names" ] || { echo "nogl: no scenarios selected" >&2; exit 1; }
