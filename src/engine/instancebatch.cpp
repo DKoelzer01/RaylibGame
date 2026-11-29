@@ -14,7 +14,7 @@
 namespace {
     struct Inst { float row[12]; float color[4]; float params[4]; }; // model rows (3x4), colour, params
     std::vector<Inst> cubes, cyls;
-    int lastCount = 0;
+    int lastCount = 0, lastCubes = 0, lastCyls = 0;
 
     struct Shape { unsigned int vao = 0, vbo = 0, ibo = 0, inst = 0, instCap = 0; int indexCount = 0; };
     Shape cubeShape, cylShape;
@@ -136,6 +136,7 @@ void IB_SetBuried(float b) { buried = std::clamp(b, 0.0f, 1.0f); }
 
 void InstanceBatch_Flush(Scene& world) {
     lastCount = 0;
+    lastCubes = (int)cubes.size(); lastCyls = (int)cyls.size();
     if (cubes.empty() && cyls.empty()) return;
     Init();
     shader.reloadIfChanged();
@@ -172,6 +173,9 @@ void InstanceBatch_Flush(Scene& world) {
 }
 
 int InstanceBatch_LastCount() { return lastCount; }
+void InstanceBatch_LastCounts(int& c, int& y) { c = lastCubes; y = lastCyls; }
+int InstanceBatch_CubeTriangles() { return 12; }     // Init: 6 faces of 2
+int InstanceBatch_CylinderTriangles() { return 48; } // Init: S = 12 sides of 2, two caps of S
 
 void InstanceBatch_Unload() {
     for (Shape* s : { &cubeShape, &cylShape }) {

@@ -895,6 +895,14 @@ bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
     UnloadImage(im);
     return CompareShot(file, path, tolerancePct);
 }
+bool ScenarioCtx::shotImage(const std::string& name, const Image& image, double tolerancePct) {
+    std::error_code ec;
+    fs::create_directories(R.runDir + "/shots", ec);
+    const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
+    const std::string path = R.runDir + "/shots/" + file;
+    if (!ExportImage(image, path.c_str())) return Record("shot " + file, 0.0, "is", "taken", false, "could not write " + path);
+    return CompareShot(file, path, tolerancePct);
+}
 void ScenarioCtx::grab(const std::string& name) {
     const char* dir = getenv("RAYLIBGAME_SLIDE_SHOTS");
     if (!dir || !*dir || NoRender()) return; // (#2130: nothing drawn, nothing to grab)
