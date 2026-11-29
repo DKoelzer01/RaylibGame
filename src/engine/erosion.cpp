@@ -1946,4 +1946,29 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
         ASSERT_EQ(std::memcmp(&f, &g, sizeof f), 0) << "the fields differ after a cache load";
     }
 }
+
+// #2300: the game trims the bake's ponds per biome after the build (keepPonds, #1990) and then saves. The hash covers the
+// ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
+TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    // Bumpy land (noise ~170 m across, 80 m tall) whose small basins the refinement leaves closed, as ponds (5 of them);
+    // the sea in the south gives the routing its outlets (with none it floods nothing).
+    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    const size_t before = b.ponds().size();
+    ASSERT_GE(before, 2u) << "the test planet needs ponds to trim";
+    int k = 0;
+    b.keepPonds([&k](const PlanetErosion::Pond&) { return (k++ & 1) == 0; });
+    ASSERT_LT(b.ponds().size(), before);
+    const std::string path = ::testing::TempDir() + "test-2300.erosion";
+    ASSERT_TRUE(b.save(path));
+    PlanetErosion c;
+    const bool loaded = c.load(path, R, 7u, ErosionParamsKey(p));
+    std::remove(path.c_str());
+    ASSERT_TRUE(loaded) << "the cache was refused: " << ErosionCacheRejectReason();
+    EXPECT_EQ(c.hash(), b.hash());
+    EXPECT_EQ(c.ponds().size(), b.ponds().size());
+}
 #endif
