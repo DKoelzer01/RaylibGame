@@ -97,47 +97,51 @@ void Save_SetLoadingVersion(int version) { gLoadingVersion = version; }
 #include <cstdio>
 #include <cstring>
 
+static void ReadBack(const char* bytes, bool& ok, std::vector<std::string>& lines) {
+    const std::string path = "savemigrate_readlines_test.tmp";
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) { ok = false; return; }
+    fwrite(bytes, 1, strlen(bytes), f);
+    fclose(f);
+    ok = Save_ReadLines(path, lines);
+    remove(path.c_str());
+}
+
 TEST(SaveReadLines, StripsCarriageReturnsOnEveryLineIncludingTheLast) {
-    auto readBack = [&](const char* bytes) {
-        const std::string path = "savemigrate_readlines_test.tmp";
-        FILE* f = fopen(path.c_str(), "wb");
-        ASSERT_TRUE(f);
-        fwrite(bytes, 1, strlen(bytes), f);
-        fclose(f);
-        std::vector<std::string> lines;
-        bool ok = Save_ReadLines(path, lines);
-        remove(path.c_str());
-        return std::make_pair(ok, lines);
-    };
     // Test "a\r\nb\r" -> {"a","b"}
     {
-        auto [ok, lines] = readBack("a\r\nb\r");
+        bool ok; std::vector<std::string> lines;
+        ReadBack("a\r\nb\r", ok, lines);
         ASSERT_TRUE(ok);
-        EXPECT_EQ(lines, std::vector<std::string>{"a", "b"});
+        EXPECT_EQ(lines, (std::vector<std::string>{"a", "b"}));
     }
     // Test "a\nb\n" -> {"a","b"}
     {
-        auto [ok, lines] = readBack("a\nb\n");
+        bool ok; std::vector<std::string> lines;
+        ReadBack("a\nb\n", ok, lines);
         ASSERT_TRUE(ok);
-        EXPECT_EQ(lines, std::vector<std::string>{"a", "b"});
+        EXPECT_EQ(lines, (std::vector<std::string>{"a", "b"}));
     }
     // Test "x" -> {"x"}
     {
-        auto [ok, lines] = readBack("x");
+        bool ok; std::vector<std::string> lines;
+        ReadBack("x", ok, lines);
         ASSERT_TRUE(ok);
-        EXPECT_EQ(lines, std::vector<std::string>{"x"});
+        EXPECT_EQ(lines, (std::vector<std::string>{"x"}));
     }
     // Test "a\r\n\r" -> {"a"} (a final lone CR is dropped)
     {
-        auto [ok, lines] = readBack("a\r\n\r");
+        bool ok; std::vector<std::string> lines;
+        ReadBack("a\r\n\r", ok, lines);
         ASSERT_TRUE(ok);
-        EXPECT_EQ(lines, std::vector<std::string>{"a"});
+        EXPECT_EQ(lines, (std::vector<std::string>{"a"}));
     }
     // Test "" -> {}
     {
-        auto [ok, lines] = readBack("");
+        bool ok; std::vector<std::string> lines;
+        ReadBack("", ok, lines);
         ASSERT_TRUE(ok);
-        EXPECT_EQ(lines, std::vector<std::string>{});
+        EXPECT_EQ(lines, (std::vector<std::string>{}));
     }
 }
 
