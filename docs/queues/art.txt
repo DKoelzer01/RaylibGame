@@ -1,0 +1,7 @@
+# Art queue (#2466): first is next
+#2453 asset storage: Git LFS, budget check, export guide (CI part with Tools and CI)
+#2454 model pipeline: textured and skinned .glb, code-model fallback, hot reload (GPU side is Lighting's)
+#2452 style-test slice: woolback, avatar, anvil, pickaxe
+#2464 water wheel model: paddles float loose off the rim
+#2465 parts with no model: anvil, bellows, bloomery, assemblers
+#2456 local art model on deweyserver: study only (with Deweyserver Infrastructure)
