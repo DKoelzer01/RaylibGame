@@ -46,10 +46,14 @@ static void Build(ScenarioDef& s) {
             player.spawnOn(c.world, b, b.dirToWorld({ 1.0f, 0.0f, 0.0f })); // body-local +X: the equator, always the same spot
             st.placed = true;
             st.t0 = c.T;
+            st.feet0 = b.toLocalD(player.position); // the spawn spot (overwritten once settled)
             return false;
         }
         if (!st.settled) {
-            c.waitingFor("grounded and 2 s settled");
+            // (#2288) where the player is while it waits: a deadline then says whether it fell, floated or slid
+            const DVec3 local = b.toLocalD(player.position);
+            c.waitingFor(TextFormat("grounded and 2 s settled (feet %.2f m from the centre, %.2f m from the spawn spot, ground speed %.2f m/s, %s)",
+                                    local.length(), (local - st.feet0).length(), Vector3Length(player.groundVelocity(c.world)), player.grounded ? "grounded" : "airborne"));
             if (!player.grounded) { st.t0 = c.T; return false; }
             if (c.T - st.t0 < 2.0) return false;
             st.settled = true;
