@@ -43,6 +43,9 @@ void Particles_Emit(const Planetoid& body, Vector3 local, const ParticleBurst& b
 void Particles_EmitWorld(const Planetoid& body, const DVec3& world, const ParticleBurst& b, Vector3 worldDir, Vector3 worldBaseVel);
 void Particles_Update(Scene& world, float dt);
 void Particles_Draw(Scene& world);  // inside BeginMode3D (render space)
+// (#2265) The sprite and the lit shader now (GL thread, at startup): compiled on the first puff, a cold driver cache made
+// that frame 172 ms (an RTX 2060 laptop).
+void Particles_Preload();
 void Particles_Clear();
 int Particles_Count();
 void Particles_Unload();
@@ -53,5 +56,6 @@ float Particles_NearFade(float dist, float size);
 // through particles.fs (false: RAYLIBGAME_PARTICLE_LIGHT=0, the shader failed, or none drawn).
 float Particles_SkyAt(const Planetoid& body, Vector3 local);
 bool Particles_LastDrawLit();
+int Particles_DrawnCount(); // tests (#2140): particles past the distance and view culls in the last Particles_Draw
 
 #endif

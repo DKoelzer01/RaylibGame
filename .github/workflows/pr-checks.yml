@@ -177,8 +177,10 @@ jobs:
           echo "build: $((SECONDS - start)) s"
           ccache -s | tee ccache-stats.txt
           { echo "### Windows build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
+      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
       - name: Save ccache
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci/ccache
@@ -254,8 +256,10 @@ jobs:
           echo "build: $((SECONDS - start)) s"
           ccache -s | tee ccache-stats.txt
           { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
+      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
       - name: Save ccache
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CI_ROOT }}/ccache
@@ -282,8 +286,8 @@ jobs:
           key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
 
   # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
-  # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. Not in
-  # "CI ok"'s needs yet, so it doesn't hold a merge or add to its wall time; see .github/CI.md.
+  # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
+  # "CI ok" needs the shards; a shard fails only on a failure not listed in tools/ci/known_failures_nogl.txt.
   nogl-scenarios:
     name: Null-GL scenarios ${{ matrix.shard }}/8
     needs: linux
@@ -305,6 +309,8 @@ jobs:
         with:
           path: build/nogl-bin
           key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
+          # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's binary (same commit) serves.
+          restore-keys: nogl-bin-${{ github.run_id }}-
           fail-on-cache-miss: true
       - name: Scenarios (null GL, sandbox world)
         timeout-minutes: 16
@@ -319,7 +325,7 @@ jobs:
 
   ok:
     name: CI ok
-    needs: [static, windows, linux]
+    needs: [static, windows, linux, nogl-scenarios]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2

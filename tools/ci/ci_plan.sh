@@ -7,16 +7,16 @@
 #             changed (tools/ci/gpu_changes.sh), and only the scenarios tools/ci/scenario_map.txt maps its changes to
 #             (diffed against the merge base with the integration branch or ladder, whichever is nearer).
 #   batch     the integration branch every few hours (the schedule), or a dispatch on it: all headless scenarios, the
-#             server and join tests, the nightly-only steps. Skipped when the branch hasn't moved since the last batch.
+#             server and join tests, the nightly-only steps. Skipped when its commit already has a passing run (#2219).
 #   full      the nightly, a push to develop, or a dispatch with tier=full (before staging -> develop and develop -> main):
 #             the batch plus the headless regression (the nightly, or when asked).
 #
 # Env: EVENT, SCHEDULE (github.event.schedule), REF, TIER_INPUT (auto|affected|batch|full), REGRESSION_INPUT (none|headless),
 # INTEGRATION (the integration branch: vars.INTEGRATION_BRANCH, default staging),
-# PERSIST (ci-persist on the runners: the last batched commit per branch), HEAD_SHA (tests: another commit than HEAD).
-# --dry: print, don't write markers.
+# GH_TOKEN and GITHUB_REPOSITORY (the skip markers: commit statuses, #2144), HEAD_SHA (tests: another commit than HEAD).
+# --dry: accepted for old callers; the plan posts nothing (the `passed` job posts the marker, #2219).
 set -u
-dry=0; [ "${1:-}" = --dry ] && dry=1
+: "${1:-}" # --dry (nothing to leave out any more)
 out="${GITHUB_OUTPUT:-/dev/stdout}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 integration="${INTEGRATION:-staging}"
@@ -25,7 +25,8 @@ nightlyCron="0 5 * * *"
 tier="" skip=false regression=false why="" kind=""
 case "${EVENT:-workflow_dispatch}" in
     schedule)
-        if [ "${SCHEDULE:-}" = "$nightlyCron" ]; then tier=full; regression=true; kind=nightly; else tier=batch; kind=batch; fi ;;
+        # (user, 2026-11-28) the nightly always runs, so a release candidate is tested even on a quiet day
+        if [ "${SCHEDULE:-}" = "$nightlyCron" ]; then tier=full; regression=true; why="the nightly"; else tier=batch; kind=batch; fi ;;
     push)
         tier=full; why="a push to $branch" ;;
     *)
@@ -37,23 +38,31 @@ case "${EVENT:-workflow_dispatch}" in
             case "$branch" in "$integration"|develop|main) tier=batch; why="a dispatch on $branch" ;; *) tier=affected; why="a dispatch on $branch (a PR's evidence)" ;; esac
         else why="a dispatch asking for tier $tier"; fi ;;
 esac
-if [ -n "$kind" ]; then # a timed run: skipped when the branch hasn't moved since the last one of its kind
-    head=$(git rev-parse "${HEAD_SHA:-HEAD}" 2>/dev/null || echo "")
-    marker="${PERSIST:-/tmp}/ci-last-$kind-${branch//\//_}.sha"
-    if [ -n "$head" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$head" ]; then
-        skip=true; why="$branch hasn't moved since the last $kind run (${head:0:8})"
+# (#2219, user 2026-11-28) The skip marker is the commit status "self-hosted/passed", which selfhosted.yml's `passed` job
+# posts on a commit when a batch or full run of it passed (known failures allowed). Every runner and the hosted Plan job
+# see the same one. A run that failed, was cancelled or is still going covers nothing, so the next batch runs it again.
+repo="${GITHUB_REPOSITORY:-DKoelzer01/RaylibGame}"
+head=$(git rev-parse "${HEAD_SHA:-HEAD}" 2>/dev/null || echo "")
+if [ -n "$kind" ]; then # the timed batch: skipped when its commit already has a passing batch or full run
+    ctx="self-hosted/passed"
+    marked() { # does commit $1 carry the status? (exit 2: the API can't be read)
+        local n; n=$(gh api "repos/$repo/commits/$1/statuses?per_page=100" --jq "[.[] | select(.context == \"$ctx\")] | length" 2>/dev/null) || return 2
+        [ "${n:-0}" -gt 0 ]
+    }
+    marked "$head"; rc=$?
+    if [ -n "$head" ] && [ $rc = 0 ]; then
+        skip=true; why="$branch at ${head:0:8} already has a passing batch or full run"
     else
-        last=$(cut -c1-8 "$marker" 2>/dev/null || true)
-        why="the $kind run of $branch at ${head:0:8}$([ -n "$last" ] && echo ", covering $last..${head:0:8}: $(git rev-list --count "$last..$head" 2>/dev/null || echo '?') commits")"
-        [ $dry = 1 ] || { mkdir -p "$(dirname "$marker")" && echo "$head" > "$marker"; }
+        # the newest first-parent ancestor with a passing run (20 at most: one API call each)
+        last="" covered=""
+        if [ $rc = 1 ]; then
+            for c in $(git rev-list --first-parent -n 20 "$head^" 2>/dev/null); do
+                if marked "$c"; then last=${c:0:8}; covered=$(git rev-list --count "$c..$head"); break; fi
+            done
+        fi
+        why="the $kind run of $branch at ${head:0:8}$([ -n "$last" ] && echo ", covering $last..${head:0:8}: $covered commits")"
+        [ $rc = 2 ] && why="$why (the commit statuses can't be read: not skipped)"
     fi
-fi
-# (#2117) A batch or full run that isn't the timed batch (the nightly, a manual batch or full run) covers its commit too:
-# the next timed batch on the same commit skips instead of running it again.
-if [ "$tier" != affected ] && [ "$skip" = false ] && [ "$kind" != batch ] && [ $dry = 0 ]; then
-    head=$(git rev-parse "${HEAD_SHA:-HEAD}" 2>/dev/null || echo "")
-    batchMarker="${PERSIST:-/tmp}/ci-last-batch-${branch//\//_}.sha"
-    [ -n "$head" ] && mkdir -p "$(dirname "$batchMarker")" && echo "$head" > "$batchMarker"
 fi
 [ "${REGRESSION_INPUT:-none}" = headless ] && regression=true
 
@@ -74,7 +83,16 @@ if [ "$tier" = affected ]; then
         declare -A want=()
         all=0 unmatched=0
         add() { local t; IFS=',' read -ra ts <<< "$1"; for t in "${ts[@]}"; do t="${t// /}"; [ -z "$t" ] && continue
-                case "$t" in ALL) all=1 ;; SERVER) server=true ;; *) want["$t"]=1 ;; esac; done; }
+                case "$t" in
+                    ALL) all=1 ;; SERVER) server=true ;;
+                    MAIN) # (#2361) main.cpp: everything when a changed line touches the argv loop, the window and config startup
+                          # or the scenario harness hooks, else the join and frame paths its sections serve
+                          if git diff -U0 "$baseSha" "${HEAD_SHA:-HEAD}" -- src/space/main.cpp 2>/dev/null | grep -E '^[+-][^+-]' |
+                                  grep -Eq 'argv|argc|InitWindow|SetConfigFlags|SetTargetFPS|Scenario[A-Za-z_]*\(|gameState *=[^=]'; then
+                              all=1; why="$why; main.cpp touches argv or startup"
+                          else server=true; want["tag:world"]=1; want["tag:frames"]=1; fi ;;
+                    *) want["$t"]=1 ;;
+                esac; done; }
         mapText=$(tr -d '\015' < "$map") # a Windows checkout has CRLF
         default=$(grep -E '^DEFAULT \| ' <<< "$mapText" | head -1); default="${default##* | }"
         while read -r f; do
@@ -111,6 +129,7 @@ fi
     echo "scenarios=$scenarios"
     echo "server=$server"
     echo "regression=$regression"
+    echo "sha=$head" # (the `passed` job posts self-hosted/passed on it)
     echo "base=${baseSha:-}" # (the affected tier: the merge base, so the GPU check is gated on the PR's own changes)
 } >> "$out"
 line="CI tier: **$tier**$([ $skip = true ] && echo ' (skipped)') - $why. Scenarios: ${scenarios:-none}; server and join tests: $server; regression: $regression"

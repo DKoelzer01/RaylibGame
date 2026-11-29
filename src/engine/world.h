@@ -203,8 +203,15 @@ DVec3 BodyGravityAtD(const Planetoid& body, const DVec3& worldPoint); // BodyGra
 DVec3 GravityAtD(Scene& world, const DVec3& worldPoint);
 bool IsUnderwaterD(Scene& world, const DVec3& worldPoint);
 Vector3 RiverCurrentD(Planetoid* body, const DVec3& worldPoint);
-void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's
+void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's (also clears the override below)
 const char* WorldSavePath();
+// The erosion bake's cache file: <save>.erosion, unless set here (#2261: a joined game keys it by the server's world, so
+// any player name on this PC reuses one bake). SetWorldSavePath clears it.
+void SetErosionCachePath(const char* path);
+std::string ErosionCachePath();
+// (#2261) A joined client's bake cache: <dir>/world_<seed>_<hash of the Welcome's world-gen text and bodies>.erosion. When
+// it doesn't exist but `legacy` (the per-name client_<name>.sav.erosion from before) does, that file is copied in first.
+std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy);
 // (#346) after each save, the world file and player records are copied to <save>.backups/<date-time>/; the newest
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)

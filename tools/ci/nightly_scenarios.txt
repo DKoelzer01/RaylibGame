@@ -1,0 +1,48 @@
+# (#2121) Runner scenarios that only the full tier runs (the nightly, a push to develop, a tier=full dispatch). The batch and
+# affected tiers set RAYLIBGAME_SCENARIO_SKIP_FILE to this file, so a tag:X or all selection leaves these out; a scenario
+# named outright still runs (a changed scenario file, a scenario_map.txt line that names it, a dispatch's extra_scenarios).
+# Ruling: the user, 2026-11-28 (#2107 Q2). Wall times: runner run 46100233657 (all 117 scenarios), seconds.
+# Add a scenario over ~100 s here; take one out when it gets fast, or when it must guard every PR (then map it by name).
+# One list for staging and ladder: a name only one of them has (caves/islands, caves/cavern-view, ui/map-live,
+# fluid/u-bend-pressure[-cpu] are ladder's) is simply never selected on the other.
+
+# Quarantine (#2328): a scenario that passes under 90% of its recent runs leaves the batch and affected tiers (and the hosted
+# null-GL shards) and keeps running in the full tier, where its failure is "known (quarantined)", not red. The note replaces the
+# timing: "# [<owner>, until <YYYY-MM-DD>] #<issue> <why>". Owner: L&G, Water, UI/UX, Progression, Space, Tools or Coordinator;
+# the date is at most 14 days ahead (static check 10); past it the owner fixes the scenario or renews the line. Take a line out
+# once the fix is in and the scenario passed 5 runs in a row (put its timing back below when it is over ~100 s).
+fluid/spring               # [Water, until 2026-12-12] #1910 "moving water" fails in most runs (4/20 pass); 178 s
+fluid/slope-drain          # [Water, until 2026-12-12] #2018 checks fail intermittently (12/20 pass); 222 s
+frames/long-fall           # [Water, until 2026-12-12] #2038 the 100 m equator drop barely falls in some runs (16/20 pass); 202 s
+frames/long-fall-pose      # [Water, until 2026-12-12] #2038 the same drop, pose variant (18/20 pass)
+light/torch-room           # [L&G, until 2026-12-12] #1829 1 of 9 checks fails in ~30% of runs (14/20 pass)
+build/tile-walk-planet     # [Progression, until 2026-12-12] #1999 the build step passes its 20 s sim deadline in ~20% of runs (16/20 pass); 101 s
+net/late-join-lag          # [Tools, until 2026-12-12] #1972 the sim runs ahead of the wall-clock join (14/20 pass)
+fluid/luna-pour            # [UI/UX, until 2026-12-12] #2119 a "waiting for an idle world" deadline on a busy runner (16/19 pass); ~720 s a run
+space/luna-walk            # [Space, until 2026-12-12] #2000 the player leaves Luna on a jump (the 'jump' step's deadline); ~244 s a run
+
+# Over 100 s (the rest of the 22: 4,121 s of the 6,718 s total; the quarantined ones above are among them)
+frames/still               # 608
+caves/islands              # 357
+fluid/flow                 # 346
+ui/map-live                # 185
+caves/cavern-view         # 176
+frames/net-correction      # 167
+fluid/u-bend-pressure-cpu  # 162
+build/tile-ledges-planet   # 158
+rocket/orbit-closure       # 147
+fluid/dam-break            # 145
+creatures/cave-spawn       # 145
+fluid/leak                 # 139
+caves/chamber-view         # 125
+audio/directions           # 119
+world/locate               # 112
+fluid/u-bend-pressure      # 112
+light/pit-sun              # 111
+factory/rotation-sources   # 104
+
+# Twins: a scenario again under one switch. The CPU fluid path also runs on every PR in the hosted null-GL shards.
+fluid/u-bend-cpu
+fluid/mass-ledger-cpu
+fluid/take-kind-cpu
+creatures/arena-thornback-old

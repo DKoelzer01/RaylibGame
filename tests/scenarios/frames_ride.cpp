@@ -33,6 +33,9 @@ static void Build(ScenarioDef& s) {
     s.timeout = 240.0;
     s.record = false;
     s.needsPlanetField = false; // (the asteroid system's first body)
+    // (#2288) The spawn holds the player until its chunks are built, wall-clock work on the job system: undrawn (#2130's
+    // no-render tiers) the sim ran ~40x real time, and the 60 s sim deadline passed while the hold still waited.
+    s.realTime = true;
     s.step("an idle world", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         return c.T > 1.0 && WorldIdle();
@@ -45,10 +48,14 @@ static void Build(ScenarioDef& s) {
             player.spawnOn(c.world, b, b.dirToWorld({ 1.0f, 0.0f, 0.0f })); // body-local +X: the equator, always the same spot
             st.placed = true;
             st.t0 = c.T;
+            st.feet0 = b.toLocalD(player.position); // the spawn spot (overwritten once settled)
             return false;
         }
         if (!st.settled) {
-            c.waitingFor("grounded and 2 s settled");
+            // (#2288) where the player is while it waits: a deadline then says whether it fell, floated or slid
+            const DVec3 local = b.toLocalD(player.position);
+            c.waitingFor(TextFormat("grounded and 2 s settled (feet %.2f m from the centre, %.2f m from the spawn spot, ground speed %.2f m/s, %s)",
+                                    local.length(), (local - st.feet0).length(), Vector3Length(player.groundVelocity(c.world)), player.grounded ? "grounded" : "airborne"));
             if (!player.grounded) { st.t0 = c.T; return false; }
             if (c.T - st.t0 < 2.0) return false;
             st.settled = true;

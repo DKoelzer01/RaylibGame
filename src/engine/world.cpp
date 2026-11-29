@@ -681,6 +681,10 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     const Vector3 pL = column ? toLocal(ctx.cullAxisPoint) : Vector3{}, dL = column ? dirToLocal(ctx.cullAxisDir) : Vector3{};
     const float rL = column ? ctx.cullAxisRadius / std::max(scale, 1e-6f) : 0.0f;
     for (Chunk* c : drawList) {
+        // (#2340) A node fading out (#243) casts no shadow: the main pass splits the pixels between it and its replacement
+        // by screen noise, but the shadow map would hold both surfaces, and where the old one lies in front of the new one
+        // it shadows the new one's pixels: dithered dark patches on cliffs for the fade's 0.35 s.
+        if (c->fadeOut) continue;
         if (column) {
             // Cheap and drops most of the list: done here, so the GPU pass gets no zero-instance commands for them.
             const float h = c->key.size() * 0.5f;
@@ -807,6 +811,8 @@ struct LodView {
     float zoom = 1.0f;
     float halfAngle = 0.0f;     // view cone half-angle (rad), to the screen corners
 };
+
+constexpr float kMaxLodZoom = 16.0f; // (#1579) the most a telescope's zoom refines the LOD (GUESS)
 
 static float LodDistance(const LodView& v, Vector3 lo, Vector3 hi) {
     const float d = DistanceToBox(v.cam, lo, hi);
@@ -999,16 +1005,24 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     LodView view{ camLocal };
     if (lodSettings.zoom > 1.0f) {
         view.dir = p.dirToLocal(lodSettings.zoomDir);
-        view.zoom = lodSettings.zoom;
+        // (#1579, telescope 64x at ~10 FPS) The LOD refines what's in view as if at most 16x closer (GUESS): 64x asked for far
+        // more nodes than the narrow view can show (8x already 20 k desired against 7.5 k, a selection 9 ms of CPU).
+        view.zoom = std::min(lodSettings.zoom, kMaxLodZoom);
         view.halfAngle = lodSettings.zoomHalfAngle;
     }
     // Nothing to do while the camera (in body space) stays within 1 m of the last selection and no
     // results or edits arrived: the smallest node splits at lodFactor * 32 m, so 1 m is invisible.
     if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
+    // (#1579) Zoomed, the streaming's arriving builds made it dirty every frame, and each zoomed selection costs several ms:
+    // with the camera still (under 1 m), re-select at most 10 times a second (it stays dirty meanwhile).
+    const double nowSel = GetTime();
+    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
+    p.lodSelectedAt = nowSel;
     p.lodDirty = false;
     p.lodCamLocal = camLocal;
     std::vector<NodeKey> desired;
-    ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); });
+    { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
+    { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
     static FlatKeySet desiredSet;
     desiredSet.reset(desired.size());
     for (const NodeKey& k : desired) desiredSet.insert(k);
@@ -1596,6 +1610,11 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
                    wallMs, gFrameBusyMs, gTargetFrameMs, heldByCap ? 1 : 0, slack ? 1 : 0, limit, TerrainGpu_Pending());
         }
         TerrainGpu_SetLaunchLimit(limit);
+        // (#1924) And by their GPU time: the batches a frame launches take only the blocks that fit kDensityMs of GPU at the
+        // measured cost per block. A laptop GPU (RTX 2060 Mobile) had the "pre-draw" span at 24.8 ms p95 while streaming: a
+        // full batch landed on one frame. Same exceptions as the launch limit. RAYLIBGAME_GPU_DENSITY_MS=N sets it (0: off).
+        static const float kDensityMs = getenv("RAYLIBGAME_GPU_DENSITY_MS") ? (float)atof(getenv("RAYLIBGAME_GPU_DENSITY_MS")) : 2.0f; // GUESS
+        TerrainGpu_SetFrameBudget(budgetOn && !gPreloadUrgent && !gZoomUrgent && generationStart < 0.0 && !slack ? kDensityMs : 0.0f);
     }
     TerrainGpu_Pump(); // GPU density blocks (Plan 6 step 4): finished batches back to the workers, the next batch out
     GpuTimer_CpuMark("w-gpu-pump");
@@ -1607,6 +1626,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             if (const Planetoid* b = Planetoid::find(c.body)) foci.push_back(b->toWorldD(DVec3(c.local)));
         for (auto& ring : Rings()) ring->update(world, foci);
     }
+    GpuTimer_CpuMark("w-rings");
 
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
@@ -1668,12 +1688,13 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
     // collected), so results can't pile up faster than frames take them.
     TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
+    GpuTimer_CpuMark("w-integrate");
 
     const auto w0 = std::chrono::steady_clock::now();
     UpdateWater(world); // simulated water: chunks redraw their water surface (#360)
     gUploadLoopMs += std::chrono::duration<double, std::milli>(w0 - t0).count();
     gWaterUpdMs = std::max(gWaterUpdMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
-    GpuTimer_CpuMark("w-uploads");
+    GpuTimer_CpuMark("w-water");
     // LOD after uploads, so this frame's draw list already includes nodes that just finished.
     // Terrain detail (#297): the player's setting, at most fastFactor while the camera moves fast against the nearest
     // body (hysteresis between slowSpeed and fastSpeed). A change re-selects every body; a changed setting also
@@ -1751,6 +1772,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         }
 
     GpuTimer_CpuMark("w-trees");
+    PROFILE_SCOPE("world stats"); // (#2265) the tail: a 1 Hz 50-125 ms stall on a laptop landed here; zones name its part
     stats.queuedJobs = (int)Jobs().queued();
     stats.runningJobs = Jobs().running();
     stats.pendingUploads = (int)pendingUploads.size();
@@ -1790,13 +1812,14 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             const char* line = TextFormat("[jobs] %.0f s: frame avg %.1f max %.1f ms; queued %d running %d fg %s | gpu pending %d, uploads pending %d%s (staged +%lld direct +%lld, slowest %.1f ms, loop %.0f ms, water max %.1f ms) | requests +%lld built +%lld, nodes %d |%s\n",
                                           now, 1000.0 * ftSum / std::max(1, ftN), 1000.0 * ftMax, (int)Jobs().queued(), Jobs().running(), Jobs().foregroundIdle() ? "idle" : "busy", TerrainGpu_Pending(),
                                           (int)pendingUploads.size(), pendingUploads.size() > kUploadBacklogCap ? " (hold)" : "", as.staged - staged0, as.direct - direct0, gUploadMaxMs, gUploadLoopMs, gWaterUpdMs, (long long)gRequests - req0, (long long)gBuilt - built0, stats.nodes, mix.c_str());
-            printf("%s", line);
+            Log_Echo(line); // (#2265) stdout from the log's writer thread: never a slow console's wait here
             LOG_INFO("Perf", "%s", line);
             req0 = gRequests; built0 = gBuilt; staged0 = as.staged; direct0 = as.direct; gUploadMaxMs = gUploadLoopMs = gWaterUpdMs = 0.0; ftSum = ftMax = 0.0; ftN = 0;
             t0 = now;
         }
     }
 
+    PROFILE_SCOPE("world idle checks");
     if (gZoomUrgent && !AnyLodPending(world)) gZoomUrgent = false; // (#1424) the zoomed (or unzoomed) view is in: budget again
     if (generationStart >= 0.0 && PipelineIdle() && !AnyLodPending(world)) {
         stats.lastGenerationSeconds = (float)(GetTime() - generationStart);
@@ -2145,7 +2168,7 @@ void generateWorld(Scene& world) {
                 // Plan 7 (#355): the save's bake, or a new one (~60 s). On a thread (#362, the #355 review): the main
                 // thread keeps drawing the loading screen through gWorldGenWait instead of freezing the window. The field
                 // is only shared (p->field below) once the bake is done.
-                const std::string cache = std::string(WorldSavePath()) + ".erosion";
+                const std::string cache = ErosionCachePath();
                 std::atomic<bool> baked{ false };
                 std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
                 while (!baked.load()) {
@@ -2282,8 +2305,28 @@ void regenerateWorld(Scene& world) {
 
 static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
-void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; }
+static std::string gErosionCacheOverride;
+void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; gErosionCacheOverride.clear(); }
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
+void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
+std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
+std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy) {
+    uint64_t h = 1469598103934665603ull; // FNV-1a over each string and a separator
+    auto mix = [&h](const std::string& s) { for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; } h ^= 0xFF; h *= 1099511628211ull; };
+    mix(worldgen);
+    for (const std::string& b : bodies) mix(b);
+    char name[64];
+    snprintf(name, sizeof name, "world_%u_%016llx.erosion", seed, (unsigned long long)h);
+    const std::string bake = dir + "/" + name;
+    std::error_code ec;
+    if (!legacy.empty() && !std::filesystem::exists(bake, ec) && std::filesystem::exists(legacy, ec)) {
+        // Copied, not moved (the old name's own save may still want it), through a temp name per writer: two clients on one
+        // PC adopting at once both rename a whole file into place.
+        const std::string tmp = bake + ".copy" + std::to_string(std::random_device{}() & 0xFFFFFu);
+        if (std::filesystem::copy_file(legacy, tmp, ec)) { std::filesystem::rename(tmp, bake, ec); if (ec) std::filesystem::remove(tmp, ec); }
+    }
+    return bake;
+}
 bool gSandboxWorld = false;
 
 // ---------------------------------------------------------------------------------------------
@@ -2958,7 +3001,7 @@ static Vector3 RiverCurrentLocal(Planetoid* p, Vector3 local) {
     const float fl = Vector3Length(flow);
     if (fl < 1e-4f) return { 0, 0, 0 };
     const float speed = sqrtf(std::max(0.0f, 1.0f - h.dist / (h.halfWidth + 3.0f))); // as water.fs shows it (voxel.cpp)
-    return p->dirToWorld(Vector3Scale(flow, speed / fl));
+    return Vector3Scale(p->dirToWorld(Vector3Scale(flow, 1.0f / fl)), speed); // dirToWorld normalizes: scale after (#2205)
 }
 Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) { return p && p->field ? RiverCurrentLocal(p, p->toLocal(renderPoint)) : Vector3{ 0, 0, 0 }; }
 Vector3 RiverCurrentD(Planetoid* p, const DVec3& w) { return p && p->field ? RiverCurrentLocal(p, p->toLocalD(w).toFloat()) : Vector3{ 0, 0, 0 }; }
@@ -3206,6 +3249,37 @@ TEST(RegionSaves, AClearedRegionStaysClearedAfterSaveAndLoad) {
     SaveRegionsFor(cleared, dirty, allDirty, savedTo, 0, d);
     loaded = LoadRegionsFor(0, d, 1);
     EXPECT_TRUE(!loaded || loaded->chunks.empty()) << "the cleared edits came back from the old region file";
+    fs::remove_all(dir, ec);
+}
+
+// (#2261) A joined client's bake cache is the server's world's, whatever the player's name: one file per seed, world-gen
+// settings and bodies; a per-name cache from before is adopted once and never overwrites the world's.
+TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string dir = ::testing::TempDir() + "join-cache-2261";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::vector<std::string> bodies = { "planet Terra 60000", "moon Luna 8000" };
+    const std::string a = JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_alice.sav.erosion");
+    const std::string b = JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_bob.sav.erosion");
+    EXPECT_EQ(a, b) << "two names, one world: one cache";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 43, "ocean 0.4\n", bodies, "")) << "another seed";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 42, "ocean 0.5\n", bodies, "")) << "other settings";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 42, "ocean 0.4\n", { "planet Terra 60000" }, "")) << "other bodies";
+    EXPECT_FALSE(fs::exists(a, ec)) << "nothing to adopt: no file made";
+    auto write = [](const std::string& path, const char* text) { FILE* f = fopen(path.c_str(), "wb"); ASSERT_TRUE(f); fputs(text, f); fclose(f); };
+    auto read = [](const std::string& path) { std::string s; if (FILE* f = fopen(path.c_str(), "rb")) { char buf[64]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n); fclose(f); } return s; };
+    write(dir + "/client_alice.sav.erosion", "alice's bake");
+    EXPECT_EQ(JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_alice.sav.erosion"), a);
+    EXPECT_EQ(read(a), "alice's bake") << "the per-name cache is adopted";
+    EXPECT_TRUE(fs::exists(dir + "/client_alice.sav.erosion", ec)) << "copied, not moved";
+    write(dir + "/client_bob.sav.erosion", "bob's older bake");
+    JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_bob.sav.erosion");
+    EXPECT_EQ(read(a), "alice's bake") << "an existing world cache is never overwritten by a per-name one";
+    int leftovers = 0;
+    for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().string().find(".copy") != std::string::npos) ++leftovers;
+    EXPECT_EQ(leftovers, 0) << "no temp copies left behind";
     fs::remove_all(dir, ec);
 }
 #endif
