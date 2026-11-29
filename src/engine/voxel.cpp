@@ -4948,6 +4948,42 @@ TEST(Voxel, CaveBandsByDepth) {
     EXPECT_NE(CaveCellHash{}(k1), CaveCellHash{}(k0));
     EXPECT_FALSE(k0 == k1);
 }
+// (#2070 step 3) The middle and deep networks: every passage point of the middle band lies 250-500 m under its own ground,
+// every one of the deep band 500 m+ under it with its radius clear of the mantle by mantleClearance; the large caverns are
+// in the deep band and no longer in band 0 (bands on, the default).
+TEST(Voxel, CaveBandNetworksKeepToTheirDepths) {
+    if (!CaveBandsOn()) GTEST_SKIP() << "RAYLIBGAME_CAVE_BANDS=0";
+    PlanetField f(42u, 60000.0f, false);
+    const Vector3 dir = Vector3Normalize(Vector3{ 0.3f, 0.8f, 0.5f });
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(dir, Vector3{ 0, 0, 1 })), t2 = Vector3CrossProduct(dir, t1);
+    int passages[kCaveBands] = {}, caverns[kCaveBands] = {}, outside = 0;
+    for (int band = 0; band < kCaveBands; ++band)
+        for (int i = -8; i < 8; ++i)
+            for (int j = -8; j < 8; ++j) {
+                const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(dir, f.radius), Vector3Add(Vector3Scale(t1, i * kCaveCell), Vector3Scale(t2, j * kCaveCell))));
+                const Vector3 s = Vector3Scale(d, f.radius - kCaveBandSphere[band]);
+                const auto cell = CaveCell(f, 42u, (int)floorf(s.x / kCaveCell), (int)floorf(s.y / kCaveCell), (int)floorf(s.z / kCaveCell), band);
+                for (const CaveMouth& m : cell->mouths) caverns[band] += m.kind == 4;
+                if (band == 0) continue;
+                for (const CaveSeg& sg : cell->segs) {
+                    if (sg.kind != 0) continue;                                  // passages (not the chambers' rooms and solids)
+                    ++passages[band];
+                    for (int e = 0; e < 2; ++e) {
+                        const Vector3 p = e ? sg.b : sg.a;
+                        const float r = e ? sg.rb : sg.ra, pl = Vector3Length(p);
+                        const float depth = f.radius + f.elevation(Vector3Scale(p, 1.0f / pl)) - pl;
+                        const bool ok = band == 1 ? depth >= kDepth.middle - 0.5f && depth <= kDepth.deep + 0.5f
+                                                  : depth >= kDepth.deep - 0.5f && pl - r >= f.mantleRadius + kDepth.mantleClearance - 0.5f;
+                        outside += !ok;
+                    }
+                }
+            }
+    EXPECT_GT(passages[1], 50);
+    EXPECT_GT(passages[2], 50);
+    EXPECT_EQ(outside, 0);
+    EXPECT_EQ(caverns[0], 0);
+    EXPECT_GT(caverns[2], 0);
+}
 // #899: a vertex in a block meshed without the grid hint (dug ground, a cave block on the CPU path) has the same depth as
 // in a hinted neighbour at their shared border - not 1e9 m, which skipped the sky terms there and left a straight lit/dark
 // step along the border. (The old behaviour stays behind RAYLIBGAME_SKY_UNHINTED=0: unhintedDepth false.)
