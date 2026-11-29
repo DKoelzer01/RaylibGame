@@ -23,6 +23,7 @@
 #include "cubemarch.h"
 #include "waterfield.h"
 #include "watersurface.h"
+#include "startphases.h"
 
 // #1990: the biome shapes the bake (biomes.txt `bake`); RAYLIBGAME_BAKE_BIOME=0: the uncoupled bake (its own cache), A/B.
 static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BIOME", true); return on; }
@@ -357,6 +358,7 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
     const bool loaded = !cachePath.empty() && b.load(cachePath, radius, fieldSeed, ErosionParamsKey(p));
     if (loaded) b.bFace = p.bFace; // #1988 (the key holds it)
     const float loadMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tl0).count();
+    const auto tBake0 = tl0;
     if (!loaded) {
         // (#2300) Say why a bake runs: a cold bake is minutes, and a cache that is silently missed (the wrong path) or
         // rejected looked the same in the logs.
@@ -407,7 +409,10 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
         LOG_INFO("Erosion", "baked the planet, %d cells at %.0f m + %d at %.0f m, in %.1f s (coarse %.1f s, faces %.1f s): cut up to %.0f m, raised up to %.0f m, hash %016llx\n",
                b.cells(), p.cell, b.fineCells(), b.fineCell(), b.buildSeconds, b.coarseSeconds, b.refineSeconds, b.maxCut, b.maxRaise, (unsigned long long)b.hash());
         LOG_INFO("Erosion", "bake profile (#605): %s\n", b.profile.c_str());
+        StartPhases::Add("bake", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tBake0).count(),
+                         std::string("MISS: ") + (cachePath.empty() ? "no cache path" : ErosionCacheRejectReason())); // (#2433)
     } else {
+        StartPhases::Add("bake", loadMs, "hit"); // (#2433)
         LOG_INFO("Erosion", "loaded %s (%d cells, hash %016llx) in %.0f ms\n", cachePath.c_str(), b.cells(), (unsigned long long)b.hash(), loadMs);
     }
     LOG_INFO("Erosion", "%zu ponds from the bake (#360)\n", b.ponds().size());
