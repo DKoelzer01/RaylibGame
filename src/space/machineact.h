@@ -40,7 +40,7 @@ constexpr int kMachineActOpenCache = 13;
 constexpr int kMachineActChooseAlt = 14;
 void MachineAct_SetAlt(uint64_t bodyId, uint32_t plotId, int part, const std::string& id);
 // (#2150) MsgMachineAction's reader refuses an action above kNetMachineActionMax (netproto.h): widen it with a new action.
-static_assert(kMachineActOpenCache <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
+static_assert(kMachineActChooseAlt <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
 
 // Set while joined (main.cpp): body is the local Planetoid id; action as MsgMachineAction.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int action, const std::string& item, int count, int slot, int which)> gMachineRequest;
