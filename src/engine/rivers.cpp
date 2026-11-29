@@ -912,6 +912,15 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
                 for (int i = t; i < (int)pieces.size(); i += T) {
                     const Piece& pc = pieces[i];
                     if (pc.inLake || pc.la - pc.lb <= kFallMin) continue;
+                    // Its own river further down (the links it is the main stream of, ~400 m): their valleys follow its own
+                    // fall (counting them turned every steep link into a step, 111k new falls on seed 2554). Piece k = node k.
+                    int stem[8], nStem = 0;
+                    for (int x = i; nStem < 8;) {
+                        const int p = nodeParent[x];
+                        if (p < 0 || mainChildN[p] != x) break;
+                        stem[nStem++] = p;
+                        x = p;
+                    }
                     // The ground at u along the link before (base) and after the other rivers' valleys are cut.
                     auto sample = [&](float u, float& base) {
                         const Vector3 d = Vector3Normalize(Vector3Lerp(pc.a, pc.b, u));
@@ -919,7 +928,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
                         base = params.fineHeight(d);
                         float cut = 0.0f;
                         for (int j : index[cellOf(d)]) {
-                            if (j == i) continue;
+                            if (j == i || std::find(stem, stem + nStem, j) != stem + nStem) continue;
                             const Piece& q = pieces[j];
                             if (q.inLake || Vector3Distance(p, q.mid) - q.halfLen >= kValleyReach) continue;
                             float s;
