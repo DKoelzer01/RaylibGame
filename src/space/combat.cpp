@@ -9,7 +9,9 @@
 #include "survival.h"
 #include "navigation.h"
 #include "gameui.h"
+#include "statusbar.h"
 #include "net.h"
+#include "itemdata.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -28,6 +30,7 @@ static constexpr float kBlockArcCos = 0.5f;           // a block covers +-60 deg
 static constexpr float kShieldBlockFraction = 0.75f;  // share of the damage a shield stops
 static constexpr float kBlockedKnockback = 0.4f;      // share of the push left through a block
 static constexpr float kKnockLift = 2.0f;             // m/s up with a push on the ground: off it, a short hop
+static constexpr double kParryRecovery = 0.4;         // (#1776) s after a parry window before the next tap can parry (GUESS)
 
 static bool testHoldBlock = false; // --test-combat: RMB held
 static void PickUpGraves(PlayerSession& s);
@@ -52,10 +55,25 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     SurvivalState& sv = s.survival;
     // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
     s.terrainTool.rmbBlocks = IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
-    const bool wasBlocking = sv.blocking;
-    sv.blocking = s.terrainTool.rmbBlocks && (in.down(Act::Secondary) || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
-    if (sv.blocking && !wasBlocking) sv.blockStartedAt = SimTime(); // (#1218) the parry window counts from the raise
     if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; }
+    // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
+    // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
+    // the block. After each tap a short recovery before the next can parry (no spamming the window).
+    const double now = SimTime();
+    const bool held = s.terrainTool.rmbBlocks && (in.down(Act::Secondary) || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
+    if (held && !sv.rmbHeld) {
+        sv.rmbDownAt = now;
+        if (Combat4_On() && now >= sv.parryReadyAt) {
+            sv.parryStartedAt = now; sv.parryLanded = false;
+            sv.parryReadyAt = now + sv.shieldParryWindow + kParryRecovery;
+            if (&s == &LocalSession()) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
+        }
+    }
+    sv.rmbHeld = held;
+    sv.parrying = Combat4_On() && !sv.parryLanded && !sv.dead && now - sv.parryStartedAt <= sv.shieldParryWindow + 1e-6;
+    const bool wasBlocking = sv.blocking;
+    sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6);
+    if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
     // Stamina comes back a second after the last spend.
     if (SimTime() - sv.staminaUsedAt >= kRegenDelay) sv.stamina = std::min(100.0f, sv.stamina + kStaminaRegenPerSec * dt);
     // (#1215) Status effects: their damage over time, and chill's slow (frozen: no moving) on the walk speed.
@@ -119,17 +137,27 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         const float l = Vector3Length(away);
         away = l > 1e-4f ? Vector3Scale(away, 1.0f / l) : Vector3{ 0, 0, 0 };
     }
-    // A block stops part of a hit it faces (the source within the arc around the level view) while stamina lasts.
-    if (sv.blocking && e.hasSource && Vector3LengthSqr(away) > 0.0f) {
+    // Facing the source: within the shield's arc around the level view.
+    auto facing = [&] {
+        if (!e.hasSource || Vector3LengthSqr(away) <= 0.0f) return false;
         const Vector3 fwd = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
-        const float arcCos = Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos;
-        if (Vector3DotProduct(fwd, Vector3Negate(away)) >= arcCos) {
-            // (#1218) Raised within the shield's parry window before a parryable melee hit or bite: stopped whole, for no stamina
-            // (the attacker staggers: animals.cpp).
-            if (Combat4_On() && e.parryable && (e.kind == DamageKind::Melee || e.kind == DamageKind::Bite) && SimTime() - sv.blockStartedAt <= sv.shieldParryWindow + 1e-6) {
-                r.parried = true; ++sv.parries;
-                return r;
-            }
+        return Vector3DotProduct(fwd, Vector3Negate(away)) >= (Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos);
+    };
+    // (#1218, #1776) A parry: the tap's window overlaps the attack's live span [t - hitWindow, t] (the window may have just
+    // closed as the blow lands), facing it. A melee hit, a bite or a projectile is stopped whole, for no stamina (a melee
+    // attacker staggers: animals.cpp). One parry per tap.
+    if (Combat4_On() && e.parryable && e.kind != DamageKind::Other && !sv.parryLanded && facing()) {
+        const double t = SimTime(), ps = sv.parryStartedAt;
+        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow >= t - e.hitWindow - 1e-6) {
+            r.parried = true; ++sv.parries;
+            sv.parryLanded = true; sv.parrying = false;
+            if (&sv == &LocalSession().survival) StatusBar_Remove("parry"); // the local player's bar
+            return r;
+        }
+    }
+    // A block stops part of a hit it faces while stamina lasts.
+    if (sv.blocking && facing()) {
+        {
             const float stopped = amount * (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
             const float cost = stopped * kBlockCostPerDamage;
             if (sv.stamina >= cost) {
@@ -234,7 +262,8 @@ bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, con
             if (cells[i].empty()) continue;
             if (i == Inventory::kOffHand) g.offHand = (int)g.items.size();
             g.items.push_back(cells[i]);
-            cells[i] = InvSlot{};
+            if (cells[i].hasData()) inv.takeInstance(i); // (#1446) logged for a remote player's client, record kept in the grave
+            else cells[i] = InvSlot{};
         }
         if (g.items.empty()) return false;
         g.id = (uint32_t)++graveCounter;
@@ -295,7 +324,19 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         std::vector<InvSlot> left;
         for (size_t i = 0; i < g.items.size(); ++i) {
             const InvSlot& it = g.items[i];
-            if ((int)i == g.offHand && cells[Inventory::kOffHand].empty()) { cells[Inventory::kOffHand] = it; moved = true; continue; }
+            if ((int)i == g.offHand && cells[Inventory::kOffHand].empty()) {
+                cells[Inventory::kOffHand] = it; moved = true;
+                if (it.hasData() && inv.journal) inv.instanceLog.push_back({ it.id, +1, it.data, {} }); // (#1446)
+                continue;
+            }
+            if (it.hasData()) { // (#1446) that one item back, record and all; no room: it stays in the grave
+                if (!g.dropped) ++inv.muted;
+                const int cell = inv.addInstance(it.id, it.data, it.heat);
+                if (!g.dropped) --inv.muted;
+                inv.overflowed = false;
+                if (cell >= 0) moved = true; else left.push_back(it);
+                continue;
+            }
             if (!g.dropped) ++inv.muted; // a grave: no pickup feed line per stack (a dropped pile shows them)
             const double rest = inv.addAmount(it.id, it.amount());
             if (!g.dropped) --inv.muted;
@@ -441,7 +482,7 @@ bool Combat_DropFor(const std::string& body, const DVec3& at, const InvSlot& sta
     ++graveVersion; // (#865: a server's clients see it)
     for (Grave& g : graves) // onto a pile this player just dropped here
         if (g.dropped && !g.armed && g.owner == who && g.body == body && (g.local - at).length() < kDropMerge) {
-            auto it = std::find_if(g.items.begin(), g.items.end(), [&](const InvSlot& c) { return c.id == stack.id; });
+            auto it = std::find_if(g.items.begin(), g.items.end(), [&](const InvSlot& c) { return c.id == stack.id && !c.hasData() && !stack.hasData(); }); // (#1730) a record never merges
             if (it != g.items.end()) it->centi += stack.centi; else g.items.push_back(stack);
             g.diedAt = WallNow();
             return true;
@@ -461,8 +502,10 @@ bool Combat_Drop(PlayerSession& s, const InvSlot& stack) {
     if (stack.empty() || !s.player.nearest) return false;
     if (gNetRole == NetRole::Client) { // (#865) the server drops it from the inventory it keeps; its delta takes it from ours
         if (!gDropRequest) return false;
-        ++s.inventory.muted; s.inventory.addAmount(stack.id, stack.amount(), stack.heat); --s.inventory.muted; // (back first, as MachineAct_Insert)
-        gDropRequest(stack.id, stack.centi);
+        ++s.inventory.muted; // (back first, as MachineAct_Insert; #1730: an item with a record goes back as itself)
+        if (stack.hasData()) s.inventory.addInstance(stack.id, stack.data, stack.heat); else s.inventory.addAmount(stack.id, stack.amount(), stack.heat);
+        --s.inventory.muted;
+        gDropRequest(stack.id, stack.centi, stack.data);
         return true;
     }
     return Combat_DropFor(s.player.nearest->name, s.player.nearest->toLocalD(s.player.position), stack, std::string()); // (at the feet)
@@ -552,19 +595,23 @@ void Combat_DrawGraves(Scene& world) {
 
 void Combat_Reset() { graves.clear(); graveCounter = 0; dropCounter = 0; }
 
+// (#1730) A pile's or grave's item as one save token: "id", or "id|record" for an item with its own data (ItemData
+// records hold no spaces or '|'; older saves have only the id, so they still load).
+static std::string SavedItemToken(const InvSlot& it) { return it.hasData() ? it.id + "|" + it.data : it.id; }
+
 void Combat_Save(FILE* f) {
     fprintf(f, "grave_counter %d\n", graveCounter);
     for (const Grave& g : graves) {
         if (g.dropped) { // #564
             fprintf(f, "dropped %s %.6f %.6f %.6f %d %zu", g.body.c_str(), g.local.x, g.local.y, g.local.z, g.armed ? 1 : 0, g.items.size());
-            for (const InvSlot& it : g.items) fprintf(f, " %s %lld", it.id.c_str(), (long long)it.centi);
+            for (const InvSlot& it : g.items) fprintf(f, " %s %lld", SavedItemToken(it).c_str(), (long long)it.centi);
             fprintf(f, "\n");
             // (#1852) its id (replication matches piles by it), when and by whom it was dropped (others wait 2 s)
             fprintf(f, "dropped_mp %u %lld %s\n", g.id, (long long)g.diedAt, g.owner.empty() ? "-" : g.owner.c_str());
             continue;
         }
         fprintf(f, "grave %s %.6f %.6f %.6f %d %zu", g.body.c_str(), g.local.x, g.local.y, g.local.z, g.offHand, g.items.size());
-        for (const InvSlot& it : g.items) fprintf(f, " %s %lld", it.id.c_str(), (long long)it.centi);
+        for (const InvSlot& it : g.items) fprintf(f, " %s %lld", SavedItemToken(it).c_str(), (long long)it.centi);
         fprintf(f, " %s\n", g.name.c_str()); // last: the name has a space in it
         // (#804) whose, when, the stone: a line of its own after the grave's (older saves lack it: anyone's, now)
         fprintf(f, "grave_mp %u %lld %lld %d %s\n", g.id, (long long)g.diedAt, (long long)g.ownerSeen, (int)g.style, g.owner.empty() ? "-" : g.owner.c_str());
@@ -609,13 +656,17 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
     const int savedOff = g.offHand;
     g.offHand = -1; // (#1856 M18) set below to where the off hand's item lands: an item left out before it shifts the rest
     for (size_t i = 0; i < n; ++i) {
-        char id[64] = {};
+        char tok[512] = {};
         long long c = 0;
-        if (fscanf(f, " %63s %lld", id, &c) != 2) return true;
+        if (fscanf(f, " %511s %lld", tok, &c) != 2) return true;
+        char id[64] = {};
+        std::string data; // (#1730) "id|record"
+        if (const char* bar = strchr(tok, '|')) { snprintf(id, sizeof id, "%.*s", (int)(bar - tok), tok); data = bar + 1; if (!ItemData::Valid(data)) data.clear(); }
+        else snprintf(id, sizeof id, "%.63s", tok); // (#1815) bounded: -O1's -Wformat-truncation rejected "%s" of a 512-byte token
         if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); // #1090
         if (!itemDB.find(id) || c <= 0) continue;
         if ((int)i == savedOff) g.offHand = (int)g.items.size();
-        g.items.push_back(InvSlot{ id, (int64_t)c });
+        { InvSlot s{ id, (int64_t)c }; s.data = data; g.items.push_back(s); }
     }
     if (!dropped) { // a pile has no name
         char name[64] = {};
@@ -721,7 +772,7 @@ bool Combat_TestFrame(Scene& world) {
         t0 = now; step = 3;
         return false;
     case 3: // a shield in the off hand, RMB held, landed again: a hit from in front
-        if (now - t0 < 0.3 || (!p.grounded && now - t0 < 3.0)) return false; // (#1218) past the parry window: an ordinary block
+        if (now - t0 < 0.6 || (!p.grounded && now - t0 < 3.0)) return false; // (#1218, #1776) held past the parry window: an ordinary block
         check(sv.blocking && s.terrainTool.rmbBlocks, "a shield in the off hand: RMB blocks (and builds nothing)");
         sv.health = sv.stamina = 100.0f;
         local0 = local();

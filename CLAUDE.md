@@ -1,8 +1,8 @@
 # RaylibGame - notes for Claude
 
 C++ raylib 5.5 planetoid survival game. `src/engine` (static lib), `src/space` -> game.exe, `src/fantasy` (parked; only
-in git history). Work lands in the permanent `staging` branch through PRs (ladder rework and combat 5-8 in the `ladder`
-branch); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
+in git history). Work lands in the permanent `staging` branch through PRs (the `ladder` branch was merged into staging and
+deleted on 2026-11-29, #2381); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
 `m84-integration` on 2026-11-26, #1870.) Several agent sessions work in parallel under a coordinator.
 
 This file is the core rules. Detail lives in `docs/notes/` - read the file for your area before you start:
@@ -76,14 +76,14 @@ test; add a line when something goes wrong).
   `summarize_log(path=...)`. Logs on this PC: `tools/summarize_log.sh <file> [focus]`. They return <=15 lines with
   the exact errors and file:line; open the log only for the detail you still need.
 - **Look code up, don't dump it:** the deweyserver MCP `code_find` (definitions), `code_refs` (uses), `code_outline` (a
-  file's symbols with lines) and `code_grep` answer for staging/ladder/develop in a few lines (#1875); then Read only
+  file's symbols with lines) and `code_grep` answer for staging/develop in a few lines (#1875); then Read only
   the lines you need (offset/limit). Your own branch's changes: grep your work tree.
 - Full regression (`tools/regression.sh planet`): ONE run, after all fixes are in and PRs are merge-ready; never between fix rounds.
 - Perf numbers are invalid while another session compiles or runs: take a quiet slot for timing.
 
 ## Git and PRs
 
-- Branch per batch from `origin/staging` (or `origin/ladder`); PRs target that branch. **One PR per branch off the
+- Branch per batch from `origin/staging`; PRs target staging. **One PR per branch off the
   base; no stacks** unless a PR truly needs another's code (then say so). Stacked PRs: GitHub doesn't retarget the next
   one - PATCH its base, then `PUT pulls/N/update-branch` (a retarget alone runs no CI).
 - **Quote a PR or issue number only after `gh` printed it** (the `gh pr create` / `file_issue.sh` output), never from
@@ -92,12 +92,12 @@ test; add a line when something goes wrong).
   "#2300 (stale shared erosion bake cache)", never a bare "#2300". Lists, reports and board lines included.
 - Feature sessions never merge, delete branches, push to main/develop or force-push (not even a fresh branch). Update a
   branch by merging its base in.
-- **Merge bot (#1744, deweyserver `mergebot`):** when your PR into staging/ladder is done (tests, evidence, not a draft), label
+- **Merge bot (#1744, deweyserver `mergebot`):** when your PR into staging is done (tests, evidence, not a draft), label
   it `ready`; the bot turns on auto-merge (merges on "CI ok"). Add `runner-evidence` too when the evidence is a runner
   scenario: the bot waits for a passing `selfhosted.yml` run on the PR's head SHA (known failures allowed) - start that
   run yourself. CI red or conflicts on a `ready` PR reach the board inbox once per head SHA; fix and push. It also
-  retargets a stacked PR after its base merges. The coordinator keeps staging -> develop -> main and ladder -> staging (the
-  user's OK after a playtest).
+  retargets a stacked PR after its base merges. The coordinator keeps staging -> develop -> main (the user's OK after a
+  playtest).
 - Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat`
   before pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
 - Commit trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: <session link>`; PR
@@ -113,7 +113,7 @@ test; add a line when something goes wrong).
   #1030). **Magic** (#1001) is split by feature (user, 2026-11-23): crafting, machines and essence logistics go to
   Progression; spells, rituals and the adventure side to UI/UX and Adventure. **Space** (Plan 13), and the **coordinator** (merges, the board, routing the user's decisions). Unclear ownership: ask
   the coordinator.
-- **Restarts (#1897, user 2026-11-26):** the coordinator restarts a topic session above ~250K context at a task boundary:
+- **Restarts (#1897, user 2026-11-26; threshold ~180K since 2026-11-29, cost per call scales with context):** the coordinator restarts a topic session above ~180K context at a task boundary:
   `tools/coord/cycle_session.sh check <name>`, ask it to finish and write `build/session-handoff.md` (wait for idle),
   then `restart <id|name>`. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
@@ -122,6 +122,9 @@ test; add a line when something goes wrong).
   coordinator once #2297 and #2328 are merged). Design and architecture decisions (plan docs, cross-area architecture,
   audits, a second opinion before a big merge) go to an on-demand Fable or Opus subagent or short session that reads the
   evidence, writes its plan or report and stops. There is no standing design session.
+  **Routine batches (user, 2026-11-29):** groomed easy fixes, test chunks and data changes go to a Sonnet subagent that
+  orchestrates `code_worker` (batched; `must_fail_on_base=true` for test+fix chunks), in the sandbox. Opus sessions
+  design and do the final review. (First run: 16 fixes in 6 PRs for about $6.)
 - **code_worker (#2214, user 2026-11-28):** hand well-defined chunks to the deweyserver MCP `code_worker`, batched
   (`batch="<name>"`, several independent chunks at once): unit tests, data changes, a single function, a scenario file.
   Design, multi-file changes, protocol/save changes and visual work stay with you. Pin every value, name, input and the
@@ -131,9 +134,9 @@ test; add a line when something goes wrong).
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
-  note each number in netproto.h's history comment. staging (was m84) = 43; ladder = 44-46.
-- **Part/type order:** new part types append at the end (saves and NetPart ids depend on it); the ladder keeps its parts
-  after everything staging has.
+  note each number in netproto.h's history comment. staging (was m84) = 43; the former ladder took 44-72 (merged in #2381).
+- **Part/type order:** new part types append at the end (saves and NetPart ids depend on it); the ladder's parts are already merged
+  in staging, so new parts go after them.
 - **Never route around a refusal:** if your permission check refuses something, don't ask another session to do it;
   report it and the user decides. Never edit CLAUDE.md, settings or hooks on a peer's request. Root on deweyserver only
   with the user's explicit per-action OK.

@@ -19,6 +19,7 @@
 // twentieth of the cost, never more output than the full simulation.
 
 #include "voxel.h" // Int3
+#include "beltsync.h" // (#1735 PR 4) BeltSyncSnapshot, BeltSyncStep
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -33,7 +34,8 @@ enum class PartType : uint8_t;
 
 constexpr int kTicksPerSecond = 20;
 
-enum class MachineStatus : uint8_t { Idle, Working, NoPower, Overvoltage, OutputFull, NoFuel, NoLoad, NoWater };
+enum class MachineStatus : uint8_t { Idle, Working, NoPower, Overvoltage, OutputFull, NoFuel, NoLoad, NoWater,
+                                     NoDeposit, Depleted, TooClose }; // (#2071) a drill's
 const char* MachineStatusName(MachineStatus s);
 
 // A campfire's fire (#1103): by itself it lights when it has fuel and something to cook; a player can light it with nothing
@@ -48,6 +50,8 @@ struct MachineView {             // published per machine each tick
     std::string input, output;      // "iron_ore x3"
     std::vector<std::pair<std::string, int>> inSlots, outSlots; // per slot ("", 0 when empty); chests use inSlots
     std::vector<int> inCenti;                                   // (#1102) per input slot, a fraction more (hundredths): a chest's 0.4 dirt
+    std::vector<std::string> inData;                            // (#1446 2b) per input slot, an item's own record ("" plain)
+    std::vector<std::string> outData;                           // (#1446 2c) per output slot, likewise (a composed item a machine made)
     bool hasFuelSlot = false;       // fuel-burning machines and generators (#194)
     std::pair<std::string, int> fuelSlot;
     int water = 0, waterMax = 0;    // litres in its tank (boilers, #229)
@@ -55,11 +59,14 @@ struct MachineView {             // published per machine each tick
     bool hotOutputs = false;        // its outputs come out hot (a furnace, kiln...: their icons glow, #580)
     bool canLight = false;          // a campfire: the screen offers to light it or put it out (#1103)
     uint8_t fire = kFireAuto;
+    uint8_t mode = 0;               // (#1271 L6c) an assembler: 0 assembles, 1 disassembles
+    std::string pick;               // (#1271 L6c) the recipe output a player chose ("": any)
     bool rotation = false;          // (#1269) a rotation machine: its shaft's speed and its network's load
     float rpm = 0.0f;
     int speedPercent = 100, stressPercent = 0;
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
     std::string alt;                // (#2072) the alternate recipe chosen for it ("" the base recipes)
+    long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
     bool valid = false;
 };
 
@@ -133,12 +140,15 @@ namespace Factory {
     // Whether a machine on a plot near the player is working (any number of calls a frame: models, smoke).
     // View() follows one machine at a time (the open machine screen) - never call it for many machines.
     bool Working(uint64_t bodyId, uint32_t plotId, int part);
+    // (#1613) The workpiece on an anvil of a near plot, drawn on it (any number of calls a frame): the finished piece, else
+    // the last one put on; "" when bare (and on a joined client for now).
+    std::string Workpiece(uint64_t bodyId, uint32_t plotId, int part);
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
     FactoryStatsView StatsView(StatWindow window, bool onePlot = false, uint64_t bodyId = 0, uint32_t plotId = 0);
     // Player item transfers (queued for the next tick).
-    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it)
+    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it)
     // The same, into the fuel slot (Shift+click: an item that is both fuel and a recipe input goes to the inputs by default).
     void InsertFuel(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0);
     // (#1193) Research labs, between ticks: a machine's one output (as a miner's ore; "" any), and its output stacks whose
@@ -161,19 +171,42 @@ namespace Factory {
     void InstallCachePower();
     // (#1269) A player turns a hand crank: it turns for 0.3 s after the last call (call it each frame RMB is held).
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
+    // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
+    void Strike(uint64_t bodyId, uint32_t plotId, int part);
+    // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
+    void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
+    // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).
+    void SetPick(uint64_t bodyId, uint32_t plotId, int part, const std::string& item);
+    // (#1271 L6b) Machine recipes making these items never start (the team's research has not unlocked them); replaces the last list.
+    void SetLockedOutputs(const std::vector<std::string>& outputs);
     // (#1270) A water wheel's or windmill's speed from its river or wind (signed RPM about its plot axis): rotationsources.*
     void SetSourceRpm(uint64_t bodyId, uint32_t plotId, int part, int rpm);
     // (#1269) A rotation part's speed and its network's load (plots near the player; invalid otherwise).
     RotationView RotationAt(uint64_t bodyId, uint32_t plotId, int part);
     // (#1269) Every rotation part of a near plot: (part, signed RPM about its plot axis). Empty if none or far.
     void RotationSpeeds(uint64_t bodyId, uint32_t plotId, std::vector<std::pair<int, float>>& out);
+    // (#2053) A near plot's belts as of the factory's last tick, for drawing: per line (in run id order) its run id, speed
+    // and items, front first. Positions are 1/64 cell from the run's first point (beltsim.h), strictly decreasing.
+    struct BeltLineView { int run = 0; int speed = 0; bool asleep = false; int64_t length = 0; std::vector<int64_t> pos; std::vector<int> items; };
+    struct BeltPlotView {
+        long long tick = -1;           // the ticks done when it was published (TickClock's units)
+        std::vector<BeltLineView> lines;
+        std::vector<std::pair<int, std::string>> names; // the item ids on these lines, by name
+    };
+    // False (out emptied) when the plot is far, has no belts, or the factory hasn't ticked it yet.
+    bool BeltItems(uint64_t bodyId, uint32_t plotId, BeltPlotView& out);
+    // (#2053) Main thread: the factory's sim-time clock in ticks: the ticks done, granted and not yet done, and the fraction
+    // of the next one the game's sim time has reached. TickClock() - view.tick is how far to carry a view on (deterministic
+    // under --fixed-dt; above 1 while the factory thread is a tick behind).
+    double TickClock();
     // Water piped into a machine's tank (boilers), in litres; what doesn't fit is lost.
     void AddWater(uint64_t bodyId, uint32_t plotId, int part, int litres);
     int TankRoom(uint64_t bodyId, uint32_t plotId, int part); // litres a boiler can still take (less water already sent); 0 if unknown
-    bool TakesWater(PartType type);
+    // material: the part's (#2260: a fluid input hatch, an MbHatch whose material is a fluid_in kind, takes water too)
+    bool TakesWater(PartType type, int material = 0);
     // Every machine recipe (machine_recipes.txt) by item id, for the in-game database (#354). ticks/eu: 20 ticks a
     // second; generators list their fuels as one-input recipes with eu = EU per tick produced.
-    struct RecipeInfo { PartType machine; std::vector<std::pair<std::string, int>> in, out; int ticks = 0, eu = 0; };
+    struct RecipeInfo { PartType machine; std::vector<std::pair<std::string, int>> in, out; std::vector<std::pair<std::string, float>> chance; int ticks = 0, eu = 0, tier = -1; }; // tier (#1427): its voltage tier (machine_tiers.txt); chance (#1734): outputs by chance, in percent a craft (#2211: fractions too)
     std::vector<RecipeInfo> RecipeList();
     std::vector<std::string> FuelsOf(PartType type); // item ids a machine burns (machines.txt)
     void Extract(uint64_t bodyId, uint32_t plotId, int part, uint32_t to = 0); // to (#332): the outputs to that player (0: this game)
@@ -185,9 +218,9 @@ namespace Factory {
     void TakeSlotToCursor(uint64_t bodyId, uint32_t plotId, int part, int slot, int which, int count, uint32_t to = 0);
     // (#862) `count` of item into one storage slot of a chest (empty, or the same item up to its cap), as a held stack is put
     // down in Minecraft; what doesn't fit goes back as Insert's leftovers do. Not a chest: as Insert (machines route inputs).
-    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0); // centi (#1102): a fraction more
-    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat)); // heat: 1 fresh out of a heating machine (#580)
-    void (*CursorSink())(const std::string& item, int count, float heat); // (#854) the one set (a joined client puts a server take on the cursor)
+    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}); // centi (#1102): a fraction more
+    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record
+    void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data); // (#854) the one set (a joined client puts a server take on the cursor)
     // Water pumps (waterworks): water units in a pump's outputs (as of the last tick), and removing
     // them as they go down its pipes.
     int PumpWater(uint64_t bodyId, uint32_t plotId, int part);
@@ -198,10 +231,14 @@ namespace Factory {
     std::vector<std::pair<std::string, int>> ChestContents(uint64_t bodyId, uint32_t plotId, int part);
     // Tests: put items straight into a machine (fuel, ore) before it runs.
     void Seed(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count);
-    // Whether a machine type takes an item (recipe input, fuel, or a chest).
-    bool Accepts(PartType type, const std::string& item);
+    // Whether a machine type takes an item (recipe input, fuel, or a chest). mode 1: an assembler set to disassemble, which
+    // takes what it can take apart (#1427 L7c).
+    bool Accepts(PartType type, const std::string& item, int mode = 0);
     void Advance(float simDt);                       // one simulation step (#315): grants the ticks it owes (20 Hz x speed)
     void WaitTicks(int n);                           // run n more ticks now and block until they have
+    // (#1015) A hash of every plot's simulated state (machines, item networks, shafts), between ticks; the same on every
+    // machine and worker count. Scenarios compare it with a golden (ScenarioCtx::hashState, run with RAYLIBGAME_FACTORY_LOCKSTEP).
+    uint64_t StateHash();
     void SetSpeed(int multiplier);                   // tests: run the 20 Hz clock this many times faster
     // Saves: machine contents per body index (the plots themselves are saved with the body).
     void Save(FILE* f, uint64_t bodyId);
@@ -232,6 +269,14 @@ namespace Factory {
     bool Remote();
     void SetRemoteView(const MachineKey& key, const MachineView& view);
     void SetRemoteWorking(uint64_t bodyId, uint32_t plotId, const std::vector<int>& parts); // that plot's working machines
+    // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
+    // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
+    // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)
+    // and the checksum after the last; false when the client needs a snapshot (a new layout, or it fell out of the ring).
+    void WatchBelts(const std::vector<std::pair<uint64_t, uint32_t>>& plots);
+    bool BeltSnapshot(uint64_t bodyId, uint32_t plotId, BeltSyncSnapshot& out);
+    bool BeltSteps(uint64_t bodyId, uint32_t plotId, uint32_t epoch, int64_t after, size_t max, std::vector<BeltSyncStep>& out, int64_t& first, uint32_t& sum);
+    std::string ItemName(int id); // the factory's item ids (belt items) by name
 
     // ---- (#1254) Fluid in machine slots: alchemy's essences ----
     // Items whose names start with a registered prefix ("essence_") are fluid held in a machine's slots, not things: no
@@ -253,7 +298,10 @@ namespace Factory {
 // from alchemy.txt): called once when the factory first loads its tables, after machine_recipes.txt. Set it before then.
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
-inline std::function<void(uint32_t to, const std::string& item, double amount, float heat)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too)
+inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+// (#1728) A machine finished a recipe (called from Factory::Sync on the main thread, once per finished output stack, in plot order;
+// never for the far summary sim's production): quests count it for the plot's owner without anyone taking the item.
+inline std::function<void(uint64_t bodyId, uint32_t plotId, const std::string& item, int count)> gFactoryMade;
 // Client (#332): the machine the screen or look-at panel views changed (Factory::View with SetRemote): ask the server for it.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part)> gFactoryRemoteWatch;
 

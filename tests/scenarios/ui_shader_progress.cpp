@@ -44,13 +44,13 @@ SCENARIO("ui/shader-progress") {
         const ShaderProgressView v = ShaderProgress_Last();
         c.waitingFor(TextFormat("the compiles (%d of %d left) and the fade (alpha %.2f)", pending, started, v.alpha));
         if (pending > 0 || v.visible) {
-            if (pending == 0 && gAllDoneAt < 0.0) gAllDoneAt = c.wall;
+            if (pending == 0 && gAllDoneAt < 0.0) gAllDoneAt = c.wall; // wall-clock: the progress hold and fade are wall time
             return false;
         }
         c.note(TextFormat("%d compute shaders compiled in the background", started));
         c.eq("the bar was drawn at full strength", ShaderProgress_PeakAlpha(), 1.0, 0.001);
         c.eq("the last view counted them all", ShaderProgress_Last().done, started);
-        if (gAllDoneAt >= 0.0) c.lt("gone within the hold and the fade after the last compile (s)", c.wall - gAllDoneAt, kShaderProgressHold + kShaderProgressFade + 1.0);
+        if (gAllDoneAt >= 0.0) c.lt("gone within the hold and the fade after the last compile (s)", c.wall - gAllDoneAt, kShaderProgressHold + kShaderProgressFade + 1.0); // wall-clock: the progress hold and fade are wall time
         return true;
     });
 }

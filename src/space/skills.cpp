@@ -209,9 +209,9 @@ perk quick_pick mining 1 1 3 "Quick Pick" "Rock strokes 10% faster"
 effect quick_pick rock_speed 0.10
 perk light_hands mining 1 1 2 "Light Hands" "Picks wear 10% slower"
 effect light_hands pick_wear -0.10
-perk gem_eye mining 2 2 2 "Gem Eye" "Gems 25% more often"
+perk gem_eye mining 2 2 2 "Gem Eye" "Gem formations in the ore scan"
 needs gem_eye quick_pick
-effect gem_eye gem_chance 0.25
+effect gem_eye gem_sense 1
 )";
 struct SkillsTest : ::testing::Test { void SetUp() override { ASSERT_TRUE(Skills_LoadText(kTestSkills)); } };
 double XpToReach(int n) { double t = 0.0; for (int k = 1; k <= n; ++k) t += Skills_XpForLevel(k); return t; }
@@ -328,7 +328,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     // The stats the game reads (terraintool, skillplay, buildtool, farming, suit, survival): a typo in skills.txt would
     // be a perk that does nothing.
-    static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_chance", "pick_wear",
+    static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
         "break_speed", "walk_speed", "fall_safe", "hunger", "cold" };
     std::set<std::string> withTree;

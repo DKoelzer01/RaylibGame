@@ -76,6 +76,7 @@ struct NetClient {
     std::string teamStoreText;                  // ...and its text
     int mapPinsSent = 0;                        // (#1886) map pins added or removed for the team (NetClient_SendMapPin)
     int machineViews = 0, machineStates = 0;    // (#332) machine views and working lists heard
+    BeltClient belts;                           // (#1735) the near plots' belts, replayed from the server's (beltsync.h)
     MsgMachineView lastMachineView;             // (#2181) the last one, as sent (tests: a cache's lock charge from the host)
     int plantLists = 0, plantsRemoved = 0, farmLists = 0; // (#335) plant removals and farm field lists heard
     int claimLists = 0;                          // (#343) claims lists heard
@@ -94,7 +95,7 @@ struct NetClient {
     int action = 0; float actionPhase = 0.0f;    // our hands now (the game sets them; sent with every input packet)
     // Terrain edits (#329)
     class Inventory* inventory = nullptr;        // follows the server's copy (InventoryDelta); the game's: the local one
-    std::vector<std::pair<std::string, double>> pendingInventory; // (#803) deltas heard before `inventory` was attached, applied then
+    std::vector<MsgInventoryDelta> pendingInventory; // (#803) deltas heard before `inventory` was attached, applied then
     uint32_t editSeq = 0;                        // our requests so far
     int editsSeen = 0, editsOwn = 0, editsRefused = 0, inventoryDeltas = 0;
     int placesSeen = 0;                          // edits that placed ground (the soft brush)
@@ -126,7 +127,16 @@ struct NetClient {
     int syncEntriesWanted = 0, syncEntriesDone = 0, syncHashBad = 0, syncInstalled = 0, syncCleared = 0, syncQueued = 0;
     uint64_t syncBytes = 0, syncBytesWanted = 0;
     double syncStartedAt = 0.0, syncDoneAt = -1.0;
+    // The erosion bake from the server (#998): NetClient_FetchBake asks; its pieces stream into a temp file, renamed to
+    // bakePath once whole (and its header's hash checked). Failed: the server could not send it, or the link ended.
+    enum class Bake { None, Fetching, Done, Failed };
+    Bake bake = Bake::None;
+    std::string bakePath, bakeTmp;
+    FILE* bakeFile = nullptr;
+    uint64_t bakeGot = 0, bakeTotal = 0;
 };
+// (#998) Ask the server for its erosion bake (the Welcome's bakeHash), into `path`; false if it has none to send.
+bool NetClient_FetchBake(NetClient& c, const std::string& path);
 
 // One sim step of the joined client's own player: send the input, predict with it (in its own frame), and reconcile
 // with the newest authoritative state first. `self` is the predicted player (the local player in a game).
@@ -146,6 +156,14 @@ uint32_t NetClient_RequestEdit(NetClient& c, NetEditKind kind, const class Plane
 // anchored at `anchor`, body-local), or to break `plot`'s part partIndex. Returns its seq (0: not sent). The change comes
 // back as PlotEdits with it, or a PartRefused.
 uint32_t NetClient_RequestPart(NetClient& c, const class Planetoid& body, const class Plot* plot, Vector3 anchor, const struct Part& part, bool remove, int partIndex);
+// (#1429 PR 3) Ask the server to form (the wrench) or unform a multiblock controller. Returns its seq (0: not sent). The verdict
+// comes back as a PlotEdit (op Form) to everyone, or a chat line with the problem.
+uint32_t NetClient_RequestForm(NetClient& c, const class Planetoid& body, const class Plot& plot, int partIndex, bool formed);
+// (#2054) Ask the server to lay a belt run (removeId 0) or take up belt removeId. Returns its seq (0: not sent). It comes
+// back as a PlotEdit (BeltAdd / BeltRemove) to everyone, or a PartRefused (and a chat line when the run doesn't fit).
+uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct ConduitRun& run, int removeId);
+// A BeltAdd or BeltRemove PlotEdit applied to a plot as a client applies it (the server's belt id kept). False: nothing changed.
+bool NetClient_ApplyBeltEdit(class Plot& plot, const MsgPlotEdit& e);
 // Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server
 // sends the first, a client installs with the second.
 std::vector<uint8_t> Plots_Blob(const class PlotSet& plots);
@@ -175,16 +193,20 @@ void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name);
 // (#1886) a research queue change (op: ResearchQueueOp 1 add, 2 remove, 3 up); the host's next team store shows the result
 bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& node);
-void NetClient_HitAnimal(NetClient& c, uint64_t netId);         // (#334) a swing at an animal: the server checks and applies it
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)
 void NetClient_UseItem(NetClient& c, const std::string& item);       // (#337) eat or use an item: the server applies it to its copy
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]); // (#800) make that bed my spawn
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
-void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi);        // (#865) a pile at the feet, made by the server
+void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data = {}); // (#865) a pile at the feet, made by the server; data (#1446): that one item
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count);         // (#866) creative items ("" clears the inventory)
-void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which); // (#332)
+void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem); // (#1219)
+void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which, const std::string& data = {}); // (#332; #1446 data)
 void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_t plant, Vector3 ground, const std::string& seed); // (#335) 1 fell, 2 sow, 3 harvest (#1085: at the body-local ground)
 const char* NetClient_StateName(NetClient::State s);
+class Inventory;
+// (#1446) An InventoryDelta applied to an inventory: plain items by amount, an item with data one at a time (by its record).
+void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d);
 
 #endif

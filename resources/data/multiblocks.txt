@@ -1,0 +1,104 @@
+# Multiblock structures (#1429) definitions. The parts exist now (placeable: Part::material = the index in the casing /
+# hatch / controller lists below, in file order). A wrench on the controller forms a structure; formed, it runs in the
+# factory as one machine (#1429 PR 4).
+#
+# casing <part id> tier <n> [volts <V>]           a casing part; a cell asking for a casing accepts any casing of >= tier
+# hatch <part id> kind <kind> tier <n> [volts <V>]  a hatch part; kinds: item_in item_out fluid_in fluid_out energy rotation
+#   volts: a voltage tier (machine_tiers.txt, "LV"). A formed structure runs at the lowest volts of its casings and energy
+#   hatches (none: its machine's own tier, as one block of it); an energy hatch draws from its cables at its volts.
+#
+# multiblock <id> | <Display name> | tier <n>     ... end
+#   legend <key> controller:<id> | casing:<id> | part:<id> | hatch:<kinds> [casing:<id>] | air | any
+#       (one non-space key; '/', '*', '#' are not allowed. hatch: any hatch of those kinds, or the fallback casing)
+#   hatches <kind> <min>..<max>                   hatch count limits in the formed structure
+#   machine <machines.txt machine>                formed, it runs that machine's recipes (none: e.g. a tank)
+#   parallel <n>                                  up to n recipes at once: each claims its inputs from the pooled input
+#                                                 hatches and reserves its outputs' room when it starts; shared hatches
+#                                                 serve their structures in turn
+#   stretch <min>..<max>                          the layer marked * repeats min..max times (vertically)
+#   layer <row> / <row> / ...  [*]                layers bottom to top; rows north to south; columns west to east;
+#                                                 the controller faces south (+z)
+
+casing bronze_casing tier 3
+casing steel_casing tier 4 volts LV
+hatch fluid_in_hatch kind fluid_in tier 3
+hatch fluid_out_hatch kind fluid_out tier 3
+hatch item_in_hatch kind item_in tier 3
+hatch item_out_hatch kind item_out tier 3
+hatch lv_energy_hatch kind energy tier 4 volts LV
+
+multiblock large_tank | Large tank | tier 3
+  legend C controller:large_tank_controller
+  legend c casing:bronze_casing
+  legend h hatch:fluid_in,fluid_out casing:bronze_casing
+  legend g part:glass
+  legend . air
+  legend - any
+  hatches fluid_in 1..2
+  hatches fluid_out 1..2
+  stretch 1..6
+  layer ccc / chc / cCc
+  layer ggg / g.g / ggg  *
+  layer ccc / chc / ccc
+end
+
+# (#1429 PR 7) The first structure that runs recipes: four coke ovens' work in one 3x3x3 block of bronze casings (GUESS:
+# parallel 4, the shape and the controller's recipe; the user confirms). Coal in by an item input hatch, coke out of an
+# item output hatch; no fuel, as a coke oven.
+multiblock coke_oven_battery | Coke oven battery | tier 3
+  legend C controller:coke_oven_battery_controller
+  legend c casing:bronze_casing
+  legend h hatch:item_in,item_out casing:bronze_casing
+  legend . air
+  machine coke_oven
+  parallel 4
+  hatches item_in 1..2
+  hatches item_out 1..2
+  layer ccc / ccc / hCh
+  layer ccc / c.c / ccc
+  layer ccc / ccc / ccc
+end
+
+# (#1429 PR 8) The first electric structure: four macerators' work in a steel crusher (parallel 4, the shape and the
+# controller's recipe: the user confirmed them, 2026-11-28). Shaped as a crusher, not a cube: ore goes in at the hopper on top, falls through
+# the hollow crushing chamber, and comes out at the back of the base; the power comes in at the side through an LV energy
+# hatch (32 EU a tick: four iron jobs at 8 EU a tick, one generator's worth). LV: its steel casings and energy hatch.
+multiblock large_macerator | Large macerator | tier 4
+  legend C controller:large_macerator_controller
+  legend c casing:steel_casing
+  legend i hatch:item_in casing:steel_casing
+  legend o hatch:item_out casing:steel_casing
+  legend e hatch:energy casing:steel_casing
+  legend . air
+  legend - any
+  machine macerator
+  parallel 4
+  hatches item_in 1..1
+  hatches item_out 1..1
+  hatches energy 1..1
+  layer coc / ccc / cCc
+  layer ccc / e.c / ccc
+  layer ccc / c.c / ccc
+  layer -c- / cic / -c-
+end
+
+# (#1429 PR 9, #2260) Four boilers in one block of bronze casings (GUESS: four boilers, the shape and the controller's
+# recipe; it heats up over twice a boiler's time; the user tunes them). Fuel in by the item input hatch at the back of the
+# firebox, water in by a fluid input hatch (pipes or buckets), steam out of the fluid output hatches on its roof (the steam drum) to
+# the steam engines set on top of them.
+multiblock large_boiler | Large boiler | tier 3
+  legend C controller:large_boiler_controller
+  legend c casing:bronze_casing
+  legend i hatch:item_in casing:bronze_casing
+  legend w hatch:fluid_in casing:bronze_casing
+  legend s hatch:fluid_out casing:bronze_casing
+  legend . air
+  machine boiler
+  parallel 4
+  hatches item_in 1..1
+  hatches fluid_in 1..1
+  hatches fluid_out 1..3
+  layer cic / ccc / cCc
+  layer cwc / c.c / ccc
+  layer csc / sss / csc
+end

@@ -1,6 +1,7 @@
 #include "helpmanual.h"
 #include "structures.h"
 #include "inventory.h"
+#include "machinetiers.h"
 #include "factory.h"
 #include "plots.h"
 #include "itemicons.h"
@@ -120,11 +121,18 @@ namespace {
         for (const auto& r : mr) {
             bool makes = false;
             for (const auto& o : r.out) makes |= o.first == id;
+            for (const auto& o : r.chance) makes |= o.first == id;
             if (!makes) continue;
             if (!any) { Heading("Made in machines"); any = true; }
             Link(MachineItem(r.machine), 0, uid++);
             ImGui::SameLine(); ImGui::TextDisabled("(%.1f s%s)", r.ticks / 20.0f, r.eu > 0 ? TextFormat(", %d EU/t", r.eu) : "");
-            ImGui::Indent(); RecipeLine(r.in, r.out, uid); ImGui::Unindent(); // on its own line: machine recipes ran off the page
+            ImGui::Indent(); RecipeLine(r.in, r.out, uid); // on its own line: machine recipes ran off the page
+            if (!r.chance.empty()) { // (#1734) outputs by chance: "and sometimes Iron ore (8%), ..."
+                std::string s = "and sometimes";
+                for (size_t k = 0; k < r.chance.size(); ++k) { const ItemDef* d = itemDB.find(r.chance[k].first); s += TextFormat("%s %s (%g%%)", k ? "," : "", d ? d->name.c_str() : r.chance[k].first.c_str(), (double)r.chance[k].second); }
+                ImGui::TextDisabled("%s", s.c_str());
+            }
+            ImGui::Unindent();
         }
         any = false;
         for (const Recipe& r : itemDB.recipes()) {
@@ -151,13 +159,31 @@ namespace {
             if (!any) { Heading("Fuel for"); any = true; }
             Link(MachineItem((PartType)t), 0, uid++);
         }
-        const PartType m = MachineOfItem(id);
+        PartType m = MachineOfItem(id);
+        int step = 0;
+        { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { m = vt; step = vs; } } // (#1427 L7d) a tiered variant
         if (m != PartType::Count) { // a machine: what it makes and burns
+            const int myTier = MachineTiers_Tiered(m) ? MachineTiers_PartTier(m, step, 0) : -1;
+            if (myTier >= 0) { // (#1427 L7d) its tiers, each its own item
+                Heading("Tiers");
+                ImGui::TextWrapped("%s (%d V). Runs its tier's recipes and every one below; those under its tier are overclocked "
+                                   "(x%d speed for x%d EU a tick per tier).", MachineTiers_Name(myTier), MachineTiers_Volts(myTier),
+                                   MachineTiers_Overclock().speed, MachineTiers_Overclock().eu);
+                for (int s = 0; s <= MachineTiers_MaxStep(m); ++s) { if (s) ImGui::SameLine(); Link(MachineTiers_VariantItem(m, s), 0, uid++); }
+            }
+            if (const PartType next = MachineTiers_Successor(m); next != PartType::Count) { // (#1427 L7e) its job from LV on
+                Heading("From LV on");
+                ImGui::TextWrapped("An electric machine does this job, with tiers:");
+                Link(MachineItem(next), 0, uid++);
+            }
             any = false;
             for (const auto& r : mr) {
                 if (r.machine != m) continue;
                 if (!any) { Heading("Recipes in this machine"); any = true; }
-                ImGui::TextDisabled("(%.1f s%s)", r.ticks / 20.0f, r.eu > 0 ? TextFormat(", %d EU/t", r.eu) : "");
+                const int steps = myTier >= 0 && r.tier >= 0 ? MachineTiers_Steps(myTier, r.tier) : 0;
+                if (steps < 0) ImGui::TextDisabled("(%s: a %s machine or better)", MachineTiers_Name(r.tier), MachineTiers_Name(r.tier));
+                else ImGui::TextDisabled("(%.1f s%s%s)", MachineTiers_Ticks(r.ticks, steps) / 20.0f, r.eu > 0 ? TextFormat(", %d EU/t", MachineTiers_Eu(r.eu, steps)) : "",
+                                         steps > 0 ? ", overclocked" : "");
                 ImGui::SameLine();
                 RecipeLine(r.in, r.out, uid);
             }

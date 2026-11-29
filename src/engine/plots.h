@@ -19,6 +19,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "conduit.h" // ConduitRun (#1735 belts)
 #include "dvec3.h"
 #include "voxel.h" // Int3
 
@@ -63,14 +64,25 @@ enum class PartType : uint8_t {
     Ladder,                                                          // (#1105) a wooden ladder against one face of its cell: walked through, climbed (W up, S down)
     Lever,                                                           // (#1641 slice 2c) a dungeon floor lever: pulled, it opens the portcullis gates near it (appended: saves and NetPart ids go by order)
     RuinCache,                                                       // (#2072) a sealed cache in a ruin: opened (hold E), never broken; material = its kind | kCacheOpened
+    SteamEngine, Dynamo, Motor,                                      // (#1271 L3) a boiler's steam into rotation; rotation into 32 V EU and back
+    SteamLab,                                                        // (#1271 L6) the first lab: steam packs into tier 3 research, driven by a shaft
+    Bloomery, Bellows, Anvil,                                        // (#211, #1271 L2) iron blooms from ore and charcoal; air for a bloomery or blast furnace (a shaft); the smith's anvil
+    SteamAssembler,                                                  // (#1271 L6b-2) makes steam packs on a shaft (the branch node "steam assembler")
+    LvAssembler,                                                     // (#1271 L6c) the electric assembler: circuits and research packs (a disassembly mode comes with #1427)
+    Compressor, Cutter,                                              // (#1427 L7e) LV successors of the press (plates) and the saw (planks)
+    Lathe, Wiremill,                                                 // (#1614) steam-age component machines on a shaft: rods and screws; wire and springs
+    MbController, MbCasing, MbHatch,                                 // (#1429) multiblock parts: Part::material = the index in the multiblock catalog's controllers / casings / hatches
+    TripHammer, Mixer, RotarySieve, RotaryPump,                      // (#1734) rotation-age machines on a shaft: bloom work; alloy dust; sifting; water from under it
+    BoreholeRig, LvBoreholeRig,                                      // (#2071) drills on a deposit's finite pool (deposits.txt): on a shaft (32 m reach); on LV (64 m)
     Count
 };
+inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron); }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::LvBoreholeRig); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return t >= PartType::Shaft && t <= PartType::Windmill; }
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
 inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
@@ -148,7 +160,13 @@ public:
     struct CellRef { int part; CellShape shape; };
     std::unordered_map<Int3, CellRef> cells; // occupied cell -> part index and its shape there
     std::vector<Int3> changedCells;     // (#830) cells parts were placed in or removed from, since the grass last looked
+    std::vector<int> formed;            // (#1429 PR 3) part indices of the multiblock controllers whose structure is formed (sorted, unique; saved). Members are derived by validation: a part may belong to several structures
     uint32_t refundTo = 0;              // (#854) a server: the player whose removal is next to reach the factory (its machines' contents go to them)
+    // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
+    // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
+    std::vector<ConduitRun> belts;
+    int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
+    bool removeBelt(int id);
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
@@ -173,6 +191,8 @@ public:
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
     bool remove(int partIndex);
+    // (#1272) The part turned into another type with the same footprint (old saves: a removed machine becomes a chest); same index.
+    bool retype(int partIndex, PartType t);
     int partAt(Int3 cell) const;
     int partCount() const { return livePartCount; }
 

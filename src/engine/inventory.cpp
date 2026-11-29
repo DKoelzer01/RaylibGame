@@ -1,4 +1,6 @@
 #include "inventory.h"
+#include "composed.h"
+#include "forms.h"
 #include "utils/logger.h"
 #include "world.h"
 #include "voxel.h"
@@ -8,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 ItemDB itemDB;
@@ -168,6 +171,20 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         if (valid) recipeList.push_back(r);
         else LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str());
     }
+    // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
+    // where recipes.txt has no recipe for that output
+    {
+        std::set<std::string> made;
+        for (const Recipe& r : recipeList) made.insert(r.output);
+        for (const FormRecipe& f : Forms_All()) {
+            if (!f.machine.empty() || made.count(f.output) || !find(f.output)) continue;
+            Recipe r;
+            r.output = f.output; r.outputCount = f.outCount; r.inputs = f.inputs; r.formShape = true;
+            bool valid = true;
+            for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
+            if (valid) { recipeList.push_back(r); made.insert(r.output); }
+        }
+    }
     // Placeable parts (machines, conveyors, cables, rocket parts) are blocks: stacks of 256. Not the parts only the world
     // places (#812): a meteorite and dungeon traps name the material they break into (nickel-iron ore, stone), which must
     // stay a resource (stone as a block stacked to 256 and lost nothing on death).
@@ -213,6 +230,8 @@ const char* ItemForMaterial(VoxelMaterial m, bool soil) {
         case VoxelMaterial::Sandstone: return "sandstone";
         case VoxelMaterial::Limestone: return "limestone";
         case VoxelMaterial::Marble: return "marble";
+        case VoxelMaterial::Ash: return "gravel";  // (#1591) volcanic ash and scoria (GUESS: its own item, and sulfur, later)
+        case VoxelMaterial::Lava: return "basalt"; // (#1591) the cooled crust over a crater's lava
         default: return "stone";
     }
 }
@@ -248,7 +267,7 @@ int64_t Inventory::room(const std::string& id) const {
     for (int i = 0; i < kSlots; ++i) { // the grid and the hotbar: nothing is put into the off hand but by hand (#165)
         const InvSlot& s = slots[i];
         if (s.empty()) r += cap;
-        else if (s.id == id) r += std::max<int64_t>(0, cap - s.centi);
+        else if (s.id == id && !s.hasData()) r += std::max<int64_t>(0, cap - s.centi); // (#1446) never on top of an item with data
     }
     return r;
 }
@@ -303,7 +322,7 @@ void Inventory::cool(float dt) {
     for (InvSlot& s : slots) if (s.heat > 0.0f) s.heat = std::max(0.0f, s.heat - dt / kCoolSeconds);
 }
 
-double Inventory::addAmount(const std::string& id, double amount, float heat) {
+double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit) {
     if (amount <= 0.0 || id.empty()) return 0.0;
     if (IsWildcardItem(id)) return amount; // a recipe tag (any_planks), never an item you hold (#269)
     heat = std::clamp(heat, 0.0f, 1.0f);
@@ -313,7 +332,7 @@ double Inventory::addAmount(const std::string& id, double amount, float heat) {
     for (int i = 0; i < kSlots; ++i) { // top up stacks of it first (not the off hand's, #165)
         InvSlot& s = slots[i];
         if (left <= 0) break;
-        if (s.empty() || s.id != id) continue;
+        if (s.empty() || s.id != id || s.hasData()) continue; // (#1446) plain stacks only
         const int64_t put = std::min(left, cap - s.centi);
         if (put > 0) { s.heat = MixHeat(s.centi, s.heat, put, heat); s.centi += put; left -= put; }
     }
@@ -324,7 +343,7 @@ double Inventory::addAmount(const std::string& id, double amount, float heat) {
             InvSlot& s = slots[i];
             if (!s.empty()) continue;
             const int64_t put = std::min(left, cap);
-            s.id = id; s.centi = put; s.heat = heat; left -= put;
+            s.id = id; s.centi = put; s.heat = heat; s.data.clear(); left -= put;
         }
     };
     const bool tool = KindOf(id) == ItemKind::Tool;
@@ -333,21 +352,29 @@ double Inventory::addAmount(const std::string& id, double amount, float heat) {
     if (!tool) fill(kGrid, kSlots);
     if (left > 0) overflowed = true;
     const double added = (KindOf(id) == ItemKind::Resource ? ToCenti(amount) : (int64_t)floor(amount + 1e-6) * 100) / 100.0 - left / 100.0;
-    obtained[id] += added;
+    if (credit) obtained[id] += added;
     if (onAdded && muted <= 0 && added > 0.0) onAdded(id, added); // the pickup feed (#208)
     return left / 100.0;
+}
+
+void Inventory::noteObtained(const std::string& id, double amount, const std::string& data) {
+    if (id.empty() || IsWildcardItem(id)) return;
+    if (data.empty()) { if (amount > 0.0) obtained[id] += amount; return; }
+    obtained[id] += 1.0; // as addInstance: one, and the old tool id a composed tool also counts as
+    const std::string legacy = Composed_LegacyId(id, data);
+    if (!legacy.empty()) obtained[legacy] += 1.0;
 }
 
 bool Inventory::removeAmount(const std::string& id, double amount) {
     const int64_t want = ToCenti(amount);
     if (want <= 0) return true;
     int64_t have = 0;
-    for (const InvSlot& s : slots) if (!s.empty() && ItemMatches(id, s.id)) have += s.centi;
+    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) have += s.centi;
     if (have < want) return false;
     int64_t left = want;
     auto takeFrom = [&](int i) {
         InvSlot& s = slots[i];
-        if (left <= 0 || s.empty() || !ItemMatches(id, s.id)) return;
+        if (left <= 0 || s.empty() || s.hasData() || !ItemMatches(id, s.id)) return; // (#1446) never an item with data
         const int64_t take = std::min(left, s.centi);
         s.centi -= take; left -= take;
         if (s.centi <= 0) s = InvSlot{};
@@ -363,35 +390,124 @@ bool Inventory::removeAmount(const std::string& id, double amount) {
 
 double Inventory::amount(const std::string& id) const {
     int64_t c = 0;
-    for (const InvSlot& s : slots) if (!s.empty() && ItemMatches(id, s.id)) c += s.centi;
+    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
     return c / 100.0;
 }
 
 int Inventory::count(const std::string& id) const {
     int64_t c = 0;
-    for (const InvSlot& s : slots) if (!s.empty() && ItemMatches(id, s.id)) c += s.centi;
+    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
     return (int)(c / 100);
+}
+
+int Inventory::countInstances(const std::string& id) const {
+    int n = 0;
+    for (const InvSlot& s : slots) if (!s.empty() && s.hasData() && ItemMatches(id, s.id)) ++n;
+    return n;
+}
+
+int Inventory::addInstance(const std::string& id, const std::string& data, float heat, bool credit) {
+    if (id.empty() || IsWildcardItem(id)) return -1;
+    if (data.empty()) { const bool fit = addAmount(id, 1, heat, credit) <= 0.0; return fit ? 0 : -1; }
+    auto findFree = [&](int from, int to) { for (int i = from; i < to; ++i) if (slots[i].empty()) return i; return -1; };
+    const bool tool = KindOf(id) == ItemKind::Tool;
+    int cell = tool ? findFree(kGrid, kSlots) : -1;
+    if (cell < 0) cell = findFree(0, kGrid);
+    if (cell < 0 && !tool) cell = findFree(kGrid, kSlots);
+    if (cell < 0) { overflowed = true; return -1; }
+    InvSlot& s = slots[cell];
+    s.id = id; s.centi = 100; s.heat = std::clamp(heat, 0.0f, 1.0f); s.data = data;
+    if (journal) instanceLog.push_back({ id, +1, data, {} });
+    if (credit) obtained[id] += 1.0;
+    // (#1449 T1) a composed tool also counts as the old tool its head makes it (tasks say "get stone_pickaxe 1"); the
+    // pickup line and a team's book (onAdded) get that name: "Stone pickaxe"
+    const std::string legacy = Composed_LegacyId(id, data);
+    if (credit && !legacy.empty()) obtained[legacy] += 1.0;
+    if (onAdded && muted <= 0) onAdded(legacy.empty() ? id : legacy, 1.0);
+    return cell;
+}
+
+InvSlot Inventory::takeInstance(int cell) {
+    if (cell < 0 || cell >= kCells || slots[cell].empty()) return InvSlot{};
+    InvSlot out = slots[cell];
+    slots[cell] = InvSlot{};
+    if (journal && out.hasData()) instanceLog.push_back({ out.id, -1, out.data, {} });
+    return out;
+}
+
+bool Inventory::setInstanceData(int cell, const std::string& newData) {
+    if (cell < 0 || cell >= kCells || slots[cell].empty() || !slots[cell].hasData() || newData.empty()) return false;
+    InvSlot& s = slots[cell];
+    if (s.data == newData) return true;
+    if (journal) instanceLog.push_back({ s.id, 0, s.data, newData });
+    s.data = newData;
+    return true;
+}
+
+int Inventory::findInstance(const std::string& id, const std::string& data) const {
+    for (int i = 0; i < kCells; ++i) if (!slots[i].empty() && slots[i].id == id && slots[i].data == data) return i;
+    return -1;
 }
 
 std::unordered_map<std::string, int> Inventory::all() const {
     std::unordered_map<std::string, int64_t> c;
-    for (const InvSlot& s : slots) if (!s.empty()) c[s.id] += s.centi;
+    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData()) c[s.id] += s.centi; // (#1446) plain items
     std::unordered_map<std::string, int> out;
     for (auto& kv : c) if (kv.second >= 100) out[kv.first] = (int)(kv.second / 100);
     return out;
 }
 
+int Inventory::takeHeadParts(const std::string& id, int n) {
+    if (n <= 0) return 100;
+    std::vector<int> forged; // cells holding a forged head: best quality first, then the lowest cell
+    for (int i = 0; i < kCells; ++i)
+        if (!slots[i].empty() && slots[i].hasData() && slots[i].id == id) forged.push_back(i);
+    std::stable_sort(forged.begin(), forged.end(), [&](int a, int b) {
+        return Composed_PartQuality(slots[a].data) > Composed_PartQuality(slots[b].data);
+    });
+    const int fromForged = std::min(n, (int)forged.size());
+    if (fromForged + count(id) < n) return -1;
+    int sum = 100 * (n - fromForged); // plain heads count as 100 %
+    for (int k = 0; k < fromForged; ++k) sum += Composed_PartQuality(slots[forged[k]].data);
+    for (int k = 0; k < fromForged; ++k) takeInstance(forged[k]);
+    if (n > fromForged) removeAmount(id, n - fromForged);
+    return sum / n;
+}
+
 bool Inventory::canCraft(const Recipe& r) const {
-    for (auto& in : r.inputs) if (count(in.first) < in.second) return false;
+    const bool composed = Composed_Is(r.output);
+    for (auto& in : r.inputs) {
+        const bool head = composed && Composed_IsHeadPartOf(r.output, in.first); // (#1613) a forged head counts too
+        if ((head ? held(in.first) : count(in.first)) < in.second) return false;
+    }
     // The output must fit (after the inputs are taken out), or crafting would destroy ingredients.
     Inventory after = *this;
-    for (auto& in : r.inputs) after.removeAmount(in.first, in.second);
+    after.journal = false;
+    for (auto& in : r.inputs) {
+        if (composed && Composed_IsHeadPartOf(r.output, in.first)) after.takeHeadParts(in.first, in.second);
+        else after.removeAmount(in.first, in.second);
+    }
+    if (composed) { // (#1449) one empty cell a copy
+        int empty = 0; for (int k = 0; k < kGrid; ++k) empty += after.slots[k].empty() ? 1 : 0;
+        return empty >= std::max(1, r.outputCount);
+    }
     return after.room(r.output) >= (int64_t)r.outputCount * 100;
 }
 
 bool Inventory::craft(const Recipe& r) {
     if (!canCraft(r)) return false;
-    for (auto& in : r.inputs) removeAmount(in.first, in.second);
+    const bool composed = Composed_Is(r.output);
+    int quality = 100;
+    for (auto& in : r.inputs) {
+        if (composed && Composed_IsHeadPartOf(r.output, in.first)) quality = takeHeadParts(in.first, in.second); // (#1613)
+        else removeAmount(in.first, in.second);
+    }
+    if (composed) { // (#1449) the assembly hook: the parts consumed become the copy's record
+        std::vector<std::string> parts;
+        for (auto& in : r.inputs) parts.push_back(in.first);
+        const std::string data = Composed_FromParts(r.output, parts, std::max(quality, kComposedQualityMin));
+        if (!data.empty()) { for (int k = 0; k < std::max(1, r.outputCount); ++k) addInstance(r.output, data); return true; }
+    }
     addAmount(r.output, r.outputCount);
     return true;
 }
@@ -400,7 +516,7 @@ void Inventory::swapSlots(int a, int b) {
     if (a == b || a < 0 || b < 0 || a >= kCells || b >= kCells) return;
     InvSlot& from = slots[a];
     InvSlot& to = slots[b];
-    if (!from.empty() && !to.empty() && from.id == to.id) {
+    if (!from.empty() && !to.empty() && from.id == to.id && !from.hasData() && !to.hasData()) { // (#1446) items with data swap
         const int64_t cap = (int64_t)StackLimit(from.id) * 100;
         const int64_t put = std::min(from.centi, cap - to.centi);
         to.heat = MixHeat(to.centi, to.heat, put, from.heat); // #580
@@ -414,7 +530,13 @@ void Inventory::swapSlots(int a, int b) {
 void Inventory::sort() {
     std::unordered_map<std::string, int64_t> total;
     std::unordered_map<std::string, double> heatSum; // #580: each item keeps its average heat
-    for (int k = 0; k < kGrid; ++k) if (!slots[k].empty()) { total[slots[k].id] += slots[k].centi; heatSum[slots[k].id] += (double)slots[k].centi * slots[k].heat; } // the hotbar stays as it is
+    std::vector<InvSlot> own;                          // (#1446) items with data: each keeps its cell's contents, first in id order
+    for (int k = 0; k < kGrid; ++k) {
+        if (slots[k].empty()) continue;
+        if (slots[k].hasData()) { own.push_back(slots[k]); continue; }
+        total[slots[k].id] += slots[k].centi; heatSum[slots[k].id] += (double)slots[k].centi * slots[k].heat; // the hotbar stays as it is
+    }
+    std::stable_sort(own.begin(), own.end(), [](const InvSlot& x, const InvSlot& y) { return x.id < y.id; });
     std::vector<std::pair<std::string, int64_t>> items(total.begin(), total.end());
     std::sort(items.begin(), items.end(), [](const auto& x, const auto& y) {
         const ItemKind kx = KindOf(x.first), ky = KindOf(y.first);
@@ -425,6 +547,7 @@ void Inventory::sort() {
     });
     for (int k = 0; k < kGrid; ++k) slots[k] = InvSlot{};
     size_t i = 0;
+    for (const InvSlot& o : own) if (i < (size_t)kGrid) slots[i++] = o;
     for (auto& it : items) {
         const int64_t cap = (int64_t)StackLimit(it.first) * 100;
         for (int64_t left = it.second; left > 0 && i < (size_t)kGrid; ++i) {
@@ -592,6 +715,119 @@ TEST_F(InventoryTest, SortMergesTheGridAndKeepsAverageHeat) {
     EXPECT_EQ(inv.grid()[Inventory::kGrid].id, "dirt");
 }
 
+// (#1219) Weapons from recipes.txt: hafting a head makes one composed copy whose record names the head's material; every
+// weapon recipe names a head the class takes (so none crafts a plain, partless weapon).
+TEST_F(InventoryTest, HaftingAHeadMakesAComposedWeapon) {
+    ASSERT_TRUE(Composed_Load());
+    const Recipe* sword = nullptr;
+    for (const Recipe& r : itemDB.recipes()) {
+        if (r.output.rfind("weapon_", 0) != 0) continue;
+        std::vector<std::string> parts; for (const auto& in : r.inputs) parts.push_back(in.first);
+        const std::string d = Composed_FromParts(r.output, parts);
+        EXPECT_TRUE(Composed_Stats(r.output, d).valid) << r.output << " from " << (parts.empty() ? std::string("?") : parts[0]);
+        for (const auto& in : r.inputs) EXPECT_TRUE(itemDB.find(in.first) || IsWildcardItem(in.first)) << in.first << " is an item";
+        if (r.output == "weapon_sword" && !r.inputs.empty() && r.inputs[0].first == "bronze_blade") sword = &r;
+    }
+    ASSERT_NE(sword, nullptr) << "a bronze sword recipe";
+    Inventory inv;
+    for (const auto& in : sword->inputs) inv.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
+    ASSERT_TRUE(inv.craft(*sword));
+    EXPECT_EQ(inv.countInstances("weapon_sword"), 1);
+    EXPECT_EQ(inv.count("weapon_sword"), 0) << "no plain sword";
+    EXPECT_EQ(inv.count("bronze_blade"), 0) << "the blades went into it";
+    const int cell = inv.findInstance("weapon_sword", Composed_MakeData("bronze"));
+    EXPECT_GE(cell, 0) << "a bronze head, the default handle and binding";
+
+    // (#1613) Forged blades carry their quality into the sword (2 blades: the average): the best go first, then plain ones.
+    ASSERT_EQ(sword->inputs[0].second, 2) << "a sword takes 2 blades";
+    auto give = [&](Inventory& v) { for (const auto& in : sword->inputs) if (in.first != "bronze_blade") v.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second); };
+    Inventory forged;
+    give(forged);
+    forged.add("bronze_blade", 3);
+    forged.addInstance("bronze_blade", "q=112");
+    forged.addInstance("bronze_blade", "q=127");
+    forged.addInstance("bronze_blade", "q=90");
+    EXPECT_EQ(forged.held("bronze_blade"), 6);
+    ASSERT_TRUE(forged.craft(*sword));
+    EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 119)), 0) << "127 and 112 went first: 119";
+    EXPECT_EQ(forged.countInstances("bronze_blade"), 1);
+    EXPECT_EQ(forged.count("bronze_blade"), 3) << "the plain blades stay";
+    give(forged);
+    ASSERT_TRUE(forged.craft(*sword));
+    EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 95)), 0) << "90 and a plain 100: 95";
+    give(forged);
+    ASSERT_TRUE(forged.craft(*sword));
+    EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze")), 0) << "plain blades: 100 %";
+    give(forged);
+    EXPECT_FALSE(forged.canCraft(*sword)) << "no blades left";
+
+    // only forged blades (no plain ones): they still count
+    Inventory only;
+    give(only);
+    only.addInstance("bronze_blade", "q=80");
+    EXPECT_FALSE(only.canCraft(*sword)) << "one blade is not two";
+    only.addInstance("bronze_blade", "q=84");
+    ASSERT_TRUE(only.craft(*sword));
+    EXPECT_GE(only.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 82)), 0) << "Crude blades make a Crude sword";
+    EXPECT_EQ(only.held("bronze_blade"), 0);
+}
+
+// (#1449 T1) Tools from recipes.txt: no recipe makes an old per-material tool any more; every tool_ recipe hafts a head the
+// class takes, and the copy counts as the old tool its head makes it for tasks ("get stone_pickaxe 1", "get bronze_pickaxe 1").
+TEST_F(InventoryTest, HaftingAHeadMakesAComposedToolThatCountsAsTheOldOne) {
+    ASSERT_TRUE(Composed_Load());
+    std::map<std::string, int> heads; // class -> recipes
+    const Recipe* stonePick = nullptr;
+    for (const Recipe& r : itemDB.recipes()) {
+        std::string cls, data;
+        EXPECT_FALSE(Composed_FromLegacy(r.output, cls, data)) << r.output << ": an old tool id is never made";
+        if (r.output.rfind("tool_", 0) != 0) continue;
+        std::vector<std::string> parts; for (const auto& in : r.inputs) parts.push_back(in.first);
+        const std::string d = Composed_FromParts(r.output, parts);
+        EXPECT_TRUE(Composed_Stats(r.output, d).valid) << r.output << " from " << (parts.empty() ? std::string("?") : parts[0]);
+        for (const auto& in : r.inputs) EXPECT_TRUE(itemDB.find(in.first) || IsWildcardItem(in.first)) << in.first << " is an item";
+        ++heads[r.output];
+        if (r.output == "tool_pickaxe" && !r.inputs.empty() && r.inputs[0].first == "stone_pick_head") stonePick = &r;
+    }
+    EXPECT_EQ(heads["tool_pickaxe"], 5) << "stone, iron, steel, titanium, bronze";
+    EXPECT_EQ(heads["tool_hoe"], 4);
+    ASSERT_NE(stonePick, nullptr);
+    Inventory inv;
+    std::string added;
+    inv.onAdded = [&](const std::string& id, double) { added = id; };
+    for (const auto& in : stonePick->inputs) inv.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
+    ASSERT_TRUE(inv.craft(*stonePick));
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
+    EXPECT_GE(inv.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
+    EXPECT_DOUBLE_EQ(inv.obtainedTotal("stone_pickaxe"), 1.0) << "the tier-0 task counts it";
+    EXPECT_DOUBLE_EQ(inv.obtainedTotal("tool_pickaxe"), 1.0);
+    EXPECT_EQ(added, "stone_pickaxe") << "the pickup line and a team's book get the old name";
+    EXPECT_EQ(Composed_LegacyId("tool_axe", Composed_MakeData("bronze")), "bronze_axe");
+    EXPECT_EQ(Composed_LegacyId("tool_hoe", Composed_MakeData("bronze")), "") << "there was no bronze hoe";
+    EXPECT_EQ(Composed_LegacyId("tool_pickaxe", Composed_MakeData("flint")), "");
+    EXPECT_EQ(Composed_LegacyId("weapon_sword", Composed_MakeData("steel")), "");
+}
+
+TEST_F(InventoryTest, NoteObtainedCreditsLikeAddAmountAndACreditedStackDoesNotDoubleOnReturn) { // (#1728)
+    Inventory a, b;
+    a.addAmount("stone", 3.0);
+    b.noteObtained("stone", 3.0);
+    EXPECT_DOUBLE_EQ(b.obtainedTotal("stone"), a.obtainedTotal("stone")) << "noteObtained credits as addAmount does";
+    EXPECT_EQ(b.count("stone"), 0) << "and puts nothing in a cell";
+    bool fed = false;
+    b.onAdded = [&](const std::string&, double) { fed = true; };
+    b.noteObtained("stone", 2.0);
+    EXPECT_FALSE(fed) << "not a pickup";
+    EXPECT_DOUBLE_EQ(b.obtainedTotal("stone"), 5.0);
+    b.noteObtained("stone", 0.0); b.noteObtained("", 4.0);
+    EXPECT_DOUBLE_EQ(b.obtainedTotal("stone"), 5.0) << "nothing for a zero amount or no item";
+    b.addAmount("stone", 5.0, 0.0f, false); // the credited cursor stack coming back in
+    EXPECT_DOUBLE_EQ(b.obtainedTotal("stone"), 5.0) << "credit=false: not counted twice";
+    EXPECT_EQ(b.count("stone"), 5);
+    b.addAmount("stone", 1.0);
+    EXPECT_DOUBLE_EQ(b.obtainedTotal("stone"), 6.0) << "the default still credits";
+}
+
 TEST_F(InventoryTest, CraftNeedsRoomForTheOutput) {
     const Recipe* planks = nullptr;
     for (const Recipe& r : itemDB.recipes()) if (r.output == "oak_planks" && r.inputs.size() == 1 && ItemMatches(r.inputs[0].first, "oak_log")) planks = &r;
@@ -664,5 +900,78 @@ TEST(ItemDBExtra, MagicItemsAddWithoutReplacing) {
     EXPECT_EQ(db.items().size(), withMagic) << "known ids are kept, not added twice";
     EXPECT_EQ(db.find("stone")->name, stoneName);
     EXPECT_FALSE(db.loadExtra("resources/data/no_such_file.txt"));
+}
+
+// (#1446) Items with their own data: one per cell, never merged, never taken to pay for anything.
+TEST_F(InventoryTest, ItemsWithDataStaySeparateAndAreNeverSpent) {
+    Inventory inv;
+    const int a = inv.addInstance("stone_pickaxe", "h=flint;w=3");
+    const int b = inv.addInstance("stone_pickaxe", "h=granite;w=0");
+    ASSERT_GE(a, 0); ASSERT_GE(b, 0);
+    EXPECT_NE(a, b) << "each in its own cell";
+    EXPECT_EQ(inv.grid()[a].data, "h=flint;w=3");
+    EXPECT_EQ(inv.grid()[a].centi, 100) << "exactly one unit";
+    EXPECT_EQ(inv.countInstances("stone_pickaxe"), 2);
+    // A plain one stacks on neither (pickaxes stack 1 anyway: use a resource for the merge rules).
+    EXPECT_EQ(inv.count("stone_pickaxe"), 0) << "plain counts ignore items with data";
+    EXPECT_FALSE(inv.remove("stone_pickaxe", 1)) << "a recipe can't take one";
+    EXPECT_EQ(inv.countInstances("stone_pickaxe"), 2);
+
+    // Resources: a stack with data keeps its unit, plain stone fills other cells.
+    const int s = inv.addInstance("stone", "mark=1");
+    inv.add("stone", 5);
+    EXPECT_EQ(inv.grid()[s].centi, 100) << "nothing was added on top of it";
+    EXPECT_EQ(inv.count("stone"), 5);
+    ASSERT_TRUE(inv.remove("stone", 5));
+    EXPECT_EQ(inv.grid()[s].data, "mark=1") << "paying 5 stone left it alone";
+    // Two cells of the same id with data swap instead of merging.
+    const int s2 = inv.addInstance("stone", "mark=2");
+    inv.swapSlots(s, s2);
+    EXPECT_EQ(inv.grid()[s].data, "mark=2");
+    EXPECT_EQ(inv.grid()[s2].data, "mark=1");
+    // Sorting keeps each one whole.
+    inv.sort();
+    EXPECT_EQ(inv.countInstances("stone"), 2);
+    // Taking one hands back its record.
+    int cell = -1;
+    for (int i = 0; i < Inventory::kCells; ++i) if (inv.grid()[i].data == "mark=2") cell = i;
+    ASSERT_GE(cell, 0);
+    const InvSlot taken = inv.takeInstance(cell);
+    EXPECT_EQ(taken.data, "mark=2");
+    EXPECT_TRUE(inv.grid()[cell].empty());
+    EXPECT_EQ(inv.countInstances("stone"), 1);
+}
+
+// (#1446 step 2) A server's journal of items with data: what the client is told, in order.
+TEST_F(InventoryTest, InstanceJournalLogsEveryChange) {
+    Inventory inv;
+    inv.journal = true;
+    const int a = inv.addInstance("stone_pickaxe", "h=flint;w=0");
+    ASSERT_GE(a, 0);
+    EXPECT_TRUE(inv.setInstanceData(a, "h=flint;w=1"));
+    EXPECT_TRUE(inv.setInstanceData(a, "h=flint;w=1")) << "unchanged: no entry";
+    inv.add("stone", 3); // plain: never in the journal
+    const int b = inv.addInstance("stone", "mark=1");
+    inv.takeInstance(a);
+    inv.clear();
+    ASSERT_EQ(inv.instanceLog.size(), 5u);
+    EXPECT_EQ(inv.instanceLog[0].sign, +1); EXPECT_EQ(inv.instanceLog[0].data, "h=flint;w=0");
+    EXPECT_EQ(inv.instanceLog[1].sign, 0); EXPECT_EQ(inv.instanceLog[1].data, "h=flint;w=0"); EXPECT_EQ(inv.instanceLog[1].newData, "h=flint;w=1");
+    EXPECT_EQ(inv.instanceLog[2].sign, +1); EXPECT_EQ(inv.instanceLog[2].id, "stone");
+    EXPECT_EQ(inv.instanceLog[3].sign, -1); EXPECT_EQ(inv.instanceLog[3].data, "h=flint;w=1");
+    EXPECT_EQ(inv.instanceLog[4].sign, -1); EXPECT_EQ(inv.instanceLog[4].data, "mark=1") << "clear() logs what it removes";
+    (void)b;
+    Inventory quiet;
+    quiet.addInstance("stone", "x=1");
+    EXPECT_TRUE(quiet.instanceLog.empty()) << "no journal unless asked (single player, clients)";
+}
+
+TEST_F(InventoryTest, AddInstanceFailsWhenNoCellIsFree) {
+    Inventory inv;
+    for (int i = 0; i < Inventory::kSlots; ++i) ASSERT_GE(inv.addInstance("stone", "n=" + std::to_string(i)), 0);
+    inv.overflowed = false;
+    EXPECT_EQ(inv.addInstance("stone", "n=extra"), -1);
+    EXPECT_TRUE(inv.overflowed);
+    EXPECT_TRUE(inv.grid()[Inventory::kOffHand].empty()) << "never into the off hand";
 }
 #endif

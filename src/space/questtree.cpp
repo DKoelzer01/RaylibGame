@@ -144,6 +144,12 @@ void QuestTree_Update() {
 
 void QuestTree_Reset() { Load(); Done().clear(); }
 int QuestTree_NodeCount() { Load(); return (int)nodes.size(); }
+double QuestTree_GetCap(const std::string& item) { // (#1728) the most any "get" node asks of the item (wildcards match)
+    Load();
+    double cap = 0.0;
+    for (const Node& n : nodes) if (n.kind == "get" && ItemMatches(n.target, item)) cap = std::max(cap, n.n);
+    return cap;
+}
 bool QuestTree_IsDone(const std::string& id) { return Done().count(id) > 0; }
 bool QuestTree_IsOpen(const std::string& id) { const Node* n = Find(id); return n && !Done().count(id) && ReqsDone(*n); }
 
@@ -368,3 +374,36 @@ void QuestTree_DrawTab() {
         if (!keep) openTier = -1;
     } else focusedTier = -1;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2404): the shipped quests.txt is a sound graph, and the Arcane line's practice steps follow in order ----
+#include <gtest/gtest.h>
+
+TEST(QuestTree, EveryRequirementNamesAnEarlierNodeAndIdsAreUnique) {
+    ASSERT_GT(QuestTree_NodeCount(), 0) << "quests.txt loads (run from the repo root)";
+    std::set<std::string> seen;
+    for (const Node& n : nodes) {
+        EXPECT_TRUE(LineOf(n.line)) << n.id << " names the unknown line " << n.line;
+        for (const std::string& r : n.reqNodes) EXPECT_TRUE(seen.count(r)) << n.id << " requires " << r << ", not defined before it";
+        EXPECT_TRUE(seen.insert(n.id).second) << "duplicate node id " << n.id;
+    }
+}
+
+TEST(QuestTree, TheArcanePracticeStepsChainAfterTheStudySteps) {
+    ASSERT_GT(QuestTree_NodeCount(), 0);
+    const char* ids[] = { "a6", "a7", "a8", "a9", "a10", "a11" };
+    const char* tasks[] = { "arcane_table", "arcane_jar", "arcane_brew", "arcane_shrine", "arcane_cast", "arcane_ritual" };
+    const char* before[] = { "a5", "a6", "a7", "a8", "a9", "a10" };
+    for (int i = 0; i < 6; ++i) {
+        const Node* n = Find(ids[i]);
+        ASSERT_TRUE(n) << ids[i];
+        EXPECT_EQ(n->line, "arcane");
+        EXPECT_EQ(n->kind, "do");
+        EXPECT_EQ(n->target, tasks[i]);
+        EXPECT_EQ(n->n, 1.0);
+        ASSERT_EQ(n->reqNodes.size(), 1u) << ids[i];
+        EXPECT_EQ(n->reqNodes[0], before[i]);
+        EXPECT_TRUE(n->reward.empty()) << "the steps give no reward";
+    }
+}
+#endif

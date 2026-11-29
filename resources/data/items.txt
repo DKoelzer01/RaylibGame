@@ -47,7 +47,7 @@ steam_macerator | Steam macerator |  20 | 140,120, 90 | Steam: crushes ore into 
 chest           | Chest           |  20 | 150,105, 60 | Storage for 50 stacks of anything (build part).
 generator       | LV generator    |  20 | 180, 60, 45 | Burns fuel for LV power (32 V).
 electric_furnace| Electric furnace|  20 |  95, 92, 88 | LV: smelts quickly on power.
-macerator       | Macerator       |  20 |  70,110,150 | LV: crushes ore into twice the dust.
+macerator       | Macerator       |  20 |  70,110,150 | LV: crushes 2 ore into 3 crushed ore: half again as many ingots. Wash and centrifuge it at MV for twice as many.
 battery         | LV battery      |  20 | 210,180, 60 | Stores LV power.
 rocket_engine   | Rocket engine   |  10 |  70, 72, 80 | 120 kN of thrust. Place it under the rocket's tanks.
 fuel_tank       | Fuel tank       |  10 | 220,222,226 | Holds 1.5 t of rocket fuel.
@@ -56,14 +56,14 @@ guidance_computer | Guidance computer | 4 | 40,140,90 | Steers a rocket (reactio
 landing_leg     | Landing leg     |  20 | 150,150,150 | Softens touchdowns.
 rocket_fuel     | Rocket fuel     | 200 | 200, 80, 40 | 100 kg of fuel. Look at a rocket and press I to load it.
 # Milestone 8: ore processing, MV, HV
-ore_washer      | Ore washer      |  20 |  70,120,170 | LV: washes crushed ore with water into purified ore.
+ore_washer      | Ore washer      |  20 |  70,120,170 | Washes 3 crushed ore with water into 4 purified ore (the MV ore chain: twice the ingots, with a centrifuge).
 centrifuge      | Centrifuge      |  20 | 160,160,170 | LV: splits purified ore into dust and a byproduct.
 water_pump      | Water pump      |  20 |  50, 90,160 | LV: lifts water from under it (a river, a pond, the sea) into pipes; outlets pour it out. Needs power.
 hand_pump       | Hand pump       |  20 | 120, 90, 60 | Early water without power: placed over water (a river, a pond, the sea), hold RMB on it to pump 50 L/s into the pipes it touches (boilers, outlets).
 mv_generator    | MV generator    |  20 | 200, 90, 50 | Burns coal or coke for MV power (128 V).
 electrolyzer    | Electrolyzer    |  20 | 180,180, 80 | MV: splits water into hydrogen and oxygen; bauxite dust into aluminium.
 chemical_reactor | Chemical reactor | 20 | 120,160,120 | MV: coal and hydrogen into polyethylene.
-miner           | Miner           |  20 | 110, 90, 70 | MV: mines the ore deposit under it, forever.
+miner           | Miner           |  20 | 110, 90, 70 | MV: mines the ore deposit below it (reach 128 m) until the deposit runs out.
 hv_generator    | HV generator    |  20 | 210, 60, 60 | Burns coke for HV power (512 V).
 arc_furnace     | Arc furnace     |  20 |  90, 90,110 | HV: titanium from ilmenite and coke; titanium alloy.
 refinery        | Refinery        |  20 | 140,110,160 | HV: rocket fuel from coal, hydrogen and oxygen.
@@ -92,6 +92,60 @@ steel_axe        | Steel axe        | tool | 125,120,130 | Fells trees quickly.
 titanium_pickaxe | Titanium pickaxe | tool | 205,180,215 | The biggest bite.
 titanium_shovel  | Titanium shovel  | tool | 205,180,205 | The widest shovel.
 titanium_axe     | Titanium axe     | tool | 205,175,200 | Fells trees in a few swings.
+# (#1449) Composed tools: one item per class; each copy is made of its own parts (head, handle, binding), which set its
+# tier, speed, durability and damage (composed_classes.txt, part_materials.txt). Old per-material tools convert on load.
+tool_pickaxe     | Pickaxe          | tool | 160,155,150 | Its head sets what it can mine: stone and the common ores; iron or better for bauxite; steel for ilmenite.
+tool_shovel      | Shovel           | tool | 160,145,125 | Digs dirt, sand, gravel and snow; a harder head digs wider and faster.
+tool_axe         | Axe              | tool | 160,135,115 | Fells trees, and fights as an axe; a harder head fells faster.
+tool_hoe         | Hoe              | tool | 160,150,130 | Tills soil into farmland (RMB); an iron or better head tills a wider patch.
+# (#1449 T1) Tool heads: <material>_<part>; hafted (Tab) they make the class item with that head (bronze ones: below).
+stone_pick_head       | Stone pick head       | 64 | 140,135,130 | Knapped stone. Haft it (Tab) with planks and fibre into a pickaxe.
+stone_shovel_head     | Stone shovel head     | 64 | 140,135,130 | Knapped stone. Haft it (Tab) with planks and fibre into a shovel.
+stone_axe_head        | Stone axe head        | 64 | 140,135,130 | Knapped stone. Haft it (Tab) with planks and fibre into an axe.
+stone_hoe_head        | Stone hoe head        | 64 | 140,135,130 | Knapped stone. Haft it (Tab) with planks and fibre into a hoe.
+iron_pick_head        | Iron pick head        | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab) into a pickaxe that mines bauxite too.
+iron_shovel_head      | Iron shovel head      | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab) into a wider, faster shovel.
+iron_axe_head         | Iron axe head         | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab) into an axe.
+iron_hoe_head         | Iron hoe head         | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab) into a hoe that tills a wide patch.
+steel_pick_head       | Steel pick head       | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab) into a pickaxe that mines ilmenite too.
+steel_shovel_head     | Steel shovel head     | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab) into a shovel.
+steel_axe_head        | Steel axe head        | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab) into an axe.
+steel_hoe_head        | Steel hoe head        | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab) into a hoe.
+titanium_pick_head    | Titanium pick head    | 64 | 205,180,215 | Haft it (Tab) on a steel rod: the biggest bite.
+titanium_shovel_head  | Titanium shovel head  | 64 | 205,180,215 | Haft it (Tab) on a steel rod: the widest shovel.
+titanium_axe_head     | Titanium axe head     | 64 | 205,180,215 | Haft it (Tab) on a steel rod.
+titanium_hoe_head     | Titanium hoe head     | 64 | 205,180,215 | Haft it (Tab) on a steel rod.
+# (#1219) Composed weapons: one item per class; the head's material sets the damage (3 + 3 x hardness), durability and
+# sockets (part_materials.txt). Made at the grid from a head part and planks (Composed_FromParts reads the head).
+weapon_knife      | Knife      | tool | 170,165,160 | Quick light cuts (slash); the shortest reach.
+weapon_sword      | Sword      | tool | 175,170,170 | A balanced blade (slash): steady damage and reach.
+weapon_greatsword | Greatsword | tool | 165,160,165 | Two hands: slow, wide and heavy; its wind-ups shrug off blows.
+weapon_spear      | Spear      | tool | 170,150,120 | Thrusts (pierce) at the longest reach, in a narrow line.
+weapon_mace       | Mace       | tool | 150,145,140 | Crushes (blunt): breaks guards and poise.
+# (#1219) Weapon heads, <material>_<part> (composed.h): stone ones knapped by hand, bronze cast in a mould and finished at an
+# anvil, iron and steel forged at an anvil.
+stone_blade           | Stone blade           | 64 | 140,135,130 | Knapped stone. Haft it (Tab) with planks: one makes a knife, two a sword, three a greatsword.
+stone_spearhead       | Stone spearhead       | 64 | 140,135,130 | Knapped stone. Haft it (Tab) on planks into a spear.
+stone_mace_head       | Stone mace head       | 64 | 140,135,130 | A shaped stone. Haft it (Tab) into a mace.
+rough_bronze_blade    | Rough bronze blade    | 64 | 190,140, 70 | Fresh from the mould: finish it at an anvil.
+rough_bronze_spearhead | Rough bronze spearhead | 64 | 190,140, 70 | Fresh from the mould: finish it at an anvil.
+rough_bronze_mace_head | Rough bronze mace head | 64 | 190,140, 70 | Fresh from the mould: finish it at an anvil.
+bronze_blade          | Bronze blade          | 64 | 205,150, 75 | Haft it (Tab) with planks: one makes a knife, two a sword, three a greatsword.
+bronze_spearhead      | Bronze spearhead      | 64 | 205,150, 75 | Haft it (Tab) on planks into a spear.
+bronze_mace_head      | Bronze mace head      | 64 | 205,150, 75 | Haft it (Tab) into a mace.
+iron_blade            | Iron blade            | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+iron_spearhead        | Iron spearhead        | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+iron_mace_head        | Iron mace head        | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab) into a mace.
+steel_blade           | Steel blade           | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+steel_spearhead       | Steel spearhead       | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+steel_mace_head       | Steel mace head       | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab) into a mace.
+# (#1613) The smith's hammer and its heads: stone shaped by hand, bronze cast and finished at an anvil, iron and steel forged.
+tool_hammer           | Hammer                | tool | 150,140,130 | Forging at an anvil needs one in hand: its head works metal of its tier and below. Every stroke wears it.
+stone_hammer_head     | Stone hammer head     | 64 | 140,135,130 | A shaped stone. Haft it (Tab) into a hammer that works copper and bronze.
+rough_bronze_hammer_head | Rough bronze hammer head | 64 | 190,140, 70 | Fresh from the mould: finish it at an anvil.
+bronze_hammer_head    | Bronze hammer head    | 64 | 205,150, 75 | Haft it (Tab) into a hammer that works iron.
+iron_hammer_head      | Iron hammer head      | 64 | 175,170,175 | Forged at an anvil. Haft it (Tab) into a hammer.
+steel_hammer_head     | Steel hammer head     | 64 | 125,128,140 | Forged at an anvil. Haft it (Tab) into a hammer that works steel.
 # Navigation: carrying a Map shows the minimap and opens the full map (M).
 map              | Map              | tool | 210,190,140 | Shows the ground you have explored: a minimap on the HUD, the full map with M (waypoints).
 # Farming and food (plan 2, milestone 11): seeds from bushes, crops on farmland, cooked in a campfire.
@@ -185,11 +239,14 @@ sandstone_brick    | Sandstone brick   |   999 | 212,182,132 | Dressed sandstone
 limestone_brick    | Limestone brick   |   999 | 206,202,186 | Dressed limestone (2 limestone). Build any shape with it.
 marble_brick       | Marble brick      |   999 | 236,234,230 | Dressed marble (2 marble). Build any shape with it.
 # Decoration (plan 3, M22): gems from rock, dyes from plants and minerals, and what they make.
-quartz             | Quartz             |   999 | 240,236,244 | A clear crystal, now and then in any rock. Glass and lamps; polish into quartz blocks.
-amethyst           | Amethyst           |   999 | 150,100,200 | A violet gem in granite. Polish into amethyst blocks; a purple dye.
-ruby               | Ruby               |   999 | 196,40,70   | A red gem in marble. Polish into ruby blocks.
-sapphire           | Sapphire           |   999 | 50,80,196   | A blue gem in basalt. Polish into sapphire blocks.
-emerald            | Emerald            |   999 | 40,176,110  | A green gem in limestone. Polish into emerald blocks.
+quartz             | Quartz             |   999 | 240,236,244 | A clear crystal from pegmatite dikes and crystal-lined vugs. Glass and lamps; polish into quartz blocks.
+amethyst           | Amethyst           |   999 | 150,100,200 | A violet gem lining vugs in limestone, sandstone and basalt. Polish into amethyst blocks; a purple dye.
+ruby               | Ruby               |   999 | 196,40,70   | A red gem in corundum lenses in marble. Polish into ruby blocks.
+sapphire           | Sapphire           |   999 | 50,80,196   | A blue gem in marble lenses and deep basalt. Polish into sapphire blocks.
+emerald            | Emerald            |   999 | 40,176,110  | A green gem in granite pegmatite dikes. Polish into emerald blocks.
+peridot            | Peridot            |   999 | 140,190,40  | An olive-green gem from the mantle: volcanic basalt and kimberlite pipes. Polish into peridot blocks.
+obsidian           | Obsidian           |   999 | 30,26,36    | Black volcanic glass in basalt flows, most of it near volcanoes. Polish into obsidian blocks.
+diamond            | Diamond            |   999 | 220,236,244 | The hardest gem, from kimberlite pipes 150 m down and deeper. Polish into diamond blocks.
 white_dye          | White dye          |   999 | 240,240,236 | From limestone. Paints plaster.
 black_dye          | Black dye          |   999 | 34,34,38    | From charcoal. Paints plaster.
 red_dye            | Red dye            |   999 | 190,40,40   | From berries. Paints plaster and glass.
@@ -216,6 +273,9 @@ amethyst_block     | Amethyst block     |   999 | 150,100,200 | Polished amethys
 ruby_block         | Ruby block         |   999 | 196,40,70   | Polished ruby: build any shape with it.
 sapphire_block     | Sapphire block     |   999 | 50,80,196   | Polished sapphire: build any shape with it.
 emerald_block      | Emerald block      |   999 | 40,176,110  | Polished emerald: build any shape with it.
+peridot_block      | Peridot block      |   999 | 140,190,40  | Polished peridot: build any shape with it.
+obsidian_block     | Obsidian block     |   999 | 30,26,36    | Polished obsidian: build any shape with it.
+diamond_block      | Diamond block      |   999 | 220,236,244 | Polished diamond: build any shape with it.
 # Moon and ring (M24, tiers 9-10): materials carried home to build Terra's EV machines.
 anorthite          | Anorthite          |   999 | 222,220,212 | Pale moon rock. The arc furnace smelts it into aluminium.
 helium3            | Helium-3           |   999 | 200,232,255 | Fusion fuel: a trace in moon regolith that the centrifuge separates.
@@ -258,4 +318,76 @@ millstone        | Millstone        | 20  | 140,138,132 | Mechanical power: grin
 mechanical_saw   | Mechanical saw   | 20  | 146,108, 68 | Mechanical power: saws a log into 6 planks (4 by hand). Needs 16 RPM.
 mechanical_press | Mechanical press | 20  | 146,108, 68 | Mechanical power: presses one ingot into one plate (2 by hand). Needs 16 RPM.
 water_wheel      | Water wheel      | 20  | 150,112, 70 | Mechanical power from a river: 1.5 m across, set it with its bottom in flowing water (a river, or a stream you dug). Turns up to 16 RPM, 256 SU, with the current; nothing in still water.
-windmill         | Windmill         | 20  | 226,218,196 | Mechanical power from the wind: four sails on a hub, best high and in the open. Turns up to 8 RPM with 1024 SU in a good wind; stands still in a calm.
+windmill         | Windmill         | 20  | 226,218,196 | Mechanical power from the wind: four sails on a hub, best high and in the open. Turns up to 16 RPM with 1024 SU in a good wind (8 m/s); stands still in a calm.
+steam_engine     | Steam engine     | 20  | 120,100, 80 | Set it against a boiler: the boiler's steam turns its shaft at 64 RPM with 1024 SU while its machines have work.
+dynamo           | Dynamo           | 20  | 184,110, 60 | Rotation into 32 V EU: up to 32 EU a tick at 64 RPM, onto the cables it touches. It loads its shaft like a machine (512 SU at 64 RPM).
+electric_motor   | Electric motor   | 20  | 110,120,140 | 32 V EU into rotation: draws 16 EU a tick from its cables and turns its shaft at 64 RPM with 256 SU while that shaft's machines have work.
+steam_lab        | Steam lab        | 20  | 190,150, 90 | The first research lab: driven by a shaft (16 RPM and up), it turns steam packs into tier 3 research for your team's queue (Research tab).
+bloomery         | Bloomery         | 20  | 150, 80, 60 | Iron at last: iron ore and charcoal become an iron bloom (400 ticks; bellows on a turning shaft make it up to twice as fast). Hammer the bloom into an ingot at an anvil.
+bellows          | Bellows          | 20  | 140,105, 70 | Set it against a bloomery or blast furnace and turn its shaft (16 RPM is enough): the furnace works up to twice as fast.
+anvil            | Anvil            | 20  |  80, 82, 88 | Hold RMB on it to hammer: blooms into iron ingots, rough cast heads into tool heads. Put the work in with I, take it out with O.
+iron_bloom       | Iron bloom       | 200 | 110, 90, 80 | Spongy iron from the bloomery, full of slag. Hammer it into an ingot at an anvil (or a mechanical press).
+clay_mould       | Clay mould       | 64  | 170,120, 90 | Fire it in a kiln, then cast bronze into it there.
+fired_mould      | Fired mould      | 64  | 160, 90, 70 | A kiln casts 2 bronze ingots into it as a rough tool head (the mould breaks).
+rough_bronze_pick_head | Rough bronze pick head | 64 | 190,140, 70 | Fresh from the mould: finish it at an anvil.
+rough_bronze_axe_head  | Rough bronze axe head  | 64 | 190,140, 70 | Fresh from the mould: finish it at an anvil.
+bronze_pick_head | Bronze pick head | 64  | 205,150, 75 | Haft it (Tab) into a bronze pickaxe.
+bronze_axe_head  | Bronze axe head  | 64  | 205,150, 75 | Haft it (Tab) into a bronze axe.
+bronze_pickaxe   | Bronze pickaxe   | tool | 205,150, 75 | Cast and hammered: digs as an iron pickaxe.
+bronze_axe       | Bronze axe       | tool | 205,145, 70 | Cast and hammered: fells as an iron axe.
+steam_assembler  | Steam assembler  | 20  | 170,140, 90 | Makes steam research packs from iron plates, cogwheels and coal, driven by a shaft: the real route for the research (by hand is slow).
+ruin_schematic   | Ruin schematic   | 20  | 200,180,130 | A machine drawing from a ruin. Hand it in at a lab: it stands in for a tier milestone's find.
+lv_assembler     | LV assembler     | 20  | 120,150,190 | LV (32 V): assembles basic circuits and LV and MV research packs, faster than by hand and without you. Its screen switches it to disassembly (coming with tiered machines).
+compressor       | Compressor       | 20  | 120,125,135 | LV (32 V): presses ingots into plates, faster than the mechanical press and without a shaft.
+cutter           | Cutter           | 20  | 140,120, 95 | LV (32 V): saws logs into planks, faster than the mechanical saw and without a shaft.
+# (#1612) The vein families' ores (ore_families.txt): what each is and what it gives. Smelt the early ones in a kiln or
+# bloomery; an LV ore line (macerator, washer, centrifuge) gives more from all of them.
+galena_ore      | Galena          | 999 |  95, 98,110 | Lead ore: heavy grey cubes in limestone. Smelts to lead in a kiln; found with sphalerite and a little silver.
+sphalerite_ore  | Sphalerite      | 999 | 120, 85, 40 | Zinc ore, brown and resinous. Zinc comes off in a blast furnace; it lies with galena in limestone.
+acanthite_ore   | Acanthite       | 999 |  60, 60, 66 | Silver ore, dark and soft. Smelts to silver in a kiln; a byproduct of lead-zinc and gold veins.
+magnetite_ore   | Magnetite       | 999 |  40, 40, 44 | Black iron ore, magnetic. A bloomery makes iron of it as of iron ore; rich in banded iron and skarns.
+pentlandite_ore | Pentlandite     | 999 | 175,150, 75 | Nickel ore, bronze-yellow, in dark mafic rock. Nickel comes off in a blast furnace.
+cinnabar_ore    | Cinnabar        | 999 | 170, 35, 35 | Bright red mercury ore near old hot springs. Crush it for now; roasting it for mercury comes later.
+chromite_ore    | Chromite        | 999 |  50, 45, 42 | Chromium ore, deep in basalt. An arc furnace with coke reduces it to chromium, for hard steels.
+wolframite_ore  | Wolframite      | 999 |  70, 58, 50 | Tungsten ore in deep granite veins with tin. An arc furnace with coke makes tungsten, the hardest metal.
+gold_ore        | Native gold     | 999 | 230,190, 60 | Gold in quartz veins and copper porphyries. Smelts to gold in a kiln; for circuits and alchemy.
+sulfur      | Sulfur          | 999 | 220,200, 60 | Yellow, from the sulfide ores (galena, sphalerite, acanthite, pentlandite, cinnabar) in a centrifuge. For chemistry later.
+# (#1614) Steam-age component machines (shaft power, as the mechanical press): twice what the hand gets from the metal
+lathe            | Lathe            | 20  | 150,112, 70 | Mechanical power: turns ingots into rods and rods into screws, twice what the hand gets. Needs 16 RPM.
+wiremill         | Wiremill         | 20  | 140,110, 75 | Mechanical power: draws ingots into wire and rods into springs, more than the hand gets. Needs 16 RPM.
+# (#1734) Rotation-age machines (shaft power): bloom work without strikes; alloy dust from dust or crushed ore
+trip_hammer      | Trip hammer      | 20  | 140,104, 66 | Mechanical power: a cam lifts and drops its hammer on a bloom, hammering it into an iron ingot. Needs 16 RPM.
+mixer            | Mixer            | 20  | 150,116, 74 | Mechanical power: stirs copper and tin dust (or crushed ore) 3 to 1 into bronze dust, for the kiln. Needs 32 RPM.
+rotary_sieve     | Rotary sieve     | 20  | 150,116, 74 | Mechanical power: sifts gravel into sand, sand into clay and dirt into fibre, with now and then an ore or seeds. Needs 16 RPM.
+rotary_pump      | Rotary pump      | 20  | 120,110, 96 | Mechanical power: lifts water from under it (a river, a pond, the sea) into pipes, outlets and boilers beside it, 20 L/s at 32 RPM. Needs 8 RPM.
+# (#2071) Drills on a deposit's finite pool (deposits.txt): the shallow ones before the miner
+borehole_rig     | Borehole rig     | 20  | 140,110, 72 | Mechanical power: a derrick that bores into the ore deposit below it (reach 32 m), one ore every 4 s at 32 RPM, until the deposit runs out. Needs 16 RPM.
+lv_borehole_rig  | LV borehole rig  | 20  | 150,150,158 | LV (32 V, 16 EU/t): bores into the ore deposit below it (reach 64 m), one ore every 2 s, until the deposit runs out.
+# (#1614 PR 3) Assemblies of the steam age: made by hand (Tab) or in the steam assembler, built into the machines
+mechanism        | Mechanism        | 64  | 150,120, 80 | A small gear train: wooden cogwheels on an iron rod, pinned with screws. The heart of the press, the lathe and the steam engine.
+piston           | Piston           | 64  | 190,140, 70 | A bronze piston on iron rods with a return spring. Steam engines need two.
+valve            | Valve            | 64  | 185,135, 75 | A bronze valve with a spring: lets steam through and holds it back. Boilers and steam engines need one.
+# (#1614 PR 5) LV assemblies (by hand with Tab, or in the LV assembler), built into the LV machines
+lv_motor         | LV motor         | 64  | 120,125,135 | A small electric motor: steel rods, a copper winding, an iron frame. Anything electric that moves has one.
+lv_pump          | LV pump          | 64  | 110,130,150 | An LV motor driving a valve: the water pump and the ore washer.
+lv_heating_coil  | LV heating coil  | 64  | 200,120, 70 | A copper heating coil (nickel coils at MV). The electric furnace has two.
+# (#1429) multiblock parts: casings, hatches and a controller (placeable; forming comes later)
+bronze_casing    | Bronze casing    | 64  | 150,115, 80 | A bronze machine casing: the walls of steam-age multiblocks.
+steel_casing     | Steel casing     | 64  | 130,135,145 | A steel machine casing: the walls of electric-age multiblocks.
+fluid_in_hatch   | Fluid input hatch | 64 | 100,130,170 | A casing with a fluid input: pipes feed a multiblock through it.
+fluid_out_hatch  | Fluid output hatch | 64 | 170,130,100 | A casing with a fluid output: a multiblock empties into pipes through it.
+item_in_hatch    | Item input hatch | 64  | 110,150,110 | A casing with a small hold: conveyors and hands fill it, a formed multiblock takes its inputs from it.
+item_out_hatch   | Item output hatch | 64 | 150,120,100 | A casing with a small hold a formed multiblock puts its products in; conveyors empty it.
+lv_energy_hatch  | LV energy hatch  | 64  | 190,170, 90 | Takes LV power from cables into a formed multiblock; several structures may share one.
+large_tank_controller | Large tank controller | 64 | 80, 85, 95 | The brain of a large tank: it sits in the wall of the casings and glass.
+coke_oven_battery_controller | Coke oven battery controller | 64 | 110, 70, 55 | The brain of a coke oven battery: it bakes four loads of coal at once in a block of casings.
+large_macerator_controller | Large macerator controller | 64 | 95, 125, 160 | The brain of a large macerator: four macerators' work at once in a steel crusher, fed from the hopper on top, powered through an energy hatch.
+large_boiler_controller | Large boiler controller | 64 | 150, 90, 50 | The brain of a large boiler: four boilers' steam from one block of bronze casings, for the steam engines set against its steam hatches.
+wrench           | Wrench           | tool | 150,150,160 | Hold it and right-click a multiblock controller to form the structure around it.
+# (#1614 PR 6) MV and HV assemblies (by hand with Tab, or in an assembler of their tier)
+mv_motor         | MV motor         | 64  | 140,150,150 | An MV motor: invar rods, a heavy copper winding. MV machines that move have one or two.
+mv_pump          | MV pump          | 64  | 120,145,165 | An MV motor driving a valve: electrolyzers, chemical reactors, MV ore washers.
+mv_heating_coil  | MV heating coil  | 64  | 200,190,140 | A nickel heating coil. The MV electric furnace has two.
+hv_motor         | HV motor         | 64  | 170,185,200 | An HV motor: steel rods, an aluminium winding. HV machines that move have one or two.
+hv_pump          | HV pump          | 64  | 150,170,195 | An HV motor driving a valve: refineries, HV chemistry.
+hv_heating_coil  | HV heating coil  | 64  | 210,200,160 | A nickel coil on an aluminium former: the arc furnace and the HV electric furnace.

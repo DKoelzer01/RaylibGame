@@ -1,4 +1,5 @@
 #include "machinemodels.h"
+#include "multiblockmodels.h"
 #include "rotationmodels.h"
 #include "factory.h"
 #include "trapping.h"
@@ -40,6 +41,26 @@ struct Painter {
 constexpr float kTorchStick = 0.05f; // a placed torch's stick centre from its cell's low x/z corner (plots.cpp: 0.1 m thick, #558)
 const Color kSteel = { 140, 144, 150, 255 }, kDarkSteel = { 70, 72, 78, 255 }, kBrick = { 150, 80, 60, 255 }, kCopper = { 190, 110, 60, 255 };
 const Color kGlowOrange = { 255, 150, 50, 255 }, kGlass = { 120, 200, 230, 255 }, kPaint = { 200, 170, 50, 255 };
+
+// (#1613) The piece on an anvil: a bar on its face, in its metal's colour (from the item's name: no item has a colour of
+// its own). GUESS: 0.36 x 0.10 x 0.12 m, a little longer for a finished head (it reads as "done"). Full colour, not
+// darkened like the casing details: all instanced details render too dark today (#1962).
+void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
+    if (item.empty()) return;
+    static const struct { const char* metal; Color c; } kMetals[] = {
+        { "copper", { 196, 112, 64, 255 } }, { "bronze", { 176, 130, 62, 255 } }, { "tin", { 190, 192, 196, 255 } },
+        { "gold", { 222, 180, 60, 255 } }, { "tungsten", { 96, 98, 108, 255 } }, { "steel", { 150, 156, 166, 255 } },
+        { "iron", { 150, 146, 142, 255 } }, { "bloom", { 120, 82, 62, 255 } }, // a bloom: slaggy, rust-brown
+    };
+    auto word = [&](const char* w) { // a whole _-separated word of the id ("tin" isn't in "casting")
+        const std::string k = std::string("_") + w + "_", id = "_" + item + "_";
+        return id.find(k) != std::string::npos;
+    };
+    Color c = kSteel;
+    for (const auto& m : kMetals) if (word(m.metal)) { c = m.c; break; }
+    const bool head = word("head");
+    p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { head ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
+}
 
 void Chimney(const Painter& p, const Frame& f, float x, float z, float r, float h, Color c) {
     p.cyl({ x, f.h, z }, r, r * 1.15f, h, c);
@@ -95,12 +116,14 @@ float TopReach(PartType type) {
     case PartType::Centrifuge: return 0.3f;
     case PartType::HandPump: return 0.71f;
     case PartType::WaterPump: return 0.45f;
+    case PartType::RotaryPump: return 0.56f; // (#1734) its wheel on top (rotationmodels: 0.32 up, 0.24 round)
     case PartType::Electrolyzer: return 0.5f;
     case PartType::ChemicalReactor: return 0.6f;
     case PartType::Refinery: return 1.85f;
     case PartType::Miner: return 0.93f;
+    case PartType::BoreholeRig: case PartType::LvBoreholeRig: return 1.25f; // (#2071) the derrick
     case PartType::PrecisionAssembler: return 0.95f;
-    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: return 0.42f; // (#1193) the dish on its mast
+    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: return 0.42f; // (#1193) the dish on its mast
     case PartType::ResearchTable: return 0.25f; case PartType::ManaSiphon: return 0.7f; case PartType::ManaDynamo: return 0.3f; // (#1252)
     case PartType::Distillery: return 0.55f; case PartType::EssenceTank: return 0.1f; case PartType::Cauldron: return 0.2f; // (#1254)
     case PartType::FusionReactor: return 0.29f;
@@ -118,7 +141,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         Stack st[4];
         for (int i = 0, n = Stacks(type, f, st); i < n; ++i) Chimney(p, f, st[i].x, st[i].z, st[i].r, st[i].h, st[i].c);
     }
-    if (type == PartType::HandPump || type == PartType::WaterPump) { // the intake pipe, cut at a block below or above (#221)
+    if (type == PartType::HandPump || type == PartType::WaterPump || type == PartType::RotaryPump) { // the intake pipe, cut at a block below or above (#221; #1734 the rotary pump)
         const float lo = -std::min(0.6f, f.roomBelow), hi = top + std::min(0.3f, f.roomAbove);
         p.cyl({ x0 + 0.2f, lo, z0 + 0.2f }, type == PartType::HandPump ? 0.07f : 0.08f, type == PartType::HandPump ? 0.07f : 0.08f, hi - lo, kSteel);
     }
@@ -256,6 +279,25 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         rlPopMatrix();
         break;
     }
+    case PartType::BoreholeRig: case PartType::LvBoreholeRig: { // (#2071) a derrick: four legs leaning in to a crown block, the drill string down its middle
+        const bool lv = type == PartType::LvBoreholeRig;
+        const Color leg = lv ? kPaint : Color{ 120, 88, 56, 255 }; // steel, or timber
+        for (int k = 0; k < 4; ++k) {
+            const float sx = k & 1 ? 1.0f : -1.0f, sz = k & 2 ? 1.0f : -1.0f;
+            rlPushMatrix(); rlTranslatef(sx * 0.27f, top + 0.6f, sz * 0.27f); rlRotatef(-sz * 10.0f, 1, 0, 0); rlRotatef(sx * 10.0f, 0, 0, 1);
+            p.cube({ 0, 0, 0 }, { 0.06f, 1.22f, 0.06f }, leg);
+            rlPopMatrix();
+        }
+        p.cube({ 0, top + 0.55f, 0 }, { 0.62f, 0.05f, 0.62f }, leg);             // a brace ring halfway up
+        p.cube({ 0, top + 1.2f, 0 }, { 0.22f, 0.1f, 0.22f }, kDarkSteel);         // the crown block
+        const float stroke = working ? 0.08f * sinf(t * (lv ? 6.0f : 3.0f)) : 0.0f; // the string rises and falls with each turn
+        rlPushMatrix(); rlTranslatef(0, top + stroke, 0); rlRotatef(spin * (lv ? 360.0f : 180.0f), 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.04f, 0.04f, 1.15f, kSteel);                          // the drill string
+        p.cube({ 0, 0.3f, 0 }, { 0.24f, 0.06f, 0.06f }, kDarkSteel);             // the rotary table's dogs, to see it turn
+        rlPopMatrix();
+        if (lv) p.cube({ 0, top * 0.5f, f.d * 0.5f + 0.01f }, { f.w * 0.6f, 0.08f, 0.02f }, { 200, 200, 205, 255 }); // an LV band
+        break;
+    }
     case PartType::PrecisionAssembler: {
         p.cube({ 0, top + 0.02f, 0 }, { f.w * 0.8f, 0.04f, f.d * 0.8f }, kDarkSteel);
         const float a = working ? 40.0f * sinf(t * 1.6f) : 0.0f;
@@ -269,8 +311,8 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         rlPopMatrix();
         break;
     }
-    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: { // (#1193) a research lab: a white bench, flasks, a dish on a mast
-        const Color band = type == PartType::LvLab ? Color{ 90, 150, 220, 255 } : type == PartType::MvLab ? Color{ 230, 150, 60, 255 } : Color{ 180, 90, 210, 255 }; // its tier's colour
+    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: { // (#1193; #1271 L6: the steam lab too) a research lab: a white bench, flasks, a dish on a mast
+        const Color band = type == PartType::SteamLab ? Color{ 190, 150, 90, 255 } : type == PartType::LvLab ? Color{ 90, 150, 220, 255 } : type == PartType::MvLab ? Color{ 230, 150, 60, 255 } : Color{ 180, 90, 210, 255 }; // its tier's colour
         p.cube({ 0, top * 0.55f, 0 }, { f.w * 1.01f, 0.06f, f.d * 1.01f }, band);
         for (int k = -1; k <= 1; ++k) p.cyl({ k * 0.18f, top, 0.12f }, 0.05f, 0.03f, 0.16f, kGlass);  // flasks
         rlPushMatrix(); rlTranslatef(-0.25f, top, -0.2f); rlRotatef(working ? t * 45.0f : 0.0f, 0, 1, 0);
@@ -530,6 +572,7 @@ void Machines_Draw3D(Scene& world) {
         rlMultMatrixf(MatrixToFloat(mm));
         IB_SetBuried(s.buried);
         DrawMachine(s.type, s.f, pp, working);
+        if (s.type == PartType::Anvil) DrawWorkpiece(Factory::Workpiece(q.body->id, q.plot->id, s.part), s.f, pp); // (#1613)
         IB_SetBuried(0.0f);
         ++drawnLastFrame;
         rlPopMatrix();
@@ -537,6 +580,7 @@ void Machines_Draw3D(Scene& world) {
     rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();
     RotationModels_Draw3D(world); // (#1269) shafts, cogs, cranks and the rotation machines' turning parts
+    MultiblockModels_Draw3D(world); // (#1429 PR 6) multiblock status lamps and seams
 }
 
 bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {

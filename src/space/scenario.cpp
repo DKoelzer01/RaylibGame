@@ -1,8 +1,11 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
 #include "cliptelemetry.h"
+#include "envflag.h"
+#include "factory.h"
 #include "erosion.h"
 #include "survival.h"
+#include "waterfield.h"
 #include "fluid.h"
 #include "player.h"
 #include "playersession.h"
@@ -154,10 +157,12 @@ struct Run {
     std::vector<StepTime> stepTimes;
     int step = 0;
     double simStart = -1.0, stepSim = 0.0, wallStart = 0.0, stepWall = 0.0, lastBeat = 0.0, startedAt = 0.0;
-    // (#2119) Sim seconds of the current step spent held by wall-clock work: a waiting step while the world streams or
-    // builds, or a loading screen. The step's deadline doesn't count them (the scenario's wall backstop still does).
-    double stepHeld = 0.0, runHeld = 0.0, lastSim = -1.0;
+    // (#2119, #2335) Sim seconds of the current step spent held by wall-clock work: a step while the world streams or
+    // builds, a loading screen, or the sim running ahead of the wall in a named wall wait (c.waitingForWall, realTime).
+    // The step's deadline doesn't count them (the scenario's wall backstop still does).
+    double stepHeld = 0.0, runHeld = 0.0, lastSim = -1.0, lastWall = 0.0;
     bool loadingSinceFrame = false;
+    bool wallWait = false; // (#2335) the step said c.waitingForWall: its deadline counts the lesser of sim and wall
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
@@ -524,15 +529,20 @@ bool Scenario_Frame(Scene& world) {
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
     }
-    // (#2119) The sim seconds since the last frame were held by wall-clock work when a loading screen ran in between, or
-    // when the step waits (it said what for last frame) while the world streams or builds: chunk and tree jobs run in wall
-    // time, the headless sim many times faster, so on a loaded machine a sim deadline ran out before the world did.
+    // (#2119, #2335) The sim seconds since the last frame were held by wall-clock work when a loading screen ran in between,
+    // or while the world streams or builds (chunk and tree jobs run in wall time, the headless sim up to 40x faster: on a
+    // loaded machine a sim deadline ran out before the world did). Any step, whether or not it said c.waitingFor: a step
+    // that forgot to say so failed the same way (caves/cavern-view, build/tile-ledges-planet). In a named wall wait
+    // (c.waitingForWall, or the scenario's realTime) the frame counts the lesser of its sim and wall time.
     const double simNow = SimTime();
-    if (R.lastSim >= 0.0 && (R.loadingSinceFrame || (!R.waiting.empty() && !WorldIdle()))) {
-        R.stepHeld += simNow - R.lastSim;
-        R.runHeld += simNow - R.lastSim;
+    if (R.lastSim >= 0.0) {
+        const double dSim = simNow - R.lastSim, dWall = now - R.lastWall;
+        const double held = R.loadingSinceFrame || !WorldIdle() ? dSim : R.def.realTime || R.wallWait ? std::max(0.0, dSim - dWall) : 0.0;
+        R.stepHeld += held;
+        R.runHeld += held;
     }
     R.lastSim = simNow;
+    R.lastWall = now;
     R.loadingSinceFrame = false;
     ScenarioCtx c{ world };
     c.body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
@@ -540,7 +550,7 @@ bool Scenario_Frame(Scene& world) {
     c.T = SimTime() - R.simStart;
     c.t = SimTime() - R.stepSim;
     c.wall = now - R.stepWall;
-    c.clock = R.def.realTime ? std::min(c.t - R.stepHeld, c.wall) : c.t - R.stepHeld;
+    c.clock = c.t - R.stepHeld;
     c.frame = R.frames++;
     c.stepIndex = R.step;
     if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
@@ -548,7 +558,7 @@ bool Scenario_Frame(Scene& world) {
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
         return false;
     }
-    const double runClock = R.def.realTime ? std::min(c.T - R.runHeld, now - R.wallStart) : c.T - R.runHeld; // (#1972) as c.clock
+    const double runClock = c.T - R.runHeld; // as c.clock
     if (runClock > R.def.timeout || now - R.wallStart > R.def.timeout * WallFactor()) { // sim time; wall time a backstop (#1054)
         const bool wall = runClock <= R.def.timeout;
         Finish("TIMEOUT", "step '" + R.def.steps[R.step].name + "' still running after the scenario's " + Num(R.def.timeout) + " s" +
@@ -578,6 +588,7 @@ bool Scenario_Frame(Scene& world) {
         R.stepTimes[R.step] = { st.name, SimTime() - R.stepSim, now - R.stepWall, true };
         printf("scenario: %s: step '%s' done after %.1f s sim\n", R.def.name.c_str(), st.name.c_str(), SimTime() - R.stepSim);
         R.waiting.clear();
+        R.wallWait = false;
         R.stepSim = SimTime(); R.stepWall = now; R.stepHeld = 0.0;
         if (++R.step >= (int)R.def.steps.size()) {
             int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
@@ -585,7 +596,7 @@ bool Scenario_Frame(Scene& world) {
             return false;
         }
     } else if (c.clock > st.deadline) {
-        Finish("FAIL", "step '" + st.name + "' passed its deadline of " + Num(st.deadline) + (R.def.realTime ? " s of both sim and wall time" : " s sim") +
+        Finish("FAIL", "step '" + st.name + "' passed its deadline of " + Num(st.deadline) + (R.def.realTime || R.wallWait ? " s of both sim and wall time" : " s sim") +
                            (R.stepHeld > 0.05 ? " (not counting " + Num(R.stepHeld) + " s held by world work)" : "") +
                            (R.waiting.empty() ? "" : " (waiting for " + R.waiting + ")"));
         return false;
@@ -677,7 +688,8 @@ void ScenarioCtx::metric(const std::string& name, double v, const std::string& u
 }
 void ScenarioCtx::note(const std::string& text) { { std::lock_guard<std::mutex> lock(gWatchMx); R.notes.push_back(text); } printf("scenario: %s\n", text.c_str()); }
 void ScenarioCtx::fail(const std::string& reason) { Finish("FAIL", reason); }
-void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; }
+void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; R.wallWait = false; }
+void ScenarioCtx::waitingForWall(const std::string& what) { R.waiting = what + " (wall time)"; R.wallWait = true; }
 void ScenarioCtx::keepCapture(const std::string& reason) { R.keep = true; R.keepReason = reason; }
 void ScenarioCtx::cue() { Recorder_Cue(); }
 
@@ -694,6 +706,101 @@ void ScenarioCtx::camera(Vector3 eyeLocal, Vector3 targetLocal, Vector3 upLocal)
     world.camera.up = body->dirToWorld(upLocal);
     player.flyMode = true;
     player.position = world.renderOrigin + world.camera.position;
+}
+
+// ---- State hashes against goldens (#1015) ----
+namespace {
+constexpr uint64_t kFnvBasis = 1469598103934665603ull;
+uint64_t Fnv(uint64_t h, const void* p, size_t n) {
+    const uint8_t* b = (const uint8_t*)p;
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+// The body's edits as the save writes them (RGN5, regions and chunks in key order): equal edits, equal bytes.
+uint64_t EditsHash(const Planetoid* body) {
+    uint64_t h = kFnvBasis;
+    if (!body || !body->edits) return h;
+    for (const TerrainDeltas::Key r : Regions_List(*body->edits)) {
+        const std::vector<uint8_t> bytes = Region_Encode(*body->edits, r);
+        h = Fnv(h, &r, sizeof r);
+        h = Fnv(h, bytes.data(), bytes.size());
+    }
+    return h;
+}
+// Every site's bricks in key order: the simulated fill and the flags (not the drawn water, which eases on the main thread).
+uint64_t WaterHash() {
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    uint64_t h = kFnvBasis;
+    for (const WaterField::Site& site : snap->sites) {
+        h = Fnv(h, &site.body, sizeof site.body);
+        std::vector<int64_t> keys;
+        for (const auto& kv : site.bricks) keys.push_back(kv.first);
+        std::sort(keys.begin(), keys.end());
+        for (const int64_t k : keys) {
+            const WaterField::Brick& b = *site.bricks.at(k);
+            h = Fnv(h, &k, sizeof k);
+            h = Fnv(h, b.fill.data(), b.fill.size());
+            h = Fnv(h, b.flags.data(), b.flags.size());
+        }
+    }
+    return h;
+}
+const char* kGoldenFile = "tests/scenarios/golden_hashes.txt";
+// The runner's run folder links only resources/ and assets/ from the checkout (as saves/golden-load, #1940): there the
+// goldens are beside the real resources/.
+std::string GoldenFilePath() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::is_regular_file(kGoldenFile, ec)) return kGoldenFile;
+    const fs::path beside = fs::canonical("resources", ec).parent_path() / kGoldenFile;
+    return !ec && fs::is_regular_file(beside, ec) ? beside.string() : kGoldenFile;
+}
+}
+
+bool ScenarioCtx::hashState(const std::string& label, const std::vector<std::string>& subsystems) {
+    const bool update = EnvFlag("RAYLIBGAME_GOLDEN_UPDATE");
+    std::vector<std::string> lines;
+    const std::string goldenPath = GoldenFilePath();
+    bool haveFile = false;
+    if (FILE* f = fopen(goldenPath.c_str(), "rb")) {
+        haveFile = true;
+        char b[512];
+        while (fgets(b, sizeof b, f)) { std::string s = b; while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back(); lines.push_back(s); }
+        fclose(f);
+    }
+    bool all = true, changed = false;
+    for (const std::string& sub : subsystems) {
+        const std::string name = "hash " + label + " " + sub;
+        uint64_t h = 0;
+        if (sub == "factory") h = Factory::StateHash();
+        else if (sub == "edits") h = EditsHash(body);
+        else if (sub == "water") h = WaterHash();
+        else { all = Record(name, 0.0, "is", "a subsystem", false, "unknown subsystem (factory, edits, water)") && all; continue; }
+        char hex[24]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+        const std::string key = R.def.name + " " + label + " " + sub + " ";
+        auto it = std::find_if(lines.begin(), lines.end(), [&](const std::string& l) { return l.rfind(key, 0) == 0; });
+        const std::string want = it == lines.end() ? std::string() : it->substr(key.size());
+        if (want == hex) { Record(name, 1.0, "==", want, true); continue; }
+        if (update) {
+            if (it == lines.end()) lines.push_back(key + hex); else *it = key + hex;
+            changed = true;
+            note(name + ": golden " + (want.empty() ? "added" : "updated from " + want) + ": " + hex + " (RAYLIBGAME_GOLDEN_UPDATE)");
+            Record(name, 1.0, "==", hex, true);
+            continue;
+        }
+        all = Record(name, 0.0, "==", want.empty() ? "a golden" : want, false,
+                     !haveFile ? "got " + std::string(hex) + "; the goldens file wasn't found (" + goldenPath + ", nor beside resources/)"
+                     : want.empty() ? "got " + std::string(hex) + "; no golden: add the line '" + key + hex + "' to " + kGoldenFile
+                                  : "got " + std::string(hex) + " (a deliberate change: RAYLIBGAME_GOLDEN_UPDATE=1 and say why in the PR; else the run doesn't repeat)") && all;
+    }
+    if (changed) {
+        // Into the run's folder, never the checkout: a shared work tree (the sandbox, the runner) with a changed tracked file
+        // refuses the next branch's checkout (#1908). Copy it over tests/scenarios/golden_hashes.txt by hand.
+        const std::string out = R.runDir + "/golden_hashes.txt";
+        if (FILE* f = fopen(out.c_str(), "wb")) { for (const std::string& l : lines) fprintf(f, "%s\n", l.c_str()); fclose(f); note("updated goldens written to " + out + ": copy it over " + kGoldenFile); }
+        else note("could not write " + out);
+    }
+    return all;
 }
 
 // ---- Visual checks against baselines (#870 visual tier) ----

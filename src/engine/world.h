@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_set>
+#include <atomic>
 #include <memory>
 #include <cstdio>
 #include <functional>
@@ -176,6 +177,18 @@ const WorldStats& GetWorldStats();
 bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit);
 void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit); // local-space brush
 void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count); // many strokes, one snapshot
+// (#1791) A big batch folded off the main thread (a structure site's cuts took 150-420 ms): FoldTerrainEditsAsync folds
+// the strokes from the body's current snapshot on a worker; once `done`, PublishTerrainFold (main thread) swaps the
+// result in and rebuilds what it reaches, exactly as ApplyTerrainEdits would. It returns false, changing nothing, when
+// another edit landed since the fold began (the result would drop it): fold again from the new snapshot.
+struct TerrainFold {
+    std::vector<TerrainEdit> edits;
+    std::shared_ptr<const TerrainDeltas> base, result;
+    std::unordered_set<TerrainDeltas::Key> touched;
+    std::atomic<bool> done{ false };
+};
+std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& planetoid, std::vector<TerrainEdit> edits);
+bool PublishTerrainFold(Planetoid& planetoid, TerrainFold& fold);
 // Rebuild the chunks (every level) around a body-local point: water claimed by the simulation (fluid.h).
 // strideReach: extra reach in strides of each level's nodes (their own features reach that far, e.g. static water: #251).
 void RequestRemesh(Planetoid& planetoid, Vector3 localCentre, float radius, float strideReach = 1.0f);
@@ -195,8 +208,20 @@ bool IsUnderwater(Scene& world, Vector3 renderPoint);
 // A river's current at a point (world-space velocity, m/s; zero outside generated river water, #361): ~1 m/s
 // downstream mid-channel, slower to the banks; a simulated (released, dammed) reach has none here.
 Vector3 RiverCurrent(Planetoid* body, Vector3 renderPoint);
-void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's
+void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's (also clears the override below)
 const char* WorldSavePath();
+// The erosion bake's cache file: <save>.erosion, unless set here (#2261: a joined game keys it by the server's world, so
+// any player name on this PC reuses one bake). SetWorldSavePath clears it.
+void SetErosionCachePath(const char* path);
+std::string ErosionCachePath();
+// (#2261) A joined client's bake cache: <dir>/world_<seed>_<hash of the Welcome's world-gen text and bodies>.erosion. When
+// it doesn't exist but `legacy` (the per-name client_<name>.sav.erosion from before) does, that file is copied in first.
+std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy);
+// (#2371) A single-player save's bake and the shared copy of its world's (saves/bakes, keyed like the joined one): before
+// the bake, a save with no cache gets the shared copy (true: copied in); after it, a run that baked, or a missing shared
+// copy, puts the save's cache there. shared "" = off (MP and scenarios set their own cache path).
+bool SharedBake_Before(const std::string& cache, const std::string& shared);
+void SharedBake_After(const std::string& cache, const std::string& shared, bool baked);
 // (#346) after each save, the world file and player records are copied to <save>.backups/<date-time>/; the newest
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)
