@@ -26,8 +26,20 @@ struct GpuModel {
     float radius = 0.0f;
 };
 std::unordered_map<const art::ArtModel*, GpuModel> cache;
-struct Inst { std::shared_ptr<const art::ArtModel> model; Matrix toRender; ArtTint tint; };
+struct Inst {
+    std::shared_ptr<const art::ArtModel> model;
+    Matrix toRender;
+    ArtTint tint;
+    int globalBase = -1;           // posed: its node globals in globalPool; -1: the rest pose's (GpuModel::restGlobals)
+    std::vector<int> skinBase;     // per skin, its first joint matrix in jointPool
+};
 std::vector<Inst> insts;
+// This frame's posed matrices (ArtDraw_Submit). The joint matrices go to the GPU once a frame, as one SSBO that every
+// skinned draw indexes from its jointBase.
+std::vector<Matrix> globalPool, jointPool;
+unsigned jointSsbo = 0;
+bool jointsUploaded = false;
+constexpr int kJointBinding = 20; // art.vs's Joints block (bindings 0-15 are the compute passes')
 HotShader lit{ "resources/art.vs", "resources/art.fs" };
 HotShader depth{ "resources/art.vs", "resources/art_depth.fs" };
 bool shadersLoaded = false;
@@ -78,6 +90,11 @@ void Upload(GpuModel& g, const art::ArtModel& m) {
             rlEnableVertexAttribute(1);
             rlSetVertexAttribute(2, 3, RL_FLOAT, false, stride, (int)offsetof(art::Vertex, normal));
             rlEnableVertexAttribute(2);
+            // Skinning: joint indices as integers (uvec4), weights as unorm8 (static meshes: joint 0, weight 1, unused).
+            glVertexAttribIPointer(6, 4, GL_UNSIGNED_BYTE, stride, (const void*)offsetof(art::Vertex, joints));
+            glEnableVertexAttribArray(6);
+            glVertexAttribPointer(7, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (const void*)offsetof(art::Vertex, weights));
+            glEnableVertexAttribArray(7);
             p.ibo = rlLoadVertexBufferElement(src.indices.data(), (int)(src.indices.size() * sizeof(uint32_t)), false);
             rlDisableVertexArray();
             p.indexCount = (int)src.indices.size();
@@ -130,7 +147,15 @@ int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
     rlSetUniformMatrix(GetShaderLocation(sh, "matViewProj"), viewProj);
     const int locBase = GetShaderLocation(sh, "baseColor"), locEmissive = GetShaderLocation(sh, "emissive");
     const int locMR = GetShaderLocation(sh, "metalRough"), locMaps = GetShaderLocation(sh, "maps");
-    const int locCutoff = GetShaderLocation(sh, "alphaCutoff");
+    const int locCutoff = GetShaderLocation(sh, "alphaCutoff"), locJointBase = GetShaderLocation(sh, "jointBase");
+    if (!jointsUploaded && !jointPool.empty()) {
+        if (!jointSsbo) glGenBuffers(1, &jointSsbo);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, jointSsbo);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(jointPool.size() * sizeof(Matrix)), jointPool.data(), GL_STREAM_DRAW);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        jointsUploaded = true;
+    }
+    if (jointSsbo) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kJointBinding, jointSsbo);
     {
         const int units[4] = { kUnitBase, kUnitNormal, kUnitMetalRough, kUnitEmissive };
         const char* names[4] = { "texBase", "texNormal", "texMetalRough", "texEmissive" };
@@ -146,9 +171,13 @@ int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
         for (size_t ni = 0; ni < m.nodes.size(); ++ni) {
             const art::Node& node = m.nodes[ni];
             if (node.mesh < 0) continue;
-            // A skinned mesh ignores its node's transform (glTF); drawn in its bind pose until skinning lands (#2454).
-            const Matrix model = node.skin >= 0 ? in.toRender : MatrixMultiply(g.restGlobals[ni], in.toRender);
+            // A skinned mesh ignores its node's transform (glTF): its joints place it. Other meshes follow their node, posed
+            // when the instance is (a sword on a hand bone).
+            const bool skinned = node.skin >= 0 && node.skin < (int)in.skinBase.size();
+            const Matrix* globals = in.globalBase >= 0 ? &globalPool[in.globalBase] : g.restGlobals.data();
+            const Matrix model = node.skin >= 0 ? in.toRender : MatrixMultiply(globals[ni], in.toRender);
             rlSetUniformMatrix(locModel, model);
+            glUniform1i(locJointBase, skinned ? in.skinBase[node.skin] : -1);
             const bool mirrored = Det3(model) < 0.0f;
             for (const GpuPrim& p : g.meshes[node.mesh]) {
                 const art::Material& mat = p.material >= 0 && p.material < (int)m.materials.size() ? m.materials[p.material] : plain;
@@ -187,8 +216,25 @@ int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
 }
 }
 
-void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint) {
-    if (model) insts.push_back({ model, toRender, tint });
+void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint, const art::Pose* pose) {
+    if (!model) return;
+    Inst in{ model, toRender, tint };
+    const art::ArtModel& m = *model;
+    if (pose && pose->local.size() != m.nodes.size()) pose = nullptr; // a pose from before a reload: the rest pose
+    if (pose || !m.skins.empty()) {
+        art::Pose rest;
+        if (!pose) { art::RestPose(m, rest); pose = &rest; }
+        in.globalBase = (int)globalPool.size();
+        globalPool.resize(globalPool.size() + m.nodes.size());
+        art::NodeGlobals(m, *pose, &globalPool[in.globalBase]);
+        for (size_t s = 0; s < m.skins.size(); ++s) {
+            const int base = (int)jointPool.size();
+            jointPool.resize(jointPool.size() + m.skins[s].joints.size());
+            art::JointMatrices(m, (int)s, *pose, &jointPool[base], &globalPool[in.globalBase]);
+            in.skinBase.push_back(base);
+        }
+    }
+    insts.push_back(std::move(in));
 }
 
 void ArtDraw_DrawDepth(const Matrix& viewProj) {
@@ -217,7 +263,12 @@ void ArtDraw_Flush(Scene& world) {
     insts.clear();
 }
 
-void ArtDraw_BeginFrame() { insts.clear(); }
+void ArtDraw_BeginFrame() {
+    insts.clear();
+    globalPool.clear();
+    jointPool.clear();
+    jointsUploaded = false;
+}
 
 int ArtDraw_LastCount() { return lastCount; }
 int ArtDraw_CachedModels() { return (int)cache.size(); }
@@ -226,6 +277,7 @@ void ArtDraw_Unload() {
     for (auto& kv : cache) Release(kv.second);
     cache.clear();
     insts.clear();
+    if (jointSsbo) { glDeleteBuffers(1, &jointSsbo); jointSsbo = 0; }
     lit.unload(); depth.unload();
     shadersLoaded = false;
 }

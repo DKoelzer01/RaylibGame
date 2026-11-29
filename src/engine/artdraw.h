@@ -12,7 +12,7 @@
 #include <raylib.h>
 #include <memory>
 
-namespace art { struct ArtModel; }
+namespace art { struct ArtModel; struct Pose; }
 class Scene;
 
 // The frame's submissions start empty (scene.cpp, before Scene::onSubmitModels).
@@ -20,8 +20,10 @@ void ArtDraw_BeginFrame();
 // A colour multiplied into one material's base colour for one instance: one .glb with a light-grey "head" material
 // covers stone, copper and iron tools (#1449 composed tools). material: an index into ArtModel::materials, -1 = none.
 struct ArtTint { int material = -1; float rgb[3] = { 1, 1, 1 }; };
-// One instance this frame, drawn in its rest pose (skinning: next step of #2454). Call from Scene::onSubmitModels.
-void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint = {});
+// One instance this frame, from Scene::onSubmitModels. pose: its nodes (art::SampleClip / BlendPoses); null = the rest
+// pose. Skinned meshes are skinned on the GPU from the pose's joint matrices; other meshes follow their posed node.
+void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint = {},
+                    const art::Pose* pose = nullptr);
 // The submitted instances into one shadow cascade (scene.cpp's renderCascade), with its view-projection.
 void ArtDraw_DrawDepth(const Matrix& viewProj);
 // The submitted instances, lit, into the main pass; clears the list. Inside onDraw3D's lighting (scene.cpp).
