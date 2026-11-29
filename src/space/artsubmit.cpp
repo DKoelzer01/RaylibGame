@@ -1,4 +1,5 @@
 #include "artsubmit.h"
+#include "animals.h"
 #include "artregistry.h"
 #include "machinemodels.h"
 #include "plots.h"
@@ -32,6 +33,7 @@ void Submit(Scene& world) {
                 for (auto& p : b->plots->plots) p->remeshAll();
     }
     Machines_SubmitArt(world);
+    Animals_SubmitArt(world);
 }
 } // namespace
 
