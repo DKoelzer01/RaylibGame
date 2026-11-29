@@ -58,6 +58,7 @@ const char* VoxelMaterialName(VoxelMaterial m) {
         case VoxelMaterial::Farmland: return "farmland";
         case VoxelMaterial::Ash: return "ash";   // #1591
         case VoxelMaterial::Lava: return "lava"; // #1591: the glowing crust on a crater floor
+        case VoxelMaterial::Obsidian: return "obsidian"; // #1469: lava that met water
         default: return "?";
     }
 }
@@ -4364,7 +4365,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                 // their nearest (clay as dirt).
                 const int mi = m == VoxelMaterial::Pebbles ? (int)VoxelMaterial::Gravel                                              // river stones as gravel (#595)
                              : (m == VoxelMaterial::Clay || m == VoxelMaterial::Silt || m == VoxelMaterial::Mud || m == VoxelMaterial::Farmland) ? (int)VoxelMaterial::Regolith
-                             : m == VoxelMaterial::Ash ? (int)VoxelMaterial::Gravel : m == VoxelMaterial::Lava ? (int)VoxelMaterial::Rock    // (#1591) ash as gravel, lava crust as rock
+                             : m == VoxelMaterial::Ash ? (int)VoxelMaterial::Gravel : (m == VoxelMaterial::Lava || m == VoxelMaterial::Obsidian) ? (int)VoxelMaterial::Rock    // (#1591) ash as gravel, lava crust as rock (#1469: obsidian too)
                              : (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) ? (int)VoxelMaterial::Rock : (int)m; // rock strata (#587): as rock
                 if (mi < 4) out.colors[v * 4 + mi] = 255;
                 else if (mi < 6) out.texcoords[v * 2 + (mi - 4)] = 1.0f;
@@ -5067,5 +5068,6 @@ TEST(Voxel, AVolcanoHasAshAndLavaNotSnow) {
     EXPECT_GT(flank, 0) << "basalt or ash on the upper flanks";
     EXPECT_EQ(std::string(VoxelMaterialName(VoxelMaterial::Lava)), "lava");
     EXPECT_EQ(std::string(VoxelMaterialName(VoxelMaterial::Ash)), "ash");
+    EXPECT_EQ(std::string(VoxelMaterialName(VoxelMaterial::Obsidian)), "obsidian"); // (#1469)
 }
 #endif

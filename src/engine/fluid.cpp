@@ -2562,7 +2562,7 @@ void UpdateRiverFlow() {
 }
 
 // (#1469) Lava that touches water cools to rock: twice a second the published bricks are scanned for lava cells with water
-// in a face neighbour; each becomes ground (a basalt fill sphere), so the crust grows as lava keeps flowing against water
+// in a face neighbour; each becomes ground (an obsidian fill sphere), so the crust grows as lava keeps flowing against water
 // and the water's own cells stay untouched. Host-side, from the published snapshot: the CPU and GPU kernels don't know it
 // (no parity surface). At most kCrustPerPass cells a pass keeps the chunk rebuilds flat.
 static void CrustLava() {
@@ -2606,7 +2606,7 @@ static void CrustLava() {
         if (!p) continue;
         TerrainEdit e;
         e.center = at; e.radius = 0.55f * cell; e.strength = 0.0f;
-        e.fill = true; e.paint = (int)VoxelMaterial::Basalt;
+        e.fill = true; e.paint = (int)VoxelMaterial::Obsidian;
         ApplyTerrainEdits(*p, &e, 1);
     }
 }

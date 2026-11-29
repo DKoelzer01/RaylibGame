@@ -232,6 +232,7 @@ const char* ItemForMaterial(VoxelMaterial m, bool soil) {
         case VoxelMaterial::Marble: return "marble";
         case VoxelMaterial::Ash: return "gravel";  // (#1591) volcanic ash and scoria (GUESS: its own item, and sulfur, later)
         case VoxelMaterial::Lava: return "basalt"; // (#1591) the cooled crust over a crater's lava
+        case VoxelMaterial::Obsidian: return "basalt"; // (#1469, GUESS: stone for now, not the gem item "obsidian": a lava crust would flood the gem economy)
         default: return "stone";
     }
 }

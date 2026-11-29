@@ -632,6 +632,7 @@ static Color DustColor(VoxelMaterial m) {
         case VoxelMaterial::Marble: return { 236, 234, 230, 255 };
         case VoxelMaterial::Ash: return { 70, 66, 64, 255 };    // (#1591) volcanic ash
         case VoxelMaterial::Lava: return { 150, 52, 20, 255 };  // (#1591) a crater's glowing crust
+        case VoxelMaterial::Obsidian: return { 28, 24, 34, 255 }; // (#1469) black volcanic glass
         default: return { 128, 126, 124, 255 };
     }
 }

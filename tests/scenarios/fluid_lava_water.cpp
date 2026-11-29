@@ -5,6 +5,7 @@
 // The variant without water is the control: the lava keeps its whole volume.
 #include "scenario.h"
 #include "fluid.h"
+#include "voxel.h"
 #include "world.h"
 #include <raymath.h>
 #include <cmath>
@@ -40,11 +41,23 @@ void Build(ScenarioDef& s, bool withWater) {
         const float water = Fluid::FluidAt(*c.body, S.spot, 30.0f, 0);
         c.note(TextFormat("after 12 s: lava %.3f of 0.3 m^3, water %.3f of 0.6 m^3", lava, water));
         c.metric("lava left", lava, "m^3", false);
+        // The cooled rock is Obsidian ground: count the surface-ish samples of it round the spot (0.25 m steps over 5 x 5 x 2 m).
+        const Vector3 up = Vector3Normalize(S.spot);
+        int obsidian = 0;
+        for (float a = -2.5f; a <= 2.5f; a += 0.25f)
+            for (float b = -2.5f; b <= 2.5f; b += 0.25f)
+                for (float h = -0.5f; h <= 1.0f; h += 0.25f) {
+                    const Vector3 p = Vector3Add(S.spot, Vector3Add(Vector3Add(Vector3Scale(S.ax, a), Vector3Scale(S.ay, b)), Vector3Scale(up, h)));
+                    obsidian += c.body->materialAt(p) == VoxelMaterial::Obsidian ? 1 : 0;
+                }
+        c.metric("obsidian samples", obsidian, "", false);
         if (withWater) {
+            c.gt("lava that met water became obsidian ground (samples)", obsidian, 0);
             c.lt("some lava cooled to rock (lava left, m^3)", lava, 0.24);
             c.gt("the water is not eaten (m^3)", water, 0.4);
         } else {
             c.near("lava alone keeps its volume (m^3)", lava, 0.3, 0.02);
+            c.eq("no obsidian without water", obsidian, 0);
         }
         return true;
     });
