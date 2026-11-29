@@ -25,7 +25,7 @@ constexpr uint16_t kPort = 27955;
 // A frame at most every 1/60 s of wall time (net/creative-fly: a client sending inputs faster is a flood the server kicks).
 void RealTime() {
     static double next = 0.0;
-    const double now = GetTime();
+    const double now = GetTime(); // wall-clock: real-time pacing (the server kicks a flood)
     if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
     next = std::max(now, next) + 1.0 / 60.0;
 }
@@ -157,7 +157,7 @@ SCENARIO("net/belts") {
             if (!l.items.empty()) { const int64_t g = l.items.front().gap; l.items.pop_front(); if (!l.items.empty()) l.items.front().gap += g; }
             else Belt_TryInsert(l, 1, 0);
             S.snapshotsBefore = S.cl.belts.snapshots; S.resyncsBefore = S.cl.belts.resyncs; S.stepAtDrift = r->step();
-            S.cl.belts.onSnapshot(Key(), bad, {}, GetTime());
+            S.cl.belts.onSnapshot(Key(), bad, {}, GetTime()); // wall-clock: the belt code's own clock argument (a resync timer)
             S.drifted = true;
             return false;
         }

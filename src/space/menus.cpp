@@ -18,9 +18,11 @@
 #include "headless.h"
 #include "bugreport.h"
 #include "simclock.h"
+#include "utils/logger.h"
 
 #include <raylib.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -35,6 +37,18 @@ namespace {
     constexpr float kDefaultMouse = 0.003f, kDefaultShipMouse = 0.0025f;
     enum class Page { Main, Load, Settings, Multiplayer, Join, Host };
     Page mainPage = Page::Main, pausePage = Page::Main;
+    // (#2245) A debug line when a menu shows another page (checked as it draws: the pages change in many places).
+    const char* PageName(Page p) {
+        switch (p) { case Page::Main: return "main"; case Page::Load: return "load"; case Page::Settings: return "settings";
+                     case Page::Multiplayer: return "multiplayer"; case Page::Join: return "join"; case Page::Host: return "host"; }
+        return "?";
+    }
+    void LogPage(const char* menu, Page p, int& last) {
+        if ((int)p == last) return;
+        last = (int)p;
+        LOG_DEBUG("Menu", "%s menu: %s page", menu, PageName(p));
+    }
+    int loggedMain = -1, loggedPause = -1;
 
     struct SaveEntry { std::string path, name, when; fs::file_time_type time; };
     std::vector<SaveEntry> saves;
@@ -187,6 +201,7 @@ namespace {
     // the save's name, not its row: a copy, rename or delete re-sorts the list, and a row index then pointed at another save.
     std::string renaming, deleting;
     std::string renameText;
+bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     double deleteAsked = 0.0;
     std::string saveMessage;
 
@@ -380,6 +395,7 @@ void Settings_Load() {
         while (fscanf(f, " %63s %63s", key, val) == 2) { // values are numbers, except log_level's word (#514)
             const float v = strtof(val, nullptr);
             if (!strcmp(key, "log_level")) { settings.logLevel = val; continue; }
+            if (!strcmp(key, "capture_dir")) { settings.captureDir = val; continue; } // (#2263)
             // Multiplayer (#341): words (a name, addresses), the suit colour in hex.
             if (!strcmp(key, "player_uuid")) { settings.playerUuid = val; continue; } // (#346)
             if (!strncmp(key, "bind_", 5)) { Act a; if (PlayerInput_ActFromId(key + 5, a)) PlayerInput_SetBinding(a, atoi(val)); continue; } // (#821) a key binding
@@ -456,6 +472,7 @@ void Settings_Save() {
     for (int a = 0; a < (int)Act::Count; ++a) // (#821) only the key bindings changed from their defaults
         if (PlayerInput_Binding((Act)a) != PlayerInput_DefaultBinding((Act)a)) fprintf(f, "bind_%s %d\n", PlayerInput_ActId((Act)a), PlayerInput_Binding((Act)a));
     if (!settings.logLevel.empty()) fprintf(f, "log_level %s\n", settings.logLevel.c_str()); // set by hand in the file (#514)
+    if (!settings.captureDir.empty()) fprintf(f, "capture_dir %s\n", settings.captureDir.c_str()); // (#2263) set by hand in the file
     // Multiplayer (#341; never the password).
     if (!settings.mpName.empty()) fprintf(f, "mp_name %s\n", settings.mpName.c_str());
     if (!settings.mpAddress.empty()) fprintf(f, "mp_address %s\n", settings.mpAddress.c_str());
@@ -543,6 +560,29 @@ namespace {
     bool mpMessageBad = false;
     int hostWorld = -1;                   // the save to host: an index into `saves`, -1 a new world
     std::string portText, maxText;
+    int selectedField = -1;               // (#2238) the field whose whole text Ctrl+A selected
+    constexpr size_t kAddrMax = 64;       // the Join page's address field
+
+    // (#2238) This frame's keys for the focused field. Ctrl+letter brings no character (GLFW drops codepoints below 32),
+    // so the shortcuts are read as keys.
+    MenuTextKeys ReadTextKeys() {
+        MenuTextKeys k;
+        for (int c = GetCharPressed(); c > 0; c = GetCharPressed()) if (c < 128) k.typed += (char)c;
+        const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+        const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+        const bool back = IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE);
+        k.selectAll = ctrl && IsKeyPressed(KEY_A);
+        k.paste = (ctrl && IsKeyPressed(KEY_V)) || (shift && IsKeyPressed(KEY_INSERT));
+        k.backWord = ctrl && back;
+        k.backspace = !ctrl && back;
+        k.deselect = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_HOME) || IsKeyPressed(KEY_END);
+        if (k.paste) {
+            const char* clip = GetClipboardText(); // (null: nothing that is text)
+            k.clipboard = clip ? clip : "";
+            LOG_DEBUG("Menu", "clipboard read: %s, %zu bytes", clip ? "text" : "no text", k.clipboard.size()); // (#2245) not the text
+        }
+        return k;
+    }
 
     // One line of text: click to type; `allowed` the characters it takes.
     void TextField(Rectangle r, const char* label, std::string& value, int id, size_t maxLen, const char* allowed, bool hidden = false) {
@@ -551,16 +591,23 @@ namespace {
         DrawText(label, (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
         const Rectangle box = { r.x + r.width * 0.34f, r.y, r.width * 0.66f, r.height };
         const bool hover = CheckCollisionPointRec(GetMousePosition(), box);
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { if (hover) focus = id; else if (focus == id) focus = -1; }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (hover) { if (focus != id) LOG_DEBUG("Menu", "field '%s' focused", label); focus = id; } // (#2245)
+            else if (focus == id) { LOG_DEBUG("Menu", "field '%s' unfocused", label); focus = -1; }
+        }
+        if (focus != id && selectedField == id) selectedField = -1; // (#2238) a selection ends with the field's focus
         DrawRectangleRounded(box, 0.18f, 6, focus == id ? kHover : kButton);
+        const int tx = (int)(box.x + 12 * s), ty = (int)(box.y + (box.height - fs) * 0.5f);
         if (focus == id) {
             DrawRectangleRoundedLinesEx(box, 0.18f, 6, 2.0f, Fade(SKYBLUE, 0.8f));
-            for (int c = GetCharPressed(); c > 0; c = GetCharPressed())
-                if (c < 128 && strchr(allowed, c) && value.size() < maxLen) value += (char)c;
-            if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !value.empty()) value.pop_back();
+            MenuTextKeys k = ReadTextKeys();
+            bool selected = selectedField == id;
+            Menu_EditText(value, selected, maxLen, allowed, k);
+            selectedField = selected ? id : -1;
         }
-        const std::string shown = hidden ? std::string(value.size(), '*') : value;
-        DrawText(TextFormat("%s%s", shown.c_str(), focus == id && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(box.x + 12 * s), (int)(box.y + (box.height - fs) * 0.5f), fs, kText);
+        const std::string now = hidden ? std::string(value.size(), '*') : value;
+        if (selectedField == id && !now.empty()) DrawRectangle(tx - 2, ty - 2, MeasureText(now.c_str(), fs) + 4, fs + 4, Fade(SKYBLUE, 0.45f));
+        DrawText(TextFormat("%s%s", now.c_str(), focus == id && selectedField != id && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), tx, ty, fs, kText);
     }
     // The suit colour swatches; returns true when one was picked.
     bool SuitPicker(Rectangle r, uint32_t& suit) {
@@ -612,7 +659,7 @@ namespace {
         int i = 0;
         TextField(row(i++), "Your name", settings.mpName, 1, 24, kNameChars);
         if (join) {
-            TextField(row(i++), "Address", settings.mpAddress, 2, 64, kAddrChars);
+            TextField(row(i++), "Address", settings.mpAddress, 2, kAddrMax, kAddrChars);
             TextField(row(i++), "Password", mpPassword, 3, 32, kPassChars, true);
         } else {
             { // the world to host: the saves, or a new one
@@ -650,6 +697,7 @@ namespace {
             const bool ok = nameOk && !settings.mpAddress.empty();
             if (Button(bGo, "Join", ok) || (ok && focus >= 0 && IsKeyPressed(KEY_ENTER))) {
                 r.action = MenuAction::JoinGame; r.address = settings.mpAddress; r.name = settings.mpName; r.password = mpPassword; r.suitColor = settings.mpSuit;
+                LOG_DEBUG("Menu", "join %s as '%s'%s", r.address.c_str(), r.name.c_str(), r.password.empty() ? "" : " (with a password)"); // (#2245)
                 mpMessage = TextFormat("Joining %s ...", settings.mpAddress.c_str()); mpMessageBad = false; focus = -1;
                 Settings_Save();
             }
@@ -678,11 +726,53 @@ void Menu_RememberServer(const std::string& address) {
     Settings_Save();
 }
 void Menu_TestMultiplayer(int page) { mainPage = page == 1 ? Page::Join : page == 2 ? Page::Host : Page::Multiplayer; if (page == 2) { RefreshSaves(); hostWorld = -1; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); } }
+void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k) {
+    auto ok = [&](char c) { return c != 0 && strchr(allowed, c) != nullptr; };
+    // (#2245) Each frame with a key: what came in, never the characters (a password field uses this too).
+    if (!k.typed.empty() || k.selectAll || k.paste || k.backspace || k.backWord || k.deselect)
+        LOG_DEBUG("Menu", "text keys: %zu typed%s%s%s%s%s (field %zu chars%s)", k.typed.size(), k.selectAll ? ", Ctrl+A" : "",
+                  k.paste ? ", paste" : "", k.backspace ? ", Backspace" : "", k.backWord ? ", Ctrl+Backspace" : "", k.deselect ? ", arrow/Home/End" : "",
+                  value.size(), selected ? ", all selected" : "");
+    if (k.selectAll) { selected = !value.empty(); return; }
+    if (k.deselect) selected = false;
+    std::string in;
+    for (char c : k.typed) if (ok(c)) in += c;
+    if (k.paste) for (char c : k.clipboard) if (c > ' ' && ok(c)) in += c; // whitespace (a copied line's newline) dropped
+    if (selected && (k.backspace || k.backWord || !in.empty())) { value.clear(); selected = false; }
+    else if (k.backWord) { // the last run of letters and digits, or the separator before it
+        size_t n = value.size();
+        while (n > 0 && !isalnum((unsigned char)value[n - 1])) --n;
+        while (n > 0 && isalnum((unsigned char)value[n - 1])) --n;
+        value.resize(n);
+    } else if (k.backspace && !value.empty()) value.pop_back();
+    for (char c : in) if (value.size() < maxLen) value += c;
+}
+
+std::string Menu_TestJoinAddress(const std::string& start, const std::vector<MenuTextKeys>& frames) {
+    std::string value = start;
+    bool selected = false;
+    for (const MenuTextKeys& k : frames) Menu_EditText(value, selected, kAddrMax, kAddrChars, k);
+    return value;
+}
+
+MenuTextKeys Menu_ReadTextKeys() { return ReadTextKeys(); }
+const char* const kSeedChars = "0123456789";
+// Printable ASCII (SaveNameOk rejects the ones a file name can't hold, and shows the name orange).
+const char* const kSaveNameChars = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+std::string Menu_TestEditText(const std::string& start, size_t maxLen, const char* allowed, const std::vector<MenuTextKeys>& frames) {
+    std::string value = start;
+    bool selected = false;
+    for (const MenuTextKeys& k : frames) Menu_EditText(value, selected, maxLen, allowed, k);
+    return value;
+}
+
 int Menu_SuitColorCount() { return kSuitCount; }
 uint32_t Menu_SuitColor(int i) { return i >= 0 && i < kSuitCount ? kSuits[i] : 0; }
 
 MenuResult Menu_Main() {
     MenuResult r;
+    LogPage("main", mainPage, loggedMain);
     Backdrop("PLANETOID");
     const float s = Scale();
     { // #501: which build this is (branch + commit), bottom right, on every main-menu page
@@ -714,9 +804,9 @@ MenuResult Menu_Main() {
                 DrawRectangleRounded(main, 0.18f, 6, kHover);
                 const bool ok = SaveNameOk(renameText);
                 const int tfs = (int)(main.height * 0.45f);
-                DrawText(TextFormat("%s%s", renameText.c_str(), fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(main.x + 14 * s), (int)(main.y + (main.height - tfs) * 0.5f), tfs, ok || renameText == e.name ? kText : ORANGE);
-                for (int c = GetCharPressed(); c > 0; c = GetCharPressed()) if (c < 128 && renameText.size() < 40) renameText += (char)c;
-                if (IsKeyPressed(KEY_BACKSPACE) && !renameText.empty()) renameText.pop_back();
+                if (renameSelected && !renameText.empty()) DrawRectangle((int)(main.x + 14 * s) - 2, (int)(main.y + (main.height - tfs) * 0.5f) - 2, MeasureText(renameText.c_str(), tfs) + 4, tfs + 4, Fade(SKYBLUE, 0.45f));
+                DrawText(TextFormat("%s%s", renameText.c_str(), !renameSelected && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(main.x + 14 * s), (int)(main.y + (main.height - tfs) * 0.5f), tfs, ok || renameText == e.name ? kText : ORANGE);
+                Menu_EditText(renameText, renameSelected, 40, kSaveNameChars, Menu_ReadTextKeys());
                 if ((IsKeyPressed(KEY_ENTER) || Button(bRen, "OK")) && ok) {
                     saveMessage = SaveRename(e.name, renameText) ? TextFormat("Renamed to %s", renameText.c_str()) : "Rename failed";
                     renaming.clear(); changed = true;
@@ -725,7 +815,7 @@ MenuResult Menu_Main() {
                 continue;
             }
             if (Button(main, TextFormat("%s   %s", e.name.c_str(), e.when.c_str()))) { r.action = MenuAction::LoadGame; r.path = e.path; mainPage = Page::Main; }
-            if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; deleting.clear(); }
+            if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; renameSelected = false; deleting.clear(); }
             if (Button(bCopy, "Copy")) {
                 std::string to = e.name + " copy";
                 for (int k = 2; !SaveNameOk(to) && k < 100; ++k) to = TextFormat("%s copy %d", e.name.c_str(), k);
@@ -759,6 +849,7 @@ bool Menu_TestSaves() { return TestSaveOps(); }
 
 MenuResult Menu_Pause() {
     MenuResult r;
+    LogPage("pause", pausePage, loggedPause);
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.65f));
     const float s = Scale();
     const int fs = (int)(52 * s);

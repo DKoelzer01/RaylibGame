@@ -21,6 +21,10 @@ void IB_Cylinder(Vector3 base, float rTop, float rBottom, float height, Color co
 void IB_SetBuried(float buried);
 void InstanceBatch_Flush(Scene& world);
 int InstanceBatch_LastCount();   // instances drawn last flush (tests)
+// (#2451) The last flush split by shape, and each shape's triangles: the art inventory's per-model triangle counts.
+void InstanceBatch_LastCounts(int& cubes, int& cylinders);
+int InstanceBatch_CubeTriangles();     // 12
+int InstanceBatch_CylinderTriangles(); // 48: 12 sides of 2, two caps of 12
 void InstanceBatch_Unload();
 
 #endif

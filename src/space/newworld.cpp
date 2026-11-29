@@ -28,6 +28,7 @@ namespace {
     unsigned int seed = 0;
     std::string seedText;
     bool seedFocus = false;
+    bool seedSelected = false;    // Ctrl+A selected the whole seed (#2238)
     WorldGenParams params;
     int difficulty = 1;           // #526: set at creation, kept by the world
     int xpRate = 1;               // (#883) 0.5x, 1x, 2x, 5x: an index into kXpRates
@@ -288,14 +289,14 @@ NewWorldChoice NewWorld_Draw() {
         const Rectangle field = { px + pw * 0.42f, y, pw * 0.36f, rowH };
         const bool hover = CheckCollisionPointRec(GetMousePosition(), field);
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) seedFocus = hover;
+        if (!seedFocus) seedSelected = false;
         DrawRectangleRec(field, seedFocus ? kHover : kButton);
         if (seedFocus) DrawRectangleLinesEx(field, 2.0f, SKYBLUE);
-        const bool caret = seedFocus && fmodf((float)GetTime(), 1.0f) < 0.5f;
+        if (seedSelected && !seedText.empty()) DrawRectangle((int)(field.x + 10 * s) - 2, (int)(field.y + (rowH - fs) * 0.5f) - 2, MeasureText(seedText.c_str(), fs) + 4, fs + 4, Fade(SKYBLUE, 0.45f));
+        const bool caret = seedFocus && !seedSelected && fmodf((float)GetTime(), 1.0f) < 0.5f;
         DrawText(TextFormat("%s%s", seedText.c_str(), caret ? "_" : ""), (int)(field.x + 10 * s), (int)(field.y + (rowH - fs) * 0.5f), fs, kText);
         if (seedFocus) {
-            for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed())
-                if (ch >= '0' && ch <= '9' && seedText.size() < 10) seedText.push_back((char)ch);
-            if (IsKeyPressed(KEY_BACKSPACE) && !seedText.empty()) seedText.pop_back();
+            Menu_EditText(seedText, seedSelected, 10, kSeedChars, Menu_ReadTextKeys()); // Ctrl+A, Ctrl+V, Ctrl+Backspace like every field (#2238)
             const unsigned long long v = seedText.empty() ? 0ull : std::stoull(seedText);
             const unsigned int ns = (unsigned int)std::min<unsigned long long>(v, 4294967295ull);
             if (ns != seed && ns != 0) { seed = ns; Changed(); }

@@ -16,6 +16,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::SetGem: return "set gem"; case NetMsg::TeamStore: return "team store";
         case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue"; case NetMsg::BeltSnapshot: return "belt snapshot"; case NetMsg::BeltSteps: return "belt steps"; case NetMsg::BeltResync: return "belt resync"; // (#1735)
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
+        case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
         default: return "?";
     }
 }
@@ -102,6 +103,7 @@ void NetWrite(NetWriter& w, const MsgWelcome& m) {
     w.varu(m.bodies.size()); for (const std::string& b : m.bodies) w.str(b);
     w.u64(m.fingerprint); w.u32(m.serverTick); w.f64(m.worldTime); w.str(m.worldgen); w.boolean(m.sandbox); w.str(m.motd.substr(0, 200));
     w.u8(m.settings.difficulty); w.boolean(m.settings.pvp); w.boolean(m.settings.claims); w.u8(m.settings.maxPlayers);
+    w.u64(m.bakeHash); w.varu(m.bakeBytes);
 }
 bool NetRead(NetReader& r, MsgWelcome& m) {
     m.protocol = r.u32(); m.session = r.u32(); m.reconnected = r.boolean(); m.seed = r.u32();
@@ -112,6 +114,8 @@ bool NetRead(NetReader& r, MsgWelcome& m) {
     m.fingerprint = r.u64(); m.serverTick = r.u32(); m.worldTime = r.f64(); m.worldgen = r.str(4096); m.sandbox = r.boolean(); m.motd = r.str(200);
     m.settings.difficulty = r.u8(); m.settings.pvp = r.boolean(); m.settings.claims = r.boolean(); m.settings.maxPlayers = r.u8();
     if (m.settings.difficulty > 2) r.ok = false;
+    m.bakeHash = r.u64(); m.bakeBytes = r.varu();
+    if (m.bakeBytes > kBakeMaxBytes) r.ok = false;
     return Done(r);
 }
 
@@ -387,6 +391,19 @@ bool NetRead(NetReader& r, MsgSyncDone& m) {
     m.entries = (uint32_t)e; m.bytes = r.varu();
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgBakeWant& m) { Id(w, NetMsg::BakeWant); w.u64(m.hash); }
+bool NetRead(NetReader& r, MsgBakeWant& m) { m.hash = r.u64(); return Done(r); }
+void NetWrite(NetWriter& w, const MsgBakeData& m) {
+    Id(w, NetMsg::BakeData);
+    w.u64(m.hash); w.varu(m.offset); w.varu(m.total); w.blob(m.bytes.data(), m.bytes.size());
+}
+bool NetRead(NetReader& r, MsgBakeData& m) {
+    m.hash = r.u64(); m.offset = r.varu(); m.total = r.varu();
+    if (m.total > kBakeMaxBytes || m.offset > m.total) r.ok = false;
+    m.bytes = r.blob(kBakePiece);
+    if (m.offset + m.bytes.size() > m.total) r.ok = false;
+    return Done(r);
+}
 bool NetRead(NetReader& r, MsgInventoryDelta& m) {
     m.item = r.str(48); m.amount = r.f64(); m.data = r.str(255); m.newData = r.str(255);
     if (m.item.empty() || !(std::fabs(m.amount) < 1e6)) r.ok = false;
@@ -578,6 +595,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncWant: { MsgSyncWant m; return NetRead(r, m); }
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
+        case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
+        case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
         case NetMsg::Animals: { MsgAnimals m; return NetRead(r, m); }
         case NetMsg::AnimalHit: { MsgAnimalHit m; return NetRead(r, m); }
@@ -605,6 +624,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Claims: { MsgClaims m; return NetRead(r, m); }
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
+        case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
@@ -627,8 +647,9 @@ bool NetProto_Test() {
     {
         MsgWelcome a; a.session = 7; a.reconnected = true; a.seed = 42; a.bodies = { "planet Terra 0 0 0 60000", "moon Luna 1 2 3 9000" };
         a.fingerprint = 0x1234567890abcdefull; a.serverTick = 123456; a.worldTime = 4321.5; a.worldgen = "ocean 0.5\nkarst 0\n"; a.sandbox = true; a.motd = "be nice"; a.settings = { 2, true, false, 16 };
+        a.bakeHash = 0xfeedfacecafebeefull; a.bakeBytes = 41234567;
         MsgWelcome b; std::vector<uint8_t> s;
-        check(RoundTrip(a, b, &s) && b.session == 7 && b.reconnected && b.seed == 42 && b.bodies == a.bodies && b.fingerprint == a.fingerprint &&
+        check(RoundTrip(a, b, &s) && b.bakeHash == a.bakeHash && b.bakeBytes == a.bakeBytes && b.session == 7 && b.reconnected && b.seed == 42 && b.bodies == a.bodies && b.fingerprint == a.fingerprint &&
               b.serverTick == 123456 && b.worldTime == 4321.5 && b.worldgen == a.worldgen && b.sandbox && b.motd == "be nice" && b.settings.difficulty == 2 && b.settings.pvp && !b.settings.claims && b.settings.maxPlayers == 16, "welcome");
         samples.push_back(s);
     }
@@ -748,6 +769,13 @@ bool NetProto_Test() {
         check(RoundTrip(a, b, &s) && b.entry == 3 && b.offset == 16384 && b.size == 40000 && b.bytes == a.bytes, "sync data"); samples.push_back(s);
     }
     { MsgSyncDone a{ 7, 12, 123456789 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.entries == 12 && b.bytes == 123456789, "sync done"); samples.push_back(s); }
+    { MsgBakeWant a{ 0x0123456789abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.hash == a.hash, "bake want"); samples.push_back(s); }
+    { // (#998) a piece of the bake; a piece past the file's end is malformed
+        MsgBakeData a, b; a.hash = 77; a.offset = 65536; a.total = 100000; a.bytes.assign(30000, 0x5A); std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.hash == 77 && b.offset == 65536 && b.total == 100000 && b.bytes == a.bytes, "bake data"); samples.push_back(s);
+        MsgBakeData over = a; over.bytes.assign(40000, 1);
+        check(!RoundTrip(over, b), "bake data past the file's end is refused");
+    }
     { // #769: quantised states round-trip exactly; a snapshot with a full and a delta entry decodes to the same states
         MsgPlayerState ps; ps.session = 4; ps.tick = 900; ps.ackInput = 812; ps.body = 1; ps.local = { 12345.678, -60001.25, 7.5 };
         ps.vx = 3.21f; ps.vy = -0.5f; ps.vz = 6.0f; ps.yaw = 2.0f; ps.pitch = -0.3f; ps.flags = 1 | 32; ps.jetpackFuel = 0.5f; ps.action = 1; ps.actionPhase = 0.25f;
@@ -846,10 +874,10 @@ bool NetProto_Test() {
             check(!RoundTrip(bad, rb), "machine action: a bad record is refused");
         }
         MsgMachineView va2, vb2; va2.body = 9; va2.plot = 2; va2.part = 3; va2.view.status = MachineStatus::Working; va2.view.progress = 40; va2.view.duration = 120;
-        va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.mode = 1; va2.view.pick = "lv_pack"; va2.view.depositLeft = 4321; va2.view.valid = true;
+        va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.mode = 1; va2.view.pick = "lv_pack"; va2.view.depositLeft = 4321; va2.view.alt = "packed_coke"; va2.view.valid = true;
         std::vector<uint8_t> s11;
         check(RoundTrip(va2, vb2, &s11) && vb2.view.status == MachineStatus::Working && vb2.view.progress == 40 && vb2.view.inSlots.size() == 2 && vb2.view.inSlots[0].first == "iron_ore"
-              && vb2.view.outSlots[0].second == 2 && vb2.view.fuelSlot.first == "coal" && vb2.view.hotOutputs && vb2.view.canLight && vb2.view.fire == kFireOut && vb2.view.mode == 1 && vb2.view.pick == "lv_pack" && vb2.view.depositLeft == 4321 && vb2.view.valid, "machine view"); samples.push_back(s11);
+              && vb2.view.outSlots[0].second == 2 && vb2.view.fuelSlot.first == "coal" && vb2.view.hotOutputs && vb2.view.canLight && vb2.view.fire == kFireOut && vb2.view.mode == 1 && vb2.view.pick == "lv_pack" && vb2.view.depositLeft == 4321 && vb2.view.alt == "packed_coke" && vb2.view.valid, "machine view"); samples.push_back(s11);
         { // (#1446 2b) a slot's record rides along, sparse
             MsgMachineView a = va2, b; a.view.inSlots = { { "iron_ore", 3 }, { "tool_pickaxe", 1 }, { "", 0 } }; a.view.inData = { "", "head=bronze;w=4", "" }; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.view.inData.size() == 3 && b.view.inData[0].empty() && b.view.inData[1] == "head=bronze;w=4" && b.view.inData[2].empty(), "machine view: slot data"); samples.push_back(s);
@@ -887,6 +915,7 @@ bool NetProto_Test() {
     }
     { MsgRoster a, b; a.players = { { 1, "alice" }, { 7, "bob" } }; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.players.size() == 2 && b.players[1].session == 7 && b.players[1].name == "bob", "roster"); samples.push_back(s); }
     { MsgSkillState a{ "skill_xp mining 2478.5\nperk quick_pick 2\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "skill state (#920)"); samples.push_back(s); }
+    { MsgMagicState a{ "magic_sight 1 0 0 0\nmagic_pool 62.5 100\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "magic state (#2400)"); samples.push_back(s); }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
@@ -1082,7 +1111,7 @@ void NetWrite(NetWriter& w, const MsgMachineAction& m) {
 bool NetRead(NetReader& r, MsgMachineAction& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8(); m.data = r.str(255);
     if (!ItemData::Valid(m.data)) r.ok = false; // (#1446 2b)
-    if (part < 0 || part > 1000000 || m.action < 1 || m.action > 12 || m.which > 2) r.ok = false; // (8, 9: #862; 10: a campfire, #1103; 11: an assembler's mode, 12: a recipe pick, #1271 - widen with each new action, #1365)
+    if (part < 0 || part > 1000000 || m.action < 1 || m.action > kNetMachineActionMax || m.which > 2) r.ok = false; // (#1365, #2326: machineact.h asserts the actions fit)
     m.part = (int32_t)part;
     return Done(r);
 }
@@ -1119,6 +1148,7 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
         for (size_t i = 0; i < v.outData.size() && i < kMaxViewSlots; ++i) if (!v.outData[i].empty()) { w.varu(i); w.str(v.outData[i].substr(0, 255)); }
     }
     w.vari(v.depositLeft); // (#2071, protocol 63)
+    w.str(v.alt.substr(0, 64)); // (#2072, protocol 73)
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1145,6 +1175,7 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     }
     v.depositLeft = r.vari(); // (#2071)
     if (v.depositLeft < -1) r.ok = false;
+    v.alt = r.str(64); // (#2072)
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -1369,6 +1400,9 @@ namespace { constexpr size_t kMaxClaimsPerMsg = 4096; }
 // (#920) the player's skills: the save's text lines (a few dozen at most)
 void NetWrite(NetWriter& w, const MsgSkillState& m) { Id(w, NetMsg::SkillState); w.str(m.text.substr(0, 8192)); }
 bool NetRead(NetReader& r, MsgSkillState& m) { m.text = r.str(8192); return Done(r); }
+// (#2400) the player's magic state: the record's magic_ and potion lines (the studied map is the longest part)
+void NetWrite(NetWriter& w, const MsgMagicState& m) { Id(w, NetMsg::MagicState); w.str(m.text.substr(0, 16384)); }
+bool NetRead(NetReader& r, MsgMagicState& m) { m.text = r.str(16384); return Done(r); }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 
@@ -1504,10 +1538,15 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgMachineAction fireBack;
     EXPECT_TRUE(RoundTrip(fire, fireBack)) << "a campfire's light / put out (action 10, #1103) reaches the server";
     EXPECT_EQ(fireBack.action, 10);
-    MsgMachineAction pick = fire; pick.action = 12; pick.item = "basic_circuit"; pick.count = 0; // (#1271 L6c) the largest: a recipe pick
-    EXPECT_TRUE(RoundTrip(pick, fireBack)) << "a recipe pick (action 12) reaches the server";
-    EXPECT_EQ(fireBack.action, 12);
-    MsgMachineAction past = fire; past.action = 13;
+    MsgMachineAction pick = fire; pick.action = kNetMachineActionMax; pick.item = "basic_circuit"; pick.count = 0; // the largest: a recipe pick (16, #2326)
+    EXPECT_TRUE(RoundTrip(pick, fireBack)) << "a recipe pick (action 16) reaches the server";
+    EXPECT_EQ(fireBack.action, 16);
+    MsgMachineAction cache = fire; cache.action = 13; cache.count = 0;
+    EXPECT_TRUE(RoundTrip(cache, fireBack)) << "a cache's open (13, #2150) reaches the server";
+    MsgMachineAction alt = fire; alt.action = 14; alt.item = "packed_coke"; alt.count = 0;
+    EXPECT_TRUE(RoundTrip(alt, fireBack)) << "choosing an alternate recipe (14, #2072) reaches the server";
+    EXPECT_EQ(fireBack.item, "packed_coke");
+    MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;

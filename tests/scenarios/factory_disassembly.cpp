@@ -124,7 +124,7 @@ SCENARIO("factory/disassembly") {
             const int dur = Composed_Stats("tool_pickaxe", fresh).durability;
             Factory::Insert(bodyId, plot->id, asmPart, "basic_circuit", 2);
             Factory::Insert(bodyId, plot->id, asmPart, "tool_pickaxe", 1, 0, 0, ItemData::SetInt(fresh, "w", dur / 2));
-            wall0 = std::chrono::steady_clock::now();
+            wall0 = std::chrono::steady_clock::now(); // wall-clock: the stall check below measures real seconds
             phase = 1;
             return false;
         }
@@ -141,7 +141,7 @@ SCENARIO("factory/disassembly") {
         c.eq("half its 3 ingots: 1 whole (the half carried)", Count(v.outSlots, "iron_ingot"), 1);
         c.eq("half its 2 planks", Count(v.outSlots, "oak_planks"), 1);
         c.eq("half its 2 fibre", Count(v.outSlots, "fibre"), 1);
-        const double wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+        const double wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count(); // wall-clock: a lost wakeup stalls real time, not sim time
         return c.check(TextFormat("no sim-clock stall (%.1f s wall, a lost wakeup costs 30 s)", wallS), wallS < 15.0);
     });
 }

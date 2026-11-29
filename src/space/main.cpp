@@ -67,10 +67,12 @@
 #include "recorder.h"
 #include "scenario.h"
 #include "cliptelemetry.h"
+#include "shaderprogress.h"
 #include "slideshow.h"
 #include "bugreport.h"
 #include "progression_test.h"
 #include "menus.h"
+#include "loadcancel.h"
 #include "newworld.h"
 #include "seedsurvey.h"
 #include "hotbar.h"
@@ -209,12 +211,56 @@ static void Server_KickRefused() {
 }
 #include "worldgenparams.h"
 
+#ifdef _WIN32
+// (#2251) Hybrid-GPU laptops (NVIDIA Optimus, AMD PowerXpress) put unknown OpenGL apps on the integrated GPU; these
+// exports from the exe itself ask the drivers for the discrete one. The build checks they are in game.exe's export table
+// (cmake/check_gpu_exports.cmake).
+extern "C" __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
+
 #if defined(PLATFORM_DESKTOP)
     #define GLSL_VERSION            330
 #endif
 
 using namespace std;
 static bool gLogLevelFromArgs = false; // --log-level given: settings.txt's log_level does not apply (#514)
+
+// (#2245) raylib's own level follows ours: at TRACE its debug lines, at DEBUG its info lines (GL, GLFW, window, textures),
+// written into log.txt as [raylib] lines; otherwise its warnings on stdout as before and its errors also in log.txt (#2264).
+static void RaylibToLog(int level, const char* text, va_list args) {
+    char msg[1024];
+    vsnprintf(msg, sizeof(msg), text, args);
+    // The game's own notes go through TraceLog(LOG_WARNING) ("Shader loaded", "World ready"): INFO in the log, not WARN, and
+    // still on stdout as without the callback (scripts read it). (raylib exits after a FATAL itself.)
+    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : level == LOG_FATAL ? "FATAL" : "ERROR", msg);
+    // (#2264) Below DEBUG only raylib's errors enter log.txt (its warnings stay on stdout, as before)
+    if (Log_Level() > LogLevel::Debug && level < LOG_ERROR) return;
+    const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
+                                                                                                                      : LogLevel::Error;
+    Log_Write(l, "raylib", "%s%s", level == LOG_FATAL ? "FATAL: " : "", msg);
+    if (level == LOG_FATAL) Log_Flush(); // (#2264) raylib calls exit(1) next
+}
+static void RaylibLogLevel() {
+    const LogLevel l = Log_Level();
+    SetTraceLogCallback(RaylibToLog); // (#2264) at every level: raylib's errors and its FATAL reach log.txt
+    SetTraceLogLevel(l == LogLevel::Trace ? LOG_DEBUG : l == LogLevel::Debug ? LOG_INFO : LOG_WARNING); // above DEBUG: its warnings and errors only (the noise stays out)
+}
+
+// (#2245) At debug level, once a second: frames, the mean and the worst frame, and the screen; a log that stops on a hang
+// shows when and where. Every screen (menus, loading, play) runs through the main loop's end.
+static void FrameHeartbeat(int gameState) {
+    if (!Log_Enabled(LogLevel::Debug)) return;
+    static double since = -1.0, worst = 0.0, sum = 0.0;
+    static int frames = 0;
+    const double now = GetTime(), dt = GetFrameTime();
+    if (since < 0.0) since = now;
+    ++frames; sum += dt; worst = std::max(worst, (double)dt);
+    if (now - since < 1.0) return;
+    LOG_DEBUG("Frame", "%d frames in %.2f s: mean %.1f ms, worst %.1f ms (state %d)", frames, now - since, 1000.0 * sum / frames,
+              1000.0 * worst, gameState);
+    since = now; frames = 0; sum = 0.0; worst = 0.0;
+}
 
 
 int gameState = 0; // 0: Main Menu, 1: Game, 2: Pause Menu, 3: New World screen (#504)
@@ -272,6 +318,7 @@ static bool SpawnDirOverride(Vector3& d) {
     return true;
 }
 
+static constexpr const char* kJoinCancelled = "cancelled"; // (#2249) joinServer's answer when the player stopped the join
 static bool gInFrame = false; // between the main loop's BeginDrawing and EndDrawing (#362: gWorldGenWait must not nest a frame)
 // --perf-log (#387): once a second, the frames per screen state (menu, newworld, bake, loading, play, paused): count,
 // average and worst frame, to stdout and log.txt. Called once per drawn frame.
@@ -290,7 +337,7 @@ static void FpsLog_Frame(const char* state) {
     auto flush = [&] {
         if (cur && n > 0) {
             const char* line = TextFormat("[fps] %.0f s %s: %d frames in %.1f s (%.0f FPS), avg %.1f ms, worst %.1f ms\n", now, cur, n, now - t0, n / std::max(1e-3, now - t0), 1000.0 * sum / n, 1000.0 * worst);
-            printf("%s", line);
+            Log_Echo(line); // (#2265) stdout from the log's writer thread
             LOG_INFO("Perf", "%s", line); // (#1378) the category came first: "%s" was taken as one and the line as the format
         }
         cur = state; t0 = now; sum = worst = 0.0; n = 0;
@@ -612,6 +659,7 @@ int main(int argc, char** argv)
     bool benchShower = false;      // --test-shower (#316): one world-wide meteor shower, rolled by the authority
     std::string hostSave;          // --host <save> (#311): a dedicated server: load (or create) the save, run headless, listen
     std::string joinAddr, joinName = "player"; // --join <ip[:port]> [--name N] (#341 core): a client of a running --host
+    bool joinNameGiven = false; // (#2262) no --name: settings.txt's mp_name (the menu's), so a --join is the same character
     std::string joinPassword;      // --join-password P (#341)
     uint32_t joinSuit = 0;         // --suit RRGGBB (#341): the suit colour others see
     bool hostedHere = false;       // (#341) the menu's Host started a server process this game joined: stopped when we leave
@@ -891,6 +939,8 @@ int main(int argc, char** argv)
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
+    if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
+    if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
     for (int i = 1; i < argc; ++i) {
@@ -900,7 +950,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--seed" && i + 1 < argc) worldGen.seed = (unsigned int)strtoul(argv[i + 1], nullptr, 10);
         if (std::string(argv[i]) == "--host" && i + 1 < argc) hostSave = argv[i + 1];
         if (std::string(argv[i]) == "--join" && i + 1 < argc) { joinAddr = argv[i + 1]; if (joinAddr.find(':') == std::string::npos) joinAddr += ":" + std::to_string(kDefaultHostPort); }
-        if (std::string(argv[i]) == "--name" && i + 1 < argc) joinName = argv[i + 1];
+        if (std::string(argv[i]) == "--name" && i + 1 < argc) { joinName = argv[i + 1]; joinNameGiven = true; }
         if (std::string(argv[i]) == "--join-password" && i + 1 < argc) joinPassword = argv[i + 1]; // (#341)
         if (std::string(argv[i]) == "--suit" && i + 1 < argc) joinSuit = (uint32_t)strtoul(argv[i + 1], nullptr, 16) & 0xFFFFFFu;
         if (std::string(argv[i]) == "--test-join") benchJoin = true;
@@ -1281,6 +1331,7 @@ int main(int argc, char** argv)
         SceneTarget_ForceAntiAliasing(a == "4x" ? 4 : a == "2x" ? 2 : 0, a == "fxaa");
     }
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
+    if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
         LogLevel l;
         if (Log_ParseLevel(settings.logLevel.c_str(), l)) { Log_SetLevel(l); LOG_INFO("Log", "log level %s (settings.txt)", Log_LevelName(l)); }
@@ -1335,6 +1386,7 @@ int main(int argc, char** argv)
     auto windowTitle = [&](const char* mode) {
         return std::string(TextFormat("RaylibGame%s%s - %s", mode[0] ? " " : "", mode, kGameVersion)) + (driver.empty() ? "" : " - " + driver);
     };
+    if (Log_Level() <= LogLevel::Debug) RaylibLogLevel(); // (#2245) before InitWindow: its GL and GLFW lines too (else stdout as before)
     if (gHeadless) { // #311: a hidden window for the GL context the loaders still need; nothing is drawn into it
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(320, 180, windowTitle("headless").c_str());
@@ -1375,6 +1427,7 @@ int main(int argc, char** argv)
         DrawRectangle(bx, by, (int)(bw * std::clamp(progress, 0.02f, 1.0f)), 14, SKYBLUE);
         if (strncmp(what, "Shaping", 7) == 0) // a real bake (a cache read is quick and says "Loading", #505)
             DrawText("A new world's terrain is shaped once (about a minute); loading it later is quick.", bx, by + 26, 16, Fade(RAYWHITE, 0.6f));
+        ShaderProgress_Draw(); // (#2240)
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         EndDrawing(); FramePacer_Wait(); // (#1583) the cap raylib held before
     };
@@ -1397,8 +1450,9 @@ int main(int argc, char** argv)
     Compute_Prewarm({ "resources/compute/terrain_density.comp", "resources/compute/fluid_step.comp", "resources/compute/fluid_delta.comp",
                       "resources/compute/fluid_pack.comp", "resources/compute/fluid_flowpack.comp", "resources/compute/fluid_groups.comp",
                       "resources/compute/chunk_cull.comp", "resources/compute/tree_cull.comp" });
+    Particles_Preload(); // (#2265) its lit shader compiled on the first puff of smoke: a 172 ms frame mid-walk
     SetExitKey(KEY_NULL);
-    SetTraceLogLevel(LOG_WARNING); // Set log level to warning to reduce output noise
+    RaylibLogLevel(); // warnings only, unless log_level is debug or trace (#2245)
     rlSetClipPlanes(0.5, 60000.0); // space scale: see other bodies kilometres away (0.2 m near walls: see the frame loop)
     
     DebugUI_Init();
@@ -1563,10 +1617,16 @@ int main(int argc, char** argv)
 
     bool windowKeepAlive = true;
 
+    // (#2264) a line per startup step, flushed at once: a death between steps (the laptop's silent exit after the terrain
+    // layers) then names the step it was in
+    LOG_INFO("Startup", "main menu scene"); Log_Flush();
     mainMenuHandler(mainMenu);
+    LOG_INFO("Startup", "world scene: terrain textures, then the world's shaders and meshes"); Log_Flush();
     worldHandler(world);
+    LOG_INFO("Startup", "rockets and stations"); Log_Flush();
     Rocket_Init(&world);
     Station_Init(&world);
+    LOG_INFO("Startup", "scenes ready"); Log_Flush();
     // The main menu has no world (#503: the erosion bake ran before the title screen). Benches skip the menu: they
     // generate here (or load, below).
     if (bench && !loadSaveAtStart && !benchMenus && !benchShotMpMenu && !benchMpMenu && joinAddr.empty() && hostSave.empty()) { // --test-menus starts at the title screen with no world, as a launch does (--join: the server's world, below; --host: its save's world and sidecar, below - #757)
@@ -1619,6 +1679,8 @@ int main(int argc, char** argv)
         gNetRole = NetRole::Client;
         joinAddr = addr; joinName = name;
         const double t0 = GetTime();
+        bool cancelled = false; // (#2249) the Cancel button or Esc, confirmed
+        LoadCancel_Reset();
         for (;;) {
             gJoin = NetClient{};
             gJoin.syncHold = true; // (#776) the world's edits wait until we have generated the world they go into
@@ -1626,19 +1688,23 @@ int main(int argc, char** argv)
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
             NetClient_Connect(gJoin, addr.c_str(), name, password);
             const double a0 = GetTime();
-            while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose()) {
+            while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose() && !cancelled) {
                 NetClient_Update(gJoin);
                 BeginDrawing(); ClearBackground(BLACK);
                 Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
                 DrawText(waiting.c_str(), 40, 40, 30, RAYWHITE);
                 if (retrySeconds > 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
+                ShaderProgress_Draw(); // (#2240)
+                if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
                 EndDrawing(); FramePacer_Wait();
             }
-            if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose()) break;
+            if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose() || cancelled) break;
             WaitTime(0.5); // (the server isn't up yet)
         }
+        if (cancelled && gJoin.state == NetClient::State::Joined) cancelled = false; // (the Welcome came in the same frame: joined after all)
         if (gJoin.state != NetClient::State::Joined) {
-            const std::string why = gJoin.state == NetClient::State::Rejected ? std::string(NetRejectText(gJoin.reject.reason)) + (gJoin.reject.detail.empty() ? "" : " (" + gJoin.reject.detail + ")")
+            const std::string why = cancelled ? std::string(kJoinCancelled)
+                                  : gJoin.state == NetClient::State::Rejected ? std::string(NetRejectText(gJoin.reject.reason)) + (gJoin.reject.detail.empty() ? "" : " (" + gJoin.reject.detail + ")")
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             if (gJoin.conn) NetClient_Disconnect(gJoin);
@@ -1656,6 +1722,42 @@ int main(int argc, char** argv)
         // real world, and the Host page (newest first) offered it: hosting it again started a fresh world and player.
         { std::error_code ec; std::filesystem::create_directories("saves/mp_cache", ec); }
         SetWorldSavePath(TextFormat("saves/mp_cache/client_%s.sav", joinName.c_str()));
+        { // (#2261) The erosion bake is the server's world, not this player's: keyed by the seed, settings and bodies the
+          // Welcome sent, so a join under another name (or another account on this PC) loads it instead of baking ~5 min.
+            // (a per-name cache from before #2261, or the join test scripts' seeded bake, is adopted)
+            const std::string bake = JoinedErosionCachePath("saves/mp_cache", gJoin.welcome.seed, gJoin.welcome.worldgen, gJoin.welcome.bodies, std::string(WorldSavePath()) + ".erosion");
+            SetErosionCachePath(bake.c_str());
+            printf("join: erosion cache %s\n", bake.c_str());
+            // (#998) Not cached: the server's own bake file comes over the link (~40 MB: seconds on a LAN, under a minute
+            // on most links) instead of baking it here (336 s on a laptop). If the server can't send it, we bake it.
+            uint64_t have = 0;
+            const bool cached = PlanetErosion::PeekHash(bake, have) && have == gJoin.welcome.bakeHash;
+            if (gJoin.welcome.bakeHash != 0 && !cached && !EnvFlag("RAYLIBGAME_NO_BAKE_FETCH") && NetClient_FetchBake(gJoin, bake)) {
+                const double f0 = GetTime();
+                while (gJoin.bake == NetClient::Bake::Fetching && gJoin.state == NetClient::State::Joined && !WindowShouldClose() && !cancelled) {
+                    NetClient_Update(gJoin);
+                    const double mb = gJoin.bakeGot / 1048576.0, totalMb = gJoin.welcome.bakeBytes / 1048576.0, secs = GetTime() - f0;
+                    static double lastPrint = -10.0;
+                    if (bench && GetTime() - lastPrint > 2.0) { lastPrint = GetTime(); printf("join: erosion bake from the server: %.1f of %.1f MB\n", mb, totalMb); }
+                    BeginDrawing(); ClearBackground(BLACK);
+                    Slideshow_Draw(0.5f);
+                    const int bw = GetScreenWidth() / 3, bx = (GetScreenWidth() - bw) / 2, by = GetScreenHeight() / 2;
+                    DrawText("Downloading the world's terrain from the server", bx, by - 40, 28, RAYWHITE);
+                    DrawRectangle(bx, by, bw, 14, Fade(RAYWHITE, 0.15f));
+                    DrawRectangle(bx, by, (int)(bw * std::clamp((float)(mb / std::max(0.001, totalMb)), 0.02f, 1.0f)), 14, SKYBLUE);
+                    DrawText(TextFormat("%.1f of %.1f MB, %.1f MB/s", mb, totalMb, secs > 0.5 ? mb / secs : 0.0), bx, by + 24, 20, Fade(RAYWHITE, 0.7f));
+                    if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
+                    EndDrawing();
+                }
+                printf("join: erosion bake from the server: %s, %.1f MB in %.1f s\n",
+                       gJoin.bake == NetClient::Bake::Done ? "done" : cancelled ? "cancelled" : "failed (baking it here)", gJoin.bakeGot / 1048576.0, GetTime() - f0);
+                if (cancelled || WindowShouldClose() || gJoin.state != NetClient::State::Joined) {
+                    if (gJoin.conn) NetClient_Disconnect(gJoin);
+                    gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+                    return cancelled ? std::string(kJoinCancelled) : std::string("the server closed the connection during the download");
+                }
+            }
+        }
         // #757: the server's world-gen settings become this save's sidecar (generateWorld reads it), and its sandbox flag.
         const WorldGenParams joinParams = WorldGenParams_FromText(gJoin.welcome.worldgen);
         WorldGenParams_Save(WorldSavePath(), joinParams);
@@ -1731,6 +1833,8 @@ int main(int argc, char** argv)
     int newWorldFrames = 0;
     bool justPaused = false;
     bool loading = false;          // the loading screen is up
+    bool requestedLoad = false;    // (#2249) the menu action came from gMenuRequest (a scenario): it loads with the loading screen
+    bool entryLoad = false;        // (#2249) that screen is entering a world (a load, a new world, a join), not a spawn or teleport: it offers Cancel
     double loadStart = 0.0;
     bool spawnLoad = false;        // raised by a spawn or teleport (not entering the game): no minimum time
     int loadFrames = 0;
@@ -2634,6 +2738,53 @@ int main(int argc, char** argv)
                     const Vector3 d = Vector3Normalize(Vector3Add(c, Vector3Add(Vector3Scale(t1, b.e / wf->radius), Vector3Scale(t2, b.n / wf->radius))));
                     printf("bench: probe water:   %s %.1f m over: level %.1f, ground %.1f (before water %.1f) at %.4f %.4f (%+.0f E %+.0f N m)\n",
                            kname[b.kind], b.over, b.level, b.ground, b.base, asinf(d.y) * RAD2DEG, atan2f(d.z, d.x) * RAD2DEG, b.e, b.n);
+                }
+                // #631: the river centrelines and waterfalls within R, every 8 m: level, bed (level - depth), the ground and the
+                // ground before the river carve, and the ground 6 m beyond each bank. A bed over the ground is water in the air;
+                // banks under the level spill it; ground over the level shows through.
+                if (const RiverNetwork* net = wf->rivers()) {
+                    auto en = [&](Vector3 d, float& e, float& nn) {
+                        const Vector3 p = Vector3Scale(d, 1.0f / Vector3DotProduct(d, c));
+                        e = Vector3DotProduct(Vector3Subtract(p, c), t1) * wf->radius;
+                        nn = Vector3DotProduct(Vector3Subtract(p, c), t2) * wf->radius;
+                    };
+                    int rows = 0;
+                    net->forEachCentrePoint(8.0f, [&](Vector3 d, float level, float depth) {
+                        float e, nn; en(d, e, nn);
+                        if (fabsf(e) > probeWaterR || fabsf(nn) > probeWaterR || rows >= 400) return;
+                        const RiverNetwork::Hit h = net->nearest(d, 60.0f);
+                        float bankL = 0.0f, bankR = 0.0f;
+                        if (h.found) {
+                            const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, h.down));
+                            const float off = (h.halfWidth + 6.0f) / wf->radius;
+                            bankL = wf->elevation(Vector3Normalize(Vector3Add(d, Vector3Scale(side, off))), 0.0f);
+                            bankR = wf->elevation(Vector3Normalize(Vector3Subtract(d, Vector3Scale(side, off))), 0.0f);
+                        }
+                        float lv, lo;
+                        const bool inLake = net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin;
+                        // The ground the rivers run on (relief out, before their valleys and channels), and the lowest water
+                        // level of the river links within the valleys' reach (the deepest valley floor that may cut here).
+                        float lowLevel = 1e30f, lowDist = 0.0f;
+                        net->forEachPieceNear(d, 175.0f, [&](float dist, float plv, float) { if (plv < lowLevel) { lowLevel = plv; lowDist = dist; } });
+                        printf("bench: probe river: %+5.0f E %+5.0f N  level %6.1f bed %6.1f ground %6.1f base %6.1f  half %4.1f banks %6.1f %6.1f  river ground %6.1f, lowest water near %6.1f %3.0f m off%s\n",
+                               e, nn, level, level - depth, wf->elevation(d, 0.0f), wf->elevationBase(d, 0.0f), h.halfWidth, bankL, bankR,
+                               wf->riverBankHeight(d), lowLevel, lowDist, inLake ? " (lake)" : "");
+                        ++rows;
+                    });
+                    for (const RiverNetwork::Fall& f : net->waterfalls()) {
+                        float e, nn; en(f.lip, e, nn);
+                        if (fabsf(e) > probeWaterR || fabsf(nn) > probeWaterR) continue;
+                        const float g0 = wf->elevation(f.lip, 0.0f);
+                        float gUp[3], gDn[3];
+                        for (int i = 0; i < 3; ++i) {
+                            const float s = (4.0f + 8.0f * i) / wf->radius;
+                            gUp[i] = wf->elevation(Vector3Normalize(Vector3Subtract(f.lip, Vector3Scale(f.down, s))), 0.0f);
+                            gDn[i] = wf->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, s))), 0.0f);
+                        }
+                        printf("bench: probe fall: %+5.0f E %+5.0f N  top %6.1f drop %5.1f half %4.1f  at %.2f of a %.0f m link  ground at lip %6.1f, upstream 4/12/20 m %6.1f %6.1f %6.1f, downstream %6.1f %6.1f %6.1f; --view-fall %.7f %.7f %.7f %.5f %.5f %.5f\n",
+                               e, nn, f.top, f.drop, f.halfWidth, f.t, f.linkLen, g0, gUp[0], gUp[1], gUp[2], gDn[0], gDn[1], gDn[2],
+                               f.lip.x, f.lip.y, f.lip.z, f.down.x, f.down.y, f.down.z);
+                    }
                 }
                 // Open ground under the height map (#941): columns whose generated density is not solid 2-40 m under elevation().
                 long cols = 0, open = 0; float deepest = 0.0f, oe = 0.0f, on = 0.0f, oground = 0.0f;
@@ -8225,11 +8376,13 @@ int main(int argc, char** argv)
                             // downstream, slower near the bank, none on dry land.
                             const Vector3 dd = damDir; // mid-channel by the search (a point 60 m along a straight line left the meandering river)
                             const float lv = pf->waterSourceAt(dd).level;
-                            const Vector3 mid = p->dirToLocal(RiverCurrent(p, p->toWorld(at(dd, lv - 0.5f))));
-                            const Vector3 bank = p->dirToLocal(RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 1.5f), lv - 0.3f))));
-                            const Vector3 dry = p->dirToLocal(RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 20.0f), lv + 3.0f))));
+                            // Speeds from the world vectors: dirToLocal normalizes, so it gives only the direction (#2205:
+                            // through it every speed read 1.00 and bank < mid passed only on float noise).
+                            const Vector3 mid = RiverCurrent(p, p->toWorld(at(dd, lv - 0.5f)));
+                            const Vector3 bank = RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 1.5f), lv - 0.3f)));
+                            const Vector3 dry = RiverCurrent(p, p->toWorld(at(off(dd, damSide, damHW + 20.0f), lv + 3.0f)));
                             const float ms = Vector3Length(mid), bs = Vector3Length(bank), ds = Vector3Length(dry);
-                            const float along = ms > 0.0f ? Vector3DotProduct(mid, damDown) / ms : 0.0f;
+                            const float along = ms > 0.0f ? Vector3DotProduct(p->dirToLocal(mid), damDown) : 0.0f;
                             damDrift = (ms > 0.6f && ms < 1.5f && along > 0.9f && bs < ms && ds == 0.0f) ? ms : 0.0f;
                             printf("bench: dam: the current at the dam site: %.2f m/s mid-channel (%.2f along the river), %.2f by the bank, %.2f on dry land -> %s\n",
                                    ms, along, bs, ds, damDrift > 0.0f ? "PASS" : "FAIL");
@@ -10557,7 +10710,7 @@ int main(int argc, char** argv)
                 GpuMem_Report("end of bench"); // --vram (#302)
                 if (TerrainArena_Available()) { const ArenaStats as = TerrainArena_Stats(); printf("bench: terrain arena: %d / %d vertices, %d / %d indices, %.1f chunk draws per multi-draw; uploads %lld staged, %lld direct\n", as.vertices, as.vertexCapacity, as.indices, as.indexCapacity, as.draws / (double)std::max(1, as.flushes), as.staged, as.direct); }
                 if (TerrainArena_Available()) { long long pu[17]; TerrainArena_PaletteUse(pu); printf("bench: material palette (#480): chunks by distinct materials:"); for (int k = 1; k <= 16; ++k) if (pu[k]) printf(" %d:%lld", k, pu[k]); printf("\n"); }
-                { const TerrainGpuStats ts = TerrainGpu_Stats(); const WorldStats& ws = GetWorldStats(); printf("bench: terrain gpu: %lld blocks in %lld batches, avg batch latency %.2f ms; chunk build avg %.2f ms (sampling part %.2f ms)\n", ts.blocks, ts.batches, ts.avgLatencyMs, ws.avgBuildMs, ws.avgSampleMs); }
+                { const TerrainGpuStats ts = TerrainGpu_Stats(); const WorldStats& ws = GetWorldStats(); printf("bench: terrain gpu: %lld blocks in %lld batches, avg batch latency %.2f ms, GPU %.3f ms a block (frame budget %.1f ms); chunk build avg %.2f ms (sampling part %.2f ms)\n", ts.blocks, ts.batches, ts.avgLatencyMs, ts.gpuMsPerBlock, ts.budgetMs, ws.avgBuildMs, ws.avgSampleMs); }
                 {   // Streaming (#258): how much work flying asked for and threw away; frame time spread.
                     const WorldStats& ws = GetWorldStats();
                     std::vector<float> ft = benchFrameTimes;
@@ -10619,7 +10772,7 @@ int main(int argc, char** argv)
             // back to the centre with SetMousePosition every frame: a blocking OS call per frame (benches skip it,
             // so they never showed the frame-rate drop while moving and looking) that also lost the motion between
             // warps (choppy look at low frame rates).
-            const bool wantLock = !bench && focused && gameState == 1 && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen());
+            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen());
             if (wantLock != cursorLocked) {
                 if (wantLock) DisableCursor(); else EnableCursor();
                 cursorLocked = wantLock;
@@ -10632,9 +10785,11 @@ int main(int argc, char** argv)
         }
         // The game window (#821): Tab (or E on foot, when not looking at a cockpit to board) opens and closes it at its last
         // screen; C and K open Crafting and Skills on foot (in a rocket they roll and dock). All rebindable in Settings.
+        // (#2369) None of these open behind a loading screen (the playtest opened the inventory with Tab while a world loaded).
+        // A scenario's scripted presses (gScenarioInput, gFakePressed) reach the window keys like the player's.
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
-        if (!bench && gameState == 1 && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
-        if (!bench && gameState == 1 && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
+        if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
@@ -10643,7 +10798,7 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         // M: the map (aboard a rocket M is its orbit map).
-        if (!bench && gameState == 1 && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }
@@ -10653,7 +10808,9 @@ int main(int argc, char** argv)
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
         // Close to terrain or a build it drops to 0.2 m (looking at a wall, far precision matters less).
         {
-            float nearPlane = 0.5f;
+            // (#2372) On a ladder the eye is ~0.45 m from its face: at 0.5 m the ladder vanished while climbing one with nothing
+            // solid within 2 m (the plot test below sees cubes, not ladders).
+            float nearPlane = player.onLadder ? 0.2f : 0.5f;
             if (Planetoid* nb = world.objects.empty() ? nullptr : NearestPlanetoid(world, world.camera.position)) { // (player.nearest can be stale right after a load)
                 float dist; Vector3 n;
                 if (TerrainSurfaceDistance(*nb, world.camera.position, dist, n) && dist < 2.0f) nearPlane = 0.2f;
@@ -10681,7 +10838,7 @@ int main(int argc, char** argv)
         const int simState = gameState == 2 && !paused ? 1 : gameState;
         if (!paused) gGameClock += frameDt;
         // A spawn or teleport: the loading screen until the terrain there is built (play and tests pause).
-        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
+        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
         GpuTimer_CpuMark("bench-logic");
         // Benches that place the camera themselves (shots, tours): take that as the pose the fly-follow carries, or the
         // carry in player.update put the camera back where it was last frame (#298: since 4720ba4 the biome and machine
@@ -10887,8 +11044,11 @@ int main(int argc, char** argv)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
-        if (gameState == 1) {
-            // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315).
+        if (simState == 1) {
+            // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
+            // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet
+            // carried them on), a client stopped reading the server and a listen host stopped serving its clients. The
+            // input in here is gameInput's, which the menu clears.
             if (ship.piloted) ship.applyChaseCamera(world);
             if (!loading) { PROFILE_SCOPE("gu: Nav_Update"); Nav_Update(world, !bench && Nav_MapOpen(), !bench && gameInput && !Nav_MapOpen()); } // exploration, the map, the minimap zoom (#278)
             if (!loading) { PROFILE_SCOPE("gu: MachineAct_Update"); MachineAct_Update(); } // (#854) a joined client's cursor takes from machines
@@ -10971,6 +11131,10 @@ int main(int argc, char** argv)
                     static int skillStatesSeen = 0;
                     if (gJoin.skillStates != skillStatesSeen) { skillStatesSeen = gJoin.skillStates; LocalSession().skills = gJoin.skills; }
                 }
+                { // (#2400) and so is our magic state (sight, the pool, studies, potions): the server's replaces ours
+                    static int magicStatesSeen = 0;
+                    if (gJoin.magicStates != magicStatesSeen) { magicStatesSeen = gJoin.magicStates; LocalSession().magic = gJoin.magic; Potion_Local() = gJoin.potions; }
+                }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
                 NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
@@ -11001,7 +11165,7 @@ int main(int argc, char** argv)
                     const MsgChat m = gJoin.chat.front(); gJoin.chat.pop_front();
                     const auto who = gJoin.roster.find(m.from);
                     const std::string line = m.from == 0 ? m.text : (who != gJoin.roster.end() ? who->second : std::string("?")) + ": " + m.text;
-                    GameUI_Toast(line.c_str());
+                    if (!(m.from == 0 && RuinCache_TakeHostLine(m.text))) GameUI_Toast(line.c_str()); // (#2072) a cache's result: its panel, not toasts
                     printf("chat: %s\n", line.c_str());
                     if (benchNetClaims && m.from == 0) benchChatHeard.push_back(m.text);
                     if (m.from == 0 && m.text.rfind("Quest:", 0) == 0) ++gQuestNewsHeard; // (#338) the server's team news
@@ -11200,10 +11364,10 @@ int main(int argc, char** argv)
         if (crackCheck) noHud = true; // #725: no HUD or hands: their text and shapes boxed in bits of the magenta sky, which then read as holes
         if (crackCheck) world.clearColor = MAGENTA;
         while (world.lights.size() < 4) world.lights.push_back(Light{});
-        LightLevel_Update(world, gameState == 1); // (#1739) torches and lamp blocks through the light grid
-        if (gameState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
-        if (getenv("RAYLIBGAME_CAMERA_LIGHT") && gameState == 1) { LocalLight L; L.position = world.camera.position; L.range = 60.0f; L.color = { 1.0f, 0.95f, 0.85f }; L.intensity = 2.5f; world.localLights.push_back(L); } // (#615 captures) a light at the eye, to see caves
-        if (gameState == 1 && Potion_NightVision()) { LocalLight L; L.position = world.camera.position; L.range = 40.0f; L.color = { 0.75f, 0.95f, 0.8f }; L.intensity = 1.6f; world.localLights.push_back(L); } // (#1254) the night-eye draught: the dark around you shows
+        LightLevel_Update(world, simState == 1); // (#1739) torches and lamp blocks through the light grid
+        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
+        if (getenv("RAYLIBGAME_CAMERA_LIGHT") && simState == 1) { LocalLight L; L.position = world.camera.position; L.range = 60.0f; L.color = { 1.0f, 0.95f, 0.85f }; L.intensity = 2.5f; world.localLights.push_back(L); } // (#615 captures) a light at the eye, to see caves
+        if (simState == 1 && Potion_NightVision()) { LocalLight L; L.position = world.camera.position; L.range = 40.0f; L.color = { 0.75f, 0.95f, 0.8f }; L.intensity = 1.6f; world.localLights.push_back(L); } // (#1254) the night-eye draught: the dark around you shows
         {   // Slot 3: a torch in hand (#218), a flickering point light at the hand. (#1093, the user) Torches never burn out,
             // held or placed: the burn timer took one a few minutes and, in the off hand, the whole stack.
             Light& torch = world.lights[3];
@@ -11217,7 +11381,7 @@ int main(int argc, char** argv)
             const bool offTorch = !handTorch && isLight(offId);
             const std::string& held = offTorch ? offId : inHand;
             const bool fibre = held == "fibre_torch", lantern = held == "lantern", lit = (handTorch || offTorch) && inventory.count(held) > 0;
-            torch.enabled = gameState == 1 && lit && !ship.piloted && !survival.dead;
+            torch.enabled = simState == 1 && lit && !ship.piloted && !survival.dead;
             if (torch.enabled) {
                 const float t = (float)GetTime();
                 const float flicker = settings.fireFlicker && !lantern ? 0.85f + 0.1f * sinf(t * 13.0f) + 0.05f * sinf(t * 31.7f + 1.3f) : 0.85f; // #558: steady when off
@@ -11232,7 +11396,7 @@ int main(int argc, char** argv)
         {
             Light& lamp = world.lights[1];
             lamp.type = LIGHT_SPOT;
-            lamp.enabled = gameState == 1 && survival.headlamp && !survival.dead;
+            lamp.enabled = simState == 1 && survival.headlamp && !survival.dead;
             if (lamp.enabled) {
                 const float range = ship.piloted ? 60.0f : 35.0f * Suit_Stats().lamp; // the lamp upgrade reaches further
                 Vector3 from, dir;
@@ -13013,7 +13177,9 @@ int main(int argc, char** argv)
         // state, walks 8 s predicting itself (error at each acknowledged input < 0.5 m, at most 1 correction in 10 states),
         // and its world clock follows the server's (|estimate - ours| < 0.1 s). RAYLIBGAME_JOIN_OTHERS=N: also sees N other
         // players, at least one of them moving (another client walking).
-        if (benchJoin && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing && WorldIdle()) { // (after the world's edits are in, #776)
+        // Starts in an idle world (after the world's edits are in, #776), then runs every frame (#2261): the walk streams the
+        // world in, so a gate on idle every frame never stopped the walk nor reported (the runner's clients hung to the host's end).
+        if (benchJoin && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing && (benchJoinPhase > 0 || WorldIdle())) {
             static double jt0 = 0.0; static DVec3 start{}; static bool fpOk = false, warmed = false;
             static std::map<uint32_t, std::pair<DVec3, double>> seen; // session -> first view, farthest moved
             Planetoid* b = player.nearest;
@@ -13088,6 +13254,8 @@ int main(int argc, char** argv)
                         printf("join: creature (%s): saw %d, health %.0f -> %.0f before it fell, fell %d, hits taken %.1f, creature fx messages %d -> %s\n", joinName.c_str(),
                                creatureNet ? 1 : 0, creatureFirst, creatureMin < 1e8f ? creatureMin : -1.0f, (int)creatureGone, survival.hitDamageTaken, gJoin.creatureFxMsgs, creatureOk ? "ok" : "FAIL");
                     const bool ok = fpOk && clockOk && moveOk && othersOk && creatureOk && teamOk;
+                    // (#2261) On stdout for tools/test_join.sh: the [Erosion] lines go to log.txt, which the clients share.
+                    printf("join: erosion bake (%s): %s\n", joinName.c_str(), ErosionBakeCount() > 0 ? "baked the planet" : "loaded the cache");
                     printf("bench: join (%s, session %u): world fingerprint matches %d; walked %.1f m, %d own states, prediction off by %.3f m at worst, %d corrections; "
                            "world clock %.1f s, estimate off by %.0f ms, %.0f ms still to slew (%d pongs, rtt %.0f ms); saw %zu other player(s) (want %d), farthest one moved %.1f m -> %s\n",
                            joinName.c_str(), gJoin.welcome.session, (int)fpOk, walked, gJoin.states, gJoin.worstError, gJoin.corrections, WorldTime(),
@@ -13861,9 +14029,18 @@ int main(int argc, char** argv)
             static double t0 = -1.0, clock0 = 0.0, sim0 = 0.0;
             static Vector3 spin0{};
             static Image first{};
+            static DVec3 feet0{};        // (#1923) the player's feet, body-local, as the menu opened
+            static double world0 = 0.0;
+            static bool airAtEsc = false;
             ++pf;
-            if (pf == 30) menuEsc = true; // as the key going down
-            if (pf == 60) { first = LoadImageFromScreen(); clock0 = GameClock(); sim0 = SimTime(); t0 = GetTime(); if (!world.objects.empty()) spin0 = world.objects[0]->rotation; }
+            if (pf == 1) player.flyMode = false; // (a bench starts flying: no gravity to test)
+            if (pf == 22) player.autoJump = true; // (#1923) in the air as the menu opens: behind a shared menu it must still fall
+            if (pf == 30) { menuEsc = true; airAtEsc = !player.grounded; } // as the key going down
+            if (pf == 60) {
+                first = LoadImageFromScreen(); clock0 = GameClock(); sim0 = SimTime(); t0 = GetTime(); world0 = WorldTime();
+                if (!world.objects.empty()) spin0 = world.objects[0]->rotation;
+                if (player.nearest) feet0 = player.nearest->toLocalD(player.position);
+            }
             if (t0 >= 0.0 && GetTime() - t0 > 3.0) {
                 Image now = LoadImageFromScreen();
                 long moved = 0, total = 0;
@@ -13879,11 +14056,20 @@ int main(int argc, char** argv)
                 const bool shared = gNetRole != NetRole::Offline;
                 const Vector3 spin1 = world.objects.empty() ? spin0 : world.objects[0]->rotation;
                 const bool turned = spin1.x != spin0.x || spin1.y != spin0.y || spin1.z != spin0.z;
-                const bool ok = shared ? gameState == 2 && SimTime() - sim0 > 2.0 && turned
-                                       : gameState == 2 && GameClock() == clock0 && SimTime() == sim0 && pct < 0.02; // (grass swaying in the bench view: ~0.07%)
-                printf("bench: pause: %s, paused %d; over %.1f s the animation clock moved %.3f s, the simulation %.3f s, the planet turned %d, %.3f%% of pixels changed: %s\n",
+                // (#1923) The player behind a shared menu: carried by the planet (on the same spot of it, not left behind in
+                // the world frame: ~100 m/s at the surface) and, jumped as the menu opened, back on the ground (gravity ran).
+                const DVec3 feet1 = player.nearest ? player.nearest->toLocalD(player.position) : feet0;
+                const double slid = (feet1 - feet0).length();
+                // And the view on them: the camera at the player's head, not left where the menu opened (the per-frame view
+                // was skipped behind the menu, so the player looked frozen while the planet carried them on).
+                const float camOff = Vector3Distance(world.camera.position, (player.position - world.renderOrigin).toFloat());
+                const bool playerOk = !shared || (slid < 3.0 && player.grounded && camOff < 4.0f && GameClock() - clock0 > 2.0 && WorldTime() - world0 > 2.0);
+                const bool ok = playerOk && (shared ? gameState == 2 && SimTime() - sim0 > 2.0 && turned
+                                                    : gameState == 2 && GameClock() == clock0 && SimTime() == sim0 && pct < 0.02); // (grass swaying in the bench view: ~0.07%)
+                printf("bench: pause: %s, paused %d; over %.1f s the animation clock moved %.3f s, the simulation %.3f s, world time %.3f s, the planet turned %d, "
+                       "%.3f%% of pixels changed; the player (in the air at Esc %d) moved %.2f m on the planet, grounded %d, the camera %.2f m from the feet: %s\n",
                        shared ? "shared (the world must run on)" : "single player (everything must stop)", (int)(gameState == 2), GetTime() - t0,
-                       GameClock() - clock0, SimTime() - sim0, (int)turned, pct, ok ? "PASS" : "FAIL");
+                       GameClock() - clock0, SimTime() - sim0, WorldTime() - world0, (int)turned, pct, (int)airAtEsc, slid, (int)player.grounded, camOff, ok ? "PASS" : "FAIL");
                 benchPause = false;
             }
         }
@@ -14069,8 +14255,10 @@ int main(int argc, char** argv)
                 gameState = 1;
                 mainMenu.isActive = false;
                 world.isActive = true;
-                const bool realLoad = !bench || benchLoadHold || benchReload > 0; // (#901, #902: those tests load as the player does)
+                const bool realLoad = !bench || benchLoadHold || benchReload > 0 || requestedLoad; // (#901, #902, #2249: those tests load as the player does)
+                requestedLoad = false;
                 loading = realLoad; loadStart = GetTime(); // the loading screen until the terrain around you is in
+                entryLoad = loading; // (#2249) entering a world: its loading screen offers Cancel
                 if (fresh && realLoad) BeginSpawnPreload(); // a new or loaded world: the ring around the spawn first (#294)
             };
             auto toMenu = [&] {
@@ -14127,6 +14315,9 @@ int main(int argc, char** argv)
                     }
                 }
             }
+            if (pendingMenu.action == MenuAction::None && gMenuRequest.action != MenuAction::None) { // (#2249) a scenario's click
+                pendingMenu = gMenuRequest; gMenuRequest = MenuResult{}; requestedLoad = true;
+            }
             const MenuResult m = pendingMenu;
             pendingMenu = MenuResult{};
             // (#341) Host a save: the world runs in a child process (the --server code) we join over loopback; it is tied to this
@@ -14154,7 +14345,7 @@ int main(int argc, char** argv)
                                                    newWorld ? "Hosting: a new world is built first (a few minutes) ..." : "Hosting: opening your world ...");
                 if (!why.empty()) {
                     HostProcess_Stop(10.0); hostedHere = false; gHostedServer.clear();
-                    Menu_MultiplayerFailed(true, "The hosted world didn't open: " + why + " (see " + cfg.log + ")");
+                    Menu_MultiplayerFailed(true, why == kJoinCancelled ? std::string("Hosting cancelled: the server stopped") : "The hosted world didn't open: " + why + " (see " + cfg.log + ")");
                     return false;
                 }
                 enterGame(true);
@@ -14173,8 +14364,12 @@ int main(int argc, char** argv)
                     break;
                 case MenuAction::Resume: { const bool wasLoading = loading; enterGame(false); loading = wasLoading; break; } // a pause during loading (#388) keeps the loading screen
                 case MenuAction::Save: GameUI_Toast(SaveWorld(world) ? "Saved" : "Save failed"); break;
-                case MenuAction::SaveAndQuit:
-                    if (!SaveWorld(world)) GameUI_Toast("Save failed");
+                case MenuAction::CancelLoad: // (#2249) the loading screen's Cancel, confirmed: as Save & Quit, without the save
+                case MenuAction::SaveAndQuit: {
+                    const bool cancel = m.action == MenuAction::CancelLoad;
+                    const bool wasJoined = !joinAddr.empty(), wasHosting = hostedHere;
+                    if (!cancel && !SaveWorld(world)) GameUI_Toast("Save failed");
+                    if (cancel) printf("menu: the load was cancelled%s\n", wasHosting ? " (hosting)" : wasJoined ? " (joining)" : "");
                     leaveServer(); // (#341) joined: disconnect (and stop a server we hosted)
                     // Nothing of the old world keeps running behind the menu (#270): jobs, the factory, water,
                     // streaming, bodies and their GPU meshes, animals, particles. New Game and Load build a world again.
@@ -14189,11 +14384,13 @@ int main(int argc, char** argv)
                     Particles_Clear();
                     worldFresh = false;
                     toMenu();
+                    if (cancel && wasJoined) Menu_MultiplayerFailed(wasHosting, wasHosting ? "Hosting cancelled: the server stopped" : "Joining cancelled"); // back where the join started
                     break;
+                }
                 case MenuAction::Exit: leaveServer(); windowKeepAlive = false; break;
                 case MenuAction::JoinGame: { // (#341) the menu's Join: by IP, our name, the server's password, our suit colour
                     const std::string why = joinServer(m.address, m.name, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), m.name.c_str()));
-                    if (!why.empty()) { Menu_MultiplayerFailed(false, "Could not join: " + why); break; }
+                    if (!why.empty()) { Menu_MultiplayerFailed(false, why == kJoinCancelled ? std::string("Joining cancelled") : "Could not join: " + why); break; } // (#2249) the address stays in its field
                     Menu_RememberServer(m.address);
                     enterGame(true);
                     break;
@@ -14347,7 +14544,7 @@ int main(int argc, char** argv)
                     static uint64_t barDone0 = 0;
                     static float barTarget = 0.0f, barShown = 0.0f, barLowest = 0.0f, barJump = 0.0f; // the worst step back and forward (tests)
                     static bool barSawRing = false, barClosing = false;
-                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; }
+                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; LoadCancel_Reset(); }
                     const size_t pending = WorldJobs().queued() + WorldJobs().running();
                     float ringProgress = 1.0f;
                     const bool preparing = SpawnPreloadPending(&ringProgress); // first load: the 300 m ring around the spawn (#294)
@@ -14374,12 +14571,17 @@ int main(int argc, char** argv)
                     Soundscape_PreloadStep(); // (#1241) one procedural ambience bed a frame behind the bar, not mid-play
                     const bool built = !preparing && (spawnLoad ? WorldIdle() && loadFrames >= 3 : WorldIdle() && GetTime() - loadStart > 0.5);
                     if (built) barClosing = true; // fill to the end first (a few frames), then close
+                    // (#2249) Cancel (or Esc), confirmed in its dialog: back to the menu the load started from, nothing saved.
+                    // Only entering a world: a spawn or teleport's screen is mid-game (a respawn, a bed) and has no menu to go
+                    // back to. The screen stays up while the dialog is open (the answer decides whether the world opens).
+                    if (entryLoad && LoadCancel_Frame(gNetRole == NetRole::Client ? (hostedHere ? LoadCancelKind::Host : LoadCancelKind::Join) : LoadCancelKind::Load))
+                        pendingMenu.action = MenuAction::CancelLoad;
                     const bool timedOut = GetTime() - loadStart > (preparing ? 90.0 : 20.0);
-                    if ((barClosing && barShown >= 0.999f) || timedOut) {
+                    if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (bench) printf("bench: loading screen after a spawn: %d frames, %.2f s; the bar never went back: %s (worst step %.4f), biggest one-frame step %.3f\n",
                                           loadFrames, GetTime() - loadStart, barLowest >= 0.0f ? "yes" : "NO", barLowest, barJump);
-                        loading = false; spawnLoad = false;
                         Slideshow_Unload(); // (#1603) its textures (4 MB each) until the next menu or loading screen loads one again
+                        loading = false; spawnLoad = false; entryLoad = false;
                     }
                 }
                 // (No per-frame cursor warp: the cursor is locked with DisableCursor while playing, #204 / #205.)
@@ -14421,6 +14623,7 @@ int main(int argc, char** argv)
                 rlImGuiEnd();
                 GpuTimer_Mark("imgui");
             }
+            if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
@@ -14428,6 +14631,8 @@ int main(int argc, char** argv)
             Recorder_DrawIndicator(); // (#1119) after the capture: on screen, never in the recording
             Recorder_FrameDone();
             GpuTimer_Mark("recorder"); // (#1583) the capture's readback (when recording) apart from the swap and present below
+            FrameHeartbeat(gameState); // (#2245)
+            Compute_PrewarmLog();
         if (gSoakOn) { // (#348) before the frame-rate wait
             const double workMs = (GetTime() - gFrameWorkStart) * 1000.0, cpuMs = (ThreadCpuSeconds() - gFrameCpuStart) * 1000.0;
             gSoakWorkMs.push_back((float)workMs);

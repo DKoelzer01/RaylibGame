@@ -1,0 +1,15 @@
+# Transmutation circle and chamber rules (#2389). Rates are permille and never above 850.
+# All numbers are GUESS until the user tunes them.
+set circle 400
+set refined 550
+set true 700
+set chamber_lv 750
+set chamber_mv 850
+set gem_cap 500
+set aether_per_point 1
+gem amethyst
+gem ruby
+gem sapphire
+gem emerald
+gem peridot
+gem diamond

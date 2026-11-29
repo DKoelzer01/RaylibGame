@@ -57,7 +57,8 @@ bool textFocus = false; // (#1081) a text field has the keyboard
 
 bool Down(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonDown(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyDown(b); }
 bool Pressed(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonPressed(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyPressed(b); }
-bool Released(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonReleased(b - kMouse) : IsKeyReleased(b); }
+// A release that happens while typing must not toggle game actions (#1857 M6): the same gate as Down and Pressed.
+bool Released(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonReleased(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyReleased(b); }
 }
 
 const PlayerInput& PlayerInput::None() { static const PlayerInput none; return none; }
@@ -80,6 +81,7 @@ void PlayerInput_BeginFrame() {
         if (!(gFakeHeld & bit) && (fakeBefore & bit)) f.released |= bit;
     }
     fakeBefore = gFakeHeld;
+    gFakePressed = 0; // (#2369) read by this frame's key handling, which runs before this
     f.look = GetMouseDelta();
     f.look.x += gFakeLook.x; f.look.y += gFakeLook.y; // --play-load turning (#509)
     f.wheel = GetMouseWheelMove();
@@ -117,7 +119,10 @@ bool PlayerInput_ActFromId(const char* id, Act& out) {
     for (int a = 0; a < (int)Act::Count; ++a) if (strcmp(kActs[a].id, id) == 0) { out = (Act)a; return true; }
     return false;
 }
-bool PlayerInput_BindingPressed(Act a) { const int b = PlayerInput_Binding(a); return b > 0 && Pressed(b); }
+bool PlayerInput_BindingPressed(Act a) {
+    const int b = PlayerInput_Binding(a);
+    return (b > 0 && Pressed(b)) || ((int)a >= 0 && a < Act::Count && (gFakePressed >> (int)a) & 1ull);
+}
 
 const char* PlayerInput_KeyName(int code) {
     static char buf[24];
@@ -160,6 +165,16 @@ TEST(PlayerInputTextFocus, TypingKeepsKeyboardBindingsFromTheGame) { // (#1081: 
     EXPECT_TRUE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "M while typing is a letter, not the map";
     EXPECT_TRUE(PlayerInput_KeyBlocked(KEY_ONE)) << "and digits aren't hotbar slots";
     EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Primary))) << "mouse buttons stay live";
+    PlayerInput_SetTextFocus(false);
+    EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "no text field: the keys are the game's";
+}
+
+TEST(PlayerInputTextFocus, ReleasesAreGatedLikePressesAndHolds) {
+    PlayerInput_SetTextFocus(true);
+    EXPECT_TRUE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "M while typing is a letter, not the map";
+    EXPECT_TRUE(PlayerInput_KeyBlocked(KEY_ONE)) << "and digits aren't hotbar slots";
+    EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Primary))) << "mouse buttons stay live";
+    EXPECT_FALSE(Released(PlayerInput_Binding(Act::Map))) << "released while typing should be gated";
     PlayerInput_SetTextFocus(false);
     EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "no text field: the keys are the game's";
 }

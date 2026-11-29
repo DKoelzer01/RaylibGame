@@ -86,17 +86,20 @@ bool LocalPlayer() { return !Headless() && gNetRole != NetRole::Client; }
 // Whose lines: a player, their inventory and survival; `local` also the game's own (hotbar, help, map pins, suit, tool
 // wear, creative), which a server does not hold for a remote player: those lines are kept as text and written back as
 // they were (a record made in single player keeps its hotbar when the world is hosted).
-struct RecordTarget { Player& p; Inventory& inv; SurvivalState& sv; bool local; std::string& kept; SkillState* skills = nullptr; }; // skills (#920): a server's remote player's, read and written as lines
+struct RecordTarget { Player& p; Inventory& inv; SurvivalState& sv; bool local; std::string& kept; SkillState* skills = nullptr; MagicPlayerState* magic = nullptr; PotionState* potions = nullptr; }; // skills (#920), magic and potions (#2400): a server's remote player's, read and written as lines
 
 void WritePlayerLines(FILE* f, RecordTarget t) {
     fprintf(f, "player %.6f %.6f %.6f %f %f %f %d %f\n", t.p.position.x, t.p.position.y, t.p.position.z,
             t.p.forward.x, t.p.forward.y, t.p.forward.z, t.p.flyMode ? 1 : 0, t.p.jetpackFuel);
     // (#346) also in the body's own frame: a server's world time runs on while the player is away (the planet turns), so
     // the absolute position would be wrong when they come back.
-    if (const Planetoid* b = t.p.nearest; b && NetId_Kind(b->netId) == NetKind::Body) {
-        const DVec3 l = b->toLocalD(t.p.position);
+    // (#2256) A server's player is moved only by its client's inputs: one whose client never finished loading has no nearest
+    // body and a world position the planet has long turned away from. Its spot comes from the anchor, as its states do.
+    DVec3 l{};
+    const Planetoid* b = t.local ? t.p.nearest : t.p.bodyLocal(l);
+    if (t.local && b) l = b->toLocalD(t.p.position);
+    if (b && NetId_Kind(b->netId) == NetKind::Body)
         fprintf(f, "player_body %llu %.6f %.6f %.6f\n", (unsigned long long)b->netId, l.x, l.y, l.z);
-    }
     fprintf(f, "player_up %f %f %f\n", t.p.up.x, t.p.up.y, t.p.up.z);
     fprintf(f, "player_vel %f %f %f\n", t.p.velocity.x, t.p.velocity.y, t.p.velocity.z);
     // (Plan 11 F7a, #2074) With RAYLIBGAME_FRAMES=1, the state physics runs on: its frame (F Fixed, C Centred), position and
@@ -127,6 +130,8 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
     } else {
         fputs(t.kept.c_str(), f);
         if (t.skills) fputs(Skills_SaveText(*t.skills).c_str(), f); // (#920) a server's remote player's XP and perks
+        if (t.magic && (Magic_Enabled() || t.magic->sight)) fputs(MagicSight_SaveText(*t.magic).c_str(), f); // (#2400) and sight, pool, studies
+        if (t.potions && Magic_Enabled()) fputs(Potion_SaveText(*t.potions).c_str(), f);                      // and potions running
     }
     fprintf(f, "survival %f %f %f %d\n", t.sv.oxygen, t.sv.power, t.sv.health, t.sv.deaths);
     fprintf(f, "food %f\n", t.sv.food);
@@ -144,6 +149,11 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
     if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0)) { // (#920) a remote player's skills, not kept as text
         char rest[256] = {};
         if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(*t.skills, (std::string(tok) + rest).c_str());
+        return true;
+    }
+    if (!t.local && t.magic && t.potions && strncmp(tok, "magic_", 6) == 0) { // (#2400) a remote player's magic state, not kept as text
+        char rest[256] = {};
+        if (fgets(rest, sizeof(rest), f)) { const std::string l = std::string(tok) + rest; if (!Potion_LoadLine(*t.potions, l.c_str())) MagicSight_LoadLine(*t.magic, l.c_str()); }
         return true;
     }
     if (t.local) {
@@ -367,12 +377,12 @@ bool WriteRecord(const std::string& uuid) {
 } // namespace
 
 // A remote player's record on a server (#346 step 2): their player, inventory and survival; the rest kept as text.
-bool PlayerRecord_Read(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, SkillState* skills) {
+bool PlayerRecord_Read(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, SkillState* skills, MagicPlayerState* magic, PotionState* potions) {
     meta.kept.clear();
-    return ReadRecordInto(path, RecordTarget{ p, inv, sv, false, meta.kept, skills }, meta);
+    return ReadRecordInto(path, RecordTarget{ p, inv, sv, false, meta.kept, skills, magic, potions }, meta);
 }
-bool PlayerRecord_Write(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, double sessionSeconds, SkillState* skills) {
-    return WriteRecordFrom(path, RecordTarget{ p, inv, sv, false, meta.kept, skills }, meta, sessionSeconds);
+bool PlayerRecord_Write(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, double sessionSeconds, SkillState* skills, MagicPlayerState* magic, PotionState* potions) {
+    return WriteRecordFrom(path, RecordTarget{ p, inv, sv, false, meta.kept, skills, magic, potions }, meta, sessionSeconds);
 }
 std::vector<PlayerRecordMeta> PlayerRecord_List() {
     std::vector<PlayerRecordMeta> out;

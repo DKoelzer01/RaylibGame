@@ -97,8 +97,10 @@ struct Recipe {
     // a machine always gives its first iron ore. Single machines only (a multiblock's jobs drop them).
     std::vector<Stack> chance;
     int ticks = 0, eu = 0;   // generators: ticks of burn per fuel item, EU per tick produced
+    int alt = -1;            // (#2072) an alternate recipe (altIds index): a machine runs it only when it is chosen for it
     int tier = -1;           // (#1427 L7a) its voltage tier (machine_recipes.txt's sixth column; else its machine's first)
 };
+std::vector<std::string> altIds; // (#2072) the alternate recipes' ids, in file order (machine_recipes.txt "alt <id>")
 
 struct Tables {
     std::vector<Recipe> recipes;
@@ -207,6 +209,7 @@ void LoadMachineDefs() {
 // (#1207) built once by LoadRecipes
 std::array<std::vector<int>, 256> recipesOf;      // by PartType: indices into tables.recipes
 std::array<std::vector<uint8_t>, 256> wantsOf;   // by PartType, by item id: a recipe of it takes the item
+std::vector<std::vector<uint8_t>> altWants;      // (#2072) by alternate (altIds index), by item id: its rows take the item
 std::vector<uint8_t> disassemblable;              // (#1427 L7c) by item id: the disassembly index takes it apart
 // (#1214) sleeping machines and networks: on unless RAYLIBGAME_FACTORY_SLEEP=0 (A/B; the unit test runs both)
 bool sleepOn = [] { const char* e = getenv("RAYLIBGAME_FACTORY_SLEEP"); return !(e && e[0] == '0'); }();
@@ -247,7 +250,13 @@ void LoadRecipes() {
         parseStacks(cols[2], r.in);
         r.ticks = std::max(1, atoi(cols[3].c_str()));
         r.eu = std::max(0, atoi(cols[4].c_str()));
-        if (cols.size() >= 6 && !cols[5].empty()) r.tier = MachineTiers_ByName(cols[5]); // (#1427 L7a)
+        if (cols.size() >= 6 && cols[5].rfind("alt ", 0) == 0) { // (#2072) an alternate recipe, from ruin caches
+            const std::string id = cols[5].substr(4);
+            auto at = std::find(altIds.begin(), altIds.end(), id);
+            r.alt = (int)(at - altIds.begin());
+            if (at == altIds.end()) altIds.push_back(id);
+        }
+        else if (cols.size() >= 6 && !cols[5].empty()) r.tier = MachineTiers_ByName(cols[5]); // (#1427 L7a)
         tables.recipes.push_back(r);
     }
     { // (#1614) The form table's machine recipes (forms.txt): every metal's plates in the press and the compressor, ...,
@@ -293,7 +302,8 @@ void LoadRecipes() {
     for (size_t ri = 0; ri < tables.recipes.size(); ++ri) {
         const Recipe& r = tables.recipes[ri];
         recipesOf[(int)r.machine].push_back((int)ri);
-        std::vector<uint8_t>& w = wantsOf[(int)r.machine];
+        if (r.alt >= 0 && r.alt >= (int)altWants.size()) altWants.resize(r.alt + 1);
+        std::vector<uint8_t>& w = r.alt >= 0 ? altWants[r.alt] : wantsOf[(int)r.machine]; // (#2072) an alternate's inputs: only where chosen
         for (const Stack& s : r.in) { if (s.item >= (int)w.size()) w.resize(s.item + 1, 0); w[s.item] = 1; }
     }
     // (#1427 L7c) The disassembly index, from the forward recipes: hand recipes, then the assembler's (one output each)
@@ -355,6 +365,7 @@ struct Machine {
     int lockEU = 0, lockCap = 0, lockVolts = 0; // (#2072) a sealed ruin cache's power opener: EU to open, EU a tick at most, min volts
     int tier = 0;                           // (#1427 L7a) its voltage tier (machine_tiers.txt: 0 LV, 1 MV ...; -1 under LV), from its part
     int variant = -1;                       // item id: a miner only makes the ore of the deposit under it
+    int alt = -1;                           // (#2072) the alternate recipe chosen for it (altIds index), tried before the base ones
     // (#2071) A drill (deposits.txt): the deposit it works (Deposits_Id, 0: none in reach), the units granted from its pool
     // and not yet mined (one a craft), its grade (hundredths of ore a unit) and the fraction carried, where its head is
     // (body-local m) and how far apart heads on one deposit stand; too close: a nearer older drill works that deposit.
@@ -784,6 +795,13 @@ bool RecipeWants(PartType type, int item) {
     const std::vector<uint8_t>& w = wantsOf[(int)type]; // (#1207)
     return item >= 0 && item < (int)w.size() && w[item];
 }
+// (#2072) The same for one machine: its base recipes, or the alternate chosen for it.
+bool RecipeWants(const Machine& m, int item) {
+    if (RecipeWants(m.type, item)) return true;
+    if (m.alt < 0 || m.alt >= (int)altWants.size()) return false;
+    const std::vector<uint8_t>& w = altWants[m.alt];
+    return item >= 0 && item < (int)w.size() && w[item];
+}
 bool HasFuelSlot(PartType type) { return !Def(type).fuels.empty(); }
 int WaterBucketItem() { static const int id = tables.item("water_bucket"); return id; }
 int BucketItem() { static const int id = tables.item("bucket"); return id; }
@@ -803,12 +821,13 @@ bool Accepts(PartType type, int item) {
     if (type == PartType::Anvil && IsRepairMaterial(item)) return true; // (#1219) a unit to repair a composed copy with
     return IsFuel(Def(type), item) || RecipeWants(type, item);
 }
+bool Accepts(const Machine& m, int item) { return Accepts(m.type, item) || (!tables.fluid(item) && RecipeWants(m, item)); } // (#2072)
 // (#1427 L7c) An assembler set to disassemble takes what it can take apart (`disassemblable`), and nothing else.
 bool Disassembles(int item) { return item >= 0 && item < (int)disassemblable.size() && disassemblable[item] && !tables.fluid(item); }
 bool AcceptsIn(const Machine& m, int item) {
     if (m.type == PartType::MbHatch) return m.hatch == kHatchItemIn && item >= 0 && !tables.fluid(item); // (#1429 PR 4) anything a structure might use
     if (m.type == PartType::MbController) return false;
-    return m.mode == 1 && m.type == PartType::LvAssembler ? Disassembles(item) : Accepts(m.type, item);
+    return m.mode == 1 && m.type == PartType::LvAssembler ? Disassembles(item) : Accepts(m, item); // (Accepts(m, ...): #2072, the chosen alternate's inputs too)
 }
 
 // (#2260) A large boiler: a formed structure running the boiler (its `parallel` = how many boilers in one). It heats up over
@@ -836,7 +855,7 @@ int InsertInto(Machine& m, int item, int count, bool toFuel, int& buckets) {
     }
     // Fuel goes to the fuel slot. An item that is also a recipe input (logs in a campfire, which chars them) lights an
     // empty fuel slot first and goes to the inputs after that, unless toFuel (Shift+click) asks for the fuel slot.
-    const bool dual = RecipeWants(m.type, item);
+    const bool dual = RecipeWants(m, item);
     if (HasFuelSlot(m.type) && IsFuel(def, item) && (toFuel || !dual || m.fuel.count == 0)) {
         int k = 0;
         if (m.fuel.count == 0 || m.fuel.item == item) { // one kind of fuel at a time
@@ -1234,6 +1253,10 @@ void ApplyLayout(const LayoutMsg& L) {
                 else if (tag == "w") m.water = num();
                 else if (tag == "h") m.heat = num();
                 else if (tag == "fire") m.fire = (uint8_t)std::clamp(num(), 0, 2); // (#1103)
+                else if (tag == "alt" && k < s.size()) { // (#2072) its chosen alternate (gone from the data: none)
+                    auto at = std::find(altIds.begin(), altIds.end(), s[k++]);
+                    m.alt = at == altIds.end() ? -1 : (int)(at - altIds.begin());
+                }
                 else if (tag == "mode") m.mode = (uint8_t)std::clamp(num(), 0, 1); // (#1271 L6c)
                 else if (tag == "pick" && k < s.size()) m.pick = tables.item(s[k++]); // (#1271 L6c) a player's recipe choice
                 else if (tag == "dis") { m.disSlot = std::clamp(num(), -1, kSlots - 1); m.progress = std::max(0, num()); m.recipe = -1; } // (#1427 L7c)
@@ -1260,7 +1283,7 @@ void ApplyLayout(const LayoutMsg& L) {
             if (HasFuelSlot(m.type))
                 for (int j = 0; j < InSlots(m); ++j) {
                     Stack& st = m.in[j];
-                    if (st.count <= 0 || !Plain(st) || !IsFuel(Def(m.type), st.item) || RecipeWants(m.type, st.item)) continue;
+                    if (st.count <= 0 || !Plain(st) || !IsFuel(Def(m.type), st.item) || RecipeWants(m, st.item)) continue;
                     if (m.fuel.count > 0 && m.fuel.item != st.item) continue;
                     const int k = std::min(st.count, tables.cap(st.item) - m.fuel.count);
                     m.fuel.item = st.item; m.fuel.count += k; st.count -= k;
@@ -1976,14 +1999,17 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         if (m.recipe < 0 && m.drill && (!m.deposit || m.tooClose || m.depBudget <= 0)) { m.status = DrillBlocked(ps.body, m); m.asleep = true; continue; } // (#2071) a grant wakes it
         if (m.recipe < 0) {
             auto usable = [&](const Recipe& r) {
-                return r.machine == m.type && (m.variant < 0 || (!r.out.empty() && r.out[0].item == m.variant)) && (m.pick < 0 || (!r.out.empty() && r.out[0].item == m.pick)) && MachineTiers_Steps(m.tier, r.tier) >= 0 && inputsHere(r) && !RecipeLocked(r); // (#1271 L6b) unlocked by research
+                return r.machine == m.type && (r.alt < 0 || r.alt == m.alt) && (m.variant < 0 || (!r.out.empty() && r.out[0].item == m.variant)) && (m.pick < 0 || (!r.out.empty() && r.out[0].item == m.pick)) && MachineTiers_Steps(m.tier, r.tier) >= 0 && inputsHere(r) && !RecipeLocked(r); // (#1271 L6b) unlocked by research
             };
+            if (m.alt >= 0) // (#2072) its chosen alternate first; with its inputs short, the base recipes as before
+                for (int ri : recipesOf[(int)m.type])
+                    if (tables.recipes[ri].alt == m.alt && usable(tables.recipes[ri])) { m.recipe = ri; m.progress = 0; break; }
             // Left to right as the slots are shown (#195): the first stack that some recipe can use picks it; the file
             // order chose before, so a stack further right could go first.
             // (#1207) only this machine type's recipes (file order kept, so the same one is picked)
             const std::vector<int>& mine = recipesOf[(int)m.type];
             for (int si = 0; si < InSlots(m) && m.recipe < 0; ++si) {
-                if (m.in[si].count <= 0 || !RecipeWants(m.type, m.in[si].item)) continue;
+                if (m.in[si].count <= 0 || !RecipeWants(m, m.in[si].item)) continue;
                 for (int ri : mine) {
                     const Recipe& r = tables.recipes[ri];
                     bool uses = false;
@@ -2599,6 +2625,7 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
     v.hotOutputs = HeatsItems(m.type);
     v.canLight = m.type == PartType::Campfire;
     v.fire = m.fire;
+    if (m.alt >= 0 && m.alt < (int)altIds.size()) v.alt = altIds[m.alt]; // (#2072)
     v.mode = m.mode; // (#1271 L6c)
     v.pick = m.pick >= 0 ? tables.name(m.pick) : std::string(); // (#1271 L6c)
     if (m.drill && m.deposit) { // (#2071) its deposit's pool (not yet seeded: the full pool) and its own unmined grant
@@ -2982,6 +3009,7 @@ uint64_t StateHash(const PlotSim& ps) {
     }
     for (const Net& n : ps.itemNets) { mix(n.credit); mix(n.rr); }
     for (const Machine& m : ps.machines) mix(m.rotAcc);
+    for (const Machine& m : ps.machines) if (m.alt >= 0) { mix(m.part); mix(m.alt); } // (#2072; none chosen: the hash as before)
     mix((long long)ps.rot.Hash()); // (#1269) the shaft networks' speeds, statuses and cranks
     for (const BeltLine& b : ps.belts) mix(Belt_Checksum(b)); // (#1735 PR 3) every item on every belt
     for (int mi : ps.drills) { const Machine& m = ps.machines[mi]; mix((long long)m.deposit); mix(m.depBudget); mix(m.gradeCarry); mix(m.tooClose); } // (#2071)
@@ -3292,6 +3320,41 @@ bool Factory::SetVariant(uint64_t body, uint32_t plot, int part, const std::stri
     if (m.recipe >= 0 && (v < 0 || tables.recipes[m.recipe].out.empty() || tables.recipes[m.recipe].out[0].item != v)) { m.recipe = -1; m.progress = 0; }
     return true;
 }
+// (#2072) Between ticks: the alternate recipe a machine runs first ("" none). Whether the player's team has it is the
+// caller's check (the host's).
+bool Factory::SetAlt(uint64_t body, uint32_t plot, int part, const std::string& id) {
+    LoadRecipes();
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+    if (!p || it == p->byPart.end()) return false;
+    Machine& m = p->machines[it->second];
+    int a = -1;
+    if (!id.empty()) {
+        auto at = std::find(altIds.begin(), altIds.end(), id);
+        if (at == altIds.end()) return false;
+        a = (int)(at - altIds.begin());
+        bool here = false;
+        for (int ri : recipesOf[(int)m.type]) here |= tables.recipes[ri].alt == a;
+        if (!here) return false; // not this machine's
+    }
+    if (m.alt == a) return true;
+    m.alt = a;
+    m.dirty = true;
+    if (!p->nearPlayer) BeginMeasuring(*p, tickCount.load()); // (#1302) its caps were for the recipes it ran before
+    m.recipe = -1; m.progress = 0; // it picks again (inputs are only taken when a craft finishes, #193: nothing is lost)
+    return true;
+}
+std::vector<std::string> Factory::AltsOf(PartType type) {
+    LoadRecipes();
+    std::vector<std::string> out;
+    if ((int)type < 0 || type >= PartType::Count) return out;
+    for (int ri : recipesOf[(int)type]) {
+        const int a = tables.recipes[ri].alt;
+        if (a >= 0 && std::find(out.begin(), out.end(), altIds[a]) == out.end()) out.push_back(altIds[a]);
+    }
+    return out;
+}
 std::vector<std::pair<std::string, int>> Factory::DrainOutputs(uint64_t body, uint32_t plot, int part, const std::string& prefix) {
     std::vector<std::pair<std::string, int>> out;
     std::lock_guard<std::mutex> lock(simMutex);
@@ -3594,6 +3657,7 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             if (m.water > 0) fprintf(f, " w %d", m.water);
             if (m.heat > 0) fprintf(f, " h %d", m.heat);
             if (m.fire != kFireAuto) fprintf(f, " fire %d", m.fire);
+            if (m.alt >= 0 && m.alt < (int)altIds.size()) fprintf(f, " alt %s", altIds[m.alt].c_str()); // (#2072)
             if (m.mode != 0) fprintf(f, " mode %d", m.mode); // (#1271 L6c)
             if (m.pick >= 0) fprintf(f, " pick %s", tables.name(m.pick).c_str()); // (#1271 L6c)
             // (#1427 L7c) a disassembly: its job (slot, progress), the chance rolls' state, the fractions carried
@@ -4444,6 +4508,55 @@ TEST(Factory, AMachineWithFullOutputsDrawsNoPower) {
     EXPECT_EQ(gen.fuel.count, fuel) << "no coal burnt for a machine that can't craft";
     EXPECT_LE(gen.energy, energy);
     EXPECT_EQ(mac.received, 0);
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#2072) An alternate recipe runs only on a machine it is chosen for, before its base ones; the choice is saved, and
+// only a machine with that alternate takes it.
+TEST(Factory, AnAlternateRecipeRunsOnlyWhereChosenAndIsSaved) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::CokeOven, 0, 0 }, { PartType::CokeOven, 3, 0 }, { PartType::Kiln, 6, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    const int coal = tables.item("coal"), coke = tables.item("coke");
+    int b = 0;
+    for (int part : { 0, 1 }) InsertInto(ps->machines[ps->byPart.at(part)], coal, 20, false, b);
+    EXPECT_EQ(Factory::AltsOf(PartType::CokeOven), std::vector<std::string>{ "packed_coke" });
+    EXPECT_TRUE(Factory::SetAlt(9, 3, 1, "packed_coke"));
+    EXPECT_FALSE(Factory::SetAlt(9, 3, 2, "packed_coke")) << "not a kiln's";
+    EXPECT_FALSE(Factory::SetAlt(9, 3, 0, "no_such_alt"));
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 1200; ++t) TickPlot(*ps, 1, made, active);
+    auto count = [&](int part, int item) { const Machine& m = ps->machines[ps->byPart.at(part)]; return CountItems(m.out, kSlots, item) + CountItems(m.in.data(), InSlots(m), item); };
+    EXPECT_EQ(count(0, coke), 2) << "the base recipe: 1 coke from 2 coal per 600 ticks";
+    EXPECT_EQ(count(0, coal), 16);
+    EXPECT_EQ(count(1, coke), 3) << "packed coke: 3 coke from 5 coal per 1200 ticks";
+    EXPECT_EQ(count(1, coal), 15);
+    // Saved and loaded, the choice stays; a machine with none saves none.
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_alt_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    int withAlt = 0;
+    for (const std::string& l : lines) withAlt += l.find(" alt packed_coke") != std::string::npos;
+    EXPECT_EQ(withAlt, 1);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout);
+    ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    const int packed = (int)(std::find(altIds.begin(), altIds.end(), "packed_coke") - altIds.begin());
+    EXPECT_EQ(ps->machines[ps->byPart.at(1)].alt, packed);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].alt, -1);
+    // Back to the base recipes.
+    EXPECT_TRUE(Factory::SetAlt(9, 3, 1, ""));
+    EXPECT_EQ(ps->machines[ps->byPart.at(1)].alt, -1);
     plots.clear(); plotIndexDirty = true;
 }
 

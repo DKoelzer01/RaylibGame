@@ -5,14 +5,15 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # restart topic sessions itself). Long sessions cost more per call: every call re-reads the whole context (#1874).
 #
 #   tools/coord/cycle_session.sh status                   every background session: context tokens, state, cwd
-#   tools/coord/cycle_session.sh check <id|name>          exit 0 when it is over the threshold (250K), 1 when not
-#   tools/coord/cycle_session.sh restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>]
+#   tools/coord/cycle_session.sh check <id|name>          exit 0 when it is over the threshold (180K), 1 when not
+#   tools/coord/cycle_session.sh restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]
 #                                                         stop it, take it off the list, start it again (same name, cwd,
 #                                                         permission mode and model) with --autocompact 300000
 #     --cwd <dir>       start the new session there instead (and look for its handoff there) (#1928)
 #     --handoff <file>  the handoff the new session reads; default: <cwd>/build/session-handoff-<slug>.md when it
 #                       exists (slug = the name in lower case, dashes: "UI/UX and Adventure" -> ui-ux-and-adventure),
 #                       else <cwd>/build/session-handoff.md. The prompt names its absolute path.
+#     --model <model>   start the new session on this model (sonnet, opus, haiku or a full id) instead of the old one's (#2296)
 # Two live sessions in one cwd would read each other's build/session-handoff.md: status marks them (!), restart warns.
 #
 # The coordinator's steps, with its own tools in between:
@@ -25,9 +26,9 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # 2026-11-26, #1897): the restarted session would lose its folder and any unpushed commits. So the old entry is removed
 # only when its cwd is not under .claude/worktrees/; otherwise it stays listed (stopped) and this script says so.
 #
-# Env: CYCLE_THRESHOLD (tokens, default 250000), CYCLE_AUTOCOMPACT (default 300000).
+# Env: CYCLE_THRESHOLD (tokens, default 180000), CYCLE_AUTOCOMPACT (default 300000).
 set -u
-threshold=${CYCLE_THRESHOLD:-250000}
+threshold=${CYCLE_THRESHOLD:-180000}
 autocompact=${CYCLE_AUTOCOMPACT:-300000}
 projects="$HOME/.claude/projects"
 
@@ -103,14 +104,15 @@ check)
     echo "$name ($id): $ctx tokens of context (threshold $threshold), $status/$state"
     [ "$ctx" != "?" ] && [ "$ctx" -ge "$threshold" ] ;;
 restart)
-    usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>]"
+    usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]"
     who=${2:?$usage}; shift 2
-    dry=0; newcwd=""; handoff=""
+    dry=0; newcwd=""; handoff=""; newmodel=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --dry) dry=1 ;;
             --cwd) newcwd=${2:?$usage}; shift ;;
             --handoff) handoff=${2:?$usage}; shift ;;
+            --model) newmodel=${2:?$usage}; shift ;;
             *) echo "cycle: unknown option '$1' ($usage)" >&2; exit 2 ;;
         esac
         shift
@@ -118,6 +120,7 @@ restart)
     line=$(find_one "$who") || exit 2
     IFS=$'\t' read -r id sid name status state cwd <<< "$line"
     read -r ctx mode model <<< "$(profile "$sid")"
+    oldmodel=$model; [ -n "$newmodel" ] && model=$newmodel # (#2296) a restart onto another model
     [ "$status" = busy ] && { echo "cycle: '$name' is busy: wait for its idle notice first"; exit 3; }
     oldcwd=$cwd
     if [ -n "$newcwd" ]; then
@@ -142,7 +145,7 @@ restart)
     [ "$model" != - ] && args+=(--model "$model")
     # rm deletes a Claude-made worktree: judge by the OLD session's cwd, which is what rm would act on
     canrm=1; case "${oldcwd//\\//}" in */.claude/worktrees/*) canrm=0 ;; esac
-    echo "cycle: $name ($id, $ctx tokens, $status/$state) in $oldcwd${newcwd:+ -> restarts in $cwd}"
+    echo "cycle: $name ($id, $ctx tokens, $status/$state, $oldmodel) in $oldcwd${newcwd:+ -> restarts in $cwd}${newmodel:+ -> on $newmodel}"
     [ -f "$handoff" ] || echo "cycle: warning: no handoff at $handoff: the new session starts from CLAUDE.md alone"
     if [ $dry = 1 ]; then
         echo "  claude stop $id"

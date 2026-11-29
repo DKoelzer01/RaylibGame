@@ -1093,6 +1093,12 @@ Plot::~Plot() {
     for (auto& kv : sections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
 }
 
+int Plot::meshTriangles() const {
+    int n = 0;
+    for (const auto& kv : sections) if (kv.second.mesh.vaoId) n += kv.second.mesh.triangleCount;
+    return n;
+}
+
 Matrix Plot::cellModel(const Planetoid& body, const DVec3& renderOrigin) const {
     const Matrix bodyM = body.localModel(origin, renderOrigin);
     Matrix r = MatrixIdentity();
@@ -1179,18 +1185,18 @@ bool Plot::collideSphere(Vector3& bodyCentre, float r, Vector3& normalOut, Conta
     return true;
 }
 
-bool Plot::collideSphereD(const DVec3& bodyCentre, float r, Vector3& pushOut, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const {
+bool Plot::collideSphereD(const DVec3& bodyCentre, float r, Vector3& pushOut, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders) const {
     if (contacts) contacts->count = 0;
     if (cells.empty()) return false;
     const Vector3 p0 = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units: plot-relative, small, exact enough
     Vector3 p = p0;
-    if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos)) return false;
+    if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos, solidLadders)) return false;
     const Vector3 d = Vector3Scale(Vector3Subtract(p, p0), kCellSize);
     pushOut = Vector3Add(Vector3Add(Vector3Scale(east, d.x), Vector3Scale(up, d.y)), Vector3Scale(north, d.z));
     return true;
 }
 
-bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const {
+bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders) const {
     auto toBodyDir = [&](Vector3 n) { return Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(east, n.x), Vector3Scale(up, n.y)), Vector3Scale(north, n.z))); };
     bool hit = false;
     Vector3 nSum = { 0, 0, 0 };
@@ -1203,8 +1209,24 @@ bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* cont
             for (int y = (int)floorf(p.y - rc); y <= (int)floorf(p.y + rc); ++y)
                 for (int x = (int)floorf(p.x - rc); x <= (int)floorf(p.x + rc); ++x) {
                     auto it = cells.find({ x, y, z });
-                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || parts[it->second.part].type == PartType::Ladder) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it)
+                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || (parts[it->second.part].type == PartType::Ladder && !solidLadders)) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it; #1731: the player meets its frame)
                     const CellShape& s = it->second.shape;
+                    if (parts[it->second.part].type == PartType::Ladder) {
+                        // (#1731) A ladder's frame as a one-way face: straight out along its facing, and only while the centre
+                        // is in front of the frame's back and over the cell's face (not past its sides or top). A box's
+                        // edges turned W into a slide along the wall off a ladder strip, and its top edge was a ledge.
+                        const Vector3 lo = { (float)x, (float)y, (float)z };
+                        const Vector3 n = Vector3Normalize(s.n[0]);
+                        const float front = (s.d[0] + Vector3DotProduct(s.n[0], lo)) / Vector3Length(s.n[0]);
+                        const float out = Vector3DotProduct(n, p) - front; // the centre in front of the frame's face
+                        const float back = front - 0.15f;                   // the frame's depth (PartCells: 15% of the cell)
+                        const Vector3 c = { std::clamp(p.x, lo.x, lo.x + 1), std::clamp(p.y, lo.y, lo.y + 1), std::clamp(p.z, lo.z, lo.z + 1) };
+                        const Vector3 side = Vector3Subtract(Vector3Subtract(p, c), Vector3Scale(n, Vector3DotProduct(n, Vector3Subtract(p, c))));
+                        if (Vector3DotProduct(n, p) < back || Vector3LengthSqr(side) > 1e-8f || out >= rc) continue;
+                        const float depth = rc - out;
+                        if (depth > deepest) { deepest = depth; bestN = n; }
+                        continue;
+                    }
                     const Vector3 q = ClosestInCell(p, { x, y, z }, s);
                     Vector3 d = Vector3Subtract(p, q);
                     float len = Vector3Length(d);

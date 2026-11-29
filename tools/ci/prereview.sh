@@ -3,7 +3,7 @@
 if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe" "/c/Program Files/Git/bin/bash.exe" "/usr/bin/bash"; do [ -x "$b" ] && exec "$b" "$0" "$@"; done; echo "needs bash" >&2; exit 2; fi
 # Mechanical pre-review of a diff (#1877): what a script can catch before a Claude session spends review turns on it.
 # Used by sessions before they ask for review or label a PR ready, on subagent diffs, and as the guardrail of the planned
-# local coding tool (local_code: --files and --max-lines are its chunk scope).
+# code worker (code_worker: --files and --max-lines are its chunk scope).
 #
 #   tools/ci/prereview.sh [BASE] [--files a,b,dir/,*.glob] [--max-lines N] [--committed]
 #
@@ -117,7 +117,7 @@ done
 [ ${#untracked[@]} -gt 0 ] && note "untracked files (not in the diff yet): ${untracked[*]}"
 
 # --- static checks (NetMsg ids, bake version, protocol reservations, scenario steps...)
-sc_out=$(GITHUB_STEP_SUMMARY=/dev/null bash tools/ci/static_checks.sh "$mb" 2>&1)
+sc_out=$(GITHUB_STEP_SUMMARY=/dev/null "$BASH" tools/ci/static_checks.sh "$mb" 2>&1) # "$BASH": a PATH `bash` may be busybox (#2324)
 sc_rc=$?
 # warnings about files this diff doesn't touch are already on the base branch: not this diff's problem
 changed_set=" ${changed[*]:-} ${untracked[*]:-} "

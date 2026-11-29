@@ -128,7 +128,15 @@ SCENARIO("ui/map-live") {
         pitDir = AtCell(-12.0f, 4.0f);
         Nav_MapPixel(true, pitDir, pitBefore);
         TerrainEdit e{};
-        e.center = Vector3Scale(pitDir, c.field->radius + c.field->elevation(pitDir, 0.5f));
+        // Centred on the density surface (the map's own "before"), not elevation(): the two differ by up to ~1 m on hills
+        // (#2423), and a 2.5 m sphere centred 0.8 m under the ground digs 3.3 m.
+        const float R = c.field->radius;
+        float lo = c.field->elevation(pitDir, 0.5f) - 4.0f, hi = lo + 8.0f; // solid at lo, air at hi
+        for (int i = 0; i < 20; ++i) {
+            const float m = 0.5f * (lo + hi);
+            if (c.field->density(Vector3Scale(pitDir, R + m), nullptr) >= ISO_LEVEL) lo = m; else hi = m;
+        }
+        e.center = Vector3Scale(pitDir, R + 0.5f * (lo + hi));
         e.radius = 2.5f;
         e.carve = true;
         ApplyTerrainEdit(*c.body, e);

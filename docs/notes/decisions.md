@@ -2,6 +2,13 @@
 
 The user's decisions by date and area, moved out of CLAUDE.md (#1478). Check here before changing a behaviour the user decided.
 
+Process (user, 2026-11-29, after the usage review: $676 API-equivalent over 11-28..11-30, Opus 96%, mean context 185K)
+- Routine batches go to a Sonnet subagent that orchestrates code_worker (groomed easy fixes, test chunks, data
+  changes); Opus sessions design and review. The coordinator's full review of the first batch (#2347-#2354) is the quality
+  check; real defects found there come back here to adjust the path.
+- Session restart threshold: ~180K context (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`).
+- Sessions on branches older than #1911 merge origin/staging at their next task boundary (they load two CLAUDE.md copies).
+
 Player and building (2026-11-14)
 - Player collision capsule 1.7 m tall (5 spheres at most 0.23 m apart; `RAYLIBGAME_PLAYER_HEIGHT` for A/B); 2 m
   doorways and tunnels must pass.
@@ -275,9 +282,60 @@ Rulings 2026-11-24 to 2026-11-26 (user)
   (`tools/coord/cycle_session.sh`, #1897; before it, the user cleared them by hand). A Tools and CI session owns CI and tooling
   (#1871, #1874). Local model plan: the coordinator drives the subject sessions; they design and decide, and implement
   through the local model once it runs.
+- code_worker (user, 2026-11-28, #2214): opt-in by task type for all sessions (the CLAUDE.md rule). The strict trial (no
+  hand edits) stays with Progression and Tools and CI until Tools and CI reports its verdicts on #2214; a strict rule for
+  everyone is decided after the 35B model is in and benchmarked. A review that finds only nits applies the diff as-is.
 - Research picks (user, 2026-11-26): progression state (research, blueprints, map) is team-scoped and sent to late
   joiners; world saves get a name palette (part/item names in the save instead of relying on enum order). Twelve
   research items moved to the front of the session queues.
+
+Rulings recorded 2026-11-28 (user, via the coordinator, #2309)
+- CI and runner:
+  - Runner fixes approved: #2162, #2163, #2165, #2179. A scheduled run skips a commit that already has a passing run;
+    the nightly run stays (#2220). The CPU-only build runner (#2144, #2207) is approved; the user runs its deweyserver
+    commands, and root actions still need a per-action OK.
+  - CI and test changes go into ladder at once, and new branches start from bases that have them. Tools and CI
+    measures the runner for 24 h before and after (#1871).
+  - At most 2 GPU jobs run at once on the runner (#2270). Sandbox and llm-bench priority stays as it is (the user's
+    choice).
+  - CI-speed fixes come first because slow CI holds up everything: #2119/#2132 (held sim time), #2288 (frames/ride),
+    #2293 (ci_summary shows every failed step), #2294 (test_join warm bake), #2300 (stale shared erosion bake cache).
+    They merge into staging on hosted "CI ok" plus a sandbox run showing nothing broke, with no runner-evidence wait,
+    and into main too when the scheduled runs need them. Once they are all in, every session merges staging into its
+    branches, and ladder gets them through a staging -> ladder sync.
+  - Sonnet agent definitions, and Tools and CI runs on Sonnet (#2296). A merge-train trial (#2297, under #1871) and
+    per-session wait metrics (#2298). Topic sessions still restart at about 250K tokens, not 120K.
+- Agents and tools:
+  - code_worker (#2214): the first pilots are Tools and CI (general coding) and Progression (repo-specific testing).
+    Pilot sessions hand the worker specs only, and a review that finds only nits applies the diff as-is. Tool names and
+    descriptions don't mention a local model (#2267: `summarize_log`).
+  - Sessions must not search source by hand; they use the code lookups (#2266, enforced by the user-level hook).
+  - Tools return a summary before any raw output (#2248).
+- GUESS values confirmed: the drill rigs and their sound (#2155), the cache pools (#2160), the macerator (#2197), the
+  cache opener EU and the 3 s hold (#2171), the scenario owners (#2166, #2190), the coke battery (#2195) and the rare
+  ores list.
+- Gems (#1474): mining host stone never drops gems at random; gems come only from natural formations. Diamond, peridot
+  and obsidian are new items. The gem eye only senses ore; it gives no byproduct boost. Processing host stone in the
+  ore loop has a rare gem byproduct (#2211, done in #2221: 0.25% chance, GUESS).
+- Grass gets designed meshes (#2168, done in #2222).
+- Multiblocks: the large boiler (four boilers in one structure) is #1429 PR 9 (#2260). It is a steam generator with
+  a fuel hatch and a water hatch. Its animation is PR 10, and recipe fluid hatches come in a later PR.
+- Water: column-pair water flow is on by default (#2291).
+- Ladders (#1731): holding Space climbs, and Space+S pushes off.
+- Playtests: a new build is installed only when the user asks; the client and the server must match. #998 stays P1.
+- Closed as not planned: #2135, #2164.
+- Process audit (#2327, user: yes to all ten questions, high priority): runner evidence per batch through the merge
+  train with the bot reverting the culprit (#2297); flaky scenarios quarantined instead of known lines (#2328); a
+  one-day trial of restarts at 150K; `staging` as the default branch (#2329); a scheduled task instead of the overnight
+  coordinator, one-night trial (#2330); a daily staging -> ladder sync (#2331); the merge bot's code in the repository
+  (#2332); one hint-only day for the lookup gate (#2333); stale `fixed in open PR` issues closed once their fix is in
+  develop, and small sub-steps kept as checklist items (#2334); Sonnet by default for Progression's data and multiblock
+  PRs and for known-line, docs and scenario PRs; sim-time deadlines fixed in the harness with a static check (#2335).
+- Models: the coordinator moves to Sonnet once #2297 and #2328 are merged; design and architecture decisions go to an
+  on-demand Fable or Opus subagent, with no standing design session.
+- The 4-hourly self-hosted batch is dropped; the nightly is the only schedule (#2315). The CI-speed fixes reach the
+  other branches only after #2300 (stale shared erosion bake cache) merges.
+- Every issue or PR number written for the user carries a short title (#2319).
 
 Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling names its day, the rest are from
 2026-11-26/27)
@@ -401,3 +459,32 @@ the earlier playtest batches is in git history and the closed issues.
   pools) and water springs in wet hill biomes (head 1.2 m over the ground: streams). --test-oil, --test-spring.
 - Follow-up ideas from the user: express rivers/lakes (and later magma) as sources too; springs show as
   thin films on steep scree (consider a carved channel or a lower film limit for springs).
+
+## The `ladder` branch is retired (user, 2026-11-29, #2381)
+
+- `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
+
+## Perf review rulings (user, 2026-11-29, #2412)
+
+- This PC is the perf authority: a perf check in every playtest build AND a nightly quiet run on the staging tip (Windows scheduled task OK, the PC left on, #2435). Profiler on by default in playtest builds (#2437).
+- Load-time targets (GUESS, adjust after the first nightly numbers): new world <= 45 s cold, <= 12 s with a known seed; load a save <= 12 s; MP rejoin <= 15 s; no frame over 50 ms in play outside a loading screen; no loading screen ended by its timeout. No laptop min-spec set yet.
+- Owners: Tools and CI owns perf tooling and the nightly; topic sessions own their rows; the coordinator owns the morning line and the issues.
+- Runner perf budgets (#1690) stay report-only; the runner gates exact work counters, not ms. No quiet window on deweyserver (Frigate keeps running).
+- One content-addressed generation cache for all worlds, capped at the newest 10 (A4).
+- Issues: #2433 (phase line and stamp), #2434 (second start must load), #2435 (PC perf check and nightly), #2436 (soak scenarios and readiness load end), #2437 (profiler and main-thread budgets).
+
+## Art overhaul and content workflow (user, 2026-11-29, #2450)
+
+- Style: keep the current low-poly look; the rough parts are the animations and the missing textures. A style-test slice (3-4 models, #2452) comes before the full pass; the user picks a direction from it, then #1996 (Blender refinement pass) becomes the full pass and moves from Lighting and Graphics to Art.
+- Art files: Git LFS in this repo, provided models stay small and simple; Blender sources may live on deweyserver if needed. Model set and size budgets in the issues are GUESSes for the user to confirm.
+- Code models stay as the fallback: a data file maps an object to an optional `.glb`; a missing file draws the current code model. Swaps happen one model at a time. Small PRs into staging, no long-lived art branch.
+- Ownership: the new **Art** session owns the art pass and asset pipeline (#2451-#2454, #2456); **Tools and CI** owns the engine editor (#2455, a separate `editor.exe`; `game.exe`, its tests and timing are unaffected) and the engine/game boundary check and audit (#2457); Art and Deweyserver Infrastructure collaborate. Lighting and Graphics keeps the renderer side of #1719 (static .glb pipeline).
+- A local art model on deweyserver may generate interim assets (#2456: study only, nothing installed without the user's OK); human-made art replaces them later.
+- Not decided: splitting the engine into its own repo (the #2457 audit is the input).
+
+## Process audit 2 rulings (user, 2026-11-29, #2459)
+
+- Tier 1 first, as one batch, top priority, built by Tools and CI: #2466 (T1a: sessions take their own next item: a queue per area and a turn-end hook), #2467 (T1b: no waiting on the user for revertible choices; blocked-prompt alert; health check after a restart), #2468 (T1c: runner waits: dispatch arms a waiter, GitHub green means 0 NEW).
+- A session with a recommendation for a revertible choice takes it without waiting for the user; each such choice goes on one list the user reviews. Irreversible or outward-facing actions, and anything already ruled in this file, stay held.
+- After tier 1 lands: a 7-day process freeze. No rule, hook, skill or CI-tooling change except one batch a day, drawn in order from #2469 (tier 2 and 3 checklist).
+- Each area needs two or more Ready issues with a clear owner (T1a's hook reads that queue).

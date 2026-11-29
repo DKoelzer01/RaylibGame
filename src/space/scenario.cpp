@@ -3,6 +3,7 @@
 #include "cliptelemetry.h"
 #include "envflag.h"
 #include "factory.h"
+#include "erosion.h"
 #include "survival.h"
 #include "waterfield.h"
 #include "fluid.h"
@@ -17,6 +18,8 @@
 #include "gputimer.h"
 #include "envflag.h"
 #include "headless.h"
+#include "glcaps.h"
+#include "startphases.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -156,9 +159,17 @@ struct Run {
     std::vector<StepTime> stepTimes;
     int step = 0;
     double simStart = -1.0, stepSim = 0.0, wallStart = 0.0, stepWall = 0.0, lastBeat = 0.0, startedAt = 0.0;
+    // (#2119, #2335) Sim seconds of the current step spent held by wall-clock work: a step while the world streams or
+    // builds, a loading screen, or the sim running ahead of the wall in a named wall wait (c.waitingForWall, realTime).
+    // The step's deadline doesn't count them (the scenario's wall backstop still does).
+    double stepHeld = 0.0, runHeld = 0.0, lastSim = -1.0, lastWall = 0.0;
+    bool loadingSinceFrame = false;
+    bool wallWait = false; // (#2335) the step said c.waitingForWall: its deadline counts the lesser of sim and wall
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
+    std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
+    int width = 0, height = 0;
 } R;
 
 double Wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -184,6 +195,22 @@ std::string ResultsJson() {
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
+    // (#2433, perf review #2412 A2) Where the world start went, and (A7) what this run's timing was measured on.
+    j += "  \"load\": {\"phases\": " + StartPhases::Json() + ", \"held_seconds\": " + Num(R.runHeld) + ", \"world_ready_seconds\": " +
+         Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + "},\n";
+    {
+        const char* host = getenv("COMPUTERNAME"); if (!host) host = getenv("HOSTNAME");
+#ifdef RAYLIBGAME_O1_BUILD
+        const bool o1 = true;
+#else
+        const bool o1 = false;
+#endif
+        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/slot.sh's quiet holder; unset = not known to be quiet
+        j += "  \"stamp\": {\"opt\": \"" + std::string(o1 ? "-O1" : "-O3") + "\", \"timing_valid\": " + (o1 ? "false" : "true") +
+             ", \"host\": \"" + JsonEsc(host ? host : "") + "\", \"gpu\": \"" + JsonEsc(R.gpu) + "\", \"resolution\": \"" +
+             std::to_string(R.width) + "x" + std::to_string(R.height) + "\", \"quiet_slot\": " + (quiet && quiet[0] == '1' ? "true" : "false") +
+             ", \"cores\": " + std::to_string(std::thread::hardware_concurrency()) + ", \"commit\": \"" + JsonEsc(kGameVersion) + "\"},\n";
+    }
     j += "  \"steps\": [";
     for (size_t i = 0; i < R.stepTimes.size(); ++i)
         j += std::string(i ? ",\n    " : "\n    ") + "{\"name\": \"" + JsonEsc(R.stepTimes[i].name) + "\", \"sim_seconds\": " + Num(R.stepTimes[i].sim) +
@@ -518,25 +545,46 @@ bool Scenario_Frame(Scene& world) {
     if (R.simStart < 0.0) {
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
+        R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
+        StartPhases::Add("first-frame", (now - R.startedAt) * 1000.0, "world ready"); // the whole start, process to first playable frame
+        printf("[Load] phases: %s\n", StartPhases::Line().c_str());
+#ifdef RAYLIBGAME_O1_BUILD
+        printf("[Load] (timings not valid: -O1 build)\n");
+#endif
         ClipTelemetry_Reset(); // (#1442) the scenario's own frames, not the loading screen's
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
     }
+    // (#2119, #2335) The sim seconds since the last frame were held by wall-clock work when a loading screen ran in between,
+    // or while the world streams or builds (chunk and tree jobs run in wall time, the headless sim up to 40x faster: on a
+    // loaded machine a sim deadline ran out before the world did). Any step, whether or not it said c.waitingFor: a step
+    // that forgot to say so failed the same way (caves/cavern-view, build/tile-ledges-planet). In a named wall wait
+    // (c.waitingForWall, or the scenario's realTime) the frame counts the lesser of its sim and wall time.
+    const double simNow = SimTime();
+    if (R.lastSim >= 0.0) {
+        const double dSim = simNow - R.lastSim, dWall = now - R.lastWall;
+        const double held = R.loadingSinceFrame || !WorldIdle() ? dSim : R.def.realTime || R.wallWait ? std::max(0.0, dSim - dWall) : 0.0;
+        R.stepHeld += held;
+        R.runHeld += held;
+    }
+    R.lastSim = simNow;
+    R.lastWall = now;
+    R.loadingSinceFrame = false;
     ScenarioCtx c{ world };
     c.body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     c.field = c.body ? dynamic_cast<const PlanetField*>(c.body->field.get()) : nullptr;
     c.T = SimTime() - R.simStart;
     c.t = SimTime() - R.stepSim;
     c.wall = now - R.stepWall;
-    c.clock = R.def.realTime ? std::min(c.t, c.wall) : c.t;
+    c.clock = c.t - R.stepHeld;
     c.frame = R.frames++;
     c.stepIndex = R.step;
-    if (!c.body || (!c.field && R.def.needsPlanetField)) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
+    if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
     if (R.def.legacyDrives) { // a legacy bench drives: never hold it; its shots are compared when the game ends
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
         return false;
     }
-    const double runClock = R.def.realTime ? std::min(c.T, now - R.wallStart) : c.T; // (#1972) as c.clock
+    const double runClock = c.T - R.runHeld; // as c.clock
     if (runClock > R.def.timeout || now - R.wallStart > R.def.timeout * WallFactor()) { // sim time; wall time a backstop (#1054)
         const bool wall = runClock <= R.def.timeout;
         Finish("TIMEOUT", "step '" + R.def.steps[R.step].name + "' still running after the scenario's " + Num(R.def.timeout) + " s" +
@@ -546,8 +594,9 @@ bool Scenario_Frame(Scene& world) {
     }
     if (now - R.lastBeat >= 5.0) {
         R.lastBeat = now;
-        printf("scenario: %s heartbeat: step %d/%zu '%s' t=%.1f s (sim %.1f s, wall %.0f s)%s\n", R.def.name.c_str(), R.step + 1, R.def.steps.size(),
-               R.def.steps[R.step].name.c_str(), c.t, c.T, now - R.wallStart, R.waiting.empty() ? "" : (", waiting for " + R.waiting).c_str());
+        printf("scenario: %s heartbeat: step %d/%zu '%s' t=%.1f s (sim %.1f s, %.1f s of it held by world work, wall %.0f s)%s\n", R.def.name.c_str(),
+               R.step + 1, R.def.steps.size(), R.def.steps[R.step].name.c_str(), c.t, c.T, R.stepHeld, now - R.wallStart,
+               R.waiting.empty() ? "" : (", waiting for " + R.waiting).c_str());
     }
     if (Profiler_On()) { // (#871) named counters, once a frame
         const Fluid::Stats fs = Fluid::GetStats();
@@ -565,14 +614,16 @@ bool Scenario_Frame(Scene& world) {
         R.stepTimes[R.step] = { st.name, SimTime() - R.stepSim, now - R.stepWall, true };
         printf("scenario: %s: step '%s' done after %.1f s sim\n", R.def.name.c_str(), st.name.c_str(), SimTime() - R.stepSim);
         R.waiting.clear();
-        R.stepSim = SimTime(); R.stepWall = now;
+        R.wallWait = false;
+        R.stepSim = SimTime(); R.stepWall = now; R.stepHeld = 0.0;
         if (++R.step >= (int)R.def.steps.size()) {
             int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
             Finish(failed || R.checks.empty() ? "FAIL" : "PASS", failed ? FailedChecksReason(R.checks) : R.checks.empty() ? "no checks" : "");
             return false;
         }
     } else if (c.clock > st.deadline) {
-        Finish("FAIL", "step '" + st.name + "' passed its deadline of " + Num(st.deadline) + (R.def.realTime ? " s of both sim and wall time" : " s sim") +
+        Finish("FAIL", "step '" + st.name + "' passed its deadline of " + Num(st.deadline) + (R.def.realTime || R.wallWait ? " s of both sim and wall time" : " s sim") +
+                           (R.stepHeld > 0.05 ? " (not counting " + Num(R.stepHeld) + " s held by world work)" : "") +
                            (R.waiting.empty() ? "" : " (waiting for " + R.waiting + ")"));
         return false;
     }
@@ -583,8 +634,10 @@ bool Scenario_Frame(Scene& world) {
 // run then, so a run held in a loading screen ended only when the parent killed it, with nothing said).
 void Scenario_Loading() {
     if (!R.active || R.finished || R.simStart < 0.0) return;
+    R.loadingSinceFrame = true; // (#2119) the sim time across this screen doesn't count toward the step's deadline
     const double now = Wall();
     gLastTouch = now;
+    if (R.def.loading) R.def.loading();
     // A legacy scenario (a bench drives it) has no steps: don't index past the list.
     const std::string stepName = R.step >= 0 && R.step < (int)R.def.steps.size() ? R.def.steps[R.step].name : std::string("(legacy bench)");
     if (now - R.lastBeat >= 5.0) {
@@ -604,10 +657,22 @@ int Scenario_Shutdown() {
     Scenario_LegacyFinish(); // (legacyDrives: the shots against their baselines)
     if (!R.finished) Finish("ERROR", "the game ended before the scenario finished");
     std::error_code ec;
-    // Give the planet's erosion bake back to the bench save, so the next run doesn't bake again.
+    // Give the planet's erosion bake back to the bench save, so the next run doesn't bake again. (#2300) Also over a stale
+    // one: when this run baked, the shared cache it borrowed didn't match (another bake version, or another branch's key on
+    // the runner). Kept only when missing, a stale cache stayed, and every planet scenario after it baked from cold (25+ min
+    // each on the runner: a part ran out of its hour). Through a temp name per process, renamed whole: other scenarios copy
+    // the shared file while this one replaces it.
     const std::string bake = R.scratch + "/world.sav.erosion";
     const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
-    if (fs::exists(bake, ec) && !fs::exists(shared, ec)) { fs::create_directories("saves", ec); fs::copy_file(bake, shared, ec); }
+    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || ErosionBakeCount() > 0)) {
+        fs::create_directories("saves", ec);
+        const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
+        if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
+            fs::rename(tmp, shared, ec);
+            if (ec) fs::remove(tmp, ec);
+            else printf("scenario: gave this run's erosion bake back to %s\n", shared);
+        }
+    }
     fs::remove_all(R.scratch, ec);
     const bool keep = R.record && (R.verdict != "PASS" || R.keep);
     if (R.record && !keep) fs::remove_all(R.capture, ec);
@@ -649,7 +714,8 @@ void ScenarioCtx::metric(const std::string& name, double v, const std::string& u
 }
 void ScenarioCtx::note(const std::string& text) { { std::lock_guard<std::mutex> lock(gWatchMx); R.notes.push_back(text); } printf("scenario: %s\n", text.c_str()); }
 void ScenarioCtx::fail(const std::string& reason) { Finish("FAIL", reason); }
-void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; }
+void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; R.wallWait = false; }
+void ScenarioCtx::waitingForWall(const std::string& what) { R.waiting = what + " (wall time)"; R.wallWait = true; }
 void ScenarioCtx::keepCapture(const std::string& reason) { R.keep = true; R.keepReason = reason; }
 void ScenarioCtx::cue() { Recorder_Cue(); }
 
@@ -770,6 +836,13 @@ std::string Scenario_BaselineDir() {
     return e && *e ? e : "//DEWEYSERVER/files/claude-media/raylib-baselines";
 }
 namespace {
+// (#2461) Copy `from` over `to`: MinGW's libstdc++ copy_file(overwrite_existing) fails with "File exists" on Windows, so the
+// old file goes first.
+void ReplaceFile(const std::string& from, const std::string& to, std::error_code& ec) {
+    fs::remove(to, ec); // (no file: not an error)
+    ec.clear();
+    fs::copy_file(from, to, ec);
+}
 // Compares the image file `shotPath` with the scenario's baseline NAME.png (both shrunk to 320x180): records a check (the %
 // of pixels that differ by more than 24 in a channel, under `tolPct`) and a metric (the mean difference). No baseline (or
 // RAYLIBGAME_BASELINE_UPDATE=1): the shot becomes it. On a failure a difference image goes next to the shot.
@@ -782,7 +855,7 @@ bool CompareShot(const std::string& name, const std::string& shotPath, double to
     if (!fs::exists(shotPath, ec)) return Record("shot " + name, 0.0, "is", "taken", false, "no image at " + shotPath);
     if (update || !fs::exists(base, ec)) {
         fs::create_directories(dir, ec);
-        fs::copy_file(shotPath, base, fs::copy_options::overwrite_existing, ec);
+        ReplaceFile(shotPath, base, ec);
         const std::string why = update ? "updated (RAYLIBGAME_BASELINE_UPDATE)" : "recorded (there was none)";
         R.notes.push_back("baseline " + name + " " + why + ": " + base);
         printf("scenario: baseline %s %s: %s\n", name.c_str(), why.c_str(), base.c_str());
@@ -855,6 +928,14 @@ bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
     UnloadImage(im);
     return CompareShot(file, path, tolerancePct);
 }
+bool ScenarioCtx::shotImage(const std::string& name, const Image& image, double tolerancePct) {
+    std::error_code ec;
+    fs::create_directories(R.runDir + "/shots", ec);
+    const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
+    const std::string path = R.runDir + "/shots/" + file;
+    if (!ExportImage(image, path.c_str())) return Record("shot " + file, 0.0, "is", "taken", false, "could not write " + path);
+    return CompareShot(file, path, tolerancePct);
+}
 void ScenarioCtx::grab(const std::string& name) {
     const char* dir = getenv("RAYLIBGAME_SLIDE_SHOTS");
     if (!dir || !*dir || NoRender()) return; // (#2130: nothing drawn, nothing to grab)
@@ -891,5 +972,24 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
     EXPECT_EQ(FailedChecksReason({ check("a", false), check("b", false), check("c", false), check("d", false), check("e", false) }),
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
+}
+// (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
+TEST(Scenario, ReplaceFileOverwrites) {
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "raylibgame_replacefile_test";
+    fs::create_directories(dir, ec);
+    const std::string a = (dir / "a.txt").string(), b = (dir / "b.txt").string();
+    auto write = [](const std::string& p, const char* s) { FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs(s, f); fclose(f); };
+    write(a, "new");
+    write(b, "old");
+    ReplaceFile(a, b, ec);
+    EXPECT_FALSE(ec) << ec.message();
+    char buf[8] = {};
+    FILE* f = fopen(b.c_str(), "rb");
+    ASSERT_TRUE(f);
+    fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    EXPECT_STREQ(buf, "new");
+    fs::remove_all(dir, ec);
 }
 #endif

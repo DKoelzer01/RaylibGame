@@ -97,13 +97,13 @@ SCENARIO("perf/factory-scale") {
         flyCamera(c);
         if (c.T - t0 < kWarmup) return false;
         made0 = Factory::Stats().itemsMade; t0 = c.T;
-        frameMs.clear(); lastFrame = std::chrono::steady_clock::now();
+        frameMs.clear(); lastFrame = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         return true;
     });
     s.step("a minute of factory ticks", kMeasure + 10.0, [flyCamera](ScenarioCtx& c) {
         Factory::Sync(c.world);
         flyCamera(c);
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         frameMs.push_back(std::chrono::duration<double, std::milli>(now - lastFrame).count());
         lastFrame = now;
         c.waitingFor(TextFormat("%.0f / %.0f s", c.T - t0, kMeasure));

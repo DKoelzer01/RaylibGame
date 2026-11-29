@@ -36,6 +36,9 @@
 #include "recipebook.h"
 #include "craftplan.h"
 #include "skills.h"
+#include "magicsight.h"
+#include "magic.h"
+#include "potions.h"
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -53,6 +56,7 @@
 #include "playerinput.h"
 #include "worldtypes.h"
 #include "voxel.h"
+#include "erosion.h"
 #include <raymath.h>
 #include <deque>
 
@@ -156,7 +160,11 @@ namespace {
         SkillState skills;           // (#920) XP and perks, counted here from what the server sees (strokes); saved in the record
         bool skillsDirty = true;     // (#920) to send (SkillState): at the join, after XP changes (at most every 2 s; a level-up at once)
         double skillsSentAt = -1e9;
-        double joinedAt = 0.0;      // (play time, added at the next write)
+        MagicPlayerState magic;      // (#2400) sight, pool, aspects, studies, strain and burden: this player's, saved in the record
+        PotionState potions;         // (#2400) potions running, the cleansing draught's day
+        std::string magicSent;       // (#2400) the MagicState text the client last got ("" = none yet: send at the join)
+        double magicSentAt = -1e9;
+        double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
     };
@@ -732,7 +740,7 @@ namespace {
     // part edit tells everyone it is open, the requester gets the result lines.
     void OnCacheAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part) {
         auto refuse = [&](const std::string& why) { ++machineActionsRefused; if (!why.empty()) SendMsg(conn, MsgChat{ 0, why }); };
-        const Part& pt = plot.parts[part];
+        const Part pt = plot.parts[part]; // a copy: opening re-places the part (plot.parts changes under a reference)
         const Vector3 at = plot.toBody({ (pt.origin.x + 0.5f) * kCellSize, (pt.origin.y + 0.5f) * kCellSize, (pt.origin.z + 0.5f) * kCellSize });
         if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kCacheReach) { refuse("That is out of reach"); return; }
         const auto before = AllAmounts(rm.inventory);
@@ -746,7 +754,7 @@ namespace {
         std::string name;
         for (const Session& s : sessions) if (s.id == session) name = s.name;
         for (const auto& [item, n] : overflow) Combat_DropFor(b.name, DVec3(at), InvSlot{ item, (int64_t)n * 100 }, name); // what didn't fit: at the cache
-        SendMsg(conn, MsgChat{ 0, std::string("Opened the ") + CacheKindName(CacheKindOf(pt)) + ":" }); // (a result screen for clients: a later slice)
+        SendMsg(conn, MsgChat{ 0, std::string("Opened the ") + CacheKindName(CacheKindOf(pt)) + ":" }); // (the client's result panel: RuinCache_TakeHostLine)
         for (const CacheRoll& r : rolls) SendMsg(conn, MsgChat{ 0, "  " + r.text });
         ++machineActions;
     }
@@ -827,11 +835,15 @@ namespace {
                 if (type != PartType::Campfire) { refuse("Only a campfire lights that way"); return; }
                 Factory::SetFire(b->id, plot->id, a.part, a.count != 0);
                 break;
-            case 11: // (#1271 L6c) an assembler's mode: 0 assembles, 1 disassembles
+            case kMachineActChooseAlt: // (#2072) an alternate recipe the requester's team has from a ruin cache ("" none)
+                if (!a.item.empty() && !Caches_TeamHasAlt(TeamOfSession(session), a.item)) { refuse("Your team hasn't found that recipe"); return; }
+                if (!Factory::SetAlt(b->id, plot->id, a.part, a.item)) { refuse("That machine has no such recipe"); return; }
+                break;
+            case kMachineActAssemblerMode: // (#1271 L6c) an assembler's mode: 0 assembles, 1 disassembles
                 if (type != PartType::LvAssembler) { refuse("Only an assembler switches that way"); return; }
                 Factory::SetMode(b->id, plot->id, a.part, a.count != 0 ? 1 : 0);
                 break;
-            case 12: { // (#1271 L6c) a machine's recipe pick ("" any): only an output one of its recipes makes
+            case kMachineActPickRecipe: { // (#1271 L6c) a machine's recipe pick ("" any): only an output one of its recipes makes
                 bool known = a.item.empty();
                 for (const Factory::RecipeInfo& r : Factory::RecipeList()) known = known || (r.machine == type && !r.out.empty() && r.out[0].first == a.item);
                 if (!known) { refuse("That machine makes no such thing"); return; }
@@ -850,6 +862,8 @@ namespace {
     // Removals made any other way here (a host's own player) are found by diffing each body's copy-on-write removals.
     // Farm fields live here too: sowing and harvesting are requests; each client gets the fields near it when they change.
     constexpr float kPlantReach = 14.0f;  // m (the tool's 12 m reach, plus movement while the request travels)
+    inline bool PlantInReach(float localDist, double scale) { return (double)localDist * scale <= (double)kPlantReach; }  // body-local distance times the body's scale is metres, #1857 M21
+    inline std::string AnimalUseFailure(bool done, int action, const std::string& why) { return done ? "" : (action == 1 ? "It won't eat: " : "Nothing to take: ") + why; }
     constexpr float kFarmRange = 300.0f;  // m: fields sent to a client around its player (crops draw to 120 m)
     std::unordered_map<uint64_t, std::shared_ptr<const PlantRemovals>> plantsSeen; // by body id: the removals last sent
     long long lastFarmTick = 0;
@@ -923,7 +937,7 @@ namespace {
                 SendPlants(conn, b->netId, 0, { { a.plant, WorldTime() } });
                 return;
             }
-            if (const float d = Vector3Distance(pl.base, me); d > kPlantReach * b->scale) { refuseLog(TextFormat("out of reach (%.1f m)", d), "That's out of reach"); return; }
+            if (const float d = Vector3Distance(pl.base, me); !PlantInReach(d, b->scale)) { refuseLog(TextFormat("out of reach (%.1f m)", d * (float)b->scale), "That's out of reach"); return; }
             if (ClaimBlocks(session, b, pl.base)) { const std::string why = ClaimRefusal(b, pl.base); refuseLog(why.c_str(), why.c_str()); return; } // (#343)
             const std::string held = HeldItem(session); // (#1868) only if the player has it
             const int hits = TerrainTool_HitsToFell(pl, RemoteToolOf(session, held));
@@ -1060,6 +1074,27 @@ namespace {
             ++skillStatesSent;
         }
     }
+    // (#2400) The record's text for a player's magic state: what is saved, and what the owner is sent ("" with magic off).
+    static std::string MagicText(const Remote& rm) {
+        std::string t;
+        if (Magic_Enabled() || rm.magic.sight) t += MagicSight_SaveText(rm.magic);
+        if (Magic_Enabled()) t += Potion_SaveText(rm.potions);
+        return t;
+    }
+    int magicStatesSent = 0; // (#2400 tests)
+    // (#2400) Each player's magic state, to that player, when its text changed: at most every second (the join at once).
+    void SendMagic() {
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            if (rit == remotes.end() || GetTime() - rit->second.magicSentAt < 1.0) continue;
+            const std::string text = MagicText(rit->second);
+            if (text.empty() || text == rit->second.magicSent) continue;
+            SendMsg(conn, MsgMagicState{ text });
+            rit->second.magicSent = text; rit->second.magicSentAt = GetTime();
+            ++magicStatesSent;
+        }
+    }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
     // next SkillState (a level-up at once).
     void RemoteXp(uint32_t session, const char* event, double n) {
@@ -1193,7 +1228,7 @@ namespace {
             if (const uint32_t conn = ConnOf(session)) {
                 if (done) SendInventoryDeltas(conn, rit->second.inventory, before);
                 if (done && action == 1) TeamEvent(session, "count", "feed"); // (#338)
-                else SendMsg(conn, MsgChat{ 0, (action == 1 ? "It won't eat: " : "Nothing to take: ") + why });
+                else if (const std::string msg = AnimalUseFailure(done, action, why); !msg.empty()) SendMsg(conn, MsgChat{ 0, msg });
             }
             return;
         }
@@ -1325,6 +1360,7 @@ namespace {
     }
 
     void ForgetSync(uint32_t conn); // (below, with the join sync)
+    bool BakeOffer(const Scene& world, uint64_t& hash, uint64_t& bytes); // (#998, below, with the join sync)
     bool SaveRecord(uint32_t session); // (#346, below)
     void StartSync(Scene& world, uint32_t conn, uint32_t session);
     void Drop(uint32_t conn, NetBye why) {
@@ -1386,9 +1422,10 @@ namespace {
         Remote& rm = remotes[s.id];
         rm.record = PlayerRecordMeta{};
         rm.skills = SkillState{}; rm.skillsDirty = true; rm.skillsSentAt = -1e9; // (#920) (sent with the next update)
+        rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSent.clear(); rm.magicSentAt = -1e9; // (#2400)
         const std::string path = PlayerRecord_Path(s.uuid);
         bool loaded = false;
-        if (FileExists(path.c_str()) && PlayerRecord_Read(path, rm.player, rm.inventory, rm.survival, rm.record, &rm.skills)) {
+        if (FileExists(path.c_str()) && PlayerRecord_Read(path, rm.player, rm.inventory, rm.survival, rm.record, &rm.skills, &rm.magic, &rm.potions)) {
             loaded = true;
             rm.player.flyAllowed = false; // (#781) never for a client's server-side player
             // (#856) anchored where the record put them: until their first step (their client still loading) the server reports
@@ -1412,7 +1449,7 @@ namespace {
         if (it == remotes.end() || !PlayerId_Valid(it->second.record.uuid)) return false;
         Remote& rm = it->second;
         const double now = GetTime();
-        const bool ok = PlayerRecord_Write(PlayerRecord_Path(rm.record.uuid), rm.player, rm.inventory, rm.survival, rm.record, now - rm.joinedAt, &rm.skills);
+        const bool ok = PlayerRecord_Write(PlayerRecord_Path(rm.record.uuid), rm.player, rm.inventory, rm.survival, rm.record, now - rm.joinedAt, &rm.skills, &rm.magic, &rm.potions);
         if (ok) { rm.record.playTime += now - rm.joinedAt; rm.joinedAt = now; }
         else HostLog("could not write the record of %s", rm.record.name.c_str());
         return ok;
@@ -1747,6 +1784,7 @@ namespace {
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers;
         w.motd = motd; // (#326)
+        BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
         SendMsg(conn, w);
         const EventsShower sh = Events_GetShower();
         SendMsg(conn, MsgShower{ sh.start, sh.end, sh.id });
@@ -2154,7 +2192,86 @@ namespace {
     };
     std::unordered_map<uint32_t, SyncJob> syncs;   // by connection
     constexpr uint32_t kSyncMaxPending = 1u << 20; // bytes in flight on a connection before the sync waits
-    void ForgetSync(uint32_t conn) { syncs.erase(conn); }
+    // ---- The erosion bake for a joining client (#998) ----
+    // A client without this world's bake makes it itself: ~80 s on a desktop, 336 s on a laptop. The server's cache file
+    // (ErosionCachePath, ~40 MB, deflated already) goes instead when the client asks (its cache holds another hash), in
+    // pieces at RAYLIBGAME_BAKE_KBPS (default 8 MB/s; the link's queue limits it too), beside the join sync.
+    struct BakeFile { uint64_t hash = 0; std::vector<uint8_t> bytes; };
+    std::shared_ptr<const BakeFile> bakeFile; // read at the first ask, kept for the next joins
+    struct BakeJob { std::shared_ptr<const BakeFile> file; uint64_t offset = 0; double budget = 0.0, lastAt = 0.0, started = 0.0; };
+    std::unordered_map<uint32_t, BakeJob> bakes; // by connection
+    int bakesSent = 0;
+    double BakeRate() { // bytes a second
+        static double rate = [] { const char* s = getenv("RAYLIBGAME_BAKE_KBPS"); const double k = s ? atof(s) : 8192.0; return std::max(16.0, k) * 1024.0; }();
+        return rate;
+    }
+    // The bake this world was generated with, when its cache file holds it (the file header's hash = the one in memory).
+    bool BakeOffer(const Scene& world, uint64_t& hash, uint64_t& bytes) {
+        hash = 0; bytes = 0;
+        uint64_t mem = 0, file = 0;
+        for (const auto& obj : world.objects) { // (one body has a bake: the cache path is the world's)
+            const auto* p = dynamic_cast<const Planetoid*>(obj.get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (pf && pf->erosionHash() != 0) { mem = pf->erosionHash(); break; }
+        }
+        const std::string path = ErosionCachePath();
+        if (mem == 0 || !PlanetErosion::PeekHash(path, file) || file != mem) return false;
+        std::error_code ec;
+        const uintmax_t n = std::filesystem::file_size(path, ec);
+        if (ec || n < 44 || n > kBakeMaxBytes) return false;
+        hash = mem; bytes = n;
+        return true;
+    }
+    void OnBakeWant(const Scene& world, uint32_t conn, uint64_t want) {
+        if (!bakeFile || bakeFile->hash != want) {
+            bakeFile.reset();
+            uint64_t hash = 0, bytes = 0;
+            if (BakeOffer(world, hash, bytes) && hash == want) {
+                auto f = std::make_shared<BakeFile>();
+                f->hash = hash;
+                f->bytes.resize((size_t)bytes);
+                FILE* in = fopen(ErosionCachePath().c_str(), "rb");
+                const bool read = in && fread(f->bytes.data(), 1, f->bytes.size(), in) == f->bytes.size();
+                if (in) fclose(in);
+                uint64_t inFile = 0;
+                if (read) memcpy(&inFile, f->bytes.data() + 36, sizeof(inFile)); // (the header's hash: the file may have changed since the peek)
+                if (read && inFile == want) bakeFile = f;
+            }
+        }
+        if (!bakeFile) {
+            HostLog("connection %u asked for erosion bake %016llx: not this server's (or its cache file is gone)", conn, (unsigned long long)want);
+            SendMsg(conn, MsgBakeData{ want, 0, 0, {} }); // (the client bakes it itself)
+            return;
+        }
+        BakeJob& job = bakes[conn];
+        job = BakeJob{};
+        job.file = bakeFile; job.lastAt = job.started = GetTime();
+        HostLog("connection %u: sending the erosion bake, %.1f MB", conn, bakeFile->bytes.size() / 1048576.0);
+    }
+    void StepBakes() {
+        for (auto it = bakes.begin(); it != bakes.end();) {
+            BakeJob& job = it->second;
+            const double now = GetTime();
+            if (Net_PendingBytes(it->first) > kSyncMaxPending) { job.lastAt = now; ++it; continue; } // the link is behind: wait
+            job.budget = std::min(job.budget + (now - job.lastAt) * BakeRate(), BakeRate() * 0.25);
+            job.lastAt = now;
+            const std::vector<uint8_t>& b = job.file->bytes;
+            while (job.offset < b.size() && job.budget > 0.0) {
+                const size_t n = std::min<size_t>(kBakePiece, b.size() - job.offset);
+                MsgBakeData d; d.hash = job.file->hash; d.offset = job.offset; d.total = b.size();
+                d.bytes.assign(b.begin() + job.offset, b.begin() + job.offset + n);
+                SendMsg(it->first, d);
+                job.offset += n; job.budget -= (double)n;
+            }
+            if (job.offset >= b.size()) {
+                HostLog("connection %u: erosion bake sent, %.1f MB in %.1f s", it->first, b.size() / 1048576.0, now - job.started);
+                ++bakesSent;
+                it = bakes.erase(it);
+            } else ++it;
+        }
+    }
+
+    void ForgetSync(uint32_t conn) { syncs.erase(conn); bakes.erase(conn); }
     uint32_t nextSnapshot = 1;
     int syncsDone = 0;
     uint64_t syncBytesSent = 0;
@@ -2358,6 +2475,12 @@ namespace {
                 if (it->second.joined) return; // already in
                 if (!NetRead(r, h)) { Refuse(m.conn, NetReject::Malformed, ""); return; }
                 OnHello(world, m.conn, h);
+                return;
+            }
+            case NetMsg::BakeWant: { // (#998)
+                MsgBakeWant b;
+                if (!it->second.joined || !NetRead(r, b)) return;
+                OnBakeWant(world, m.conn, b.hash);
                 return;
             }
             case NetMsg::Ping: {
@@ -2776,12 +2899,14 @@ void Host_Update(Scene& world) {
     StepRemotes(world);
     FlushInstanceDeltas(); // (#1446) items with their own data that changed in a remote player's inventory, to that player
     StepSyncs(world);
+    StepBakes(); // (#998)
     GpuTimer_CpuMark("host: remote players");
     SendSnapshots(world);
     SendAnimals(world);   // (#334) and the animals near each player
     SendCreatureFx(world); // (#1343, #1364) their shots and calls
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
+    SendMagic();          // (#2400) and their magic state, when it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -2939,6 +3064,15 @@ bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp) {
     it->second.skillsDirty = true; it->second.skillsSentAt = -1e9;
     return true;
 }
+bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 tests) sight, a pool and one study, sent at once
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.magic.sight = true; it->second.magic.pool = pool; it->second.magic.studied["node:storm"] = studiedTimes;
+    it->second.magicSentAt = -1e9;
+    return true;
+}
+std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second); }
+int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
@@ -3044,5 +3178,24 @@ TEST(HostAdmission, PerAddressAndPendingCaps) {
     EXPECT_EQ(AdmitVerdict(false, 8, 0), 1) << "the 9th from one address";
     EXPECT_EQ(AdmitVerdict(false, 0, 16), 2) << "the 17th not joined yet, from anywhere";
     EXPECT_EQ(AdmitVerdict(true, 100, 100), 0) << "loopback: the host's own machine and the tests";
+}
+
+// (#1857 M21) Plant reach: body-local distance times scale is metres
+TEST(HostServerPlants, PlantReachIsInMetres) {
+    EXPECT_TRUE(PlantInReach(14.0f, 1.0)) << "scale 1: 14 m is in reach";
+    EXPECT_FALSE(PlantInReach(14.1f, 1.0)) << "scale 1: 14.1 m is out of reach";
+    EXPECT_TRUE(PlantInReach(20.0f, 0.5)) << "scale 0.5: 20 * 0.5 = 10 m is in reach";
+    EXPECT_FALSE(PlantInReach(30.0f, 0.5)) << "scale 0.5: 30 * 0.5 = 15 m is out of reach";
+    EXPECT_TRUE(PlantInReach(28.0f, 0.5)) << "scale 0.5: 28 * 0.5 = 14 m is in reach (14/0.5=28)";
+    EXPECT_TRUE(PlantInReach(7.0f, 2.0)) << "scale 2: 7 * 2 = 14 m is in reach";
+    EXPECT_FALSE(PlantInReach(7.5f, 2.0)) << "scale 2: 7.5 * 2 = 15 m is out of reach";
+}
+
+// (#1860) Animal use: successful takes don't send failure messages
+TEST(HostServerAnimals, ASuccessfulUseSendsNoFailureMessage) {
+    EXPECT_EQ(AnimalUseFailure(true, 1, ""), "") << "done, action 1: no message";
+    EXPECT_EQ(AnimalUseFailure(true, 2, ""), "") << "done, action 2: no message";
+    EXPECT_EQ(AnimalUseFailure(false, 1, "full"), "It won't eat: full") << "not done, action 1";
+    EXPECT_EQ(AnimalUseFailure(false, 2, "nothing yet"), "Nothing to take: nothing yet") << "not done, action 2";
 }
 #endif

@@ -5,7 +5,7 @@
 # request (plus lookups) per field, and `gh project item-list` reads the whole board. This tool batches every board write
 # into one GraphQL request and does everything else through REST (a separate 5000/hour budget).
 #
-#   tools/board.sh get  N [N...]                        Status/Priority/Size/Kind per issue (one query per 50 issues)
+#   tools/board.sh get  N [N...]                        Status/Priority/Size/Kind per issue (one query per 20 issues)
 #   tools/board.sh set  [-s S] [-p P] [-z Z] [-k K] N [N...]   set those fields on every issue (adds it to the board)
 #   tools/board.sh fill [-s S] [-p P] [-z Z] [-k K] N [N...]   like set, but only fields that are still empty
 #   tools/board.sh new  -t TITLE (-b BODY | -F FILE) [-l a,b] [--parent N] [-s S] [-p P] [-z Z] [-k K]
@@ -23,7 +23,7 @@ declare -A OPT=(
   ["Priority:P0"]=e93b5bb8 ["Priority:P1"]=026eb06a ["Priority:P2"]=2906a46d ["Priority:P3"]=c36f5ea9
   ["Size:XS"]=39a448a0 ["Size:S"]=032ae8bd ["Size:M"]=6bd53109 ["Size:L"]=d7a23c47 ["Size:XL"]=ee6d351f
   ["Kind:Feature"]=dcf904b0 ["Kind:Bug"]=fae89327 ["Kind:Performance"]=8172895f ["Kind:Tracking"]=d260109d )
-CHUNK=40   # mutations / issues per GraphQL request
+CHUNK=20   # mutations / issues per GraphQL request
 
 die() { echo "board.sh: $*" >&2; exit 1; }
 
@@ -46,6 +46,25 @@ parse() {
 
 # One GraphQL request, filtered with gh's built-in jq (there is no jq binary on this machine).
 gql() { gh api graphql -f query="$1" --jq "$2"; }
+
+# gql_retry: resend a chunk up to 3 times if it fails (GitHub sometimes answers a big batch with an HTML error page, #789;
+# resending a chunk is safe because every mutation is idempotent).
+gql_retry() {
+  local attempt out rc=1
+  for attempt in 1 2 3; do
+    if out=$(gql "$1" "$2"); then
+      printf '%s\n' "$out"
+      return 0
+    else
+      rc=$?
+    fi
+    echo "board.sh: GraphQL request failed (attempt $attempt/3)" >&2
+    if [ "$attempt" -lt 3 ]; then
+      sleep $((attempt * 3))
+    fi
+  done
+  return "$rc"
+}
 
 # get: "N<TAB>itemId<TAB>Status<TAB>Priority<TAB>Size<TAB>Kind" per issue (item id empty when not on the board).
 get_rows() {
@@ -80,7 +99,7 @@ add_items() {
       m+=" a$n: addProjectV2ItemById(input:{projectId:\"$PROJECT\", contentId:\"$nid\"}) { item { id } }"
     done
     m+=" }"
-    gql "$m" '.data | to_entries[] | [(.key[1:]), .value.item.id] | @tsv'
+    gql_retry "$m" '.data | to_entries[] | [(.key[1:]), .value.item.id] | @tsv'
   done
 }
 
@@ -94,9 +113,9 @@ set_fields() {
     m+=" u$k: updateProjectV2ItemFieldValue(input:{projectId:\"$PROJECT\", itemId:\"$item\", fieldId:\"${FIELD[$field]}\","
     m+=" value:{singleSelectOptionId:\"${OPT[$field:$value]}\"}}) { projectV2Item { id } }"
     k=$((k + 1))
-    if [ $((k % CHUNK)) -eq 0 ]; then gql "mutation {$m }" '.data | length' >/dev/null; m=""; fi
+    if [ $((k % CHUNK)) -eq 0 ]; then gql_retry "mutation {$m }" '.data | length' >/dev/null || { echo "board.sh: chunk ending at update $k failed after 3 attempts; the earlier chunks were applied" >&2; exit 1; }; m=""; fi
   done
-  [ -n "$m" ] && gql "mutation {$m }" '.data | length' >/dev/null
+  if [ -n "$m" ]; then gql_retry "mutation {$m }" '.data | length' >/dev/null || { echo "board.sh: last chunk (ending at update $k) failed after 3 attempts; the earlier chunks were applied" >&2; exit 1; }; fi
   echo "set $k field values"
 }
 
