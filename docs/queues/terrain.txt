@@ -1,0 +1,6 @@
+# Terrain queue (#2466): first is next
+#2070 caves to the mantle: step 3 (middle and deep networks), then connectors, ore by depth, acceptance, perf
+#2431 caves: carve min-thickness / roof rule (floating rock from the carve itself)
+#2025 caves/islands floating rock over budget (the carve rule above is the fix)
+#631 rivers floating: bake/carve side follow-ups
+#1465 underground plan: the rest of the list after #2070
