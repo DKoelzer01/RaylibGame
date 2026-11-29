@@ -2662,6 +2662,21 @@ static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string
     return world.inView(Vector3Add(v.base, Vector3Scale(v.u, ext.y * 0.5f)), Vector3Length(ext) * 0.75f + 0.5f);
 }
 
+// (#1225) A humanoid creature as an avatar: the avatar rig in its species' colours, a torch in hand (a thrower: a stone).
+static AvatarState HumanoidOf(const Animal& a, const Species& s, const Planetoid& body, const AnimalView& v) {
+    AvatarState av;
+    av.session = 0x40000000u | (uint32_t)(a.netId & 0x3FFFFFFFu);
+    av.position = body.toWorldD(v.at); // (absolute world, as player.position)
+    av.up = v.u; av.facing = v.f;
+    av.velocity = Vector3Scale(v.f, a.moveSpeed);
+    av.held = a.thrower ? "stone" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick)
+    const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
+    av.action = winding ? 1 : 0;
+    av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
+    av.suitColor = s.body;
+    return av;
+}
+
 // (#2452) The species' .glb (models.txt "creature:<species id>"), or null: its code model.
 static std::shared_ptr<const art::ArtModel> SpeciesArt(const Species& s, const art::ModelEntry** entry = nullptr) {
     if (s.humanoid) return nullptr; // drawn through the avatar rig
@@ -2681,8 +2696,14 @@ void Animals_SubmitArt(Scene& world) {
     const float t = (float)GameClock();
     std::unordered_map<std::string, Planetoid*> bodies;
     art::Pose loco, other, pose;
+    static std::vector<AvatarState> humanoids; humanoids.clear(); // through the avatar's .glb, if it has one
     for (const Animal& a : animals) {
         const Species& s = species[a.species];
+        if (s.humanoid) {
+            AnimalView v;
+            if (ViewOf(world, a, bodies, v)) humanoids.push_back(HumanoidOf(a, s, *bodies[a.body], v));
+            continue;
+        }
         const art::ModelEntry* entry = nullptr;
         const auto model = SpeciesArt(s, &entry);
         if (!model) continue;
@@ -2725,6 +2746,7 @@ void Animals_SubmitArt(Scene& world) {
                              v.r.z * v.k, v.u.z * v.k, v.f.z * v.k, v.base.z, 0, 0, 0, 1 };
         ArtDraw_Submit(model, MatrixMultiply(entry->placement(), obj), {}, &loco);
     }
+    Avatar_SubmitArt(world, humanoids);
     if (eased.size() > animals.size() * 2 + 64) // forget animals gone for a while
         for (auto it = eased.begin(); it != eased.end();) it = it->second.frame + 600 < frame ? eased.erase(it) : std::next(it);
 }
@@ -2749,17 +2771,7 @@ void Animals_Draw3D(Scene& world) {
         const float light = 1.0f; // lit by the instance batch shader (sun, shadows, headlamp)
         auto shade = [&](Color c, float m) { return Color{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; };
         if (s.humanoid) { // (#1225) a cave scavenger: the avatar rig in ragged colours, a torch in hand (the thrower: a stone)
-            AvatarState av;
-            av.session = 0x40000000u | (uint32_t)(a.netId & 0x3FFFFFFFu);
-            av.position = body->toWorldD(at); // (absolute world, as player.position)
-            av.up = u; av.facing = f;
-            av.velocity = Vector3Scale(f, a.moveSpeed);
-            av.held = a.thrower ? "stone" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick)
-            const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
-            av.action = winding ? 1 : 0;
-            av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
-            av.suitColor = s.body;
-            humanoids.push_back(av);
+            humanoids.push_back(HumanoidOf(a, s, *body, v));
             if (s.plankShield) shieldMats.push_back(Matrix{ r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 }); // (#1227)
             continue;
         }
