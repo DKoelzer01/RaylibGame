@@ -2119,7 +2119,7 @@ void generateWorld(Scene& world) {
                 // Plan 7 (#355): the save's bake, or a new one (~60 s). On a thread (#362, the #355 review): the main
                 // thread keeps drawing the loading screen through gWorldGenWait instead of freezing the window. The field
                 // is only shared (p->field below) once the bake is done.
-                const std::string cache = std::string(WorldSavePath()) + ".erosion";
+                const std::string cache = ErosionCachePath();
                 std::atomic<bool> baked{ false };
                 std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
                 while (!baked.load()) {
@@ -2256,8 +2256,28 @@ void regenerateWorld(Scene& world) {
 
 static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
-void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; }
+static std::string gErosionCacheOverride;
+void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; gErosionCacheOverride.clear(); }
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
+void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
+std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
+std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy) {
+    uint64_t h = 1469598103934665603ull; // FNV-1a over each string and a separator
+    auto mix = [&h](const std::string& s) { for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; } h ^= 0xFF; h *= 1099511628211ull; };
+    mix(worldgen);
+    for (const std::string& b : bodies) mix(b);
+    char name[64];
+    snprintf(name, sizeof name, "world_%u_%016llx.erosion", seed, (unsigned long long)h);
+    const std::string bake = dir + "/" + name;
+    std::error_code ec;
+    if (!legacy.empty() && !std::filesystem::exists(bake, ec) && std::filesystem::exists(legacy, ec)) {
+        // Copied, not moved (the old name's own save may still want it), through a temp name per writer: two clients on one
+        // PC adopting at once both rename a whole file into place.
+        const std::string tmp = bake + ".copy" + std::to_string(std::random_device{}() & 0xFFFFFu);
+        if (std::filesystem::copy_file(legacy, tmp, ec)) { std::filesystem::rename(tmp, bake, ec); if (ec) std::filesystem::remove(tmp, ec); }
+    }
+    return bake;
+}
 bool gSandboxWorld = false;
 
 // ---------------------------------------------------------------------------------------------
@@ -3164,6 +3184,37 @@ TEST(RegionSaves, AClearedRegionStaysClearedAfterSaveAndLoad) {
     SaveRegionsFor(cleared, dirty, allDirty, savedTo, 0, d);
     loaded = LoadRegionsFor(0, d, 1);
     EXPECT_TRUE(!loaded || loaded->chunks.empty()) << "the cleared edits came back from the old region file";
+    fs::remove_all(dir, ec);
+}
+
+// (#2261) A joined client's bake cache is the server's world's, whatever the player's name: one file per seed, world-gen
+// settings and bodies; a per-name cache from before is adopted once and never overwrites the world's.
+TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string dir = ::testing::TempDir() + "join-cache-2261";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::vector<std::string> bodies = { "planet Terra 60000", "moon Luna 8000" };
+    const std::string a = JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_alice.sav.erosion");
+    const std::string b = JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_bob.sav.erosion");
+    EXPECT_EQ(a, b) << "two names, one world: one cache";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 43, "ocean 0.4\n", bodies, "")) << "another seed";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 42, "ocean 0.5\n", bodies, "")) << "other settings";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 42, "ocean 0.4\n", { "planet Terra 60000" }, "")) << "other bodies";
+    EXPECT_FALSE(fs::exists(a, ec)) << "nothing to adopt: no file made";
+    auto write = [](const std::string& path, const char* text) { FILE* f = fopen(path.c_str(), "wb"); ASSERT_TRUE(f); fputs(text, f); fclose(f); };
+    auto read = [](const std::string& path) { std::string s; if (FILE* f = fopen(path.c_str(), "rb")) { char buf[64]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n); fclose(f); } return s; };
+    write(dir + "/client_alice.sav.erosion", "alice's bake");
+    EXPECT_EQ(JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_alice.sav.erosion"), a);
+    EXPECT_EQ(read(a), "alice's bake") << "the per-name cache is adopted";
+    EXPECT_TRUE(fs::exists(dir + "/client_alice.sav.erosion", ec)) << "copied, not moved";
+    write(dir + "/client_bob.sav.erosion", "bob's older bake");
+    JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_bob.sav.erosion");
+    EXPECT_EQ(read(a), "alice's bake") << "an existing world cache is never overwritten by a per-name one";
+    int leftovers = 0;
+    for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().string().find(".copy") != std::string::npos) ++leftovers;
+    EXPECT_EQ(leftovers, 0) << "no temp copies left behind";
     fs::remove_all(dir, ec);
 }
 #endif
