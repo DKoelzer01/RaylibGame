@@ -162,7 +162,8 @@ private:
     mutable std::mutex flowMx;                     // writers (stepFlow, setReachFlow, setFlowState)
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
     // The water level a piece's valley floors at for a point p (body-local m), with its distance and segment parameter (#631).
-    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t) const;
+    // valley: for the valley cut (a gorge head behind a lip upstream), not the channel.
+    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley = false) const;
 };
 
 #endif
