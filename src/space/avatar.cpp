@@ -1,4 +1,6 @@
 #include "avatar.h"
+#include "artdraw.h"
+#include "artregistry.h"
 #include "instancebatch.h"
 #include "inventory.h"
 #include "tools.h"
@@ -19,8 +21,39 @@ namespace {
     const Color kSuit = { 188, 194, 204, 255 }, kSuitDark = { 120, 128, 142, 255 }, kVisor = { 40, 70, 110, 255 };
     const Color kBoot = { 70, 72, 78, 255 }, kPack = { 96, 104, 118, 255 };
 
-    struct Anim { float gait = 0.0f; double last = -1.0; float speed = 0.0f; };
+    struct Anim {
+        float gait = 0.0f; double last = -1.0; float speed = 0.0f;
+        float crouchW = 0.0f, airW = 0.0f; double airSince = -1.0; // (#2452) the .glb's eased crouch and jump weights
+    };
     std::unordered_map<uint32_t, Anim> anims;
+
+    // The gait: phase advances with the speed along the ground (a stride ~1.4 m walking, longer running). Once a frame per
+    // avatar, whichever of the art submit and the draw comes first.
+    Anim& Animate(const AvatarState& a, double now) {
+        Anim& an = anims[a.session];
+        if (an.last == now) return an;
+        const float dt = an.last < 0.0 ? 0.0f : (float)std::clamp(now - an.last, 0.0, 0.1);
+        an.last = now;
+        const Vector3 flat = Vector3Subtract(a.velocity, Vector3Scale(a.up, Vector3DotProduct(a.velocity, a.up)));
+        const float speed = Vector3Length(a.flying ? a.velocity : flat);
+        an.speed += (speed - an.speed) * std::min(1.0f, dt * 8.0f);  // eased: no snap starting or stopping
+        an.gait += dt * an.speed / 1.4f * PI;
+        const bool crouch = a.posture == Player::Posture::Crouch, airborne = !a.grounded && !a.flying && !a.swimming;
+        const float ease = std::clamp(dt / 0.15f, 0.0f, 1.0f);
+        an.crouchW += ((crouch ? 1.0f : 0.0f) - an.crouchW) * ease;
+        an.airW += ((airborne ? 1.0f : 0.0f) - an.airW) * ease;
+        if (airborne && an.airSince < 0.0) an.airSince = now;
+        if (!airborne) an.airSince = -1.0;
+        return an;
+    }
+
+    // (#2452) Avatars drawn by the .glb this frame (Avatar_SubmitArt): where each one's right hand is (render space), by
+    // session, for Avatar_Draw3D to draw the held item there (and not the code body). An entry is used once.
+    struct ArtHand { Matrix m; bool has; };
+    std::unordered_map<uint32_t, ArtHand> artHands;
+    bool previewing = false; // Avatar_DrawPreview: its own pass, the code body
+    // sRGB byte -> the linear factor ArtTint multiplies into the base colour (glTF base colours are linear).
+    float Linear(unsigned char c) { return powf(c / 255.0f, 2.2f); }
 
     Color TierAccent(int tier) {
         switch (tier) {
@@ -208,22 +241,116 @@ AvatarState Avatar_FromPlayer(const Player& p, uint32_t session) {
     return a;
 }
 
+// (#2452) The pose of the avatar .glb from the avatar's state (the code rig's rules, DrawBody):
+//   idle -> walk -> run by the eased ground speed, the walk and run clips on the gait phase (a cycle = 2.8 m, as the code);
+//   crouch and jump eased in over 0.15 s (jump from the moment it left the ground); a swing (action) on the right arm's
+//   chain only, so the legs keep walking; a held tool raises the right forearm (DrawBody's 35 and 55 degrees); the head
+//   pitches with the look. GUESS: the walk/run blend speeds (full walk at 1.5 m/s, full run at 6 m/s).
+// Prone, swimming and flying have no clips: those avatars keep the code body.
+void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
+    const art::ModelEntry* entry = nullptr;
+    const auto model = avatars.empty() ? nullptr : art::ArtModelFor("avatar:player", &entry);
+    if (!model) return;
+    const art::ArtModel& m = *model;
+    struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, head, upperR, foreR, handR, suit; };
+    static Rig rig;
+    if (rig.gen != m.generation) {
+        auto clip = [&](const char* s) { return art::ClipFor(m, entry, s); };
+        rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
+                m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit") };
+    }
+    const double now = GameClock();
+    static art::Pose pose, other, mix;
+    static std::vector<Matrix> globals;
+    for (const AvatarState& a : avatars) {
+        if (a.posture == Player::Posture::Prone || a.swimming || a.flying) continue;
+        const Vector3 base = (a.position - world.renderOrigin).toFloat();
+        if (Vector3Distance(base, world.camera.position) > 160.0f) continue;
+        const Anim& an = Animate(a, now);
+        const Vector3 u = Vector3Normalize(a.up), f = Vector3Normalize(a.facing);
+        if (!world.inView(Vector3Add(base, u), 1.8f)) continue;
+        const Vector3 r = Vector3CrossProduct(u, f);
+        auto sample = [&](int c, float t, bool loop, art::Pose& out) { art::RestPose(m, out); if (c >= 0) art::SampleClip(m, c, t, loop, out); };
+        auto blend = [&](int c, float t, bool loop, float w) {
+            if (c < 0 || w <= 0.01f) return;
+            sample(c, t, loop, other);
+            art::BlendPoses(pose, other, std::min(w, 1.0f), mix); pose.local.swap(mix.local);
+        };
+        auto phase = [&](int c) { return c >= 0 ? an.gait / (2.0f * PI) * m.clips[c].duration : 0.0f; };
+        sample(rig.idle, (float)now + (float)(a.session % 97) * 0.37f, true, pose);
+        blend(rig.walk, phase(rig.walk), true, an.speed / 1.5f);
+        blend(rig.run, phase(rig.run), true, (an.speed - 3.0f) / 3.0f);
+        blend(rig.crouch, (float)now, true, an.crouchW);
+        blend(rig.jump, an.airSince < 0.0 ? 0.0f : (float)(now - an.airSince), false, an.airW);
+        globals.resize(m.nodes.size());
+        // A bone turned about the model's x (right), as DrawBody's rlRotatef(.., 1, 0, 0): - swings an arm forward, tips the
+        // head back. In model axes, not the bone's (the export's bone frames differ from the code rig's):
+        // local' = parent^-1 * turn * parent * local.
+        auto turn = [&](int node, float deg) {
+            if (node < 0) return;
+            art::NodeGlobals(m, pose, globals.data());
+            const int parent = m.nodes[node].parent;
+            const Quaternion p = parent >= 0 ? QuaternionNormalize(QuaternionFromMatrix(globals[parent])) : QuaternionIdentity();
+            const Quaternion q = QuaternionFromAxisAngle({ 1, 0, 0 }, deg * DEG2RAD);
+            Quaternion& r = pose.local[node].r;
+            r = QuaternionNormalize(QuaternionMultiply(QuaternionMultiply(QuaternionMultiply(QuaternionInvert(p), q), p), r));
+        };
+        if (a.action > 0 && rig.swing >= 0) { // the right arm only
+            sample(rig.swing, std::clamp(a.actionPhase, 0.0f, 1.0f) * m.clips[rig.swing].duration, false, other);
+            for (int n : { rig.upperR, rig.foreR, rig.handR }) if (n >= 0) pose.local[n] = other.local[n];
+        } else if (!a.held.empty()) {
+            turn(rig.upperR, -35.0f);
+            turn(rig.foreR, -55.0f);
+        }
+        turn(rig.head, -std::clamp(a.lookPitch * RAD2DEG, -60.0f, 60.0f));
+        ArtTint tint;
+        const Color suit = SuitOf(a);
+        tint.material = rig.suit;
+        tint.rgb[0] = Linear(suit.r); tint.rgb[1] = Linear(suit.g); tint.rgb[2] = Linear(suit.b);
+        const Matrix obj = { r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 };
+        const Matrix toRender = MatrixMultiply(entry->placement(), obj);
+        ArtDraw_Submit(model, toRender, tint, &pose);
+        if (rig.handR >= 0 && rig.foreR >= 0) {
+            // The code's hand frame (HeldItem): y back up the forearm, x right, z = x cross y; its origin 5 cm past the
+            // wrist. Built from the joints' places, not the bone's axes.
+            art::NodeGlobals(m, pose, globals.data());
+            const Matrix& gh = globals[rig.handR];
+            const Matrix& ge = globals[rig.foreR];
+            const Vector3 wrist = { gh.m12, gh.m13, gh.m14 }, elbow = { ge.m12, ge.m13, ge.m14 };
+            const Vector3 y = Vector3Normalize(Vector3Subtract(elbow, wrist));
+            const Vector3 z = Vector3Normalize(Vector3CrossProduct({ 1, 0, 0 }, y)), x = Vector3CrossProduct(y, z);
+            const Vector3 o = Vector3Subtract(wrist, Vector3Scale(y, 0.05f));
+            const Matrix hand = { x.x, y.x, z.x, o.x, x.y, y.y, z.y, o.y, x.z, y.z, z.z, o.z, 0, 0, 0, 1 };
+            artHands[a.session] = { MatrixMultiply(hand, toRender), true };
+        } else {
+            artHands[a.session] = { MatrixIdentity(), false }; // no hand joint: nothing held drawn
+        }
+    }
+}
+
 void Avatar_Draw3D(Scene& world, const std::vector<AvatarState>& avatars) {
     if (avatars.empty()) return;
     const double now = GameClock();
     const bool gltf = GltfReady();
     for (const AvatarState& a : avatars) {
+        if (!previewing) { // (#2452) drawn by its .glb (Avatar_SubmitArt): only what it holds, at its hand
+            auto it = artHands.find(a.session);
+            if (it != artHands.end()) {
+                const ArtHand hand = it->second;
+                artHands.erase(it);
+                if (hand.has) {
+                    rlPushMatrix();
+                    rlMultMatrixf(MatrixToFloat(hand.m));
+                    HeldItem(a.held);
+                    rlPopMatrix();
+                }
+                continue;
+            }
+        }
         const Vector3 base = (a.position - world.renderOrigin).toFloat();
         const float dist = Vector3Distance(base, world.camera.position);
         if (dist > 160.0f) continue; // like the animals
-        // The gait: phase advances with the speed along the ground (a stride ~1.4 m walking, longer running).
-        Anim& an = anims[a.session];
-        const float dt = an.last < 0.0 ? 0.0f : (float)std::clamp(now - an.last, 0.0, 0.1);
-        an.last = now;
-        const Vector3 flat = Vector3Subtract(a.velocity, Vector3Scale(a.up, Vector3DotProduct(a.velocity, a.up)));
-        const float speed = Vector3Length(a.flying ? a.velocity : flat);
-        an.speed += (speed - an.speed) * std::min(1.0f, dt * 8.0f);  // eased: no snap starting or stopping
-        an.gait += dt * an.speed / 1.4f * PI;
+        const Anim& an = Animate(a, now);
         const float stride = std::clamp(an.speed / 6.0f, 0.0f, 1.0f); // 0 standing .. 1 running
         const Vector3 u = Vector3Normalize(a.up), f = Vector3Normalize(a.facing);
         // (#2140) Out of view: a 2 m figure with a held tool (after the gait update, so the stride stays continuous).
@@ -279,7 +406,9 @@ void Avatar_DrawPreview(Scene& world, const AvatarState& a, RenderTexture2D& tar
     world.frameAmbient = { 0.32f, 0.33f, 0.36f }; world.frameAmbientUp = { 0.40f, 0.42f, 0.46f }; world.frameFogDensity = 0.0f;
     BeginMode3D(cam);
     const std::vector<AvatarState> one{ a };
+    previewing = true; // (#2452) the code body here: the .glb draws only in the world pass
     Avatar_Draw3D(world, one);
+    previewing = false;
     InstanceBatch_Flush(world);
     EndMode3D();
     world.frameSun = sun0; world.frameAmbient = amb0; world.frameAmbientUp = ambUp0; world.sunFade = fade0; world.lightDirection = light0;

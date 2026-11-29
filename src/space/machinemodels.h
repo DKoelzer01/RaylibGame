@@ -12,6 +12,7 @@
 
 class Scene;
 void Machines_Draw3D(Scene& world);
+void Machines_SubmitArt(Scene& world); // (#2452) machines drawn by a .glb (models.txt "part:<item>"): from Scene::onSubmitModels
 int Machines_DrawnCount(); // tests: machines given models last frame
 // Where a working machine's smoke comes out (#220): its chimney tops, or the middle of its top (campfire: over the
 // flames), body-local. Returns how many (at most max).

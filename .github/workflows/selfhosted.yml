@@ -424,6 +424,7 @@ jobs:
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
         timeout-minutes: 20
+        continue-on-error: true # (#2468) reports; the "Failures, known or NEW" step decides the job (known #1421 lines no longer turn it red)
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
           EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
@@ -431,8 +432,15 @@ jobs:
           # (#2293) their FAIL lines also into join-logs/join.log: save_summary.sh (ci_summary) and mark_failures.sh read the
           # folder; the step's stdout alone never reached them. pipefail: the test's exit code, not tee's, fails the step.
           set -o pipefail
+          echo "join-logs/join.log started" > "$RUN/rc-join.txt" # (#2468) still "started" if the step's timeout kills it
+          set +e
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          rc=${PIPESTATUS[0]}
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          rcj=${PIPESTATUS[0]}
+          [ "$rc" = 0 ] && rc=$rcj
+          echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
+          exit $rc
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

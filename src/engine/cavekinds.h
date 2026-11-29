@@ -34,7 +34,9 @@ constexpr CaveKindDef kCaveKinds[] = {
     { "passage",   0,    0.2f,   0,  0.0f,  -1.0f, 0.0f,  1,   0,    0.55f,  0.0f, 0 },
     { "mouth",     0,    0.4f,   1,  0.35f, 0.45f, 0.0f,  0,   0,    0.65f,  0.0f, 0 },
     { "solid",     1,    0.2f,   0,  0.0f,  -1.0f, 0.0f,  0,   0,    0.55f,  0.0f, 0 },
-    { "chamber",   0,    0.2f,   0,  0.0f,  -1.0f, 0.4f,  0,   1,    0.55f,  4.0f, 0 },
+    // (#2431) roof pockets and wander at a passage's size, as the caverns: at full size the pockets (the roof x1-1.5 over
+    // ~5 m) fold the dome along vertical rays and leave floating rock (--cave-islands 800, seed 42: 825 -> 340 m^3 without them)
+    { "chamber",   0,    0.2f,   0,  0.0f,  -1.0f, 0.4f,  0,   1,    0.55f,  4.0f, 1 },
     // (#1465) a large cavern (r 50-150 m, rare and deep): the chamber's rules exactly (swell and outline at a passage's
     // size, a level floor, outcrops capped at 4 m: the floating-rock control), and its roof pockets and wander at that size too
     { "cavern",    0,    0.2f,   0,  0.0f,  -1.0f, 0.4f,  0,   1,    0.55f,  4.0f, 1 },

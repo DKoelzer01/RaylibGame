@@ -85,6 +85,9 @@ inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartTyp
 inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
 inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
+// (#2452) Set by the game: true when an art model (.glb, models.txt "part:<save name>") draws this part type, so the
+// plot's static mesh leaves its cells out (they still collide and are hit). Null: every part is meshed (tools, tests).
+extern bool (*gPartArtModel)(PartType t);
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
 inline bool IsBeam(PartType t) { return t == PartType::Beam2 || t == PartType::Beam4 || t == PartType::Beam8; } // a placement mode now: a line of cubes (#200)
 inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post); } // structure: built from a material
@@ -200,6 +203,7 @@ public:
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
     ~Plot();
 
     // Collision: push a sphere (body-local centre, radius in m) out of parts; returns true and the

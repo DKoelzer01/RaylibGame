@@ -15,6 +15,8 @@
 #include "jobsystem.h" // (#1650 slice 3) the probes on the pool
 #include "footsteps.h" // (#1240) step noise for creature hearing
 #include "avatar.h" // (#1225) humanoid creatures
+#include "artdraw.h"     // (#2452) species drawn by a .glb
+#include "artregistry.h"
 #include "locallights.h"
 #include "lightlevel.h"
 #include "toolwear.h" // (#1226) an ooze corrodes tools
@@ -2629,56 +2631,146 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
 static int drawnLast = 0;
 int Animals_DrawnCount() { return drawnLast; }
 
+// An animal's frame this frame (render space): its feet, axes (r, u, f; right-handed, f its heading) and size factor.
+// False when it isn't drawn: no body, over 160 m away or out of view.
+struct AnimalView { DVec3 at; Vector3 base, r, u, f; float k; }; // at: body-local, interpolated
+static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string, Planetoid*>& bodies, AnimalView& v) {
+    auto bit = bodies.find(a.body);
+    Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
+    if (!body) return false;
+    // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
+    DVec3 at = a.pos;
+    float heading = a.heading;
+    if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) {
+        const double al = SimAlpha();
+        at = a.prevPos + (a.pos - a.prevPos) * al;
+        heading = a.prevHeading + remainderf(a.heading - a.prevHeading, 2.0f * PI) * (float)al;
+    }
+    v.at = at;
+    v.base = RenderPos(world, *body, at); // (#1698)
+    if (Vector3Distance(v.base, world.camera.position) > 160.0f) return false;
+    const Species& s = species[a.species];
+    const Vector3 lup = Vector3Normalize(at.toFloat());
+    Vector3 east, north;
+    TangentFrame(lup, east, north);
+    v.f = body->dirToWorld(Vector3Add(Vector3Scale(east, cosf(heading)), Vector3Scale(north, sinf(heading))));
+    v.u = body->dirToWorld(a.clinging ? Vector3Negate(lup) : lup); // (#1224) upside down on a ceiling
+    v.r = Vector3CrossProduct(v.u, v.f); // right-handed (r, u, f)
+    v.k = 0.6f + 0.4f * a.age;
+    // (#2140) Out of view: the body's box (a humanoid: 2 m tall), with room for swinging limbs, a held torch and a shield.
+    const Vector3 ext = s.humanoid ? Vector3{ 1.0f, 2.0f, 1.0f } : Vector3Scale(s.size, v.k);
+    return world.inView(Vector3Add(v.base, Vector3Scale(v.u, ext.y * 0.5f)), Vector3Length(ext) * 0.75f + 0.5f);
+}
+
+// (#1225) A humanoid creature as an avatar: the avatar rig in its species' colours, a torch in hand (a thrower: a stone).
+static AvatarState HumanoidOf(const Animal& a, const Species& s, const Planetoid& body, const AnimalView& v) {
+    AvatarState av;
+    av.session = 0x40000000u | (uint32_t)(a.netId & 0x3FFFFFFFu);
+    av.position = body.toWorldD(v.at); // (absolute world, as player.position)
+    av.up = v.u; av.facing = v.f;
+    av.velocity = Vector3Scale(v.f, a.moveSpeed);
+    av.held = a.thrower ? "stone" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick)
+    const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
+    av.action = winding ? 1 : 0;
+    av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
+    av.suitColor = s.body;
+    return av;
+}
+
+// (#2452) The species' .glb (models.txt "creature:<species id>"), or null: its code model.
+static std::shared_ptr<const art::ArtModel> SpeciesArt(const Species& s, const art::ModelEntry** entry = nullptr) {
+    if (s.humanoid) return nullptr; // drawn through the avatar rig
+    return art::ArtModelFor("creature:" + s.id, entry);
+}
+
+// (#2452) Animals drawn by a .glb, posed from their state: idle -> walk -> run blended by speed (the species' walk and run
+// speeds) on the gait's phase, so the feet keep pace with the ground; graze and rest eased in over 0.3 s. GUESS: the
+// blend points and the 0.3 s.
+void Animals_SubmitArt(Scene& world) {
+    struct Eased { float graze = 0.0f, rest = 0.0f; uint64_t frame = 0; };
+    static std::unordered_map<uint64_t, Eased> eased; // by netId
+    static uint64_t frame = 0;
+    ++frame;
+    if (animals.empty()) { eased.clear(); return; }
+    const float dt = GameFrameTime(), ease = std::clamp(dt / 0.3f, 0.0f, 1.0f);
+    const float t = (float)GameClock();
+    std::unordered_map<std::string, Planetoid*> bodies;
+    art::Pose loco, other, pose;
+    static std::vector<AvatarState> humanoids; humanoids.clear(); // through the avatar's .glb, if it has one
+    for (const Animal& a : animals) {
+        const Species& s = species[a.species];
+        if (s.humanoid) {
+            AnimalView v;
+            if (ViewOf(world, a, bodies, v)) humanoids.push_back(HumanoidOf(a, s, *bodies[a.body], v));
+            continue;
+        }
+        const art::ModelEntry* entry = nullptr;
+        const auto model = SpeciesArt(s, &entry);
+        if (!model) continue;
+        AnimalView v;
+        if (!ViewOf(world, a, bodies, v)) continue;
+        const art::ArtModel& m = *model;
+        auto clip = [&](const char* state) { return art::ClipFor(m, entry, state); };
+        auto sample = [&](int c, float time, art::Pose& out) {
+            art::RestPose(m, out);
+            if (c >= 0) art::SampleClip(m, c, time, true, out);
+        };
+        auto phaseOf = [&](int c) { return c >= 0 ? a.gait / (2.0f * PI) * m.clips[c].duration : 0.0f; };
+        // Locomotion: idle (its own clock, offset per animal) to walk at the walk speed, to run at the run speed.
+        const int idle = clip("idle"), walk = clip("walk"), run = clip("run");
+        const float v0 = std::max(a.moveSpeed, 0.0f), walkV = std::max(s.walk, 0.1f), runV = std::max(s.run, walkV + 0.1f);
+        sample(idle, t + (float)(a.rng % 97) * 0.37f, loco);
+        if (v0 > 0.02f && walk >= 0) {
+            sample(walk, phaseOf(walk), other);
+            art::BlendPoses(loco, other, std::min(v0 / walkV, 1.0f), pose); loco.local.swap(pose.local);
+            if (v0 > walkV && run >= 0) {
+                sample(run, phaseOf(run), other);
+                art::BlendPoses(loco, other, std::min((v0 - walkV) / (runV - walkV), 1.0f), pose); loco.local.swap(pose.local);
+            }
+        }
+        Eased& e = eased[a.netId];
+        e.frame = frame;
+        const bool resting = a.state == State::Rest, grazing = a.state == State::Graze && a.moveSpeed <= 0.0f;
+        e.graze += ((grazing ? 1.0f : 0.0f) - e.graze) * ease;
+        e.rest += ((resting ? 1.0f : 0.0f) - e.rest) * ease;
+        const int graze = clip("graze"), rest = clip("rest");
+        if (e.graze > 0.01f && graze >= 0) {
+            sample(graze, t + (float)(a.rng % 89) * 0.29f, other);
+            art::BlendPoses(loco, other, e.graze, pose); loco.local.swap(pose.local);
+        }
+        if (e.rest > 0.01f && rest >= 0) {
+            sample(rest, t + (float)(a.rng % 83) * 0.31f, other);
+            art::BlendPoses(loco, other, e.rest, pose); loco.local.swap(pose.local);
+        }
+        const Matrix obj = { v.r.x * v.k, v.u.x * v.k, v.f.x * v.k, v.base.x, v.r.y * v.k, v.u.y * v.k, v.f.y * v.k, v.base.y,
+                             v.r.z * v.k, v.u.z * v.k, v.f.z * v.k, v.base.z, 0, 0, 0, 1 };
+        ArtDraw_Submit(model, MatrixMultiply(entry->placement(), obj), {}, &loco);
+    }
+    Avatar_SubmitArt(world, humanoids);
+    if (eased.size() > animals.size() * 2 + 64) // forget animals gone for a while
+        for (auto it = eased.begin(); it != eased.end();) it = it->second.frame + 600 < frame ? eased.erase(it) : std::next(it);
+}
+
 void Animals_Draw3D(Scene& world) {
     DrawProjectiles(world); // (#1225) stones and spears in flight
     drawnLast = 0;
     if (animals.empty()) return;
     static std::vector<AvatarState> humanoids; humanoids.clear(); // (#1225) drawn after the loop, through the avatar rig
     static std::vector<Matrix> shieldMats; shieldMats.clear(); // (#1227) plank shields, drawn after the avatars
-    const Vector3 sun = Vector3Normalize(world.sunDirection);
     std::unordered_map<std::string, Planetoid*> bodies;
     for (size_t i = 0; i < animals.size(); ++i) {
         const Animal& a = animals[i];
-        auto bit = bodies.find(a.body);
-        Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
-        if (!body) continue;
-        // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
-        DVec3 at = a.pos;
-        float heading = a.heading;
-        if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) {
-            const double al = SimAlpha();
-            at = a.prevPos + (a.pos - a.prevPos) * al;
-            heading = a.prevHeading + remainderf(a.heading - a.prevHeading, 2.0f * PI) * (float)al;
-        }
-        const Vector3 base = RenderPos(world, *body, at); // (#1698)
-        if (Vector3Distance(base, world.camera.position) > 160.0f) continue;
+        AnimalView v;
+        if (!ViewOf(world, a, bodies, v)) continue;
+        Planetoid* body = bodies[a.body];
         const Species& s = species[a.species];
-        const Vector3 lup = Vector3Normalize(at.toFloat());
-        Vector3 east, north;
-        TangentFrame(lup, east, north);
-        const Vector3 f = body->dirToWorld(Vector3Add(Vector3Scale(east, cosf(heading)), Vector3Scale(north, sinf(heading))));
-        const Vector3 u = body->dirToWorld(a.clinging ? Vector3Negate(lup) : lup); // (#1224) upside down on a ceiling
-        const Vector3 r = Vector3CrossProduct(u, f); // right-handed (r, u, f)
-        const float k = 0.6f + 0.4f * a.age;
-        {   // (#2140) Out of view: the body's box (a humanoid: 2 m tall), with room for swinging limbs, a held torch and a shield.
-            const Vector3 ext = s.humanoid ? Vector3{ 1.0f, 2.0f, 1.0f } : Vector3Scale(s.size, k);
-            if (!world.inView(Vector3Add(base, Vector3Scale(u, ext.y * 0.5f)), Vector3Length(ext) * 0.75f + 0.5f)) continue;
-        }
+        const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
+        const float k = v.k;
         ++drawnLast;
         const float light = 1.0f; // lit by the instance batch shader (sun, shadows, headlamp)
         auto shade = [&](Color c, float m) { return Color{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; };
         if (s.humanoid) { // (#1225) a cave scavenger: the avatar rig in ragged colours, a torch in hand (the thrower: a stone)
-            AvatarState av;
-            av.session = 0x40000000u | (uint32_t)(a.netId & 0x3FFFFFFFu);
-            av.position = body->toWorldD(at); // (absolute world, as player.position)
-            av.up = u; av.facing = f;
-            av.velocity = Vector3Scale(f, a.moveSpeed);
-            av.held = a.thrower ? "stone" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick)
-            const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
-            av.action = winding ? 1 : 0;
-            av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
-            av.suitColor = s.body;
-            humanoids.push_back(av);
+            humanoids.push_back(HumanoidOf(a, s, *body, v));
             if (s.plankShield) shieldMats.push_back(Matrix{ r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 }); // (#1227)
             continue;
         }
@@ -2686,7 +2778,7 @@ void Animals_Draw3D(Scene& world) {
         rlPushMatrix();
         rlMultMatrixf(MatrixToFloat(m));
         rlScalef(k, k, k);
-        DrawAnimalModel(s, a, shade);
+        if (!SpeciesArt(s)) DrawAnimalModel(s, a, shade); // (#2452) else its .glb (Animals_SubmitArt)
         if ((int)i == aimed) DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * 1.15f, s.size.y * 1.1f, s.size.x * 1.15f, YELLOW);
         rlPopMatrix();
     }

@@ -1,5 +1,6 @@
 #include "world.h"
 #include "profiler.h"
+#include "mainbudget.h"
 #include "frames.h"
 #include "netid.h"
 #include "gamerng.h"
@@ -1688,6 +1689,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     }
     GpuTimer_CpuMark("w-rings");
 
+    const auto tUploads = std::chrono::steady_clock::now(); // (#2437) the "terrain uploads" budget: the pick and the uploads
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
         for (ChunkMeshData& r : results) pendingUploads.push_back(std::move(r));
@@ -1748,6 +1750,9 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
     // collected), so results can't pile up faster than frames take them.
     TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
+    // (#2437) Its own budget row, so streaming at speed is named, not "unattributed" (#2412 round 2): the frame's upload
+    // budget plus one upload's overshoot (the loop stops after the one that crossed it).
+    MainBudget_Record("terrain uploads", uploadBudgetMs + 3.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tUploads).count());
     GpuTimer_CpuMark("w-integrate");
 
     const auto w0 = std::chrono::steady_clock::now();

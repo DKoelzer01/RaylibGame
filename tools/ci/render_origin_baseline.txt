@@ -18,8 +18,8 @@
 21 src/engine/world.cpp
 4 src/engine/worldtypes.h
 1 src/space/ambience.cpp
-2 src/space/animals.cpp
-2 src/space/avatar.cpp
+3 src/space/animals.cpp
+3 src/space/avatar.cpp
 1 src/space/beltmodels.cpp
 1 src/space/belttool.cpp
 4 src/space/blueprint.cpp
@@ -38,7 +38,7 @@
 3 src/space/gameui.cpp
 1 src/space/hostserver.cpp
 1 src/space/lightlevel.cpp
-1 src/space/machinemodels.cpp
+5 src/space/machinemodels.cpp
 2 src/space/magic.cpp
 1 src/space/magicdiscovery.cpp
 1 src/space/magicmachines.cpp

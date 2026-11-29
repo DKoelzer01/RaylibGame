@@ -1,4 +1,6 @@
 #include "machinemodels.h"
+#include "artdraw.h"
+#include "artregistry.h"
 #include "multiblockmodels.h"
 #include "rotationmodels.h"
 #include "factory.h"
@@ -492,6 +494,70 @@ int Machine_SmokePoints(const Plot& plot, size_t part, Vector3* outBody, int max
     return k;
 }
 
+// The plot's machine spots, rebuilt when the plot changed.
+static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
+    PlotCache& pc = plotCache[(body.id * 1315423911ull) ^ plot.id];
+    if (pc.version != plot.version) {
+        pc.version = plot.version;
+        pc.spots.clear();
+        for (size_t i = 0; i < plot.parts.size(); ++i) {
+            const Part& part = plot.parts[i];
+            if (part.type == PartType::Count || (!IsMachine(part.type) && part.type != PartType::HandPump && part.type != PartType::Torch && part.type != PartType::Snare)) continue;
+            MachineSpot s;
+            if (!SpotOf(plot, i, s)) continue;
+            if (body.field) { // sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284)
+                const Vector3 at = plot.toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
+                const float len = Vector3Length(at);
+                float sky = 1.0f;
+                if (len > 1.0f) body.field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
+                s.buried = 1.0f - sky;
+            }
+            pc.spots.push_back(s);
+        }
+    }
+    return pc;
+}
+
+// The spot's frame (x east, y up, z north, origin on its floor centre) -> render space, the translation in double (#284).
+static Matrix SpotModel(const Planetoid& body, const Plot& pl, const MachineSpot& s, const DVec3& renderOrigin) {
+    const Vector3 off = Vector3Add(Vector3Add(Vector3Scale(pl.east, s.floorPlot.x), Vector3Scale(pl.up, s.floorPlot.y)), Vector3Scale(pl.north, s.floorPlot.z));
+    Matrix axes = MatrixIdentity();
+    axes.m0 = pl.east.x; axes.m4 = pl.up.x; axes.m8 = pl.north.x;
+    axes.m1 = pl.east.y; axes.m5 = pl.up.y; axes.m9 = pl.north.y;
+    axes.m2 = pl.east.z; axes.m6 = pl.up.z; axes.m10 = pl.north.z;
+    return MatrixMultiply(axes, body.localModel(DVec3(pl.origin.x + off.x, pl.origin.y + off.y, pl.origin.z + off.z), renderOrigin));
+}
+
+// (#2452) The art model drawing a spot's part type (models.txt "part:<item>"), with its entry; null: the code model.
+static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::ModelEntry** entry) {
+    const char* item = PartCostItem(t);
+    if (!item || !*item) return nullptr;
+    return art::ArtModelFor(std::string("part:") + item, entry);
+}
+
+void Machines_SubmitArt(Scene& world) {
+    for (const auto& obj : world.objects) {
+        Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
+        if (!body || !body->isActive || !body->plots) continue;
+        const Vector3 camBody = body->toLocal(world.camera.position);
+        for (auto& plot : body->plots->plots) {
+            if (Vector3Distance(plot->toBody({ 0, 0, 0 }), camBody) > 500.0f) continue;
+            const PlotCache& pc = SpotsOf(*body, *plot);
+            const Vector3 camPlot = plot->toPlot(camBody);
+            for (const MachineSpot& s : pc.spots) {
+                const art::ModelEntry* entry = nullptr;
+                auto model = SpotArt(s.type, &entry);
+                if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
+                // The plot frame (east, up, north) is left-handed: a z mirror makes it right-handed for the .glb (its winding
+                // and handedness), and the yaw is taken in the mirrored frame so the model's +z still meets the part's front.
+                const float yaw = atan2f(s.f.front.x, -s.f.front.z);
+                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)));
+            }
+        }
+    }
+}
+
 static int drawnLastFrame = 0;
 int Machines_DrawnCount() { return drawnLastFrame; }
 
@@ -511,25 +577,7 @@ void Machines_Draw3D(Scene& world) {
         for (auto& plot : body->plots->plots) {
             if (Vector3Distance(plot->toBody({ 0, 0, 0 }), camPlotBody) > 500.0f) continue;
             if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(plot->id)) continue; // #134 experiment
-            PlotCache& pc = plotCache[(body->id * 1315423911ull) ^ plot->id];
-            if (pc.version != plot->version) {
-                pc.version = plot->version;
-                pc.spots.clear();
-                for (size_t i = 0; i < plot->parts.size(); ++i) {
-                    const Part& part = plot->parts[i];
-                    if (part.type == PartType::Count || (!IsMachine(part.type) && part.type != PartType::HandPump && part.type != PartType::Torch && part.type != PartType::Snare)) continue;
-                    MachineSpot s;
-                    if (!SpotOf(*plot, i, s)) continue;
-                    if (body->field) { // sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284)
-                        const Vector3 at = plot->toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
-                        const float len = Vector3Length(at);
-                        float sky = 1.0f;
-                        if (len > 1.0f) body->field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
-                        s.buried = 1.0f - sky;
-                    }
-                    pc.spots.push_back(s);
-                }
-            }
+            const PlotCache& pc = SpotsOf(*body, *plot);
             if (pc.spots.empty()) continue;
             const Vector3 camPlot = plot->toPlot(camPlotBody);                     // camera in plot metres: cheap culling
             const Vector3 e = body->dirToWorld(plot->east), u = body->dirToWorld(plot->up), n = body->dirToWorld(plot->north);
@@ -560,19 +608,19 @@ void Machines_Draw3D(Scene& world) {
         // The plot's own model, its translation in double (#284): placed through the float toWorld ~60 km from the
         // planet's centre (~4 mm steps, float trig every frame) the details shook against the casing, which is drawn
         // with the double localModel. Plot axes in body space, then the body's rotation and the anchor's offset.
-        const Plot& pl = *q.plot;
-        const Vector3 off = Vector3Add(Vector3Add(Vector3Scale(pl.east, s.floorPlot.x), Vector3Scale(pl.up, s.floorPlot.y)), Vector3Scale(pl.north, s.floorPlot.z));
-        Matrix axes = MatrixIdentity();
-        axes.m0 = pl.east.x; axes.m4 = pl.up.x; axes.m8 = pl.north.x;
-        axes.m1 = pl.east.y; axes.m5 = pl.up.y; axes.m9 = pl.north.y;
-        axes.m2 = pl.east.z; axes.m6 = pl.up.z; axes.m10 = pl.north.z;
-        const Matrix mm = MatrixMultiply(axes, q.body->localModel(DVec3(pl.origin.x + off.x, pl.origin.y + off.y, pl.origin.z + off.z), world.renderOrigin));
+        const Matrix mm = SpotModel(*q.body, *q.plot, s, world.renderOrigin);
         Painter pp; pp.light = q.light;
         rlPushMatrix();
         rlMultMatrixf(MatrixToFloat(mm));
         IB_SetBuried(s.buried);
-        DrawMachine(s.type, s.f, pp, working);
-        if (s.type == PartType::Anvil) DrawWorkpiece(Factory::Workpiece(q.body->id, q.plot->id, s.part), s.f, pp); // (#1613)
+        const art::ModelEntry* entry = nullptr;
+        const auto art = SpotArt(s.type, &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
+        if (!art) DrawMachine(s.type, s.f, pp, working);
+        if (s.type == PartType::Anvil) { // (#1613) the piece on the face: the model's top when a .glb draws the anvil
+            Frame f = s.f;
+            if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
+            DrawWorkpiece(Factory::Workpiece(q.body->id, q.plot->id, s.part), f, pp);
+        }
         IB_SetBuried(0.0f);
         ++drawnLastFrame;
         rlPopMatrix();
