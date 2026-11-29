@@ -88,6 +88,18 @@ for r in "$rcDir"/rc-*.txt; do
   if [ "$rc" = started ]; then # the step's own timeout ended it: the scenarios after the last one listed never ran
     bad=$((bad + 1)); why+="- \`$logName\`: the step did not finish (its timeout ended it)"$'\n'; continue
   fi
+  if [ ! -f "$rcDir/$logName" ]; then
+    # (#2468) The log is gone (the shared run folder was cleaned by another run, or the part never started): the exit code
+    # alone says nothing about a scenario. The part's results.json files decide; none at all means the run broke.
+    nres=$(find "$rcDir/scenarios" -name results.json -type f 2>/dev/null | wc -l)
+    nbad=$(find "$rcDir/scenarios" -name results.json -type f -exec grep -lE '"verdict": "(FAIL|TIMEOUT|ERROR|RUNNING)"' {} + 2>/dev/null | wc -l)
+    if [ "$nres" -gt 0 ] && [ "$nbad" -eq 0 ]; then
+      echo "mark_failures: $logName is missing (exit $rc) but $nres results.json files all passed: not counted"
+    else
+      bad=$((bad + 1)); why+="- \`$logName\` exited $rc and its log is missing ($nres results.json, $nbad not passing)"$'\n'
+    fi
+    continue
+  fi
   if ! tr -d '\r' < "$rcDir/$logName" 2>/dev/null | grep -qE '^scenario: === [^ ]+ FAIL in '; then
     bad=$((bad + 1)); why+="- \`$logName\` exited $rc with no failed scenario listed (the run broke)"$'\n'
   fi
