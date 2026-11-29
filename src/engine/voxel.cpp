@@ -3338,7 +3338,7 @@ static ChunkWaterGen GeneratedWaterOf(const DensityField& field, Vector3 origin,
 // Every fluid surface of a chunk from the one water field: per kind, marching cubes on a density that is the
 // published simulation cells' surface where a brick covers the sample (WaterField::ChunkSampler) and the generated
 // water's level elsewhere - the same plane where nothing moved, so the two meet without a seam. Triangles inside
-// the terrain (the chunk's own density) are dropped, so the water meets the shore at the chunk's resolution; the
+// the terrain (the chunk's own density) are cut off at the ground (#423, "The shore" below); the
 // generated water also stays out of caves under it (only over the original bed), the simulated water does not
 // (cave water, dug channels). The vertex's second texcoord carries the fluid kind (water.fs colours it).
 static constexpr float kSkin = 0.15f; // m: water shallower than this over the ground is not drawn (MeshChunkWater)
