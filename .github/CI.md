@@ -65,6 +65,14 @@ volume's device and inode, and its slot. (Before, concurrent jobs shared one `ou
 other's binary and saves mid-run: the failures of 2026-11-21 from ~15:30 UTC, #1407, #1406.)
 After the tests, the GPU job's summary lists every `-> FAIL` line of its logs marked **known (#N)** from
 `tools/ci/known_failures.txt` or **NEW** (`tools/ci/mark_failures.sh`, #1479; the runner-check skill's matching).
+**The merge train** (#2297, user 2026-11-28; the bot's source is `tools/mergebot/`, tests in `test_mergebot.py`; `TRAIN=1`
+turns it on): a PR into a train base (`TRAIN_BASES`, default staging) merges on hosted "CI ok" alone, `runner-evidence` is
+advice only. The bot dispatches one `tier=batch` run on the base's new tip whenever none is queued or running, so a batch
+is every merge since the previous one started. Green moves the baseline. Red with a NEW failure: the bot names the PRs
+merged since the last green batch; with one PR, or one PR touching `src/` or `resources/`, that is the culprit and with
+`TRAIN_REVERT=1` the bot opens its revert (GitHub's revertPullRequest) labelled `ready`; several code PRs are only listed
+as suspects (bisecting runs: a later phase). For PRs on other bases the runner gate below still holds, and its evidence
+counts from an ancestor head when only merges of the base came after it.
 **The merge bot's runner gate** (`runner-evidence` PRs, deweyserver `mergebot`) passes a red run when every failure is
 known: in the run's own `known_failures.txt` or the base branch's current one. **Known-flaky** (user, 2026-11-27): in a
 PR that touches nothing under `src/` or `resources/`, a NEW *scenario* failure also passes when that scenario passed at
