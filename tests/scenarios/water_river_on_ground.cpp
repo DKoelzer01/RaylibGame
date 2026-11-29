@@ -53,11 +53,17 @@ SCENARIO("water/river-on-ground") {
             // past the cliff's edge (a ledge: counted, not judged).
             auto at = [&](float m) { return c.field->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R))), 0.0f); };
             const float hang = f.top - at(-4.0f);
-            if (hang > 3.0f && f.top - at(-12.0f) <= 3.0f) ++ledges;
-            if (hang > 3.0f && f.top - at(-12.0f) > 3.0f) {
-                ++hanging;
-                c.note(TextFormat("hanging fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
-                                  f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
+            if (hang > 3.0f) {
+                const bool ledge = f.top - at(-12.0f) <= 3.0f;
+                ++(ledge ? ledges : hanging);
+                // What cut the ground 4 m upstream: the ground before the rivers' valleys, and the lowest water of a link
+                // whose valley reaches there (its distance off).
+                const Vector3 up4 = Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, -4.0f / R)));
+                float lowLv = 1e30f, lowD = 0.0f;
+                net->forEachPieceNear(up4, 175.0f, [&](float dist, float plv, float) { if (plv < lowLv) { lowLv = plv; lowD = dist; } });
+                c.note(TextFormat("  4 m upstream: before water %.1f, lowest water near %.1f %.0f m off", c.field->elevationBase(up4, 0.0f), lowLv, lowD));
+                c.note(TextFormat("%s fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
+                                  ledge ? "ledge" : "hanging", f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
                                   asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
             }
             worstLip = std::max(worstLip, hang);
