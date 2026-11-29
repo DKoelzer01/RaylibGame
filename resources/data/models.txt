@@ -7,3 +7,5 @@
 #   model creature:woolback creatures/woolback.glb
 #   clip walk walk
 model part:anvil machines/anvil.glb
+model creature:woolback creatures/woolback.glb
+model avatar:player creatures/avatar.glb
