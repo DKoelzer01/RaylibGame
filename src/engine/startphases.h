@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-struct StartPhase { std::string name, detail; double ms = 0.0; };
+struct StartPhase { std::string name, detail; double ms = 0.0; int count = 0; };
 
 namespace StartPhases {
 struct Store { std::mutex mx; std::vector<StartPhase> list; };
@@ -17,6 +17,13 @@ inline Store& S() { static Store s; return s; }
 inline void Add(const std::string& name, double ms, const std::string& detail = "") {
     std::lock_guard<std::mutex> l(S().mx);
     S().list.push_back({ name, detail, ms });
+}
+// Many small pieces of one phase (shader loads): one entry whose ms add up and whose detail counts them ("12 x").
+inline void Accum(const std::string& name, double ms, const std::string& what) {
+    std::lock_guard<std::mutex> l(S().mx);
+    for (StartPhase& p : S().list)
+        if (p.name == name) { p.ms += ms; p.count += 1; p.detail = std::to_string(p.count) + " " + what; return; }
+    S().list.push_back({ name, "1 " + what, ms, 1 });
 }
 inline std::vector<StartPhase> Snapshot() { std::lock_guard<std::mutex> l(S().mx); return S().list; }
 inline void Clear() { std::lock_guard<std::mutex> l(S().mx); S().list.clear(); }
