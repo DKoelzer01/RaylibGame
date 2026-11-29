@@ -1093,6 +1093,12 @@ Plot::~Plot() {
     for (auto& kv : sections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
 }
 
+int Plot::meshTriangles() const {
+    int n = 0;
+    for (const auto& kv : sections) if (kv.second.mesh.vaoId) n += kv.second.mesh.triangleCount;
+    return n;
+}
+
 Matrix Plot::cellModel(const Planetoid& body, const DVec3& renderOrigin) const {
     const Matrix bodyM = body.localModel(origin, renderOrigin);
     Matrix r = MatrixIdentity();

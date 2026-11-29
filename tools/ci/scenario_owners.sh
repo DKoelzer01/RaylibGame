@@ -30,8 +30,8 @@ grep -rhoE 'SCENARIO\("[^"]+"\)' tests/scenarios 2> /dev/null | sed 's/SCENARIO(
         i = 0; for (p = 1; p <= length($0) - 2; p++) if (substr($0, p, 3) == " | ") i = p
         if (!i) { printf "::error file=%s,line=%d::no \" | <owner>\" on the line (#2127)\n", so, FNR; bad++; next }
         re = substr($0, 1, i - 1); sub(/[[:space:]]+$/, "", re); o = substr($0, i + 3); sub(/[[:space:]].*/, "", o)
-        if (o !~ /^(L&G|Water|UI\/UX|Progression|Space|Tools|Coordinator)$/) {
-            printf "::error file=%s,line=%d::owner \"%s\" is not one of L&G, Water, UI/UX, Progression, Space, Tools, Coordinator (#2127)\n", so, FNR, o; bad++ }
+        if (o !~ /^(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator)$/) {
+            printf "::error file=%s,line=%d::owner \"%s\" is not one of L&G, Water, UI/UX, Progression, Space, Art, Tools, Coordinator (#2127)\n", so, FNR, o; bad++ }
         res[++nre] = re; next
     }
     FILENAME == bf { inbase[$0] = 1; next }

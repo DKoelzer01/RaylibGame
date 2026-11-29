@@ -81,6 +81,9 @@ struct ScenarioCtx {
     // RAYLIBGAME_BASELINE_UPDATE=1: the shot becomes the baseline (the check passes, noted). On a failure the shot and a
     // difference image stay in shots/ and the recording is kept.
     bool shot(const std::string& name, double tolerancePct = 3.0);
+    // (#2451) The same for an image the scenario composed (a contact sheet of several views): saved as shots/NAME.png and
+    // compared with its baseline like a screen shot.
+    bool shotImage(const std::string& name, const Image& image, double tolerancePct = 3.0);
     // (#1071) A picture for the menu slideshow, not a check: only when RAYLIBGAME_SLIDE_SHOTS names a folder, the screen
     // goes there once as <scenario>-<name>.png (the scenario's '/' as '_'); otherwise nothing happens. Scenarios that
     // already frame their subject well call it at that moment (run them with --no-hud --native-window).
