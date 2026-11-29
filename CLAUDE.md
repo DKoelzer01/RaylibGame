@@ -88,6 +88,8 @@ test; add a line when something goes wrong).
   one - PATCH its base, then `PUT pulls/N/update-branch` (a retarget alone runs no CI).
 - **Quote a PR or issue number only after `gh` printed it** (the `gh pr create` / `file_issue.sh` output), never from
   memory: wrong numbers cost a correction round each. Messages to the coordinator: the number + one line.
+- **Every issue or PR number you write for the user carries a short title in parentheses** (user, 2026-11-28):
+  "#2300 (stale shared erosion bake cache)", never a bare "#2300". Lists, reports and board lines included.
 - Feature sessions never merge, delete branches, push to main/develop or force-push (not even a fresh branch). Update a
   branch by merging its base in.
 - **Merge bot (#1744, deweyserver `mergebot`):** when your PR into staging/ladder is done (tests, evidence, not a draft), label
