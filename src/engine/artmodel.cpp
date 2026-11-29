@@ -218,11 +218,15 @@ bool IsLfsPointer(const void* data, size_t size) {
     return size >= sizeof(kHead) - 1 && memcmp(data, kHead, sizeof(kHead) - 1) == 0;
 }
 
-int ArtModel::clipIndex(const std::string& name) const {
-    for (size_t i = 0; i < clips.size(); ++i)
-        if (clips[i].name == name) return (int)i;
+template <typename T>
+static int IndexByName(const std::vector<T>& v, const std::string& name) {
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].name == name) return (int)i;
     return -1;
 }
+int ArtModel::clipIndex(const std::string& name) const { return IndexByName(clips, name); }
+int ArtModel::materialIndex(const std::string& name) const { return IndexByName(materials, name); }
+int ArtModel::nodeIndex(const std::string& name) const { return IndexByName(nodes, name); }
 
 std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::string* errOut) {
     std::string err;
@@ -284,6 +288,7 @@ std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::strin
     for (size_t i = 0; i < data->materials_count; ++i) {
         const cgltf_material& s = data->materials[i];
         Material& d = m->materials[i];
+        if (s.name) d.name = s.name;
         if (s.has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness& p = s.pbr_metallic_roughness;
             memcpy(d.baseColor, p.base_color_factor, sizeof d.baseColor);
@@ -586,7 +591,7 @@ std::string WriteTestGlb(const char* name, int texSize, const char* mime = "imag
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],"
         "\"images\":[{\"bufferView\":%d,\"mimeType\":\"%s\"}],\"textures\":[{\"source\":0}],"
-        "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0}}],"
+        "\"materials\":[{\"name\":\"head\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0}}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3,\"material\":0}]}],"
         "\"skins\":[{\"joints\":[1,2],\"inverseBindMatrices\":4}],"
         "\"nodes\":[{\"name\":\"body\",\"mesh\":0,\"skin\":0},{\"name\":\"root\",\"children\":[2]},"
@@ -633,6 +638,11 @@ TEST(ArtModel, LoadsSkinnedTexturedGlb) {
     EXPECT_EQ(m->materials[0].metallic, 0.0f);
     EXPECT_EQ(m->clipIndex("stretch"), 0);
     EXPECT_EQ(m->clipIndex("walk"), -1);
+    EXPECT_EQ(m->materialIndex("head"), 0); // the tint looks materials up by name (#2452)
+    EXPECT_EQ(m->materials[0].name, "head");
+    EXPECT_EQ(m->materialIndex("suit"), -1);
+    EXPECT_EQ(m->nodeIndex(m->nodes[1].name), 1);
+    EXPECT_EQ(m->nodeIndex("no such joint"), -1);
     EXPECT_FLOAT_EQ(m->clips[0].duration, 1.0f);
     EXPECT_NEAR(m->bounds.max.y, 2.0f, 1e-5f);     // rest pose
     EXPECT_NEAR(m->animBounds.max.y, 3.0f, 1e-4f); // the clip's end lifts the tip by 1 m
