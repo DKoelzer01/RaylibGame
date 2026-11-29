@@ -7,3 +7,7 @@ crude_oil | Crude oil | 26,20,15    | 0.97 | 0.0 | 9  | 16 | crude_oil 4
 # (#1254) Alchemy's essence spilled into the world: one kind for every aspect (the aspect lives on its tank, phial or pipe
 # run, and a spill loses it). Reserved: outlets don't pour it yet (sparks instead) until Fluid::Take removes it there. Nothing to scoop.
 essence   | Essence   | 205,190,255 | 0.5  | 0.6 | 4  | 8  | - 0
+# (#1469) Lava: slow and viscous (a tenth of water's sideways rate), glowing, opaque. Appended last: saves and the GPU kind table
+# index by position. No bucket yet (a lava bucket needs its item); heat damage, the lava + water -> obsidian rule and generated
+# lava bodies follow in #1469.
+lava      | Lava      | 255,92,20   | 0.98 | 1.0 | 50 | 40 | - 0
