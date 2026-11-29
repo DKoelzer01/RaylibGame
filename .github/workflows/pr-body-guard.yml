@@ -7,7 +7,7 @@ name: PR body guard
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
-    branches: [staging, develop, main, ladder]
+    branches: [staging, develop, main]
 
 permissions:
   contents: read
