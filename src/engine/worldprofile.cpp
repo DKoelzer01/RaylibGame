@@ -300,6 +300,28 @@ TEST(WorldProfile, BodyDefGravityAutoRoundTrips) {
     EXPECT_TRUE(formatted2.find("gravity") == std::string::npos);
 }
 
+// #1857 M24: rejected lines keep the earlier value
+TEST(WorldProfile, RejectedLinesKeepTheEarlierValue) {
+    WorldProfile p = WorldProfile_Default(BodyKind::Planet, "z");
+    std::string err;
+
+    ASSERT_TRUE(WorldProfile_ParseLine("radius 60000", p, err));
+    EXPECT_FALSE(WorldProfile_ParseLine("radius -5", p, err));
+    EXPECT_FALSE(WorldProfile_ParseLine("radius abc", p, err));
+    EXPECT_FALSE(WorldProfile_ParseLine("radius 0", p, err));
+    EXPECT_EQ(p.radius, 60000.0f);
+    EXPECT_TRUE(p.hasRadius);
+
+    ASSERT_TRUE(WorldProfile_ParseLine("gravity 9.8", p, err));
+    EXPECT_FALSE(WorldProfile_ParseLine("gravity -3", p, err));
+    EXPECT_FALSE(WorldProfile_ParseLine("gravity x", p, err));
+    EXPECT_EQ(p.gravity, 9.8f);
+    EXPECT_TRUE(p.hasGravity);
+
+    ASSERT_TRUE(WorldProfile_ParseLine("gravity auto", p, err));
+    EXPECT_LT(p.gravity, 0.0f);
+}
+
 TEST(WorldProfile, BodiesLineOverridesTheWorldFile) {
     const char* path = "worldprofile_test_bodies.tmp";
     {

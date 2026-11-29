@@ -98,46 +98,46 @@ void Save_SetLoadingVersion(int version) { gLoadingVersion = version; }
 #include <cstring>
 
 TEST(SaveReadLines, StripsCarriageReturnsOnEveryLineIncludingTheLast) {
-    // Test "a\r\nb\r" gives {"a","b"}
-    {
+    auto readBack = [&](const char* bytes) {
         const std::string path = "savemigrate_readlines_test.tmp";
         FILE* f = fopen(path.c_str(), "wb");
         ASSERT_TRUE(f);
-        fwrite("a\r\nb\r", 1, 5, f);
+        fwrite(bytes, 1, strlen(bytes), f);
         fclose(f);
-        remove(path.c_str());
         std::vector<std::string> lines;
-        ASSERT_TRUE(Save_ReadLines(path, lines));
-        EXPECT_EQ(lines.size(), 2u);
-        EXPECT_EQ(lines[0], "a");
-        EXPECT_EQ(lines[1], "b");
+        bool ok = Save_ReadLines(path, lines);
+        remove(path.c_str());
+        return std::make_pair(ok, lines);
+    };
+    // Test "a\r\nb\r" -> {"a","b"}
+    {
+        auto [ok, lines] = readBack("a\r\nb\r");
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, std::vector<std::string>{"a", "b"});
     }
-    // Test "a\nb\n" gives {"a","b"}
+    // Test "a\nb\n" -> {"a","b"}
     {
-        const std::string path = "savemigrate_readlines_test.tmp";
-        FILE* f = fopen(path.c_str(), "wb");
-        ASSERT_TRUE(f);
-        fwrite("a\nb\n", 1, 5, f);
-        fclose(f);
-        remove(path.c_str());
-        std::vector<std::string> lines;
-        ASSERT_TRUE(Save_ReadLines(path, lines));
-        EXPECT_EQ(lines.size(), 2u);
-        EXPECT_EQ(lines[0], "a");
-        EXPECT_EQ(lines[1], "b");
+        auto [ok, lines] = readBack("a\nb\n");
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, std::vector<std::string>{"a", "b"});
     }
-    // Test "x" gives {"x"}
+    // Test "x" -> {"x"}
     {
-        const std::string path = "savemigrate_readlines_test.tmp";
-        FILE* f = fopen(path.c_str(), "wb");
-        ASSERT_TRUE(f);
-        fwrite("x", 1, 1, f);
-        fclose(f);
-        remove(path.c_str());
-        std::vector<std::string> lines;
-        ASSERT_TRUE(Save_ReadLines(path, lines));
-        EXPECT_EQ(lines.size(), 1u);
-        EXPECT_EQ(lines[0], "x");
+        auto [ok, lines] = readBack("x");
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, std::vector<std::string>{"x"});
+    }
+    // Test "a\r\n\r" -> {"a"} (a final lone CR is dropped)
+    {
+        auto [ok, lines] = readBack("a\r\n\r");
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, std::vector<std::string>{"a"});
+    }
+    // Test "" -> {}
+    {
+        auto [ok, lines] = readBack("");
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, std::vector<std::string>{});
     }
 }
 
