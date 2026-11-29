@@ -74,6 +74,7 @@ enum class PartType : uint8_t {
     MbController, MbCasing, MbHatch,                                 // (#1429) multiblock parts: Part::material = the index in the multiblock catalog's controllers / casings / hatches
     TripHammer, Mixer, RotarySieve, RotaryPump,                      // (#1734) rotation-age machines on a shaft: bloom work; alloy dust; sifting; water from under it
     BoreholeRig, LvBoreholeRig,                                      // (#2071) drills on a deposit's finite pool (deposits.txt): on a shaft (32 m reach); on LV (64 m)
+    Shrine,                                                          // (#2402) a ward against burden: ~16 m around it symptoms pause, and a night spent there removes burden (shrine.h)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
