@@ -1957,7 +1957,8 @@ namespace {
         uint64_t mem = 0, file = 0;
         for (const auto& obj : world.objects) { // (one body has a bake: the cache path is the world's)
             const auto* p = dynamic_cast<const Planetoid*>(obj.get());
-            if (p && p->field && p->field->erosionHash() != 0) { mem = p->field->erosionHash(); break; }
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (pf && pf->erosionHash() != 0) { mem = pf->erosionHash(); break; }
         }
         const std::string path = ErosionCachePath();
         if (mem == 0 || !PlanetErosion::PeekHash(path, file) || file != mem) return false;
