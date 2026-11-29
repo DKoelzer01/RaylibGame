@@ -11131,6 +11131,10 @@ int main(int argc, char** argv)
                     static int skillStatesSeen = 0;
                     if (gJoin.skillStates != skillStatesSeen) { skillStatesSeen = gJoin.skillStates; LocalSession().skills = gJoin.skills; }
                 }
+                { // (#2400) and so is our magic state (sight, the pool, studies, potions): the server's replaces ours
+                    static int magicStatesSeen = 0;
+                    if (gJoin.magicStates != magicStatesSeen) { magicStatesSeen = gJoin.magicStates; LocalSession().magic = gJoin.magic; Potion_Local() = gJoin.potions; }
+                }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
                 NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
