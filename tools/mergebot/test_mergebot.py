@@ -1,0 +1,164 @@
+"""Tests for the merge bot's train and ancestor evidence (#2297). Run: python3 -m unittest tools/mergebot/test_mergebot.py
+(from the repo root; no network: `req` and `gql` are replaced)."""
+import os, sys, unittest
+
+os.environ.setdefault("GITHUB_MERGE_TOKEN", "test")
+sys.path.insert(0, os.path.dirname(os.path.abspath(globals().get("__file__", "."))))
+import mergebot as mb  # noqa: E402
+
+
+class Fake:
+    """Routes req(method, path) by the first matching (method, substring) rule; records every call."""
+    def __init__(self, rules):
+        self.rules, self.calls = rules, []
+
+    def req(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        for (m, sub), out in self.rules:
+            if m == method and sub in path:
+                return out(path, body) if callable(out) else out
+        raise AssertionError("unexpected %s %s" % (method, path))
+
+    def gql(self, query, variables):
+        self.calls.append(("GQL", query[:40], variables))
+        return {"revertPullRequest": {"revertPullRequest": {"number": 900, "url": "u900"}}}
+
+    def made(self, method, sub):
+        return [c for c in self.calls if c[0] == method and sub in c[1]]
+
+
+def install(fake):
+    mb.req, mb.gql = fake.req, fake.gql
+    mb.log = lambda *a: None
+
+
+def run(id, sha, status="completed", conclusion="success", created="2026-11-29T01:00:00Z", branch="staging"):
+    return {"id": id, "head_sha": sha, "status": status, "conclusion": conclusion, "created_at": created,
+            "head_branch": branch, "html_url": "https://run/%s" % id}
+
+
+class Evidence(unittest.TestCase):
+    def test_walks_merges_of_the_base_only(self):
+        # head h3 = merge(h2, base commit b9); h2 = merge(h1, b5); h1 has one parent: stops there
+        commits = {"h3": ["h2", "b9"], "h2": ["h1", "b5"], "h1": ["h0"]}
+        f = Fake([(("GET", "/commits/"), lambda p, b: {"parents": [{"sha": s} for s in commits[p.rsplit("/", 1)[1]]]}),
+                  (("GET", "/compare/"), lambda p, b: {"status": "behind" if p.endswith(("b9", "b5")) else "ahead"})])
+        install(f)
+        self.assertEqual(mb.evidence_shas("h3", "staging"), ["h3", "h2", "h1"])
+
+    def test_a_merge_of_a_feature_branch_stops_the_walk(self):
+        f = Fake([(("GET", "/commits/"), {"parents": [{"sha": "p1"}, {"sha": "other"}]}),
+                  (("GET", "/compare/"), {"status": "ahead"})])
+        install(f)
+        self.assertEqual(mb.evidence_shas("h", "staging"), ["h"])
+
+    def test_runner_state_uses_the_ancestor_run(self):
+        runs = {"h2": [], "h1": [{"id": 5, "status": "completed", "conclusion": "success", "created_at": "t"}]}
+        f = Fake([(("GET", "/actions/workflows/selfhosted.yml/runs"), lambda p, b: {"workflow_runs": runs[p.split("head_sha=")[1].split("&")[0]]}),
+                  (("GET", "/commits/"), {"parents": [{"sha": "h1"}, {"sha": "b1"}]}),
+                  (("GET", "/compare/"), {"status": "behind"})])
+        install(f)
+        # h2's parents are h1 and b1; h1 has the run. (The walk asks for h1's parents too: same fake, so it continues; fine.)
+        st, why = mb.runner_state("h2", "staging", 7)
+        self.assertEqual(st, "pass")
+        self.assertIn("ancestor head h1", why)
+
+
+class Culprit(unittest.TestCase):
+    def test_single_pr(self):
+        self.assertEqual(mb.pick_culprit([4], lambda n: False)[0], 4)
+
+    def test_one_code_pr_among_several(self):
+        self.assertEqual(mb.pick_culprit([4, 5, 6], lambda n: n == 5)[0], 5)
+
+    def test_several_code_prs_are_suspects(self):
+        c, suspects, why = mb.pick_culprit([4, 5, 6], lambda n: n != 4)
+        self.assertIsNone(c)
+        self.assertEqual(suspects, [5, 6])
+
+    def test_no_code_pr_is_a_flake(self):
+        c, suspects, why = mb.pick_culprit([4, 5], lambda n: False)
+        self.assertIsNone(c)
+        self.assertIn("flake", why)
+
+
+class Train(unittest.TestCase):
+    def setUp(self):
+        mb.DRY = False
+        mb.TRAIN_REVERT = False
+        mb.BOARD_DB = "/nonexistent"
+        self.posted = []
+        mb.board_post = lambda s, b: self.posted.append((s, b))
+
+    def fake(self, runs, extra=()):
+        return Fake([(("GET", "/branches/staging"), {"commit": {"sha": "tip"}}),
+                     (("GET", "/actions/workflows/selfhosted.yml/runs"), {"workflow_runs": runs}),
+                     (("POST", "/dispatches"), None)] + list(extra))
+
+    def test_dispatches_one_batch_on_a_new_tip(self):
+        f = self.fake([run(1, "old")])
+        install(f)
+        mb.train({"posted": []})
+        d = f.made("POST", "/dispatches")
+        self.assertEqual(len(d), 1)
+        self.assertEqual(d[0][2], {"ref": "staging", "inputs": {"tier": "batch"}})
+
+    def test_no_second_batch_while_one_runs_or_exists_on_the_tip(self):
+        for runs in ([run(1, "old", status="in_progress", conclusion=None)], [run(1, "tip")]):
+            f = self.fake(runs)
+            install(f)
+            mb.train({"posted": [], "train": {"staging": {"judged": [1]}}})
+            self.assertEqual(f.made("POST", "/dispatches"), [])
+
+    def test_a_cancelled_batch_on_the_tip_is_dispatched_again(self):
+        f = self.fake([run(1, "tip", conclusion="cancelled")])
+        install(f)
+        mb.train({"posted": []})
+        self.assertEqual(len(f.made("POST", "/dispatches")), 1)
+
+    def test_green_batch_moves_the_baseline(self):
+        f = self.fake([run(1, "tip")])
+        install(f)
+        st = {"posted": []}
+        mb.train(st)
+        self.assertEqual(st["train"]["staging"]["green"], "tip")
+        self.assertEqual(f.made("POST", "/dispatches"), [])
+
+    def red(self, revert, prs_touching_code):
+        mb.TRAIN_REVERT = revert
+        mb.ci_known_ok = lambda rid, base=None, pr=None: (False, [])
+        mb.summary_saved = lambda rid: True
+        mb.pr_touches_code = lambda n: n in prs_touching_code
+        f = self.fake([run(2, "tip", conclusion="failure")], [
+            (("GET", "/compare/green...tip"), {"commits": [{"commit": {"message": "Merge pull request #11 from a/b\n\nx"}}]}),
+            (("GET", "/pulls/11"), {"node_id": "N11", "title": "Thing"}),
+            (("POST", "/labels"), None), (("POST", "/comments"), None)])
+        install(f)
+        st = {"posted": [], "train": {"staging": {"judged": [], "green": "green"}}}
+        mb.train(st)
+        return f, st
+
+    def test_red_batch_with_one_pr_reverts_it_when_enabled(self):
+        f, st = self.red(True, {11})
+        self.assertEqual(len(f.made("GQL", "mutation")), 1)
+        self.assertEqual(f.made("POST", "/labels")[0][2], {"labels": ["ready"]})
+        self.assertEqual(st["train"]["staging"]["reverted"], [11])
+        self.assertIn("reverted", self.posted[0][1])
+
+    def test_red_batch_only_reports_when_revert_is_off(self):
+        f, st = self.red(False, {11})
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertIn("Probable culprit #11", self.posted[0][1])
+
+    def test_red_batch_without_a_saved_summary_waits(self):
+        mb.summary_saved = lambda rid: False
+        f = self.fake([run(2, "tip", conclusion="failure")])
+        install(f)
+        st = {"posted": [], "train": {"staging": {"judged": [], "green": "green"}}}
+        mb.train(st)
+        self.assertEqual(st["train"]["staging"]["judged"], [])
+        self.assertEqual(self.posted, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

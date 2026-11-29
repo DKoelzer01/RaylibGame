@@ -71,7 +71,7 @@ struct ScenarioCtx {
     // (#2335) The step waits on wall-clock work the world's idle state doesn't show: real sockets, the factory's 20 Hz
     // thread, a once-a-second log line, the audio device. Until the step ends (or says c.waitingFor), its deadline counts
     // the lesser of sim and wall time each frame. The only way a scenario waits on the wall clock: a raw clock read in
-    // tests/scenarios needs a "wall-clock:" comment saying why (tools/ci/static_checks.sh check 10).
+    // tests/scenarios needs a "wall-clock:" comment saying why (tools/ci/static_checks.sh check 11).
     void waitingForWall(const std::string& what);
     void keepCapture(const std::string& reason); // keep the recording whatever the verdict (a look change for the user)
     void cue();                               // the recording's first frame from now (--record-on-cue)

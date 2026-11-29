@@ -1,5 +1,5 @@
 #!/bin/bash
-# (#2335) Static check 10: no unexplained wall-clock reads in scenarios (tests/scenarios/*.cpp, *.h).
+# (#2335) Static check 11: no unexplained wall-clock reads in scenarios (tests/scenarios/*.cpp, *.h).
 #
 #   tools/ci/wall_clock_check.sh [BASE]   run from the repo root; BASE = the commit to compare against
 #

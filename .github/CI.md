@@ -30,9 +30,11 @@ machine, which only the PC has.
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (passed through the cache). A scenario
-  that fails here but passes on the GPU runner (`scenario_history`) needs the GPU path: add it to the exclude list.
-  **Not** in `CI ok`'s needs yet (report-only), so it holds no merge and adds no wall time to the gate.
-- **CI ok**: passes when every job above (except the null-GL scenarios) passed or was skipped. **Make this the required check** (branch protection on
+  that fails here every time but passes on the GPU runner (`scenario_history`) needs the GPU path: add it to the
+  exclude list. (#2123) A tracked flake goes in `tools/ci/known_failures_nogl.txt` (the format and 7-day expiry of
+  `known_failures.txt`, static check 8): a shard fails only on a failure that no line there matches, and its summary
+  marks each one "known (#N)" or NEW.
+- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped. **Make this the required check** (branch protection on
   `staging` and `develop`: "Require status checks to pass", check name `CI ok`). It is reported on every PR,
   also when the builds are skipped, so docs-only PRs are not left waiting.
 
@@ -65,6 +67,24 @@ volume's device and inode, and its slot. (Before, concurrent jobs shared one `ou
 other's binary and saves mid-run: the failures of 2026-11-21 from ~15:30 UTC, #1407, #1406.)
 After the tests, the GPU job's summary lists every `-> FAIL` line of its logs marked **known (#N)** from
 `tools/ci/known_failures.txt` or **NEW** (`tools/ci/mark_failures.sh`, #1479; the runner-check skill's matching).
+**The GPU job is red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
+step decides: it fails when a failed scenario (the runner's `=== NAME FAIL` line, so crashes count) has no known line
+matching its result, or a scenario step broke (non-zero exit with no failed scenario listed, or ended by its own
+timeout). The build, GPU check, server and join steps still fail the job themselves. A green GPU job with amber steps
+means known failures only; read them in the summary.
+**The merge train** (#2297, user 2026-11-28; the bot's source is `tools/mergebot/`, tests in `test_mergebot.py`; `TRAIN=1`
+turns it on): a PR into a train base (`TRAIN_BASES`, default staging) merges on hosted "CI ok" alone, `runner-evidence` is
+advice only. The bot dispatches one `tier=batch` run on the base's new tip whenever none is queued or running, so a batch
+is every merge since the previous one started. Green moves the baseline. Red with a NEW failure: the bot names the PRs
+merged since the last green batch; with one PR, or one PR touching `src/` or `resources/`, that is the culprit and with
+`TRAIN_REVERT=1` the bot opens its revert (GitHub's revertPullRequest) labelled `ready`; several code PRs are only listed
+as suspects (bisecting runs: a later phase). For PRs on other bases the runner gate below still holds, and its evidence
+counts from an ancestor head when only merges of the base came after it.
+**Quarantine (#2328):** a scenario under 90% pass over its recent runs goes into the quarantine section of
+`tools/ci/nightly_scenarios.txt` (`name  # [<owner>, until <date>] #<issue> <why>`, expiry at most 14 days ahead, static
+check 10). The batch and affected tiers and the hosted null-GL shards skip it; the full tier still runs it, and
+`quarantine_list.sh` (read by `known_list.sh`) makes its failure "known", so a flake no longer reddens a PR's runner
+run. The owner fixes it and drops the line; an expired line is a warning. Don't add to `known_failures.txt` for a flake.
 **The merge bot's runner gate** (`runner-evidence` PRs, deweyserver `mergebot`) passes a red run when every failure is
 known: in the run's own `known_failures.txt` or the base branch's current one. **Known-flaky** (user, 2026-11-27): in a
 PR that touches nothing under `src/` or `resources/`, a NEW *scenario* failure also passes when that scenario passed at

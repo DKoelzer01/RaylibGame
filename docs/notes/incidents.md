@@ -12,7 +12,7 @@ what happened, the cause, and the fix or rule. Read the patterns before you star
    player)? Use `scenario_history(name)` to see if it ever passed. Examples: farm/till-rmb (#1176), factory/stats
    (#1406), join creature (#1421), orbit-closure (F5), the progression pass rule (L6b-3), the cave-mouth camera (#1428).
    Sim time vs wall time is now the harness's job (#2119, #2335): step deadlines pause while the world streams or builds
-   and in a loading screen; a step waiting on other wall-clock work says `c.waitingForWall`; static check 10 refuses an
+   and in a loading screen; a step waiting on other wall-clock work says `c.waitingForWall`; static check 11 refuses an
    unexplained wall-clock read in tests/scenarios. A harness-wide change runs the full set 3x on the sandbox first.
 2. **...but new tests do find real bugs - read them carefully.** #1445 lab_node never counted, #1436 fly-camera hop,
    #1460 undocking jump, #1499 a commented-out refresh, #1503/#1462 `count()` vs `held()` for items with data,
