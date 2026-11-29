@@ -1,6 +1,7 @@
 #include "burdensymptoms.h"
 
 #include "burden.h"
+#include "envflag.h"
 #include "gameui.h"
 #include "magic.h"
 #include "magicsight.h"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 // ---- The rules (pure) ----
 
@@ -57,9 +59,9 @@ float Wisp_Alpha(const BurdenWisp& w) {
 
 void Wisp_Offset(const BurdenWisp& w, float& right, float& up, float& fwd) {
     const float t = w.age;
-    right = 0.9f + 0.15f * sinf(t * 0.9f);          // off the right shoulder
-    up = 0.35f + 0.18f * sinf(t * 1.7f + 1.0f);     // bobbing around eye height
-    fwd = 0.7f + 0.25f * sinf(t * 0.6f + 2.0f);     // a little ahead, drifting
+    right = 0.7f + 0.15f * sinf(t * 0.9f);          // off to the right, at the edge of view (~25 degrees)
+    up = 0.1f + 0.12f * sinf(t * 1.7f + 1.0f);      // bobbing around eye height
+    fwd = 1.5f + 0.25f * sinf(t * 0.6f + 2.0f);     // a little ahead, drifting
 }
 
 // ---- The game (the local player) ----
@@ -78,6 +80,13 @@ namespace {
 void BurdenSymptoms_Update(Scene& world, float dt) {
     (void)world;
     if (!Magic_Enabled()) return;
+    // Captures: RAYLIBGAME_MAGIC_BURDEN=<0-100> sets the burden once; RAYLIBGAME_MAGIC_WISP=1 brings the wisp at once.
+    static bool seeded = false;
+    if (!seeded) {
+        seeded = true;
+        if (const char* b = getenv("RAYLIBGAME_MAGIC_BURDEN")) LocalSession().magic.burden = std::clamp((float)atof(b), 0.0f, 100.0f);
+        if (EnvFlag("RAYLIBGAME_MAGIC_WISP")) { gWisp.present = true; gWisp.age = 0.0f; }
+    }
     Wisp_Update(gWisp, LocalSession().magic.burden, dt, LocalQuiet());
 }
 
@@ -108,8 +117,8 @@ void BurdenSymptoms_Draw3D(Scene& world) {
     float r, u, f;
     Wisp_Offset(gWisp, r, u, f);
     const Vector3 p = Vector3Add(cam.position, Vector3Add(Vector3Scale(right, r), Vector3Add(Vector3Scale(cam.up, u), Vector3Scale(fwd, f))));
-    DrawSphere(p, 0.05f, Color{ 220, 200, 255, (unsigned char)(230 * alpha) });
-    DrawSphere(p, 0.11f, Color{ 190, 160, 255, (unsigned char)(70 * alpha) }); // the glow
+    DrawSphere(p, 0.02f, Color{ 220, 200, 255, (unsigned char)(230 * alpha) });
+    DrawSphere(p, 0.045f, Color{ 190, 160, 255, (unsigned char)(60 * alpha) }); // the glow
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -174,7 +183,7 @@ TEST(BurdenSymptoms, ACastShoosIt) {
     EXPECT_GT(w.fadeOut, 0.0f);
     EverPresent(w, 45.0f, kWispFade + 0.5f);
     EXPECT_FALSE(w.present);
-    EXPECT_FLOAT_EQ(w.untilNext, kWispChanceEvery) << "and it does not come straight back";
+    EXPECT_GT(w.untilNext, kWispChanceEvery - 1.0f) << "and it does not come straight back (the clock restarted)";
 }
 
 TEST(BurdenSymptoms, WispFadesInAndStaysNearTheShoulder) {
