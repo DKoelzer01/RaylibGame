@@ -2,12 +2,11 @@
 # busybox (w64devkit on PATH) is not bash: re-run under Git's bash (#1477)
 if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe" "/c/Program Files/Git/bin/bash.exe" "/usr/bin/bash"; do [ -x "$b" ] && exec "$b" "$0" "$@"; done; echo "needs bash" >&2; exit 2; fi
 # Runs (or finds) the self-hosted workflow for a branch, waits for it with a deadline, and lists its failures,
-# each marked "known (#N)" from tools/ci/known_failures.txt or "NEW" (#1482).
+# each marked "known (#N)" from tools/ci/known_failures.txt or "NEW" (#1482), using the run's head SHA's list plus staging's.
 #   runner_check.sh <branch> [--dispatch] [--regression]     or     runner_check.sh --run <run id>
 R=repos/DKoelzer01/RaylibGame
 root=$(git rev-parse --show-toplevel)
-# (#1946) this checkout's list plus staging's, so entries added there since the branch was cut count too
-knownText=$(bash "$root/tools/ci/known_list.sh")
+# (#1946) the run's head SHA's list plus staging's, so entries added there since the branch was cut count too
 if [ "$1" = "--run" ]; then id=$2
 else
   br=$1; shift
@@ -27,6 +26,8 @@ else
   fi
   [ -n "$id" ] || { echo "runner-check: no self-hosted run for $br (use --dispatch)"; exit 1; }
 fi
+sha=$(gh api "$R/actions/runs/$id" --jq .head_sha 2>/dev/null)
+knownText=$(KNOWN_FAILURES_REF="$sha" bash "$root/tools/ci/known_list.sh")
 echo "run $id: https://github.com/DKoelzer01/RaylibGame/actions/runs/$id"
 end=$((SECONDS+3600))
 until [ "$(gh api $R/actions/runs/$id --jq .status)" = completed ] || [ $SECONDS -gt $end ]; do sleep 60; done

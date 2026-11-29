@@ -34,6 +34,7 @@
 71 | ladder          | #2326 | MachineAction 15 an assembler's mode, 16 a recipe pick (11, 12 were the dungeon's vault and lever codes)
 72 | staging+ladder | #2381 | the ladder merged into staging: ladder 71 plus staging's erosion bake download (BakeWant 54, BakeData 55; 70)
 70 | staging         | #998  | the erosion bake's hash and size in Welcome; BakeWant and BakeData ship the server's bake to a joining client (66 is #2169's; 67-69 the ladder's)
+75 | staging         | #2169 | a machine's alternate recipe in MachineView, MachineAction 14 chooses it (was 66, then 73: #2160, the ladder merge and #2400 took those)
 
 # kSaveVersion reservations (#1881), the same way: reserve the next save version here, in your PR, BEFORE bumping
 # kSaveVersion (src/engine/saveversion.h) and adding its migration step; a static check fails a branch whose kSaveVersion
