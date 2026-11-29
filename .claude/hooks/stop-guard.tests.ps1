@@ -10,7 +10,13 @@ $refuse = @(
     "PR is up. Next up is the engine editor design doc.",
     "Pushed. I'll start on #2435 now.",
     "Merged. Then I'll look at the queue.",
-    "**Next:** the waiter."
+    "**Next:** the waiter.",
+    "I am continuing with the missing phases next.",
+    "I'm continuing with #2433.",
+    "I'll carry on with the queue.",
+    "I'll bring you the run's numbers once it finishes.",
+    "Next I'll watch CI.",
+    "#2414 is blocked on your OK. Next: I'll start #2434."
 )
 $allow = @(
     "Every item in my queue is done or blocked: #2414 is blocked on your OK.",
@@ -40,6 +46,8 @@ $announce = "Done.`nNext: #2434."
 Check "the 4th stop is allowed (cap)" ((Run-Hook $wt $announce $null) -eq '')
 Check "the cap resets after an allowed stop" ((Run-Hook $wt $announce $null) -match 'block')
 Check "a real block message is allowed" ((Run-Hook $wt "Blocked on the user's OK." $null) -eq '')
+Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook 'C:/Users/dewey/RaylibGame-lod' $announce $null) -match 'block')
+Run-Hook 'C:/Users/dewey/RaylibGame-lod' "Blocked." $null | Out-Null
 Check "the user's own session (repo root) is not guarded" ((Run-Hook 'C:/x/RaylibGame' $announce $null) -eq '')
 Check "RAYLIBGAME_STOP_GUARD=0 turns it off" ((Run-Hook $wt $announce '0') -eq '')
 Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue

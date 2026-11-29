@@ -1,0 +1,3 @@
+# Space queue (#2466): first is next
+# No standing Space session yet; the alarm is intended: the Coordinator asks the user when to staff it.
+#1262 Plan 13: Space (solar system rework, planets, stations, tiers)

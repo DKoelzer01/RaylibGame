@@ -43,6 +43,7 @@ struct MbDef {
     // `parallel` at once.
     std::string machine;
     int parallel = 1;
+    std::string fire; // (#1429 PR 10) `fire <hatch kind>`: that kind's hatches glow as a firebox door while it works ("": none)
     const MbLegend* key(char c) const;
 };
 
@@ -138,6 +139,7 @@ struct MbLook {
     int controller = -1;
     bool formed = false;  // listed in Plot::formed and validating
     MbInt3 lo, hi;        // formed: the members' bounding box in plot cells, inclusive
+    std::string fire;     // formed: its definition's fire hatch kind ("" none)
     std::vector<MbLamp> lamps; // the controller's first, then each hatch once (unformed: the controller's only)
 };
 void Multiblock_Looks(const Plot& plot, std::vector<MbLook>& out); // every controller in the plot, in part order
