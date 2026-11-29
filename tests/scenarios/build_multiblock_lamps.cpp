@@ -48,6 +48,7 @@ void CheckDrawn(ScenarioCtx& c) {
 
 SCENARIO("build/multiblock-lamps") {
     s.tags = { "world", "build", "multiblock", "render" };
+    s.needsRender = true; // (#2375) it checks MultiblockModels_DrawnCount: a no-render run draws nothing
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 60.0;

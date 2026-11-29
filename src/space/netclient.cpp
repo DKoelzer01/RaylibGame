@@ -23,6 +23,7 @@
 #include "world.h"
 #include "inventory.h"
 #include "voxel.h"
+#include "erosion.h"
 #include "plots.h"
 #include "buildtool.h"
 #include "multiblock.h"
@@ -39,6 +40,7 @@
 #include <cstdio>
 #include <vector>
 #include <set>
+#include <random>
 
 // The server's inventory is the truth: ours follows its deltas. Plain items by amount (hundredths); an item with its own
 // record (#1446) one at a time: +1 into a free cell, -1 the cell holding exactly that record, 0 that record rewritten.
@@ -74,7 +76,21 @@ namespace {
         Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), true);
     }
     std::string Commit() { return Build_CommitOf(kGameVersion); } // (#1906) the hash, not "changes" from " +local changes"
+    void BakeEnd(NetClient& c, bool whole) { // (#998) the download's end: the file goes into the cache, or away
+        if (c.bakeFile) fclose(c.bakeFile);
+        c.bakeFile = nullptr;
+        uint64_t hash = 0;
+        uint64_t there = 0;
+        if (whole && PlanetErosion::PeekHash(c.bakePath, there) && there == c.welcome.bakeHash) remove(c.bakeTmp.c_str()); // (another client on this PC got it first)
+        else if (whole && PlanetErosion::PeekHash(c.bakeTmp, hash) && hash == c.welcome.bakeHash) {
+            remove(c.bakePath.c_str()); // (rename does not replace a file on Windows)
+            whole = rename(c.bakeTmp.c_str(), c.bakePath.c_str()) == 0;
+            if (!whole) remove(c.bakeTmp.c_str());
+        } else { whole = false; remove(c.bakeTmp.c_str()); }
+        c.bake = whole ? NetClient::Bake::Done : NetClient::Bake::Failed;
+    }
     void End(NetClient& c, NetClient::State s) {
+        if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
         c.conn = 0;
         c.state = s;
@@ -92,6 +108,16 @@ namespace {
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
+                return;
+            }
+            case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
+                MsgBakeData d;
+                if (c.bake != NetClient::Bake::Fetching || !NetRead(r, d) || d.hash != c.welcome.bakeHash) return;
+                if (d.total == 0 || d.offset != c.bakeGot || (c.bakeTotal != 0 && d.total != c.bakeTotal)) { BakeEnd(c, false); return; } // (refused, or out of step)
+                c.bakeTotal = d.total;
+                if (fwrite(d.bytes.data(), 1, d.bytes.size(), c.bakeFile) != d.bytes.size()) { BakeEnd(c, false); return; }
+                c.bakeGot += d.bytes.size();
+                if (c.bakeGot == c.bakeTotal) BakeEnd(c, true);
                 return;
             }
             case NetMsg::Reject: {
@@ -534,6 +560,18 @@ void NetClient_Update(NetClient& c) {
     if (c.state == NetClient::State::Joined) // (#1735) the belts play on; a drifted replica asks for a snapshot
         for (const BeltClient::Key& k : c.belts.advance(GetFrameTime(), now)) SendMsg(c, MsgBeltResync{ k.first, k.second });
     if (now - c.lastHeard > kClientSilentTimeout || !Net_IsConnected(c.conn)) { c.bye = NetBye::TimedOut; End(c, NetClient::State::Closed); }
+}
+
+bool NetClient_FetchBake(NetClient& c, const std::string& path) {
+    if (c.state != NetClient::State::Joined || c.welcome.bakeHash == 0 || c.bake == NetClient::Bake::Fetching) return false;
+    c.bakePath = path;
+    c.bakeTmp = path + ".dl" + std::to_string(std::random_device{}() & 0xFFFFFu); // (per download: two clients on one PC share the cache)
+    c.bakeFile = fopen(c.bakeTmp.c_str(), "wb");
+    if (!c.bakeFile) { c.bake = NetClient::Bake::Failed; return false; }
+    c.bakeGot = c.bakeTotal = 0;
+    c.bake = NetClient::Bake::Fetching;
+    SendMsg(c, MsgBakeWant{ c.welcome.bakeHash });
+    return true;
 }
 
 void NetClient_Disconnect(NetClient& c) {
