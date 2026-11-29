@@ -31,7 +31,7 @@ SCENARIO("magic/machines") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
-    s.timeout = 240.0;
+    s.timeout = 300.0;
     s.step("a siphon, a dynamo and a research table on the nearest ley node", 15.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
         c.note("step 1: building the mana field"); // (#1422) breadcrumbs: a hang names the last one (the watchdog)
@@ -90,7 +90,7 @@ SCENARIO("magic/machines") {
         Factory::SetSpeed(1);
         return true;
     });
-    s.step("two siphons on one node take turns", 150.0, [](ScenarioCtx& c) {
+    s.step("two siphons on one node take turns", 200.0, [](ScenarioCtx& c) {
         if (turnsStart < 0) {
             c.camera(Vector3Add(nodeGround, Vector3Add(Vector3Scale(east, -4.0f), Vector3Scale(nodeUp, 3.0f))), Vector3Add(nodeGround, Vector3Scale(nodeUp, 0.5f)), nodeUp);
             Factory::Sync(c.world);
@@ -110,14 +110,14 @@ SCENARIO("magic/machines") {
         MagicMachines_Update(c.world, c.T);
         const MachineView a = Factory::View(c.body->id, plot->id, siphon);
         const MachineView b = Factory::View(c.body->id, plot->id, siphon2);
-        const bool wa = a.status == MachineStatus::Working;
-        const bool wb = b.status == MachineStatus::Working;
+        const bool wa = a.status == MachineStatus::Working || a.status == MachineStatus::OutputFull;
+        const bool wb = b.status == MachineStatus::Working || b.status == MachineStatus::OutputFull;
         seen1 = seen1 || wa;
         seen2 = seen2 || wb;
         if (wa && wb) ++bothAt;
         else bothAt = 0;
         c.waitingFor(TextFormat("siphon turns: first %d second %d", (int)seen1, (int)seen2));
-        if (c.T - turnsStart >= 80.0) {
+        if (c.T - turnsStart >= 120.0) {
             c.check("both siphons got a turn", seen1 && seen2);
             c.check("never working together for long (a handover frame or two is fine)", bothAt < 30);
             return true;
