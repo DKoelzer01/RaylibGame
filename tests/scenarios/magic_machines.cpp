@@ -23,7 +23,8 @@ int PartAt(Int3 c) { return plot ? plot->partAt(c) : -1; }
 int Count(const std::vector<std::pair<std::string, int>>& slots, const std::string& item) { int n = 0; for (const auto& [id, k] : slots) if (id == item) n += k; return n; }
 double turnsStart = -1;
 bool seen1 = false, seen2 = false;
-int bothAt = 0;
+int bothAt = 0, runActive = 0;
+long long lastSample = -1;
 }
 
 SCENARIO("magic/machines") {
@@ -96,30 +97,36 @@ SCENARIO("magic/machines") {
             Factory::Sync(c.world);
             const bool placed = BuildTool_Place(*c.body, *plot, { PartType::ManaSiphon, { 8, 0, 0 }, 0 }, false);
             if (!c.check("second siphon placed", placed)) return true;
-            siphon2 = PartAt({ 8, 0, 0 }); siphon = PartAt({ 0, 0, 0 }); dynamo = PartAt({ 4, 0, 0 });
+            siphon2 = PartAt({ 8, 0, 0 });
             if (siphon2 < 0) return true;
             Factory::Sync(c.world);
             Factory::WaitTicks(3);
             Factory::SetSpeed(1);
             Factory::Insert(c.body->id, plot->id, siphon2, "mana_jar", 4);
+            Factory::Insert(c.body->id, plot->id, siphon, "mana_jar", 4); // (the first siphon used its jars up in the steps before)
             turnsStart = c.T;
             return false;
         }
         c.camera(Vector3Add(nodeGround, Vector3Add(Vector3Scale(east, -4.0f), Vector3Scale(nodeUp, 3.0f))), Vector3Add(nodeGround, Vector3Scale(nodeUp, 0.5f)), nodeUp);
         Factory::Sync(c.world);
         MagicMachines_Update(c.world, c.T);
-        const MachineView a = Factory::View(c.body->id, plot->id, siphon);
-        const MachineView b = Factory::View(c.body->id, plot->id, siphon2);
-        const bool wa = a.status == MachineStatus::Working || a.status == MachineStatus::OutputFull;
-        const bool wb = b.status == MachineStatus::Working || b.status == MachineStatus::OutputFull;
-        seen1 = seen1 || wa;
-        seen2 = seen2 || wb;
-        if (wa && wb) ++bothAt;
-        else bothAt = 0;
-        { const Vector3 pa = plot->toBody({ kCellSize, kCellSize, kCellSize }), pb = plot->toBody({ 9 * kCellSize, kCellSize, kCellSize }); const ManaField* mf = Magic_Field(c.world); c.waitingFor(TextFormat("valid %d %d nodes %u %u in %d %d jars a %d b %d; first %d second %d; a %s in %s out %s b %s in %s out %s", (int)a.valid, (int)b.valid, MagicMachines_SiphonNode(*mf, pa), MagicMachines_SiphonNode(*mf, pb), (int)a.inSlots.size(), (int)b.inSlots.size(), Count(a.inSlots, "mana_jar"), Count(b.inSlots, "mana_jar"), (int)seen1, (int)seen2, MachineStatusName(a.status), a.input.c_str(), a.output.c_str(), MachineStatusName(b.status), b.input.c_str(), b.output.c_str())); }
-        if (c.T - turnsStart >= 120.0) {
+        // Factory::View watches ONE machine at a time (it answers empty until the next tick after the key changes), so the
+        // two siphons are read in turn: second s watches machine s % 2, sampled in the second half of that second.
+        const double el = c.T - turnsStart;
+        const long long sec = (long long)el;
+        const MachineView v = Factory::View(c.body->id, plot->id, (sec % 2 == 0) ? siphon : siphon2);
+        if (el - (double)sec >= 0.5 && sec != lastSample && v.valid) {
+            lastSample = sec;
+            const bool active = v.status == MachineStatus::Working || v.status == MachineStatus::OutputFull; // (a full buffer on its turn is still its turn)
+            (sec % 2 == 0 ? seen1 : seen2) = (sec % 2 == 0 ? seen1 : seen2) || active;
+            // Samples alternate a, b, a, b: three actives in a row mean one siphon was active across the other's sample.
+            if (active) ++runActive; else runActive = 0;
+            bothAt = std::max(bothAt, runActive);
+        }
+        c.waitingFor(TextFormat("siphon turns: first %d second %d (%d samples in a row active)", (int)seen1, (int)seen2, runActive));
+        if (el >= 120.0) {
             c.check("both siphons got a turn", seen1 && seen2);
-            c.check("never working together for long (a handover frame or two is fine)", bothAt < 30);
+            c.check("never working together (3 active samples in a row, alternating machines)", bothAt < 3);
             return true;
         }
         return false;
