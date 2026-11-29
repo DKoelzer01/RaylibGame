@@ -6,16 +6,15 @@
 name: Self-hosted (deweyserver)
 
 # (#1871) Tiers, decided by the plan job (tools/ci/ci_plan.sh): a PR's dispatch runs only the scenarios its changes need
-# (tools/ci/scenario_map.txt); the integration branch is not run on every merge any more but batched every 4 h, only when it
-# moved; the nightly, pushes to develop and tier=full dispatches run everything.
+# (tools/ci/scenario_map.txt); the integration branch runs in the nightly only (#2315; a batch
+# on it is a manual dispatch); the nightly, pushes to develop and tier=full dispatches run everything.
 on:
   push:
     branches: [develop]
   schedule:
     - cron: "0 5 * * *"     # nightly, 05:00 UTC: tier full (the schedule fires from the default branch's copy of this file)
-    # the batched run of the integration branch every 4 h (GUESS: 4-6 h), only when it moved; no 04:30 slot, which built
-    # the same commit as the 05:00 nightly beside it (#2117)
-    - cron: "30 0,8,12,16,20 * * *"
+    # The nightly is the only schedule (user, 2026-11-28, #2315): the 4-h batch ("30 0,8,12,16,20 * * *") held a GPU
+    # runner for hours five times a day and queued every PR's evidence run behind it. A batch is a manual dispatch now.
   workflow_dispatch:
     inputs:
       ref:
@@ -228,6 +227,19 @@ jobs:
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
           echo "terrain gpu: PASS" >> "$GITHUB_STEP_SUMMARY"
+      - name: Warm the erosion bake (one planet scenario before the parallel parts, #2294)
+        # The planet scenarios and test_join borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
+        # branch's key) made each parallel part bake from cold (25+ min). One short scenario here bakes on this run's own
+        # build first; the run's bake replaces a stale cache (#2300, scenario.cpp). Its verdict is part 2's to judge.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 40
+        working-directory: ${{ env.RUN }}
+        run: |
+          SECONDS=0
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
+            --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
+          echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fluid CPU = GPU parity (informational until #968's residual is fixed; nightly and integration branches only, #1768)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
         continue-on-error: true
@@ -391,9 +403,13 @@ jobs:
         timeout-minutes: 20
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
+          EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
         run: |
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh
+          # (#2293) their FAIL lines also into join-logs/join.log: save_summary.sh (ci_summary) and mark_failures.sh read the
+          # folder; the step's stdout alone never reached them. pipefail: the test's exit code, not tee's, fails the step.
+          set -o pipefail
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -401,7 +417,7 @@ jobs:
         # summary (the runner-check skill's matching). Labels only: the steps above carry the verdicts.
         run: |
           bash tools/ci/mark_failures.sh "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/parity.log" "$RUN/parity-pressure.log" \
-            "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/join-logs"
+            "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ !cancelled() }}
         run: |

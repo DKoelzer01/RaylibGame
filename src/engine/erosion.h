@@ -94,7 +94,9 @@ public:
     struct Pond { Vector3 dir; float r, level, depth; };
     const std::vector<Pond>& ponds() const { return pondList; }
     // #1990: drop the bake's ponds `keep` refuses (the biome's pond share), before the cache is written.
-    template <class F> void keepPonds(F keep) { std::vector<Pond> k; for (const Pond& q : pondList) if (keep(q)) k.push_back(q); pondList.swap(k); }
+    // Rehashes (#2300): the hash covers the ponds, and a cache saved with the pre-trim hash failed its own load, so
+    // every start baked again.
+    template <class F> void keepPonds(F keep) { std::vector<Pond> k; for (const Pond& q : pondList) if (keep(q)) k.push_back(q); pondList.swap(k); computeHash(); }
 
     // Drainage on the final terrain (#547, bake-native rivers): after the faces, one priority flood over every face's own
     // 50 m cells (a single grid across the face edges) gives each cell its receiver (steepest descent on the filled
@@ -168,5 +170,6 @@ float TerrainBDetail(Vector3 p, Vector3 dir, Vector3 grad, float footprint, unsi
 float ErosionBakeProgress(); // 0..1 while a bake runs (the loading screen, #362)
 bool ErosionBaking();        // a bake is running (not a cache read: #505)
 int ErosionBakeCount();      // bakes run so far (tests: a load must read the cache, #505)
+const char* ErosionCacheRejectReason(); // why this thread's last PlanetErosion::load failed ("" it didn't; #2300)
 
 #endif

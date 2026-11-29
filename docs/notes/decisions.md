@@ -314,6 +314,18 @@ Rulings recorded 2026-11-28 (user, via the coordinator, #2309)
 - Ladders (#1731): holding Space climbs, and Space+S pushes off.
 - Playtests: a new build is installed only when the user asks; the client and the server must match. #998 stays P1.
 - Closed as not planned: #2135, #2164.
+- Process audit (#2327, user: yes to all ten questions, high priority): runner evidence per batch through the merge
+  train with the bot reverting the culprit (#2297); flaky scenarios quarantined instead of known lines (#2328); a
+  one-day trial of restarts at 150K; `staging` as the default branch (#2329); a scheduled task instead of the overnight
+  coordinator, one-night trial (#2330); a daily staging -> ladder sync (#2331); the merge bot's code in the repository
+  (#2332); one hint-only day for the lookup gate (#2333); stale `fixed in open PR` issues closed once their fix is in
+  develop, and small sub-steps kept as checklist items (#2334); Sonnet by default for Progression's data and multiblock
+  PRs and for known-line, docs and scenario PRs; sim-time deadlines fixed in the harness with a static check (#2335).
+- Models: the coordinator moves to Sonnet once #2297 and #2328 are merged; design and architecture decisions go to an
+  on-demand Fable or Opus subagent, with no standing design session.
+- The 4-hourly self-hosted batch is dropped; the nightly is the only schedule (#2315). The CI-speed fixes reach the
+  other branches only after #2300 (stale shared erosion bake cache) merges.
+- Every issue or PR number written for the user carries a short title (#2319).
 
 Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling names its day, the rest are from
 2026-11-26/27)

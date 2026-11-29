@@ -286,7 +286,7 @@ fi
 # ---- 7. (#2009) a number this branch reserves is not reserved for another issue on the other base or in an open PR ----
 # (check 6 reads only this branch's copy). RESERVATION_CLASH=0 skips it (offline).
 if [ "${RESERVATION_CLASH:-1}" != 0 ]; then
-    rc_out=$(bash tools/ci/reservation_clash.sh "$BASE" 2>&1)
+    rc_out=$("$BASH" tools/ci/reservation_clash.sh "$BASE" 2>&1)
     rc_rc=$?
     printf '%s\n' "$rc_out" | grep -E '^(::|reservation_clash:)'
     sum ""; sum "**Reservation clashes (check 7):** $(printf '%s\n' "$rc_out" | grep '^reservation_clash:' | sed 's/^reservation_clash: //')"
@@ -325,7 +325,7 @@ fi
 # ---- 9. (#2127) every scenario has an owner (tools/ci/scenario_owners.txt), so a flake is routed to a session ----
 SO=tools/ci/scenario_owners.txt
 if [ -f "$SO" ]; then
-    so_out=$(bash tools/ci/scenario_owners.sh "$BASE")
+    so_out=$("$BASH" tools/ci/scenario_owners.sh "$BASE")
     so_rc=$?
     printf '%s\n' "$so_out" | grep -E '^::'
     sum ""; sum "**Scenario owners (check 9):** $(printf '%s\n' "$so_out" | grep '^owners:' | sed 's/^owners: //')"
