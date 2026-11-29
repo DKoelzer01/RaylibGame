@@ -250,6 +250,7 @@ int ArtModels_Poll(double now) {
 #include <thread>
 
 namespace {
+using art::ReadText;
 
 // Copies src to dst, or writes text when src is null.
 void PutFile(const std::string& dst, const char* text, const std::string& src = "") {
