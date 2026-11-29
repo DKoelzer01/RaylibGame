@@ -246,7 +246,8 @@ void main()
     vec3 localNormal = normalize(fragLocalNormal);
     Triplanar tp = makeTriplanar(fragTexPos, localNormal);
     float farMix = smoothstep(60.0, 280.0, length(viewPos - fragPosition));
-    // (#1610 item 4) Past farCheapFrom (m; 0 off, the default): one fetch per material (the dominant axis) and no blend noise.
+    // (#1610 item 4) Past farCheapFrom (m; 0 off; the Low/Medium presets set 150, #1924): one fetch per material (the
+    // dominant axis) and one blend-noise octave.
     bool cheapFar = farCheapFrom > 0.0 && length(viewPos - fragPosition) > farCheapFrom;
     Triplanar tpFar = makeTriplanar(fragTexPos * 0.21 + vec3(17.3, 5.1, 9.7), localNormal);
 
@@ -338,7 +339,9 @@ void main()
         float hmax = -1.0;
         // Two octaves of value noise (~1.8 m and ~0.6 m), phased per material id (consistent across triangles), strong
         // enough to move an edge across a whole triangle: the edge then wanders instead of following the mesh's stair steps.
-        float blendNoise = cheapFar ? 0.5 : 0.6 * periodicNoise(fragTexPos, 0.55) + 0.4 * periodicNoise(fragTexPos + vec3(7.3), 1.6);
+        // (#1924) The cheap far path keeps the coarse octave (it moves the edges: without it they follow the triangles and a
+        // snow cap reads as a polygon) and drops the fine one, which is sub-pixel at 150 m+ (its mean, 0.5, stands in).
+        float blendNoise = 0.6 * periodicNoise(fragTexPos, 0.55) + 0.4 * (cheapFar ? 0.5 : periodicNoise(fragTexPos + vec3(7.3), 1.6));
         for (int k = 0; k < n; k++) {
             cs[k] = vec3(0.0); hw[k] = -1.0;
             float wi = aw[k] / max(total, 0.001);
