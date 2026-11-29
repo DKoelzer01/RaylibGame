@@ -23,6 +23,8 @@ $script:StopAnnouncing = @(
 
 function Test-StopAnnounce([string]$text) {
     if (-not $text) { return '' }
+    # Quoted words are not announcements (a report quoting the hook's own phrases): drop code blocks, code spans and "quotes".
+    $text = $text -replace '(?s)```.*?```', ' ' -replace '`[^`\r\n]*`', ' ' -replace '"[^"\r\n]*"', ' ' -replace '“[^”\r\n]*”', ' '
     foreach ($p in $script:StopAnnouncing) {
         if ($text -match $p) {
             $hit = $Matches[0].Trim()

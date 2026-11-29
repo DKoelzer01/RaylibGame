@@ -24,8 +24,12 @@ echo '{"type":"assistant","message":{"usage":{"input_tokens":1},"model":"claude-
 run() { HOME="$tmp/home" PATH="$tmp/bin:$PATH" CYCLE_HEALTH_WAIT=${2:-12} bash "$root/tools/coord/cycle_session.sh" restart old1 > "$tmp/out.txt" 2>&1; }
 check() { if [ "$2" -eq "$3" ]; then echo "ok   $1"; else echo "FAIL $1: exit $2, wanted $3"; sed 's/^/     /' "$tmp/out.txt"; fail=1; fi; }
 
+rm -f "$tmp/started"
+{ echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}'; echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'; } > "$tmp/home/.claude/projects/p/snew.jsonl"
+run x 12; check "a tool call with its result -> healthy" $? 0
+
 rm -f "$tmp/started"; echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$tmp/home/.claude/projects/p/snew.jsonl"
-run x 12; check "the new session made a tool call -> healthy" $? 0
+run x 3; check "a tool call with no result (a permission prompt) -> reported" $? 4
 
 rm -f "$tmp/started"; echo '{"type":"user","message":"hello"}' > "$tmp/home/.claude/projects/p/snew.jsonl"
 run x 3; check "the new session made no tool call -> reported" $? 4
