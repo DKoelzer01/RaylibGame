@@ -27,8 +27,7 @@ else
   [ -n "$id" ] || { echo "runner-check: no self-hosted run for $br (use --dispatch)"; exit 1; }
 fi
 sha=$(gh api "$R/actions/runs/$id" --jq .head_sha 2>/dev/null)
-if [ -n "$sha" ]; then KNOWN_FAILURES_REF="$sha"; fi
-knownText=$(KNOWN_FAILURES_REF="${KNOWN_FAILURES_REF:-}" bash "$root/tools/ci/known_list.sh")
+knownText=$(KNOWN_FAILURES_REF="$sha" bash "$root/tools/ci/known_list.sh")
 echo "run $id: https://github.com/DKoelzer01/RaylibGame/actions/runs/$id"
 end=$((SECONDS+3600))
 until [ "$(gh api $R/actions/runs/$id --jq .status)" = completed ] || [ $SECONDS -gt $end ]; do sleep 60; done

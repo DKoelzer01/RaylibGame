@@ -18,12 +18,11 @@ list="${1:-known_failures.txt}"
     git -C "$root" show "origin/$b:tools/ci/$list" 2>/dev/null | tr -d '\r'
   fi
   if [ -n "${KNOWN_FAILURES_REF:-}" ] && [ "${KNOWN_FAILURES_LOCAL_ONLY:-0}" != 1 ]; then
-    # Fetch the head SHA if provided
-    git -C "$root" fetch --quiet --depth=1 origin "$KNOWN_FAILURES_REF" > /dev/null 2>&1
+    git -C "$root" fetch --quiet "${depth[@]}" origin "$KNOWN_FAILURES_REF" > /dev/null 2>&1
     if [ -n "$(git -C "$root" show "$KNOWN_FAILURES_REF:tools/ci/$list" 2>/dev/null)" ]; then
       git -C "$root" show "$KNOWN_FAILURES_REF:tools/ci/$list" 2>/dev/null | tr -d '\r'
     else
-      echo "known_list: could not read $list at ${KNOWN_FAILURES_REF:0:8}; using this checkout's list" >&2
+      echo "known_list: could not read $list at ${KNOWN_FAILURES_REF:0:8}; the checkout's and staging's lists only" >&2
     fi
   fi
 } | awk '!seen[$0]++'
