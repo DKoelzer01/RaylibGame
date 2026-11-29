@@ -1,0 +1,8 @@
+# Art models (#2454, src/engine/artregistry.h): a game object -> an optional .glb under assets/models/. An object with no
+# line, a missing file or a failed load draws its code-built model (user ruling 2026-11-29, #2450): add one line per
+# model as it lands. Edits here and re-exported files reload while the game runs.
+#   model <kind>:<name> <file under assets/models/> [scale <s>] [yaw <degrees>] [offset <x> <y> <z>]
+#   clip <game state> <clip name>     for the model line above; a state with no line plays the clip of its own name
+# Example (the style-test slice, #2452):
+#   model creature:woolback creatures/woolback.glb
+#   clip walk walk

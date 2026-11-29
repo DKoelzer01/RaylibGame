@@ -11,6 +11,7 @@
 # Effects: heal <health>, night_vision, water_breathing, cold_resist, mining_haste <speed factor>, cleanse_burden <burden>.
 
 set tank_measures   256   # an essence tank holds this many measures of one aspect
+set jar_measures    8     # measures of essence one full mana jar pours into a tank
 set pipe_measures   8     # a pipe run moves at most this many measures a pass (two passes a second)
 set feed_measures   16    # a cauldron keeps up to this many measures of each essence its brews use
 set spill_m3        0.05  # the fluid one spilled measure makes (m^3)

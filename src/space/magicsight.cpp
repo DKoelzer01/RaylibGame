@@ -110,6 +110,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "survival.h"       // QuestBook_Count
 #include "tome.h"           // (#1251) aspects from studies, the team's pages
 #include "burden.h"         // (#1255) strain and burden
+#include "burdensymptoms.h" // (#2403) shimmer and wisp
 #include "playerrecord.h"   // Teams_Of, PlayerId_Local: the local team
 #include "worldtypes.h"
 
@@ -161,6 +162,7 @@ namespace {
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     if (!Magic_Enabled()) return;
     MagicPlayerState& s = LocalSession().magic;
+    BurdenSymptoms_Update(world, dt); // (#2403) the wisp
     static const bool grant = EnvFlag("RAYLIBGAME_MAGIC_SIGHT"); // until discovery (#1250) teaches First Sight
     if (const int team = Teams_Of(PlayerId_Local())) Tome_ApplyEffects(Tome_Team(team), s); // (#1251) the team's pages: First Sight, range, through rock (no team yet: none)
     if (grant && MagicSight_Learn(s)) { // =show: and shown (captures)
@@ -216,12 +218,14 @@ void MagicSight_Draw3D(Scene& world) {
     if (!Magic_Enabled()) return;
     const MagicPlayerState& s = LocalSession().magic;
     if (s.sight && s.shown) Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
+    BurdenSymptoms_Draw3D(world); // (#2403) the wisp
 }
 
 void MagicSight_DrawHUD(Scene& world) {
     (void)world;
     if (!Magic_Enabled()) return;
     const MagicPlayerState& s = LocalSession().magic;
+    BurdenSymptoms_DrawHUD(); // (#2403) the edge shimmer, with or without the sight
     if (!s.sight) return;
     const float sc = GameUI_HudScale();
     const int W = GetScreenWidth(), H = GetScreenHeight();
