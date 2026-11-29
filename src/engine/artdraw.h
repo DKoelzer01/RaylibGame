@@ -1,0 +1,33 @@
+#ifndef ARTDRAW_H
+#define ARTDRAW_H
+
+// Art models on the GPU (#2454): the renderer side of art::ArtModel (artmodel.h, the Art session's CPU side). Instances
+// are submitted each frame before the shadow pass (Scene::onSubmitModels), cast shadows in the near cascades, and are drawn
+// lit like the instance batch (sun, shadows, headlamp, ambient, fog) at the end of the frame's world drawing. The GPU copy
+// of a model (vertex arrays, textures) is made on first use and again whenever its generation changes (hot reload).
+//
+// toRender: the model's model-space -> render-space transform (its object transform, then the body's localModel relative
+// to world.renderOrigin): a model is metres across, so floats inside it are fine at planet scale.
+
+#include <raylib.h>
+#include <memory>
+
+namespace art { struct ArtModel; }
+class Scene;
+
+// The frame's submissions start empty (scene.cpp, before Scene::onSubmitModels).
+void ArtDraw_BeginFrame();
+// A colour multiplied into one material's base colour for one instance: one .glb with a light-grey "head" material
+// covers stone, copper and iron tools (#1449 composed tools). material: an index into ArtModel::materials, -1 = none.
+struct ArtTint { int material = -1; float rgb[3] = { 1, 1, 1 }; };
+// One instance this frame, drawn in its rest pose (skinning: next step of #2454). Call from Scene::onSubmitModels.
+void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint = {});
+// The submitted instances into one shadow cascade (scene.cpp's renderCascade), with its view-projection.
+void ArtDraw_DrawDepth(const Matrix& viewProj);
+// The submitted instances, lit, into the main pass; clears the list. Inside onDraw3D's lighting (scene.cpp).
+void ArtDraw_Flush(Scene& world);
+int ArtDraw_LastCount();      // instances drawn by the last flush (frustum-culled ones not counted)
+int ArtDraw_CachedModels();   // models with a GPU copy
+void ArtDraw_Unload();
+
+#endif
