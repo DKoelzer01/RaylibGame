@@ -94,6 +94,7 @@ struct ArtModel {
     BoundingBox bounds{};      // rest pose, model space
     BoundingBox animBounds{};  // bounds united with every clip's bounds: cull with this one
     int triangles = 0;
+    std::vector<std::string> warnings;  // features in the file that the loader ignores (TEXCOORD_1, morphs...), once each
     int clipIndex(const std::string& name) const;  // -1 if absent
 };
 

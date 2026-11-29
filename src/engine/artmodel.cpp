@@ -252,6 +252,9 @@ std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::strin
         std::vector<uint8_t> raw;
         std::string ext;
         if (!ImageBytes(data->images[i], dir, raw, ext)) return fail("an image is neither in the .glb nor a file beside it");
+        // PNG only: raylib decodes JPEG only when SUPPORT_FILEFORMAT_JPG is on, which not every build guarantees, so a
+        // JPEG would load on one machine and fall back on another (docs/art/assets.md).
+        if (ext != ".png" && ext != ".PNG") return fail("an image is not a PNG (export textures as PNG)");
         ::Image img = LoadImageFromMemory(ext.c_str(), raw.data(), (int)raw.size());
         if (!img.data) return fail("an image failed to decode");
         if (img.width > kMaxImageSize || img.height > kMaxImageSize) {
@@ -267,8 +270,14 @@ std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::strin
         out.rgba8.assign(px, px + (size_t)img.width * img.height * 4);
         UnloadImage(img);
     }
+    auto warn = [&](const std::string& w) {
+        if (std::find(m->warnings.begin(), m->warnings.end(), w) == m->warnings.end()) m->warnings.push_back(w);
+    };
     auto imageOf = [&](const cgltf_texture_view& v) {
-        return v.texture && v.texture->image ? IndexOf(data->images, v.texture->image) : -1;
+        if (!v.texture || !v.texture->image) return -1;
+        if (v.texcoord != 0) warn("a texture uses TEXCOORD_1 or later: drawn with TEXCOORD_0");
+        if (v.has_transform) warn("KHR_texture_transform ignored");
+        return IndexOf(data->images, v.texture->image);
     };
 
     m->materials.resize(data->materials_count);
@@ -300,7 +309,13 @@ std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::strin
     for (size_t i = 0; i < data->meshes_count; ++i) {
         m->meshes[i].resize(data->meshes[i].primitives_count);
         for (size_t k = 0; k < data->meshes[i].primitives_count; ++k) {
-            if (!LoadPrimitive(data->meshes[i].primitives[k], data, m->meshes[i][k], err)) return fail(err);
+            const cgltf_primitive& src = data->meshes[i].primitives[k];
+            if (!LoadPrimitive(src, data, m->meshes[i][k], err)) return fail(err);
+            if (src.targets_count) warn("morph targets ignored");
+            for (cgltf_size a = 0; a < src.attributes_count; ++a)
+                if ((src.attributes[a].type == cgltf_attribute_type_joints || src.attributes[a].type == cgltf_attribute_type_weights) &&
+                    src.attributes[a].index > 0)
+                    warn("JOINTS_1 / WEIGHTS_1 ignored: 4 influences per vertex");
             m->triangles += (int)m->meshes[i][k].indices.size() / 3;
         }
     }
@@ -368,7 +383,7 @@ std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::strin
             if (ch.target_path == cgltf_animation_path_type_translation) o.path = Clip::Channel::Path::T;
             else if (ch.target_path == cgltf_animation_path_type_rotation) o.path = Clip::Channel::Path::R;
             else if (ch.target_path == cgltf_animation_path_type_scale) o.path = Clip::Channel::Path::S;
-            else continue; // morph weights: not supported
+            else { warn("morph weight animation ignored"); continue; }
             o.node = remap[IndexOf(data->nodes, ch.target_node)];
             o.interp = ch.sampler->interpolation == cgltf_interpolation_type_step           ? Clip::Channel::Interp::Step
                        : ch.sampler->interpolation == cgltf_interpolation_type_cubic_spline ? Clip::Channel::Interp::Cubic
@@ -502,6 +517,7 @@ int JointMatrices(const ArtModel& m, int skinIx, const Pose& pose, Matrix* out, 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests: a two-joint skinned triangle with one clip and a texture, written as a .glb at run time ----
 #include "unit_helpers.h"
+#include <chrono>
 #include <cstdio>
 
 namespace {
@@ -534,8 +550,10 @@ struct GlbBuilder {
 };
 
 // Joint 0 at the origin, joint 1 at y = 1 (a child); a triangle whose top vertex (0, 2, 0) follows joint 1. Clip
-// "stretch" moves joint 1 from y = 1 to y = 2 over 1 s, linearly. texSize: the base colour texture's size.
-std::string WriteTestGlb(const char* name, int texSize) {
+// "stretch" moves joint 1 from y = 1 to y = 2 over 1 s, linearly. Clip "bend" turns joint 1 from 0 to 90 degrees
+// about +Z over 1 s while scaling it (1, 2, 1): it pins the scale-rotate-translate order and the quaternion layout.
+// texSize: the base colour texture's size; mime: the image's declared type.
+std::string WriteTestGlb(const char* name, int texSize, const char* mime = "image/png") {
     GlbBuilder g;
     const float pos[9] = {0, 0, 0, 1, 0, 0, 0, 2, 0};
     const uint8_t joints[12] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0};
@@ -544,6 +562,9 @@ std::string WriteTestGlb(const char* name, int texSize) {
     const float inv[32] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1};
     const float times[2] = {0, 1};
     const float tvals[6] = {0, 1, 0, 0, 2, 0};
+    const float h = sqrtf(0.5f);
+    const float rvals[8] = {0, 0, 0, 1, 0, 0, h, h}; // x, y, z, w: identity, then 90 degrees about +Z
+    const float svals[6] = {1, 2, 1, 1, 2, 1};
     ::Image img = GenImageColor(texSize, texSize, RED);
     int pngSize = 0;
     unsigned char* png = ExportImageToMemory(img, ".png", &pngSize);
@@ -551,6 +572,7 @@ std::string WriteTestGlb(const char* name, int texSize) {
     const int vPos = g.add(pos, sizeof pos), vJ = g.add(joints, sizeof joints), vW = g.add(weights, sizeof weights);
     const int vI = g.add(idx, sizeof idx), vInv = g.add(inv, sizeof inv), vT = g.add(times, sizeof times);
     const int vTv = g.add(tvals, sizeof tvals), vPng = g.add(png, (size_t)pngSize);
+    const int vR = g.add(rvals, sizeof rvals), vS = g.add(svals, sizeof svals);
     MemFree(png);
     const std::string body = Fmt(
         "\"accessors\":["
@@ -560,17 +582,22 @@ std::string WriteTestGlb(const char* name, int texSize) {
         "{\"bufferView\":%d,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},"
+        "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
+        "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],"
-        "\"images\":[{\"bufferView\":%d,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0}],"
+        "\"images\":[{\"bufferView\":%d,\"mimeType\":\"%s\"}],\"textures\":[{\"source\":0}],"
         "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0}}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3,\"material\":0}]}],"
         "\"skins\":[{\"joints\":[1,2],\"inverseBindMatrices\":4}],"
         "\"nodes\":[{\"name\":\"body\",\"mesh\":0,\"skin\":0},{\"name\":\"root\",\"children\":[2]},"
         "{\"name\":\"tip\",\"translation\":[0,1,0]}],"
         "\"animations\":[{\"name\":\"stretch\",\"samplers\":[{\"input\":5,\"output\":6}],"
-        "\"channels\":[{\"sampler\":0,\"target\":{\"node\":2,\"path\":\"translation\"}}]}],"
+        "\"channels\":[{\"sampler\":0,\"target\":{\"node\":2,\"path\":\"translation\"}}]},"
+        "{\"name\":\"bend\",\"samplers\":[{\"input\":5,\"output\":7},{\"input\":5,\"output\":8}],"
+        "\"channels\":[{\"sampler\":0,\"target\":{\"node\":2,\"path\":\"rotation\"}},"
+        "{\"sampler\":1,\"target\":{\"node\":2,\"path\":\"scale\"}}]}],"
         "\"scenes\":[{\"nodes\":[0,1]}]",
-        vPos, vJ, vW, vI, vInv, vT, vTv, vPng);
+        vPos, vJ, vW, vI, vInv, vT, vTv, vR, vS, vPng, mime);
     const std::vector<uint8_t> bytes = g.glb(body);
     const std::string path = std::string(name) + ".glb";
     FILE* f = fopen(path.c_str(), "wb");
@@ -654,6 +681,127 @@ TEST(ArtModel, RefusesMissingPointerAndOverBudget) {
     EXPECT_FALSE(art::LoadArtModel(big, &err));
     remove(big.c_str());
     EXPECT_NE(err.find("over the 512 budget"), std::string::npos) << err;
+}
+
+TEST(ArtModel, RotationAndScaleKeys) {
+    const std::string path = WriteTestGlb("artmodel_test_bend", 4);
+    std::string err;
+    auto m = art::LoadArtModel(path, &err);
+    remove(path.c_str());
+    ASSERT_TRUE(m) << err;
+    EXPECT_TRUE(m->warnings.empty());
+    const int bend = m->clipIndex("bend");
+    ASSERT_EQ(bend, 1);
+    art::Pose pose;
+    Matrix j[art::kMaxJoints];
+    const Vector3 tip{0, 2, 0}; // 1 m above joint 1
+    // 45 degrees (slerp halfway): offset (0, 1) scaled to (0, 2), turned to (-1.414, 1.414), then joint 1's (0, 1).
+    // Rotating before scaling would give x = -0.707.
+    art::RestPose(*m, pose);
+    art::SampleClip(*m, bend, 0.5f, false, pose);
+    art::JointMatrices(*m, 0, pose, j);
+    const Vector3 half = Vector3Transform(tip, j[1]);
+    EXPECT_NEAR(half.x, -2.0f * sqrtf(0.5f), 1e-5f);
+    EXPECT_NEAR(half.y, 1.0f + 2.0f * sqrtf(0.5f), 1e-5f);
+    // 90 degrees: (-2, 1, 0); the clip's bounds hold it.
+    art::SampleClip(*m, bend, 1.0f, false, pose);
+    art::JointMatrices(*m, 0, pose, j);
+    const Vector3 end = Vector3Transform(tip, j[1]);
+    EXPECT_NEAR(end.x, -2.0f, 1e-5f);
+    EXPECT_NEAR(end.y, 1.0f, 1e-5f);
+    EXPECT_NEAR(m->clips[bend].bounds.min.x, -2.0f, 1e-4f);
+    EXPECT_NEAR(m->animBounds.min.x, -2.0f, 1e-4f);
+}
+
+TEST(ArtModel, RefusesJpeg) {
+    // PNG bytes declared as JPEG: refused by the declared type, so the rule holds whether or not the build decodes JPEG.
+    const std::string path = WriteTestGlb("artmodel_test_jpeg", 4, "image/jpeg");
+    std::string err;
+    EXPECT_FALSE(art::LoadArtModel(path, &err));
+    remove(path.c_str());
+    EXPECT_NE(err.find("not a PNG"), std::string::npos) << err;
+}
+
+// A creature-sized rig: a chain of `joints` bones 5 cm apart, `verts` vertices in a column, each weighted to the 4
+// nearest bones, and `clips` clips of 2 s with a rotation key per bone at 30 Hz (every bone swings about X).
+static std::string WriteRigGlb(const char* name, int joints, int verts, int clips) {
+    GlbBuilder g;
+    std::vector<float> pos, wts;
+    std::vector<uint8_t> jnt;
+    std::vector<uint32_t> idx;
+    const float height = 0.05f * joints;
+    for (int v = 0; v < verts; ++v) {
+        const float y = height * v / (verts - 1), a = 6.2832f * (v % 16) / 16.0f;
+        pos.insert(pos.end(), {0.3f * cosf(a), y, 0.3f * sinf(a)});
+        const int b = std::min((int)(y / 0.05f), joints - 1);
+        for (int k = 0; k < 4; ++k) jnt.push_back((uint8_t)std::clamp(b - 1 + k, 0, joints - 1));
+        wts.insert(wts.end(), {0.1f, 0.5f, 0.3f, 0.1f});
+    }
+    for (int v = 0; v + 17 < verts; ++v) idx.insert(idx.end(), {(uint32_t)v, (uint32_t)v + 1, (uint32_t)v + 16});
+    std::vector<float> inv;
+    for (int k = 0; k < joints; ++k) inv.insert(inv.end(), {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -0.05f * k, 0, 1});
+    const int keys = 61;
+    std::vector<float> times, rot;
+    for (int k = 0; k < keys; ++k) {
+        times.push_back(2.0f * k / (keys - 1));
+        const float half = 0.2f * sinf(3.1416f * k / (keys - 1));
+        rot.insert(rot.end(), {sinf(half), 0, 0, cosf(half)});
+    }
+    const int vPos = g.add(pos.data(), pos.size() * 4), vJ = g.add(jnt.data(), jnt.size());
+    const int vW = g.add(wts.data(), wts.size() * 4), vI = g.add(idx.data(), idx.size() * 4);
+    const int vInv = g.add(inv.data(), inv.size() * 4), vT = g.add(times.data(), times.size() * 4);
+    const int vR = g.add(rot.data(), rot.size() * 4);
+    std::string nodes = "{\"name\":\"body\",\"mesh\":0,\"skin\":0}", skinJoints, samplers, anims;
+    for (int k = 0; k < joints; ++k) {
+        nodes += Fmt(",{\"name\":\"b%d\",\"translation\":[0,%g,0]%s}", k, k ? 0.05 : 0.0,
+                     k + 1 < joints ? Fmt(",\"children\":[%d]", k + 2).c_str() : "");
+        skinJoints += Fmt("%s%d", k ? "," : "", k + 1);
+    }
+    for (int c = 0; c < clips; ++c) {
+        std::string s, ch;
+        for (int k = 0; k < joints; ++k) {
+            s += Fmt("%s{\"input\":5,\"output\":6}", k ? "," : "");
+            ch += Fmt("%s{\"sampler\":%d,\"target\":{\"node\":%d,\"path\":\"rotation\"}}", k ? "," : "", k, k + 1);
+        }
+        anims += Fmt("%s{\"name\":\"clip%d\",\"samplers\":[%s],\"channels\":[%s]}", c ? "," : "", c, s.c_str(), ch.c_str());
+    }
+    const std::string body = Fmt(
+        "\"accessors\":["
+        "{\"bufferView\":%d,\"componentType\":5126,\"count\":%d,\"type\":\"VEC3\",\"min\":[-0.3,0,-0.3],\"max\":[0.3,%g,0.3]},"
+        "{\"bufferView\":%d,\"componentType\":5121,\"count\":%d,\"type\":\"VEC4\"},"
+        "{\"bufferView\":%d,\"componentType\":5126,\"count\":%d,\"type\":\"VEC4\"},"
+        "{\"bufferView\":%d,\"componentType\":5125,\"count\":%d,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":%d,\"componentType\":5126,\"count\":%d,\"type\":\"MAT4\"},"
+        "{\"bufferView\":%d,\"componentType\":5126,\"count\":%d,\"type\":\"SCALAR\",\"min\":[0],\"max\":[2]},"
+        "{\"bufferView\":%d,\"componentType\":5126,\"count\":%d,\"type\":\"VEC4\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3}]}],"
+        "\"skins\":[{\"joints\":[%s],\"inverseBindMatrices\":4}],\"nodes\":[%s],\"animations\":[%s],"
+        "\"scenes\":[{\"nodes\":[0,1]}]",
+        vPos, verts, height, vJ, verts, vW, verts, vI, (int)idx.size(), vInv, joints, vT, keys, vR, keys,
+        skinJoints.c_str(), nodes.c_str(), anims.c_str());
+    const std::vector<uint8_t> bytes = g.glb(body);
+    const std::string path = std::string(name) + ".glb";
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f) { fwrite(bytes.data(), 1, bytes.size(), f); fclose(f); }
+    return path;
+}
+
+TEST(ArtModel, RigLoadTime) {
+    // L&G's review of #2483: the 30 Hz all-vertex bounds sampling must stay well under ~100 ms on a creature rig,
+    // else bound per joint. 40 bones, 6000 vertices, 4 clips of 2 s = 244 posed samples. The budget here is loose
+    // (unoptimised CI builds, shared runners); the printed time is the number to read.
+    const std::string path = WriteRigGlb("artmodel_test_rig", 40, 6000, 4);
+    std::string err;
+    const auto t0 = std::chrono::steady_clock::now(); // wall-clock: this test measures load time
+    auto m = art::LoadArtModel(path, &err);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    remove(path.c_str());
+    ASSERT_TRUE(m) << err;
+    EXPECT_EQ(m->skins[0].joints.size(), 40u);
+    EXPECT_EQ(m->clips.size(), 4u);
+    EXPECT_GT(m->animBounds.max.z, m->bounds.max.z); // the swing moves the column past its rest bounds
+    printf("[ ArtModel ] rig load (40 joints, 6000 vertices, 4 x 2 s clips): %.1f ms\n", ms);
+    EXPECT_LT(ms, 1000.0);
 }
 
 TEST(ArtModel, GenerationIsUniqueAcrossLoads) {
