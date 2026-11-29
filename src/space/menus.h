@@ -58,6 +58,7 @@ struct GameSettings {
     float brightness = 0.0f;        // (#1166) an exposure offset in stops, -1..+1 (0: as tuned): nights darker or brighter
     int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights)
     std::string logLevel;           // settings.txt "log_level trace|debug|info|warn|error|fatal|off" (#514; --log-level wins); empty: the build default
+    std::string captureDir;         // (#2263) settings.txt "capture_dir <folder>" (one word, no spaces): where F10 and F2 captures go; empty: the default order (recorder.cpp)
     // Multiplayer (#341): what the Host and Join pages last used (passwords are never kept).
     std::string mpName = "player", mpAddress = "127.0.0.1:27015";
     uint32_t mpSuit = 0;            // 0xRRGGBB; 0 the default suit
