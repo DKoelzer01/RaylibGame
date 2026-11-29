@@ -954,6 +954,16 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         for (size_t i = 0; i < pieces.size(); ++i)
             if (newT[i] >= 0.0f) { ++st.valleyLipsMoved; pieces[i].fallT = newT[i]; }
     }
+    // (#631) Each link's valley ends behind its start at the top of a fall on its main stream upstream (valleyLevel).
+    if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
+        for (int k = 0; k < M; ++k) {
+            const int p = nodeParent[k];
+            const Piece& c = pieces[nodePiece[k]];
+            if (p < 0 || mainChildN[p] != k || c.fallT < 0.0f) continue;
+            Piece& down = pieces[nodePiece[p]];
+            down.backTop = c.la;
+            down.backDist = (1.0f - c.fallT) * 2.0f * c.halfLen;
+        }
     // The longest river (source to sea), for stats and tests.
     std::vector<float> len(M, 0.0f);
     for (int k : topo) {
@@ -1024,7 +1034,9 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t) 
     const Vector3 ab = Vector3Subtract(pc.b, pc.a);
     const float len = Vector3Length(ab);
     const float behind = len > 0.0f ? -Vector3DotProduct(Vector3Subtract(p, pc.a), ab) / len : 0.0f;
-    return level + std::max(0.0f, behind) * pc.reachSlope;
+    // Behind the lip of a fall just upstream, the water is the fall's top: the round end of this valley cut a notch under it
+    // (17 of 18 lips near seed 42's start stood over 3 m above the ground just upstream).
+    return std::max(level + std::max(0.0f, behind) * pc.reachSlope, behind > pc.backDist ? pc.backTop : -1e30f);
 }
 
 void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const {
