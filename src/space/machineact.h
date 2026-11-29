@@ -38,7 +38,7 @@ constexpr int kMachineActUnlockVault = 11, kMachineActPullLever = 12;
 // gives the parts, marks it opened for everyone and sends the requester the result lines.
 constexpr int kMachineActOpenCache = 13;
 // (#1271 L6c, #2326) An assembler's mode (count: 0 assembles, 1 disassembles) and a machine's recipe pick (item: an output
-// one of its recipes makes, "" any). 14 is staging's alternate recipe (#2072).
+// one of its recipes makes, "" any). 14 is staging's alternate recipe (#2169).
 constexpr int kMachineActAssemblerMode = 15, kMachineActPickRecipe = 16;
 // MsgMachineAction's reader refuses an action above kNetMachineActionMax (netproto.h): widen it with a new action.
 static_assert(kMachineActPickRecipe <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
