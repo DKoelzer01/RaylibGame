@@ -21,6 +21,8 @@
 #      error; a line past its date is a warning.
 #   9. Every scenario (SCENARIO("...") in tests/scenarios) has an owner in tools/ci/scenario_owners.txt (#2127):
 #      tools/ci/scenario_owners.sh, an error for a scenario added or renamed against BASE, else a warning (#2223).
+#   10. No getenv read at static init time in src/*.cpp or src/*.h (env switches must be read on first use inside a function, #1247):
+#       an error for any file matching the pattern `static const bool k[A-Za-z0-9_]+ = \[\] *\{.*getenv` (after stripping CRs).
 #
 # Exit code 1 only for errors (duplicate / unparsable ids, checks 3 and 5). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
@@ -333,6 +335,15 @@ if [ -f "$SO" ]; then
     sum ""; sum "**Scenario owners (check 9):** $(printf '%s\n' "$so_out" | grep '^owners:' | sed 's/^owners: //')"
     [ "$so_rc" -ne 0 ] && errors=$((errors + 1))
 fi
+
+# ---- 10. (#1247) no getenv read at static init time in src/*.cpp or src/*.h ----
+# Pattern: `static const bool k[A-Za-z0-9_]+ = \[\] *\{.*getenv` (after stripping CRs)
+for f in $(git ls-files 'src/*.cpp' 'src/*.h' 2>/dev/null); do
+    if tr -d '\r' < "$f" | grep -qE 'static const bool k[A-Za-z0-9_]+ = \[\] *\{.*getenv'; then
+        annot error "$f" 1 "env switch read at static init time (must be read on first use inside a function, #1247)"
+        errors=$((errors + 1))
+    fi
+done
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

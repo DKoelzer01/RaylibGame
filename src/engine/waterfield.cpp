@@ -250,7 +250,7 @@ float ChunkSampler::surface(int si, int ci, int cj, int ck, int kind) {
 }
 
 // RAYLIBGAME_SHORE_SIM=1: published generated water is drawn by the simulation's rules too (before #1091), for A/B.
-static const bool kShoreSim = [] { const char* e = getenv("RAYLIBGAME_SHORE_SIM"); return e && e[0] == '1'; }();
+static bool ShoreSim() { static const bool v = [] { const char* e = getenv("RAYLIBGAME_SHORE_SIM"); return e && e[0] == '1'; }(); return v; }
 
 // #1091: a dig by the sea pulls the shore's bricks into a site; their sea cells (kSource | kStatic, held at the sea's level)
 // were then drawn with the simulation's rules for films and draining sheets - over a beach at sea level, a moving brick's
@@ -263,7 +263,7 @@ static const bool kShoreSim = [] { const char* e = getenv("RAYLIBGAME_SHORE_SIM"
 // shards along the beach; the generated water's own rules (its level, clipped by the ground and the original bed) draw nothing
 // there. Held water never drains, and pond bricks hold none (their water is finite), so an emptied pond stays empty.
 bool ChunkSampler::generatedColumn(int si, int ci, int cj, int ck) const {
-    if (kShoreSim) return false;
+    if (ShoreSim()) return false;
     const int bk = ck >> 4;
     const int64_t key = ((int64_t)si << 56) | ((int64_t)((ci + 8192) & 0x3FFF) << 28) | ((int64_t)((cj + 8192) & 0x3FFF) << 14) | (int64_t)((bk + 8192) & 0x3FFF);
     auto it = genMemo.find(key);

@@ -3058,7 +3058,7 @@ void ChunkWaterPhases(long long out[6]) { for (int i = 0; i < 4; ++i) out[i] = g
 // drawn with a current of 1 m/s or more along their surface.
 static std::atomic<long long> gSimFlowVerts[3];
 // RAYLIBGAME_FLOW_SURFACE=0: the current stays level and simulated water keeps its gradient normal (before #677/#696), for A/B.
-static const bool kFlowSurface = [] { const char* e = getenv("RAYLIBGAME_FLOW_SURFACE"); return !(e && e[0] == '0'); }();
+static bool FlowSurface() { static const bool v = [] { const char* e = getenv("RAYLIBGAME_FLOW_SURFACE"); return !(e && e[0] == '0'); }(); return v; }
 void ChunkWaterFlowStats(long long out[3]) { for (int i = 0; i < 3; ++i) out[i] = gSimFlowVerts[i].load(); }
 // (#1773) Test probe: the water triangles builds put (a corner) inside a box (body-local), for scenarios that check the drawn mesh.
 static struct { std::atomic<bool> on{ false }; uint64_t body = 0; Vector3 lo{}, hi{}; std::mutex mx; std::vector<Vector3> got; } gWaterProbe;
@@ -3079,7 +3079,7 @@ void WaterTriangleProbe_Take(std::vector<Vector3>& out) {
     gWaterProbe.got.clear();
 }
 // RAYLIBGAME_WATER_COARSE=0: sample every water density point (no coarse-first skipping), for A/B.
-static const bool kWaterCoarse = [] { const char* e = getenv("RAYLIBGAME_WATER_COARSE"); return !(e && e[0] == '0'); }();
+static bool WaterCoarse() { static const bool v = [] { const char* e = getenv("RAYLIBGAME_WATER_COARSE"); return !(e && e[0] == '0'); }(); return v; }
 static long long NowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const float* dens, const PlanetField::BlockGrid* grid,
                            const ChunkWaterGen& gen, WaterField::ChunkSampler& sim) {
@@ -3131,7 +3131,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
     // Coarse-first sampling (#381), level-0 chunks only: the coarse lattice lines and, per axis, the blocks a sample lies in
     // (one between two coarse lines, two on a shared line), the corner lines of the first and its fraction between them
     // (0 or 1 on a shared line, where the blocks agree).
-    const bool coarse = kWaterCoarse && S >= 4 && out.key.level == 0;
+    const bool coarse = WaterCoarse() && S >= 4 && out.key.level == 0;
     std::vector<int> cc, A0, A1, Lo, Hi, work;
     std::vector<float> T;
     std::vector<char> mixed, done; // per block: holds a surface (1) or was taken in (2); per sample: exact
@@ -3475,7 +3475,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                         // slope runs down it: tilt the current into the surface plane, towards its downhill as it steepens, and a
                         // sheet sliding down a step or a fall is fast (3 m/s at vertical) even where its column's flow is small.
                         const float upN = Vector3DotProduct(n, radial); // 1: level, 0: a vertical sheet, < 0: an underside
-                        if (kFlowSurface && upN < 0.97f && upN > -0.3f && sim.moving(bp)) {
+                        if (FlowSurface() && upN < 0.97f && upN > -0.3f && sim.moving(bp)) {
                             const Vector3 along = Vector3Subtract(simFlow, Vector3Scale(n, Vector3DotProduct(simFlow, n)));
                             Vector3 downhill = Vector3Subtract(Vector3Scale(n, upN), radial);
                             const float dl = Vector3Length(downhill);
@@ -3499,7 +3499,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                         // gradient tilts from cell to cell over a resting or gently running surface (its levels step), and
                         // at grazing angles that tilt cost most of the Fresnel sky reflection - disturbed water turned clear
                         // and dull along a hard line where it met the generated water. Steps and falls keep their own normal.
-                        if (kFlowSurface && upN > 0.5f) {
+                        if (FlowSurface() && upN > 0.5f) {
                             const float t = std::clamp((upN - 0.5f) / 0.4f, 0.0f, 1.0f), w = t * t * (3.0f - 2.0f * t);
                             n = Vector3Normalize(Vector3Lerp(n, radial, w));
                         }
