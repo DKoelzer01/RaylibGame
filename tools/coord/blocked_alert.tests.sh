@@ -13,7 +13,7 @@ agent() { printf '{"kind":"background","name":"%s","sessionId":"%s","status":"%s
 echo "[$(agent Prompty sp busy),$(agent Asky sq idle),$(agent Busy sb busy),$(agent Fine sf idle)]" > "$tmp/agents.json"
 P="$tmp/home/.claude/projects/p"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$P/sp.jsonl"
-echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which should I take first?"}]}}' > "$P/sq.jsonl"
+{ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which should I take first?"}]}}'; echo '{"type":"attachment"}'; echo '{"type":"file-history-snapshot"}'; echo '{"type":"mode"}'; } > "$P/sq.jsonl" # records after the last message
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?"}]}}' > "$P/sb.jsonl"
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"All done."}]}}' > "$P/sf.jsonl"
 run() { HOME="$tmp/home" PATH="$tmp/bin:$PATH" BLOCKED_MINUTES=$1 BLOCKED_STATE="$tmp/st/state" bash "$root/tools/coord/blocked_alert.sh" --dry; }
