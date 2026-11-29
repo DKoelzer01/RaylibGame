@@ -10571,7 +10571,9 @@ int main(int argc, char** argv)
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
         // Close to terrain or a build it drops to 0.2 m (looking at a wall, far precision matters less).
         {
-            float nearPlane = 0.5f;
+            // (#2372) On a ladder the eye is ~0.45 m from its face: at 0.5 m the ladder vanished while climbing one with nothing
+            // solid within 2 m (the plot test below sees cubes, not ladders).
+            float nearPlane = player.onLadder ? 0.2f : 0.5f;
             if (Planetoid* nb = world.objects.empty() ? nullptr : NearestPlanetoid(world, world.camera.position)) { // (player.nearest can be stale right after a load)
                 float dist; Vector3 n;
                 if (TerrainSurfaceDistance(*nb, world.camera.position, dist, n) && dist < 2.0f) nearPlane = 0.2f;
