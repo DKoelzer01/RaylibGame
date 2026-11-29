@@ -902,6 +902,33 @@ TEST(ItemDBExtra, MagicItemsAddWithoutReplacing) {
     EXPECT_FALSE(db.loadExtra("resources/data/no_such_file.txt"));
 }
 
+TEST(ItemDBData, EveryRecipeItemResolves) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    std::ifstream of("resources/data/recipes.txt");
+    ASSERT_TRUE(of.is_open());
+    std::string line;
+    while (std::getline(of, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#' || line.find('=') == std::string::npos) continue;
+        std::istringstream out(line);
+        std::string outStr;
+        out >> outStr;
+        std::string id;
+        out >> id;
+        std::vector<std::string> pieces = Split(line.substr(outStr.size()), '=');
+        std::istringstream in(pieces[1]);
+        std::string piece;
+        while (std::getline(in, piece, ',')) {
+            piece = Trim(piece);
+            std::istringstream is(piece);
+            is >> id;
+            EXPECT_NE(db.find(id), nullptr) << "(#2386) unknown item '" << id << "' in recipe line: " << line;
+        }
+        EXPECT_NE(db.find(id), nullptr) << "(#2386) unknown item '" << id << "' in recipe line: " << line;
+    }
+}
+
 // (#1446) Items with their own data: one per cell, never merged, never taken to pay for anything.
 TEST_F(InventoryTest, ItemsWithDataStaySeparateAndAreNeverSpent) {
     Inventory inv;
