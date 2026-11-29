@@ -27,6 +27,7 @@ class Planetoid;
 
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled);
 void Animals_Draw3D(Scene& world);
+void Animals_SubmitArt(Scene& world); // (#2452) species drawn by a .glb (models.txt "creature:<id>"): from Scene::onSubmitModels
 int Animals_DrawnCount(); // tests (#2140): creatures past the distance and view culls in the last Animals_Draw3D
 void Animals_DrawHUD();
 struct PlayerInput;

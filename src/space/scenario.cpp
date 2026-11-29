@@ -15,6 +15,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "profiler.h"
+#include "mainbudget.h"
 #include "gputimer.h"
 #include "envflag.h"
 #include "headless.h"
@@ -168,6 +169,7 @@ struct Run {
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
+    std::string budgets; // (#2437) the main-thread budget scopes (MainBudget_SummaryJson), taken when it finished
     std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
     int width = 0, height = 0;
 } R;
@@ -239,6 +241,8 @@ std::string ResultsJson() {
          "\", \"reason\": \"" + JsonEsc(R.keepReason) + "\"}";
     const std::string prof = R.finished ? R.profile : Profiler_SummaryJson(); // (#871) the run summary; "" when off
     if (!prof.empty()) j += ",\n  \"profile\": " + prof;
+    // (#2437) Each budget scope: runs, overruns and the worst one in play. The scenario gate (Tools and CI) reads these.
+    j += ",\n  \"budgets\": " + (R.finished ? R.budgets : MainBudget_SummaryJson());
     j += "\n}\n";
     return j;
 }
@@ -274,6 +278,10 @@ void Finish(const std::string& verdict, const std::string& reason) {
            R.checks.size(), failed, SimTime() - R.simStart, Wall() - R.wallStart);
     // (#871) The profile covers the scenario, not the bench frames after it.
     R.profile = Profiler_SummaryJson();
+    R.budgets = MainBudget_SummaryJson();
+    for (const MainBudgetStat& b : MainBudget_Stats()) // (#2437) only the scopes that overran
+        if (b.overruns > 0)
+            printf("scenario: budget %s: %ld of %ld runs over %.1f ms, worst %.1f ms\n", b.name, b.overruns, b.runs, b.budgetMs, b.worstMs);
     Profiler_PrintSummary();
     Profiler_Enable(false);
     WriteResults();
@@ -552,6 +560,7 @@ bool Scenario_Frame(Scene& world) {
         printf("[Load] (timings not valid: -O1 build)\n");
 #endif
         ClipTelemetry_Reset(); // (#1442) the scenario's own frames, not the loading screen's
+        MainBudget_Reset();    // (#2437) and its own budget overruns
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
     }
