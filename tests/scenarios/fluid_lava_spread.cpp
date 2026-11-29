@@ -40,7 +40,9 @@ void Build(ScenarioDef& s, const char* kindName) {
         c.note(TextFormat("%s: %.3f of %.3f m^3 within 1.5 m (share %.2f; %s)", kindName, near, all, share, Fluid::GpuMode() ? "GPU" : "CPU"));
         c.metric("share within 1.5 m after 6 s", share, "", false);
         c.near("no fluid lost or made (m^3)", all, 0.3, 0.02);
-        if (std::string(kindName) == "lava") c.gt("lava stays in a heap: share within 1.5 m", share, 0.5);
+        // Seed 42 on the sandbox: lava 0.96, water 0.69 (GPU and CPU alike): the limits sit between them.
+        if (std::string(kindName) == "lava") c.gt("lava stays in a heap: share within 1.5 m", share, 0.85);
+        else c.lt("water spreads out: share within 1.5 m (the reference)", share, 0.8);
         return true;
     });
 }
