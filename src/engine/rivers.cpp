@@ -898,9 +898,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // #631: a stream dropping into a bigger river's valley. elevation() cuts each river's valley (#1988, valleyCut) down to
     // just over ITS water along its meandering line, which lowers the slope a tributary comes down by tens of metres; the
     // lips above were placed on the ground before that cut, so the tributary ran flat over the cut-away slope and fell in
-    // mid-air in front of the hill (seed 2554: 840 m water over 818 m ground for 35 m). Each link dropping more than
-    // kFallMin takes its lip where the ground with the other rivers' valleys cut first falls under its level, when that cut
-    // (not the ground itself) puts it there and it comes before any lip it has. RAYLIBGAME_RIVER_FALL_CUT=0: off (A/B).
+    // mid-air in front of the hill (seed 2554: 840 m water over 818 m ground for 35 m). Each fall's lip moves up to where
+    // the ground with the other rivers' valleys cut first falls under its level. Links without a fall stay rapids (making
+    // falls of them held their water level over the slope above the new lip: more water over the ground, not less).
+    // RAYLIBGAME_RIVER_FALL_CUT=0: off (A/B).
     if (params.fineHeight && ero.bFace >= 0 && !(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0')) {
         constexpr float kValleyReach = 175.0f; // m: as elevation() gathers the valleys (valleyCut stays under 170 m)
         constexpr float kUnder = 1.0f;         // m under the level: the carved bed is ~1 m down, not a drop
@@ -911,7 +912,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             pool.emplace_back([&, t] {
                 for (int i = t; i < (int)pieces.size(); i += T) {
                     const Piece& pc = pieces[i];
-                    if (pc.inLake || pc.la - pc.lb <= kFallMin) continue;
+                    if (pc.inLake || pc.fallT < 0.0f) continue;
                     // Its own river further down (the links it is the main stream of, ~400 m): their valleys follow its own
                     // fall (counting them turned every steep link into a step, 111k new falls on seed 2554). Piece k = node k.
                     int stem[8], nStem = 0;
@@ -921,11 +922,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
                         stem[nStem++] = p;
                         x = p;
                     }
-                    // The ground at u along the link before (base) and after the other rivers' valleys are cut.
-                    auto sample = [&](float u, float& base) {
+                    // The ground at u along the link with the other rivers' valleys cut.
+                    auto sample = [&](float u) {
                         const Vector3 d = Vector3Normalize(Vector3Lerp(pc.a, pc.b, u));
                         const Vector3 p = Vector3Scale(d, R);
-                        base = params.fineHeight(d);
+                        const float base = params.fineHeight(d);
                         float cut = 0.0f;
                         for (int j : index[cellOf(d)]) {
                             if (j == i || std::find(stem, stem + nStem, j) != stem + nStem) continue;
@@ -938,24 +939,20 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
                         }
                         return base - cut;
                     };
-                    const float end = pc.fallT >= 0.0f ? pc.fallT : 1.0f;
                     constexpr int kSteps = 16;
-                    float lo = 0.0f, hi = -1.0f, base;
-                    for (int s = 1; s <= kSteps && s <= (int)ceilf(end * kSteps); ++s) {
-                        const float u = std::min(end, (float)s / kSteps);
-                        if (sample(u, base) < pc.la - kUnder) {
-                            if (base >= pc.la - kUnder) { hi = u; lo = (float)(s - 1) / kSteps; }
-                            break; // the ground itself fell first: the lip the network placed stands
-                        }
+                    float lo = 0.0f, hi = -1.0f;
+                    for (int s = 1; s <= kSteps && (float)(s - 1) / kSteps < pc.fallT; ++s) {
+                        const float u = std::min(pc.fallT, (float)s / kSteps);
+                        if (sample(u) < pc.la - kUnder) { hi = u; lo = (float)(s - 1) / kSteps; break; }
                     }
-                    if (hi < 0.0f || (pc.fallT >= 0.0f && hi >= pc.fallT)) continue;
-                    for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (sample(m, base) < pc.la - kUnder ? hi : lo) = m; }
-                    newT[i] = hi;
+                    if (hi < 0.0f) continue;
+                    for (int it = 0; it < 6; ++it) { const float m = 0.5f * (lo + hi); (sample(m) < pc.la - kUnder ? hi : lo) = m; }
+                    if (hi < pc.fallT) newT[i] = hi;
                 }
             });
         for (auto& th : pool) th.join();
         for (size_t i = 0; i < pieces.size(); ++i)
-            if (newT[i] >= 0.0f) { (pieces[i].fallT >= 0.0f ? st.valleyLipsMoved : st.valleyFallsMade)++; pieces[i].fallT = newT[i]; }
+            if (newT[i] >= 0.0f) { ++st.valleyLipsMoved; pieces[i].fallT = newT[i]; }
     }
     // The longest river (source to sea), for stats and tests.
     std::vector<float> len(M, 0.0f);
