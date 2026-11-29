@@ -11,10 +11,28 @@
 44 | ladder          | #1271 | the ladder rework (assembler mode, recipe pick in MachineView)
 45 | ladder          | #1446 | item instance data in inventory deltas, drops, graves
 46 | ladder          | #1446 | item instance data in chest and machine slots
+47 | ladder          | #1446 | item instance data in machine output slots (anvil quality, T2)
+48 | ladder          | #1219 | SetGem: a gem from the inventory set in a weapon's socket
+49 | ladder          | #1509 | AnimalHit flags: a client's heavy and from-behind hits
+50 | ladder          | #1614 | the lathe and wiremill part types in NetPart
+51 | ladder          | #1429 | the multiblock part types (controller, casing, hatch) in NetPart
+52 | ladder          | #1429 | multiblock forming: NetPartOp Form and the formed flag
 53 | staging         | #1922 | a creative flyer's pose (body, feet, velocity) in each input step
+54 | ladder          | #1734 | the trip hammer and mixer part types in NetPart
+55 | ladder          | #1734 | the rotary sieve part type in NetPart
+56 | ladder          | #1734 | the rotary pump part type in NetPart
 57 | staging         | #1886 | TeamStore: the team's progression store (research, map, blueprints) to its members
+59 | ladder          | #1735 | belt sync: BeltSnapshot, BeltSteps, BeltResync (belts replayed on clients; 57, 58 are #1886's)
+62 | ladder          | #2071 | a drill's statuses in MachineView (no deposit, depleted, too close)
+63 | ladder          | #2071 | the borehole rig part types in NetPart; a drill's deposit units left in MachineView
+61 | ladder          | #2097 | staging and ladder merged (57 staging, 58 and 60 open PRs #2047/#2101, 59 ladder #1735)
 60 | staging         | #2072 | the ruin cache part type in NetPart; MachineAction 13 opens a cache
 65 | staging         | #1886 | MapPin and ResearchQueue: a client's map pins and research queue changes, for its team (58 before staging passed it; 61-64 are open PRs')
+67 | ladder          | #2103 | staging and ladder merged again (66 staging #2169 via #2160, 65 staging #1886, 63 ladder #2071, 60 staging #2072)
+68 | ladder          | #2054 | belt runs laid and taken up from a client: NetPartOp BeltAdd, BeltRemove (66 is staging #2169, 67 the #2103 sync)
+69 | ladder          | #2103 | ladder with #2054 merged into the sync (68 ladder #2054, 67 the sync before it, 66 staging #2169)
+71 | ladder          | #2326 | MachineAction 15 an assembler's mode, 16 a recipe pick (11, 12 were the dungeon's vault and lever codes)
+72 | staging+ladder | #2381 | the ladder merged into staging: ladder 71 plus staging's erosion bake download (BakeWant 54, BakeData 55; 70)
 70 | staging         | #998  | the erosion bake's hash and size in Welcome; BakeWant and BakeData ship the server's bake to a joining client (66 is #2169's; 67-69 the ladder's)
 
 # kSaveVersion reservations (#1881), the same way: reserve the next save version here, in your PR, BEFORE bumping

@@ -1,4 +1,5 @@
 #include "world.h"
+#include "profiler.h"
 #include "frames.h"
 #include "netid.h"
 #include "gamerng.h"
@@ -418,7 +419,7 @@ VoxelMaterial Planetoid::materialAt(Vector3 local, Vector3 normal) const {
 }
 
 float Planetoid::densityAt(Vector3 local) const {
-    ++densityCalls; // (#768)
+    densityCalls.fetch_add(1, std::memory_order_relaxed); // (#768)
     return field->density(local, edits.get());
 }
 
@@ -750,13 +751,13 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
             const auto t0 = std::chrono::steady_clock::now();
             GpuBlockJob job;
             job.block = ChunkBlockOf(key);
-            // (#1058) Counted for cost checks: blocks on the GPU, and those the cave-segment limit (32) sends to the CPU path.
+            // (#1058) Counted for cost checks: blocks on the GPU, and those the cave-segment limit (kGpuCaveSegsMax) sends to the CPU path.
             static std::atomic<int> gCaveGpuBlocks{ 0 }, gCaveCpuBlocks{ 0 };
-            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the 32-segment limit (CPU path)\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load()); }), true);
+            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the %d-segment limit (CPU path)\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load(), PlanetField::kGpuCaveSegsMax); }), true);
             (void)caveCountReport;
             const bool prepOk = pf->prepareBlock(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid) &&
                                 pf->blockIslands(job.block.origin, job.block.stride, job.block.E, job.islands, 64);
-            const bool caveOk = prepOk && pf->blockCaveSegs(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.caveSegs, 32);
+            const bool caveOk = prepOk && pf->blockCaveSegs(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.caveSegs, PlanetField::kGpuCaveSegsMax);
             if (caveOk) ++gCaveGpuBlocks; else if (prepOk) ++gCaveCpuBlocks;
             if (caveOk) { // (#615) else the CPU path
                 const float prepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -814,7 +815,22 @@ static bool BehindHorizon(Vector3 cam, Vector3 lo, Vector3 hi, float ro) {
 // Octree descent from the 8 root nodes: split while the camera is closer than lodFactor * node size.
 // The camera as the LOD sees it (body-local). With a zoomed view (telescope), nodes inside the view
 // cone are refined as if they were `zoom` times closer.
+// (#1603 step 3) The nodes a selection split, per body: the next selection keeps them split until kMergeSlack farther than
+// the split distance (hysteresis), so a node at the threshold doesn't flip between levels as the camera hovers there.
+struct NodeKeyHashH {
+    size_t operator()(const NodeKey& k) const {
+        uint64_t h = (uint64_t)(uint32_t)k.x * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uint32_t)k.y * 0xC2B2AE3D27D4EB4Full ^
+                     (uint64_t)(uint32_t)k.z * 0x165667B19E3779F9ull ^ (uint64_t)(uint32_t)k.level * 0x27D4EB2F165667C5ull;
+        h ^= h >> 31; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 29;
+        return (size_t)h;
+    }
+};
+using SplitSet = std::unordered_set<NodeKey, NodeKeyHashH>;
+constexpr float kMergeSlack = 1.2f; // GUESS: merge back only 20% past the split distance
+
 struct LodView {
+    const SplitSet* prevSplit = nullptr; // (#1603) last selection's split nodes (hysteresis)
+    SplitSet* split = nullptr;           //   this selection's
     Vector3 cam;
     Vector3 dir = { 0, 0, 1 };  // view direction (body-local)
     float zoom = 1.0f;
@@ -856,7 +872,10 @@ static void CollectDesired(const Planetoid& p, const NodeKey& key, const LodView
         const float farBox = Vector3Length({ std::max(fabsf(lo.x), fabsf(hi.x)), std::max(fabsf(lo.y), fabsf(hi.y)), std::max(fabsf(lo.z), fabsf(hi.z)) });
         lodDist = std::max(lodDist, Vector3Length(v.cam) - std::min(p.field->maxRadius() + 24.0f, farBox));
     }
-    if (key.level > 0 && lodDist < lodSettings.lodFactor * key.size()) {
+    // (#1603) Hysteresis: split last time -> stays split until kMergeSlack x farther.
+    const float slack = v.prevSplit && v.prevSplit->count(key) ? kMergeSlack : 1.0f;
+    if (key.level > 0 && lodDist < lodSettings.lodFactor * key.size() * slack) {
+        if (v.split) v.split->insert(key);
         for (int i = 0; i < 8; ++i)
             CollectDesired(p, { key.level - 1, key.x * 2 + (i & 1), key.y * 2 + ((i >> 1) & 1), key.z * 2 + ((i >> 2) & 1) }, v, out);
         return;
@@ -896,6 +915,7 @@ struct RingParams {
     int rootLevel = 0;
     Vector3 c{}, cHigh{}, up{};  // centre, the region's highest point (horizon test), the local vertical
     float r = 0;
+    size_t cap = SIZE_MAX;       // (#1603) the most nodes it keeps (the nearest and coarsest first)
 };
 static constexpr float kRingBelow = 8.0f, kRingAbove = 8.0f, kRingBand = 12.0f;
 static constexpr float kRingMaxSpeed = 15.0f; // m/s: faster than running, the ring pauses
@@ -1003,6 +1023,14 @@ struct PreloadRing {
     Vector3 lastCam = { 1e30f, 1e30f, 1e30f }; double lastTime = 0.0; float speed = 0.0f; // camera speed against the body, smoothed
 };
 static std::unordered_map<uint64_t, PreloadRing> gPreload;
+// (#1603, user: "we should never have that many chunks loaded at once") Residency budgets shared by every body, scaled by the
+// terrain detail as (detail / Medium's 2.5)^2: a finer setting picks ~that many more nodes. The preload ring held ~40 k
+// nodes at Medium, 43 k at High (and ~300 k around a huge ring rock, #1560), uncapped and never evicted; the chunk cache's
+// 8 M vertices / 40 k nodes were per body. GUESS values, measured in the PR.
+constexpr size_t kRingCapMedium = 16000;
+static float DetailScale() { const float k = lodSettings.detailFactor / 2.5f; return k * k; }
+static size_t Residency_RingCap() { return (size_t)(kRingCapMedium * DetailScale()); }
+static std::unordered_map<uint64_t, std::pair<long long, size_t>> gCacheUse; // per body: cached vertices, nodes (its last sweep)
 static std::unordered_map<uint64_t, int> gCachedCount; // per body, from its last LOD update (#295)
 static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: desired nodes neither ready nor covered by a kept node (gaps)
 
@@ -1011,7 +1039,7 @@ static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: des
 static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
-    LodView view{ camLocal };
+    LodView view; view.cam = camLocal;
     if (lodSettings.zoom > 1.0f) {
         view.dir = p.dirToLocal(lodSettings.zoomDir);
         // (#1579, telescope 64x at ~10 FPS) The LOD refines what's in view as if at most 16x closer (GUESS): 64x asked for far
@@ -1064,7 +1092,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     keepSet.reset(64);
     if (view.zoom > 1.0f && !gStreamOld) {
         std::vector<NodeKey> unzoomed;
-        LodView plain{ camLocal };
+        LodView plain; plain.cam = camLocal;
         ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, plain, unzoomed); });
         for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keepSet.insert(k); it->second->lastWanted = now; }
     }
@@ -1221,7 +1249,12 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     const ArenaStats as = TerrainArena_Stats();
     long long arenaUsed = as.vertices;
     const long long arenaLimit = (long long)as.vertexCapacity * 85 / 100;
-    auto over = [&] { return cachedVerts > lodSettings.cacheVertices || cachedCount > (size_t)lodSettings.cacheNodes || (as.vertexCapacity > 0 && arenaUsed > arenaLimit); };
+    // (#1603) One cache budget for all bodies (the others' cached nodes as of their last sweep count against it too).
+    long long othersVerts = 0; size_t othersCount = 0;
+    for (const auto& [id, use] : gCacheUse) if (id != p.id) { othersVerts += use.first; othersCount += use.second; }
+    const long long budgetVerts = (long long)(lodSettings.cacheVertices * DetailScale());
+    const size_t budgetNodes = (size_t)(lodSettings.cacheNodes * DetailScale());
+    auto over = [&] { return cachedVerts + othersVerts > budgetVerts || cachedCount + othersCount > budgetNodes || (as.vertexCapacity > 0 && arenaUsed > arenaLimit); };
     if (!cached.empty() && over()) {
         std::sort(cached.begin(), cached.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         size_t i = 0;
@@ -1239,6 +1272,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         cached.erase(cached.begin(), cached.begin() + (std::ptrdiff_t)i);
     }
     gCachedCount[p.id] = (int)cached.size();
+    gCacheUse[p.id] = { cachedVerts, cached.size() }; // (#1603) its share of the shared budget
     return (int)toRequest.size();
 }
 
@@ -1282,6 +1316,7 @@ static void UpdatePreload(Planetoid& p, Vector3 cameraRender, int& spare) {
         rp.flat = p.flat; rp.minHeight = p.minHeight; rp.maxHeight = p.maxHeight;
         rp.occluder = p.field->occluderRadius() * p.scale;
         rp.lodFactor = lodSettings.detailFactor; // the walking detail: the ring is paused when moving fast anyway (#297)
+        rp.cap = Residency_RingCap();
         rp.rootLevel = p.rootLevel;
         rp.c = c; rp.r = r;
         const float lc = Vector3Length(c);
@@ -1304,6 +1339,8 @@ static void UpdatePreload(Planetoid& p, Vector3 cameraRender, int& spare) {
                 order.push_back({ DistanceToBox(rp.c, lo, Vector3AddValue(lo, k.size())) / (1.0f + k.level), k });
             }
             std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            if (order.size() > rp.cap) order.resize(rp.cap); // (#1603) capped: the far, fine nodes go first (the order is distance / (1 + level))
+            job->keys.resize(order.size());
             for (size_t i = 0; i < order.size(); ++i) job->keys[i] = order[i].second;
             job->done.store(true);
         }, true);
@@ -1327,9 +1364,22 @@ static void UpdatePreload(Planetoid& p, Vector3 cameraRender, int& spare) {
         const ArenaStats as = TerrainArena_Stats();
         // The estimate is generous (26 M of 44.6 M used on seed 42): regrow only when it passes the capacity by more than
         // 10%, with 10% headroom. A re-centred ring 2 nodes larger than the spawn ring regrew it whole: a 57 ms frame (#364).
-        long long need = (long long)ring.keys.size() * 800 + lodSettings.cacheVertices + (4 << 20);
+        // (#1603) In use now plus the ring at the vertices a node really averages (many ring nodes are all air or rock: 0), with a
+        // quarter to spare. It was the ring x 800 + the whole cache budget (8 M) + 4 M on top: the arena reserved ~2x what it used.
+        const WorldStats& wsr = GetWorldStats();
+        const double perNode = wsr.nodes > 1000 && as.vertices > 0 ? (double)as.vertices / wsr.nodes : 800.0;
+        long long need = (long long)as.vertices + (long long)(ring.keys.size() * perNode * 1.25);
         if (need > as.vertexCapacity + as.vertexCapacity / 10) { // (Reserve creates the arena if it is not up yet)
             need += need / 10;
+            // (#1560) A ring near a ring asteroid asked for 146.7 M vertices (880 M indices, ~4.9 GB) with 11 M in use, and the
+            // allocation aborted the game. Say which ring, and grow at most by half at a time: this is a head start, not a
+            // need (an upload that doesn't fit still grows the arena itself).
+            const long long cap = std::max<long long>((long long)as.vertexCapacity * 3 / 2, 8 << 20);
+            if (need > cap) {
+                LOG_WARN("Arena", "preload ring of %s: %zu nodes (scale %.3g, radius %.0f local) would reserve %.1f M vertices with %.1f M in use: capped at %.1f M\n",
+                         p.name.c_str(), ring.keys.size(), p.scale, r, need / 1e6, as.vertices / 1e6, cap / 1e6);
+                need = cap;
+            }
             const double ipv = std::max(6.0, as.vertices > 0 ? (double)as.indices / as.vertices : 6.0);
             TerrainArena_Reserve((int)std::min<long long>(need, INT_MAX / 2), (int)std::min<long long>((long long)(need * ipv), INT_MAX / 2));
         }
@@ -1749,6 +1799,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             if (auto* p = dynamic_cast<Planetoid*>(obj.get())) { UpdatePreload(*p, world.camera.position, spare); alive.insert(p->id); }
         for (auto it = gPreload.begin(); it != gPreload.end();) it = alive.count(it->first) ? std::next(it) : gPreload.erase(it);
         for (auto it = gCachedCount.begin(); it != gCachedCount.end();) it = alive.count(it->first) ? std::next(it) : gCachedCount.erase(it);
+        for (auto it = gCacheUse.begin(); it != gCacheUse.end();) it = alive.count(it->first) ? std::next(it) : gCacheUse.erase(it); // (#1603)
         stats.preloadNodes = stats.preloadReady = stats.cachedNodes = 0;
         bool complete = true;
         for (auto& [id, ring] : gPreload) { stats.preloadNodes += (int)ring.keys.size(); stats.preloadReady += ring.ready; complete &= ring.complete; }
@@ -1766,11 +1817,12 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             const ArenaStats as = TerrainArena_Stats();
             if (as.vertices > 0) {
                 const double ipv = (double)as.indices / as.vertices;
-                const long long v = (long long)as.vertices + lodSettings.cacheVertices + (4 << 20);
+                const long long v = (long long)as.vertices + as.vertices / 4 + (2 << 20); // (#1603) use + a quarter (was + the whole 8 M cache budget + 4 M)
                 TerrainArena_Reserve((int)std::min<long long>(v, INT_MAX / 2), (int)std::min<long long>((long long)(v * ipv), INT_MAX / 2));
             }
         }
     }
+    TerrainArena_MaybeShrink(); // (#1603) give arena memory back once it has stayed mostly empty
     GpuTimer_CpuMark("w-preload");
     for (auto& obj : world.objects)
         if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->trees) {
@@ -1921,15 +1973,49 @@ bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit) {
 
 void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit) { ApplyTerrainEdits(p, &edit, 1); }
 
+// After a new snapshot is in: everything that shows the strokes rebuilds (nodes, trees, flowing water).
+static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count);
+
 void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
     if (count == 0) return;
     // Fold the strokes into the delta lattice: a new snapshot sharing every untouched chunk (the
     // old one may still be in use by worker builds).
-    TerrainDeltasBuilder b(*p.edits);
-    std::unordered_set<TerrainDeltas::Key> touchedChunks;
-    for (size_t i = 0; i < count; ++i) b.apply(edits[i], *p.field, &touchedChunks);
-    p.edits = b.finish();
-    for (TerrainDeltas::Key k : touchedChunks) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
+    {
+        PROFILE_SCOPE("edits: fold"); // (#1791) the parts of a big edit, by name in a profile
+        TerrainDeltasBuilder b(*p.edits);
+        std::unordered_set<TerrainDeltas::Key> touchedChunks;
+        for (size_t i = 0; i < count; ++i) b.apply(edits[i], *p.field, &touchedChunks);
+        p.edits = b.finish();
+        for (TerrainDeltas::Key k : touchedChunks) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
+    }
+    AfterTerrainEdits(p, edits, count);
+}
+
+std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits) {
+    auto fold = std::make_shared<TerrainFold>();
+    fold->edits = std::move(edits);
+    fold->base = p.edits;
+    // The worker holds the field and the base snapshot (both immutable), so the body may go (a world change) meanwhile.
+    std::shared_ptr<const DensityField> field = p.field;
+    WorldJobs().submit(-2.0f, [fold, field] { // ahead of chunk builds: a site's parts wait on it
+        TerrainDeltasBuilder b(*fold->base);
+        for (const TerrainEdit& e : fold->edits) b.apply(e, *field, &fold->touched);
+        fold->result = b.finish();
+        fold->done.store(true, std::memory_order_release);
+    }, false, JobTag::TerrainFold);
+    return fold;
+}
+
+bool PublishTerrainFold(Planetoid& p, TerrainFold& fold) {
+    if (!fold.done.load(std::memory_order_acquire) || p.edits != fold.base) return false;
+    PROFILE_SCOPE("edits: publish");
+    p.edits = fold.result;
+    for (TerrainDeltas::Key k : fold.touched) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
+    if (!fold.edits.empty()) AfterTerrainEdits(p, fold.edits.data(), fold.edits.size());
+    return true;
+}
+
+static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
     p.lodDirty = true;
 
     // Rebuild every existing node (any level) whose samples or normals the strokes reach. Nodes
@@ -1947,10 +2033,15 @@ void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
         if (count == 1 && DistanceToBox(edits[0].center, nlo, nhi) > margin) continue;
         touched.push_back(k);
     }
+    { PROFILE_SCOPE("edits: remesh");
     for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f); // ahead of background work
-    if (p.trees)
-        for (size_t i = 0; i < count; i += std::max<size_t>(1, count / 64)) p.trees->onEdit(edits[i].center, edits[i].radius, p.edits);
+    }
+    if (p.trees) { PROFILE_SCOPE("edits: trees"); // (#1791) one pass, each tile once: per stroke it was 24 ms for a site
+        std::vector<Vector4> spheres(count);
+        for (size_t i = 0; i < count; ++i) spheres[i] = { edits[i].center.x, edits[i].center.y, edits[i].center.z, edits[i].radius };
+        p.trees->onEdits(spheres, p.edits); }
     // Flowing water: wake it, or start it where the edit opens space next to water.
+    PROFILE_SCOPE("edits: fluid");
     for (size_t i = 0; i < count; i += std::max<size_t>(1, count / 64))
         Fluid::OnTerrainEdit(p, edits[i].center, edits[i].radius, !edits[i].carve && edits[i].strength > 0.0f); // adding ground: may dam a river (#361)
 }
@@ -2586,6 +2677,7 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
         }
         if (at != size) return false;
     }
+    PROFILE_SCOPE("edits: fold"); // (#1791) the parts of a big edit, by name in a profile
     TerrainDeltasBuilder b(*p.edits);
     for (auto it = b.state().chunks.begin(); it != b.state().chunks.end();)
         it = TerrainDeltas::RegionOf(it->first) == region ? b.state().chunks.erase(it) : std::next(it);

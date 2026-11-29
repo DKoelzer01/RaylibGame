@@ -29,6 +29,24 @@
 #include <vector>
 #include <raylib.h>
 
+#if defined(RAYLIBGAME_NO_RECORDER) && RAYLIBGAME_NO_RECORDER
+// (#1626) -DRAYLIBGAME_RECORDER=OFF: the recorder compiled out (no buffers, no F10 or F2, no indicator); every call a no-op.
+inline bool Recorder_ParseArg(int, char**, int&) { return false; }
+inline void Recorder_Start() {}
+inline void Recorder_Update(bool) {}
+inline bool Recorder_WantsFrame(bool) { return false; }
+inline void Recorder_Capture() {}
+inline bool Recorder_Finished() { return false; }
+inline void Recorder_Shutdown() {}
+inline bool Recorder_Active() { return false; }
+inline void Recorder_Cue() {}
+inline void Recorder_Screenshot() {}
+inline void Recorder_SetShotExtra(std::function<std::string(const Image&)>) {}
+inline std::string Recorder_LastDir() { return std::string(); }
+inline void Recorder_FrameDone() {}
+inline void Recorder_DrawIndicator() {}
+#else
+
 bool Recorder_ParseArg(int argc, char** argv, int& i); // consumes one of the flags above (true when it did)
 void Recorder_Start();                    // after the window opens: seeds, fixed dt
 void Recorder_Update(bool worldReady);    // once a frame before drawing: start delay, F10
@@ -50,4 +68,5 @@ void Recorder_DrawIndicator();          // (#1119) F10: REC, a red dot and the t
 // deweyserver share, falling back to saves/captures.
 std::string Recorder_PickCaptureRoot(const std::vector<std::string>& candidates, const std::string& fallback);
 
+#endif
 #endif

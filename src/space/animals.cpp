@@ -9,9 +9,13 @@
 #include "combat.h"
 #include "melee.h"
 #include "creatures.h" // (#1223)
+#include "subtitles.h" // (#1635) the telegraph captions
+#include "profiler.h" // (#1649) zones in the update
+#include "jobsystem.h" // (#1650 slice 3) the probes on the pool
 #include "footsteps.h" // (#1240) step noise for creature hearing
 #include "avatar.h" // (#1225) humanoid creatures
 #include "locallights.h"
+#include "lightlevel.h"
 #include "toolwear.h" // (#1226) an ooze corrodes tools
 #include "claims.h"
 #include "headless.h"
@@ -29,6 +33,7 @@
 #include "survival.h"
 #include "terraintool.h"
 #include "tools.h"
+#include "underground.h" // (#1740) cave spawns by region
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -36,6 +41,11 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <sstream>
 #include <cmath>
@@ -125,6 +135,10 @@ void LoadSpecies() {
         species.push_back(s);
     }
     fclose(f);
+    // (#1635) A creature's telegraph sound is captioned with its own wind-up ("Lost miner raises its pick").
+    for (const Species& s : species)
+        if (const CreatureSpec* cs = Creature_Spec(s.id); cs && !cs->sayWindup.empty())
+            Subtitles_SetCaption(cs->sounds[(int)CreatureEvent::Telegraph], s.name + " " + cs->sayWindup, true);
 }
 int SpeciesIndex(const std::string& id) { LoadSpecies(); for (size_t i = 0; i < species.size(); ++i) if (species[i].id == id) return (int)i; return -1; }
 
@@ -157,6 +171,9 @@ struct Animal {
     uint32_t rng = 1;
     double angryUntil = -1.0, lastBite = -1.0; // hostile: charging until (world time); the last bite
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
+    float windUpHeading = 0.0f;  // (#1227) its heading when the wind-up began: held until the strike
+    Vector3 home{};              // (#1227) a cave creature's spawn floor (body-local): where it goes back to
+    bool hasHome = false;
     StatusState status;          // (#1215) burn, chill, bleed, poison
     PoiseState poise;            // (#1217) worn down by hits; broken, it staggers (set up on its first hit)
     BrainState brain;            // (#1223) a creature's mind (creatures.txt rows only)
@@ -165,9 +182,13 @@ struct Animal {
     Vector3 hurtFrom{};
     double heardPlayerAt = -1e9; // (#1224) sim time it last heard a player (a blind hunter tracks by this)
     bool clinging = false;       // (#1224) on a cave ceiling (pos), waiting over clingFloor
+    bool dropOnSteps = false;    // (#1224) this drop was set off by prey walking under it (not hunting)
     float dropIn = -1.0f, clingWait = 0.0f; // the drop's telegraph left (s, -1 none); s it has heard prey not under it
     Vector3 clingFloor{};
     uint64_t group = 0;          // (#1225) its group (the first member's net id; 0: alone)
+    double lastDecideAt = -1.0;  // (#1650) simClock of its last brain decision (AI tiers); -1: none yet
+    double roofCheckAt = 0.0;    // (#1650) a ceiling clinger's next look for a ceiling (simClock)
+    BrainOut lastBo;             // (#1650) that decision, reused until the next
     bool thrower = false;        // (#1225) the group's thrower: keeps its distance and throws
     double throwWindAt = -1.0, lastThrow = -1e9; // (#1225) a throw winding up since (simClock), the last throw
     std::vector<InvSlot> carried; // (#1225) what a thief took (dropped when it falls)
@@ -195,6 +216,44 @@ struct Animal {
 };
 constexpr double kTrailSeconds = 0.3;
 std::vector<Animal> animals;
+
+// (#1650 slice 2) AI tiers: how often a creature's brain decides, by its distance to the nearest player (GUESS ranges and
+// rates, from the #1650 design: engaged every update, near 5 Hz, far 1 Hz). RAYLIBGAME_AI_TIERS=0: every update (A/B).
+namespace AiTier {
+    constexpr float kEngagedRange = 15.0f, kNearRange = 60.0f; // m
+    constexpr double kNearPeriod = 0.2, kFarPeriod = 1.0;      // s between decisions
+    inline bool On() { static const bool on = !(getenv("RAYLIBGAME_AI_TIERS") && getenv("RAYLIBGAME_AI_TIERS")[0] == '0'); return on; }
+}
+long long gAiReused = 0; // decisions reused (tests)
+// (#1650) Who is near whom: the creatures in 40 m cells (body-local), so perceiving others looks at the 27 cells around a
+// creature instead of every creature (that scan was O(n^2) a frame). Rebuilt once an update, and again after a removal
+// shifted the indices (gAiGridDirty).
+bool gAiGridDirty = true;
+namespace AiGrid {
+    constexpr float kCell = 40.0f;
+    std::unordered_map<uint64_t, std::vector<int>> cells;
+    uint64_t Key(const std::string& body, int x, int y, int z) {
+        return (((uint64_t)(uint32_t)(x & 0x1FFFFF)) | ((uint64_t)(uint32_t)(y & 0x1FFFFF) << 21) | ((uint64_t)(uint32_t)(z & 0x1FFFFF) << 42)) ^ (std::hash<std::string>()(body) * 0x9E3779B97F4A7C15ull);
+    }
+    void Build() {
+        for (auto& kv : cells) kv.second.clear();
+        for (size_t i = 0; i < animals.size(); ++i) {
+            const Vector3 p = animals[i].pos.toFloat();
+            cells[Key(animals[i].body, (int)floorf(p.x / kCell), (int)floorf(p.y / kCell), (int)floorf(p.z / kCell))].push_back((int)i);
+        }
+        if (cells.size() > 4096) { std::unordered_map<uint64_t, std::vector<int>> keep; for (auto& kv : cells) if (!kv.second.empty()) keep.emplace(kv.first, std::move(kv.second)); cells.swap(keep); }
+        gAiGridDirty = false;
+    }
+    template <class F> void Near(const Animal& a, F f) {
+        if (gAiGridDirty) Build();
+        const int cx = (int)floorf(a.pos.x / kCell), cy = (int)floorf(a.pos.y / kCell), cz = (int)floorf(a.pos.z / kCell);
+        for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            auto it = cells.find(Key(a.body, cx + dx, cy + dy, cz + dz));
+            if (it == cells.end()) continue;
+            for (int j : it->second) if (j < (int)animals.size()) f(j);
+        }
+    }
+}
 constexpr uint64_t kPlayerPercept = kPlayerSource; // (#1223) a player's id among a creature's percepts (| its session)
 int IndexOfNet(uint64_t id) { for (size_t i = 0; i < animals.size(); ++i) if (animals[i].netId == id) return (int)i; return -1; }
 // (#1223) Its faction: its creatures.txt row's; a plain animal is livestock (calm) or wild.
@@ -338,7 +397,7 @@ bool BlockedAlong(const Planetoid& body, Vector3 from, Vector3 to, float height)
 // closest, if that is real progress.
 constexpr int kPathCells = 40;          // grid half-width (m): 81 x 81 cells
 constexpr int kPathMaxExpand = 3000;
-constexpr double kPathFrameMs = 3.0, kPathTotalMs = 60.0;
+constexpr double kPathFrameMs = 1.0, kPathTotalMs = 60.0; // (#1649: 3 ms slices ran to 4-5 ms and were the creature step's p99)
 int gPathPlans = 0, gPathFound = 0;     // tests: plans made and routes found
 double gPathMs = 0.0, gPathWorstMs = 0.0; // total ms over all searches; the worst single frame's slice
 
@@ -393,7 +452,7 @@ bool PathStep(std::vector<Vector3>& out, long long frame) {
     bool done = false;
     while (true) {
         if (S.open.empty() || S.expanded >= kPathMaxExpand) { done = true; break; }
-        if ((S.expanded & 15) == 15 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > kPathFrameMs) break;
+        if ((S.expanded & 3) == 3 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > kPathFrameMs) break; // (#1649) checked every 4: an expansion probes 8 cells
         const PathSearch::Node n = S.open.top(); S.open.pop();
         if (S.state[n.i] == 3) continue;
         S.state[n.i] = 3;
@@ -556,7 +615,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
         inventory.add(st.id, n); got += TextFormat("  +%d %s", n, st.id.c_str());
     }
     if (!dropsTo && !toGround) GameUI_Toast(TextFormat("The %s fell.%s", s.name.c_str(), got.c_str()));
-    animals.erase(animals.begin() + i);
+    animals.erase(animals.begin() + i); gAiGridDirty = true; // (#1650) indices shifted
     AimAfterErase(i);
 }
 
@@ -778,7 +837,7 @@ DamageEvent ProjectileDamage(const Projectile& p, const DVec3& from) {
     DamageEvent e;
     e.amount = p.damage * Difficulty_ThreatScale();
     e.kind = DamageKind::Projectile; e.type = (p.spear || p.dart) ? DamageType::Pierce : DamageType::Blunt;
-    e.parryable = false; e.hasSource = true; e.source = from;
+    e.parryable = true; e.hasSource = true; e.source = from; // (#1776) a parry turns it (no damage, no stagger)
     e.knockback = 2.0f; e.sourceId = p.owner;
     return e;
 }
@@ -814,7 +873,7 @@ void StepProjectiles(Scene& world, float dt) {
                 if (Melee_SegmentDistance(before, p.pos, feet, Vector3Add(feet, Vector3Scale(pu, 1.7f))) < 0.45f) {
                     const DamageEvent e = ProjectileDamage(p, body->toWorldD(DVec3(Vector3Subtract(p.pos, Vector3Scale(Vector3Normalize(p.vel), 2.0f))))); // from where it came
                     const DamageResult r = Combat_Damage(LocalSession(), e);
-                    GameUI_Toast(p.dart ? (r.dodged ? "You dodge a dart" : r.blocked ? "Your shield takes a dart" : "A dart hits you!") : r.dodged ? "You dodge a thrown stone" : r.blocked ? "Your shield takes a thrown stone" : p.spear ? "A spear hits you!" : "A thrown stone hits you!");
+                    GameUI_Toast(r.parried ? (p.dart ? "You parry a dart" : "You parry a thrown stone") : p.dart ? (r.dodged ? "You dodge a dart" : r.blocked ? "Your shield takes a dart" : "A dart hits you!") : r.dodged ? "You dodge a thrown stone" : r.blocked ? "Your shield takes a thrown stone" : p.spear ? "A spear hits you!" : "A thrown stone hits you!");
                     ++projectileHits;
                     gone = true;
                 }
@@ -934,12 +993,142 @@ ChunkId ChunkOf(Vector3 p, int si) {
     return { (int)floorf(p.x / SpawnTune::kChunk), (int)floorf(p.y / SpawnTune::kChunk), (int)floorf(p.z / SpawnTune::kChunk), si };
 }
 
+// (#1633) Populations: a cave creature (cave or mouth habitat, and the nests) belongs to the chunk of its home, wherever it
+// has wandered (one that chased the player out was no longer counted, so its chunk spawned another every respawn: a save
+// gathered 294 around the spawn). Around each player a species also has an area budget, and creatures far from every
+// player are let go (their chunk fills again on the next visit).
+bool CavePopulation(int si) {
+    if (si < 0 || si >= (int)species.size()) return false;
+    if (species[si].id == "creature_nest") return true;
+    const CreatureSpec* c = Creature_Spec(species[si].id);
+    return c && (c->habitat == Habitat::Cave || c->habitat == Habitat::Mouth);
+}
+ChunkId HomeChunk(const Animal& a) { return ChunkOf(a.hasHome ? a.home : a.pos.toFloat(), a.species); }
+// (#1740) The cave-creature lifecycle (user rules): spawn only for an underground player, 24-64 m away, unseen, dark; gone home
+// past 96 m and back one at a time; ordinary cave creatures not saved. RAYLIBGAME_CAVE_LIFECYCLE=0: the rules before (A/B).
+bool CaveLifecycleOn() { static const bool on = !(getenv("RAYLIBGAME_CAVE_LIFECYCLE") && getenv("RAYLIBGAME_CAVE_LIFECYCLE")[0] == '0'); return on; }
+// (#1717) RAYLIBGAME_CAVE_SETTLE=0: the old settle (a cave creature off its feet could be put on the surface; A/B)
+bool CaveSettleFix() { static const bool on = !(getenv("RAYLIBGAME_CAVE_SETTLE") && getenv("RAYLIBGAME_CAVE_SETTLE")[0] == '0'); return on; }
+namespace PopTune {
+    constexpr float kAreaRange = 128.0f;  // the area budget's radius around a player (GUESS)
+    constexpr int kAreaPerSpecies = 8;    // at most this many of one cave species within it (GUESS: four chunks' worth)
+    constexpr float kReleaseRange = 320.0f; // farther than this from every player (past the 300 m simulation): let go
+}
+bool gPopulationCleanup = false; // set by a load: trim the loaded cave creatures once (Animals_Update)
+
+// (#1227) No rock within 40 m over a body-local point (2 m steps): under the open sky.
+// (#1227) The creature facing rules (wind-up holds facing, a turn rate, strikes only in front); RAYLIBGAME_CREATURE_TURN=0: off (A/B).
+static int CreatureTurnMask() { static const int m = getenv("RAYLIBGAME_CREATURE_TURN") ? atoi(getenv("RAYLIBGAME_CREATURE_TURN")) : 7; return m; } // bits: 1 the wind-up hold, 2 the turn rate, 4 strikes in front only
+static bool CreatureTurnRules() { return CreatureTurnMask() != 0; }
+// (#1649) Column probes (open sky over a point, no roof within reach) cached per 1 m cell for a few seconds: a crowd asked
+// them every step (20-79 density samples each; a lurker idling in the open searched for a ceiling every step).
+namespace ColumnCache {
+    constexpr double kKeep = 3.0; // s (sim time): a dug or built column is seen within this
+    std::unordered_map<uint64_t, std::pair<bool, double>> cells;
+    uint64_t Key(const Planetoid& body, Vector3 p, uint64_t kind) {
+        const uint64_t x = (uint64_t)(int64_t)floorf(p.x) & 0xFFFFF, y = (uint64_t)(int64_t)floorf(p.y) & 0xFFFFF, z = (uint64_t)(int64_t)floorf(p.z) & 0xFFFFF;
+        return (x | (y << 20) | (z << 40) | (kind << 60)) ^ ((uint64_t)(uintptr_t)&body * 0x9E3779B97F4A7C15ull);
+    }
+    std::mutex m; // (#1650 slice 3) the step's probes run on worker threads too: the map under a lock, the probe outside it
+    template <class F> bool Get(const Planetoid& body, Vector3 p, uint64_t kind, F probe) {
+        const double now = SimTime();
+        const uint64_t key = Key(body, p, kind);
+        {
+            std::lock_guard<std::mutex> lk(m);
+            if (cells.size() > 200000) cells.clear();
+            auto it = cells.find(key);
+            if (it != cells.end() && now - it->second.second <= kKeep) return it->second.first;
+        }
+        const bool v = probe();
+        std::lock_guard<std::mutex> lk(m);
+        cells[key] = { v, now };
+        return v;
+    }
+}
+static bool OpenSkyOver(const Planetoid& body, Vector3 p) {
+    return ColumnCache::Get(body, p, 0, [&] {
+        const Vector3 up = Vector3Normalize(p);
+        for (float h = 2.0f; h <= 40.0f; h += 2.0f) if (body.densityAt(Vector3Add(p, Vector3Scale(up, h))) >= ISO_LEVEL) return false;
+        return true;
+    });
+}
+
+// (#1650 slice 3) The step in three passes: the update loop decides and records each mover's step (a MoveReq); the
+// terrain probes for all of them run in parallel (each request reads only the terrain, the parts and its own record);
+// then the results are applied in the loop's order on the main thread (path plans, positions, the stuck rule). Same
+// results whatever the threads: a request never reads another's. RAYLIBGAME_AI_THREADS=0: the probes on one thread.
+struct MoveReq {
+    uint64_t net = 0;
+    const Planetoid* body = nullptr; const PlanetField* field = nullptr;
+    Vector3 east{}, north{}, curPos{}; DVec3 pos{};
+    float stepLen = 0.0f, height = 0.0f, reachUp = 0.0f, reachDown = 0.0f, speed = 0.0f, step = 0.0f, heading = 0.0f, detourSide = 0.0f, sizeX = 0.0f;
+    bool leashed = false, outside = false, steer = false, closeHunt = false; // closeHunt (#1717): sidesteps only, no flip
+    Vector3 goalPt{};
+    uint32_t rng = 1;
+};
+struct MoveRes {
+    bool ok0 = false; Vector3 at0{}; DVec3 next0{};          // the step straight on
+    bool detourTried = false, detourOk = false;              // the detour (steering and blocked), as the serial code ran it
+    float detourSideInit = 0.0f, detourTurn = 0.0f, detourSide = 0.0f; uint32_t rngAfter = 1; Vector3 atD{}; DVec3 nextD{};
+};
+// One step's probe along `heading` (the old tryStep): ground within reach, room for the body, no part in the way, a leashed
+// cave creature not stepping out under the open sky.
+bool ProbeStep(const MoveReq& r, float heading, Vector3& at, DVec3& nextPos) {
+    const Vector3 fwd = Vector3Add(Vector3Scale(r.east, cosf(heading)), Vector3Scale(r.north, sinf(heading)));
+    const DVec3 target = r.pos + DVec3(fwd) * (double)r.stepLen; // the stride is added in doubles (#1698)
+    const Vector3 nd = Vector3Normalize(target.toFloat());
+    float e;
+    if (!Ground(*r.body, *r.field, nd, at, e, Vector3Length(r.curPos), r.reachUp, r.reachDown)) return false;
+    nextPos = target * (Vector3Length(at) / target.length()); // the probe gives the height; the sideways position stays double
+    return r.body->densityAt(Vector3Add(at, Vector3Scale(nd, r.height * 0.8f))) < ISO_LEVEL + kRockMargin &&
+           !BlockedAlong(*r.body, r.curPos, at, r.height) &&
+           !(r.leashed && !r.outside && OpenSkyOver(*r.body, at)); // (#1227) a cave creature doesn't step out under the sky
+}
+// The straight step, and the detour a blocked steering creature would take (its side from a copy of its random state: the
+// real one moves only if the detour is used, pass 3).
+void ProbeMove(const MoveReq& r, MoveRes& o) {
+    o.ok0 = ProbeStep(r, r.heading, o.at0, o.next0);
+    if (o.ok0 || !r.steer) return;
+    o.detourTried = true;
+    uint32_t rng = r.rng;
+    float side0 = r.detourSide;
+    if (side0 == 0.0f) side0 = Rand01(rng) < 0.5f ? 1.0f : -1.0f;
+    o.detourSideInit = side0; o.rngAfter = rng;
+    for (float turn : { 0.5f, 1.0f, 1.6f, 2.2f, 3.1f }) {
+        if (r.closeHunt && turn > 1.05f) break; // (#1717) close in on its prey: sidesteps only
+        for (float side : { side0, -side0 })
+            if (!o.detourOk && ProbeStep(r, r.heading + side * turn, o.atD, o.nextD)) { o.detourOk = true; o.detourTurn = turn; o.detourSide = side; }
+    }
+}
+// Work items 0..n-1 on the main thread and up to 6 pool workers: the main thread takes items too, so it never waits on a
+// worker still busy with a chunk build, only on items already started. Late helpers find nothing left and return.
+template <class F> void AiParallelFor(int n, F f) {
+    static const bool on = !(getenv("RAYLIBGAME_AI_THREADS") && getenv("RAYLIBGAME_AI_THREADS")[0] == '0');
+    if (!on || n < 24) { for (int k = 0; k < n; ++k) f(k); return; }
+    struct Shared { std::atomic<int> next{ 0 }, done{ 0 }; int n = 0; std::function<void(int)> fn; };
+    auto sh = std::make_shared<Shared>();
+    sh->n = n; sh->fn = f;
+    constexpr int kChunk = 8;
+    auto work = [sh] {
+        for (int k; (k = sh->next.fetch_add(kChunk)) < sh->n;) {
+            const int e = std::min(k + kChunk, sh->n);
+            for (int j = k; j < e; ++j) sh->fn(j);
+            sh->done.fetch_add(e - k);
+        }
+    };
+    const int helpers = std::min(6, n / kChunk - 1);
+    for (int h = 0; h < helpers; ++h) WorldJobs().submit(-1e30f, work);
+    work();
+    while (sh->done.load() < n) std::this_thread::yield();
+}
+
 // An animal placed at a body-local point as it is (a cave floor), not dropped from above as Animals_Spawn does.
 uint64_t SpawnAt(Planetoid& body, int si, Vector3 at, uint32_t seed) {
     Animal a;
     a.species = si;
     a.body = body.name;
     a.pos = a.prevPos = DVec3(at);
+    a.home = at; a.hasHome = true; // (#1227) the leash's anchor
     a.heading = 2.0f * PI * Rand01(seed);
     a.health = species[si].health;
     a.age = 1.0f;
@@ -952,6 +1141,13 @@ uint64_t SpawnAt(Planetoid& body, int si, Vector3 at, uint32_t seed) {
     return a.netId;
 }
 
+// (#1740) The light grid's level 1 m over a cave site's floor, and whether the site is dark with it (Animals_CaveSiteDark).
+int CaveSiteGridLevel(const Planetoid& body, Vector3 floor, Vector3 up) { return LightLevel_At(body, Vector3Add(floor, Vector3Scale(up, 1.0f))).level; }
+bool CaveSiteDarkAt(Vector3 floor, int gridLevel) {
+    Vector3 lit{};
+    return !NearFire(floor, SpawnTune::kDarkFromLight, lit) && gridLevel <= SpawnTune::kDarkLevel;
+}
+
 void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, Vector3 player) {
     std::vector<std::pair<int, const CreatureSpec*>> kinds;
     for (const CreatureSpec& c : Creature_All())
@@ -959,17 +1155,23 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
             const int si = SpeciesIndex(c.id); if (si >= 0) kinds.push_back({ si, &c });
         }
     if (kinds.empty()) return;
+    // (#1740, user rules) Only for a player who is underground (rock over their head): walking the surface over caves spawned
+    // creatures 200 m down that nobody met, simulated and saved. Sites 24-64 m away in 3D, out of the player's sight, dark.
+    if (CaveLifecycleOn() && OpenSkyOver(body, Vector3Add(player, Vector3Scale(Vector3Normalize(player), 1.6f)))) return;
     const float R = SpawnTune::kChunk;
-    // Within 64 m sideways of the player, down to 200 m under them (caves run deep under a surface player) and 30 m over.
-    const float kDown = 200.0f, kUp = 30.0f;
+    // Within 64 m sideways of the player, down to 200 m under them (caves run deep under a surface player) and 30 m over;
+    // (#1740) within 64 m in 3D.
+    const float kDown = CaveLifecycleOn() ? SpawnTune::kMaxFromPlayer : 200.0f, kUp = CaveLifecycleOn() ? SpawnTune::kMaxFromPlayer : 30.0f;
     const Vector3 cu = Vector3Normalize(centre);
     const Vector3 lo = Vector3SubtractValue(centre, kDown), hi = Vector3AddValue(centre, kDown);
+    const Vector3 eye = Vector3Add(player, Vector3Scale(Vector3Normalize(player), 1.6f));
+    int nSeen = 0, nLit = 0;
     std::vector<PlanetField::CaveSpan> spans;
     std::vector<PlanetField::CaveEntrance> ents;
     f.caveSpansNear(lo, hi, spans);
     f.caveEntrancesNear(Vector3SubtractValue(lo, 20.0f), Vector3AddValue(hi, 20.0f), ents);
     std::vector<SpawnSite> sites;
-    int nSolid = 0, nNoFloor = 0, nNear = 0, nClaim = 0, nFar = 0;
+    int nSolid = 0, nNoFloor = 0, nNear = 0, nClaim = 0, nFar = 0, nSky = 0;
     for (const PlanetField::CaveSpan& sp : spans) {
         if (sp.kind == 2) continue; // rubble is solid
         const float len = Vector3Distance(sp.a, sp.b);
@@ -989,19 +1191,38 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
             }
             if (!found || body.densityAt(Vector3Add(floor, Vector3Scale(up, 1.0f))) >= ISO_LEVEL) { ++nNoFloor; continue; } // no headroom
             if (Vector3Distance(floor, player) < SpawnTune::kMinFromPlayer) { ++nNear; continue; }
+            const int gridLevel = CaveSiteGridLevel(body, floor, up); // (#1740) read once: the dark rule and the site's light
+            if (CaveLifecycleOn()) { // (#1740)
+                if (Vector3Distance(floor, player) > SpawnTune::kMaxFromPlayer) { ++nFar; continue; }
+                if (!CaveSiteDarkAt(floor, gridLevel)) { ++nLit; continue; }
+                // Out of the player's sight: rock somewhere on the line from their eye to the site (1 m steps).
+                const Vector3 at = Vector3Add(floor, Vector3Scale(up, 1.0f));
+                const float len = Vector3Distance(eye, at);
+                bool hidden = false;
+                for (float t = 1.0f; t < len - 0.5f && !hidden; t += 1.0f) hidden = body.densityAt(Vector3Lerp(eye, at, t / len)) >= ISO_LEVEL;
+                if (!hidden) { ++nSeen; continue; }
+            }
             if (Claims_At(body.name, floor)) { ++nClaim; continue; } // never inside claimed land
             SpawnSite s;
             s.floor = floor; s.up = up; s.kind = sp.kind; s.radius = r;
             const Vector3 dir = Vector3Normalize(floor);
             s.depth = f.radius + f.elevation(dir) - Vector3Length(floor);
             for (const PlanetField::CaveEntrance& e : ents) if (Vector3Distance(e.at, floor) < 20.0f) { s.nearMouth = true; break; }
-            s.light = s.nearMouth ? 0.5f : s.depth < 4.0f ? 0.6f : 0.0f;
+            // (#1592) Under rock? The depth is the smooth field surface over the floor, so a span through an outcrop, an eroded
+            // valley or an opened roof put "deep" sites on open ground: lurkers on an Alpine outcrop, slimes on the grass,
+            // the Lost Miner walking the surface by day. Up from the floor in 2 m steps to 80 m: no rock, open sky.
+            s.openSky = true;
+            for (float h = 2.0f; h <= 80.0f; h += 2.0f)
+                if (body.densityAt(Vector3Add(floor, Vector3Scale(up, h))) >= ISO_LEVEL) { s.openSky = false; break; }
+            if (s.openSky) ++nSky;
+            s.light = SpawnSite_Light(s.nearMouth, s.depth, s.openSky, gridLevel); // (#1740) the light grid's level there
+            s.region = (uint8_t)Underground_RegionAt(f, floor); // (#1740) creatures.txt region=
             s.wet = f.caveWetColumn(dir, f.elevation(dir)) > 0.3f; // (#1226) wet karst: by the cave water, the sumps
             sites.push_back(s);
         }
     }
     caveSites = (int)sites.size();
-    if (getenv("RAYLIBGAME_CAVE_SPAWN_LOG")) printf("cave spawn: spans %d, far %d, solid %d, no floor %d, near %d, claimed %d, sites %d\n", (int)spans.size(), nFar, nSolid, nNoFloor, nNear, nClaim, caveSites);
+    if (getenv("RAYLIBGAME_CAVE_SPAWN_LOG")) printf("cave spawn: spans %d, far %d, solid %d, no floor %d, near %d, claimed %d, sites %d (%d under open sky), seen %d, lit %d\n", (int)spans.size(), nFar, nSolid, nNoFloor, nNear, nClaim, caveSites, nSky, nSeen, nLit);
     if (sites.empty()) return;
     const int nestSi = SpeciesIndex("creature_nest");
     const double now = SimTime();
@@ -1011,8 +1232,13 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
         for (const SpawnSite& s : sites) if (Spawn_Fits(c, s)) byChunk[ChunkOf(s.floor, si)].push_back(&s);
         for (auto& ck : byChunk) {
             SpawnChunk& ch = spawnChunks[ck.first];
-            int alive = 0;
-            for (const Animal& a : animals) if (a.species == si && a.body == body.name) { const ChunkId id = ChunkOf(a.pos.toFloat(), si); alive += !(id < ck.first) && !(ck.first < id); }
+            int alive = 0, inArea = 0;
+            for (const Animal& a : animals) {
+                if (a.species != si || a.body != body.name) continue;
+                const ChunkId id = HomeChunk(a); // (#1633) by its home, wherever it wandered
+                alive += !(id < ck.first) && !(ck.first < id);
+                inArea += Vector3Distance(a.pos.toFloat(), centre) < PopTune::kAreaRange ? 1 : 0;
+            }
             if (c.nests && nestSi >= 0) {
                 if (!ch.hasNest) // (#1859) one nest a chunk: another nesting species' there already is this one's too (two stood in one spot)
                     for (const auto& [id, other] : spawnChunks)
@@ -1025,7 +1251,9 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
                         if (s->kind == 3 && s->radius >= SpawnTune::kNestChamber) { ch.nest = SpawnAt(body, nestSi, s->floor, Hash((uint64_t)ck.first.x * 73856093u ^ (uint64_t)ck.first.z, 3u)); ch.hasNest = true; break; }
                 if (ch.hasNest && IndexOfNet(ch.nest) < 0) ch.nestDestroyed = true;
             }
-            const int due = Spawn_Due(c, ch, alive, now);
+            int due = Spawn_Due(c, ch, alive, now);
+            due = std::min(due, std::max(0, PopTune::kAreaPerSpecies - inArea)); // (#1633) the area budget around the player
+            inArea += due;
             uint32_t h = Hash(((uint64_t)(uint32_t)ck.first.x << 32) ^ (uint32_t)ck.first.y ^ ((uint64_t)ck.first.z << 16), (uint32_t)(now * 10.0) + (uint32_t)si);
             for (int k = 0; k < due;) {
                 const SpawnSite* s = ck.second[std::min((int)ck.second.size() - 1, (int)(Rand01(h) * ck.second.size()))];
@@ -1061,8 +1289,15 @@ int Animals_Generation(int i) { return i >= 0 && i < (int)animals.size() ? anima
 const std::string& Animals_Ore(int i) { static const std::string none; return i >= 0 && i < (int)animals.size() ? animals[i].ore : none; }
 bool Animals_Thrower(int i) { return i >= 0 && i < (int)animals.size() && animals[i].thrower; }
 void Animals_TestSetGroup(int i, uint64_t group, bool thrower) { if (i >= 0 && i < (int)animals.size()) { animals[i].group = group; animals[i].thrower = thrower; } }
+void Animals_TestProvokeAll(int part, int parts) { for (size_t i = 0; i < animals.size(); ++i) if (parts <= 1 || (int)(i % (size_t)parts) == part) { Animal& a = animals[i]; a.hurtPending = true; a.hurtBy = kPlayerPercept; a.angryUntil = simClock + 30.0; } } // (#1649; #1650: one part of them a call)
+float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].heading : 0.0f; } // (#1717)
+void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
 double Animals_Clock() { return simClock; }
 int Animals_CaveSites() { return caveSites; }
+bool Animals_CaveSiteDark(const Planetoid& body, Vector3 floor, Vector3 up) { return CaveSiteDarkAt(floor, CaveSiteGridLevel(body, floor, up)); }
+float Animals_CaveSiteLight(const Planetoid& body, Vector3 floor, Vector3 up, bool nearMouth, float depth, bool openSky) {
+    return SpawnSite_Light(nearMouth, depth, openSky, CaveSiteGridLevel(body, floor, up));
+}
 void Animals_CaveSpawnNow() { lastCaveSpawn = -1e9; }
 void Animals_ResetCaveSpawns() { spawnChunks.clear(); caveSpawned = 0; caveSites = 0; lastCaveSpawn = -1e9; }
 
@@ -1071,7 +1306,22 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     simClock += dt; // the attack wind-up and the bite cooldown run on it (#165): tests step animals many times a frame
     LoadSpecies();
     ++frameNo;
-    simulatedNow = 0;
+    simulatedNow = 0; gAiGridDirty = true; // (#1650) positions moved: the grid is rebuilt on its first use this update
+    if (gPopulationCleanup && !gAnimalsReplicated) { // (#1633) once after a load: cave creatures from before homes were saved
+        gPopulationCleanup = false;                  // (wanderers with no way back) go, and each chunk keeps its cap
+        std::map<ChunkId, int> kept;
+        int dropped = 0;
+        for (size_t i = 0; i < animals.size();) {
+            const Animal& a = animals[i];
+            bool drop = false;
+            if (CavePopulation(a.species)) {
+                const CreatureSpec* c = Creature_Spec(species[a.species].id);
+                drop = !a.hasHome || ++kept[HomeChunk(a)] > (c ? c->capPerChunk : 1);
+            }
+            if (drop) { animals.erase(animals.begin() + (long)i); ++dropped; } else ++i;
+        }
+        if (dropped) { aimed = -1; printf("animals: let %d cave creatures go after the load (#1633: no home saved, or over their chunk's cap)\n", dropped); }
+    }
     for (Animal& a : animals) { a.prevPos = a.pos; a.prevHeading = a.heading; a.prevValid = true; } // the pose drawing blends from (#315)
     if (gAnimalsReplicated) { // #334: a client - the server runs the animals; each eases toward its latest state, nothing decides here
         const double now = GetTime();
@@ -1233,7 +1483,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     // predator within 18 m bolts; each herd's centre (same kind within 40 m) for cohesion.
     static double ecoAt = 0.0;
     if (here && SimTime() > ecoAt) {
-        ecoAt = SimTime() + 0.5;
+        ecoAt = SimTime() + 0.5; PROFILE_SCOPE("creatures: ecology"); // (#1649)
         std::vector<int> near;
         for (size_t i = 0; i < animals.size(); ++i)
             if (animals[i].body == here->name && nearestCentre(here, animals[i].pos.toFloat()) < 300.0f) near.push_back((int)i);
@@ -1259,8 +1509,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     }
     static const bool pathsOn = !(getenv("RAYLIBGAME_ANIMAL_PATHS") && getenv("RAYLIBGAME_ANIMAL_PATHS")[0] == '0'); // A/B
     int plansLeft = pathsOn ? 1 : 0; // route plans this update (#253)
+    std::vector<MoveReq> moveReqs; // (#1650 slice 3) the steps to probe (pass 2) and apply (pass 3) after the loop
+    moveReqs.reserve(animals.size());
     std::vector<int> gone;
     std::unordered_map<std::string, Planetoid*> bodies;
+    const auto tLoop0 = std::chrono::steady_clock::now(); // (#1650)
+    double accSettle = 0.0, accBrain = 0.0; // (#1650) the loop's settle searches and brain time (the slow-update report)
+    double worstBrain = 0.0; std::string worstBrainWho; // (#1650) the slowest single brain block this update, and whose
+    struct AccTimer { double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~AccTimer() { acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } };
     for (size_t i = 0; i < animals.size(); ++i) {
         Animal& a = animals[i];
         const Species& s = species[a.species];
@@ -1278,15 +1534,27 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         for (const Tgt& t : targets) if (t.body == body) { const float d = Vector3Distance(a.pos.toFloat(), t.local); if (d < pdist) { pdist = d; tg = &t; } }
         const bool sameBody = tg != nullptr;
         const Vector3 tgLocal = tg ? tg->local : Vector3{};
+        const bool lifecycle = CaveLifecycleOn();
+        if (dist > (lifecycle ? SpawnTune::kReleaseRange : PopTune::kReleaseRange) && CavePopulation(a.species) && (naturalSpawns || (lifecycle && a.hasHome)) &&
+            !(lifecycle && s.id == "creature_nest")) { // (#1633) far from every player: let go; (#1740) past 96 m, nests stay (guardians)
+            auto ch = spawnChunks.find(HomeChunk(a));
+            if (ch != spawnChunks.end() && !ch->second.nestDestroyed) {
+                if (lifecycle) { if (ch->second.returned++ == 0) ch->second.returnAt = SimTime() + SpawnTune::kReturnEvery; } // (#1740) gone home: back one at a time
+                else ch->second.filled = false; // the next visit fills it again
+            }
+            gone.push_back((int)i);
+            continue;
+        }
         if (dist > 300.0f) continue;
         ++simulatedNow; a.simFrame = frameNo;
         float step = dt;
         if (dist > 80.0f) { if ((frameNo + (int)i) % 4) continue; step = dt * 4.0f; }
+        else if (dist > 40.0f) { if ((frameNo + (int)i) % 2) continue; step = dt * 2.0f; } // (#1649) 40-80 m: every other update
         if (Combat1_On() && a.status.any()) { // (#1215) burn, bleed and poison over time (creatures on land: no water to douse)
             a.health -= Status_Step(a.status, step, false, ResistOf(a)); // (#1223: a creature's own resistances)
             if (a.health <= 0.0f) { Kill((int)i); --i; continue; }
         }
-        if ((a.settleIn -= step) <= 0.0f && !a.clinging) { // (#1224: not while on a ceiling)
+        if ((a.settleIn -= step) <= 0.0f && !a.clinging) { AccTimer accSettleT{ accSettle }; // (#1224: not while on a ceiling)
             a.settleIn = 1.0f;
             // Settle (#223): ground dug out from under it drops it onto what is left (up to 3 m); inside rock
             // (an older save, ground built over it) or over a deeper hole, it goes to the surface found from above.
@@ -1298,7 +1566,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             const bool standing = body->densityAt(Vector3Subtract(p0, Vector3Scale(d, 0.15f))) >= ISO_LEVEL &&
                                   body->densityAt(Vector3Add(p0, Vector3Scale(d, 0.3f))) < ISO_LEVEL;
             Vector3 g; float ge;
-            if (!standing && (Ground(*body, *field, d, g, ge, Vector3Length(p0), 0.6f, 3.0f) || Ground(*body, *field, d, g, ge))) a.pos = DVec3(g);
+            // (#1717 / #1227) A cave creature never takes the surface fallback (the field's whole band finds the ground at the TOP): a
+            // miner on a sloped cave floor failed the standing test, was put on the surface over its cave and stood there by day,
+            // its home straight below (nothing to walk to). No ground near it: back to its home.
+            if (!standing) {
+                if (Ground(*body, *field, d, g, ge, Vector3Length(p0), 0.6f, 3.0f)) a.pos = DVec3(g);
+                else if (CavePopulation(a.species) && CaveSettleFix()) { if (a.hasHome) a.pos = DVec3(a.home); }
+                else if (Ground(*body, *field, d, g, ge)) a.pos = DVec3(g);
+            }
         }
         const Vector3 up = Vector3Normalize(a.pos.toFloat());
         Vector3 east, north;
@@ -1306,7 +1581,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         // (#1217) Staggered: its attack is off and it stands where it is until the stagger ends; poise comes back after a rest.
         if (Combat3_On() && a.poise.max > 0.0f) {
             Poise_Step(a.poise, step);
-            if (Poise_Staggered(a.poise)) { a.windUpAt = -1.0; a.moveSpeed = 0.0f; a.state = State::Flee; continue; }
+            if (Poise_Staggered(a.poise)) { a.windUpAt = -1.0; a.moveSpeed = 0.0f; continue; } // (#1218) its state kept: it was set to Flee here and read "fleeing"
         }
         // Decide.
         float speed = 0.0f;
@@ -1334,12 +1609,28 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         int preyIdx = -1;                      // another creature it goes for (infighting)
         Vector3 huntAt = tgLocal; float huntDist = pdist;
         if (cs) {
-            BrainInput bi;
+            PROFILE_SCOPE("creatures: brain"); AccTimer accBrainT{ accBrain }; // (#1649)
+            struct WorstT { double& w; std::string& who; const Animal& a; const char* sp; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+                ~WorstT() { const double d = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); if (d > w) { w = d; who = std::string(sp) + " mood " + Mood_Name(a.brain.mood) + (a.clinging ? " clinging" : ""); } } } worstT{ worstBrain, worstBrainWho, a, s.id.c_str() };
+            const Mood before = a.brain.mood;
+            const Vector3 selfPos = a.pos.toFloat(); // (#1698) where it stands, in floats for the senses
+            // (#1650 slice 2) AI tiers: engaged (near a player, winding up, attacking, just hit) decide every update as before;
+            // near ones every kNearPeriod, far ones every kFarPeriod, reusing the last decision between (its one-shot events
+            // cleared). The motor below still runs at the creature's step rate.
+            const bool engaged = a.lastDecideAt < 0.0 || pdist < AiTier::kEngagedRange || a.brain.windUpAt >= 0.0 || a.hurtPending ||
+                                 a.brain.mood == Mood::Attack || !AiTier::On();
+            const double period = engaged ? 0.0 : pdist < AiTier::kNearRange ? AiTier::kNearPeriod : AiTier::kFarPeriod;
+            // (#1650) Each creature on its own phase (0.75-1.25 of the period, from its id): a crowd made together decided
+            // together, all in one update (4-7 ms spikes) and nothing between.
+            const double phase = 0.75 + 0.5 * (double)((a.netId * 0x9E3779B97F4A7C15ull) >> 40) / (double)(1ull << 24);
+            const bool decide = simClock - a.lastDecideAt >= period * phase;
+            BrainInput bi; // (empty between decisions: a hit makes it engaged, so bi.hurt is always fresh)
+            if (decide) {
+            const float brainDt = engaged ? step : (float)std::min(simClock - a.lastDecideAt, 2.0);
             bi.now = simClock;
             bi.health01 = s.health > 0.0f ? a.health / s.health : 1.0f;
             bi.daylight = !dark;
             bi.peaceful = !threatsOn || Difficulty_ThreatScale() <= 0.0f;
-            const Vector3 selfPos = a.pos.toFloat();
             bi.self = selfPos;
             Vector3 fire{};
             bi.nearFire = cs->fireScares && NearFire(selfPos, 14.0f, fire);
@@ -1353,16 +1644,16 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 p.vulnerable = tg->vulnerable;
                 bi.others.push_back(p);
             }
-            for (size_t j = 0; j < animals.size(); ++j) { // other creatures it has a stance toward, within its sight
-                if (j == i || animals[j].body != a.body) continue;
+            AiGrid::Near(a, [&](int j) { // other creatures it has a stance toward, within its sight (#1650: the 40 m cells around it)
+                if (j == (int)i || animals[j].body != a.body) return;
                 const Vector3 jp = animals[j].pos.toFloat();
                 const float d = Vector3Distance(jp, selfPos);
-                if (d > std::min(40.0f, cs->sight)) continue;
+                if (d > std::min(40.0f, cs->sight)) return;
                 const int fj = AnimalFaction(animals[j]);
-                if (Factions().stance(cs->factionIdx, fj) == Stance::Neutral) continue;
+                if (Factions().stance(cs->factionIdx, fj) == Stance::Neutral) return;
                 Percept p; p.id = animals[j].netId; p.pos = jp; p.dist = d; p.faction = fj; p.seen = Sense_Sees(*cs, d, dark ? 0.0f : 1.0f, true);
                 bi.others.push_back(p);
-            }
+            });
             if (a.hurtPending) { bi.hurt = true; bi.hurtBy = a.hurtBy; bi.hurtFrom = (a.hurtBy & kPlayerPercept) ? tgLocal : a.hurtFrom; a.hurtPending = false; }
             for (const NoiseEvent& n : Noise_Recent(simClock))
                 if (n.body == body->id && n.source != a.netId && Sense_Hears(*cs, Vector3Distance(n.pos, selfPos), n.loudness)) {
@@ -1370,8 +1661,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (n.source & kPlayerPercept) a.heardPlayerAt = simClock; // (#1224) the player made it
                 }
             for (Percept& p : bi.others) if (p.id & kPlayerPercept) p.heard = simClock - a.heardPlayerAt < 4.0;
-            const Mood before = a.brain.mood;
-            bo = Brain_Step(a.brain, *cs, bi, step);
+            bo = Brain_Step(a.brain, *cs, bi, brainDt);
+            a.lastBo = bo; a.lastDecideAt = simClock;
+            } else { bo = a.lastBo; bo.windUpStarted = bo.strike = false; ++gAiReused; } // (#1650) between decisions
             if (bo.mood == Mood::Idle && Rand01(a.rng) < step / 12.0f) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos); // (#1363) an idle call now and then (~12 s)
             if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { const Percept* pp = nullptr; for (const Percept& q : bi.others) if (q.id & kPlayerPercept) pp = &q;
                 printf("creature %s %llu: mood %s, player %.1f m seen %d heard %d safe %d, flee %.1f, health %.0f\n", s.id.c_str(), (unsigned long long)a.netId, Mood_Name(bo.mood), pp ? pp->dist : -1.0f, pp ? (int)pp->seen : -1, pp ? (int)pp->heard : -1, pp ? (int)pp->safe : -1, a.fleeTimer, a.health); }
@@ -1395,6 +1687,16 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { float r = -1.0f; for (float h = 0.5f; h <= 20.0f; h += 0.25f) if (body->densityAt(Vector3Add(selfPos, Vector3Scale(aup, h))) >= ISO_LEVEL) { r = h; break; }
                     printf("creature %llu: mood %s, hunting %d, flee %.1f, clinging %d, since bite %.1f, roof %.2f m\n", (unsigned long long)a.netId, Mood_Name(bo.mood), (int)hunting, a.fleeTimer, (int)a.clinging, simClock - a.lastBite, r); }
                 if (a.clinging) {
+                    // (#1224 playtest: "walking under/near doesn't trigger them to drop, no audio cue") It never heard the
+                    // player: it hears from the ceiling (up to 20 m over the floor) and a quiet walk carries a few metres, so
+                    // the drop (and its rattle) never started. Prey right under it (within its drop range sideways, 3 m of the
+                    // floor) now sets it off as well: it feels the steps.
+                    bool preyUnder = false;
+                    if (sameBody && preyIdx < 0) {
+                        const Vector3 d = Vector3Subtract(tgLocal, a.clingFloor);
+                        const float vert = Vector3DotProduct(d, aup);
+                        preyUnder = Vector3Length(Vector3Subtract(d, Vector3Scale(aup, vert))) < cs->dropRange && fabsf(vert) < 3.0f;
+                    }
                     const bool knocked = bi.hurt || (Combat3_On() && Poise_Staggered(a.poise));
                     auto fall = [&]() { a.pos = a.prevPos = DVec3(a.clingFloor); a.clinging = false; a.dropIn = -1.0f; a.clingWait = 0.0f; };
                     if (knocked) fall();
@@ -1402,8 +1704,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                         a.dropIn -= step;
                         if (a.dropIn <= 0.0f) {
                             const Vector3 below = a.clingFloor;
+                            const bool onSteps = a.dropOnSteps; a.dropOnSteps = false;
                             fall();
-                            if (sameBody && hunting && preyIdx < 0) {
+                            if (sameBody && preyIdx < 0 && (hunting || onSteps)) { // (#1224) or set off by steps under it
                                 // It drops onto its prey: within its drop range sideways of where it hung (and not far above or
                                 // below that floor), it lands beside them and the drop hits.
                                 const Vector3 d = Vector3Subtract(tgLocal, below);
@@ -1430,21 +1733,26 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                                 }
                             }
                         }
-                    } else if (hunting && preyIdx < 0) {
+                    } else if ((hunting && preyIdx < 0) || preyUnder) {
                         const Vector3 d = Vector3Subtract(tgLocal, a.clingFloor);
                         const float side = Vector3Length(Vector3Subtract(d, Vector3Scale(aup, Vector3DotProduct(d, aup))));
                         a.clingWait += step;
-                        if (side < cs->dropRange || a.clingWait > 3.0f) {
+                        if (side < cs->dropRange || (hunting && a.clingWait > 3.0f)) {
                             a.dropIn = 0.35f;
+                            a.dropOnSteps = preyUnder && !hunting;
                             FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, selfPos);
                             if (tg->session == 0 && side < cs->dropRange) { Audio_Play(Sfx::Error, 0.4f, 1.8f); GameUI_Toast("Something rattles overhead!"); }
                         }
                     }
                     if (a.clinging) { a.moveSpeed = 0.0f; a.state = State::Rest; continue; } // hanging on: no walking
-                } else if (!hunting && a.fleeTimer <= 0.0f && (bo.mood == Mood::Idle || bo.mood == Mood::Sleep) && simClock - a.lastBite > 5.0) {
+                } else if (!hunting && a.fleeTimer <= 0.0f && (bo.mood == Mood::Idle || bo.mood == Mood::Sleep) && simClock - a.lastBite > 5.0 && simClock >= a.roofCheckAt) {
+                    // (#1650) at most about once a second (its own phase): a dozen idle lurkers searching 79 samples each in one
+                    // update was a 3-5 ms spike in a crowd
+                    a.roofCheckAt = simClock + 0.75 + 0.5 * (double)((a.netId * 0x9E3779B97F4A7C15ull) >> 40) / (double)(1ull << 24);
                     float up = 0.0f; bool roof = false;
-                    for (float h = 0.5f; h <= 20.0f; h += 0.25f)
-                        if (body->densityAt(Vector3Add(selfPos, Vector3Scale(aup, h))) >= ISO_LEVEL) { up = h; roof = true; break; }
+                    auto findRoof = [&] { for (float h = 0.5f; h <= 20.0f; h += 0.25f) if (body->densityAt(Vector3Add(selfPos, Vector3Scale(aup, h))) >= ISO_LEVEL) { up = h; roof = true; break; } return roof; };
+                    // (#1649) "no roof here" is cached per cell (in the open it searched 79 samples every step); a roof is found exactly
+                    if (ColumnCache::Get(*body, selfPos, 1, findRoof) && !roof) findRoof();
                     if (roof && up >= 2.2f) {
                         a.clingFloor = selfPos;
                         a.pos = a.prevPos = a.pos + DVec3(aup) * (double)(up - 0.3f);
@@ -1522,15 +1830,27 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 } else a.throwWindAt = -1.0;
             }
             if (windUp) {
-                a.windUpAt = simClock;
+                a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
                 if (atPlayer && tg->session == 0) { Audio_Play(Sfx::Error, 0.5f, 0.35f);
-                GameUI_Toast(TextFormat("The %s %s!", s.name.c_str(), s.night ? "lunges" : "lowers its head")); } // (a remote player sees the wind-up in the animal's flags)
+                const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
+                Subtitles_Event(s.name + " " + (cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
             if (strike) {
                 a.windUpAt = -1.0;
                 a.lastBite = simClock;
-                if (huntDist < reach + 0.4f) {
+                // (#1227) A creature's strike lands only in front of it (within 75 degrees of where it faces, GUESS): with its
+                // facing held through the wind-up, stepping round it is the counter.
+                bool inFront = true;
+                if (cs && (CreatureTurnMask() & 4)) {
+                    const Vector3 upA = Vector3Normalize(curPos);
+                    Vector3 eA, nA; TangentFrame(upA, eA, nA);
+                    const Vector3 fwdA = Vector3Add(Vector3Scale(eA, cosf(a.heading)), Vector3Scale(nA, sinf(a.heading)));
+                    Vector3 toT = Vector3Subtract(huntAt, curPos);
+                    toT = Vector3Subtract(toT, Vector3Scale(upA, Vector3DotProduct(toT, upA)));
+                    if (Vector3Length(toT) > 0.3f) inFront = Vector3DotProduct(Vector3Normalize(toT), fwdA) >= cosf(75.0f * DEG2RAD);
+                }
+                if (huntDist < reach + 0.4f && inFront) {
                     DamageEvent e;
                     e.amount = (cs ? cs->damage : 8.0f) * Difficulty_ThreatScale();
                     e.poise = cs && cs->poise > 0.0f ? cs->poise : e.amount * PoiseTune::kAttackPoisePerDamage; // (#1217) a strong bite or ram: 20
@@ -1555,11 +1875,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             Poise_Stagger(a.poise, PoiseTune::kParryStaggerTime);
                         }
                         Audio_Play(Sfx::Error, 0.7f, r.blocked ? 0.9f : 0.5f);
-                        GameUI_Toast(r.parried ? TextFormat("Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str())
-                                   : r.blocked ? TextFormat("You block the %s", s.name.c_str())
-                                               : TextFormat("The %s %s you!", s.name.c_str(), s.night ? "bites" : "rams"));
+                        if (r.parried || r.dodged || r.blocked) // what you did about it stays a toast
+                            GameUI_Toast(r.parried ? TextFormat("Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()));
+                        else { // (#1635) the hit: a caption with its direction, not a toast
+                            const DVec3 at = body->toWorldD(DVec3(a.pos));
+                            Subtitles_Event(s.name + " " + (cs && !cs->sayHit.empty() ? cs->sayHit : std::string(s.night ? "bites you" : "hits you")), true, &at, Audio_GetListener());
+                        }
                     }
-                } else if (atPlayer && tg->session == 0) GameUI_Toast(TextFormat("The %s misses", s.name.c_str()));
+                } else if (atPlayer && tg->session == 0) { const DVec3 at = body->toWorldD(DVec3(a.pos)); Subtitles_Event(s.name + " misses", false, &at, Audio_GetListener()); } // (#1635)
             }
         } else if (a.fleeTimer > 0.0f) {
             a.fleeTimer -= step;
@@ -1634,12 +1957,53 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 a.detourTime = 0.0f;
             }
         }
+        // (#1227 playtest: "perfectly tracks player, so getting a hit from behind is very hard ... when it starts winding up an
+        // attack, it should lock its looking angle") Creatures: a wound-up attack holds the facing it began with (step aside or
+        // behind it then), and hunting they turn at most kCreatureTurnRate (GUESS), not straight at the player every step.
+        // (#1227, user 2026-11-22) Cave species stay underground: they give up a chase at the cave mouth (a step out under the
+        // open sky fails, tryStep below). Only the Lost Miner may come out near a mouth at night; by day, or a cave creature
+        // caught outside, it walks back to where it spawned.
+        PROFILE_SCOPE("creatures: move"); // (#1649) the leash, the steps, the path plan (to the end of this animal)
+        bool leashed = false, outside = false;
+        if (cs && cs->habitat == Habitat::Cave && a.hasHome) {
+            leashed = true;
+            if (s.id == "lost_miner" && dark && field) {
+                std::vector<PlanetField::CaveEntrance> ents;
+                field->caveEntrancesNear(Vector3SubtractValue(curPos, 30.0f), Vector3AddValue(curPos, 30.0f), ents);
+                if (!ents.empty()) leashed = false; // out at night near a mouth: allowed
+            }
+            outside = leashed && OpenSkyOver(*body, curPos);
+            if (outside) { // back under rock: toward its home, at a walk, the chase dropped
+                Vector3 h = Vector3Subtract(a.home, curPos);
+                h = Vector3Subtract(h, Vector3Scale(up, Vector3DotProduct(h, up)));
+                if (Vector3Length(h) > 0.5f) {
+                    a.heading = atan2f(Vector3DotProduct(h, north), Vector3DotProduct(h, east));
+                    a.windUpAt = -1.0; a.state = State::Walk; steer = true; speed = std::max(speed, s.walk);
+                } else if (Vector3Distance(a.home, curPos) > 3.0f) { // (#1717) its home straight below (stranded over its cave by
+                    a.pos = a.prevPos = DVec3(a.home);                  // the old surface fallback): back down to it
+                    a.windUpAt = -1.0; a.moveSpeed = 0.0f;
+                }
+            }
+        }
+        // (#1717) Close in on its prey (the turn-rate rule's case): the detours and the stuck rule turned it up to ~180 degrees at
+        // once, past the rule; it then turned back at 180 deg/s, met the same obstacle and flipped again (the user: "turning
+        // slowly one way, flipping 180, turning back"). Close in it only sidesteps (up to ~57 degrees) or stands facing its prey.
+        static const bool closeHuntOn = !(getenv("RAYLIBGAME_CLOSE_HUNT") && getenv("RAYLIBGAME_CLOSE_HUNT")[0] == '0'); // A/B: 0 the old turns
+        const bool closeHunt = closeHuntOn && cs && CreatureTurnRules() && (CreatureTurnMask() & 2) && (a.state == State::Hunt || bo.mood == Mood::Alert) && !goingTo && huntDist < 6.0f; // (#1717: Alert too: it snapped to the noise, then turned back)
+        if (cs && CreatureTurnRules()) {
+            if ((CreatureTurnMask() & 1) && a.windUpAt >= 0.0 && a.state == State::Hunt) a.heading = a.windUpHeading; // (an attack under way: not a thief turned to a pile)
+            else if ((CreatureTurnMask() & 2) && (a.state == State::Hunt || bo.mood == Mood::Alert) && !goingTo && huntDist < 6.0f) { // (#1717: Alert too) // (close in, where getting behind it matters; beyond, it paths and turns freely: a thief at a distance missed its pile)
+                constexpr float kCreatureTurnRate = 3.14159265f; // rad/s: 180 degrees a second
+                float d = a.heading - a.prevHeading;
+                d = atan2f(sinf(d), cosf(d));
+                const float maxTurn = kCreatureTurnRate * step;
+                if (fabsf(d) > maxTurn) a.heading = a.prevHeading + (d > 0.0f ? maxTurn : -maxTurn);
+            }
+        }
         if (Combat1_On()) speed *= Status_SpeedFactor(a.status); // (#1215) chilled 0.7, frozen 0
         if (speed <= 0.0f) { a.moveSpeed = 0.0f; continue; }
         // Move along the surface; turn away from water, cliffs and build parts.
         const float stepLen = speed * step * (0.6f + 0.4f * a.age);
-        Vector3 at; float e;
-        DVec3 nextPos; // where the last good step puts it, in doubles
         const float height = s.size.y * (0.6f + 0.4f * a.age);
         // The ground ahead within a 40 degree climb or drop of where it stands (a steeper step is a wall or a
         // cliff), with room for its body above (no walking under overhangs into rock).
@@ -1650,23 +2014,47 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         // most) and hops down 1.5 m; grazing and wandering it keeps to small steps. Taller cliffs still stop it.
         const float reachUp = steer ? std::max(reach, std::min(1.2f, height * 1.3f)) : reach;
         const float reachDown = steer ? std::max(reach, 1.5f) : reach;
-        auto tryStep = [&](float heading) {
-            const Vector3 fwd = Vector3Add(Vector3Scale(east, cosf(heading)), Vector3Scale(north, sinf(heading)));
-            const DVec3 target = a.pos + DVec3(fwd) * (double)stepLen; // the stride is added in doubles (#1698)
-            const Vector3 nd = Vector3Normalize(target.toFloat());
-            if (!Ground(*body, *field, nd, at, e, Vector3Length(curPos), reachUp, reachDown)) return false;
-            // The ground probe answers in floats: it gives the height, the sideways position stays the double one.
-            nextPos = target * (Vector3Length(at) / target.length());
-            return body->densityAt(Vector3Add(at, Vector3Scale(nd, height * 0.8f))) < ISO_LEVEL + kRockMargin &&
-                   !BlockedAlong(*body, curPos, at, height);
-        };
         // Heading somewhere (the player, the herd, away from a threat) and blocked: go round (#223: real terrain has
         // ledges, pits and basins the height map hid). The detour is held for a while - following the obstacle on one
         // side, turning as far as backing off - before aiming at the target again, so a pocket or a long ledge
         // doesn't trap it pushing straight into the same edge.
-        if (steer && a.detourTime > 0.0f) { a.detourTime -= step; a.heading = a.detourHeading; }
+        if (closeHunt) a.detourTime = 0.0f; // (#1717) no held detour close in: it turned it past the turn-rate rule
+        else if (steer && a.detourTime > 0.0f) { a.detourTime -= step; a.heading = a.detourHeading; }
         else if (a.detourTime > 0.0f) a.detourTime = 0.0f;
-        bool ok = tryStep(a.heading);
+        // (#1650 slice 3) The step's probes run after this loop for every mover at once (pass 2), and what follows them in
+        // the loop's order (pass 3, below the loop).
+        MoveReq mr;
+        mr.net = a.netId; mr.body = body; mr.field = field; mr.east = east; mr.north = north; mr.curPos = curPos; mr.pos = a.pos;
+        mr.stepLen = stepLen; mr.height = height; mr.reachUp = reachUp; mr.reachDown = reachDown; mr.speed = speed; mr.step = step;
+        mr.heading = a.heading; mr.detourSide = a.detourSide; mr.sizeX = s.size.x; mr.leashed = leashed; mr.outside = outside;
+        mr.steer = steer; mr.goalPt = goalPt; mr.rng = a.rng; mr.closeHunt = closeHunt;
+        moveReqs.push_back(mr);
+    }
+    const auto tProbe0 = std::chrono::steady_clock::now(); // (#1650)
+    // (#1650 slice 3) Pass 2: the probes, in parallel.
+    std::vector<MoveRes> moveRes(moveReqs.size());
+    { PROFILE_SCOPE("creatures: probes"); AiParallelFor((int)moveReqs.size(), [&](int k) { ProbeMove(moveReqs[k], moveRes[k]); }); }
+    // Pass 3: applied in the loop's order on this thread (the path search is one shared search).
+    std::unordered_map<uint64_t, int> indexOfNet;
+    if (!moveReqs.empty()) { indexOfNet.reserve(animals.size()); for (size_t k = 0; k < animals.size(); ++k) indexOfNet[animals[k].netId] = (int)k; }
+    const auto tApply0 = std::chrono::steady_clock::now(); // (#1650)
+    PROFILE_SCOPE("creatures: apply");
+    for (size_t k = 0; k < moveReqs.size(); ++k) {
+        const MoveReq& mr = moveReqs[k];
+        const MoveRes& res = moveRes[k];
+        auto itI = indexOfNet.find(mr.net);
+        if (itI == indexOfNet.end()) continue;
+        const int i = itI->second;
+        Animal& a = animals[i];
+        const PlanetField* field = mr.field;
+        const Planetoid* body = mr.body;
+        const Vector3 curPos = mr.curPos, east = mr.east, north = mr.north, goalPt = mr.goalPt;
+        const bool steer = mr.steer;
+        const float step = mr.step, speed = mr.speed, stepLen = mr.stepLen, height = mr.height, reachUp = mr.reachUp, reachDown = mr.reachDown;
+        Vector3 at = res.at0;
+        DVec3 nextPos = res.next0;
+        bool headingMoved = false; // a plan turned it: the detour from pass 2 was for the old heading
+        bool ok = res.ok0;
         if (ok && a.detourTime <= 0.0f) a.detourSide = 0.0f;
         if (!ok && steer && !a.path.empty()) { a.path.clear(); a.planWait = 1.0f; } // the route's step failed (a thin wall between cells)
         // Blocked on the way somewhere: plan a route round (one plan a frame for all animals, then a 3 s wait after a
@@ -1676,7 +2064,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         if (gSearch.active && frameNo - gSearch.lastFrame > 30) gSearch.active = false;
         const bool mySearch = gSearch.active && gSearch.owner == (int)i && Vector3Distance(gSearch.from, curPos) < 3.0f;
         if (!ok && steer && a.path.empty() && (mySearch || (a.planWait <= 0.0f && !gSearch.active)) && plansLeft > 0) {
-            --plansLeft;
+            --plansLeft; PROFILE_SCOPE("creatures: path"); // (#1649)
             if (!mySearch) PathBegin(*body, *field, curPos, goalPt, height, std::max(reachUp, 0.35f), std::max(reachDown, 0.35f), (int)i, frameNo);
             std::vector<Vector3> route;
             if (!PathStep(route, frameNo)) { a.moveSpeed = 0.0f; continue; } // still searching: wait for it
@@ -1686,55 +2074,85 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 const Vector3 w = Vector3Subtract(a.path.front(), curPos);
                 a.heading = atan2f(Vector3DotProduct(w, north), Vector3DotProduct(w, east));
                 a.detourTime = 0.0f;
-                ok = tryStep(a.heading);
+                MoveReq turned = mr; turned.heading = a.heading;
+                ok = ProbeStep(turned, a.heading, at, nextPos); // (one creature a frame at most: on this thread)
+                headingMoved = true;
             } else a.planWait = 3.0f;
         }
         if (!ok && steer) {
-            if (a.detourSide == 0.0f) a.detourSide = Rand01(a.rng) < 0.5f ? 1.0f : -1.0f;
-            for (float turn : { 0.5f, 1.0f, 1.6f, 2.2f, 3.1f })
-                for (float side : { a.detourSide, -a.detourSide })
-                    if (!ok && tryStep(a.heading + side * turn)) {
-                        ok = true;
-                        a.heading += side * turn;
-                        a.detourSide = side;
-                        a.detourHeading = a.heading;
-                        a.detourTime = 1.5f;
-                    }
+            if (!headingMoved && res.detourTried) { // the detour pass 2 probed, for this heading and side
+                a.detourSide = res.detourSideInit; a.rng = res.rngAfter;
+                if (res.detourOk) {
+                    ok = true; at = res.atD; nextPos = res.nextD;
+                    a.heading += res.detourSide * res.detourTurn;
+                    a.detourSide = res.detourSide;
+                    a.detourHeading = a.heading;
+                    a.detourTime = 1.5f;
+                }
+            } else { // a plan turned it this frame: the detour from the new heading, here
+                if (a.detourSide == 0.0f) a.detourSide = Rand01(a.rng) < 0.5f ? 1.0f : -1.0f;
+                MoveReq turned = mr; turned.heading = a.heading;
+                for (float turn : { 0.5f, 1.0f, 1.6f, 2.2f, 3.1f }) if (!mr.closeHunt || turn < 1.05f) // (#1717) sidesteps only close in
+                    for (float side : { a.detourSide, -a.detourSide })
+                        if (!ok && ProbeStep(turned, a.heading + side * turn, at, nextPos)) {
+                            ok = true;
+                            a.heading += side * turn;
+                            a.detourSide = side;
+                            a.detourHeading = a.heading;
+                            a.detourTime = 1.5f;
+                        }
+            }
         }
         if (ok) {
             a.pos = nextPos;
             a.moveSpeed = speed;
-            a.gait += stepLen / std::max(0.25f, s.size.x * 0.45f) * PI; // one stride per ~0.9 body lengths
+            a.gait += stepLen / std::max(0.25f, mr.sizeX * 0.45f) * PI; // one stride per ~0.9 body lengths
             a.stuckTime = 0.0f;
         } else {
             // Blocked (water, a cliff, a wall): turn away; stuck a while, turn harder and pick a new activity.
             a.moveSpeed = 0.0f;
             a.stuckTime += step;
+            if (mr.closeHunt && a.stuckTime <= 4.0f) continue; // (#1717) close in on its prey: it stands facing it, no flip
             a.heading += PI * (0.6f + 0.6f * Rand01(a.rng)) * (a.stuckTime > 2.0f ? 1.5f : 1.0f);
             a.timer = 1.0f + Rand01(a.rng);
             if (a.stuckTime > 4.0f) { a.state = State::Graze; a.stuckTime = 0.0f; }
         }
+        // (#1717) Close in on its prey, its facing keeps the turn rate through this pass too: a sidestep or a planned route turned
+        // it up to ~75 degrees in one update. It may step sideways, but it turns at 180 deg/s.
+        if (mr.closeHunt) {
+            const float d = atan2f(sinf(a.heading - mr.heading), cosf(a.heading - mr.heading)), m = PI * step;
+            if (fabsf(d) > m) a.heading = mr.heading + (d > 0.0f ? m : -m);
+        }
     }
+    const auto tAfter0 = std::chrono::steady_clock::now(); // (#1650)
     // Penned: build parts within 30 m in all eight directions around an animal near the player
     // (checked every 2 s; the quest's "pen two animals").
-    if (here && SimTime() - lastPenCheck > 2.0) {
-        lastPenCheck = SimTime();
-        int n = 0;
-        for (const Animal& a : animals) {
-            const Vector3 ap = a.pos.toFloat();
-            if (a.body != here->name || Vector3Distance(ap, playerLocal) > 120.0f) continue;
-            if (IsPenned(*here, ap)) ++n;
+    // (#1650) A pass over the animals starts every 2 s and is spread over the next updates, 8 animals each: at once it cost
+    // 6-7 ms in a crowd (eight 30 m walls probed for each of 200 animals): the creature step's p99.
+    {
+        static size_t penCursor = 0; static int penCount = 0; static bool penPass = false;
+        if (here && !penPass && SimTime() - lastPenCheck > 2.0) { lastPenCheck = SimTime(); penPass = true; penCursor = 0; penCount = 0; }
+        if (penPass) {
+            if (!here) penPass = false;
+            for (int k = 0; penPass && k < 8; ++k, ++penCursor) {
+                if (penCursor >= animals.size()) { penPass = false; pennedNow = penCount; QuestBook_AtLeast("penned", penCount); break; }
+                const Animal& a = animals[penCursor];
+                const Vector3 ap = a.pos.toFloat();
+                if (a.body != here->name || Vector3Distance(ap, playerLocal) > 120.0f) continue;
+                if (IsPenned(*here, ap)) ++penCount;
+            }
         }
-        pennedNow = n;
-        QuestBook_AtLeast("penned", n);
     }
+    const auto tGone0 = std::chrono::steady_clock::now(); // (#1650)
     // Night hunters gone at daylight.
     for (int k = (int)gone.size() - 1; k >= 0; --k) animals.erase(animals.begin() + gone[k]);
     if (!gone.empty()) aimed = -1;
     // (#1223) Creatures' strikes on each other, gathered in the loop (a kill shifts the list), found again by id.
     for (const CreatureHit& h : creatureHits) { const int t = IndexOfNet(h.target); if (t >= 0) HitByCreature(t, h.e, h.attacker, h.from); }
     creatureHits.clear();
+    const auto tProj0 = std::chrono::steady_clock::now(); // (#1650)
     StepProjectiles(world, dt); // (#1225) thrown stones and spears in flight
+    const auto tBreed0 = std::chrono::steady_clock::now(); // (#1650)
     // Breeding: two fed adults of a kind within 6 m make a young one (once every 5 min of world time).
     for (size_t i = 0; i < animals.size(); ++i) {
         Animal& a = animals[i];
@@ -1760,6 +2178,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             break;
         }
     }
+    const auto tTrail0 = std::chrono::steady_clock::now(); // (#1650)
     { // (#1108) the trail: where each animal was, for the server's rewound hit checks
         const double now = SimTime();
         for (Animal& a : animals) {
@@ -1770,6 +2189,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         }
     }
     lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    { // (#1650) RAYLIBGAME_CREATURE_SLOW=<ms>: an update slower than that prints where its time went
+        static const double slowMs = getenv("RAYLIBGAME_CREATURE_SLOW") ? atof(getenv("RAYLIBGAME_CREATURE_SLOW")) : 0.0;
+        if (slowMs > 0.0 && lastUpdateMs > slowMs) { auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+            printf("creatures: slow update %.2f ms: before the loop %.2f, loop %.2f (settle %.2f, brain %.2f; %zu movers), probes %.2f, apply %.2f, pens %.2f, removals+hits %.2f, projectiles %.2f, breeding %.2f, trails %.2f\n",
+                   lastUpdateMs, ms(t0, tLoop0), ms(tLoop0, tProbe0), accSettle, accBrain, moveReqs.size(), ms(tProbe0, tApply0), ms(tApply0, tAfter0),
+                   ms(tAfter0, tGone0), ms(tGone0, tProj0), ms(tProj0, tBreed0), ms(tBreed0, tTrail0), ms(tTrail0, std::chrono::steady_clock::now()));
+            printf("creatures:   slowest brain %.2f ms: %s\n", worstBrain, worstBrainWho.c_str()); }
+    }
 }
 
 float Animals_RewindDistance(const std::vector<std::pair<double, Vector3>>& trail, Vector3 current, Vector3 from, double now, double window) {
@@ -1795,6 +2222,7 @@ int gMeleeShocks = 0, gMeleeStaggers = 0, gMeleeDodges = 0;
 uint64_t gLockNet = 0;              // the soft lock-on's creature (0: none)
 Vector2 gLockScreen{ -1.0f, -1.0f }; // where it is on screen (the HUD marker)
 WeaponClass gMeleeClass = WeaponClass::Tools;
+WeaponSpec gMeleeSpec = Weapon_Spec(WeaponClass::Tools); // (#1219) this swing's spec (the held copy's timing)
 int gMeleeHits = 0;                 // hits landed (tests)
 
 
@@ -1834,8 +2262,11 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     const double now = SimTime();
     const float dt = gMeleeClock < 0.0 ? 0.0f : (float)std::clamp(now - gMeleeClock, 0.0, 0.1);
     gMeleeClock = now;
-    if (gMelee.phase == MeleePhase::Idle) gMeleeClass = Weapon_ClassOf(terrainTool.heldTool);
-    const WeaponSpec& w = Weapon_Spec(gMeleeClass);
+    if (gMelee.phase == MeleePhase::Idle) { // (#1219) the held copy's own timing: its weight against its class's iron one
+        gMeleeClass = Weapon_ClassOf(terrainTool.heldTool);
+        gMeleeSpec = Weapon_SpecOf(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string());
+    }
+    const WeaponSpec& w = gMeleeSpec;
     const bool live = here && !player.flyMode && in.enabled && !buildTool.active && !survival.dead;
     if (!here || survival.dead || player.flyMode) { gMelee = MeleeState{}; gLockNet = 0; gLockScreen = { -1.0f, -1.0f }; return; }
     const Vector3 eye = here->toLocal(world.camera.position);
@@ -1874,9 +2305,12 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         }
         return false;
     };
+    // (#1639) A weapon (knife, sword, mace, spear, two-handed) always swings: what it hits is the sweep's reach against the
+    // hitboxes below, not the crosshair. Tools and axes still swing only at a creature (else LMB mines, digs or fells).
+    const bool weaponInHand = terrainTool.heldTool.rfind("weapon_", 0) == 0 && gMeleeClass != WeaponClass::Axe; // (composed weapons; not parts or machines named like them)
     MeleeInput mi;
     mi.pressed = live && in.hit(Act::Primary) && !gPrimaryLatch.latched &&
-                 (gMelee.phase != MeleePhase::Idle || aimed >= 0 || lockIdx >= 0 || inArc());
+                 (weaponInHand || gMelee.phase != MeleePhase::Idle || aimed >= 0 || lockIdx >= 0 || inArc());
     mi.held = live && in.down(Act::Primary) && survival.windedLeft <= 0.0f; // (#1218) winded: no heavies
     mi.block = survival.blocking;
     mi.dodge = survival.dodges != gMeleeDodges; // (#1218) a dodge started
@@ -1904,8 +2338,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         if (Shielded(world, *here, eye, at)) continue; // terrain or a part takes the blow
         hits.push_back({ (int)i, at });
     }
-    const ToolSpec t = ToolOf(terrainTool.heldTool);
-    const float base = t.type == ToolType::Hands ? 2.0f : 3.0f + 3.0f * t.tier; // today's damage by tool (weapons: #1219)
+    const float base = Weapon_BaseDamage(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#1219) a composed copy: from its head
     std::sort(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) { return x.i > y.i; }); // a kill removes it: high first
     for (const Hit& h : hits) {
         const Animal& a = animals[h.i];
@@ -1916,13 +2349,16 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         e.type = Weapon_TypeOf(terrainTool.heldTool);
         e.heavy = gMelee.heavy;
         e.poise = Melee_Poise(gMelee, w);
+        { const GemEffect ge = Weapon_GemEffect(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#1219) set gems
+          if (ge.status != StatusKind::None) e.status = ge.status;
+          e.poise *= ge.poiseScale; }
         e.fromBehind = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(h.at, eye))) > 0.5f; // its back to the blade
         { const CreatureSpec* fs = Creature_Spec(species[a.species].id); // (#1227) at its face: within its shield's arc of its facing
           e.fromFront = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(eye, a.pos.toFloat()))) > cosf((fs ? fs->shieldArcDeg : 60.0f) * DEG2RAD); }
         survival.lastDealtAt = now;
         ++gMeleeHits;
         Noise_Emit(here->id, eye, NoiseTune::kHit, simClock, kPlayerPercept); // (#1224) combat is loud
-        if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(a.netId); } // (#334) a client: the server decides
+        if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0)); } // (#334) a client: the server decides
         else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
             if (hs && hs->corrode > 0 && ToolOf(terrainTool.heldTool).type != ToolType::Hands) ToolWear_OnStroke(terrainTool.heldTool, std::max(1, hs->corrode / 3)); // (#1226) a tool that strikes an ooze corrodes
@@ -1934,7 +2370,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
 
 bool Animals_MeleePose(int& phase, float& f, float& charge, bool& back) {
     if (!Combat2_On() || gMelee.phase == MeleePhase::Idle) return false;
-    const WeaponSpec& w = Weapon_Spec(gMeleeClass);
+    const WeaponSpec& w = gMeleeSpec; // (#1219) the pose follows the swing's own timing
     phase = (int)gMelee.phase;
     back = gMelee.chain == 1;
     charge = gMelee.heavy ? 1.0f : 0.0f;
@@ -1949,15 +2385,49 @@ bool Animals_MeleePose(int& phase, float& f, float& charge, bool& back) {
     return true;
 }
 
+static Vector3 gLockPrevTo{}; static uint64_t gLockPrevNet = 0; // (#1216) the bearing last frame, and to which lock
 void Animals_LockOnView(Scene& world, float dt) {
     const int i = gLockNet ? IndexOfNet(gLockNet) : -1;
     Planetoid* here = player.nearest;
-    if (i < 0 || !here || player.flyMode) return;
+    if (i < 0 || !here || player.flyMode) { gLockPrevNet = 0; return; }
     const Vector3 to = Vector3Subtract(here->toWorld(AnimalCentre(animals[i])), world.camera.position);
+    // (#1216 playtest: "does not lock to the enemy hard enough when strafing sideways") The ease alone trails a target whose
+    // bearing keeps turning (strafing at 5 m/s, 3 m away: ~1.7 rad/s x 0.12 s = ~11 degrees behind). First the view turns
+    // with the bearing's own change since last frame, then the ease takes out what is left of the offset.
+    Vector3& prevTo = gLockPrevTo; uint64_t& prevLock = gLockPrevNet;
+    if (prevLock == gLockNet && Vector3Length(prevTo) > 1e-3f && Vector3Length(to) > 1e-3f) {
+        const Vector3 turned = Vector3RotateByQuaternion(player.forward, QuaternionFromVector3ToVector3(Vector3Normalize(prevTo), Vector3Normalize(to)));
+        if (fabsf(Vector3DotProduct(Vector3Normalize(turned), Vector3Normalize(player.up))) < 0.985f) player.forward = Vector3Normalize(turned); // the look's pitch clamp
+    }
+    prevTo = to; prevLock = gLockNet;
     player.forward = Melee_SoftTurn(player.forward, player.up, to, dt);
+    // (#1218) A sideways dodge just started (more across the view than along it): it circles the locked creature, the way
+    // the dodge was going (player.cpp follows the circle each step).
+    if (player.dodgeLeft > 0.0f && player.dodgeOrbitSign == 0.0f && !player.dodgeOrbitDone) {
+        player.dodgeOrbitDone = true;
+        const Vector3 n = Vector3Normalize(player.up);
+        const Vector3 flat = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(n, Vector3DotProduct(player.forward, n))));
+        if (fabsf(Vector3DotProduct(Vector3Normalize(player.dodgeDir), flat)) < 0.5f) {
+            const DVec3 c = here->toWorldD(DVec3(AnimalCentre(animals[i])));
+            const Vector3 rel = (player.position - c).toFloat();
+            const Vector3 tangent = Vector3CrossProduct(n, Vector3Subtract(rel, Vector3Scale(n, Vector3DotProduct(rel, n))));
+            if (Vector3Length(tangent) > 1e-3f) { player.dodgeOrbit = c; player.dodgeOrbitSign = Vector3DotProduct(tangent, player.dodgeDir) >= 0.0f ? 1.0f : -1.0f; }
+        }
+    }
+    if (player.dodgeLeft <= 0.0f) player.dodgeOrbitDone = false;
 }
 
 uint64_t Animals_LockOn() { return gLockNet; }
+// (#1218) The lock-on creature's centre in the world (doubles), for a dodge that circles it; false: no lock (or it's gone).
+bool Animals_LockOnWorld(Scene& world, DVec3& out) {
+    if (!gLockNet) return false;
+    const int i = Animals_FindNet(gLockNet);
+    if (i < 0) return false;
+    Planetoid* b = BodyNamed(world, animals[i].body);
+    if (!b) return false;
+    out = b->toWorldD(DVec3(AnimalCentre(animals[i])));
+    return true;
+}
 int Animals_MeleeHits() { return gMeleeHits; }
 const MeleeState& Animals_Melee() { return gMelee; }
 bool Animals_MeleeBusy() { return Combat2_On() && gMelee.phase != MeleePhase::Idle; }
@@ -2012,7 +2482,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
                 survival.stamina -= cost;
                 survival.staminaUsedAt = SimTime();
                 ++terrainTool.swings;
-                if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(animals[aimed].netId); } // (#334) a client: the server decides
+                if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(animals[aimed].netId, 0); } // (#334) a client: the server decides
                 else Animals_Hit(aimed, t.type == ToolType::Hands ? 2.0f : 3.0f + 3.0f * t.tier);
             }
         } else if (in.hit(Act::Insert) && gAnimalsReplicated) {
@@ -2240,7 +2710,7 @@ void Animals_DrawHUD() {
     const Species& s = species[a.species];
     const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
     DrawRectangle(x - 8, y - 6, 380, 74, Fade(BLACK, 0.55f));
-    const char* state = a.state == State::Hunt ? "hunting you" : a.state == State::Flee ? "fleeing" : a.state == State::Follow ? "follows you" : a.state == State::Rest ? "resting" : a.state == State::Walk ? "wandering" : "grazing";
+    const char* state = Combat3_On() && a.poise.max > 0.0f && Poise_Staggered(a.poise) ? "staggered" : a.state == State::Hunt ? "hunting you" : a.state == State::Flee ? "fleeing" : a.state == State::Follow ? "follows you" : a.state == State::Rest ? "resting" : a.state == State::Walk ? "wandering" : "grazing";
     DrawText(TextFormat("%s%s  (%s%s)", a.age < 1.0f ? "young " : "", s.name.c_str(), state, a.fed ? ", fed" : ""), x, y, 20, Color{ 240, 220, 160, 255 });
     DrawRectangle(x, y + 26, 200, 6, Fade(RAYWHITE, 0.2f));
     DrawRectangle(x, y + 26, (int)(200 * std::max(0.0f, a.health) / s.health), 6, RED);
@@ -2251,9 +2721,13 @@ void Animals_DrawHUD() {
 
 void Animals_Save(FILE* f) {
     for (const Animal& a : animals) {
+        // (#1740) ordinary cave creatures are not kept: the rules spawn them again where a player goes underground. Nests stay
+        // (guardians); tamed, named and boss creatures will be kept when those exist (none are cave species today).
+        if (CaveLifecycleOn() && CavePopulation(a.species) && species[a.species].id != "creature_nest") continue;
         fprintf(f, "animal %s %s %f %f %f %f %f %f %d %.2f %.2f\n", species[a.species].id.c_str(), a.body.c_str(), a.pos.x, a.pos.y, a.pos.z,
                 a.heading, a.health, a.age, a.fed ? 1 : 0, a.lastBred, a.productReady);
         fprintf(f, "animal_id %llu\n", (unsigned long long)a.netId); // its own line: older builds skip it (#317)
+        if (a.hasHome) fprintf(f, "animal_home %f %f %f\n", a.home.x, a.home.y, a.home.z); // (#1633) a cave creature's home (older builds skip it)
     }
     for (const auto& kv : spawnedTiles) {
         fprintf(f, "animal_tiles %s %zu", kv.first.c_str(), kv.second.size());
@@ -2284,6 +2758,7 @@ bool Animals_LoadLine(const char* tok, FILE* f) {
                 a.netId = NetId_Allocate(NetKind::Animal); // a save from before #317; its "animal_id" line replaces it
                 animals.push_back(a);
                 lastLoaded = (int)animals.size() - 1;
+                gPopulationCleanup = true; // (#1633)
             } else lastLoaded = -1;
         }
         return true;
@@ -2294,6 +2769,11 @@ bool Animals_LoadLine(const char* tok, FILE* f) {
             animals[lastLoaded].netId = (uint64_t)id;
             NetId_Note((uint64_t)id);
         }
+        return true;
+    }
+    if (strcmp(tok, "animal_home") == 0) { // (#1633)
+        Vector3 h{};
+        if (fscanf(f, " %f %f %f", &h.x, &h.y, &h.z) == 3 && lastLoaded >= 0 && lastLoaded < (int)animals.size()) { animals[lastLoaded].home = h; animals[lastLoaded].hasHome = true; }
         return true;
     }
     if (strcmp(tok, "animal_tiles") == 0) {
@@ -2362,9 +2842,15 @@ void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64
 }
 
 bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops) {
+    DamageEvent e; e.amount = damage; e.kind = DamageKind::Melee;
+    return Animals_HitNetEvent(netId, e, drops, true);
+}
+bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw, float* dealtOut) {
     const int i = Animals_FindNet(netId);
     if (i < 0) return false;
     Animal& a = animals[i];
+    const float damage = raw ? e.amount : TypedAmount(a, e); // (#1509) a client's hit as a local one: resistances, poise, its effect
+    if (dealtOut) *dealtOut = damage;
     a.health -= damage;
     a.fleeTimer = !species[a.species].hostile || a.health < 0.35f * species[a.species].health ? 5.0f : 0.0f;
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;

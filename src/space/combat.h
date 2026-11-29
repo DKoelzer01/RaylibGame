@@ -35,7 +35,8 @@ struct DamageEvent {
     StatusKind status = StatusKind::None; // an explicit effect (None: from the type, the heavy / back flags and a bite)
     float poise = 0.0f;           // poise damage (#1217)
     uint8_t faction = 0;          // the attacker's faction (friendly fire, #1223)
-    bool parryable = true;        // a melee hit a parry can turn (#1218)
+    bool parryable = true;        // a hit a parry can turn: melee, bites, projectiles (#1218, #1776)
+    float hitWindow = 0.15f;      // (#1776) s the attack was live before contact: a parry whose window overlaps [t - this, t] turns it (GUESS)
     bool heavy = false;           // a heavy attack (a slash heavy bleeds)
     bool fromBehind = false;      // landed on the target's back (a slash bleeds)
     bool fromFront = false;       // (#1227) came at the target's face (a front shield can take it)
@@ -78,7 +79,7 @@ bool Combat_Drop(PlayerSession& s, const struct InvSlot& stack);
 // only their walk arms it). A joined client's
 // Combat_Drop sends gDropRequest instead (the item, hundredths of a unit): the server makes the pile and the deltas.
 bool Combat_DropFor(const std::string& body, const DVec3& at, const struct InvSlot& stack, const std::string& who); // at: body-local feet
-inline std::function<void(const std::string& item, int64_t centi)> gDropRequest;
+inline std::function<void(const std::string& item, int64_t centi, const std::string& data)> gDropRequest; // data (#1446): that one item's record
 int Combat_DroppedPiles();
 // (#1225) Cave scavengers steal dropped piles: the nearest within radius (body-local), and taking it whole.
 bool Combat_PileNear(const std::string& body, Vector3 at, float radius, Vector3& pileAt);

@@ -1,4 +1,5 @@
 #include "recipebook.h"
+#include "researchgate.h"
 #include "playerinput.h"
 #include "playersession.h"
 #include "simclock.h"
@@ -39,14 +40,19 @@ namespace {
     std::string Lower(std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; }
 }
 
+int RecipeBook_UnlockTier(const std::string& output) {
+    Load();
+    auto it = unlocks.find(output);
+    return it != unlocks.end() && it->second.kind == "tier" ? atoi(it->second.target.c_str()) : -1;
+}
+
 bool RecipeBook_Discovered(const std::string& item) { return inventory.obtainedTotal(item) > 0.0 || inventory.count(item) > 0; }
 
 bool RecipeBook_Known(const Recipe& r) {
     if (terrainTool.creative) return true;
     Load();
     for (const auto& in : r.inputs) if (!RecipeBook_Discovered(in.first)) return false;
-    auto it = unlocks.find(r.output);
-    return it == unlocks.end() || QuestBook_Met(it->second.kind, it->second.target, it->second.n);
+    return RecipeBook_Unlocked(r); // its recipe_unlocks condition, and (#1271, off until L6) its research node
 }
 
 bool RecipeBook_Matches(const Recipe& r, const std::string& q) {
@@ -86,8 +92,24 @@ void RecipeBook_Update() {
 
 bool RecipeBook_Unlocked(const Recipe& r) {
     Load();
+    if (ResearchGate_On() && !ResearchGate_RecipeAllowed(ResearchGate_Team(), r.output)) return false; // (#1271) its research node
     auto it = unlocks.find(r.output);
     return it == unlocks.end() || QuestBook_Met(it->second.kind, it->second.target, it->second.n);
+}
+
+bool RecipeBook_LockedByResearch(const Recipe& r) {
+    if (terrainTool.creative || !ResearchGate_On() || ResearchGate_RecipeAllowed(ResearchGate_Team(), r.output)) return false;
+    Load();
+    for (const auto& in : r.inputs) if (!RecipeBook_Discovered(in.first)) return false; // (not found yet: still to discover)
+    auto it = unlocks.find(r.output);
+    return it == unlocks.end() || QuestBook_Met(it->second.kind, it->second.target, it->second.n);
+}
+
+std::string RecipeBook_LockReason(const Recipe& r) {
+    if (!RecipeBook_LockedByResearch(r)) return "";
+    const ResearchNode* n = ResearchGate_NodeForRecipe(r.output);
+    if (!n) n = ResearchGate_NodeForMachineItem(r.output);
+    return n ? "Locked: research " + n->name + " (tier " + std::to_string(n->tier) + ", Research tab)" : "Locked: research it first";
 }
 
 bool Crafting_Request(int index, int count) {

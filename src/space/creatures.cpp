@@ -1,5 +1,6 @@
 // Creature framework (#1223): see creatures.h.
 #include "creatures.h"
+#include "underground.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -197,6 +198,16 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "cap") { float n = 0.0f; ok = num(n); c.capPerChunk = (int)n; }
         else if (k == "respawn") ok = num(c.respawn);
         else if (k == "nests") c.nests = v == "1" || v == "yes";
+        else if (k == "region") { // (#1740) region=karst,flooded: the underground regions it spawns in (underground.h names)
+            static_assert((int)UndergroundRegion::Count <= 32, "CreatureSpec::regions is a 32-bit mask");
+            c.regions = 0;
+            for (const std::string& name : SplitOn(v, ',')) {
+                bool found = false;
+                for (int r = 0; r < (int)UndergroundRegion::Count; ++r)
+                    if (name == UndergroundRegion_Name((UndergroundRegion)r)) { c.regions |= 1u << r; found = true; }
+                if (!found) { ok = false; break; }
+            }
+        }
         else if (k == "loot") { // item:n,item:n
             for (const std::string& p : SplitOn(v, ',')) {
                 const size_t colon = p.find(':');
@@ -204,6 +215,10 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
                 if (p.empty() || (colon != std::string::npos && !ToFloat(p.substr(colon + 1), n))) { ok = false; break; }
                 c.loot.push_back({ p.substr(0, colon), (int)n });
             }
+        } else if (k == "say_windup" || k == "say_hit") { // (#1635) '_' for spaces
+            std::string t = v;
+            std::replace(t.begin(), t.end(), '_', ' ');
+            (k == "say_windup" ? c.sayWindup : c.sayHit) = t;
         } else if (k.rfind("sound_", 0) == 0) {
             static const char* kNames[5] = { "idle", "alert", "telegraph", "hurt", "death" };
             ok = false;
@@ -382,17 +397,29 @@ bool Spawn_Fits(const CreatureSpec& c, const SpawnSite& s) {
     if (s.depth < c.depthMin || s.depth > c.depthMax) return false;
     if (s.light > c.darkMax + 1e-4f) return false;
     if (c.wet && !s.wet) return false;                             // (#1226) by the cave water only
+    if (c.regions && !((c.regions >> s.region) & 1u)) return false; // (#1740) only in its underground regions
     switch (c.habitat) {
-        case Habitat::Cave: return !s.nearMouth && (s.kind == 0 || s.kind == 3 || s.kind == 4);
+        case Habitat::Cave: return !s.nearMouth && !s.openSky && (s.kind == 0 || s.kind == 3 || s.kind == 4); // (#1592) under rock
         case Habitat::Mouth: return s.nearMouth;                    // scavengers: by the entrances (decided)
         default: return false;                                     // the surface and night ones spawn as herds and hunters do; dungeons later
     }
 }
 
+float SpawnSite_Light(bool nearMouth, float depth, bool openSky, int gridLevel) {
+    const float sky = nearMouth ? 0.5f : depth < 4.0f || openSky ? 0.6f : 0.0f;
+    return std::max(sky, std::clamp(gridLevel, 0, 255) / 255.0f);
+}
+
 int Spawn_Due(const CreatureSpec& c, SpawnChunk& ch, int alive, double now) {
-    if (alive >= c.capPerChunk) return 0;
+    if (alive >= c.capPerChunk) { ch.returned = 0; return 0; }
     if (!ch.filled) { ch.filled = true; ch.nextAt = now + c.respawn; return c.capPerChunk - alive; }
     if (c.nests && ch.hasNest && ch.nestDestroyed) return 0;      // the nest is gone: the chunk stays clear
+    // (#1740) the ones that went home when the player left come back one at a time, not all at once
+    if (ch.returned > 0) {
+        if (now < ch.returnAt) return 0;
+        --ch.returned; ch.returnAt = now + SpawnTune::kReturnEvery;
+        return 1;
+    }
     if (now < ch.nextAt) return 0;
     ch.nextAt = now + c.respawn;
     return 1;
@@ -435,6 +462,13 @@ BrainOut Step(BrainState& s, const CreatureSpec& c, double now, std::vector<Perc
     BrainInput in; in.now = now; in.others = std::move(others); in.hurt = hurt; in.hurtBy = 7; in.health01 = health;
     return Brain_Step(s, c, in, 1.0f / 60.0f);
 }
+}
+
+TEST(Creatures, SayLines) { // (#1635)
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("miner | undead | say_windup=raises_its_pick say_hit=swings_its_pick_into_you", c, &err)) << err;
+    EXPECT_EQ(c.sayWindup, "raises its pick");
+    EXPECT_EQ(c.sayHit, "swings its pick into you");
 }
 
 TEST(Creatures, ParseAndRejects) {
@@ -559,6 +593,32 @@ TEST(Creatures, InfightingAndAlert) {
     EXPECT_EQ(Brain_Step(p, c, pin, 0.1f).mood, Mood::Idle);
 }
 
+// (#1740) region= keeps a species to its underground regions; absent, any region. The site's light reads the light grid.
+TEST(Creatures, SpawnRegionAndGridLight) {
+    CreatureSpec any, ooze; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("miner | undead | habitat=cave depth=8-400 dark=0.1", any, &err)) << err;
+    ASSERT_TRUE(Creatures_ParseLine("ooze | ooze | habitat=cave depth=8-400 dark=0.2 region=karst,flooded", ooze, &err)) << err;
+    EXPECT_EQ(any.regions, 0u);
+    EXPECT_EQ(ooze.regions, (1u << (int)UndergroundRegion::Karst) | (1u << (int)UndergroundRegion::Flooded));
+    CreatureSpec bad; EXPECT_FALSE(Creatures_ParseLine("x | y | region=karst,lava", bad, &err)) << "an unknown region name";
+    SpawnSite s; s.kind = 0; s.depth = 50.0f; s.light = 0.0f;
+    for (int r = 0; r < (int)UndergroundRegion::Count; ++r) {
+        s.region = (uint8_t)r;
+        EXPECT_TRUE(Spawn_Fits(any, s)) << UndergroundRegion_Name((UndergroundRegion)r);
+        const bool in = r == (int)UndergroundRegion::Karst || r == (int)UndergroundRegion::Flooded;
+        EXPECT_EQ(Spawn_Fits(ooze, s), in) << UndergroundRegion_Name((UndergroundRegion)r);
+    }
+    // Light: a deep site with no grid light is dark; a torch-lit one (grid 200 of 255) is too bright; the sky's share stays.
+    EXPECT_FLOAT_EQ(SpawnSite_Light(false, 50.0f, false, 0), 0.0f);
+    EXPECT_NEAR(SpawnSite_Light(false, 50.0f, false, 200), 200.0f / 255.0f, 1e-6f);
+    EXPECT_FLOAT_EQ(SpawnSite_Light(true, 50.0f, false, 0), 0.5f);
+    EXPECT_FLOAT_EQ(SpawnSite_Light(false, 2.0f, false, 10), 0.6f);
+    EXPECT_FLOAT_EQ(SpawnSite_Light(false, 50.0f, false, 999), 1.0f);
+    s.region = 0;
+    s.light = SpawnSite_Light(false, 50.0f, false, 200); EXPECT_FALSE(Spawn_Fits(any, s)) << "lit by the grid";
+    s.light = SpawnSite_Light(false, 50.0f, false, 0); EXPECT_TRUE(Spawn_Fits(any, s)) << "dark";
+}
+
 TEST(Creatures, SpawnFitsAndDue) {
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("lurker | lurker | habitat=cave depth=8-200 dark=0.1 cap=2 respawn=600 nests=1", c, &err)) << err;
@@ -568,6 +628,8 @@ TEST(Creatures, SpawnFitsAndDue) {
     s.depth = 20.0f; s.light = 0.5f; EXPECT_FALSE(Spawn_Fits(c, s)); // too light
     s.light = 0.0f; s.nearMouth = true; EXPECT_FALSE(Spawn_Fits(c, s)); // a cave dweller keeps off the entrances
     s.nearMouth = false; s.kind = 2; EXPECT_FALSE(Spawn_Fits(c, s));   // rubble
+    s.kind = 0; s.openSky = true; EXPECT_FALSE(Spawn_Fits(c, s));       // (#1592) open sky over it: not a cave, however deep the field says
+    s.openSky = false;
     CreatureSpec m; ASSERT_TRUE(Creatures_ParseLine("scav | scavenger | habitat=mouth depth=0-30", m, &err)) << err;
     SpawnSite mouth; mouth.kind = 1; mouth.depth = 3.0f; mouth.nearMouth = true;
     EXPECT_TRUE(Spawn_Fits(m, mouth));
@@ -581,6 +643,13 @@ TEST(Creatures, SpawnFitsAndDue) {
     EXPECT_EQ(Spawn_Due(c, ch, 1, 700.0), 0);
     ch.hasNest = true; ch.nestDestroyed = true;
     EXPECT_EQ(Spawn_Due(c, ch, 0, 5000.0), 0);
+    // (#1740) Two went home when the player left: back one every kReturnEvery, not at once (and not before the first is due).
+    SpawnChunk back; back.filled = true; back.nextAt = 1e9; back.returned = 2; back.returnAt = 100.0;
+    EXPECT_EQ(Spawn_Due(c, back, 0, 50.0), 0);
+    EXPECT_EQ(Spawn_Due(c, back, 0, 100.0), 1);
+    EXPECT_EQ(Spawn_Due(c, back, 1, 101.0), 0);
+    EXPECT_EQ(Spawn_Due(c, back, 1, 100.0 + SpawnTune::kReturnEvery), 1);
+    EXPECT_EQ(back.returned, 0);
 }
 
 // #1224: a blind hunter (sight 0) goes by sound alone: a heard player is chased, a silent one (sneaking) is not.
