@@ -1,0 +1,5 @@
+# (#2453) Art asset budgets, read by tools/ci/asset_budgets.sh (static check 12).
+# <extension> <max bytes>: files with these extensions are LFS-tracked (.gitattributes) and checked against the budget.
+# GUESS (user to confirm after the style test #2452): 256 KB per .glb, textures embedded (512x512 at most, checked at
+# export, docs/art/assets.md).
+glb 262144
