@@ -23,6 +23,14 @@ expect "log missing, a results.json failed -> red" 1 "$tmp/gone-failed"
 mk gone-empty; echo "scenarios-1.log 1" > "$tmp/gone-empty/rc-part1.txt"; rm -rf "$tmp/gone-empty/scenarios"
 expect "log missing, no results at all -> red" 1 "$tmp/gone-empty"
 
+mk other-part; echo "scenarios-1.log 1" > "$tmp/other-part/rc-part1.txt"; mkdir -p "$tmp/other-part/scenarios/part2/b"
+echo '{"scenario": "b", "verdict": "PASS"}' > "$tmp/other-part/scenarios/part2/b/results.json"; rmdir "$tmp/other-part/scenarios/part1/a" "$tmp/other-part/scenarios/part1"
+expect "log missing, only another part passed -> red" 1 "$tmp/other-part"
+
+mk not-pass; echo "scenarios-1.log 1" > "$tmp/not-pass/rc-part1.txt"
+echo '{"scenario": "a", "verdict": "SKIP"}' > "$tmp/not-pass/scenarios/part1/a/results.json"
+expect "log missing, a verdict that is not PASS -> red" 1 "$tmp/not-pass"
+
 mk clean; echo "scenarios-1.log 0" > "$tmp/clean/rc-part1.txt"; echo "scenario: a -> PASS (1 checks)" > "$tmp/clean/scenarios-1.log"
 expect "clean part -> green" 0 "$tmp/clean"
 
