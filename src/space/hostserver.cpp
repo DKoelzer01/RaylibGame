@@ -858,6 +858,8 @@ namespace {
     // Removals made any other way here (a host's own player) are found by diffing each body's copy-on-write removals.
     // Farm fields live here too: sowing and harvesting are requests; each client gets the fields near it when they change.
     constexpr float kPlantReach = 14.0f;  // m (the tool's 12 m reach, plus movement while the request travels)
+    inline bool PlantInReach(float localDist, double scale) { return (double)localDist * scale <= (double)kPlantReach; }  // body-local distance times the body's scale is metres, #1857 M21
+    inline std::string AnimalUseFailure(bool done, int action, const std::string& why) { return done ? "" : (action == 1 ? "It won't eat: " : "Nothing to take: ") + why; }
     constexpr float kFarmRange = 300.0f;  // m: fields sent to a client around its player (crops draw to 120 m)
     std::unordered_map<uint64_t, std::shared_ptr<const PlantRemovals>> plantsSeen; // by body id: the removals last sent
     long long lastFarmTick = 0;
@@ -931,7 +933,7 @@ namespace {
                 SendPlants(conn, b->netId, 0, { { a.plant, WorldTime() } });
                 return;
             }
-            if (const float d = Vector3Distance(pl.base, me); d > kPlantReach * b->scale) { refuseLog(TextFormat("out of reach (%.1f m)", d), "That's out of reach"); return; }
+            if (const float d = Vector3Distance(pl.base, me); !PlantInReach(d, b->scale)) { refuseLog(TextFormat("out of reach (%.1f m)", d * (float)b->scale), "That's out of reach"); return; }
             if (ClaimBlocks(session, b, pl.base)) { const std::string why = ClaimRefusal(b, pl.base); refuseLog(why.c_str(), why.c_str()); return; } // (#343)
             const std::string held = HeldItem(session); // (#1868) only if the player has it
             const int hits = TerrainTool_HitsToFell(pl, RemoteToolOf(session, held));
@@ -1222,7 +1224,7 @@ namespace {
             if (const uint32_t conn = ConnOf(session)) {
                 if (done) SendInventoryDeltas(conn, rit->second.inventory, before);
                 if (done && action == 1) TeamEvent(session, "count", "feed"); // (#338)
-                else SendMsg(conn, MsgChat{ 0, (action == 1 ? "It won't eat: " : "Nothing to take: ") + why });
+                else if (const std::string msg = AnimalUseFailure(done, action, why); !msg.empty()) SendMsg(conn, MsgChat{ 0, msg });
             }
             return;
         }
@@ -3172,5 +3174,24 @@ TEST(HostAdmission, PerAddressAndPendingCaps) {
     EXPECT_EQ(AdmitVerdict(false, 8, 0), 1) << "the 9th from one address";
     EXPECT_EQ(AdmitVerdict(false, 0, 16), 2) << "the 17th not joined yet, from anywhere";
     EXPECT_EQ(AdmitVerdict(true, 100, 100), 0) << "loopback: the host's own machine and the tests";
+}
+
+// (#1857 M21) Plant reach: body-local distance times scale is metres
+TEST(HostServerPlants, PlantReachIsInMetres) {
+    EXPECT_TRUE(PlantInReach(14.0f, 1.0)) << "scale 1: 14 m is in reach";
+    EXPECT_FALSE(PlantInReach(14.1f, 1.0)) << "scale 1: 14.1 m is out of reach";
+    EXPECT_TRUE(PlantInReach(20.0f, 0.5)) << "scale 0.5: 20 * 0.5 = 10 m is in reach";
+    EXPECT_FALSE(PlantInReach(30.0f, 0.5)) << "scale 0.5: 30 * 0.5 = 15 m is out of reach";
+    EXPECT_TRUE(PlantInReach(28.0f, 0.5)) << "scale 0.5: 28 * 0.5 = 14 m is in reach (14/0.5=28)";
+    EXPECT_TRUE(PlantInReach(7.0f, 2.0)) << "scale 2: 7 * 2 = 14 m is in reach";
+    EXPECT_FALSE(PlantInReach(7.5f, 2.0)) << "scale 2: 7.5 * 2 = 15 m is out of reach";
+}
+
+// (#1860) Animal use: successful takes don't send failure messages
+TEST(HostServerAnimals, ASuccessfulUseSendsNoFailureMessage) {
+    EXPECT_EQ(AnimalUseFailure(true, 1, ""), "") << "done, action 1: no message";
+    EXPECT_EQ(AnimalUseFailure(true, 2, ""), "") << "done, action 2: no message";
+    EXPECT_EQ(AnimalUseFailure(false, 1, "full"), "It won't eat: full") << "not done, action 1";
+    EXPECT_EQ(AnimalUseFailure(false, 2, "nothing yet"), "Nothing to take: nothing yet") << "not done, action 2";
 }
 #endif
