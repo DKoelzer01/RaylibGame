@@ -1125,15 +1125,25 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     // (its own floor stays at its water).
     // The same head on the fall's downstream side, its own fall included: the floor stepped from the top to the water below
     // across the plane through the lip, a straight vertical wall the whole valley wide (box-like notches beside the falls,
-    // gorge631 captures). Past the lip the floor now falls 1 m/m from it, so the cliff curves round the plunge as an
-    // amphitheatre. RAYLIBGAME_RIVER_FALL_BOWL=0: off (A/B).
+    // gorge631 captures). Past the lip the floor stays at the top beyond walls rising 1 m/m from the banks and gives way
+    // 1 m/m downstream of the lip: a gorge that opens downstream, its head round the plunge (a radial cone round the lip
+    // only touched the 30 m beside the channel, and walls from the centre line narrowed the pool). RAYLIBGAME_RIVER_FALL_BOWL=0:
+    // off (A/B).
     static const bool noBowl = getenv("RAYLIBGAME_RIVER_FALL_BOWL") && getenv("RAYLIBGAME_RIVER_FALL_BOWL")[0] == '0';
     constexpr float kHeadFlat = 6.0f, kHeadSlope = 1.0f; // m, m/m (GUESS: a 45-degree gorge head)
+    const float bank = std::max(0.0f, d - (pc.wa + (pc.wb - pc.wa) * std::clamp(t, 0.0f, 1.0f))); // m out from this link's bank
     auto gorgeHead = [&](const Piece& f, bool past) {
         const Vector3 lip = Vector3Lerp(f.a, f.b, f.fallT);
-        if ((Vector3DotProduct(Vector3Subtract(p, lip), Vector3Subtract(f.b, f.a)) >= 0.0f) != past) return;
-        const float head = f.la - kHeadSlope * std::max(0.0f, Vector3Distance(p, lip) - kHeadFlat);
-        lv = std::max(lv, std::min(head, level + kHeadSlope * d));
+        const Vector3 dir = Vector3Normalize(Vector3Subtract(f.b, f.a));
+        const float along = Vector3DotProduct(Vector3Subtract(p, lip), dir);
+        if ((along >= 0.0f) != past) return;
+        if (!past) {
+            const float head = f.la - kHeadSlope * std::max(0.0f, Vector3Distance(p, lip) - kHeadFlat);
+            lv = std::max(lv, std::min(head, level + kHeadSlope * d));
+            return;
+        }
+        const float head = f.la - kHeadSlope * std::max(0.0f, along - kHeadFlat);
+        lv = std::max(lv, std::min(head, level + kHeadSlope * bank));
     };
     for (int bi : pc.backFalls) {
         if (bi < 0) break;
