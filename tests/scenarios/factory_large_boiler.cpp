@@ -16,6 +16,7 @@
 #include "rotationplot.h"
 #include "world.h"
 #include "locallights.h"
+#include "ambience.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,7 @@ Int3 base{}, ctl{}, steam{};
 int ctlPart = -1, inHatch = -1, waterHatch = -1, steamHatch = -1, engine = -1, shaft = -1, press = -1;
 bool sawWorking = false;
 float maxRpm = 0.0f;
+static int smokes0 = -1;
 Vector3 At(float x, float y, float z) { return plot->toBody({ x * kCellSize, y * kCellSize, z * kCellSize }); }
 Vector3 Up() { return Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))); }
 // High in front, far enough back for the whole boiler, the engine on its roof, the shaft and the press.
@@ -136,6 +138,7 @@ SCENARIO("factory/large-boiler") {
     });
     s.step("the firebox door at the back, lit while it burns", 10.0, [](ScenarioCtx& c) {
         Water(c);
+        if (smokes0 < 0) smokes0 = Ambience_FireboxSmokes();
         // Behind the item input hatch, back and up so the door and the smoke over the roof are both in frame.
         const Int3 ih = plot->parts[inHatch].origin;
         const float dx = (float)(ih.x - ctl.x), dz = (float)(ih.z - ctl.z);
@@ -149,6 +152,7 @@ SCENARIO("factory/large-boiler") {
         bool lit = false;
         for (const LocalLight& L : c.world.localLights) if (Vector3Distance(L.position, door) < 1.5f * kCellSize + 0.5f) lit = true;
         c.check("a firebox light at the door", lit);
+        c.gt("firebox smoke puffs over the roof during the step", (double)(Ambience_FireboxSmokes() - smokes0), 0.0);
         return true;
     });
 }

@@ -115,6 +115,8 @@ namespace {
 
 void Ambience_Reset() { seededSeeps.clear(); seepClock = 0.0; } // a new world or a load: sources re-check their basin, clearing and registration
 
+static int fireboxSmokes = 0;
+
 int Ambience_SeepsNear(const Planetoid& body, Vector3 local, float range, std::vector<Vector3>& out) { return SourcesNear(body, local, range, 0, out); }
 int Ambience_SpringsNear(const Planetoid& body, Vector3 local, float range, std::vector<Vector3>& out) { return SourcesNear(body, local, range, 1, out); }
 
@@ -227,6 +229,7 @@ void Ambience_Update(Scene& world, float dt) {
                 smoke.count = std::max(1, (int)(tick * 8.0f)); smoke.size = 0.5f; smoke.life = 4.5f; smoke.speed = 0.9f; smoke.spread = 0.25f;
                 smoke.dir = plot->up;
                 Particles_Emit(*body, at, smoke);
+                ++fireboxSmokes;
             }
         }
         for (size_t i = 0; i < plot->parts.size(); ++i) {
@@ -279,6 +282,8 @@ void Ambience_Update(Scene& world, float dt) {
         }
     }
 }
+
+int Ambience_FireboxSmokes() { return fireboxSmokes; }
 
 // Local lights (#139) near the camera: lamp blocks (steady warm white), lit campfires (flickering orange) and working
 // fire machines (a dim glow at the door; the arc furnace blue-white). Each plot's light spots are cached per version.
