@@ -607,6 +607,9 @@ std::string WriteTestGlb(const char* name, int texSize, const char* mime = "imag
 
 } // namespace
 
+// The fixture for other files' tests (artregistry.cpp).
+std::string ArtModelTest_WriteGlb(const char* name, int texSize) { return WriteTestGlb(name, texSize); }
+
 TEST(ArtModel, LoadsSkinnedTexturedGlb) {
     const std::string path = WriteTestGlb("artmodel_test_skinned", 4);
     std::string err;
