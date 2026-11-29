@@ -59,11 +59,14 @@ fail_cache=""
 if [ -f "$tmp/host.sav.erosion" ]; then
     RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 RAYLIBGAME_JOIN_LINGER=0 RAYLIBGAME_JOIN_TEAM=0 RAYLIBGAME_JOIN_CREATURE=0 \
         timeout 300 "$exe" --join "127.0.0.1:$port" --name carol --bench 3 --test-join > "$tmp/carol.log" 2>&1
+    # The client's own verdict line ("join: erosion bake (carol): loaded the cache"; the [Erosion] lines go to log.txt).
     caches=$(grep -h "^join: erosion cache" "$tmp/alice.log" "$tmp/bob.log" "$tmp/carol.log" | sort -u | wc -l)
-    if grep -q "baked the planet" "$tmp/carol.log" || ! grep -q "loaded saves/mp_cache/world_" "$tmp/carol.log" || [ "$caches" != 1 ]; then
-        echo "test_join: rejoin cache (#2261): carol $(grep -ho 'baked the planet.*in [0-9.]* s\|loaded saves/mp_cache/[^ ]*' "$tmp/carol.log" | head -1), $caches distinct cache paths -> FAIL"; fail_cache=1
+    bake=$(grep -ho "^join: erosion bake (carol): .*" "$tmp/carol.log" | head -1)
+    ready=$(grep -ho "World ready in [0-9.]* s" "$tmp/carol.log" | head -1)
+    if [ "$bake" != "join: erosion bake (carol): loaded the cache" ] || [ "$caches" != 1 ]; then
+        echo "test_join: rejoin cache (#2261): carol '${bake:-no verdict}', $ready, $caches distinct cache paths -> FAIL"; fail_cache=1
     else
-        echo "test_join: rejoin cache (#2261): carol $(grep -ho 'loaded saves/mp_cache/[^ ]* ([^)]*) in [0-9]* ms' "$tmp/carol.log" | head -1) -> PASS"
+        echo "test_join: rejoin cache (#2261): carol loaded $(grep -ho 'saves/mp_cache/world_[^ ]*' "$tmp/carol.log" | head -1), $ready -> PASS"
     fi
 fi
 # (#998) alice and bob each downloaded the host's bake and baked nothing themselves.
