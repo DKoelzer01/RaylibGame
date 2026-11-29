@@ -8,6 +8,17 @@ TOKEN = os.environ["GITHUB_MERGE_TOKEN"]
 MANAGED = {'staging', 'ladder'}
 PROTECTED = MANAGED | {'develop', 'main'}  # long-lived: never a stacked PR's base to retarget (#2135)
 DRY = os.environ.get("DRY_RUN", "0").lower() not in ("", "0", "false", "off")
+def flag(name):
+    return os.environ.get(name, "0").lower() not in ("", "0", "false", "off")
+
+
+# (#2297 merge train, user 2026-11-28) TRAIN=1: a PR merges on hosted "CI ok" alone (runner-evidence stays on the PR as
+# advice only), and the bot itself dispatches one runner batch on the new tip of TRAIN_BASES whenever none is running; a
+# red batch with a new failure names its culprit and, with TRAIN_REVERT=1, reverts it. All off by default: the file
+# behaves as the bot deployed before the train until the deploy sets them.
+TRAIN = flag("TRAIN")
+TRAIN_REVERT = flag("TRAIN_REVERT")
+TRAIN_BASES = set(os.environ.get("TRAIN_BASES", "staging").split(","))
 INTERVAL = int(os.environ.get("INTERVAL", "120"))
 CYCLES = int(os.environ.get("CYCLES", "0"))  # 0 = forever
 STATE = os.environ.get("STATE_FILE", "/state/state.json")
@@ -188,11 +199,44 @@ def ci_known_ok(run_id, base=None, pr=None):
     return found, flaky
 
 
+NO_RUN = "no selfhosted run for head SHA"
+
+
+def in_base(sha, base):
+    """True when commit sha is already part of branch base (it is behind or level with it)."""
+    return req("GET", "/repos/%s/compare/%s...%s" % (REPO, base, sha)).get("status") in ("behind", "identical")
+
+
+def evidence_shas(sha, base, depth=12):
+    """[sha, then its ancestors] whose runner runs still count as evidence for sha (#2297): walk first parents while the
+    commit is a merge whose other parents are already in the base, i.e. the only commits since that run are merges of
+    the base into the PR branch (a conflict fix or an update-branch invalidated a good run by changing the head SHA)."""
+    out = [sha]
+    for _ in range(depth):
+        parents = [p["sha"] for p in req("GET", "/repos/%s/commits/%s" % (REPO, out[-1]))["parents"]]
+        if len(parents) < 2 or not all(in_base(p, base) for p in parents[1:]):
+            break
+        out.append(parents[0])
+    return out
+
+
 def runner_state(sha, base=None, pr=None):
-    """('pass'|'wait', why) for the newest selfhosted.yml run on this head SHA."""
+    """('pass'|'wait', why) for the newest selfhosted.yml run on this head SHA, else on the newest ancestor head that has
+    one when only merges of the base came after it."""
+    st, why = runner_state_sha(sha, base, pr)
+    if why != NO_RUN or not base:
+        return st, why
+    for s in evidence_shas(sha, base)[1:]:
+        st, why = runner_state_sha(s, base, pr)
+        if why != NO_RUN:
+            return st, "%s (ancestor head %s: only merges of %s since)" % (why, s[:8], base)
+    return "wait", NO_RUN
+
+
+def runner_state_sha(sha, base=None, pr=None):
     runs = req("GET", "/repos/%s/actions/workflows/selfhosted.yml/runs?head_sha=%s&per_page=20" % (REPO, sha))["workflow_runs"]
     if not runs:
-        return "wait", "no selfhosted run for head SHA"
+        return "wait", NO_RUN
     runs.sort(key=lambda r: r["created_at"], reverse=True)
     newest = runs[0]
     if newest["status"] != "completed":
@@ -276,7 +320,9 @@ def cycle(method, state):
                 continue
             if not pr.get("auto_merge"):
                 ok = True
-                if "runner-evidence" in labels:
+                if "runner-evidence" in labels and TRAIN and base in TRAIN_BASES:
+                    log("#%s: runner-evidence is advice on a train base: the batch run tests it after the merge" % n)
+                elif "runner-evidence" in labels:
                     st, why = runner_state(sha, base, n)
                     if st != "pass":
                         log("#%s: hold, runner evidence: %s" % (n, why))
@@ -315,6 +361,104 @@ def cycle(method, state):
             log("#%s: error %s" % (n, e))
 
 
+BATCH_WORKFLOW = "selfhosted.yml"
+
+
+def batch_prs(green, red):
+    """PR numbers merged between two commits of a base, oldest first, from the merge commit subjects."""
+    out = []
+    for c in req("GET", "/repos/%s/compare/%s...%s?per_page=250" % (REPO, green, red))["commits"]:
+        first = c["commit"]["message"].split("\n", 1)[0]
+        m = re.match(r"Merge pull request #(\d+) ", first) or re.search(r"\(#(\d+)\)$", first)
+        if m:
+            out.append(int(m.group(1)))
+    return out
+
+
+def pick_culprit(prs, touches_code):
+    """(culprit PR or None, suspects, why): one PR in the batch is the culprit; else the one PR that touched src/ or
+    resources/. Several code PRs are only suspects (bisecting runs is the next phase), none means a flake is likelier."""
+    if len(prs) == 1:
+        return prs[0], prs, "the only PR in the batch"
+    code = [n for n in prs if touches_code(n)]
+    if len(code) == 1:
+        return code[0], code, "the only PR in the batch that touches src/ or resources/"
+    return None, code, ("no PR in the batch touches src/ or resources/: a flake is likelier" if not code else
+                        "%d PRs in the batch touch src/ or resources/" % len(code))
+
+
+def summary_saved(run_id):
+    return any(os.path.exists(os.path.join(jd, "meta.json")) for jd in glob.glob("/ci/*/%s/*" % run_id))
+
+
+def revert_pr(n, base, run):
+    pr = req("GET", "/repos/%s/pulls/%s" % (REPO, n))
+    out = gql("mutation($id:ID!,$t:String!){revertPullRequest(input:{pullRequestId:$id,title:$t}){revertPullRequest{number url}}}",
+              {"id": pr["node_id"], "t": "Revert \"%s\" (batch red on %s, run %s)" % (pr["title"], base, run["id"])})
+    rn = out["revertPullRequest"]["revertPullRequest"]
+    req("POST", "/repos/%s/issues/%s/labels" % (REPO, rn["number"]), {"labels": ["ready"]})
+    return rn
+
+
+def judge_batch(base, run, ts, state):
+    """One completed batch run on base: green moves the baseline; red with a NEW failure names the culprit."""
+    ok, _ = (True, []) if run["conclusion"] == "success" else ci_known_ok(run["id"], base)
+    if ok:
+        ts["green"] = run["head_sha"]
+        log("train %s: batch run %s green at %s" % (base, run["id"], run["head_sha"][:8]))
+        return
+    green = ts.get("green")
+    if not green:
+        post_once(state, "train:%s:%s" % (base, run["id"]), "mergebot: %s batch red, no green baseline" % base,
+                  "Batch run %s on %s (%s) has a new failure and no earlier green batch is known: %s" % (run["id"], base, run["html_url"], run["head_sha"][:8]))
+        return
+    prs = batch_prs(green, run["head_sha"])
+    culprit, suspects, why = pick_culprit(prs, pr_touches_code)
+    body = "Batch run %s on %s (%s) is red with a new failure. PRs since the last green batch (%s): %s. " % (
+        run["id"], base, run["html_url"], green[:8], ", ".join("#%s" % n for n in prs) or "none")
+    if culprit and TRAIN_REVERT and culprit not in ts.setdefault("reverted", []):
+        if DRY:
+            log("train %s: would revert #%s (%s)" % (base, culprit, why))
+        else:
+            rn = revert_pr(culprit, base, run)
+            ts["reverted"].append(culprit)
+            body += "Culprit #%s (%s): reverted in %s, labelled ready." % (culprit, why, rn["url"])
+            req("POST", "/repos/%s/issues/%s/comments" % (REPO, culprit),
+                {"body": "The batch run %s on %s went red after this PR merged (%s). The merge bot opened the revert %s." % (run["id"], base, why, rn["url"])})
+    elif culprit:
+        body += "Probable culprit #%s (%s); TRAIN_REVERT is off, nothing reverted." % (culprit, why)
+    else:
+        body += "No single culprit: %s. Suspects: %s." % (why, ", ".join("#%s" % n for n in suspects) or "none")
+    post_once(state, "train:%s:%s" % (base, run["id"]), "mergebot: %s batch red" % base, body)
+
+
+
+
+def train(state):
+    """(#2297) Per train base: judge each completed unjudged batch run, then dispatch one batch on the new tip when no batch
+    is queued or running. A batch = every merge since the previous batch started, so a busy runner never queues more than one."""
+    for base in sorted(TRAIN_BASES & MANAGED):
+        ts = state.setdefault("train", {}).setdefault(base, {"judged": []})
+        head = req("GET", "/repos/%s/branches/%s" % (REPO, base))["commit"]["sha"]
+        runs = [r for r in req("GET", "/repos/%s/actions/workflows/%s/runs?branch=%s&event=workflow_dispatch&per_page=30" % (REPO, BATCH_WORKFLOW, base))["workflow_runs"]
+                if r["head_branch"] == base]
+        runs.sort(key=lambda r: r["created_at"])
+        for r in runs:
+            if r["status"] == "completed" and r["conclusion"] in ("success", "failure") and r["id"] not in ts["judged"]:
+                if r["conclusion"] == "failure" and not summary_saved(r["id"]):
+                    continue  # the runner saves its summary a little after the run ends: judge it next cycle
+                judge_batch(base, r, ts, state)
+                ts["judged"].append(r["id"])
+        busy = [r for r in runs if r["status"] != "completed"]
+        if busy or any(r["head_sha"] == head and r["conclusion"] != "cancelled" for r in runs):
+            continue
+        if DRY:
+            log("train %s: would dispatch a batch at %s" % (base, head[:8]))
+            continue
+        req("POST", "/repos/%s/actions/workflows/%s/dispatches" % (REPO, BATCH_WORKFLOW), {"ref": base, "inputs": {"tier": "batch"}})
+        log("train %s: dispatched a batch at %s" % (base, head[:8]))
+
+
 def main():
     method = merge_method()
     log("start repo=%s method=%s interval=%s" % (REPO, method, INTERVAL))
@@ -323,6 +467,8 @@ def main():
         state = load_state()
         try:
             cycle(method, state)
+            if TRAIN:
+                train(state)
         except Exception as e:
             log("cycle error", e)
         if not DRY:
