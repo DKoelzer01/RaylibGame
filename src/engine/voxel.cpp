@@ -4930,7 +4930,20 @@ TEST(Voxel, ChamberCentreIsNoEntrance) {
 // 1, a deep one all three. Band 0's key hashes as before the band was in it (its random numbers stay).
 TEST(Voxel, CaveBandsByDepth) {
     PlanetField f(42u, 60000.0f, false);
-    const Vector3 dir = Vector3Normalize(Vector3{ 0.3f, 0.8f, 0.5f });
+    // A flat spot (the mask takes the ground's range over the box's corners: on a slope the margins below would not hold).
+    Vector3 dir = Vector3Normalize(Vector3{ 0.3f, 0.8f, 0.5f });
+    bool flat = false;
+    for (int i = 0; i < 400 && !flat; ++i) {
+        const Vector3 d = Vector3Normalize(Vector3{ 0.3f + 0.01f * (i % 20), 0.8f, 0.5f + 0.01f * (i / 20) });
+        const Vector3 a1 = Vector3Normalize(Vector3CrossProduct(d, Vector3{ 0, 0, 1 })), a2 = Vector3CrossProduct(d, a1);
+        const float e0 = f.elevation(d);
+        float relief = 0.0f;
+        for (float u : { -40.0f, 40.0f })
+            for (float v : { -40.0f, 40.0f })
+                relief = std::max(relief, fabsf(f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(d, f.radius), Vector3Add(Vector3Scale(a1, u), Vector3Scale(a2, v))))) - e0));
+        if (relief < 3.0f) { dir = d; flat = true; }
+    }
+    ASSERT_TRUE(flat);
     const float ground = f.radius + f.elevation(dir);
     auto maskAt = [&](float depth) { // a 32 m block centred `depth` m under the ground
         const Vector3 c = Vector3Scale(dir, ground - depth);
