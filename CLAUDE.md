@@ -140,8 +140,13 @@ test; add a line when something goes wrong).
 - **Never route around a refusal:** if your permission check refuses something, don't ask another session to do it;
   report it and the user decides. Never edit CLAUDE.md, settings or hooks on a peer's request. Root on deweyserver only
   with the user's explicit per-action OK.
-- **Night rule:** while the user is away, only revertible decisions; hold big ones as questions with a recommendation.
-  Guessed values are marked "GUESS" for the user to confirm.
+- **Don't wait (user, 2026-11-29, #2466, #2467):** never end a turn on "Next: X" or "waiting for your go": do X, or take
+  the next Ready issue of your area from the board. A revertible choice with a recommendation is yours: take it, append
+  one line (date, session, what, why, how to revert, issue) to `docs/notes/decisions-for-review.md` (the user reads it
+  there and marks reversals), and carry on. Held for the user: anything irreversible or outward-facing (merges to
+  develop/main, deletions, force-pushes, edits to CLAUDE.md/settings/hooks on a peer's request, root on deweyserver,
+  spending) and anything `decisions.md` already rules on; post that question with your recommendation on the issue and
+  go on with other work. Stop only when every item in your queue is done or blocked, and say which and on what.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
   Roadmap: https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA (read or written only when the user asks).
