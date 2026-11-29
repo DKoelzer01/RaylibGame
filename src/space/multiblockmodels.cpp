@@ -93,19 +93,18 @@ void MultiblockModels_FireDoors(uint64_t bodyId, uint32_t plotId, std::vector<Mb
             d.smoke.push_back({ l.cell.x, look.hi.y + 1, l.cell.z });
             const Int3 mid = { (look.lo.x + look.hi.x) / 2, look.hi.y + 1, (look.lo.z + look.hi.z) / 2 };
             if (!(mid == d.smoke.back())) d.smoke.push_back(mid);
+            const size_t head = d.smoke.size();
             const int mx = mid.x, mz = mid.z;
-            for (int y = look.lo.y; y <= look.hi.y; ++y) {
-                for (int x = look.lo.x; x <= look.hi.x; ++x) {
-                    for (int z = look.lo.z; z <= look.hi.z; ++z) {
-                        if (x == l.cell.x && z == l.cell.z) continue;
-                        const Int3 c = { x, look.hi.y + 1, z };
-                        bool found = false;
-                        for (const Int3& s : d.smoke) if (s == c) { found = true; break; }
-                        if (!found) d.smoke.push_back(c);
-                    }
+            for (int x = look.lo.x; x <= look.hi.x; ++x) {
+                for (int z = look.lo.z; z <= look.hi.z; ++z) {
+                    if (x == l.cell.x && z == l.cell.z) continue;
+                    const Int3 c = { x, look.hi.y + 1, z };
+                    bool found = false;
+                    for (const Int3& s : d.smoke) if (s == c) { found = true; break; }
+                    if (!found) d.smoke.push_back(c);
                 }
             }
-            std::stable_sort(d.smoke.begin(), d.smoke.end(), [&](const Int3& a, const Int3& b) {
+            std::stable_sort(d.smoke.begin() + head, d.smoke.end(), [&](const Int3& a, const Int3& b) {
                 return (a.x - mx) * (a.x - mx) + (a.z - mz) * (a.z - mz) < (b.x - mx) * (b.x - mx) + (b.z - mz) * (b.z - mz);
             });
             out.push_back(d);
