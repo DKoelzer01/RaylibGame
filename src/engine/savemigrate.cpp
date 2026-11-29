@@ -76,7 +76,7 @@ bool Save_ReadLines(const std::string& path, std::vector<std::string>& lines) {
             if (buf[i] == '\n') { if (!cur.empty() && cur.back() == '\r') cur.pop_back(); lines.push_back(cur); cur.clear(); }
             else cur += buf[i];
         }
-    if (!cur.empty()) lines.push_back(cur);
+    if (!cur.empty()) { if (cur.back() == '\r') cur.pop_back(); if (!cur.empty()) lines.push_back(cur); }
     fclose(f);
     return true;
 }
@@ -90,3 +90,55 @@ bool Save_WriteLines(const std::string& path, const std::vector<std::string>& li
 
 int Save_LoadingVersion() { return gLoadingVersion; }
 void Save_SetLoadingVersion(int version) { gLoadingVersion = version; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests: Save_ReadLines strips \r from every line, including the last ----
+#include "unit_helpers.h"
+#include <cstdio>
+#include <cstring>
+
+TEST(SaveReadLines, StripsCarriageReturnsOnEveryLineIncludingTheLast) {
+    // Test "a\r\nb\r" gives {"a","b"}
+    {
+        const std::string path = "savemigrate_readlines_test.tmp";
+        FILE* f = fopen(path.c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("a\r\nb\r", 1, 5, f);
+        fclose(f);
+        remove(path.c_str());
+        std::vector<std::string> lines;
+        ASSERT_TRUE(Save_ReadLines(path, lines));
+        EXPECT_EQ(lines.size(), 2u);
+        EXPECT_EQ(lines[0], "a");
+        EXPECT_EQ(lines[1], "b");
+    }
+    // Test "a\nb\n" gives {"a","b"}
+    {
+        const std::string path = "savemigrate_readlines_test.tmp";
+        FILE* f = fopen(path.c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("a\nb\n", 1, 5, f);
+        fclose(f);
+        remove(path.c_str());
+        std::vector<std::string> lines;
+        ASSERT_TRUE(Save_ReadLines(path, lines));
+        EXPECT_EQ(lines.size(), 2u);
+        EXPECT_EQ(lines[0], "a");
+        EXPECT_EQ(lines[1], "b");
+    }
+    // Test "x" gives {"x"}
+    {
+        const std::string path = "savemigrate_readlines_test.tmp";
+        FILE* f = fopen(path.c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("x", 1, 1, f);
+        fclose(f);
+        remove(path.c_str());
+        std::vector<std::string> lines;
+        ASSERT_TRUE(Save_ReadLines(path, lines));
+        EXPECT_EQ(lines.size(), 1u);
+        EXPECT_EQ(lines[0], "x");
+    }
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS

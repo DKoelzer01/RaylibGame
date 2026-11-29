@@ -76,19 +76,21 @@ bool WorldProfile_ParseLine(const std::string& line, WorldProfile& p, std::strin
     if (key == "radius") {
         std::string s;
         if (!one(s)) return false;
-        if (!ParsePositive(s, p.radius)) { error = "radius is a length in metres > 0, not '" + s + "'"; return false; }
+        float r;
+        if (!ParsePositive(s, r)) { error = "radius is a length in metres > 0, not '" + s + "'"; return false; }
+        p.radius = r;
         p.hasRadius = true;
         return true;
     }
     if (key == "gravity") {
         std::string s;
         if (!one(s)) return false;
-        if (s == "auto") p.gravity = -1.0f;
-        else {
-            char* end = nullptr;
-            p.gravity = strtof(s.c_str(), &end);
-            if (!end || end == s.c_str() || *end != '\0' || p.gravity < 0.0f) { error = "gravity is auto or m/s^2 >= 0, not '" + s + "'"; return false; }
-        }
+        if (s == "auto") { p.gravity = -1.0f; p.hasGravity = true; return true; }
+        float g;
+        char* end = nullptr;
+        g = strtof(s.c_str(), &end);
+        if (!end || end == s.c_str() || *end != '\0' || g < 0.0f) { error = "gravity is auto or m/s^2 >= 0, not '" + s + "'"; return false; }
+        p.gravity = g;
         p.hasGravity = true;
         return true;
     }
@@ -271,10 +273,31 @@ TEST(WorldProfile, BodiesFileResolvesToTheOldDefinitions) {
     SystemDef sys;
     ASSERT_TRUE(LoadSystemDef("resources/data/bodies.txt", sys));
     ASSERT_GE(sys.bodies.size(), 2u);
-    EXPECT_EQ(FormatBodyDef(sys.bodies[0]), "planet terra radius=60000 position=0,0,0 day=3600");
-    EXPECT_EQ(FormatBodyDef(sys.bodies[1]), "moon luna radius=10000 orbit=terra,500000,30 day=86400");
+    EXPECT_EQ(FormatBodyDef(sys.bodies[0]), "planet terra radius=60000 position=0,0,0 day=3600 gravity=auto");
+    EXPECT_EQ(FormatBodyDef(sys.bodies[1]), "moon luna radius=10000 orbit=terra,500000,30 day=86400 gravity=auto");
     EXPECT_EQ(sys.bodies[0].gravity, -1.0f); // auto, as before
     EXPECT_EQ(sys.bodies[1].gravity, -1.0f);
+}
+
+// round trip, #1857 M15
+TEST(WorldProfile, BodyDefGravityAutoRoundTrips) {
+    BodyDef d;
+    std::string err;
+    EXPECT_TRUE(ParseBodyDef("planet p radius=1000 position=0,0,0 day=3600 gravity=auto", d, err));
+    EXPECT_TRUE(d.hasGravity);
+    EXPECT_LT(d.gravity, 0.0f);
+    std::string formatted = FormatBodyDef(d);
+    EXPECT_TRUE(formatted.find(" gravity=auto") != std::string::npos);
+    BodyDef d2;
+    EXPECT_TRUE(ParseBodyDef(formatted, d2, err));
+    EXPECT_TRUE(d2.hasGravity);
+    EXPECT_LT(d2.gravity, 0.0f);
+    BodyDef d3;
+    EXPECT_TRUE(ParseBodyDef("planet p radius=1000 position=0,0,0 day=3600", d3, err));
+    EXPECT_FALSE(d3.hasGravity);
+    EXPECT_EQ(d3.gravity, -1.0f);
+    std::string formatted2 = FormatBodyDef(d3);
+    EXPECT_TRUE(formatted2.find("gravity") == std::string::npos);
 }
 
 TEST(WorldProfile, BodiesLineOverridesTheWorldFile) {
