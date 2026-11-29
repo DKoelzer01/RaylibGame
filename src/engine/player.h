@@ -158,7 +158,12 @@ struct Player {
     // its spin and motion within 2 radii, its motion only further out. recordFly() runs after the
     // camera's own input each frame (Scene::drawScene); update() then carries it with the body.
     bool flyFollow = true;
+    // (F8b-4c, #2113) Fly mode flies world.camera: only the player who owns it (the game sets this on the local player each
+    // frame) carries the camera and takes its pose from it. Any other flying player (a server's remote, a bench's second
+    // player) keeps its own pose: update() no longer touches the scene's camera or render origin for it.
+    bool cameraOwner = false;
     void recordFly(Scene& world);
+    void flyWithCamera(Scene& world); // update()'s fly step for the camera owner: carry the camera, then the pose from it
     Planetoid* flyReference(Scene& world, bool& rotate) const;
 
     // Tests (#768): make every collision-cache entry claim "clear by a kilometre" - a stale cache's worst case. A player

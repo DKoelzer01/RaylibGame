@@ -83,6 +83,50 @@ static Vector3 FeltGravity(Scene& world, const DVec3& feet, Planetoid* nearest) 
     if (!FeltIsRelative(feet, nearest)) return g.toFloat();
     return (g - GravityAtD(world, nearest->worldPos)).toFloat();
 }
+void Player::flyWithCamera(Scene& world) {
+    // Carry the camera with its reference body's motion since recordFly() (after last frame's input).
+    bool rotate = false;
+    Planetoid* ref = flyFollow ? flyReference(world, rotate) : nullptr;
+    // (F4, #1412) Carried in the frame recordFly() saw, even when the reference has changed since: crossing a body's
+    // altitude line (2 radii: spinning frame <-> centred) or into another body's SOI skipped the carry that frame and
+    // left the camera a frame of the body's motion behind (frames/fly-cross: 3.2 m at the moon's line). The next
+    // recordFly() takes the new frame.
+    if (ref && ref->id != flyBodyId && flyBodyId != 0) {
+        ref = nullptr;
+        for (auto& obj : world.objects)
+            if (auto* q = dynamic_cast<Planetoid*>(obj.get())) if (q->id == flyBodyId) { ref = q; break; }
+    }
+    if (ref && ref->id == flyBodyId) {
+        if (flyRotate) {
+            flyCarried = ref->toWorldD(flyLocal);
+            flyCarriedValid = true;
+            world.camera.position = (flyCarried - world.renderOrigin).toFloat();
+            world.camera.target = Vector3Add(world.camera.position, ref->dirToWorld(flyLocalFwd));
+            world.camera.up = ref->dirToWorld(flyLocalUp);
+        } else { // (F4, #1412) centred on the body: its centre + the double offset, the view kept
+            const Vector3 view = Vector3Subtract(world.camera.target, world.camera.position);
+            world.camera.position = (ref->worldPos + flyOffset - world.renderOrigin).toFloat();
+            world.camera.target = Vector3Add(world.camera.position, view);
+        }
+    }
+    // Near a body the fly camera keeps the horizon level (#232): its local up while gravity there is felt (> 0.5 m/s^2),
+    // else the free 6-DOF camera (space, near-zero g).
+    {
+        bool rot2 = false;
+        Planetoid* near = flyReference(world, rot2);
+        gFlyGravityUp = { 0, 0, 0 };
+        if (near) {
+            const DVec3 rel = (world.renderOrigin + world.camera.position) - near->worldPos;
+            const double d = rel.length(), R = (double)near->radius * near->scale;
+            const double g = near->surfaceGravity * (R * R) / std::max(d * d, 1.0);
+            if (g > 0.5 && d > 1.0) gFlyGravityUp = { (float)(rel.x / d), (float)(rel.y / d), (float)(rel.z / d) };
+        }
+    }
+    // The free-fly camera (Scene / customUpdateCamera) drives; keep the body under the eye.
+    position = world.renderOrigin + Vector3Subtract(world.camera.position, Vector3Scale(up, eyeHeight));
+    forward = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
+    up = Vector3Normalize(world.camera.up); // keep a consistent basis for leaving fly mode
+}
 void Player::update(Scene& world, const PlayerInput& in, float dt) {
     PROFILE_FUNCTION();
     // #768: the collision cache lives for one update only. Carried across updates it made the physics depend on history:
@@ -118,48 +162,7 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
         // (#1555) The body under the player, flying too: this branch returns before the walking path sets it, so a player who
         // started flying (every scenario does) had none - the build tool, /locate and /tp found "no world" and /tp never landed.
         nearest = NearestPlanetoidD(world, position);
-        // Carry the camera with its reference body's motion since recordFly() (after last frame's input).
-        bool rotate = false;
-        Planetoid* ref = flyFollow ? flyReference(world, rotate) : nullptr;
-        // (F4, #1412) Carried in the frame recordFly() saw, even when the reference has changed since: crossing a body's
-        // altitude line (2 radii: spinning frame <-> centred) or into another body's SOI skipped the carry that frame and
-        // left the camera a frame of the body's motion behind (frames/fly-cross: 3.2 m at the moon's line). The next
-        // recordFly() takes the new frame.
-        if (ref && ref->id != flyBodyId && flyBodyId != 0) {
-            ref = nullptr;
-            for (auto& obj : world.objects)
-                if (auto* q = dynamic_cast<Planetoid*>(obj.get())) if (q->id == flyBodyId) { ref = q; break; }
-        }
-        if (ref && ref->id == flyBodyId) {
-            if (flyRotate) {
-                flyCarried = ref->toWorldD(flyLocal);
-                flyCarriedValid = true;
-                world.camera.position = (flyCarried - world.renderOrigin).toFloat();
-                world.camera.target = Vector3Add(world.camera.position, ref->dirToWorld(flyLocalFwd));
-                world.camera.up = ref->dirToWorld(flyLocalUp);
-            } else { // (F4, #1412) centred on the body: its centre + the double offset, the view kept
-                const Vector3 view = Vector3Subtract(world.camera.target, world.camera.position);
-                world.camera.position = (ref->worldPos + flyOffset - world.renderOrigin).toFloat();
-                world.camera.target = Vector3Add(world.camera.position, view);
-            }
-        }
-        // Near a body the fly camera keeps the horizon level (#232): its local up while gravity there is felt (> 0.5 m/s^2),
-        // else the free 6-DOF camera (space, near-zero g).
-        {
-            bool rot2 = false;
-            Planetoid* near = flyReference(world, rot2);
-            gFlyGravityUp = { 0, 0, 0 };
-            if (near) {
-                const DVec3 rel = (world.renderOrigin + world.camera.position) - near->worldPos;
-                const double d = rel.length(), R = (double)near->radius * near->scale;
-                const double g = near->surfaceGravity * (R * R) / std::max(d * d, 1.0);
-                if (g > 0.5 && d > 1.0) gFlyGravityUp = { (float)(rel.x / d), (float)(rel.y / d), (float)(rel.z / d) };
-            }
-        }
-        // The free-fly camera (Scene / customUpdateCamera) drives; keep the body under the eye.
-        position = world.renderOrigin + Vector3Subtract(world.camera.position, Vector3Scale(up, eyeHeight));
-        forward = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
-        up = Vector3Normalize(world.camera.up); // keep a consistent basis for leaving fly mode
+        if (cameraOwner) flyWithCamera(world);
         return;
     }
     dt = std::min(dt, 0.1f); // don't explode after a hitch
@@ -1299,6 +1302,28 @@ TEST(PlayerContact, OtherBodyMotionIsInThePlayersTerms) {
     EXPECT_LT(Vector3Distance(rel, Vector3{ 0, 0.5f, 1.0f }), 1e-3f) << rel.x << " " << rel.y << " " << rel.z;
     const Vector3 world = ContactFrameVelocity(b, a, DVec3(at), a.surfaceVelocity(at)); // world-frame (airborne, frames off)
     EXPECT_LT(Vector3Distance(world, b.surfaceVelocity(at)), 1e-3f);
+}
+
+// F8b-4c (#2113): a flying player that doesn't own the camera (a server's remote, a bench's second player) keeps its own
+// pose and leaves the scene's camera alone; the owner takes its pose from the camera, as before.
+TEST(PlayerFly, OnlyTheCameraOwnerFliesTheSceneCamera) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Camera3D saved = world.camera;
+    world.camera.position = { 10, 20, 30 }; world.camera.target = { 10, 20, 31 }; world.camera.up = { 0, 1, 0 };
+    Player remote;
+    remote.flyMode = true;
+    remote.position = DVec3{ -500.0, 2.0, 7.0 };
+    remote.update(world, PlayerInput::None(), 1.0f / 60.0f);
+    EXPECT_TRUE(remote.flyMode);
+    EXPECT_LT((remote.position - DVec3{ -500.0, 2.0, 7.0 }).length(), 1e-9) << "a remote flyer stays where it is";
+    EXPECT_EQ(world.camera.position.x, 10.0f); EXPECT_EQ(world.camera.position.z, 30.0f);
+    Player local;
+    local.cameraOwner = true;
+    local.flyMode = true;
+    local.update(world, PlayerInput::None(), 1.0f / 60.0f);
+    const DVec3 eye = local.position + DVec3(Vector3Scale(local.up, local.eyeHeight));
+    EXPECT_LT((eye - (world.renderOrigin + world.camera.position)).length(), 1e-4) << "the owner's eye is the camera";
+    world.camera = saved;
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {

@@ -2,6 +2,8 @@
 
 namespace {
 PlayerSession gLocal; // single-player: the one session
+// (F8b-4c, #2113) The local player flies the scene's camera; remote and bench players never do.
+[[maybe_unused]] const bool gLocalOwnsCamera = (gLocal.player.cameraOwner = true);
 }
 
 PlayerSession& LocalSession() { return gLocal; }
