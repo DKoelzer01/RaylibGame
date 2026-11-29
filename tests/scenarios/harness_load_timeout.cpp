@@ -6,7 +6,7 @@
 #include "world.h"
 
 SCENARIO("harness/load-timeout") {
-    s.tags = { "harness", "planet" };
+    s.tags = { "world", "harness", "planet" }; // world: the runner's headless part 2
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_LOAD_TIMEOUT_S", "0.3" } };
     s.timeout = 120.0;
