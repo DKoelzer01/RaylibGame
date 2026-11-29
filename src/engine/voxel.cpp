@@ -350,6 +350,11 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
     if (loaded) b.bFace = p.bFace; // #1988 (the key holds it)
     const float loadMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tl0).count();
     if (!loaded) {
+        // (#2300) Say why a bake runs: a cold bake is minutes, and a cache that is silently missed (the wrong path) or
+        // rejected looked the same in the logs.
+        { std::error_code ec; const bool there = !cachePath.empty() && std::filesystem::exists(cachePath, ec);
+          LOG_INFO("Erosion", "no usable bake cache at '%s' (%s): baking (seed %u, key %016llx)\n", cachePath.c_str(),
+                   there ? "rejected: another seed, radius, bake version or parameters" : "no file", fieldSeed, (unsigned long long)ErosionParamsKey(p)); }
         int threads = std::max(1u, std::thread::hardware_concurrency());
         if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e)); // #605: the determinism check bakes with other counts
         // Canyon floors graded to drain end to end (#544, #547) before the bake reads its input; RAYLIBGAME_CANYON_GRADE=0: off (A/B).
