@@ -95,6 +95,7 @@ multiblock large_boiler | Large boiler | tier 3
   legend . air
   machine boiler
   parallel 4
+  fire item_in
   hatches item_in 1..1
   hatches fluid_in 1..1
   hatches fluid_out 1..3

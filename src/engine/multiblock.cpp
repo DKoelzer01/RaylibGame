@@ -208,6 +208,11 @@ MbCatalog Multiblock_Parse(const std::string& text, std::vector<std::string>* er
             d.parallel = atoi(w[1].c_str());
             continue;
         }
+        if (kw == "fire") { // (#1429 PR 10)
+            if (w.size() != 2 || !IsHatchKind(w[1])) { bad(lineNo, "fire needs: <hatch kind>"); continue; }
+            d.fire = w[1];
+            continue;
+        }
         if (kw == "stretch") {
             int a = 0, b = 0;
             if (w.size() != 2 || !ParseRange(w[1], a, b)) { bad(lineNo, "stretch needs: <min>..<max>"); continue; }
@@ -606,9 +611,11 @@ void Multiblock_Looks(const Plot& plot, std::vector<MbLook>& out) {
         ctl.part = (int)i; ctl.cell = { at.x, at.y, at.z }; ctl.out = { M[2], M[5], M[8] }; ctl.kind = "controller";
         look.lamps.push_back(ctl);
         const bool listed = std::binary_search(plot.formed.begin(), plot.formed.end(), (int)i);
-        const MbResult r = listed ? Multiblock_CheckController(plot, (int)i) : MbResult{};
+        const MbDef* def = nullptr;
+        const MbResult r = listed ? Multiblock_CheckController(plot, (int)i, &def) : MbResult{};
         look.formed = listed && r.formed;
         if (look.formed) {
+            if (def) look.fire = def->fire;
             std::vector<MbInt3> members;
             for (const MbCellResult& c : r.cells) if (c.status == MbCell::Ok && c.want != "air") members.push_back(c.world);
             look.lo = look.hi = members.empty() ? ctl.cell : members[0];
@@ -1126,6 +1133,7 @@ TEST(Multiblock, TheLargeBoilerRunsFourBoilers) {
     EXPECT_EQ(d->tier, 3);
     EXPECT_EQ(d->machine, "boiler");
     EXPECT_EQ(d->parallel, 4);
+    EXPECT_EQ(d->fire, "item_in") << "its firebox door: the item input hatch";
     ASSERT_EQ(d->layers.size(), 3u);
     EXPECT_EQ(d->layers[2][1], "sss") << "the steam hatches on the roof";
     EXPECT_EQ(d->layers[1][1], "c.c");
@@ -1135,6 +1143,11 @@ TEST(Multiblock, TheLargeBoilerRunsFourBoilers) {
     PartType t = PartType::Count; int m = -1;
     EXPECT_TRUE(Multiblock_ItemPart("large_boiler_controller", t, m));
     EXPECT_EQ((int)t, (int)PartType::MbController);
+    std::vector<std::string> errors;
+    Multiblock_Parse("multiblock x | X | tier 1\n  fire nonsense\nend\n", &errors);
+    bool fireError = false;
+    for (const std::string& e : errors) if (e.find("fire needs") != std::string::npos) fireError = true;
+    EXPECT_TRUE(fireError) << "fire takes a hatch kind";
 }
 
 // (#1429 PR 2) every id of the real catalog's three lists is a part item, and back

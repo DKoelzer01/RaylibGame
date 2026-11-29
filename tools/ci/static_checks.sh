@@ -26,8 +26,11 @@
 #      (#2328): else an error; a line past its date is a warning.
 #  11. No unexplained wall-clock read in tests/scenarios (tools/ci/wall_clock_check.sh, #2335): a read needs a
 #      "wall-clock: <why>" comment; waits use c.waitingForWall. An error on a line added against BASE, else a warning.
+#  12. Art assets (tools/ci/asset_budgets.sh, #2453): every .glb is an LFS pointer within its size budget
+#      (tools/ci/asset_budgets.txt), each model pack has a LICENSE.txt, no .blend in the repo; reports the assets/ size
+#      and its change against BASE. Reads git objects only: no LFS download. Errors fail the job.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7 and 8). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8 and 12). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -393,14 +396,21 @@ printf '%s\n' "$wc_out" | grep -E '^::'
 sum ""; sum "**Wall-clock reads in scenarios (check 11):** $(printf '%s\n' "$wc_out" | grep '^wall_clock:' | sed 's/^wall_clock: //')"
 [ "$wc_rc" -ne 0 ] && errors=$((errors + 1))
 
-# ---- 12. (#2468) the verdict script's own tests: a missing scenario log is judged by its part's results, never by the exit code alone ----
+# ---- 12. (#2453) art assets: LFS pointers within budget, a licence per model pack, no .blend sources ----
+as_out=$("$BASH" tools/ci/asset_budgets.sh "$BASE")
+as_rc=$?
+printf '%s\n' "$as_out" | grep -E '^::'
+sum ""; sum "**Art assets (check 12):** $(printf '%s\n' "$as_out" | grep '^assets:' | sed 's/^assets: //')"
+[ "$as_rc" -ne 0 ] && errors=$((errors + 1))
+
+# ---- 13. (#2468) the verdict script's own tests: a missing scenario log is judged by its part's results, never by the exit code alone ----
 mf_out=$("$BASH" tools/ci/mark_failures.tests.sh 2>&1)
 mf_rc=$?
 if [ "$mf_rc" -ne 0 ]; then
     printf '%s\n' "$mf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/mark_failures.sh::mark_failures test /'
     errors=$((errors + 1))
 fi
-sum ""; sum "**mark_failures tests (check 12):** $(printf '%s\n' "$mf_out" | grep -c '^ok') ok, $(printf '%s\n' "$mf_out" | grep -c '^FAIL') failed"
+sum ""; sum "**mark_failures tests (check 13):** $(printf '%s\n' "$mf_out" | grep -c '^ok') ok, $(printf '%s\n' "$mf_out" | grep -c '^FAIL') failed"
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
