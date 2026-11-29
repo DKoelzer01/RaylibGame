@@ -39,6 +39,7 @@ struct State {
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob, &S.carol }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
 bool Heard(const NetClient& n, const char* text) { for (const MsgChat& m : n.chat) if (m.text.find(text) != std::string::npos) return true; return false; }
+std::string ChatTail(const NetClient& n) { std::string out; const size_t from = n.chat.size() > 4 ? n.chat.size() - 4 : 0; for (size_t i = from; i < n.chat.size(); ++i) out += (out.empty() ? "" : " | ") + n.chat[i].text; return out.empty() ? std::string("-") : out; }
 std::string OvenAlt(ScenarioCtx& c) {
     Factory::View(c.body->id, S.plotId, S.oven); Factory::WaitTicks(2); // (View follows one machine: the first call after a switch is stale)
     return Factory::View(c.body->id, S.plotId, S.oven).alt;
@@ -109,7 +110,7 @@ SCENARIO("net/alt-recipe") {
         UpdateAll();
         c.waitingFor("carol hears the refusal");
         if (!Heard(S.carol, "hasn't found that recipe")) {
-            if (c.t - S.t0 > 5.0) c.fail(TextFormat("no refusal for carol after 5 s (%zu chat lines; last: %s)", S.carol.chat.size(), S.carol.chat.empty() ? "-" : S.carol.chat.back().text.c_str()));
+            if (c.t - S.t0 > 5.0) c.fail(TextFormat("no refusal for carol after 5 s (%zu chat lines; last: %s)", S.carol.chat.size(), ChatTail(S.carol).c_str()));
             return false;
         }
         c.check("the oven keeps its base recipes", OvenAlt(c).empty(), OvenAlt(c).c_str());
@@ -123,7 +124,7 @@ SCENARIO("net/alt-recipe") {
         const std::string alt = OvenAlt(c);
         c.waitingFor(TextFormat("the oven's alternate '%s'", alt.c_str()));
         if (alt != "packed_coke") {
-            if (c.t - S.t0 > 5.0) c.fail(TextFormat("bob's choice not applied after 5 s (bob's last chat: %s)", S.bob.chat.empty() ? "-" : S.bob.chat.back().text.c_str()));
+            if (c.t - S.t0 > 5.0) c.fail(TextFormat("bob's choice not applied after 5 s (%zu chat lines; last: %s)", S.bob.chat.size(), ChatTail(S.bob).c_str()));
             return false;
         }
         c.check("bob heard no refusal", !Heard(S.bob, "hasn't found") && !Heard(S.bob, "out of reach") && !Heard(S.bob, "no such recipe"));
@@ -137,7 +138,7 @@ SCENARIO("net/alt-recipe") {
         const std::string alt = OvenAlt(c);
         c.waitingFor(TextFormat("the oven's alternate '%s'", alt.c_str()));
         if (!alt.empty()) {
-            if (c.t - S.t0 > 5.0) c.fail("bob's \"\" not applied after 5 s");
+            if (c.t - S.t0 > 5.0) c.fail(TextFormat("bob's \"\" not applied after 5 s (last chat: %s)", ChatTail(S.bob).c_str()));
             return false;
         }
         c.eq("sends the transport refused", Net_SendFailures(), 0);
