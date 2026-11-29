@@ -88,6 +88,21 @@ for r in "$rcDir"/rc-*.txt; do
   if [ "$rc" = started ]; then # the step's own timeout ended it: the scenarios after the last one listed never ran
     bad=$((bad + 1)); why+="- \`$logName\`: the step did not finish (its timeout ended it)"$'\n'; continue
   fi
+  if [[ "$logName" == join-logs/* ]]; then
+    # (#2468) The server and join tests (step "Dedicated server and multiplayer"): the step only reports, like the scenario
+    # steps. A FAIL line with no known line counts; a non-zero exit with no FAIL line at all means the run broke (a crash,
+    # a timeout, a missing log). Exit non-zero with every FAIL line known (#1421's join lines) is not red.
+    jl=$(tr -d '\r' < "$rcDir/$logName" 2>/dev/null | grep -E -- '-> FAIL' | grep -v '=== ')
+    if [ -z "$jl" ]; then
+      bad=$((bad + 1)); why+="- \`$logName\` exited $rc with no FAIL line listed (the server or join test broke)"$'\n'
+    else
+      while IFS= read -r l; do
+        [ -n "$(knownIssue "$l")" ] && continue
+        bad=$((bad + 1)); why+="- \`$(cut -c1-120 <<< "$l")\` ($logName)"$'\n'
+      done <<< "$jl"
+    fi
+    continue
+  fi
   if [ ! -f "$rcDir/$logName" ]; then
     # (#2468) The log is gone (the shared run folder was cleaned by another run, or the part never started): the exit code
     # alone says nothing about a scenario. The part's results.json files decide; none at all means the run broke.
