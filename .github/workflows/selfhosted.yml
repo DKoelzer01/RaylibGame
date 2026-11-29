@@ -376,6 +376,7 @@ jobs:
         timeout-minutes: 20
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
+          EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
         run: |
           # (#2293) their FAIL lines also into join-logs/join.log: save_summary.sh (ci_summary) and mark_failures.sh read the
           # folder; the step's stdout alone never reached them. pipefail: the test's exit code, not tee's, fails the step.
