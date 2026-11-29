@@ -342,10 +342,10 @@ jobs:
           echo "scenarios pose twins: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
       # (#1882, #1871) World generation metrics: 8 seeds, each an in-process erosion bake of ~60 s. Only in the full tier (the
-      # nightly, develop, promotion) and on a manual dispatch; not in the timed batch. A PR that touches the terrain runs the
-      # 1-seed variant by name through its affected set (tools/ci/scenario_map.txt).
-      - name: World generation metrics (tag:worldgen; full tier and manual runs, #1882)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (env.TIER == 'full' || (github.event_name == 'workflow_dispatch' && env.TIER == 'batch' && inputs.tier != 'scheduled')) }}
+      # nightly, develop, promotion), not in a batch or a bot-dispatched run (~24 min off the train, #2353). A PR that touches
+      # the terrain runs the 1-seed variant by name through its affected set (tools/ci/scenario_map.txt).
+      - name: World generation metrics (tag:worldgen; full tier only, #1882)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 40
         working-directory: ${{ env.RUN }}
@@ -386,7 +386,8 @@ jobs:
         # tools/ci/perf_budgets.txt. Report-only: continue-on-error stays until the user turns blocking on (then drop it and
         # set PERF_BUDGETS_ENFORCE to 1: a miss over 20% fails the step, up to 20% only warns). Timing gates stay off.
         # (#1768) Nightly and integration branches only: a PR's runner run skips it (it waited up to 30 min for the GPU).
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.FULL_RUN == 'true' }}
+        # (#2353) Full tier only: a batch or bot-dispatched run skips it too (~21 min); the nightly keeps showing regressions.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
         continue-on-error: true
         timeout-minutes: 120 # (up to 30 min waiting for the lock per run, then ~2 min per scene)
         working-directory: ${{ env.RUN }}
