@@ -1,4 +1,5 @@
 #include "gameui.h"
+#include "lightlevel.h"
 #include "claims.h"
 #include "machineact.h"
 #include "playerinput.h"
@@ -12,6 +13,7 @@
 #include "survival.h"
 #include "suit.h"
 #include "toolwear.h"
+#include "composed.h"
 #include "questtree.h"
 #include "researchtab.h"
 #include "tometab.h" // (#1251)
@@ -35,6 +37,8 @@
 #include "buildtool.h"
 #include "itemicons.h"
 #include "plots.h"
+#include "machinetiers.h"
+#include "disassembly.h"
 #include "worldtypes.h"
 #include "helpmanual.h"
 #include "menus.h"
@@ -49,6 +53,7 @@
 #include <raymath.h>
 
 namespace {
+    int gTestHoverCell = -1; // (#1449) GameUI_TestHover: a cell shown as hovered (its tooltip), for scenarios
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
@@ -173,7 +178,10 @@ static void DrawItemIcon(ImDrawList* dl, ImVec2 p, float size, const std::string
 
 // Whether a container takes an item from the inventory: a chest takes every item (#568: tools and machines too; tool
 // wear is kept per item kind, not per stack, so nothing is lost), a machine what it burns or processes.
-static bool ContainerTakes(const std::string& id) { return Factory::Accepts(container.type, id); }
+static bool ContainerTakes(const std::string& id) { // (#1427 L7c) an assembler set to disassemble: what it takes apart
+    const int mode = container.type == PartType::LvAssembler ? Factory::View(container.body, container.plot, container.part).mode : 0;
+    return Factory::Accepts(container.type, id, mode);
+}
 static Scene* uiWorld = nullptr; // the world the window was last drawn for (nearby chests)
 void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests and tutorials)
     databaseOpen = false; // (a named screen: the pop-up only when asked for, below)
@@ -257,12 +265,17 @@ static void CellName(ImDrawList* dl, ImVec2 p, ImVec2 q, const std::string& name
 // The stack on the cursor (#192): picked out of its cell, it follows the mouse until it is put down; whatever is still
 // held when the inventory closes goes back in.
 static InvSlot cursorStack;
+// (#1728) The stack came onto the cursor from a machine or chest (CursorSink), which counted it as obtained: coming back in, it
+// must not count again. Cleared whenever the cursor is empty (each frame, and when it goes back in).
+static bool cursorCredited = false;
 static void ReturnCursorStack() {
-    if (cursorStack.empty()) return;
+    if (cursorStack.empty()) { cursorCredited = false; return; }
     ++inventory.muted; // not a pickup (#208)
-    inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat); // still as hot (#580)
+    if (cursorStack.hasData()) inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited); // (#1446) one item, record and all
+    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited); // still as hot (#580)
     --inventory.muted;
     cursorStack = InvSlot{};
+    cursorCredited = false;
 }
 // Getting rid of things when the grid is full (#564). The bin deletes the held stack; the last one binned can be taken
 // back out until another goes in or the window closes. A click outside the window drops the held stack (right-click:
@@ -302,39 +315,65 @@ static int64_t CreativeTake(const std::string& id, int64_t centi, InvSlot& held)
 }
 // The player's cells (grid, hotbar, off hand). Moves among them change no totals, so they stay here even when joined; what
 // goes to or comes from a container is a request (MachineAct_*), what is dropped a pile at the feet (Combat_Drop).
+static int64_t ContainerPutRecord(const InvSlot& item); // (#1730) below, once the container's grid exists
 struct PlayerGrid : SlotGrid {
     int size() const override { return Inventory::kCells; }
     InvSlot at(int i) const override { return inventory.grid()[i]; }
     int64_t room(int i, const std::string& id) const override {
         const InvSlot& c = inventory.grid()[i];
-        if (!c.empty() && c.id != id) return 0;
+        if (!c.empty() && (c.id != id || c.hasData())) return 0; // (#1730) an item with its own record never takes more
         return (int64_t)StackLimit(id) * 100 - (c.empty() ? 0 : c.centi);
     }
     int64_t put(int i, const InvSlot& held, int64_t centi) override {
         InvSlot& c = inventory.grid()[i];
-        const int64_t k = std::min(centi, room(i, held.id));
+        int64_t k = std::min(centi, room(i, held.id));
+        if (held.hasData()) { if (!c.empty()) return 0; k = std::min<int64_t>(k, 100); } // (#1730) one item, its record goes along, into an empty cell only
         if (k <= 0) return 0;
-        if (c.empty()) { c.id = held.id; c.centi = 0; c.heat = 0.0f; }
+        if (c.empty()) { c.id = held.id; c.centi = 0; c.heat = 0.0f; c.data = held.data; }
         c.heat = (float)((c.heat * c.centi + held.heat * k) / (double)(c.centi + k)); // by amount, as merges do (#580)
         c.centi += k;
         return k;
     }
     int64_t take(int i, int64_t centi, InvSlot& held) override {
         InvSlot& c = inventory.grid()[i];
-        if (c.empty() || (!held.empty() && held.id != c.id)) return 0;
+        if (c.empty() || (!held.empty() && (held.id != c.id || held.hasData() || c.hasData()))) return 0; // (#1730) items with a record never stack
         const int64_t k = std::min(centi, c.centi);
-        if (held.empty()) { held.id = c.id; held.centi = 0; held.heat = c.heat; }
+        if (held.empty()) { held.id = c.id; held.centi = 0; held.heat = c.heat; held.data = c.data; } // (#1730) the record comes with it
         held.heat = (float)((held.heat * held.centi + c.heat * k) / (double)(held.centi + k));
         held.centi += k;
         c.centi -= k;
         if (c.centi <= 0) c = InvSlot{};
         return k;
     }
+    // (#1219, user 2026-11-22) A gem dropped onto a weapon with a free socket is set in it (one gem used). Joined: the server
+    // sets it in the inventory it keeps and takes the gem from there, so the held gems go back into the inventory first (the
+    // server knows no cursor) and its changes come back as inventory deltas.
+    bool combine(int i, InvSlot& held) override {
+        const InvSlot& c = inventory.grid()[i];
+        if (c.empty() || !c.hasData() || held.centi < 100) return false;
+        const std::string set = Composed_SetGem(c.id, c.data, held.id);
+        if (set.empty()) return false;
+        const std::string gem = held.id, name = Composed_DisplayName(c.id, c.data);
+        if (gSetGemRequest) {
+            inventory.addAmount(held.id, held.amount(), held.heat);
+            held = InvSlot{};
+            gSetGemRequest(c.id, c.data, gem);
+        } else {
+            inventory.setInstanceData(i, set);
+            held.centi -= 100;
+            if (held.centi <= 0) held = InvSlot{};
+        }
+        const ItemDef* gd = itemDB.find(gem);
+        GameUI_Toast(TextFormat("%s set in the %s", gd ? gd->name.c_str() : gem.c_str(), name.c_str()));
+        Audio_Play(Sfx::Craft, 0.5f, 1.3f);
+        return true;
+    }
     // To the open container (machines hold whole units), else between the grid and the hotbar (the off hand: to the grid).
     void moveOut(int i, int64_t centi) override {
         InvSlot& c = inventory.grid()[i];
         if (c.empty()) return;
         if (GameUI_ContainerOpen()) {
+            if (c.hasData()) { if (ContainerPutRecord(c) > 0) c = InvSlot{}; return; } // (#1730) one item, record and all, into a free chest slot
             const std::string id = c.id;
             if (!ContainerTakes(id)) { GameUI_Toast(TextFormat("The %s doesn't take %s", PartName(container.type), itemDB.find(id) ? itemDB.find(id)->name.c_str() : id.c_str())); return; }
             const int64_t amount = std::min(centi, c.centi);
@@ -354,7 +393,7 @@ struct PlayerGrid : SlotGrid {
         for (int pass = 0; pass < 2 && left > 0; ++pass) // onto the same item first, then an empty cell
             for (int k = from; k < to && left > 0; ++k) {
                 const InvSlot& t = inventory.grid()[k];
-                if (pass == 0 ? (t.empty() || t.id != c.id) : !t.empty()) continue;
+                if (pass == 0 ? (t.empty() || t.id != c.id || t.hasData() || c.hasData()) : !t.empty()) continue;
                 const int64_t n = put(k, c, std::min(left, room(k, c.id)));
                 left -= n; c.centi -= n;
             }
@@ -364,7 +403,7 @@ struct PlayerGrid : SlotGrid {
     // other part (grid <-> hotbar).
     void pullIn(int i, int64_t centi) override {
         const InvSlot c = inventory.grid()[i];
-        if (c.empty()) return;
+        if (c.empty() || c.hasData()) return; // (#1730) an item with a record is not pulled in by id (one of a kind)
         if (GameUI_ContainerOpen()) {
             if (container.type == PartType::Chest) MachineAct_Take(container.body, container.plot, container.part, c.id, (int)std::max<int64_t>(1, centi / 100));
             return;
@@ -373,7 +412,7 @@ struct PlayerGrid : SlotGrid {
         const int from = fromHotbar ? Inventory::kGrid : 0, to = fromHotbar ? Inventory::kSlots : Inventory::kGrid;
         for (int k = from; k < to; ++k) {
             InvSlot& s = inventory.grid()[k];
-            if (s.empty() || s.id != c.id) continue;
+            if (s.empty() || s.id != c.id || s.hasData()) continue;
             const int64_t n = std::min({ centi, s.centi, room(i, c.id) });
             if (n <= 0) return;
             InvSlot part = s; part.centi = n;
@@ -402,6 +441,7 @@ struct ContainerGrid : SlotGrid {
     int which = 0;
     std::vector<std::pair<std::string, int>> slots;
     std::vector<int> fracs; // (#1102) a chest slot's fraction more (hundredths), as the view has it
+    std::vector<std::string> datas; // (#1446 2b) a slot's own record (a composed tool in a chest)
     explicit ContainerGrid(int w) : which(w) {}
     bool emptying = false; // (#1838) a swap: the slot's stack is on its way to the inventory, so the slot has its whole room
     int size() const override { return (int)slots.size(); }
@@ -409,6 +449,7 @@ struct ContainerGrid : SlotGrid {
         InvSlot s;
         const int frac = i >= 0 && i < (int)fracs.size() ? fracs[i] : 0;
         if (i >= 0 && i < (int)slots.size() && (slots[i].second > 0 || frac > 0)) { s.id = slots[i].first; s.centi = (int64_t)slots[i].second * 100 + frac; }
+        if (!s.empty() && i < (int)datas.size()) s.data = datas[i];
         return s;
     }
     // (#1102) A chest here keeps fractions (0.4 dirt); machines hold whole units, and a joined client's moves are whole too
@@ -421,10 +462,24 @@ struct ContainerGrid : SlotGrid {
             const auto fuels = Factory::FuelsOf(container.type);
             if (std::find(fuels.begin(), fuels.end(), id) == fuels.end()) return 0;
         } else if (!ContainerTakes(id)) return 0;
-        if (container.type == PartType::Chest || which == 2) { if (!s.empty() && s.id != id) return 0; return (int64_t)StackLimit(id) * 100 - s.centi; }
+        if (container.type == PartType::Chest || which == 2) { if (!s.empty() && (s.id != id || s.hasData())) return 0; return (int64_t)StackLimit(id) * 100 - s.centi; } // (#1730) a slot with a record takes nothing more
         return (int64_t)StackLimit(id) * 100; // a machine routes its inputs (Insert): any input slot click puts it in
     }
     int64_t put(int i, const InvSlot& held, int64_t centi) override {
+        if (held.hasData()) { // (#1446 2b) one item with its record: an empty chest slot, or a machine set to disassemble (L7c)
+            if (which != 0) return 0;
+            if (container.type == PartType::Chest) {
+                if (!at(i).empty()) return 0;
+                MachineAct_InsertSlot(container.body, container.plot, container.part, held.id, 1, i, 0, held.data);
+            } else {
+                const MachineView v = Factory::View(container.body, container.plot, container.part);
+                const bool anvil = container.type == PartType::Anvil && Composed_Is(held.id); // (#1219) to repair it or take a gem out
+                if (v.mode != 1 && !anvil) return 0; // only an assembler taking things apart, or an anvil, takes an item with its own record
+                MachineAct_Insert(container.body, container.plot, container.part, held.id, 1, false, 0, held.data);
+            }
+            Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+            return 100;
+        }
         const int64_t amount = std::min({ centi, held.centi, room(i, held.id) });
         const int n = (int)(amount / 100), frac = keepsFractions() ? (int)(amount % 100) : 0;
         if ((n <= 0 && frac <= 0) || room(i, held.id) <= 0) return 0;
@@ -437,6 +492,12 @@ struct ContainerGrid : SlotGrid {
     int64_t take(int i, int64_t centi, InvSlot& held) override {
         const InvSlot s = at(i);
         if (s.empty() || (!held.empty() && held.id != s.id)) return 0;
+        if (s.hasData() || held.hasData()) { // (#1446 2b) an item with its record comes alone, onto an empty hand
+            if (!held.empty()) return 0;
+            MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, 1);
+            Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
+            return 0; // (next tick, onto the hand with its record)
+        }
         if (s.centi < 100) { MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); return 0; } // (#1102) only a fraction: to the inventory (the hand holds whole items here)
         const int n = (int)std::clamp<int64_t>(centi / 100, 1, s.centi / 100);
         MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, n);
@@ -452,7 +513,7 @@ struct ContainerGrid : SlotGrid {
     }
     void pullIn(int i, int64_t centi) override { // that item from the inventory into this slot
         const InvSlot s = at(i);
-        if (s.empty() || which == 1) return;
+        if (s.empty() || s.hasData() || which == 1) return; // (#1730) a slot with a record is one of a kind
         const int n = (int)std::min<double>(std::max<int64_t>(1, centi / 100), std::floor(inventory.count(s.id)));
         if (n <= 0 || !inventory.remove(s.id, n)) return;
         InvSlot h = s; h.centi = (int64_t)n * 100;
@@ -464,6 +525,7 @@ struct ContainerGrid : SlotGrid {
         InvSlot& c = inventory.grid()[cell];
         const InvSlot s = at(i);
         if (!c.empty() && room(i, c.id) <= 0 && s.empty()) return;
+        if (c.hasData() && !s.empty()) return; // (#1730) a record can only go into an empty slot, and the slot's answer comes a tick later
         if (!s.empty()) MachineAct_TakeSlot(container.body, container.plot, container.part, i, which);
         if (!c.empty() && which != 1) {
             const InvSlot moving = c;
@@ -473,7 +535,7 @@ struct ContainerGrid : SlotGrid {
             emptying = !s.empty();
             const int64_t placed = put(i, moving, moving.centi);
             emptying = false;
-            if (placed < moving.centi) { ++inventory.muted; inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; }
+            if (placed < moving.centi) { ++inventory.muted; if (moving.hasData()) inventory.addInstance(moving.id, moving.data, moving.heat); else inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; }
         }
     }
 };
@@ -497,6 +559,16 @@ struct CatalogGrid : SlotGrid {
 };
 static PlayerGrid playerGrid;
 static ContainerGrid containerIn(0), containerOut(1), containerFuel(2);
+// (#1730) Shift-click of an item with its own record onto the open container: the first free chest slot (a machine routes it).
+static int64_t ContainerPutRecord(const InvSlot& item) {
+    int slot = 0;
+    if (container.type == PartType::Chest) {
+        slot = -1;
+        for (int k = 0; k < containerIn.size() && slot < 0; ++k) if (containerIn.at(k).empty()) slot = k;
+        if (slot < 0) return 0;
+    }
+    return containerIn.put(slot, item, 100);
+}
 static CatalogGrid catalogGrid;
 // The slot under the mouse this frame (set while the grids are drawn, read once after: GameUI_Draw).
 static SlotGrid* hoverGrid = nullptr;
@@ -597,7 +669,18 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
     return ok;
 }
 
-static void CursorSink(const std::string& id, int count, float heat);
+static void CursorSink(const std::string& id, int count, float heat, const std::string& data);
+void GameUI_TestHover(int cell) { gTestHoverCell = cell; }
+
+// (#1219 tests) A left click on inventory cell `cell` holding `held` on the cursor, through the slot rules; the cursor after it.
+InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell) {
+    cursorStack = held;
+    CellClick(cell, false, false);
+    const InvSlot after = cursorStack;
+    if (!cursorStack.empty()) ReturnCursorStack();
+    return after;
+}
+
 bool GameUI_TestCursorStack() {
     auto& g = inventory.grid();
     auto amt = [&](int i, const char* id) { return !g[i].empty() && g[i].id == id ? g[i].centi / 100 : (int64_t)0; };
@@ -636,9 +719,9 @@ bool GameUI_TestCursorStack() {
         Combat_Step(s, 1.0f / 60.0f, none); check(inventory.count("stone") == 10 && Combat_DroppedPiles() == piles0, "coming back picks it all up");
     } else check(false, "the player is on a body");
     // #580: a stack taken hot out of a furnace stays hot on the cursor, and when put down; a cold one joining it averages.
-    CursorSink("iron_ingot", 4, 1.0f);
+    CursorSink("iron_ingot", 4, 1.0f, std::string());
     check(cursorStack.id == "iron_ingot" && cursorStack.heat > 0.99f, "a hot stack onto the cursor stays hot (#580)");
-    CursorSink("iron_ingot", 4, 0.0f);
+    CursorSink("iron_ingot", 4, 0.0f, std::string());
     check(fabsf(cursorStack.heat - 0.5f) < 0.01f, "a cold one joining it halves the heat");
     int empty = -1; for (int k = 0; k < Inventory::kGrid && empty < 0; ++k) if (g[k].empty()) empty = k;
     if (empty >= 0) CellClick(empty, false, false);
@@ -662,23 +745,30 @@ static void DrawCell(int i, float cw, float cell) {
     if (ImGui::IsItemClicked()) OpenIfAlt(grid[i].id); // (#826; the rules skip alt-clicks)
     NoteHover(&playerGrid, i); // clicks, drags, keys and the wheel: the item rules (#862), once a frame in GameUI_Draw
     if (ImGui::IsItemClicked(ImGuiMouseButton_Middle) && !terrainTool.creative) { ReturnCursorStack(); inventory.sort(); } // as the Sort button (#577; creative: a full stack, the rules)
-    const bool hover = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool hover = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || i == gTestHoverCell; // (#1449) a scenario shows a cell's tooltip
     const InvSlot& s = grid[i];
     const ImVec2 q(p.x + cw, p.y + cell);
     dl->AddRectFilled(p, q, IM_COL32(30, 32, 36, 220), 4.0f);
     DrawGlow(dl, p, q, Item_Glow(grid[i])); // hot or radiant (#580)
     if (!s.empty()) {
         const ItemDef* d = itemDB.find(s.id);
-        DrawItemIcon(dl, ImVec2(p.x + (cw - cell * 0.64f) * 0.5f, p.y), cell * 0.64f, s.id);
-        CellName(dl, p, q, d ? d->name : s.id, hover);
+        DrawItemIcon(dl, ImVec2(p.x + (cw - cell * 0.64f) * 0.5f, p.y), cell * 0.64f, ItemIcons_Key(s.id, s.data));
+        const std::string own = Composed_DisplayName(s.id, s.data); // (#1449) "Bronze pickaxe" from its head
+        CellName(dl, p, q, !own.empty() ? own : d ? d->name : s.id, hover);
         if (KindOf(s.id) != ItemKind::Tool) {
             const std::string amt = AmountText(s);
             CellCount(dl, p, q, amt.c_str()); // (#891: at the cell's size)
         }
-        if (hover && cursorStack.empty())
-            ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)", d ? d->name.c_str() : s.id.c_str(),
-                              KindName(KindOf(s.id)), s.amount(), StackLimit(s.id), d ? d->description.c_str() : "",
-                              GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+        if (hover && cursorStack.empty()) {
+            const std::string parts = Composed_PartsText(s.id, s.data); // (#1449) its own parts, quality, sockets, wear
+            if (!parts.empty())
+                ImGui::SetTooltip("%s  (%s)\n%s\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", own.c_str(), KindName(KindOf(s.id)), parts.c_str(),
+                                  d ? d->description.c_str() : "", GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+            else
+                ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)", d ? d->name.c_str() : s.id.c_str(),
+                                  KindName(KindOf(s.id)), s.amount(), StackLimit(s.id), d ? d->description.c_str() : "",
+                                  GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+        }
     }
     DrawDragShare(dl, &playerGrid, i, p, q);
     if (hotbar) CellText(dl, CellFontSize(cell), ImVec2(p.x + 3, p.y + 1), IM_COL32(150, 150, 150, 255), TextFormat("%d", (i - Inventory::kGrid + 1) % 10));
@@ -711,7 +801,7 @@ static void DrawGrid(float cell = 54.0f) {
         if (ImGui::InvisibleButton("bin", ImVec2(bin, bin))) BinClick();
         const bool hover = ImGui::IsItemHovered();
         dl->AddRectFilled(p, q, IM_COL32(48, 26, 26, 220), 4.0f);
-        if (!binned.empty()) DrawItemIcon(dl, ImVec2(p.x + bin * 0.18f, p.y + bin * 0.1f), bin * 0.64f, binned.id, true);
+        if (!binned.empty()) DrawItemIcon(dl, ImVec2(p.x + bin * 0.18f, p.y + bin * 0.1f), bin * 0.64f, ItemIcons_Key(binned.id, binned.data), true);
         const float fs = CellFontSize(bin); // (#1161: the cells' label size: the window's font ran out of a small cell)
         const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, "Bin");
         dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + (bin - sz.x) * 0.5f, q.y - sz.y - 2.0f), IM_COL32(220, 160, 150, 255), "Bin");
@@ -743,7 +833,7 @@ static void DrawGrid(float cell = 54.0f) {
         ImDrawList* fg = ImGui::GetForegroundDrawList();
         const ImVec2 m = ImGui::GetMousePos();
         DrawGlow(fg, ImVec2(m.x - 17.0f * GameUI_Scale(), m.y - 17.0f * GameUI_Scale()), ImVec2(m.x + 17.0f * GameUI_Scale(), m.y + 17.0f * GameUI_Scale()), Item_Glow(cursorStack)); // (#580)
-        { const float hs = 30.0f * GameUI_Scale(); DrawItemIcon(fg, ImVec2(m.x - hs * 0.5f, m.y - hs * 0.5f), hs, cursorStack.id); } // (#891: at the interface scale)
+        { const float hs = 30.0f * GameUI_Scale(); DrawItemIcon(fg, ImVec2(m.x - hs * 0.5f, m.y - hs * 0.5f), hs, ItemIcons_Key(cursorStack.id, cursorStack.data)); } // (#891: at the interface scale)
         if (KindOf(cursorStack.id) != ItemKind::Tool) fg->AddText(ImVec2(m.x + 10.0f * GameUI_Scale(), m.y + 6.0f * GameUI_Scale()), IM_COL32(255, 255, 255, 255), AmountText(cursorStack).c_str());
     }
 }
@@ -900,9 +990,10 @@ static void DrawCrafting() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     for (size_t i = 0; i < recipes.size(); ++i) {
         const Recipe& r = recipes[i];
-        if (!RecipeBook_Known(r)) { ++hidden; continue; }
+        const bool known = RecipeBook_Known(r), locked = !known && RecipeBook_LockedByResearch(r); // (#1271 L6b) found, but its research not done: shown locked
+        if (!known && !locked) { ++hidden; continue; }
         if (!RecipeBook_Matches(r, q)) continue;
-        const bool can = canMakeAt((int)i); // (#928: intermediates counted)
+        const bool can = !locked && canMakeAt((int)i); // (#928: intermediates counted)
         if (cat == CraftCat::CanMake && !can) continue;
         if (cat != CraftCat::All && cat != CraftCat::CanMake && CategoryOf(r.output) != cat) continue;
         if (shown % cols != 0) ImGui::SameLine(0.0f, gap);
@@ -910,7 +1001,7 @@ static void DrawCrafting() {
         const ItemDef* out = itemDB.find(r.output);
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
-        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !OpenIfAlt(r.output)) { selectedRecipe = (int)i; recipePageOpen = true; }
+        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) { selectedRecipe = (int)i; recipePageOpen = true; }
         const bool hover = ImGui::IsItemHovered(), sel = recipePageOpen && selectedRecipe == (int)i;
         if (ImGui::IsItemVisible()) cellsDrawn.push_back({ p, qd, (int)i });
         if (sel) { recipeAnchorMin = p; recipeAnchorMax = qd; } // (follows the cell as the grid scrolls)
@@ -923,7 +1014,8 @@ static void DrawCrafting() {
         }
         dl->AddRect(p, qd, sel ? IM_COL32(224, 169, 64, 255) : hover ? IM_COL32(220, 220, 220, 255) : can ? IM_COL32(90, 150, 95, 255) : IM_COL32(64, 66, 72, 255),
                     4.0f, 0, sel || hover ? 2.0f : 1.0f);
-        if (hover) ImGui::SetTooltip("%s%s", out ? out->name.c_str() : r.output.c_str(), r.outputCount > 1 ? TextFormat("  x%d", r.outputCount) : "");
+        if (locked) { CellText(dl, CellFontSize(cell), ImVec2(p.x + 4, p.y + 3), IM_COL32(255, 190, 70, 255), "locked"); } // (#1271 L6b)
+        if (hover) ImGui::SetTooltip("%s%s%s%s", out ? out->name.c_str() : r.output.c_str(), r.outputCount > 1 ? TextFormat("  x%d", r.outputCount) : "", locked ? "\n" : "", locked ? RecipeBook_LockReason(r).c_str() : "");
         ImGui::PopID();
     }
     if (shown == 0) ImGui::TextDisabled(cat == CraftCat::CanMake ? "Nothing you can make right now" : "No known recipe matches");
@@ -1099,18 +1191,20 @@ static ContainerGrid& ContainerPart(int which) { return which == 1 ? containerOu
 // (the tests: as a click on the screen, with the slots as the view has them now)
 static void SlotClick(int i, int which, bool right, bool shift, int) {
     const MachineView v = Factory::View(container.body, container.plot, container.part);
-    containerIn.slots = v.inSlots; containerIn.fracs = v.inCenti; containerOut.slots = v.outSlots; containerFuel.slots = { v.fuelSlot };
+    containerIn.slots = v.inSlots; containerIn.fracs = v.inCenti; containerIn.datas = v.inData; // (#1446 2b)
+    containerOut.slots = v.outSlots; containerOut.datas = v.outData; containerFuel.slots = { v.fuelSlot }; // (#1499; #1446 2c)
     SlotRules_SetGrids({ &playerGrid, &containerIn, &containerOut, &containerFuel });
     RulesClick(&ContainerPart(which), i, right, shift);
 }
 
-static void DrawSlots(const std::vector<std::pair<std::string, int>>& slots, int which, int cols, bool hot = false, const std::vector<int>* fracs = nullptr) { // fracs (#1102): a chest's fractions // which: 0 inputs, 1 outputs, 2 fuel; hot: its items glow (#580)
+static void DrawSlots(const std::vector<std::pair<std::string, int>>& slots, int which, int cols, bool hot = false, const std::vector<int>* fracs = nullptr, const std::vector<std::string>* datas = nullptr) { // fracs (#1102): a chest's fractions; datas (#1446): each slot's record // which: 0 inputs, 1 outputs, 2 fuel; hot: its items glow (#580)
     const bool output = which == 1;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float gap = 4.0f, cell = std::min(54.0f * GameUI_Scale(), (ImGui::GetContentRegionAvail().x - (cols - 1) * gap) / (float)cols); // (#891: at the scale, fitting the column)
     ContainerGrid& grid = ContainerPart(which);
     grid.slots = slots; // (this frame's view: what the rules see)
     grid.fracs = fracs ? *fracs : std::vector<int>{};
+    grid.datas = datas ? *datas : std::vector<std::string>{}; // (#1446 2c) the drawn screen too, not only SlotClick: an item with data takes as one
     for (int i = 0; i < (int)slots.size(); ++i) {
         if (i % cols != 0) ImGui::SameLine(0.0f, gap);
         ImGui::PushID(i + which * 1000);
@@ -1123,7 +1217,7 @@ static void DrawSlots(const std::vector<std::pair<std::string, int>>& slots, int
         dl->AddRectFilled(p, q, which == 2 ? IM_COL32(52, 30, 20, 220) : output ? IM_COL32(40, 36, 28, 220) : IM_COL32(30, 32, 36, 220), 4.0f);
         if (!here.empty()) DrawGlow(dl, p, q, Item_GlowOf(here.id, hot ? 1.0f : 0.0f)); // fresh out of a furnace, or radiant (#580)
         if (!here.empty()) {
-            DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y), cell * 0.64f, here.id);
+            DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y), cell * 0.64f, ItemIcons_Key(here.id, here.data));
             const ItemDef* d = itemDB.find(here.id);
             CellName(dl, p, q, d ? d->name : here.id, hover);
             // the amount as the player inventory shows it: "12", "2.5", "0.4"
@@ -1137,13 +1231,31 @@ static void DrawSlots(const std::vector<std::pair<std::string, int>>& slots, int
     }
 }
 
+// (#1427 L7d) The open machine's part (its variant step is its material), its voltage tier (-1: not a tiered machine).
+static const Part* ContainerPart() {
+    Planetoid* b = Planetoid::find(container.body);
+    Plot* pl = b && b->plots ? b->plots->byId(container.plot) : nullptr;
+    return pl && container.part >= 0 && container.part < (int)pl->parts.size() && pl->parts[container.part].type == container.type ? &pl->parts[container.part] : nullptr;
+}
+static int ContainerTier() {
+    const Part* p = ContainerPart();
+    return p && MachineTiers_Tiered(p->type) ? MachineTiers_PartTier(p->type, p->material, 0) : -1;
+}
 static void DrawContainer() {
     const MachineView v = Factory::View(container.body, container.plot, container.part);
-    ImGui::Text("%s", PartName(container.type));
+    { // (#1427 L7d) a variant by its own name, a tiered machine with its tier and voltage
+        const Part* p = ContainerPart();
+        const ItemDef* d = p && IsMachine(p->type) && p->material > 0 ? itemDB.find(PartItem(*p)) : nullptr;
+        ImGui::Text("%s", d ? d->name.c_str() : PartName(container.type));
+    }
     ImGui::SameLine();
     if (v.valid) ImGui::TextColored(v.status == MachineStatus::Working ? ImVec4(0.5f, 0.9f, 0.5f, 1.0f) : ImVec4(0.9f, 0.8f, 0.5f, 1.0f), "  %s", MachineStatusName(v.status));
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60.0f);
     if (ImGui::Button("Close")) { container.open = false; return; }
+    if (const int t = ContainerTier(); t >= 0) { // (#1427 L7d) its tier and voltage on a line of their own (the title row: name, status, Close)
+        const Color c = MachineTiers_Color(t);
+        ImGui::TextColored(ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f), "%s, %d V", MachineTiers_Name(t), MachineTiers_Volts(t));
+    }
     ImGui::Separator();
     if (!v.valid) { ImGui::TextDisabled("..."); return; }
     if (v.duration > 0) ImGui::ProgressBar((float)v.progress / (float)v.duration, ImVec2(300.0f, 0.0f), TextFormat("%d%%", 100 * v.progress / v.duration));
@@ -1151,7 +1263,7 @@ static void DrawContainer() {
     else if (v.energy > 0 && container.type != PartType::Chest) ImGui::Text("Fuel / charge: %d", v.energy);
     const bool chest = container.type == PartType::Chest;
     ImGui::TextUnformatted(chest ? "Storage" : "Input");
-    DrawSlots(v.inSlots, 0, chest ? Inventory::kCols : 4, false, &v.inCenti); // a chest lines up with the player's grid (#495)
+    DrawSlots(v.inSlots, 0, chest ? Inventory::kCols : 4, false, &v.inCenti, &v.inData); // a chest lines up with the player's grid (#495)
     if (v.hasFuelSlot) { // #194: fuel has its own slot (a recipe input that is also fuel is never burnt)
         ImGui::TextUnformatted("Fuel");
         DrawSlots({ v.fuelSlot }, 2, 1);
@@ -1164,13 +1276,76 @@ static void DrawContainer() {
         if (!burning && !fuel) { ImGui::EndDisabled(); ImGui::SameLine(); ImGui::TextDisabled("needs fuel"); }
         else if (!burning && v.fire == kFireOut) { ImGui::SameLine(); ImGui::TextDisabled("put out: lights again with something to cook"); }
     }
+    if (const PartType next = MachineTiers_Successor(container.type); next != PartType::Count) { // (#1427 L7e) its job from LV on
+        const ItemDef* d = itemDB.find(PartCostItem(next));
+        ImGui::TextDisabled("From LV on, the %s does this job (and has tiers).", d ? d->name.c_str() : PartName(next));
+    }
+    if (container.type == PartType::LvAssembler) { // (#1271 L6c) the mode switch
+        if (ImGui::RadioButton("Assemble", v.mode == 0) && v.mode != 0) MachineAct_SetMode(container.body, container.plot, container.part, 0);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Disassemble", v.mode == 1) && v.mode != 1) MachineAct_SetMode(container.body, container.plot, container.part, 1);
+        if (v.mode == 1) { // (#1427 L7c) what it gives back for each input, at its tier's yield
+            ImGui::PushTextWrapPos(0.0f); // (the panel is narrow at small windows: wrap, never clip)
+            ImGui::TextDisabled("Takes an item apart into what its recipe used (a tool or weapon: its parts' materials), at a yield by the item's tier against this assembler's.");
+            const int myTier = ContainerTier();
+            for (size_t i = 0; i < v.inSlots.size(); ++i) {
+                const std::string& id = v.inSlots[i].first;
+                if (id.empty() || v.inSlots[i].second <= 0) continue;
+                DisassemblyEntry e;
+                const std::string data = i < v.inData.size() ? v.inData[i] : std::string();
+                const bool ok = !data.empty() ? Disassembly_Composed(id, data, e) : Disassembly_Find(id) ? (e = *Disassembly_Find(id), true) : false;
+                const ItemDef* d = itemDB.find(id);
+                const char* name = d ? d->name.c_str() : id.c_str();
+                if (!ok) { ImGui::Text("%s: can't be taken apart", name); continue; }
+                const int y = MachineTiers_YieldPercent(std::max(0, myTier), e.tier);
+                if (y <= 0) ImGui::Text("%s: too advanced for this assembler (0%%)", name);
+                else if (e.keepPct < 100) ImGui::Text("%s: %d%% back (worn, %d%% left)", name, y * e.keepPct / 100, e.keepPct);
+                else ImGui::Text("%s: %d%% back", name, y);
+            }
+            ImGui::PopTextWrapPos();
+        }
+    }
+    { // (#1271 L6c) a machine of several recipes: what it makes ("Any": the first its inputs allow)
+        // (#1427 L7d) each output with its recipe's tier: one above the machine's can't run here; one under it is overclocked
+        std::vector<std::string> outs;
+        std::vector<int> outTier;
+        for (const Factory::RecipeInfo& r : Factory::RecipeList())
+            if (r.machine == container.type && !r.out.empty() && std::find(outs.begin(), outs.end(), r.out[0].first) == outs.end()) { outs.push_back(r.out[0].first); outTier.push_back(r.tier); }
+        const int myTier = ContainerTier();
+        auto tierNote = [&](int rt) -> std::string {
+            if (rt < 0 || myTier < 0) return "";
+            const int steps = MachineTiers_Steps(myTier, rt);
+            if (steps < 0) return TextFormat("  (%s: needs a %s machine)", MachineTiers_Name(rt), MachineTiers_Name(rt));
+            if (steps == 0) return TextFormat("  (%s)", MachineTiers_Name(rt));
+            int speed = 1; for (int s = 0; s < steps; ++s) speed *= MachineTiers_Overclock().speed;
+            return TextFormat("  (%s, overclocked: x%d speed, x%d EU/t)", MachineTiers_Name(rt), speed, MachineTiers_Eu(1, steps));
+        };
+        const bool steered = container.type == PartType::Miner || container.type == PartType::BoreholeRig || container.type == PartType::LvBoreholeRig || (container.type >= PartType::LvLab && container.type <= PartType::HvLab)
+                          || container.type == PartType::SteamLab || container.type == PartType::ManaSiphon; // (the game picks these)
+        if (outs.size() > 1 && !steered && !chest) {
+            auto label = [](const std::string& id) { const ItemDef* d = itemDB.find(id); return d ? d->name : id; };
+            const std::string now = v.pick.empty() ? std::string("Any (what its inputs allow)") : label(v.pick);
+            ImGui::SetNextItemWidth(std::min(300.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Makes").x - ImGui::GetStyle().ItemInnerSpacing.x)); // ("Makes" stays in view on a narrow screen)
+            if (ImGui::BeginCombo("Makes", now.c_str())) {
+                if (ImGui::Selectable("Any (what its inputs allow)", v.pick.empty())) MachineAct_SetPick(container.body, container.plot, container.part, "");
+                for (size_t k = 0; k < outs.size(); ++k) {
+                    const std::string& o = outs[k];
+                    const bool tooHigh = myTier >= 0 && outTier[k] >= 0 && MachineTiers_Steps(myTier, outTier[k]) < 0;
+                    if (tooHigh) ImGui::BeginDisabled();
+                    if (ImGui::Selectable((label(o) + tierNote(outTier[k]) + "##" + o).c_str(), v.pick == o)) MachineAct_SetPick(container.body, container.plot, container.part, o);
+                    if (tooHigh) ImGui::EndDisabled();
+                }
+                ImGui::EndCombo();
+            }
+        }
+    }
     if (v.waterMax > 0) { // #229: boilers need water and heat up before full steam
         ImGui::ProgressBar((float)v.water / (float)v.waterMax, ImVec2(300.0f, 0.0f), TextFormat("Water %d / %d L", v.water, v.waterMax));
         ImGui::ProgressBar((float)v.heat / (float)std::max(1, v.heatMax), ImVec2(300.0f, 0.0f), TextFormat("Heat %d%%", 100 * v.heat / std::max(1, v.heatMax)));
     }
     if (!chest) {
         ImGui::TextUnformatted("Output");
-        DrawSlots(v.outSlots, 1, 4, v.hotOutputs);
+        DrawSlots(v.outSlots, 1, 4, v.hotOutputs, nullptr, &v.outData);
     }
     ImGui::Spacing();
     if (ImGui::Button("Put in all (I)") || PlayerInput_BindingPressed(Act::Insert)) {
@@ -1784,7 +1959,7 @@ static void DrawYou() {
 static const char* PerkStatName(const std::string& stat) {
     static const struct { const char* id; const char* name; } kNames[] = {
         { "rock_speed", "Rock strokes" }, { "ore_speed", "Ore strokes" }, { "rock_radius", "Rock stroke reach" }, { "ore_yield", "Ore per stroke" },
-        { "stone_yield", "Stone of the rock's kind" }, { "gem_chance", "Gem odds" }, { "pick_wear", "Pick wear" },
+        { "stone_yield", "Stone of the rock's kind" }, { "gem_sense", "Gem formations in the ore scan" }, { "pick_wear", "Pick wear" },
         // (#919) the other trees
         { "soil_speed", "Soil strokes" }, { "soil_radius", "Soil stroke reach" }, { "shovel_wear", "Shovel wear" },
         { "chop_speed", "Chops" }, { "log_yield", "Logs per tree" }, { "axe_wear", "Axe wear" },
@@ -1910,6 +2085,7 @@ void GameUI_Draw(Scene& world) {
     RecipeBook_Update(); // new recipes: a toast
     RunCraftQueue(); // (#824) queued crafts, window open or not
     if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
+    if (cursorStack.empty()) cursorCredited = false; // (#1728)
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
     CheckContainer(world);
     hoverGrid = nullptr; hoverSlot = -1; // (set again as the grids are drawn: #862)
@@ -2106,18 +2282,42 @@ namespace {
 }
 // Items taken from a machine or chest slot onto the cursor (#192), a tick after the click: onto the held stack when it is
 // empty or the same item, else into the inventory.
-static void CursorSink(const std::string& id, int count, float heat) { // heat: fresh out of a furnace stays hot on the cursor (#580)
+static void CursorSink(const std::string& id, int count, float heat, const std::string& data) { // heat: fresh out of a furnace stays hot on the cursor (#580)
     if (count <= 0) return;
-    if (cursorStack.empty()) { cursorStack.id = id; cursorStack.centi = (int64_t)count * 100; cursorStack.heat = heat; return; }
-    if (cursorStack.id == id) {
+    // (#1728) A take that goes straight onto the cursor never passes addAmount: count it here (a joined client's server already did)
+    const bool count1728 = gNetRole != NetRole::Client;
+    if (!data.empty()) { // (#1446) one item with its own record: onto an empty cursor, else into the inventory as it is
+        if (cursorStack.empty()) {
+            cursorStack = InvSlot{}; cursorStack.id = id; cursorStack.centi = 100; cursorStack.heat = heat; cursorStack.data = data;
+            if (count1728) inventory.noteObtained(id, 1.0, data);
+            cursorCredited = true;
+            return;
+        }
+        ++inventory.muted; inventory.addInstance(id, data, heat); --inventory.muted;
+        return;
+    }
+    if (cursorStack.empty()) {
+        cursorStack.id = id; cursorStack.centi = (int64_t)count * 100; cursorStack.heat = heat;
+        if (count1728) inventory.noteObtained(id, count);
+        cursorCredited = true;
+        return;
+    }
+    if (cursorStack.id == id && !cursorStack.hasData()) {
         const int64_t add = (int64_t)count * 100;
         cursorStack.heat = (float)((cursorStack.heat * cursorStack.centi + heat * add) / (double)(cursorStack.centi + add));
         cursorStack.centi += add;
+        if (count1728) inventory.noteObtained(id, count);
+        cursorCredited = true;
         return;
     }
     ++inventory.muted; inventory.addAmount(id, count, heat); --inventory.muted;
 }
-void GameUI_InitPickupFeed() { inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink); }
+void GameUI_InitPickupFeed() {
+    inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink);
+    // (#1728) a machine finishing a recipe counts for this game's own quest book, whether or not anyone takes the item (the local
+    // player's world: single player, and a host's own player; a server's teams are credited by Host_Start's hook on top of this)
+    gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count); };
+}
 
 // (#604) Your teammates on the HUD: each one's name and health (offline ones greyed), on the left under the quests; only
 // when joined to a server and in a team of two or more (non-teammates show no health).
@@ -2238,6 +2438,11 @@ void GameUI_DrawHUD(Scene& world) {
         const char* biome = Survival_BiomeName();
         const bool weather = Weather_Here().kind != WeatherKind::Clear && biome[0];
         if (biome[0]) { line(weather ? TextFormat("%s   %s", biome, Weather_Name(Weather_Here().kind)) : biome, Fade(RAYWHITE, 0.8f)); }
+        if (terrainTool.creative && player.nearest && LightLevel_On()) { // (#1739) the light grid at head height (creative: a debugging readout)
+            const Vector3 feet = player.nearest->toLocalOf(player.position, world.renderOrigin);
+            const LightCell l = LightLevel_At(*player.nearest, Vector3Add(feet, Vector3Scale(Vector3Normalize(feet), 1.5f)));
+            line(TextFormat("light %d (%.1f m)%s", l.level, l.level / (float)LightGrid::kStep, l.level <= 16 ? "  dark" : ""), Fade(RAYWHITE, 0.8f));
+        }
         if (player.jetpackAccel > 0.0f) // only with a jetpack: nothing else uses them (#531)
             line(TextFormat("dampeners %s (B)", player.dampeners ? "on" : "off"), player.dampeners ? RAYWHITE : ORANGE);
     }
@@ -2257,6 +2462,37 @@ bool GameUI_QueueRecursive(int recipe, int count, int* steps) { // (#928) as the
     if (steps) *steps = (int)p.steps.size();
     if (p.ok && !Crafting_RequestRecursive(recipe, count)) QueuePlan(p); // (#946: joined, the server plans and crafts it)
     return p.ok;
+}
+std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::string, int>>& hold) { // (#1429 PR 5)
+    const auto& recipes = itemDB.recipes();
+    std::set<std::string> machineMade;
+    for (const auto& ri : Factory::RecipeList()) for (const auto& o : ri.out) machineMade.insert(o.first);
+    std::map<std::string, int> carried;
+    for (const auto& kv : inventory.all()) carried[kv.first] = kv.second;
+    const std::function<bool(int)> known = [&](int k) { return k >= 0 && k < (int)recipes.size() && RecipeBook_Known(recipes[k]); };
+    std::vector<std::string> failed;
+    for (const auto& h : hold) {
+        const int shortBy = h.second - carried[h.first];
+        if (shortBy <= 0) continue;
+        int rec = -1;
+        for (int k = 0; k < (int)recipes.size() && rec < 0; ++k)
+            if (recipes[k].output == h.first && !recipes[k].formShape && known(k)) rec = k;
+        if (rec < 0) { failed.push_back(h.first); continue; }
+        const int times = (shortBy + std::max(1, recipes[rec].outputCount) - 1) / std::max(1, recipes[rec].outputCount);
+        const CraftPlan p = CraftPlan_Make(recipes, known, carried, rec, times, machineMade);
+        if (!p.ok) { failed.push_back(h.first); continue; }
+        // What it uses and makes, so the next item plans on what this one leaves (the queue crafts them in this order). A
+        // group input (any_planks) is charged under the group's name: approximate, and the queue skips what fails.
+        for (const CraftStep& s : p.steps) {
+            for (const auto& in : recipes[s.recipe].inputs) carried[in.first] -= in.second * s.times;
+            carried[recipes[s.recipe].output] += recipes[s.recipe].outputCount * s.times;
+        }
+        // Joined: requests of at most 64 crafts, the server plans each on its inventory in this same order (#946).
+        if (Crafting_RequestRecursive(rec, std::min(times, 64))) {
+            for (int left = times - 64; left > 0; left -= 64) Crafting_RequestRecursive(rec, std::min(left, 64));
+        } else QueuePlan(p);
+    }
+    return failed;
 }
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
@@ -2280,7 +2516,11 @@ static void DrawKeyHints(int x, int y) {
         if (alpha <= 0.01f) return;
     }
     auto K = [](Act a) { return std::string(PlayerInput_KeyName(PlayerInput_Binding(a))); }; // (a copy: the name comes back in one shared buffer)
-    std::string line = terrainTool.terraform ? "LMB dig  RMB fill  Ctrl+wheel brush" : "LMB mine/chop  RMB place";
+    // (#1713, playtest: "can't find how to parry") A weapon swings; a shield in the off hand blocks with RMB, and raised just
+    // before a hit, parries (#1776: a tap; the status bar shows the window).
+    const bool weapon = terrainTool.heldTool.rfind("weapon_", 0) == 0;
+    std::string line = terrainTool.terraform ? "LMB dig  RMB fill  Ctrl+wheel brush"
+                     : std::string(weapon ? "LMB swing" : "LMB mine/chop") + (terrainTool.rmbBlocks ? "  RMB block (just before a hit: parry)" : "  RMB place");
     line += TextFormat("  %s build  1-0 hotbar  %s inventory  %s telescope  %s lamp", K(Act::BuildMode).c_str(), K(Act::Inventory).c_str(), K(Act::Telescope).c_str(), K(Act::Headlamp).c_str());
     if (terrainTool.creative) line += TextFormat("  %s fly", K(Act::Fly).c_str()); // fly is creative only (#531)
     line += TextFormat("  %s save  %s commands", K(Act::Save).c_str(), K(Act::Chat).c_str());
@@ -2479,5 +2719,216 @@ TEST(GameUiRecipePage, AClickOpensItBesideTheRecipeCraftOneQueuesAndEscClosesItF
     craftQueue.clear(); selectedRecipe = -1;
     GameUI_ToggleInventory();
     terrainTool.creative = creative0;
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#1730): an item's own record (InvSlot::data) survives every move ----
+#include "unit_helpers.h"
+#include <cstring>
+
+namespace {
+const char* const kRec = "h=bronze;g=wood;b=leather;q=112;s=1;w=37";
+const char* const kRec2 = "h=iron;g=oak;b=leather;q=100;s=0;w=0";
+const char* const kRec3 = "h=copper;g=pine;b=sinew;q=90;s=0;w=5";
+
+struct InventoryMoves : ::testing::Test {
+    void SetUp() override {
+        UnitTest::EnsureItemDB();
+        cursorStack = InvSlot{}; binned = InvSlot{};
+        SlotRules_SetHeld(&cursorStack);
+        inventory.clear();
+    }
+    void TearDown() override { cursorStack = InvSlot{}; binned = InvSlot{}; inventory.clear(); SlotRules_SetHeld(nullptr); SlotRules_SetGrids({}); }
+    // Every place a copy can be: the cells, the cursor, the bin. A move must leave exactly one.
+    static int Copies(const std::string& rec) {
+        int n = 0;
+        for (const InvSlot& s : inventory.grid()) if (!s.empty() && s.data == rec) ++n;
+        if (cursorStack.data == rec && !cursorStack.empty()) ++n;
+        if (binned.data == rec && !binned.empty()) ++n;
+        return n;
+    }
+    static int Put(const char* id, const char* rec) { ++inventory.muted; const int c = inventory.addInstance(id, rec); --inventory.muted; return c; }
+    static int Free() { for (int k = 0; k < Inventory::kGrid; ++k) if (inventory.grid()[k].empty()) return k; return -1; }
+    static int FreeAfter(int not1, int not2 = -1) { for (int k = 0; k < Inventory::kGrid; ++k) if (inventory.grid()[k].empty() && k != not1 && k != not2) return k; return -1; }
+    static int Holding(const std::string& rec) { for (int k = 0; k < Inventory::kCells; ++k) if (!inventory.grid()[k].empty() && inventory.grid()[k].data == rec) return k; return -1; }
+};
+}
+
+TEST_F(InventoryMoves, CursorPickDropAndSwapKeepTheRecord) {
+    const int a = Put("tool_pickaxe", kRec);
+    ASSERT_GE(a, 0);
+    CellClick(a, false, false);
+    EXPECT_EQ(cursorStack.id, "tool_pickaxe");
+    EXPECT_EQ(cursorStack.data, kRec) << "the pick-up took the record with it (#1730)";
+    EXPECT_EQ(cursorStack.centi, 100);
+    EXPECT_TRUE(inventory.grid()[a].empty());
+    const int b = Free();
+    CellClick(b, false, false);
+    EXPECT_EQ(inventory.grid()[b].data, kRec);
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(Copies(kRec), 1);
+
+    // onto another item: they trade places
+    ++inventory.muted; inventory.add("stone", 10); --inventory.muted;
+    int c = -1; for (int k = 0; k < Inventory::kCells; ++k) if (inventory.grid()[k].id == "stone") c = k;
+    ASSERT_GE(c, 0);
+    CellClick(b, false, false); CellClick(c, false, false);
+    EXPECT_EQ(cursorStack.id, "stone"); EXPECT_EQ(cursorStack.centi, 1000); EXPECT_TRUE(cursorStack.data.empty());
+    EXPECT_EQ(inventory.grid()[c].data, kRec);
+    CellClick(b, false, false);
+    EXPECT_EQ(inventory.count("stone"), 10);
+    EXPECT_EQ(Copies(kRec), 1);
+
+    // onto another copy of the same item with another record: a swap, never a merge
+    const int d = Put("tool_pickaxe", kRec2);
+    ASSERT_GE(d, 0);
+    CellClick(c, false, false); CellClick(d, false, false);
+    EXPECT_EQ(cursorStack.data, kRec2); EXPECT_EQ(inventory.grid()[d].data, kRec);
+    CellClick(c, false, false);
+    EXPECT_EQ(Copies(kRec), 1); EXPECT_EQ(Copies(kRec2), 1);
+    EXPECT_EQ(inventory.grid()[c].data, kRec2);
+    EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 2);
+}
+
+TEST_F(InventoryMoves, RightClickAndDragsNeverSplitOrDuplicateIt) {
+    const int a = Put("tool_pickaxe", kRec);
+    CellClick(a, true, false); // right-click: "half" of one unit is the whole item
+    EXPECT_EQ(cursorStack.data, kRec); EXPECT_EQ(cursorStack.centi, 100);
+    EXPECT_TRUE(inventory.grid()[a].empty());
+    const int b = Free();
+    CellClick(b, true, false); // right-click holding: one down
+    EXPECT_EQ(inventory.grid()[b].data, kRec); EXPECT_TRUE(cursorStack.empty());
+
+    // a left drag across three cells and a right drag: the one item lands once
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool right = pass == 1;
+        const int from = Holding(kRec);
+        CellClick(from, false, false);
+        ASSERT_EQ(cursorStack.data, kRec);
+        const int f0 = Free(), f1 = FreeAfter(f0), f2 = FreeAfter(f0, f1);
+        SlotRules_SetGrids({ &playerGrid });
+        SlotInput p; (right ? p.rPress : p.lPress) = true; (right ? p.rDown : p.lDown) = true;
+        SlotRules_Frame(p, &playerGrid, f0);
+        SlotInput m; (right ? m.rDown : m.lDown) = true;
+        SlotRules_Frame(m, &playerGrid, f1); SlotRules_Frame(m, &playerGrid, f2);
+        SlotInput r; (right ? r.rRelease : r.lRelease) = true;
+        SlotRules_Frame(r, &playerGrid, f2);
+        EXPECT_EQ(Copies(kRec), 1) << (right ? "right drag" : "left drag");
+        EXPECT_TRUE(cursorStack.empty());
+        EXPECT_GE(Holding(kRec), 0);
+    }
+}
+
+TEST_F(InventoryMoves, ItemsWithARecordNeverMergeOrGather) {
+    const int s = Put("stone", kRec);
+    ++inventory.muted; inventory.add("stone", 10); --inventory.muted;
+    int plain = -1; for (int k = 0; k < Inventory::kCells; ++k) if (inventory.grid()[k].id == "stone" && !inventory.grid()[k].hasData()) plain = k;
+    ASSERT_GE(s, 0); ASSERT_GE(plain, 0);
+    // the record's stone onto the plain stack: a swap, not a stack of 11
+    CellClick(s, false, false); CellClick(plain, false, false);
+    EXPECT_EQ(cursorStack.data, ""); EXPECT_EQ(cursorStack.centi, 1000);
+    EXPECT_EQ(inventory.grid()[plain].data, kRec); EXPECT_EQ(inventory.grid()[plain].centi, 100);
+    CellClick(s, false, false); // the plain stack down again
+    // the plain stack onto the record's stone, with right-click
+    CellClick(s, false, false); CellClick(plain, true, false);
+    EXPECT_EQ(cursorStack.data, kRec); EXPECT_EQ(cursorStack.centi, 100);
+    EXPECT_EQ(inventory.grid()[plain].centi, 1000);
+    EXPECT_TRUE(inventory.grid()[plain].data.empty());
+    // a double click while holding it gathers nothing
+    SlotRules_SetGrids({ &playerGrid });
+    SlotInput dbl; dbl.lPress = dbl.lDown = dbl.lDouble = true;
+    SlotRules_Frame(dbl, &playerGrid, plain);
+    EXPECT_EQ(cursorStack.data, kRec); EXPECT_EQ(cursorStack.centi, 100);
+    EXPECT_EQ(inventory.grid()[plain].centi, 1000);
+    EXPECT_EQ(Copies(kRec), 1);
+}
+
+TEST_F(InventoryMoves, ShiftClickAndHotbarKeysKeepTheRecord) {
+    const int tool = Put("tool_pickaxe", kRec);   // a tool lands on the hotbar
+    ASSERT_GE(tool, Inventory::kGrid);
+    CellClick(tool, false, true);                  // Shift-click: hotbar -> grid
+    int g = Holding(kRec);
+    ASSERT_GE(g, 0); EXPECT_LT(g, Inventory::kGrid);
+    CellClick(g, false, true);                     // and back
+    g = Holding(kRec);
+    EXPECT_GE(g, Inventory::kGrid);
+    EXPECT_EQ(Copies(kRec), 1);
+
+    const int s = Put("stone", kRec2);
+    ASSERT_GE(s, 0);
+    CellClick(s, false, true);
+    EXPECT_EQ(Copies(kRec2), 1);
+
+    // the 1-0 keys and the off-hand key swap the cell with that cell
+    SlotRules_SetGrids({ &playerGrid });
+    const int from = Holding(kRec2);
+    SlotInput k; k.hotbarKey = 3;
+    SlotRules_Frame(k, &playerGrid, from);
+    EXPECT_EQ(inventory.grid()[Inventory::kGrid + 3].data, kRec2);
+    SlotInput o; o.offHandKey = true;
+    SlotRules_Frame(o, &playerGrid, Inventory::kGrid + 3);
+    EXPECT_EQ(inventory.grid()[Inventory::kOffHand].data, kRec2);
+    EXPECT_EQ(Copies(kRec2), 1);
+    EXPECT_EQ(Copies(kRec), 1);
+}
+
+TEST_F(InventoryMoves, TheBinTheWindowCloseAndAServerTakeKeepTheRecord) {
+    const int a = Put("tool_pickaxe", kRec);
+    CellClick(a, false, false);
+    BinClick();
+    EXPECT_TRUE(cursorStack.empty()); EXPECT_EQ(binned.data, kRec);
+    BinClick();
+    EXPECT_EQ(cursorStack.data, kRec); EXPECT_TRUE(binned.empty());
+    ReturnCursorStack(); // the window closes
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(Copies(kRec), 1);
+    EXPECT_GE(Holding(kRec), 0);
+
+    // a take from a chest or machine arrives through the cursor sink: with its record, onto an empty cursor
+    CursorSink("tool_pickaxe", 1, 0.0f, kRec2);
+    EXPECT_EQ(cursorStack.data, kRec2); EXPECT_EQ(cursorStack.centi, 100);
+    CursorSink("tool_pickaxe", 1, 0.0f, kRec3); // the cursor is busy: into the inventory as it is
+    EXPECT_EQ(cursorStack.data, kRec2);
+    EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 2);
+    CellClick(Free(), false, false);
+    EXPECT_EQ(Copies(kRec), 1); EXPECT_EQ(Copies(kRec2), 1); EXPECT_EQ(Copies(kRec3), 1);
+}
+
+TEST_F(InventoryMoves, DroppedItemsKeepTheirRecordOnTheGroundAndInTheSave) {
+    Combat_Reset();
+    InvSlot a; a.id = "tool_pickaxe"; a.centi = 100; a.data = kRec;
+    InvSlot b = a; b.data = kRec2;
+    InvSlot plain; plain.id = "stone"; plain.centi = 300;
+    const DVec3 spot{ 0.0, 60000.0, 0.0 };
+    ASSERT_TRUE(Combat_DropFor("terra", spot, a, ""));
+    ASSERT_TRUE(Combat_DropFor("terra", spot, b, "")) << "same item, another record: its own entry in the pile";
+    ASSERT_TRUE(Combat_DropFor("terra", spot, plain, ""));
+    ASSERT_TRUE(Combat_DropFor("terra", spot, plain, ""));
+    EXPECT_EQ(Combat_DroppedPiles(), 1);
+
+    // the pile survives a save and a load
+    const std::string path = UnitTest::ScratchDir() + "/pile.txt";
+    FILE* f = fopen(path.c_str(), "w+b");
+    ASSERT_NE(f, nullptr);
+    Combat_Save(f);
+    fflush(f); rewind(f);
+    Combat_Reset();
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) Combat_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(Combat_DroppedPiles(), 1);
+
+    // walking away arms it, walking back takes everything: both records, one each, and the plain stone together
+    Inventory inv;
+    const DVec3 away{ 0.0, 60000.0, 50.0 };
+    Combat_PickUpGravesFor("terra", away, inv, "", false, false);
+    EXPECT_TRUE(Combat_PickUpGravesFor("terra", spot, inv, "", false, false));
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 2);
+    EXPECT_GE(inv.findInstance("tool_pickaxe", kRec), 0);
+    EXPECT_GE(inv.findInstance("tool_pickaxe", kRec2), 0);
+    EXPECT_EQ(inv.count("stone"), 6);
+    EXPECT_EQ(Combat_DroppedPiles(), 0);
+    Combat_Reset();
 }
 #endif

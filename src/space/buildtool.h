@@ -4,6 +4,18 @@
 #include <string>
 #include <vector>
 #include "plots.h" // Part, held by value in PartEdit (#1684)
+#include "composed.h" // AnvilStrike (#1613)
+
+// (#1613) One hammer strike on an anvil by the local player: needs a smith's hammer held (terrainTool.heldTool) of the job's
+// metal tier or better, and wears it a stroke; creative and an empty anvil need none. Ok: struck (Factory::Strike queued).
+AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part);
+// (#1613) Whether a held tool is a smith's hammer (RMB on an anvil then strikes; anything else puts a workpiece on or takes it).
+bool BuildTool_IsHammer(const std::string& held);
+// (#1613) RMB on an anvil without a hammer: `held` (an item in the inventory) puts one of it on the anvil (Put; Refused if
+// the anvil doesn't work it); "" takes a piece off: the finished one first, else the last one put on (Took; Nothing if bare).
+// The take reads Factory::View: the anvil must be the watched machine (it is while aimed at).
+enum class AnvilRmb { Put, Took, Refused, Nothing };
+AnvilRmb BuildTool_AnvilRmb(uint64_t body, uint32_t plot, int part, const std::string& held);
 
 class Scene;
 class Planetoid;
@@ -24,6 +36,7 @@ struct BuildToolState {
     bool orientManual = false; // #196: R/V pressed: the orientation sticks; otherwise parts face the player automatically
     int autoPart = -1;          // the part the automatic facing was last reset for (another part: automatic again)
     int material = 0;       // BuildMaterial index for shapes
+    int variant = 0;        // (#1427 L7a) a machine item's variant step (its Part::material)
     float reach = 8.0f;
 };
 extern BuildToolState& buildTool; // the local PlayerSession's (#313)
@@ -41,6 +54,8 @@ float BuildTool_BreakProgress();   // 0..1 while LMB is held on a part (the HUD 
 float BuildTool_BreakHold();       // (#919) seconds LMB must be held to take a part down (Building's perks shorten it)
 bool BuildTool_AimingPart();       // the crosshair is on a built part in reach (LMB breaks it)
 bool BuildTool_AimingCampfire();   // (#1103) on a campfire: E lights it or puts it out (not the game window)
+bool BuildTool_AimingController(); // (#1429 PR 5) on a multiblock controller: E shows or hides its ghost (not the game window)
+bool BuildTool_GhostShown(uint64_t body, uint32_t plot, Int3 controllerCell); // (#1429 PR 5) its ghost is on (E or the wrench)
 // (#2072) on a part E acts on (a campfire, a ruin cache, a lever, a locked vault door): E is theirs, not the game window's
 bool BuildTool_AimingUsable();
 PartType BuildTool_AimedType();    // tests: the part type aimed at (Count: none)
@@ -59,6 +74,7 @@ void BuildTool_LayFoundation(Planetoid& body, Plot& plot, const Part& part);
 // one batch at End (each part's own batch re-dirtied the same chunks again and again: a freeze on a big blueprint).
 void BuildTool_BeginFoundationBatch();
 void BuildTool_EndFoundationBatch(Planetoid& body);
+void BuildTool_TakeFoundationBatch(std::vector<TerrainEdit>& out); // (#1791) ends the batch, its edits appended to out (the caller folds them)
 // (#1183) Foundations queued by a placement land over the next frames: each frame applies them within budgetMs (0: all
 // now, e.g. before a save). BuildTool_PendingFoundations: how many wait.
 void BuildTool_ApplyPendingFoundations(double budgetMs);
@@ -71,6 +87,11 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part);
 #include <functional>
 using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex)>;
 extern BuildToolNetEdit gBuildToolNetEdit;
+// (#1429 PR 3) The wrench on a multiblock controller. Set while joined: asks the server to form it (its verdict comes back as
+// a PlotEdit, which calls BuildTool_NoteFormed). Unset (solo, or a host's own player): the player's own game forms it, and a host tells its clients.
+extern std::function<void(Planetoid& body, Plot& plot, int partIndex)> gFormRequest;
+// A controller was formed or unformed: a toast with the structure's name ("Large tank formed") when it is near the player.
+void BuildTool_NoteFormed(const Planetoid& body, const Plot& plot, int partIndex, bool formed);
 // (#1684) A dungeon's vault unlock and lever pull, one edit for solo, the host's own player and the host acting for a client:
 // each part change is recorded (remove an index, or place a part, in order) so a host can send them to every client.
 struct PartEdit { bool remove = false; int index = -1; Part part{}; };

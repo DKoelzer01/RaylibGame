@@ -1,6 +1,9 @@
 #include <functional>
 #include <set>
 #include <map>
+#include <tuple>
+#include <fstream>
+#include <sstream>
 #include <cstring>
 #include <raylib.h>
 #include <string>
@@ -11,6 +14,8 @@
 #include <filesystem>
 #include <array>
 #include "terrainarena.h"
+#include "caveislands.h"
+#include "underground.h"
 #include "envflag.h"
 #include "mainmenu.h"
 #include "world.h"
@@ -23,6 +28,12 @@
 #include "gamerng.h"
 #include "headless.h"
 #include "hostserver.h"
+#include "composed.h"
+#include "laddermigrate.h"
+#include "ores.h"
+#include "orefamilies.h"
+#include "oreveins.h"
+#include "components.h"
 #include "joininfo.h"
 #include "scene.h"
 #include "object.h"
@@ -34,12 +45,14 @@
 #include "terraintool.h"
 #include "player.h"
 #include "inventory.h"
+#include "machinetiers.h"
 #include "gameui.h"
 #include "helpmanual.h"
 #include "gamesave.h"
 #include "audio.h"
 #include "rlImGui.h"
 #include "gputimer.h"
+#include "framepacer.h"
 #include "ship.h"
 #include "camera.h"
 #include "survival.h"
@@ -81,9 +94,13 @@
 #include "locate.h"
 #include "research.h"
 #include "researchtab.h"
+#include "researchgate.h"
+#include "laddertasks.h"
 #include "researchlabs.h"
 #include "events.h"
 #include "machinemodels.h"
+#include "beltmodels.h" // (#2053)
+#include "belttool.h"   // (#2054) gBeltToolNetEdit
 #include "gpucompute.h"
 #include "terraingpu.h"
 #include "erosion.h"
@@ -259,6 +276,16 @@ static std::string benchTelescopeTarget = "luna";
 // camera 40 m over the start, which forward doesn't move (#1337: the shot showed the ground and no target label).
 // A target below the horizon is reported as SKIP (it is behind the planet: nothing to show).
 static void AimAtTelescopeTarget(Scene& world) {
+    if (benchTelescopeTarget == "horizon") { // (#1579) distant terrain: level, 1 degree down, a fixed heading from the start
+        static Vector3 heading{}; static bool set = false;
+        const Vector3 up = Vector3Normalize(player.up);
+        if (!set) { set = true; const Vector3 f = Vector3Subtract(player.forward, Vector3Scale(up, Vector3DotProduct(player.forward, up))); heading = Vector3Length(f) > 1e-3f ? Vector3Normalize(f) : Vector3Normalize(Vector3CrossProduct(up, { 0, 0, 1 })); printf("bench: telescope on the horizon\n"); }
+        const Vector3 dir = Vector3Normalize(Vector3Subtract(heading, Vector3Scale(up, 0.0175f)));
+        player.forward = dir;
+        world.camera.target = Vector3Add(world.camera.position, Vector3Scale(dir, 100.0f));
+        world.camera.up = up;
+        return;
+    }
     for (auto& obj : world.objects) {
         auto* p = dynamic_cast<Planetoid*>(obj.get());
         if (!p || p->name != benchTelescopeTarget) continue;
@@ -1363,7 +1390,7 @@ int main(int argc, char** argv)
     if (gHeadless) { // #311: a hidden window for the GL context the loaders still need; nothing is drawn into it
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(320, 180, windowTitle("headless").c_str());
-        { const int fps = bench ? std::max(0, benchFps) : kSimHz; SetTargetFPS(fps); SetFrameTarget(fps); } // a server ticks at the sim rate
+        { const int fps = bench ? std::max(0, benchFps) : kSimHz; FramePacer_SetTarget(fps); SetFrameTarget(fps); } // a server ticks at the sim rate
     } else if ((!bench && !benchWindow && playNewSeconds <= 0.0) || nativeWindow) {
         SetConfigFlags(FLAG_WINDOW_RESIZABLE); // Allow window resizing
         SetConfigFlags(FLAG_WINDOW_UNDECORATED); // Remove window decorations for a cleaner look
@@ -1371,7 +1398,7 @@ int main(int argc, char** argv)
         if (exclusive) SetConfigFlags(FLAG_FULLSCREEN_MODE);
         InitWindow(GetMonitorWidth(0), GetMonitorHeight(0), windowTitle("").c_str()); // #501: branch + commit (#520: + driver)
         // No VSync: cap at the monitor's refresh rate instead (VSync on a 60 Hz desktop locked the game to 60).
-        { const int fps = bench ? std::max(0, benchFps) : benchFps >= 0 ? benchFps : std::max(60, GetMonitorRefreshRate(GetCurrentMonitor())); SetTargetFPS(fps); SetFrameTarget(fps); }
+        { const int fps = bench ? std::max(0, benchFps) : benchFps >= 0 ? benchFps : Display_MonitorHz(); FramePacer_SetTarget(fps); SetFrameTarget(fps); } // (#1624; Settings_Apply sets the player's cap)
     } else {
         // Benches and --play-new (#387): a plain window that opens without taking focus, so an agent run never grabs the
         // keyboard and mouse of whoever is at the machine.
@@ -1379,7 +1406,7 @@ int main(int argc, char** argv)
         int winW = playNewSeconds > 0.0 ? 1280 : 1920, winH = playNewSeconds > 0.0 ? 720 : 1080;
         for (int i = 1; i + 2 < argc; ++i) if (std::string(argv[i]) == "--window") { winW = std::max(320, atoi(argv[i + 1])); winH = std::max(240, atoi(argv[i + 2])); } // --window W H (#512: menus at 1280x720)
         InitWindow(winW, winH, windowTitle(playNewSeconds > 0.0 ? "play-new" : playLoadSeconds > 0.0 ? "play-load" : "bench").c_str()); // #520
-        SetTargetFPS(std::max(0, benchFps)); SetFrameTarget(std::max(0, benchFps)); // --fps N caps it (frame-rate-dependence checks); 0 = uncapped
+        FramePacer_SetTarget(std::max(0, benchFps)); SetFrameTarget(std::max(0, benchFps)); // --fps N caps it (frame-rate-dependence checks); 0 = uncapped
     }
     if (vramReport && IsWindowReady()) GpuMem_Install(); // --vram (#302): count GPU allocations per subsystem from here on
     // A long world-generation step (the erosion bake, #362) runs on a thread; meanwhile draw the loading screen with its
@@ -1402,7 +1429,7 @@ int main(int argc, char** argv)
             DrawText("A new world's terrain is shaped once (about a minute); loading it later is quick.", bx, by + 26, 16, Fade(RAYWHITE, 0.6f));
         ShaderProgress_Draw(); // (#2240)
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
-        EndDrawing();
+        EndDrawing(); FramePacer_Wait(); // (#1583) the cap raylib held before
     };
     if (!IsWindowReady()) {
         // raylib is built for an OpenGL 4.3 core context (compute shaders, multi-draw indirect, SSBOs): without
@@ -1417,6 +1444,7 @@ int main(int argc, char** argv)
         return 1;
     }
     GL_Caps(); // log the GL version and the optional 4.4-4.6 paths available (#286)
+    gToolDataOf = ToolWear_HeldData; // (#1449) a composed tool named by id: the held copy's parts
     // (#1047) The compute shaders the world will need, compiling on the driver's threads from now on (menus, the join, the
     // loading screen): cold, fluid_step.comp alone blocked one frame ~3 s here and ~37 s on the CI runner.
     Compute_Prewarm({ "resources/compute/terrain_density.comp", "resources/compute/fluid_step.comp", "resources/compute/fluid_delta.comp",
@@ -1431,8 +1459,13 @@ int main(int argc, char** argv)
     if (!bench) Audio_Init();
     CreatureSounds_Init(); // (#1246) creature calls through the creature framework's hook (nothing without audio v2)
     itemDB.load("resources/data/items.txt", "resources/data/recipes.txt");
+    itemDB.loadExtraText(MachineTiers_ItemsText()); // (#1427 L7a) the tiered machines' variant items (machine_tiers.txt)
+    itemDB.loadExtra("resources/data/machine_tier_recipes.txt"); // (#1427 L7b) and their recipes, one per tier
     if (Magic_Enabled()) itemDB.loadExtra("resources/data/magic_items.txt"); // (#1250) magic's items exist only with RAYLIBGAME_MAGIC
     Research_Load(); // (#1030) the research nodes (validated: problems are printed)
+    ResearchGate_LoadMilestones(); // (#1271) the tier milestones (tiers.txt); the gate stays off until the ladder's step L6
+    ResearchGate_InstallTierGate(); // (#1271 L6b-2)
+    ResearchGate_InstallDisassembly(); // (#1427 L7c)
     if (Magic_Enabled()) Tome_Load(); // (#1251) aspects and tome pages (validated against the research nodes)
     if (Magic_Enabled()) Alchemy_Install(); // (#1254) essences, phials and potions as items, the distillery and cauldron recipes (before the factory loads its tables)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
@@ -1663,7 +1696,7 @@ int main(int argc, char** argv)
                 if (retrySeconds > 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
                 ShaderProgress_Draw(); // (#2240)
                 if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
-                EndDrawing();
+                EndDrawing(); FramePacer_Wait();
             }
             if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose() || cancelled) break;
             WaitTime(0.5); // (the server isn't up yet)
@@ -1737,13 +1770,14 @@ int main(int argc, char** argv)
         gJoin.syncHold = false; // the bodies exist now: the sync's messages (held since the Welcome) are handled next update
         // (#334) the server owns the animals: none decided here; a swing at one is a request to the server
         gAnimalsReplicated = true; Animals_Reset();
-        gAnimalHitRequest = [](uint64_t netId) { NetClient_HitAnimal(gJoin, netId); };
+        gAnimalHitRequest = [](uint64_t netId, int flags) { NetClient_HitAnimal(gJoin, netId, flags); }; // (#1509) flags
         gNavSharePin = [](bool add, const NavPin& p) { return NetClient_SendMapPin(gJoin, add, p.body, p.dir, p.name); }; // (#1886) the team's map pins
         gResearchQueueRequest = [](ResearchQueueOp op, const std::string& node) { NetClient_SendResearchQueue(gJoin, (uint8_t)op, node); }; // (#1886) and its research queue
         gAnimalUseRequest = [](uint64_t netId, int action) { NetClient_UseAnimal(gJoin, netId, action); };
         gSurvivalUseRequest = [](const std::string& item) { NetClient_UseItem(gJoin, item); }; // (#337) the server owns our survival and inventory
-        gDropRequest = [](const std::string& item, int64_t centi) { NetClient_DropItems(gJoin, item, centi); }; // (#865)
+        gDropRequest = [](const std::string& item, int64_t centi, const std::string& data) { NetClient_DropItems(gJoin, item, centi, data); }; // (#865; #1446 data)
         gCreativeGive = [](const std::string& item, int count) { NetClient_CreativeGive(gJoin, item, count); }; // (#866)
+        gSetGemRequest = [](const std::string& item, const std::string& data, const std::string& gem) { NetClient_SetGem(gJoin, item, data, gem); }; // (#1219)
         gCraftRequest = [](int index, const std::string& output, int count, bool useChests, bool recursive) { NetClient_Craft(gJoin, index, output, count, useChests, recursive); }; // (#338) and our crafting
         gSkillSpendRequest = [](const std::string& perk) { NetClient_SkillSpend(gJoin, perk); }; // (#920) perk points are the server's
         // (#335) plants and farms are the server's: a fell, sowing, harvesting and tilling are requests
@@ -1756,6 +1790,9 @@ int main(int argc, char** argv)
         Factory::SetRemote(true);
         gMachineRequest = [](uint64_t bodyId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which) {
             if (Planetoid* b = Planetoid::find(bodyId)) NetClient_MachineAction(gJoin, b->netId, plot, part, action, item, count, slot, which);
+        };
+        gMachineInsertData = [](uint64_t bodyId, uint32_t plot, int part, int action, const std::string& item, int slot, const std::string& data) { // (#1446 2b)
+            if (Planetoid* b = Planetoid::find(bodyId)) NetClient_MachineAction(gJoin, b->netId, plot, part, action, item, 1, slot, 0, data);
         };
         gFactoryRemoteWatch = [](uint64_t bodyId, uint32_t plot, int part) { if (gMachineRequest) gMachineRequest(bodyId, plot, part, 6, std::string(), 0, 0, 0); };
         gBedUseRequest = [](const Planetoid& body, const Plot& plot, int part) { // (#800) and our spawn bed
@@ -1803,7 +1840,7 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); Particles_Draw(world); GpuTimer_Mark("3d:particles"); DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world);
+    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); Particles_Draw(world); GpuTimer_Mark("3d:particles"); DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     terrainTool.till = [&world](Planetoid& body, Vector3 ground, float radius) { return Farm_Till(world, body, ground, radius); }; // a hoe's RMB (#1085)
     terrainTool.swapHeld = [](const std::string& from, const std::string& to, const char* ev) { // a bucket filled or emptied
@@ -1816,7 +1853,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--probe-films") {
             // #249: thin near-iso films over the ground. An 81 x 81 m square at the start (1 m apart): each column from 3 m
             // over the surface down to 1 m under it in 5 cm steps; a solid layer above an air gap counts as a film.
-            Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); // (no bench world: no planet, not a crash)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             if (pf) {
                 const Vector3 home = pf->findSpawnDir(p->seed);
@@ -1845,7 +1882,7 @@ int main(int argc, char** argv)
             // Digging is what the preview shows: 40 digs (straight down, the tools' radii 0.35-0.85 m, sunk
             // half a radius as the tool does) at random spots; the ground each one removes is compared with
             // the previewed sphere (both within the ground before), sampled every 5 cm: intersection over union.
-            Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); // (no bench world: no planet, not a crash)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             if (pf) {
                 const Vector3 home = pf->findSpawnDir(p->seed);
@@ -1898,7 +1935,7 @@ int main(int argc, char** argv)
             // (#1115) Only the entrance count of --cave-stats (whose column scan takes minutes at R 1000): entrances within R m
             // of the start, per km^2, and the nearest one. RAYLIBGAME_CAVE_MOUTH_SEARCH=0: the old random tries.
             const float R = (float)atof(argv[i + 1]);
-            Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); // (no bench world: no planet, not a crash)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             if (!pf) { printf("bench: cave mouths: no planet\n"); return 1; }
             const Vector3 home = pf->findSpawnDir(p->seed);
@@ -1912,6 +1949,37 @@ int main(int argc, char** argv)
                    mouths, R, mouths / (3.14159265f * R * R * 1e-6f), nearM, ms);
             return 0;
         }
+    for (int i = 1; i < argc; ++i) // (its own loop: the next one's body is a single braceless if)
+        if (std::string(argv[i]) == "--underground-regions" && i + 1 < argc) {
+            // (#1547) The underground region map around the start: every 256 m cave cell within R m (across) at 40, 120, 250
+            // and 400 m under the surface; the share of each region, overall and by depth.
+            const float R = (float)atof(argv[i + 1]);
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (!pf) { printf("bench: underground regions: no planet\n"); return 1; }
+            const Vector3 home = pf->findSpawnDir(p->seed);
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
+            const float depths[4] = { 40.0f, 120.0f, 250.0f, 400.0f };
+            int counts[4][(int)UndergroundRegion::Count] = {}, total[(int)UndergroundRegion::Count] = {}, n = 0;
+            for (int d = 0; d < 4; ++d)
+                for (float a = -R; a <= R; a += 256.0f)
+                    for (float b = -R; b <= R; b += 256.0f) {
+                        if (a * a + b * b > R * R) continue;
+                        const Vector3 dir = Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
+                        const Vector3 q = Vector3Scale(dir, pf->radius + pf->elevation(dir) - depths[d]);
+                        const int r = (int)Underground_RegionAt(*pf, q);
+                        ++counts[d][r]; ++total[r]; if (d == 0) ++n;
+                    }
+            printf("bench: underground regions: %d cells a depth within %.0f m:", n, R);
+            for (int r = 0; r < (int)UndergroundRegion::Count; ++r) printf(" %s %.1f%%", UndergroundRegion_Name((UndergroundRegion)r), 100.0 * total[r] / std::max(1, 4 * n));
+            printf("\n");
+            for (int d = 0; d < 4; ++d) {
+                printf("bench: underground regions: %.0f m down:", depths[d]);
+                for (int r = 0; r < (int)UndergroundRegion::Count; ++r) printf(" %s %d", UndergroundRegion_Name((UndergroundRegion)r), counts[d][r]);
+                printf("\n");
+            }
+            return 0;
+        }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--cave-islands" && i + 1 < argc) {
             // (#1116) Floating rock in chambers: for each chamber within R m of the start, the density on a 1 m grid over a
@@ -1919,70 +1987,122 @@ int main(int argc, char** argv)
             // box's boundary are the surrounding rock, any other solid component floats. Prints each chamber's floating
             // components, their volume and the largest, and the totals.
             const float R = (float)atof(argv[i + 1]);
-            Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); // (no bench world: no planet, not a crash)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             if (!pf) { printf("bench: cave islands: no planet\n"); return 1; }
-            const Vector3 home = pf->findSpawnDir(p->seed);
-            std::vector<Vector3> chambers;
-            pf->caveMouthsList(home, R, 3, chambers);
-            const int NX = 101, NY = 57, NZ = 101;                          // x, z across; y up
-            long long totIslands = 0, totVol = 0;
-            long long gIslandH[8] = {}, gIslandR[8] = {}; // (#1116) floating volume (m^3) by its mean height and distance from the chamber centre
-            const auto t0 = std::chrono::steady_clock::now();
-            for (size_t ci = 0; ci < chambers.size(); ++ci) {
-                const Vector3 c = chambers[ci], up = Vector3Normalize(c);
-                const Vector3 e1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })), e2 = Vector3CrossProduct(up, e1);
-                std::vector<uint8_t> solid((size_t)NX * NY * NZ), seen((size_t)NX * NY * NZ, 0);
-                auto idx = [&](int x, int y, int z) { return ((size_t)y * NZ + z) * NX + x; };
-                for (int y = 0; y < NY; ++y)
-                    for (int z = 0; z < NZ; ++z)
-                        for (int x = 0; x < NX; ++x) {
-                            const Vector3 q = Vector3Add(c, Vector3Add(Vector3Scale(e1, x - 50.0f), Vector3Add(Vector3Scale(up, y - 28.0f), Vector3Scale(e2, z - 50.0f))));
-                            solid[idx(x, y, z)] = pf->baseDensity(q) >= ISO_LEVEL;
-                        }
-                std::vector<int> stack;
-                double sumY = 0.0, sumR = 0.0; // (#1116) the last flooded component's summed height (m from the centre) and distance across
-                auto flood = [&](int sx, int sy, int sz) {                  // marks one solid component, returns its size
-                    long long n = 0;
-                    stack.clear(); stack.push_back((int)idx(sx, sy, sz)); seen[idx(sx, sy, sz)] = 1;
-                    while (!stack.empty()) {
-                        const int k = stack.back(); stack.pop_back(); ++n;
-                        { const int px = k % NX, pz = (k / NX) % NZ, py = k / (NX * NZ); sumY += py - 28.0; sumR += sqrt((px - 50.0) * (px - 50.0) + (pz - 50.0) * (pz - 50.0)); } // (#1116) where it is
-                        const int x = k % NX, z = (k / NX) % NZ, y = k / (NX * NZ);
-                        const int nb[6][3] = { { x - 1, y, z }, { x + 1, y, z }, { x, y - 1, z }, { x, y + 1, z }, { x, y, z - 1 }, { x, y, z + 1 } };
-                        for (const auto& b : nb) {
-                            if (b[0] < 0 || b[1] < 0 || b[2] < 0 || b[0] >= NX || b[1] >= NY || b[2] >= NZ) continue;
-                            const size_t j = idx(b[0], b[1], b[2]);
-                            if (solid[j] && !seen[j]) { seen[j] = 1; stack.push_back((int)j); }
-                        }
-                    }
-                    return n;
-                };
-                for (int y = 0; y < NY; ++y)                                // the surrounding rock: from every boundary cell
-                    for (int z = 0; z < NZ; ++z)
-                        for (int x = 0; x < NX; ++x)
-                            if ((x == 0 || y == 0 || z == 0 || x == NX - 1 || y == NY - 1 || z == NZ - 1) && solid[idx(x, y, z)] && !seen[idx(x, y, z)]) flood(x, y, z);
-                long long islands = 0, vol = 0, largest = 0;
-                for (int y = 0; y < NY; ++y)
-                    for (int z = 0; z < NZ; ++z)
-                        for (int x = 0; x < NX; ++x)
-                            if (solid[idx(x, y, z)] && !seen[idx(x, y, z)]) {
-                                sumY = sumR = 0.0;
-                                const long long n = flood(x, y, z); ++islands; vol += n; largest = std::max(largest, n);
-                                const double my = sumY / n, mr = sumR / n; // (#1116) bins: height -28..+28 m in 8, distance 0..71 m in 8
-                                gIslandH[std::clamp((int)((my + 28.0) / 7.0), 0, 7)] += n; gIslandR[std::clamp((int)(mr / 9.0), 0, 7)] += n;
-                            }
-                totIslands += islands; totVol += vol;
-                const float depth = pf->radius + pf->elevation(up) - Vector3Length(c);
-                printf("bench: cave islands: chamber %zu (%.0f m down): %lld floating pieces, %lld m^3, largest %lld m^3\n", ci, depth, islands, vol, largest);
+            const float Rc = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 0.0f; // (#1465) large caverns within this range too
+            CaveIslands_Measure(*pf, p->seed, R, true, Rc); // (caveislands.cpp; the caves/islands scenario checks it, #1465)
+            return 0;
+        }
+    for (int i = 1; i < argc; ++i) // (its own loop: the next one's body is the single if after it)
+        if (std::string(argv[i]) == "--ore-slices" && i + 1 < argc) {
+            // (#1467) The vein shapes, to look at: the nearest deposit of each family within R m of the start (cells
+            // searched to 400 m down), cut through its centre level and upright, 56 m across at 4 px a metre, each ore in
+            // its ores.txt colour over grey rock. One row per family into bench_ore_slices.png (order printed).
+            const float R = (float)atof(argv[i + 1]);
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (!pf) { printf("bench: ore slices: no planet\n"); return 1; }
+            const Vector3 home = Vector3Scale(pf->findSpawnDir(p->seed), pf->radius);
+            const auto& fams = OreFamilies_All();
+            std::vector<VeinDeposit> best(fams.size());
+            std::vector<float> bestD(fams.size(), 1e30f);
+            const int n = (int)ceilf(R / kVeinCell), hx = (int)floorf(home.x / kVeinCell), hy = (int)floorf(home.y / kVeinCell), hz = (int)floorf(home.z / kVeinCell);
+            for (int z = hz - n; z <= hz + n; ++z) for (int y = hy - n; y <= hy + n; ++y) for (int x = hx - n; x <= hx + n; ++x) {
+                const VeinDeposit d = pf->depositOf(x, y, z);
+                if (!d.exists) continue;
+                const float dist = Vector3Distance(d.centre, home);
+                const float depth = pf->radius + pf->elevation(Vector3Normalize(d.centre)) - Vector3Length(d.centre);
+                if (dist > R || depth < 5.0f || depth > 400.0f || dist >= bestD[d.family]) continue;
+                bestD[d.family] = dist; best[d.family] = d;
             }
-            const float secs = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
-            printf("bench: cave islands: %zu chambers within %.0f m: %lld floating pieces, %lld m^3 in all (%.1f s)\n", chambers.size(), R, totIslands, totVol, secs);
-            printf("bench: cave islands: floating m^3 by height from the centre (m):"); for (int b = 0; b < 8; ++b) printf(" %+d..%+d:%lld", -28 + 7 * b, -21 + 7 * b, gIslandH[b]); printf("\n");
-            printf("bench: cave islands: floating m^3 by distance across from the centre (m):"); for (int b = 0; b < 8; ++b) printf(" %d..%d:%lld", 9 * b, 9 * b + 9, gIslandR[b]); printf("\n");
+            constexpr int kPx = 224; // 56 m at 4 px a metre
+            Image img = GenImageColor(2 * kPx + 8, (int)fams.size() * (kPx + 8), Color{ 20, 20, 24, 255 });
+            for (size_t f = 0; f < fams.size(); ++f) {
+                if (bestD[f] > 1e29f) { printf("bench: ore slices: row %zu %-20s none within %.0f m\n", f, fams[f].id.c_str(), R); continue; }
+                const VeinDeposit& d = best[f];
+                const Vector3 up = Vector3Normalize(d.centre), e1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })), e2 = Vector3CrossProduct(up, e1);
+                printf("bench: ore slices: row %zu %-20s %-9s size %.1f m, %.0f m away (left level, right upright)\n", f, fams[f].id.c_str(), OreFamilies_ShapeName(d.shape), d.size, bestD[f]);
+                for (int side = 0; side < 2; ++side)
+                    for (int py = 0; py < kPx; ++py) for (int px = 0; px < kPx; ++px) {
+                        const float u = (px - kPx / 2) / 4.0f, v = (kPx / 2 - py) / 4.0f;
+                        const Vector3 q = Vector3Add(d.centre, Vector3Add(Vector3Scale(e1, u), Vector3Scale(side == 0 ? e2 : up, v)));
+                        const float depth = pf->radius + pf->elevation(Vector3Normalize(q)) - Vector3Length(q);
+                        const int k = depth > 0.0f ? pf->oreKind(q, depth) : -1;
+                        Color c = depth <= 0.0f ? Color{ 120, 160, 200, 255 } : Color{ 95, 95, 100, 255 }; // sky, rock
+                        if (const OreDef* o = k >= 0 ? Ores_Get(k) : nullptr)
+                            c = { (unsigned char)(255 * powf(o->colour[0], 1 / 2.2f)), (unsigned char)(255 * powf(o->colour[1], 1 / 2.2f)), (unsigned char)(255 * powf(o->colour[2], 1 / 2.2f)), 255 };
+                        ImageDrawPixel(&img, side * (kPx + 8) + px, (int)f * (kPx + 8) + py, c);
+                    }
+            }
+            ExportImage(img, "bench_ore_slices.png");
+            UnloadImage(img);
+            printf("bench: ore slices: bench_ore_slices.png\n");
+            return 0;
+        }
+    for (int i = 1; i < argc; ++i) // (its own loop: the next one's body is the single if after it)
+        if (std::string(argv[i]) == "--component-costs") {
+            // (#1614) The cost report (report only, the user's answer to Q4): every machine's raw cost in gathering minutes,
+            // by hand (hand recipes where an item has one) and by the best route (the cheapest of hand and machine recipes),
+            // from the recipes and resources/data/gather.txt. Unknown raw items (no recipe, no time) are listed.
+            CostModel m;
+            { std::ifstream g("resources/data/gather.txt"); std::stringstream ss; ss << g.rdbuf(); m.gatherSeconds = Components_ParseGather(ss.str()); }
+            for (const Recipe& r : itemDB.recipes()) m.recipes.push_back({ true, r.output, r.outputCount, r.inputs });
+            for (const Factory::RecipeInfo& r : Factory::RecipeList())
+                for (const auto& [out, n] : r.out) m.recipes.push_back({ false, out, n, r.in });
+            std::set<std::string> unknownAll;
+            printf("bench: component costs: %-24s %8s %8s\n", "machine", "hand min", "best min");
+            for (int t = 0; t < (int)PartType::Count; ++t) {
+                if (!IsMachine((PartType)t) || LadderMigrate_IsRemovedMachine(t)) continue; // (the retired ones: no recipe by design)
+                const char* item = PartCostItem((PartType)t);
+                if (!item || !itemDB.find(item)) continue;
+                std::vector<std::string> unknown;
+                const double hand = Components_Cost(m, item, CostRoute::Hand, &unknown) / 60.0, best = Components_Cost(m, item, CostRoute::Best, &unknown) / 60.0;
+                for (const std::string& u : unknown) unknownAll.insert(u);
+                printf("bench: component costs: %-24s %8.1f %8.1f\n", item, hand, best);
+            }
+            std::string u;
+            for (const std::string& s : unknownAll) u += " " + s;
+            printf("bench: component costs: raw items with no gathering time (10 s each):%s\n", u.empty() ? " none" : u.c_str());
             return 0;
         }
     for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--ore-stats" && i + 1 < argc) {
+            // (#1467) The ores within R m of the start: columns every 4 m, samples every 1 m from 3 m to D m (default 200)
+            // under the surface. Ore samples per kind, and the deposits per vein family (each 96 m cell counted once).
+            const float R = (float)atof(argv[i + 1]);
+            const float D = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 200.0f;
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (!pf) { printf("bench: ore stats: no planet\n"); return 1; }
+            const Vector3 home = pf->findSpawnDir(p->seed);
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
+            std::vector<long long> perKind(PlanetField::OreKindCount(), 0);
+            std::map<std::string, int> perFamily;
+            std::set<std::tuple<int, int, int>> cells;
+            long long samples = 0;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (float a = -R; a <= R; a += 4.0f)
+                for (float b = -R; b <= R; b += 4.0f) {
+                    if (a * a + b * b > R * R) continue;
+                    const Vector3 dir = Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
+                    const float surface = pf->radius + pf->elevation(dir);
+                    for (float d = 3.0f; d <= D; d += 1.0f) {
+                        const Vector3 q = Vector3Scale(dir, surface - d);
+                        ++samples;
+                        const int k = pf->oreKind(q, d);
+                        if (k >= 0 && k < (int)perKind.size()) ++perKind[k];
+                        const std::tuple<int, int, int> c{ (int)floorf(q.x / 96.0f), (int)floorf(q.y / 96.0f), (int)floorf(q.z / 96.0f) };
+                        if (cells.insert(c).second) if (const char* fam = pf->depositFamilyAt(q)) ++perFamily[fam];
+                    }
+                }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            printf("bench: ore stats: R %.0f m, depth 3-%.0f m: %lld samples, %zu deposit cells, %.0f ms\n", R, D, samples, cells.size(), ms);
+            for (int k = 0; k < (int)perKind.size(); ++k) printf("bench: ore stats: kind %-16s %8lld samples\n", PlanetField::OreKindName(k), perKind[k]);
+            for (const auto& [fam, n] : perFamily) printf("bench: ore stats: family %-20s %4d deposits\n", fam.c_str(), n);
+            return 0;
+        }
+    for (int i = 1; i < argc; ++i) // (the loop's body is the one if below: --ore-stats has its own loop above)
         if (std::string(argv[i]) == "--cave-stats" && i + 1 < argc) {
             // (#615 step 1) The caves within R m of the start: columns every 2 m, samples every 0.5 m from 14 m over the
             // surface to 80 m down, at the finest footprint. Counts open cave samples by kind (tunnel, cavern), the columns a
@@ -1991,7 +2111,7 @@ int main(int argc, char** argv)
             // (refactors must leave it unchanged).
             const float R = (float)atof(argv[i + 1]);
             const float D = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 80.0f; // depth of the window (m)
-            Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); // (no bench world: no planet, not a crash)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             if (!pf) { printf("bench: cave stats: no planet\n"); return 1; }
             const Vector3 home = pf->findSpawnDir(p->seed);
@@ -2050,7 +2170,7 @@ int main(int argc, char** argv)
             // Plan 6 step 3 (#146): the GPU port of the height map (resources/compute/terrain.glsl) against
             // PlanetField::elevationBase over 1M points: random directions (half near the start, half anywhere)
             // and footprints 0-1024 m. Gate: every height within 1e-4 m.
-            Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); // (no bench world: no planet, not a crash)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             ComputeProgram prog;
             if (!pf || !prog.load("resources/compute/terrain_test.comp")) { printf("bench: terrain gpu: no planet or shader -> FAIL\n"); return 1; }
@@ -2118,7 +2238,7 @@ int main(int argc, char** argv)
                 const Vector3 o = Vector3AddValue(Vector3Scale(d, r), -0.5f * stride * (E - 1));
                 const float fp = std::max(stride, 1.0f);
                 PlanetField::BlockGrid g;
-                if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, 32)) { ++skipped; continue; }
+                if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) { ++skipped; continue; }
                 const double c1 = GetTime();
                 pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
                 cpuBlockMs += (GetTime() - c1) * 1000.0;
@@ -2134,7 +2254,45 @@ int main(int argc, char** argv)
             }
             printf("bench: terrain gpu: %d blocks (%d skipped: off the band or too many segments; %d with cave segments), %lld samples, %lld exact, %lld over 1e-4, worst %.3g; per block cpu %.2f ms, gpu %.2f ms (sync, incl. upload + readback) -> %s\n",
                    blocks, skipped, withCaves, samples, bExact, bOver, bWorst, cpuBlockMs / std::max(1, blocks), gpuBlockMs / std::max(1, blocks), bOver == 0 ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 ? 0 : 1;
+            // (#1474) Geodes (gem formations of shape geode, a cave segment of kind geode): blocks centred on the first 12
+            // within 1.5 km of the start: each one hollow at its centre, and the blocks round it at 0.25-1 m strides bit-exact.
+            int geodes = 0, hollow = 0, gBlocks = 0; long long gOver = 0;
+            {
+                const Vector3 hc = Vector3Scale(home, pf->radius + pf->elevation(home));
+                const int c0[3] = { (int)floorf(hc.x / kVeinCell), (int)floorf(hc.y / kVeinCell), (int)floorf(hc.z / kVeinCell) };
+                constexpr int R = 16; // cells: ~1.5 km
+                for (int z = -R; z <= R && geodes < 12; ++z)
+                    for (int y = -R; y <= R && geodes < 12; ++y)
+                        for (int x = -R; x <= R && geodes < 12; ++x) {
+                            const VeinDeposit dep = pf->gemFormationOf(c0[0] + x, c0[1] + y, c0[2] + z);
+                            if (!dep.exists || dep.shape != VeinShape::Geode) continue;
+                            const Vector3 dd = Vector3Normalize(dep.centre);
+                            if (pf->radius + pf->elevation(dd) - Vector3Length(dep.centre) < 6.0f) continue; // (under the ground)
+                            ++geodes;
+                            // Hollow: the CPU density at the exact centre (a block's middle sample sits half a stride off it, and
+                            // deep geodes lie below the surface band, where chunks take the per-sample path and no block exists).
+                            const float dc = pf->baseDensityLod(dep.centre, 0.25f);
+                            hollow += dc < ISO_LEVEL;
+                            if (dc >= ISO_LEVEL)
+                                printf("bench: terrain gpu: geode solid at the centre: r %.2f m, %.1f m deep, density %.3f\n",
+                                       dep.size, pf->radius + pf->elevation(dd) - Vector3Length(dep.centre), dc);
+                            // Bit-exact: the blocks round it that take the block path (inside the surface band).
+                            for (float stride : { 0.25f, 0.5f, 1.0f }) {
+                                const Vector3 o = Vector3AddValue(dep.centre, -0.5f * stride * (E - 1));
+                                const float fp = std::max(stride, 1.0f);
+                                PlanetField::BlockGrid g;
+                                if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                                pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                                if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: geode block dispatch failed -> FAIL\n"); return 1; }
+                                ++gBlocks;
+                                for (size_t k = 0; k < cpuB.size(); ++k) gOver += fabs((double)gpuB[k] - cpuB[k]) > 1e-4;
+                            }
+                        }
+            }
+            const bool gPass = geodes > 0 && hollow == geodes && gBlocks > 0 && gOver == 0;
+            printf("bench: terrain gpu: geodes: %d within 1.5 km, %d hollow at the centre; %d blocks in the surface band, %lld samples over 1e-4 -> %s\n",
+                   geodes, hollow, gBlocks, gOver, gPass ? "PASS" : "FAIL");
+            return over == 0 && bOver == 0 && gPass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {
@@ -2445,6 +2603,21 @@ int main(int argc, char** argv)
                     world.camera.up = upW;
                 }
         } else if (!benchAtSave) world.camera.position = Vector3Add(world.camera.target, benchCamOffset);
+        else if (benchPlanet && !benchCamGiven) {
+            // --at-save: the bench flies the camera from the save's own spot, but nothing set it, so its up stayed the scene's
+            // world +Y: on a planet turned since (or anywhere off its +Y side) the view came up rolled, even upside down
+            // (#1610's world_29 view looked half at the sky). From the player: its eye, its facing, the body's up there.
+            const Vector3 eye = (player.position - world.renderOrigin).toFloat();
+            Planetoid* nb = NearestPlanetoid(world, eye);
+            Vector3 up = player.up;
+            if (nb) { const Vector3 r = Vector3Subtract(eye, (nb->worldPos - world.renderOrigin).toFloat()); if (Vector3Length(r) > 1e-3f) up = Vector3Normalize(r); }
+            if (Vector3Length(up) < 1e-3f) up = { 0, 1, 0 };
+            Vector3 fw = player.forward; // the saved facing (pitch kept)
+            if (Vector3Length(fw) < 1e-4f || fabsf(Vector3DotProduct(Vector3Normalize(fw), up)) > 0.999f) fw = Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 });
+            world.camera.position = Vector3Add(eye, Vector3Scale(up, player.eyeHeight)); // (eye: the feet)
+            world.camera.target = Vector3Add(world.camera.position, Vector3Normalize(fw));
+            world.camera.up = up;
+        }
         if (benchDay) { // mid-morning over the start: 45 degrees up, from ahead-left (shadows fall toward the camera's right)
             const Vector3 ahead = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
             const Vector3 side = Vector3CrossProduct(ahead, player.up);
@@ -2649,7 +2822,7 @@ int main(int argc, char** argv)
                 BeginDrawing();
                 NewWorld_Draw();
                 if (Recorder_WantsFrame(true)) { rlDrawRenderBatchActive(); Recorder_Capture(); } // the batch drawn first (the planet, the text)
-                EndDrawing();
+                EndDrawing(); FramePacer_Wait();
                 Recorder_FrameDone();
                 if (firstBuild < 0.0 && NewWorld_PreviewBuildSeconds() >= 0.0) firstBuild = NewWorld_PreviewBuildSeconds();
                 if (firstBuild >= 0.0 && !shot1 && t > 3.0) { TakeScreenshot("bench_newworld.png"); shot1 = true; }
@@ -5239,30 +5412,60 @@ int main(int argc, char** argv)
                         const Vector3 me = p->toLocalOf(player.position, world.renderOrigin);
                         const Vector3 up = Vector3Normalize(me);
                         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, up);
-                        // A spot of each stone kind within 20 km, then dig it until its gem turns up.
-                        std::map<std::string, Vector3> spot;
+                        // (#1474, user 2026-11-28) Gems come only from their formations: plain rock of each stone kind gives
+                        // none, and the formations within 1.5 km (gem_formations.txt) hold gems of several kinds.
+                        const char* gems[8] = { "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" };
+                        auto gemCount = [&]() { int n = 0; for (const char* g : gems) n += inventory.count(g); return n; };
+                        inventory.add("iron_pickaxe", 1);
+                        terrainTool.heldTool = "iron_pickaxe";
+                        std::map<std::string, Vector3> spot; // plain rock: a spot of each stone kind, no formation within 30 m
                         for (int i = 0; i < 2000 && spot.size() < 5; ++i) {
                             const float a = ((i * 37) % 200 - 100) * 200.0f, b = ((i * 91) % 200 - 100) * 200.0f;
                             const Vector3 d = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
                             const float surf = pf->radius + pf->elevation(d);
-                            for (float depth : { 8.0f, 30.0f, 80.0f }) { const Vector3 q = Vector3Scale(d, surf - depth); spot.emplace(pf->stoneKind(q), q); }
+                            for (float depth : { 8.0f, 30.0f, 80.0f }) {
+                                const Vector3 q = Vector3Scale(d, surf - depth); Vector3 c; int k;
+                                if (!pf->gemFormationNear(q, 30.0f, c, k)) spot.emplace(pf->stoneKind(q), q);
+                            }
                         }
-                        inventory.add("stone_pickaxe", 1);
-                        terrainTool.heldTool = "stone_pickaxe";
-                        const char* gems[5] = { "quartz", "amethyst", "ruby", "sapphire", "emerald" };
-                        terrainTool.gemBoost = 75; // gems are rare in play (about 1 in 3000 strokes); the test checks each stone holds one
-                        int g0[5]; for (int k = 0; k < 5; ++k) g0[k] = inventory.count(gems[k]);
+                        const int g0 = gemCount();
                         int digs = 0;
                         for (const auto& kv : spot) {
                             const Vector3 dir = Vector3Normalize(kv.second);
                             for (int k = 0; k < 160; ++k, ++digs) TerrainTool_DigAt(*p, Vector3Subtract(kv.second, Vector3Scale(dir, 0.5f * (k % 40))));
                         }
+                        check(spot.size() >= 4, "plain rock of several stone kinds");
+                        check(gemCount() == g0, "plain rock gives no gems");
+                        // The formations near the start: dig a 0.75 m grid through each one's middle (DigAt pays a gem
+                        // kind's yield, a fraction of a gem a dig).
+                        std::vector<Vector3> forms;
+                        for (float a = -1500.0f; a <= 1500.0f; a += 96.0f)
+                            for (float b = -1500.0f; b <= 1500.0f; b += 96.0f) {
+                                const Vector3 d = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
+                                const float surf = pf->radius + pf->elevation(d);
+                                for (float depth = 10.0f; depth <= 250.0f; depth += 48.0f) {
+                                    Vector3 c; int k;
+                                    if (!pf->gemFormationNear(Vector3Scale(d, surf - depth), 48.0f, c, k)) continue;
+                                    bool seen = false; for (const Vector3& o : forms) seen = seen || Vector3Distance(o, c) < 1.0f;
+                                    if (!seen && pf->radius + pf->elevation(Vector3Normalize(c)) - Vector3Length(c) > 3.0f) forms.push_back(c);
+                                }
+                            }
+                        int inGem = 0, g1 = gemCount();
+                        std::set<int> gemKinds;
+                        for (const Vector3& c : forms)
+                            for (float x = -3.0f; x <= 3.0f; x += 0.75f) for (float y = -3.0f; y <= 3.0f; y += 0.75f) for (float z = -3.0f; z <= 3.0f; z += 0.75f) {
+                                const Vector3 q = Vector3Add(c, { x, y, z });
+                                const int k = pf->oreKind(q, pf->radius + pf->elevation(Vector3Normalize(q)) - Vector3Length(q));
+                                if (k < 0 || !GemFormations_IsGemKind(k)) continue;
+                                ++inGem; gemKinds.insert(k);
+                                if (TerrainTool_DigAt(*p, q)) ++digs;
+                            }
                         terrainTool.heldTool.clear();
-                        terrainTool.gemBoost = 1;
-                        int kinds = 0;
-                        for (int k = 0; k < 5; ++k) { decorGems += inventory.count(gems[k]) - g0[k]; kinds += inventory.count(gems[k]) > g0[k] ? 1 : 0; }
-                        decorGemKinds = kinds; decorDigs = digs;
-                        check(kinds >= 3, "rock gives gems of several kinds");
+                        decorGems = gemCount() - g1; decorGemKinds = (int)gemKinds.size(); decorDigs = digs;
+                        printf("bench: decor: %d plain-rock spots; %d gem formations within 1.5 km, %d gem samples of %d kinds\n", (int)spot.size(), (int)forms.size(), inGem, (int)gemKinds.size());
+                        check(forms.size() >= 4, "gem formations near the start");
+                        check(gemKinds.size() >= 3, "gem formations of several kinds");
+                        check(decorGems >= 1, "digging a formation gives gems");
                         // Dyes, plaster, stained glass, gem blocks, lamps.
                         inventory.add("limestone", 40); inventory.add("sand", 30); inventory.add("charcoal", 6); inventory.add("berries", 24); inventory.add("grain", 16);
                         inventory.add("fibre", 18); inventory.add("flax_seeds", 24); inventory.add("roots", 8); inventory.add("glass", 24); inventory.add("power_cell", 2);
@@ -5301,8 +5504,7 @@ int main(int argc, char** argv)
                         const char* gl[4] = { "red_glass", "yellow_glass", "green_glass", "blue_glass" };
                         for (int x = 0; x < 8; ++x) put(PartType::Pane, { x, 2, 0 }, gl[x % 4]);
                         for (int x = 0; x < 8; ++x) put(PartType::Panel, { x, 3, 0 }, x % 2 ? "lamp" : "white_plaster");
-                        const char* gb[5] = { "quartz_block", "amethyst_block", "ruby_block", "sapphire_block", "emerald_block" };
-                        for (int x = 0; x < 5; ++x) put(PartType::Cube, { 1 + x, 4, 0 }, gb[x]);
+                        for (int x = 0; x < 8; ++x) put(PartType::Cube, { x, 4, 0 }, TextFormat("%s_block", gems[x]));
                         check(placed == tried, "the wall built");
                         decorPlaced = placed;
                         const Vector3 wc = wall->toBody({ 2.0f, 1.2f, 0.0f });
@@ -5316,7 +5518,7 @@ int main(int argc, char** argv)
                         player.position = world.renderOrigin + world.camera.position;
                         if (GetTime() - decorStart > 2.0) {
                             TakeScreenshot("bench_decor.png");
-                            printf("bench: decor: %d gems of %d kinds in %d digs; 8 dyes, 8 plasters, 4 stained glasses, lamps, 5 gem blocks; a wall of %d parts -> %s\n",
+                            printf("bench: decor: %d gems of %d kinds in %d digs; 8 dyes, 8 plasters, 4 stained glasses, lamps, 8 gem blocks; a wall of %d parts -> %s\n",
                                    decorGems, decorGemKinds, decorDigs, decorPlaced, decorOk ? "PASS" : "FAIL");
                             benchDecor = false;
                         }
@@ -5389,10 +5591,17 @@ int main(int argc, char** argv)
                         return out;
                     };
                     auto ids = [&](const std::string& list) { std::vector<std::string> out; for (const std::string& e : split(list, ',')) { char id[64] = {}; if (e != "-" && sscanf(e.c_str(), "%63s", id) == 1) out.push_back(id); } return out; };
-                    std::set<std::string> have = { "anorthite", "nickel_iron_ore", "platinum_ore", "iridium_ore", "maple_log", "spruce_log", "fibre", "berries", "grain_seeds", "root_seeds", "flax_seeds", "dirt", "gravel", "stone", "sand", "clay",
-                                                   "ice", "regolith", "iron_ore", "copper_ore", "tin_ore", "coal", "bauxite_ore", "ilmenite_ore", "telescope", "map", "basic_suit",
-                                                   "oak_log", "birch_log", "pine_log", "granite", "basalt", "sandstone", "limestone", "marble",
-                                                   "quartz", "amethyst", "ruby", "sapphire", "emerald" };
+                    std::set<std::string> have = { "anorthite", "nickel_iron_ore", "platinum_ore", "iridium_ore", "maple_log", "spruce_log", "fibre", "berries", "bitterroot", "grain_seeds", "root_seeds", "flax_seeds", "dirt", "gravel", "stone", "sand", "clay",
+                                                   "ice", "regolith", "telescope", "map", "basic_suit",
+                                                   "oak_log", "birch_log", "pine_log", "granite", "basalt", "sandstone", "limestone", "marble" };
+                    // (#1474) The gems: every member of a gem formation (gem_formations.txt)
+                    for (const OreFamily& fam : GemFormations_All())
+                        for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
+                    // (#1467) The ores the world places: ores.txt kinds with a deposit or pocket share of their own, and
+                    // every member of an ore family (ore_families.txt)
+                    for (const OreDef& o : Ores_All()) if (o.deposit > 0.0f || o.pocket > 0.0f) have.insert(o.item);
+                    for (const OreFamily& fam : OreFamilies_All())
+                        for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
                     std::set<std::string> used;
                     struct Rule { std::string machine; std::vector<std::string> in, out; };
                     std::vector<Rule> rules;
@@ -5400,6 +5609,8 @@ int main(int argc, char** argv)
                     for (const ItemDef& d : itemDB.items()) // wildcards: any planks (any log) is had once one kind is
                         for (const char* w : { "any_planks", "any_log", "any_stone" }) if (d.id != w && ItemMatches(w, d.id)) { Rule u; u.in = { d.id }; u.out = { w }; rules.push_back(u); }
                     { Rule u; u.in = { "bucket" }; u.out = { "water_bucket" }; rules.push_back(u); } // scooping water
+                    // (#1449 T1) an old per-material tool (stone_shovel) is its class with that head now: had with the class
+                    for (const ItemDef& d : itemDB.items()) { std::string cls, data; if (Composed_FromLegacy(d.id, cls, data)) { Rule u; u.in = { cls }; u.out = { d.id }; rules.push_back(u); } }
                     // Plan 5 biome resources: oil seeps (a bucket), desert scrub, jungle trees, swamp digging.
                     { Rule u; u.in = { "bucket" }; u.out = { "crude_oil" }; rules.push_back(u); }
                     { Rule u; u.in = {}; u.out = { "cactus", "rubber", "peat" }; rules.push_back(u); }
@@ -5424,6 +5635,17 @@ int main(int argc, char** argv)
                             char prod[64] = {}, tool[64] = {};
                             if (sscanf(c[9].c_str(), "%63s %63s", prod, tool) >= 1 && strcmp(prod, "-") != 0) { Rule u; u.out = { prod }; if (tool[0] && strcmp(tool, "-") != 0) u.in = { tool }; u.machine = "#tool"; rules.push_back(u); }
                             for (const std::string& d : ids(c[7])) used.insert(d);
+                        }
+                        fclose(f);
+                    }
+                    if (FILE* f = fopen("resources/data/creatures.txt", "r")) { // (#1549) rare drops: rare=item:count:chance,...
+                        while (fgets(buf, sizeof buf, f)) {
+                            if (buf[0] == '#') continue;
+                            const char* r = strstr(buf, "rare=");
+                            if (!r) continue;
+                            std::string list(r + 5);
+                            list = list.substr(0, list.find_first_of(" \t\r\n"));
+                            for (const std::string& e : split(list, ',')) { const std::string id = e.substr(0, e.find(':')); if (!id.empty()) have.insert(id); }
                         }
                         fclose(f);
                     }
@@ -5471,8 +5693,12 @@ int main(int argc, char** argv)
                     used.insert("retraining_manual");
                     used.insert("lantern"); // (#836) held for its light, never spent
                     std::vector<std::string> missing, unused;
+                    // (#1549) machines the ladder retired (#1272: forge hammer, alloy smelter, steam macerator): their items
+                    // exist only as old saves' refunds, never made
+                    std::set<std::string> retired;
+                    for (int t = 0; t < 256; ++t) if (LadderMigrate_IsRemovedMachine(t)) if (const char* it = PartCostItem((PartType)t)) retired.insert(it);
                     for (const ItemDef& d : itemDB.items()) {
-                        if (!have.count(d.id)) missing.push_back(d.id);
+                        if (!have.count(d.id) && !retired.count(d.id)) missing.push_back(d.id);
                         const bool consumed = used.count(d.id) || BuildMaterialForItem(d.id.c_str()) >= 0 || Survival_IsFood(d.id) || Survival_IsUsable(d.id) || Suit_IsSuit(d.id) || Suit_IsModule(d.id) ||
                                               ToolOf(d.id).type != ToolType::Hands || KindOf(d.id) == ItemKind::Block || KindOf(d.id) == ItemKind::Tool;
                         if (!consumed) unused.push_back(d.id);
@@ -5483,7 +5709,8 @@ int main(int argc, char** argv)
                     for (const auto& m : unused) printf(" %s", m.c_str());
                     // #214: ores only go into smelting and ore processing; every product is made from ingots (plates, wire...).
                     static const char* kOreMachines[] = { "kiln", "electric_furnace", "steam_macerator", "macerator", "arc_furnace", "blast_furnace",
-                                                          "electrolyzer", "chemical_reactor", "ore_washer", "thermal_centrifuge" };
+                                                          "electrolyzer", "chemical_reactor", "ore_washer", "thermal_centrifuge",
+                                                          "millstone", "bloomery" }; // (#1271 L2-L3, #1549) the ladder's early ore crushing and smelting
                     std::vector<std::string> oreUses;
                     for (const Rule& u : rules)
                         for (const std::string& in : u.in) {
@@ -5523,6 +5750,7 @@ int main(int argc, char** argv)
                         { // (#1192) the Research tab at tier 3: a node done, two queued, one partly researched
                             ResearchState& rs = Research_Team(ResearchTab_Team());
                             rs.done = { "steam_power", "wire_drawing" }; rs.queue = { "vacuum_tube", "steelmaking" }; rs.progress["vacuum_tube"] = 12;
+                            rs.milestoneDone = { { 3, 0 }, { 3, 3 } }; // (#1271) the ladder: tier 3's milestone half met (the steel plates handed in, the working lab build)
                         }
                         GameUI_ShowTab("Research");
                         benchShotTabs = 31; frames = 0;
@@ -10493,6 +10721,15 @@ int main(int argc, char** argv)
                            ws.requests, ws.built, ws.skippedStale, ws.droppedResults, ws.nodes, pct(0.5), pct(0.95), pct(0.99), over20);
                     printf("bench: preload: %d ring nodes, %d built; cache: %d nodes, %lld evicted; arena %.1f M vertices; LOD cross-fades %lld\n",
                            ws.preloadNodes, ws.preloadReady, ws.cachedNodes, ws.evicted, TerrainArena_Stats().vertices / 1048576.0, ws.lodFades);
+                    { // (#1603) What is resident: nodes, the arena's use and size (72 bytes a vertex with its indices: 12 position +
+                      // 16 attributes + ~6 indices x 2 B... counted from the capacities), the process commit and VRAM.
+                        const ArenaStats a = TerrainArena_Stats();
+                        const double arenaMB = ((double)a.vertexCapacity * (12 + 16) + (double)a.indexCapacity * 2) / 1048576.0;
+                        printf("bench: residency (#1603): %d nodes alive (ring %d, cached %d); arena %.1f / %.1f M vertices, %.1f / %.1f M indices = %.0f MB; commit %.0f MB, VRAM %.0f MB\n",
+                               ws.nodes, ws.preloadNodes, ws.cachedNodes, a.vertices / 1e6, a.vertexCapacity / 1e6, a.indices / 1e6, a.indexCapacity / 1e6, arenaMB,
+                               Profiler_CommitMB(), Profiler_VramUsedMB());
+                    }
+                    printf("bench: animals (#1633): %d (%d simulated)\n", Animals_Count(), Animals_SimulatedCount());
                     if (ws.waterBuilds || ws.waterFullBuilds)
                         printf("bench: water redraws: %lld chunk water rebuilds, avg %.2f ms on a worker, total %.0f ms; %lld full builds for water; caches %.1f MB (#360)\n",
                                ws.waterBuilds, ws.waterBuilds ? ws.waterMs / ws.waterBuilds : 0.0, ws.waterMs, ws.waterFullBuilds, ws.waterCacheBytes / 1048576.0);
@@ -10555,7 +10792,7 @@ int main(int argc, char** argv)
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
-            else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
+            else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
             else if (onFoot && PlayerInput_BindingPressed(Act::Crafting)) GameUI_ShowScreen(GameScreen::Crafting);
             else if (onFoot && PlayerInput_BindingPressed(Act::Skills)) GameUI_ShowScreen(GameScreen::Skills);
             // (relocking the cursor centres it)
@@ -10787,6 +11024,7 @@ int main(int argc, char** argv)
             if (!loading) Weather_Update(world, simDt * timeScale * gDebugTimeScale, simDt); // the sky, rain and snow, lightning (the gusts on real time, #888)
             Factory::Sync(world);                                // machine layouts in, items out
             ResearchLabs_Update(world, SimTime());                // (#1193) labs: steered to their team's queue, their units counted
+            ResearchGate_Update();                                // (#1271 L6b) machine recipes the research has not unlocked
             MagicMachines_Update(world, SimTime());               // (#1252) magic: siphons on their nodes, the research table's reach
             Alchemy_Update(world, SimTime());                     // (#1254) alchemy: pipe runs of essence, spills fizzling
             if (!loading) Potion_Update(simDt);                   // (#1254) potions: their timers
@@ -10800,7 +11038,8 @@ int main(int argc, char** argv)
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             GpuTimer_CpuMark("step: fluids, waterworks");
-            Objectives_Update(world);
+            { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
+            { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }
         PlayerInput_EndStep();
         SimClock_EndStep();
@@ -10811,12 +11050,12 @@ int main(int argc, char** argv)
             // carried them on), a client stopped reading the server and a listen host stopped serving its clients. The
             // input in here is gameInput's, which the menu clears.
             if (ship.piloted) ship.applyChaseCamera(world);
-            if (!loading) Nav_Update(world, !bench && Nav_MapOpen(), !bench && gameInput && !Nav_MapOpen()); // exploration, the map, the minimap zoom (#278)
-            if (!loading) MachineAct_Update(); // (#854) a joined client's cursor takes from machines
-            if (!loading) Viewmodel_Update(world, Combat_HitStop(LocalSession(), settings.reduceMotion) ? 0.0f : frameDt); // hit-stop (#165)
-            if (!loading) Structures_Update(world); // ruins, wrecks and wonders near the player (#164)
-            if (!loading) Fishing_Update(world, frameDt, gameInput && alive && !ship.piloted && !Interact_RmbConsumed()); // (#176)
-            if (!loading) Trapping_Update(world); // snares (#176)
+            if (!loading) { PROFILE_SCOPE("gu: Nav_Update"); Nav_Update(world, !bench && Nav_MapOpen(), !bench && gameInput && !Nav_MapOpen()); } // exploration, the map, the minimap zoom (#278)
+            if (!loading) { PROFILE_SCOPE("gu: MachineAct_Update"); MachineAct_Update(); } // (#854) a joined client's cursor takes from machines
+            if (!loading) { PROFILE_SCOPE("gu: Viewmodel_Update"); Viewmodel_Update(world, Combat_HitStop(LocalSession(), settings.reduceMotion) ? 0.0f : frameDt); } // hit-stop (#165)
+            if (!loading) { PROFILE_SCOPE("gu: Structures_Update"); Structures_Update(world); } // ruins, wrecks and wonders near the player (#164)
+            if (!loading) { PROFILE_SCOPE("gu: Fishing_Update"); Fishing_Update(world, frameDt, gameInput && alive && !ship.piloted && !Interact_RmbConsumed()); } // (#176)
+            if (!loading) { PROFILE_SCOPE("gu: Trapping_Update"); Trapping_Update(world); } // snares (#176)
             // (#822) Q: the off hand's food (eaten, when not full) or consumable (an oxygen canister, a power cell), one at a time
             if (!loading && gameInput && alive && !GameUI_InventoryOpen() && PlayerInput_BindingPressed(Act::OffHandUse)) {
                 const std::string id = inventory.offHand().id;
@@ -10826,9 +11065,9 @@ int main(int argc, char** argv)
                 else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Build, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
                 else GameUI_Toast(TextFormat("%s uses food, a consumable, a bucket or the telescope from the off hand", PlayerInput_KeyName(PlayerInput_Binding(Act::OffHandUse))));
             }
-            if (!loading) DungeonTraps_Update(world); // dungeon traps (#719)
-            if (!loading) CaveGas_Update(world); // cave gas pockets (#1472)
-            if (!loading) Events_Update(world, frameDt); // meteor showers (#177)
+            if (!loading) { PROFILE_SCOPE("gu: DungeonTraps_Update"); DungeonTraps_Update(world); } // dungeon traps (#719)
+            if (!loading) { PROFILE_SCOPE("gu: CaveGas_Update"); CaveGas_Update(world); } // cave gas pockets (#1472)
+            if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
             if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
@@ -10893,7 +11132,7 @@ int main(int argc, char** argv)
                     if (gJoin.skillStates != skillStatesSeen) { skillStatesSeen = gJoin.skillStates; LocalSession().skills = gJoin.skills; }
                 }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
-                NetClient_SetLoadout(gJoin, inventory.count(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
+                NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
                 if (!cacheSaved && gJoin.syncDoneAt > 0.0) {
                     cacheSaved = true;
@@ -10939,14 +11178,14 @@ int main(int argc, char** argv)
                     else if (MpBots_Update(world)) { NetClient_Disconnect(gJoin); windowKeepAlive = false; }
                 }
             }
-            if (!loading) Ambience_Update(world, frameDt); // rain splashes, fireflies, machine smoke
-            if (!loading) Waterfalls_Update(world, frameDt); // falls near the camera: sheets, mist and spray (#540)
-            Particles_Update(world, frameDt); // smoke, dust, exhaust, splashes (particles.h)
+            if (!loading) { PROFILE_SCOPE("gu: Ambience_Update"); Ambience_Update(world, frameDt); } // rain splashes, fireflies, machine smoke
+            if (!loading) { PROFILE_SCOPE("gu: Waterfalls_Update"); Waterfalls_Update(world, frameDt); } // falls near the camera: sheets, mist and spray (#540)
+            { PROFILE_SCOPE("gu: Particles_Update"); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
             // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
                 lastAutosave = GetTime();
-                if (SaveWorld(world)) GameUI_Toast("Autosaved");
+                PROFILE_SCOPE("gu: autosave"); if (SaveWorld(world)) GameUI_Toast("Autosaved");
             }
             if (bench && lookDown && !ship.piloted) {
                 const Vector3 t = Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)));
@@ -10955,8 +11194,8 @@ int main(int argc, char** argv)
             if (!ship.piloted && !Rocket_Boarded()) { if (!gScenarioCamera) player.applyToCamera(world); Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); } // hit shake (#165); a scenario's own camera (#1105)
             else if (Rocket_Boarded()) Rocket_View(world, PlayerInput_If(gameInput && alive, PlayerInput_Frame()), SimAlpha());
             if (bench && benchTelescope > 0.0f && !ship.piloted) AimAtTelescopeTarget(world); // after the camera is placed (#1337)
-            Machine_Update(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); // after the camera: aims with this frame's view (#285, as #222)
-            Telescope_Update(world, gameInput && alive && !Rocket_Boarded(), !ship.piloted && !player.flyMode && alive && !buildTool.active); // aboard, T moves fuel
+            { PROFILE_SCOPE("gu: Machine_Update"); Machine_Update(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); } // after the camera: aims with this frame's view (#285, as #222)
+            { PROFILE_SCOPE("gu: Telescope_Update"); Telescope_Update(world, gameInput && alive && !Rocket_Boarded(), !ship.piloted && !player.flyMode && alive && !buildTool.active); } // aboard, T moves fuel
             if (bench && benchTelescope > 0.0f) { Telescope_SetActive(world, true); telescope.zoom = benchTelescope; Telescope_Update(world, false, !ship.piloted); }
         }
 
@@ -12353,7 +12592,7 @@ int main(int argc, char** argv)
                                 if (e.op == NetPartOp::Place) {
                                     Part pt{}; pt.type = (PartType)e.part.type; pt.origin = { e.part.x, e.part.y, e.part.z }; pt.orient = e.part.orient; pt.material = e.part.material;
                                     BuildTool_ApplyPart(*body, *pl, pt);
-                                } else pl->remove((int)e.partIndex);
+                                } else if (e.op == NetPartOp::Remove) pl->remove((int)e.partIndex);
                             }
                             const Plot* a = own.byId(bob.lastNewPlot);
                             if (a && plot) {
@@ -13241,13 +13480,15 @@ int main(int argc, char** argv)
             static double t0 = -1.0, stepAt = 0.0;
             static bool given = false, refused = false, dropped = false, heard = false, keptByDropper = false, takenByOther = false;
             static bool plainRefused = false, recursiveMade = false; // (#946)
+            static bool swordHeard = false, gemSet = false, gemSeen = false; // (#1219)
+            static Inventory plainInv; // (#1219) plain's copy of the inventory the server keeps (InventoryDelta)
             static double apart = -1.0;
             static int plainGraves0 = 0, circuitRecipe = -1;
             if (t0 < 0.0) t0 = GetTime();
             for (NetClient* c : { &maker, &plain }) NetClient_Update(*c);
             const uint32_t ms = maker.welcome.session, ps = plain.welcome.session;
             auto pileOf = [](const std::string& owner) { for (const GraveInfo& g : Combat_GraveList()) if (g.dropped && g.owner == owner) return true; return false; };
-            if (step == 0) { NetClient_Connect(maker, TextFormat("127.0.0.1:%d", hostPort), "maker"); NetClient_Connect(plain, TextFormat("127.0.0.1:%d", hostPort), "plain"); step = 1; }
+            if (step == 0) { plain.inventory = &plainInv; NetClient_Connect(maker, TextFormat("127.0.0.1:%d", hostPort), "maker"); NetClient_Connect(plain, TextFormat("127.0.0.1:%d", hostPort), "plain"); step = 1; }
             else if (step == 1 && maker.state == NetClient::State::Joined && plain.state == NetClient::State::Joined && Host_SetCreative("maker", true)) {
                 NetClient_CreativeGive(maker, "stone", 20); NetClient_CreativeGive(plain, "stone", 20); stepAt = GetTime(); step = 2;
             } else if (step == 2 && ((Host_ItemCount(ms, "stone") == 20 && Host_CreativeRefused() >= 1) || GetTime() - stepAt > 5.0)) {
@@ -13281,10 +13522,26 @@ int main(int argc, char** argv)
             } else if (step == 7 && (Host_ItemCount(ps, "basic_circuit") == 1 || GetTime() - stepAt > 5.0)) {
                 recursiveMade = Host_ItemCount(ps, "basic_circuit") == 1 && Host_ItemCount(ps, "copper_ingot") == 0 && Host_ItemCount(ps, "glass") == 0 &&
                                 Host_ItemCount(ps, "steel_plate") == 0 && Host_ItemCount(ps, "copper_wire") == 0 && Host_ItemCount(ps, "vacuum_tube") == 0;
-                step = 8;
+                // (#1219) Setting a gem: plain gets a bronze sword (one socket) and two rubies on the server; once its client
+                // has heard of the sword, it asks to set a ruby in it (SetGem).
+                Host_TestGiveInstance(ps, "weapon_sword", Composed_MakeData("bronze")); Host_TestGive(ps, "ruby", 2);
+                stepAt = GetTime(); step = 8;
+            } else if (step == 8 && (plainInv.findInstance("weapon_sword", Composed_MakeData("bronze")) >= 0 || GetTime() - stepAt > 5.0)) {
+                swordHeard = plainInv.findInstance("weapon_sword", Composed_MakeData("bronze")) >= 0;
+                NetClient_SetGem(plain, "weapon_sword", Composed_MakeData("bronze"), "ruby");
+                stepAt = GetTime(); step = 9;
+            } else if (step == 9) {
+                const std::string set = Composed_SetGem("weapon_sword", Composed_MakeData("bronze"), "ruby");
+                if ((Host_HasInstance(ps, "weapon_sword", set) && plainInv.findInstance("weapon_sword", set) >= 0) || GetTime() - stepAt > 5.0) {
+                    gemSet = Host_HasInstance(ps, "weapon_sword", set) && Host_ItemCount(ps, "ruby") == 1 && !Host_HasInstance(ps, "weapon_sword", Composed_MakeData("bronze"));
+                    gemSeen = plainInv.findInstance("weapon_sword", set) >= 0;
+                    step = 10;
+                }
             }
-            if (step == 8 || GetTime() - t0 > 60.0) {
-                const bool ok = given && refused && dropped && heard && keptByDropper && takenByOther && plainRefused && recursiveMade;
+            if (step == 10 || GetTime() - t0 > 60.0) {
+                const bool ok = given && refused && dropped && heard && keptByDropper && takenByOther && plainRefused && recursiveMade && swordHeard && gemSet && gemSeen;
+                printf("bench: joined items (#1219): the client heard of its composed sword %d, its SetGem set the ruby on the server (one ruby used) %d, "
+                       "and the client's copy changed with it %d\n", swordHeard, gemSet, gemSeen);
                 printf("bench: joined items (#946): a plain craft request for a circuit from raw materials refused %d, a recursive one planned and made on the server %d\n",
                        plainRefused, recursiveMade);
                 printf("bench: joined items (#865, #866): creative give reached the server %d, a survival player's refused %d; drop made a pile and left the server's "
@@ -14015,7 +14272,7 @@ int main(int argc, char** argv)
                     NetClient_Disconnect(gJoin);
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
-                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr;
+                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gBeltToolNetEdit = nullptr;
                 gPlantRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
             };
@@ -14223,13 +14480,17 @@ int main(int argc, char** argv)
                         gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex) {
                             NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex);
                         };
-                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; }
+                    if (!gFormRequest) // (#1429 PR 3) the wrench on a controller: the server forms it
+                        gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };
+                    if (!gBeltToolNetEdit) // (#2054) the belt tool asks it to lay and take up belt runs
+                        gBeltToolNetEdit = [](Planetoid& body, Plot& plot, const ConduitRun& run, int removeId) { NetClient_RequestBelt(*gNetClient, body, plot, run, removeId); };
+                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; }
                 if (avatarSelf) { // RAYLIBGAME_AVATAR_SELF=1: yourself, 3 m ahead and facing you (a mirror)
                     AvatarState a = Avatar_FromPlayer(player, 0);
                     const Vector3 ahead = a.facing;
                     a.position = a.position + DVec3(Vector3Scale(ahead, 3.0f));
                     a.facing = Vector3Negate(ahead);
-                    a.held = inventory.count(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string();
+                    a.held = inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string();
                     a.headlamp = survival.headlamp;
                     a.name = "you";
                     gAvatars.push_back(a);
@@ -14255,7 +14516,7 @@ int main(int argc, char** argv)
                 Suit_DrawHUD();
                 CaveGas_DrawHUD(world);
                 Weather_DrawHUD();
-                if (Audio_V2()) Subtitles_Draw(GameUI_HudScale()); // (#1244) sound captions and edge arcs
+                Subtitles_Draw(GameUI_HudScale()); // (#1244) sound captions and edge arcs; (#1635) with either audio engine; (#1724) HUD size
                 Magic_DrawDebugHUD(world); // (#1248) RAYLIBGAME_MAGIC=1 RAYLIBGAME_MANA_DEBUG=1
                 MagicSight_DrawHUD(world); // (#1249) RAYLIBGAME_MAGIC=1
                 if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
@@ -14315,6 +14576,7 @@ int main(int argc, char** argv)
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (bench) printf("bench: loading screen after a spawn: %d frames, %.2f s; the bar never went back: %s (worst step %.4f), biggest one-frame step %.3f\n",
                                           loadFrames, GetTime() - loadStart, barLowest >= 0.0f ? "yes" : "NO", barLowest, barJump);
+                        Slideshow_Unload(); // (#1603) its textures (4 MB each) until the next menu or loading screen loads one again
                         loading = false; spawnLoad = false; entryLoad = false;
                     }
                 }
@@ -14364,6 +14626,7 @@ int main(int argc, char** argv)
             if (Recorder_WantsFrame(true)) Recorder_Capture(); // the finished frame, HUD included (#375)
             Recorder_DrawIndicator(); // (#1119) after the capture: on screen, never in the recording
             Recorder_FrameDone();
+            GpuTimer_Mark("recorder"); // (#1583) the capture's readback (when recording) apart from the swap and present below
             FrameHeartbeat(gameState); // (#2245)
             Compute_PrewarmLog();
         if (gSoakOn) { // (#348) before the frame-rate wait
@@ -14382,6 +14645,8 @@ int main(int argc, char** argv)
             lastFrameEnd = GetTime();
         }
         GpuTimer_Mark("swap+poll");
+        { PROFILE_SCOPE("frame cap"); FramePacer_Wait(); } // (#1583) the FPS cap's wait, apart from the swap (raylib's was inside EndDrawing)
+        GpuTimer_Mark("frame cap");
         // (#1239) the listener is the camera, in global coordinates; (#1238) audio v2: emitters, ducking, voices, gains
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts

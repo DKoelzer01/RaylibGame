@@ -15,6 +15,8 @@
 #include "strata.h"
 #include "worldgenparams.h"
 
+struct VeinDeposit; // oreveins.h (#1467)
+
 extern const int CHUNK_SIZE;          // cells per chunk edge (samples per edge = CHUNK_SIZE + 1)
 // The finest terrain cell (body-local units, metres on planets): the edit lattice spacing and the
 // octree's level-0 stride. 0.25 m makes the dig spheres the tools show (0.35-1.2 m) exactly what is
@@ -76,7 +78,7 @@ namespace std {
 // Ids 0-7 are the legacy weights (per-chunk draws); later ones ride the arena's per-chunk palette (#480: up to 256).
 enum class VoxelMaterial : uint8_t { Rock = 0, Regolith = 1, Ice = 2, Ore = 3, Sand = 4, Gravel = 5, Grass = 6, Snow = 7, Clay = 8,
                                     Granite = 9, Basalt = 10, Sandstone = 11, Limestone = 12, Marble = 13,
-                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085)
+                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591)
 enum class Biome : uint8_t { Ocean = 0, Jungle, Savanna, Desert, Badlands, Forest, Meadow, Swamp, Taiga, Tundra, Alpine, Polar, Count };
 // Bench override (--bench-biome): findSpawnDir returns the nearest deep patch of this biome (-1: off).
 inline int gSpawnBiome = -1;
@@ -242,17 +244,30 @@ public:
     // Whether inland water may lie within `extent` metres of a direction (cheap; meshing skips the
     // per-sample work elsewhere).
     bool inlandWaterNear(Vector3 dir, float extent, float footprint = 0.0f) const;
-    // Ore at a point `depth` m under the original surface: an index into kOreKinds, or -1.
+    // Ore at a point `depth` m under the original surface: a kind (a row of resources/data/ores.txt, ores.h), or -1.
     //   Deposits: a 96 m grid; about a third of its cells hold one lumpy blob 7-18 m across of a single
     //   kind (coal, iron, copper, tin; bauxite below 20 m, ilmenite below 60 m) - a find worth mining.
     //   Scattered: small pockets of the common ores (iron, copper, tin) and coal everywhere, most near the surface.
-    static constexpr int kOreKindCount = 6;
-    static const char* OreKindName(int kind);   // "iron_ore", "copper_ore", "tin_ore", "coal", "bauxite_ore", "ilmenite_ore"
+    static int OreKindCount();                  // (#1466) the kinds in ores.txt
+    static const char* OreKindName(int kind);   // its item ("iron_ore", ...), from ores.txt; nullptr outside it
     int oreKind(Vector3 p, float depth) const;
-    int depositNear(Vector3 p, float reach) const; // the kind of a deposit within `reach` m, or -1 (miners)
-    // The ore deposit whose cell holds p (#207: a vein mined out): its centre, radius (the blob reaches ~1.35x it with its
-    // lumpiness) and kind; false if the cell has none.
+    int depositNear(Vector3 p, float reach) const; // the main ore kind of a deposit within `reach` m, or -1
+    // (#2071) The deposit a drill at `base` works: the one nearest the base whose shape's envelope touches the line from
+    // the base `reach` m straight down. Its cell in cx/cy/cz (its id: Deposits_Id). False: none in reach (or the moon).
+    bool depositBelow(Vector3 base, float reach, VeinDeposit& out, int& cx, int& cy, int& cz) const;
+    // The ore deposit whose cell holds p (#207: a vein mined out): its centre, the radius its shape fits in (a blob reaches
+    // ~1.35x it with its lumpiness) and its family's main ore; false if the cell has none.
     bool depositAt(Vector3 p, Vector3& centre, float& radius, int& kind) const;
+    const char* depositFamilyAt(Vector3 p) const; // (#1467) its vein family's id (ore_families.txt), nullptr if none
+    VeinDeposit depositOf(int cx, int cy, int cz) const; // (#1467) a 96 m cell's deposit (oreveins.h), cached per thread
+    // (#1474) Gem formations: the same cells' second layer (gem_formations.txt, its own seed), so gems never move an ore
+    // deposit. Drills don't see them (depositBelow reads only the ore layer): gems are mined by hand.
+    VeinDeposit gemFormationOf(int cx, int cy, int cz) const;
+    // The nearest gem formation whose envelope comes within `reach` m of p: its centre and main gem's ore kind. False: none.
+    bool gemFormationNear(Vector3 p, float reach, Vector3& centre, int& kind) const;
+private:
+    VeinDeposit cachedDeposit(int cx, int cy, int cz, bool gem) const; // depositOf / gemFormationOf
+public:
     // The kind of stone that rock is here (M21, building variety): an item id - marble in rare deep
     // pockets, basalt deep down and under the sea, granite in the mountains, sandstone on low coastal
     // land, limestone elsewhere (in broad regions).
@@ -367,15 +382,16 @@ public:
     struct CaveHit { int kind = 0; float mouth = 0.0f; bool collapsed = false; }; // kind: 0 none, 1 tunnel, 2 cavern
     float caveDistance(Vector3 p, float d, float depth, float surface, float fp, const Column3D* col, CaveHit* hit = nullptr, float* solid = nullptr) const; // solid (#615 step 3): metres inside rubble aprons (densityNear adds them)
     // (#615 step 2) The cave graph: passages generated per 256 m cell (sea-level projection) from the seed, cached. A block
-    // gets the segments whose capsules can reach it, 5 vec4 each: (a, ra), (b, rb), (up, flat), box lo, box hi. False
+    // gets the segments whose capsules can reach it, 6 vec4 each: (a, ra), (b, rb), (up, flat), (box lo, kind), box hi, (side, 0). False
     // when more than maxSegs (the GPU's cap: the block takes the CPU path). RAYLIBGAME_CAVES=1: graph tunnels instead of
     // the noise tunnels (and their #549 mouths); 0 (the default until natural mouths, step 3) keeps today's caves.
     bool blockCaveSegs(Vector3 origin, float stride, int S, float footprint, std::vector<float>& out, int maxSegs) const;
+    static constexpr int kGpuCaveSegsMax = 64;  // (#1465) a block with more cave segments takes the CPU path (was 32: ~15% of cave blocks over it)
     static bool CavesGraph();
     // (#615 step 3) The nearest hillside cave mouth to a direction within range (m): its axis point at the slope face and the
     // outward (downhill) direction, body-local. Tests and captures.
     bool nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector3& outward, int kind = -1) const; // kind: -1 any entrance, 0 hillside, 1 karst sink, 2 resurgence (#1052), 3 a chamber centre (#1058)
-    void caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out) const; // #1116: the entries of one kind within range (tests)
+    void caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out, std::vector<float>* radii = nullptr) const; // #1116: the entries of one kind within range (tests)
     struct CaveShaft { Vector3 top, up; float radius, depth; };          // #1067: a shaft open to the sky (karst sink, tube skylight)
     void shaftsNear(Vector3 lo, Vector3 hi, std::vector<CaveShaft>& out) const; // those whose shaft can reach the box [lo, hi]
     int caveMouthsNear(Vector3 dir, float range) const; // (#615 step 3) how many mouths within range (m) of a direction (stats)
@@ -450,9 +466,6 @@ private:
     float broadLand(const Land& l, Vector3 dir, float smoothFootprint) const; // the land without fine hills and detail
 };
 
-// Gems (M22): the rare gem a stone kind holds (granite amethyst, marble ruby, basalt sapphire,
-// limestone emerald), or nullptr; any rock may also give quartz.
-const char* GemForStone(const char* stone);
 
 // No terrain at all: a body that only carries a build plot (a rocket in flight, rocket.h).
 class EmptyField : public DensityField {

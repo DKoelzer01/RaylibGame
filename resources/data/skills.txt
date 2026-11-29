@@ -44,9 +44,9 @@ perk ore_sense mining 1 1 3 "Ore Sense" "10% more ore per stroke"
 effect ore_sense ore_yield 0.10
 perk light_hands mining 1 1 2 "Light Hands" "Picks wear 10% slower"
 effect light_hands pick_wear -0.10
-perk gem_eye mining 2 2 2 "Gem Eye" "Gems turn up 25% more often"
+perk gem_eye mining 2 2 2 "Gem Eye" "Gem formations show in the suit's ore scan, 32 m a rank"
 needs gem_eye ore_sense
-effect gem_eye gem_chance 0.25
+effect gem_eye gem_sense 1
 perk vein_follower mining 2 2 2 "Vein Follower" "Ore strokes 15% faster"
 needs vein_follower quick_pick
 effect vein_follower ore_speed 0.15

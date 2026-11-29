@@ -38,9 +38,11 @@ Materials and progression
   save as RGN4. Placing uses the filler in hand first.
 - Stone tools, their repair and the tier-0 quest use stone; loose stones (tree-system variant 9) are
   picked up with LMB for 1-2 stone.
-- Gems are rare: 1 in 3000 rock strokes (quartz 1 in ~1900); veins come later. Tests use
-  `terrainTool.gemBoost`. Superseded 2026-11-28 (#1474): no random gem drops from mining; see "Rulings recorded
-  2026-11-28".
+- (2026-11-28, #1474) Gems come only from natural formations (pegmatite, corundum in marble, volcanic glass and
+  peridot, kimberlite pipes, vugs; geodes and crystal caves next), never at random from rock: the 1-in-3000 stroke
+  drop and `gemBoost` are gone. CPU/GPU parity wherever a formation carves. New gems: diamond (kimberlite), peridot and
+  obsidian (volcanic). The `gem_eye` perk is ore sense only (formations show in the suit scan), no boost to the
+  processing byproduct (#2211, Progression).
 
 World and rendering
 - Lakes = whole filled basins of the river flood, level held 3 m under the land sampled around them;
@@ -137,8 +139,9 @@ Rulings 2026-11-19 to 2026-11-21 (user)
 - Weapons (#1219): per-item instance data first (#1446: parts, quality, sockets, wear on unstackable items), then the
   weapons. **All tools are composed items too** (#1449): one item per class (tool_pickaxe...), with head/handle/binding
   materials, anvil quality, sockets and wear on the copy; mining tier from the head material. Disassembling a composed
-  item gives back the **raw materials** its parts were made of (ingots, planks...), scaled by the tier yield - not the
-  parts (user, 2026-11-22). Factory slots (#1446 step 2b): chests carry items with data for players;
+  item gives back the **raw materials its parts were made of** (ingots, planks...), scaled by the tier yield and by the
+  item's remaining durability, not the parts (user, 2026-11-22; L7c). Factory slots (#1446 step 2b): chests carry items
+  with data for players;
   belts, inserters and machines refuse them, except an assembler in Disassemble mode.
 - Machines with several recipes get a recipe picker ("Makes": Any or one output), saved per machine (L6c, #1459).
 - Underground plan (#1465, after the ladder and Plan 11): metals at full GregTech scale (+1-2 magic metals), real-ish

@@ -1,9 +1,13 @@
 #include "hotbar.h"
+#include "melee.h"
+#include "machinetiers.h"
+#include "multiblock.h"
 #include "uipalette.h"
 #include "playersession.h"
 #include "playerinput.h"
 #include "world.h" // GameFrameTime
 #include "toolwear.h"
+#include "composed.h"
 #include "buildtool.h"
 #include "itemicons.h"
 #include "gameui.h"
@@ -52,7 +56,10 @@ namespace {
     const int kKeys[kHotbarSlots] = { KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT, KEY_NINE, KEY_ZERO };
 
     // A part type placed from this item (machines, conveyors, cables), or Count.
-    PartType PartForItem(const std::string& id) {
+    PartType PartForItem(const std::string& id, int* step = nullptr) {
+        if (step) *step = 0;
+        { PartType mt; int mm = 0; if (Multiblock_ItemPart(id, mt, mm)) { if (step) *step = mm; return mt; } } // (#1429) a multiblock part: its list index is the step
+        { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { if (step) *step = vs; return vt; } } // (#1427 L7a) a machine variant
         for (int t = 0; t < (int)PartType::Count; ++t)
             if (IsShape((PartType)t)) continue; else
             if (id == PartCostItem((PartType)t)) return (PartType)t;
@@ -85,13 +92,13 @@ namespace {
                 if (Survival_IsFood(id)) GameUI_Toast(TextFormat("Hold right-click to eat the %s", ShortName(id)));
                 return;
             }
-            if (inventory.count(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); return; }
+            if (inventory.held(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); return; }
             H().selected = slot; buildTool.active = false; terrainTool.heldTool.clear(); terrainTool.holdingItem = true; // RMB: no terrain (#201)
             GameUI_Toast(Survival_IsFood(id) ? TextFormat("Holding %s: hold right-click to eat", ShortName(id)) : TextFormat("Holding %s: animals that eat it follow you", ShortName(id)));
             return;
         }
         if ((Hotbar_IsLight(id) || Hotbar_IsPlaceable(id)) && !piloting) { // a torch (#218): held for its light; a snare (#176): set down with RMB; LMB still digs with bare hands
-            if (inventory.count(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); return; }
+            if (inventory.held(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); return; }
             H().selected = slot; buildTool.active = false; terrainTool.heldTool.clear(); terrainTool.holdingItem = true;
             return;
         }
@@ -102,21 +109,21 @@ namespace {
         auto take = [&]() { H().selected = slot; terrainTool.holdingItem = false; };
         if (id == kHotbarTerrainTool) { take(); buildTool.active = false; terrainTool.heldTool.clear(); return; }
         if (id == "bucket" || id == "water_bucket" || id == "fishing_rod") { // in hand: RMB scoops / pours water (terraintool), or casts (fishing.cpp, #176)
-            if (inventory.count(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
+            if (inventory.held(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
             take();
             buildTool.active = false;
             terrainTool.heldTool = id;
             return;
         }
-        if (KindOf(id) == ItemKind::Tool && ToolOf(id).type != ToolType::Hands) {
-            if (inventory.count(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
+        if (KindOf(id) == ItemKind::Tool && (ToolOf(id).type != ToolType::Hands || Weapon_ClassOf(id) != WeaponClass::Tools)) { // (#1219) a weapon goes in the hand too (it digs as hands)
+            if (inventory.held(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
             take();
             buildTool.active = false;
             terrainTool.heldTool = id;
             return;
         }
         if (TerrainTool_IsFiller(id) && BuildMaterialForItem(id.c_str()) < 0) { // ground (loose fillers and raw stone, #1098): in hand, RMB places it
-            if (inventory.count(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
+            if (inventory.held(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
             take();
             buildTool.active = false;
             terrainTool.heldTool = id;
@@ -130,16 +137,18 @@ namespace {
             if (!IsShape((PartType)buildTool.part)) buildTool.part = (int)PartType::Cube;
             return;
         }
-        const PartType t = PartForItem(id);
+        int variantStep = 0;
+        const PartType t = PartForItem(id, &variantStep);
         if (t != PartType::Count) {
             take();
             buildTool.active = true;
             buildTool.part = (int)t;
+            buildTool.variant = variantStep; // (#1427 L7a) the variant: its step rides in the part's material
             return;
         }
         // (#534, the user) Anything else is just held: LMB punches (bare hands), RMB does nothing unless it has a use (the
         // telescope's RMB raises it: Telescope_Update).
-        if (inventory.count(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
+        if (inventory.held(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
         take();
         buildTool.active = false;
         terrainTool.heldTool.clear();
@@ -197,7 +206,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     // while more waits in the grid, or moved to the grid or a chest) or another item takes the slot, the hand follows the
     // slot - what is there now if it is held that way, else bare hands. (A tool a test put in hand with no slot is left be.)
     if (lastSlot == H().selected && cur != lastId && !lastId.empty() && terrainTool.heldTool == lastId) {
-        const bool heldLikeThat = !cur.empty() && inventory.count(cur) > 0 &&
+        const bool heldLikeThat = !cur.empty() && inventory.held(cur) > 0 &&
             ((KindOf(cur) == ItemKind::Tool && ToolOf(cur).type != ToolType::Hands) || cur == "bucket" || cur == "water_bucket" ||
              cur == "fishing_rod" || (TerrainTool_IsFiller(cur) && BuildMaterialForItem(cur.c_str()) < 0));
         terrainTool.heldTool = heldLikeThat ? cur : std::string();
@@ -214,7 +223,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
         terrainTool.heldTool.clear();
     }
     // A tool lost (or never carried) falls back to bare hands.
-    if (!terrainTool.heldTool.empty() && inventory.count(terrainTool.heldTool) <= 0) terrainTool.heldTool.clear();
+    if (!terrainTool.heldTool.empty() && inventory.held(terrainTool.heldTool) <= 0) terrainTool.heldTool.clear();
     // (New tools land in an empty slot by themselves: Inventory::addAmount, #209.)
     if (in.enabled) {
         const int k = in.slot;
@@ -255,9 +264,10 @@ static void DrawOffHand(int x, int y, int size, float sc) {
     DrawText(PlayerInput_KeyName(PlayerInput_Binding(Act::OffHandUse)), x + (int)(4 * sc), y + (int)(3 * sc), (int)(12 * sc), Fade(Color{ 224, 169, 64, 255 }, 0.85f));
     if (s.empty()) { const char* t = "off hand"; const int fs = (int)(11 * sc); DrawText(t, x + (size - MeasureText(t, fs)) / 2, y + size - fs - (int)(6 * sc), fs, Fade(RAYWHITE, 0.45f)); return; }
     const float is = (float)size - 28.0f * sc;
-    if (ItemIcons_Has(s.id)) ItemIcons_Draw(s.id, { x + (size - is) * 0.5f, (float)y + 8.0f * sc, is, is });
+    if (ItemIcons_Has(s.id)) ItemIcons_Draw(ItemIcons_Key(s.id, s.data), { x + (size - is) * 0.5f, (float)y + 8.0f * sc, is, is });
     if (KindOf(s.id) != ItemKind::Tool) { const char* n = TextFormat("%d", (int)s.amount()); DrawText(n, x + size - (int)(4 * sc) - MeasureText(n, (int)(14 * sc)), y + (int)(3 * sc), (int)(14 * sc), RAYWHITE); }
     std::string name = ShortName(s.id);
+    if (s.hasData()) { const std::string cn = Composed_DisplayName(s.id, s.data); if (!cn.empty()) name = cn; } // (#1219)
     int fs = (int)(12 * sc);
     while (name.size() > 1 && MeasureText(name.c_str(), fs) > size - 4) name.pop_back();
     DrawText(name.c_str(), x + (size - MeasureText(name.c_str(), fs)) / 2, y + size - fs - (int)(6 * sc), fs, RAYWHITE);
@@ -287,16 +297,20 @@ void Hotbar_DrawHUD(bool piloting) {
             }
             const ItemDef* d = itemDB.find(id);
             const float is = (float)size - 28.0f * sc; // the painted icon (itemicons.h), between the slot number and the name
-            if (ItemIcons_Has(id)) ItemIcons_Draw(id, { x + (size - is) * 0.5f, (float)y0 + 8.0f * sc, is, is });
+            if (ItemIcons_Has(id)) ItemIcons_Draw(ItemIcons_Key(id, inventory.grid()[Inventory::kGrid + i].data), { x + (size - is) * 0.5f, (float)y0 + 8.0f * sc, is, is });
             else if (d) DrawRectangle(x + size / 2 - 9, y0 + 14, 18, 18, d->color);
             if (KindOf(id) != ItemKind::Tool) DrawText(TextFormat("%d", held), x + size - 4 - MeasureText(TextFormat("%d", held), (int)(14 * sc)), y0 + (int)(3 * sc), (int)(14 * sc), RAYWHITE);
-            const float left = ToolWear_Left(id); // a worn tool: a bar along the bottom, green to red
+            // a worn tool: a bar along the bottom, green to red; (#1449) a composed copy: its own wear, from its record
+            const InvSlot& cellNow = inventory.grid()[Inventory::kGrid + i];
+            const ComposedStats own = cellNow.hasData() ? Composed_Stats(cellNow.id, cellNow.data) : ComposedStats{};
+            const float left = own.valid && own.durability > 0 ? 1.0f - (float)own.wear / (float)own.durability : ToolWear_Left(id);
             if (left < 1.0f && held > 0) {
                 DrawRectangle(x + 4, y0 + size - 4, size - 8, 3, Fade(BLACK, 0.6f));
                 DrawRectangle(x + 4, y0 + size - 4, (int)((size - 8) * left), 3, UiPalette_Lerp(left));
             }
         }
         std::string name = ShortName(id);
+        { const InvSlot& own = inventory.grid()[Inventory::kGrid + i]; const std::string cn = own.hasData() ? Composed_DisplayName(own.id, own.data) : std::string(); if (!cn.empty()) name = cn; } // (#1219) "Bronze sword", as the inventory names it
         // (#925 follow-up) As the inventory's names: never cut mid-word. One line, shrunk to 70% at most; else two lines split at
         // the space nearest the middle; a single long word shrinks to fit (raylib's font has a 10 px floor).
         const int fs0 = (int)(12 * sc), room = size - 4;

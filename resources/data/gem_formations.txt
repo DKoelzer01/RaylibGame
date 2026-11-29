@@ -1,0 +1,23 @@
+# Gem formations (#1474; user ruling 2026-11-28: gems come only from natural formations, never at random from rock).
+# The format of ore_families.txt (its header explains each column), read by the same parser. The formations are the 96 m
+# cells' second layer: PlanetField::gemFormationOf rolls them with their own seed (a formation in about one cell in eight
+# before the host and depth gates), so they never move an ore deposit. Drills don't see them: gems are mined by hand.
+# Their members are ores.txt's gem kinds, whose `yield` makes a formation give a handful. Geodes (hollow) and crystal-cave
+# linings come in later steps of #1474. All numbers GUESS until the playtests.
+# id               | members                   | hosts                          | depth  | biomes | regions               | rarity | shape | size
+# Granite pegmatite dikes: beryl (emerald) in coarse quartz.
+pegmatite          | emerald 1, quartz 4       | granite                        | 15 -   | any    | crystal 2             | 0.30   | sheet | 0.8 2
+# Corundum in marble: ruby and sapphire lenses where limestone was baked.
+corundum_marble    | ruby 3, sapphire 2        | marble                         | 20 -   | any    | any                   | 0.30   | blob  | 1.5 3
+# Sapphire in alkali basalt (as the old basalt gem), most of it near volcanoes.
+basalt_sapphire    | sapphire 2, quartz 1      | basalt                         | 20 -   | any    | volcanic 1.5          | 0.15   | blob  | 1.5 3
+# Volcanic glass flows and peridot (olivine) from the mantle, in basalt; far commoner in the volcanic regions.
+volcanic_glass     | obsidian 3, peridot 1     | basalt                         | 4 150  | any    | volcanic 4            | 0.20   | seam  | 1 2
+# Kimberlite pipes: diamonds with peridot, deep only, in any rock.
+kimberlite         | diamond 1, peridot 4      | any                            | 150 -  | any    | any                   | 0.05   | pipe  | 2 4
+# Quartz and amethyst vugs (crystal-lined pockets in solid rock).
+quartz_vug         | quartz 3, amethyst 1      | rock limestone sandstone basalt | 8 -   | any    | karst 2, crystal 3    | 0.30   | blob  | 1.5 3
+# Geodes (#1474 step 2): a round hollow of radius 1-2.5 m (a cave segment of kind geode carves it, on the CPU and
+# the GPU alike), lined with crystals. Amethyst in basalt gas cavities and limestone; quartz in the rest.
+amethyst_geode     | amethyst 3, quartz 2      | basalt limestone               | 8 -    | any    | volcanic 2, karst 2, crystal 3 | 0.25 | geode | 1 2.5
+quartz_geode       | quartz 3, amethyst 1      | rock sandstone granite         | 8 -    | any    | crystal 2             | 0.15   | geode | 1 2

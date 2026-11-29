@@ -12,6 +12,7 @@
 // over a day), O collects its product (wool with shears, milk with a bucket, eggs), LMB attacks
 // (meat and hide when it falls).
 
+#include "dvec3.h"
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -40,6 +41,7 @@ bool Animals_MeleeBusy();
 bool Animals_MeleePose(int& phase, float& f, float& charge, bool& back);
 void Animals_LockOnView(Scene& world, float dt);
 uint64_t Animals_LockOn();
+bool Animals_LockOnWorld(Scene& world, DVec3& out); // (#1218) the locked creature's centre (world); false without a lock
 int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
@@ -66,8 +68,16 @@ int Animals_Generation(int index);        // (#1226 tests) 0 whole, 1-2 split of
 const std::string& Animals_Ore(int index); // (#1226 tests) an ooze's ore
 bool Animals_Thrower(int index);
 void Animals_TestSetGroup(int index, uint64_t group, bool thrower); // (#1225 tests) make a group by hand
+void Animals_TestProvokeAll(int part = 0, int parts = 1); // (#1649 tests) creatures hurt by the local player (every parts-th from part; default all): they turn on it and chase
+float Animals_Heading(int index); // (#1717 tests) radians from east toward north in its local tangent frame
+void Animals_TestSetHeading(int index, float heading); // (#1717 tests) also its previous heading (no turn from the old one)
 int Animals_CaveSpawned();
 int Animals_CaveSites();
+// (#1740, #1739) A cave spawn site is dark: no fire, lamp or carried light within 12 m, and the light grid 1 m over its floor
+// at most SpawnTune::kDarkLevel (torches and lamps round corners and down tunnels). floor, up: body-local.
+bool Animals_CaveSiteDark(const Planetoid& body, Vector3 floor, Vector3 up);
+// (#1740) The light (0..1) a cave spawn site gets (SpawnSite::light): SpawnSite_Light with the grid's level 1 m over its floor.
+float Animals_CaveSiteLight(const Planetoid& body, Vector3 floor, Vector3 up, bool nearMouth, float depth, bool openSky);
 void Animals_CaveSpawnNow();
 void Animals_ResetCaveSpawns();
 void Animals_Reset();
@@ -114,7 +124,7 @@ int Animals_PennedCount();                                   // near the player,
 // last heard, dropping any not heard of for 3 s. A client's swing at an animal is a request (gAnimalHitRequest); the server
 // checks it, applies the damage, and credits the drops to that player.
 inline bool gAnimalsReplicated = false;
-inline std::function<void(uint64_t netId)> gAnimalHitRequest;
+inline std::function<void(uint64_t netId, int flags)> gAnimalHitRequest; // flags (#1509): 1 heavy, 2 from behind
 // A client's feed (action 1) and take-the-product (2: shear, milk, eggs) go to the server too (slice 2).
 inline std::function<void(uint64_t netId, int action)> gAnimalUseRequest;
 // The server's other players, for the animals to mind (slice 2): flee, follow their food, hunt, bite. The host lists them each
@@ -136,6 +146,8 @@ void Animals_CollectNet(Scene& world, std::vector<AnimalNet>& out);             
 void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64_t>& removed); // a client: states heard, and removals
 int Animals_FindNet(uint64_t netId);                                                      // index, -1 none
 bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops); // the server; true if it fell (drops filled)
+// (#1509) The same with a typed hit (resistances, poise, its status effect, as a local hit); raw: e.amount as it is (the old path).
+bool Animals_HitNetEvent(uint64_t netId, const struct DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw = false, float* dealtOut = nullptr);
 float Animals_HealthOf(int index);
 
 #endif

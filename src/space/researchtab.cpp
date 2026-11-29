@@ -4,6 +4,7 @@
 #include "net.h"
 #include "playerrecord.h"
 #include "research.h"
+#include "researchgate.h"
 #include "survival.h"
 #include "teamstore.h"
 #include "tome.h"          // (#1251) tome pages per team
@@ -72,9 +73,10 @@ void ResearchTab_Draw() {
     ImGui::TextWrapped("Research from tier 3: labs turn research packs into the nodes below; a tier's core nodes are part of its milestone.");
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     const bool joined = gNetRole == NetRole::Client;
-    ImGui::TextWrapped("%s", joined ? "Joined: your team's research, as the server keeps it. Click a node to queue it for your team."
-                                    : "Not active yet: the labs come next, and nothing is locked behind research yet. Click a node to queue it. "
-                                      "Drag to move, the wheel scrolls, Ctrl + wheel zooms.");
+    ImGui::TextWrapped("%s%s", joined ? "Joined: your team's research, as the server keeps it. Click a node to queue it for your team."
+                                      : ResearchGate_On() ? "Machines, recipes and machine recipes unlock with their node; labs research the queue from the top (I at a lab hands in what the milestone wants). Click a node to queue it. "
+                                      : "Research gating is off (RAYLIBGAME_LADDER=0): nothing is locked. Click a node to queue it. ", // (#1271: the old "not active yet" note)
+                       joined ? "" : "Drag to move, the wheel scrolls, Ctrl + wheel zooms.");
     ImGui::PopStyleColor();
 
     const float avail = ImGui::GetContentRegionAvail().x;
@@ -204,7 +206,15 @@ void ResearchTab_Draw() {
     int core = 0, coreDone = 0;
     for (const ResearchNode& n : Research_Nodes()) if (n.tier == mt && n.core) { ++core; coreDone += st.Done(n.id); }
     ImGui::Text("Core research: %d / %d", coreDone, core);
-    ImGui::TextDisabled("Still to come with the milestones: an item delivery, a working build and an exploration find.");
+    // (#1271 L6b-2) the milestone's lines, in any order: deliveries (handed in at a lab: I), a working build, finds
+    if (const TierMilestone* m = ResearchGate_Milestone(mt))
+        for (int l = 0; l < (int)m->lines.size(); ++l) {
+            const bool done = st.milestoneDone.count({ mt, l }) > 0;
+            const std::string text = m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text;
+            if (done) ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "[x] %s", text.c_str());
+            else ImGui::Text("[ ] %s", text.c_str());
+        }
+    ImGui::TextDisabled("Deliveries and finds: look at a lab and press I with them in your inventory (a ruin's schematic stands in for any find for now).");
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
     for (const auto& [op, id] : acts) {

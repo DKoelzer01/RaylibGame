@@ -6,7 +6,7 @@ campfire        | 0  | fuel      | 0  | oak_log birch_log maple_log pine_log spr
 kiln            | 0  | fuel      | 0  | oak_log birch_log maple_log pine_log spruce_log oak_planks birch_planks maple_planks pine_planks spruce_planks charcoal coal coke peat
 coke_oven       | 0  | none      | 0  |
 blast_furnace   | 0  | fuel      | 0  | coke
-boiler          | 8  | generator | 8  | oak_log birch_log maple_log pine_log spruce_log oak_planks birch_planks maple_planks pine_planks spruce_planks charcoal coal coke peat | 1
+boiler          | 8  | steam     | 8  | oak_log birch_log maple_log pine_log spruce_log oak_planks birch_planks maple_planks pine_planks spruce_planks charcoal coal coke peat | 1
 forge_hammer    | 8  | eu        | 0  |
 alloy_smelter   | 8  | eu        | 0  |
 steam_macerator | 8  | eu        | 0  |
@@ -36,6 +36,18 @@ mass_driver     | 2048 | eu       | 0  |
 millstone        | 0 | rotation | 0 |
 mechanical_saw   | 0 | rotation | 0 |
 mechanical_press | 0 | rotation | 0 |
+lathe            | 0 | rotation | 0 |
+wiremill         | 0 | rotation | 0 |
+trip_hammer      | 0 | rotation | 0 |
+mixer            | 0 | rotation | 0 |
+rotary_sieve     | 0 | rotation | 0 |
+rotary_pump      | 0 | rotation | 0 |
+borehole_rig     | 0 | rotation | 0 |
+# (#1271 L3) steam: a boiler making steam (EU per tick = its steam at full heat) for the steam engines touching it; engine: a
+# steam engine (rotation from that steam); dynamo: rotation into EU at its voltage; motor: EU into rotation.
+steam_engine     | 0  | engine | 0  |
+dynamo           | 32 | dynamo | 32 |
+electric_motor   | 32 | motor  | 0  |
 # fuel | burn ticks (20 a second)
 fuel oak_log 1200
 fuel birch_log 1200
@@ -74,3 +86,19 @@ fuel jar_storm 560
 distillery      | 32 | eu        | 0  |
 essence_tank    | 0  | none      | 0  |
 cauldron        | 0  | fuel      | 0  | oak_log birch_log maple_log pine_log spruce_log oak_planks birch_planks maple_planks pine_planks spruce_planks charcoal coal coke peat
+# (#1271 L6) the steam lab: driven by a shaft (rotation), it researches tier 3 with steam packs
+steam_lab        | 0  | rotation | 0  |
+# (#211, #1271 L2) bloomery: ore and charcoal into iron blooms (no power: the charcoal is its fuel); bellows: air for a bloomery
+# or blast furnace, driven by a shaft; anvil: worked by a player's hammer strikes (RMB).
+bloomery         | 0  | none     | 0  |
+bellows          | 0  | rotation | 0  |
+anvil            | 0  | manual   | 0  |
+# (#1271 L6b-2) the steam assembler: steam packs on a shaft (research: the steam assembler, a tier 3 branch node)
+steam_assembler  | 0  | rotation | 0  |
+# (#1271 L6c) the LV assembler: circuits and research packs on LV power (a disassembly mode switch: #1427 brings it)
+lv_assembler     | 32 | eu       | 0  |
+# (#1427 L7e) the LV successors of the press and the saw (the macerator and the electric furnace take the millstone's and kiln's jobs)
+compressor       | 32 | eu       | 0  |
+cutter           | 32 | eu       | 0  |
+# (#2071) the borehole rig's LV successor: twice its reach and rate
+lv_borehole_rig  | 32 | eu       | 0  |
