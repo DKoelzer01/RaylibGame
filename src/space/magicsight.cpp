@@ -111,6 +111,9 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "tome.h"           // (#1251) aspects from studies, the team's pages
 #include "burden.h"         // (#1255) strain and burden
 #include "burdensymptoms.h" // (#2403) shimmer and wisp
+#include "spellcast.h"      // (#1253) casting
+#include "mana.h"
+#include "combat.h"         // DamageEvent
 #include "playerrecord.h"   // Teams_Of, PlayerId_Local: the local team
 #include "worldtypes.h"
 
@@ -125,6 +128,66 @@ namespace {
     bool studiedThisHold = false;
 
     Planetoid* StartPlanet(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
+
+    // Casting v1 (#1253, slice b): the bound spell comes from RAYLIBGAME_MAGIC_SPELL until foci hold spells (slice c).
+    CastWindup windup;
+    const Spell* BoundSpell() {
+        static Spell spell;
+        static int state = 0; // 0 not tried, 1 ready, -1 bad
+        if (state == 0) {
+            if (!Mana_Loaded()) Mana_Load();
+            const char* e = getenv("RAYLIBGAME_MAGIC_SPELL");
+            state = Spells_Load() && Spell_Parse(e && *e ? e : "touch:burn", spell) ? 1 : -1;
+        }
+        return state > 0 ? &spell : nullptr;
+    }
+
+    // The effects of a spell that went off. Light and Dig come with the terrain tool's hook (a later slice).
+    void RunEffects(Scene& world, const Spell& sp) {
+        SurvivalState& sv = LocalSession().survival;
+        const float power = Cast_PowerFactor(sp), reach = Cast_ReachMetres(sp);
+        const auto& table = Spells_Effects();
+        for (int e : sp.effects) {
+            const SpellEffect& fx = table[e];
+            if (fx.id == "heal") sv.health = std::min(100.0f, sv.health + kCastHealAmount * power);
+            else if (fx.damage > 0 && reach > 0.0f) {
+                const int i = Animals_AimedIndex();
+                Planetoid* p = StartPlanet(world);
+                if (i < 0 || !p || player.nearest != p) continue;
+                if (Vector3Distance(Animals_Position(i), p->toLocalOf(player.position, world.renderOrigin)) > reach) continue;
+                DamageEvent ev;
+                ev.amount = fx.damage * power;
+                ev.kind = DamageKind::Other;
+                ev.type = fx.damageType == "heat" ? DamageType::Heat : DamageType::Energy;
+                ev.status = fx.status == "burn" ? StatusKind::Burn : StatusKind::None;
+                Animals_HitEvent(i, ev);
+            }
+        }
+    }
+
+    void CastUpdate(Scene& world, float dt, const PlayerInput& in) {
+        MagicPlayerState& s = LocalSession().magic;
+        const Spell* sp = BoundSpell();
+        if (sp && in.hit(Act::Cast) && !windup.active) Windup_Start(windup, *sp);
+        const WindupStep step = Windup_Step(windup, dt, false); // a stagger interrupts it (the combat poise hook comes with slice c)
+        if (step != WindupStep::Ready || !sp) return;
+        const int kind = sp->effects.empty() ? -1 : Spells_Effects()[sp->effects[0]].kind;
+        static unsigned rng = 0x2545F491u; // the local roll; the server's seeded stream takes over with slice c
+        rng = rng * 1664525u + 1013904223u;
+        const CastResult r = Cast_Attempt(s, *sp, kind, (float)(rng >> 8) / 16777216.0f);
+        switch (r.outcome) {
+            case CastOutcome::Cast: RunEffects(world, *sp); BurdenSymptoms_Shoo(); break;
+            case CastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
+            case CastOutcome::NoMana: GameUI_Toast("Not enough mana."); break;
+            case CastOutcome::Refused: GameUI_Toast("Nothing answers: that spell can't be cast on this mana."); break;
+        }
+        if (r.backlash) {
+            SurvivalState& sv = LocalSession().survival;
+            sv.health = Burden_BacklashHealth(sv.health, 100.0f);
+            s.pool = 0.0f;
+            GameUI_Toast("The spell backlashes!");
+        }
+    }
 
     // What the crosshair is on, within the sight's range: an animal, a node's glow, or rock.
     bool StudyTarget(Scene& world, const MagicPlayerState& s, std::string& type, std::string& name) {
@@ -212,6 +275,7 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
         held = 0.0f; target.clear(); progress = 0.0f; studiedThisHold = false;
     }
     wasDown = down;
+    CastUpdate(world, dt, in);
 }
 
 void MagicSight_Draw3D(Scene& world) {

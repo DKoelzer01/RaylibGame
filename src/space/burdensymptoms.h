@@ -36,3 +36,4 @@ class Scene;
 void BurdenSymptoms_Update(Scene& world, float dt);   // local player: advances the wisp (called from the magic update)
 void BurdenSymptoms_DrawHUD();                        // the edge shimmer
 void BurdenSymptoms_Draw3D(Scene& world);             // the wisp
+void BurdenSymptoms_Shoo();                           // (#1253) the local player cast: the wisp drifts off

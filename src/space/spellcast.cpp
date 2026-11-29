@@ -42,6 +42,58 @@ CastResult Cast_Attempt(MagicPlayerState& s, const Spell& sp, int kindUsed, floa
     return r;
 }
 
+bool Spell_Parse(const std::string& text, Spell& out) {
+    Spell sp;
+    auto split = [](const std::string& s, char sep) {
+        std::vector<std::string> v;
+        size_t a = 0;
+        for (;;) {
+            const size_t b = s.find(sep, a);
+            v.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
+            if (b == std::string::npos) break;
+            a = b + 1;
+        }
+        return v;
+    };
+    const std::vector<std::string> sections = split(text, ':');
+    if (sections.empty() || sections.size() > 3) return false;
+    sp.shape = Spells_FindShape(sections[0]);
+    if (sp.shape < 0) return false;
+    if (sections.size() > 1)
+        for (const std::string& e : split(sections[1], '+')) {
+            if (e.empty()) continue;
+            const int i = Spells_FindEffect(e);
+            if (i < 0) return false;
+            sp.effects.push_back(i);
+        }
+    if (sections.size() > 2)
+        for (const std::string& m : split(sections[2], '+')) {
+            if (m.empty()) continue;
+            const int i = Spells_FindModifier(m);
+            if (i < 0) return false;
+            sp.modifiers.push_back(i);
+        }
+    out = sp;
+    return true;
+}
+
+float Cast_ReachMetres(const Spell& sp) {
+    const auto& shapes = Spells_Shapes();
+    if (sp.shape < 0 || sp.shape >= (int)shapes.size()) return 0.0f;
+    const std::string& id = shapes[sp.shape].id;
+    float reach = id == "touch" ? 3.0f : id == "projectile" ? 20.0f : 0.0f;
+    const int range = Spells_FindModifier("range");
+    for (int m : sp.modifiers) if (m == range) reach *= 1.5f;
+    return reach;
+}
+
+float Cast_PowerFactor(const Spell& sp) {
+    const int power = Spells_FindModifier("power");
+    float f = 1.0f;
+    for (int m : sp.modifiers) if (m == power) f *= kCastPowerFactor;
+    return f;
+}
+
 float Cast_WindupSeconds(const Spell& sp) {
     return kCastWindupBase + kCastWindupPerPart * (float)std::max(0, Spell_Parts(sp) - 1);
 }
@@ -159,6 +211,33 @@ TEST(SpellCast, VoidEffectsLeaveBurdenCastOrFizzled) {
     w.wardingCharm = true;
     Cast_Attempt(w, Make("touch", { "dig" }), Mana_Find("void"), 0.9f);
     EXPECT_FLOAT_EQ(w.burden, kCastDirectBurden * 0.75f) << "the charm cuts it by a quarter";
+}
+
+TEST(SpellCast, ParseReadsShapeEffectsAndModifiers) {
+    LoadShipped();
+    Spell sp;
+    ASSERT_TRUE(Spell_Parse("touch:burn+light:power", sp));
+    EXPECT_EQ(Spell_Parts(sp), 4);
+    EXPECT_TRUE(Spell_Parse("self:heal", sp));
+    EXPECT_TRUE(sp.modifiers.empty());
+    const Spell keep = sp;
+    EXPECT_FALSE(Spell_Parse("touch:fireball", sp));
+    EXPECT_FALSE(Spell_Parse("wand:burn", sp));
+    EXPECT_FALSE(Spell_Parse("", sp));
+    EXPECT_EQ(sp.effects, keep.effects) << "a failed parse leaves the output alone";
+}
+
+TEST(SpellCast, ReachAndPowerFollowTheShapeAndModifiers) {
+    LoadShipped();
+    Spell sp;
+    ASSERT_TRUE(Spell_Parse("touch:burn", sp));
+    EXPECT_FLOAT_EQ(Cast_ReachMetres(sp), 3.0f);
+    EXPECT_FLOAT_EQ(Cast_PowerFactor(sp), 1.0f);
+    ASSERT_TRUE(Spell_Parse("touch:burn:power+range", sp));
+    EXPECT_FLOAT_EQ(Cast_ReachMetres(sp), 4.5f);
+    EXPECT_FLOAT_EQ(Cast_PowerFactor(sp), kCastPowerFactor);
+    ASSERT_TRUE(Spell_Parse("self:heal", sp));
+    EXPECT_FLOAT_EQ(Cast_ReachMetres(sp), 0.0f);
 }
 
 TEST(SpellCast, WindupGrowsWithPartsAndAStaggerInterruptsIt) {

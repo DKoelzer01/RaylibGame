@@ -32,6 +32,16 @@ float Cast_PoolCost(const Spell& sp, int kindUsed, float burden);
 // Attempts a cast. `roll` in [0, 1) decides a misfire (the caller draws it: the server's seeded stream).
 CastResult Cast_Attempt(MagicPlayerState& s, const Spell& sp, int kindUsed, float roll);
 
+// A spell from text, "shape:effect+effect:modifier+modifier" (the modifier part may be left out), e.g. "touch:burn+light:power".
+// False on an unknown id or no shape. Until foci (slice c) hold spells, the bound spell comes from RAYLIBGAME_MAGIC_SPELL.
+bool Spell_Parse(const std::string& text, Spell& out);
+
+// What a spell does, from the data (GUESS numbers): how far it reaches (m) and what it multiplies.
+constexpr float kCastHealAmount = 25.0f;     // health a Heal effect gives
+constexpr float kCastPowerFactor = 1.5f;     // a Power modifier's damage and heal factor
+float Cast_ReachMetres(const Spell& sp);     // touch 3, projectile 20 (until it flies, U8), self 0; x1.5 with a Range modifier
+float Cast_PowerFactor(const Spell& sp);     // kCastPowerFactor per Power modifier, else 1
+
 // The wind-up: a cast takes a moment (like a melee attack) and a stagger interrupts it, spending nothing.
 struct CastWindup {
     bool active = false;

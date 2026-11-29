@@ -90,6 +90,8 @@ void BurdenSymptoms_Update(Scene& world, float dt) {
     Wisp_Update(gWisp, LocalSession().magic.burden, dt, LocalQuiet());
 }
 
+void BurdenSymptoms_Shoo() { Wisp_Shoo(gWisp); }
+
 void BurdenSymptoms_DrawHUD() {
     if (!Magic_Enabled()) return;
     const float k = Burden_ShimmerStrength(LocalSession().magic.burden);
