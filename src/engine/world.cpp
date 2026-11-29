@@ -2098,6 +2098,19 @@ static bool CopyWholeFile(const std::string& src, const std::string& dst) {
     if (ec) { std::filesystem::remove(tmp, ec); return false; }
     return true;
 }
+// (#2371) The shared bake around a save's own one: before, a save with none gets the shared copy (true: copied); after,
+// a run that baked (or a shared copy that is missing) puts the save's bake there. shared "" = off.
+bool SharedBake_Before(const std::string& cache, const std::string& shared) {
+    std::error_code ec;
+    return !shared.empty() && !std::filesystem::exists(cache, ec) && std::filesystem::exists(shared, ec) && CopyWholeFile(shared, cache);
+}
+void SharedBake_After(const std::string& cache, const std::string& shared, bool baked) {
+    std::error_code ec;
+    if (shared.empty() || !std::filesystem::exists(cache, ec) || (!baked && std::filesystem::exists(shared, ec))) return;
+    const std::filesystem::path dir = std::filesystem::path(shared).parent_path();
+    if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+    CopyWholeFile(cache, shared);
+}
 
 void generateWorld(Scene& world) {
     PROFILE_FUNCTION();
@@ -2137,11 +2150,7 @@ void generateWorld(Scene& world) {
                 // set their own cache path and skip this.
                 const std::string shared = ErosionCacheOverridden() ? std::string() :
                     JoinedErosionCachePath("saves/bakes", seed, WorldGenParams_ToText(field->gen), { name + " " + std::to_string(radius) }, "");
-                std::error_code fec;
-                if (!shared.empty() && !std::filesystem::exists(cache, fec) && std::filesystem::exists(shared, fec)) {
-                    CopyWholeFile(shared, cache);
-                    LOG_INFO("World", "the bake cache of this world from %s (#2371)\n", shared.c_str());
-                }
+                if (SharedBake_Before(cache, shared)) LOG_INFO("World", "the bake cache of this world from %s (#2371)\n", shared.c_str());
                 const int bakesBefore = ErosionBakeCount();
                 std::atomic<bool> baked{ false };
                 std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
@@ -2151,10 +2160,7 @@ void generateWorld(Scene& world) {
                     else std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 bake.join();
-                if (!shared.empty() && std::filesystem::exists(cache, fec) && (ErosionBakeCount() > bakesBefore || !std::filesystem::exists(shared, fec))) {
-                    std::filesystem::create_directories("saves/bakes", fec);
-                    CopyWholeFile(cache, shared);
-                }
+                SharedBake_After(cache, shared, ErosionBakeCount() > bakesBefore);
             }
             p->gravityRadius = radius;
             p->rootLevel = 0;
@@ -3212,6 +3218,39 @@ TEST(RegionSaves, AClearedRegionStaysClearedAfterSaveAndLoad) {
     SaveRegionsFor(cleared, dirty, allDirty, savedTo, 0, d);
     loaded = LoadRegionsFor(0, d, 1);
     EXPECT_TRUE(!loaded || loaded->chunks.empty()) << "the cleared edits came back from the old region file";
+    fs::remove_all(dir, ec);
+}
+
+// (#2371) A new save of a world another save already baked: the first save's bake reaches the shared copy, the second
+// (no cache of its own) gets it before its start, a later re-bake replaces it, and a load never writes it.
+TEST(SharedBake, ANewSaveOfTheSameWorldGetsItsBake) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string dir = ::testing::TempDir() + "shared-bake-2371";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    auto write = [](const std::string& path, const char* text) { FILE* f = fopen(path.c_str(), "wb"); ASSERT_TRUE(f); fputs(text, f); fclose(f); };
+    auto read = [](const std::string& path) { std::string s; if (FILE* f = fopen(path.c_str(), "rb")) { char buf[64]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n); fclose(f); } return s; };
+    const std::string shared = JoinedErosionCachePath(dir + "/bakes", 7, "", { "Terra 60000" }, "");
+    const std::string first = dir + "/world_34.sav.erosion", second = dir + "/world.sav.erosion";
+    EXPECT_FALSE(SharedBake_Before(first, shared)) << "nothing shared yet";
+    write(first, "the bake");                  // the first save bakes
+    SharedBake_After(first, shared, true);
+    EXPECT_EQ(read(shared), "the bake");
+    EXPECT_TRUE(SharedBake_Before(second, shared)) << "a new save of the same world";
+    EXPECT_EQ(read(second), "the bake") << "the second save starts from the first's bake (it baked again: #2371)";
+    write(second, "a newer bake");             // a later version bakes again: the shared copy follows
+    SharedBake_After(second, shared, true);
+    EXPECT_EQ(read(shared), "a newer bake");
+    write(first, "an old bake");
+    SharedBake_After(first, shared, false);    // a load (no bake) never overwrites the shared copy
+    EXPECT_EQ(read(shared), "a newer bake");
+    EXPECT_FALSE(SharedBake_Before(first, shared)) << "a save's own cache is never replaced";
+    EXPECT_EQ(read(first), "an old bake");
+    EXPECT_FALSE(SharedBake_Before(dir + "/other.sav.erosion", "")) << "off (MP, scenarios)";
+    int leftovers = 0;
+    for (const auto& e : fs::recursive_directory_iterator(dir, ec)) leftovers += e.path().string().find(".copy") != std::string::npos;
+    EXPECT_EQ(leftovers, 0) << "temp copies left behind";
     fs::remove_all(dir, ec);
 }
 
