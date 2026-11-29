@@ -57,7 +57,8 @@ bool textFocus = false; // (#1081) a text field has the keyboard
 
 bool Down(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonDown(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyDown(b); }
 bool Pressed(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonPressed(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyPressed(b); }
-bool Released(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonReleased(b - kMouse) : IsKeyReleased(b); }
+// A release that happens while typing must not toggle game actions (#1857 M6): the same gate as Down and Pressed.
+bool Released(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonReleased(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyReleased(b); }
 }
 
 const PlayerInput& PlayerInput::None() { static const PlayerInput none; return none; }
@@ -164,6 +165,16 @@ TEST(PlayerInputTextFocus, TypingKeepsKeyboardBindingsFromTheGame) { // (#1081: 
     EXPECT_TRUE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "M while typing is a letter, not the map";
     EXPECT_TRUE(PlayerInput_KeyBlocked(KEY_ONE)) << "and digits aren't hotbar slots";
     EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Primary))) << "mouse buttons stay live";
+    PlayerInput_SetTextFocus(false);
+    EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "no text field: the keys are the game's";
+}
+
+TEST(PlayerInputTextFocus, ReleasesAreGatedLikePressesAndHolds) {
+    PlayerInput_SetTextFocus(true);
+    EXPECT_TRUE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "M while typing is a letter, not the map";
+    EXPECT_TRUE(PlayerInput_KeyBlocked(KEY_ONE)) << "and digits aren't hotbar slots";
+    EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Primary))) << "mouse buttons stay live";
+    EXPECT_FALSE(Released(PlayerInput_Binding(Act::Map))) << "released while typing should be gated";
     PlayerInput_SetTextFocus(false);
     EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "no text field: the keys are the game's";
 }
