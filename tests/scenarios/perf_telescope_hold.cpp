@@ -1,9 +1,9 @@
 // perf/telescope-hold (#2368, playtest 2026-11-29: "Telescope drops fps down to 10-20. LOD nodes increases forever at
 // ~200-500 per second."): the player stands at the start on foot and looks at the highest ground 2-8 km away through the
-// telescope at 64x for 10 s, holding still (the planet turns under them, the view carried with the body as in play), then
+// telescope at 64x for 15 s, holding still (the planet turns under them, the view carried with the body as in play), then
 // lowers it for 5 s. The telescope runs the game's own way (Telescope_Update every frame, on foot). Reported: the LOD node
 // count each second, the builds asked for, the cache, and the frame times. Checked: the node count levels off while the
-// view holds still (its growth over the last 5 s zoomed).
+// view holds still (its growth over the last 5 s zoomed, once the zoomed view is built: ~8 s on the sandbox).
 #include "scenario.h"
 #include "inventory.h"
 #include "player.h"
@@ -16,7 +16,7 @@
 #include <vector>
 
 namespace {
-constexpr double kZoomSeconds = 10.0, kAfterSeconds = 5.0;
+constexpr double kZoomSeconds = 15.0, kAfterSeconds = 5.0;
 constexpr float kZoom = 64.0f;
 struct State {
     bool placed = false, settled = false, opened = false;
@@ -80,7 +80,7 @@ SCENARIO("perf/telescope-hold") {
         if (!player.grounded) { S.t0 = c.T; return false; }
         return c.T - S.t0 > 2.0 && WorldIdle();
     });
-    s.step("64x zoom held still for 10 s", 60.0, [](ScenarioCtx& c) {
+    s.step("64x zoom held still for 15 s", 60.0, [](ScenarioCtx& c) {
         Aim(c);
         if (!S.opened) {
             Telescope_SetActive(c.world, true);
@@ -101,17 +101,17 @@ SCENARIO("perf/telescope-hold") {
         if (t < kZoomSeconds) return false;
         if (!telescope.active) { c.fail("the telescope closed by itself"); return true; }
         S.atClose = GetWorldStats();
-        const int n5 = S.nodes.size() > 5 ? S.nodes[5] : S.nodes.front(), n10 = S.atClose.nodes;
-        const double growth = (n10 - n5) / (t - 5.0);
+        const int n10 = S.nodes.size() > 10 ? S.nodes[10] : S.nodes.front(), n15 = S.atClose.nodes;
+        const double growth = (n15 - n10) / (t - 10.0);
         c.metric("LOD nodes when raised", S.atOpen.nodes, "nodes");
-        c.metric("LOD nodes after 5 s zoomed", n5, "nodes");
         c.metric("LOD nodes after 10 s zoomed", n10, "nodes");
-        c.metric("builds asked for in 10 s zoomed", (double)(S.atClose.requests - S.atOpen.requests), "builds");
+        c.metric("LOD nodes after 15 s zoomed", n15, "nodes");
+        c.metric("builds asked for in 15 s zoomed", (double)(S.atClose.requests - S.atOpen.requests), "builds");
         c.metric("frame time zoomed p50 (ms)", Pct(S.frameMs, 0.5), "ms");
         c.metric("frame time zoomed p95 (ms)", Pct(S.frameMs, 0.95), "ms");
         c.metric("frame time zoomed worst (ms)", Pct(S.frameMs, 1.0), "ms");
-        // Held still, the zoomed selection converges: after the first 5 s nothing new should be wanted (the playtest saw
-        // 200-500 nodes a second, forever).
+        // Held still, the zoomed selection converges: after the first 10 s nothing new should be wanted (the playtest saw
+        // 200-500 nodes a second, forever; before the #1602 cap reached staging this scenario saw ~2 750 a second).
         c.lt("LOD node growth over the last 5 s zoomed, held still (nodes/s; 200-500 in the #2368 playtest)", growth, 20.0);
         S.frameMs.clear();
         Telescope_SetActive(c.world, false);
