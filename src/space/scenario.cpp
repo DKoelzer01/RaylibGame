@@ -18,6 +18,8 @@
 #include "gputimer.h"
 #include "envflag.h"
 #include "headless.h"
+#include "glcaps.h"
+#include "startphases.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -166,6 +168,8 @@ struct Run {
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
+    std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
+    int width = 0, height = 0;
 } R;
 
 double Wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -191,6 +195,22 @@ std::string ResultsJson() {
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
+    // (#2433, perf review #2412 A2) Where the world start went, and (A7) what this run's timing was measured on.
+    j += "  \"load\": {\"phases\": " + StartPhases::Json() + ", \"held_seconds\": " + Num(R.runHeld) + ", \"world_ready_seconds\": " +
+         Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + "},\n";
+    {
+        const char* host = getenv("COMPUTERNAME"); if (!host) host = getenv("HOSTNAME");
+#ifdef RAYLIBGAME_O1_BUILD
+        const bool o1 = true;
+#else
+        const bool o1 = false;
+#endif
+        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/slot.sh's quiet holder; unset = not known to be quiet
+        j += "  \"stamp\": {\"opt\": \"" + std::string(o1 ? "-O1" : "-O3") + "\", \"timing_valid\": " + (o1 ? "false" : "true") +
+             ", \"host\": \"" + JsonEsc(host ? host : "") + "\", \"gpu\": \"" + JsonEsc(R.gpu) + "\", \"resolution\": \"" +
+             std::to_string(R.width) + "x" + std::to_string(R.height) + "\", \"quiet_slot\": " + (quiet && quiet[0] == '1' ? "true" : "false") +
+             ", \"cores\": " + std::to_string(std::thread::hardware_concurrency()) + ", \"commit\": \"" + JsonEsc(kGameVersion) + "\"},\n";
+    }
     j += "  \"steps\": [";
     for (size_t i = 0; i < R.stepTimes.size(); ++i)
         j += std::string(i ? ",\n    " : "\n    ") + "{\"name\": \"" + JsonEsc(R.stepTimes[i].name) + "\", \"sim_seconds\": " + Num(R.stepTimes[i].sim) +
@@ -525,6 +545,12 @@ bool Scenario_Frame(Scene& world) {
     if (R.simStart < 0.0) {
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
+        R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
+        StartPhases::Add("first-frame", (now - R.startedAt) * 1000.0, "world ready"); // the whole start, process to first playable frame
+        printf("[Load] phases: %s\n", StartPhases::Line().c_str());
+#ifdef RAYLIBGAME_O1_BUILD
+        printf("[Load] (timings not valid: -O1 build)\n");
+#endif
         ClipTelemetry_Reset(); // (#1442) the scenario's own frames, not the loading screen's
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)

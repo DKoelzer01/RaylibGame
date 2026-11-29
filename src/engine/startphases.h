@@ -1,0 +1,51 @@
+// World-start phases (#2433, perf review #2412 A2): each part of starting a world records its wall time here, so one
+// "[Load] phases:" log line and results.json's "load" object say where a slow start went (bake hit or miss and why,
+// river network, shader compile, arena reserve, spawn preload...). Any thread may record; the list is small and mutexed.
+#ifndef STARTPHASES_H
+#define STARTPHASES_H
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <vector>
+
+struct StartPhase { std::string name, detail; double ms = 0.0; };
+
+namespace StartPhases {
+struct Store { std::mutex mx; std::vector<StartPhase> list; };
+inline Store& S() { static Store s; return s; }
+// A phase that took `ms`; `detail` is a short free text ("cache hit", "miss: no file").
+inline void Add(const std::string& name, double ms, const std::string& detail = "") {
+    std::lock_guard<std::mutex> l(S().mx);
+    S().list.push_back({ name, detail, ms });
+}
+inline std::vector<StartPhase> Snapshot() { std::lock_guard<std::mutex> l(S().mx); return S().list; }
+inline void Clear() { std::lock_guard<std::mutex> l(S().mx); S().list.clear(); }
+inline std::string JsonEscape(const std::string& s) {
+    std::string o;
+    for (char c : s) { if (c == '"' || c == '\\') { o += '\\'; o += c; } else if ((unsigned char)c >= 0x20) o += c; }
+    return o;
+}
+// "bake 0.4 s (hit), river 1.2 s": the log line's body.
+inline std::string Line() {
+    std::string o;
+    char b[48];
+    for (const StartPhase& p : Snapshot()) {
+        snprintf(b, sizeof b, " %.2f s", p.ms / 1000.0);
+        o += (o.empty() ? "" : ", ") + p.name + b + (p.detail.empty() ? "" : " (" + p.detail + ")");
+    }
+    return o;
+}
+// results.json's "load" phases array: [{"name": ..., "ms": ..., "detail": ...}, ...].
+inline std::string Json() {
+    std::string o = "[";
+    char b[48];
+    bool first = true;
+    for (const StartPhase& p : Snapshot()) {
+        snprintf(b, sizeof b, "%.1f", p.ms);
+        o += std::string(first ? "" : ", ") + "{\"name\": \"" + JsonEscape(p.name) + "\", \"ms\": " + b + ", \"detail\": \"" + JsonEscape(p.detail) + "\"}";
+        first = false;
+    }
+    return o + "]";
+}
+} // namespace StartPhases
+#endif
