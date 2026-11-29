@@ -12,7 +12,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Bye: return "bye"; case NetMsg::Ping: return "ping"; case NetMsg::Pong: return "pong";
         case NetMsg::Input: return "input"; case NetMsg::PlayerState: return "player state"; case NetMsg::TerrainEdit: return "terrain edit"; case NetMsg::Shower: return "shower"; case NetMsg::Roster: return "roster"; case NetMsg::Loadout: return "loadout";
         case NetMsg::PartRequest: return "part request"; case NetMsg::PartRefused: return "part refused"; case NetMsg::PlotEdit: return "plot edit";
-        case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::TeamStore: return "team store";
+        case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::TeamStore: return "team store"; case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue";
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         default: return "?";
     }
@@ -555,6 +555,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Graves: { MsgGraves m; return NetRead(r, m); }
         case NetMsg::QuestBook: { MsgQuestBook m; return NetRead(r, m); }
         case NetMsg::TeamStore: { MsgTeamStore m; return NetRead(r, m); }
+        case NetMsg::MapPin: { MsgMapPin m; return NetRead(r, m); }
+        case NetMsg::ResearchQueue: { MsgResearchQueue m; return NetRead(r, m); }
         case NetMsg::CraftRequest: { MsgCraftRequest m; return NetRead(r, m); }
         case NetMsg::MachineAction: { MsgMachineAction m; return NetRead(r, m); }
         case NetMsg::MachineView: { MsgMachineView m; return NetRead(r, m); }
@@ -749,6 +751,12 @@ bool NetProto_Test() {
         { // #1886
             MsgTeamStore a{ 7, "section research\ndone smelting\nsection_end\n" }, b; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.team == 7 && b.text == a.text, "team store"); samples.push_back(s);
+            MsgMapPin pa, pb; std::vector<uint8_t> s2;
+            pa.add = false; pa.body = "terra"; pa.name = "Copper hill"; pa.dir[0] = 0.6f; pa.dir[1] = 0.0f; pa.dir[2] = -0.8f;
+            check(RoundTrip(pa, pb, &s2) && !pb.add && pb.body == "terra" && pb.name == pa.name && pb.dir[0] == 0.6f && pb.dir[2] == -0.8f, "map pin");
+            samples.push_back(s2);
+            MsgResearchQueue ra{ 3, "steam_power" }, rb; std::vector<uint8_t> s3;
+            check(RoundTrip(ra, rb, &s3) && rb.op == 3 && rb.node == "steam_power", "research queue"); samples.push_back(s3);
         }
         { // #604
             MsgTeamState a, b; std::vector<uint8_t> s;
@@ -953,6 +961,17 @@ bool NetRead(NetReader& r, MsgQuestBook& m) { m.team = r.u32(); m.text = r.str(6
 // (#1886) A longer text is the sender's bug (the host drops the map section first): written cut, and then read as broken.
 void NetWrite(NetWriter& w, const MsgTeamStore& m) { Id(w, NetMsg::TeamStore); w.u32(m.team); w.str(m.text.substr(0, MsgTeamStore::kMaxText)); }
 bool NetRead(NetReader& r, MsgTeamStore& m) { m.team = r.u32(); m.text = r.str(MsgTeamStore::kMaxText); return Done(r); }
+void NetWrite(NetWriter& w, const MsgMapPin& m) {
+    Id(w, NetMsg::MapPin); w.boolean(m.add); w.str(m.body.substr(0, 64)); w.str(m.name.substr(0, MsgMapPin::kMaxName));
+    w.f32(m.dir[0]); w.f32(m.dir[1]); w.f32(m.dir[2]);
+}
+bool NetRead(NetReader& r, MsgMapPin& m) {
+    m.add = r.boolean(); m.body = r.str(64); m.name = r.str(MsgMapPin::kMaxName);
+    m.dir[0] = r.f32(); m.dir[1] = r.f32(); m.dir[2] = r.f32();
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgResearchQueue& m) { Id(w, NetMsg::ResearchQueue); w.u8(m.op); w.str(m.node.substr(0, 64)); }
+bool NetRead(NetReader& r, MsgResearchQueue& m) { m.op = r.u8(); m.node = r.str(64); return Done(r); }
 void NetWrite(NetWriter& w, const MsgCraftRequest& m) { Id(w, NetMsg::CraftRequest); w.u32(m.recipe); w.str(m.output.substr(0, 64)); w.u8(m.count); w.boolean(m.useChests); w.boolean(m.recursive); }
 bool NetRead(NetReader& r, MsgCraftRequest& m) { m.recipe = r.u32(); m.output = r.str(64); m.count = r.u8(); m.useChests = r.boolean(); m.recursive = r.boolean(); return Done(r) && !m.output.empty() && m.count >= 1 && m.count <= 64; }
 // (#865, #866) drops and creative items
@@ -967,7 +986,7 @@ void NetWrite(NetWriter& w, const MsgMachineAction& m) {
 }
 bool NetRead(NetReader& r, MsgMachineAction& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8();
-    if (part < 0 || part > 1000000 || m.action < 1 || m.action > 10 || m.which > 2) r.ok = false; // (8, 9: #862; 10: a campfire, #1103 - widen with each new action, #1365)
+    if (part < 0 || part > 1000000 || m.action < 1 || m.action > kNetMachineActionMax || m.which > 2) r.ok = false; // (#1365, #2150: machineact.h asserts the actions fit)
     m.part = (int32_t)part;
     return Done(r);
 }
@@ -1227,7 +1246,9 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgMachineAction fireBack;
     EXPECT_TRUE(RoundTrip(fire, fireBack)) << "a campfire's light / put out (action 10, #1103) reaches the server";
     EXPECT_EQ(fireBack.action, 10);
-    MsgMachineAction past = fire; past.action = 11;
+    MsgMachineAction last = fire; last.action = kNetMachineActionMax;
+    EXPECT_TRUE(RoundTrip(last, fireBack)) << "the largest machine action (#2150: a cache's open, 13) reaches the server";
+    MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;

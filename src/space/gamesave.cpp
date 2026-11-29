@@ -53,6 +53,7 @@ static int savedCols = 9;          // the loading save's inventory width (inv_co
 static bool playerLoaded = false;  // the load found the player's record
 static double recordFirstSeen = 0.0, recordPlayTime = 0.0, recordLoadedAt = 0.0;
 static std::function<void()> newPlayerHook;
+static std::function<void()> serverSpawnHook; // (#2157)
 static bool bodyFramed = false;  // the record being read gave a player_body line (its up and velocity are rebuilt)
 // Body-frame positions read during a world load (#901): the records are read in the save's extras, before the load puts the
 // bodies back in their saved rotation, so the conversion to world space waits for loadDoneHook. Outside a load (a record
@@ -88,10 +89,13 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
             t.p.forward.x, t.p.forward.y, t.p.forward.z, t.p.flyMode ? 1 : 0, t.p.jetpackFuel);
     // (#346) also in the body's own frame: a server's world time runs on while the player is away (the planet turns), so
     // the absolute position would be wrong when they come back.
-    if (const Planetoid* b = t.p.nearest; b && NetId_Kind(b->netId) == NetKind::Body) {
-        const DVec3 l = b->toLocalD(t.p.position);
+    // (#2256) A server's player is moved only by its client's inputs: one whose client never finished loading has no nearest
+    // body and a world position the planet has long turned away from. Its spot comes from the anchor, as its states do.
+    DVec3 l{};
+    const Planetoid* b = t.local ? t.p.nearest : t.p.bodyLocal(l);
+    if (t.local && b) l = b->toLocalD(t.p.position);
+    if (b && NetId_Kind(b->netId) == NetKind::Body)
         fprintf(f, "player_body %llu %.6f %.6f %.6f\n", (unsigned long long)b->netId, l.x, l.y, l.z);
-    }
     fprintf(f, "player_up %f %f %f\n", t.p.up.x, t.p.up.y, t.p.up.z);
     fprintf(f, "player_vel %f %f %f\n", t.p.velocity.x, t.p.velocity.y, t.p.velocity.z);
     // (Plan 11 F7a, #2074) With RAYLIBGAME_FRAMES=1, the state physics runs on: its frame (F Fixed, C Centred), position and
@@ -377,6 +381,7 @@ std::vector<PlayerRecordMeta> PlayerRecord_List() {
 bool GameSave_PlayerLoaded() { return playerLoaded; }
 double GameSave_PlayTime() { return recordPlayTime + std::max(0.0, GetTime() - recordLoadedAt); }
 void GameSave_SetNewPlayerHook(std::function<void()> hook) { newPlayerHook = std::move(hook); }
+void GameSave_SetServerSpawnHook(std::function<void()> hook) { serverSpawnHook = std::move(hook); }
 
 void GameSave_Register() {
     saveExtrasHook = [](FILE* f) {
@@ -421,6 +426,7 @@ void GameSave_Register() {
                 if (pf.p == &player) { loadedFrameSet = true; loadedFrameBody = pf.body; loadedFrameLocal = pf.local; } // the hold's spot
             }
         pendingFrames.clear();
+        if (!LocalPlayer() && serverSpawnHook) serverSpawnHook(); // (#2157) no record placed it: else it stays at body-local zero
         Farm_LoadDone(); // (#1085) an old save's farmland parts become tilled ground, with their crops
         inWorldLoad = false;
     };

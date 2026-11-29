@@ -43,7 +43,7 @@ test; add a line when something goes wrong).
   holds it as `playtest`).
 - Prefer the self-hosted runner for headless checks (below); this PC is for what needs a real display or the user's machine.
 - **Build sandbox on deweyserver** (no slot needed, nothing runs on this PC): `tools/sandbox.sh '<command>'` pushes your
-  branch, builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
+  last commit to a scratch ref (not your branch: push that yourself; #2127), builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
   `'$TESTS --gtest_brief=1'`, `'$GAME --seed 42 --bench 1 --test-terrain-gpu'`, `'$GAME --seed 42 --bench 1 --cave-stats 400'`
   (cave tools need `--bench 1` to create the world). Use it while the user playtests and for compile/unit/headless loops.
 
@@ -71,6 +71,10 @@ test; add a line when something goes wrong).
   (errors, FAIL lines, a PASS count and the log path; full log in `build/logs/`; it keeps the exit code). Before asking
   for review or labelling a PR `ready`, run `tools/ci/prereview.sh` (scope, size, line endings, debug leftovers,
   protocol/save touches, static checks).
+- **Summaries before raw output (#2213, user 2026-11-28):** don't read raw CI logs, runner logs or long build/test
+  output into your context. CI: `gh_ci_summary`, `ci_summary`, `runner_digest`. Logs on deweyserver: the MCP's
+  `summarize_log(path=...)`. Logs on this PC: `tools/summarize_log.sh <file> [focus]`. They return <=15 lines with
+  the exact errors and file:line; open the log only for the detail you still need.
 - **Look code up, don't dump it:** the deweyserver MCP `code_find` (definitions), `code_refs` (uses), `code_outline` (a
   file's symbols with lines) and `code_grep` answer for staging/ladder/develop in a few lines (#1875); then Read only
   the lines you need (offset/limit). Your own branch's changes: grep your work tree.

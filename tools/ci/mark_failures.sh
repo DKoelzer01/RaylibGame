@@ -32,4 +32,6 @@ fi
   [ $new -gt 0 ] && echo "" && echo "NEW failures need a diagnosis, or an issue and a line in \`tools/ci/known_failures.txt\`."
 } >> "$out"
 echo "mark_failures: $new NEW, $old known"
+# (#2219) for the `passed` job: a run whose only failures are known still covers its commit
+[ -n "${GITHUB_OUTPUT:-}" ] && { echo "new=$new"; echo "known=$old"; } >> "$GITHUB_OUTPUT"
 exit 0

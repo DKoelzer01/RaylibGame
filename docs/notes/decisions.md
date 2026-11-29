@@ -259,6 +259,14 @@ Rulings 2026-11-24 to 2026-11-26 (user)
   develop -> main, each promotion only when the user says so.
 - CI (user, 2026-11-26, #1871): run fewer tests per change; the full suite before staging -> develop and always before
   develop -> main.
+- Test process review (user, 2026-11-28, #2107; findings https://claude.ai/artifact/D3nWzeGHwm4UHQTpEr2AND):
+  - A newer CI run cancels any run it supersedes (same workflow and branch/PR, queued or running), and scheduled runs
+    that duplicate another run on the same commit go too; self-hosted and hosted (#2117). The merge bot still needs a
+    passing run on the head SHA.
+  - "CI ok" gates on the null-GL scenario shards once #2110 and #2116 are in (#2123).
+  - Slow scenarios and the -cpu/-pose/-off twins run nightly only, plus when a PR's paths map to them (#2121).
+  - deweyserver: fixed cores per CI runner, everything else (sandbox, local model) niced (#2124).
+  - Each known-failure line has an owner and a 7-day expiry and drops off after 5 straight passes (#2122).
 - Sessions (user, 2026-11-26): the coordinator may stop and restart topic sessions itself near 250K tokens
   (`tools/coord/cycle_session.sh`, #1897; before it, the user cleared them by hand). A Tools and CI session owns CI and tooling
   (#1871, #1874). Local model plan: the coordinator drives the subject sessions; they design and decide, and implement
@@ -303,7 +311,8 @@ Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling n
   - Ruin caches (#2072 comment 7232931559): a cache opens with power, a specific part or a tool (later also a key from an
     enemy or the ruin); each cache names its opener kinds. The 3 s hold is confirmed. Power comes from a real grid,
     not the suit battery: a small cache opens from a deployed battery bank, better and deeper ones need enough power
-    for a line run down into the caves (amounts: GUESS, from UI/UX and Progression). Density is confirmed: one small
+    for a line run down into the caves (amounts: Progression's table in cache_openers.txt, 2000/20000/100000 EU at
+    8/32/128 EU/t, confirmed 2026-11-28). Density is confirmed: one small
     cache in most ruin sets, a vault in larger ones, deep vaults only underground.
   - The flare recipe and light (#2062) and the tunnel lurker's dry-cave regions (#1740) are confirmed.
 - Fluids:

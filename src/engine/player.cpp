@@ -26,22 +26,27 @@ void Player::spawnOn(Scene& world, Planetoid& body, Vector3 dir) {
     const Vector3 above = body.flat ? Vector3Add(c, { 0, body.maxHeight + 20.0f, 0 }) : Vector3Add(c, Vector3Scale(dir, outer + 60.0f));
     TerrainHit hit;
     Vector3 feet = Vector3Add(c, Vector3Scale(dir, R + 5.0f));
-    if (RaycastTerrain(world, Ray{ above, Vector3Negate(dir) }, body.flat ? body.maxHeight - body.minHeight + 40.0f : outer + 80.0f, hit)) feet = Vector3Add(hit.point, Vector3Scale(hit.normal, 0.2f));
-    else if (!body.flat) {
-        // (#2000) No mesh there yet (a body far from where the player was: nothing built near): the raycast missed and
-        // R + 5 m could be far above the ground (a deadly fall) or under it. Find the surface on the field itself: march
-        // down from maxRadius in 2 m steps, then halve to ~1 cm. Unedited ground; edits only exist where chunks were built.
+    bool found = false;
+    if (!body.flat) {
+        // (#2000) The surface from the field itself, edits included: march down from maxRadius in 2 m steps, then halve to
+        // ~1 cm. A mesh raycast only sees what is built so far: with no mesh there (a far body) R + 5 m could be a deadly
+        // fall or underground, and a coarse LOD mesh sits up to ~2 m under the real ground, so the player stood inside it
+        // when the fine chunks came and was thrown out ("fall" deaths on Luna, runner).
         const DensityField& f = *body.field;
+        const TerrainDeltas* ed = body.edits.get();
         const Vector3 local = body.dirToLocal(dir); // the field is in the body's own (turning) axes
         const float top = f.maxRadius(), bottom = std::max(0.0f, f.minRadius());
         for (float r = top; r > bottom; r -= 2.0f) {
-            if (f.baseDensity(Vector3Scale(local, r - 2.0f)) < ISO_LEVEL) continue;
+            if (f.density(Vector3Scale(local, r - 2.0f), ed) < ISO_LEVEL) continue;
             float lo = r - 2.0f, hi = r; // lo solid, hi air
-            for (int i = 0; i < 8; ++i) { const float m = 0.5f * (lo + hi); (f.baseDensity(Vector3Scale(local, m)) >= ISO_LEVEL ? lo : hi) = m; }
+            for (int i = 0; i < 8; ++i) { const float m = 0.5f * (lo + hi); (f.density(Vector3Scale(local, m), ed) >= ISO_LEVEL ? lo : hi) = m; }
             feet = Vector3Add(c, Vector3Scale(dir, hi * body.scale + 0.2f));
+            found = true;
             break;
         }
     }
+    if (!found && RaycastTerrain(world, Ray{ above, Vector3Negate(dir) }, body.flat ? body.maxHeight - body.minHeight + 40.0f : outer + 80.0f, hit))
+        feet = Vector3Add(hit.point, Vector3Scale(hit.normal, 0.2f));
     position = world.renderOrigin + feet;
     up = body.flat ? Vector3{ 0, 1, 0 } : Vector3Normalize(Vector3Subtract(feet, c));
     forward = Vector3Normalize(Vector3CrossProduct(up, { 1, 0, 0 }));
@@ -49,6 +54,10 @@ void Player::spawnOn(Scene& world, Planetoid& body, Vector3 dir) {
     velocity = body.surfaceVelocity(feet); // move with the ground (a spinning planet's surface is fast)
     grounded = false;
     groundBody = nullptr;
+    // (#2000) The body put on is the nearest now, before the next update finds it: the spawn's loading screen holds the
+    // player in player.nearest's frame, and the old one (Terra, for a move to Luna) held them still against Terra while Luna
+    // moved on at ~1 km/s: released, its ground hit them at hundreds of m/s, a fatal "fall".
+    nearest = &body;
     anchorTo(body);
     flyMode = false;
 }
@@ -60,6 +69,13 @@ void Player::spawnOn(Scene& world, Planetoid& body, Vector3 dir) {
 // flying past ring rocks the planet stays the reference instead of "up" snapping between rocks.
 static bool FeltIsRelative(Vector3 feet, const Planetoid* nearest) {
     return nearest && nearest->orbitParent && Vector3Length(BodyGravityAt(*nearest, feet)) >= 0.1f;
+}
+// (#2149) Another body's surface motion at `at`, in the terms of the player's velocity. That velocity is measured against
+// the nearest body's ground less `nearestFrameVel` (collideFrameVel: the nearest's surface motion when it is world-frame,
+// airborne off the frame path; 0 when it is ground-relative, grounded or on the frame path). Passing the other body's
+// world-frame motion against a ground-relative velocity read a ring rock's orbit (km/s) as an impact.
+static Vector3 ContactFrameVelocity(const Planetoid& other, const Planetoid& nearest, Vector3 at, Vector3 nearestFrameVel) {
+    return Vector3Subtract(other.surfaceVelocity(at), Vector3Subtract(nearest.surfaceVelocity(at), nearestFrameVel));
 }
 static Vector3 FeltGravity(Scene& world, Vector3 feet, Planetoid* nearest) {
     const Vector3 g = GravityAt(world, feet);
@@ -297,10 +313,14 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
         const float vUp = Vector3DotProduct((fxActive ? velocity : Vector3Subtract(velocity, nearest->surfaceVelocity(at))), up);
         if (vUp < -12.0f) hovering = true;
     }
-    // (#1105) A ladder's input for the physics steps: W climbs, S descends; Space pushes off (not also a ground jump)
-    climbInput = in.enabled && !flyMode ? (in.down(Act::Forward) ? 1.0f : in.down(Act::Back) ? -1.0f : 0.0f) : 0.0f;
-    climbJump = onLadder && jump;
-    if (climbJump) jump = false;
+    // (#1105) A ladder's input for the physics steps: W climbs, S descends. (#1731, playtest) Holding Space climbs too, as W;
+    // pushing off is Space pressed with S held (away from the ladder). On a ladder Space is never also a ground jump or the
+    // jetpack.
+    const bool climbSpace = onLadder && in.enabled && !flyMode && in.down(Act::Jump);
+    const bool climbBack = in.enabled && !flyMode && in.down(Act::Back);
+    climbInput = in.enabled && !flyMode ? (in.down(Act::Forward) || (climbSpace && !climbBack) ? 1.0f : climbBack ? -1.0f : 0.0f) : 0.0f;
+    climbJump = onLadder && jump && climbBack;
+    if (onLadder) { jump = false; if (climbSpace) jetUp = false; }
     // Jump buffer: a press is remembered briefly, so it is not lost on a frame where "grounded"
     // flickers off over bumpy ground (see coyote time in stepPhysics).
     if (jump) jumpBuffer = 0.15f;
@@ -591,7 +611,8 @@ void Player::stepPhysics(Scene& world, float dt, Vector3 wish, bool jetUp, bool 
         if (climbJump) {
             Vector3 back = Vector3Subtract(forward, Vector3Scale(up, Vector3DotProduct(forward, up)));
             back = Vector3LengthSqr(back) > 1e-6f ? Vector3Scale(Vector3Normalize(back), -kLadderPushOff) : Vector3{ 0, 0, 0 };
-            velocity = Vector3Add(velocity, Vector3Add(back, Vector3Scale(up, 2.0f)));
+            // (#1731) Not the climb: the push-off's S (held with Space) would also climb down and cancel its lift.
+            velocity = Vector3Add(Vector3Add(surface, side), Vector3Add(back, Vector3Scale(up, 2.0f)));
             climbJump = false; ladderCooldown = 0.4f; onLadder = false;
         }
     }
@@ -761,8 +782,9 @@ bool Player::collideBody(Planetoid& p, const float* offsets, int kSamples, Vecto
                     Vector3 moved, nl;
                     Plot::Contacts hits;
                     // The spheres above the feet meet a part's top edge as a wall (#1732); the feet sphere keeps its slope
-                    // over a lip, which steps up onto a slab.
-                    if (!pl->collideSphereD(centre, radius / p.scale, moved, nl, &hits, si > 0 ? walkableCos : 0.0f)) continue;
+                    // over a lip, which steps up onto a slab. (#1731) A ladder's frame is solid to the player (climbing, it was
+                    // the only thing between them and the far side when no block stood behind it); flying passes it.
+                    if (!pl->collideSphereD(centre, radius / p.scale, moved, nl, &hits, si > 0 ? walkableCos : 0.0f, !flyMode)) continue;
                     const float len = Vector3Length(moved) * p.scale;
                     if (len > 1e-6f) feet = Vector3Add(feet, Vector3Scale(p.dirToWorld(Vector3Normalize(moved)), len));
                     // Each surface touched on its own (#1732): the sum of a floor's and a wall's normals is a 45-degree
@@ -821,7 +843,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
         auto* other = dynamic_cast<Planetoid*>(obj.get());
         if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall)) continue; // not a flying rocket (as frames.cpp)
         if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
-        onGround = collideBody(*other, offsets, kSamples, feet, other->surfaceVelocity(mid), pushBudget, nullptr, world.renderOrigin) || onGround;
+        onGround = collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin) || onGround;
     }
     if (p.plots) {
         // Standing on a part: a probe just below the feet sphere.
@@ -1025,6 +1047,17 @@ void Player::CacheNetState(const Scene& world) {
     netCached = true;
 }
 
+const Planetoid* Player::bodyLocal(DVec3& local) const {
+    if (netCached && netCacheSpawns == spawns)
+        if (const Planetoid* b = Planetoid::findNet(netCache.body)) { local = netCache.local; return b; }
+    const Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+    if (!b) return nullptr;
+    if (grounded && groundBody == b) local = groundLocal; // (#856: see netState)
+    else if (!grounded && airBody == b) local = airLocal;
+    else local = b->toLocalD(position);
+    return b;
+}
+
 bool Player::netState(const Scene& world, NetState& s) const {
     if (!netCached || netCacheSpawns != spawns) { // never stepped since a spawn: as it stands now
         Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
@@ -1139,6 +1172,7 @@ void Player::placeAt(Scene& world, Planetoid& body, Vector3 renderFeet) {
     velocity = body.surfaceVelocity(renderFeet);
     grounded = false;
     groundBody = nullptr;
+    nearest = &body; // (#2000) the loading screen's hold uses it (spawnOn)
     flyMode = false;
     anchorTo(body);
 }
@@ -1229,6 +1263,21 @@ TEST_F(PlayerNetTest, PlacedPlayerStaysPutOnATurningPlanet) {
     Player::NetState s;
     ASSERT_TRUE(p.netState(world, s));
     EXPECT_LT((s.local - local).length(), 0.02) << "float render feet: within 2 cm at 60 km";
+}
+
+// #2149: a second body's motion at a contact, in the player's velocity terms. Two ring rocks on near orbits, 3 km/s each:
+// ground-relative (grounded, or the frame path) the contact sees only their difference, never the orbit itself.
+TEST(PlayerContact, OtherBodyMotionIsInThePlayersTerms) {
+    Planetoid a("rockA", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    Planetoid b("rockB", DVec3{ 45.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 8u, 20.0f);
+    a.linearVelocity = { 0, 0, 3000.0f };
+    b.linearVelocity = { 0, 0.5f, 3001.0f };
+    a.spin = b.spin = { 0, 0, 0 };
+    const Vector3 at = { 22.5f, 0, 0 };
+    const Vector3 rel = ContactFrameVelocity(b, a, at, Vector3{ 0, 0, 0 }); // ground-relative velocity
+    EXPECT_LT(Vector3Distance(rel, Vector3{ 0, 0.5f, 1.0f }), 1e-3f) << rel.x << " " << rel.y << " " << rel.z;
+    const Vector3 world = ContactFrameVelocity(b, a, at, a.surfaceVelocity(at)); // world-frame (airborne, frames off)
+    EXPECT_LT(Vector3Distance(world, b.surfaceVelocity(at)), 1e-3f);
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {

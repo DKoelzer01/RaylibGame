@@ -1,4 +1,5 @@
 #include "logger.h"
+#include "../profiler.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -6,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <mutex>
 #include <exception>
 #include <new>
@@ -34,6 +36,7 @@
 //   a hung, killed process that still holds it writes into the old run's log, never into the middle of the new one.
 namespace {
     std::mutex gMutex;
+    std::map<std::string, int> gCategoryLines; // (#2245) Log_LinesIn: lines written per category, for tests
 #ifdef _WIN32
     HANDLE gOut = INVALID_HANDLE_VALUE;
 #else
@@ -66,6 +69,14 @@ namespace {
 #endif
     }
     void FlushLocked() { RawWrite(gBuf, gLen); gLen = 0; }
+    // (#2265) The file writes happen outside gMutex, in order: a flush takes WriteMutex, moves gBuf out under gMutex and
+    // writes it. A writer thread flushes every 0.5 s, so an INFO line never waits on the disk (a laptop's 1 Hz flush sat
+    // in 50-125 ms main-thread frames). Leaked on purpose: the detached writer may run while statics are destroyed.
+    std::mutex& WriteMutex() { static std::mutex* m = new std::mutex; return *m; }
+    char gOutBuf[sizeof gBuf];    // the flush's copy (WriteMutex)
+    std::string gEcho;            // Log_Echo text for stdout, not yet printed (gMutex)
+    std::string gEchoOut;         // (WriteMutex)
+    std::atomic<bool> gWriterUp{ false };
     void AppendLocked(const char* p, size_t n) {
         if (gLen + n > sizeof(gBuf)) FlushLocked();
         if (n > sizeof(gBuf)) { RawWrite(p, n); return; }
@@ -287,6 +298,7 @@ bool Log_Interactive() {
 
 void Log_Open(const char* path) {
 #if RAYLIBGAME_LOGGING
+    std::lock_guard<std::mutex> w(WriteMutex()); // (the writer thread never writes to a handle being closed)
     std::lock_guard<std::mutex> lock(gMutex);
     if (LogOpen()) {
         FlushLocked();
@@ -315,6 +327,8 @@ void Log_Open(const char* path) {
     gOut = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
     for (int sig : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT }) signal(sig, FlushOnCrash);
 #endif
+    if (LogOpen() && !gWriterUp.exchange(true)) // (#2265) the writer: every 0.5 s, the buffered lines to the file
+        std::thread([] { Log_SetThreadName("log"); for (;;) { std::this_thread::sleep_for(std::chrono::milliseconds(500)); Log_Flush(); } }).detach();
 #else
     (void)path;
 #endif
@@ -368,8 +382,24 @@ void Log_TestCrash(const char* kind) {
 }
 
 void Log_Flush() {
+    std::lock_guard<std::mutex> w(WriteMutex());
+    size_t n = 0;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        n = gLen;
+        memcpy(gOutBuf, gBuf, n);
+        gLen = 0;
+        gEchoOut.swap(gEcho);
+        gEcho.clear();
+    }
+    { PROFILE_SCOPE("log flush"); RawWrite(gOutBuf, n); } // (#2265) named in hitches
+    if (!gEchoOut.empty()) { fputs(gEchoOut.c_str(), stdout); fflush(stdout); gEchoOut.clear(); }
+}
+
+void Log_Echo(const char* text) {
+    if (!gWriterUp.load()) { fputs(text, stdout); return; } // no writer (no log open): as printf
     std::lock_guard<std::mutex> lock(gMutex);
-    FlushLocked();
+    gEcho += text;
 }
 
 void Log_Write(LogLevel l, const char* category, const char* fmt, ...) {
@@ -396,16 +426,31 @@ void Log_Write(LogLevel l, const char* category, const char* fmt, ...) {
     const int hn = snprintf(head, sizeof(head), "%9.3f %02d:%02d:%02d.%03d %-5s %-7s [%s] ", run, tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms,
                             Log_LevelName(l), tName, category ? category : "");
     const bool urgent = l >= LogLevel::Warn;
+    const size_t headLen = (size_t)std::clamp(hn, 0, (int)sizeof(head) - 1);
+    bool flushNow = false;
     {
-        std::lock_guard<std::mutex> lock(gMutex);
+        std::unique_lock<std::mutex> lock(gMutex);
+        // A full buffer is flushed first (in order, WriteMutex before gMutex): the line always fits after that.
+        while (LogOpen() && gLen + headLen + n + 1 > sizeof(gBuf)) { lock.unlock(); Log_Flush(); lock.lock(); }
+        ++gCategoryLines[category ? category : ""];
         if (LogOpen()) {
-            AppendLocked(head, (size_t)std::clamp(hn, 0, (int)sizeof(head) - 1));
+            AppendLocked(head, headLen);
             AppendLocked(msg, n);
             AppendLocked("\n", 1);
-            if (urgent || run - gLastFlush > 1.0) { FlushLocked(); gLastFlush = run; }
+            // WARN and above reach the file at once (a crash right after keeps them); the rest goes with the writer
+            // thread's next flush (or, before it runs, once a second here as before).
+            flushNow = urgent || (!gWriterUp.load() && run - gLastFlush > 1.0);
+            if (flushNow) gLastFlush = run;
         }
     }
+    if (flushNow) Log_Flush();
     if (urgent) { fputs(head, stderr); fputs(msg, stderr); fputc('\n', stderr); }
+}
+
+int Log_LinesIn(const char* category) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const auto it = gCategoryLines.find(category ? category : "");
+    return it == gCategoryLines.end() ? 0 : it->second;
 }
 
 void Log_FatalExit() {
