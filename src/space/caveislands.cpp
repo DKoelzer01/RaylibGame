@@ -13,6 +13,22 @@
 namespace {
 struct BoxResult { long long pieces = 0, volume = 0, largest = 0; };
 
+// (#2070 step 3) The middle and deep bands add rooms within reach (chambers 250-500 m down, the caverns 500 m+): the
+// budgets are per room, so the nearest kMaxChambers / kMaxCaverns are measured (by distance along the ground from the
+// start), and the time stays near what it was. rad (optional) is kept in the same order.
+constexpr size_t kMaxChambers = 30, kMaxCaverns = 6;
+void KeepNearest(const PlanetField& pf, Vector3 home, size_t n, std::vector<Vector3>& at, std::vector<float>* rad) {
+    std::vector<size_t> order(at.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    auto away = [&](size_t i) { return Vector3Distance(Vector3Scale(Vector3Normalize(at[i]), pf.radius), Vector3Scale(home, pf.radius)); };
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return away(a) < away(b); });
+    if (order.size() > n) order.resize(n);
+    std::vector<Vector3> at2; std::vector<float> rad2;
+    for (size_t i : order) { at2.push_back(at[i]); if (rad) rad2.push_back((*rad)[i]); }
+    at.swap(at2);
+    if (rad) rad->swap(rad2);
+}
+
 // The density on a grid of `step` m over a box +-hx across (both ways) and +-hy up around c (local frame); solid cells
 // connected (6-neighbour) to the box's boundary are the surrounding rock, any other solid component floats. Volumes in
 // m^3 (cells x step^3). hb / db (optional): m^3 by mean height (-28..+28 m, 8 bins) and distance across (0..72 m, 8 bins).
@@ -77,6 +93,7 @@ CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, b
     const Vector3 home = pf.findSpawnDir(seed);
     std::vector<Vector3> chambers;
     pf.caveMouthsList(home, R, 3, chambers);
+    KeepNearest(pf, home, kMaxChambers, chambers, nullptr);
     out.chambers = (int)chambers.size();
     const auto t0 = std::chrono::steady_clock::now();
     for (size_t ci = 0; ci < chambers.size(); ++ci) {
@@ -94,6 +111,7 @@ CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, b
         std::vector<Vector3> caverns;
         std::vector<float> radii;
         pf.caveMouthsList(home, cavernRange, 4, caverns, &radii);
+        KeepNearest(pf, home, kMaxCaverns, caverns, &radii);
         out.caverns = (int)caverns.size();
         for (size_t ci = 0; ci < caverns.size(); ++ci) {
             const float r = radii[ci];
