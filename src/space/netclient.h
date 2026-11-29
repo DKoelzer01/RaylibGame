@@ -126,7 +126,16 @@ struct NetClient {
     int syncEntriesWanted = 0, syncEntriesDone = 0, syncHashBad = 0, syncInstalled = 0, syncCleared = 0, syncQueued = 0;
     uint64_t syncBytes = 0, syncBytesWanted = 0;
     double syncStartedAt = 0.0, syncDoneAt = -1.0;
+    // The erosion bake from the server (#998): NetClient_FetchBake asks; its pieces stream into a temp file, renamed to
+    // bakePath once whole (and its header's hash checked). Failed: the server could not send it, or the link ended.
+    enum class Bake { None, Fetching, Done, Failed };
+    Bake bake = Bake::None;
+    std::string bakePath, bakeTmp;
+    FILE* bakeFile = nullptr;
+    uint64_t bakeGot = 0, bakeTotal = 0;
 };
+// (#998) Ask the server for its erosion bake (the Welcome's bakeHash), into `path`; false if it has none to send.
+bool NetClient_FetchBake(NetClient& c, const std::string& path);
 
 // One sim step of the joined client's own player: send the input, predict with it (in its own frame), and reconcile
 // with the newest authoritative state first. `self` is the predicted player (the local player in a game).
