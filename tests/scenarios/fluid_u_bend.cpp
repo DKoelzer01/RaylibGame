@@ -27,7 +27,7 @@ struct State {
     double vol0 = 0.0; // the simulated volume once the pour is done (m^3)
     double lastPour = 0.0; // when the pour last added water (s, step time)
     double nextTrace = 0.0; std::string trace; // the levels over time while it levels out (#1168)
-    double nextPour = 0.0;
+    long long nextPourTick = 0; // the fluid tick (SimTime / 25 ms) of the next pour
     int k = 0;
     Vector3 pt(float x, float y, float h) const {
         const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(home, r0), Vector3Add(Vector3Scale(ax, x), Vector3Scale(ay, y))));
@@ -92,8 +92,13 @@ static void Build(ScenarioDef& s) {
         // Only while the near pit stands 0.75 m or more under the rim (#1168): poured faster than the tunnel takes it (it was
         // ~2.5 m^3/s into 8 m^2), the pit ran over and water left over the ground, and every level measured a spill. Without
         // the U-bend levelling (the baseline) the pit never drains enough: after 20 s with no room the pour ends there.
-        if (c.t >= S.nextPour) {
-            S.nextPour = c.t + 0.1;
+        // On the fluid's own tick grid, every 4th tick (0.1 s): a pour keyed to the step's time landed in a different tick on the
+        // CPU and GPU runs (the step starts at a different sim time on each, frames are 1/60 s), so one path got an extra
+        // 0.25 m^3 before the traced tick 6 (#2362).
+        const long long tick = (long long)std::floor(SimTime() / 0.025 + 1e-9);
+        if (S.nextPourTick == 0) S.nextPourTick = (tick / 4 + 1) * 4;
+        if (tick >= S.nextPourTick) {
+            S.nextPourTick = (tick / 4 + 1) * 4;
             if (S.level(*c.body, -10.0f) < -0.75f) {
                 const float x = -11.5f + 1.0f * (float)(S.k % 4), y = (S.k / 4) % 2 ? 0.5f : -0.5f;
                 ++S.k;

@@ -15,6 +15,7 @@
 57 | staging         | #1886 | TeamStore: the team's progression store (research, map, blueprints) to its members
 60 | staging         | #2072 | the ruin cache part type in NetPart; MachineAction 13 opens a cache
 65 | staging         | #1886 | MapPin and ResearchQueue: a client's map pins and research queue changes, for its team (58 before staging passed it; 61-64 are open PRs')
+70 | staging         | #998  | the erosion bake's hash and size in Welcome; BakeWant and BakeData ship the server's bake to a joining client (66 is #2169's; 67-69 the ladder's)
 
 # kSaveVersion reservations (#1881), the same way: reserve the next save version here, in your PR, BEFORE bumping
 # kSaveVersion (src/engine/saveversion.h) and adding its migration step; a static check fails a branch whose kSaveVersion

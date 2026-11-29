@@ -5,7 +5,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # restart topic sessions itself). Long sessions cost more per call: every call re-reads the whole context (#1874).
 #
 #   tools/coord/cycle_session.sh status                   every background session: context tokens, state, cwd
-#   tools/coord/cycle_session.sh check <id|name>          exit 0 when it is over the threshold (250K), 1 when not
+#   tools/coord/cycle_session.sh check <id|name>          exit 0 when it is over the threshold (180K), 1 when not
 #   tools/coord/cycle_session.sh restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]
 #                                                         stop it, take it off the list, start it again (same name, cwd,
 #                                                         permission mode and model) with --autocompact 300000
@@ -26,9 +26,9 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # 2026-11-26, #1897): the restarted session would lose its folder and any unpushed commits. So the old entry is removed
 # only when its cwd is not under .claude/worktrees/; otherwise it stays listed (stopped) and this script says so.
 #
-# Env: CYCLE_THRESHOLD (tokens, default 250000), CYCLE_AUTOCOMPACT (default 300000).
+# Env: CYCLE_THRESHOLD (tokens, default 180000), CYCLE_AUTOCOMPACT (default 300000).
 set -u
-threshold=${CYCLE_THRESHOLD:-250000}
+threshold=${CYCLE_THRESHOLD:-180000}
 autocompact=${CYCLE_AUTOCOMPACT:-300000}
 projects="$HOME/.claude/projects"
 

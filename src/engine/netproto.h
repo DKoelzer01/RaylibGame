@@ -17,7 +17,7 @@
 #include <functional>
 #include <vector>
 
-constexpr uint32_t kNetProtocol = 65; // 1 was the text "join" of #311; 5: world time in Welcome and Pong (#339); 6 (unused); 7: world-gen settings in Welcome (#757); 8: terrain edit requests, refusals, inventory deltas (#329); 9: chat (#326); 10: building (#330); 11 is #776's; 12: player snapshots, delta-coded against acked states (#769); 13: animals (#334); 14: animal actions, damage to a player (#334); 15 (unused); 16: server-side survival (#337); 17: the suit colour in the loadout (#341); 18: beds (#800); 19: graves (#804); 20: the player id (UUID) in the hello (#346); 21: team quest books (#338); 22: crafting on the server (#338); 23: machines on the server (#332); 24 is #604's; 25: crafting from nearby chests, cursor takes (#854); 26 is #604's; 27: plants and farming (#335); 28: claim refusals (#343); 29: MachineAction 8, insert into one chest slot, 9: take some of an item from a chest (#862, landed after 30); 30: claim banners, the claims list (#343); 31: dropped piles in Graves, DropItems, CreativeGive (#865, #866); 32: recursive flag in CraftRequest (#946); 33: SkillState, the player's skills from the server, and SkillSpend (#920); 34: edit kind Till and the till flag (#1085); 35: a campfire's fire in MachineView (#1103); 36: the research lab part types in NetPart (#1193); 37: the magic machines (research table, mana siphon, mana dynamo) in NetPart (#1252); 38: Act bits LockOn and Dodge before MagicSight (#1216, #1218); 39: CreatureFx, creature shots and events to clients (#1343, #1364); 40: TeamState members' session and last seen, the team's claim budget and allies (#828); 41 is the Ladder part's (UI/UX); 42: the alchemy part types (distillery, essence tank, cauldron) in NetPart (#1254); 43: the Ladder part type, after the alchemy ones (#1105; 41 was its number before alchemy merged first); 44-52 are the ladder branch's; 53: a creative flyer's pose in each input step (#1922); 54-56 are the ladder branch's; 57: TeamStore, the team's progression store to its members (#1886); 58 (unused, was #2047's first number); 59 is #2059's (#1735); 60: the ruin cache part type in NetPart, MachineAction 13 opens a cache (#2072); 61-64 are open PRs'; 65: MapPin and ResearchQueue, a client's map pins and research queue changes for its team (#1886)
+constexpr uint32_t kNetProtocol = 70; // 1 was the text "join" of #311; 5: world time in Welcome and Pong (#339); 6 (unused); 7: world-gen settings in Welcome (#757); 8: terrain edit requests, refusals, inventory deltas (#329); 9: chat (#326); 10: building (#330); 11 is #776's; 12: player snapshots, delta-coded against acked states (#769); 13: animals (#334); 14: animal actions, damage to a player (#334); 15 (unused); 16: server-side survival (#337); 17: the suit colour in the loadout (#341); 18: beds (#800); 19: graves (#804); 20: the player id (UUID) in the hello (#346); 21: team quest books (#338); 22: crafting on the server (#338); 23: machines on the server (#332); 24 is #604's; 25: crafting from nearby chests, cursor takes (#854); 26 is #604's; 27: plants and farming (#335); 28: claim refusals (#343); 29: MachineAction 8, insert into one chest slot, 9: take some of an item from a chest (#862, landed after 30); 30: claim banners, the claims list (#343); 31: dropped piles in Graves, DropItems, CreativeGive (#865, #866); 32: recursive flag in CraftRequest (#946); 33: SkillState, the player's skills from the server, and SkillSpend (#920); 34: edit kind Till and the till flag (#1085); 35: a campfire's fire in MachineView (#1103); 36: the research lab part types in NetPart (#1193); 37: the magic machines (research table, mana siphon, mana dynamo) in NetPart (#1252); 38: Act bits LockOn and Dodge before MagicSight (#1216, #1218); 39: CreatureFx, creature shots and events to clients (#1343, #1364); 40: TeamState members' session and last seen, the team's claim budget and allies (#828); 41 is the Ladder part's (UI/UX); 42: the alchemy part types (distillery, essence tank, cauldron) in NetPart (#1254); 43: the Ladder part type, after the alchemy ones (#1105; 41 was its number before alchemy merged first); 44-52 are the ladder branch's; 53: a creative flyer's pose in each input step (#1922); 54-56 are the ladder branch's; 57: TeamStore, the team's progression store to its members (#1886); 58 (unused, was #2047's first number); 59 is #2059's (#1735); 60: the ruin cache part type in NetPart, MachineAction 13 opens a cache (#2072); 61-64 are open PRs'; 65: MapPin and ResearchQueue, a client's map pins and research queue changes for its team (#1886); 66 is #2169's; 67-69 are the ladder branch's; 70: the erosion bake's hash and size in Welcome, BakeWant and BakeData (#998)
 
 enum class NetMsg : uint8_t {
     Hello = 1,     // client -> server: protocol, build, player name, password
@@ -72,6 +72,8 @@ enum class NetMsg : uint8_t {
                         // library) as TeamStore_Text, on join, on a team change and when it changes (47 is the ladder's SetGem)
     MapPin = 49,        // client -> server (#1886): a pin placed on (or removed from) the map, for the player's team's shared pins
     ResearchQueue = 50, // client -> server (#1886): a change to the team's research queue (add, remove, up), from the research tab
+    BakeWant = 54,      // client -> server (#998): send me your erosion bake (the Welcome's hash; 51-53 are the ladder's belt messages)
+    BakeData = 55,      // server -> client (#998): a piece of the erosion bake file (total 0: the server can't send it)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -151,6 +153,9 @@ struct MsgWelcome {
     bool sandbox = false;            // #757: --sandbox (#662): the start planet is the flat test plane
     std::string motd;                // #326: the server's message of the day ("" none), shown on join
     NetServerSettings settings;
+    // #998: the server's erosion bake (the planet's .erosion cache file): its hash (the file header's) and size in bytes,
+    // 0 when it has none to send. A client whose cache holds another hash asks for it (BakeWant) instead of baking ~5 min.
+    uint64_t bakeHash = 0, bakeBytes = 0;
 };
 enum class NetReject : uint8_t { Protocol = 1, Build, Password, Full, Banned, NameTaken, Malformed };
 const char* NetRejectText(NetReject r);
@@ -358,6 +363,11 @@ struct MsgSyncIndex { uint32_t snapshot = 0; uint16_t page = 0, pages = 1; uint3
 struct MsgSyncWant { uint32_t snapshot = 0; uint32_t total = 0; std::vector<uint8_t> bits; }; // bit i: entry i is wanted
 struct MsgSyncData { uint32_t snapshot = 0, entry = 0, offset = 0, size = 0; std::vector<uint8_t> bytes; };
 struct MsgSyncDone { uint32_t snapshot = 0, entries = 0; uint64_t bytes = 0; };
+// #998: the erosion bake file, shipped to a joining client in order on the reliable channel.
+constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
+constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
+struct MsgBakeWant { uint64_t hash = 0; };
+struct MsgBakeData { uint64_t hash = 0, offset = 0, total = 0; std::vector<uint8_t> bytes; };
 
 void NetWrite(NetWriter& w, const MsgHello& m);
 void NetWrite(NetWriter& w, const MsgWelcome& m);
@@ -405,6 +415,10 @@ bool NetRead(NetReader& r, MsgSyncIndex& m);
 bool NetRead(NetReader& r, MsgSyncWant& m);
 bool NetRead(NetReader& r, MsgSyncData& m);
 bool NetRead(NetReader& r, MsgSyncDone& m);
+void NetWrite(NetWriter& w, const MsgBakeWant& m);
+bool NetRead(NetReader& r, MsgBakeWant& m);
+void NetWrite(NetWriter& w, const MsgBakeData& m);
+bool NetRead(NetReader& r, MsgBakeData& m);
 void NetWrite(NetWriter& w, const MsgAnimals& m);
 bool NetRead(NetReader& r, MsgAnimals& m);
 void NetWrite(NetWriter& w, const MsgAnimalHit& m);

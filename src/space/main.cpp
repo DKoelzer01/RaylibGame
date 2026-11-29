@@ -70,6 +70,7 @@
 #include "flares.h"
 #include "waterfalls.h"
 #include "gpumem.h"
+#include "scenetarget.h" // (#1610) SceneTarget_ForceAntiAliasing
 #include "structures.h"
 #include "fishing.h"
 #include "trapping.h"
@@ -1297,6 +1298,11 @@ int main(int argc, char** argv)
 
     bool msaa = true;
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--no-msaa") msaa = false;
+    if (!msaa) SceneTarget_ForceAntiAliasing(0, false); // (#1610) the scene too, whatever the settings say
+    for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--aa") { // (#1610) --aa off|fxaa|2x|4x: the scene's anti-aliasing (captures, A/Bs)
+        const std::string a = argv[i + 1];
+        SceneTarget_ForceAntiAliasing(a == "4x" ? 4 : a == "2x" ? 2 : 0, a == "fxaa");
+    }
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
     if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
@@ -1689,6 +1695,35 @@ int main(int argc, char** argv)
             const std::string bake = JoinedErosionCachePath("saves/mp_cache", gJoin.welcome.seed, gJoin.welcome.worldgen, gJoin.welcome.bodies, std::string(WorldSavePath()) + ".erosion");
             SetErosionCachePath(bake.c_str());
             printf("join: erosion cache %s\n", bake.c_str());
+            // (#998) Not cached: the server's own bake file comes over the link (~40 MB: seconds on a LAN, under a minute
+            // on most links) instead of baking it here (336 s on a laptop). If the server can't send it, we bake it.
+            uint64_t have = 0;
+            const bool cached = PlanetErosion::PeekHash(bake, have) && have == gJoin.welcome.bakeHash;
+            if (gJoin.welcome.bakeHash != 0 && !cached && !EnvFlag("RAYLIBGAME_NO_BAKE_FETCH") && NetClient_FetchBake(gJoin, bake)) {
+                const double f0 = GetTime();
+                while (gJoin.bake == NetClient::Bake::Fetching && gJoin.state == NetClient::State::Joined && !WindowShouldClose() && !cancelled) {
+                    NetClient_Update(gJoin);
+                    const double mb = gJoin.bakeGot / 1048576.0, totalMb = gJoin.welcome.bakeBytes / 1048576.0, secs = GetTime() - f0;
+                    static double lastPrint = -10.0;
+                    if (bench && GetTime() - lastPrint > 2.0) { lastPrint = GetTime(); printf("join: erosion bake from the server: %.1f of %.1f MB\n", mb, totalMb); }
+                    BeginDrawing(); ClearBackground(BLACK);
+                    Slideshow_Draw(0.5f);
+                    const int bw = GetScreenWidth() / 3, bx = (GetScreenWidth() - bw) / 2, by = GetScreenHeight() / 2;
+                    DrawText("Downloading the world's terrain from the server", bx, by - 40, 28, RAYWHITE);
+                    DrawRectangle(bx, by, bw, 14, Fade(RAYWHITE, 0.15f));
+                    DrawRectangle(bx, by, (int)(bw * std::clamp((float)(mb / std::max(0.001, totalMb)), 0.02f, 1.0f)), 14, SKYBLUE);
+                    DrawText(TextFormat("%.1f of %.1f MB, %.1f MB/s", mb, totalMb, secs > 0.5 ? mb / secs : 0.0), bx, by + 24, 20, Fade(RAYWHITE, 0.7f));
+                    if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
+                    EndDrawing();
+                }
+                printf("join: erosion bake from the server: %s, %.1f MB in %.1f s\n",
+                       gJoin.bake == NetClient::Bake::Done ? "done" : cancelled ? "cancelled" : "failed (baking it here)", gJoin.bakeGot / 1048576.0, GetTime() - f0);
+                if (cancelled || WindowShouldClose() || gJoin.state != NetClient::State::Joined) {
+                    if (gJoin.conn) NetClient_Disconnect(gJoin);
+                    gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+                    return cancelled ? std::string(kJoinCancelled) : std::string("the server closed the connection during the download");
+                }
+            }
         }
         // #757: the server's world-gen settings become this save's sidecar (generateWorld reads it), and its sandbox flag.
         const WorldGenParams joinParams = WorldGenParams_FromText(gJoin.welcome.worldgen);
@@ -10513,9 +10548,11 @@ int main(int argc, char** argv)
         }
         // The game window (#821): Tab (or E on foot, when not looking at a cockpit to board) opens and closes it at its last
         // screen; C and K open Crafting and Skills on foot (in a rocket they roll and dock). All rebindable in Settings.
+        // (#2369) None of these open behind a loading screen (the playtest opened the inventory with Tab while a world loaded).
+        // A scenario's scripted presses (gScenarioInput, gFakePressed) reach the window keys like the player's.
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
-        if (!bench && gameState == 1 && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
-        if (!bench && gameState == 1 && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
+        if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
@@ -10524,7 +10561,7 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         // M: the map (aboard a rocket M is its orbit map).
-        if (!bench && gameState == 1 && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }

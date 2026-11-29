@@ -14,6 +14,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::PartRequest: return "part request"; case NetMsg::PartRefused: return "part refused"; case NetMsg::PlotEdit: return "plot edit";
         case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::TeamStore: return "team store"; case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue";
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
+        case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
         default: return "?";
     }
 }
@@ -100,6 +101,7 @@ void NetWrite(NetWriter& w, const MsgWelcome& m) {
     w.varu(m.bodies.size()); for (const std::string& b : m.bodies) w.str(b);
     w.u64(m.fingerprint); w.u32(m.serverTick); w.f64(m.worldTime); w.str(m.worldgen); w.boolean(m.sandbox); w.str(m.motd.substr(0, 200));
     w.u8(m.settings.difficulty); w.boolean(m.settings.pvp); w.boolean(m.settings.claims); w.u8(m.settings.maxPlayers);
+    w.u64(m.bakeHash); w.varu(m.bakeBytes);
 }
 bool NetRead(NetReader& r, MsgWelcome& m) {
     m.protocol = r.u32(); m.session = r.u32(); m.reconnected = r.boolean(); m.seed = r.u32();
@@ -110,6 +112,8 @@ bool NetRead(NetReader& r, MsgWelcome& m) {
     m.fingerprint = r.u64(); m.serverTick = r.u32(); m.worldTime = r.f64(); m.worldgen = r.str(4096); m.sandbox = r.boolean(); m.motd = r.str(200);
     m.settings.difficulty = r.u8(); m.settings.pvp = r.boolean(); m.settings.claims = r.boolean(); m.settings.maxPlayers = r.u8();
     if (m.settings.difficulty > 2) r.ok = false;
+    m.bakeHash = r.u64(); m.bakeBytes = r.varu();
+    if (m.bakeBytes > kBakeMaxBytes) r.ok = false;
     return Done(r);
 }
 
@@ -385,6 +389,19 @@ bool NetRead(NetReader& r, MsgSyncDone& m) {
     m.entries = (uint32_t)e; m.bytes = r.varu();
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgBakeWant& m) { Id(w, NetMsg::BakeWant); w.u64(m.hash); }
+bool NetRead(NetReader& r, MsgBakeWant& m) { m.hash = r.u64(); return Done(r); }
+void NetWrite(NetWriter& w, const MsgBakeData& m) {
+    Id(w, NetMsg::BakeData);
+    w.u64(m.hash); w.varu(m.offset); w.varu(m.total); w.blob(m.bytes.data(), m.bytes.size());
+}
+bool NetRead(NetReader& r, MsgBakeData& m) {
+    m.hash = r.u64(); m.offset = r.varu(); m.total = r.varu();
+    if (m.total > kBakeMaxBytes || m.offset > m.total) r.ok = false;
+    m.bytes = r.blob(kBakePiece);
+    if (m.offset + m.bytes.size() > m.total) r.ok = false;
+    return Done(r);
+}
 bool NetRead(NetReader& r, MsgInventoryDelta& m) {
     m.item = r.str(48); m.amount = r.f64();
     if (m.item.empty() || !(std::fabs(m.amount) < 1e6)) r.ok = false;
@@ -544,6 +561,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncWant: { MsgSyncWant m; return NetRead(r, m); }
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
+        case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
+        case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
         case NetMsg::Animals: { MsgAnimals m; return NetRead(r, m); }
         case NetMsg::AnimalHit: { MsgAnimalHit m; return NetRead(r, m); }
@@ -589,8 +608,9 @@ bool NetProto_Test() {
     {
         MsgWelcome a; a.session = 7; a.reconnected = true; a.seed = 42; a.bodies = { "planet Terra 0 0 0 60000", "moon Luna 1 2 3 9000" };
         a.fingerprint = 0x1234567890abcdefull; a.serverTick = 123456; a.worldTime = 4321.5; a.worldgen = "ocean 0.5\nkarst 0\n"; a.sandbox = true; a.motd = "be nice"; a.settings = { 2, true, false, 16 };
+        a.bakeHash = 0xfeedfacecafebeefull; a.bakeBytes = 41234567;
         MsgWelcome b; std::vector<uint8_t> s;
-        check(RoundTrip(a, b, &s) && b.session == 7 && b.reconnected && b.seed == 42 && b.bodies == a.bodies && b.fingerprint == a.fingerprint &&
+        check(RoundTrip(a, b, &s) && b.bakeHash == a.bakeHash && b.bakeBytes == a.bakeBytes && b.session == 7 && b.reconnected && b.seed == 42 && b.bodies == a.bodies && b.fingerprint == a.fingerprint &&
               b.serverTick == 123456 && b.worldTime == 4321.5 && b.worldgen == a.worldgen && b.sandbox && b.motd == "be nice" && b.settings.difficulty == 2 && b.settings.pvp && !b.settings.claims && b.settings.maxPlayers == 16, "welcome");
         samples.push_back(s);
     }
@@ -687,6 +707,13 @@ bool NetProto_Test() {
         check(RoundTrip(a, b, &s) && b.entry == 3 && b.offset == 16384 && b.size == 40000 && b.bytes == a.bytes, "sync data"); samples.push_back(s);
     }
     { MsgSyncDone a{ 7, 12, 123456789 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.entries == 12 && b.bytes == 123456789, "sync done"); samples.push_back(s); }
+    { MsgBakeWant a{ 0x0123456789abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.hash == a.hash, "bake want"); samples.push_back(s); }
+    { // (#998) a piece of the bake; a piece past the file's end is malformed
+        MsgBakeData a, b; a.hash = 77; a.offset = 65536; a.total = 100000; a.bytes.assign(30000, 0x5A); std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.hash == 77 && b.offset == 65536 && b.total == 100000 && b.bytes == a.bytes, "bake data"); samples.push_back(s);
+        MsgBakeData over = a; over.bytes.assign(40000, 1);
+        check(!RoundTrip(over, b), "bake data past the file's end is refused");
+    }
     { // #769: quantised states round-trip exactly; a snapshot with a full and a delta entry decodes to the same states
         MsgPlayerState ps; ps.session = 4; ps.tick = 900; ps.ackInput = 812; ps.body = 1; ps.local = { 12345.678, -60001.25, 7.5 };
         ps.vx = 3.21f; ps.vy = -0.5f; ps.vz = 6.0f; ps.yaw = 2.0f; ps.pitch = -0.3f; ps.flags = 1 | 32; ps.jetpackFuel = 0.5f; ps.action = 1; ps.actionPhase = 0.25f;
