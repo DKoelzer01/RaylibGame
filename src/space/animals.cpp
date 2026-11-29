@@ -2764,7 +2764,6 @@ void Animals_Draw3D(Scene& world) {
         if (!ViewOf(world, a, bodies, v)) continue;
         Planetoid* body = bodies[a.body];
         const Species& s = species[a.species];
-        const DVec3 at = v.at;
         const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
         const float k = v.k;
         ++drawnLast;
