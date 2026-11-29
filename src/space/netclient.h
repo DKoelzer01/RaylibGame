@@ -13,6 +13,8 @@
 #include "net.h"
 #include "playerinput.h"
 #include "skills.h"
+#include "magicsight.h"
+#include "potions.h"
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
@@ -82,6 +84,9 @@ struct NetClient {
     int claimLists = 0;                          // (#343) claims lists heard
     SkillState skills;                           // (#920) this player's skills as the server keeps them (main.cpp applies gJoin's)
     int skillStates = 0;                         // (#920) SkillState messages heard
+    MagicPlayerState magic;                      // (#2400) this player's magic state as the server keeps it (main.cpp applies gJoin's)
+    PotionState potions;                         // (#2400) and its potions
+    int magicStates = 0;                         // (#2400) MagicState messages heard
     double worstError = 0.0, lastError = 0.0;    // m: the prediction against the server at the acknowledged input
     double respawnGraceUntil = -1.0;             // (#828) dead, or just respawned: the server moved us (not a miss); errors are not counted
     std::map<uint32_t, std::deque<MsgPlayerState>> others; // other sessions' recent states (newest last)

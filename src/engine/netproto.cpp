@@ -624,6 +624,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Claims: { MsgClaims m; return NetRead(r, m); }
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
+        case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
@@ -914,6 +915,7 @@ bool NetProto_Test() {
     }
     { MsgRoster a, b; a.players = { { 1, "alice" }, { 7, "bob" } }; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.players.size() == 2 && b.players[1].session == 7 && b.players[1].name == "bob", "roster"); samples.push_back(s); }
     { MsgSkillState a{ "skill_xp mining 2478.5\nperk quick_pick 2\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "skill state (#920)"); samples.push_back(s); }
+    { MsgMagicState a{ "magic_sight 1 0 0 0\nmagic_pool 62.5 100\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "magic state (#2400)"); samples.push_back(s); }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
@@ -1398,6 +1400,9 @@ namespace { constexpr size_t kMaxClaimsPerMsg = 4096; }
 // (#920) the player's skills: the save's text lines (a few dozen at most)
 void NetWrite(NetWriter& w, const MsgSkillState& m) { Id(w, NetMsg::SkillState); w.str(m.text.substr(0, 8192)); }
 bool NetRead(NetReader& r, MsgSkillState& m) { m.text = r.str(8192); return Done(r); }
+// (#2400) the player's magic state: the record's magic_ and potion lines (the studied map is the longest part)
+void NetWrite(NetWriter& w, const MsgMagicState& m) { Id(w, NetMsg::MagicState); w.str(m.text.substr(0, 16384)); }
+bool NetRead(NetReader& r, MsgMagicState& m) { m.text = r.str(16384); return Done(r); }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 

@@ -1,6 +1,7 @@
 #include "mana.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -162,6 +163,7 @@ int Mana_Combine(int a, int b) {
 }
 
 float Mana_Rate(const std::string& name) { auto it = rates.find(name); return it == rates.end() ? 0.0f : it->second; }
+int Mana_RatePermille(const std::string& name) { auto it = rates.find(name); return it == rates.end() ? 0 : (int)std::lround(it->second * 1000.0f); }
 
 namespace {
 // A step's rate, raised toward 90% by `bonus` (never past 90%, and never lowered by it).
@@ -218,6 +220,51 @@ std::pair<ManaYield, ManaYield> Mana_Split(int compound, float amount, float bon
     r.first.kind = k.a; r.first.out = each; r.first.usedA = amount;
     r.second.kind = k.b; r.second.out = each; r.second.usedA = amount;
     return r;
+}
+
+// Integer versions for deterministic summation (no floats).
+ManaYieldI Mana_CombineMeasures(int a, int nA, int b, int nB, int bonusPermille) {
+    ManaYieldI y;
+    y.kind = Mana_Combine(a, b);
+    if (y.kind < 0 || nA <= 0 || nB <= 0) { y.kind = -1; return y; }
+    const int n = std::min(nA, nB); // equal parts
+    const std::string rateName = Mana_Cancels(a, b) ? "cancel" : "combine";
+    if (y.kind < 0) return y; // no such compound
+    const int rate = Mana_RatePermille(rateName);
+    y.out = (int)((int64_t)n * 2 * std::min(900, rate + bonusPermille) / 1000);
+    y.usedA = y.usedB = n;
+    return y;
+}
+
+ManaYieldI Mana_InvertMeasures(int a, int n, int bonusPermille) {
+    ManaYieldI y;
+    y.kind = Mana_Inverse(a);
+    if (y.kind < 0 || n <= 0) { y.kind = -1; return y; }
+    const int rate = Mana_RatePermille("invert");
+    y.out = (int)((int64_t)n * std::min(900, rate + bonusPermille) / 1000);
+    y.usedA = n;
+    return y;
+}
+
+ManaYieldI Mana_ToAetherMeasures(int a, int n, int bonusPermille) {
+    ManaYieldI y;
+    const int aether = Mana_Aether();
+    y.kind = aether;
+    if (y.kind < 0 || a == y.kind || n <= 0) { y.kind = -1; return y; }
+    const int rate = Mana_RatePermille("alone");
+    y.out = (int)((int64_t)n * std::min(900, rate + bonusPermille) / 1000);
+    y.usedA = n;
+    return y;
+}
+
+ManaYieldI Mana_FromAetherMeasures(int base, int n, int bonusPermille) {
+    ManaYieldI y;
+    if (Mana_Kind(base).op != ManaOp::Base || n <= 0 || Mana_Aether() < 0) return y;
+    y.kind = base;
+    const int rate = Mana_RatePermille("from_aether");
+    y.out = (int)((int64_t)n * std::min(900, rate + bonusPermille) / 1000);
+    y.usedA = n;
+    return y;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -324,5 +371,43 @@ TEST(Mana, ConversionsLoseWhatTheDocSays) {
     EXPECT_FALSE(Mana_CanShare(K("fire"), K("frost")));
     EXPECT_TRUE(Mana_CanShare(K("fire"), K("storm")));
     EXPECT_TRUE(Mana_CanShare(K("fire"), K("fire")));
+}
+
+TEST(ManaInt, IntegerConversions) {
+    ASSERT_TRUE(Mana_Load());
+    auto K = [](const char* id) { return Mana_Find(id); };
+    // fire 10 + air 10 -> kind storm, out 16
+    ManaYieldI y = Mana_CombineMeasures(K("fire"), 10, K("air"), 10);
+    EXPECT_EQ(y.kind, K("storm"));
+    EXPECT_EQ(y.out, 16);
+    // fire 10 + frost 10 -> kind Mana_Aether(), out 18 (cancelling pair)
+    y = Mana_CombineMeasures(K("fire"), 10, K("frost"), 10);
+    EXPECT_EQ(y.kind, Mana_Aether());
+    EXPECT_EQ(y.out, 18);
+    // fire 10 + fire 10 -> kind -1
+    y = Mana_CombineMeasures(K("fire"), 10, K("fire"), 10);
+    EXPECT_EQ(y.kind, -1);
+    // fire 7 + air 10 -> storm, out 11, usedA 7, usedB 7
+    y = Mana_CombineMeasures(K("fire"), 7, K("air"), 10);
+    EXPECT_EQ(y.kind, K("storm"));
+    EXPECT_EQ(y.out, 11);
+    EXPECT_EQ(y.usedA, 7);
+    EXPECT_EQ(y.usedB, 7);
+    // invert fire 10 -> frost, out 7
+    y = Mana_InvertMeasures(K("fire"), 10);
+    EXPECT_EQ(y.kind, K("frost"));
+    EXPECT_EQ(y.out, 7);
+    // to-aether earth 10 -> out 6
+    y = Mana_ToAetherMeasures(K("earth"), 10);
+    EXPECT_EQ(y.kind, Mana_Aether());
+    EXPECT_EQ(y.out, 6);
+    // from-aether water 20 -> kind water, out 17
+    y = Mana_FromAetherMeasures(K("water"), 20);
+    EXPECT_EQ(y.kind, K("water"));
+    EXPECT_EQ(y.out, 17);
+    // combine with bonusPermille 200 -> rate capped at 900: fire 10 + air 10 -> out 18
+    y = Mana_CombineMeasures(K("fire"), 10, K("air"), 10, 200);
+    EXPECT_EQ(y.kind, K("storm"));
+    EXPECT_EQ(y.out, 18);
 }
 #endif
