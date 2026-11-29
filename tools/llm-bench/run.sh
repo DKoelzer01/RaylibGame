@@ -51,10 +51,13 @@ else
   if [ "${AGENT:-mini}" = aider ]; then agentcmd='timeout 2700 bash /bench/aider_agent.sh > /run/agent.out 2>&1'
   else agentcmd='timeout 2700 python3 /bench/mini_agent.py --api "$API" --model "$LABEL" --ctx-chars "${CTX_CHARS:-80000}" > /run/agent.out 2>&1'; fi
   inner="$agentcmd"'; echo "agent exit $?"
-         bash /bench/testcmd.sh final > /run/final.out; echo "final exit $?"
+         bash /bench/testcmd.sh final > /run/final.out; fx=$?; echo "final exit $fx"
+         # (#2214) must_fail_on_base: the new tests, without the fix, must fail
+         if [ "${MUST_FAIL:-0}" = 1 ] && [ $fx = 0 ]; then bash /bench/mustfail.sh; echo "basefail exit $?"; fi
          if [ "$KIND" = plain ]; then echo "hidden exit skipped"   # a script/static check: no game build to test
          else
-           [ "$KIND" = unit ] || cmake --build /cache/out/build -j "$JOBS" --target game_tests > /run/hidden-build.log 2>&1
+           # (the base-fail check left the base + tests build in place: rebuild after it)
+           { [ "$KIND" = unit ] && [ "${MUST_FAIL:-0}" != 1 ]; } || cmake --build /cache/out/build -j "$JOBS" --target game_tests > /run/hidden-build.log 2>&1
            timeout 300 /cache/out/bin/game_tests --gtest_brief=1 > /run/hidden.log 2>&1; echo "hidden exit $?"
          fi
          if [ "$KIND" = testwrite ]; then   # (#2215) the model'"'"'s test must fail with the fix reverted
@@ -69,7 +72,7 @@ docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$K
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$T:/task:ro" -v "$RUN:/run" \
   -v "$B/bin:/bench:ro" -v "$HOME/runner-stack/cache-1:/gpulock" \
   -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=3G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-  -e RAYLIBGAME_FAST_BUILD=1 -e JOBS=4 -e KIND="$kind" -e TEST_CMD="$test_cmd" -e API="$API" -e LABEL="$label" -e CTX_CHARS="${CTX_CHARS:-80000}" -e AIDER_EDIT_FORMAT="${AIDER_EDIT_FORMAT:-diff}" \
+  -e RAYLIBGAME_FAST_BUILD=1 -e JOBS=4 -e KIND="$kind" -e TEST_CMD="$test_cmd" -e API="$API" -e LABEL="$label" -e MUST_FAIL="${MUST_FAIL:-0}" -e CTX_CHARS="${CTX_CHARS:-80000}" -e AIDER_EDIT_FORMAT="${AIDER_EDIT_FORMAT:-diff}" \
   -w /work llm-bench:1 bash -c "$inner" > "$RUN/inner.log" 2>&1
 wall=$(( $(date +%s) - t0 ))
 cat "$RUN/inner.log"
@@ -101,14 +104,14 @@ git -C "$WORK" diff "$start" > "$RUN/model.diff"
 build_s=$(awk -F'\t' '{s+=$4} END{printf "%.0f", s}' "$RUN/rounds.tsv")
 agent='{}'; [ -f "$RUN/agent.json" ] && agent=$(cat "$RUN/agent.json")
 jq -nc --arg task "$tid" --arg label "$label" --arg run "$(basename "$RUN")" --argjson wall "$wall" \
-  --arg final "$(code_of final)" --arg hidden "$(code_of hidden)" --arg basex "$(code_of base)" --arg refx "$(code_of ref)" --arg mut "$(code_of mutant)" \
+  --arg final "$(code_of final)" --arg hidden "$(code_of hidden)" --arg basex "$(code_of base)" --arg refx "$(code_of ref)" --arg mut "$(code_of mutant)" --arg basefail "$(code_of basefail)" \
   --arg scope "$scope_bad" --argjson lines "$lines" --argjson crlf "$crlf_bad" --argjson debug "$debug" --argjson warn "$warn" \
   --argjson build_s "${build_s:-0}" --argjson agent "$agent" \
   --arg pt "$(d "${m0p:-0}" "${m1p:-0}")" --arg gt "$(d "${m0g:-0}" "${m1g:-0}")" --arg ps "$(d "${m0ps:-0}" "${m1ps:-0}")" --arg gs "$(d "${m0gs:-0}" "${m1gs:-0}")" \
   --slurpfile tj "$T/task.json" \
   '{time: (now|todate), task: $task, label: $label, run: $run, kind: $tj[0].kind, difficulty: $tj[0].difficulty,
     pass: ($final == "0" and ($tj[0].kind != "testwrite" or ($mut != "" and $mut != "0" and $mut != "revert_failed"))),
-    mutant_exit: $mut, hidden_pass: ($hidden == "0"), base_exit: $basex, ref_exit: $refx,
+    mutant_exit: $mut, basefail_exit: $basefail, hidden_pass: ($hidden == "0"), base_exit: $basex, ref_exit: $refx,
     wall_s: $wall, build_test_s: $build_s, rounds: ($agent.tests // null), steps: ($agent.steps // null), finished: ($agent.finished // null),
     edit_errors: ($agent.edit_errors // null), out_of_scope_attempts: ($agent.out_of_scope // null),
     scope_violations: $scope, lines_changed: $lines, ref_lines: $tj[0].ref_lines_changed, crlf_bad_lines: $crlf, debug_lines: $debug, new_warnings: $warn,

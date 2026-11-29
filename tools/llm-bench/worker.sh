@@ -144,7 +144,8 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
       files: .files, test_cmd: .test_cmd, ref_lines_changed: null}' "$job" > "$T/task.json"
   { jq -r .spec "$job"; echo "$INVARIANTS"; } > "$T/spec.md"
   : > "$T/test.patch"; : > "$T/ref.patch"
-  BUILD_KEY=$key CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
+  mf=$( [ "$(jq -r '.must_fail // false' "$job")" = true ] && echo 1 || echo 0 )
+  MUST_FAIL=$mf BUILD_KEY=$key CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
   row=$(grep -E '^\{"time"' "$jd/run.log" | tail -1)
   run=$(echo "$row" | jq -r '.run // empty')
   if [ -z "$run" ]; then status "$id" error "the runner failed: $(tail -3 "$jd/run.log" | tr '\n' ' ')"; continue; fi
@@ -165,6 +166,9 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   if [ "$lines" = 0 ]; then s=no_change
   elif [ -n "$scope" ]; then s=out_of_scope
   elif [ "$lines" -gt $MAX_LINES ]; then s=too_large
+  # must_fail_on_base: a test that passes without the fix (or no test found) is not a pass
+  elif [ "$mf" = 1 ] && [ "$(echo "$row" | jq -r .pass)" = true ] && [ "$(echo "$row" | jq -r .basefail_exit)" = 11 ]; then s=test_passes_on_base
+  elif [ "$mf" = 1 ] && [ "$(echo "$row" | jq -r .pass)" = true ] && [ "$(echo "$row" | jq -r .basefail_exit)" = 12 ]; then s=no_test_found
   elif [ "$(echo "$row" | jq -r .pass)" = true ]; then s=tests_pass
   elif grep -q build_failed "$R/rounds.tsv" && [ "$(tail -1 "$R/rounds.tsv" | cut -f5)" = build_failed ]; then s=build_fail
   else s=tests_fail; fi
@@ -183,7 +187,10 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
      --rawfile diff <(head -250 "$R/model.diff") --arg tail "$test_tail" --rawfile agent <(cat "$R/agent.json" 2>/dev/null || echo '{}') \
      '{id: $id, status: $s, base: $base, rounds: $row.rounds, steps: $row.steps, wall_s: $row.wall_s,
        lines_changed: $row.lines_changed, out_of_scope: $row.scope_violations, new_warnings: $row.new_warnings,
-       debug_lines: $row.debug_lines, summary: (($agent | fromjson? // {}) .summary // ""),
+       debug_lines: $row.debug_lines,
+       fails_on_base: ({"0": "yes: the new tests fail without the fix", "10": "build only: the tests need code the fix adds (check they assert the behaviour)",
+                        "11": "NO: the new tests pass without the fix", "12": "no test hunks found", "13": "check could not run"}[$row.basefail_exit // ""] // null),
+       summary: (($agent | fromjson? // {}) .summary // ""),
        diff: $diff, test_output_tail: $tail, patch_url: $patch, bundle_url: $bundle,
        apply: (if $bundle == "" then "" else "mkdir -p build && C:/Windows/System32/OpenSSH/scp.exe -q -o BatchMode=yes deweyserver:srv/raylibgame/code-worker/\($id).bundle build/\($id).bundle && git fetch -q build/\($id).bundle job-\($id) && git cherry-pick -n FETCH_HEAD" end),
        apply_http: (if $bundle == "" then "" else "curl -s -o build/\($id).bundle \($bundle) && git fetch -q build/\($id).bundle job-\($id) && git cherry-pick -n FETCH_HEAD" end),
