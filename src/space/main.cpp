@@ -2573,8 +2573,9 @@ int main(int argc, char** argv)
                             gUp[i] = wf->elevation(Vector3Normalize(Vector3Subtract(f.lip, Vector3Scale(f.down, s))), 0.0f);
                             gDn[i] = wf->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, s))), 0.0f);
                         }
-                        printf("bench: probe fall: %+5.0f E %+5.0f N  top %6.1f drop %5.1f half %4.1f  at %.2f of a %.0f m link  ground at lip %6.1f, upstream 4/12/20 m %6.1f %6.1f %6.1f, downstream %6.1f %6.1f %6.1f\n",
-                               e, nn, f.top, f.drop, f.halfWidth, f.t, f.linkLen, g0, gUp[0], gUp[1], gUp[2], gDn[0], gDn[1], gDn[2]);
+                        printf("bench: probe fall: %+5.0f E %+5.0f N  top %6.1f drop %5.1f half %4.1f  at %.2f of a %.0f m link  ground at lip %6.1f, upstream 4/12/20 m %6.1f %6.1f %6.1f, downstream %6.1f %6.1f %6.1f; --view-fall %.7f %.7f %.7f %.5f %.5f %.5f\n",
+                               e, nn, f.top, f.drop, f.halfWidth, f.t, f.linkLen, g0, gUp[0], gUp[1], gUp[2], gDn[0], gDn[1], gDn[2],
+                               f.lip.x, f.lip.y, f.lip.z, f.down.x, f.down.y, f.down.z);
                     }
                 }
                 // Open ground under the height map (#941): columns whose generated density is not solid 2-40 m under elevation().
