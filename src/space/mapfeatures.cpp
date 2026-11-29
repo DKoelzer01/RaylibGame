@@ -255,7 +255,11 @@ std::shared_ptr<const MapPlots> MapFeatures_PlotsNear(const Planetoid& body, con
     for (const auto& kv : it->second) {
         const auto& m = kv.second.map;
         if (!m || m->levels.empty()) continue;
-        if ((m->centre - centre).length() > radius + m->radius) continue;
+        // (#2423) `centre` is the map's centre at sea level, the plot's at its height: compare along the surface (the centre
+        // lifted to the plot's own radius), or a plot on a hill 45 m up fell out of a 1/16 m map's 30 m search.
+        const double cl = centre.length();
+        const DVec3 at = cl > 0.0 ? centre * (m->centre.length() / cl) : centre;
+        if ((m->centre - at).length() > radius + m->radius) continue;
         if (!s) {
             s = std::make_shared<MapPlots>();
             for (int k = 0; k < (int)MapKind::Count; ++k) s->colour[k] = colours[k];
