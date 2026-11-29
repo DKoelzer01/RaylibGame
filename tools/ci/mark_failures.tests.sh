@@ -37,4 +37,17 @@ expect "clean part -> green" 0 "$tmp/clean"
 mk newfail; echo "scenarios-1.log 1" > "$tmp/newfail/rc-part1.txt"
 printf 'scenario: zz/never-heard-of-it -> FAIL: x\nscenario: === zz/never-heard-of-it FAIL in 1 s\n' > "$tmp/newfail/scenarios-1.log"
 expect "an unknown failing scenario -> red" 1 "$tmp/newfail"
+
+# the server and join tests (rc-join.txt, join-logs/join.log)
+mkj() { rm -rf "$tmp/$1"; mkdir -p "$tmp/$1/join-logs"; echo "join-logs/join.log $2" > "$tmp/$1/rc-join.txt"; }
+mkj join-known 1; echo 'bench: join (alice, session 2): world fingerprint matches 1; saw 0 other player(s) (want 1) -> FAIL' > "$tmp/join-known/join-logs/join.log"
+expect "join step red on known #1421 lines only -> green" 0 "$tmp/join-known"
+mkj join-new 1; printf 'bench: join (alice, session 2): saw 0 other player(s) (want 1) -> FAIL\njoin: something else entirely -> FAIL\n' > "$tmp/join-new/join-logs/join.log"
+expect "join step with an unknown FAIL line -> red" 1 "$tmp/join-new"
+mkj join-broke 1; echo "test_join: host did not start" > "$tmp/join-broke/join-logs/join.log"
+expect "join step exited non-zero with no FAIL line -> red" 1 "$tmp/join-broke"
+mkj join-killed started; echo "join: creature (alice): saw 0, health -1 -> -1 before it fell, fell 0, hits taken 0.0 -> FAIL" > "$tmp/join-killed/join-logs/join.log"
+expect "join step killed by its timeout -> red" 1 "$tmp/join-killed"
+mkj join-clean 0; echo "join: ok -> PASS" > "$tmp/join-clean/join-logs/join.log"
+expect "join step clean -> green" 0 "$tmp/join-clean"
 exit $fail
