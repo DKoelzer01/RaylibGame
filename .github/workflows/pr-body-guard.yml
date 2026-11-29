@@ -1,0 +1,33 @@
+# (#2329) Staging is the default branch, so a PR body with "Fixes #N" would close the issue when the PR merges into staging.
+# The rule (CLAUDE.md) is to close an issue only once its fix is in develop. This check fails a PR whose title or body has a
+# closing keyword followed by an issue number; edit the body ("Issue #N", "Refs #N") and the check re-runs. It is a separate
+# workflow so that editing a PR's text doesn't re-run the build jobs.
+name: PR body guard
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+    branches: [staging, develop, main, ladder]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: No closing keywords
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the title and body
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # GitHub's keywords: close(s/d), fix(es/ed), resolve(s/d), optionally followed by a colon, then #N or owner/repo#N
+          re='\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\b:?[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+'
+          hits="$(printf '%s\n%s\n' "$TITLE" "$BODY" | tr -d '\r' | grep -Eio "$re" || true)"
+          if [ -n "$hits" ]; then
+            while IFS= read -r h; do echo "::error::closing keyword in the PR text: \"$h\" would close the issue when this merges into staging (the default branch); issues close once the fix is in develop (CLAUDE.md). Write \"Issue #N\" or \"Refs #N\" instead."; done <<< "$hits"
+            exit 1
+          fi
+          echo "no closing keywords"
