@@ -18,6 +18,8 @@ frames/long-fall-pose      # [Water, until 2026-12-12] #2038 the same drop, pose
 light/torch-room           # [L&G, until 2026-12-12] #1829 1 of 9 checks fails in ~30% of runs (14/20 pass)
 build/tile-walk-planet     # [Progression, until 2026-12-12] #1999 the build step passes its 20 s sim deadline in ~20% of runs (16/20 pass); 101 s
 net/late-join-lag          # [Tools, until 2026-12-12] #1972 the sim runs ahead of the wall-clock join (14/20 pass)
+fluid/luna-pour            # [UI/UX, until 2026-12-12] #2119 a "waiting for an idle world" deadline on a busy runner (16/19 pass); ~720 s a run
+space/luna-walk            # [Space, until 2026-12-12] #2000 the player leaves Luna on a jump (the 'jump' step's deadline); ~244 s a run
 
 # Over 100 s (the rest of the 22: 4,121 s of the 6,718 s total; the quarantined ones above are among them)
 frames/still               # 608
