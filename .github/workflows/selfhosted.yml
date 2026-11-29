@@ -228,6 +228,19 @@ jobs:
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
           echo "terrain gpu: PASS" >> "$GITHUB_STEP_SUMMARY"
+      - name: Warm the erosion bake (one planet scenario before the parallel parts, #2294)
+        # The planet scenarios and test_join borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
+        # branch's key) made each parallel part bake from cold (25+ min). One short scenario here bakes on this run's own
+        # build first; the run's bake replaces a stale cache (#2300, scenario.cpp). Its verdict is part 2's to judge.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 40
+        working-directory: ${{ env.RUN }}
+        run: |
+          SECONDS=0
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
+            --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
+          echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fluid CPU = GPU parity (informational until #968's residual is fixed; nightly and integration branches only, #1768)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
         continue-on-error: true
@@ -391,6 +404,7 @@ jobs:
         timeout-minutes: 20
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
+          EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
         run: |
           # (#2293) their FAIL lines also into join-logs/join.log: save_summary.sh (ci_summary) and mark_failures.sh read the
           # folder; the step's stdout alone never reached them. pipefail: the test's exit code, not tee's, fails the step.
