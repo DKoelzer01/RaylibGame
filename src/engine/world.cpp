@@ -827,7 +827,6 @@ struct NodeKeyHashH {
 };
 using SplitSet = std::unordered_set<NodeKey, NodeKeyHashH>;
 constexpr float kMergeSlack = 1.2f; // GUESS: merge back only 20% past the split distance
-static bool LodHysteresisOn() { static const bool on = !(getenv("RAYLIBGAME_LOD_HYSTERESIS") && getenv("RAYLIBGAME_LOD_HYSTERESIS")[0] == '0'); return on; }
 
 struct LodView {
     const SplitSet* prevSplit = nullptr; // (#1603) last selection's split nodes (hysteresis)
