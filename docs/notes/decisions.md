@@ -480,6 +480,8 @@ the earlier playtest batches is in git history and the closed issues.
 - Code models stay as the fallback: a data file maps an object to an optional `.glb`; a missing file draws the current code model. Swaps happen one model at a time. Small PRs into staging, no long-lived art branch.
 - Ownership: the new **Art** session owns the art pass and asset pipeline (#2451-#2454, #2456); **Tools and CI** owns the engine editor (#2455, a separate `editor.exe`; `game.exe`, its tests and timing are unaffected) and the engine/game boundary check and audit (#2457); Art and Deweyserver Infrastructure collaborate. Lighting and Graphics keeps the renderer side of #1719 (static .glb pipeline).
 - A local art model on deweyserver may generate interim assets (#2456: study only, nothing installed without the user's OK); human-made art replaces them later.
+- Style-test slice (#2452, user 2026-11-29): the woolback, the avatar, the anvil (chosen over the furnace) and the pickaxe. The roughness ranking of the inventory (#2451, `docs/art/inventory.md`) is accepted as presented.
+- Asset storage (#2453, user 2026-11-29): `.blend` sources live on the deweyserver share (`Z:\art-sources\<pack>\`); only exported `.glb` models are in the repo (Git LFS); static check 12 refuses `.blend` files.
 - Not decided: splitting the engine into its own repo (the #2457 audit is the input).
 
 ## Process audit 2 rulings (user, 2026-11-29, #2459)
