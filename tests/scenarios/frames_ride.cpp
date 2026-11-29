@@ -34,6 +34,9 @@ static void Build(ScenarioDef& s) {
     s.timeout = 240.0;
     s.record = false;
     s.needsPlanetField = false; // (the asteroid system's first body)
+    // (#2288) The spawn holds the player until its chunks are built, wall-clock work on the job system: undrawn (#2130's
+    // no-render tiers) the sim ran ~40x real time, and the 60 s sim deadline passed while the hold still waited.
+    s.realTime = true;
     s.step("an idle world", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         return c.T > 1.0 && WorldIdle();
