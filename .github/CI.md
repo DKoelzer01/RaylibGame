@@ -80,6 +80,11 @@ merged since the last green batch; with one PR, or one PR touching `src/` or `re
 `TRAIN_REVERT=1` the bot opens its revert (GitHub's revertPullRequest) labelled `ready`; several code PRs are only listed
 as suspects (bisecting runs: a later phase). For PRs on other bases the runner gate below still holds, and its evidence
 counts from an ancestor head when only merges of the base came after it.
+**Quarantine (#2328):** a scenario under 90% pass over its recent runs goes into the quarantine section of
+`tools/ci/nightly_scenarios.txt` (`name  # [<owner>, until <date>] #<issue> <why>`, expiry at most 14 days ahead, static
+check 10). The batch and affected tiers and the hosted null-GL shards skip it; the full tier still runs it, and
+`quarantine_list.sh` (read by `known_list.sh`) makes its failure "known", so a flake no longer reddens a PR's runner
+run. The owner fixes it and drops the line; an expired line is a warning. Don't add to `known_failures.txt` for a flake.
 **The merge bot's runner gate** (`runner-evidence` PRs, deweyserver `mergebot`) passes a red run when every failure is
 known: in the run's own `known_failures.txt` or the base branch's current one. **Known-flaky** (user, 2026-11-27): in a
 PR that touches nothing under `src/` or `resources/`, a NEW *scenario* failure also passes when that scenario passed at

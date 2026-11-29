@@ -21,6 +21,8 @@
 #      error; a line past its date is a warning.
 #   9. Every scenario (SCENARIO("...") in tests/scenarios) has an owner in tools/ci/scenario_owners.txt (#2127):
 #      tools/ci/scenario_owners.sh, an error for a scenario added or renamed against BASE, else a warning (#2223).
+#  10. Every quarantine line of tools/ci/nightly_scenarios.txt has "[<owner>, until <date>] #<issue>", at most 14 days ahead
+#      (#2328): else an error; a line past its date is a warning.
 #
 # Exit code 1 only for errors (duplicate / unparsable ids, checks 3 and 5). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
@@ -332,6 +334,36 @@ if [ -f "$SO" ]; then
     printf '%s\n' "$so_out" | grep -E '^::'
     sum ""; sum "**Scenario owners (check 9):** $(printf '%s\n' "$so_out" | grep '^owners:' | sed 's/^owners: //')"
     [ "$so_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+
+# ---- 10. (#2328) every quarantined scenario names its owner and an expiry, at most 14 days ahead ----
+# A quarantine line of tools/ci/nightly_scenarios.txt ("name  # [<owner>, until <date>] #N why") is malformed without a known
+# owner, a date and an issue (an error); a date further than 14 days out is an error; past its date a warning. A note that
+# starts "[" is taken as a quarantine, so a typo in the owner is caught here and not silently read as a timing comment.
+# KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
+NS=tools/ci/nightly_scenarios.txt
+if [ -f "$NS" ]; then
+    today="${KNOWN_TODAY:-$(date -u +%F)}"
+    latest=$(date -u -d "$today +14 days" +%F 2>/dev/null || echo 9999-12-31)
+    q_out=$(tr -d '\r' < "$NS" | awk -v today="$today" -v latest="$latest" -v f="$NS" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            i = index($0, "#"); if (i == 0) next
+            note = substr($0, i + 1); sub(/^[[:space:]]+/, "", note)
+            if (note !~ /^\[/) next   # a timing comment
+            if (note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Tools|Coordinator), until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\] #[0-9]+ /) {
+                printf "::error file=%s,line=%d::quarantine line without \"[<owner>, until <YYYY-MM-DD>] #<issue> <why>\" (owners: L&G, Water, UI/UX, Progression, Space, Tools, Coordinator; #2328)\n", f, NR; bad++; next
+            }
+            d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
+            if (d > latest) { printf "::error file=%s,line=%d::quarantine expiry %s is more than 14 days ahead (latest %s, #2328)\n", f, NR, d, latest; bad++; next }
+            if (d < today) { printf "::warning file=%s,line=%d::quarantine expired %s: fix the scenario, drop the line, or renew it (#2328)\n", f, NR, d; expired++ }
+            n++
+        }
+        END { printf "quarantined: %d, %d expired, %d bad\n", n, expired, bad; exit bad > 0 }')
+    q_rc=$?
+    printf '%s\n' "$q_out" | grep -E '^::'
+    sum ""; sum "**Quarantine (check 10):** $(printf '%s\n' "$q_out" | grep '^quarantined:' | sed 's/^quarantined: //')"
+    [ "$q_rc" -ne 0 ] && errors=$((errors + 1))
 fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
