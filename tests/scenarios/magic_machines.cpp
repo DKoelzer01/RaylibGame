@@ -96,7 +96,7 @@ SCENARIO("magic/machines") {
             Factory::Sync(c.world);
             const bool placed = BuildTool_Place(*c.body, *plot, { PartType::ManaSiphon, { 8, 0, 0 }, 0 }, false);
             if (!c.check("second siphon placed", placed)) return true;
-            siphon2 = PartAt({ 8, 0, 0 });
+            siphon2 = PartAt({ 8, 0, 0 }); siphon = PartAt({ 0, 0, 0 }); dynamo = PartAt({ 4, 0, 0 });
             if (siphon2 < 0) return true;
             Factory::Sync(c.world);
             Factory::WaitTicks(3);
