@@ -1,9 +1,9 @@
 # Stop hook, #2466 (process audit tier 1): a topic session may not end its turn on announced work.
 # 22 of ~101 idle session-hours in the 2026-11-29 audit were turns ending on "Next: X" with no tool call.
-# - Runs for sessions working in a Claude-made worktree (.claude/worktrees/...: the topic sessions); the user's own session
-#   at the repo root, and any session with RAYLIBGAME_STOP_GUARD=0, stop freely.
+# - Runs for topic sessions: a cwd under .claude/worktrees/ or a sibling checkout RaylibGame-<name> (lod, terrain, p10, c9, art...);
+#   the user's own session at the repo root (a folder named RaylibGame) and RAYLIBGAME_STOP_GUARD=0 stop freely.
 # - The last assistant message names work it has not done (stop-guard-classify.ps1) -> the stop is refused with a one-line
-#   reason. A real block or a finished queue ("every item done or blocked", "blocked on", "queue empty") is allowed.
+#   reason. A message with no announcement may end; one that does is refused unless it says the queue is finished ("every item done or blocked", "queue empty").
 # - Loop guard: at most 3 refusals in a row per session (the count resets when a stop is allowed or after 30 minutes);
 #   every refusal and cap release is logged to $env:TEMP/stop-guard.log.
 # TODO (#2466 item 1): also refuse when the board lookup returns a Ready issue for the session's area (no lookup yet).
@@ -16,7 +16,9 @@ try {
     $in = $raw | ConvertFrom-Json
     if ($env:RAYLIBGAME_STOP_GUARD -eq '0') { exit 0 }
     $cwd = ("$($in.cwd)" -replace '\\', '/')
-    if ($cwd -notmatch '/\.claude/worktrees/') { exit 0 }
+    # Topic sessions: Claude-made worktrees and the sibling checkouts (RaylibGame-lod, -terrain, -p10, -c9, -art...). Not the
+    # user's own session at the repo root (a folder named exactly RaylibGame).
+    if ($cwd -notmatch '/\.claude/worktrees/' -and $cwd -notmatch '/RaylibGame-[^/]+(/|$)') { exit 0 }
 
     $text = "$($in.last_assistant_message)"
     if (-not $text -and $in.transcript_path -and (Test-Path $in.transcript_path)) {

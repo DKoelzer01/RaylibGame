@@ -17,7 +17,7 @@ back-right, back-left, front-left, 30 degrees up) into one contact sheet.
   (ship.cpp:225, raylib `DrawCube` + wires, unlit), fishing bobber, flares, formed multiblock structures
   (multiblockmodels.cpp), the player's own first-person hands (viewmodel.cpp).
 
-## Roughness ranks (GUESS, for the user to confirm)
+## Roughness ranks (accepted by the user, 2026-11-29)
 
 1. **Creatures and the avatar**: the rough part the user named (animation). One procedural box rig per body plan
    (quadruped / biped / hexapod, animals.cpp:2514) proportioned from animals.txt; the humanoids reuse the avatar rig
@@ -35,10 +35,9 @@ view), #2173 (avatars drawn out of view), #1719 (static .glb pipeline), #1996 (B
 
 ## Style-test slice candidates (#2452)
 
-Recommendation (GUESS): **woolback** (the quadruped rig most animal species share; rank 1), **the avatar** (also drives the lost
-miner and cave scavenger; rank 1), **the furnace** (the most-built early machine: casing, door, fire glow; tests a
-textured casing) or **the anvil** (no model today; small and iconic), and **the pickaxe** (hand tool, composed
-materials, #1449).
+The slice (user, 2026-11-29): **woolback** (the quadruped rig most animal species share; rank 1), **the avatar** (also
+drives the lost miner and cave scavenger; rank 1), **the anvil** (no model today; small and iconic; chosen over the
+furnace) and **the pickaxe** (hand tool, composed materials, #1449).
 
 ## Table
 
