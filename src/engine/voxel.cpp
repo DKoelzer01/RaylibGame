@@ -1352,9 +1352,18 @@ struct CaveCellData { std::vector<CaveSeg> segs; std::vector<CaveMouth> mouths; 
 // setSandbox and unique per field) and on whether the erosion bake was visible when it was built. Both are in the key
 // (equality only: the hash and so the cell's random numbers stay (seed, cell)), so a read before the bake is attached, or
 // an earlier world with the same seed in this process, can no longer leave cells that later reads reuse.
-struct CaveCellKey { unsigned seed; int x, y, z; uint32_t epoch = 0; bool baked = false;
-    bool operator==(const CaveCellKey& o) const { return seed == o.seed && x == o.x && y == o.y && z == o.z && epoch == o.epoch && baked == o.baked; } };
-struct CaveCellHash { size_t operator()(const CaveCellKey& k) const { return ((size_t)k.seed * 2654435761u) ^ ((size_t)k.x * 73856093u) ^ ((size_t)k.y * 19349663u) ^ ((size_t)k.z * 83492791u); } };
+// (#2070 step 2) Depth bands: each band's cells are their own graph, keyed by the band and laid out on their own sphere
+// (the cell of a point is the cell of its projection onto kCaveBandSphere[band] m under the sea-level radius). Band 0 is
+// today's graph on the sea-level sphere (its key hashes as before, so its random numbers and caves don't move); 1 is the
+// middle band (kDepth.middle-deep), 2 the deep band (kDepth.deep to the mantle). A box gathers bands 1 and 2 only where its
+// depth range comes within kCaveBandReach of them (CaveBandMask), so the shallow gather stays as it was.
+// RAYLIBGAME_CAVE_BANDS=0: band 0 only (A/B).
+constexpr int kCaveBands = 3;
+constexpr float kCaveBandSphere[kCaveBands] = { 0.0f, 375.0f, 700.0f }; // m under the sea-level radius (band middles, GUESS)
+constexpr float kCaveBandReach = 200.0f; // m: a band's segments' reach (radius, swell, wander) + the ground's relief across a box (GUESS)
+struct CaveCellKey { unsigned seed; int x, y, z; uint32_t epoch = 0; bool baked = false; int band = 0;
+    bool operator==(const CaveCellKey& o) const { return seed == o.seed && x == o.x && y == o.y && z == o.z && epoch == o.epoch && baked == o.baked && band == o.band; } };
+struct CaveCellHash { size_t operator()(const CaveCellKey& k) const { return ((size_t)k.seed * 2654435761u) ^ ((size_t)k.x * 73856093u) ^ ((size_t)k.y * 19349663u) ^ ((size_t)k.z * 83492791u) ^ ((size_t)k.band * 0x632BE5ABu); } };
 struct CaveCache {
     struct Shard { std::mutex m; std::unordered_map<CaveCellKey, std::shared_ptr<const CaveCellData>, CaveCellHash> map; };
     Shard shards[32];
@@ -1375,8 +1384,12 @@ struct CaveSegScope {
 // (#1058) RAYLIBGAME_CAVE_CHAMBERS=0: no chambers (cost A/B; a skipped chamber draws no numbers, so the passages walked after
 // it in that cell come out differently: compare volumes and costs, not hashes).
 static bool CaveChambersOn() { static const bool on = !(getenv("RAYLIBGAME_CAVE_CHAMBERS") && getenv("RAYLIBGAME_CAVE_CHAMBERS")[0] == '0'); return on; }
-static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsigned seed, int cx, int cy, int cz) {
-    const CaveCellKey key{ seed, cx, cy, cz, f.caveEpoch, f.caveBaked() };
+static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsigned seed, int cx, int cy, int cz, int band = 0) {
+    if (band != 0) { // (#2070) the middle and deep networks come in step 3; until then their cells are empty
+        static const std::shared_ptr<const CaveCellData> none = std::make_shared<CaveCellData>();
+        return none;
+    }
+    const CaveCellKey key{ seed, cx, cy, cz, f.caveEpoch, f.caveBaked(), band };
     CaveCache::Shard& sh = Caves().shards[CaveCellHash{}(key) % 32];
     {
         std::lock_guard<std::mutex> lock(sh.m);
@@ -2078,50 +2091,74 @@ static int CrystalCaveGemAt(const std::vector<CrystalCave>& caves, Vector3 p, fl
     return -1;
 }
 
+// (#2070 step 2) The bands whose caves can reach the box (bit b = band b): band 0 always (today's graph; the radial cull
+// drops its segments far above a deep box), bands 1 and 2 where the box's depth range under the ground at its middle comes
+// within kCaveBandReach of theirs.
+static unsigned CaveBandMask(const PlanetField& f, Vector3 lo, Vector3 hi, float boxRlo, float boxRhi) {
+    static const bool bands = !(getenv("RAYLIBGAME_CAVE_BANDS") && getenv("RAYLIBGAME_CAVE_BANDS")[0] == '0');
+    if (!bands) return 1u;
+    const Vector3 mid = Vector3Scale(Vector3Add(lo, hi), 0.5f);
+    const float ml = Vector3Length(mid);
+    if (ml < 1.0f) return 1u;
+    const float ground = f.radius + f.elevation(Vector3Scale(mid, 1.0f / ml));
+    const float dLo = ground - boxRhi - kCaveBandReach, dHi = ground - boxRlo + kCaveBandReach; // m under the ground
+    unsigned mask = 1u;
+    if (dHi >= kDepth.middle && dLo <= kDepth.deep) mask |= 2u;
+    if (dHi >= kDepth.deep) mask |= 4u;
+    return mask;
+}
+
 static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vector3 hi, float reach, std::vector<float>& out) {
     out.clear();
-    int clo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, chi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
     // The box's radial range: the nearest point of the box to the centre (it never holds the centre) and the farthest corner.
     const Vector3 near = { std::clamp(0.0f, lo.x, hi.x), std::clamp(0.0f, lo.y, hi.y), std::clamp(0.0f, lo.z, hi.z) };
     const float boxRlo = Vector3Length(near);
     float boxRhi = 0.0f;
     for (int k = 0; k < 8; ++k) {
         const Vector3 q = { (k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z };
-        const float d = Vector3Length(q);
-        boxRhi = std::max(boxRhi, d);
-        if (d < 1.0f) return;
-        const Vector3 s = Vector3Scale(q, f.radius / d);
-        const int c[3] = { (int)floorf(s.x / kCaveCell), (int)floorf(s.y / kCaveCell), (int)floorf(s.z / kCaveCell) };
-        for (int a = 0; a < 3; ++a) { clo[a] = std::min(clo[a], c[a] - kCaveCellReach); chi[a] = std::max(chi[a], c[a] + kCaveCellReach); }
+        boxRhi = std::max(boxRhi, Vector3Length(q));
+        if (Vector3Length(q) < 1.0f) return;
     }
-    for (int z = clo[2]; z <= chi[2]; ++z)
-        for (int y = clo[1]; y <= chi[1]; ++y)
-            for (int x = clo[0]; x <= chi[0]; ++x) {
-                const auto cell = CaveCell(f, seed, x, y, z);
-                for (const CaveSeg& s : cell->segs) {
-                    // The box beyond which the shape can't reach: the skeleton at most 1.3 x 1.4 r (swell, the large-scale term), its
-                    // centre wandering 0.4 of that sideways (2.55 r in all; the warp moves only the noise; solids 1.3 r); plus the reach.
-                    const float rmax = std::max(s.ra, s.rb);
-                    const float rr = 3.0f * rmax + 2.0f + reach + std::max(0.0f, 0.8f * rmax - 6.4f); // (#1058: big chambers keep the single-sample bound)
-                    const Vector3 slo = Vector3SubtractValue(Vector3Min(s.a, s.b), rr), shi = Vector3AddValue(Vector3Max(s.a, s.b), rr);
-                    if (shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z) continue;
-                    if (gCaveRadialCull) {
-                        // The segment's radial range: its point nearest the centre, and its farther end.
-                        const Vector3 ab = Vector3Subtract(s.b, s.a);
-                        const float abLen2 = Vector3DotProduct(ab, ab);
-                        const float t = abLen2 > 1e-6f ? std::clamp(-Vector3DotProduct(s.a, ab) / abLen2, 0.0f, 1.0f) : 0.0f;
-                        const float segRlo = Vector3Length(Vector3Add(s.a, Vector3Scale(ab, t)));
-                        const float segRhi = std::max(Vector3Length(s.a), Vector3Length(s.b));
-                        if (segRlo - rr > boxRhi || segRhi + rr < boxRlo) continue;
-                    }
-                    Vector3 side = Vector3CrossProduct(s.up, Vector3Subtract(s.b, s.a));     // across the passage, level
-                    const float sl = Vector3Length(side);
-                    side = sl > 1e-4f ? Vector3Scale(side, 1.0f / sl) : Vector3{ 0, 0, 0 };
-                    const float e[24] = { s.a.x, s.a.y, s.a.z, s.ra, s.b.x, s.b.y, s.b.z, s.rb, s.up.x, s.up.y, s.up.z, s.flat,
-                                          slo.x, slo.y, slo.z, (float)s.kind, shi.x, shi.y, shi.z, 0.0f, side.x, side.y, side.z, 0.0f };
-                    out.insert(out.end(), e, e + 24);
-                }
-            }
+    auto emit = [&](const CaveSeg& s) {
+        // The box beyond which the shape can't reach: the skeleton at most 1.3 x 1.4 r (swell, the large-scale term), its
+        // centre wandering 0.4 of that sideways (2.55 r in all; the warp moves only the noise; solids 1.3 r); plus the reach.
+        const float rmax = std::max(s.ra, s.rb);
+        const float rr = 3.0f * rmax + 2.0f + reach + std::max(0.0f, 0.8f * rmax - 6.4f); // (#1058: big chambers keep the single-sample bound)
+        const Vector3 slo = Vector3SubtractValue(Vector3Min(s.a, s.b), rr), shi = Vector3AddValue(Vector3Max(s.a, s.b), rr);
+        if (shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z) return;
+        if (gCaveRadialCull) {
+            // The segment's radial range: its point nearest the centre, and its farther end.
+            const Vector3 ab = Vector3Subtract(s.b, s.a);
+            const float abLen2 = Vector3DotProduct(ab, ab);
+            const float t = abLen2 > 1e-6f ? std::clamp(-Vector3DotProduct(s.a, ab) / abLen2, 0.0f, 1.0f) : 0.0f;
+            const float segRlo = Vector3Length(Vector3Add(s.a, Vector3Scale(ab, t)));
+            const float segRhi = std::max(Vector3Length(s.a), Vector3Length(s.b));
+            if (segRlo - rr > boxRhi || segRhi + rr < boxRlo) return;
+        }
+        Vector3 side = Vector3CrossProduct(s.up, Vector3Subtract(s.b, s.a));     // across the passage, level
+        const float sl = Vector3Length(side);
+        side = sl > 1e-4f ? Vector3Scale(side, 1.0f / sl) : Vector3{ 0, 0, 0 };
+        const float e[24] = { s.a.x, s.a.y, s.a.z, s.ra, s.b.x, s.b.y, s.b.z, s.rb, s.up.x, s.up.y, s.up.z, s.flat,
+                              slo.x, slo.y, slo.z, (float)s.kind, shi.x, shi.y, shi.z, 0.0f, side.x, side.y, side.z, 0.0f };
+        out.insert(out.end(), e, e + 24);
+    };
+    const unsigned mask = CaveBandMask(f, lo, hi, boxRlo, boxRhi);
+    for (int band = 0; band < kCaveBands; ++band) {
+        if (!(mask & (1u << band))) continue;
+        // The cells round the box's corners projected onto this band's sphere.
+        const float sphere = f.radius - kCaveBandSphere[band];
+        int clo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, chi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+        for (int k = 0; k < 8; ++k) {
+            const Vector3 q = { (k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z };
+            const Vector3 s = Vector3Scale(q, sphere / Vector3Length(q));
+            const int c[3] = { (int)floorf(s.x / kCaveCell), (int)floorf(s.y / kCaveCell), (int)floorf(s.z / kCaveCell) };
+            for (int a = 0; a < 3; ++a) { clo[a] = std::min(clo[a], c[a] - kCaveCellReach); chi[a] = std::max(chi[a], c[a] + kCaveCellReach); }
+        }
+        for (int z = clo[2]; z <= chi[2]; ++z)
+            for (int y = clo[1]; y <= chi[1]; ++y)
+                for (int x = clo[0]; x <= chi[0]; ++x)
+                    for (const CaveSeg& s : CaveCell(f, seed, x, y, z, band)->segs) emit(s);
+    }
     // (#1474) Geodes: the gem formations of shape geode (gem_formations.txt) carve a small round hollow, a segment of kind
     // geode (cavekinds.h) at the formation's centre. Through this list both the CPU density and the GPU's block list get
     // it, so the two stay bit-exact. RAYLIBGAME_GEODES=0: none (A/B).
@@ -4804,6 +4841,29 @@ TEST(Voxel, ChamberCentreIsNoEntrance) {
                 }
     PlanetField::tIgnoreBake = false;
     EXPECT_GT(checked, 0);
+}
+// (#2070 step 2) A box gathers the middle and deep bands' cells only where its depth comes within kCaveBandReach of them:
+// a block at the surface or in the shallow band reads band 0 alone (its gather costs what it did), a middle one band 0 and
+// 1, a deep one all three. Band 0's key hashes as before the band was in it (its random numbers stay).
+TEST(Voxel, CaveBandsByDepth) {
+    PlanetField f(42u, 60000.0f, false);
+    const Vector3 dir = Vector3Normalize(Vector3{ 0.3f, 0.8f, 0.5f });
+    const float ground = f.radius + f.elevation(dir);
+    auto maskAt = [&](float depth) { // a 32 m block centred `depth` m under the ground
+        const Vector3 c = Vector3Scale(dir, ground - depth);
+        const Vector3 lo = Vector3SubtractValue(c, 16.0f), hi = Vector3AddValue(c, 16.0f);
+        return CaveBandMask(f, lo, hi, Vector3Length(c) - 28.0f, Vector3Length(c) + 28.0f);
+    };
+    EXPECT_EQ(maskAt(0.0f), 1u);
+    EXPECT_EQ(maskAt(kDepth.middle - kCaveBandReach - 60.0f), 1u);
+    EXPECT_EQ(maskAt(kDepth.middle + 10.0f), 3u);                       // (260 m: the deep band's reach starts at 272 m)
+    EXPECT_EQ(maskAt(0.5f * (kDepth.middle + kDepth.deep)), 7u);
+    EXPECT_EQ(maskAt(kDepth.deep + kCaveBandReach + 60.0f), 5u);
+    CaveCellKey k0{ 7u, 1, 2, 3 }, k1 = k0;
+    k1.band = 1;
+    EXPECT_EQ(CaveCellHash{}(k0), ((size_t)7u * 2654435761u) ^ ((size_t)1 * 73856093u) ^ ((size_t)2 * 19349663u) ^ ((size_t)3 * 83492791u));
+    EXPECT_NE(CaveCellHash{}(k1), CaveCellHash{}(k0));
+    EXPECT_FALSE(k0 == k1);
 }
 // #899: a vertex in a block meshed without the grid hint (dug ground, a cave block on the CPU path) has the same depth as
 // in a hinted neighbour at their shared border - not 1e9 m, which skipped the sky terms there and left a straight lit/dark
