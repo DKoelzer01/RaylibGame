@@ -27,13 +27,15 @@ std::string IdField(const std::string& uuid) { return uuid.empty() ? std::string
 bool HasId(const std::map<std::string, std::string>& m, const std::string& uuid) {
     if (uuid.empty()) return false;
     for (const auto& [n, u] : m) if (u == uuid) return true;
-    return false; }
+    return false;
+}
 // A name or argument: "quoted with spaces" up to the closing quote (or the end), else the next word (#1857 M23).
 bool TakeToken(std::istream& in, std::string& out) {
     out.clear();
     in >> std::ws;
     if (in.peek() == '"') { in.get(); std::getline(in, out, '"'); return true; }
-    return static_cast<bool>(in >> out); }
+    return static_cast<bool>(in >> out);
+}
 // How a name is written to admin.txt: quoted when it has a space or tab, so Admin_Load reads it back whole.
 std::string Quoted(const std::string& n) { return n.find_first_of(" \t") != std::string::npos ? "\"" + n + "\"" : n; }
 
@@ -249,13 +251,19 @@ bool Admin_Test() {
           "whitelist add of a known player: by id");
     check(!Admin_Command("say hi", "console", r), "not an admin command");
     check(Admin_Command("ban \"Host Player\" griefing", "alice", r, "id-alice") && !Admin_CheckJoin("Host Player", "", why, "id-hp") && why == "banned: griefing", "a quoted name with a space is banned whole, with its reason");
-    check(!Admin_CheckJoin("host", "", why, "id-h"), "and 'host' alone is not");
+    check(!Admin_CheckJoin("host", "", why, "id-h") && why == "not on this server's whitelist", "and 'host' alone is not");
     check(Admin_Command("whitelist add \"Frank Two\"", "alice", r, "id-alice") && r.find("frank two") != std::string::npos, "whitelist add takes a quoted name");
     // A restart: everything comes back from admin.txt, with the ids.
+    {
+        std::string text;
+        FILE* f = fopen((tmp / "admin.txt").string().c_str(), "r");
+        if (f) { char buf[512]; while (fgets(buf, sizeof buf, f)) text += buf; fclose(f); }
+        check(text.find("ban \"host player\"") != std::string::npos, "admin.txt writes the ban with the quoted name");
+    }
     Admin_Load(tmp.string());
     check(Admin_RoleOf("dee", "id-dee") == AdminRole::Owner && Admin_RoleOf("alice", "id-alice") == AdminRole::Op && !Admin_CheckJoin("mallory", "", why, "id-mallory") &&
           !Admin_CheckJoin("x", "10.0.0.9:1", why) && Admin_CheckJoin("carol", "", why, "id-carol") && !Admin_CheckJoin("zed", "", why, "id-zed"), "admin.txt persists it all");
-    check(!Admin_CheckJoin("Host Player", "", why, "id-hp") && why == "banned: griefing" && !Admin_CheckJoin("host", "", why, "id-h"), "the quoted ban survives a restart whole");
+    check(!Admin_CheckJoin("Host Player", "", why, "id-hp") && why == "banned: griefing" && !Admin_CheckJoin("host", "", why, "id-h") && why == "not on this server's whitelist", "the quoted ban survives a restart whole");
     check(Admin_Command("unban \"Host Player\"", "alice", r, "id-alice") && !Admin_CheckJoin("Host Player", "", why, "id-hp"), "unban takes a quoted name");
     check(Admin_Command("unban mallory", "alice", r, "id-alice") && Admin_Command("whitelist off", "alice", r, "id-alice") && Admin_CheckJoin("mallory", "", why, "id-mallory"), "unban, whitelist off");
     // An old admin.txt (names only): those owners and ops grant nothing until op'd again.
