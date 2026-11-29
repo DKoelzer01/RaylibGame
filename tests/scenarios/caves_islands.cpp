@@ -8,6 +8,8 @@
 // (the erosion bake v27, #1884, brought two more chambers within 800 m: 22 chambers, 825 m^3, yet 37.5 m^3 a chamber
 // against 36.1 before), so a total failed on rooms the caves didn't change. The budget is today's rock per room plus ~5%:
 // a new kind or wall rule that adds floating pieces to the rooms fails here, more rooms in the sample don't.
+// (#2070 step 3) With the middle and deep cave bands the nearest 30 chambers and 6 caverns are measured (CaveIslands_Measure):
+// the middle band's chambers and the deep caverns (the caverns live 500 m+ down now) are in the sample too.
 #include "scenario.h"
 #include "caveislands.h"
 #include "voxel.h"
