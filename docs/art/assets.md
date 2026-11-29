@@ -49,7 +49,7 @@ size), so it downloads nothing.
   Not wired yet: nothing needs real models until #2454 lands.
 - **Why Blender sources stay out:** a `.blend` is several times the size of its export and changes on every save; in
   LFS every saved version costs storage for ever and every clone costs bandwidth. On the share they cost nothing
-  against the quota. (Question for the user on #2453; this is the recommended default.)
+  against the quota. (User ruling, 2026-11-29, #2453.)
 
 ## Blender export (glTF 2.0)
 
