@@ -1400,9 +1400,11 @@ struct CaveBandWalk {
 };
 constexpr CaveBandWalk kCaveBandWalk[kCaveBands] = {
     { { 2.0f, 1.2f }, { 8.0f, 4.0f }, 15.0f, 15.0f, 0.35f, 1.5f, 2.5f, 0.02f, kCavernShare, 4.0f, 2.0f, 6.0f, 6, 11 },
-    { { 3.0f, 1.5f }, { 10.0f, 5.0f }, 20.0f, 20.0f, 0.30f, 2.0f, 3.0f, 0.04f, 0.0f, 3.0f, 3.0f, 6.0f, 8, 8 },
-    { { 4.0f, 2.0f }, { 12.0f, 6.0f }, 20.0f, 20.0f, 0.20f, 2.5f, 3.5f, 0.0f, 0.02f, 2.0f, 4.0f, 8.0f, 6, 9 },
+    { { 3.0f, 1.5f }, { 10.0f, 5.0f }, 20.0f, 20.0f, 0.30f, 2.0f, 3.0f, 0.02f, 0.0f, 3.0f, 3.0f, 6.0f, 8, 8 },
+    { { 4.0f, 2.0f }, { 12.0f, 6.0f }, 20.0f, 20.0f, 0.20f, 2.5f, 3.5f, 0.0f, kCavernShare, 2.0f, 4.0f, 8.0f, 6, 9 },
 };
+// (Chambers and caverns at band 0's shares, GUESS: a deep cavern 0.6% of deep main vertices is still a few within a km,
+// about the 2 seed 42 had near the start; #1553 wants them rare.)
 // (A walk's worst straight reach, main plus a last side passage, stays about band 0's ~750 m: inside the gather's
 // kCaveCellReach cells from its start cell.)
 static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsigned seed, int cx, int cy, int cz, int band = 0) {
