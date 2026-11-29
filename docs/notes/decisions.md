@@ -472,3 +472,21 @@ the earlier playtest batches is in git history and the closed issues.
 - Runner perf budgets (#1690) stay report-only; the runner gates exact work counters, not ms. No quiet window on deweyserver (Frigate keeps running).
 - One content-addressed generation cache for all worlds, capped at the newest 10 (A4).
 - Issues: #2433 (phase line and stamp), #2434 (second start must load), #2435 (PC perf check and nightly), #2436 (soak scenarios and readiness load end), #2437 (profiler and main-thread budgets).
+
+## Art overhaul and content workflow (user, 2026-11-29, #2450)
+
+- Style: keep the current low-poly look; the rough parts are the animations and the missing textures. A style-test slice (3-4 models, #2452) comes before the full pass; the user picks a direction from it, then #1996 (Blender refinement pass) becomes the full pass and moves from Lighting and Graphics to Art.
+- Art files: Git LFS in this repo, provided models stay small and simple; Blender sources may live on deweyserver if needed. Model set and size budgets in the issues are GUESSes for the user to confirm.
+- Code models stay as the fallback: a data file maps an object to an optional `.glb`; a missing file draws the current code model. Swaps happen one model at a time. Small PRs into staging, no long-lived art branch.
+- Ownership: the new **Art** session owns the art pass and asset pipeline (#2451-#2454, #2456); **Tools and CI** owns the engine editor (#2455, a separate `editor.exe`; `game.exe`, its tests and timing are unaffected) and the engine/game boundary check and audit (#2457); Art and Deweyserver Infrastructure collaborate. Lighting and Graphics keeps the renderer side of #1719 (static .glb pipeline).
+- A local art model on deweyserver may generate interim assets (#2456: study only, nothing installed without the user's OK); human-made art replaces them later.
+- Style-test slice (#2452, user 2026-11-29): the woolback, the avatar, the anvil (chosen over the furnace) and the pickaxe. The roughness ranking of the inventory (#2451, `docs/art/inventory.md`) is accepted as presented.
+- Asset storage (#2453, user 2026-11-29): `.blend` sources live on the deweyserver share (`Z:\art-sources\<pack>\`); only exported `.glb` models are in the repo (Git LFS); static check 12 refuses `.blend` files.
+- Not decided: splitting the engine into its own repo (the #2457 audit is the input).
+
+## Process audit 2 rulings (user, 2026-11-29, #2459)
+
+- Tier 1 first, as one batch, top priority, built by Tools and CI: #2466 (T1a: sessions take their own next item: a queue per area and a turn-end hook), #2467 (T1b: no waiting on the user for revertible choices; blocked-prompt alert; health check after a restart), #2468 (T1c: runner waits: dispatch arms a waiter, GitHub green means 0 NEW).
+- A session with a recommendation for a revertible choice takes it without waiting for the user; each such choice goes on one list the user reviews. Irreversible or outward-facing actions, and anything already ruled in this file, stay held.
+- After tier 1 lands: a 7-day process freeze. No rule, hook, skill or CI-tooling change except one batch a day, drawn in order from #2469 (tier 2 and 3 checklist).
+- Each area needs two or more Ready issues with a clear owner (T1a's hook reads that queue).

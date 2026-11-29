@@ -6,11 +6,20 @@
 label=${1:-round}
 OUT=/cache/out; JOBS=${JOBS:-4}
 t0=$(date +%s.%N)
+# /work belongs to another uid than the container's: without this git refuses it, the build gets no commit hash, and
+# the game's "segv: the build" check fails (#2214, Tools and CI's b2264)
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 # KIND plain (scripts, static checks: no $GAME/$TESTS in the command) needs no game build
 if [ "$KIND" = plain ]; then : > /run/build-last.log; rc=0
+elif { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; } && [ -f "$OUT/build/CMakeCache.txt" ]; then
+  # unit tests need only game_tests (the game's libraries, not the game program); cmake re-configures by itself
+  : > /run/build-last.log; rc=0
 else bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1; rc=$?; fi
-if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; }; then
-  cmake --build "$OUT/build" -j "$JOBS" --target game_tests >> /run/build-last.log 2>&1; rc=$?
+if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ] || [ "$KIND" = mixed ] || [ "$KIND" = warm ]; }; then
+  # re-run configure first: game_tests' sources are the .cpp files holding a RAYLIBGAME_UNIT_TESTS block, found at
+  # configure time, so a file's first test block otherwise builds but runs 0 tests (#2214)
+  cmake "$OUT/build" >> /run/build-last.log 2>&1 &&
+    cmake --build "$OUT/build" -j "$JOBS" --target game_tests >> /run/build-last.log 2>&1; rc=$?
 fi
 t1=$(date +%s.%N)
 if [ $rc != 0 ]; then
@@ -20,16 +29,20 @@ if [ $rc != 0 ]; then
   exit 2
 fi
 export GAME="$OUT/bin/game" TESTS="$OUT/bin/game_tests"
-if [ "$KIND" = scenario ]; then exec 9>> /gpulock/gpu.lock; flock -s -w 1200 9 || true; rm -rf /run/scenario-out; fi
+if [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; then exec 9>> /gpulock/gpu.lock; flock -s -w 1200 9 || true; rm -rf /run/scenario-out; fi
 timeout 600 bash -c "$TEST_CMD" > /run/test-last.log 2>&1
 trc=$?
-if [ "$KIND" = scenario ] && [ $trc = 0 ]; then
+if { [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; } && [ $trc = 0 ]; then
   # (#2137) a single-name scenario run exits 0 even when its verdict is FAIL: the verdict in results.json decides
   n=0; bad=0
   for f in $(find /run/scenario-out -name results.json 2>/dev/null); do
     n=$((n + 1)); [ "$(jq -r .verdict "$f")" = PASS ] || bad=$((bad + 1))
   done
-  [ $n = 0 ] && { echo "no scenario results.json"; trc=3; }
+  if [ $n = 0 ]; then
+    # no --scenario-out in the test command: the verdict lines in the log ("scenario: <name> -> PASS|FAIL (...)")
+    n=$(grep -cE '^scenario: .* -> (PASS|FAIL)' /run/test-last.log); bad=$(grep -cE '^scenario: .* -> FAIL' /run/test-last.log)
+    [ "$n" = 0 ] && { echo "no scenario verdict (no results.json, no 'scenario: ... -> PASS|FAIL' line)"; trc=3; }
+  fi
   [ $bad -gt 0 ] && trc=1
 fi
 grep -E "^scenario: check .* FAIL|verdict" /run/test-last.log | head -10

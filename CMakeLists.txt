@@ -17,6 +17,7 @@ endif()
 option(RAYLIBGAME_FAST_BUILD "Compile at -O1 (agent and sandbox builds; not for playtests or timing)" OFF)
 if(RAYLIBGAME_FAST_BUILD AND NOT MSVC)
     add_compile_options(-O1)
+    add_compile_definitions(RAYLIBGAME_O1_BUILD=1) # (#2433) results.json's stamp and timing metrics say "not valid: -O1"
 endif()
 
 option(USE_SYSTEM_RAYLIB "Link a prebuilt raylib at RAYLIB_PATH instead of fetching raylib 5.5" OFF)

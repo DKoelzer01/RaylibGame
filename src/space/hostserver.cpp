@@ -36,6 +36,9 @@
 #include "recipebook.h"
 #include "craftplan.h"
 #include "skills.h"
+#include "magicsight.h"
+#include "magic.h"
+#include "potions.h"
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -157,7 +160,11 @@ namespace {
         SkillState skills;           // (#920) XP and perks, counted here from what the server sees (strokes); saved in the record
         bool skillsDirty = true;     // (#920) to send (SkillState): at the join, after XP changes (at most every 2 s; a level-up at once)
         double skillsSentAt = -1e9;
-        double joinedAt = 0.0;      // (play time, added at the next write)
+        MagicPlayerState magic;      // (#2400) sight, pool, aspects, studies, strain and burden: this player's, saved in the record
+        PotionState potions;         // (#2400) potions running, the cleansing draught's day
+        std::string magicSent;       // (#2400) the MagicState text the client last got ("" = none yet: send at the join)
+        double magicSentAt = -1e9;
+        double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
     };
@@ -828,6 +835,10 @@ namespace {
                 if (type != PartType::Campfire) { refuse("Only a campfire lights that way"); return; }
                 Factory::SetFire(b->id, plot->id, a.part, a.count != 0);
                 break;
+            case kMachineActChooseAlt: // (#2072) an alternate recipe the requester's team has from a ruin cache ("" none)
+                if (!a.item.empty() && !Caches_TeamHasAlt(TeamOfSession(session), a.item)) { refuse("Your team hasn't found that recipe"); return; }
+                if (!Factory::SetAlt(b->id, plot->id, a.part, a.item)) { refuse("That machine has no such recipe"); return; }
+                break;
             case kMachineActAssemblerMode: // (#1271 L6c) an assembler's mode: 0 assembles, 1 disassembles
                 if (type != PartType::LvAssembler) { refuse("Only an assembler switches that way"); return; }
                 Factory::SetMode(b->id, plot->id, a.part, a.count != 0 ? 1 : 0);
@@ -851,6 +862,8 @@ namespace {
     // Removals made any other way here (a host's own player) are found by diffing each body's copy-on-write removals.
     // Farm fields live here too: sowing and harvesting are requests; each client gets the fields near it when they change.
     constexpr float kPlantReach = 14.0f;  // m (the tool's 12 m reach, plus movement while the request travels)
+    inline bool PlantInReach(float localDist, double scale) { return (double)localDist * scale <= (double)kPlantReach; }  // body-local distance times the body's scale is metres, #1857 M21
+    inline std::string AnimalUseFailure(bool done, int action, const std::string& why) { return done ? "" : (action == 1 ? "It won't eat: " : "Nothing to take: ") + why; }
     constexpr float kFarmRange = 300.0f;  // m: fields sent to a client around its player (crops draw to 120 m)
     std::unordered_map<uint64_t, std::shared_ptr<const PlantRemovals>> plantsSeen; // by body id: the removals last sent
     long long lastFarmTick = 0;
@@ -924,7 +937,7 @@ namespace {
                 SendPlants(conn, b->netId, 0, { { a.plant, WorldTime() } });
                 return;
             }
-            if (const float d = Vector3Distance(pl.base, me); d > kPlantReach * b->scale) { refuseLog(TextFormat("out of reach (%.1f m)", d), "That's out of reach"); return; }
+            if (const float d = Vector3Distance(pl.base, me); !PlantInReach(d, b->scale)) { refuseLog(TextFormat("out of reach (%.1f m)", d * (float)b->scale), "That's out of reach"); return; }
             if (ClaimBlocks(session, b, pl.base)) { const std::string why = ClaimRefusal(b, pl.base); refuseLog(why.c_str(), why.c_str()); return; } // (#343)
             const std::string held = HeldItem(session); // (#1868) only if the player has it
             const int hits = TerrainTool_HitsToFell(pl, RemoteToolOf(session, held));
@@ -1061,6 +1074,27 @@ namespace {
             ++skillStatesSent;
         }
     }
+    // (#2400) The record's text for a player's magic state: what is saved, and what the owner is sent ("" with magic off).
+    static std::string MagicText(const Remote& rm) {
+        std::string t;
+        if (Magic_Enabled() || rm.magic.sight) t += MagicSight_SaveText(rm.magic);
+        if (Magic_Enabled()) t += Potion_SaveText(rm.potions);
+        return t;
+    }
+    int magicStatesSent = 0; // (#2400 tests)
+    // (#2400) Each player's magic state, to that player, when its text changed: at most every second (the join at once).
+    void SendMagic() {
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            if (rit == remotes.end() || GetTime() - rit->second.magicSentAt < 1.0) continue;
+            const std::string text = MagicText(rit->second);
+            if (text.empty() || text == rit->second.magicSent) continue;
+            SendMsg(conn, MsgMagicState{ text });
+            rit->second.magicSent = text; rit->second.magicSentAt = GetTime();
+            ++magicStatesSent;
+        }
+    }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
     // next SkillState (a level-up at once).
     void RemoteXp(uint32_t session, const char* event, double n) {
@@ -1194,7 +1228,7 @@ namespace {
             if (const uint32_t conn = ConnOf(session)) {
                 if (done) SendInventoryDeltas(conn, rit->second.inventory, before);
                 if (done && action == 1) TeamEvent(session, "count", "feed"); // (#338)
-                else SendMsg(conn, MsgChat{ 0, (action == 1 ? "It won't eat: " : "Nothing to take: ") + why });
+                else if (const std::string msg = AnimalUseFailure(done, action, why); !msg.empty()) SendMsg(conn, MsgChat{ 0, msg });
             }
             return;
         }
@@ -1388,9 +1422,10 @@ namespace {
         Remote& rm = remotes[s.id];
         rm.record = PlayerRecordMeta{};
         rm.skills = SkillState{}; rm.skillsDirty = true; rm.skillsSentAt = -1e9; // (#920) (sent with the next update)
+        rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSent.clear(); rm.magicSentAt = -1e9; // (#2400)
         const std::string path = PlayerRecord_Path(s.uuid);
         bool loaded = false;
-        if (FileExists(path.c_str()) && PlayerRecord_Read(path, rm.player, rm.inventory, rm.survival, rm.record, &rm.skills)) {
+        if (FileExists(path.c_str()) && PlayerRecord_Read(path, rm.player, rm.inventory, rm.survival, rm.record, &rm.skills, &rm.magic, &rm.potions)) {
             loaded = true;
             rm.player.flyAllowed = false; // (#781) never for a client's server-side player
             // (#856) anchored where the record put them: until their first step (their client still loading) the server reports
@@ -1414,7 +1449,7 @@ namespace {
         if (it == remotes.end() || !PlayerId_Valid(it->second.record.uuid)) return false;
         Remote& rm = it->second;
         const double now = GetTime();
-        const bool ok = PlayerRecord_Write(PlayerRecord_Path(rm.record.uuid), rm.player, rm.inventory, rm.survival, rm.record, now - rm.joinedAt, &rm.skills);
+        const bool ok = PlayerRecord_Write(PlayerRecord_Path(rm.record.uuid), rm.player, rm.inventory, rm.survival, rm.record, now - rm.joinedAt, &rm.skills, &rm.magic, &rm.potions);
         if (ok) { rm.record.playTime += now - rm.joinedAt; rm.joinedAt = now; }
         else HostLog("could not write the record of %s", rm.record.name.c_str());
         return ok;
@@ -2871,6 +2906,7 @@ void Host_Update(Scene& world) {
     SendCreatureFx(world); // (#1343, #1364) their shots and calls
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
+    SendMagic();          // (#2400) and their magic state, when it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3028,6 +3064,15 @@ bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp) {
     it->second.skillsDirty = true; it->second.skillsSentAt = -1e9;
     return true;
 }
+bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 tests) sight, a pool and one study, sent at once
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.magic.sight = true; it->second.magic.pool = pool; it->second.magic.studied["node:storm"] = studiedTimes;
+    it->second.magicSentAt = -1e9;
+    return true;
+}
+std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second); }
+int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
@@ -3133,5 +3178,24 @@ TEST(HostAdmission, PerAddressAndPendingCaps) {
     EXPECT_EQ(AdmitVerdict(false, 8, 0), 1) << "the 9th from one address";
     EXPECT_EQ(AdmitVerdict(false, 0, 16), 2) << "the 17th not joined yet, from anywhere";
     EXPECT_EQ(AdmitVerdict(true, 100, 100), 0) << "loopback: the host's own machine and the tests";
+}
+
+// (#1857 M21) Plant reach: body-local distance times scale is metres
+TEST(HostServerPlants, PlantReachIsInMetres) {
+    EXPECT_TRUE(PlantInReach(14.0f, 1.0)) << "scale 1: 14 m is in reach";
+    EXPECT_FALSE(PlantInReach(14.1f, 1.0)) << "scale 1: 14.1 m is out of reach";
+    EXPECT_TRUE(PlantInReach(20.0f, 0.5)) << "scale 0.5: 20 * 0.5 = 10 m is in reach";
+    EXPECT_FALSE(PlantInReach(30.0f, 0.5)) << "scale 0.5: 30 * 0.5 = 15 m is out of reach";
+    EXPECT_TRUE(PlantInReach(28.0f, 0.5)) << "scale 0.5: 28 * 0.5 = 14 m is in reach (14/0.5=28)";
+    EXPECT_TRUE(PlantInReach(7.0f, 2.0)) << "scale 2: 7 * 2 = 14 m is in reach";
+    EXPECT_FALSE(PlantInReach(7.5f, 2.0)) << "scale 2: 7.5 * 2 = 15 m is out of reach";
+}
+
+// (#1860) Animal use: successful takes don't send failure messages
+TEST(HostServerAnimals, ASuccessfulUseSendsNoFailureMessage) {
+    EXPECT_EQ(AnimalUseFailure(true, 1, ""), "") << "done, action 1: no message";
+    EXPECT_EQ(AnimalUseFailure(true, 2, ""), "") << "done, action 2: no message";
+    EXPECT_EQ(AnimalUseFailure(false, 1, "full"), "It won't eat: full") << "not done, action 1";
+    EXPECT_EQ(AnimalUseFailure(false, 2, "nothing yet"), "Nothing to take: nothing yet") << "not done, action 2";
 }
 #endif

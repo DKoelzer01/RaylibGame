@@ -18,6 +18,8 @@
 #include "gputimer.h"
 #include "envflag.h"
 #include "headless.h"
+#include "glcaps.h"
+#include "startphases.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -166,6 +168,8 @@ struct Run {
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
+    std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
+    int width = 0, height = 0;
 } R;
 
 double Wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -191,6 +195,22 @@ std::string ResultsJson() {
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
+    // (#2433, perf review #2412 A2) Where the world start went, and (A7) what this run's timing was measured on.
+    j += "  \"load\": {\"phases\": " + StartPhases::Json() + ", \"held_seconds\": " + Num(R.runHeld) + ", \"world_ready_seconds\": " +
+         Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + "},\n";
+    {
+        const char* host = getenv("COMPUTERNAME"); if (!host) host = getenv("HOSTNAME");
+#ifdef RAYLIBGAME_O1_BUILD
+        const bool o1 = true;
+#else
+        const bool o1 = false;
+#endif
+        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/slot.sh's quiet holder; unset = not known to be quiet
+        j += "  \"stamp\": {\"opt\": \"" + std::string(o1 ? "-O1" : "-O3") + "\", \"timing_valid\": " + (o1 ? "false" : "true") +
+             ", \"host\": \"" + JsonEsc(host ? host : "") + "\", \"gpu\": \"" + JsonEsc(R.gpu) + "\", \"resolution\": \"" +
+             std::to_string(R.width) + "x" + std::to_string(R.height) + "\", \"quiet_slot\": " + (quiet && quiet[0] == '1' ? "true" : "false") +
+             ", \"cores\": " + std::to_string(std::thread::hardware_concurrency()) + ", \"commit\": \"" + JsonEsc(kGameVersion) + "\"},\n";
+    }
     j += "  \"steps\": [";
     for (size_t i = 0; i < R.stepTimes.size(); ++i)
         j += std::string(i ? ",\n    " : "\n    ") + "{\"name\": \"" + JsonEsc(R.stepTimes[i].name) + "\", \"sim_seconds\": " + Num(R.stepTimes[i].sim) +
@@ -525,6 +545,12 @@ bool Scenario_Frame(Scene& world) {
     if (R.simStart < 0.0) {
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
+        R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
+        StartPhases::Add("first-frame", (now - R.startedAt) * 1000.0, "world ready"); // the whole start, process to first playable frame
+        printf("[Load] phases: %s\n", StartPhases::Line().c_str());
+#ifdef RAYLIBGAME_O1_BUILD
+        printf("[Load] (timings not valid: -O1 build)\n");
+#endif
         ClipTelemetry_Reset(); // (#1442) the scenario's own frames, not the loading screen's
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
@@ -810,6 +836,13 @@ std::string Scenario_BaselineDir() {
     return e && *e ? e : "//DEWEYSERVER/files/claude-media/raylib-baselines";
 }
 namespace {
+// (#2461) Copy `from` over `to`: MinGW's libstdc++ copy_file(overwrite_existing) fails with "File exists" on Windows, so the
+// old file goes first.
+void ReplaceFile(const std::string& from, const std::string& to, std::error_code& ec) {
+    fs::remove(to, ec); // (no file: not an error)
+    ec.clear();
+    fs::copy_file(from, to, ec);
+}
 // Compares the image file `shotPath` with the scenario's baseline NAME.png (both shrunk to 320x180): records a check (the %
 // of pixels that differ by more than 24 in a channel, under `tolPct`) and a metric (the mean difference). No baseline (or
 // RAYLIBGAME_BASELINE_UPDATE=1): the shot becomes it. On a failure a difference image goes next to the shot.
@@ -822,7 +855,7 @@ bool CompareShot(const std::string& name, const std::string& shotPath, double to
     if (!fs::exists(shotPath, ec)) return Record("shot " + name, 0.0, "is", "taken", false, "no image at " + shotPath);
     if (update || !fs::exists(base, ec)) {
         fs::create_directories(dir, ec);
-        fs::copy_file(shotPath, base, fs::copy_options::overwrite_existing, ec);
+        ReplaceFile(shotPath, base, ec);
         const std::string why = update ? "updated (RAYLIBGAME_BASELINE_UPDATE)" : "recorded (there was none)";
         R.notes.push_back("baseline " + name + " " + why + ": " + base);
         printf("scenario: baseline %s %s: %s\n", name.c_str(), why.c_str(), base.c_str());
@@ -895,6 +928,14 @@ bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
     UnloadImage(im);
     return CompareShot(file, path, tolerancePct);
 }
+bool ScenarioCtx::shotImage(const std::string& name, const Image& image, double tolerancePct) {
+    std::error_code ec;
+    fs::create_directories(R.runDir + "/shots", ec);
+    const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
+    const std::string path = R.runDir + "/shots/" + file;
+    if (!ExportImage(image, path.c_str())) return Record("shot " + file, 0.0, "is", "taken", false, "could not write " + path);
+    return CompareShot(file, path, tolerancePct);
+}
 void ScenarioCtx::grab(const std::string& name) {
     const char* dir = getenv("RAYLIBGAME_SLIDE_SHOTS");
     if (!dir || !*dir || NoRender()) return; // (#2130: nothing drawn, nothing to grab)
@@ -931,5 +972,24 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
     EXPECT_EQ(FailedChecksReason({ check("a", false), check("b", false), check("c", false), check("d", false), check("e", false) }),
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
+}
+// (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
+TEST(Scenario, ReplaceFileOverwrites) {
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "raylibgame_replacefile_test";
+    fs::create_directories(dir, ec);
+    const std::string a = (dir / "a.txt").string(), b = (dir / "b.txt").string();
+    auto write = [](const std::string& p, const char* s) { FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs(s, f); fclose(f); };
+    write(a, "new");
+    write(b, "old");
+    ReplaceFile(a, b, ec);
+    EXPECT_FALSE(ec) << ec.message();
+    char buf[8] = {};
+    FILE* f = fopen(b.c_str(), "rb");
+    ASSERT_TRUE(f);
+    fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    EXPECT_STREQ(buf, "new");
+    fs::remove_all(dir, ec);
 }
 #endif

@@ -624,6 +624,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Claims: { MsgClaims m; return NetRead(r, m); }
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
+        case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
@@ -873,10 +874,10 @@ bool NetProto_Test() {
             check(!RoundTrip(bad, rb), "machine action: a bad record is refused");
         }
         MsgMachineView va2, vb2; va2.body = 9; va2.plot = 2; va2.part = 3; va2.view.status = MachineStatus::Working; va2.view.progress = 40; va2.view.duration = 120;
-        va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.mode = 1; va2.view.pick = "lv_pack"; va2.view.depositLeft = 4321; va2.view.valid = true;
+        va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.mode = 1; va2.view.pick = "lv_pack"; va2.view.depositLeft = 4321; va2.view.alt = "packed_coke"; va2.view.valid = true;
         std::vector<uint8_t> s11;
         check(RoundTrip(va2, vb2, &s11) && vb2.view.status == MachineStatus::Working && vb2.view.progress == 40 && vb2.view.inSlots.size() == 2 && vb2.view.inSlots[0].first == "iron_ore"
-              && vb2.view.outSlots[0].second == 2 && vb2.view.fuelSlot.first == "coal" && vb2.view.hotOutputs && vb2.view.canLight && vb2.view.fire == kFireOut && vb2.view.mode == 1 && vb2.view.pick == "lv_pack" && vb2.view.depositLeft == 4321 && vb2.view.valid, "machine view"); samples.push_back(s11);
+              && vb2.view.outSlots[0].second == 2 && vb2.view.fuelSlot.first == "coal" && vb2.view.hotOutputs && vb2.view.canLight && vb2.view.fire == kFireOut && vb2.view.mode == 1 && vb2.view.pick == "lv_pack" && vb2.view.depositLeft == 4321 && vb2.view.alt == "packed_coke" && vb2.view.valid, "machine view"); samples.push_back(s11);
         { // (#1446 2b) a slot's record rides along, sparse
             MsgMachineView a = va2, b; a.view.inSlots = { { "iron_ore", 3 }, { "tool_pickaxe", 1 }, { "", 0 } }; a.view.inData = { "", "head=bronze;w=4", "" }; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.view.inData.size() == 3 && b.view.inData[0].empty() && b.view.inData[1] == "head=bronze;w=4" && b.view.inData[2].empty(), "machine view: slot data"); samples.push_back(s);
@@ -914,6 +915,7 @@ bool NetProto_Test() {
     }
     { MsgRoster a, b; a.players = { { 1, "alice" }, { 7, "bob" } }; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.players.size() == 2 && b.players[1].session == 7 && b.players[1].name == "bob", "roster"); samples.push_back(s); }
     { MsgSkillState a{ "skill_xp mining 2478.5\nperk quick_pick 2\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "skill state (#920)"); samples.push_back(s); }
+    { MsgMagicState a{ "magic_sight 1 0 0 0\nmagic_pool 62.5 100\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "magic state (#2400)"); samples.push_back(s); }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
@@ -1146,6 +1148,7 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
         for (size_t i = 0; i < v.outData.size() && i < kMaxViewSlots; ++i) if (!v.outData[i].empty()) { w.varu(i); w.str(v.outData[i].substr(0, 255)); }
     }
     w.vari(v.depositLeft); // (#2071, protocol 63)
+    w.str(v.alt.substr(0, 64)); // (#2072, protocol 73)
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1172,6 +1175,7 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     }
     v.depositLeft = r.vari(); // (#2071)
     if (v.depositLeft < -1) r.ok = false;
+    v.alt = r.str(64); // (#2072)
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -1396,6 +1400,9 @@ namespace { constexpr size_t kMaxClaimsPerMsg = 4096; }
 // (#920) the player's skills: the save's text lines (a few dozen at most)
 void NetWrite(NetWriter& w, const MsgSkillState& m) { Id(w, NetMsg::SkillState); w.str(m.text.substr(0, 8192)); }
 bool NetRead(NetReader& r, MsgSkillState& m) { m.text = r.str(8192); return Done(r); }
+// (#2400) the player's magic state: the record's magic_ and potion lines (the studied map is the longest part)
+void NetWrite(NetWriter& w, const MsgMagicState& m) { Id(w, NetMsg::MagicState); w.str(m.text.substr(0, 16384)); }
+bool NetRead(NetReader& r, MsgMagicState& m) { m.text = r.str(16384); return Done(r); }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 
@@ -1536,6 +1543,9 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_EQ(fireBack.action, 16);
     MsgMachineAction cache = fire; cache.action = 13; cache.count = 0;
     EXPECT_TRUE(RoundTrip(cache, fireBack)) << "a cache's open (13, #2150) reaches the server";
+    MsgMachineAction alt = fire; alt.action = 14; alt.item = "packed_coke"; alt.count = 0;
+    EXPECT_TRUE(RoundTrip(alt, fireBack)) << "choosing an alternate recipe (14, #2072) reaches the server";
+    EXPECT_EQ(fireBack.item, "packed_coke");
     MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;

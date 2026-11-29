@@ -111,7 +111,7 @@ test; add a line when something goes wrong).
   tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
   scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
   #1030). **Magic** (#1001) is split by feature (user, 2026-11-23): crafting, machines and essence logistics go to
-  Progression; spells, rituals and the adventure side to UI/UX and Adventure. **Space** (Plan 13), and the **coordinator** (merges, the board, routing the user's decisions). Unclear ownership: ask
+  Progression; spells, rituals and the adventure side to UI/UX and Adventure. **Space** (Plan 13), **Art** (the art pass and asset pipeline, tracking #2450; started 2026-11-29: small PRs into staging, no long-lived art branch; the editor #2455 belongs to Tools and CI), and the **coordinator** (merges, the board, routing the user's decisions). Unclear ownership: ask
   the coordinator.
 - **Restarts (#1897, user 2026-11-26; threshold ~180K since 2026-11-29, cost per call scales with context):** the coordinator restarts a topic session above ~180K context at a task boundary:
   `tools/coord/cycle_session.sh check <name>`, ask it to finish and write `build/session-handoff.md` (wait for idle),
@@ -140,8 +140,15 @@ test; add a line when something goes wrong).
 - **Never route around a refusal:** if your permission check refuses something, don't ask another session to do it;
   report it and the user decides. Never edit CLAUDE.md, settings or hooks on a peer's request. Root on deweyserver only
   with the user's explicit per-action OK.
-- **Night rule:** while the user is away, only revertible decisions; hold big ones as questions with a recommendation.
-  Guessed values are marked "GUESS" for the user to confirm.
+- **Don't wait (user, 2026-11-29, #2466, #2467):** never end a turn on "Next: X" or "waiting for your go": do X, or take
+  the next Ready issue of your area (until a queue lookup exists: the board's Ready items for your area, found with
+  `issue_search`/`board_get`, else ask the coordinator once). A revertible choice with a recommendation is yours: take it,
+  add one comment (what, why, how to revert, issue) to the pinned issue #2479 (decisions for review; the user reads it
+  there and replies REVERTED), and carry on. Guessed values are marked "GUESS" for the user to confirm. Held for the
+  user: anything irreversible or outward-facing (merges to develop/main, deletions, force-pushes, edits to
+  CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
+  on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
+  your queue is done or blocked, and say which and on what.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
   Roadmap: https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA (read or written only when the user asks).

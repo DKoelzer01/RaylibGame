@@ -328,8 +328,8 @@ if [ -f "$KF" ]; then
         /^[[:space:]]*(#|$)/ { next }
         {
             note = $3; sub(/^[[:space:]]+/, "", note)
-            if (NF < 3 || note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Tools|Coordinator), until ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|never)\]/) {
-                printf "::error file=%s,line=%d::known failure line without \"[<owner>, until <YYYY-MM-DD>]\" at the start of its note (owners: L&G, Water, UI/UX, Progression, Space, Tools, Coordinator; #2122)\n", kf, NR; bad++; next
+            if (NF < 3 || note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|never)\]/) {
+                printf "::error file=%s,line=%d::known failure line without \"[<owner>, until <YYYY-MM-DD>]\" at the start of its note (owners: L&G, Water, UI/UX, Progression, Space, Art, Tools, Coordinator; #2122)\n", kf, NR; bad++; next
             }
             d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
             o = note; sub(/^\[/, "", o); sub(/,.*/, "", o)
@@ -371,8 +371,8 @@ if [ -f "$NS" ]; then
             i = index($0, "#"); if (i == 0) next
             note = substr($0, i + 1); sub(/^[[:space:]]+/, "", note)
             if (note !~ /^\[/) next   # a timing comment
-            if (note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Tools|Coordinator), until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\] #[0-9]+ /) {
-                printf "::error file=%s,line=%d::quarantine line without \"[<owner>, until <YYYY-MM-DD>] #<issue> <why>\" (owners: L&G, Water, UI/UX, Progression, Space, Tools, Coordinator; #2328)\n", f, NR; bad++; next
+            if (note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\] #[0-9]+ /) {
+                printf "::error file=%s,line=%d::quarantine line without \"[<owner>, until <YYYY-MM-DD>] #<issue> <why>\" (owners: L&G, Water, UI/UX, Progression, Space, Art, Tools, Coordinator; #2328)\n", f, NR; bad++; next
             }
             d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
             if (d > latest) { printf "::error file=%s,line=%d::quarantine expiry %s is more than 14 days ahead (latest %s, #2328)\n", f, NR, d, latest; bad++; next }

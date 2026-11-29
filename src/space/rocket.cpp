@@ -29,6 +29,10 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include <fstream>
 
 namespace {
+    // #1857 M7: one launch per step, avoid double Launch on Ascent autopilot
+    bool LaunchWanted(float throttle, bool ready, float thrust, float mass, float surfaceGravity, bool ascentAutopilot) {
+        return ready && (ascentAutopilot || (throttle > 0.0f && throttle * thrust > mass * surfaceGravity));
+    }
     constexpr double kG0 = 9.80665;
     constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the top matches "in orbit" (periapsis above 35 km)
     constexpr double kMaxStep = 1.0 / 120.0;
@@ -862,9 +866,11 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         DVec3 seat;
         if (CockpitCentre(*body, *plot, seat)) player.position = seat;
         const RocketStats st = Rocket_Stats(*plot, body);
-        if (throttle > 0.0f && st.ready && throttle * st.thrust > (st.dryMass + st.fuel) * body->surfaceGravity) Launch(world);
-        else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
-        if (autopilot == RocketAutopilot::Ascent && st.ready) { throttle = 1.0f; Launch(world); }
+        const bool ascent = autopilot == RocketAutopilot::Ascent;
+        if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
+            if (ascent) throttle = 1.0f;
+            Launch(world);
+        } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
     if (state == RocketState::Flying) {
         SyncVehicle(world); // the simulated pose again (Rocket_View drew it between steps)
@@ -1104,6 +1110,14 @@ void Rocket_Reset() {
     throttle = 0.0f;
     autopilot = RocketAutopilot::Off;
     rfValid = false; // (F7a) a reset or a load starts its frame state again
+    // a new world or a load starts clean, #1860 L17
+    warpLevel = 0;
+    temperature = maxTemperature = 20.0f;
+    overheat = 0.0;
+    mapView = false;
+    flightTime = 0.0;
+    landings = damage = 0;
+    lastTouchdown = 0.0f;
 }
 
 void Rocket_Save(FILE* f) {
@@ -1380,3 +1394,49 @@ double Rocket_TestStationGap() {
         for (const auto& kv : pl->cells) nearest = std::min(nearest, (st->toWorldD(DVec3(pl->toBody(CellCentre(kv.first)))) - com).length());
     return nearest;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(RocketLaunch, OnlyOneLaunchDecisionPerStep) {
+    // not ready -> false in all cases
+    EXPECT_FALSE(LaunchWanted(1.0f, false, 200000.0f, 10000.0f, 9.8f, false));
+    EXPECT_FALSE(LaunchWanted(1.0f, false, 200000.0f, 10000.0f, 9.8f, true));
+    // ready, throttle 0, no autopilot -> false
+    EXPECT_FALSE(LaunchWanted(0.0f, true, 200000.0f, 10000.0f, 9.8f, false));
+    // ready, throttle 1, thrust 200000, mass 10000, g 9.8 -> true (thrust > weight)
+    EXPECT_TRUE(LaunchWanted(1.0f, true, 200000.0f, 10000.0f, 9.8f, false));
+    // ready, throttle 1, thrust 50000, mass 10000, g 9.8 -> false (weight 98000)
+    EXPECT_FALSE(LaunchWanted(1.0f, true, 50000.0f, 10000.0f, 9.8f, false));
+    // ready, throttle 0, ascent -> true
+    EXPECT_TRUE(LaunchWanted(0.0f, true, 200000.0f, 10000.0f, 9.8f, true));
+    // ready, throttle 1 and enough thrust with ascent -> true
+    EXPECT_TRUE(LaunchWanted(1.0f, true, 200000.0f, 10000.0f, 9.8f, true));
+}
+
+TEST(RocketReset, ClearsPerFlightState) {
+    // set per-flight state in the anonymous namespace
+    warpLevel = 3;
+    temperature = 900;
+    maxTemperature = 1200;
+    overheat = 5;
+    mapView = true;
+    flightTime = 77;
+    landings = 2;
+    damage = 4;
+    lastTouchdown = 3;
+    // call reset
+    Rocket_Reset();
+    // expect all per-flight state cleared
+    EXPECT_EQ(warpLevel, 0);
+    EXPECT_EQ(temperature, 20.0f);
+    EXPECT_EQ(maxTemperature, 20.0f);
+    EXPECT_EQ(overheat, 0.0);
+    EXPECT_EQ(mapView, false);
+    EXPECT_EQ(flightTime, 0.0);
+    EXPECT_EQ(landings, 0);
+    EXPECT_EQ(damage, 0);
+    EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS

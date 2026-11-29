@@ -199,6 +199,7 @@ public:
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
+    int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
     ~Plot();
 
     // Collision: push a sphere (body-local centre, radius in m) out of parts; returns true and the
