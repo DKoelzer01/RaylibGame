@@ -3,6 +3,7 @@
 # job summary (or stdout). The matching is the runner-check skill's (.claude/skills/runner-check/scripts/runner_check.sh):
 # a "-> FAIL" line is known when it matches a line's extended regex (the text before the first '|').
 #   tools/ci/mark_failures.sh <log or folder>...      (folders are searched for *.log)
+#   (#2293) folders are also searched for results.json files whose verdict is RUNNING (a scenario hung when its step ended)
 # Exit 0 always: the steps that ran the tests already carry the verdict; this only labels it.
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # (#1946) this checkout's list plus staging's, so entries added there since the branch was cut count too
@@ -13,8 +14,22 @@ for a in "$@"; do
   if [ -d "$a" ]; then while IFS= read -r f; do files+=("$f"); done < <(find "$a" -name '*.log' -type f 2>/dev/null)
   elif [ -f "$a" ]; then files+=("$a"); fi
 done
+results=()
+for a in "$@"; do
+  if [ -d "$a" ]; then while IFS= read -r f; do results+=("$f"); done < <(find "$a" -name results.json -type f 2>/dev/null)
+fi
+done
 new=0; old=0; body=""
-if [ ${#files[@]} -gt 0 ]; then
+running_lines() { # (#2293) a results.json with verdict RUNNING (not a list run's combined file): one FAIL line
+  local f name
+  for f in "${results[@]}"; do
+    grep -q '^  "runs": \[' "$f" && continue
+    grep -q '"verdict": "RUNNING"' "$f" || continue
+    name=$(grep -m1 '"scenario"' "$f" | tr -d '\r' | sed 's/.*"scenario": *"\([^"]*\)".*/\1/')
+    echo "scenario: $name -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)"
+  done
+}
+if [ $(( ${#files[@]} + ${#results[@]} )) -gt 0 ]; then
   while IFS= read -r line; do
     tag="NEW"
     while IFS='|' read -r pat issue note; do
@@ -23,7 +38,7 @@ if [ ${#files[@]} -gt 0 ]; then
     done <<< "$knownText"
     if [ "$tag" = NEW ]; then new=$((new + 1)); else old=$((old + 1)); fi
     body+="- **[$tag]** \`$line\`"$'\n'
-  done < <(cat "${files[@]}" | tr -d '\r' | grep -E -- '-> FAIL' | grep -v '=== ' | cut -c1-220 | sort -u)
+  done < <({ [ ${#files[@]} -gt 0 ] && cat "${files[@]}" | tr -d '\r' | grep -E -- '-> FAIL' | grep -v '=== '; running_lines; } | cut -c1-220 | sort -u)
 fi
 {
   echo ""

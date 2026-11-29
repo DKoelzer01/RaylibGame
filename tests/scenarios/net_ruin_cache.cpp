@@ -2,7 +2,7 @@
 // GameNetworkingSockets build, else one SKIP check passes); bob and carol join. The host puts a vault at bob's feet,
 // opened by a crowbar (a tool: the opener a client's inventory decides; a power lock is charged by the host's factory).
 // bob asks to open it with no crowbar: refused, still sealed. With one (the host gives it): the host opens it, bob keeps
-// the crowbar and gets the stub pool's 4 stone; bob hears the result lines, and his game's result panel takes them (fed
+// the crowbar and gets what the cache's pool rolls (#2312: a fixed stub's 4 stone before #2160); bob hears the result lines, and his game's result panel takes them (fed
 // here as main.cpp's chat loop does); carol hears the part edit that marks it opened, and no result. carol then stands at
 // the vault with a crowbar of her own: the host refuses her (opened already).
 // The clients run in this process, so they don't apply the world (the host's is the real one): the checks read the host's
@@ -51,6 +51,12 @@ void Ask(ScenarioCtx& c, NetClient& n) {
     NetClient_MachineAction(n, S.body, S.plot, CacheIndex(), kMachineActOpenCache, std::string(), 0, 0, 0); }
 bool Heard(const NetClient& n, const std::string& text) { return std::any_of(n.chat.begin(), n.chat.end(), [&](const MsgChat& m) { return m.from == 0 && m.text == text; }); }
 bool HeardStart(const NetClient& n, const std::string& head) { return std::any_of(n.chat.begin(), n.chat.end(), [&](const MsgChat& m) { return m.from == 0 && m.text.rfind(head, 0) == 0; }); }
+// The reward lines of a cache's result ("  N item", after its title), without the indent.
+std::vector<std::string> Rewards(const NetClient& n) {
+    std::vector<std::string> r;
+    for (const MsgChat& m : n.chat) if (m.from == 0 && m.text.rfind("  ", 0) == 0) r.push_back(m.text.substr(2));
+    return r;
+}
 // What the server said to this client (a failure message: why a wait timed out).
 std::string Said(const NetClient& n) { std::string s; for (const MsgChat& m : n.chat) if (m.from == 0) s += "[" + m.text + "] "; return s.empty() ? "nothing" : s; }
 // The opening's part edit: a cache placed into our plot with the opened bit.
@@ -102,7 +108,7 @@ SCENARIO("net/ruin-cache") {
         if (!c.check("a crowbar opener (cache_openers.txt)", crowbar != nullptr)) return true;
         const uint8_t material = (uint8_t)((int)CacheKind::Vault | CacheOpenerBits(crowbar->index));
         c.check("the vault placed on the host", plot->place({ PartType::RuinCache, S.cell, 0, material }) >= 0);
-        for (const char* item : { "crowbar", "stone" }) {
+        for (const char* item : { "crowbar" }) {
             const int have = Host_ItemCount(S.bob.welcome.session, item);
             if (have > 0) Host_TestGive(S.bob.welcome.session, item, -have);
             const int carolHas = Host_ItemCount(S.carol.welcome.session, item);
@@ -132,21 +138,22 @@ SCENARIO("net/ruin-cache") {
         UpdateAll();
         if (!S.asked && c.t - S.t0 > 0.5) { Ask(c, S.bob); S.asked = true; S.t0 = c.t; } // (after the give reached the host's copy)
         c.waitingFor("bob's result and carol's part edit");
-        if (!S.asked || !(Heard(S.bob, "  4 stone") && SawOpened(S.carol))) {
-            if (S.asked && c.t - S.t0 > 10.0) c.fail(std::string(TextFormat("10 s after asking: bob's result %d, carol saw it opened %d, opened on the host %d", (int)Heard(S.bob, "  4 stone"), (int)SawOpened(S.carol), (int)Opened())) + "; bob heard: " + Said(S.bob));
+        if (!S.asked || !(!Rewards(S.bob).empty() && SawOpened(S.carol))) {
+            if (S.asked && c.t - S.t0 > 10.0) c.fail(std::string(TextFormat("10 s after asking: bob's reward lines %d, carol saw it opened %d, opened on the host %d", (int)Rewards(S.bob).size(), (int)SawOpened(S.carol), (int)Opened())) + "; bob heard: " + Said(S.bob));
             return false;
         }
+        const std::vector<std::string> rewards = Rewards(S.bob); // (#2312) what the cache's pool rolled (#2160), not a fixed stub
         c.check("opened on the host", Opened());
         c.eq("bob's crowbar kept (the host's copy)", Host_ItemCount(S.bob.welcome.session, "crowbar"), 1);
-        c.eq("bob's 4 stone (the host's copy)", Host_ItemCount(S.bob.welcome.session, "stone"), 4);
         c.check("bob heard the result's title", Heard(S.bob, "Opened the sealed vault:"));
+        c.note("bob's reward: " + Said(S.bob));
         c.check("bob saw it opened too", SawOpened(S.bob));
-        c.check("carol heard no result", !HeardStart(S.carol, "Opened the ") && !Heard(S.carol, "  4 stone"));
+        c.check("carol heard no result", !HeardStart(S.carol, "Opened the ") && Rewards(S.carol).empty());
         // bob's game: its chat loop gives each line from the server to the result panel (main.cpp)
         int taken = 0;
         for (const MsgChat& m : S.bob.chat) if (m.from == 0 && RuinCache_TakeHostLine(m.text)) ++taken;
-        c.eq("bob's result lines the panel took (title + 1)", taken, 2);
-        c.check("bob's result panel shows the reward", RuinCache_LastResult() == std::vector<std::string>{ "4 stone" });
+        c.eq("bob's result lines the panel took (the title + each reward)", taken, (double)(1 + rewards.size()));
+        c.check("bob's result panel shows the rewards he heard", RuinCache_LastResult() == rewards);
         c.check("a refusal line isn't taken", !RuinCache_TakeHostLine("Sealed: it needs a crowbar to pry it open"));
         // carol comes to the vault (Ask puts her at bob's spot) with a crowbar of her own
         c.check("carol gets a crowbar", Host_TestGive(S.carol.welcome.session, "crowbar", 1));
@@ -165,7 +172,7 @@ SCENARIO("net/ruin-cache") {
         }
         c.check("still opened", Opened());
         c.eq("carol's crowbar kept", Host_ItemCount(S.carol.welcome.session, "crowbar"), 1);
-        c.eq("no stone for carol", Host_ItemCount(S.carol.welcome.session, "stone"), 0);
+        c.check("no reward for carol", Rewards(S.carol).empty());
         c.check("no result for carol", !HeardStart(S.carol, "Opened the "));
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         for (NetClient* n : { &S.bob, &S.carol }) NetClient_Disconnect(*n);
