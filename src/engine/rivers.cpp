@@ -1123,15 +1123,24 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     // cliff's edge. Behind each of its nearest lips upstream the valley floors at a gorge head: the top within kHeadFlat of
     // the lip, falling kHeadSlope per metre beyond, and never over a wall rising kHeadSlope per metre from this link's line
     // (its own floor stays at its water).
+    // The same head on the fall's downstream side, its own fall included: the floor stepped from the top to the water below
+    // across the plane through the lip, a straight vertical wall the whole valley wide (box-like notches beside the falls,
+    // gorge631 captures). Past the lip the floor now falls 1 m/m from it, so the cliff curves round the plunge as an
+    // amphitheatre. RAYLIBGAME_RIVER_FALL_BOWL=0: off (A/B).
+    static const bool noBowl = getenv("RAYLIBGAME_RIVER_FALL_BOWL") && getenv("RAYLIBGAME_RIVER_FALL_BOWL")[0] == '0';
     constexpr float kHeadFlat = 6.0f, kHeadSlope = 1.0f; // m, m/m (GUESS: a 45-degree gorge head)
-    for (int bi : pc.backFalls) {
-        if (bi < 0) break;
-        const Piece& f = pieces[bi];
+    auto gorgeHead = [&](const Piece& f, bool past) {
         const Vector3 lip = Vector3Lerp(f.a, f.b, f.fallT);
-        if (Vector3DotProduct(Vector3Subtract(p, lip), Vector3Subtract(f.b, f.a)) >= 0.0f) continue; // past it
+        if ((Vector3DotProduct(Vector3Subtract(p, lip), Vector3Subtract(f.b, f.a)) >= 0.0f) != past) return;
         const float head = f.la - kHeadSlope * std::max(0.0f, Vector3Distance(p, lip) - kHeadFlat);
         lv = std::max(lv, std::min(head, level + kHeadSlope * d));
+    };
+    for (int bi : pc.backFalls) {
+        if (bi < 0) break;
+        gorgeHead(pieces[bi], false);
+        if (!noBowl) gorgeHead(pieces[bi], true);
     }
+    if (!noBowl && pc.fallT >= 0.0f && t > pc.fallT) gorgeHead(pc, true);
     return lv;
 }
 
