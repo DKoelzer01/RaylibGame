@@ -86,7 +86,7 @@ SCENARIO("ui/cancel-load") {
             c.waitingFor("the join's screen to be cancelled");
             if (Confirmed() - S.confirmed0 < 2) return false;
             c.check("back offline after the join's cancel", gNetRole == NetRole::Offline);
-            c.lt("the join ended at the cancel, not its connect timeout (wall s)", c.wall, 5.0);
+            c.lt("the join ended at the cancel, not its connect timeout (wall s)", c.wall, 5.0); // wall-clock: the join's connect timeout is wall time
             c.check("still no world (the join never made one)", c.body == nullptr);
         }
         gMenuRequest = MenuResult{}; gMenuRequest.action = MenuAction::LoadGame; gMenuRequest.path = S.save;

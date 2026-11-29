@@ -83,7 +83,16 @@ if [ "$tier" = affected ]; then
         declare -A want=()
         all=0 unmatched=0
         add() { local t; IFS=',' read -ra ts <<< "$1"; for t in "${ts[@]}"; do t="${t// /}"; [ -z "$t" ] && continue
-                case "$t" in ALL) all=1 ;; SERVER) server=true ;; *) want["$t"]=1 ;; esac; done; }
+                case "$t" in
+                    ALL) all=1 ;; SERVER) server=true ;;
+                    MAIN) # (#2361) main.cpp: everything when a changed line touches the argv loop, the window and config startup
+                          # or the scenario harness hooks, else the join and frame paths its sections serve
+                          if git diff -U0 "$baseSha" "${HEAD_SHA:-HEAD}" -- src/space/main.cpp 2>/dev/null | grep -E '^[+-][^+-]' |
+                                  grep -Eq 'argv|argc|InitWindow|SetConfigFlags|SetTargetFPS|Scenario[A-Za-z_]*\(|gameState *=[^=]'; then
+                              all=1; why="$why; main.cpp touches argv or startup"
+                          else server=true; want["tag:world"]=1; want["tag:frames"]=1; fi ;;
+                    *) want["$t"]=1 ;;
+                esac; done; }
         mapText=$(tr -d '\015' < "$map") # a Windows checkout has CRLF
         default=$(grep -E '^DEFAULT \| ' <<< "$mapText" | head -1); default="${default##* | }"
         while read -r f; do

@@ -56,6 +56,7 @@ void LookAtController(ScenarioCtx& c) {
 
 SCENARIO("build/multiblock-ghost") {
     s.tags = { "world", "build", "multiblock", "craft" };
+    s.needsRender = true; // (#2375) the craft queue runs inside GameUI_Draw, which a no-render run skips
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 90.0;

@@ -57,13 +57,13 @@ SCENARIO("caves/block-cost") {
                     ++hist[bin]; segSum += segs; segMax = std::max(segMax, segs);
                     over += segs > PlanetField::kGpuCaveSegsMax;
                     const int k = segs > 0; // 0: no cave segments, 1: with
-                    const double c0 = GetTime();
+                    const double c0 = GetTime(); // wall-clock: a metric (the CPU cost per block)
                     pf.sampleBlock(o, stride, E, fp, g, out.data());
-                    cpuMs[k] += (GetTime() - c0) * 1000.0;
+                    cpuMs[k] += (GetTime() - c0) * 1000.0; // wall-clock: a metric
                     ++n[k];
                     if (gpuOn && segs <= PlanetField::kGpuCaveSegsMax) {
-                        const double g0 = GetTime();
-                        if (TerrainGpu_SampleBlock(pf, o, stride, E, fp, g, isl, out.data(), &cav)) { gpuMs[k] += (GetTime() - g0) * 1000.0; ++gpuN[k]; }
+                        const double g0 = GetTime(); // wall-clock: a metric (the GPU cost per block)
+                        if (TerrainGpu_SampleBlock(pf, o, stride, E, fp, g, isl, out.data(), &cav)) { gpuMs[k] += (GetTime() - g0) * 1000.0; ++gpuN[k]; } // wall-clock: a metric
                     }
                 }
                 measured += n[0] + n[1];
