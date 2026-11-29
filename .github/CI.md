@@ -5,7 +5,7 @@ Three places run checks, each for what it can do safely.
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
 | GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC, a batched `staging` run every 4 h, manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job), the GPU bit-exact check (`--test-terrain-gpu` on EGL), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh`, the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` |
+| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job), the GPU bit-exact check (`--test-terrain-gpu` on EGL), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh`, the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` |
 | The user's PC | none (agents and the user) | by hand, the midnight regression | rendering, visual baselines and captures, perf timing (quiet windows), the local half of the regression (`tools/regression.sh planet --only local`; the full run when asked) |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
@@ -65,6 +65,19 @@ volume's device and inode, and its slot. (Before, concurrent jobs shared one `ou
 other's binary and saves mid-run: the failures of 2026-11-21 from ~15:30 UTC, #1407, #1406.)
 After the tests, the GPU job's summary lists every `-> FAIL` line of its logs marked **known (#N)** from
 `tools/ci/known_failures.txt` or **NEW** (`tools/ci/mark_failures.sh`, #1479; the runner-check skill's matching).
+**The GPU job is red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
+step decides: it fails when a failed scenario (the runner's `=== NAME FAIL` line, so crashes count) has no known line
+matching its result, or a scenario step broke (non-zero exit with no failed scenario listed, or ended by its own
+timeout). The build, GPU check, server and join steps still fail the job themselves. A green GPU job with amber steps
+means known failures only; read them in the summary.
+**The merge train** (#2297, user 2026-11-28; the bot's source is `tools/mergebot/`, tests in `test_mergebot.py`; `TRAIN=1`
+turns it on): a PR into a train base (`TRAIN_BASES`, default staging) merges on hosted "CI ok" alone, `runner-evidence` is
+advice only. The bot dispatches one `tier=batch` run on the base's new tip whenever none is queued or running, so a batch
+is every merge since the previous one started. Green moves the baseline. Red with a NEW failure: the bot names the PRs
+merged since the last green batch; with one PR, or one PR touching `src/` or `resources/`, that is the culprit and with
+`TRAIN_REVERT=1` the bot opens its revert (GitHub's revertPullRequest) labelled `ready`; several code PRs are only listed
+as suspects (bisecting runs: a later phase). For PRs on other bases the runner gate below still holds, and its evidence
+counts from an ancestor head when only merges of the base came after it.
 **The merge bot's runner gate** (`runner-evidence` PRs, deweyserver `mergebot`) passes a red run when every failure is
 known: in the run's own `known_failures.txt` or the base branch's current one. **Known-flaky** (user, 2026-11-27): in a
 PR that touches nothing under `src/` or `resources/`, a NEW *scenario* failure also passes when that scenario passed at
@@ -96,7 +109,7 @@ tier first; its summary line says which and why.
 | Tier | When | What runs |
 |---|---|---|
 | **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to (a slow one only when a line names it, #2121); the server and join tests only when mapped (`SERVER`) |
-| **batch** | `staging` every 4 h (the second cron; skipped when staging hasn't moved since the last batch), or a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests, the full-run steps (fluid parity, perf budgets) |
+| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests, the full-run steps (fluid parity, perf budgets) |
 | **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`, also on manual batch dispatches) and the headless regression (nightly, or `regression=headless`) |
 
 - **The map** (`tools/ci/scenario_map.txt`): `<regex on a changed path> | <targets>`; targets are scenario names,
@@ -110,20 +123,21 @@ tier first; its summary line says which and why.
   deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
 - **Until `selfhosted.yml` is on `main`** no cron fires (see "The nightly trigger" below): the timed batch waits for
   that (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
-  (`-f tier=scheduled` skips it when staging hasn't moved).
+  (`-f tier=scheduled` skips it when staging's tip already has a passing run).
 - `vars.INTEGRATION_BRANCH` names the integration branch (default `staging`).
 - **The plan job runs on `ubuntu-latest` (#2144)**, so a run that plans a skip or no scenarios never waits for a GPU
-  runner. Its skip markers are commit statuses (`self-hosted/batch`, `self-hosted/nightly`) on the commit a run started
-  on, the same for every runner (they were files in each runner's `ci-persist`, which disagreed). When the statuses
-  can't be read, the run doesn't skip.
+  runner. **A timed batch skips a commit that already has a passing run (#2219, user 2026-11-28):** the `passed` job
+  posts the commit status `self-hosted/passed` after a batch or full run passes (known failures allowed: 0 NEW in the
+  GPU job's marks; the regression passed or didn't run). A failed, cancelled or unfinished run posts nothing, so the
+  next batch tests that commit again. **The nightly always runs**, so a release candidate is tested on a quiet day too.
+  When the statuses can't be read, the batch doesn't skip.
 - **Superseded runs are cancelled (#2117, user 2026-11-28).** `concurrency` groups runs by the branch they build and
   by class: `full` (the nightly, a push to `develop`, `tier=full`), `timed` (the 4-h batch, `tier=scheduled`) and `run`
   (everything else, e.g. a PR's evidence). In `full` and `run` the newer run cancels the older one, queued or running:
   dispatching a PR branch again for a new head drops the old head's run, and the merge bot reads the new head's run.
   Two dispatches on one branch in the same class also cancel each other, so don't start a second run on a branch
   whose run you still need (e.g. an `extra_scenarios` run beside a PR's evidence run). `timed` runs never cancel:
-  a duplicate queues and its plan step skips a commit already covered (`ci_plan.sh` marks the commit for the next
-  timed batch after the nightly, a manual batch or a full run too). The 4-h cron leaves out 04:30, beside the
+  a duplicate queues and its plan step skips a commit that already has a passing run. The 4-h cron leaves out 04:30, beside the
   05:00 nightly. Hosted PR checks cancel per PR (or per pushed branch) the same way.
 
 ## The regression, split (#1028)

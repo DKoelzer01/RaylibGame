@@ -1082,7 +1082,7 @@ void NetWrite(NetWriter& w, const MsgMachineAction& m) {
 bool NetRead(NetReader& r, MsgMachineAction& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8(); m.data = r.str(255);
     if (!ItemData::Valid(m.data)) r.ok = false; // (#1446 2b)
-    if (part < 0 || part > 1000000 || m.action < 1 || m.action > 12 || m.which > 2) r.ok = false; // (8, 9: #862; 10: a campfire, #1103; 11: an assembler's mode, 12: a recipe pick, #1271 - widen with each new action, #1365)
+    if (part < 0 || part > 1000000 || m.action < 1 || m.action > kNetMachineActionMax || m.which > 2) r.ok = false; // (#1365, #2150: machineact.h asserts the actions fit; 11, 12: an assembler's mode and a recipe pick on ladder, #1271)
     m.part = (int32_t)part;
     return Done(r);
 }
@@ -1504,10 +1504,12 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgMachineAction fireBack;
     EXPECT_TRUE(RoundTrip(fire, fireBack)) << "a campfire's light / put out (action 10, #1103) reaches the server";
     EXPECT_EQ(fireBack.action, 10);
-    MsgMachineAction pick = fire; pick.action = 12; pick.item = "basic_circuit"; pick.count = 0; // (#1271 L6c) the largest: a recipe pick
+    MsgMachineAction pick = fire; pick.action = 12; pick.item = "basic_circuit"; pick.count = 0; // (#1271 L6c) a recipe pick (#2326 moves it to 16)
     EXPECT_TRUE(RoundTrip(pick, fireBack)) << "a recipe pick (action 12) reaches the server";
     EXPECT_EQ(fireBack.action, 12);
-    MsgMachineAction past = fire; past.action = 13;
+    MsgMachineAction last = fire; last.action = kNetMachineActionMax;
+    EXPECT_TRUE(RoundTrip(last, fireBack)) << "the largest machine action (kNetMachineActionMax) reaches the server";
+    MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;

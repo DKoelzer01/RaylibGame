@@ -7,8 +7,8 @@
 //
 // Command line (works with every bench / test / shot mode):
 //   --record <name>      frames to <root>/<YYYY-MM-DD>/<name>/frame_0000.png ... (an absolute path: there); implies --fixed-dt 1/60
-//                        root = RAYLIBGAME_CAPTURE_ROOT, else //DEWEYSERVER/files/claude-media/raylib-captures when
-//                        reachable, else %USERPROFILE%/RaylibCaptures; kept under 10 GB (RAYLIBGAME_CAPTURE_MAX_GB),
+//                        root = the first writable of RAYLIBGAME_CAPTURE_ROOT, settings.txt capture_dir and
+//                        //DEWEYSERVER/files/claude-media/raylib-captures, else saves/captures (#2263); kept under 10 GB (RAYLIBGAME_CAPTURE_MAX_GB),
 //                        oldest captures deleted first
 //   --record-compare <n> diff each frame against an earlier capture (share of pixels that differ)
 //   --frames N           frames to capture (default 120)
@@ -26,6 +26,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 #include <raylib.h>
 
 #if defined(RAYLIBGAME_NO_RECORDER) && RAYLIBGAME_NO_RECORDER
@@ -61,6 +62,11 @@ void Recorder_SetShotExtra(std::function<std::string(const Image&)> f);
 std::string Recorder_LastDir();           // the last finished recording's folder ("" if none): bug reports attach it (#169)
 void Recorder_FrameDone();               // end of every frame: counts rendered frames for --record-every
 void Recorder_DrawIndicator();          // (#1119) F10: REC, a red dot and the time, after the capture (never in the recording)
-#endif
+// (#2263) The first of `candidates` that a file can be written in (the folder is created if missing; a probe file
+// "<folder>/.write-test" is written and removed), else `fallback` (created). Logs the place it took (INFO) and each one it
+// passed over (WARN). CaptureRoot() calls it once a run with RAYLIBGAME_CAPTURE_ROOT, settings.txt "capture_dir" and the
+// deweyserver share, falling back to saves/captures.
+std::string Recorder_PickCaptureRoot(const std::vector<std::string>& candidates, const std::string& fallback);
 
+#endif
 #endif

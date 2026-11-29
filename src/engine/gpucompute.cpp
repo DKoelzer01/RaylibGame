@@ -100,6 +100,7 @@ std::string ComputeSource(const std::string& p) {
 }
 // (#1047) Compiles started early by Compute_Prewarm, by path; load() takes its program from here.
 std::unordered_map<std::string, std::pair<AsyncProgram, double>> gPending; // the program, when it was started
+int gPrewarmStarted = 0; // (#2240) every one started, taken by load() or not
 
 // (#1769) The linked program's binary on disk, keyed by the expanded source and the driver: a cold driver cache made every
 // scenario process (and the runner, and a fresh install) compile fluid_step.comp (~8 s) and terrain_density.comp (~5 s) again.
@@ -198,16 +199,35 @@ int Compute_Prewarm(const std::vector<std::string>& paths) {
         if (src.empty()) continue;
         if (BinCache::Usable() && std::filesystem::exists(BinCache::PathFor(p, src))) continue; // (#1769) load() reads its binary
         AsyncProgram a = ShaderAsync_BeginCompute(src);
-        if (a.started()) { gPending[p] = { a, GetTime() }; ++n; }
+        if (a.started()) { gPending[p] = { a, GetTime() }; ++n; LOG_DEBUG("Compute", "queued %s (background compile)", p.c_str()); }
     }
     if (n) LOG_INFO("Compute", "%d compute shaders compiling in the background\n", n);
+    gPrewarmStarted += n;
     return n;
 }
+
+int Compute_PrewarmStarted() { return gPrewarmStarted; }
 
 int Compute_PrewarmPending() {
     int n = 0;
     for (const auto& kv : gPending) n += ShaderAsync_Done(kv.second.first) ? 0 : 1;
     return n;
+}
+
+// (#2245) At debug level: a line as each background compile finishes, and once a second the ones still running, so a
+// log that stops (a hang, a frozen machine) names what the driver was compiling.
+void Compute_PrewarmLog() {
+    if (!Log_Enabled(LogLevel::Debug) || gPending.empty()) return;
+    static std::unordered_map<std::string, bool> reported; // path -> its "finished" line written
+    static double nextStill = 0.0;
+    const double now = GetTime();
+    std::string running;
+    int still = 0;
+    for (const auto& [path, pa] : gPending) {
+        if (!ShaderAsync_Done(pa.first)) { ++still; running += (running.empty() ? "" : ", ") + path; continue; }
+        if (!reported[path]) { reported[path] = true; LOG_DEBUG("Compute", "finished %s in %.0f ms (background)", path.c_str(), (now - pa.second) * 1000.0); }
+    }
+    if (still > 0 && now >= nextStill) { nextStill = now + 1.0; LOG_DEBUG("Compute", "still compiling %d: %s", still, running.c_str()); }
 }
 
 bool ComputeProgram::load(const std::string& p) {
@@ -219,7 +239,9 @@ bool ComputeProgram::load(const std::string& p) {
         if (src.empty()) return false;
         const double t0 = GetTime();
         if (const unsigned prog = BinCache::Load(BinCache::PathFor(p, src))) {
-            if (const double ms = (GetTime() - t0) * 1000.0; ms > 50.0) TraceLog(LOG_WARNING, "Compute shader %s: cached binary loaded in %.0f ms", p.c_str(), ms);
+            const double ms = (GetTime() - t0) * 1000.0;
+            LOG_DEBUG("Compute", "%s: cached binary in %.1f ms", p.c_str(), ms); // (#2245)
+            if (ms > 50.0) TraceLog(LOG_WARNING, "Compute shader %s: cached binary loaded in %.0f ms", p.c_str(), ms);
             unload();
             id = prog;
             path = p;
@@ -232,6 +254,8 @@ bool ComputeProgram::load(const std::string& p) {
         const unsigned prog = ShaderAsync_Finish(it->second.first, p.c_str());
         const double waitedMs = (GetTime() - t0) * 1000.0, sinceMs = (t0 - it->second.second) * 1000.0;
         gPending.erase(it);
+        LOG_DEBUG("Compute", "%s: took the background compile (%s, waited %.1f ms, started %.0f ms before)", p.c_str(),
+                  wasDone ? "done" : "not done", waitedMs, sinceMs); // (#2245)
         if (waitedMs > 50.0 || !wasDone)
             TraceLog(LOG_WARNING, "Compute shader %s: background compile %s; waited %.0f ms for it (started %.0f ms before)", p.c_str(),
                      wasDone ? "done" : "not done yet", waitedMs, sinceMs);
@@ -245,12 +269,15 @@ bool ComputeProgram::load(const std::string& p) {
     if (src.empty()) src = ComputeSource(p);
     if (src.empty()) return false;
     const double t0 = GetTime();
+    LOG_DEBUG("Compute", "%s: compiling (blocks this frame)", p.c_str()); // (#2245) a hang shows which
     const unsigned int sh = rlCompileShader(src.c_str(), RL_COMPUTE_SHADER);
     if (sh == 0) { LOG_ERROR("Compute", "compute shader %s failed to compile\n", p.c_str()); TraceLog(LOG_WARNING, "Compute shader %s failed to compile", p.c_str()); return false; }
     const unsigned int prog = rlLoadComputeShaderProgram(sh);
     if (prog == 0) { LOG_ERROR("Compute", "compute shader %s failed to link\n", p.c_str()); return false; }
     // (#1047) a slow compile stalls its frame: a driver with a cold shader cache took seconds a shader
-    if (const double ms = (GetTime() - t0) * 1000.0; ms > 50.0) TraceLog(LOG_WARNING, "Compute shader %s: compiled and linked in %.0f ms", p.c_str(), ms);
+    const double ms = (GetTime() - t0) * 1000.0;
+    LOG_DEBUG("Compute", "%s: compiled and linked in %.1f ms", p.c_str(), ms);
+    if (ms > 50.0) TraceLog(LOG_WARNING, "Compute shader %s: compiled and linked in %.0f ms", p.c_str(), ms);
     if (cache) BinCache::Save(BinCache::PathFor(p, src), prog);
     unload();
     id = prog;

@@ -1,0 +1,16 @@
+{
+  "id": "weather-seed-tw",
+  "commit": "ea2b64b5c45ff90300ee684172b5103e2439e29c",
+  "base": "ea2b64b5c45ff90300ee684172b5103e2439e29c",
+  "subject": "write the test: Weather: the noise fields follow the world seed (a second world kept the first one's weather) (#1845)",
+  "kind": "testwrite",
+  "difficulty": "easy",
+  "files": [
+    "src/space/weather.cpp"
+  ],
+  "test_cmd": "out=$($TESTS --gtest_brief=1 --gtest_filter=Weather.FieldsFollowTheWorldSeed 2>&1); echo \"$out\" | tail -25; echo \"$out\" | grep -qE '\\[  PASSED  \\] [1-9]' && ! echo \"$out\" | grep -q '\\[  FAILED  \\]'",
+  "ref_lines_changed": 1,
+  "file_tokens_k": {
+    "src/space/weather.cpp": 4.1
+  }
+}
