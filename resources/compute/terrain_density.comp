@@ -9,8 +9,8 @@ layout(local_size_x = 64) in;
 struct Block {
     vec4 o;    // origin, stride
     vec4 n;    // grid normal, footprint
-    vec4 t1;   // tangent 1, umin
-    vec4 t2;   // tangent 2, vmin
+    vec4 t1;   // tangent 1, the grid's first node index along it (#2152)
+    vec4 t2;   // tangent 2, the same along it
     vec4 s;    // su, sv, -, -
     ivec4 a;   // S, nu, nv, grid offset (nodes)
     ivec4 b;   // island offset (islands), island count, output offset (samples), -
@@ -47,8 +47,9 @@ void main() {
     precise float cmask = 0.0, cf = 0.0, cwet = 0.0, criver = 0.0;
     if (d >= innerR - 4.0) {
         precise float s = vdot(p, B.n.xyz);
-        precise float fu = clamp(xdiv(xdiv(vdot(p, B.t1.xyz), s) - B.t1.w, B.s.x), 0.0, float(nu - 1) - 1e-3);
-        precise float fv = clamp(xdiv(xdiv(vdot(p, B.t2.xyz), s) - B.t2.w, B.s.y), 0.0, float(nv - 1) - 1e-3);
+        // (#2152) t1.w / t2.w: the grid's first node index; u / su - i0 puts a shared sample at the same spot in every block.
+        precise float fu = clamp(xdiv(xdiv(vdot(p, B.t1.xyz), s), B.s.x) - B.t1.w, 0.0, float(nu - 1) - 1e-3);
+        precise float fv = clamp(xdiv(xdiv(vdot(p, B.t2.xyz), s), B.s.y) - B.t2.w, 0.0, float(nv - 1) - 1e-3);
         int iu = int(fu), iv = int(fv);
         precise float au = fu - float(iu), av = fv - float(iv);
         int k0 = g0 + iv * nu + iu, k1 = k0 + nu;

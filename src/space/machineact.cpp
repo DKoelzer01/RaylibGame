@@ -55,11 +55,11 @@ void MachineAct_SetFire(uint64_t body, uint32_t plot, int part, bool lit) {
     Factory::SetFire(body, plot, part, lit);
 }
 void MachineAct_SetMode(uint64_t body, uint32_t plot, int part, int mode) { // (#1271 L6c)
-    if (gMachineRequest) { gMachineRequest(body, plot, part, 11, std::string(), mode, 0, 0); return; }
+    if (gMachineRequest) { gMachineRequest(body, plot, part, kMachineActAssemblerMode, std::string(), mode, 0, 0); return; }
     Factory::SetMode(body, plot, part, mode);
 }
 void MachineAct_SetPick(uint64_t body, uint32_t plot, int part, const std::string& item) { // (#1271 L6c)
-    if (gMachineRequest) { gMachineRequest(body, plot, part, 12, item, 0, 0, 0); return; }
+    if (gMachineRequest) { gMachineRequest(body, plot, part, kMachineActPickRecipe, item, 0, 0, 0); return; }
     Factory::SetPick(body, plot, part, item);
 }
 

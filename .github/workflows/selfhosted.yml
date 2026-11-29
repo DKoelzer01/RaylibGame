@@ -6,16 +6,15 @@
 name: Self-hosted (deweyserver)
 
 # (#1871) Tiers, decided by the plan job (tools/ci/ci_plan.sh): a PR's dispatch runs only the scenarios its changes need
-# (tools/ci/scenario_map.txt); the integration branch is not run on every merge any more but batched every 4 h, only when it
-# moved; the nightly, pushes to develop and tier=full dispatches run everything.
+# (tools/ci/scenario_map.txt); the integration branch runs in the nightly only (#2315; a batch
+# on it is a manual dispatch); the nightly, pushes to develop and tier=full dispatches run everything.
 on:
   push:
     branches: [develop]
   schedule:
     - cron: "0 5 * * *"     # nightly, 05:00 UTC: tier full (the schedule fires from the default branch's copy of this file)
-    # the batched run of the integration branch every 4 h (GUESS: 4-6 h), only when it moved; no 04:30 slot, which built
-    # the same commit as the 05:00 nightly beside it (#2117)
-    - cron: "30 0,8,12,16,20 * * *"
+    # The nightly is the only schedule (user, 2026-11-28, #2315): the 4-h batch ("30 0,8,12,16,20 * * *") held a GPU
+    # runner for hours five times a day and queued every PR's evidence run behind it. A batch is a manual dispatch now.
   workflow_dispatch:
     inputs:
       ref:
@@ -59,8 +58,8 @@ permissions:
 # builds (the ref input, the integration branch for a schedule, else the branch it was started on), in three classes so
 # nothing cancels a run that covers more than it does:
 #   full   the nightly, a push to develop, tier=full: a newer full run supersedes it;
-#   timed  the 4-h batch and tier=scheduled: never cancelled; a duplicate queues and its plan step skips the commit the
-#          one before covered (tools/ci/ci_plan.sh's markers, also written by nightly, manual batch and full runs);
+#   timed  the 4-h batch and tier=scheduled: never cancelled; a duplicate queues and its plan step skips a commit that
+#          already has a passing batch or full run (the `passed` job's self-hosted/passed status, #2219);
 #   run    everything else (a PR's evidence, manual batches): the newest dispatch on the branch wins. The merge bot's
 #          runner-evidence check reads the run on the PR's head SHA, which is the newest one.
 concurrency:
@@ -92,7 +91,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      statuses: write # the timed runs' skip markers: a commit status self-hosted/<kind> (tools/ci/ci_plan.sh)
+      statuses: read # the timed batch's skip marker, self-hosted/passed (the `passed` job posts it, #2219)
     outputs:
       tier: ${{ steps.plan.outputs.tier }}
       skip: ${{ steps.plan.outputs.skip }}
@@ -100,6 +99,7 @@ jobs:
       server: ${{ steps.plan.outputs.server }}
       regression: ${{ steps.plan.outputs.regression }}
       base: ${{ steps.plan.outputs.base }}
+      sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,6 +156,9 @@ jobs:
     needs: [plan, package]
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 120
+    outputs: # (#2219) the `passed` job: a run red only on known failures still passes
+      new: ${{ steps.marks.outputs.new }}
+      known: ${{ steps.marks.outputs.known }}
     env:
       # (#1768, #1871) The slow report and twin steps (fluid parity, pose twins, perf budgets) run in the batch and full tiers;
       # a PR's run (the affected tier) skips them.
@@ -224,6 +227,19 @@ jobs:
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
           echo "terrain gpu: PASS" >> "$GITHUB_STEP_SUMMARY"
+      - name: Warm the erosion bake (one planet scenario before the parallel parts, #2294)
+        # The planet scenarios and test_join borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
+        # branch's key) made each parallel part bake from cold (25+ min). One short scenario here bakes on this run's own
+        # build first; the run's bake replaces a stale cache (#2300, scenario.cpp). Its verdict is part 2's to judge.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 40
+        working-directory: ${{ env.RUN }}
+        run: |
+          SECONDS=0
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
+            --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
+          echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fluid CPU = GPU parity (informational until #968's residual is fixed; nightly and integration branches only, #1768)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
         continue-on-error: true
@@ -253,6 +269,7 @@ jobs:
       # `pose` (not `frames`), so they are not in part 1; they run in their own step below, nightly and on integration branches.
       - name: Affected scenarios only (a PR's run, #1871)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AFFECTED != 'ALL' }}
+        continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 60
         working-directory: ${{ env.RUN }}
         env:
@@ -260,16 +277,19 @@ jobs:
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure || '0' }}
         run: |
           if [ -z "$AFFECTED" ]; then echo "scenarios: none for these changes (tools/ci/scenario_map.txt)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          echo "scenarios-affected.log started" > rc-affected.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario "$AFFECTED" --scenario-no-record --scenario-out "$RUN/scenarios/affected" > scenarios-affected.log 2>&1
           rc=$?
           set -e
+          echo "scenarios-affected.log $rc" > rc-affected.txt
           grep -E "^scenario: " scenarios-affected.log | grep -vE "heartbeat|waiting" | tail -60 || true
           echo "scenarios (affected: $AFFECTED): exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
           exit $rc
       - name: Headless scenarios, parts 1 and 2 at the same time (#1768)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AFFECTED == 'ALL' }}
+        continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 60
         working-directory: ${{ env.RUN }}
         env:
@@ -278,6 +298,8 @@ jobs:
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # Part 1: fluid, frames, factory.
+          echo "scenarios-1.log started" > rc-part1.txt # (#2120) still "started" if the step's timeout kills it
+          echo "scenarios-2.log started" > rc-part2.txt
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
             > scenarios-1.log 2>&1 &
@@ -291,6 +313,8 @@ jobs:
           wait $pid1; rc1=$?
           wait $pid2; rc2=$?
           set -e
+          echo "scenarios-1.log $rc1" > rc-part1.txt
+          echo "scenarios-2.log $rc2" > rc-part2.txt
           for n in 1 2; do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
@@ -299,18 +323,21 @@ jobs:
           [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]
       - name: Pose twins (frames/*-pose, rocket/*-pose; the full tier only, #1768, #2121)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
+        continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 30
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
         run: |
+          echo "scenarios-pose.log started" > rc-pose.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario tag:pose --scenario-no-record --scenario-out "$RUN/scenarios/pose" \
             > scenarios-pose.log 2>&1
           rc=$?
           set -e
+          echo "scenarios-pose.log $rc" > rc-pose.txt
           grep -E "^scenario: " scenarios-pose.log | grep -vE "heartbeat|waiting" | tail -40 || true
           echo "scenarios pose twins: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
@@ -319,11 +346,13 @@ jobs:
       # 1-seed variant by name through its affected set (tools/ci/scenario_map.txt).
       - name: World generation metrics (tag:worldgen; full tier and manual runs, #1882)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (env.TIER == 'full' || (github.event_name == 'workflow_dispatch' && env.TIER == 'batch' && inputs.tier != 'scheduled')) }}
+        continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 40
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
         run: |
+          echo "scenarios-worldgen.log started" > rc-worldgen.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario tag:worldgen --scenario-no-record --scenario-out "$RUN/scenarios/worldgen" \
@@ -331,7 +360,8 @@ jobs:
           rc=$?
           set -e
           # no worldgen scenario on this branch yet: the game exits 2 ("no scenario matches")
-          if [ $rc = 2 ] && grep -q "no scenario matches" scenarios-worldgen.log; then echo "worldgen: no scenarios on this branch" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [ $rc = 2 ] && grep -q "no scenario matches" scenarios-worldgen.log; then echo "worldgen: no scenarios on this branch" | tee -a "$GITHUB_STEP_SUMMARY"; rm -f rc-worldgen.txt; exit 0; fi
+          echo "scenarios-worldgen.log $rc" > rc-worldgen.txt
           grep -E "^scenario: " scenarios-worldgen.log | grep -vE "heartbeat|waiting" | tail -40 || true
           echo "scenarios worldgen: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
@@ -387,16 +417,23 @@ jobs:
         timeout-minutes: 20
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
+          EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
         run: |
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh
+          # (#2293) their FAIL lines also into join-logs/join.log: save_summary.sh (ci_summary) and mark_failures.sh read the
+          # folder; the step's stdout alone never reached them. pipefail: the test's exit code, not tee's, fails the step.
+          set -o pipefail
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
       - name: Failures, known or NEW (#1479)
+        id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # Each "-> FAIL" line of the run's logs, marked "known (#N)" from tools/ci/known_failures.txt or "NEW", into the job
-        # summary (the runner-check skill's matching). Labels only: the steps above carry the verdicts.
+        # summary (the runner-check skill's matching). (#2120) The scenario steps above only report: this step fails the job
+        # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
+        # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/parity.log" "$RUN/parity-pressure.log" \
-            "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/join-logs"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/parity.log" "$RUN/parity-pressure.log" \
+            "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ !cancelled() }}
         run: |
@@ -502,3 +539,31 @@ jobs:
             ${{ env.RUN }}/regression-summary-${{ matrix.shard }}.md
           retention-days: 14
           if-no-files-found: ignore
+
+  # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the GPU job's marks) covers
+  # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
+  # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
+  passed:
+    name: Mark the commit as passed (the timed batch's skip)
+    needs: [plan, package, linux-gpu, regression]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' && needs.plan.outputs.sha != ''
+      && needs.package.result == 'success'
+      && (needs.linux-gpu.result == 'success' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post self-hosted/passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TIER: ${{ needs.plan.outputs.tier }}
+          KNOWN: ${{ needs.linux-gpu.outputs.known }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=self-hosted/passed \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            -f description="a $TIER run passed on this commit (${KNOWN:-0} known failures): the timed batch skips it" > /dev/null
+          echo "self-hosted/passed on ${SHA:0:8} ($TIER run, ${KNOWN:-0} known failures)" >> "$GITHUB_STEP_SUMMARY"

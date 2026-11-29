@@ -7,7 +7,7 @@
 #                                          this branch's (a clash among them is an error); without BASE every line is
 #                                          checked and a clash is a warning
 #
-# Sources: origin/staging and origin/ladder (fetched; at depth 1 only in a shallow clone), and the lines that open PRs into staging and ladder add to
+# Sources: origin/staging and origin/ladder (fetched; at depth 1 only in a shallow clone), and the lines that open PRs (any base, stacked ones too: #2226) add to
 # the file (GitHub API; needs gh with a token, else that part is skipped with a note). A number reserved twice for the
 # same issue is no clash (a sync between the bases repeats lines). Prints ::error / ::warning lines; exit 1 on an error.
 set -uo pipefail
@@ -47,15 +47,15 @@ done
 notes=""
 if command -v gh > /dev/null && gh auth status > /dev/null 2>&1 || [ -n "${GH_TOKEN:-}" ]; then
     self="${PR_NUMBER:-}"
-    for b in staging ladder; do
-        for n in $(gh api "repos/$GH_REPO/pulls?state=open&base=$b&per_page=100" -q '.[].number' 2>/dev/null); do
-            [ "$n" = "$self" ] && continue
-            patch="$(gh api "repos/$GH_REPO/pulls/$n/files?per_page=100" \
-                -q ".[] | select(.filename == \"$RES\") | .patch" 2>/dev/null)"
-            [ -n "$patch" ] || continue
-            lines="$(grep -E '^\+[^+]' <<< "$patch" | parse)"
-            [ -n "$lines" ] && others+="$(sed "s/\$/\tPR #$n/" <<< "$lines")"$'\n'
-        done
+    # (#2226) every open PR, whatever its base: a stacked PR (based on another PR's branch) reserves numbers too, and its
+    # files are diffed against that branch, so only its own lines come in
+    for n in $(gh api --paginate "repos/$GH_REPO/pulls?state=open&per_page=100" -q '.[].number' 2>/dev/null); do
+        [ "$n" = "$self" ] && continue
+        patch="$(gh api "repos/$GH_REPO/pulls/$n/files?per_page=100" \
+            -q ".[] | select(.filename == \"$RES\") | .patch" 2>/dev/null)"
+        [ -n "$patch" ] || continue
+        lines="$(grep -E '^\+[^+]' <<< "$patch" | parse)"
+        [ -n "$lines" ] && others+="$(sed "s/\$/\tPR #$n/" <<< "$lines")"$'\n'
     done
 else
     notes="open PRs not checked (no gh token)"

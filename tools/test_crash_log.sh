@@ -12,7 +12,7 @@ export RAYLIBGAME_FATAL_BOX=0 # no error box, whatever the console
 ok=1
 chk() { if grep -qE "$2" "$tmp/$1/log.txt" 2>/dev/null; then echo "  ok: $1: $3"; else echo "  MISSING: $1: $3"; ok=0; fi; }
 run() { mkdir -p "$tmp/$1"; (cd "$tmp/$1" && timeout 60 "$exe" --test-crash "$1" > out.txt 2> err.txt); echo "  $1: exit $?"; }
-for k in segv thread-segv assert terminate fatal; do run $k; done
+for k in segv thread-segv assert terminate fatal exit; do run $k; done
 if [ $win = 1 ]; then
     chk segv "FATAL crash: exception 0xc0000005 \(access violation\) at .* = game.exe\+0x" "the exception, its module and offset"
     chk segv "FATAL crash: writing address 0+\b" "the address it wrote"
@@ -31,6 +31,8 @@ chk assert "FATAL assertion failed: --test-crash assert, file .*logger\.cpp, lin
 chk assert "FATAL abort\(\) after the failed assertion above" "abort() names the assertion"
 chk fatal "FATAL .*\[Log\] --test-crash fatal" "the LOG_FATAL line"
 chk fatal "FATAL abort\(\) after the FATAL line above" "abort() names the FATAL line"
+chk exit "ERROR .*\[Log\] --test-crash exit: exit\(3\) with this line still in the buffer" "(#2264) exit(): the buffered line reaches the file"
+chk exit "INFO .*\[Log\] process exit \(exit\(\) or the end of main\)" "(#2264) exit(): the process exit line"
 
 # (#1527) stopped by Ctrl+C with a thread still running (the factory's was: std::terminate, the error box, a hang), while
 # a newer run owns log.txt. (Git bash's and busybox's timeout end a native process hard, so the run sends Ctrl+C to itself.)

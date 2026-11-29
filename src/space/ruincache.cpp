@@ -4,6 +4,7 @@
 #include "inventory.h"
 #include "worldtypes.h"
 #include "research.h"
+#include "survival.h"
 #include "uipalette.h"
 #include "voxel.h"
 
@@ -66,6 +67,12 @@ CacheTeam CacheTeamOf(int team) {
     t.researched.assign(rs.done.begin(), rs.done.end());
     for (const std::string& id : rs.done)
         if (const ResearchNode* n = Research_Find(id)) t.tier = std::max(t.tier, n->tier);
+    // (#2072) The ladder tier: the host's book (a dedicated server's teams have their own books: a known gap, their research
+    // tier stands in from tier 3).
+    t.tier = std::max(t.tier, QuestBook_Tier());
+    for (const ResearchNode& n : Research_Nodes())
+        if (Research_CanStart(rs, n)) t.frontier.push_back({ n.id, n.name, n.tier, n.units, n.core });
+    t.alts.assign(Caches_TeamAlts(team).begin(), Caches_TeamAlts(team).end());
     return t;
 }
 
@@ -105,6 +112,23 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
 void RuinCache_ShowResult(CacheKind kind, const std::vector<std::string>& lines) { shown = lines; shownKind = kind; shownAt = GetTime(); }
 void RuinCache_SetHold(float progress) { hold = progress; holdAt = GetTime(); }
 const std::vector<std::string>& RuinCache_LastResult() { return shown; }
+// A joined client's result comes from the host as chat lines: "Opened the <kind>:", then "  <reward>" for each.
+static double hostResultAt = -1.0;
+bool RuinCache_TakeHostLine(const std::string& text) {
+    static const std::string kHead = "Opened the ";
+    if (text.size() > kHead.size() + 1 && text.rfind(kHead, 0) == 0 && text.back() == ':') {
+        const std::string name = text.substr(kHead.size(), text.size() - kHead.size() - 1);
+        for (CacheKind k : { CacheKind::Small, CacheKind::Vault, CacheKind::DeepVault })
+            if (name == CacheKindName(k)) { RuinCache_ShowResult(k, {}); hostResultAt = GetTime(); return true; }
+        return false;
+    }
+    if (hostResultAt >= 0.0 && GetTime() - hostResultAt < 5.0 && text.size() > 2 && text.rfind("  ", 0) == 0) { // its rewards follow at once
+        shown.push_back(text.substr(2));
+        shownAt = GetTime();
+        return true;
+    }
+    return false;
+}
 
 void RuinCache_DrawHUD() {
     const int sw = GetScreenWidth(), sh = GetScreenHeight();

@@ -410,7 +410,7 @@ public:
     // blocks that take the per-sample path instead (wholly outside the surface band, or too large).
     struct BlockGrid {
         Vector3 n{}, t1{}, t2{};
-        float umin = 0, vmin = 0, su = 1, sv = 1;
+        float i0 = 0, j0 = 0, su = 1, sv = 1; // the first node's global lattice index (a whole number; #2152), the spacing
         int nu = 0, nv = 0;
         std::vector<float> h;            // elevation per node
         std::vector<Column3D> cols;      // 3D band strength per node
