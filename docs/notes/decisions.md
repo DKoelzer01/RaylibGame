@@ -271,6 +271,9 @@ Rulings 2026-11-24 to 2026-11-26 (user)
   (`tools/coord/cycle_session.sh`, #1897; before it, the user cleared them by hand). A Tools and CI session owns CI and tooling
   (#1871, #1874). Local model plan: the coordinator drives the subject sessions; they design and decide, and implement
   through the local model once it runs.
+- code_worker (user, 2026-11-28, #2214): opt-in by task type for all sessions (the CLAUDE.md rule). The strict trial (no
+  hand edits) stays with Progression and Tools and CI until Tools and CI reports its verdicts on #2214; a strict rule for
+  everyone is decided after the 35B model is in and benchmarked. A review that finds only nits applies the diff as-is.
 - Research picks (user, 2026-11-26): progression state (research, blueprints, map) is team-scoped and sent to late
   joiners; world saves get a name palette (part/item names in the save instead of relying on enum order). Twelve
   research items moved to the front of the session queues.
