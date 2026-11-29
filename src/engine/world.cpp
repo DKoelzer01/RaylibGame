@@ -1889,8 +1889,9 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
                     stats.lastGenerationSeconds, stats.chunks, stats.nodes, stats.avgBuildMs, stats.workerThreads);
         TraceLog(LOG_WARNING, "World ready in %.2f s (%d meshes)", stats.lastGenerationSeconds, stats.chunks);
         // (#2433) the streaming-in of the first chunks (spawn preload and the visible nodes), with the average chunk build
-        StartPhases::Add("world-stream", stats.lastGenerationSeconds * 1000.0,
-                         std::to_string(stats.nodes) + " nodes, avg build " + std::to_string((int)(stats.avgBuildMs * 100.0f) / 100.0) + " ms");
+        char sb[80];
+        snprintf(sb, sizeof sb, "%d nodes, avg build %.2f ms", stats.nodes, stats.avgBuildMs);
+        StartPhases::Add("world-stream", stats.lastGenerationSeconds * 1000.0, sb);
         generationStart = -1.0;
     }
 }
