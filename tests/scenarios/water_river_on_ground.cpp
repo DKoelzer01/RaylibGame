@@ -1,0 +1,67 @@
+// water/river-on-ground (#631): rivers standing in the air. The river levels and the falls' lips come from the bake's ground,
+// and elevation() changes the ground after it (each river's valley cut, #1988; the gullies' relief taken out along rivers):
+// a stream ran flat over a slope a bigger river's valley had cut away and fell in front of the hill, and steep streams stood
+// over their own valley (the next link down cut it to its lower level). This walks every river's centre line within kReach of
+// the start every 10 m and every waterfall there: the bed (level - depth) over the ground, and each lip's ground just upstream
+// (a lip over falling ground is a sheet hanging in the air). Field queries only: no chunks needed.
+#include "scenario.h"
+#include "rivers.h"
+#include "voxel.h"
+#include "world.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+constexpr float kReach = 6000.0f; // m from the start
+}
+
+SCENARIO("water/river-on-ground") {
+    s.tags = { "water", "terrain" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 300.0;
+    s.record = false;
+    s.step("an idle world", 120.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        return c.T > 1.0 && WorldIdle();
+    });
+    s.step("rivers and falls near the start", 150.0, [](ScenarioCtx& c) {
+        const RiverNetwork* net = c.field->rivers();
+        if (!c.check("a river network", net != nullptr)) return true;
+        const Vector3 home = c.spawnDirLocal();
+        const float R = c.field->radius, cosReach = cosf(kReach / R);
+        long n = 0, over3 = 0;
+        float worst = 0.0f;
+        net->forEachCentrePoint(10.0f, [&](Vector3 d, float level, float depth) {
+            if (Vector3DotProduct(d, home) < cosReach) return;
+            float lv, lo;
+            if (net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin) return; // a lake's water
+            const float over = level - depth - c.field->elevation(d, 0.0f);
+            ++n;
+            if (over > 3.0f) ++over3;
+            worst = std::max(worst, over);
+        });
+        int falls = 0, hanging = 0;
+        float worstLip = 0.0f;
+        for (const RiverNetwork::Fall& f : net->waterfalls()) {
+            if (Vector3DotProduct(f.lip, home) < cosReach) continue;
+            ++falls;
+            // The ground 4 m upstream of the lip: the water runs on it there, so more than 3 m under the top is a lip
+            // standing out over ground that already fell.
+            const float g = c.field->elevation(Vector3Normalize(Vector3Subtract(f.lip, Vector3Scale(f.down, 4.0f / R))), 0.0f);
+            const float hang = f.top - g;
+            if (hang > 3.0f) ++hanging;
+            worstLip = std::max(worstLip, hang);
+        }
+        const double share = n ? (double)over3 / n : 0.0;
+        c.note(TextFormat("%ld river points within %.0f m (every 10 m): %ld with the bed over 3 m above the ground (%.1f%%), worst %.1f m",
+                          n, kReach, over3, 100.0 * share, worst));
+        c.note(TextFormat("%d falls: %d lips over 3 m above the ground 4 m upstream, worst %.1f m", falls, hanging, worstLip));
+        c.metric("river bed over 3 m above the ground", 100.0 * share, "%");
+        c.metric("falls hanging over 3 m", hanging, "falls");
+        c.check("sampled river points near the start", n > 0);
+        c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 3.0);
+        c.lt("share of falls hanging over 3 m (GUESS budget)", falls ? (double)hanging / falls : 0.0, 0.1);
+        return true;
+    });
+}

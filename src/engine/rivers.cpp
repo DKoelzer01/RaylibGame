@@ -1015,7 +1015,8 @@ bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vecto
 float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t) const {
     d = SegDist(p, pc.a, pc.b, t);
     const float level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb;
-    if (t > 0.0f) return level;
+    static const bool old = getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'; // A/B (#631)
+    if (t > 0.0f || old) return level;
     // #631: upstream of the link's start, its water would be higher by its fall per metre. The level at the start held the
     // valley floor of every steep link's upstream neighbour under that neighbour's own water (the deepest valley wins):
     // 85k samples of river bed over 3 m above the ground on seed 2554. A bigger river a tributary joins falls gently, so
