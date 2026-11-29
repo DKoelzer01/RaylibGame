@@ -1022,8 +1022,9 @@ const RiverNetwork* PlanetField::rivers() const {
         riverState->net = std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
             return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
         }, rp);
-        LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m)\n", std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(),
-               riverState->net->stats().cells, riverState->net->stats().cellSize);
+        LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m; falls at a bigger river's valley: %d lips moved, %d new)\n",
+                 std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(), riverState->net->stats().cells,
+                 riverState->net->stats().cellSize, riverState->net->stats().valleyLipsMoved, riverState->net->stats().valleyFallsMade);
     });
     return riverState->net.get();
 }

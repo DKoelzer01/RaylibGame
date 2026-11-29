@@ -86,7 +86,7 @@ public:
     static constexpr float kLakeMargin = 60.0f;
 
     // Tests and stats.
-    struct Stats { int cells = 0, landCells = 0, riverCells = 0, lakeCells = 0, mouths = 0, riverCellsAbove700 = 0, heads = 0, headFalls = 0; float cellSize = 0.0f, longestKm = 0.0f, highestSource = 0.0f; }; // heads: river sources; headFalls: those with a waterfall in their first 3 links (#625)
+    struct Stats { int cells = 0, landCells = 0, riverCells = 0, lakeCells = 0, mouths = 0, riverCellsAbove700 = 0, heads = 0, headFalls = 0; float cellSize = 0.0f, longestKm = 0.0f, highestSource = 0.0f; int valleyLipsMoved = 0, valleyFallsMade = 0; }; // heads: river sources; headFalls: those with a waterfall in their first 3 links (#625); valley*: lips moved to / falls made at a bigger river's valley side (#631)
     Stats stats() const { return st; }
     // Every river link: the level never rises and the width never shrinks going downstream; returns
     // the number of links checked and the worst rise (m) / shrink (m) seen.
