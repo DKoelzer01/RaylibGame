@@ -23,6 +23,8 @@
 #      tools/ci/scenario_owners.sh, an error for a scenario added or renamed against BASE, else a warning (#2223).
 #  10. Every quarantine line of tools/ci/nightly_scenarios.txt has "[<owner>, until <date>] #<issue>", at most 14 days ahead
 #      (#2328): else an error; a line past its date is a warning.
+#  11. No unexplained wall-clock read in tests/scenarios (tools/ci/wall_clock_check.sh, #2335): a read needs a
+#      "wall-clock: <why>" comment; waits use c.waitingForWall. An error on a line added against BASE, else a warning.
 #
 # Exit code 1 only for errors (duplicate / unparsable ids, checks 3 and 5). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
@@ -365,6 +367,13 @@ if [ -f "$NS" ]; then
     sum ""; sum "**Quarantine (check 10):** $(printf '%s\n' "$q_out" | grep '^quarantined:' | sed 's/^quarantined: //')"
     [ "$q_rc" -ne 0 ] && errors=$((errors + 1))
 fi
+
+# ---- 11. (#2335) no unexplained wall-clock read in a scenario: deadlines and waits are sim time ----
+wc_out=$("$BASH" tools/ci/wall_clock_check.sh "$BASE")
+wc_rc=$?
+printf '%s\n' "$wc_out" | grep -E '^::'
+sum ""; sum "**Wall-clock reads in scenarios (check 11):** $(printf '%s\n' "$wc_out" | grep '^wall_clock:' | sed 's/^wall_clock: //')"
+[ "$wc_rc" -ne 0 ] && errors=$((errors + 1))
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

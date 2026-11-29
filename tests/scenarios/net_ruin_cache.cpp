@@ -25,7 +25,7 @@ namespace {
 // A frame at most every 1/60 s of wall time (as net/team-store: a client polled thousands of times a second floods).
 void RealTime() {
     static double next = 0.0;
-    const double now = GetTime();
+    const double now = GetTime(); // wall-clock: real-time pacing of a socket client
     if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
     next = std::max(now, next) + 1.0 / 60.0;
 }
