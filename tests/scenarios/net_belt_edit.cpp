@@ -28,7 +28,7 @@ constexpr uint16_t kPort = 27957;
 // A frame at most every 1/60 s of wall time (net/creative-fly: a client sending inputs faster is a flood the server kicks).
 void RealTime() {
     static double next = 0.0;
-    const double now = GetTime();
+    const double now = GetTime(); // wall-clock: real-time pacing (the server kicks a flood)
     if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
     next = std::max(now, next) + 1.0 / 60.0;
 }

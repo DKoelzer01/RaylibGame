@@ -21,6 +21,12 @@ fi
 sandbox=""; [ "${SANDBOX:-0}" = "1" ] && sandbox="--sandbox"
 # (#1223/#1224) A creature on the brain: the host spawns a thornback by the first player, it bites, the host wears it down;
 # both clients must see its health fall and its death (CREATURE=0: off).
+# (#2294) The host's world from a warm erosion bake: seed 42's from the benches (the runner keeps one in its run folder:
+# EROSION_CACHE). The cache is keyed on the bake's parameters, so a WORLDGEN or SANDBOX world that doesn't match bakes
+# again; without one, the host bakes cold (minutes on the runner) and the wait below can run out.
+cache="${EROSION_CACHE:-saves/bench.sav.erosion}"
+if [ -f "$cache" ]; then cp "$cache" "$tmp/host.sav.erosion"; echo "test_join: the host starts from the erosion bake $cache"
+else echo "test_join: no erosion bake at $cache: the host bakes from cold"; fi
 export RAYLIBGAME_JOIN_CREATURE="${CREATURE:-1}"
 "$exe" --host "$tmp/host.sav" --seed 42 $sandbox --bench 600 --port "$port" > "$tmp/host.log" 2>&1 &
 hp=$!
@@ -30,13 +36,12 @@ if ! grep -q "listening on port" "$tmp/host.log"; then
 fi
 until grep -q "world ready" "$tmp/host.log" 2>/dev/null || [ $SECONDS -gt 300 ]; do sleep 1; done
 echo "test_join: host up after ${SECONDS} s ($tmp)"
-# The clients regenerate the same world: hand them the host's erosion bake (the cache is keyed on the bake's parameters,
-# so a mismatch just bakes again), as scenarios do with saves/bench.sav.erosion. Without it two cold bakes side by side
-# outran the clients' 600 s on the deweyserver runner (#1028).
-if [ -f "$tmp/host.sav.erosion" ]; then
-    mkdir -p saves
-    for n in alice bob; do mkdir -p saves/mp_cache; cp "$tmp/host.sav.erosion" "saves/mp_cache/client_$n.sav.erosion"; done
-fi
+# The clients regenerate the same world. (#998) They have no erosion bake: each downloads the host's (two cold bakes side
+# by side outran the clients' 600 s on the deweyserver runner, #1028; before #998 the script copied the host's file in).
+# (#2261) The clients keep one bake per world (saves/mp_cache/world_<seed>_<key>.erosion): the world's file and any
+# per-name ones are removed first, so carol (below) can load only what alice and bob downloaded.
+mkdir -p saves/mp_cache
+rm -f saves/mp_cache/world_42_*.erosion saves/mp_cache/client_alice.sav.erosion saves/mp_cache/client_bob.sav.erosion saves/mp_cache/client_carol.sav*
 cpids=()
 for n in alice bob; do
     shot=""; [ "$n" = bob ] && shot="bench_join_bob.png" # bob turns to alice and takes a picture (in the working directory)
@@ -48,6 +53,33 @@ for n in alice bob; do
     cpids+=($!)
 done
 for c in "${cpids[@]}"; do wait "$c"; done
+# (#2261) A later join under a new name loads the world's bake (the playtest's rejoin baked 284 s): carol has no
+# client_carol.sav.erosion, so "loaded" can only be the world_* file alice and bob share.
+fail_cache=""
+if [ -f "$tmp/host.sav.erosion" ]; then
+    RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 RAYLIBGAME_JOIN_LINGER=0 RAYLIBGAME_JOIN_TEAM=0 RAYLIBGAME_JOIN_CREATURE=0 \
+        timeout 300 "$exe" --join "127.0.0.1:$port" --name carol --bench 3 --test-join > "$tmp/carol.log" 2>&1
+    # The client's own verdict line ("join: erosion bake (carol): loaded the cache"; the [Erosion] lines go to log.txt).
+    caches=$(grep -h "^join: erosion cache" "$tmp/alice.log" "$tmp/bob.log" "$tmp/carol.log" | sort -u | wc -l)
+    bake=$(grep -ho "^join: erosion bake (carol): .*" "$tmp/carol.log" | head -1)
+    ready=$(grep -ho "World ready in [0-9.]* s" "$tmp/carol.log" | head -1)
+    if [ "$bake" != "join: erosion bake (carol): loaded the cache" ] || [ "$caches" != 1 ]; then
+        echo "test_join: rejoin cache (#2261): carol '${bake:-no verdict}', $ready, $caches distinct cache paths -> FAIL"; fail_cache=1
+    else
+        echo "test_join: rejoin cache (#2261): carol loaded $(grep -ho 'saves/mp_cache/world_[^ ]*' "$tmp/carol.log" | head -1), $ready -> PASS"
+    fi
+fi
+# (#998) alice and bob each downloaded the host's bake and baked nothing themselves.
+fail_ship=""
+if [ -f "$tmp/host.sav.erosion" ]; then
+    for n in alice bob; do
+        if grep -q "baked the planet" "$tmp/$n.log" || ! grep -q "^join: erosion bake from the server: done" "$tmp/$n.log"; then
+            echo "test_join: bake download (#998): $n $(grep -ho '^join: erosion bake from the server: .*\|baked the planet.*in [0-9.]* s' "$tmp/$n.log" | tail -1) -> FAIL"; fail_ship=1
+        else
+            echo "test_join: bake download (#998): $n $(grep -ho '^join: erosion bake from the server: done.*' "$tmp/$n.log") -> PASS"
+        fi
+    done
+fi
 sleep 1
 kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
 grep -h "^join:\|^bench: join" "$tmp/alice.log" "$tmp/bob.log"
@@ -57,4 +89,4 @@ grep -h "^join: creature" "$tmp/alice.log" "$tmp/bob.log"
 if [ "${CREATURE:-1}" = "1" ] && ! grep -q "^host: creature: fell (bites on players [1-9]" "$tmp/host.log"; then echo "test_join: the creature bit nobody (the host counts its bites) -> FAIL"; fail_bite=1; fi
 pass=$(cat "$tmp/alice.log" "$tmp/bob.log" | grep "^bench: join" | grep -c "PASS"); fail=$((2 - pass))
 echo "=== test_join: $pass PASS, $fail FAIL (logs in $tmp)"
-[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ]
+[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ] && [ -z "$fail_cache" ] && [ -z "$fail_ship" ]

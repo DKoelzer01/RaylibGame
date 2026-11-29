@@ -1,0 +1,6 @@
+{
+  "_about": "Claude's review of each passing test-writing diff (#2215; Qwen3.5-9B, our agent, ~20K-token budget). verdict: correct | minor | defect.",
+  "weather-seed-tw": {"verdict": "correct", "note": "Checks seed 1 vs 2 and seed 1 again. It resets fields.seed, a member only the fix has, so with the fix reverted it fails to build rather than fail: still caught."},
+  "ship-turn-tw": {"verdict": "correct", "note": "Dead-behind turn, up kept, an ordinary turn; dot-product tolerances."},
+  "creature-chase-tw": {"verdict": "minor", "note": "Covers territorial only (the spec asked predator and territorial); a comment cites a made-up issue (#1229) and one says 20 m is within the aggro range (it isn't)."}
+}

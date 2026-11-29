@@ -41,6 +41,14 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   audio and uploads run as in play. A scenario that reads the screen sets `s.needsRender = true` (visual/, light/, perf/ and
   legacy benches count as set); `c.shot` fails under no-render. Water remeshes are wall-clock paced, so a water-mesh check
   sees fewer rebuilds per sim second there (water/diagonal-corner keeps drawing for that, #1773).
+- **Deadlines are sim time, minus wall-clock work (#2119, #2335):** no-render runs the sim up to 40x wall time, a loaded
+  machine slower than it. A step's deadline (and the run's timeout) doesn't count the frames while the world streams or
+  builds or a loading screen runs, for every step. A step that waits on other wall-clock work (real sockets, the factory's
+  20 Hz thread, a once-a-second log line, the audio device) calls `c.waitingForWall("what")`: its frames count the lesser
+  of sim and wall time (`s.realTime` does that for every step). Never read the wall clock to decide a wait: static check
+  11 (`tools/ci/wall_clock_check.sh`) refuses `GetTime()`, `std::chrono ...::now()`, `clock()`, `c.wall` and the like in
+  tests/scenarios without a `wall-clock: <why>` comment (a timing metric, socket pacing). Before a harness-wide change
+  merges, run the full set 3x on the sandbox (no-render) and compare the pass sets with its base.
 - **Profiler (#871):** without Tracy, `PROFILE_SCOPE` records into a per-thread ring (~20 ns a zone on, ~1 ns off); scenarios
   turn it on (`RAYLIBGAME_PROFILE=1` for any run) and results.json gets its summary (zones p50/p95/p99, frame histogram, hitches
   over 20 ms with their top zones, gputimer's cpu:/gpu: passes, counters, peak commit/VRAM). A/B timing:
@@ -116,6 +124,14 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   large-scale regression (`tools/regression.sh`). Wrap the whole batch, not only each test: `timeout 900 bash -c '...'`
   (per-test `timeout` inside it as well), and give every wait or poll loop its own deadline (`until <check> || [ $SECONDS
   -gt 900 ]`), never an open-ended `until grep ...`. Split longer work into several batches.
+- **`tools/testrun.sh` instead of hand-written wait loops (#2290):** `tools/testrun.sh start <label> -- <command...>` runs
+  the command in the background through quiet.sh (state and the full log in `build/testruns/<label>/`) and returns at
+  once; `status <label>` is the 15-45 s check (running or done, elapsed, the last line, FAIL lines so far); `wait <label>
+  [deadline_s]` (default 900 s; run it with the Bash tool's run_in_background, which notifies once when it ends) prints
+  quiet.sh's summary and, for a scenario, the verdict and failed checks from its results.json, and exits with the run's
+  code (1 when a scenario did not pass though the code was 0, #2137; 124 at the deadline, the run goes on). `--sample
+  "<ERE>" N` on start adds every Nth matching line (a time series such as the dam test's ` t=` lines, the last 20).
+  `stop <label>` ends the run's process tree, `list` shows every run. The slot rules apply to the command as to any run.
 - `--test-planet-walk M` (#363, user 2026-11-14): M metres as 100 m legs at places drawn from the seed (teleports
   between legs, hovering while each place loads; every other leg prefers ground above 300 m). PASS = most legs walked
   and never under the surface or inside solid; a leg lost to a death or a 45 s timeout on rough ground is not a failure.
@@ -137,6 +153,7 @@ Every line a session reads stays in its context and is re-read on each later tur
   distinct warnings (capped), every FAIL verdict, a PASS count (`--all` lists them), bench and scenario summary lines,
   and the last lines when it failed without any of those. Exits with the command's code, so `&&` gating still works.
   Example: `tools/quiet.sh -- cmake --build build/check -j 4 && tools/quiet.sh -- build/check/bin/game.exe --seed 42 --bench 3 --test-pump`.
+- `tools/testrun.sh start|status|wait|stop|list` (#2290): quiet.sh for background runs (see the test-batch rules above).
 - `tools/ci/prereview.sh [BASE] [--files a,dir/,*.glob] [--max-lines N] [--committed]` (#1877): a mechanical review of
   the diff since merge-base(BASE, HEAD) (default BASE origin/staging), work tree included: files outside `--files`,
   the diff size, CR in `.sh` files (blocker) and mixed line endings elsewhere, debug leftovers in added lines, changes

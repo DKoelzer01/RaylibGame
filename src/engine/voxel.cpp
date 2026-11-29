@@ -358,6 +358,10 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
     if (loaded) b.bFace = p.bFace; // #1988 (the key holds it)
     const float loadMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tl0).count();
     if (!loaded) {
+        // (#2300) Say why a bake runs: a cold bake is minutes, and a cache that is silently missed (the wrong path) or
+        // rejected looked the same in the logs.
+        LOG_INFO("Erosion", "no usable bake cache at '%s' (%s): baking (seed %u, key %016llx)\n", cachePath.c_str(),
+                 cachePath.empty() ? "no cache path" : ErosionCacheRejectReason(), fieldSeed, (unsigned long long)ErosionParamsKey(p));
         int threads = std::max(1u, std::thread::hardware_concurrency());
         if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e)); // #605: the determinism check bakes with other counts
         // Canyon floors graded to drain end to end (#544, #547) before the bake reads its input; RAYLIBGAME_CANYON_GRADE=0: off (A/B).
@@ -1016,6 +1020,10 @@ const RiverNetwork* PlanetField::rivers() const {
             // RAYLIBGAME_RIVER_VALLEY=0: off (A/B).
             rp.valleyFill = !(getenv("RAYLIBGAME_RIVER_VALLEY") && getenv("RAYLIBGAME_RIVER_VALLEY")[0] == '0') ? std::clamp((gen.waterCycle - 0.5f) / 0.5f, 0.0f, 1.0f) : 0.0f;
             if (!EnvFlag("RAYLIBGAME_RIVER_BANKS_OLD")) rp.bankHeight = [this](Vector3 d) { return riverBankHeight(d); }; // #640 (A/B: =1 off)
+            // #631: the falls' lips on the ground a river runs on: elevation() takes the gullies' relief out along every river,
+            // so lips placed on the ground with it stood up to 9 m over the water's real ground (a fall hanging in the air).
+            if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
+                rp.fineHeight = [this](Vector3 d) { return riverBankHeight(d); };
             // #903: the biomes' regional reshaping (swamps pulled ~24 m down) moves the water with the ground; at a coarse
             // footprint only the regional part counts (dunes are bumps the channel cuts through). A/B: =1 the old levels.
             if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD")) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
@@ -1026,8 +1034,9 @@ const RiverNetwork* PlanetField::rivers() const {
         riverState->net = std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
             return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
         }, rp);
-        LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m)\n", std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(),
-               riverState->net->stats().cells, riverState->net->stats().cellSize);
+        LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m; %d nodes lowered onto and %d falls' lips moved up to another river's valley)\n",
+                 std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(), riverState->net->stats().cells,
+                 riverState->net->stats().cellSize, riverState->net->stats().nodesLowered, riverState->net->stats().valleyLipsMoved);
     });
     return riverState->net.get();
 }
@@ -2642,7 +2651,6 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
     const double du = (double)std::max(stride, fp) / radius;
     const long long i0 = (long long)floor(umin / du) - 1, j0 = (long long)floor(vmin / du) - 1;
     const int nu = (int)std::min<long long>(256, (long long)ceil(umax / du) + 2 - i0), nv = (int)std::min<long long>(256, (long long)ceil(vmax / du) + 2 - j0);
-    umin = (float)(i0 * du); vmin = (float)(j0 * du);
     const float su = (float)du, sv = (float)du;
     std::vector<float>& h = g.h;
     std::vector<Column3D>& cols = g.cols;
@@ -2671,7 +2679,11 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
             sh.map.emplace(key, GridNodeCache::Node{ e, col });
         }
     g.n = n; g.t1 = t1; g.t2 = t2;
-    g.umin = umin; g.vmin = vmin; g.su = su; g.sv = sv; g.nu = nu; g.nv = nv;
+    // (#2152) The first node's global index, not its coordinate: a sample's grid position is (u / su) - i0, where u / su
+    // depends on the sample alone and the subtraction is exact, so every block puts a shared sample at the same spot. With
+    // (u - umin) / su, each block's float umin rounded differently and neighbours interpolated their shared samples up to
+    // ~0.1 m apart on cliffs: the overlap clip (world.cpp) then showed sky through the seam.
+    g.i0 = (float)i0; g.j0 = (float)j0; g.su = su; g.sv = sv; g.nu = nu; g.nv = nv;
     return true;
 }
 
@@ -2681,8 +2693,8 @@ bool PlanetField::gridSurface(const BlockGrid& g, Vector3 p, float& elev, Column
     if (g.nu < 2 || g.nv < 2 || d < radius + minElevation - 4.0f || d > radius + maxElevation + 4.0f) return false;
     const float s = Vector3DotProduct(p, g.n);
     if (s <= 0.0f) return false;
-    const float fu = std::clamp((Vector3DotProduct(p, g.t1) / s - g.umin) / g.su, 0.0f, (float)(g.nu - 1) - 1e-3f);
-    const float fv = std::clamp((Vector3DotProduct(p, g.t2) / s - g.vmin) / g.sv, 0.0f, (float)(g.nv - 1) - 1e-3f);
+    const float fu = std::clamp(Vector3DotProduct(p, g.t1) / s / g.su - g.i0, 0.0f, (float)(g.nu - 1) - 1e-3f);
+    const float fv = std::clamp(Vector3DotProduct(p, g.t2) / s / g.sv - g.j0, 0.0f, (float)(g.nv - 1) - 1e-3f);
     const int iu = (int)fu, iv = (int)fv;
     const float au = fu - iu, av = fv - iv;
     const float* r0 = &g.h[(size_t)iv * g.nu + iu];
@@ -2703,7 +2715,7 @@ void PlanetField::sampleBlock(Vector3 o, float stride, int S, float fp, const Bl
     CaveSegScope caveScope(CavesGraph() ? &caveSegs : nullptr);
     const float outer = radius + maxElevation, inner = radius + minElevation;
     const Vector3 n = g.n, t1 = g.t1, t2 = g.t2;
-    const float umin = g.umin, vmin = g.vmin, su = g.su, sv = g.sv;
+    const float i0 = g.i0, j0 = g.j0, su = g.su, sv = g.sv;
     const int nu = g.nu, nv = g.nv;
     const std::vector<float>& h = g.h;
     const std::vector<Column3D>& cols = g.cols;
@@ -2718,8 +2730,8 @@ void PlanetField::sampleBlock(Vector3 o, float stride, int S, float fp, const Bl
                 Column3D col;
                 if (d >= inner - 4.0f) {
                     const float s = Vector3DotProduct(p, n);
-                    const float fu = std::clamp((Vector3DotProduct(p, t1) / s - umin) / su, 0.0f, (float)(nu - 1) - 1e-3f);
-                    const float fv = std::clamp((Vector3DotProduct(p, t2) / s - vmin) / sv, 0.0f, (float)(nv - 1) - 1e-3f);
+                    const float fu = std::clamp(Vector3DotProduct(p, t1) / s / su - i0, 0.0f, (float)(nu - 1) - 1e-3f);
+                    const float fv = std::clamp(Vector3DotProduct(p, t2) / s / sv - j0, 0.0f, (float)(nv - 1) - 1e-3f);
                     const int iu = (int)fu, iv = (int)fv;
                     const float au = fu - iu, av = fv - iv;
                     const float* r0 = &h[(size_t)iv * nu + iu];
@@ -3887,6 +3899,58 @@ static void AddDeltasColumnFiltered(const DensityField& field, const std::vector
         }
 }
 
+// (#2370) LOD skirts. Neighbouring nodes of different levels sample the surface at different spacings, and the one-cell
+// overlap (+x/+y/+z) was the only cover for the gap between them: along a sharp ridge the coarser node's crest lies lower
+// than the finer node's (up to a coarse cell, 64-128 m on far mountains), and the sky showed between the finer mesh's
+// open edge and it - thin bright cracks on far ridges (#2370, likely the #2152 cliff slits too). Every open edge of the
+// mesh (marching cubes meshes are closed inside the node, so these are its edges on the node's faces) gets a strip pushed
+// 2 cells into the ground along the inward normal, with the edge vertex's own normal and material: it shades like the
+// surface above it and fills any gap up to a neighbour one level coarser. Toward a same-level neighbour it lies under that
+// neighbour's surface (+ faces: past the overlap clip, discarded). Not on level 0 (the walkable ground, collision and grass
+// meshes stay as they were). After the grass scatter (no tufts on skirts). RAYLIBGAME_LOD_SKIRTS=0: off (A/B).
+static void AddLodSkirts(ChunkMeshData& out) {
+    static const bool on = !(getenv("RAYLIBGAME_LOD_SKIRTS") && getenv("RAYLIBGAME_LOD_SKIRTS")[0] == '0');
+    if (!on || out.key.level < 1 || out.indices.empty() || out.overflow) return;
+    const size_t nv = out.positions.size() / 3, nt = out.indices.size() / 3;
+    // Directed edges a->b of every triangle; an edge whose reverse b->a no triangle has is open.
+    auto key = [](uint32_t a, uint32_t b) { return (uint64_t)a << 32 | b; };
+    std::unordered_set<uint64_t> edges;
+    edges.reserve(nt * 3 * 2);
+    for (size_t t = 0; t < nt; ++t)
+        for (int e = 0; e < 3; ++e) edges.insert(key(out.indices[t * 3 + e], out.indices[t * 3 + (e + 1) % 3]));
+    std::vector<std::pair<uint32_t, uint32_t>> open;
+    for (size_t t = 0; t < nt; ++t)
+        for (int e = 0; e < 3; ++e) {
+            const uint32_t a = out.indices[t * 3 + e], b = out.indices[t * 3 + (e + 1) % 3];
+            if (!edges.count(key(b, a))) open.push_back({ a, b });
+        }
+    if (open.empty()) return;
+    std::unordered_map<uint32_t, uint32_t> lower; // edge vertex -> its skirt vertex
+    for (const auto& e : open) { lower.emplace(e.first, 0u); lower.emplace(e.second, 0u); }
+    if (nv + lower.size() > 65535) return; // 16-bit indices: no skirt rather than no mesh
+    const float depth = 2.0f * (float)out.key.stride(); // positions are in voxels (node-relative)
+    uint32_t next = (uint32_t)nv;
+    for (auto& [v, s] : lower) {
+        s = next++;
+        const float nx = out.normals[v * 3], ny = out.normals[v * 3 + 1], nz = out.normals[v * 3 + 2];
+        out.positions.push_back(out.positions[v * 3] - nx * depth);
+        out.positions.push_back(out.positions[v * 3 + 1] - ny * depth);
+        out.positions.push_back(out.positions[v * 3 + 2] - nz * depth);
+        for (int k = 0; k < 3; ++k) out.normals.push_back(out.normals[v * 3 + k]);
+        for (int k = 0; k < 4; ++k) out.colors.push_back(out.colors[v * 4 + k]);
+        for (int k = 0; k < 2; ++k) out.texcoords.push_back(out.texcoords[v * 2 + k]);
+        for (int k = 0; k < 2; ++k) out.texcoords2.push_back(out.texcoords2[v * 2 + k]);
+        for (int k = 0; k < 4; ++k) out.tangents.push_back(out.tangents[v * 4 + k]);
+        out.occlusion.push_back(out.occlusion[v]);
+        out.matIds.push_back(out.matIds[v]);
+    }
+    // The strip continues the surface across the open edge a->b: (b, a, a') and (b, a', b') wind as the triangle beside it would.
+    for (const auto& [a, b] : open) {
+        const uint32_t la = lower[a], lb = lower[b];
+        for (uint32_t i : { b, a, la, b, la, lb }) out.indices.push_back((unsigned short)i);
+    }
+}
+
 void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& deltas, ChunkMeshData& out, const float* base, float sampledMs, const PlanetField::BlockGrid* grid,
                             std::shared_ptr<const PlanetField::BlockGrid> gridShared) {
     const auto t0 = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float, std::milli>(sampledMs));
@@ -4204,6 +4268,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
         }
     }
     ScatterGrass(field, out); // foliage: grass tufts on the finest level (in the build time)
+    AddLodSkirts(out); // (#2370) after the grass: no tufts on the skirts
     if (TerrainArena_PackOnWorkers() && !out.positions.empty()) TerrainArena_Pack(out, out.arena); // #302: off the main thread
     out.buildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -4407,8 +4472,24 @@ StrataColumn PlanetField::strataColumn(Vector3 dir) const {
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
     const float c = continents.fractalLimited(4, 2000.0f, sx, sy, sz) - 0.15f * gen.ocean;
     StrataColumn col = Strata_Column({ sx, sy, sz }, c, fieldSeed);
+    // #1990 step 4 (user 2026-11-27, option B): the climate shapes the rock, height-free (at sea level: the bake, land()
+    // and the mesher all ask for a column from the direction alone, and land() calls this). Where it is dry and warm
+    // (badlands, desert) resistant beds are more common and thicker over the soft ones: mesas and buttes; where humid and
+    // warm, karst reaches further. Weights and amounts are GUESSES (the user tunes the look).
+    float karstAt = 0.3f;
+    if (gStrataClimate && !moon) {
+        const Climate cl = climateAt(dir, 0.0f);
+        const float dry = Smoothstep(0.40f, 0.24f, cl.moist) * Smoothstep(15.0f, 21.0f, cl.temp);
+        const float humid = Smoothstep(0.50f, 0.65f, cl.moist) * Smoothstep(10.0f, 16.0f, cl.temp);
+        if (col.province == 0) {
+            col.hardShare = (uint8_t)std::min(255.0f, col.hardShare + 50.0f * dry);
+            col.thick *= 1.0f + 0.5f * dry;
+            col.caprock = dry;
+        }
+        karstAt -= 0.15f * humid;
+    }
     col.hardShare = (uint8_t)std::clamp(col.hardShare * gen.cliffs, 0.0f, 255.0f); // New World "Cliffs and canyons" (#589)
-    if (gen.karst && col.province == 0 && Strata_KarstWeight({ sx, sy, sz }, fieldSeed) > 0.3f) col.province = 3; // karst limestone (#592)
+    if (gen.karst && col.province == 0 && Strata_KarstWeight({ sx, sy, sz }, fieldSeed) > karstAt) col.province = 3; // karst limestone (#592)
     if (canyonFault(sx, sy, sz) > 0.3f) { col.province = 0; col.hardShare = 0; } // canyon lines are shattered, soft rock (#544)
     if (gen.volcanoes) { float vw = 0.0f; if (Strata_Volcano({ sx, sy, sz }, radius, fieldSeed, &vw) > 0.0f) col.province = 2; } // lava over ash (#593)
     return col;
@@ -4464,10 +4545,9 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
     const float hs = h / scale;
     if (Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
-    const float thick = (c.province == 2 ? 0.6f : 1.0f) * c.thick;
-    const float t = (hs + c.offset) / thick, f = t - floorf(t);
-    const float face = Smoothstep(0.25f, 0.75f, f);
-    return (face - f) * thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
+    const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
+    const float face = Smoothstep(0.25f, 0.75f, b.frac);
+    return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
 }
 
 // The rock item at a point: its stratum's (#587: one data source with the bake and the surface material).
@@ -4535,6 +4615,48 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
+// (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's
+// height grid sits on the face's global lattice, and a sample's grid position must not depend on which block asks. With a
+// float grid origin per block they differed (up to ~0.1 on cliffs): neighbouring chunks' meshes disagreed at the seam.
+TEST(Voxel, NeighbouringBlocksAgreeOnTheirSharedFace) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 32000.0f, false);
+    static const int kDirs[6][3] = { { 1, 0, 0 }, { 2, 1, 3 }, { -3, 1, 2 }, { 1, -2, -2 }, { 3, 2, 1 }, { -1, 3, -2 } };
+    constexpr int S = 17; // samples a side (16 cells)
+    std::vector<float> a((size_t)S * S * S), b((size_t)S * S * S);
+    long long compared = 0, differ = 0, faceEdges = 0;
+    for (const auto& dv : kDirs)
+        for (float stride : { 1.0f, 4.0f, 16.0f })
+            for (int axis = 0; axis < 3; ++axis) {
+                const Vector3 dir = Vector3Normalize({ (float)dv[0], (float)dv[1], (float)dv[2] });
+                const Vector3 at = Vector3Scale(dir, f.radius + f.elevation(dir));
+                const float cell = stride * (S - 1);
+                // On the lattice of chunk origins (whole multiples of the block size), the surface inside the first block.
+                const Vector3 oa = { floorf(at.x / cell) * cell, floorf(at.y / cell) * cell, floorf(at.z / cell) * cell };
+                Vector3 ob = oa;
+                (axis == 0 ? ob.x : axis == 1 ? ob.y : ob.z) += cell;
+                f.baseDensityBlock(oa, stride, S, stride, a.data());
+                f.baseDensityBlock(ob, stride, S, stride, b.data());
+                // Both on one cube face's lattice (the pair on a cube edge, -y beside -z, joins two lattices: a known seam
+                // of a few mm, not this test's subject).
+                PlanetField::BlockGrid ga, gb;
+                ASSERT_TRUE(f.prepareBlock(oa, stride, S, stride, ga) && f.prepareBlock(ob, stride, S, stride, gb));
+                if (Vector3DistanceSqr(ga.n, gb.n) > 0.0f) { ++faceEdges; continue; }
+                for (int i = 0; i < S; ++i)
+                    for (int j = 0; j < S; ++j) {
+                        auto at3 = [](int x, int y, int z) { return (size_t)x + (size_t)S * ((size_t)y + (size_t)S * (size_t)z); };
+                        const size_t ia = axis == 0 ? at3(S - 1, i, j) : axis == 1 ? at3(i, S - 1, j) : at3(i, j, S - 1);
+                        const size_t ib = axis == 0 ? at3(0, i, j) : axis == 1 ? at3(i, 0, j) : at3(i, j, 0);
+                        ++compared;
+                        if (memcmp(&a[ia], &b[ib], sizeof(float)) != 0) ++differ;
+                    }
+            }
+    PlanetField::tIgnoreBake = false;
+    EXPECT_LE(faceEdges, 3); // (one direction of the six lies on a cube edge)
+    EXPECT_GT(compared, 10000);
+    EXPECT_EQ(differ, 0) << differ << " of " << compared << " shared-face samples differ between neighbouring blocks";
+}
+
 // (#2153) A cave query round the planet's centre (a player whose body-local place was never set, from a stale save):
 // nothing, at once. It used to run over the whole planet's cave cells (~1e8 builds), freezing the game on load.
 TEST(Voxel, CaveQueriesAtTheCentreReturnNothing) {
@@ -4576,7 +4698,7 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     }
     PlanetField::tIgnoreBake = false;
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
-    constexpr uint64_t kGolden = 0x0bd1fdfcbb454251ull; // the land hash, Linux GCC (sandbox)
+    constexpr uint64_t kGolden = 0xe837bf22e557764dull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
 }
 

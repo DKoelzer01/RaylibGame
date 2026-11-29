@@ -20,7 +20,12 @@
 #      origin/ladder or in an open PR into them (tools/ci/reservation_clash.sh, #2009): an error against BASE.
 #   8. Every tools/ci/known_failures.txt line's note starts "[<owner>, until <date>]", at most 7 days ahead (#2122): else an
 #      error; a line past its date is a warning.
-#   9. Every scenario (SCENARIO("...") in tests/scenarios) has an owner in tools/ci/scenario_owners.txt (#2127): else an error.
+#   9. Every scenario (SCENARIO("...") in tests/scenarios) has an owner in tools/ci/scenario_owners.txt (#2127):
+#      tools/ci/scenario_owners.sh, an error for a scenario added or renamed against BASE, else a warning (#2223).
+#  10. Every quarantine line of tools/ci/nightly_scenarios.txt has "[<owner>, until <date>] #<issue>", at most 14 days ahead
+#      (#2328): else an error; a line past its date is a warning.
+#  11. No unexplained wall-clock read in tests/scenarios (tools/ci/wall_clock_check.sh, #2335): a read needs a
+#      "wall-clock: <why>" comment; waits use c.waitingForWall. An error on a line added against BASE, else a warning.
 #
 # Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7 and 8). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
@@ -286,7 +291,7 @@ fi
 # ---- 7. (#2009) a number this branch reserves is not reserved for another issue on the other base or in an open PR ----
 # (check 6 reads only this branch's copy). RESERVATION_CLASH=0 skips it (offline).
 if [ "${RESERVATION_CLASH:-1}" != 0 ]; then
-    rc_out=$(bash tools/ci/reservation_clash.sh "$BASE" 2>&1)
+    rc_out=$("$BASH" tools/ci/reservation_clash.sh "$BASE" 2>&1)
     rc_rc=$?
     printf '%s\n' "$rc_out" | grep -E '^(::|reservation_clash:)'
     sum ""; sum "**Reservation clashes (check 8):** $(printf '%s\n' "$rc_out" | grep '^reservation_clash:' | sed 's/^reservation_clash: //')"
@@ -314,7 +319,8 @@ sum ""; sum "**Integer simulation files** ($(tr -d '\r' < "$SIMLIST" | grep -vc 
 # The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design). A line past its date is a
 # warning (its owner fixes it or renews it, at most 7 days ahead); a missing or malformed tag, or a date further out, is an
 # error. KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
-KF=tools/ci/known_failures.txt
+# The null-GL shards' list (#2123) follows the same rules.
+for KF in tools/ci/known_failures.txt tools/ci/known_failures_nogl.txt; do
 if [ -f "$KF" ]; then
     today="${KNOWN_TODAY:-$(date -u +%F)}"
     latest=$(date -u -d "$today +7 days" +%F 2>/dev/null || echo 9999-12-31)
@@ -335,32 +341,57 @@ if [ -f "$KF" ]; then
         END { printf "known_lines: %d dated, %d never, %d expired, %d bad\n", lines, never, expired, bad; exit bad > 0 }')
     kf_rc=$?
     printf '%s\n' "$kf_out" | grep -E '^::'
-    sum ""; sum "**Known failures (check 8):** $(printf '%s\n' "$kf_out" | grep '^known_lines:' | sed 's/^known_lines: //')"
+    sum ""; sum "**Known failures (check 8, $(basename "$KF")):** $(printf '%s\n' "$kf_out" | grep '^known_lines:' | sed 's/^known_lines: //')"
     [ "$kf_rc" -ne 0 ] && errors=$((errors + 1))
 fi
+done
 
 # ---- 9. (#2127) every scenario has an owner (tools/ci/scenario_owners.txt), so a flake is routed to a session ----
 SO=tools/ci/scenario_owners.txt
 if [ -f "$SO" ]; then
-    so_out=$(grep -rhoE 'SCENARIO\("[^"]+"\)' tests/scenarios 2> /dev/null | sed 's/SCENARIO("\(.*\)")/\1/' | sort -u |
-        awk -v so="$SO" '
-        FNR == NR { # the owners file: the regex before the last " | ", the owner after it
-            sub(/\r$/, ""); if ($0 ~ /^[[:space:]]*(#|$)/) next
-            i = 0; for (p = 1; p <= length($0) - 2; p++) if (substr($0, p, 3) == " | ") i = p
-            if (!i) { printf "::error file=%s,line=%d::no \" | <owner>\" on the line (#2127)\n", so, FNR; bad++; next }
-            re = substr($0, 1, i - 1); sub(/[[:space:]]+$/, "", re); o = substr($0, i + 3); sub(/[[:space:]].*/, "", o)
-            if (o !~ /^(L&G|Water|UI\/UX|Progression|Space|Tools|Coordinator)$/) {
-                printf "::error file=%s,line=%d::owner \"%s\" is not one of L&G, Water, UI/UX, Progression, Space, Tools, Coordinator (#2127)\n", so, FNR, o; bad++ }
-            res[++nre] = re; next
-        }
-        { n++; hit = 0; for (k = 1; k <= nre; k++) if ($0 ~ res[k]) { hit = 1; break }
-          if (!hit) { printf "::error file=%s::scenario %s has no owner: add a line to %s (#2127)\n", so, $0, so; bad++ } }
-        END { printf "owners: %d scenarios, %d problems\n", n, bad; exit bad > 0 }' "$SO" -)
+    so_out=$("$BASH" tools/ci/scenario_owners.sh "$BASE")
     so_rc=$?
     printf '%s\n' "$so_out" | grep -E '^::'
     sum ""; sum "**Scenario owners (check 9):** $(printf '%s\n' "$so_out" | grep '^owners:' | sed 's/^owners: //')"
     [ "$so_rc" -ne 0 ] && errors=$((errors + 1))
 fi
+
+# ---- 10. (#2328) every quarantined scenario names its owner and an expiry, at most 14 days ahead ----
+# A quarantine line of tools/ci/nightly_scenarios.txt ("name  # [<owner>, until <date>] #N why") is malformed without a known
+# owner, a date and an issue (an error); a date further than 14 days out is an error; past its date a warning. A note that
+# starts "[" is taken as a quarantine, so a typo in the owner is caught here and not silently read as a timing comment.
+# KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
+NS=tools/ci/nightly_scenarios.txt
+if [ -f "$NS" ]; then
+    today="${KNOWN_TODAY:-$(date -u +%F)}"
+    latest=$(date -u -d "$today +14 days" +%F 2>/dev/null || echo 9999-12-31)
+    q_out=$(tr -d '\r' < "$NS" | awk -v today="$today" -v latest="$latest" -v f="$NS" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            i = index($0, "#"); if (i == 0) next
+            note = substr($0, i + 1); sub(/^[[:space:]]+/, "", note)
+            if (note !~ /^\[/) next   # a timing comment
+            if (note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Tools|Coordinator), until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\] #[0-9]+ /) {
+                printf "::error file=%s,line=%d::quarantine line without \"[<owner>, until <YYYY-MM-DD>] #<issue> <why>\" (owners: L&G, Water, UI/UX, Progression, Space, Tools, Coordinator; #2328)\n", f, NR; bad++; next
+            }
+            d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
+            if (d > latest) { printf "::error file=%s,line=%d::quarantine expiry %s is more than 14 days ahead (latest %s, #2328)\n", f, NR, d, latest; bad++; next }
+            if (d < today) { printf "::warning file=%s,line=%d::quarantine expired %s: fix the scenario, drop the line, or renew it (#2328)\n", f, NR, d; expired++ }
+            n++
+        }
+        END { printf "quarantined: %d, %d expired, %d bad\n", n, expired, bad; exit bad > 0 }')
+    q_rc=$?
+    printf '%s\n' "$q_out" | grep -E '^::'
+    sum ""; sum "**Quarantine (check 10):** $(printf '%s\n' "$q_out" | grep '^quarantined:' | sed 's/^quarantined: //')"
+    [ "$q_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+
+# ---- 11. (#2335) no unexplained wall-clock read in a scenario: deadlines and waits are sim time ----
+wc_out=$("$BASH" tools/ci/wall_clock_check.sh "$BASE")
+wc_rc=$?
+printf '%s\n' "$wc_out" | grep -E '^::'
+sum ""; sum "**Wall-clock reads in scenarios (check 11):** $(printf '%s\n' "$wc_out" | grep '^wall_clock:' | sed 's/^wall_clock: //')"
+[ "$wc_rc" -ne 0 ] && errors=$((errors + 1))
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
