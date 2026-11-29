@@ -2,7 +2,8 @@
 // the item input hatch, water in at the fluid input hatch, steam out of the fluid output hatches on its roof) built whole
 // beside the player, a steam engine set on a roof steam hatch driving a shaft and a press. The wrench forms it; coal into
 // its item input hatch, water piped into its fluid input hatch: it heats up to its full heat (800, twice a boiler's), the
-// engine turns and the press makes iron plates. The camera holds the roof for the capture.
+// engine turns and the press makes iron plates. The camera holds the roof for the capture,
+// then the firebox door at the back (#2285: it glows while the boiler burns).
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -14,6 +15,8 @@
 #include "plots.h"
 #include "rotationplot.h"
 #include "world.h"
+#include "locallights.h"
+#include "ambience.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -25,6 +28,7 @@ Int3 base{}, ctl{}, steam{};
 int ctlPart = -1, inHatch = -1, waterHatch = -1, steamHatch = -1, engine = -1, shaft = -1, press = -1;
 bool sawWorking = false;
 float maxRpm = 0.0f;
+static int smokes0 = -1;
 Vector3 At(float x, float y, float z) { return plot->toBody({ x * kCellSize, y * kCellSize, z * kCellSize }); }
 Vector3 Up() { return Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))); }
 // High in front, far enough back for the whole boiler, the engine on its roof, the shaft and the press.
@@ -131,5 +135,24 @@ SCENARIO("factory/large-boiler") {
         c.gt("the engine turns its shaft (RPM)", maxRpm, 1.0);
         c.check("the controller read working meanwhile", sawWorking);
         return c.t >= 1.0; // (a moment on the press for the recording)
+    });
+    s.step("the firebox door at the back, lit while it burns", 10.0, [](ScenarioCtx& c) {
+        Water(c);
+        if (smokes0 < 0) smokes0 = Ambience_FireboxSmokes();
+        // Behind the item input hatch, back and up so the door and the smoke over the roof are both in frame.
+        const Int3 ih = plot->parts[inHatch].origin;
+        const float dx = (float)(ih.x - ctl.x), dz = (float)(ih.z - ctl.z);
+        const float len = std::max(0.001f, sqrtf(dx * dx + dz * dz));
+        const float ox = dx / len, oz = dz / len;
+        c.camera(At(ih.x + 0.5f + 10.0f * ox, ih.y + 5.0f, ih.z + 0.5f + 10.0f * oz), At(ih.x + 0.5f, ih.y + 2.5f, ih.z + 0.5f), Up());
+        if (c.t < 4.0) return false; // (smoke needs a few seconds to rise for the recording)
+        c.check("still burning: the firebox door lit", Factory::Working(c.body->id, plot->id, ctlPart));
+        // (#2285) its glow: a local light within a cell and a half of the hatch's centre
+        const Vector3 door = c.body->toWorld(At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f));
+        bool lit = false;
+        for (const LocalLight& L : c.world.localLights) if (Vector3Distance(L.position, door) < 1.5f * kCellSize + 0.5f) lit = true;
+        c.check("a firebox light at the door", lit);
+        c.gt("firebox smoke puffs over the roof during the step", (double)(Ambience_FireboxSmokes() - smokes0), 0.0);
+        return true;
     });
 }
