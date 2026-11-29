@@ -2088,6 +2088,17 @@ bool ReloadSystemDef() {
 
 std::function<void(float, const char*)> gWorldGenWait;
 
+static bool ErosionCacheOverridden(); // below, with the save path
+// src copied to dst through a temp name per writer and renamed: a reader never sees half a file (#2371, #2261).
+static bool CopyWholeFile(const std::string& src, const std::string& dst) {
+    std::error_code ec;
+    const std::string tmp = dst + ".copy" + std::to_string(std::random_device{}() & 0xFFFFFu);
+    if (!std::filesystem::copy_file(src, tmp, std::filesystem::copy_options::overwrite_existing, ec)) return false;
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) { std::filesystem::remove(tmp, ec); return false; }
+    return true;
+}
+
 void generateWorld(Scene& world) {
     PROFILE_FUNCTION();
     if (!worldGen.systemLoaded) ReloadSystemDef();
@@ -2120,6 +2131,18 @@ void generateWorld(Scene& world) {
                 // thread keeps drawing the loading screen through gWorldGenWait instead of freezing the window. The field
                 // is only shared (p->field below) once the bake is done.
                 const std::string cache = ErosionCachePath();
+                // (#2371) A new save has no bake of its own, but another save of the same world may: a shared copy keyed by
+                // the planet's seed, radius and world-gen settings (saves/bakes) comes in first, and a run that baked puts
+                // its bake there. The save's own file stays the one read (its key checks still decide); MP and scenarios
+                // set their own cache path and skip this.
+                const std::string shared = ErosionCacheOverridden() ? std::string() :
+                    JoinedErosionCachePath("saves/bakes", seed, WorldGenParams_ToText(field->gen), { name + " " + std::to_string(radius) }, "");
+                std::error_code fec;
+                if (!shared.empty() && !std::filesystem::exists(cache, fec) && std::filesystem::exists(shared, fec)) {
+                    CopyWholeFile(shared, cache);
+                    LOG_INFO("World", "the bake cache of this world from %s (#2371)\n", shared.c_str());
+                }
+                const int bakesBefore = ErosionBakeCount();
                 std::atomic<bool> baked{ false };
                 std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
                 while (!baked.load()) {
@@ -2128,6 +2151,10 @@ void generateWorld(Scene& world) {
                     else std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 bake.join();
+                if (!shared.empty() && std::filesystem::exists(cache, fec) && (ErosionBakeCount() > bakesBefore || !std::filesystem::exists(shared, fec))) {
+                    std::filesystem::create_directories("saves/bakes", fec);
+                    CopyWholeFile(cache, shared);
+                }
             }
             p->gravityRadius = radius;
             p->rootLevel = 0;
@@ -2261,6 +2288,7 @@ void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; gErosionCacheOve
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
 void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
 std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
+static bool ErosionCacheOverridden() { return !gErosionCacheOverride.empty(); }
 std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy) {
     uint64_t h = 1469598103934665603ull; // FNV-1a over each string and a separator
     auto mix = [&h](const std::string& s) { for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; } h ^= 0xFF; h *= 1099511628211ull; };
