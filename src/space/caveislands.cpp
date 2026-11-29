@@ -34,6 +34,8 @@ void KeepNearest(const PlanetField& pf, Vector3 home, size_t n, std::vector<Vect
 // m^3 (cells x step^3). hb / db (optional): m^3 by mean height (-28..+28 m, 8 bins) and distance across (0..72 m, 8 bins).
 BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step, long long* hb, long long* db, double binH = 7.0, double binR = 9.0) {
     BoxResult out;
+    static const int res = getenv("RAYLIBGAME_ISLANDS_RES") ? std::max(1, atoi(getenv("RAYLIBGAME_ISLANDS_RES"))) : 1; // TEMP (#2431): samples per m (step 1 only)
+    if (step == 1 && res > 1) { hx *= res; hy *= res; }
     const int NX = 2 * hx / step + 1, NY = 2 * hy / step + 1, NZ = NX;   // x, z across; y up
     const Vector3 up = Vector3Normalize(c);
     const Vector3 e1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })), e2 = Vector3CrossProduct(up, e1);
@@ -44,7 +46,8 @@ BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step,
         for (int z = 0; z < NZ; ++z)
             for (int x = 0; x < NX; ++x) {
                 // (step 1: x - hx exactly as the bench always computed it)
-                const float ax = step == 1 ? x - fx : x * fs - fx, ay = step == 1 ? y - fy : y * fs - fy, az = step == 1 ? z - fx : z * fs - fx;
+                float ax = step == 1 ? x - fx : x * fs - fx, ay = step == 1 ? y - fy : y * fs - fy, az = step == 1 ? z - fx : z * fs - fx;
+                if (step == 1 && res > 1) { ax /= res; ay /= res; az /= res; }
                 const Vector3 q = Vector3Add(c, Vector3Add(Vector3Scale(e1, ax), Vector3Add(Vector3Scale(up, ay), Vector3Scale(e2, az))));
                 solid[idx(x, y, z)] = pf.baseDensity(q) >= ISO_LEVEL;
             }
@@ -77,7 +80,7 @@ BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step,
             for (int x = 0; x < NX; ++x)
                 if (solid[idx(x, y, z)] && !seen[idx(x, y, z)]) {
                     sumY = sumR = 0.0;
-                    const long long n = flood(x, y, z), v = n * cell;
+                    const long long n = flood(x, y, z), v = step == 1 && res > 1 ? (n + res * res * res - 1) / (res * res * res) : n * cell; // (TEMP: m^3 rounded up)
                     ++out.pieces; out.volume += v; out.largest = std::max(out.largest, v);
                     const double my = sumY / n, mr = sumR / n; // bins: height -4..+4 binH in 8, distance 0..8 binR in 8
                     if (hb) hb[std::clamp((int)((my + 4.0 * binH) / binH), 0, 7)] += v;
@@ -93,7 +96,8 @@ CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, b
     const Vector3 home = pf.findSpawnDir(seed);
     std::vector<Vector3> chambers;
     pf.caveMouthsList(home, R, 3, chambers);
-    KeepNearest(pf, home, kMaxChambers, chambers, nullptr);
+    static const size_t maxCh = getenv("RAYLIBGAME_ISLANDS_MAX") ? (size_t)atoi(getenv("RAYLIBGAME_ISLANDS_MAX")) : kMaxChambers; // TEMP (#2431)
+    KeepNearest(pf, home, maxCh, chambers, nullptr);
     out.chambers = (int)chambers.size();
     const auto t0 = std::chrono::steady_clock::now();
     for (size_t ci = 0; ci < chambers.size(); ++ci) {
