@@ -45,7 +45,7 @@ SCENARIO("water/river-on-ground") {
             if (over > 3.0f) ++over3;
             worst = std::max(worst, over);
         });
-        int falls = 0, hanging = 0, ledges = 0;
+        int falls = 0, hanging = 0, ledges = 0, sides = 0, boxSides = 0;
         float worstLip = 0.0f;
         for (const RiverNetwork::Fall& f : net->waterfalls()) {
             if (Vector3DotProduct(f.lip, home) < cosReach) continue;
@@ -73,6 +73,15 @@ SCENARIO("water/river-on-ground") {
                                   asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
             }
             worstLip = std::max(worstLip, hang);
+            // A box notch: 3 m past the lip and 30 m out from either bank, the valley below was cut down under half the drop,
+            // so the cliff ran straight across the whole valley (gorge631 captures); a gorge head keeps that ground up.
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
+            for (float sgn : { -1.0f, 1.0f }) {
+                const float off = sgn * (f.halfWidth + 30.0f) / R;
+                const Vector3 q = Vector3Normalize(Vector3Add(Vector3Add(f.lip, Vector3Scale(f.down, 3.0f / R)), Vector3Scale(side, off)));
+                ++sides;
+                if (f.top - c.field->elevation(q, 0.0f) > 0.5f * f.drop) ++boxSides;
+            }
         }
         const double share = n ? (double)over3 / n : 0.0;
         c.note(TextFormat("%ld river points within %.0f m (every 10 m): %ld with the bed over 3 m above the ground (%.1f%%), worst %.1f m",
@@ -82,6 +91,8 @@ SCENARIO("water/river-on-ground") {
         c.metric("river bed over 3 m above the ground", 100.0 * share, "%");
         c.metric("falls hanging over 3 m", hanging, "falls");
         c.metric("falls with a ledge over 3 m at 4 m only", ledges, "falls");
+        c.note(TextFormat("%d of %d fall sides cut over half the drop 30 m out from the bank, 3 m past the lip (box notches)", boxSides, sides));
+        c.metric("fall sides cut like a box notch", sides ? 100.0 * boxSides / sides : 0.0, "%");
         c.check("sampled river points near the start", n > 0);
         c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 3.0);
         c.lt("share of falls hanging or on a ledge over 3 m (GUESS budget)", falls ? (double)(hanging + ledges) / falls : 0.0, 0.1);
