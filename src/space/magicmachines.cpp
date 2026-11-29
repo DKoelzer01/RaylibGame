@@ -110,11 +110,18 @@ void MagicMachines_Update(Scene& world, double now) {
         size_t j = i;
         while (j < siphons.size() && siphons[j].node == node) ++j;
         const int count = (int)(j - i);
-        for (int k = 0; k < count; ++k) {
-            const bool turn = MagicMachines_SiphonsTurn(k, count, now);
-            const SiphonInfo& s = siphons[i + k];
-            const ManaField* f = Magic_FieldFor(*s.body);
-            Factory::SetVariant(s.body->id, s.plotId, s.part, turn ? MagicMachines_SiphonJar(*f, s.at) : std::string("jar_none"));
+        if (node == 0) {
+            for (int k = 0; k < count; ++k) {
+                const SiphonInfo& s = siphons[i + k];
+                Factory::SetVariant(s.body->id, s.plotId, s.part, std::string("jar_none"));
+            }
+        } else {
+            for (int k = 0; k < count; ++k) {
+                const bool turn = MagicMachines_SiphonsTurn(k, count, now);
+                const SiphonInfo& s = siphons[i + k];
+                const ManaField* f = Magic_FieldFor(*s.body);
+                Factory::SetVariant(s.body->id, s.plotId, s.part, turn && f ? MagicMachines_SiphonJar(*f, s.at) : std::string("jar_none"));
+            }
         }
         i = j;
     }
