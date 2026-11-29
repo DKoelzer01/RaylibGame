@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <vector>
 #include <raylib.h>
+#include "dvec3.h"
 
 class Scene;
 class Planetoid;
@@ -35,8 +36,9 @@ struct CaveGasPocket {
 void CaveGas_PocketsNear(const PlanetField& f, Vector3 local, float range, std::vector<CaveGasPocket>& out);
 // Whether a body-local point is in a pocket's gas (no terrain test: the caller's point is a head in the air).
 bool CaveGas_InPocket(const CaveGasPocket& p, Vector3 local);
-// The gas at a render-space point on `body` (None off a planet, in a burnt-off methane pocket, or with no pocket near).
-CaveGasKind CaveGas_At(const Scene& world, const Planetoid* body, Vector3 renderPos);
+// The gas at a world-space point on `body` (double: origin-free, F8b-4e #2113) (None off a planet, in a burnt-off methane
+// pocket, or with no pocket near).
+CaveGasKind CaveGas_At(const Scene& world, const Planetoid* body, const DVec3& worldPos);
 
 // Per frame on the main thread, after the player moved: pockets round the player, flames in methane (the authority sets
 // them off), the haze, the hiss, the suit warning.
@@ -44,9 +46,9 @@ void CaveGas_Update(Scene& world);
 void CaveGas_DrawHUD(const Scene& world); // the suit warning line
 void CaveGas_Reset();         // a new world: no burnt pockets, no test pockets
 
-// A blast for a player's survival step: the damage for a player at this render-space point from blasts since `lastSeen`
-// (a blast id; updated). 0 when none reaches them.
-float CaveGas_BlastDamage(Vector3 renderPos, uint32_t& lastSeen);
+// A blast for a player's survival step: the damage for a player at this world-space point (double) from blasts since
+// `lastSeen` (a blast id; updated). 0 when none reaches them.
+float CaveGas_BlastDamage(const DVec3& worldPos, uint32_t& lastSeen);
 
 // Tests: pockets added by hand (local to `body`; ids from 0xF0000000 up); what the warning shows. (#2109: the body is given,
 // not player.nearest: under a spawn's loading screen the player isn't updated and nearest can be unset yet.)

@@ -10805,6 +10805,7 @@ int main(int argc, char** argv)
                             best = alt;
                             world.atmosphere.enabled = true;
                             world.atmosphere.centre = q->position;
+                            world.atmosphere.centreWorld = q->worldPos;
                             world.atmosphere.radius = q->radius * q->scale;
                             world.atmosphere.height = q->profile->skyHeight;
                             world.atmosphere.hazeHeight = q->profile->hazeHeight;

@@ -197,13 +197,13 @@ void DungeonTraps_Update(Scene& world) {
     if (now >= nextHaze) nextHaze = now + 0.2;
 }
 
-bool DungeonTraps_InGas(const Scene& world, Vector3 renderPos) {
+bool DungeonTraps_InGas(const Scene& world, const DVec3& worldPos) {
     (void)world;
     for (const Trap& t : traps) {
         if (t.type != PartType::GasVent) continue;
         Plot* plot = PlotOf(t.body, t.plot);
         if (!plot) continue;
-        if (Vector3Distance(renderPos, t.body->toWorld(plot->toBody(Vector3Add(t.at, { 0, 1.2f, 0 })))) < kGasRadius) return true;
+        if (Vector3Distance(t.body->toLocalD(worldPos).toFloat(), plot->toBody(Vector3Add(t.at, { 0, 1.2f, 0 }))) < kGasRadius) return true;
     }
     return false;
 }

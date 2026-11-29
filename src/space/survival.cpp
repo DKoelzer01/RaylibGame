@@ -255,7 +255,10 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     // (#1561) Creative: whatever this step would take (vacuum, suffocation, hunger, heat, cold, a ship's crash) it gives back,
     // and the player never dies; hits and falls already pass by (Combat_DamageFor, Survival_OnLandingFor).
     const float health0 = std::max(survival.health, 1.0f);
-    const Vector3 pr = (player.position - world.renderOrigin).toFloat();
+    // (F8b-4e, #2113) Every test here in world-space doubles, so a server steps a remote player without shifting the scene.
+    const auto inAir = [&](const Scene::Atmosphere& a) {
+        return a.enabled && (player.position - a.centreWorld).length() < (double)a.radius + survival.breathableAltitude;
+    };
     survival.breathable = false;
     survival.underwater = false;
     // Life support: a rocket's pressurised cockpit (the placeholder ship that also gave it is gone).
@@ -263,8 +266,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     // into the rocket (oxygen canisters), and when that is gone the suit's own oxygen takes over (the
     // hull still holds pressure, so no vacuum clock).
     {
-        const auto& atm0 = world.atmosphere;
-        const bool airOutside = atm0.enabled && Vector3Distance(pr, atm0.centre) < atm0.radius + survival.breathableAltitude;
+        const bool airOutside = inAir(world.atmosphere);
         survival.inLifeSupport = (local && Rocket_Boarded()) && (airOutside || Rocket_BreatheAboard(dt));
     }
     survival.inVacuum = false;
@@ -277,7 +279,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     } else {
         // A planet's air is breathable up to ~15 km: the suit tops up its oxygen from it instead.
         const auto& atm = world.atmosphere;
-        const Vector3 head = Vector3Add(pr, Vector3Scale(player.up, player.eyeHeight));
+        const DVec3 head = player.position + DVec3(Vector3Scale(player.up, player.eyeHeight));
         const bool ventGas = DungeonTraps_InGas(world, head); // (#719) a dungeon's gas vent
         const CaveGasKind caveGas = CaveGas_At(world, player.nearest, head); // (#1472) a cave's gas pocket
         survival.caveGas = (uint8_t)caveGas;
@@ -292,16 +294,16 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
                 survival.lastHarm = "methane blast";
             }
         }
-        survival.breathable = atm.enabled && Vector3Distance(pr, atm.centre) < atm.radius + survival.breathableAltitude && !IsUnderwater(world, head) && !survival.inGas;
+        survival.breathable = inAir(atm) && !IsUnderwaterD(world, head) && !survival.inGas;
         // Vacuum (outside the air): a suit not rated for it holds 60 s, then it hurts (4 a second).
-        survival.inVacuum = !(atm.enabled && Vector3Distance(pr, atm.centre) < atm.radius + survival.breathableAltitude);
+        survival.inVacuum = !inAir(atm);
         if (survival.inVacuum && !stats.vacuum) { survival.vacuumTime += dt; if (survival.vacuumTime > 60.0f) { survival.health -= 4.0f * std::min(dt, survival.vacuumTime - 60.0f); survival.lastHarm = "vacuum"; } }
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
         if (survival.breathable) survival.oxygen = std::min(100.0f, survival.oxygen + survival.airRefillPerSec * dt);
         else {
             // Underwater drains it faster (a rebreather slows that); bigger tanks last longer.
-            const bool underwater = atm.enabled && IsUnderwater(world, head);
+            const bool underwater = atm.enabled && IsUnderwaterD(world, head);
             survival.underwater = underwater;
             survival.oxygen = std::max(0.0f, survival.oxygen - survival.oxygenDrainPerSec * (underwater ? stats.underwater : 1.0f) * gasDrain / stats.oxygen * dt);
         }
@@ -924,5 +926,30 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
     inv.add("berries", 1);
     EXPECT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false));
     EXPECT_GT(s.status.poison, 0.0f);
+}
+
+// #1360, F8b-4e (#2113): a server steps a remote player's survival with its own render origin wherever that is (it no
+// longer re-centres the scene on the player): a player on the ground 60 km from the centre breathes, one 200 km out is in
+// vacuum, whether the server's origin is at the centre or 80 km above it (out of the air).
+TEST(Survival, AirDoesNotDependOnTheRenderOrigin) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    const auto savedAtm = world.atmosphere;
+    const DVec3 savedOrigin = world.renderOrigin;
+    world.atmosphere.enabled = true;
+    world.atmosphere.centreWorld = DVec3{ 0, 0, 0 };
+    world.atmosphere.radius = 60000.0f;
+    for (const DVec3 origin : { DVec3{ 0, 0, 0 }, DVec3{ 0, -80000.0, 0 } }) {
+        world.renderOrigin = origin;
+        world.atmosphere.centre = (world.atmosphere.centreWorld - origin).toFloat(); // as the frame setup copies it
+        for (const double r : { 60001.0, 200000.0 }) {
+            Player p; p.position = DVec3{ 0, -r, 0 }; p.up = { 0, -1, 0 };
+            SurvivalState s; Inventory inv; SuitStats stats;
+            Survival_StepFor(world, 1.0f / 60.0f, PlayerInput::None(), s, p, inv, stats, false);
+            EXPECT_EQ(s.inVacuum, r > 100000.0) << "origin y " << origin.y << ", player " << r << " m from the centre";
+            EXPECT_EQ(s.breathable, r < 100000.0) << "origin y " << origin.y << ", player " << r << " m from the centre";
+        }
+    }
+    world.atmosphere = savedAtm;
+    world.renderOrigin = savedOrigin;
 }
 #endif

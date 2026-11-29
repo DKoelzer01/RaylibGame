@@ -151,10 +151,10 @@ bool CaveGas_InPocket(const CaveGasPocket& p, Vector3 local) {
     return p.kind == CaveGasKind::CO2 ? h < kLayer * p.radius : h > -kLayer * p.radius;
 }
 
-CaveGasKind CaveGas_At(const Scene& world, const Planetoid* body, Vector3 renderPos) {
+CaveGasKind CaveGas_At(const Scene& world, const Planetoid* body, const DVec3& worldPos) {
     if (!body || (!FieldOf(body) && testPockets.empty())) return CaveGasKind::None;
     (void)world;
-    const Vector3 local = body->toLocal(renderPos);
+    const Vector3 local = body->toLocalD(worldPos).toFloat();
     const double now = SimTime();
     // The pockets within 30 m of a point, kept a second (or until the point moves 15 m): one cave query per player a second.
     CacheEntry* e = nullptr;
@@ -169,13 +169,13 @@ CaveGasKind CaveGas_At(const Scene& world, const Planetoid* body, Vector3 render
     return GasIn(e->pockets, local);
 }
 
-float CaveGas_BlastDamage(Vector3 renderPos, uint32_t& lastSeen) {
+float CaveGas_BlastDamage(const DVec3& worldPos, uint32_t& lastSeen) {
     float dmg = 0.0f;
     const double now = SimTime();
     for (const Blast& b : blasts) {
         if (b.id <= lastSeen || now - b.at > kBlastWindow) continue;
         lastSeen = b.id;
-        const float d = Vector3Distance(b.body->toLocal(renderPos), b.centre);
+        const float d = Vector3Distance(b.body->toLocalD(worldPos).toFloat(), b.centre);
         const float reach = b.radius + kBlastReach;
         if (d < reach) dmg += kBlastDamage * (1.0f - d / reach);
     }

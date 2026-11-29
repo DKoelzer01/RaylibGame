@@ -10,14 +10,15 @@
 //   three times as fast (the filters choke), then suffocation hurts as anywhere.
 // They spring for the local player in single player and on a host; a joined client's traps wait for the server (#337).
 #include <raylib.h>
+#include "dvec3.h"
 
 class Scene;
 class Planetoid;
 
 void DungeonTraps_Update(Scene& world);            // per frame, after the player moved (timed on the sim clock)
 void DungeonTraps_Draw(Scene& world);              // inside BeginMode3D (render space): falling blocks and darts
-// Whether a render-space point is in a vent's gas (the survival step's breathable air).
-bool DungeonTraps_InGas(const Scene& world, Vector3 renderPos);
+// Whether a world-space point (double: origin-free, F8b-4e #2113) is in a vent's gas (the survival step's breathable air).
+bool DungeonTraps_InGas(const Scene& world, const DVec3& worldPos);
 void DungeonTraps_Reset();                         // a new world
 
 // Tests (#719): counters since the reset.

@@ -261,12 +261,7 @@ namespace {
                     if (r.player.landingSpeed > 0.0f) Survival_OnLandingFor(r.survival, r.suitStats, r.player.landingSpeed, false);
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
-                {
-                    // (#1360, F8b-4d #2113) The survival step still reads render space (the atmosphere's centre, water and
-                    // cave gas at the head): centred on this player for precision. Player::update and its net state need no shift.
-                    RenderOriginScope frame(world, r.player.position);
-                    Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, r.suitStats, false); // (#337)
-                }
+                Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, r.suitStats, false); // (#337; origin-free since F8b-4e)
             }
         }
     }
