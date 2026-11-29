@@ -42,10 +42,10 @@ SCENARIO("world/site-query-range") {
         const bool any = Structures_NearestSite(*c.body, here, 3000.0f, at, set);
         c.check("NearestSite finds one within 3 km", any);
         if (any && !near.empty()) c.lt("NearestSite: metres from the nearest listed", Vector3Distance(at, near[0].at), 1.0);
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         std::vector<SiteInfo> locate;
         Structures_SitesNear(*c.body, here, 12000.0f, locate);
-        c.metric("a 12 km site query (/locate)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), "ms");
+        c.metric("a 12 km site query (/locate)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), "ms"); // wall-clock: a timing metric
         c.note(TextFormat("12 km: %d sites", (int)locate.size()));
         return true;
     });

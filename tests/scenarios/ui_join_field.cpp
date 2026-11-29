@@ -51,4 +51,24 @@ SCENARIO("ui/join-field") {
         Same(c, "Backspace on an empty field is harmless", Menu_TestJoinAddress("", { Back(), BackWord(), SelectAll(), Back() }), "");
         return true;
     });
+    // The playtest of 2026-11-29: the world seed field and the save-rename field had none of the shortcuts.
+    s.step("the world seed field (10 digits) takes Ctrl+A, Ctrl+V and Backspace", 5.0, [](ScenarioCtx& c) {
+        auto seed = [](const std::string& start, const std::vector<MenuTextKeys>& f) { return Menu_TestEditText(start, 10, kSeedChars, f); };
+        Same(c, "Ctrl+A, Backspace clears", seed("123456", { SelectAll(), Back() }), "");
+        Same(c, "Ctrl+A, Ctrl+V replaces with the pasted seed", seed("123456", { SelectAll(), Paste("987\n") }), "987");
+        Same(c, "a paste keeps only digits", seed("", { Paste("seed 42!") }), "42");
+        Same(c, "a paste stops at 10 digits", seed("", { Paste("123456789012345") }), "1234567890");
+        Same(c, "Ctrl+Backspace takes the whole number", seed("123456", { BackWord() }), "");
+        Same(c, "typing a letter adds nothing", seed("12", { Typed("a3") }), "123");
+        return true;
+    });
+    s.step("the save-rename field (40 characters) takes Ctrl+A, Ctrl+V and Backspace", 5.0, [](ScenarioCtx& c) {
+        auto name = [](const std::string& start, const std::vector<MenuTextKeys>& f) { return Menu_TestEditText(start, 40, kSaveNameChars, f); };
+        Same(c, "Ctrl+A, Backspace clears", name("My world", { SelectAll(), Back() }), "");
+        Same(c, "Ctrl+A, Ctrl+V replaces with the pasted name", name("My world", { SelectAll(), Paste("Base_2") }), "Base_2");
+        Same(c, "typing a name with a space", name("", { Typed("My world") }), "My world");
+        Same(c, "Ctrl+Backspace takes the last word", name("My world", { BackWord() }), "My ");
+        Same(c, "a paste stops at 40 characters", name("", { Paste(std::string(60, 'x')) }), std::string(40, 'x'));
+        return true;
+    });
 }

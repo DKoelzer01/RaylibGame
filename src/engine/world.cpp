@@ -690,6 +690,10 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     const Vector3 pL = column ? toLocal(ctx.cullAxisPoint) : Vector3{}, dL = column ? dirToLocal(ctx.cullAxisDir) : Vector3{};
     const float rL = column ? ctx.cullAxisRadius / std::max(scale, 1e-6f) : 0.0f;
     for (Chunk* c : drawList) {
+        // (#2340) A node fading out (#243) casts no shadow: the main pass splits the pixels between it and its replacement
+        // by screen noise, but the shadow map would hold both surfaces, and where the old one lies in front of the new one
+        // it shadows the new one's pixels: dithered dark patches on cliffs for the fade's 0.35 s.
+        if (c->fadeOut) continue;
         if (column) {
             // Cheap and drops most of the list: done here, so the GPU pass gets no zero-instance commands for them.
             const float h = c->key.size() * 0.5f;
@@ -816,6 +820,8 @@ struct LodView {
     float zoom = 1.0f;
     float halfAngle = 0.0f;     // view cone half-angle (rad), to the screen corners
 };
+
+constexpr float kMaxLodZoom = 16.0f; // (#1579) the most a telescope's zoom refines the LOD (GUESS)
 
 static float LodDistance(const LodView& v, Vector3 lo, Vector3 hi) {
     const float d = DistanceToBox(v.cam, lo, hi);
@@ -1008,16 +1014,24 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     LodView view{ camLocal };
     if (lodSettings.zoom > 1.0f) {
         view.dir = p.dirToLocal(lodSettings.zoomDir);
-        view.zoom = lodSettings.zoom;
+        // (#1579, telescope 64x at ~10 FPS) The LOD refines what's in view as if at most 16x closer (GUESS): 64x asked for far
+        // more nodes than the narrow view can show (8x already 20 k desired against 7.5 k, a selection 9 ms of CPU).
+        view.zoom = std::min(lodSettings.zoom, kMaxLodZoom);
         view.halfAngle = lodSettings.zoomHalfAngle;
     }
     // Nothing to do while the camera (in body space) stays within 1 m of the last selection and no
     // results or edits arrived: the smallest node splits at lodFactor * 32 m, so 1 m is invisible.
     if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
+    // (#1579) Zoomed, the streaming's arriving builds made it dirty every frame, and each zoomed selection costs several ms:
+    // with the camera still (under 1 m), re-select at most 10 times a second (it stays dirty meanwhile).
+    const double nowSel = GetTime();
+    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
+    p.lodSelectedAt = nowSel;
     p.lodDirty = false;
     p.lodCamLocal = camLocal;
     std::vector<NodeKey> desired;
-    ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); });
+    { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
+    { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
     static FlatKeySet desiredSet;
     desiredSet.reset(desired.size());
     for (const NodeKey& k : desired) desiredSet.insert(k);
@@ -2084,6 +2098,30 @@ bool ReloadSystemDef() {
 
 std::function<void(float, const char*)> gWorldGenWait;
 
+static bool ErosionCacheOverridden(); // below, with the save path
+// src copied to dst through a temp name per writer and renamed: a reader never sees half a file (#2371, #2261).
+static bool CopyWholeFile(const std::string& src, const std::string& dst) {
+    std::error_code ec;
+    const std::string tmp = dst + ".copy" + std::to_string(std::random_device{}() & 0xFFFFFu);
+    if (!std::filesystem::copy_file(src, tmp, std::filesystem::copy_options::overwrite_existing, ec)) return false;
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) { std::filesystem::remove(tmp, ec); return false; }
+    return true;
+}
+// (#2371) The shared bake around a save's own one: before, a save with none gets the shared copy (true: copied); after,
+// a run that baked (or a shared copy that is missing) puts the save's bake there. shared "" = off.
+bool SharedBake_Before(const std::string& cache, const std::string& shared) {
+    std::error_code ec;
+    return !shared.empty() && !std::filesystem::exists(cache, ec) && std::filesystem::exists(shared, ec) && CopyWholeFile(shared, cache);
+}
+void SharedBake_After(const std::string& cache, const std::string& shared, bool baked) {
+    std::error_code ec;
+    if (shared.empty() || !std::filesystem::exists(cache, ec) || (!baked && std::filesystem::exists(shared, ec))) return;
+    const std::filesystem::path dir = std::filesystem::path(shared).parent_path();
+    if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+    CopyWholeFile(cache, shared);
+}
+
 void generateWorld(Scene& world) {
     PROFILE_FUNCTION();
     if (!worldGen.systemLoaded) ReloadSystemDef();
@@ -2115,7 +2153,15 @@ void generateWorld(Scene& world) {
                 // Plan 7 (#355): the save's bake, or a new one (~60 s). On a thread (#362, the #355 review): the main
                 // thread keeps drawing the loading screen through gWorldGenWait instead of freezing the window. The field
                 // is only shared (p->field below) once the bake is done.
-                const std::string cache = std::string(WorldSavePath()) + ".erosion";
+                const std::string cache = ErosionCachePath();
+                // (#2371) A new save has no bake of its own, but another save of the same world may: a shared copy keyed by
+                // the planet's seed, radius and world-gen settings (saves/bakes) comes in first, and a run that baked puts
+                // its bake there. The save's own file stays the one read (its key checks still decide); MP and scenarios
+                // set their own cache path and skip this.
+                const std::string shared = ErosionCacheOverridden() ? std::string() :
+                    JoinedErosionCachePath("saves/bakes", seed, WorldGenParams_ToText(field->gen), { name + " " + std::to_string(radius) }, "");
+                if (SharedBake_Before(cache, shared)) LOG_INFO("World", "the bake cache of this world from %s (#2371)\n", shared.c_str());
+                const int bakesBefore = ErosionBakeCount();
                 std::atomic<bool> baked{ false };
                 std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
                 while (!baked.load()) {
@@ -2124,6 +2170,7 @@ void generateWorld(Scene& world) {
                     else std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 bake.join();
+                SharedBake_After(cache, shared, ErosionBakeCount() > bakesBefore);
             }
             p->gravityRadius = radius;
             p->rootLevel = 0;
@@ -2252,8 +2299,29 @@ void regenerateWorld(Scene& world) {
 
 static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
-void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; }
+static std::string gErosionCacheOverride;
+void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; gErosionCacheOverride.clear(); }
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
+void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
+std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
+static bool ErosionCacheOverridden() { return !gErosionCacheOverride.empty(); }
+std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy) {
+    uint64_t h = 1469598103934665603ull; // FNV-1a over each string and a separator
+    auto mix = [&h](const std::string& s) { for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; } h ^= 0xFF; h *= 1099511628211ull; };
+    mix(worldgen);
+    for (const std::string& b : bodies) mix(b);
+    char name[64];
+    snprintf(name, sizeof name, "world_%u_%016llx.erosion", seed, (unsigned long long)h);
+    const std::string bake = dir + "/" + name;
+    std::error_code ec;
+    if (!legacy.empty() && !std::filesystem::exists(bake, ec) && std::filesystem::exists(legacy, ec)) {
+        // Copied, not moved (the old name's own save may still want it), through a temp name per writer: two clients on one
+        // PC adopting at once both rename a whole file into place.
+        const std::string tmp = bake + ".copy" + std::to_string(std::random_device{}() & 0xFFFFFu);
+        if (std::filesystem::copy_file(legacy, tmp, ec)) { std::filesystem::rename(tmp, bake, ec); if (ec) std::filesystem::remove(tmp, ec); }
+    }
+    return bake;
+}
 bool gSandboxWorld = false;
 
 // ---------------------------------------------------------------------------------------------
@@ -3160,6 +3228,70 @@ TEST(RegionSaves, AClearedRegionStaysClearedAfterSaveAndLoad) {
     SaveRegionsFor(cleared, dirty, allDirty, savedTo, 0, d);
     loaded = LoadRegionsFor(0, d, 1);
     EXPECT_TRUE(!loaded || loaded->chunks.empty()) << "the cleared edits came back from the old region file";
+    fs::remove_all(dir, ec);
+}
+
+// (#2371) A new save of a world another save already baked: the first save's bake reaches the shared copy, the second
+// (no cache of its own) gets it before its start, a later re-bake replaces it, and a load never writes it.
+TEST(SharedBake, ANewSaveOfTheSameWorldGetsItsBake) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string dir = ::testing::TempDir() + "shared-bake-2371";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    auto write = [](const std::string& path, const char* text) { FILE* f = fopen(path.c_str(), "wb"); ASSERT_TRUE(f); fputs(text, f); fclose(f); };
+    auto read = [](const std::string& path) { std::string s; if (FILE* f = fopen(path.c_str(), "rb")) { char buf[64]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n); fclose(f); } return s; };
+    const std::string shared = JoinedErosionCachePath(dir + "/bakes", 7, "", { "Terra 60000" }, "");
+    const std::string first = dir + "/world_34.sav.erosion", second = dir + "/world.sav.erosion";
+    EXPECT_FALSE(SharedBake_Before(first, shared)) << "nothing shared yet";
+    write(first, "the bake");                  // the first save bakes
+    SharedBake_After(first, shared, true);
+    EXPECT_EQ(read(shared), "the bake");
+    EXPECT_TRUE(SharedBake_Before(second, shared)) << "a new save of the same world";
+    EXPECT_EQ(read(second), "the bake") << "the second save starts from the first's bake (it baked again: #2371)";
+    write(second, "a newer bake");             // a later version bakes again: the shared copy follows
+    SharedBake_After(second, shared, true);
+    EXPECT_EQ(read(shared), "a newer bake");
+    write(first, "an old bake");
+    SharedBake_After(first, shared, false);    // a load (no bake) never overwrites the shared copy
+    EXPECT_EQ(read(shared), "a newer bake");
+    EXPECT_FALSE(SharedBake_Before(first, shared)) << "a save's own cache is never replaced";
+    EXPECT_EQ(read(first), "an old bake");
+    EXPECT_FALSE(SharedBake_Before(dir + "/other.sav.erosion", "")) << "off (MP, scenarios)";
+    int leftovers = 0;
+    for (const auto& e : fs::recursive_directory_iterator(dir, ec)) leftovers += e.path().string().find(".copy") != std::string::npos;
+    EXPECT_EQ(leftovers, 0) << "temp copies left behind";
+    fs::remove_all(dir, ec);
+}
+
+// (#2261) A joined client's bake cache is the server's world's, whatever the player's name: one file per seed, world-gen
+// settings and bodies; a per-name cache from before is adopted once and never overwrites the world's.
+TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string dir = ::testing::TempDir() + "join-cache-2261";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::vector<std::string> bodies = { "planet Terra 60000", "moon Luna 8000" };
+    const std::string a = JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_alice.sav.erosion");
+    const std::string b = JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_bob.sav.erosion");
+    EXPECT_EQ(a, b) << "two names, one world: one cache";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 43, "ocean 0.4\n", bodies, "")) << "another seed";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 42, "ocean 0.5\n", bodies, "")) << "other settings";
+    EXPECT_NE(a, JoinedErosionCachePath(dir, 42, "ocean 0.4\n", { "planet Terra 60000" }, "")) << "other bodies";
+    EXPECT_FALSE(fs::exists(a, ec)) << "nothing to adopt: no file made";
+    auto write = [](const std::string& path, const char* text) { FILE* f = fopen(path.c_str(), "wb"); ASSERT_TRUE(f); fputs(text, f); fclose(f); };
+    auto read = [](const std::string& path) { std::string s; if (FILE* f = fopen(path.c_str(), "rb")) { char buf[64]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n); fclose(f); } return s; };
+    write(dir + "/client_alice.sav.erosion", "alice's bake");
+    EXPECT_EQ(JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_alice.sav.erosion"), a);
+    EXPECT_EQ(read(a), "alice's bake") << "the per-name cache is adopted";
+    EXPECT_TRUE(fs::exists(dir + "/client_alice.sav.erosion", ec)) << "copied, not moved";
+    write(dir + "/client_bob.sav.erosion", "bob's older bake");
+    JoinedErosionCachePath(dir, 42, "ocean 0.4\n", bodies, dir + "/client_bob.sav.erosion");
+    EXPECT_EQ(read(a), "alice's bake") << "an existing world cache is never overwritten by a per-name one";
+    int leftovers = 0;
+    for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().string().find(".copy") != std::string::npos) ++leftovers;
+    EXPECT_EQ(leftovers, 0) << "no temp copies left behind";
     fs::remove_all(dir, ec);
 }
 #endif

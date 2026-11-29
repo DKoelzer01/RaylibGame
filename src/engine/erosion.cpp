@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <queue>
+#include <random>
+#include <string>
 #include <thread>
 #include <atomic>
 #include <condition_variable>
@@ -1499,7 +1501,9 @@ bool PlanetErosion::save(const std::string& path) const {
     }
     auto freeAll = [&] { for (unsigned char* c : comp) if (c) MemFree(c); };
     for (int k = 0; k < kPieces; ++k) if (rawLen[k] > 0 && !comp[k]) { freeAll(); return false; }
-    const std::string tmp = path + ".tmp"; // written whole, then renamed: a crash mid-save leaves the old cache (#355 review)
+    // Written whole, then renamed: a crash mid-save leaves the old cache (#355 review). The temp name is per writer:
+    // two joined clients on one PC share one world-keyed cache (#2261) and may bake it at the same time.
+    const std::string tmp = path + ".tmp" + std::to_string(std::random_device{}() & 0xFFFFFu);
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) { freeAll(); return false; }
     const char magic[4] = { 'E', 'R', 'O', '9' }; // ERO7 (#587): + heightScale after the hash; ERO8 (#547): + the final drainage; ERO9 (#1989): + the cut grid
@@ -1553,6 +1557,16 @@ bool PlanetErosion::save(const std::string& path) const {
     if (!written) { remove(tmp.c_str()); return false; }
     remove(path.c_str()); // rename does not replace an existing file on Windows
     return rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+bool PlanetErosion::PeekHash(const std::string& path, uint64_t& hash) { // (#998) the header's hash, as load reads it
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[4];
+    // magic, paramsKey (8), N, NF, FM (4 each), fineMetres, R (4 each), seed (4): the hash at byte 36
+    const bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "ERO9", 4) == 0 && fseek(f, 36, SEEK_SET) == 0 && fread(&hash, sizeof(hash), 1, f) == 1;
+    fclose(f);
+    return ok;
 }
 
 // (#2300) Which part of the last load on this thread failed ("" none): bakeErosion logs it when it bakes instead.

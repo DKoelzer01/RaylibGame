@@ -43,3 +43,11 @@ node | a2 | arcane | a1         | do arcane_sight 1 | Open your magic sight (tap
 node | a3 | arcane | a2         | do arcane_study 3 | Study three things with your sight (hold Y on them) | -
 node | a4 | arcane | a2         | do arcane_node 1  | Stand where ley lines cross | -
 node | a5 | arcane | a3, a4     | do arcane_kinds 3 | Study nodes of three different kinds: they gather in different country | -
+# (#2404, magic pass 2) The practice steps: each is raised by its own feature (the research table, the jar, the cauldron,
+# the shrine, casting, rituals), and each needs the one before. The Magic plan calls these a3-a8; a0-a5 above are taken.
+node | a6  | arcane | a5  | do arcane_table 1  | Build a research table | -
+node | a7  | arcane | a6  | do arcane_jar 1    | Fill a mana jar | -
+node | a8  | arcane | a7  | do arcane_brew 1   | Brew a draught | -
+node | a9  | arcane | a8  | do arcane_shrine 1 | Sleep by a shrine | -
+node | a10 | arcane | a9  | do arcane_cast 1   | Cast a spell | -
+node | a11 | arcane | a10 | do arcane_ritual 1 | Complete a ritual | -

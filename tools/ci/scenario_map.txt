@@ -12,7 +12,11 @@ DEFAULT | tag:world
 ^src/space/scenario[a-z_]*\.(h|cpp)$ | ALL
 ^src/engine/(jobsystem|profiler|logger|utils/[a-z_]+)\.(h|cpp)$ | ALL
 # Headers and services nearly everything includes, and the command line (main.cpp's argv loop).
-^src/engine/(dvec3|simclock|gamerng|headless|envflag|glcaps|gpucompute|gpumem)\.(h|cpp)$|^src/space/(main|commandline)\.cpp$ | ALL
+^src/engine/(dvec3|simclock|gamerng|headless|envflag|glcaps|gpucompute|gpumem)\.(h|cpp)$|^src/space/commandline\.cpp$ | ALL
+# (#2361) main.cpp is one huge main(): ALL only when the diff touches the argv loop, the window and config startup or the
+# scenario harness hooks (ci_plan.sh reads the diff for MAIN); a change inside a join, bench or test section runs the
+# server and join tests and the world and frames scenarios.
+^src/space/main\.cpp$ | MAIN
 # Saves and joining.
 ^src/engine/(savemigrate|saveversion|joininfo)\.(h|cpp)$|^src/space/serverconsole\.(h|cpp)$ | SERVER,tag:world,tag:craft,tag:factory
 # Water and fluids. (Shaders live in resources/ and resources/compute/.)

@@ -43,7 +43,7 @@ struct GameSettings {
     bool doubleTapDodge = true;     // (#1218) double-tapping a direction dodges
     bool showHands = true;          // the hands and held tool (a fixed reference in view: motion sickness)
     int handBob = 0;                // 0 full, 1 reduced, 2 off
-    int terrainDetail = 1;          // 0 Low, 1 Medium, 2 High, 3 Ultra: LOD factor 2 / 2.5 / 3 / 4 (#297)
+    int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)
@@ -55,6 +55,7 @@ struct GameSettings {
     float xpRate = 1.0f;              // (#883) the last New World screen's skill XP rate (the next one's default)
     bool invertSlotWheel = false;     // (#862) the inventory's scroll wheel: false = down sends one to the other side, up pulls one in
     int tonemap = 1;                // #131: the HDR curve, as the Graphics tab lists them: 0 Clip, 1 Knee (the default: today's look), 2 ACES
+    int antiAliasing = 2;           // (#1610) 0 Off, 1 FXAA, 2 MSAA 2x (the default, user 2026-11-23), 3 MSAA 4x (the scene; Low turns it off, #302)
     float brightness = 0.0f;        // (#1166) an exposure offset in stops, -1..+1 (0: as tuned): nights darker or brighter
     int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights)
     std::string logLevel;           // settings.txt "log_level trace|debug|info|warn|error|fatal|off" (#514; --log-level wins); empty: the build default
@@ -100,6 +101,13 @@ struct MenuTextKeys {
 };
 // Applies one frame's keys to a field's text; `selected` is the Ctrl+A state, kept per field by the caller.
 void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k);
+// This frame's keys from the keyboard, for the field that has focus (every menu field reads them here, #2238).
+MenuTextKeys Menu_ReadTextKeys();
+// The characters the seed field and the save-rename field take.
+extern const char* const kSeedChars;
+extern const char* const kSaveNameChars;
+// Tests: run any field (its characters and length limit) on these frames, from `start`; returns what it holds after.
+std::string Menu_TestEditText(const std::string& start, size_t maxLen, const char* allowed, const std::vector<MenuTextKeys>& frames);
 // Tests (ui/join-field): run the Join page's address field on these frames, from `start`; returns what it holds after.
 std::string Menu_TestJoinAddress(const std::string& start, const std::vector<MenuTextKeys>& frames);
 // The suit colours the Join page offers (0xRRGGBB; the first, 0, is the default suit).

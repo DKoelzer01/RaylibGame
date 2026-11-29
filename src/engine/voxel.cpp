@@ -1012,6 +1012,10 @@ const RiverNetwork* PlanetField::rivers() const {
             // RAYLIBGAME_RIVER_VALLEY=0: off (A/B).
             rp.valleyFill = !(getenv("RAYLIBGAME_RIVER_VALLEY") && getenv("RAYLIBGAME_RIVER_VALLEY")[0] == '0') ? std::clamp((gen.waterCycle - 0.5f) / 0.5f, 0.0f, 1.0f) : 0.0f;
             if (!EnvFlag("RAYLIBGAME_RIVER_BANKS_OLD")) rp.bankHeight = [this](Vector3 d) { return riverBankHeight(d); }; // #640 (A/B: =1 off)
+            // #631: the falls' lips on the ground a river runs on: elevation() takes the gullies' relief out along every river,
+            // so lips placed on the ground with it stood up to 9 m over the water's real ground (a fall hanging in the air).
+            if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
+                rp.fineHeight = [this](Vector3 d) { return riverBankHeight(d); };
             // #903: the biomes' regional reshaping (swamps pulled ~24 m down) moves the water with the ground; at a coarse
             // footprint only the regional part counts (dunes are bumps the channel cuts through). A/B: =1 the old levels.
             if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD")) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
@@ -1022,8 +1026,9 @@ const RiverNetwork* PlanetField::rivers() const {
         riverState->net = std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
             return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
         }, rp);
-        LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m)\n", std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(),
-               riverState->net->stats().cells, riverState->net->stats().cellSize);
+        LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m; %d nodes lowered onto and %d falls' lips moved up to another river's valley)\n",
+                 std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(), riverState->net->stats().cells,
+                 riverState->net->stats().cellSize, riverState->net->stats().nodesLowered, riverState->net->stats().valleyLipsMoved);
     });
     return riverState->net.get();
 }
@@ -3644,6 +3649,58 @@ static void AddDeltasColumnFiltered(const DensityField& field, const std::vector
         }
 }
 
+// (#2370) LOD skirts. Neighbouring nodes of different levels sample the surface at different spacings, and the one-cell
+// overlap (+x/+y/+z) was the only cover for the gap between them: along a sharp ridge the coarser node's crest lies lower
+// than the finer node's (up to a coarse cell, 64-128 m on far mountains), and the sky showed between the finer mesh's
+// open edge and it - thin bright cracks on far ridges (#2370, likely the #2152 cliff slits too). Every open edge of the
+// mesh (marching cubes meshes are closed inside the node, so these are its edges on the node's faces) gets a strip pushed
+// 2 cells into the ground along the inward normal, with the edge vertex's own normal and material: it shades like the
+// surface above it and fills any gap up to a neighbour one level coarser. Toward a same-level neighbour it lies under that
+// neighbour's surface (+ faces: past the overlap clip, discarded). Not on level 0 (the walkable ground, collision and grass
+// meshes stay as they were). After the grass scatter (no tufts on skirts). RAYLIBGAME_LOD_SKIRTS=0: off (A/B).
+static void AddLodSkirts(ChunkMeshData& out) {
+    static const bool on = !(getenv("RAYLIBGAME_LOD_SKIRTS") && getenv("RAYLIBGAME_LOD_SKIRTS")[0] == '0');
+    if (!on || out.key.level < 1 || out.indices.empty() || out.overflow) return;
+    const size_t nv = out.positions.size() / 3, nt = out.indices.size() / 3;
+    // Directed edges a->b of every triangle; an edge whose reverse b->a no triangle has is open.
+    auto key = [](uint32_t a, uint32_t b) { return (uint64_t)a << 32 | b; };
+    std::unordered_set<uint64_t> edges;
+    edges.reserve(nt * 3 * 2);
+    for (size_t t = 0; t < nt; ++t)
+        for (int e = 0; e < 3; ++e) edges.insert(key(out.indices[t * 3 + e], out.indices[t * 3 + (e + 1) % 3]));
+    std::vector<std::pair<uint32_t, uint32_t>> open;
+    for (size_t t = 0; t < nt; ++t)
+        for (int e = 0; e < 3; ++e) {
+            const uint32_t a = out.indices[t * 3 + e], b = out.indices[t * 3 + (e + 1) % 3];
+            if (!edges.count(key(b, a))) open.push_back({ a, b });
+        }
+    if (open.empty()) return;
+    std::unordered_map<uint32_t, uint32_t> lower; // edge vertex -> its skirt vertex
+    for (const auto& e : open) { lower.emplace(e.first, 0u); lower.emplace(e.second, 0u); }
+    if (nv + lower.size() > 65535) return; // 16-bit indices: no skirt rather than no mesh
+    const float depth = 2.0f * (float)out.key.stride(); // positions are in voxels (node-relative)
+    uint32_t next = (uint32_t)nv;
+    for (auto& [v, s] : lower) {
+        s = next++;
+        const float nx = out.normals[v * 3], ny = out.normals[v * 3 + 1], nz = out.normals[v * 3 + 2];
+        out.positions.push_back(out.positions[v * 3] - nx * depth);
+        out.positions.push_back(out.positions[v * 3 + 1] - ny * depth);
+        out.positions.push_back(out.positions[v * 3 + 2] - nz * depth);
+        for (int k = 0; k < 3; ++k) out.normals.push_back(out.normals[v * 3 + k]);
+        for (int k = 0; k < 4; ++k) out.colors.push_back(out.colors[v * 4 + k]);
+        for (int k = 0; k < 2; ++k) out.texcoords.push_back(out.texcoords[v * 2 + k]);
+        for (int k = 0; k < 2; ++k) out.texcoords2.push_back(out.texcoords2[v * 2 + k]);
+        for (int k = 0; k < 4; ++k) out.tangents.push_back(out.tangents[v * 4 + k]);
+        out.occlusion.push_back(out.occlusion[v]);
+        out.matIds.push_back(out.matIds[v]);
+    }
+    // The strip continues the surface across the open edge a->b: (b, a, a') and (b, a', b') wind as the triangle beside it would.
+    for (const auto& [a, b] : open) {
+        const uint32_t la = lower[a], lb = lower[b];
+        for (uint32_t i : { b, a, la, b, la, lb }) out.indices.push_back((unsigned short)i);
+    }
+}
+
 void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& deltas, ChunkMeshData& out, const float* base, float sampledMs, const PlanetField::BlockGrid* grid,
                             std::shared_ptr<const PlanetField::BlockGrid> gridShared) {
     const auto t0 = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float, std::milli>(sampledMs));
@@ -3959,6 +4016,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
         }
     }
     ScatterGrass(field, out); // foliage: grass tufts on the finest level (in the build time)
+    AddLodSkirts(out); // (#2370) after the grass: no tufts on the skirts
     if (TerrainArena_PackOnWorkers() && !out.positions.empty()) TerrainArena_Pack(out, out.arena); // #302: off the main thread
     out.buildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
