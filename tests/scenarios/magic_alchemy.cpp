@@ -151,4 +151,32 @@ SCENARIO("magic/alchemy") {
         Factory::SetSpeed(1);
         return true;
     });
+    s.step("a mana jar pours into a tank as essence", 20.0, [](ScenarioCtx& c) {
+        static bool placed = false;
+        if (!placed) {
+            placed = true;
+            Factory::Sync(c.world);
+            if (!c.check("a standalone tank placed", BuildTool_Place(*c.body, *plot, { PartType::EssenceTank, { 12, 0, -4 }, 0 }, false))) return true;
+            int tank3 = PartAt({ 12, 0, -4 });
+            Factory::Sync(c.world);
+            Factory::WaitTicks(2);
+        }
+        Factory::Sync(c.world);
+        const std::string refusal;
+        c.check("jar_water pours 2 into the tank", Alchemy_PourJars(Key(c, tank3), PartType::EssenceTank, "jar_water", 2, refusal) == 2 && refusal.empty());
+        Factory::WaitTicks(2);
+        Factory::Sync(c.world);
+        const auto& v = Factory::View(c.body->id, plot->id, tank3);
+        Factory::WaitTicks(2);
+        Factory::Sync(c.world);
+        c.check("16 essence_water in the tank", v.valid && Count(v.inSlots, "essence_water") == 16);
+        c.check("jar_fire refuses (aspects never mix)", Alchemy_PourJars(Key(c, tank3), PartType::EssenceTank, "jar_fire", 1, refusal) == 0 && !refusal.empty());
+        Factory::WaitTicks(2);
+        Factory::Sync(c.world);
+        const auto& v2 = Factory::View(c.body->id, plot->id, tank3);
+        Factory::WaitTicks(2);
+        Factory::Sync(c.world);
+        c.check("still 16 essence_water", v2.valid && Count(v2.inSlots, "essence_water") == 16);
+        return true;
+    });
 }
