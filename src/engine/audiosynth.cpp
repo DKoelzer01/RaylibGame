@@ -350,7 +350,8 @@ namespace {
         if (!made) { for (int i = 0; i <= 4096; ++i) table[i] = sinf(kTau * i / 4096.0f); made = true; }
         const double f = cycles - floor(cycles);
         const float x = (float)(f * 4096.0);
-        const int i = (int)x;
+        // #1857 M14: clamp to 4095 so table[i+1] never reads past table[4096]
+        const int i = std::min((int)x, 4095);
         return table[i] + (table[i + 1] - table[i]) * (x - i);
     }
     // One sustained tone of a pad: a soft organ-like stack and a slightly detuned twin (a slow chorus).
@@ -552,6 +553,15 @@ TEST(AudioSynth, BedsLoopSeamlesslyAndRepeat) {
                               "bed_taiga_night", "bed_cold", "bed_shore", "bed_rain", "bed_rain_leaves", "bed_meadow_day" })
         EXPECT_TRUE(AudioSynth_BedRecipe(name, r)) << name;
     EXPECT_FALSE(AudioSynth_BedRecipe("bed_nowhere", r));
+}
+
+TEST(AudioSynth, SinCyclesStaysInTheTableNearOne) {
+    EXPECT_NEAR(SinCycles(std::nextafter(1.0, 0.0)), 0.0f, 1e-3f);
+    for (int k = 1; k <= 49; ++k) EXPECT_NEAR(SinCycles(k - 1e-9), 0.0f, 1e-3f);
+    for (int n = 0; n < 10000; ++n) {
+        const double ph = n * 0.000137 + 0.00001;
+        EXPECT_NEAR(SinCycles(ph), (float)sin(6.283185307179586 * ph), 1e-3f);
+    }
 }
 
 TEST(AudioSynth, ThunderIsBounded) {
