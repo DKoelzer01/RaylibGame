@@ -116,7 +116,7 @@ SCENARIO("magic/machines") {
         seen2 = seen2 || wb;
         if (wa && wb) ++bothAt;
         else bothAt = 0;
-        c.waitingFor(TextFormat("siphon turns: first %d second %d", (int)seen1, (int)seen2));
+        c.waitingFor(TextFormat("siphon turns: first %d second %d; a %s in %s out %s b %s in %s out %s", (int)seen1, (int)seen2, MachineStatusName(a.status), a.input.c_str(), a.output.c_str(), MachineStatusName(b.status), b.input.c_str(), b.output.c_str()));
         if (c.T - turnsStart >= 120.0) {
             c.check("both siphons got a turn", seen1 && seen2);
             c.check("never working together for long (a handover frame or two is fine)", bothAt < 30);
