@@ -1116,7 +1116,8 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
         const bool aboveLip = pc.backTop > -1e29f && Vector3DotProduct(Vector3Subtract(p, pc.backLip), pc.backDir) < 0.0f;
         lv = std::max(level + std::max(0.0f, behind) * pc.reachSlope, aboveLip ? pc.backTop : -1e30f);
     }
-    if (!valley) return lv; // the channel stays on its own water
+    static const bool noHead = getenv("RAYLIBGAME_RIVER_GORGE_HEAD") && getenv("RAYLIBGAME_RIVER_GORGE_HEAD")[0] == '0'; // A/B
+    if (!valley || noHead) return lv; // the channel stays on its own water
     // Down a staircase of falls a link floors only at the nearest one's top, and a link two or three falls down still cut its
     // valley wall (54-65 m off) 6-7 m under the top 4 m before three higher lips on seed 42: each sheet started past the
     // cliff's edge. Behind each of its nearest lips upstream the valley floors at a gorge head: the top within kHeadFlat of
