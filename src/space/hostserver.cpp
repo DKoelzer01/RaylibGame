@@ -36,6 +36,9 @@
 #include "recipebook.h"
 #include "craftplan.h"
 #include "skills.h"
+#include "magicsight.h"
+#include "magic.h"
+#include "potions.h"
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -157,7 +160,11 @@ namespace {
         SkillState skills;           // (#920) XP and perks, counted here from what the server sees (strokes); saved in the record
         bool skillsDirty = true;     // (#920) to send (SkillState): at the join, after XP changes (at most every 2 s; a level-up at once)
         double skillsSentAt = -1e9;
-        double joinedAt = 0.0;      // (play time, added at the next write)
+        MagicPlayerState magic;      // (#2400) sight, pool, aspects, studies, strain and burden: this player's, saved in the record
+        PotionState potions;         // (#2400) potions running, the cleansing draught's day
+        std::string magicSent;       // (#2400) the MagicState text the client last got ("" = none yet: send at the join)
+        double magicSentAt = -1e9;
+        double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
     };
@@ -1061,6 +1068,27 @@ namespace {
             ++skillStatesSent;
         }
     }
+    // (#2400) The record's text for a player's magic state: what is saved, and what the owner is sent ("" with magic off).
+    static std::string MagicText(const Remote& rm) {
+        std::string t;
+        if (Magic_Enabled() || rm.magic.sight) t += MagicSight_SaveText(rm.magic);
+        if (Magic_Enabled()) t += Potion_SaveText(rm.potions);
+        return t;
+    }
+    int magicStatesSent = 0; // (#2400 tests)
+    // (#2400) Each player's magic state, to that player, when its text changed: at most every second (the join at once).
+    void SendMagic() {
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            if (rit == remotes.end() || GetTime() - rit->second.magicSentAt < 1.0) continue;
+            const std::string text = MagicText(rit->second);
+            if (text.empty() || text == rit->second.magicSent) continue;
+            SendMsg(conn, MsgMagicState{ text });
+            rit->second.magicSent = text; rit->second.magicSentAt = GetTime();
+            ++magicStatesSent;
+        }
+    }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
     // next SkillState (a level-up at once).
     void RemoteXp(uint32_t session, const char* event, double n) {
@@ -1388,9 +1416,10 @@ namespace {
         Remote& rm = remotes[s.id];
         rm.record = PlayerRecordMeta{};
         rm.skills = SkillState{}; rm.skillsDirty = true; rm.skillsSentAt = -1e9; // (#920) (sent with the next update)
+        rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSent.clear(); rm.magicSentAt = -1e9; // (#2400)
         const std::string path = PlayerRecord_Path(s.uuid);
         bool loaded = false;
-        if (FileExists(path.c_str()) && PlayerRecord_Read(path, rm.player, rm.inventory, rm.survival, rm.record, &rm.skills)) {
+        if (FileExists(path.c_str()) && PlayerRecord_Read(path, rm.player, rm.inventory, rm.survival, rm.record, &rm.skills, &rm.magic, &rm.potions)) {
             loaded = true;
             rm.player.flyAllowed = false; // (#781) never for a client's server-side player
             // (#856) anchored where the record put them: until their first step (their client still loading) the server reports
@@ -1414,7 +1443,7 @@ namespace {
         if (it == remotes.end() || !PlayerId_Valid(it->second.record.uuid)) return false;
         Remote& rm = it->second;
         const double now = GetTime();
-        const bool ok = PlayerRecord_Write(PlayerRecord_Path(rm.record.uuid), rm.player, rm.inventory, rm.survival, rm.record, now - rm.joinedAt, &rm.skills);
+        const bool ok = PlayerRecord_Write(PlayerRecord_Path(rm.record.uuid), rm.player, rm.inventory, rm.survival, rm.record, now - rm.joinedAt, &rm.skills, &rm.magic, &rm.potions);
         if (ok) { rm.record.playTime += now - rm.joinedAt; rm.joinedAt = now; }
         else HostLog("could not write the record of %s", rm.record.name.c_str());
         return ok;
@@ -2871,6 +2900,7 @@ void Host_Update(Scene& world) {
     SendCreatureFx(world); // (#1343, #1364) their shots and calls
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
+    SendMagic();          // (#2400) and their magic state, when it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3028,6 +3058,15 @@ bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp) {
     it->second.skillsDirty = true; it->second.skillsSentAt = -1e9;
     return true;
 }
+bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 tests) sight, a pool and one study, sent at once
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.magic.sight = true; it->second.magic.pool = pool; it->second.magic.studied["node:storm"] = studiedTimes;
+    it->second.magicSentAt = -1e9;
+    return true;
+}
+std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second); }
+int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);

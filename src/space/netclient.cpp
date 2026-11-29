@@ -389,6 +389,24 @@ namespace {
                 ++c.skillStates;
                 return;
             }
+            case NetMsg::MagicState: { // (#2400) our magic state as the server keeps it: the whole state, replacing ours
+                MsgMagicState k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                MagicPlayerState m;
+                PotionState p;
+                size_t a = 0;
+                while (a < k.text.size()) {
+                    size_t b = k.text.find('\n', a);
+                    if (b == std::string::npos) b = k.text.size();
+                    const std::string line = k.text.substr(a, b - a);
+                    if (!Potion_LoadLine(p, line.c_str())) MagicSight_LoadLine(m, line.c_str());
+                    a = b + 1;
+                }
+                c.magic = m;
+                c.potions = p;
+                ++c.magicStates;
+                return;
+            }
             case NetMsg::Claims: { // (#343) the land claims: the map's circles and the border near another team's
                 MsgClaims k;
                 if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;

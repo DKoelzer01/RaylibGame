@@ -74,6 +74,9 @@ std::string Host_SessionUuid(uint32_t session); // (#1086) the player's id (from
 double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silence before a connection counts as gone
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
 bool Host_TestSetFood(uint32_t session, float food);                          // (#920 tests)
+bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a pool and a study of "node:storm", sent at once
+std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
+int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out
