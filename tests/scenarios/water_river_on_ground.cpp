@@ -50,7 +50,13 @@ SCENARIO("water/river-on-ground") {
             // standing out over ground that already fell.
             const float g = c.field->elevation(Vector3Normalize(Vector3Subtract(f.lip, Vector3Scale(f.down, 4.0f / R))), 0.0f);
             const float hang = f.top - g;
-            if (hang > 3.0f) ++hanging;
+            if (hang > 3.0f) {
+                ++hanging;
+                auto at = [&](float m) { return c.field->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R))), 0.0f); };
+                c.note(TextFormat("hanging fall: top %.1f m, drop %.1f m; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
+                                  f.top, f.drop, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
+                                  asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
+            }
             worstLip = std::max(worstLip, hang);
         }
         const double share = n ? (double)over3 / n : 0.0;
