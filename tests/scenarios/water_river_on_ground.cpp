@@ -65,6 +65,7 @@ SCENARIO("water/river-on-ground") {
                 net->forEachPieceNear(up4, 175.0f, [&](float dist, float plv, float hw) {
                     if (plv < f.top - 3.0f) near += TextFormat(" [%.0f m off, water %.1f, half %.1f]", dist, plv, hw);
                 });
+                net->debugPiecesNear(up4, 120.0f, [&](const char* s) { c.note(TextFormat("    DBG %s", s)); });
                 c.note(TextFormat("  4 m upstream: before water %.1f, river ground %.1f; links within 175 m with water under the top - 3:%s", base,
                                   c.field->riverBankHeight(up4), near.c_str()));
                 c.note(TextFormat("%s fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",

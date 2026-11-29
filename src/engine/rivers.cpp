@@ -1126,6 +1126,20 @@ void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::functio
     }
 }
 
+void RiverNetwork::debugPiecesNear(Vector3 dir, float reach, const std::function<void(const char*)>& fn) const { // TEMP #631
+    const Vector3 p = Vector3Scale(dir, R);
+    for (int i : index[cellOf(dir)]) {
+        const Piece& pc = pieces[i];
+        if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
+        float d, t;
+        const float lv = valleyLevel(pc, p, d, t, true);
+        if (d >= reach) continue;
+        const bool above = pc.backTop > -1e29f && Vector3DotProduct(Vector3Subtract(p, pc.backLip), pc.backDir) < 0.0f;
+        fn(TextFormat("[#%d d %.0f t %.2f lv %.1f la %.1f lb %.1f fallT %.2f backTop %.1f dist %.0f above %d dLip %.0f]", i, d, t, lv, pc.la, pc.lb,
+                      pc.fallT, pc.backTop, pc.backDist, above ? 1 : 0, Vector3Distance(p, pc.backLip)));
+    }
+}
+
 float RiverNetwork::carve(Vector3 dir, float h) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
