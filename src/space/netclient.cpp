@@ -547,7 +547,6 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
                 self.applyNetState(world, NetClient_FromMsg(c.own));
                 for (NetPredicted& h : c.history) {
                     self.forward = body->dirToWorld({ h.fx, h.fy, h.fz });
-                    RenderOriginScope frame(world, self.position);
                     self.update(world, h.in, SimDt());
                     h.local = body->toLocalD(self.position);
                 }
@@ -560,10 +559,7 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
     NetPredicted step;
     step.tick = ++c.tick; step.in = in;
     if (body) { const Vector3 f = body->dirToLocal(self.forward); step.fx = f.x; step.fy = f.y; step.fz = f.z; }
-    {
-        RenderOriginScope frame(world, self.position);
-        self.update(world, in, SimDt());
-    }
+    self.update(world, in, SimDt()); // (F8b-4d, #2113) origin-free: no scene shift around it
     if (body) step.local = body->toLocalD(self.position);
     // (#1922) Flying in creative: the server can't step our fly camera, so it takes our pose (it checks creative itself).
     // (Not netState(): the fly path returns before update() caches it, so that would be the state from before the flight.)

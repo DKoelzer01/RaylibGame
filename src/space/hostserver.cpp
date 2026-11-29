@@ -230,7 +230,6 @@ namespace {
             // (#768) at most kMaxStepsPerFrame inputs a frame per player: after a slow frame the backlog is worked off over the
             // next frames, not all at once (all at once made the next frame slower still: the 31-40 ms catch-up bursts at 32 players).
             if (!r.survival.dead && (!r.restValid || r.restSpawns != r.player.spawns)) { // (#844) just spawned or moved: its state now
-                RenderOriginScope frame(world, r.player.position);
                 r.restValid = r.player.netState(world, r.rest);
                 r.restSpawns = r.player.spawns; r.restTick = SimTick();
             }
@@ -246,7 +245,6 @@ namespace {
                 r.lastApplied = m.tick;
                 r.forwardLocal = { m.fx, m.fy, m.fz };
                 if (Planetoid* b = r.player.nearest ? r.player.nearest : StartBody(world)) r.player.forward = b->dirToWorld(r.forwardLocal);
-                RenderOriginScope frame(world, r.player.position);
                 if (!r.survival.dead && r.restValid && r.restSpawns == r.player.spawns && SimTick() - r.restTick > kRestGapTicks && !RestGapOff())
                     r.player.applyNetState(world, r.rest); // (#844) back where its body has carried it, moving with it
                 // (#1087) the player's own suit, as single player applies it every frame: the starting suit has no jetpack
@@ -263,7 +261,12 @@ namespace {
                     if (r.player.landingSpeed > 0.0f) Survival_OnLandingFor(r.survival, r.suitStats, r.player.landingSpeed, false);
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
-                Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, r.suitStats, false); // (#337)
+                {
+                    // (#1360, F8b-4d #2113) The survival step still reads render space (the atmosphere's centre, water and
+                    // cave gas at the head): centred on this player for precision. Player::update and its net state need no shift.
+                    RenderOriginScope frame(world, r.player.position);
+                    Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, r.suitStats, false); // (#337)
+                }
             }
         }
     }

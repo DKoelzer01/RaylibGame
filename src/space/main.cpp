@@ -3448,7 +3448,7 @@ int main(int argc, char** argv)
                     }
                 } else if (benchTwoPlayers && (twoPhase > 0 || WorldIdle())) {
                     // --test-two-players (#314): a second Player 2 km away walks at the same time as the local one, each stepped
-                    // in its own frame (RenderOriginScope) on the sim clock; the camera stays with the local player. Both must
+                    // origin-free (F8b-4d) on the sim clock; the camera stays with the local player. Both must
                     // walk at about walking speed, mostly grounded, never inside solid ground.
                     static Player other;
                     static long long otherTick = 0;
@@ -3475,10 +3475,7 @@ int main(int argc, char** argv)
                         // The second player: one update per simulation step since the last frame, in its own frame.
                         PlayerInput walk;
                         if (twoPhase == 2) walk.hold(Act::Forward);
-                        for (; otherTick < SimTick(); ++otherTick) {
-                            RenderOriginScope frame(world, other.position);
-                            other.update(world, walk, SimDt());
-                        }
+                        for (; otherTick < SimTick(); ++otherTick) other.update(world, walk, SimDt()); // (F8b-4d: origin-free)
                         { AvatarState a = Avatar_FromPlayer(other, 1); a.name = "player 2"; a.held = "stone_pickaxe"; gBenchAvatars = { a }; } // (#328) drawn as a remote player
                         if (twoPhase == 1) {
                             if (twoStart < 0.0) twoStart = GetTime();
@@ -10525,11 +10522,10 @@ int main(int argc, char** argv)
                     if (player.autoWalk && player.autoSprint) scripted.hold(Act::Sprint);
                     const PlayerInput& moveIn = gameInput ? stepIn : scripted.enabled ? scripted : PlayerInput::None();
                     Combat_Step(session, simDt, Interact_FilterRmb(moveIn)); // (#1716: an aimed interactable takes RMB, no block) stamina and the block before this step's movement (#165)
-                    // Physics in the player's own frame (#314): render space centred on the feet for the step, whatever the
-                    // camera and the floating origin do (a server runs every player this way).
+                    // Physics in the player's own frame (#314): since F8b-4b (#2113) update() works in a float space of its
+                    // own (Player::spaceOrigin) and queries the bodies in double, so the scene is no longer shifted around it.
                     player.flyAllowed = terrainTool.creative || bench; // F flies in creative mode only (#531; benches fly their cameras)
                     player.doubleTapFly = terrainTool.creative; // (#1562) and a double-tap of Space (not for benches: they jump on their own)
-                    RenderOriginScope frame(world, player.position);
                     if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_Step(gJoin, world, player, moveIn); // --join: send, predict, reconcile (#327)
                     else if (joinAddr.empty()) player.update(world, moveIn, simDt); // (a client waits for its first state)
                     if (benchLoadHold && loadHoldStage == 2 && !world.objects.empty()) {
@@ -12949,7 +12945,7 @@ int main(int argc, char** argv)
             }
         }
         // --test-player-cost N (#768): N players spread over 400 m of the start area, each walking a circle (one with a jump a
-        // second), stepped the way a server steps remote players (RenderOriginScope + Player::update per sim step) for 5 s.
+        // second), stepped the way a server steps remote players (Player::update per sim step) for 5 s.
         // Prints the cost per update, density samples per update and the share spent in collision.
         if (benchPlayerCost > 0 && gameState == 1 && !loading && WorldIdle()) {
             static std::vector<std::unique_ptr<Player>> ps; static int pcPhase = 0; static long long pcTick = 0, updates = 0, dens0 = 0;
@@ -12974,7 +12970,7 @@ int main(int argc, char** argv)
                         if (k % 3 == 1 && pcTick % 60 == 0) in.press(Act::Jump);
                         pl.forward = Vector3RotateByAxisAngle(pl.forward, pl.up, 30.0f * DEG2RAD / 60.0f);
                         const auto a = std::chrono::steady_clock::now();
-                        { RenderOriginScope frame(world, pl.position); pl.update(world, in, SimDt()); }
+                        pl.update(world, in, SimDt()); // (F8b-4d, #2113) origin-free: no per-player scene shift in the cost
                         if (pcPhase == 2) { secs += std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(); ++updates; }
                     }
                 if (pcPhase == 2 && GetTime() - t0 > 5.0) {
@@ -12998,7 +12994,7 @@ int main(int argc, char** argv)
                             if (s >= 70 && s < 100) in.hold(Act::Down);
                             for (Player* q : { &warm, &cold }) {
                                 q->forward = Vector3RotateByAxisAngle(q->forward, q->up, 40.0f * DEG2RAD / 60.0f);
-                                RenderOriginScope frame(world, q->position); q->update(world, in, SimDt());
+                                q->update(world, in, SimDt());
                             }
                             const DVec3 d = warm.position - cold.position;
                             worstGap = std::max(worstGap, d.length());
