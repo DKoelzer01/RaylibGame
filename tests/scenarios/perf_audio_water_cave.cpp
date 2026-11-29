@@ -26,7 +26,7 @@ struct St {
     double nearMax = 0.0, nearSum = 0.0; int nearN = 0; // AnyWaterNear(16 m) per frame, ms
 } S;
 
-double Ms(std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); }
+double Ms(std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); } // wall-clock: a timing metric
 
 void Stand(ScenarioCtx& c) {
     const float R = c.field->radius;
@@ -87,10 +87,10 @@ SCENARIO("perf/audio-water-cave") {
         if (!S.found) return true;
         Stand(c);
         const Vector3 here = Vector3Scale(S.dir, c.field->radius + std::max(0.0f, c.field->elevation(S.dir)) + 1.7f);
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         const float wat = Fluid::WaterAt(*c.body, here, 16.0f);
         const double oldMs = Ms(t0);
-        const auto t1 = std::chrono::steady_clock::now();
+        const auto t1 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         const bool any = Fluid::AnyWaterNear(*c.body, here, 16.0f, 0.2f);
         const double newMs = Ms(t1);
         c.metric("WaterAt(16 m), the old look", oldMs, "ms", false);
@@ -118,10 +118,10 @@ SCENARIO("perf/audio-water-cave") {
         auto snap = std::make_shared<Snapshot>(*prev);
         snap->sites.push_back(std::move(site));
         Publish(snap, {});
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         const float wat = Fluid::WaterAt(*c.body, here, 16.0f);
         const double oldMs = Ms(t0);
-        const auto t1 = std::chrono::steady_clock::now();
+        const auto t1 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         const bool any = Fluid::AnyWaterNear(*c.body, here, 16.0f, 0.2f);
         const double newMs = Ms(t1);
         Publish(prev, {});
@@ -139,7 +139,7 @@ SCENARIO("perf/audio-water-cave") {
         Stand(c);
         S.frames.frame();
         const Vector3 here = Vector3Scale(S.dir, c.field->radius + std::max(0.0f, c.field->elevation(S.dir)) + 1.7f);
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         Fluid::AnyWaterNear(*c.body, here, 16.0f, 0.2f);
         const double ms = Ms(t0);
         S.nearMax = std::max(S.nearMax, ms); S.nearSum += ms; ++S.nearN;

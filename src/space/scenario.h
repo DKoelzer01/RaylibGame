@@ -20,8 +20,9 @@
 //                                      (RAYLIBGAME_TEST_HISTORY, default //DEWEYSERVER/files/claude-media/raylib-test-history)
 //
 // A scenario is a list of steps. Each step runs every frame until it returns true (done) or its deadline (sim seconds since
-// the step began) passes, which fails the scenario. Waits are on state, never on the wall clock alone; the whole scenario
-// has a wall-clock timeout too. A heartbeat line every 5 s says which step runs and what it waits for. Checks
+// the step began) passes, which fails the scenario. The deadline doesn't count sim time while the world streams or builds or
+// a loading screen runs (#2119, #2335); a step waiting on other wall-clock work says c.waitingForWall. Waits are on state,
+// never on the wall clock alone; the whole scenario has a wall-clock timeout too. A heartbeat line every 5 s says which step runs and what it waits for. Checks
 // (c.eq / c.near / c.lt / c.gt / c.between / c.check) record the value, the expectation and the verdict in results.json;
 // the scenario passes when every check passed and every step finished.
 
@@ -49,9 +50,9 @@ struct ScenarioCtx {
     double t = 0.0;                       // sim seconds since the current step began
     double T = 0.0;                       // sim seconds since the scenario began
     double wall = 0.0;                    // wall seconds since the current step began
-    double clock = 0.0;                   // what the step's deadline counts: t, or the lesser of t and wall (realTime, #1972),
-                                          // minus the sim time held by world work (#2119: the step waits while the world
-                                          // streams or builds, or a loading screen ran)
+    double clock = 0.0;                   // what the step's deadline counts: t minus the sim time held by world work (#2119,
+                                          // #2335: the world streams or builds, or a loading screen ran), and in a wall wait
+                                          // (waitingForWall, realTime) each frame's sim time past its wall time
     long frame = 0;                       // frames since the scenario began
     int stepIndex = 0;
 
@@ -66,7 +67,12 @@ struct ScenarioCtx {
     void metric(const std::string& name, double v, const std::string& unit = "", bool lowerIsBetter = true); // reported only
     void note(const std::string& text);       // printed and kept in results.json
     void fail(const std::string& reason);     // ends the scenario now: FAIL
-    void waitingFor(const std::string& what); // the heartbeat says so; while the world isn't idle, the deadline pauses (#2119)
+    void waitingFor(const std::string& what); // the heartbeat says so (the deadline pauses while the world isn't idle anyway)
+    // (#2335) The step waits on wall-clock work the world's idle state doesn't show: real sockets, the factory's 20 Hz
+    // thread, a once-a-second log line, the audio device. Until the step ends (or says c.waitingFor), its deadline counts
+    // the lesser of sim and wall time each frame. The only way a scenario waits on the wall clock: a raw clock read in
+    // tests/scenarios needs a "wall-clock:" comment saying why (tools/ci/static_checks.sh check 10).
+    void waitingForWall(const std::string& what);
     void keepCapture(const std::string& reason); // keep the recording whatever the verdict (a look change for the user)
     void cue();                               // the recording's first frame from now (--record-on-cue)
     // Visual checks (#870 visual tier): grab the screen now as NAME.png (in the run's shots/ folder) and compare it with the
@@ -90,7 +96,7 @@ struct ScenarioCtx {
 struct ScenarioStep {
     std::string name;
     double deadline = 60.0;                   // on ScenarioCtx::clock: sim seconds after the step began, less any held by
-                                              // world work while the step waits (#2119)
+                                              // world work or a wall wait (#2119, #2335)
     std::function<bool(ScenarioCtx&)> run;    // true: done
 };
 
@@ -117,7 +123,8 @@ struct ScenarioDef {
     bool expectNoClip = false;
     // (#1972) The steps wait on wall-clock work (a join over real sockets, the factory's 20 Hz thread): a headless sim runs
     // up to 50x real time, so a sim-time deadline expired before the work could finish, and a loaded machine runs it slower
-    // than real time. With this set, the step deadlines and the timeout count ScenarioCtx::clock, the lesser of sim and wall.
+    // than real time. With this set, every step is a wall wait (as ScenarioCtx::waitingForWall): its frames count the lesser
+    // of sim and wall time toward the deadlines and the timeout. Prefer waitingForWall on the steps that need it.
     bool realTime = false;
     // (#2130) The scenario looks at the screen (c.shot, a picture it reads): it draws even when the tier skips drawing
     // (RAYLIBGAME_SCENARIO_NO_RENDER=1). The visual/, light/ and perf/ areas and legacy benches count as set.

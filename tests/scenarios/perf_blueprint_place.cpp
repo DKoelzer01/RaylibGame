@@ -38,7 +38,7 @@ SCENARIO("perf/blueprint-place") {
     s.timeout = 90.0;
     s.step("place a 12-part and a 60-part blueprint half in the ground", 60.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         const double frameMs = std::chrono::duration<double, std::milli>(now - lastFrame).count();
         lastFrame = now;
         if (stage >= 8) {
@@ -80,12 +80,12 @@ SCENARIO("perf/blueprint-place") {
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         Plot* plot = c.body->plots->plotFor(groundOf[k], 0.0f, true);
         std::string missing;
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         r.placed = Blueprint_Place(*c.body, *plot, bp, { 0, 0, 0 }, true, missing);
-        r.placeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        r.placeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); // wall-clock: a timing metric
         r.parts = (int)bp.parts.size();
         phaseUntil = c.T + 1.0;
-        lastFrame = std::chrono::steady_clock::now();
+        lastFrame = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         ++stage;
         return false;
     });
