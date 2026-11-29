@@ -329,6 +329,10 @@ void Log_Open(const char* path) {
 #endif
     if (LogOpen() && !gWriterUp.exchange(true)) // (#2265) the writer: every 0.5 s, the buffered lines to the file
         std::thread([] { Log_SetThreadName("log"); for (;;) { std::this_thread::sleep_for(std::chrono::milliseconds(500)); Log_Flush(); } }).detach();
+    // (#2264) exit() (raylib's after its FATAL, a library's, the end of main) runs no crash handler: the lines still in the
+    // buffer and one that says how the process ended reach the file. Once a process (Log_Open may run again).
+    static const bool exitHook = (std::atexit([] { LOG_INFO("Log", "process exit (exit() or the end of main)"); Log_Flush(); }), true);
+    (void)exitHook;
 #else
     (void)path;
 #endif
@@ -363,6 +367,7 @@ void Log_TestCrash(const char* kind) {
     }
     else if (k == "terminate") { std::thread t([] {}); } // destroyed while joinable: std::terminate
     else if (k == "fatal") LOG_FATAL("Log", "--test-crash fatal");
+    else if (k == "exit") { LOG_ERROR("Log", "--test-crash exit: exit(3) with this line still in the buffer"); std::exit(3); } // (#2264)
     else if (k == "wait") for (;;) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     else if (k == "ctrl-c") { // (#1527) a thread still running (as the factory's), then Ctrl+C on this process after RAYLIBGAME_TEST_CRASH_DELAY s
         static std::thread busy([] { for (;;) std::this_thread::sleep_for(std::chrono::milliseconds(100)); });
@@ -378,7 +383,7 @@ void Log_TestCrash(const char* kind) {
 #endif
         for (;;) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    LOG_WARN("Log", "--test-crash %s: unknown kind (segv, thread-segv, assert, terminate, fatal, wait)", k.c_str());
+    LOG_WARN("Log", "--test-crash %s: unknown kind (segv, thread-segv, assert, terminate, fatal, exit, wait)", k.c_str());
 }
 
 void Log_Flush() {

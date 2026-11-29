@@ -32,7 +32,8 @@ Materials and progression
 - Stone tools, their repair and the tier-0 quest use stone; loose stones (tree-system variant 9) are
   picked up with LMB for 1-2 stone.
 - Gems are rare: 1 in 3000 rock strokes (quartz 1 in ~1900); veins come later. Tests use
-  `terrainTool.gemBoost`.
+  `terrainTool.gemBoost`. Superseded 2026-11-28 (#1474): no random gem drops from mining; see "Rulings recorded
+  2026-11-28".
 
 World and rendering
 - Lakes = whole filled basins of the river flood, level held 3 m under the land sampled around them;
@@ -271,9 +272,60 @@ Rulings 2026-11-24 to 2026-11-26 (user)
   (`tools/coord/cycle_session.sh`, #1897; before it, the user cleared them by hand). A Tools and CI session owns CI and tooling
   (#1871, #1874). Local model plan: the coordinator drives the subject sessions; they design and decide, and implement
   through the local model once it runs.
+- code_worker (user, 2026-11-28, #2214): opt-in by task type for all sessions (the CLAUDE.md rule). The strict trial (no
+  hand edits) stays with Progression and Tools and CI until Tools and CI reports its verdicts on #2214; a strict rule for
+  everyone is decided after the 35B model is in and benchmarked. A review that finds only nits applies the diff as-is.
 - Research picks (user, 2026-11-26): progression state (research, blueprints, map) is team-scoped and sent to late
   joiners; world saves get a name palette (part/item names in the save instead of relying on enum order). Twelve
   research items moved to the front of the session queues.
+
+Rulings recorded 2026-11-28 (user, via the coordinator, #2309)
+- CI and runner:
+  - Runner fixes approved: #2162, #2163, #2165, #2179. A scheduled run skips a commit that already has a passing run;
+    the nightly run stays (#2220). The CPU-only build runner (#2144, #2207) is approved; the user runs its deweyserver
+    commands, and root actions still need a per-action OK.
+  - CI and test changes go into ladder at once, and new branches start from bases that have them. Tools and CI
+    measures the runner for 24 h before and after (#1871).
+  - At most 2 GPU jobs run at once on the runner (#2270). Sandbox and llm-bench priority stays as it is (the user's
+    choice).
+  - CI-speed fixes come first because slow CI holds up everything: #2119/#2132 (held sim time), #2288 (frames/ride),
+    #2293 (ci_summary shows every failed step), #2294 (test_join warm bake), #2300 (stale shared erosion bake cache).
+    They merge into staging on hosted "CI ok" plus a sandbox run showing nothing broke, with no runner-evidence wait,
+    and into main too when the scheduled runs need them. Once they are all in, every session merges staging into its
+    branches, and ladder gets them through a staging -> ladder sync.
+  - Sonnet agent definitions, and Tools and CI runs on Sonnet (#2296). A merge-train trial (#2297, under #1871) and
+    per-session wait metrics (#2298). Topic sessions still restart at about 250K tokens, not 120K.
+- Agents and tools:
+  - code_worker (#2214): the first pilots are Tools and CI (general coding) and Progression (repo-specific testing).
+    Pilot sessions hand the worker specs only, and a review that finds only nits applies the diff as-is. Tool names and
+    descriptions don't mention a local model (#2267: `summarize_log`).
+  - Sessions must not search source by hand; they use the code lookups (#2266, enforced by the user-level hook).
+  - Tools return a summary before any raw output (#2248).
+- GUESS values confirmed: the drill rigs and their sound (#2155), the cache pools (#2160), the macerator (#2197), the
+  cache opener EU and the 3 s hold (#2171), the scenario owners (#2166, #2190), the coke battery (#2195) and the rare
+  ores list.
+- Gems (#1474): mining host stone never drops gems at random; gems come only from natural formations. Diamond, peridot
+  and obsidian are new items. The gem eye only senses ore; it gives no byproduct boost. Processing host stone in the
+  ore loop has a rare gem byproduct (#2211, done in #2221: 0.25% chance, GUESS).
+- Grass gets designed meshes (#2168, done in #2222).
+- Multiblocks: the large boiler (four boilers in one structure) is #1429 PR 9 (#2260). It is a steam generator with
+  a fuel hatch and a water hatch. Its animation is PR 10, and recipe fluid hatches come in a later PR.
+- Water: column-pair water flow is on by default (#2291).
+- Ladders (#1731): holding Space climbs, and Space+S pushes off.
+- Playtests: a new build is installed only when the user asks; the client and the server must match. #998 stays P1.
+- Closed as not planned: #2135, #2164.
+- Process audit (#2327, user: yes to all ten questions, high priority): runner evidence per batch through the merge
+  train with the bot reverting the culprit (#2297); flaky scenarios quarantined instead of known lines (#2328); a
+  one-day trial of restarts at 150K; `staging` as the default branch (#2329); a scheduled task instead of the overnight
+  coordinator, one-night trial (#2330); a daily staging -> ladder sync (#2331); the merge bot's code in the repository
+  (#2332); one hint-only day for the lookup gate (#2333); stale `fixed in open PR` issues closed once their fix is in
+  develop, and small sub-steps kept as checklist items (#2334); Sonnet by default for Progression's data and multiblock
+  PRs and for known-line, docs and scenario PRs; sim-time deadlines fixed in the harness with a static check (#2335).
+- Models: the coordinator moves to Sonnet once #2297 and #2328 are merged; design and architecture decisions go to an
+  on-demand Fable or Opus subagent, with no standing design session.
+- The 4-hourly self-hosted batch is dropped; the nightly is the only schedule (#2315). The CI-speed fixes reach the
+  other branches only after #2300 (stale shared erosion bake cache) merges.
+- Every issue or PR number written for the user carries a short title (#2319).
 
 Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling names its day, the rest are from
 2026-11-26/27)
