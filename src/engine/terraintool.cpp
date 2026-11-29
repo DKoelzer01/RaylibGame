@@ -1,4 +1,5 @@
 #include "terraintool.h"
+#include "biomevariants.h"
 #include "gamerng.h"
 #include "world.h"
 #include "playerinput.h"
@@ -10,6 +11,7 @@
 #include "tools.h"
 #include "plots.h"
 #include "fluid.h"
+#include "ores.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -541,7 +543,7 @@ const char* TerrainTool_ItemAt(Planetoid& p, Vector3 local, int material) { retu
 
 // Collect what the sphere holds: sample it on a grid (solid samples by material, two items per cubic metre), counting
 // only what the tool can dig (softOnly: hands and shovels leave rock in place).
-DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hitLocal, bool softOnly, float gemBoost) {
+DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hitLocal, bool softOnly) {
     DigYield out;
     std::map<std::string, float>& got = out.items;
     const float step = r / 4.0f;
@@ -584,8 +586,8 @@ DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hit
                     continue;
                 }
                 const char* item = ItemAt(p, q, m);
-                got[item] += cell * 2.0f;
-                if (!stoneKindAt && m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) stoneKindAt = item; // #587: a stratum's rock hosts its gem
+                got[item] += cell * 2.0f * (m == VoxelMaterial::Ore ? Ores_YieldOfItem(item) : 1.0f); // (#1474: gem kinds pay a few per formation)
+                if (!stoneKindAt && m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) stoneKindAt = item; // #587: the stratum's rock
                 if (strcmp(item, "stone") == 0) { // the kind of stone the rock is here (building variety), one look per stroke
                     if (!stoneKindAt) { const auto* pfk = dynamic_cast<const PlanetField*>(p.field.get()); stoneKindAt = pfk ? pfk->stoneKind(hitLocal) : "stone"; }
                     if (strcmp(stoneKindAt, "stone") != 0) got[stoneKindAt] += cell * 0.8f;
@@ -594,11 +596,9 @@ DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hit
                 if (m == VoxelMaterial::Grass) grass = true;
                 if (swampHere && (m == VoxelMaterial::Grass || m == VoxelMaterial::Regolith)) got["peat"] += cell * 0.8f; // Plan 5 B: swamp ground is peat
             }
-    if (stoneKindAt) { // rock now and then holds a gem: quartz anywhere, and the gem of its stone kind (M22)
-        const char* gem = GameRng_Int(0, 29999) < 10 * gemBoost ? GemForStone(stoneKindAt) : GameRng_Int(0, 29999) < 16 * gemBoost ? "quartz" : nullptr; // rare: 1 in 3000 strokes a gem, 1 in 1900 quartz (veins later)
-        if (gem && itemDB.find(gem)) out.gem = gem;
-        else if (gRockFind) if (const char* find = gRockFind(p, hitLocal); find && itemDB.find(find)) out.gem = find; // (#1250) a resonant crystal on a ley line
-    }
+    // (#1474, user 2026-11-28) No gem at random from rock: gems come only from their formations (ores.txt gem kinds, mined
+    // as ore above). A rock stroke on a ley line can still turn up a resonant crystal (#1250).
+    if (stoneKindAt && gRockFind) if (const char* find = gRockFind(p, hitLocal); find && itemDB.find(find)) out.gem = find;
     if (grass && GameRng_Int(0, 99) < 6) { // grass now and then turns up a seed
         static const char* seeds[3] = { "grain_seeds", "root_seeds", "flax_seeds" };
         const char* s = seeds[GameRng_Int(0, 2)];
@@ -761,7 +761,7 @@ bool TerrainTool_Stroke(bool dig) {
         return true;
     }
     const bool rockHit = HitRock() || HitOre(); // (before the edit changes what is there)
-    DigYield got = TerrainTool_DigYield(p, centre, r, hit.local, softOnly, terrainTool.gemBoost * SkillStat("gem_chance"));
+    DigYield got = TerrainTool_DigYield(p, centre, r, hit.local, softOnly);
     // (#883) Mining's perks: more ore, more stone of the rock's own kind
     TerrainTool_ScaleYield(got, SkillStat("ore_yield"), SkillStat("stone_yield"));
     for (auto& kv : got.items) inventory.addFractional(kv.first, kv.second);
@@ -877,8 +877,13 @@ void TerrainTool_DrawHUD() {
             std::string species = WoodSpeciesInfo(SpeciesOfVariant(p.variant)).name;
             for (char& ch : species) ch = (char)tolower((unsigned char)ch);
             what = std::string(kSize[std::clamp(SizeClassOfVariant(p.variant), 0, 3)]) + " " + species;
+        } else { // (#1995 phase 3) the small flora's size class
+            static const char* kStone[] = { "pebbles", "stones", "rock", "boulder" }, *kBush[] = { "small bush", "bush", "large bush", "thicket" };
+            const int cls = std::max(0, std::min(p.smallClass(), 3));
+            what = (p.stone() ? kStone : kBush)[cls];
         }
-        DrawText(TextFormat("%s  %.1f m   LMB %s (%s)", what.c_str(), plantHit.distance, p.tree() ? "chop" : p.stone() ? "pick up" : "harvest", held.c_str()), ox, oy1, fsL, RAYWHITE);
+        const bool breaks = p.stone() && p.smallClass() >= kBoulderClass;
+        DrawText(TextFormat("%s  %.1f m   LMB %s (%s)", what.c_str(), plantHit.distance, p.tree() ? "chop" : breaks ? "break" : p.stone() ? "pick up" : "harvest", held.c_str()), ox, oy1, fsL, RAYWHITE);
         if (chopId == p.id && chopWork > 0.0f) {
             const float f = std::min(chopWork, 1.0f);
             DrawRectangle(ox, oy2, (int)(120 * hs), (int)(6 * hs), Fade(BLACK, 0.5f));
@@ -916,6 +921,7 @@ void TerrainTool_DrawHUD() {
 bool TerrainTool_Chop() { tool = HeldTool(); return Chop(); }
 
 int TerrainTool_HitsToFell(const Plant& p, const ToolSpec& t) {
+    if (p.stone() && p.smallClass() >= kBoulderClass) return 6; // (#1995 phase 3) a boulder takes a few blows to break (GUESS)
     if (!p.tree()) return 1;
     return std::max(1, (int)lroundf((4.0f + 9.0f * p.trunkVolume()) * ChopFactor(t))); // the trunk's volume (#274, user 2026-11-15): a giant oak ~190 stone-axe hits (~1 min), a medium tree 10-25, a sapling ~5; better axes proportionally faster
 }
@@ -929,30 +935,45 @@ void TerrainTool_ScalePlantDrops(PlantDrops& d, const Plant& p, const std::funct
 PlantDrops TerrainTool_PlantDrops(const Planetoid& body, const Plant& p) {
     PlantDrops d;
     auto add = [&](const char* item, int n) { d.items.push_back({ item, n }); };
-    // The biome it grew in (Plan 5 B resources): desert scrub is cactus, jungle trees give rubber.
+    // The biome it grew in (Plan 5 B resources): desert scrub is cactus, jungle trees give rubber; (#2012) so does a
+    // share of the trees in variants with a `rubber` percent (biomes.txt: old growth, mangrove, acacia).
     Biome biome = Biome::Forest;
+    int rubberPercent = 0;
     if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) {
         const float r = Vector3Length(p.base);
-        if (r > 1.0f) biome = pf->biomeAt(Vector3Scale(p.base, 1.0f / r), r - pf->radius);
+        if (r > 1.0f) {
+            const Vector3 dir = Vector3Scale(p.base, 1.0f / r);
+            biome = pf->biomeAt(dir, r - pf->radius);
+            if (p.tree()) {
+                const int v = pf->variantAt(dir, r - pf->radius);
+                const auto& defs = BiomeVariants().defs;
+                if (v >= 0 && v < (int)defs.size()) rubberPercent = defs[v].rubber;
+            }
+        }
     }
     if (!p.tree() && !p.stone() && (biome == Biome::Desert || biome == Biome::Badlands) && itemDB.find("cactus")) {
         add("cactus", 2); d.toast = "+2 cactus";
         return d;
     }
     if (p.tree()) {
-        const bool rubber = biome == Biome::Jungle && itemDB.find("rubber");
+        const bool rubber = (biome == Biome::Jungle || BiomeVariants_RubberRoll(rubberPercent, p.id)) && itemDB.find("rubber");
         if (rubber) add("rubber", 1);
         // Logs of its species (saw them into planks: recipes take any planks).
         const WoodSpeciesDef& sp = WoodSpeciesInfo(SpeciesOfVariant(p.variant));
         const int logs = std::clamp((int)lroundf(3.0f * p.chopSize()), 1, 48); // the trunk (#274): 3-5 from a medium tree, ~26 from a giant
         d.items.push_back({ sp.log, logs });
-        d.toast = TextFormat("+%d %s log%s%s", logs, sp.name, logs > 1 ? "s" : "", rubber ? "  +1 rubber" : "");
+        const ItemDef* logDef = itemDB.find(sp.log); // (#1995 phase 2) the new species drop existing logs: name the item
+        d.toast = TextFormat("+%d %s%s%s", logs, logDef ? logDef->name.c_str() : sp.log.c_str(), logs > 1 && logDef ? "s" : "", rubber ? "  +1 rubber" : "");
         d.sound = 1;
     } else if (p.stone()) {
-        const int n = 1 + (int)((p.id >> 3) & 1); // a stone or two, picked up off the ground
+        // A stone or two picked up off the ground; by size class (#1995 phase 3, GUESS): pebbles 1, a rock 3, a boulder 6.
+        static const int kStones[4] = { 1, 1, 3, 6 };
+        const int n = kStones[std::clamp(p.smallClass(), 0, 3)] + (int)((p.id >> 3) & 1);
         add("stone", n); d.toast = TextFormat("+%d stone", n); d.sound = 2;
     } else {
-        add("fibre", 2);
+        static const int kFibre[4] = { 1, 2, 3, 5 }; // by size class (#1995 phase 3, GUESS): a thicket gives the most
+        const int fibre = kFibre[std::clamp(p.smallClass(), 0, 3)];
+        add("fibre", fibre);
         const bool berries = (p.id & 1) == 0;
         if (berries) add("berries", 1);
         // Seeds for farming: one of grain, roots or flax from half the bushes.
@@ -964,7 +985,7 @@ PlantDrops TerrainTool_PlantDrops(const Planetoid& body, const Plant& p) {
         const bool wet = biome == Biome::Swamp || biome == Biome::Jungle;
         const bool root = ((p.id >> 5) & (wet ? 1u : 3u)) == 0 && itemDB.find("bitterroot");
         if (root) add("bitterroot", 1);
-        d.toast = TextFormat("+2 fibre%s%s%s", berries ? "  +1 berries" : "", seed ? "  +1 seeds" : "", root ? "  +1 bitterroot" : "");
+        d.toast = TextFormat("+%d fibre%s%s%s", fibre, berries ? "  +1 berries" : "", seed ? "  +1 seeds" : "", root ? "  +1 bitterroot" : "");
     }
     return d;
 }
@@ -1004,14 +1025,13 @@ bool TerrainTool_DigAt(Planetoid& p, Vector3 local) {
     const VoxelMaterial m = p.field->material(local, base);
     const char* item = ItemAt(p, local, m);
     if (!terrainTool.terraform && !DigRuleFor(HeldTool(), m, item).can) return false;
-    inventory.add(item, 1);
+    if (const float y = m == VoxelMaterial::Ore ? Ores_YieldOfItem(item) : 1.0f; y < 1.0f) inventory.addFractional(item, y); // (#1474) gems
+    else inventory.add(item, 1);
     if (strcmp(item, "dirt") == 0) inventory.addFractional("gravel", 0.2f); // stones in the soil
     const bool stratum = m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble; // #587: the item is its rock already
-    if (strcmp(item, "stone") == 0 || stratum) if (const auto* pfk = dynamic_cast<const PlanetField*>(p.field.get())) { // its kind of stone, and now and then a gem
-        const char* k = stratum ? item : pfk->stoneKind(local);
-        if (!stratum && strcmp(k, "stone") != 0) inventory.addFractional(k, 0.4f);
-        const char* gem = GameRng_Int(0, 29999) < 10 * terrainTool.gemBoost ? GemForStone(k) : GameRng_Int(0, 29999) < 16 * terrainTool.gemBoost ? "quartz" : nullptr; // rare: 1 in 3000 strokes a gem, 1 in 1900 quartz (veins later)
-        if (gem && itemDB.find(gem)) inventory.add(gem, 1);
+    if (strcmp(item, "stone") == 0 && !stratum) if (const auto* pfk = dynamic_cast<const PlanetField*>(p.field.get())) { // its kind of stone
+        const char* k = pfk->stoneKind(local);
+        if (strcmp(k, "stone") != 0) inventory.addFractional(k, 0.4f);
     }
     ApplyTerrainEdit(p, TerrainEdit{ local, 1.2f, -0.6f });
     return true;

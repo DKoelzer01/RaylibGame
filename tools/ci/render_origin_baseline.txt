@@ -20,6 +20,7 @@
 2 src/space/animals.cpp
 2 src/space/avatar.cpp
 1 src/space/beltmodels.cpp
+1 src/space/belttool.cpp
 4 src/space/blueprint.cpp
 2 src/space/blueprint.h
 1 src/space/bugreport.cpp
@@ -31,16 +32,18 @@
 4 src/space/events.cpp
 1 src/space/farming.cpp
 1 src/space/fishing.cpp
+1 src/space/flares.cpp
 1 src/space/footsteps.cpp
 3 src/space/gameui.cpp
 1 src/space/hostserver.cpp
+1 src/space/lightlevel.cpp
 1 src/space/machinemodels.cpp
 2 src/space/magic.cpp
 1 src/space/magicdiscovery.cpp
 1 src/space/magicmachines.cpp
 1 src/space/magicsight.cpp
-159 src/space/main.cpp
 1 src/space/multiblockmodels.cpp
+160 src/space/main.cpp
 1 src/space/navigation.cpp
 1 src/space/progression_test.cpp
 2 src/space/ring_test.cpp

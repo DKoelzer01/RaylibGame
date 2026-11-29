@@ -1,6 +1,10 @@
 // world/ladder (#1105, the user: "ladders for traversing vertically"): a 10 m stone-brick wall with a column of ladders on
-// its face, in the sandbox. The player, facing it: climbs 1.5 m and pushes off (Space); climbs with W (~2 m/s) and holds
-// with no input; climbs down with S to the ground, unhurt; climbs to the top and steps off onto the wall's top.
+// its face, in the sandbox. The player, facing it: climbs 1.5 m and pushes off (Space with S, #1731); climbs with W (~2 m/s)
+// and holds with no input; climbs down with S to the ground, unhurt; climbs to the top and steps off onto the wall's top.
+// world/ladder-free (#1731, playtest: "Holding space while touching a ladder should also climb the ladder; Ladders without
+// blocks placed behind them can be walked through while climbing"): a 3 m column of ladders with nothing behind it. The
+// player climbs it holding Space alone, then holding W (which also walks into the ladder); their body never reaches the
+// ladder's back.
 #include "scenario.h"
 #include "player.h"
 #include "plots.h"
@@ -80,10 +84,10 @@ SCENARIO("world/ladder") {
         return true;
     });
     s.step("settle on the ground", 5.0, [](ScenarioCtx& c) { FollowCam(c); return c.t > 1.0 && player.grounded; });
-    s.step("climb 1.5 m and push off (Space)", 8.0, [](ScenarioCtx& c) {
+    s.step("climb 1.5 m and push off (Space with S, #1731)", 8.0, [](ScenarioCtx& c) {
         FollowCam(c); Trace(c); FaceWall(c);
-        if (Height(c) < 1.5) { Hold(kW); return false; }
-        if (pushFrom == 0.0) { pushFrom = Off(c); Hold(kJump); t0 = c.t; return false; }
+        if (pushFrom == 0.0 && Height(c) < 1.5) { Hold(kW); return false; } // (not again after the push: it falls below 1.5 m)
+        if (pushFrom == 0.0) { pushFrom = Off(c); Hold(kJump | kS); t0 = c.t; return false; }
         Hold(0);
         if (c.t - t0 < 0.6) return false;
         c.check("pushed off: no longer on the ladder", !player.onLadder);
@@ -112,6 +116,9 @@ SCENARIO("world/ladder") {
     s.step("no input holds on the ladder", 3.0, [](ScenarioCtx& c) {
         FollowCam(c); Trace(c); FaceWall(c);
         Hold(0);
+        // (#2086) This step's own start: c.t restarts each step, so the previous step's t0 is on another clock.
+        static bool started = false;
+        if (!started) { started = true; t0 = c.t; h0 = Height(c); }
         if (c.t - t0 < 1.0) return false;
         c.lt("height change while holding (m)", fabs(Height(c) - h0), 0.1);
         c.check("still on the ladder", player.onLadder);
@@ -139,6 +146,67 @@ SCENARIO("world/ladder") {
         c.eq("health after the whole climb", survival.health, startHealth, 0.01);
         gScenarioInput = false; gScenarioCamera = false;
         c.keepCapture("the ladder and the climb (a new part the user sees)");
+        return true;
+    });
+}
+
+namespace {
+constexpr int kFreeCells = 6;                  // 3 m of ladder, nothing behind it
+double backX = 0.0, nearest = 1e9;             // the ladders' back face (plot x, m); the player's closest approach to it
+double Front(ScenarioCtx& c) { // the player's centre in front of the ladders' back face (m, plot x)
+    const double d = plot->toPlot(c.body->toLocalD(player.position).toFloat()).x - backX;
+    nearest = std::min(nearest, d);
+    return d;
+}
+}
+
+SCENARIO("world/ladder-free") {
+    s.tags = { "world", "build" };
+    s.world = ScenarioWorld::Sandbox;
+    s.lod = 1.5; // (no terrain shape checked)
+    s.timeout = 90.0;
+    s.args = { "--day" };
+    s.step("a free-standing column of ladders, the player facing it", 20.0, [](ScenarioCtx& c) {
+        player.flyMode = false;
+        if (c.T < 1.0 || !player.grounded) return false;
+        const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        plot = c.body->plots->plotFor(feet, 0.0f, true);
+        const Int3 me = plot->cellAt(plot->toPlot(feet));
+        int ladders = 0;
+        for (int y = 0; y < kFreeCells; ++y) ladders += plot->place(Part{ PartType::Ladder, { me.x - 1, me.y + y, me.z }, 0, 0 }) >= 0;
+        c.eq("ladders placed", ladders, kFreeCells);
+        upL = Vector3Normalize(Vector3Subtract(plot->toBody({ 0, 1, 0 }), plot->toBody({ 0, 0, 0 })));
+        faceL = Vector3Normalize(Vector3Subtract(plot->toBody({ 0, 0, 0 }), plot->toBody({ 1, 0, 0 })));
+        wallAt = plot->toBody({ (me.x - 1) * kCellSize, me.y * kCellSize, (me.z + 0.5f) * kCellSize }); // (FaceWall: the ladders)
+        backX = (me.x - 1) * kCellSize; // the frame stands on the cell's low-x face: its back, with open air beyond
+        player.forward = c.body->dirToWorld(faceL);
+        startH = Vector3DotProduct(feet, upL);
+        gScenarioInput = true;
+        gScenarioCamera = true;
+        return true;
+    });
+    s.step("settle on the ground", 5.0, [](ScenarioCtx& c) { FollowCam(c); Front(c); return c.t > 1.0 && player.grounded; });
+    s.step("walk in, then climb to 1.5 m holding Space alone", 8.0, [](ScenarioCtx& c) {
+        FollowCam(c); Trace(c); FaceWall(c); Front(c);
+        static bool started = false;
+        if (!started) { started = true; t0 = c.t; }
+        Hold(player.onLadder ? kJump : kW); // (W walks up to it; on it, only Space)
+        if (Height(c) < 1.5) return false;
+        Hold(0);
+        c.check("on the ladder after climbing with Space", player.onLadder);
+        return true;
+    });
+    s.step("climb to 2.5 m holding W (it walks into the ladder too)", 6.0, [](ScenarioCtx& c) {
+        FollowCam(c); Trace(c); FaceWall(c); Front(c);
+        Hold(kW);
+        if (Height(c) < 2.5) return false;
+        Hold(0);
+        c.check("still on the ladder", player.onLadder);
+        // The capsule (0.35 m) against the frame's face (7.5 cm in front of the back) stops ~0.42 m out; before #1731 W
+        // carried the player through the ladder and out of its back.
+        c.gt("closest the player's centre came to the ladder's back (m, in front)", nearest, 0.3);
+        gScenarioInput = false; gScenarioCamera = false;
         return true;
     });
 }

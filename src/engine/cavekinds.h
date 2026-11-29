@@ -11,7 +11,7 @@
 
 #include <string>
 
-enum class CaveKind : int { Passage = 0, Mouth = 1, Solid = 2, Chamber = 3, Cavern = 4, Sheet = 5 };
+enum class CaveKind : int { Passage = 0, Mouth = 1, Solid = 2, Chamber = 3, Cavern = 4, Sheet = 5, Geode = 6 };
 
 struct CaveKindDef {
     const char* name;
@@ -42,6 +42,10 @@ constexpr CaveKindDef kCaveKinds[] = {
     // floor at the noise level (no tilt: along the bedding), swell, outline, pockets and wander at a passage's size, outcrops
     // capped at 3 m (they stay in the low roof)
     { "sheet",     0,    0.2f,   0,  0.0f,  -1.0f, 0.0f,  0,   1,    0.55f,  3.0f, 1 },
+    // (#1474) a geode: a small hollow (r 1-3 m) in a gem formation (gem_formations.txt, shape geode), lined with crystals
+    // (the ore layer's material). Round: no outline term, the "floor" a full radius down (none), no tilt; swell, pockets and
+    // wander at a passage's size; wall outcrops capped at 0.5 m (crystal knobs, not boulders). Never connected to a passage.
+    { "geode",     0,    0.0f,   0,  0.0f,  -1.0f, 1.0f,  0,   1,    0.55f,  0.5f, 1 },
 };
 constexpr int kCaveKindCount = (int)(sizeof(kCaveKinds) / sizeof(kCaveKinds[0]));
 

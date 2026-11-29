@@ -25,6 +25,9 @@ if [ -n "$run" ] && [ -d "$run" ]; then
     # One line per scenario: name, verdict, reason, times (the full results.json files stay in the job's artifact).
     : > "$dest/scenarios.tsv"
     while IFS= read -r f; do
+        # (#2127) A list run's combined results.json (in the out folder, beside the per-scenario ones) holds every run; its
+        # first "scenario" key duplicated the part's first scenario (audio/directions, determinism/state-hash).
+        grep -q '^  "runs": \[' "$f" && continue
         # results.json is written by the game with one key per line: pull the few fields without jq
         name=$(grep -m1 '"scenario"' "$f" | sed 's/.*: *"\(.*\)",*/\1/')
         verdict=$(grep -m1 '"verdict"' "$f" | sed 's/.*: *"\(.*\)",*/\1/')
@@ -33,10 +36,14 @@ if [ -n "$run" ] && [ -d "$run" ]; then
         started=$(grep -m1 '"started"' "$f" | sed 's/.*: *"\(.*\)",*/\1/')
         printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$verdict" "$wall" "$started" "$reason" >> "$dest/scenarios.tsv"
     done < <(find "$run/scenarios" -name results.json "${fresh[@]}" 2> /dev/null)
-    # Every FAIL line this job printed (scenario logs, the GPU check, the join tests, the regression). The slot's run
+    # Every FAIL line this job printed (scenario logs, the GPU check, the join and server tests' output in join.log (#2293), the regression). The slot's run
     # folder outlives jobs, so only files written during this job count ("${fresh[@]}", above).
-    find "$run" -maxdepth 3 \( -name 'scenarios-*.log' -o -name 'terrain-gpu.log' -o -name 'regression-*.log' -o -path '*/join-logs/*.log' \) \
+    find "$run" -maxdepth 3 \( -name 'scenarios-*.log' -o -name 'terrain-gpu.log' -o -name 'join.log' -o -name 'regression-*.log' -o -path '*/join-logs/*.log' \) \
         "${fresh[@]}" -print0 2> /dev/null | xargs -0 -r cat | grep -E -- '-> FAIL|^=== ' | cut -c1-400 | sort -u > "$dest/fail_lines.txt"
+    # (#2293) A scenario still running when its step timed out or was cancelled has no FAIL line: its results.json says
+    # RUNNING. One FAIL line each, so ci_summary lists (and tags) it.
+    awk -F'\t' '$2 == "RUNNING" { print "scenario: " $1 " -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)" }' \
+        "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
     find "$run" -maxdepth 1 -name 'regression-summary-*.md' "${fresh[@]}" -exec cp {} "$dest/" \; 2> /dev/null
 fi
 # Retention: 30 days

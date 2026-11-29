@@ -43,7 +43,7 @@ test; add a line when something goes wrong).
   holds it as `playtest`).
 - Prefer the self-hosted runner for headless checks (below); this PC is for what needs a real display or the user's machine.
 - **Build sandbox on deweyserver** (no slot needed, nothing runs on this PC): `tools/sandbox.sh '<command>'` pushes your
-  branch, builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
+  last commit to a scratch ref (not your branch: push that yourself; #2127), builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
   `'$TESTS --gtest_brief=1'`, `'$GAME --seed 42 --bench 1 --test-terrain-gpu'`, `'$GAME --seed 42 --bench 1 --cave-stats 400'`
   (cave tools need `--bench 1` to create the world). Use it while the user playtests and for compile/unit/headless loops.
 
@@ -71,6 +71,10 @@ test; add a line when something goes wrong).
   (errors, FAIL lines, a PASS count and the log path; full log in `build/logs/`; it keeps the exit code). Before asking
   for review or labelling a PR `ready`, run `tools/ci/prereview.sh` (scope, size, line endings, debug leftovers,
   protocol/save touches, static checks).
+- **Summaries before raw output (#2213, user 2026-11-28):** don't read raw CI logs, runner logs or long build/test
+  output into your context. CI: `gh_ci_summary`, `ci_summary`, `runner_digest`. Logs on deweyserver: the MCP's
+  `summarize_log(path=...)`. Logs on this PC: `tools/summarize_log.sh <file> [focus]`. They return <=15 lines with
+  the exact errors and file:line; open the log only for the detail you still need.
 - **Look code up, don't dump it:** the deweyserver MCP `code_find` (definitions), `code_refs` (uses), `code_outline` (a
   file's symbols with lines) and `code_grep` answer for staging/ladder/develop in a few lines (#1875); then Read only
   the lines you need (offset/limit). Your own branch's changes: grep your work tree.
@@ -84,6 +88,8 @@ test; add a line when something goes wrong).
   one - PATCH its base, then `PUT pulls/N/update-branch` (a retarget alone runs no CI).
 - **Quote a PR or issue number only after `gh` printed it** (the `gh pr create` / `file_issue.sh` output), never from
   memory: wrong numbers cost a correction round each. Messages to the coordinator: the number + one line.
+- **Every issue or PR number you write for the user carries a short title in parentheses** (user, 2026-11-28):
+  "#2300 (stale shared erosion bake cache)", never a bare "#2300". Lists, reports and board lines included.
 - Feature sessions never merge, delete branches, push to main/develop or force-push (not even a fresh branch). Update a
   branch by merging its base in.
 - **Merge bot (#1744, deweyserver `mergebot`):** when your PR into staging/ladder is done (tests, evidence, not a draft), label
@@ -102,7 +108,7 @@ test; add a line when something goes wrong).
 ## Sessions and coordination (user, 2026-11-19 on)
 
 - Sessions: **Lighting and Graphics** (rendering, streaming, combat #1215-#1222, creatures, item data #1446, composed
-  tools #1449), **Water** (fluids, Plan 11 body frames #667 P0), **UI/UX and Adventure** (UI, multiplayer, accessibility,
+  tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
   scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
   #1030). **Magic** (#1001) is split by feature (user, 2026-11-23): crafting, machines and essence logistics go to
   Progression; spells, rituals and the adventure side to UI/UX and Adventure. **Space** (Plan 13), and the **coordinator** (merges, the board, routing the user's decisions). Unclear ownership: ask
@@ -112,6 +118,16 @@ test; add a line when something goes wrong).
   then `restart <id|name>`. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
   `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
+- **Models (user, 2026-11-28, #2327):** routine sessions and work run on Sonnet (Tools and CI, Progression, and the
+  coordinator once #2297 and #2328 are merged). Design and architecture decisions (plan docs, cross-area architecture,
+  audits, a second opinion before a big merge) go to an on-demand Fable or Opus subagent or short session that reads the
+  evidence, writes its plan or report and stops. There is no standing design session.
+- **code_worker (#2214, user 2026-11-28):** hand well-defined chunks to the deweyserver MCP `code_worker`, batched
+  (`batch="<name>"`, several independent chunks at once): unit tests, data changes, a single function, a scenario file.
+  Design, multi-file changes, protocol/save changes and visual work stay with you. Pin every value, name, input and the
+  test in the spec; for files over ~1,000 lines give the function, its line range and the insertion point. Review every
+  diff (passing tests don't prove it right); nits only: apply as-is. `code_worker_batch(name)` gives one `apply`
+  command. Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
@@ -145,7 +161,7 @@ test; add a line when something goes wrong).
 
 ## Current plans (all links: docs/notes/plans.md)
 
-- Plan 11 body frames (#667, P0, Water): https://claude.ai/artifact/2nJjsd4cSHYP6rj4UAnxSK - behind `RAYLIBGAME_FRAMES=1`.
+- Plan 11 body frames (#667, P1, Water): https://claude.ai/artifact/2nJjsd4cSHYP6rj4UAnxSK - behind `RAYLIBGAME_FRAMES=1`.
 - Factory and Progression (ladder #1271, research #1030, factory #997): https://claude.ai/artifact/F68hF9Yd8aXM4J9KLeGPCn.
 - Combat (#1215-#1222): https://claude.ai/artifact/EH4w7X5sJ6YS6Hm9vMJ3XJ; creatures, Plan 12: https://claude.ai/artifact/BAuGD4A613nu9LZyuDvjPG.
 - Space, Plan 13 (#1262): https://claude.ai/artifact/NaNNSfcfJs6r1an5SFU7m7. Magic (#1001): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf.

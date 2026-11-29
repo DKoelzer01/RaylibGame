@@ -19,6 +19,7 @@
 // twentieth of the cost, never more output than the full simulation.
 
 #include "voxel.h" // Int3
+#include "beltsync.h" // (#1735 PR 4) BeltSyncSnapshot, BeltSyncStep
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -33,7 +34,8 @@ enum class PartType : uint8_t;
 
 constexpr int kTicksPerSecond = 20;
 
-enum class MachineStatus : uint8_t { Idle, Working, NoPower, Overvoltage, OutputFull, NoFuel, NoLoad, NoWater };
+enum class MachineStatus : uint8_t { Idle, Working, NoPower, Overvoltage, OutputFull, NoFuel, NoLoad, NoWater,
+                                     NoDeposit, Depleted, TooClose }; // (#2071) a drill's
 const char* MachineStatusName(MachineStatus s);
 
 // A campfire's fire (#1103): by itself it lights when it has fuel and something to cook; a player can light it with nothing
@@ -63,6 +65,7 @@ struct MachineView {             // published per machine each tick
     float rpm = 0.0f;
     int speedPercent = 100, stressPercent = 0;
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
+    long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
     bool valid = false;
 };
 
@@ -153,6 +156,13 @@ namespace Factory {
     std::vector<std::pair<std::string, int>> DrainOutputs(uint64_t bodyId, uint32_t plotId, int part, const std::string& prefix);
     // (#1103) Light a campfire (lit = true) or put it out; other machines ignore it.
     void SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit);
+    // (#2072) A sealed ruin cache with a power opener (cache_openers.txt) is a consumer on its plot: a cable or a battery bank
+    // against it charges its lock, at most its cap a tick and only from a network at its voltage or more. CacheCharged: how
+    // full (0..1; 0 until the sim has it), from the last tick, without waiting for the sim. CacheSpend empties it (opened).
+    // Factory::Start hands both to CacheOpeners_SetPower; InstallCachePower does it again (after a test's own hooks).
+    float CacheCharged(uint64_t bodyId, uint32_t plotId, int part);
+    void CacheSpend(uint64_t bodyId, uint32_t plotId, int part);
+    void InstallCachePower();
     // (#1269) A player turns a hand crank: it turns for 0.3 s after the last call (call it each frame RMB is held).
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
     // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
@@ -189,7 +199,7 @@ namespace Factory {
     bool TakesWater(PartType type);
     // Every machine recipe (machine_recipes.txt) by item id, for the in-game database (#354). ticks/eu: 20 ticks a
     // second; generators list their fuels as one-input recipes with eu = EU per tick produced.
-    struct RecipeInfo { PartType machine; std::vector<std::pair<std::string, int>> in, out, chance; int ticks = 0, eu = 0, tier = -1; }; // tier (#1427): its voltage tier (machine_tiers.txt); chance (#1734): outputs by chance, in percent a craft
+    struct RecipeInfo { PartType machine; std::vector<std::pair<std::string, int>> in, out; std::vector<std::pair<std::string, float>> chance; int ticks = 0, eu = 0, tier = -1; }; // tier (#1427): its voltage tier (machine_tiers.txt); chance (#1734): outputs by chance, in percent a craft (#2211: fractions too)
     std::vector<RecipeInfo> RecipeList();
     std::vector<std::string> FuelsOf(PartType type); // item ids a machine burns (machines.txt)
     void Extract(uint64_t bodyId, uint32_t plotId, int part, uint32_t to = 0); // to (#332): the outputs to that player (0: this game)
@@ -252,6 +262,14 @@ namespace Factory {
     bool Remote();
     void SetRemoteView(const MachineKey& key, const MachineView& view);
     void SetRemoteWorking(uint64_t bodyId, uint32_t plotId, const std::vector<int>& parts); // that plot's working machines
+    // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
+    // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
+    // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)
+    // and the checksum after the last; false when the client needs a snapshot (a new layout, or it fell out of the ring).
+    void WatchBelts(const std::vector<std::pair<uint64_t, uint32_t>>& plots);
+    bool BeltSnapshot(uint64_t bodyId, uint32_t plotId, BeltSyncSnapshot& out);
+    bool BeltSteps(uint64_t bodyId, uint32_t plotId, uint32_t epoch, int64_t after, size_t max, std::vector<BeltSyncStep>& out, int64_t& first, uint32_t& sum);
+    std::string ItemName(int id); // the factory's item ids (belt items) by name
 
     // ---- (#1254) Fluid in machine slots: alchemy's essences ----
     // Items whose names start with a registered prefix ("essence_") are fluid held in a machine's slots, not things: no

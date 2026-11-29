@@ -27,6 +27,7 @@ class Planetoid;
 
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled);
 void Animals_Draw3D(Scene& world);
+int Animals_DrawnCount(); // tests (#2140): creatures past the distance and view culls in the last Animals_Draw3D
 void Animals_DrawHUD();
 struct PlayerInput;
 void Animals_Aim(Scene& world, const PlayerInput& in); // this frame's aim and actions (after the camera is placed, before the terrain tool)
@@ -75,6 +76,8 @@ int Animals_CaveSites();
 // (#1740, #1739) A cave spawn site is dark: no fire, lamp or carried light within 12 m, and the light grid 1 m over its floor
 // at most SpawnTune::kDarkLevel (torches and lamps round corners and down tunnels). floor, up: body-local.
 bool Animals_CaveSiteDark(const Planetoid& body, Vector3 floor, Vector3 up);
+// (#1740) The light (0..1) a cave spawn site gets (SpawnSite::light): SpawnSite_Light with the grid's level 1 m over its floor.
+float Animals_CaveSiteLight(const Planetoid& body, Vector3 floor, Vector3 up, bool nearMouth, float depth, bool openSky);
 void Animals_CaveSpawnNow();
 void Animals_ResetCaveSpawns();
 void Animals_Reset();

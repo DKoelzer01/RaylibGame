@@ -38,11 +38,15 @@ void TerrainGpu_ClearQueued();                      // drop the queued blocks (a
 // a few blocks a frame, after everything else, so background builds never crowd the frame.
 void TerrainGpu_SetBackground(float backgroundFrom, bool throttle);
 void TerrainGpu_SetLaunchLimit(int batches); // (#1122) new GPU density batches this frame at most
+// (#1924) GPU milliseconds of new density batches a frame (<= 0: no limit). Each streaming batch is timed on the GPU
+// (timestamp queries) and a frame's batches take only the blocks that fit the budget at the measured cost per block, so
+// a slow GPU spreads streaming over more frames instead of one frame computing a full batch.
+void TerrainGpu_SetFrameBudget(float ms);
 // Synchronous (tests): dispatch, wait, read back. False if unavailable.
 bool TerrainGpu_SampleBlock(const PlanetField& pf, Vector3 origin, float stride, int S, float footprint,
                             const PlanetField::BlockGrid& grid, const std::vector<float>& islands, float* out,
                             const std::vector<float>* caveSegs = nullptr); // (#615) the block's cave segments (blockCaveSegs)
-struct TerrainGpuStats { long long blocks = 0, batches = 0; double avgLatencyMs = 0.0; };
+struct TerrainGpuStats { long long blocks = 0, batches = 0; double avgLatencyMs = 0.0; double gpuMsPerBlock = 0.0; float budgetMs = 0.0f; }; // gpuMsPerBlock: over the timed batches (0: none timed)
 TerrainGpuStats TerrainGpu_Stats();
 void TerrainGpu_Unload();
 

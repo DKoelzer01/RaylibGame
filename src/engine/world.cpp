@@ -168,10 +168,14 @@ uint64_t WorldFingerprint(const Scene& world) {
         // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
         const float sea = p->field->seaLevelRadius(), top = p->field->maxRadius();
         const float heights[3] = { sea > 0.0f ? sea - 40.0f : top * 0.5f, sea > 0.0f ? sea + 15.0f : top * 0.75f, sea > 0.0f ? sea + 150.0f : top * 0.95f };
-        for (int i = 0; i < 64; ++i) {
-            // A Fibonacci sphere of directions, three heights each.
-            const float y = 1.0f - 2.0f * (i + 0.5f) / 64.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
-            const Vector3 dir = { rr * cosf(a), y, rr * sinf(a) };
+        // (#1905) Directions from integer lattice points (every primitive one in [-2, 2]^3: 98), normalised with sqrtf, which
+        // IEEE rounds exactly: the same bits on every platform. The old Fibonacci sphere took them from cosf/sinf, whose
+        // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
+        // different points before the terrain was even asked.
+        auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
+        for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
+            if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
+            const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
             for (float hgt : heights) {
                 const float r = p->flat ? 0.0f : hgt;
                 const float d = p->field->baseDensity(Vector3Scale(dir, r));
@@ -644,7 +648,7 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     const ChunkPlacer placer(*this, ctx.renderOrigin);
     ChunkBatch batch(*ctx.waterMaterial);
     const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
-    const float occluder[4] = { c.x, c.y, c.z, std::max(0.0f, radius - 60.0f) * scale }; // night side, as for terrain
+    const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
     batch.setUniform(ctx.waterOccluderLoc, occluder, SHADER_UNIFORM_VEC4);
     if (ctx.bindSunLighting) ctx.bindSunLighting(ctx.waterMaterial->shader); // cliffs and builds shade the water (slots 6-7)
     Fluid::BindKindUniforms(ctx.waterMaterial->shader); // per-vertex fluid kinds (oil, ...): their colours
@@ -667,7 +671,7 @@ void Planetoid::drawFoliage(const RenderContext& ctx) {
     if (!isActive || drawList.empty() || !ctx.grassShader) return;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
     const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
-    const float occluder[4] = { c.x, c.y, c.z, std::max(0.0f, radius - 60.0f) * scale }; // night side, as for terrain
+    const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
     rlSetUniform(ctx.grassOccluderLoc, occluder, RL_SHADER_UNIFORM_VEC4, 1);
     for (Chunk* ch : drawList) if (ch->key.stride() <= 1.0f && !ch->fadeOut) ch->drawGrass(ctx, placer.model(ch->key)); // the levels that carry grass (foliage.cpp); not a node fading out (#243)
 }
@@ -1666,6 +1670,11 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
                    wallMs, gFrameBusyMs, gTargetFrameMs, heldByCap ? 1 : 0, slack ? 1 : 0, limit, TerrainGpu_Pending());
         }
         TerrainGpu_SetLaunchLimit(limit);
+        // (#1924) And by their GPU time: the batches a frame launches take only the blocks that fit kDensityMs of GPU at the
+        // measured cost per block. A laptop GPU (RTX 2060 Mobile) had the "pre-draw" span at 24.8 ms p95 while streaming: a
+        // full batch landed on one frame. Same exceptions as the launch limit. RAYLIBGAME_GPU_DENSITY_MS=N sets it (0: off).
+        static const float kDensityMs = getenv("RAYLIBGAME_GPU_DENSITY_MS") ? (float)atof(getenv("RAYLIBGAME_GPU_DENSITY_MS")) : 2.0f; // GUESS
+        TerrainGpu_SetFrameBudget(budgetOn && !gPreloadUrgent && !gZoomUrgent && generationStart < 0.0 && !slack ? kDensityMs : 0.0f);
     }
     TerrainGpu_Pump(); // GPU density blocks (Plan 6 step 4): finished batches back to the workers, the next batch out
     GpuTimer_CpuMark("w-gpu-pump");
@@ -1677,6 +1686,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             if (const Planetoid* b = Planetoid::find(c.body)) foci.push_back(b->toWorldD(DVec3(c.local)));
         for (auto& ring : Rings()) ring->update(world, foci);
     }
+    GpuTimer_CpuMark("w-rings");
 
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
@@ -1738,12 +1748,13 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
     // collected), so results can't pile up faster than frames take them.
     TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
+    GpuTimer_CpuMark("w-integrate");
 
     const auto w0 = std::chrono::steady_clock::now();
     UpdateWater(world); // simulated water: chunks redraw their water surface (#360)
     gUploadLoopMs += std::chrono::duration<double, std::milli>(w0 - t0).count();
     gWaterUpdMs = std::max(gWaterUpdMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
-    GpuTimer_CpuMark("w-uploads");
+    GpuTimer_CpuMark("w-water");
     // LOD after uploads, so this frame's draw list already includes nodes that just finished.
     // Terrain detail (#297): the player's setting, at most fastFactor while the camera moves fast against the nearest
     // body (hysteresis between slowSpeed and fastSpeed). A change re-selects every body; a changed setting also
@@ -1823,6 +1834,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         }
 
     GpuTimer_CpuMark("w-trees");
+    PROFILE_SCOPE("world stats"); // (#2265) the tail: a 1 Hz 50-125 ms stall on a laptop landed here; zones name its part
     stats.queuedJobs = (int)Jobs().queued();
     stats.runningJobs = Jobs().running();
     stats.pendingUploads = (int)pendingUploads.size();
@@ -1862,13 +1874,14 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             const char* line = TextFormat("[jobs] %.0f s: frame avg %.1f max %.1f ms; queued %d running %d fg %s | gpu pending %d, uploads pending %d%s (staged +%lld direct +%lld, slowest %.1f ms, loop %.0f ms, water max %.1f ms) | requests +%lld built +%lld, nodes %d |%s\n",
                                           now, 1000.0 * ftSum / std::max(1, ftN), 1000.0 * ftMax, (int)Jobs().queued(), Jobs().running(), Jobs().foregroundIdle() ? "idle" : "busy", TerrainGpu_Pending(),
                                           (int)pendingUploads.size(), pendingUploads.size() > kUploadBacklogCap ? " (hold)" : "", as.staged - staged0, as.direct - direct0, gUploadMaxMs, gUploadLoopMs, gWaterUpdMs, (long long)gRequests - req0, (long long)gBuilt - built0, stats.nodes, mix.c_str());
-            printf("%s", line);
+            Log_Echo(line); // (#2265) stdout from the log's writer thread: never a slow console's wait here
             LOG_INFO("Perf", "%s", line);
             req0 = gRequests; built0 = gBuilt; staged0 = as.staged; direct0 = as.direct; gUploadMaxMs = gUploadLoopMs = gWaterUpdMs = 0.0; ftSum = ftMax = 0.0; ftN = 0;
             t0 = now;
         }
     }
 
+    PROFILE_SCOPE("world idle checks");
     if (gZoomUrgent && !AnyLodPending(world)) gZoomUrgent = false; // (#1424) the zoomed (or unzoomed) view is in: budget again
     if (generationStart >= 0.0 && PipelineIdle() && !AnyLodPending(world)) {
         stats.lastGenerationSeconds = (float)(GetTime() - generationStart);
@@ -2644,8 +2657,9 @@ bool SaveWorld(Scene& world) {
     fprintf(f, "RAYLIBGAME_SAVE %d\n", kSaveVersion); // 13 (#346): the player's state in their record (<save>.players/), teams; 12 (#360): ponds' water bricks saved even drained
     fprintf(f, "seed %u\nbodies %zu\n", worldGen.lastSeed, worldGen.system.bodies.size());
     for (const BodyDef& b : worldGen.system.bodies) fprintf(f, "%s\n", FormatBodyDef(b).c_str());
-    fprintf(f, "time %.6f\n", worldTime); // v5: the world clock (orbits)
+    fprintf(f, "time %.17g\n", worldTime); // v5: the world clock (orbits); (#2082) all of the double: 1 us was ~1 mm of Luna's orbit
     fprintf(f, "camera %.6f %.6f %.6f %.6f %.6f %.6f\n", camWorld.x, camWorld.y, camWorld.z, tgtWorld.x, tgtWorld.y, tgtWorld.z);
+    fprintf(f, "%s\n", PartPalette_Line().c_str()); // v14 (#1881): part numbers below are indices into these names
     // Game-specific state (player, inventory, ...) written by whoever registered the hook.
     fprintf(f, "extras\n");
     if (saveExtrasHook) saveExtrasHook(f);
@@ -2661,7 +2675,11 @@ bool SaveWorld(Scene& world) {
         if (!p || p->ringRock >= 0 || p->vehicle) continue; // promoted ring rocks: saved with their ring (below); rockets: by the game
         const int bodyIndex = index++;
         // (#346) the body's NetId too: a load finds the body by it, not by its place in the list
-        fprintf(f, "planetoid %d netid %llu rot %f %f %f strokes %zu\n", bodyIndex, (unsigned long long)p->netId, p->rotation.x, p->rotation.y, p->rotation.z, p->edits->strokes);
+        // (Plan 11 F7b, #2082) The angle in double (the spin's own, while current): a float angle rounded to 1e-6 deg put
+        // everything on the body up to cm off after a load.
+        const bool exact = p->spinAngleSet && (float)p->spinAngle[0] == p->rotation.x && (float)p->spinAngle[1] == p->rotation.y && (float)p->spinAngle[2] == p->rotation.z;
+        const double ang[3] = { exact ? p->spinAngle[0] : p->rotation.x, exact ? p->spinAngle[1] : p->rotation.y, exact ? p->spinAngle[2] : p->rotation.z };
+        fprintf(f, "planetoid %d netid %llu rot %.17g %.17g %.17g strokes %zu\n", bodyIndex, (unsigned long long)p->netId, ang[0], ang[1], ang[2], p->edits->strokes);
         totalStrokes += p->edits->strokes;
         // v6: chopped / harvested plants (id, world time removed); they regrow from that time.
         const PlantRemovals none;
@@ -2810,6 +2828,16 @@ bool LoadWorldSave(Scene& world) {
     double savedTime = 0.0;
     if (ok) ok = fscanf(f, " time %lf", &savedTime) == 1;
     ok = ok && fscanf(f, " camera %lf %lf %lf %lf %lf %lf", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) == 6;
+    // v14 (#1881): the part types' names in the order this file numbers them; every part number below goes through it
+    // (a v13 file got the old order from its migration). Back to identity when the load ends, however it ends.
+    std::vector<PartType> palette;
+    if (ok) {
+        static char pline[16384];
+        ok = fscanf(f, " ") == 0 && fgets(pline, sizeof pline, f) && PartPalette_Parse(pline, palette);
+        if (!ok) LOG_ERROR("World", "%s: no part palette after the camera line\n", SAVE_PATH);
+    }
+    PartPalette_Set(palette);
+    struct PaletteReset { ~PaletteReset() { PartPalette_Set({}); } } paletteReset;
     if (!ok) { fclose(f); LOG_ERROR("World", "%s: could not read the header\n", SAVE_PATH); gLastLoadError = std::string(SAVE_PATH) + ": could not read the header"; return false; }
 
     worldTime = savedTime; // before regenerating: orbiting bodies are placed for this time
@@ -2840,7 +2868,7 @@ bool LoadWorldSave(Scene& world) {
     for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get())) planetoids.push_back(p);
     int index = 0;
     size_t editCount = 0;
-    Vector3 rot{};
+    double rot[3] = {};
     char kind[16] = {};
     const std::string dir = RegionDir();
     while (fscanf(f, " planetoid %d", &index) == 1) {
@@ -2848,7 +2876,7 @@ bool LoadWorldSave(Scene& world) {
         unsigned long long netid = 0;
         const long at = ftell(f);
         if (fscanf(f, " netid %llu", &netid) != 1) { fseek(f, at, SEEK_SET); netid = 0; }
-        if (fscanf(f, " rot %f %f %f %15s %zu", &rot.x, &rot.y, &rot.z, kind, &editCount) != 5) break;
+        if (fscanf(f, " rot %lf %lf %lf %15s %zu", &rot[0], &rot[1], &rot[2], kind, &editCount) != 5) break;
         Planetoid* body = netid ? Planetoid::findNet((NetId)netid) : nullptr;
         if (!body) body = index >= 0 && index < (int)planetoids.size() ? planetoids[index] : nullptr;
         std::shared_ptr<const TerrainDeltas> deltas;
@@ -2881,7 +2909,13 @@ bool LoadWorldSave(Scene& world) {
         fluidMs += lms(ft);
         if (body) {
             body->edits = deltas;
-            body->rotation = rot;
+            // (F7b, #2082) The double angle and its phase at the saved clock, so advanceBodies continues the rotation from
+            // exactly where it was (it re-derives the phase only from an angle set elsewhere).
+            body->rotation = { (float)rot[0], (float)rot[1], (float)rot[2] };
+            const float sp[3] = { body->spin.x, body->spin.y, body->spin.z };
+            for (int k = 0; k < 3; ++k) { body->spinAngle[k] = rot[k]; body->spinPhase[k] = rot[k] - (double)sp[k] * worldTime; }
+            body->spinPhaseFor = body->spin;
+            body->spinAngleSet = true;
             body->dirtyRegions.clear();
             body->allRegionsDirty = false;
             body->regionsSavedTo = dir;
@@ -3002,7 +3036,7 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     const float fl = Vector3Length(flow);
     if (fl < 1e-4f) return { 0, 0, 0 };
     const float speed = sqrtf(std::max(0.0f, 1.0f - h.dist / (h.halfWidth + 3.0f))); // as water.fs shows it (voxel.cpp)
-    return p->dirToWorld(Vector3Scale(flow, speed / fl));
+    return Vector3Scale(p->dirToWorld(Vector3Scale(flow, 1.0f / fl)), speed); // dirToWorld normalizes: scale after (#2205)
 }
 
 bool IsUnderwater(Scene& world, Vector3 renderPoint) {

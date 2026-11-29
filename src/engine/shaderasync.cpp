@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <thread>
 #include <vector>
 
 extern "C" void* glfwGetProcAddress(const char* name); // raylib links GLFW (the headless platform answers it too)
@@ -38,9 +39,12 @@ bool ShaderAsync_Available() {
         }
     if (!khr && !arb) { LOG_INFO("Shaders", "no parallel shader compile: compute compiles block\n"); return false; }
     PfnMaxThreads maxThreads = (PfnMaxThreads)glfwGetProcAddress(khr ? "glMaxShaderCompilerThreadsKHR" : "glMaxShaderCompilerThreadsARB");
-    if (maxThreads) maxThreads(0xFFFFFFFFu); // as many threads as the driver likes
+    // (#2238) A few threads, not "as many as the driver likes" (0xFFFFFFFF): a laptop (i7-9750H, 16 GB, RTX 2060) froze
+    // whole at the title screen while NVIDIA's compiler ran the 8 compute shaders at once. A quarter of the cores, 1-4.
+    const GLuint threads = (GLuint)std::clamp((int)std::thread::hardware_concurrency() / 4, 1, 4);
+    if (maxThreads) maxThreads(threads);
     gState = 1;
-    LOG_INFO("Shaders", "parallel shader compile (%s): compute compiles run in the background\n", khr ? "KHR" : "ARB");
+    LOG_INFO("Shaders", "parallel shader compile (%s): compute compiles run in the background, %u driver threads at most\n", khr ? "KHR" : "ARB", threads);
     return true;
 }
 

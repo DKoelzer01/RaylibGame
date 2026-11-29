@@ -31,13 +31,15 @@ int OreVeins_PickFamily(const std::vector<OreFamily>& fams, const VeinSite& s, f
     return last;
 }
 
-VeinDeposit OreVeins_Make(int cx, int cy, int cz, uint32_t h, const std::function<VeinSite(Vector3 centre)>& site) {
+VeinDeposit OreVeins_Make(int cx, int cy, int cz, uint32_t h, const std::function<VeinSite(Vector3 centre)>& site,
+                          const std::vector<OreFamily>* table, float chance) {
     VeinDeposit d;
-    if (OreVeins_Unit(h) > 0.35f) return d;
+    if (OreVeins_Unit(h) > chance) return d;
     // The centre as the old deposits had it: 24-72 m into the cell, so every shape (kVeinReach) stays inside it
     d.centre = { (cx + 0.25f + 0.5f * OreVeins_Unit(h)) * kVeinCell, (cy + 0.25f + 0.5f * OreVeins_Unit(h)) * kVeinCell, (cz + 0.25f + 0.5f * OreVeins_Unit(h)) * kVeinCell };
     const float sizeRoll = OreVeins_Unit(h), familyRoll = OreVeins_Unit(h);
-    const auto& fams = OreFamilies_All();
+    const auto& fams = table ? *table : OreFamilies_All();
+    d.fams = table;
     const VeinSite s = site ? site(d.centre) : VeinSite{};
     d.family = OreVeins_PickFamily(fams, s, familyRoll);
     if (d.family < 0) return d; // no family fits this rock and depth: no deposit
@@ -45,6 +47,7 @@ VeinDeposit OreVeins_Make(int cx, int cy, int cz, uint32_t h, const std::functio
     d.exists = true;
     d.shape = f.shape;
     d.size = f.minSize + (f.maxSize - f.minSize) * sizeRoll;
+    d.sizeRoll = sizeRoll; d.depth = s.depth; // (#2071)
     const Vector3 up = Vector3Normalize(d.centre);
     if (d.shape == VeinShape::Sheet) { // a dike or vein plane: steep (within ~35 degrees of vertical) at a random strike
         const float a = 6.2831853f * OreVeins_Unit(h), tilt = 0.6f * (OreVeins_Unit(h) - 0.5f);
@@ -55,7 +58,7 @@ VeinDeposit OreVeins_Make(int cx, int cy, int cz, uint32_t h, const std::functio
     } else {
         d.axis = up; // a pipe runs along it, a seam lies across it
     }
-    d.envelope = d.shape == VeinShape::Blob ? d.size : kVeinReach;
+    d.envelope = d.shape == VeinShape::Blob ? d.size : d.shape == VeinShape::Geode ? OreVeins_GeodeLining(d.size) : kVeinReach;
     d.seed = h;
     return d;
 }
@@ -84,12 +87,17 @@ bool OreVeins_Inside(const VeinDeposit& d, Vector3 p, float n1, float n2) {
         }
         case VeinShape::Stockwork: // thin veins (where the vein field crosses zero) through a 20 m envelope
             return Vector3Length(q) < (kVeinReach - 2.0f) * (1.0f + 0.1f * n1) && fabsf(n2) < 0.09f;
+        case VeinShape::Geode: { // (#1474) the crystal lining round the hollow: from inside the carved wall's reach (the wall
+            // noise grows rock up to ~0.55 of the bore inward) out past its swell; what the cave carved is air anyway
+            const float l = Vector3Length(q);
+            return l > 0.4f * d.size && l < OreVeins_GeodeLining(d.size) + 0.3f * n1;
+        }
     }
     return false;
 }
 
 int OreVeins_Member(const VeinDeposit& d, Vector3 p) {
-    const auto& fams = OreFamilies_All();
+    const auto& fams = d.fams ? *d.fams : OreFamilies_All();
     if (d.family < 0 || d.family >= (int)fams.size()) return -1;
     uint32_t h = OreVeins_Hash((int)floorf(p.x / 2.0f), (int)floorf(p.y / 2.0f), (int)floorf(p.z / 2.0f), d.seed);
     const OreFamilyMember* m = OreFamilies_Member(fams[d.family], OreVeins_Unit(h));

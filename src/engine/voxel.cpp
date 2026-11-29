@@ -3,14 +3,17 @@
 #include <filesystem>
 #include <cstring>
 #include "voxel.h"
+#include "depthtable.h"
 #include "ores.h"
 #include "oreveins.h"
 #include "underground.h"
 #include "cavekinds.h"
 #include "underground.h"
+#include "biomevariants.h"
 #include "envflag.h"
 #include "utils/logger.h"
 #include "erosion.h"
+#include "detmath.h"
 #include "canyons.h"
 #include <thread>
 #include "rivers.h"
@@ -20,6 +23,9 @@
 #include "cubemarch.h"
 #include "waterfield.h"
 #include "watersurface.h"
+
+// #1990: the biome shapes the bake (biomes.txt `bake`); RAYLIBGAME_BAKE_BIOME=0: the uncoupled bake (its own cache), A/B.
+static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BIOME", true); return on; }
 
 #include <cstring>
 #include <raymath.h>
@@ -266,6 +272,19 @@ PlanetField::PlanetField(unsigned int seed, float radius_, bool moon_)
     moistNoise = SeededNoise(rng, 1.0f / 3200.0f);    // ...wet and dry ones
     biomeJitter = SeededNoise(rng, 1.0f / 90.0f);     // ...and a fine wobble that interleaves their borders
     caveMouths = SeededNoise(rng, 1.0f / 700.0f);     // Plan 5 C: regions where cave tunnels break the surface
+    variantNoise = SeededNoise(rng, 1.0f / 2500.0f);  // biome variants (#1977): ~1-3 km patches inside each biome
+    {   // The variant noise's distribution over the sphere (65 quantiles from 4096 Fibonacci directions), so its bands
+        // cover the shares biomes.txt gives them; the same for a seed on every machine (a fixed sample set, a sort, and
+        // det:: trig: MinGW's and glibc's sinf/cosf differ in the last bits, #1905).
+        constexpr int N = 4096;
+        std::vector<float> s(N);
+        for (int i = 0; i < N; ++i) {
+            const float y = 1.0f - 2.0f * (i + 0.5f) / N, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+            s[i] = variantNoise.fractal(2, det::Cosf(a) * r * radius, y * radius, det::Sinf(a) * r * radius);
+        }
+        std::sort(s.begin(), s.end());
+        for (int k = 0; k <= 64; ++k) variantQ[k] = s[std::min(N - 1, k * (N - 1) / 64)];
+    }
     // Bounds of elevation() below (each noise term is in [-1, 1]).
     if (moon) { minElevation = -90.0f; maxElevation = 340.0f; }
     else { minElevation = -740.0f; maxElevation = 1690.0f + 50.0f + 15.0f; } // + the 3D terrain band + biome landforms (dunes, mesas)
@@ -306,6 +325,7 @@ struct PlanetField::ErosionState {
 };
 
 bool PlanetField::caveBaked() const { return erosion() != nullptr; }
+uint64_t PlanetField::erosionHash() const { const PlanetErosion* e = erosion(); return e ? e->hash() : 0; }
 const PlanetErosion* PlanetField::erosion() const {
     if (tIgnoreBake) return nullptr;
     return erosionState && erosionState->active.load(std::memory_order_acquire) ? &erosionState->bake : nullptr;
@@ -325,15 +345,23 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
     p.glacial = envf("RAYLIBGAME_GLACIAL", p.glacial); p.glacialLine = envf("RAYLIBGAME_GLACIAL_LINE", p.glacialLine);
     p.wind = envf("RAYLIBGAME_WIND", p.wind); // #370: aeolian erosion (0: off, A/B)
     p.hillslope = envf("RAYLIBGAME_EROSION_HILLSLOPE", p.hillslope); // #1884 (0: off, A/B)
+    p.coarseDt = envf("RAYLIBGAME_EROSION_DT", p.coarseDt); // #1957 (1: the old 400 small coarse steps, A/B)
     p.randomReceivers = envf("RAYLIBGAME_EROSION_RANDOM", p.randomReceivers ? 1.0f : 0.0f) != 0.0f; // #1884 (0: steepest descent, A/B)
     p.refine = (int)envf("RAYLIBGAME_EROSION_REFINE", (float)p.refine); p.refineSteps = (int)envf("RAYLIBGAME_EROSION_REFINE_STEPS", (float)p.refineSteps);
+    p.bFace = (int)envf("RAYLIBGAME_TERRAIN_B", (float)p.bFace); // #1988: option B on face 0-5, 6 every face (default), -1 none (A)
+    if (BakeBiomeOn()) p.biomeKey = BiomeVariants_BakeKey(BiomeVariants()); // #1990 (RAYLIBGAME_BAKE_BIOME=0: the uncoupled bake, A/B)
     if (!gen.isDefault()) { p.k *= gen.erosionStrength; p.uplift *= gen.mountains; p.landKey = gen.key(); } // #504: the world's parameters (defaults: the key and bake as before)
     // The cache must match the seed, radius, parameters and bake code version (#355 review): tuning runs and code
     // changes bake again instead of loading a stale bake.
     const auto tl0 = std::chrono::steady_clock::now();
     const bool loaded = !cachePath.empty() && b.load(cachePath, radius, fieldSeed, ErosionParamsKey(p));
+    if (loaded) b.bFace = p.bFace; // #1988 (the key holds it)
     const float loadMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tl0).count();
     if (!loaded) {
+        // (#2300) Say why a bake runs: a cold bake is minutes, and a cache that is silently missed (the wrong path) or
+        // rejected looked the same in the logs.
+        LOG_INFO("Erosion", "no usable bake cache at '%s' (%s): baking (seed %u, key %016llx)\n", cachePath.c_str(),
+                 cachePath.empty() ? "no cache path" : ErosionCacheRejectReason(), fieldSeed, (unsigned long long)ErosionParamsKey(p));
         int threads = std::max(1u, std::thread::hardware_concurrency());
         if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e)); // #605: the determinism check bakes with other counts
         // Canyon floors graded to drain end to end (#544, #547) before the bake reads its input; RAYLIBGAME_CANYON_GRADE=0: off (A/B).
@@ -346,8 +374,26 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
             LOG_INFO("Erosion", "canyons graded (#544): %d canyons (%d drain both ways from a divide), %.0f km, %d corridor cells of 100 m; floors cut %.1f m on average (up to %.0f m), filled %.1f m (up to %.0f m); %.2f s\n",
                      g.canyons, g.divided, g.lengthKm, g.corridorCells, g.meanCut, g.maxCut, g.meanFill, g.maxFill, g.seconds);
         }
-        b.build([this](Vector3 d, float fp) { tBakeInput = true; const float h = land(d, fp).h; tBakeInput = false; return h; }, radius, fieldSeed, p, threads, [this](Vector3 d) { return strataColumn(d); }); // + the rock strata (#587)
+        b.build([this](Vector3 d, float fp) { tBakeInput = true; const float h = land(d, fp).h; tBakeInput = false; return h; }, radius, fieldSeed, p, threads, [this](Vector3 d, float h0) { return bakeStrataColumn(d, h0); }); // + the rock strata (#587) and the biome (#1990)
         erosionState->gradeOn = false;
+        if (BakeBiomeOn()) { // #1990: each variant keeps its `ponds` share of the bake's ponds (dry land few); a hash of the pond's place picks which
+            const BiomeVariantTable& t = BiomeVariants();
+            b.keepPonds([&](const PlanetErosion::Pond& q) {
+                const int v = variantAt(q.dir, q.level, q.dir, climateAt(q.dir, q.level));
+                const float share = v >= 0 && v < (int)t.bake.size() ? t.bake[v].ponds : 1.0f;
+                if (share >= 1.0f) return true;
+                uint32_t hh = (uint32_t)(int)lroundf(q.dir.x * 1e5f) * 73856093u ^ (uint32_t)(int)lroundf(q.dir.y * 1e5f) * 19349663u ^ (uint32_t)(int)lroundf(q.dir.z * 1e5f) * 83492791u;
+                hh ^= hh >> 13; hh *= 0x5bd1e995u; hh ^= hh >> 15;
+                return (hh & 0xFFFFFF) / 16777215.0f < share;
+            });
+        }
+        { // #1990: the bake's ponds per biome type (the bake-free estimate at the water level)
+            int n[(int)Biome::Count] = {};
+            for (const auto& q : b.ponds()) ++n[(int)biomeOf(climateAt(q.dir, q.level), q.level)];
+            std::string s;
+            for (int t = 0; t < (int)Biome::Count; ++t) if (n[t]) s += std::string(" ") + BiomeName((Biome)t) + " " + std::to_string(n[t]);
+            LOG_INFO("Erosion", "bake ponds by biome (#1990):%s\n", s.c_str());
+        }
         erosionState->grade = CanyonGrade(); // only the bake's input needs it
         const auto ts0 = std::chrono::steady_clock::now();
         if (!cachePath.empty()) {
@@ -395,11 +441,19 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
     if (eroded) {
         const PlanetErosion::Slope s = eroded->slopeAt(dir, fp);
         h = s.h;
-        if (gGullies && fp < 450.0f) h += (l.relief = ErosionGullies({ sx, sy, sz }, dir, s.grad, fp, fieldSeed, Smoothstep(2.0f, 15.0f, s.h)));
+        if (gGullies && fp < 450.0f) {
+            // #1988: option B on its face, the 50 m detail made here (the bake's routed drainage keeps valley floors smooth),
+            // blended with the A gullies across the face edge.
+            const float wb = eroded->bWeight(dir);
+            const Vector3 sp = { sx, sy, sz };
+            const float a = wb < 1.0f ? ErosionGullies(sp, dir, s.grad, fp, fieldSeed, Smoothstep(2.0f, 15.0f, s.h)) : 0.0f;
+            const float b = wb > 0.0f ? TerrainBDetail(sp, dir, s.grad, fp, fieldSeed, s.h, eroded->drainageAt(dir)) : 0.0f;
+            h += (l.relief = a + wb * (b - a));
+        }
         { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
             const float top = maxElevation - 65.0f, knee = top - 200.0f;
-            if (h > knee) h = knee + 200.0f * (1.0f - expf(-(h - knee) / 200.0f));
+            if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
         }
         l.ridge = std::max(0.0f, h - 150.0f);
     } else {
@@ -457,7 +511,7 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
         // a volcano or a fault on high ground compresses smoothly into the top 200 m instead of poking above the band
         // the chunk selection trusts (#593: seed 42 reached 1759 m against 1755).
         const float top = maxElevation - 65.0f, knee = top - 200.0f;
-        if (h > knee) h = knee + 200.0f * (1.0f - expf(-(h - knee) / 200.0f));
+        if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
     }
     const float ravineWeight = eroded || tBakeInput ? 0.0f : landMask * std::clamp(2.0f - fp / 24.0f, 0.0f, 1.0f);
     if (ravineWeight > 0.0f) {
@@ -550,6 +604,87 @@ PlanetField::River PlanetField::river(const Land& l, Vector3 dir, float fp) cons
     return r;
 }
 
+PlanetField::Pond PlanetField::bakePond(int index, int& reason) const {
+    Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
+    const PlanetErosion* ero = erosion();
+    if (!ero || index < 0 || index >= (int)ero->ponds().size()) { reason = 3; return p; }
+    const PlanetErosion::Pond& bp = ero->ponds()[index];
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(bp.dir, fabsf(bp.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, bp.dir);
+    float rim = 1e30f;
+    for (int k = 0; k < 8; ++k) {
+        const float a = k * (PI / 4.0f), s = bp.r * 1.15f / radius;
+        rim = std::min(rim, elevationBase(Vector3Normalize(Vector3Add(bp.dir, Vector3Add(Vector3Scale(t1, det::Cosf(a) * s), Vector3Scale(t2, det::Sinf(a) * s)))), 8.0f));
+    }
+    const float level = std::min(bp.level, rim - 0.3f);
+    const float bottom = elevationBase(bp.dir, 8.0f);
+    // The bowl cuts down to the level where the middle stands higher; a middle far below it is a ravine or a
+    // gully the bake has not (one pond's middle lay 129 m under its level): no pond there.
+    // Ponds stand apart from the network's water: none in a lake's region or by a river (one 16 m from a river
+    // inside a lake's region never settled once drained).
+    int water = 0; // 0 apart, 1 in a lake's water, 4 on a lake's bank, 5 by a river
+    if (const RiverNetwork* net = rivers()) {
+        float lv, lo;
+        const RiverNetwork::Hit rh = net->nearest(bp.dir, bp.r + 40.0f);
+        water = net->lakeAt(bp.dir, lv, lo) ? (lo < RiverNetwork::kLakeMargin ? 1 : 4)
+              : (rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f) ? 5 : 0;
+    }
+    reason = water ? water : !(level > 1.0f) ? 2 : !(level - bottom > -1.0f && level - bottom < 6.0f) ? 3 : 0;
+    if (reason == 0) {
+        p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
+        p.depth = std::clamp(bp.depth, 1.2f, 4.0f);
+    }
+    return p;
+}
+
+PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const {
+    PondCensus c;
+    const PlanetErosion* ero = moon ? nullptr : erosion();
+    if (!ero) return c;
+    const auto& ponds = ero->ponds();
+    c.bake = (int)ponds.size();
+    // Two ponds in one 260 m cell: the terrain keeps the larger (pondOfCell's index), the other is shadowed.
+    std::unordered_map<uint64_t, int> best;
+    for (int i = 0; i < (int)ponds.size(); ++i) {
+        const Vector3 s = Vector3Scale(ponds[i].dir, radius);
+        const uint64_t key = PondId((int)floorf(s.x / kPondCell), (int)floorf(s.y / kPondCell), (int)floorf(s.z / kPondCell));
+        auto it = best.find(key);
+        if (it == best.end() || ponds[it->second].r < ponds[i].r) best[key] = i;
+    }
+    const Vector3 d = Vector3Normalize(dir);
+    for (int i = 0; i < (int)ponds.size(); ++i) {
+        const Vector3 s = Vector3Scale(ponds[i].dir, radius);
+        // Water shows at the hollow's middle, by whatever rule (pond, lake or river): the ground stands under the water.
+        if (elevation(ponds[i].dir, 0.0f) < waterElevation(ponds[i].dir, 0.0f) - 0.1f) {
+            ++c.wet;
+            const float arc = acosf(std::clamp(Vector3DotProduct(Vector3Normalize(dir), ponds[i].dir), -1.0f, 1.0f)) * radius;
+            if (c.nearestWet < 0.0f || arc < c.nearestWet) { c.nearestWet = arc; c.nearestWetDir = ponds[i].dir; }
+        }
+        if (best[PondId((int)floorf(s.x / kPondCell), (int)floorf(s.y / kPondCell), (int)floorf(s.z / kPondCell))] != i) { ++c.shadowed; continue; }
+        int reason = 0;
+        const Pond p = bakePond(i, reason);
+        if (reason == 1 || reason == 4 || reason == 5) ++c.nearWater;
+        if (reason == 1) {
+            ++c.inLake;
+            float lv, lo; int id = -1;
+            if (const RiverNetwork* net = rivers(); net && net->lakeAt(ponds[i].dir, lv, lo, id) && id >= 0) {
+                if (fabsf(lv - ponds[i].level) < 1.5f) { // the network's lake is this very hollow
+                    ++c.lakeIsPond;
+                    c.lakeCellsMax = std::max(c.lakeCellsMax, net->lakeInfo(id).cells);
+                }
+            }
+        } else if (reason == 4) ++c.lakeBank; else if (reason == 5) ++c.river;
+        else if (reason == 2) ++c.low; else if (reason == 3) ++c.depth;
+        if (!p.exists) continue;
+        ++c.kept;
+        const float arc = acosf(std::clamp(Vector3DotProduct(d, p.dir), -1.0f, 1.0f)) * radius;
+        if (arc <= within) ++c.within;
+        if (c.nearest < 0.0f || arc < c.nearest) c.nearest = arc;
+        if (c.smallest < 0.0f || p.r < c.smallest) c.smallest = p.r;
+    }
+    return c;
+}
+
 PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
     struct Entry { int x, y, z; const PlanetField* f; Pond p; };
     thread_local Entry cache[512];
@@ -573,32 +708,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
             }
         });
         const auto it = erosionState->pondByCell.find(PondId(cx, cy, cz));
-        if (it != erosionState->pondByCell.end()) {
-            const PlanetErosion::Pond& bp = ero->ponds()[it->second];
-            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(bp.dir, fabsf(bp.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
-            const Vector3 t2 = Vector3CrossProduct(t1, bp.dir);
-            float rim = 1e30f;
-            for (int k = 0; k < 8; ++k) {
-                const float a = k * (PI / 4.0f), s = bp.r * 1.15f / radius;
-                rim = std::min(rim, elevationBase(Vector3Normalize(Vector3Add(bp.dir, Vector3Add(Vector3Scale(t1, cosf(a) * s), Vector3Scale(t2, sinf(a) * s)))), 8.0f));
-            }
-            const float level = std::min(bp.level, rim - 0.3f);
-            const float bottom = elevationBase(bp.dir, 8.0f);
-            // The bowl cuts down to the level where the middle stands higher; a middle far below it is a ravine or a
-            // gully the bake has not (one pond's middle lay 129 m under its level): no pond there.
-            // Ponds stand apart from the network's water: none in a lake's region or by a river (one 16 m from a river
-            // inside a lake's region never settled once drained).
-            bool apart = true;
-            if (const RiverNetwork* net = rivers()) {
-                float lv, lo;
-                const RiverNetwork::Hit rh = net->nearest(bp.dir, bp.r + 40.0f);
-                apart = !net->lakeAt(bp.dir, lv, lo) && !(rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f);
-            }
-            if (apart && level > 1.0f && level - bottom > -1.0f && level - bottom < 6.0f) {
-                p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
-                p.depth = std::clamp(bp.depth, 1.2f, 4.0f);
-            }
-        }
+        if (it != erosionState->pondByCell.end()) { int reason = 0; p = bakePond(it->second, reason); }
         e = { cx, cy, cz, this, p };
         return p;
     }
@@ -683,6 +793,12 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             if (rh.found) h -= l.relief * (1.0f - Smoothstep(rh.halfWidth + 20.0f, rh.halfWidth + 140.0f, rh.dist));
         }
         const float cw = std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f) * Smoothstep(-2.0f, 0.5f, l.h);
+        // #1988 (option B): each river's valley along its (meandering) line, down to just above the water.
+        if (fp < 512.0f && erosion()->bFace >= 0) {
+            float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
+            netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); });
+            h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
+        }
         if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }
     }
     else if (const RiverNetwork* net = netAll) {
@@ -723,10 +839,20 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
     // ground falls away. Faded out where samples are too far apart to resolve them.
     const float pw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
     if (pw > 0.0f) {
+        const PlanetErosion* ero = erosion();
         ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) {
             const Pond p = pondOfCell(x, y, z);
             if (!p.exists) return;
             const float dist = Vector3Distance(dir, p.dir) * radius;
+            // #2039: on option B the ground around a pond is the chunk-time detail over the smooth bake, metres above the
+            // routing's level, and the bowl alone left a sheer ring wall: a bank slopes from the water out to kPondBank.
+            const float wb = ero ? ero->bWeight(p.dir) : 0.0f;
+            constexpr float kPondBank = 30.0f; // m past the pond's radius
+            if (wb > 0.0f && dist >= p.r && dist < p.r + kPondBank && h > p.level + 0.4f) {
+                const float bank = p.level + 0.4f + (h - p.level - 0.4f) * Smoothstep(p.r, p.r + kPondBank, dist);
+                h += (bank - h) * wb * pw;
+                return;
+            }
             if (dist >= 1.8f * p.r) return;
             float target;
             if (dist < p.r) {
@@ -887,6 +1013,7 @@ const RiverNetwork* PlanetField::rivers() const {
         if (ero && ero->hasFlow()) {
             // Bake-native rivers (#547): the bake's own final drainage on its 50 m grid; streams from 1 km^2.
             rp.riverArea = 1.0e6f; rp.lakeDepth = 1.5f;
+            if (ero->bFace >= 0) rp.meanderShift = [ero](Vector3 d, float a) { return ero->meanderShift(d, a); }; // #1988 (option B)
             // Runoff (#637): moister climates and a busier water cycle put more water into every km^2 drained (wider, deeper rivers).
             rp.runoff = [this](Vector3 d) { return (0.5f + climateAt(d, 100.0f).moist) * gen.waterCycle; };
             // (#637) Rivers fill their worn valley floors from a water cycle of 1 up; at 0.5 only the discharge width (narrow streams).
@@ -1211,7 +1338,11 @@ constexpr float kCavernShare = 0.006f;  // (#1465) the share of deep (100 m+) ma
 constexpr float kSheetShare = 0.03f;    // (#1465) the share of main-passage vertices 30-120 m down (in layered rock) with a sheet cave (GUESS)
 struct CaveSeg { Vector3 a, b, up; float ra, rb, flat; int kind = 0; }; // kind: 0 passage, 1 mouth (rougher, rubble floor), 2 rubble apron (solid)
 struct CaveMouth { Vector3 at, out; int kind = 0; float radius = 0.0f, depth = 0.0f; }; // radius, depth: shafts (kind 1, #1067) // (#615 step 3) an entrance: its axis point at the face, outward; kind 0 hillside, 1 karst sink (#1052: at the doline floor, out = up), 2 resurgence; 3 a chamber's centre (#1058: not an entrance)
-struct CaveCellData { std::vector<CaveSeg> segs; std::vector<CaveMouth> mouths; };
+// (#1474) A crystal cave: a chamber in the crystal region (underground.h). a, b: the chamber segment's ends; r, flat: its
+// radius and height ratio; up: the local vertical. spikes: its giant crystals (also solid segments in segs), a, b, radius.
+struct CrystalSpike { Vector3 a, b; float r; };
+struct CrystalCave { Vector3 a, b, up; float r = 0.0f, flat = 1.0f; std::vector<CrystalSpike> spikes; };
+struct CaveCellData { std::vector<CaveSeg> segs; std::vector<CaveMouth> mouths; std::vector<CrystalCave> crystals; };
 // (#1055) A cell depends on more than (seed, cell): on the field's land (its gen params: caveEpoch, renewed by setGenParams /
 // setSandbox and unique per field) and on whether the erosion bake was visible when it was built. Both are in the key
 // (equality only: the hash and so the cell's random numbers stay (seed, cell)), so a read before the bake is attached, or
@@ -1254,7 +1385,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
     // A passage: a gently turning random walk of segments 15-30 m long, kept 25 m + its radius deep (never at the surface),
     // the radius wandering in [rmin, 8] m. Main passages branch (25% of their vertices) into shorter, narrower side passages,
     // so the tunnels form networks (#615, #999: spaghetti and noodle caves). Branches at 35% of main vertices.
-    auto minDepth = [](float rad) { return 25.0f + 1.3f * rad; };
+    auto minDepth = [](float rad) { return kDepth.passageMin + kDepth.passagePerRadius * rad; };
     // (#1058, Plan 10 step 5) A chamber at a deep passage vertex c (depth m under the ground; 2% of deep background vertices,
     // 10% of karst ones): an ellipsoid flattened
     // along the local vertical (half-width 15-45 m, mostly the smaller, height x0.3-0.45: wide and low, its roof domed),
@@ -1264,18 +1395,19 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         std::uniform_real_distribution<float> Ug(0.0f, 1.0f);
         const float u0 = Ug(g), u1 = Ug(g), u2 = Ug(g), u3 = Ug(g);
         const float r = 15.0f + 30.0f * u0 * u0, flat = 0.3f + 0.15f * u1;
-        if (depth - r * flat * 2.3f < 10.0f) return;
+        if (depth - r * flat * 2.3f < kDepth.roomRoofClear) return;
         const Vector3 up = Vector3Normalize(c);
         const Vector3 hd = Vector3Normalize(Vector3Subtract(head, Vector3Scale(up, Vector3DotProduct(head, up))));
         const Vector3 sd = Vector3CrossProduct(up, hd);
         auto add = [&](Vector3 a, Vector3 b, float ra, float rb, float fl, int kind) {
             CaveSeg sg; sg.a = a; sg.b = b; sg.ra = ra; sg.rb = rb; sg.flat = fl; sg.up = up; sg.kind = kind; segs->push_back(sg);
         };
-        add(Vector3Subtract(c, Vector3Scale(hd, 0.2f * r)), Vector3Add(c, Vector3Scale(hd, 0.2f * r)), r, r, flat, 3);
-        data->mouths.push_back({ c, up, 3 });                            // (for tests: --test-caves RAYLIBGAME_CAVES_CHAMBER=1)
+        const Vector3 chA = Vector3Subtract(c, Vector3Scale(hd, 0.2f * r)), chB = Vector3Add(c, Vector3Scale(hd, 0.2f * r));
+        add(chA, chB, r, r, flat, 3);
+        data->mouths.push_back({ c, up, 3 });                          // (for tests: --test-caves RAYLIBGAME_CAVES_CHAMBER=1)
         const float floorH = -0.4f * r * flat;
         auto onFloor = [&](float dist, float ang, float h) {
-            return Vector3Add(c, Vector3Add(Vector3Add(Vector3Scale(hd, dist * cosf(ang)), Vector3Scale(sd, dist * sinf(ang))), Vector3Scale(up, h)));
+            return Vector3Add(c, Vector3Add(Vector3Add(Vector3Scale(hd, dist * det::Cosf(ang)), Vector3Scale(sd, dist * det::Sinf(ang))), Vector3Scale(up, h)));
         };
         static const bool solidsTest = !(getenv("RAYLIBGAME_CAVE_CHAMBER_SOLIDS") && getenv("RAYLIBGAME_CAVE_CHAMBER_SOLIDS")[0] == '0'); // (#1116 isolation)
         const int boulders = 3 + (int)(6.0f * u2);
@@ -1289,6 +1421,36 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const float ang = 2.0f * PI * Ug(g), dist = 0.6f * r * sqrtf(Ug(g)), cr = 1.5f + 2.5f * Ug(g);
             if (solidsTest) add(onFloor(dist, ang, floorH - 1.0f), onFloor(dist, ang, 1.4f * r * flat), cr, cr, 1.0f, 2);
         }
+        // (#1474) A crystal cave: a chamber in the crystal region gets 8-16 giant crystals (solid segments, so the CPU and
+        // the GPU carve them alike) growing from the walls, roof and floor toward the middle, each set 1 m into the rock so
+        // nothing floats; the walls are lined with quartz and amethyst (oreKind). Its own numbers (a hash of the centre),
+        // so the cell's walk and every other cave come out as before. RAYLIBGAME_CRYSTAL_CAVES=0: none (A/B).
+        static const bool crystalsOn = !(getenv("RAYLIBGAME_CRYSTAL_CAVES") && getenv("RAYLIBGAME_CRYSTAL_CAVES")[0] == '0');
+        if (!crystalsOn || Underground_RegionAt(f, c) != UndergroundRegion::Crystal) return;
+        CrystalCave cc; cc.a = chA; cc.b = chB; cc.up = up; cc.r = r; cc.flat = flat;
+        std::mt19937 gc(OreVeins_Hash((int)floorf(c.x), (int)floorf(c.y), (int)floorf(c.z), 0xc7157a1u));
+        std::uniform_real_distribution<float> Uc(0.0f, 1.0f);
+        const int spikes = 8 + (int)(9.0f * Uc(gc));
+        for (int i = 0; i < spikes; ++i) {
+            const float ang = 2.0f * PI * Uc(gc), el = asinf(2.0f * Uc(gc) - 1.0f); // a direction from the centre, uniform
+            const float len = 4.0f + 8.0f * Uc(gc) * Uc(gc), sr = 0.4f + 0.8f * Uc(gc);        // m (GUESS)
+            const float tx = Uc(gc) - 0.5f, ty = Uc(gc) - 0.5f;                                 // the tilt off the inward axis
+            const Vector3 horiz = Vector3Add(Vector3Scale(hd, cosf(ang)), Vector3Scale(sd, sinf(ang)));
+            Vector3 base, axis;
+            const float h = sinf(el) * r * flat;
+            if (h < floorH) { // on the floor: standing up, leaning a little
+                base = onFloor(r * 0.85f * sqrtf(Uc(gc)), ang, floorH - 1.0f);
+                axis = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(hd, 0.8f * tx), Vector3Scale(sd, 0.8f * ty))));
+            } else {          // on the wall or roof (1 m into the rock): toward the middle
+                base = Vector3Add(c, Vector3Add(Vector3Scale(horiz, cosf(el) * (r + 1.0f)), Vector3Scale(up, h + (h > 0.0f ? 1.0f : 0.0f))));
+                axis = Vector3Normalize(Vector3Add(Vector3Normalize(Vector3Subtract(c, base)), Vector3Add(Vector3Scale(hd, 0.6f * tx), Vector3Scale(sd, 0.6f * ty))));
+            }
+            const float reachIn = 0.6f * Vector3Distance(base, c); // never across the room
+            const Vector3 tip = Vector3Add(base, Vector3Scale(axis, std::min(len + 1.0f, reachIn)));
+            add(base, tip, sr, 0.2f * sr, 1.0f, 2); // tapering to a point (round capsules read as blobs)
+            cc.spikes.push_back({ base, tip, sr });
+        }
+        data->crystals.push_back(std::move(cc));
     };
     // (#1465 cave variety) A large cavern at a rare deep main-passage vertex: the chamber's shape scaled up (half-width
     // 50-150 m, mostly the smaller; height x0.3-0.4), kind 4 (cavekinds.h: the chamber's rules, so the same walls and the
@@ -1306,7 +1468,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         std::uniform_real_distribution<float> Ug(0.0f, 1.0f);
         const float u0 = Ug(g), u1 = Ug(g);
         const float r = 50.0f + 100.0f * u0 * u0, flat = 0.3f + 0.1f * u1;
-        if (depth - r * flat * 2.3f < 10.0f) return;
+        if (depth - r * flat * 2.3f < kDepth.roomRoofClear) return;
         const Vector3 sp = Vector3Scale(Vector3Normalize(c), R); // (the gather finds cells by sea-level projections)
         for (int a = 0; a < 3; ++a) {
             const float p = a == 0 ? sp.x : a == 1 ? sp.y : sp.z, lo = a == 0 ? cellLo.x : a == 1 ? cellLo.y : cellLo.z;
@@ -1352,7 +1514,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         std::mt19937 g(bits);
         std::uniform_real_distribution<float> Ug(0.0f, 1.0f);
         const float r = 12.0f + 13.0f * Ug(g), flat = 0.12f + 0.08f * Ug(g), L = 40.0f + 60.0f * Ug(g), turn = 2.0f * PI * Ug(g);
-        if (depth - r * flat * 2.3f < 10.0f) return;
+        if (depth - r * flat * 2.3f < kDepth.roomRoofClear) return;
         const Vector3 hd0 = Vector3Normalize(Vector3Subtract(head, Vector3Scale(up, Vector3DotProduct(head, up))));
         const Vector3 sd0 = Vector3CrossProduct(up, hd0);
         const Vector3 hd = Vector3Add(Vector3Scale(hd0, cosf(turn)), Vector3Scale(sd0, sinf(turn)));
@@ -1362,7 +1524,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         const Vector3 end = Vector3Scale(dir2, R + e2 - depth);           // level: the same depth under the ground
         const Vector3 mid = Vector3Scale(Vector3Add(c, end), 0.5f);
         const float ml = Vector3Length(mid);
-        if (R + f.elevation(Vector3Scale(mid, 1.0f / ml)) - ml - r * flat * 2.3f < 10.0f) return; // (the ground between may dip)
+        if (R + f.elevation(Vector3Scale(mid, 1.0f / ml)) - ml - r * flat * 2.3f < kDepth.roomRoofClear) return; // (the ground between may dip)
         const Vector3 sp = Vector3Scale(Vector3Normalize(mid), R);
         for (int a = 0; a < 3; ++a) {
             const float p = a == 0 ? sp.x : a == 1 ? sp.y : sp.z, lo = a == 0 ? cellLo.x : a == 1 ? cellLo.y : cellLo.z;
@@ -1381,9 +1543,9 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const float L = 15.0f + 15.0f * U(rng);
             const float turn = (U(rng) - 0.5f) * 1.2f;                      // up to ~35 degrees a segment
             const Vector3 side = Vector3CrossProduct(dir, head);
-            head = Vector3Normalize(Vector3Add(Vector3Scale(head, cosf(turn)), Vector3Scale(side, sinf(turn))));
+            head = Vector3Normalize(Vector3Add(Vector3Scale(head, det::Cosf(turn)), Vector3Scale(side, det::Sinf(turn))));
             const float r2 = std::clamp(r + (U(rng) - 0.5f) * 3.0f, rmin, rmax);
-            const float depth2 = std::clamp(depth + (U(rng) - 0.5f) * 0.4f * L, minDepth(r2), 150.0f);
+            const float depth2 = std::clamp(depth + (U(rng) - 0.5f) * 0.4f * L, minDepth(r2), kDepth.passageMax);
             const Vector3 dir2 = Vector3Normalize(Vector3Add(Vector3Scale(dir, R), Vector3Scale(head, L)));
             const float e2 = f.elevation(dir2);
             if (e2 < 0.0f) break;                                          // not under the sea
@@ -1397,19 +1559,19 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             sg.up = Vector3Normalize(Vector3Add(pos, pos2));
             segs->push_back(sg);
             pos = pos2; dir = dir2; r = r2; depth = depth2;
-            if (level == 0 && depth2 >= 40.0f && U(rng) < 0.02f && CaveChambersOn()) chamber(pos2, head, depth2, rng); // (#1058) a chamber at a deep vertex
+            if (level == 0 && depth2 >= kDepth.chamberMin && U(rng) < 0.02f && CaveChambersOn()) chamber(pos2, head, depth2, rng); // (#1058) a chamber at a deep vertex
             if (level == 0) { // (#1465) large caverns and sheet caves: their own numbers (no draw from rng: the rest stays as before)
                 uint32_t h = cellBits ^ (uint32_t)(++vertexNo) * 0x9E3779B1u;
                 h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
-                if (cavernsOn && depth2 >= 100.0f && (h >> 8) * (1.0f / 16777216.0f) < kCavernShare) cavern(pos2, head, depth2, h);
+                if (cavernsOn && depth2 >= kDepth.cavernMin && (h >> 8) * (1.0f / 16777216.0f) < kCavernShare) cavern(pos2, head, depth2, h);
                 const uint32_t hs = h * 0x85ebca6bu ^ 0x5bd1e995u; // a second draw from the same hash
-                if (sheetsOn && depth2 >= 30.0f && depth2 <= 120.0f && ((hs ^ (hs >> 13)) >> 8) * (1.0f / 16777216.0f) < kSheetShare) sheet(pos2, head, depth2, hs);
+                if (sheetsOn && depth2 >= kDepth.sheetMin && depth2 <= kDepth.sheetMax && ((hs ^ (hs >> 13)) >> 8) * (1.0f / 16777216.0f) < kSheetShare) sheet(pos2, head, depth2, hs);
             }
             head = Vector3Normalize(Vector3Subtract(head, Vector3Scale(dir, Vector3DotProduct(head, dir)))); // back into the new tangent plane
             if (level == 0 && k + 1 < n && U(rng) < 0.35f) {               // a side passage
                 const float bt = (U(rng) < 0.5f ? -1.0f : 1.0f) * (1.0f + 0.7f * U(rng)); // 57-97 degrees off
                 const Vector3 s2 = Vector3CrossProduct(dir, head);
-                const Vector3 bh = Vector3Normalize(Vector3Add(Vector3Scale(head, cosf(bt)), Vector3Scale(s2, sinf(bt))));
+                const Vector3 bh = Vector3Normalize(Vector3Add(Vector3Scale(head, det::Cosf(bt)), Vector3Scale(s2, det::Sinf(bt))));
                 walk(pos, bh, depth, std::min(r, 1.5f + 2.5f * U(rng)), std::clamp(flat + (U(rng) - 0.5f) * 0.2f, 0.45f, 0.95f), 3 + (int)(U(rng) * 5.0f), 1);
             }
         }
@@ -1429,9 +1591,9 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         if (U(rng) < 0.1f) continue;               // not every start
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
         const float ang = U(rng) * 2.0f * PI;
-        const Vector3 head = Vector3Normalize(Vector3Add(Vector3Scale(t1, cosf(ang)), Vector3Scale(Vector3CrossProduct(dir, t1), sinf(ang))));
+        const Vector3 head = Vector3Normalize(Vector3Add(Vector3Scale(t1, det::Cosf(ang)), Vector3Scale(Vector3CrossProduct(dir, t1), det::Sinf(ang))));
         const float r = 2.0f + 6.0f * U(rng);
-        const float depth = std::max(25.0f + 95.0f * U(rng), minDepth(r));
+        const float depth = std::max(kDepth.passageMin + kDepth.passageStartSpan * U(rng), minDepth(r));
         walk(Vector3Scale(dir, R + f.elevation(dir) - depth), head, depth, r, 0.5f + 0.4f * U(rng), 6 + (int)(U(rng) * 11.0f), 0);
     }
     // (#615 step 3) Natural mouths: at most one per cell, on a slope of ~20 degrees or more. The entrance runs level into the
@@ -1659,14 +1821,14 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const int n = 20 + (int)(12.0f * rnd[4]);
             const float keyLen = (0.25f + 0.35f * rnd[5]) * n * 20.0f;
             const float ang = rnd[6] * 2.0f * PI;
-            const Vector3 head0 = downhill(up, Vector3Add(Vector3Scale(a1, cosf(ang)), Vector3Scale(a2, sinf(ang))));
+            const Vector3 head0 = downhill(up, Vector3Add(Vector3Scale(a1, det::Cosf(ang)), Vector3Scale(a2, det::Sinf(ang))));
             std::function<void(Vector3, Vector3, Vector3, float, float, float, int, int, float)> kwalk =
                 [&](Vector3 pos, Vector3 dir, Vector3 head, float h, float r, float fall, int steps, int level, float keyRun) {
                 float run = 0.0f;
                 for (int k = 0; k < steps; ++k) {
                     const float L = 15.0f + 10.0f * UK(rk);
                     const float turn = (UK(rk) - 0.5f) * 0.7f;
-                    head = Vector3Normalize(Vector3Add(Vector3Scale(head, cosf(turn)), Vector3Scale(Vector3CrossProduct(dir, head), sinf(turn))));
+                    head = Vector3Normalize(Vector3Add(Vector3Scale(head, det::Cosf(turn)), Vector3Scale(Vector3CrossProduct(dir, head), det::Sinf(turn))));
                     if (level == 0) head = Vector3Normalize(Vector3Add(Vector3Scale(head, 0.7f), Vector3Scale(downhill(dir, head), 0.3f)));
                     const float r2 = std::clamp(r + (UK(rk) - 0.5f) * 1.5f, level ? 1.2f : 2.0f, level ? 3.0f : 5.0f);
                     const float h2 = h - fall * L;
@@ -1695,7 +1857,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                     head = Vector3Normalize(Vector3Subtract(head, Vector3Scale(dir, Vector3DotProduct(head, dir))));
                     if (level == 0 && k + 1 < steps && UK(rk) < 0.4f) {     // a maze branch, level and narrower
                         const float bt = (UK(rk) < 0.5f ? -1.0f : 1.0f) * (1.0f + 0.6f * UK(rk));
-                        const Vector3 bh = Vector3Normalize(Vector3Add(Vector3Scale(head, cosf(bt)), Vector3Scale(Vector3CrossProduct(dir, head), sinf(bt))));
+                        const Vector3 bh = Vector3Normalize(Vector3Add(Vector3Scale(head, det::Cosf(bt)), Vector3Scale(Vector3CrossProduct(dir, head), det::Sinf(bt))));
                         kwalk(pos, dir, bh, h, std::min(r, 1.5f + 1.5f * UK(rk)), 0.0f, 3 + (int)(4.0f * UK(rk)), 1, 0.0f);
                     }
                 }
@@ -1738,7 +1900,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             };
             const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
             const float ang = 2.0f * PI * UT(rt);
-            Vector3 head = downhill(dir, Vector3Normalize(Vector3Add(Vector3Scale(t1, cosf(ang)), Vector3Scale(Vector3CrossProduct(dir, t1), sinf(ang)))));
+            Vector3 head = downhill(dir, Vector3Normalize(Vector3Add(Vector3Scale(t1, det::Cosf(ang)), Vector3Scale(Vector3CrossProduct(dir, t1), det::Sinf(ang)))));
             float r = 2.5f + 4.0f * UT(rt), depth = 6.0f + 10.0f * UT(rt);
             const float flat = 0.6f + 0.2f * UT(rt);
             const int n = 20 + (int)(12.0f * UT(rt));
@@ -1746,7 +1908,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             for (int k = 0; k < n; ++k) {
                 const float L = 15.0f + 10.0f * UT(rt);
                 const float turn = (UT(rt) - 0.5f) * 0.5f;                     // sinuous
-                head = Vector3Normalize(Vector3Add(Vector3Scale(head, cosf(turn)), Vector3Scale(Vector3CrossProduct(dir, head), sinf(turn))));
+                head = Vector3Normalize(Vector3Add(Vector3Scale(head, det::Cosf(turn)), Vector3Scale(Vector3CrossProduct(dir, head), det::Sinf(turn))));
                 head = Vector3Normalize(Vector3Add(Vector3Scale(head, 0.6f), Vector3Scale(downhill(dir, head), 0.4f)));
                 const float r2 = std::clamp(r + (UT(rt) - 0.5f) * 1.5f, 2.5f, 6.5f);
                 const float d2 = std::clamp(depth + (UT(rt) - 0.5f) * 3.0f, 5.0f, 25.0f);
@@ -1827,14 +1989,14 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                 data->mouths.push_back({ Vector3Scale(dir, R + e0), dir, 1, sr, sdepth });
                 // The passage from the foot: 6-12 segments, turning gently, falling ~1 m in 15, radius 1.8-3.2 m.
                 const float ang = US(rs) * 2.0f * PI;
-                Vector3 head = Vector3Normalize(Vector3Add(Vector3Scale(a1, cosf(ang)), Vector3Scale(a2, sinf(ang))));
+                Vector3 head = Vector3Normalize(Vector3Add(Vector3Scale(a1, det::Cosf(ang)), Vector3Scale(a2, det::Sinf(ang))));
                 Vector3 pos = Vector3Scale(dir, R + e0 - sdepth + 0.6f * sr), pdir = dir;
                 float r = 1.6f + 0.6f * US(rs), h = e0 - sdepth + 0.6f * sr;
                 const int n = 6 + (int)(7.0f * US(rs));
                 for (int k = 0; k < n; ++k) {
                     const float L = 12.0f + 8.0f * US(rs);
                     const float turn = (US(rs) - 0.5f) * 0.8f;
-                    head = Vector3Normalize(Vector3Add(Vector3Scale(head, cosf(turn)), Vector3Scale(Vector3CrossProduct(pdir, head), sinf(turn))));
+                    head = Vector3Normalize(Vector3Add(Vector3Scale(head, det::Cosf(turn)), Vector3Scale(Vector3CrossProduct(pdir, head), det::Sinf(turn))));
                     const float r2 = std::clamp(r + (US(rs) - 0.5f) * 1.2f, 1.8f, 3.2f);
                     const float h2 = h - L / 15.0f;
                     const Vector3 dir2 = at(pdir, Vector3Scale(head, L));
@@ -1856,12 +2018,72 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
 
 // Segments of the cells within reach of a box (body-local), whose capsule (radius x 1.3 for the wall roughness) comes
 // within `reach` of it. (seed: fieldSeed; the cells by the box corners' sea-level projections, +-kCaveCellReach.)
+// (#2070) A segment is kept only if its capsule's radial range (distance from the body centre, +- the same bound rr) meets
+// the box's: the axis-aligned box test alone lets a slanted passage at 150 m reach blocks 250-600 m down (its box spans a
+// wide range of depths), and on the CPU path every listed segment costs a block ~20 ms (caves/block-cost). Such a segment
+// is out of reach of every sample anyway, so the density is unchanged (--cave-stats R D hashes match with
+// RAYLIBGAME_CAVE_RADIAL_CULL=0, the A/B).
+static const bool gCaveRadialCull = !(getenv("RAYLIBGAME_CAVE_RADIAL_CULL") && getenv("RAYLIBGAME_CAVE_RADIAL_CULL")[0] == '0');
+// (#1474) The crystal caves of the cells within reach of p's cell (by its sea-level projection, as GatherCaveSegs), kept
+// per thread for the last cell asked (oreKind runs per mesh vertex: a chunk's vertices share a cell). Few: chambers are 2%
+// of deep vertices and the crystal region about 12% of the deep rock.
+static const std::vector<CrystalCave>& CrystalCavesNear(const PlanetField& f, unsigned seed, Vector3 p) {
+    struct Cache { std::vector<CrystalCave> list; int x = 0, y = 0, z = 0; unsigned seed = 0, epoch = 0; bool baked = false, ok = false; const void* f = nullptr; };
+    thread_local Cache* cache = nullptr; if (!cache) cache = new Cache(); // (never destroyed: MinGW, #485)
+    const float d = Vector3Length(p);
+    const Vector3 s = Vector3Scale(p, f.radius / std::max(d, 1.0f));
+    const int cx = (int)floorf(s.x / kCaveCell), cy = (int)floorf(s.y / kCaveCell), cz = (int)floorf(s.z / kCaveCell);
+    Cache& k = *cache;
+    if (!k.ok || k.x != cx || k.y != cy || k.z != cz || k.seed != seed || k.f != &f || k.epoch != f.caveEpoch || k.baked != f.caveBaked()) {
+        k.list.clear();
+        for (int z = cz - kCaveCellReach; z <= cz + kCaveCellReach; ++z)
+            for (int y = cy - kCaveCellReach; y <= cy + kCaveCellReach; ++y)
+                for (int x = cx - kCaveCellReach; x <= cx + kCaveCellReach; ++x)
+                    for (const CrystalCave& cv : CaveCell(f, seed, x, y, z)->crystals) k.list.push_back(cv);
+        k.ok = true; k.x = cx; k.y = cy; k.z = cz; k.seed = seed; k.f = &f; k.epoch = f.caveEpoch; k.baked = f.caveBaked();
+    }
+    return k.list;
+}
+
+// (#1474) The gem a crystal cave puts at p: its giant crystals are quartz (one in four amethyst), and its walls and floor
+// are lined with quartz and amethyst from just inside the carved wall (what the cave carved is air anyway) to ~2.5 m behind
+// it: amethyst where `patch` (a smooth noise in about [-1, 1], ~5 m patches) is over 0.25 (~30%, GUESS; 2 m hash blocks
+// read as a checkerboard). -1: none.
+static int CrystalCaveGemAt(const std::vector<CrystalCave>& caves, Vector3 p, float patch, int quartz, int amethyst) {
+    for (const CrystalCave& cv : caves) {
+        const Vector3 ab = Vector3Subtract(cv.b, cv.a);
+        const float t = std::clamp(Vector3DotProduct(Vector3Subtract(p, cv.a), ab) / std::max(Vector3DotProduct(ab, ab), 1e-6f), 0.0f, 1.0f);
+        const Vector3 q = Vector3Subtract(p, Vector3Add(cv.a, Vector3Scale(ab, t)));
+        if (Vector3Length(q) > 1.4f * cv.r + 4.0f) continue;
+        for (size_t i = 0; i < cv.spikes.size(); ++i) {
+            const CrystalSpike& sp = cv.spikes[i];
+            const Vector3 sab = Vector3Subtract(sp.b, sp.a);
+            const float st = std::clamp(Vector3DotProduct(Vector3Subtract(p, sp.a), sab) / std::max(Vector3DotProduct(sab, sab), 1e-6f), 0.0f, 1.0f);
+            const float rAt = sp.r * (1.0f - 0.8f * st); // (tapered as the solid)
+            if (Vector3Distance(p, Vector3Add(sp.a, Vector3Scale(sab, st))) < 1.4f * rAt + 0.3f) return i % 4 == 3 ? amethyst : quartz; // (1.4: the solid's rubble swell)
+        }
+        const float v = Vector3DotProduct(q, cv.up);
+        const Vector3 h = Vector3Subtract(q, Vector3Scale(cv.up, v));
+        const float e = sqrtf(Vector3DotProduct(h, h) + (v / cv.flat) * (v / cv.flat)) / cv.r; // 1 at the bore's wall
+        const bool wall = e > 0.75f && e < 1.0f + 2.5f / cv.r;
+        const bool floor = e < 1.3f && v < -0.4f * cv.r * cv.flat + 0.3f && v > -0.4f * cv.r * cv.flat - 2.5f;
+        if (!wall && !floor) continue;
+        return patch > 0.25f ? amethyst : quartz;
+    }
+    return -1;
+}
+
 static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vector3 hi, float reach, std::vector<float>& out) {
     out.clear();
     int clo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, chi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+    // The box's radial range: the nearest point of the box to the centre (it never holds the centre) and the farthest corner.
+    const Vector3 near = { std::clamp(0.0f, lo.x, hi.x), std::clamp(0.0f, lo.y, hi.y), std::clamp(0.0f, lo.z, hi.z) };
+    const float boxRlo = Vector3Length(near);
+    float boxRhi = 0.0f;
     for (int k = 0; k < 8; ++k) {
         const Vector3 q = { (k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z };
         const float d = Vector3Length(q);
+        boxRhi = std::max(boxRhi, d);
         if (d < 1.0f) return;
         const Vector3 s = Vector3Scale(q, f.radius / d);
         const int c[3] = { (int)floorf(s.x / kCaveCell), (int)floorf(s.y / kCaveCell), (int)floorf(s.z / kCaveCell) };
@@ -1878,6 +2100,15 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                     const float rr = 3.0f * rmax + 2.0f + reach + std::max(0.0f, 0.8f * rmax - 6.4f); // (#1058: big chambers keep the single-sample bound)
                     const Vector3 slo = Vector3SubtractValue(Vector3Min(s.a, s.b), rr), shi = Vector3AddValue(Vector3Max(s.a, s.b), rr);
                     if (shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z) continue;
+                    if (gCaveRadialCull) {
+                        // The segment's radial range: its point nearest the centre, and its farther end.
+                        const Vector3 ab = Vector3Subtract(s.b, s.a);
+                        const float abLen2 = Vector3DotProduct(ab, ab);
+                        const float t = abLen2 > 1e-6f ? std::clamp(-Vector3DotProduct(s.a, ab) / abLen2, 0.0f, 1.0f) : 0.0f;
+                        const float segRlo = Vector3Length(Vector3Add(s.a, Vector3Scale(ab, t)));
+                        const float segRhi = std::max(Vector3Length(s.a), Vector3Length(s.b));
+                        if (segRlo - rr > boxRhi || segRhi + rr < boxRlo) continue;
+                    }
                     Vector3 side = Vector3CrossProduct(s.up, Vector3Subtract(s.b, s.a));     // across the passage, level
                     const float sl = Vector3Length(side);
                     side = sl > 1e-4f ? Vector3Scale(side, 1.0f / sl) : Vector3{ 0, 0, 0 };
@@ -1885,6 +2116,31 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                                           slo.x, slo.y, slo.z, (float)s.kind, shi.x, shi.y, shi.z, 0.0f, side.x, side.y, side.z, 0.0f };
                     out.insert(out.end(), e, e + 24);
                 }
+            }
+    // (#1474) Geodes: the gem formations of shape geode (gem_formations.txt) carve a small round hollow, a segment of kind
+    // geode (cavekinds.h) at the formation's centre. Through this list both the CPU density and the GPU's block list get
+    // it, so the two stay bit-exact. RAYLIBGAME_GEODES=0: none (A/B).
+    static const bool geodes = !(getenv("RAYLIBGAME_GEODES") && getenv("RAYLIBGAME_GEODES")[0] == '0');
+    if (!geodes || f.moon) return;
+    constexpr float kGeodeMaxR = 3.0f; // m (the lining's GUESS sizes are 1-2.5)
+    const float pad = 3.0f * kGeodeMaxR + 2.0f + reach + kVeinReach;
+    const int g0[3] = { (int)floorf((lo.x - pad) / kVeinCell), (int)floorf((lo.y - pad) / kVeinCell), (int)floorf((lo.z - pad) / kVeinCell) };
+    const int g1[3] = { (int)floorf((hi.x + pad) / kVeinCell), (int)floorf((hi.y + pad) / kVeinCell), (int)floorf((hi.z + pad) / kVeinCell) };
+    const auto& gems = GemFormations_All();
+    for (int z = g0[2]; z <= g1[2]; ++z)
+        for (int y = g0[1]; y <= g1[1]; ++y)
+            for (int x = g0[0]; x <= g1[0]; ++x) {
+                const VeinDeposit d = f.gemFormationOf(x, y, z);
+                if (!d.exists || d.shape != VeinShape::Geode || d.family < 0 || d.family >= (int)gems.size()) continue;
+                const float r = std::min(d.size, kGeodeMaxR);
+                const float rr = 3.0f * r + 2.0f + reach; // (the segment bound above, for a small bore)
+                const Vector3 up = Vector3Normalize(d.centre);
+                const Vector3 a = Vector3Subtract(d.centre, Vector3Scale(up, 0.25f)), b = Vector3Add(d.centre, Vector3Scale(up, 0.25f)); // (a short axis: never a zero length)
+                const Vector3 slo = Vector3SubtractValue(Vector3Min(a, b), rr), shi = Vector3AddValue(Vector3Max(a, b), rr);
+                if (shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z) continue;
+                const float e[24] = { a.x, a.y, a.z, r, b.x, b.y, b.z, r, up.x, up.y, up.z, 1.0f,
+                                      slo.x, slo.y, slo.z, (float)CaveKind::Geode, shi.x, shi.y, shi.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+                out.insert(out.end(), e, e + 24);
             }
 }
 
@@ -1956,8 +2212,12 @@ void PlanetField::shaftsNear(Vector3 lo, Vector3 hi, std::vector<CaveShaft>& out
 
 // (#1223) The cave graph's segments and entrances near a box, for creature spawning (creatures.cpp / animals.cpp): from the
 // cells within kCaveCellReach of the box's corners projected onto the sea-level sphere, as shaftsNear looks them up.
+// (#2153) No box half the radius down or deeper: no caves reach there, and a box round the centre projects its corners
+// onto opposite sides of the sphere, so the loops would run over the whole planet's cells (~1e8 CaveCell builds: a hang).
 static void CaveCellsAround(const PlanetField& f, Vector3 lo, Vector3 hi, int clo[3], int chi[3], bool& ok) {
-    ok = true;
+    const Vector3 mid = Vector3Scale(Vector3Add(lo, hi), 0.5f);
+    ok = Vector3Length(mid) - 0.5f * Vector3Distance(lo, hi) > 0.5f * f.radius;
+    if (!ok) return;
     for (int a = 0; a < 3; ++a) { clo[a] = INT32_MAX; chi[a] = INT32_MIN; }
     for (int k = 0; k < 8; ++k) {
         const Vector3 q = { (k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z };
@@ -2173,7 +2433,7 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
     const float caveWeight = std::clamp(2.0f - fp / 8.0f, 0.0f, 1.0f);
     if (CavesGraph()) { // (#615 step 2) graph tunnels (never at the surface: no mouths yet) and the caverns
         float m = 1e9f;
-        if (caveWeight > 0.0f && depth > -12.0f && d > mantleRadius + 20.0f) { // (#615 step 3: up to the surface at mouths)
+        if (caveWeight > 0.0f && depth > -12.0f && d > mantleRadius + kDepth.mantleClearance) { // (#615 step 3: up to the surface at mouths)
             if (depth > -12.0f) {
                 const float* segData = tlCaveSegs ? tlCaveSegs->data() : nullptr;
                 int n = tlCaveSegs ? (int)(tlCaveSegs->size() / 24) : 0;
@@ -2261,7 +2521,7 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
     constexpr float kRoof = 4.0f;
     const float gate = mouth > 0.0f ? -14.0f : caveTop;
     float m = 1e9f;                                            // metres to the nearest cave wall (< 0 inside)
-    if (caveWeight > 0.0f && depth > gate && d > mantleRadius + 20.0f) {
+    if (caveWeight > 0.0f && depth > gate && d > mantleRadius + kDepth.mantleClearance) {
         const float near = 2.0f * std::max(fp, 1.0f) + 2.0f; // farther than this from a cave = plain rock for meshing
         const float reach = mouth > 0.0f ? std::max(near, kRoof + 1.0f - depth) : near; // a thin roof's samples too
         // A tunnel needs both fields near zero: if the first alone rules one out, skip the second.
@@ -2269,7 +2529,7 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
         if ((a - kTunnelLevel) * 100.0f <= reach) {
             float top = std::clamp((depth - caveTop) / 8.0f, 0.0f, 1.0f);
             top = top + (1.0f - top) * mouth;
-            const float fade = top * std::min(1.0f, (d - mantleRadius - 20.0f) / 10.0f);
+            const float fade = top * std::min(1.0f, (d - mantleRadius - kDepth.mantleClearance) / kDepth.mantleFade);
             const float t = std::max(a, fabsf(cavesB.fractal(2, p.x, p.y, p.z)));
             m = (t - kTunnelLevel) * 100.0f + (1.0f - fade * caveWeight) * 20.0f;
             if (hit) hit->kind = 1;
@@ -2280,8 +2540,8 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
                 if (hit && c > 0.0f) hit->collapsed = true;
             }
         }
-        if (depth > 30.0f && d > mantleRadius + 40.0f) {
-            const float fade = std::min(1.0f, (depth - 30.0f) / 20.0f) * std::min(1.0f, (d - mantleRadius - 40.0f) / 20.0f);
+        if (depth > kDepth.noiseCavernMin && d > mantleRadius + kDepth.noiseCavernMantle) { // (terrain.glsl mirrors kDepth)
+            const float fade = std::min(1.0f, (depth - kDepth.noiseCavernMin) / kDepth.noiseCavernFade) * std::min(1.0f, (d - mantleRadius - kDepth.noiseCavernMantle) / kDepth.noiseCavernFade);
             const float c = caverns.fractal(2, p.x, p.y * 1.4f, p.z); // a little flattened: wider than tall
             const float mc = (kCavernLevel - c) * 120.0f + (1.0f - fade * caveWeight) * 30.0f;
             if (hit && mc < m) hit->kind = 2;
@@ -2386,7 +2646,6 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
     const double du = (double)std::max(stride, fp) / radius;
     const long long i0 = (long long)floor(umin / du) - 1, j0 = (long long)floor(vmin / du) - 1;
     const int nu = (int)std::min<long long>(256, (long long)ceil(umax / du) + 2 - i0), nv = (int)std::min<long long>(256, (long long)ceil(vmax / du) + 2 - j0);
-    umin = (float)(i0 * du); vmin = (float)(j0 * du);
     const float su = (float)du, sv = (float)du;
     std::vector<float>& h = g.h;
     std::vector<Column3D>& cols = g.cols;
@@ -2415,7 +2674,11 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
             sh.map.emplace(key, GridNodeCache::Node{ e, col });
         }
     g.n = n; g.t1 = t1; g.t2 = t2;
-    g.umin = umin; g.vmin = vmin; g.su = su; g.sv = sv; g.nu = nu; g.nv = nv;
+    // (#2152) The first node's global index, not its coordinate: a sample's grid position is (u / su) - i0, where u / su
+    // depends on the sample alone and the subtraction is exact, so every block puts a shared sample at the same spot. With
+    // (u - umin) / su, each block's float umin rounded differently and neighbours interpolated their shared samples up to
+    // ~0.1 m apart on cliffs: the overlap clip (world.cpp) then showed sky through the seam.
+    g.i0 = (float)i0; g.j0 = (float)j0; g.su = su; g.sv = sv; g.nu = nu; g.nv = nv;
     return true;
 }
 
@@ -2425,8 +2688,8 @@ bool PlanetField::gridSurface(const BlockGrid& g, Vector3 p, float& elev, Column
     if (g.nu < 2 || g.nv < 2 || d < radius + minElevation - 4.0f || d > radius + maxElevation + 4.0f) return false;
     const float s = Vector3DotProduct(p, g.n);
     if (s <= 0.0f) return false;
-    const float fu = std::clamp((Vector3DotProduct(p, g.t1) / s - g.umin) / g.su, 0.0f, (float)(g.nu - 1) - 1e-3f);
-    const float fv = std::clamp((Vector3DotProduct(p, g.t2) / s - g.vmin) / g.sv, 0.0f, (float)(g.nv - 1) - 1e-3f);
+    const float fu = std::clamp(Vector3DotProduct(p, g.t1) / s / g.su - g.i0, 0.0f, (float)(g.nu - 1) - 1e-3f);
+    const float fv = std::clamp(Vector3DotProduct(p, g.t2) / s / g.sv - g.j0, 0.0f, (float)(g.nv - 1) - 1e-3f);
     const int iu = (int)fu, iv = (int)fv;
     const float au = fu - iu, av = fv - iv;
     const float* r0 = &g.h[(size_t)iv * g.nu + iu];
@@ -2447,7 +2710,7 @@ void PlanetField::sampleBlock(Vector3 o, float stride, int S, float fp, const Bl
     CaveSegScope caveScope(CavesGraph() ? &caveSegs : nullptr);
     const float outer = radius + maxElevation, inner = radius + minElevation;
     const Vector3 n = g.n, t1 = g.t1, t2 = g.t2;
-    const float umin = g.umin, vmin = g.vmin, su = g.su, sv = g.sv;
+    const float i0 = g.i0, j0 = g.j0, su = g.su, sv = g.sv;
     const int nu = g.nu, nv = g.nv;
     const std::vector<float>& h = g.h;
     const std::vector<Column3D>& cols = g.cols;
@@ -2462,8 +2725,8 @@ void PlanetField::sampleBlock(Vector3 o, float stride, int S, float fp, const Bl
                 Column3D col;
                 if (d >= inner - 4.0f) {
                     const float s = Vector3DotProduct(p, n);
-                    const float fu = std::clamp((Vector3DotProduct(p, t1) / s - umin) / su, 0.0f, (float)(nu - 1) - 1e-3f);
-                    const float fv = std::clamp((Vector3DotProduct(p, t2) / s - vmin) / sv, 0.0f, (float)(nv - 1) - 1e-3f);
+                    const float fu = std::clamp(Vector3DotProduct(p, t1) / s / su - i0, 0.0f, (float)(nu - 1) - 1e-3f);
+                    const float fv = std::clamp(Vector3DotProduct(p, t2) / s / sv - j0, 0.0f, (float)(nv - 1) - 1e-3f);
                     const int iu = (int)fu, iv = (int)fv;
                     const float au = fu - iu, av = fv - iv;
                     const float* r0 = &h[(size_t)iv * nu + iu];
@@ -2532,6 +2795,42 @@ Biome PlanetField::biomeAt(Vector3 dir, float elev) const {
     return biomeOf(c, elev);
 }
 
+float PlanetField::variantU(Vector3 dir) const {
+    const float bs = 1.0f / std::max(gen.biomeSize, 0.1f); // larger biomes, larger variant patches
+    const float x = dir.x * radius, y = dir.y * radius, z = dir.z * radius;
+    // The fine border wobble (as biomeAt's) so variants interleave over ~100 m instead of meeting on a line.
+    const float v = variantNoise.fractal(2, x * bs, y * bs, z * bs) + 0.02f * biomeJitter.fractal(2, x, y, z);
+    if (v <= variantQ[0]) return 0.0f;
+    if (v >= variantQ[64]) return 0.999999f;
+    const int k = (int)(std::upper_bound(variantQ, variantQ + 65, v) - variantQ) - 1; // variantQ[k] <= v < variantQ[k + 1]
+    const float span = variantQ[k + 1] - variantQ[k];
+    return std::min(0.999999f, (k + (span > 0.0f ? (v - variantQ[k]) / span : 0.0f)) / 64.0f);
+}
+
+int PlanetField::variantOf(Biome type, const Climate& c, float elev, float u) const {
+    const BiomeVariantTable& t = BiomeVariants();
+    const std::vector<int>& ids = t.byType[(int)type];
+    if (ids.size() <= 1) return t.base(type);
+    int k = 0;
+    while (k + 1 < (int)ids.size() && u >= t.bandHi[ids[k]]) ++k;
+    for (int n = 0; n < (int)ids.size(); ++n) { // a failed gate: the next band (the base, first, has none)
+        const int id = ids[(k + n) % ids.size()];
+        if (t.defs[id].admits(elev, c.temp, c.moist)) return id;
+    }
+    return ids[0];
+}
+
+int PlanetField::variantAt(Vector3 dir, float elev) const { return variantAt(dir, elev, dir); }
+
+int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir) const { return variantAt(dir, elev, uDir, climateAt(dir, elev)); }
+
+int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir, Climate c) const {
+    const float j = biomeJitter.fractal(2, dir.x * radius, dir.y * radius, dir.z * radius); // as biomeAt
+    c.temp += 1.2f * j;
+    c.moist += 0.035f * j;
+    return variantOf(biomeOf(c, elev), c, elev, variantU(uDir));
+}
+
 Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
     std::mt19937 rng(seed ^ 0x5eedu);
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
@@ -2541,7 +2840,7 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         // Temperate band: 25-45 degrees north or south.
         const float lat = (25.0f + 20.0f * unit(rng)) * DEG2RAD * (unit(rng) < 0.5f ? 1.0f : -1.0f);
         const float lon = unit(rng) * 2.0f * PI;
-        const Vector3 dir = { cosf(lat) * cosf(lon), sinf(lat), cosf(lat) * sinf(lon) };
+        const Vector3 dir = { det::Cosf(lat) * det::Cosf(lon), det::Sinf(lat), det::Cosf(lat) * det::Sinf(lon) };
         const float e = elevation(dir);
         if (moon || e < 8.0f || e > 400.0f) continue;
         // Slope from the height a few metres away in two tangent directions.
@@ -2598,12 +2897,32 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         if (it == cache.end()) it = cache.emplace(this, nearestBiomeDir(best, (Biome)gSpawnBiome)).first;
         return it->second;
     }
+    if (gSpawnVariant >= 0) { // ...or that biome variant (#1977)
+        static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
+        std::lock_guard<std::mutex> lock(m);
+        auto it = cache.find(this);
+        if (it == cache.end()) {
+            it = cache.emplace(this, nearestVariantDir(best, gSpawnVariant)).first;
+            const Vector3 d = it->second;
+            printf("bench: --bench-biome: start in %s, %.1f km from the default start%s\n", BiomeVariantName(variantAt(d, elevation(d))),
+                   acosf(std::clamp(Vector3DotProduct(d, best), -1.0f, 1.0f)) * radius / 1000.0f, variantAt(d, elevation(d)) == gSpawnVariant ? "" : " (none found: the default start)");
+        }
+        return it->second;
+    }
     return best;
 }
 
 // The nearest deep patch of biome b (the same biome 200 m out on four sides) to home, from 60k random directions;
 // home if none. Used by --bench-biome (gSpawnBiome).
 Vector3 PlanetField::nearestBiomeDir(Vector3 home, Biome b) const {
+    return nearestDeepDir(home, [&](Vector3 d, float e) { return biomeAt(d, e) == b; });
+}
+
+Vector3 PlanetField::nearestVariantDir(Vector3 home, int variant) const {
+    return nearestDeepDir(home, [&](Vector3 d, float e) { return variantAt(d, e) == variant; });
+}
+
+Vector3 PlanetField::nearestDeepDir(Vector3 home, const std::function<bool(Vector3, float)>& is) const {
     std::mt19937 rng(11);
     std::uniform_real_distribution<float> u(-1.0f, 1.0f);
     float best = -2.0f;
@@ -2615,12 +2934,12 @@ Vector3 PlanetField::nearestBiomeDir(Vector3 home, Biome b) const {
         const float close = Vector3DotProduct(d, home);
         if (close <= best) continue;
         const float e = elevation(d, 32.0f);
-        if (e < 6.0f || biomeAt(d, e) != b) continue;
+        if (e < 6.0f || !is(d, e)) continue;
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(d, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, d);
         bool deep = true;
         for (int s = 0; s < 4 && deep; ++s) {
             const Vector3 q = Vector3Normalize(Vector3Add(d, Vector3Scale(s < 2 ? t1 : t2, (s & 1 ? 200.0f : -200.0f) / radius)));
-            deep = biomeAt(q, elevation(q, 32.0f)) == b;
+            deep = is(q, elevation(q, 32.0f));
         }
         if (deep) { best = close; out = d; }
     }
@@ -3829,7 +4148,19 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                     const float d = Vector3Length(p);
                     const Vector3 up = Vector3Scale(p, 1.0f / d);
                     const PlanetField::Climate cl = planetLife->climateAt(up, d - planetLife->radius);
-                    out.tangents[v * 4 + 1] = 2.0f + floorf(std::clamp((cl.temp + 30.0f) / 70.0f, 0.0f, 1.0f) * 62.0f) + std::min(cl.moist, 0.999f); // from 2 (#254)
+                    // (#2032) The biome variant for its grass and canopy tints, read ~100 m off at random per vertex as the
+                    // flora reads it per plant (trees.cpp), so neighbouring variants' colours cross-fade over ~200 m.
+                    int variant = -1;
+                    if (BiomeTintOn()) {
+                        uint32_t hv = (uint32_t)(int32_t)floorf(p.x * 2.0f) * 0x8da6b343u ^ (uint32_t)(int32_t)floorf(p.y * 2.0f) * 0xd8163841u ^ (uint32_t)(int32_t)floorf(p.z * 2.0f) * 0xcb1ab31fu;
+                        hv ^= hv >> 15; hv *= 0x2c1b3c6du; hv ^= hv >> 12;
+                        const float ox = (float)(hv & 0xffffu) / 65535.0f * 2.0f - 1.0f, oy = (float)(hv >> 16) / 65535.0f * 2.0f - 1.0f, k = 100.0f / planetLife->radius;
+                        const Vector3 u1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                        const Vector3 u2 = Vector3CrossProduct(u1, up);
+                        const Vector3 uDir = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(u1, ox * k), Vector3Scale(u2, oy * k))));
+                        variant = planetLife->variantAt(up, d - planetLife->radius, uDir, cl); // cl: the same climateAt (#2032)
+                    }
+                    out.tangents[v * 4 + 1] = BiomeClimateCode(cl.temp, cl.moist, variant); // from 2 (#254)
                     // Distant forests: canopy cover (x), painted in where the real trees fade out.
                     if (sky > 0.9f && (m == VoxelMaterial::Grass || m == VoxelMaterial::Regolith)) {
                         const float steep = 1.0f - Vector3DotProduct(n, up);
@@ -3902,7 +4233,16 @@ namespace {
 // (#1467) A cell's deposit: a vein family picked by the rock, depth, biome and region at its centre (oreveins.h). Those
 // lookups are dear and oreKind runs per mesh vertex on the workers, so each thread keeps the cells it has seen (the result
 // is a pure function of the field and the cell: no locks). Bounded: cleared past 65536 cells.
-VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const {
+VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const { return cachedDeposit(cx, cy, cz, false); }
+VeinDeposit PlanetField::gemFormationOf(int cx, int cy, int cz) const { return cachedDeposit(cx, cy, cz, true); }
+
+// (#1474) The gem layer's seed and existence chance per 96 m cell (GUESS: a formation in roughly one cell in eight before
+// the host rock and depth gates; most cells' rock fits no formation).
+constexpr uint32_t kGemSeedSalt = 0x6e3a1474u;
+constexpr float kGemFormationChance = 0.12f;
+
+VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
+    // (the seed tells the layers apart in one cache: the gem layer's is the ore seed with kGemSeedSalt)
     struct Key { const PlanetField* f; uint32_t seed; int x, y, z; bool operator==(const Key& o) const { return f == o.f && seed == o.seed && x == o.x && y == o.y && z == o.z; } };
     struct KeyHash { size_t operator()(const Key& k) const { return (size_t)OreVeins_Hash(k.x, k.y, k.z, k.seed ^ (uint32_t)(uintptr_t)k.f); } };
     // (#1802) Never destroyed: a thread_local with a destructor crashed at thread exit under MinGW (#485), and its
@@ -3910,10 +4250,11 @@ VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const {
     thread_local std::unordered_map<Key, VeinDeposit, KeyHash>* cacheP = nullptr;
     if (!cacheP) cacheP = new std::unordered_map<Key, VeinDeposit, KeyHash>();
     auto& cache = *cacheP;
-    const Key key{ this, oreSeed, cx, cy, cz };
+    const uint32_t seed = gem ? oreSeed ^ kGemSeedSalt : oreSeed;
+    const Key key{ this, seed, cx, cy, cz };
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     if (cache.size() > 65536) cache.clear();
-    const VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, oreSeed), [&](Vector3 c) {
+    VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
         VeinSite s;
         const float r = Vector3Length(c);
         const Vector3 dir = Vector3Scale(c, 1.0f / std::max(r, 1.0f));
@@ -3923,7 +4264,11 @@ VeinDeposit PlanetField::depositOf(int cx, int cy, int cz) const {
         s.biome = BiomeName(biomeAt(dir, elev));
         s.region = UndergroundRegion_Name(Underground_RegionAt(*this, c)); // (#1548) the underground region map
         return s;
-    });
+    }, gem ? &GemFormations_All() : nullptr, gem ? kGemFormationChance : 0.35f);
+    // A geode's hollow is a cave segment, and caves stop mantleClearance above the mantle (caveDistance): one lower would
+    // be a solid ball of crystal, so it isn't there.
+    if (gem && d.exists && d.shape == VeinShape::Geode && Vector3Length(d.centre) - OreVeins_GeodeLining(d.size) < mantleRadius + kDepth.mantleClearance)
+        d.exists = false;
     cache.emplace(key, d);
     return d;
 }
@@ -3935,23 +4280,38 @@ const char* PlanetField::OreKindName(int kind) {
 int PlanetField::OreKindCount() { return Ores_Count(); }
 
 int PlanetField::oreKind(Vector3 p, float depth) const {
-    if (moon || depth < 3.0f) return -1;
+    if (moon || depth < kDepth.oreMin) return -1;
     // A deposit of a vein family in its shape (#1467; every shape stays inside its own cell: centre at least 24 m from the
     // edges, kVeinReach 22 m), each point one of the family's ores
     const int cx = (int)floorf(p.x / kDepositCell), cy = (int)floorf(p.y / kDepositCell), cz = (int)floorf(p.z / kDepositCell);
-    const VeinDeposit d = depositOf(cx, cy, cz);
-    if (d.exists && Vector3Distance(p, d.centre) < kVeinReach + 1.0f) {
+    auto in = [&](const VeinDeposit& d) {
+        if (!d.exists || Vector3Distance(p, d.centre) >= kVeinReach + 1.0f) return -1;
         const float n1 = veins.fractal(2, p.x * 3.0f, p.y * 3.0f, p.z * 3.0f);
         const float s = d.shape == VeinShape::Stockwork ? 30.0f / std::max(d.size, 1.0f) : 0.0f; // (veins is 1/30 m: veins d.size apart)
         const float n2 = d.shape == VeinShape::Stockwork ? veins.fractal(1, p.x * s + 517.0f, p.y * s, p.z * s) : 1.0f;
-        if (OreVeins_Inside(d, p, n1, n2)) {
-            const int k = OreVeins_Member(d, p);
-            if (k >= 0 && depth >= MinDepth(k)) return k;
+        if (!OreVeins_Inside(d, p, n1, n2)) return -1;
+        const int k = OreVeins_Member(d, p);
+        return k >= 0 && depth >= MinDepth(k) ? k : -1;
+    };
+    if (const int k = in(depositOf(cx, cy, cz)); k >= 0) return k;
+    if (const int k = in(gemFormationOf(cx, cy, cz)); k >= 0) return k; // (#1474) a gem formation where no ore is
+    // (#1474) A crystal cave's lining and giant crystals (only as deep as chambers: their walls reach at most ~30 m above
+    // the centre; the crystal region's own depth is its region cell's, not the point's, so it can't gate this).
+    if (depth > kDepth.chamberMin - 40.0f && CavesGraph()) {
+        const std::vector<CrystalCave>& caves = CrystalCavesNear(*this, fieldSeed, p);
+        if (!caves.empty()) {
+            int quartz = -1, amethyst = -1; // (looked up here, not cached: ores.txt may load after a first call)
+            for (int i = 0; i < Ores_Count(); ++i) {
+                if (Ores_Get(i)->item == "quartz") quartz = i;
+                if (Ores_Get(i)->item == "amethyst") amethyst = i;
+            }
+            if (quartz >= 0 && amethyst >= 0)
+                if (const int k = CrystalCaveGemAt(caves, p, veins.fractal(2, p.x * 6.0f + 211.0f, p.y * 6.0f, p.z * 6.0f), quartz, amethyst); k >= 0) return k;
         }
     }
     // Scattered pockets of the common ores and coal, more of them near the surface.
     const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
-    const float threshold = 0.72f + 0.12f * std::clamp((depth - 20.0f) / 200.0f, 0.0f, 1.0f) - 0.08f * (gen.resources - 1.0f); // #504: richer, more pockets
+    const float threshold = 0.72f + kDepth.pocketFadeThreshold * std::clamp((depth - kDepth.pocketFadeStart) / kDepth.pocketFadeSpan, 0.0f, 1.0f) - 0.08f * (gen.resources - 1.0f); // #504: richer, more pockets
     if (pocket > threshold) {
         uint32_t h = OreHash((int)floorf(p.x / 8.0f), (int)floorf(p.y / 8.0f), (int)floorf(p.z / 8.0f), oreSeed ^ 0x5eedu);
         return Ores_PocketKind(OreUnit(h)); // (#1466) ores.txt: the pocket shares (today iron, copper, tin and coal)
@@ -3991,13 +4351,87 @@ int PlanetField::depositNear(Vector3 p, float reach) const {
     return best;
 }
 
+StrataColumn PlanetField::bakeStrataColumn(Vector3 dir, float h0) const {
+    StrataColumn col = strataColumn(dir);
+    if (!BakeBiomeOn()) return col;
+    // One sample per cell: at 100 m a step in rock across a biome border is what a real contact does, and the borders
+    // follow the climate noise (no straight lines). Lighting keeps biomeOf/variantAt bake-free (#1989), so the bake never
+    // reads itself.
+    const Climate c = climateAt(dir, h0);
+    const BiomeVariantTable& t = BiomeVariants();
+    const int v = variantAt(dir, h0, dir, c);
+    if (v >= 0 && v < (int)t.bake.size()) {
+        const BiomeVariantTable::BakeMul& m = t.bake[v];
+        col.kMul = m.k; col.talusMul = m.talus; col.creepMul = m.creep; col.glacialMul = m.glacial;
+    }
+    return col;
+}
+
+bool PlanetField::gemFormationNear(Vector3 p, float reach, Vector3& centre, int& kind) const {
+    if (moon) return false;
+    const auto& fams = GemFormations_All();
+    const int x0 = (int)floorf((p.x - reach) / kDepositCell), x1 = (int)floorf((p.x + reach) / kDepositCell);
+    const int y0 = (int)floorf((p.y - reach) / kDepositCell), y1 = (int)floorf((p.y + reach) / kDepositCell);
+    const int z0 = (int)floorf((p.z - reach) / kDepositCell), z1 = (int)floorf((p.z + reach) / kDepositCell);
+    float bestD = 1e30f;
+    bool found = false;
+    for (int z = z0; z <= z1; ++z)
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                const VeinDeposit d = gemFormationOf(x, y, z);
+                if (!d.exists || d.family < 0 || d.family >= (int)fams.size() || fams[d.family].members.empty()) continue;
+                const float dist = Vector3Distance(p, d.centre) - d.envelope;
+                if (dist < reach && dist < bestD) { bestD = dist; centre = d.centre; kind = fams[d.family].members[0].kind; found = true; }
+            }
+    return found;
+}
+
+bool PlanetField::depositBelow(Vector3 base, float reach, VeinDeposit& out, int& ocx, int& ocy, int& ocz) const {
+    if (moon) return false;
+    const Vector3 down = Vector3Scale(Vector3Normalize(base), -1.0f), end = Vector3Add(base, Vector3Scale(down, reach));
+    const float pad = kVeinReach; // a deposit's centre is within kVeinReach of what it touches
+    const int x0 = (int)floorf((std::min(base.x, end.x) - pad) / kDepositCell), x1 = (int)floorf((std::max(base.x, end.x) + pad) / kDepositCell);
+    const int y0 = (int)floorf((std::min(base.y, end.y) - pad) / kDepositCell), y1 = (int)floorf((std::max(base.y, end.y) + pad) / kDepositCell);
+    const int z0 = (int)floorf((std::min(base.z, end.z) - pad) / kDepositCell), z1 = (int)floorf((std::max(base.z, end.z) + pad) / kDepositCell);
+    float bestAlong = 1e30f;
+    bool found = false;
+    for (int z = z0; z <= z1; ++z)
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                const VeinDeposit d = depositOf(x, y, z);
+                if (!d.exists || d.family < 0 || OreFamilies_All()[d.family].members.empty()) continue;
+                // The closest point of the drill's line to the deposit's centre
+                const float along = std::clamp(Vector3DotProduct(Vector3Subtract(d.centre, base), down), 0.0f, reach);
+                const float off = Vector3Distance(d.centre, Vector3Add(base, Vector3Scale(down, along)));
+                if (off > d.envelope || along >= bestAlong) continue;
+                bestAlong = along; out = d; ocx = x; ocy = y; ocz = z; found = true;
+            }
+    return found;
+}
+
 StrataColumn PlanetField::strataColumn(Vector3 dir) const {
     // The continent value at a fixed coarse footprint: the bake's cells and the mesher's vertices see the same province.
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
     const float c = continents.fractalLimited(4, 2000.0f, sx, sy, sz) - 0.15f * gen.ocean;
     StrataColumn col = Strata_Column({ sx, sy, sz }, c, fieldSeed);
+    // #1990 step 4 (user 2026-11-27, option B): the climate shapes the rock, height-free (at sea level: the bake, land()
+    // and the mesher all ask for a column from the direction alone, and land() calls this). Where it is dry and warm
+    // (badlands, desert) resistant beds are more common and thicker over the soft ones: mesas and buttes; where humid and
+    // warm, karst reaches further. Weights and amounts are GUESSES (the user tunes the look).
+    float karstAt = 0.3f;
+    if (gStrataClimate && !moon) {
+        const Climate cl = climateAt(dir, 0.0f);
+        const float dry = Smoothstep(0.40f, 0.24f, cl.moist) * Smoothstep(15.0f, 21.0f, cl.temp);
+        const float humid = Smoothstep(0.50f, 0.65f, cl.moist) * Smoothstep(10.0f, 16.0f, cl.temp);
+        if (col.province == 0) {
+            col.hardShare = (uint8_t)std::min(255.0f, col.hardShare + 50.0f * dry);
+            col.thick *= 1.0f + 0.5f * dry;
+            col.caprock = dry;
+        }
+        karstAt -= 0.15f * humid;
+    }
     col.hardShare = (uint8_t)std::clamp(col.hardShare * gen.cliffs, 0.0f, 255.0f); // New World "Cliffs and canyons" (#589)
-    if (gen.karst && col.province == 0 && Strata_KarstWeight({ sx, sy, sz }, fieldSeed) > 0.3f) col.province = 3; // karst limestone (#592)
+    if (gen.karst && col.province == 0 && Strata_KarstWeight({ sx, sy, sz }, fieldSeed) > karstAt) col.province = 3; // karst limestone (#592)
     if (canyonFault(sx, sy, sz) > 0.3f) { col.province = 0; col.hardShare = 0; } // canyon lines are shattered, soft rock (#544)
     if (gen.volcanoes) { float vw = 0.0f; if (Strata_Volcano({ sx, sy, sz }, radius, fieldSeed, &vw) > 0.0f) col.province = 2; } // lava over ash (#593)
     return col;
@@ -4053,23 +4487,14 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
     const float hs = h / scale;
     if (Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
-    const float thick = (c.province == 2 ? 0.6f : 1.0f) * c.thick;
-    const float t = (hs + c.offset) / thick, f = t - floorf(t);
-    const float face = Smoothstep(0.25f, 0.75f, f);
-    return (face - f) * thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
+    const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
+    const float face = Smoothstep(0.25f, 0.75f, b.frac);
+    return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
 }
 
 // The rock item at a point: its stratum's (#587: one data source with the bake and the surface material).
 const char* PlanetField::stoneKind(Vector3 p) const { return Strata_Item(rockTypeAt(p)); }
 
-const char* GemForStone(const char* stone) {
-    if (!stone) return nullptr;
-    if (strcmp(stone, "granite") == 0) return "amethyst";
-    if (strcmp(stone, "marble") == 0) return "ruby";
-    if (strcmp(stone, "basalt") == 0) return "sapphire";
-    if (strcmp(stone, "limestone") == 0) return "emerald";
-    return nullptr;
-}
 
 
 std::string PlanetField::debugColumn(Vector3 dir) const {
@@ -4096,6 +4521,171 @@ std::vector<Vector3> PlanetField::bakePondsByDistance(Vector3 dir) const {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+// (#1905) The CPU terrain the same on every platform: the planet (seed 42, the erosion bake left out) sampled at 24 fixed
+// directions (integer lattice points, normalised: no libm in choosing them), its elevation and the density 2 m above, 3 m
+// below and 40 m below the surface, hashed bit for bit against one golden that the Windows (w64devkit) and Linux (GCC) CI legs
+// both check. Every sample is printed as hex bits, so a failing leg's log shows which direction and depth differ first.
+TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 32000.0f, false);
+    static const int kDirs[24][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, -1, 0 }, { 0, 0, -1 },
+                                      { 1, 1, 0 }, { 1, 0, 1 }, { 0, 1, 1 }, { -1, 1, 0 }, { 1, -1, 1 }, { 0, -1, -1 },
+                                      { 2, 1, 0 }, { 1, 2, 3 }, { -3, 1, 2 }, { 2, -3, 1 }, { 1, 1, -3 }, { -2, -1, 3 },
+                                      { 3, 2, 1 }, { -1, 3, -2 }, { 2, 2, -1 }, { -3, -2, -1 }, { 1, -2, -2 }, { 3, -1, 2 } };
+    auto bits = [](float v) { uint32_t u; memcpy(&u, &v, sizeof u); return u; };
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint32_t u) { for (int b = 0; b < 4; ++b) h = (h ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
+    for (int k = 0; k < 24; ++k) {
+        const Vector3 dir = Vector3Normalize({ (float)kDirs[k][0], (float)kDirs[k][1], (float)kDirs[k][2] });
+        const float e = f.elevation(dir);
+        const float r = f.radius + e;
+        const float above = f.baseDensity(Vector3Scale(dir, r + 2.0f)), below = f.baseDensity(Vector3Scale(dir, r - 3.0f)),
+                    deep = f.baseDensity(Vector3Scale(dir, r - 40.0f));
+        for (float v : { e, above, below, deep }) mix(bits(v));
+        printf("terrain probe %2d: elevation %08x (%.6f m), density +2 m %08x, -3 m %08x, -40 m %08x\n", k, bits(e), e, bits(above), bits(below), bits(deep));
+    }
+    PlanetField::tIgnoreBake = false;
+    // The C library's float functions on fixed arguments (printed only): where the two legs' lines differ, so does libm.
+    // a = 2.39996323 i are WorldFingerprint's own sample angles.
+    for (int i = 1; i <= 8; ++i) {
+        const float a = 2.39996323f * (float)i, x = 0.1234567f * (float)i;
+        printf("libm probe %d: sinf %08x cosf %08x expf %08x powf %08x logf %08x asinf %08x\n", i, bits(sinf(a)), bits(cosf(a)),
+               bits(expf(-x * 3.0f)), bits(powf(x * 7.0f, 0.45f)), bits(logf(x * 1000.0f)), bits(asinf(x - 0.5f)));
+    }
+    printf("terrain probe hash %016llx\n", (unsigned long long)h);
+    constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox)
+    EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
+}
+
+// (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's
+// height grid sits on the face's global lattice, and a sample's grid position must not depend on which block asks. With a
+// float grid origin per block they differed (up to ~0.1 on cliffs): neighbouring chunks' meshes disagreed at the seam.
+TEST(Voxel, NeighbouringBlocksAgreeOnTheirSharedFace) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 32000.0f, false);
+    static const int kDirs[6][3] = { { 1, 0, 0 }, { 2, 1, 3 }, { -3, 1, 2 }, { 1, -2, -2 }, { 3, 2, 1 }, { -1, 3, -2 } };
+    constexpr int S = 17; // samples a side (16 cells)
+    std::vector<float> a((size_t)S * S * S), b((size_t)S * S * S);
+    long long compared = 0, differ = 0, faceEdges = 0;
+    for (const auto& dv : kDirs)
+        for (float stride : { 1.0f, 4.0f, 16.0f })
+            for (int axis = 0; axis < 3; ++axis) {
+                const Vector3 dir = Vector3Normalize({ (float)dv[0], (float)dv[1], (float)dv[2] });
+                const Vector3 at = Vector3Scale(dir, f.radius + f.elevation(dir));
+                const float cell = stride * (S - 1);
+                // On the lattice of chunk origins (whole multiples of the block size), the surface inside the first block.
+                const Vector3 oa = { floorf(at.x / cell) * cell, floorf(at.y / cell) * cell, floorf(at.z / cell) * cell };
+                Vector3 ob = oa;
+                (axis == 0 ? ob.x : axis == 1 ? ob.y : ob.z) += cell;
+                f.baseDensityBlock(oa, stride, S, stride, a.data());
+                f.baseDensityBlock(ob, stride, S, stride, b.data());
+                // Both on one cube face's lattice (the pair on a cube edge, -y beside -z, joins two lattices: a known seam
+                // of a few mm, not this test's subject).
+                PlanetField::BlockGrid ga, gb;
+                ASSERT_TRUE(f.prepareBlock(oa, stride, S, stride, ga) && f.prepareBlock(ob, stride, S, stride, gb));
+                if (Vector3DistanceSqr(ga.n, gb.n) > 0.0f) { ++faceEdges; continue; }
+                for (int i = 0; i < S; ++i)
+                    for (int j = 0; j < S; ++j) {
+                        auto at3 = [](int x, int y, int z) { return (size_t)x + (size_t)S * ((size_t)y + (size_t)S * (size_t)z); };
+                        const size_t ia = axis == 0 ? at3(S - 1, i, j) : axis == 1 ? at3(i, S - 1, j) : at3(i, j, S - 1);
+                        const size_t ib = axis == 0 ? at3(0, i, j) : axis == 1 ? at3(i, 0, j) : at3(i, j, 0);
+                        ++compared;
+                        if (memcmp(&a[ia], &b[ib], sizeof(float)) != 0) ++differ;
+                    }
+            }
+    PlanetField::tIgnoreBake = false;
+    EXPECT_LE(faceEdges, 3); // (one direction of the six lies on a cube edge)
+    EXPECT_GT(compared, 10000);
+    EXPECT_EQ(differ, 0) << differ << " of " << compared << " shared-face samples differ between neighbouring blocks";
+}
+
+// (#2153) A cave query round the planet's centre (a player whose body-local place was never set, from a stale save):
+// nothing, at once. It used to run over the whole planet's cave cells (~1e8 builds), freezing the game on load.
+TEST(Voxel, CaveQueriesAtTheCentreReturnNothing) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 32000.0f, false);
+    std::vector<PlanetField::CaveSpan> spans{ PlanetField::CaveSpan{} };
+    f.caveSpansNear({ -50.0f, -10.0f, -50.0f }, { 50.0f, 90.0f, 50.0f }, spans);
+    EXPECT_TRUE(spans.empty());
+    std::vector<PlanetField::CaveEntrance> entrances{ PlanetField::CaveEntrance{} };
+    f.caveEntrancesNear({ -50.0f, -10.0f, -50.0f }, { 50.0f, 90.0f, 50.0f }, entrances);
+    EXPECT_TRUE(entrances.empty());
+    PlanetField::tIgnoreBake = false;
+}
+
+// (#1905) The erosion bake's input heights give the same bits on every platform: a Linux server and a Windows client
+// baked different planets from one seed, and their first difference was already in these samples. Each term is hashed
+// on its own and printed, so the hosted CI's two legs show which one parts.
+TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 32000.0f, false);
+    enum { kLand, kCanyon, kFault, kVolcano, kKarst, kFold, kStrata, kTerms };
+    static const char* kNames[kTerms] = { "land", "canyon", "fault", "volcano", "karst", "fold", "strata" };
+    uint64_t h[kTerms];
+    for (uint64_t& v : h) v = 1469598103934665603ull;
+    auto mix = [&h](int t, float v) { uint32_t u; memcpy(&u, &v, sizeof u); for (int b = 0; b < 4; ++b) h[t] = (h[t] ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
+    for (int i = 0; i < 4096; ++i) { // a Fibonacci sphere of directions (det:: trig: the directions themselves don't differ)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 4096.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        const Vector3 s = Vector3Scale(dir, f.radius);
+        const float land = f.testBakeInputHeight(dir, 200.0f);
+        mix(kLand, land);
+        mix(kCanyon, f.canyonFault(s.x, s.y, s.z));
+        mix(kFault, Strata_FaultUplift(s, 42u));
+        mix(kVolcano, Strata_Volcano(s, f.radius, 42u));
+        mix(kKarst, Strata_KarstWeight(s, 42u) * Strata_KarstRelief(s, 42u));
+        const StrataColumn col = f.strataColumn(dir);
+        mix(kFold, Strata_FoldWeight(s, 42u) * Strata_OutcropBump(col, std::max(land, 1.0f), 42u));
+        mix(kStrata, col.offset); mix(kStrata, col.thick);
+    }
+    PlanetField::tIgnoreBake = false;
+    for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
+    constexpr uint64_t kGolden = 0xe837bf22e557764dull; // the land hash, Linux GCC (sandbox)
+    EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
+}
+
+// (#1977) Biome variants over a whole 60 km planet, at a fixed 100 m elevation (no bake needed): the variant axis is
+// even (its quantile table works), each ungated variant covers its biomes.txt share of its type, gates hold, and a
+// variant's type is always biomeAt's biome.
+TEST(Voxel, BiomeVariantsCoverTheirShares) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 60000.0f, false);
+    const BiomeVariantTable& t = BiomeVariants();
+    ASSERT_GT((int)t.defs.size(), (int)Biome::Count) << "biomes.txt did not load (tests run from the repo root)";
+    constexpr int N = 120000;
+    constexpr float kElev = 100.0f;
+    int decile[10] = {}, typeCount[(int)Biome::Count] = {}, mismatch = 0;
+    std::vector<int> count(t.defs.size(), 0);
+    for (int i = 0; i < N; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / N, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const Vector3 d = { cosf(a) * r, y, sinf(a) * r };
+        ++decile[std::min(9, (int)(f.variantU(d) * 10.0f))];
+        const int v = f.variantAt(d, kElev);
+        ASSERT_GE(v, 0);
+        ++count[v];
+        ++typeCount[(int)t.defs[v].type];
+        if (t.defs[v].type != f.biomeAt(d, kElev)) ++mismatch;
+    }
+    EXPECT_EQ(mismatch, 0);
+    for (int k = 0; k < 10; ++k) EXPECT_NEAR(decile[k] / (float)N, 0.1f, 0.03f) << "decile " << k;
+    int checked = 0;
+    for (int b = 0; b < (int)Biome::Count; ++b) {
+        if (typeCount[b] < 4000) continue; // too little of this type on the planet to measure shares
+        bool anyGate = false;
+        float total = 0.0f;
+        for (int id : t.byType[b]) { anyGate |= t.defs[id].gated(); total += t.defs[id].weight; }
+        for (int id : t.byType[b]) {
+            const float share = count[id] / (float)typeCount[b];
+            if (kElev < t.defs[id].elevMin || kElev > t.defs[id].elevMax) EXPECT_EQ(count[id], 0) << t.defs[id].key << " outside its elevation gate";
+            if (anyGate) continue; // a failed gate moves points to the next band: no exact shares
+            EXPECT_NEAR(share, t.defs[id].weight / total, 0.08f) << t.defs[id].key;
+            ++checked;
+        }
+    }
+    EXPECT_GE(checked, 9); // shares measured on at least three types
+    PlanetField::tIgnoreBake = false;
+}
+
 // (#1856 M11) The rivers' smooth land takes the world's roughness as land() does (without it, rivers left the land on a
 // rough or smooth world): linear in it, and its hills gone at roughness 0.
 TEST(Voxel, RiverLandFollowsRoughness) {

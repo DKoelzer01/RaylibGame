@@ -1320,7 +1320,7 @@ static void DrawContainer() {
             int speed = 1; for (int s = 0; s < steps; ++s) speed *= MachineTiers_Overclock().speed;
             return TextFormat("  (%s, overclocked: x%d speed, x%d EU/t)", MachineTiers_Name(rt), speed, MachineTiers_Eu(1, steps));
         };
-        const bool steered = container.type == PartType::Miner || (container.type >= PartType::LvLab && container.type <= PartType::HvLab)
+        const bool steered = container.type == PartType::Miner || container.type == PartType::BoreholeRig || container.type == PartType::LvBoreholeRig || (container.type >= PartType::LvLab && container.type <= PartType::HvLab)
                           || container.type == PartType::SteamLab || container.type == PartType::ManaSiphon; // (the game picks these)
         if (outs.size() > 1 && !steered && !chest) {
             auto label = [](const std::string& id) { const ItemDef* d = itemDB.find(id); return d ? d->name : id; };
@@ -1959,7 +1959,7 @@ static void DrawYou() {
 static const char* PerkStatName(const std::string& stat) {
     static const struct { const char* id; const char* name; } kNames[] = {
         { "rock_speed", "Rock strokes" }, { "ore_speed", "Ore strokes" }, { "rock_radius", "Rock stroke reach" }, { "ore_yield", "Ore per stroke" },
-        { "stone_yield", "Stone of the rock's kind" }, { "gem_chance", "Gem odds" }, { "pick_wear", "Pick wear" },
+        { "stone_yield", "Stone of the rock's kind" }, { "gem_sense", "Gem formations in the ore scan" }, { "pick_wear", "Pick wear" },
         // (#919) the other trees
         { "soil_speed", "Soil strokes" }, { "soil_radius", "Soil stroke reach" }, { "shovel_wear", "Shovel wear" },
         { "chop_speed", "Chops" }, { "log_yield", "Logs per tree" }, { "axe_wear", "Axe wear" },
@@ -1982,7 +1982,7 @@ static void DrawStats() {
         { "Jet fuel", TextFormat("x%.2f", su.jetFuel) }, { "Thrust", TextFormat("x%.2f", su.jetThrust) },
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
-        { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat", su.heatProof ? "regulated" : "hurts > 35 C" },
+        { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
         { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.

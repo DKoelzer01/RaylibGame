@@ -63,6 +63,7 @@ enum class PartType : uint8_t {
     Distillery, EssenceTank, Cauldron,                               // (#1254) alchemy: items into essences (EU), a tank of one aspect, a cauldron brewing potions over its own fire
     Ladder,                                                          // (#1105) a wooden ladder against one face of its cell: walked through, climbed (W up, S down)
     Lever,                                                           // (#1641 slice 2c) a dungeon floor lever: pulled, it opens the portcullis gates near it (appended: saves and NetPart ids go by order)
+    RuinCache,                                                       // (#2072) a sealed cache in a ruin: opened (hold E), never broken; material = its kind | kCacheOpened
     SteamEngine, Dynamo, Motor,                                      // (#1271 L3) a boiler's steam into rotation; rotation into 32 V EU and back
     SteamLab,                                                        // (#1271 L6) the first lab: steam packs into tier 3 research, driven by a shaft
     Bloomery, Bellows, Anvil,                                        // (#211, #1271 L2) iron blooms from ore and charcoal; air for a bloomery or blast furnace (a shaft); the smith's anvil
@@ -72,15 +73,16 @@ enum class PartType : uint8_t {
     Lathe, Wiremill,                                                 // (#1614) steam-age component machines on a shaft: rods and screws; wire and springs
     MbController, MbCasing, MbHatch,                                 // (#1429) multiblock parts: Part::material = the index in the multiblock catalog's controllers / casings / hatches
     TripHammer, Mixer, RotarySieve, RotaryPump,                      // (#1734) rotation-age machines on a shaft: bloom work; alloy dust; sifting; water from under it
+    BoreholeRig, LvBoreholeRig,                                      // (#2071) drills on a deposit's finite pool (deposits.txt): on a shaft (32 m reach); on LV (64 m)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::RotaryPump); }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::LvBoreholeRig); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump; } // (#1614, #1734)
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
 inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
@@ -91,6 +93,19 @@ constexpr PartType kShapes[] = { PartType::Cube, PartType::Block, PartType::Slop
                                  PartType::Slab, PartType::Panel, PartType::Pane, PartType::Post };
 constexpr int kShapeCount = (int)(sizeof(kShapes) / sizeof(kShapes[0]));
 const char* PartName(PartType t);
+// (#1881) The name a part type is saved by (its enum name, "LandingLeg"): saves and blueprints go by names through a palette,
+// so a part type may be added anywhere in the enum. PartFromSaveName: Count when no type has the name.
+const char* PartSaveName(PartType t);
+PartType PartFromSaveName(const std::string& name);
+// The palette the reader is parsing by: saved number -> part type (Count: a type this build doesn't have). Identity unless
+// set: a world load sets its file's ("part_palette" line) for the load's length; a blueprint, its own.
+std::string PartPalette_Line();                              // "part_palette N <name 0> <name 1> ...": this build's order
+bool PartPalette_Parse(const std::string& line, std::vector<PartType>& out); // that line into a map (false: not one)
+void PartPalette_Set(std::vector<PartType> map);             // empty: identity
+PartType PartPalette_Map(int saved);                         // through the set palette (Count: unknown or out of range)
+PartType PartPalette_MapWith(const std::vector<PartType>& map, int saved);
+const char* PartPalette_V13Line();                    // the order saves up to version 13 used (frozen), as a palette line
+const std::vector<PartType>& PartPalette_V13();       // that, parsed
 int PartCostCount(PartType t);              // items one part costs (shapes: of their material)
 const char* PartCostItem(PartType t);       // shapes: stone brick (material 0); else the part's own item
 const char* PartMachineName(PartType t);    // machines.txt / recipe name ("kiln"), or nullptr
@@ -115,7 +130,7 @@ bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: 
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
 inline bool GateSolid(const Part& p) { return GateLocked(p) || GatePortcullis(p); }                   // a gate people cannot walk through
-inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever; }       // vault doors, portcullises and levers are opened, never broken
+inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
 // A cell's solid shape in cell space [0,1]^3: the cube cut by up to two half-spaces
@@ -197,8 +212,11 @@ public:
     // The same from a double body-local centre, returning the push (body-local, m) rather than the moved centre (#1732): 60 km
     // out a float centre steps ~4 mm, and the difference of two such centres made the player's pushes jitter by that much a
     // frame (0.1-0.4 m/s kicks against a wall).
-    bool collideSphereD(const DVec3& bodyLocalCentre, float radius, Vector3& pushOut, Vector3& normalOut, Contacts* contacts = nullptr, float edgeWallCos = 0.0f) const;
-    bool collideCells(Vector3& cellPos, float radiusCells, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const; // (the shared part, in plot cell units)
+    // solidLadders (#1731): a ladder's frame pushes too (the player's own spheres), so a ladder with nothing behind it can't be
+    // walked through; everything else passes ladders.
+    bool collideSphereD(const DVec3& bodyLocalCentre, float radius, Vector3& pushOut, Vector3& normalOut, Contacts* contacts = nullptr, float edgeWallCos = 0.0f,
+                        bool solidLadders = false) const;
+    bool collideCells(Vector3& cellPos, float radiusCells, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders = false) const; // (the shared part, in plot cell units)
     bool touchesPart(Vector3 bodyLocalCentre, float radius, PartType type) const; // (#1105) a sphere overlapping a cell of that part type (ladders)
     // Ray (body-local) against part cells: the nearest hit cell, its face normal (plot space), distance.
     bool raycast(Vector3 o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const;

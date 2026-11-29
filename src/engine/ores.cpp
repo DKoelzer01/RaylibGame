@@ -56,6 +56,7 @@ Table Load(const char* path) {
         o.deposit = strtof(p[5].c_str(), nullptr);
         o.roll = atoi(p[6].c_str());
         o.pocket = strtof(p[7].c_str(), nullptr);
+        if (p.size() > 8 && !p[8].empty()) o.yield = strtof(p[8].c_str(), nullptr); // (#1474) optional: 1 when absent
         depShare.push_back(strtod(p[5].c_str(), nullptr));
         pocShare.push_back(strtod(p[7].c_str(), nullptr));
         t.ores.push_back(o);
@@ -95,6 +96,11 @@ int Ores_Count() { return (int)T().ores.size(); }
 const OreDef* Ores_Get(int kind) { return kind >= 0 && kind < Ores_Count() ? &T().ores[kind] : nullptr; }
 int Ores_DepositKind(float r) { return Pick(T().deposit, r); }
 int Ores_PocketKind(float r) { return Pick(T().pocket, r); }
+float Ores_YieldOfItem(const char* item) {
+    if (!item) return 1.0f;
+    for (const OreDef& o : T().ores) if (o.item == item) return o.yield;
+    return 1.0f;
+}
 
 void Ores_ShaderTable(float* colours, int* patterns) {
     memset(colours, 0, sizeof(float) * 3 * kOresMax);

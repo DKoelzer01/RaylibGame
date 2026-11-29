@@ -2,8 +2,8 @@
 //   craft:  two bronze blades and planks hafted at the grid (recipes.txt) make one weapon_sword whose record names a bronze
 //           head (the assembly hook, #1501); no plain sword.
 //   hold:   it in the selected hotbar cell; the held copy's record is what ToolOf and the damage read (gToolDataOf).
-//   hit:    a light tap at a hornhide held side-on 1.3 m ahead (as combat/melee): one hit, damage (3 + 3 x bronze's hardness 2)
-//           = 9 on the hit's frame (bare hands do 2; the slash then bleeds on, as every slash does), the sword's light timing
+//   hit:    a light tap at a hornhide held 1.3 m ahead with its back to the player: one hit, damage (3 + 3 x bronze's
+//           hardness 2) = 9 on the hit's frame (bare hands do 2; the slash then bleeds on: a light slash from behind), the sword's light timing
 //           (wind-up 0.30 s), and the copy's own wear rises by the swing.
 #include "scenario.h"
 #include "animals.h"
@@ -85,7 +85,10 @@ SCENARIO("combat/weapons-composed") {
         if (c.t < 0.5) return false;
         Vector3 right;
         S.at = GroundAhead(c, 1.3f, right);
-        S.face = right;
+        // (#2229) Its back to the player: a light slash bleeds only from behind (Status_FromHit). Side-on it bled only when
+        // its AI happened to turn it away (a flee) between the pin and the hit, which a data change could shift. Facing
+        // away, a flee keeps it so.
+        S.face = Vector3CrossProduct(Vector3Normalize(EyeLocal(c)), right);
         const int before = Animals_Count();
         Animals_Spawn(c.world, *c.body, "hornhide", S.at, 1, false, 0.01f);
         if (!c.check("a hornhide for the dummy", Animals_Count() > before)) { c.fail("no dummy"); return true; }
@@ -139,7 +142,7 @@ SCENARIO("combat/weapons-composed") {
         c.near("bronze sword light wind-up (s): the class's x its weight's time scale", S.tHit - S.tStart, Weapon_SpecOf("weapon_sword", inventory.grid()[S.cell].data).windUp, 1.5 / 60.0);
         c.eq("one hit", Animals_MeleeHits() - S.hits0, 1);
         c.near("light hit with a bronze sword (on the hit's frame)", S.hp0 - S.hpAtHit, 9.0, 1e-3);
-        c.check("then the slash bleeds", S.hp0 - Animals_HealthOf(Idx()) > 9.0 + 0.1f,
+        c.check("then the slash bleeds (from behind)", S.hp0 - Animals_HealthOf(Idx()) > 9.0 + 0.1f,
                 "total " + std::to_string(S.hp0 - Animals_HealthOf(Idx())) + " after " + std::to_string(c.t) + " s");
         const int cell = SwordCell();
         c.check("the sword is still held", cell >= 0);

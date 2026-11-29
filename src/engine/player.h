@@ -33,8 +33,9 @@ struct Player {
     static constexpr float kDoubleTapFly = 0.3f;
     int spawns = 0;                   // counts spawnOn/placeAt: the game raises the loading screen on a new one
     float jetpackFuel = 1.0f;         // 0..1, recharges on the ground
-    // (#1105) Ladders: touching one (the capsule overlaps a ladder's cell) turns gravity off; W climbs, S descends, nothing
-    // holds; Space pushes off. climbInput / climbJump are this frame's input, set by update() for the physics steps.
+    // (#1105) Ladders: touching one (the capsule overlaps a ladder's cell) turns gravity off; W (or holding Space, #1731)
+    // climbs, S descends, nothing holds; Space with S pushes off. Its frame is solid to the player (#1731). climbInput /
+    // climbJump are this frame's input, set by update() for the physics steps.
     bool onLadder = false;
     float climbInput = 0.0f;          // +1 W, -1 S, 0 holds
     bool climbJump = false;
@@ -122,8 +123,15 @@ struct Player {
     void spawnOn(Scene& world, Planetoid& body, Vector3 dir = { 0, 1, 0 });
     // Put the feet at a render-space point, moving with the body there (tests, respawns).
     void placeAt(Scene& world, Planetoid& body, Vector3 renderFeet);
+    // (Plan 11 F7a, #2074) Back to a saved frame state (a load, the loading screen's hold): the position and the velocity
+    // in that frame, airborne. In a Fixed frame the next update continues on the frame path with the saved velocity against
+    // the ground, without a float round trip through world space. False: the frame's body is not loaded.
+    bool restoreFrame(const FramePos& f);
     // Ride along with body from the next update on (else one slow frame leaves you behind its spin).
     void anchorTo(Planetoid& body);
+    // (#2256) Where the player is on its body, as netState reports it: the last step's spot, or (not stepped since a spawn
+    // or a record load) the ground or air anchor's, never the stale world position of a player the server has not stepped.
+    const Planetoid* bodyLocal(DVec3& local) const;
     // Multiplayer (#327): everything a step depends on, in the nearest body's frame (time-independent: the server and a
     // predicting client step the same input at different times). vel is relative to the surface under the feet, on body
     // axes. applyNetState sets the player to it with the ground or air anchor update() expects, so the next step goes on
