@@ -71,6 +71,10 @@ test; add a line when something goes wrong).
   (errors, FAIL lines, a PASS count and the log path; full log in `build/logs/`; it keeps the exit code). Before asking
   for review or labelling a PR `ready`, run `tools/ci/prereview.sh` (scope, size, line endings, debug leftovers,
   protocol/save touches, static checks).
+- **Summaries before raw output (#2213, user 2026-11-28):** don't read raw CI logs, runner logs or long build/test
+  output into your context. CI: `gh_ci_summary`, `ci_summary`, `runner_digest`. Logs on deweyserver: the MCP's
+  `summarize_log(path=...)`. Logs on this PC: `tools/summarize_log.sh <file> [focus]`. They return <=15 lines with
+  the exact errors and file:line; open the log only for the detail you still need.
 - **Look code up, don't dump it:** the deweyserver MCP `code_find` (definitions), `code_refs` (uses), `code_outline` (a
   file's symbols with lines) and `code_grep` answer for staging/ladder/develop in a few lines (#1875); then Read only
   the lines you need (offset/limit). Your own branch's changes: grep your work tree.
@@ -84,6 +88,8 @@ test; add a line when something goes wrong).
   one - PATCH its base, then `PUT pulls/N/update-branch` (a retarget alone runs no CI).
 - **Quote a PR or issue number only after `gh` printed it** (the `gh pr create` / `file_issue.sh` output), never from
   memory: wrong numbers cost a correction round each. Messages to the coordinator: the number + one line.
+- **Every issue or PR number you write for the user carries a short title in parentheses** (user, 2026-11-28):
+  "#2300 (stale shared erosion bake cache)", never a bare "#2300". Lists, reports and board lines included.
 - Feature sessions never merge, delete branches, push to main/develop or force-push (not even a fresh branch). Update a
   branch by merging its base in.
 - **Merge bot (#1744, deweyserver `mergebot`):** when your PR into staging/ladder is done (tests, evidence, not a draft), label
@@ -112,6 +118,12 @@ test; add a line when something goes wrong).
   then `restart <id|name>`. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
   `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
+- **code_worker (#2214, user 2026-11-28):** hand well-defined chunks to the deweyserver MCP `code_worker`, batched
+  (`batch="<name>"`, several independent chunks at once): unit tests, data changes, a single function, a scenario file.
+  Design, multi-file changes, protocol/save changes and visual work stay with you. Pin every value, name, input and the
+  test in the spec; for files over ~1,000 lines give the function, its line range and the insertion point. Review every
+  diff (passing tests don't prove it right); nits only: apply as-is. `code_worker_batch(name)` gives one `apply`
+  command. Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);

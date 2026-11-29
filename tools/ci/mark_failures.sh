@@ -3,11 +3,13 @@
 # job summary (or stdout). The matching is the runner-check skill's (.claude/skills/runner-check/scripts/runner_check.sh):
 # a "-> FAIL" line is known when it matches a line's extended regex (the text before the first '|').
 #   tools/ci/mark_failures.sh [--verdict <rc dir>] <log or folder>...      (folders are searched for *.log)
+#   (#2293) folders are also searched for results.json files whose verdict is RUNNING (a scenario hung when its step ended)
 # Without --verdict: exit 0 always (labels only).
 # (#2120) With --verdict: the scenario steps only report (continue-on-error), and this decides the job. It exits 1 when
 # a scenario failed with no known line matching its result line, including a scenario that died before printing one
 # (the runner's "scenario: === NAME FAIL" with no "scenario: NAME -> " line), or when a scenario step's exit code
-# (<rc dir>/rc-*.txt, "<log name> <code>") is non-zero while its log lists no failed scenario (the run itself broke).
+# (<rc dir>/rc-*.txt, "<log name> <code>") is non-zero while its log lists no failed scenario (the run itself broke), or
+# when a scenario was still RUNNING with no known line.
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # (#1946) this checkout's list plus staging's, so entries added there since the branch was cut count too
 knownText=$(bash "$root/tools/ci/known_list.sh")
@@ -27,13 +29,27 @@ knownIssue() {
     if echo "$1" | grep -Eq "$pat"; then echo $issue; return; fi
   done <<< "$knownText"
 }
+results=()
+for a in "$@"; do
+  if [ -d "$a" ]; then while IFS= read -r f; do results+=("$f"); done < <(find "$a" -name results.json -type f 2>/dev/null)
+fi
+done
 new=0; old=0; body=""
-if [ ${#files[@]} -gt 0 ]; then
+running_lines() { # (#2293) a results.json with verdict RUNNING (not a list run's combined file): one FAIL line
+  local f name
+  for f in "${results[@]}"; do
+    grep -q '^  "runs": \[' "$f" && continue
+    grep -q '"verdict": "RUNNING"' "$f" || continue
+    name=$(grep -m1 '"scenario"' "$f" | tr -d '\r' | sed 's/.*"scenario": *"\([^"]*\)".*/\1/')
+    echo "scenario: $name -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)"
+  done
+}
+if [ $(( ${#files[@]} + ${#results[@]} )) -gt 0 ]; then
   while IFS= read -r line; do
     issue=$(knownIssue "$line")
     if [ -z "$issue" ]; then tag="NEW"; new=$((new + 1)); else tag="known $issue"; old=$((old + 1)); fi
     body+="- **[$tag]** \`$line\`"$'\n'
-  done < <(cat "${files[@]}" | tr -d '\r' | grep -E -- '-> FAIL' | grep -v '=== ' | cut -c1-220 | sort -u)
+  done < <({ [ ${#files[@]} -gt 0 ] && cat "${files[@]}" | tr -d '\r' | grep -E -- '-> FAIL' | grep -v '=== '; running_lines; } | cut -c1-220 | sort -u)
 fi
 {
   echo ""
@@ -42,6 +58,8 @@ fi
   [ $new -gt 0 ] && echo "" && echo "NEW failures need a diagnosis, or an issue and a line in \`tools/ci/known_failures.txt\`."
 } >> "$out"
 echo "mark_failures: $new NEW, $old known"
+# (#2219) for the `passed` job: a run whose only failures are known still covers its commit
+[ -n "${GITHUB_OUTPUT:-}" ] && { echo "new=$new"; echo "known=$old"; } >> "$GITHUB_OUTPUT"
 [ -z "$rcDir" ] && exit 0
 
 # (#2120) The verdict, per failed scenario (the runner's "=== NAME FAIL" line), so a crash or a kill counts too.
@@ -58,6 +76,11 @@ for f in "${files[@]}"; do
     if [ -z "$known" ]; then bad=$((bad + 1)); why+="- \`$name\` ($(basename "$f"))"$'\n'; fi
   done < <(sed -nE 's/^scenario: === ([^ ]+) FAIL in .*/\1/p' <<< "$log" | sort -u)
 done
+while IFS= read -r l; do # (#2293) a scenario still RUNNING when the job ended counts like a failed one
+  [ -z "$l" ] && continue
+  [ -n "$(knownIssue "$l")" ] && continue
+  bad=$((bad + 1)); why+="- \`$(cut -c1-120 <<< "$l")\`"$'\n'
+done < <(running_lines)
 for r in "$rcDir"/rc-*.txt; do
   [ -f "$r" ] || continue
   read -r logName rc < "$r"

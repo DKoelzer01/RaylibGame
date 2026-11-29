@@ -36,10 +36,14 @@ if [ -n "$run" ] && [ -d "$run" ]; then
         started=$(grep -m1 '"started"' "$f" | sed 's/.*: *"\(.*\)",*/\1/')
         printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$verdict" "$wall" "$started" "$reason" >> "$dest/scenarios.tsv"
     done < <(find "$run/scenarios" -name results.json "${fresh[@]}" 2> /dev/null)
-    # Every FAIL line this job printed (scenario logs, the GPU check, the join tests, the regression). The slot's run
+    # Every FAIL line this job printed (scenario logs, the GPU check, the join and server tests' output in join.log (#2293), the regression). The slot's run
     # folder outlives jobs, so only files written during this job count ("${fresh[@]}", above).
-    find "$run" -maxdepth 3 \( -name 'scenarios-*.log' -o -name 'terrain-gpu.log' -o -name 'regression-*.log' -o -path '*/join-logs/*.log' \) \
+    find "$run" -maxdepth 3 \( -name 'scenarios-*.log' -o -name 'terrain-gpu.log' -o -name 'join.log' -o -name 'regression-*.log' -o -path '*/join-logs/*.log' \) \
         "${fresh[@]}" -print0 2> /dev/null | xargs -0 -r cat | grep -E -- '-> FAIL|^=== ' | cut -c1-400 | sort -u > "$dest/fail_lines.txt"
+    # (#2293) A scenario still running when its step timed out or was cancelled has no FAIL line: its results.json says
+    # RUNNING. One FAIL line each, so ci_summary lists (and tags) it.
+    awk -F'\t' '$2 == "RUNNING" { print "scenario: " $1 " -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)" }' \
+        "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
     find "$run" -maxdepth 1 -name 'regression-summary-*.md' "${fresh[@]}" -exec cp {} "$dest/" \; 2> /dev/null
 fi
 # Retention: 30 days

@@ -2,7 +2,7 @@
 #   <extended regex on the scenario name> | <owner>      (split at the last " | ", as in scenario_map.txt)
 # The first matching line wins, so put exact names above their area's prefix. Owners are static check 8's: L&G, Water,
 # UI/UX, Progression, Space, Tools, Coordinator. Static check 9 fails when a scenario on the branch matches no line.
-# GUESS (Tools and CI, 2026-11-28): every line below; owners, correct yours.
+# Confirmed by the user (2026-11-28, via the coordinator), as are the known-line owners (#2122). Owners, correct yours.
 ^determinism/                 | Tools
 ^(fluid|water|frames)/        | Water
 ^(visual|light|fx|render|caves|terrain|worldgen|world|creatures|combat|tools|slides)/ | L&G
@@ -10,3 +10,4 @@
 ^(rocket|space)/              | Space
 ^(ui|input|saves|net|audio|player|survival|quests|adventure|hazards)/ | UI/UX
 ^perf/                        | Tools
+^harness/                     | Tools

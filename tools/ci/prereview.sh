@@ -117,7 +117,7 @@ done
 [ ${#untracked[@]} -gt 0 ] && note "untracked files (not in the diff yet): ${untracked[*]}"
 
 # --- static checks (NetMsg ids, bake version, protocol reservations, scenario steps...)
-sc_out=$(GITHUB_STEP_SUMMARY=/dev/null bash tools/ci/static_checks.sh "$mb" 2>&1)
+sc_out=$(GITHUB_STEP_SUMMARY=/dev/null "$BASH" tools/ci/static_checks.sh "$mb" 2>&1) # "$BASH": a PATH `bash` may be busybox (#2324)
 sc_rc=$?
 # warnings about files this diff doesn't touch are already on the base branch: not this diff's problem
 changed_set=" ${changed[*]:-} ${untracked[*]:-} "

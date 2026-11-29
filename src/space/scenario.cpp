@@ -1,6 +1,7 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
 #include "cliptelemetry.h"
+#include "erosion.h"
 #include "survival.h"
 #include "fluid.h"
 #include "player.h"
@@ -12,6 +13,8 @@
 #include "world.h"
 #include "profiler.h"
 #include "gputimer.h"
+#include "envflag.h"
+#include "headless.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -141,6 +144,7 @@ std::string Quote(const std::string& s) { return s.find_first_of(" \t\"") == std
 // The active run (one scenario per process).
 struct Run {
     bool active = false, finished = false, keep = false, record = true;
+    bool noRender = false; // (#2130) this run draws nothing (RAYLIBGAME_SCENARIO_NO_RENDER and a scenario without pictures)
     ScenarioDef def;
     std::string outDir, runDir, scratch, capture, verdict = "RUNNING", reason, keepReason, waiting, args;
     std::vector<ScenarioCheck> checks;
@@ -150,6 +154,10 @@ struct Run {
     std::vector<StepTime> stepTimes;
     int step = 0;
     double simStart = -1.0, stepSim = 0.0, wallStart = 0.0, stepWall = 0.0, lastBeat = 0.0, startedAt = 0.0;
+    // (#2119) Sim seconds of the current step spent held by wall-clock work: a waiting step while the world streams or
+    // builds, or a loading screen. The step's deadline doesn't count them (the scenario's wall backstop still does).
+    double stepHeld = 0.0, runHeld = 0.0, lastSim = -1.0;
+    bool loadingSinceFrame = false;
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
@@ -384,6 +392,14 @@ ScenarioRegistrar::ScenarioRegistrar(const char* name, const char* file, Scenari
 
 bool Scenario_Active() { return R.active; }
 
+// (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
+// perf/ measures frame and pass times, and the draw is most of what they time.
+static bool NeedsPictures(const ScenarioDef& d) {
+    if (d.needsRender || d.legacyDrives || d.hasTag("visual")) return true;
+    for (const char* area : { "visual/", "light/", "perf/" }) if (d.name.rfind(area, 0) == 0) return true;
+    return false;
+}
+
 void Scenario_PrepareArgs(int& argc, char**& argv) {
     std::string sel, outDir;
     bool list = false, parity = false;
@@ -449,6 +465,11 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     SetEnv("RAYLIBGAME_FLUID_LOCKSTEP", "1");
     SetEnv("RAYLIBGAME_BENCH_WARMUP", "0");
     for (const auto& kv : R.def.env) SetEnv(kv.first, kv.second);
+    // (#2130) RAYLIBGAME_SCENARIO_NO_RENDER=1 (the PR tiers): a scenario that takes no picture and keeps no recording skips
+    // the drawing (headless.h: NoRender), about a quarter of its frame time. Pictures: the visual/, light/ and perf/ areas,
+    // a legacy bench's shots, or s.needsRender.
+    R.noRender = EnvFlag("RAYLIBGAME_SCENARIO_NO_RENDER") && !R.record && !NeedsPictures(R.def);
+    SetEnv("RAYLIBGAME_NO_RENDER", R.noRender ? "1" : "0");
 
     // RAYLIBGAME_SCENARIO_SEED: another world (a place a playtest saw, its save's seed); results then aren't comparable.
     const char* seedEnv = getenv("RAYLIBGAME_SCENARIO_SEED");
@@ -473,7 +494,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     argc = (int)gArgStore.size();
     argv = gArgPtrs.data();
     printf("scenario: %s (%s) -> %s\n", R.def.name.c_str(), R.def.file.c_str(), R.runDir.c_str());
-    printf("scenario: args %s\n", R.args.c_str());
+    printf("scenario: args %s%s\n", R.args.c_str(), R.noRender ? " (no-render, #2130)" : "");
     // (#871) The profiler records every scenario (RAYLIBGAME_PROFILE=0: off, the A/B overhead check's other side).
     if (const char* e = getenv("RAYLIBGAME_PROFILE"); !(e && e[0] == '0')) Profiler_Enable(true);
     WriteResults(); // RUNNING: a crash leaves this behind
@@ -503,21 +524,31 @@ bool Scenario_Frame(Scene& world) {
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
     }
+    // (#2119) The sim seconds since the last frame were held by wall-clock work when a loading screen ran in between, or
+    // when the step waits (it said what for last frame) while the world streams or builds: chunk and tree jobs run in wall
+    // time, the headless sim many times faster, so on a loaded machine a sim deadline ran out before the world did.
+    const double simNow = SimTime();
+    if (R.lastSim >= 0.0 && (R.loadingSinceFrame || (!R.waiting.empty() && !WorldIdle()))) {
+        R.stepHeld += simNow - R.lastSim;
+        R.runHeld += simNow - R.lastSim;
+    }
+    R.lastSim = simNow;
+    R.loadingSinceFrame = false;
     ScenarioCtx c{ world };
     c.body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     c.field = c.body ? dynamic_cast<const PlanetField*>(c.body->field.get()) : nullptr;
     c.T = SimTime() - R.simStart;
     c.t = SimTime() - R.stepSim;
     c.wall = now - R.stepWall;
-    c.clock = R.def.realTime ? std::min(c.t, c.wall) : c.t;
+    c.clock = R.def.realTime ? std::min(c.t - R.stepHeld, c.wall) : c.t - R.stepHeld;
     c.frame = R.frames++;
     c.stepIndex = R.step;
-    if (!c.body || (!c.field && R.def.needsPlanetField)) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
+    if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
     if (R.def.legacyDrives) { // a legacy bench drives: never hold it; its shots are compared when the game ends
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
         return false;
     }
-    const double runClock = R.def.realTime ? std::min(c.T, now - R.wallStart) : c.T; // (#1972) as c.clock
+    const double runClock = R.def.realTime ? std::min(c.T - R.runHeld, now - R.wallStart) : c.T - R.runHeld; // (#1972) as c.clock
     if (runClock > R.def.timeout || now - R.wallStart > R.def.timeout * WallFactor()) { // sim time; wall time a backstop (#1054)
         const bool wall = runClock <= R.def.timeout;
         Finish("TIMEOUT", "step '" + R.def.steps[R.step].name + "' still running after the scenario's " + Num(R.def.timeout) + " s" +
@@ -527,8 +558,9 @@ bool Scenario_Frame(Scene& world) {
     }
     if (now - R.lastBeat >= 5.0) {
         R.lastBeat = now;
-        printf("scenario: %s heartbeat: step %d/%zu '%s' t=%.1f s (sim %.1f s, wall %.0f s)%s\n", R.def.name.c_str(), R.step + 1, R.def.steps.size(),
-               R.def.steps[R.step].name.c_str(), c.t, c.T, now - R.wallStart, R.waiting.empty() ? "" : (", waiting for " + R.waiting).c_str());
+        printf("scenario: %s heartbeat: step %d/%zu '%s' t=%.1f s (sim %.1f s, %.1f s of it held by world work, wall %.0f s)%s\n", R.def.name.c_str(),
+               R.step + 1, R.def.steps.size(), R.def.steps[R.step].name.c_str(), c.t, c.T, R.stepHeld, now - R.wallStart,
+               R.waiting.empty() ? "" : (", waiting for " + R.waiting).c_str());
     }
     if (Profiler_On()) { // (#871) named counters, once a frame
         const Fluid::Stats fs = Fluid::GetStats();
@@ -546,7 +578,7 @@ bool Scenario_Frame(Scene& world) {
         R.stepTimes[R.step] = { st.name, SimTime() - R.stepSim, now - R.stepWall, true };
         printf("scenario: %s: step '%s' done after %.1f s sim\n", R.def.name.c_str(), st.name.c_str(), SimTime() - R.stepSim);
         R.waiting.clear();
-        R.stepSim = SimTime(); R.stepWall = now;
+        R.stepSim = SimTime(); R.stepWall = now; R.stepHeld = 0.0;
         if (++R.step >= (int)R.def.steps.size()) {
             int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
             Finish(failed || R.checks.empty() ? "FAIL" : "PASS", failed ? FailedChecksReason(R.checks) : R.checks.empty() ? "no checks" : "");
@@ -554,6 +586,7 @@ bool Scenario_Frame(Scene& world) {
         }
     } else if (c.clock > st.deadline) {
         Finish("FAIL", "step '" + st.name + "' passed its deadline of " + Num(st.deadline) + (R.def.realTime ? " s of both sim and wall time" : " s sim") +
+                           (R.stepHeld > 0.05 ? " (not counting " + Num(R.stepHeld) + " s held by world work)" : "") +
                            (R.waiting.empty() ? "" : " (waiting for " + R.waiting + ")"));
         return false;
     }
@@ -564,8 +597,10 @@ bool Scenario_Frame(Scene& world) {
 // run then, so a run held in a loading screen ended only when the parent killed it, with nothing said).
 void Scenario_Loading() {
     if (!R.active || R.finished || R.simStart < 0.0) return;
+    R.loadingSinceFrame = true; // (#2119) the sim time across this screen doesn't count toward the step's deadline
     const double now = Wall();
     gLastTouch = now;
+    if (R.def.loading) R.def.loading();
     // A legacy scenario (a bench drives it) has no steps: don't index past the list.
     const std::string stepName = R.step >= 0 && R.step < (int)R.def.steps.size() ? R.def.steps[R.step].name : std::string("(legacy bench)");
     if (now - R.lastBeat >= 5.0) {
@@ -580,20 +615,34 @@ void Scenario_Loading() {
     }
 }
 
-void Scenario_Shutdown() {
-    if (!R.active) return;
+int Scenario_Shutdown() {
+    if (!R.active) return 0;
     Scenario_LegacyFinish(); // (legacyDrives: the shots against their baselines)
     if (!R.finished) Finish("ERROR", "the game ended before the scenario finished");
     std::error_code ec;
-    // Give the planet's erosion bake back to the bench save, so the next run doesn't bake again.
+    // Give the planet's erosion bake back to the bench save, so the next run doesn't bake again. (#2300) Also over a stale
+    // one: when this run baked, the shared cache it borrowed didn't match (another bake version, or another branch's key on
+    // the runner). Kept only when missing, a stale cache stayed, and every planet scenario after it baked from cold (25+ min
+    // each on the runner: a part ran out of its hour). Through a temp name per process, renamed whole: other scenarios copy
+    // the shared file while this one replaces it.
     const std::string bake = R.scratch + "/world.sav.erosion";
     const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
-    if (fs::exists(bake, ec) && !fs::exists(shared, ec)) { fs::create_directories("saves", ec); fs::copy_file(bake, shared, ec); }
+    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || ErosionBakeCount() > 0)) {
+        fs::create_directories("saves", ec);
+        const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
+        if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
+            fs::rename(tmp, shared, ec);
+            if (ec) fs::remove(tmp, ec);
+            else printf("scenario: gave this run's erosion bake back to %s\n", shared);
+        }
+    }
     fs::remove_all(R.scratch, ec);
     const bool keep = R.record && (R.verdict != "PASS" || R.keep);
     if (R.record && !keep) fs::remove_all(R.capture, ec);
     WriteResults();
     printf("scenario: results %s/results.json%s\n", R.runDir.c_str(), keep ? (", capture kept: " + R.capture).c_str() : "");
+    // (#2137) A single-name run checked by hand reads its exit code; RunMany's children are judged by results.json.
+    return R.verdict == "PASS" ? 0 : 1;
 }
 
 // ---- ScenarioCtx ----
@@ -729,6 +778,7 @@ void CompareLegacyShots() {
 }
 }
 bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
+    if (NoRender()) { fail("c.shot('" + name + "') in a no-render run (#2130): set s.needsRender = true"); return false; }
     std::error_code ec;
     fs::create_directories(R.runDir + "/shots", ec);
     const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
@@ -740,7 +790,7 @@ bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
 }
 void ScenarioCtx::grab(const std::string& name) {
     const char* dir = getenv("RAYLIBGAME_SLIDE_SHOTS");
-    if (!dir || !*dir) return;
+    if (!dir || !*dir || NoRender()) return; // (#2130: nothing drawn, nothing to grab)
     static std::set<std::string> taken; // once per name: steps call it every frame
     if (!taken.insert(name).second) return;
     std::string base = R.def.name;
