@@ -463,3 +463,12 @@ the earlier playtest batches is in git history and the closed issues.
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
 - `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
+
+## Perf review rulings (user, 2026-11-29, #2412)
+
+- This PC is the perf authority: a perf check in every playtest build AND a nightly quiet run on the staging tip (Windows scheduled task OK, the PC left on, #2435). Profiler on by default in playtest builds (#2437).
+- Load-time targets (GUESS, adjust after the first nightly numbers): new world <= 45 s cold, <= 12 s with a known seed; load a save <= 12 s; MP rejoin <= 15 s; no frame over 50 ms in play outside a loading screen; no loading screen ended by its timeout. No laptop min-spec set yet.
+- Owners: Tools and CI owns perf tooling and the nightly; topic sessions own their rows; the coordinator owns the morning line and the issues.
+- Runner perf budgets (#1690) stay report-only; the runner gates exact work counters, not ms. No quiet window on deweyserver (Frigate keeps running).
+- One content-addressed generation cache for all worlds, capped at the newest 10 (A4).
+- Issues: #2433 (phase line and stamp), #2434 (second start must load), #2435 (PC perf check and nightly), #2436 (soak scenarios and readiness load end), #2437 (profiler and main-thread budgets).
