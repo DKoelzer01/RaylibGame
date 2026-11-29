@@ -136,13 +136,13 @@ SCENARIO("factory/large-boiler") {
     });
     s.step("the firebox door at the back, lit while it burns", 10.0, [](ScenarioCtx& c) {
         Water(c);
-        // Behind the item input hatch, looking at it: away from the controller's front, over the firebox.
+        // Behind the item input hatch, back and up so the door and the smoke over the roof are both in frame.
         const Int3 ih = plot->parts[inHatch].origin;
         const float dx = (float)(ih.x - ctl.x), dz = (float)(ih.z - ctl.z);
         const float len = std::max(0.001f, sqrtf(dx * dx + dz * dz));
         const float ox = dx / len, oz = dz / len;
-        c.camera(At(ih.x + 0.5f + 5.0f * ox, ih.y + 2.0f, ih.z + 0.5f + 5.0f * oz), At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f), Up());
-        if (c.t < 2.0) return false;
+        c.camera(At(ih.x + 0.5f + 10.0f * ox, ih.y + 5.0f, ih.z + 0.5f + 10.0f * oz), At(ih.x + 0.5f, ih.y + 2.5f, ih.z + 0.5f), Up());
+        if (c.t < 4.0) return false; // (smoke needs a few seconds to rise for the recording)
         c.check("still burning: the firebox door lit", Factory::Working(c.body->id, plot->id, ctlPart));
         // (#2285) its glow: a local light within a cell and a half of the hatch's centre
         const Vector3 door = c.body->toWorld(At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f));
