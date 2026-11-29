@@ -6,7 +6,8 @@
 // (a lip over falling ground is a sheet hanging in the air). Field queries only: no chunks needed.
 // Budgets (seed 42): staging had 11.7% of the bed over 3 m and 18 of 18 falls hanging; the #631 fix 2.0% and 1 of 18 (plus
 // 3 ledges), its gorge heads under a staircase's lips 1.9% and none. The limits 3% and 0.1 of the falls hanging or on a
-// ledge are GUESSES with some margin.
+// ledge are GUESSES with some margin. Box notches (each fall's ground 3 m past the lip, 30 m out from either bank, cut over
+// half the drop): 44% of the sides before the gorge head past the lip, 8% after; budget 20% (GUESS).
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"
@@ -94,6 +95,8 @@ SCENARIO("water/river-on-ground") {
         c.note(TextFormat("%d of %d fall sides cut over half the drop 30 m out from the bank, 3 m past the lip (box notches)", boxSides, sides));
         c.metric("fall sides cut like a box notch", sides ? 100.0 * boxSides / sides : 0.0, "%");
         c.check("sampled river points near the start", n > 0);
+        c.lt("share of fall sides cut like a box notch (%, GUESS budget; 44% before the gorge heads past the lip, 8% after)",
+             sides ? 100.0 * boxSides / sides : 0.0, 20.0);
         c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 3.0);
         c.lt("share of falls hanging or on a ledge over 3 m (GUESS budget)", falls ? (double)(hanging + ledges) / falls : 0.0, 0.1);
         return true;
