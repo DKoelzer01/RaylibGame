@@ -19,7 +19,7 @@ Vector3 ground{}, up{}, east{};
 }
 
 SCENARIO("magic/shrine") {
-    s.tags = { "magic", "shrine", "build" };
+    s.tags = { "magic", "shrine", "build", "factory" }; // "factory": the runner's scenario part that carries the magic ones
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
