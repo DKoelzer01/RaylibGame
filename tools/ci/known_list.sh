@@ -25,4 +25,6 @@ list="${1:-known_failures.txt}"
       echo "known_list: could not read $list at ${KNOWN_FAILURES_REF:0:8}; the checkout's and staging's lists only" >&2
     fi
   fi
+  # (#2328) The quarantined scenarios (nightly_scenarios.txt) count as known on the runner: the full tier still runs them.
+  if [ "$list" = known_failures.txt ]; then bash "$root/tools/ci/quarantine_list.sh"; fi
 } | awk '!seen[$0]++'

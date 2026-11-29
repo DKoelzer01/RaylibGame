@@ -22,7 +22,7 @@ struct Timing {
     std::chrono::steady_clock::time_point last{};
     bool started = false;
     void frame() {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         if (started) ms.push_back(std::chrono::duration<double, std::milli>(now - last).count());
         last = now; started = true;
     }

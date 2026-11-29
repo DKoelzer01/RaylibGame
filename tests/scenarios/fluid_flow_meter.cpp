@@ -68,13 +68,13 @@ SCENARIO("fluid/flow-meter") {
         if (S.ticks < 0 || c.t - S.simT >= 10.0) {
             const double pit = Fluid::VolumeIn(*c.body, S.at(14.0f, -6.75f), S.plot->east, S.plot->north, S.plot->up, { 4.5f, 4.5f, 6.5f });
             if (S.ticks >= 0) {
-                const double dt = c.t - S.simT, dw = GetTime() - S.wall, dk = (double)(fs.ticks - S.ticks);
+                const double dt = c.t - S.simT, dw = GetTime() - S.wall, dk = (double)(fs.ticks - S.ticks); // wall-clock: a rate metric per wall second
                 c.note(TextFormat("t=%d s: %.1f fluid ticks per sim s, %.1f per wall s; %.2f dispatches and %.2f flux reads a tick; the pit gained %.3f m^3 per sim s, %.3f per fluid s",
                                   (int)c.t, dk / dt, dk / std::max(1e-6, dw), (fs.dispatches - S.dispatches) / std::max(1.0, dk),
                                   (fs.flowReads - S.reads) / std::max(1.0, dk), (pit - S.pit) / dt, (pit - S.pit) / std::max(1e-6, dk * 0.025)));
                 c.metric("fluid ticks per sim second", dk / dt, "", false);
             }
-            S.ticks = fs.ticks; S.dispatches = fs.dispatches; S.reads = fs.flowReads; S.wall = GetTime(); S.pit = pit; S.simT = c.t;
+            S.ticks = fs.ticks; S.dispatches = fs.dispatches; S.reads = fs.flowReads; S.wall = GetTime(); S.pit = pit; S.simT = c.t; // wall-clock: a rate metric per wall second
         }
         if (ft > 30.0 && !S.poured) S.steadyBefore = std::max(S.steadyBefore, fs.steadyBricks);
         // (#1131) Pour into a brick that is steady, found along the stream from 30 s on (by 55 s at the latest), and check

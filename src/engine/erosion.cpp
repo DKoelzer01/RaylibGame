@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <queue>
+#include <random>
+#include <string>
 #include <thread>
 #include <atomic>
 #include <condition_variable>
@@ -1499,7 +1501,9 @@ bool PlanetErosion::save(const std::string& path) const {
     }
     auto freeAll = [&] { for (unsigned char* c : comp) if (c) MemFree(c); };
     for (int k = 0; k < kPieces; ++k) if (rawLen[k] > 0 && !comp[k]) { freeAll(); return false; }
-    const std::string tmp = path + ".tmp"; // written whole, then renamed: a crash mid-save leaves the old cache (#355 review)
+    // Written whole, then renamed: a crash mid-save leaves the old cache (#355 review). The temp name is per writer:
+    // two joined clients on one PC share one world-keyed cache (#2261) and may bake it at the same time.
+    const std::string tmp = path + ".tmp" + std::to_string(std::random_device{}() & 0xFFFFFu);
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) { freeAll(); return false; }
     const char magic[4] = { 'E', 'R', 'O', '9' }; // ERO7 (#587): + heightScale after the hash; ERO8 (#547): + the final drainage; ERO9 (#1989): + the cut grid
