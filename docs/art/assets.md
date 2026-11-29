@@ -82,3 +82,11 @@ File > Export > glTF 2.0, with:
 - Compression: off for now (Draco needs a decoder in the game; gltfpack may be used later in the export step, #2454).
 
 Check the file before committing: `gltf_validator <file>.glb` reports no errors, and the size is within budget.
+
+## Scripted models
+
+The style-test models (#2452) are built by Blender Python scripts beside their sources
+(`Z:\art-sources\<pack>\<name>_build.py`): each makes the mesh, bakes its procedural materials into one PNG, exports
+the `.glb` with the settings above and renders previews. Run one with `tools/art/build_model.sh <script.py>`: it waits
+out another session's quiet window (a Blender run is minutes of CPU), runs at low priority, and prints the triangle
+count and file size. The same script gives the same bytes, so a rebuild that changes nothing shows no git diff.
