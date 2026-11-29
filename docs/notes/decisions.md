@@ -459,3 +459,7 @@ the earlier playtest batches is in git history and the closed issues.
   pools) and water springs in wet hill biomes (head 1.2 m over the ground: streams). --test-oil, --test-spring.
 - Follow-up ideas from the user: express rivers/lakes (and later magma) as sources too; springs show as
   thin films on steep scree (consider a carved channel or a lower film limit for springs).
+
+## The `ladder` branch is retired (user, 2026-11-29, #2381)
+
+- `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
