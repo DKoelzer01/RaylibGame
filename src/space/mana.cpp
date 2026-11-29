@@ -195,7 +195,7 @@ ManaYield Mana_InvertAmount(int a, float amount, float bonus) {
 ManaYield Mana_ToAether(int a, float amount, float bonus) {
     ManaYield y;
     y.kind = Mana_Aether();
-    if (y.kind < 0 || a == y.kind || amount <= 0.0f) { y.kind = -1; return y; }
+    if (y.kind < 0 || a < 0 || a >= Mana_Count() || a == y.kind || amount <= 0.0f) { y.kind = -1; return y; }
     y.usedA = amount;
     y.out = amount * Rate("alone", bonus);
     return y;
@@ -289,6 +289,18 @@ TEST(Mana, ValidationCatchesBadTables) {
     EXPECT_FALSE(Mana_LoadText("kind x | X | base | cancel\n", error)) << "one operation";
     EXPECT_FALSE(Mana_LoadText("rate combine 1.5\n", error)) << "a rate is 0..1";
     ASSERT_TRUE(Mana_Load()); // (the shipped table back for the other tests)
+}
+
+TEST(Mana, ToAetherRefusesInvalidKinds) {
+    ASSERT_TRUE(Mana_Load());
+    EXPECT_EQ(Mana_ToAether(-1, 5, 0).kind, -1);
+    EXPECT_EQ(Mana_ToAether(Mana_Count(), 5, 0).kind, -1);
+    EXPECT_EQ(Mana_ToAether(Mana_Count() + 7, 5, 0).kind, -1);
+    const int fire = Mana_Find("fire");
+    auto y = Mana_ToAether(fire, 5, 0);
+    EXPECT_EQ(y.kind, Mana_Aether());
+    EXPECT_GT(y.out, 0);
+    EXPECT_EQ(Mana_ToAether(Mana_Aether(), 5, 0).kind, -1);
 }
 
 // (#1252) The algebra on amounts, with the doc's starting rates (3.1).
