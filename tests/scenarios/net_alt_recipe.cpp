@@ -44,7 +44,11 @@ std::string OvenAlt(ScenarioCtx& c) {
     Factory::View(c.body->id, S.plotId, S.oven); Factory::WaitTicks(2); // (View follows one machine: the first call after a switch is stale)
     return Factory::View(c.body->id, S.plotId, S.oven).alt;
 }
-void Send(NetClient& n, const std::string& id) { NetClient_MachineAction(n, S.bodyNet, S.plotId, S.oven, kMachineActChooseAlt, id, 0, 0, 0); }
+// The host's reach check uses the player's stored world position, stale as the body spins: put the sender on his own spot to refresh it.
+void Send(ScenarioCtx& c, NetClient& n, const std::string& id) {
+    Host_TestPutPlayerAt(c.world, n.welcome.session, n.welcome.session);
+    NetClient_MachineAction(n, S.bodyNet, S.plotId, S.oven, kMachineActChooseAlt, id, 0, 0, 0);
+}
 }
 
 SCENARIO("net/alt-recipe") {
@@ -101,7 +105,7 @@ SCENARIO("net/alt-recipe") {
         Factory::Sync(c.world);
         Factory::WaitTicks(3);
         c.check("no alternate chosen yet", OvenAlt(c).empty());
-        Send(S.carol, "packed_coke");
+        Send(c, S.carol, "packed_coke");
         S.t0 = c.t;
         return true;
     });
@@ -114,7 +118,7 @@ SCENARIO("net/alt-recipe") {
             return false;
         }
         c.check("the oven keeps its base recipes", OvenAlt(c).empty(), OvenAlt(c).c_str());
-        Send(S.bob, "packed_coke");
+        Send(c, S.bob, "packed_coke");
         S.t0 = c.t;
         return true;
     });
@@ -128,7 +132,7 @@ SCENARIO("net/alt-recipe") {
             return false;
         }
         c.check("bob heard no refusal", !Heard(S.bob, "hasn't found") && !Heard(S.bob, "out of reach") && !Heard(S.bob, "no such recipe"));
-        Send(S.bob, "");
+        Send(c, S.bob, "");
         S.t0 = c.t;
         return true;
     });
