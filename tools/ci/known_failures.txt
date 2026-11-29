@@ -20,7 +20,7 @@ fluid/u-bend-off-cpu -> FAIL           | #1168 | [Water, until never] the CPU tw
 frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-05] 1 of 3 checks fails in ~10% of runs, on m84 too (run 45238791747); flaky, being made deterministic
 creatures/lurker-ceiling -> FAIL       | #2299 | [L&G, until 2026-12-05] 'walk under it: the drop' passes its 10 s deadline on a loaded runner: the step starts on a loading screen; Lighting owns the fix
 factory/rotation -> FAIL                | #2422 | [Progression, until 2026-12-06] 1-3 of 27 checks fail in ~15% of runs (17/20 recent runs pass): cog RPM, millstone slowed, stress 200%
-factory/summary-ingame -> FAIL         | #2497 | [Tools and CI, until 2026-12-06] "away / near rate" fails in ~10% of runs (18/20 recent pass): sim-thread sampling skew on a loaded runner
+factory/summary-ingame -> FAIL         | #2497 | [Tools, until 2026-12-06] "away / near rate" fails in ~10% of runs (18/20 recent pass): sim-thread sampling skew on a loaded runner
 net/late-join-lag -> FAIL               | #1972 | [Tools, until 2026-12-05] the sim runs ahead of the wall-clock join (step deadline, or bob not in yet) (14/20 recent runs pass); PR #2132 (#2119) is the fix to try
 caves/islands -> FAIL                    | #2025 | [L&G, until 2026-12-05] floating rock over budget (825 > 760 m^3) since staging's terrain work reached ladder: a real change, not a flake
 passed its deadline of [0-9]+ s sim \(waiting for (2 s of play and )?an idle world\) | #2119 | [UI/UX, until 2026-12-05] a step's sim deadline runs out while it waits for streaming on a busy runner (sinkhole, ponds, rocket/frame-save, soi-trip: 2026-11-28); drop this line when #2119's fix merges
