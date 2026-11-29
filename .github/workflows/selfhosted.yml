@@ -391,6 +391,7 @@ jobs:
         timeout-minutes: 20
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
+          EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
         run: |
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh
