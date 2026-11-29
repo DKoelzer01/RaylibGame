@@ -810,6 +810,13 @@ std::string Scenario_BaselineDir() {
     return e && *e ? e : "//DEWEYSERVER/files/claude-media/raylib-baselines";
 }
 namespace {
+// (#2461) Copy `from` over `to`: MinGW's libstdc++ copy_file(overwrite_existing) fails with "File exists" on Windows, so the
+// old file goes first.
+void ReplaceFile(const std::string& from, const std::string& to, std::error_code& ec) {
+    fs::remove(to, ec); // (no file: not an error)
+    ec.clear();
+    fs::copy_file(from, to, ec);
+}
 // Compares the image file `shotPath` with the scenario's baseline NAME.png (both shrunk to 320x180): records a check (the %
 // of pixels that differ by more than 24 in a channel, under `tolPct`) and a metric (the mean difference). No baseline (or
 // RAYLIBGAME_BASELINE_UPDATE=1): the shot becomes it. On a failure a difference image goes next to the shot.
@@ -822,7 +829,7 @@ bool CompareShot(const std::string& name, const std::string& shotPath, double to
     if (!fs::exists(shotPath, ec)) return Record("shot " + name, 0.0, "is", "taken", false, "no image at " + shotPath);
     if (update || !fs::exists(base, ec)) {
         fs::create_directories(dir, ec);
-        fs::copy_file(shotPath, base, fs::copy_options::overwrite_existing, ec);
+        ReplaceFile(shotPath, base, ec);
         const std::string why = update ? "updated (RAYLIBGAME_BASELINE_UPDATE)" : "recorded (there was none)";
         R.notes.push_back("baseline " + name + " " + why + ": " + base);
         printf("scenario: baseline %s %s: %s\n", name.c_str(), why.c_str(), base.c_str());
@@ -939,5 +946,24 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
     EXPECT_EQ(FailedChecksReason({ check("a", false), check("b", false), check("c", false), check("d", false), check("e", false) }),
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
+}
+// (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
+TEST(Scenario, ReplaceFileOverwrites) {
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "raylibgame_replacefile_test";
+    fs::create_directories(dir, ec);
+    const std::string a = (dir / "a.txt").string(), b = (dir / "b.txt").string();
+    auto write = [](const std::string& p, const char* s) { FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs(s, f); fclose(f); };
+    write(a, "new");
+    write(b, "old");
+    ReplaceFile(a, b, ec);
+    EXPECT_FALSE(ec) << ec.message();
+    char buf[8] = {};
+    FILE* f = fopen(b.c_str(), "rb");
+    ASSERT_TRUE(f);
+    fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    EXPECT_STREQ(buf, "new");
+    fs::remove_all(dir, ec);
 }
 #endif

@@ -11,6 +11,7 @@
 #include "factory.h"
 #include "instancebatch.h"
 #include "plots.h"
+#include "shaderprogress.h"
 #include "terraintool.h"
 #include "world.h"
 #include <raymath.h>
@@ -106,8 +107,9 @@ void Place(ScenarioCtx& c, const Subject& s) {
     const Vector3 size = Vector3Scale(Vector3Subtract(hi, lo), kCellSize);
     const float extent = std::max({ size.x, size.y, size.z });
     subjects[run.index].extent = extent;
-    run.centre = plot->toBody(Vector3Scale(Vector3Add(lo, hi), 0.5f * kCellSize));
-    run.d = std::clamp(1.7f * extent + 1.2f, 2.0f, 20.0f);
+    // Details (chimneys, stacks, masts) reach past the footprint, mostly upward: aim a little above its middle, from further off.
+    run.centre = Vector3Add(plot->toBody(Vector3Scale(Vector3Add(lo, hi), 0.5f * kCellSize)), Vector3Scale(siteUp, 0.3f * size.y));
+    run.d = std::clamp(2.3f * extent + 1.5f, 2.5f, 24.0f);
     Factory::Sync(c.world);
 }
 
@@ -156,8 +158,10 @@ SCENARIO("art/inventory") {
     s.record = false; // the sheets are the record
     s.timeout = 900.0;
     s.step("settle and clear the site", 60.0, [](ScenarioCtx& c) {
-        c.waitingFor("2 s of play and an idle world");
+        c.waitingFor("2 s of play, an idle world and the shader toast gone (#2240: it draws over --no-hud)");
         if (c.T < 2.0 || !WorldIdle()) return false;
+        const ShaderProgressView sp = ShaderProgress_Last();
+        if (sp.visible && sp.alpha > 0.0f && c.t < 40.0) return false;
         Animals_SetNaturalSpawns(false);
         Animals_SetThreats(false);
         Animals_Reset();
