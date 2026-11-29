@@ -16,4 +16,6 @@ list="${1:-known_failures.txt}"
     git -C "$root" fetch --quiet "${depth[@]}" origin "$b" > /dev/null 2>&1
     git -C "$root" show "origin/$b:tools/ci/$list" 2>/dev/null | tr -d '\r'
   fi
+  # (#2328) The quarantined scenarios (nightly_scenarios.txt) count as known on the runner: the full tier still runs them.
+  if [ "$list" = known_failures.txt ]; then bash "$root/tools/ci/quarantine_list.sh"; fi
 } | awk '!seen[$0]++'

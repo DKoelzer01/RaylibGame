@@ -86,7 +86,7 @@ public:
     static constexpr float kLakeMargin = 60.0f;
 
     // Tests and stats.
-    struct Stats { int cells = 0, landCells = 0, riverCells = 0, lakeCells = 0, mouths = 0, riverCellsAbove700 = 0, heads = 0, headFalls = 0; float cellSize = 0.0f, longestKm = 0.0f, highestSource = 0.0f; }; // heads: river sources; headFalls: those with a waterfall in their first 3 links (#625)
+    struct Stats { int cells = 0, landCells = 0, riverCells = 0, lakeCells = 0, mouths = 0, riverCellsAbove700 = 0, heads = 0, headFalls = 0; float cellSize = 0.0f, longestKm = 0.0f, highestSource = 0.0f; int valleyLipsMoved = 0, nodesLowered = 0; }; // heads: river sources; headFalls: those with a waterfall in their first 3 links (#625); valleyLipsMoved: falls' lips moved up to a bigger river's valley side (#631)
     Stats stats() const { return st; }
     // Every river link: the level never rises and the width never shrinks going downstream; returns
     // the number of links checked and the worst rise (m) / shrink (m) seen.
@@ -100,9 +100,8 @@ public:
     struct Link { Vector3 a, b; float la, lb, wa, wb, da, db; bool inLake; };
     void forEachLink(const std::function<void(const Link&)>& fn) const;
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
-    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f; };
+    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f; }; // t: the lip's fraction along its link of linkLen m
     std::vector<Fall> waterfalls() const;
-
     static constexpr float kMaxReach = 300.0f; // valley carving reaches at most this far from a centreline
     float reach() const { return reachM; }    // this network's reach (Params::maxReach)
 
@@ -139,7 +138,8 @@ private:
     std::vector<unsigned char> lakeSteps;  // cells to the nearest lake cell (capped at 255)
     std::vector<int> lakeIdOf;             // per cell: its lake's id, or -1
     std::vector<LakeInfo> lakes;
-    struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f; bool inLake = false; }; // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
+    static constexpr int kBackFalls = 3; // falls up its main stream a link's valley keeps a gorge head under (#631)
+    struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f; bool inLake = false; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
     std::vector<Piece> pieces;
     std::vector<std::vector<int>> index; // cell -> pieces within reach
     Stats st;
@@ -161,6 +161,9 @@ private:
     mutable std::atomic<bool> flowAny{ false };         // some piece is off its natural flow (readers skip the lookup otherwise)
     mutable std::mutex flowMx;                     // writers (stepFlow, setReachFlow, setFlowState)
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
+    // The water level a piece's valley floors at for a point p (body-local m), with its distance and segment parameter (#631).
+    // valley: for the valley cut (a gorge head behind a lip upstream), not the channel.
+    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley = false) const;
 };
 
 #endif

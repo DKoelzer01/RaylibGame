@@ -157,10 +157,12 @@ struct Run {
     std::vector<StepTime> stepTimes;
     int step = 0;
     double simStart = -1.0, stepSim = 0.0, wallStart = 0.0, stepWall = 0.0, lastBeat = 0.0, startedAt = 0.0;
-    // (#2119) Sim seconds of the current step spent held by wall-clock work: a waiting step while the world streams or
-    // builds, or a loading screen. The step's deadline doesn't count them (the scenario's wall backstop still does).
-    double stepHeld = 0.0, runHeld = 0.0, lastSim = -1.0;
+    // (#2119, #2335) Sim seconds of the current step spent held by wall-clock work: a step while the world streams or
+    // builds, a loading screen, or the sim running ahead of the wall in a named wall wait (c.waitingForWall, realTime).
+    // The step's deadline doesn't count them (the scenario's wall backstop still does).
+    double stepHeld = 0.0, runHeld = 0.0, lastSim = -1.0, lastWall = 0.0;
     bool loadingSinceFrame = false;
+    bool wallWait = false; // (#2335) the step said c.waitingForWall: its deadline counts the lesser of sim and wall
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
@@ -527,15 +529,20 @@ bool Scenario_Frame(Scene& world) {
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
     }
-    // (#2119) The sim seconds since the last frame were held by wall-clock work when a loading screen ran in between, or
-    // when the step waits (it said what for last frame) while the world streams or builds: chunk and tree jobs run in wall
-    // time, the headless sim many times faster, so on a loaded machine a sim deadline ran out before the world did.
+    // (#2119, #2335) The sim seconds since the last frame were held by wall-clock work when a loading screen ran in between,
+    // or while the world streams or builds (chunk and tree jobs run in wall time, the headless sim up to 40x faster: on a
+    // loaded machine a sim deadline ran out before the world did). Any step, whether or not it said c.waitingFor: a step
+    // that forgot to say so failed the same way (caves/cavern-view, build/tile-ledges-planet). In a named wall wait
+    // (c.waitingForWall, or the scenario's realTime) the frame counts the lesser of its sim and wall time.
     const double simNow = SimTime();
-    if (R.lastSim >= 0.0 && (R.loadingSinceFrame || (!R.waiting.empty() && !WorldIdle()))) {
-        R.stepHeld += simNow - R.lastSim;
-        R.runHeld += simNow - R.lastSim;
+    if (R.lastSim >= 0.0) {
+        const double dSim = simNow - R.lastSim, dWall = now - R.lastWall;
+        const double held = R.loadingSinceFrame || !WorldIdle() ? dSim : R.def.realTime || R.wallWait ? std::max(0.0, dSim - dWall) : 0.0;
+        R.stepHeld += held;
+        R.runHeld += held;
     }
     R.lastSim = simNow;
+    R.lastWall = now;
     R.loadingSinceFrame = false;
     ScenarioCtx c{ world };
     c.body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
@@ -543,7 +550,7 @@ bool Scenario_Frame(Scene& world) {
     c.T = SimTime() - R.simStart;
     c.t = SimTime() - R.stepSim;
     c.wall = now - R.stepWall;
-    c.clock = R.def.realTime ? std::min(c.t - R.stepHeld, c.wall) : c.t - R.stepHeld;
+    c.clock = c.t - R.stepHeld;
     c.frame = R.frames++;
     c.stepIndex = R.step;
     if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
@@ -551,7 +558,7 @@ bool Scenario_Frame(Scene& world) {
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
         return false;
     }
-    const double runClock = R.def.realTime ? std::min(c.T - R.runHeld, now - R.wallStart) : c.T - R.runHeld; // (#1972) as c.clock
+    const double runClock = c.T - R.runHeld; // as c.clock
     if (runClock > R.def.timeout || now - R.wallStart > R.def.timeout * WallFactor()) { // sim time; wall time a backstop (#1054)
         const bool wall = runClock <= R.def.timeout;
         Finish("TIMEOUT", "step '" + R.def.steps[R.step].name + "' still running after the scenario's " + Num(R.def.timeout) + " s" +
@@ -581,6 +588,7 @@ bool Scenario_Frame(Scene& world) {
         R.stepTimes[R.step] = { st.name, SimTime() - R.stepSim, now - R.stepWall, true };
         printf("scenario: %s: step '%s' done after %.1f s sim\n", R.def.name.c_str(), st.name.c_str(), SimTime() - R.stepSim);
         R.waiting.clear();
+        R.wallWait = false;
         R.stepSim = SimTime(); R.stepWall = now; R.stepHeld = 0.0;
         if (++R.step >= (int)R.def.steps.size()) {
             int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
@@ -588,7 +596,7 @@ bool Scenario_Frame(Scene& world) {
             return false;
         }
     } else if (c.clock > st.deadline) {
-        Finish("FAIL", "step '" + st.name + "' passed its deadline of " + Num(st.deadline) + (R.def.realTime ? " s of both sim and wall time" : " s sim") +
+        Finish("FAIL", "step '" + st.name + "' passed its deadline of " + Num(st.deadline) + (R.def.realTime || R.wallWait ? " s of both sim and wall time" : " s sim") +
                            (R.stepHeld > 0.05 ? " (not counting " + Num(R.stepHeld) + " s held by world work)" : "") +
                            (R.waiting.empty() ? "" : " (waiting for " + R.waiting + ")"));
         return false;
@@ -680,7 +688,8 @@ void ScenarioCtx::metric(const std::string& name, double v, const std::string& u
 }
 void ScenarioCtx::note(const std::string& text) { { std::lock_guard<std::mutex> lock(gWatchMx); R.notes.push_back(text); } printf("scenario: %s\n", text.c_str()); }
 void ScenarioCtx::fail(const std::string& reason) { Finish("FAIL", reason); }
-void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; }
+void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; R.wallWait = false; }
+void ScenarioCtx::waitingForWall(const std::string& what) { R.waiting = what + " (wall time)"; R.wallWait = true; }
 void ScenarioCtx::keepCapture(const std::string& reason) { R.keep = true; R.keepReason = reason; }
 void ScenarioCtx::cue() { Recorder_Cue(); }
 

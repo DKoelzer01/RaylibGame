@@ -53,7 +53,7 @@ files recompiles only those plus the links.
 Off until the repository variable is set: Settings > Secrets and variables > Actions > Variables > New repository
 variable `SELF_HOSTED_ENABLED` = `true`. While it is unset, the job is skipped at once (never queued for a missing
 runner). `NIGHTLY_BRANCH` (optional) picks the branch the nightly run builds, default `staging`; a schedule only
-fires from the default branch's (`main`'s) copy of the workflow, so the nightly starts once this file reaches `main`.
+fires from the default branch's copy of the workflow (`staging` since 2026-11-29, #2329), so the cron here is the nightly.
 
 The runners (three ephemeral GPU runners in Docker on deweyserver, all with the labels below; a job takes whichever is
 free) need: the packages of `tools/linux/Dockerfile.build` (build-essential, cmake, git,
@@ -80,6 +80,11 @@ merged since the last green batch; with one PR, or one PR touching `src/` or `re
 `TRAIN_REVERT=1` the bot opens its revert (GitHub's revertPullRequest) labelled `ready`; several code PRs are only listed
 as suspects (bisecting runs: a later phase). For PRs on other bases the runner gate below still holds, and its evidence
 counts from an ancestor head when only merges of the base came after it.
+**Quarantine (#2328):** a scenario under 90% pass over its recent runs goes into the quarantine section of
+`tools/ci/nightly_scenarios.txt` (`name  # [<owner>, until <date>] #<issue> <why>`, expiry at most 14 days ahead, static
+check 10). The batch and affected tiers and the hosted null-GL shards skip it; the full tier still runs it, and
+`quarantine_list.sh` (read by `known_list.sh`) makes its failure "known", so a flake no longer reddens a PR's runner
+run. The owner fixes it and drops the line; an expired line is a warning. Don't add to `known_failures.txt` for a flake.
 **The merge bot's runner gate** (`runner-evidence` PRs, deweyserver `mergebot`) passes a red run when every failure is
 known: in the run's own `known_failures.txt` or the base branch's current one. **Known-flaky** (user, 2026-11-27): in a
 PR that touches nothing under `src/` or `resources/`, a NEW *scenario* failure also passes when that scenario passed at
@@ -111,8 +116,8 @@ tier first; its summary line says which and why.
 | Tier | When | What runs |
 |---|---|---|
 | **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to (a slow one only when a line names it, #2121); the server and join tests only when mapped (`SERVER`) |
-| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests, the full-run steps (fluid parity, perf budgets) |
-| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`, also on manual batch dispatches) and the headless regression (nightly, or `regression=headless`) |
+| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests, the fluid parity step (#2353: the world generation metrics and perf budgets run in the full tier only) |
+| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`), the perf budgets (report-only) and the headless regression (nightly, or `regression=headless`) |
 
 - **The map** (`tools/ci/scenario_map.txt`): `<regex on a changed path> | <targets>`; targets are scenario names,
   `tag:X`, `ALL` or `SERVER`. Every matching line adds its targets. A changed scenario file adds its own scenarios
@@ -123,8 +128,8 @@ tier first; its summary line says which and why.
 - **The batched run's range:** its summary names the commits it covers since the last batch. When it is red,
   `tools/ci/bisect_scenario.sh <scenario> <last green> <red>` bisects the first-parent commits (the PR merges) in the
   deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
-- **Until `selfhosted.yml` is on `main`** no cron fires (see "The nightly trigger" below): the timed batch waits for
-  that (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
+- **The cron fires from `staging`** (the default branch since 2026-11-29, #2329; see "The nightly trigger" below), so
+  the timed batch runs by itself (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
   (`-f tier=scheduled` skips it when staging's tip already has a passing run).
 - `vars.INTEGRATION_BRANCH` names the integration branch (default `staging`).
 - **The plan job runs on `ubuntu-latest` (#2144)**, so a run that plans a skip or no scenarios never waits for a GPU
@@ -173,8 +178,9 @@ Start it by hand on a branch:
 `gh workflow run selfhosted.yml -r <branch> -f regression=headless` (`-f ref=<branch>` builds another branch with this
 branch's workflow; `-f regression_sets="planet multiplayer"` adds the multiplayer set).
 
-**The nightly trigger.** A `schedule` fires only from the default branch's (`main`'s) copy of the workflow, so the
-`cron` in this file does nothing until `selfhosted.yml` is on `main`. Until then the nightly is started from outside:
+**The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
+`staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
+silent (keep exactly one nightly run). If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.

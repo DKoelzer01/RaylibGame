@@ -17,7 +17,7 @@
 namespace {
 void RealTime() { // a frame at most every 1/60 s of wall time (a client pinging that fast is fine; see net/late-join-lag)
     static double next = 0.0;
-    const double now = GetTime();
+    const double now = GetTime(); // wall-clock: real-time pacing of a socket client
     if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
     next = std::max(now, next) + 1.0 / 60.0;
 }

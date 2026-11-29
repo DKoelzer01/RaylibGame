@@ -154,7 +154,7 @@ SCENARIO("audio/directions") {
         const World4 w = Compute(c, phase);
         player.forward = c.body->dirToWorld(w.facing); // level, as the player looks
         if (S.t0 < 0.0) { // a new case: the emitters are set ONCE (as a creature call or a machine does), then left to the planet's spin
-            S.t0 = GetTime();
+            S.t0 = GetTime(); // wall-clock: the audio device mixes in wall time
             S.T0 = c.T;
             S.tReset = -1.0;
             S.frames = 0;
@@ -183,7 +183,7 @@ SCENARIO("audio/directions") {
         if (!S.sampled && S.frames >= 4) { S.sampled = true; S.err0 = err; S.dist0 = dist; }
 
         bool done = S.sampled && S.frames >= 8 && c.T - S.T0 >= 2.0; // two seconds of the planet turning
-        const double el = GetTime() - S.t0;
+        const double el = GetTime() - S.t0; // wall-clock: the audio device mixes in wall time
         if (S.live && S.lr) {
             if (S.tReset < 0.0 && el >= kSettle) {
                 float l, r;
