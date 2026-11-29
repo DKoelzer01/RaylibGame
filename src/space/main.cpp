@@ -209,22 +209,24 @@ using namespace std;
 static bool gLogLevelFromArgs = false; // --log-level given: settings.txt's log_level does not apply (#514)
 
 // (#2245) raylib's own level follows ours: at TRACE its debug lines, at DEBUG its info lines (GL, GLFW, window, textures),
-// written into log.txt as [raylib] lines; otherwise only its warnings, on stdout as before.
+// written into log.txt as [raylib] lines; otherwise its warnings on stdout as before and its errors also in log.txt (#2264).
 static void RaylibToLog(int level, const char* text, va_list args) {
     char msg[1024];
     vsnprintf(msg, sizeof(msg), text, args);
     // The game's own notes go through TraceLog(LOG_WARNING) ("Shader loaded", "World ready"): INFO in the log, not WARN, and
     // still on stdout as without the callback (scripts read it). (raylib exits after a FATAL itself.)
+    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : level == LOG_FATAL ? "FATAL" : "ERROR", msg);
+    // (#2264) Below DEBUG only raylib's errors enter log.txt (its warnings stay on stdout, as before)
+    if (Log_Level() > LogLevel::Debug && level < LOG_ERROR) return;
     const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
                                                                                                                       : LogLevel::Error;
-    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : "ERROR", msg);
-    Log_Write(l, "raylib", "%s", msg);
+    Log_Write(l, "raylib", "%s%s", level == LOG_FATAL ? "FATAL: " : "", msg);
+    if (level == LOG_FATAL) Log_Flush(); // (#2264) raylib calls exit(1) next
 }
 static void RaylibLogLevel() {
     const LogLevel l = Log_Level();
-    if (l > LogLevel::Debug) { SetTraceLogCallback(nullptr); SetTraceLogLevel(LOG_WARNING); return; } // the noise stays out
-    SetTraceLogCallback(RaylibToLog);
-    SetTraceLogLevel(l == LogLevel::Trace ? LOG_DEBUG : LOG_INFO);
+    SetTraceLogCallback(RaylibToLog); // (#2264) at every level: raylib's errors and its FATAL reach log.txt
+    SetTraceLogLevel(l == LogLevel::Trace ? LOG_DEBUG : l == LogLevel::Debug ? LOG_INFO : LOG_WARNING); // above DEBUG: its warnings and errors only (the noise stays out)
 }
 
 // (#2245) At debug level, once a second: frames, the mean and the worst frame, and the screen; a log that stops on a hang
@@ -909,6 +911,8 @@ int main(int argc, char** argv)
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
+    if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
+    if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
     for (int i = 1; i < argc; ++i) {
@@ -1574,10 +1578,16 @@ int main(int argc, char** argv)
 
     bool windowKeepAlive = true;
 
+    // (#2264) a line per startup step, flushed at once: a death between steps (the laptop's silent exit after the terrain
+    // layers) then names the step it was in
+    LOG_INFO("Startup", "main menu scene"); Log_Flush();
     mainMenuHandler(mainMenu);
+    LOG_INFO("Startup", "world scene: terrain textures, then the world's shaders and meshes"); Log_Flush();
     worldHandler(world);
+    LOG_INFO("Startup", "rockets and stations"); Log_Flush();
     Rocket_Init(&world);
     Station_Init(&world);
+    LOG_INFO("Startup", "scenes ready"); Log_Flush();
     // The main menu has no world (#503: the erosion bake ran before the title screen). Benches skip the menu: they
     // generate here (or load, below).
     if (bench && !loadSaveAtStart && !benchMenus && !benchShotMpMenu && !benchMpMenu && joinAddr.empty() && hostSave.empty()) { // --test-menus starts at the title screen with no world, as a launch does (--join: the server's world, below; --host: its save's world and sidecar, below - #757)
@@ -10419,7 +10429,7 @@ int main(int argc, char** argv)
                 GpuMem_Report("end of bench"); // --vram (#302)
                 if (TerrainArena_Available()) { const ArenaStats as = TerrainArena_Stats(); printf("bench: terrain arena: %d / %d vertices, %d / %d indices, %.1f chunk draws per multi-draw; uploads %lld staged, %lld direct\n", as.vertices, as.vertexCapacity, as.indices, as.indexCapacity, as.draws / (double)std::max(1, as.flushes), as.staged, as.direct); }
                 if (TerrainArena_Available()) { long long pu[17]; TerrainArena_PaletteUse(pu); printf("bench: material palette (#480): chunks by distinct materials:"); for (int k = 1; k <= 16; ++k) if (pu[k]) printf(" %d:%lld", k, pu[k]); printf("\n"); }
-                { const TerrainGpuStats ts = TerrainGpu_Stats(); const WorldStats& ws = GetWorldStats(); printf("bench: terrain gpu: %lld blocks in %lld batches, avg batch latency %.2f ms; chunk build avg %.2f ms (sampling part %.2f ms)\n", ts.blocks, ts.batches, ts.avgLatencyMs, ws.avgBuildMs, ws.avgSampleMs); }
+                { const TerrainGpuStats ts = TerrainGpu_Stats(); const WorldStats& ws = GetWorldStats(); printf("bench: terrain gpu: %lld blocks in %lld batches, avg batch latency %.2f ms, GPU %.3f ms a block (frame budget %.1f ms); chunk build avg %.2f ms (sampling part %.2f ms)\n", ts.blocks, ts.batches, ts.avgLatencyMs, ts.gpuMsPerBlock, ts.budgetMs, ws.avgBuildMs, ws.avgSampleMs); }
                 {   // Streaming (#258): how much work flying asked for and threw away; frame time spread.
                     const WorldStats& ws = GetWorldStats();
                     std::vector<float> ft = benchFrameTimes;

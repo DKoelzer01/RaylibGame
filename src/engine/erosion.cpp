@@ -735,6 +735,8 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     if (p.landKey) mix(&p.landKey, sizeof p.landKey); // #504: a world's generation parameters (0: defaults, old caches still load)
     { const float span = NoiseSeedSpanUnits(); if (span != 64.0f) mix(&span, sizeof span); } // #532: the noise offsets (an A/B span bakes its own)
     if (!gStrataFolds) { const int nf = 0x591; mix(&nf, sizeof nf); }                                    // #591 A/B: RAYLIBGAME_FOLDS=0 bakes its own
+    if (!gStrataBeds) { const int nb = 0x2064; mix(&nb, sizeof nb); }                                    // #2064 A/B: RAYLIBGAME_STRATA_BEDS=0
+    if (!gStrataClimate) { const int nc = 0x1990C; mix(&nc, sizeof nc); }                                // #1990 step 4 A/B: RAYLIBGAME_STRATA_CLIMATE=0
     if (BakeRiversOld()) { const int nr = 0x547; mix(&nr, sizeof nr); } // #547 A/B: no final drainage pass
     if (p.bFace >= 0) { // #1988: B faces bake their own (A, -1, mixes nothing); v2: basins breached (RAYLIBGAME_B_BREACH)
         const int b = 0x19880 + p.bFace; mix(&b, sizeof b);
@@ -1567,14 +1569,20 @@ bool PlanetErosion::PeekHash(const std::string& path, uint64_t& hash) { // (#998
     return ok;
 }
 
+// (#2300) Which part of the last load on this thread failed ("" none): bakeErosion logs it when it bakes instead.
+static thread_local const char* tLoadWhy = "";
+const char* ErosionCacheRejectReason() { return tLoadWhy; }
 bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned int wantSeed, uint64_t wantKey) {
+    tLoadWhy = "";
+    auto fail = [](const char* why) { tLoadWhy = why; return false; };
     FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
+    if (!f) return fail("no file");
     char magic[4]; int N = 0, NF = 0, FM = 0, pieces = 0; float fmet = 0, r = 0, hs = 1.0f; unsigned int s = 0; uint64_t hv = 0, key = 0;
     bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "ERO9", 4) == 0 && fread(&key, sizeof(key), 1, f) == 1 && key == wantKey && fread(&N, sizeof(N), 1, f) == 1 && fread(&NF, sizeof(NF), 1, f) == 1 &&
               fread(&FM, sizeof(FM), 1, f) == 1 && fread(&fmet, sizeof(fmet), 1, f) == 1 && fread(&r, sizeof(r), 1, f) == 1 && fread(&s, sizeof(s), 1, f) == 1 &&
               fread(&hv, sizeof(hv), 1, f) == 1 && fread(&hs, sizeof(hs), 1, f) == 1 && fread(&pieces, sizeof(pieces), 1, f) == 1 &&
               N > 0 && N < 4096 && NF >= 0 && NF < 16384 && FM >= 0 && FM < 1024 && pieces > 0 && pieces <= 256 && s == wantSeed && fabsf(r - planetRadius) < 1.0f;
+    if (!ok) tLoadWhy = memcmp(magic, "ERO9", 4) != 0 ? "another file format" : key != wantKey ? "another bake key (version or parameters)" : s != wantSeed ? "another seed" : "another radius or grid";
     std::vector<std::vector<unsigned char>> comp(ok ? pieces : 0);
     std::vector<int> rawLen(comp.size(), 0);
     for (size_t k = 0; ok && k < comp.size(); ++k) {
@@ -1582,8 +1590,10 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         ok = fread(&rawLen[k], sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && rawLen[k] >= 0 && cs >= 0;
         if (ok) { comp[k].resize(cs); ok = cs == 0 || fread(comp[k].data(), 1, cs, f) == (size_t)cs; }
     }
+    if (!ok && !*tLoadWhy) tLoadWhy = "the height pieces";
     std::vector<Pond> pl;
     if (ok) { int np = 0; ok = fread(&np, sizeof(np), 1, f) == 1 && np >= 0 && np < 10000000; if (ok && np) { pl.resize(np); ok = fread(pl.data(), sizeof(Pond), np, f) == (size_t)np; } }
+    if (!ok && !*tLoadWhy) tLoadWhy = "the ponds";
     std::vector<uint8_t> fl;                       // ERO8 (#547): the final drainage
     std::vector<std::pair<int, float>> fill;
     if (ok) {
@@ -1609,6 +1619,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         if (ok) fill.resize(nfill);
         for (int k = 0; ok && k < nfill; ++k) ok = fread(&fill[k].first, sizeof(int), 1, f) == 1 && fread(&fill[k].second, sizeof(float), 1, f) == 1;
     }
+    if (!ok && !*tLoadWhy) tLoadWhy = "the drainage";
     std::vector<int16_t> ct;                       // ERO9 (#1989): the cut grid
     if (ok) {
         int total = 0;
@@ -1622,12 +1633,12 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         }
     }
     fclose(f);
-    if (!ok) return false;
+    if (!ok) return fail(*tLoadWhy ? tLoadWhy : "the cut grid");
     flow = std::move(fl); filled = std::move(fill); cut = std::move(ct);
     const size_t nc = (size_t)6 * N * N, fe2 = NF > 0 ? (size_t)NF + 2 * FM : 0, nfine = (size_t)6 * fe2 * fe2;
     size_t rawSize = 0;
     for (int len : rawLen) rawSize += (size_t)len;
-    if (rawSize != (nc + nfine) * 2) return false;
+    if (rawSize != (nc + nfine) * 2) return fail("the height grid's size");
     std::vector<unsigned char> rawBuf(rawSize);
     {   // the pieces in parallel (#362)
         std::atomic<bool> good{ true };
@@ -1644,7 +1655,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
             at += (size_t)rawLen[k];
         }
         for (auto& t : pool) t.join();
-        if (!good) return false;
+        if (!good) return fail("inflating the height pieces");
     }
     const unsigned char* raw = rawBuf.data();
     coarse.resize(nc); fine.resize(nfine);
@@ -1657,7 +1668,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     n = N; nf = NF; fm = FM; fe = (int)fe2; fineMetres = fmet; R = r; seed = s; paramsKey = key; heightScale = hs;
     pondList = std::move(pl);
     computeHash();
-    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); fe = 0; return false; } // damaged
+    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
     computeWet(); // #1989 (derived, not saved)
     return true;
 }
@@ -1948,5 +1959,30 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
         const PlanetErosion::BakeFields f = b.fieldsAt(d), g = c.fieldsAt(d);
         ASSERT_EQ(std::memcmp(&f, &g, sizeof f), 0) << "the fields differ after a cache load";
     }
+}
+
+// #2300: the game trims the bake's ponds per biome after the build (keepPonds, #1990) and then saves. The hash covers the
+// ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
+TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    // Bumpy land (noise ~170 m across, 80 m tall) whose small basins the refinement leaves closed, as ponds (5 of them);
+    // the sea in the south gives the routing its outlets (with none it floods nothing).
+    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    const size_t before = b.ponds().size();
+    ASSERT_GE(before, 2u) << "the test planet needs ponds to trim";
+    int k = 0;
+    b.keepPonds([&k](const PlanetErosion::Pond&) { return (k++ & 1) == 0; });
+    ASSERT_LT(b.ponds().size(), before);
+    const std::string path = ::testing::TempDir() + "test-2300.erosion";
+    ASSERT_TRUE(b.save(path));
+    PlanetErosion c;
+    const bool loaded = c.load(path, R, 7u, ErosionParamsKey(p));
+    std::remove(path.c_str());
+    ASSERT_TRUE(loaded) << "the cache was refused: " << ErosionCacheRejectReason();
+    EXPECT_EQ(c.hash(), b.hash());
+    EXPECT_EQ(c.ponds().size(), b.ponds().size());
 }
 #endif

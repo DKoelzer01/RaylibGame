@@ -1605,6 +1605,11 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
                    wallMs, gFrameBusyMs, gTargetFrameMs, heldByCap ? 1 : 0, slack ? 1 : 0, limit, TerrainGpu_Pending());
         }
         TerrainGpu_SetLaunchLimit(limit);
+        // (#1924) And by their GPU time: the batches a frame launches take only the blocks that fit kDensityMs of GPU at the
+        // measured cost per block. A laptop GPU (RTX 2060 Mobile) had the "pre-draw" span at 24.8 ms p95 while streaming: a
+        // full batch landed on one frame. Same exceptions as the launch limit. RAYLIBGAME_GPU_DENSITY_MS=N sets it (0: off).
+        static const float kDensityMs = getenv("RAYLIBGAME_GPU_DENSITY_MS") ? (float)atof(getenv("RAYLIBGAME_GPU_DENSITY_MS")) : 2.0f; // GUESS
+        TerrainGpu_SetFrameBudget(budgetOn && !gPreloadUrgent && !gZoomUrgent && generationStart < 0.0 && !slack ? kDensityMs : 0.0f);
     }
     TerrainGpu_Pump(); // GPU density blocks (Plan 6 step 4): finished batches back to the workers, the next batch out
     GpuTimer_CpuMark("w-gpu-pump");
