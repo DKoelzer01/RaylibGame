@@ -5,6 +5,7 @@
 // darker than open ground beside it (it is in the shadow cascades).
 #include "artdraw.h"
 #include "artmodel.h"
+#include "art_test_glb.h"
 #include "scenario.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -15,14 +16,8 @@
 #include <string>
 #include <vector>
 
-namespace {
-std::shared_ptr<const art::ArtModel> model;
-Vector3 up{}, east{}, north{}, groundAt{};  // body-local: the spot under the cube and its axes
-Vector3 shadowAt{}, openAt{};               // body-local ground points: in the cube's shadow, and open ground beside it
-ArtTint tint;                               // the last step: material 0 times yellow (blue x 0)
-
 // A .glb: one 1 m cube centred on the origin (24 vertices: flat normals, each face's UVs 0..1) with a 2x2 checker
-// texture, red and blue, sampled nearest-looking (8 x 8 pixels).
+// texture, red and blue, sampled nearest-looking (8 x 8 pixels). Shared with visual/art-viewmodel (art_test_glb.h).
 std::string WriteCubeGlb(const std::string& path) {
     std::vector<float> pos, nrm, uv;
     std::vector<uint16_t> idx;
@@ -80,6 +75,12 @@ std::string WriteCubeGlb(const std::string& path) {
     if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(out.data(), 1, out.size(), f); fclose(f); }
     return path;
 }
+
+namespace {
+std::shared_ptr<const art::ArtModel> model;
+Vector3 up{}, east{}, north{}, groundAt{};  // body-local: the spot under the cube and its axes
+Vector3 shadowAt{}, openAt{};               // body-local ground points: in the cube's shadow, and open ground beside it
+ArtTint tint;                               // the last step: material 0 times yellow (blue x 0)
 
 Vector2 Screen(ScenarioCtx& c, Vector3 local) { return GetWorldToScreen(c.body->toWorld(local), c.world.camera); }
 

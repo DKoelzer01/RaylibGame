@@ -28,7 +28,13 @@ void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Mat
 void ArtDraw_DrawDepth(const Matrix& viewProj);
 // The submitted instances, lit, into the main pass; clears the list. Inside onDraw3D's lighting (scene.cpp).
 void ArtDraw_Flush(Scene& world);
-int ArtDraw_LastCount();      // instances drawn by the last flush (frustum-culled ones not counted)
+// (#2511) One model drawn at once under the current BeginMode3D camera, for the first-person viewmodel (it clears depth and
+// draws under its own camera after the main pass, out of the queue's reach). toView: model space -> that camera's space.
+// light: the viewmodel's light factor (Viewmodel_Light), shaded as its boxes are (display colour x light x a fixed
+// view-space face term): no sun, shadows or fog. Returns 1 when drawn (0: culled, no shader, no model).
+int ArtDraw_DrawNow(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toView, float light, const ArtTint& tint = {},
+                    const art::Pose* pose = nullptr);
+int ArtDraw_LastCount();     // instances drawn by the last flush (frustum-culled ones not counted)
 int ArtDraw_CachedModels();   // models with a GPU copy
 void ArtDraw_Unload();
 

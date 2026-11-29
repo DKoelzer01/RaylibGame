@@ -20,6 +20,7 @@ uniform vec3 emissive;      // linear, times KHR_materials_emissive_strength
 uniform vec2 metalRough;    // factors
 uniform vec4 maps;          // which textures are bound: base colour, normal, metal-rough, emissive
 uniform float alphaCutoff;  // < 0: opaque
+uniform float flatLight;    // >= 0: the viewmodel (ArtDraw_DrawNow, #2511): display colour x this, no sun, shadows or fog
 uniform sampler2D texBase;
 uniform sampler2D texNormal;
 uniform sampler2D texMetalRough;
@@ -54,9 +55,18 @@ void main()
     vec3 albedo = base.rgb;
     float metal = metalRough.x, rough = metalRough.y;
     if (maps.z > 0.5) { vec4 mr = texture(texMetalRough, fragUV); rough *= mr.g; metal *= mr.b; }
+    vec3 glow = emissive;
+    if (maps.w > 0.5) glow *= pow(texture(texEmissive, fragUV).rgb, vec3(2.2));
     vec3 n = normalize(fragNormal);
     if (!gl_FrontFacing) n = -n; // double-sided materials: the back face's own normal
     if (maps.y > 0.5) n = perturb(n, fragPosition, fragUV, texture(texNormal, fragUV).rgb * 2.0 - 1.0);
+    if (flatLight >= 0.0) {
+        // The viewmodel boxes' rule (viewmodel.cpp Box): display colour x light x (0.55 + 0.45 n.L), L fixed in view space.
+        // Linear albedo x k^2.2 encodes to display albedo x k.
+        float k = flatLight * (0.55 + 0.45 * max(dot(n, normalize(vec3(-0.45, 0.8, 0.4))), 0.0));
+        finalColor = vec4(pow(max(albedo * pow(k, 2.2) + glow, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+        return;
+    }
 
     float sunVis = 1.0;
     if (sunOccluder.w > 0.0) {
@@ -76,8 +86,6 @@ void main()
     vec3 amb = hemiOn() ? hemiAmbient(ambient, n) * 1.4 : ambient * (1.4 + 0.3 * n.y);
     vec3 color = diffuse * (amb + vec3(1.0, 0.96, 0.88) * sunTint() * sun + lampLight(fragPosition, n))
                + albedo * metal * amb * 0.5 + spec * sunTint();
-    vec3 glow = emissive;
-    if (maps.w > 0.5) glow *= pow(texture(texEmissive, fragUV).rgb, vec3(2.2));
     color += glow;
 
     float dist = length(viewPos - fragPosition), fogDist = dist;
