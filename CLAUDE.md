@@ -118,6 +118,10 @@ test; add a line when something goes wrong).
   then `restart <id|name>`. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
   `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
+- **Models (user, 2026-11-28, #2327):** routine sessions and work run on Sonnet (Tools and CI, Progression, and the
+  coordinator once #2297 and #2328 are merged). Design and architecture decisions (plan docs, cross-area architecture,
+  audits, a second opinion before a big merge) go to an on-demand Fable or Opus subagent or short session that reads the
+  evidence, writes its plan or report and stops. There is no standing design session.
 - **code_worker (#2214, user 2026-11-28):** hand well-defined chunks to the deweyserver MCP `code_worker`, batched
   (`batch="<name>"`, several independent chunks at once): unit tests, data changes, a single function, a scenario file.
   Design, multi-file changes, protocol/save changes and visual work stay with you. Pin every value, name, input and the
