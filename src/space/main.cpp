@@ -2531,6 +2531,48 @@ int main(int argc, char** argv)
                     printf("bench: probe water:   %s %.1f m over: level %.1f, ground %.1f (before water %.1f) at %.4f %.4f (%+.0f E %+.0f N m)\n",
                            kname[b.kind], b.over, b.level, b.ground, b.base, asinf(d.y) * RAD2DEG, atan2f(d.z, d.x) * RAD2DEG, b.e, b.n);
                 }
+                // #631: the river centrelines and waterfalls within R, every 8 m: level, bed (level - depth), the ground and the
+                // ground before the river carve, and the ground 6 m beyond each bank. A bed over the ground is water in the air;
+                // banks under the level spill it; ground over the level shows through.
+                if (const RiverNetwork* net = wf->rivers()) {
+                    auto en = [&](Vector3 d, float& e, float& nn) {
+                        const Vector3 p = Vector3Scale(d, 1.0f / Vector3DotProduct(d, c));
+                        e = Vector3DotProduct(Vector3Subtract(p, c), t1) * wf->radius;
+                        nn = Vector3DotProduct(Vector3Subtract(p, c), t2) * wf->radius;
+                    };
+                    int rows = 0;
+                    net->forEachCentrePoint(8.0f, [&](Vector3 d, float level, float depth) {
+                        float e, nn; en(d, e, nn);
+                        if (fabsf(e) > probeWaterR || fabsf(nn) > probeWaterR || rows >= 400) return;
+                        const RiverNetwork::Hit h = net->nearest(d, 60.0f);
+                        float bankL = 0.0f, bankR = 0.0f;
+                        if (h.found) {
+                            const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, h.down));
+                            const float off = (h.halfWidth + 6.0f) / wf->radius;
+                            bankL = wf->elevation(Vector3Normalize(Vector3Add(d, Vector3Scale(side, off))), 0.0f);
+                            bankR = wf->elevation(Vector3Normalize(Vector3Subtract(d, Vector3Scale(side, off))), 0.0f);
+                        }
+                        float lv, lo;
+                        const bool inLake = net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin;
+                        printf("bench: probe river: %+5.0f E %+5.0f N  level %6.1f bed %6.1f ground %6.1f base %6.1f  half %4.1f banks %6.1f %6.1f%s\n",
+                               e, nn, level, level - depth, wf->elevation(d, 0.0f), wf->elevationBase(d, 0.0f), h.halfWidth, bankL, bankR,
+                               inLake ? " (lake)" : "");
+                        ++rows;
+                    });
+                    for (const RiverNetwork::Fall& f : net->waterfalls()) {
+                        float e, nn; en(f.lip, e, nn);
+                        if (fabsf(e) > probeWaterR || fabsf(nn) > probeWaterR) continue;
+                        const float g0 = wf->elevation(f.lip, 0.0f);
+                        float gUp[3], gDn[3];
+                        for (int i = 0; i < 3; ++i) {
+                            const float s = (4.0f + 8.0f * i) / wf->radius;
+                            gUp[i] = wf->elevation(Vector3Normalize(Vector3Subtract(f.lip, Vector3Scale(f.down, s))), 0.0f);
+                            gDn[i] = wf->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, s))), 0.0f);
+                        }
+                        printf("bench: probe fall: %+5.0f E %+5.0f N  top %6.1f drop %5.1f half %4.1f  ground at lip %6.1f, upstream 4/12/20 m %6.1f %6.1f %6.1f, downstream %6.1f %6.1f %6.1f\n",
+                               e, nn, f.top, f.drop, f.halfWidth, g0, gUp[0], gUp[1], gUp[2], gDn[0], gDn[1], gDn[2]);
+                    }
+                }
                 // Open ground under the height map (#941): columns whose generated density is not solid 2-40 m under elevation().
                 long cols = 0, open = 0; float deepest = 0.0f, oe = 0.0f, on = 0.0f, oground = 0.0f;
                 for (float e = -probeWaterR; e <= probeWaterR; e += 8.0f)
