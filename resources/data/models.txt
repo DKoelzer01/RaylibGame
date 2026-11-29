@@ -6,3 +6,4 @@
 # Example (the style-test slice, #2452):
 #   model creature:woolback creatures/woolback.glb
 #   clip walk walk
+model part:anvil machines/anvil.glb
