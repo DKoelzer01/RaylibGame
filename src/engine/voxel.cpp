@@ -1042,6 +1042,8 @@ const RiverNetwork* PlanetField::rivers() const {
         LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m; %d nodes lowered onto and %d falls' lips moved up to another river's valley)\n",
                  std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(), riverState->net->stats().cells,
                  riverState->net->stats().cellSize, riverState->net->stats().nodesLowered, riverState->net->stats().valleyLipsMoved);
+        StartPhases::Add("river-network", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+                         std::to_string(riverState->net->stats().cells) + " cells"); // (#2433)
     });
     return riverState->net.get();
 }
