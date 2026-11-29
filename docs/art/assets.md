@@ -18,6 +18,18 @@ Z:\art-sources\<pack>\<name>.blend  the Blender source, on the deweyserver share
   third-party art the source URL, the licence (CC0 / CC-BY 4.0 / ...) and the author, one line per model.
 - The legacy files already in `assets/` (`textures/ground_0010_*`, `models/default/`) are plain git files and stay so.
 
+## Hooking a model up (`resources/data/models.txt`)
+
+One line per model maps a game object to its file; an object with no line keeps its code-built model:
+
+```
+model creature:woolback creatures/woolback.glb scale 1 yaw 0 offset 0 0 0
+clip walk trot        # the game's "walk" plays the clip named "trot"; a state with no line plays its own name
+```
+
+The running game reloads `models.txt` and every re-exported `.glb` within about half a second. A file that fails to
+load (half-written, over budget) logs why and keeps the model already shown.
+
 ## Budgets (static check 12, `tools/ci/asset_budgets.sh`)
 
 | What | Budget | Checked |
