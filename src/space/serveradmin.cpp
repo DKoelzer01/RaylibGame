@@ -27,8 +27,15 @@ std::string IdField(const std::string& uuid) { return uuid.empty() ? std::string
 bool HasId(const std::map<std::string, std::string>& m, const std::string& uuid) {
     if (uuid.empty()) return false;
     for (const auto& [n, u] : m) if (u == uuid) return true;
-    return false;
-}
+    return false; }
+// A name or argument: "quoted with spaces" up to the closing quote (or the end), else the next word (#1857 M23).
+bool TakeToken(std::istream& in, std::string& out) {
+    out.clear();
+    in >> std::ws;
+    if (in.peek() == '"') { in.get(); std::getline(in, out, '"'); return true; }
+    return static_cast<bool>(in >> out); }
+// How a name is written to admin.txt: quoted when it has a space or tab, so Admin_Load reads it back whole.
+std::string Quoted(const std::string& n) { return n.find_first_of(" \t") != std::string::npos ? "\"" + n + "\"" : n; }
 
 void Save() {
     std::error_code ec;
@@ -36,11 +43,11 @@ void Save() {
     FILE* f = fopen(Path("admin.txt").c_str(), "w");
     if (!f) return;
     fputs("# RaylibGame server admin state (#345); rewritten by the server on every change. Owners and ops are by id (#1868).\n", f);
-    for (const auto& [n, u] : owners) fprintf(f, "owner %s%s\n", n.c_str(), IdField(u).c_str());
-    for (const auto& [n, u] : ops) fprintf(f, "op %s%s\n", n.c_str(), IdField(u).c_str());
-    for (const auto& [n, b] : bans) fprintf(f, "ban %s%s%s%s\n", n.c_str(), IdField(b.uuid).c_str(), b.reason.empty() ? "" : " ", b.reason.c_str());
+    for (const auto& [n, u] : owners) fprintf(f, "owner %s%s\n", Quoted(n).c_str(), IdField(u).c_str());
+    for (const auto& [n, u] : ops) fprintf(f, "op %s%s\n", Quoted(n).c_str(), IdField(u).c_str());
+    for (const auto& [n, b] : bans) fprintf(f, "ban %s%s%s%s\n", Quoted(n).c_str(), IdField(b.uuid).c_str(), b.reason.empty() ? "" : " ", b.reason.c_str());
     for (const auto& [ip, r] : ipBans) fprintf(f, "banip %s%s%s\n", ip.c_str(), r.empty() ? "" : " ", r.c_str());
-    for (const auto& [n, u] : allowed) fprintf(f, "allow %s%s\n", n.c_str(), IdField(u).c_str());
+    for (const auto& [n, u] : allowed) fprintf(f, "allow %s%s\n", Quoted(n).c_str(), IdField(u).c_str());
     if (whitelist) fputs("whitelist on\n", f);
     fclose(f);
 }
@@ -64,7 +71,7 @@ void Admin_Load(const std::string& d) {
         std::istringstream in(buf);
         std::string kind, who, reason, uuid;
         if (!(in >> kind) || kind[0] == '#') continue;
-        in >> who;
+        TakeToken(in, who);
         std::getline(in, reason);
         reason.erase(0, reason.find_first_not_of(" \t")); while (!reason.empty() && (reason.back() == '\n' || reason.back() == '\r')) reason.pop_back();
         if (reason.rfind("id:", 0) == 0) { // (#1868) the player's id
@@ -124,7 +131,7 @@ void Admin_Audit(const std::string& text) {
 bool Admin_Command(const std::string& line, const std::string& by, std::string& reply, const std::string& byUuid) {
     std::istringstream in(line);
     std::string cmd, arg, rest;
-    in >> cmd >> arg; std::getline(in, rest); rest.erase(0, rest.find_first_not_of(" \t"));
+    in >> cmd; TakeToken(in, arg); std::getline(in, rest); rest.erase(0, rest.find_first_not_of(" \t"));
     const std::string a = Lower(arg);
     const bool console = by == "console";
     const AdminRole byRole = console ? AdminRole::Owner : Admin_RoleOf(by, byUuid);
@@ -132,7 +139,7 @@ bool Admin_Command(const std::string& line, const std::string& by, std::string& 
     auto need = [&](const char* usage) { reply = std::string("usage: ") + usage; return true; };
     auto list = [](const std::map<std::string, std::string>& m) { std::string s; for (auto& [n, u] : m) s += " " + n + (u.empty() ? " (unbound: op again)" : ""); return s; };
     // (#1868) an id named by the console (`op NAME UUID`); an op typing one is ignored (they can only op players who have joined)
-    const std::string givenId = console ? rest.substr(0, rest.find(' ')) : std::string();
+    std::string givenId; if (console) { std::istringstream ri(rest); TakeToken(ri, givenId); }
     const std::string noOne = a + " hasn't played on this server: roles are tied to a player's id, so op them once they've joined"
                                   " (or from the console: op NAME UUID)";
     if (cmd == "ops") {
@@ -186,7 +193,7 @@ bool Admin_Command(const std::string& line, const std::string& by, std::string& 
             reply = s; return true;
         }
         if (!console && byRole == AdminRole::Player) { reply = "only ops can do that"; return true; }
-        std::string who = Lower(rest); who = who.substr(0, who.find(' '));
+        std::string who; { std::istringstream ri(rest); TakeToken(ri, who); } who = Lower(who);
         if (a == "on" || a == "off") { whitelist = a == "on"; return done(std::string("whitelist ") + (whitelist ? "on: only listed players (and ops) can join" : "off: anyone can join")); }
         if ((a == "add" || a == "remove") && who.empty()) return need("whitelist add|remove NAME");
         if (a == "add") { allowed[who] = Resolve(who); return done(who + " is on the whitelist"); } // (no id yet: by name until they've played)
@@ -241,10 +248,15 @@ bool Admin_Test() {
     check(Admin_Command("whitelist add Carol", "alice", r, "id-alice") && Admin_CheckJoin("carol", "", why, "id-carol") && !Admin_CheckJoin("carol", "", why, "id-not-carol"),
           "whitelist add of a known player: by id");
     check(!Admin_Command("say hi", "console", r), "not an admin command");
+    check(Admin_Command("ban \"Host Player\" griefing", "alice", r, "id-alice") && !Admin_CheckJoin("Host Player", "", why, "id-hp") && why == "banned: griefing", "a quoted name with a space is banned whole, with its reason");
+    check(!Admin_CheckJoin("host", "", why, "id-h"), "and 'host' alone is not");
+    check(Admin_Command("whitelist add \"Frank Two\"", "alice", r, "id-alice") && r.find("frank two") != std::string::npos, "whitelist add takes a quoted name");
     // A restart: everything comes back from admin.txt, with the ids.
     Admin_Load(tmp.string());
     check(Admin_RoleOf("dee", "id-dee") == AdminRole::Owner && Admin_RoleOf("alice", "id-alice") == AdminRole::Op && !Admin_CheckJoin("mallory", "", why, "id-mallory") &&
           !Admin_CheckJoin("x", "10.0.0.9:1", why) && Admin_CheckJoin("carol", "", why, "id-carol") && !Admin_CheckJoin("zed", "", why, "id-zed"), "admin.txt persists it all");
+    check(!Admin_CheckJoin("Host Player", "", why, "id-hp") && why == "banned: griefing" && !Admin_CheckJoin("host", "", why, "id-h"), "the quoted ban survives a restart whole");
+    check(Admin_Command("unban \"Host Player\"", "alice", r, "id-alice") && !Admin_CheckJoin("Host Player", "", why, "id-hp"), "unban takes a quoted name");
     check(Admin_Command("unban mallory", "alice", r, "id-alice") && Admin_Command("whitelist off", "alice", r, "id-alice") && Admin_CheckJoin("mallory", "", why, "id-mallory"), "unban, whitelist off");
     // An old admin.txt (names only): those owners and ops grant nothing until op'd again.
     if (FILE* f = fopen((tmp / "admin.txt").string().c_str(), "w")) { fputs("owner olddee\nop oldalice\n", f); fclose(f); }
