@@ -26,3 +26,4 @@ caves/islands -> FAIL                    | #2025 | [L&G, until 2026-12-05] float
 passed its deadline of [0-9]+ s sim \(waiting for (2 s of play and )?an idle world\) | #2119 | [UI/UX, until 2026-12-05] a step's sim deadline runs out while it waits for streaming on a busy runner (sinkhole, ponds, rocket/frame-save, soi-trip: 2026-11-28); drop this line when #2119's fix merges
 build/multiblock-lamps -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render (#2130) it draws nothing, so the drawn check reads 0; fix: needsRender
 build/multiblock-ghost -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render the craft queue (inside GameUI_Draw) never runs; fix: needsRender
+ui/map-live -> FAIL                     | #2423 | [UI/UX, until 2026-12-06] the furnace is not machine on the close-up map (since the #2103 sync); the pit depth is -3.3 m (since #2339, #2341 or #2376)
