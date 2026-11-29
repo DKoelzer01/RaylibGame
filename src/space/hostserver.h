@@ -64,6 +64,7 @@ double Host_InventoryAmount(uint32_t session, const std::string& item);
 // into the server's copy of their inventory, and the delta to them. False: no such player or item.
 int Host_PartsApplied();
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
+void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);
 bool Host_SetCreative(const std::string& name, bool on); // (#823) /gamemode: an online player's game mode (false: not online)
 // Tests (#346): how many of an item the server holds for a session (-1: no such player in the world); forget every
@@ -79,6 +80,8 @@ int Host_TeamXpGiven();                                                        /
 int Host_SkillSpends();                                                        // (#920 tests) allowed
 int Host_SkillSpendsRefused();                                                 // (#920 tests) refused
 bool Host_TestGive(uint32_t session, const std::string& item, int count); // (tests) into a remote player's inventory; count < 0 takes
+bool Host_TestGiveInstance(uint32_t session, const std::string& item, const std::string& data); // (#1219 tests) one item with its record (journalled)
+bool Host_HasInstance(uint32_t session, const std::string& item, const std::string& data);      // (#1219 tests) that copy is in its inventory
 double Host_PlayersApart(class Scene& world, uint32_t a, uint32_t b);          // (#865 tests) metres between two remote players
 bool Host_TestPutPlayerAt(class Scene& world, uint32_t who, uint32_t at); // (#865 tests) one remote player onto another's spot
 bool Host_ForgetPlayers();

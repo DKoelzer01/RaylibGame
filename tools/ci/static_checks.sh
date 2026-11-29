@@ -15,7 +15,8 @@
 #   5. Every scenario lands in exactly one of the two runner scenario steps (or carries a local-only tag): else an error.
 #   6. kNetProtocol (src/engine/netproto.h) is reserved in tools/ci/protocol_reservations.txt (#1480): else an error, so
 #      two branches can't ship the same number for different wire formats.
-#   7. A kNetProtocol / kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
+#   7. The integer simulation files (tools/ci/sim_integer_files.txt) use no float, double or libm (#1015): else an error.
+#   8. A kNetProtocol / kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
 #      origin/ladder or in an open PR into them (tools/ci/reservation_clash.sh, #2009): an error against BASE.
 #   8. Every tools/ci/known_failures.txt line's note starts "[<owner>, until <date>]", at most 7 days ahead (#2122): else an
 #      error; a line past its date is a warning.
@@ -26,7 +27,7 @@
 #  11. No unexplained wall-clock read in tests/scenarios (tools/ci/wall_clock_check.sh, #2335): a read needs a
 #      "wall-clock: <why>" comment; waits use c.waitingForWall. An error on a line added against BASE, else a warning.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3 and 5). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7 and 8). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -293,9 +294,26 @@ if [ "${RESERVATION_CLASH:-1}" != 0 ]; then
     rc_out=$("$BASH" tools/ci/reservation_clash.sh "$BASE" 2>&1)
     rc_rc=$?
     printf '%s\n' "$rc_out" | grep -E '^(::|reservation_clash:)'
-    sum ""; sum "**Reservation clashes (check 7):** $(printf '%s\n' "$rc_out" | grep '^reservation_clash:' | sed 's/^reservation_clash: //')"
+    sum ""; sum "**Reservation clashes (check 8):** $(printf '%s\n' "$rc_out" | grep '^reservation_clash:' | sed 's/^reservation_clash: //')"
     [ "$rc_rc" -ne 0 ] && errors=$((errors + 1))
 fi
+
+# ---- 7. The integer simulation stays integer (#1015) ----
+# The files in tools/ci/sim_integer_files.txt use no float, double or libm before their unit-test block (comments ignored):
+# else an error, since their state must hash the same on every machine and compiler.
+SIMLIST=tools/ci/sim_integer_files.txt
+sim_hits=0
+while read -r f; do
+    [ -f "$f" ] || { echo "::error file=$SIMLIST::static check 7: $f is listed but missing"; errors=$((errors + 1)); continue; }
+    hits=$(tr -d '\r' < "$f" | awk '/^#ifdef RAYLIBGAME_UNIT_TESTS/ { exit } { sub(/\/\/.*/, "") }
+        /(^|[^A-Za-z_])(float|double)([^A-Za-z_]|$)|<cmath>|<math\.h>/ { print NR }')
+    for n in $hits; do
+        annot error "$f" "$n" "float, double or libm in an integer-only simulation file ($SIMLIST, #1015): its state must hash the same on every machine"
+        sim_hits=$((sim_hits + 1))
+    done
+done < <(tr -d '\r' < "$SIMLIST" | grep -v '^#' | grep -v '^[[:space:]]*$')
+errors=$((errors + sim_hits))
+sum ""; sum "**Integer simulation files** ($(tr -d '\r' < "$SIMLIST" | grep -vc '^#\|^[[:space:]]*$') listed): $sim_hits float/libm use(s)"
 
 # ---- 8. (#2122) every known-failure line names its owner and an expiry, at most 7 days ahead ----
 # The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design). A line past its date is a

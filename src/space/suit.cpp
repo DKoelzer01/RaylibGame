@@ -6,6 +6,8 @@
 #include "inventory.h"
 #include "player.h"
 #include "survival.h"
+#include "orefamilies.h"
+#include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -122,9 +124,18 @@ void Scan(Scene& world) {
                 const float depth = pf->radius + pf->elevation(dir) - Vector3Length(p);
                 if (depth < 1.0f) continue;
                 const int k = pf->oreKind(p, depth);
-                if (k < 0) continue;
+                if (k < 0 || GemFormations_IsGemKind(k)) continue; // (#1474) gems show only through gem_eye, below
                 best = dist; S().scanDist = dist; S().scanKind = PlanetField::OreKindName(k); S().scanLocal = p;
+                if (const char* fam = pf->depositFamilyAt(p)) S().scanKind += std::string(" (") + fam + ")"; // (#1467) its vein family
             }
+    // (#1474, user 2026-11-28) The gem_eye perk: gem formations show in the scan, 32 m a rank (GUESS). Formations are a few
+    // m across, so the scan asks for their centres rather than sampling for them.
+    const float gemReach = 32.0f * (SkillStat("gem_sense") - 1.0f);
+    Vector3 at; int gk = -1;
+    if (gemReach > 0.0f && pf->gemFormationNear(me, std::min(gemReach, best), at, gk)) {
+        S().scanDist = Vector3Distance(at, me); S().scanKind = PlanetField::OreKindName(gk); S().scanLocal = at;
+        S().scanKind += " (gem formation)";
+    }
 }
 
 } // namespace
