@@ -2522,7 +2522,9 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
             const float hl2 = hx * hx + hy * hy + hz * hz;
             const float hl = sqrtf(hl2);
             if (hl > 1e-3f) {
-                const float sc = 0.1f + 0.9f * rw / hl;
+                static const float sqA = getenv("RAYLIBGAME_CAVE_SQUEEZE") ? (float)atof(getenv("RAYLIBGAME_CAVE_SQUEEZE")) : 0.1f; // TEMP A/B (#2431), CPU only
+                const float sq = ki == (int)CaveKind::Chamber ? sqA : 0.1f;
+                const float sc = sq + (1.0f - sq) * rw / hl;
                 const float px = s[0] + abx * t + hx * sc, py = s[1] + aby * t + hy * sc, pz = s[2] + abz * t + hz * sc;
                 // (#1022, user 2026-11-20) Large irregular outcrops: rock forms ~9 m (2 octaves) and creases ~3.2 m (|n|: hard
                 // edges), weights 2.9 / 0.8. RAYLIBGAME_CAVE_WALLS=0: the walls as first merged (v22: ~3 m forms in 3 octaves,
