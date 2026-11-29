@@ -528,7 +528,7 @@ bool Scenario_Frame(Scene& world) {
     c.clock = R.def.realTime ? std::min(c.t, c.wall) : c.t;
     c.frame = R.frames++;
     c.stepIndex = R.step;
-    if (!c.body || (!c.field && R.def.needsPlanetField)) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
+    if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
     if (R.def.legacyDrives) { // a legacy bench drives: never hold it; its shots are compared when the game ends
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
         return false;
@@ -582,6 +582,7 @@ void Scenario_Loading() {
     if (!R.active || R.finished || R.simStart < 0.0) return;
     const double now = Wall();
     gLastTouch = now;
+    if (R.def.loading) R.def.loading();
     // A legacy scenario (a bench drives it) has no steps: don't index past the list.
     const std::string stepName = R.step >= 0 && R.step < (int)R.def.steps.size() ? R.def.steps[R.step].name : std::string("(legacy bench)");
     if (now - R.lastBeat >= 5.0) {

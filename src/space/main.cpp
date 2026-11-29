@@ -59,6 +59,7 @@
 #include "bugreport.h"
 #include "progression_test.h"
 #include "menus.h"
+#include "loadcancel.h"
 #include "newworld.h"
 #include "seedsurvey.h"
 #include "hotbar.h"
@@ -208,22 +209,24 @@ using namespace std;
 static bool gLogLevelFromArgs = false; // --log-level given: settings.txt's log_level does not apply (#514)
 
 // (#2245) raylib's own level follows ours: at TRACE its debug lines, at DEBUG its info lines (GL, GLFW, window, textures),
-// written into log.txt as [raylib] lines; otherwise only its warnings, on stdout as before.
+// written into log.txt as [raylib] lines; otherwise its warnings on stdout as before and its errors also in log.txt (#2264).
 static void RaylibToLog(int level, const char* text, va_list args) {
     char msg[1024];
     vsnprintf(msg, sizeof(msg), text, args);
     // The game's own notes go through TraceLog(LOG_WARNING) ("Shader loaded", "World ready"): INFO in the log, not WARN, and
     // still on stdout as without the callback (scripts read it). (raylib exits after a FATAL itself.)
+    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : level == LOG_FATAL ? "FATAL" : "ERROR", msg);
+    // (#2264) Below DEBUG only raylib's errors enter log.txt (its warnings stay on stdout, as before)
+    if (Log_Level() > LogLevel::Debug && level < LOG_ERROR) return;
     const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
                                                                                                                       : LogLevel::Error;
-    if (level >= LOG_WARNING) printf("%s: %s\n", level == LOG_WARNING ? "WARNING" : "ERROR", msg);
-    Log_Write(l, "raylib", "%s", msg);
+    Log_Write(l, "raylib", "%s%s", level == LOG_FATAL ? "FATAL: " : "", msg);
+    if (level == LOG_FATAL) Log_Flush(); // (#2264) raylib calls exit(1) next
 }
 static void RaylibLogLevel() {
     const LogLevel l = Log_Level();
-    if (l > LogLevel::Debug) { SetTraceLogCallback(nullptr); SetTraceLogLevel(LOG_WARNING); return; } // the noise stays out
-    SetTraceLogCallback(RaylibToLog);
-    SetTraceLogLevel(l == LogLevel::Trace ? LOG_DEBUG : LOG_INFO);
+    SetTraceLogCallback(RaylibToLog); // (#2264) at every level: raylib's errors and its FATAL reach log.txt
+    SetTraceLogLevel(l == LogLevel::Trace ? LOG_DEBUG : l == LogLevel::Debug ? LOG_INFO : LOG_WARNING); // above DEBUG: its warnings and errors only (the noise stays out)
 }
 
 // (#2245) At debug level, once a second: frames, the mean and the worst frame, and the screen; a log that stops on a hang
@@ -287,6 +290,7 @@ static bool SpawnDirOverride(Vector3& d) {
     return true;
 }
 
+static constexpr const char* kJoinCancelled = "cancelled"; // (#2249) joinServer's answer when the player stopped the join
 static bool gInFrame = false; // between the main loop's BeginDrawing and EndDrawing (#362: gWorldGenWait must not nest a frame)
 // --perf-log (#387): once a second, the frames per screen state (menu, newworld, bake, loading, play, paused): count,
 // average and worst frame, to stdout and log.txt. Called once per drawn frame.
@@ -907,6 +911,8 @@ int main(int argc, char** argv)
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
+    if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
+    if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
     for (int i = 1; i < argc; ++i) {
@@ -1572,10 +1578,16 @@ int main(int argc, char** argv)
 
     bool windowKeepAlive = true;
 
+    // (#2264) a line per startup step, flushed at once: a death between steps (the laptop's silent exit after the terrain
+    // layers) then names the step it was in
+    LOG_INFO("Startup", "main menu scene"); Log_Flush();
     mainMenuHandler(mainMenu);
+    LOG_INFO("Startup", "world scene: terrain textures, then the world's shaders and meshes"); Log_Flush();
     worldHandler(world);
+    LOG_INFO("Startup", "rockets and stations"); Log_Flush();
     Rocket_Init(&world);
     Station_Init(&world);
+    LOG_INFO("Startup", "scenes ready"); Log_Flush();
     // The main menu has no world (#503: the erosion bake ran before the title screen). Benches skip the menu: they
     // generate here (or load, below).
     if (bench && !loadSaveAtStart && !benchMenus && !benchShotMpMenu && !benchMpMenu && joinAddr.empty() && hostSave.empty()) { // --test-menus starts at the title screen with no world, as a launch does (--join: the server's world, below; --host: its save's world and sidecar, below - #757)
@@ -1628,6 +1640,8 @@ int main(int argc, char** argv)
         gNetRole = NetRole::Client;
         joinAddr = addr; joinName = name;
         const double t0 = GetTime();
+        bool cancelled = false; // (#2249) the Cancel button or Esc, confirmed
+        LoadCancel_Reset();
         for (;;) {
             gJoin = NetClient{};
             gJoin.syncHold = true; // (#776) the world's edits wait until we have generated the world they go into
@@ -1635,20 +1649,23 @@ int main(int argc, char** argv)
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
             NetClient_Connect(gJoin, addr.c_str(), name, password);
             const double a0 = GetTime();
-            while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose()) {
+            while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose() && !cancelled) {
                 NetClient_Update(gJoin);
                 BeginDrawing(); ClearBackground(BLACK);
                 Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
                 DrawText(waiting.c_str(), 40, 40, 30, RAYWHITE);
                 if (retrySeconds > 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
                 ShaderProgress_Draw(); // (#2240)
+                if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
                 EndDrawing();
             }
-            if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose()) break;
+            if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose() || cancelled) break;
             WaitTime(0.5); // (the server isn't up yet)
         }
+        if (cancelled && gJoin.state == NetClient::State::Joined) cancelled = false; // (the Welcome came in the same frame: joined after all)
         if (gJoin.state != NetClient::State::Joined) {
-            const std::string why = gJoin.state == NetClient::State::Rejected ? std::string(NetRejectText(gJoin.reject.reason)) + (gJoin.reject.detail.empty() ? "" : " (" + gJoin.reject.detail + ")")
+            const std::string why = cancelled ? std::string(kJoinCancelled)
+                                  : gJoin.state == NetClient::State::Rejected ? std::string(NetRejectText(gJoin.reject.reason)) + (gJoin.reject.detail.empty() ? "" : " (" + gJoin.reject.detail + ")")
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             if (gJoin.conn) NetClient_Disconnect(gJoin);
@@ -1737,6 +1754,8 @@ int main(int argc, char** argv)
     int newWorldFrames = 0;
     bool justPaused = false;
     bool loading = false;          // the loading screen is up
+    bool requestedLoad = false;    // (#2249) the menu action came from gMenuRequest (a scenario): it loads with the loading screen
+    bool entryLoad = false;        // (#2249) that screen is entering a world (a load, a new world, a join), not a spawn or teleport: it offers Cancel
     double loadStart = 0.0;
     bool spawnLoad = false;        // raised by a spawn or teleport (not entering the game): no minimum time
     int loadFrames = 0;
@@ -10427,7 +10446,7 @@ int main(int argc, char** argv)
             // back to the centre with SetMousePosition every frame: a blocking OS call per frame (benches skip it,
             // so they never showed the frame-rate drop while moving and looking) that also lost the motion between
             // warps (choppy look at low frame rates).
-            const bool wantLock = !bench && focused && gameState == 1 && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen());
+            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen());
             if (wantLock != cursorLocked) {
                 if (wantLock) DisableCursor(); else EnableCursor();
                 cursorLocked = wantLock;
@@ -10489,7 +10508,7 @@ int main(int argc, char** argv)
         const int simState = gameState == 2 && !paused ? 1 : gameState;
         if (!paused) gGameClock += frameDt;
         // A spawn or teleport: the loading screen until the terrain there is built (play and tests pause).
-        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
+        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
         GpuTimer_CpuMark("bench-logic");
         // Benches that place the camera themselves (shots, tours): take that as the pose the fly-follow carries, or the
         // carry in player.update put the camera back where it was last frame (#298: since 4720ba4 the biome and machine
@@ -10810,7 +10829,7 @@ int main(int argc, char** argv)
                     const MsgChat m = gJoin.chat.front(); gJoin.chat.pop_front();
                     const auto who = gJoin.roster.find(m.from);
                     const std::string line = m.from == 0 ? m.text : (who != gJoin.roster.end() ? who->second : std::string("?")) + ": " + m.text;
-                    GameUI_Toast(line.c_str());
+                    if (!(m.from == 0 && RuinCache_TakeHostLine(m.text))) GameUI_Toast(line.c_str()); // (#2072) a cache's result: its panel, not toasts
                     printf("chat: %s\n", line.c_str());
                     if (benchNetClaims && m.from == 0) benchChatHeard.push_back(m.text);
                     if (m.from == 0 && m.text.rfind("Quest:", 0) == 0) ++gQuestNewsHeard; // (#338) the server's team news
@@ -13878,8 +13897,10 @@ int main(int argc, char** argv)
                 gameState = 1;
                 mainMenu.isActive = false;
                 world.isActive = true;
-                const bool realLoad = !bench || benchLoadHold || benchReload > 0; // (#901, #902: those tests load as the player does)
+                const bool realLoad = !bench || benchLoadHold || benchReload > 0 || requestedLoad; // (#901, #902, #2249: those tests load as the player does)
+                requestedLoad = false;
                 loading = realLoad; loadStart = GetTime(); // the loading screen until the terrain around you is in
+                entryLoad = loading; // (#2249) entering a world: its loading screen offers Cancel
                 if (fresh && realLoad) BeginSpawnPreload(); // a new or loaded world: the ring around the spawn first (#294)
             };
             auto toMenu = [&] {
@@ -13936,6 +13957,9 @@ int main(int argc, char** argv)
                     }
                 }
             }
+            if (pendingMenu.action == MenuAction::None && gMenuRequest.action != MenuAction::None) { // (#2249) a scenario's click
+                pendingMenu = gMenuRequest; gMenuRequest = MenuResult{}; requestedLoad = true;
+            }
             const MenuResult m = pendingMenu;
             pendingMenu = MenuResult{};
             // (#341) Host a save: the world runs in a child process (the --server code) we join over loopback; it is tied to this
@@ -13963,7 +13987,7 @@ int main(int argc, char** argv)
                                                    newWorld ? "Hosting: a new world is built first (a few minutes) ..." : "Hosting: opening your world ...");
                 if (!why.empty()) {
                     HostProcess_Stop(10.0); hostedHere = false; gHostedServer.clear();
-                    Menu_MultiplayerFailed(true, "The hosted world didn't open: " + why + " (see " + cfg.log + ")");
+                    Menu_MultiplayerFailed(true, why == kJoinCancelled ? std::string("Hosting cancelled: the server stopped") : "The hosted world didn't open: " + why + " (see " + cfg.log + ")");
                     return false;
                 }
                 enterGame(true);
@@ -13982,8 +14006,12 @@ int main(int argc, char** argv)
                     break;
                 case MenuAction::Resume: { const bool wasLoading = loading; enterGame(false); loading = wasLoading; break; } // a pause during loading (#388) keeps the loading screen
                 case MenuAction::Save: GameUI_Toast(SaveWorld(world) ? "Saved" : "Save failed"); break;
-                case MenuAction::SaveAndQuit:
-                    if (!SaveWorld(world)) GameUI_Toast("Save failed");
+                case MenuAction::CancelLoad: // (#2249) the loading screen's Cancel, confirmed: as Save & Quit, without the save
+                case MenuAction::SaveAndQuit: {
+                    const bool cancel = m.action == MenuAction::CancelLoad;
+                    const bool wasJoined = !joinAddr.empty(), wasHosting = hostedHere;
+                    if (!cancel && !SaveWorld(world)) GameUI_Toast("Save failed");
+                    if (cancel) printf("menu: the load was cancelled%s\n", wasHosting ? " (hosting)" : wasJoined ? " (joining)" : "");
                     leaveServer(); // (#341) joined: disconnect (and stop a server we hosted)
                     // Nothing of the old world keeps running behind the menu (#270): jobs, the factory, water,
                     // streaming, bodies and their GPU meshes, animals, particles. New Game and Load build a world again.
@@ -13998,11 +14026,13 @@ int main(int argc, char** argv)
                     Particles_Clear();
                     worldFresh = false;
                     toMenu();
+                    if (cancel && wasJoined) Menu_MultiplayerFailed(wasHosting, wasHosting ? "Hosting cancelled: the server stopped" : "Joining cancelled"); // back where the join started
                     break;
+                }
                 case MenuAction::Exit: leaveServer(); windowKeepAlive = false; break;
                 case MenuAction::JoinGame: { // (#341) the menu's Join: by IP, our name, the server's password, our suit colour
                     const std::string why = joinServer(m.address, m.name, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), m.name.c_str()));
-                    if (!why.empty()) { Menu_MultiplayerFailed(false, "Could not join: " + why); break; }
+                    if (!why.empty()) { Menu_MultiplayerFailed(false, why == kJoinCancelled ? std::string("Joining cancelled") : "Could not join: " + why); break; } // (#2249) the address stays in its field
                     Menu_RememberServer(m.address);
                     enterGame(true);
                     break;
@@ -14152,7 +14182,7 @@ int main(int argc, char** argv)
                     static uint64_t barDone0 = 0;
                     static float barTarget = 0.0f, barShown = 0.0f, barLowest = 0.0f, barJump = 0.0f; // the worst step back and forward (tests)
                     static bool barSawRing = false, barClosing = false;
-                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; }
+                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; LoadCancel_Reset(); }
                     const size_t pending = WorldJobs().queued() + WorldJobs().running();
                     float ringProgress = 1.0f;
                     const bool preparing = SpawnPreloadPending(&ringProgress); // first load: the 300 m ring around the spawn (#294)
@@ -14179,11 +14209,16 @@ int main(int argc, char** argv)
                     Soundscape_PreloadStep(); // (#1241) one procedural ambience bed a frame behind the bar, not mid-play
                     const bool built = !preparing && (spawnLoad ? WorldIdle() && loadFrames >= 3 : WorldIdle() && GetTime() - loadStart > 0.5);
                     if (built) barClosing = true; // fill to the end first (a few frames), then close
+                    // (#2249) Cancel (or Esc), confirmed in its dialog: back to the menu the load started from, nothing saved.
+                    // Only entering a world: a spawn or teleport's screen is mid-game (a respawn, a bed) and has no menu to go
+                    // back to. The screen stays up while the dialog is open (the answer decides whether the world opens).
+                    if (entryLoad && LoadCancel_Frame(gNetRole == NetRole::Client ? (hostedHere ? LoadCancelKind::Host : LoadCancelKind::Join) : LoadCancelKind::Load))
+                        pendingMenu.action = MenuAction::CancelLoad;
                     const bool timedOut = GetTime() - loadStart > (preparing ? 90.0 : 20.0);
-                    if ((barClosing && barShown >= 0.999f) || timedOut) {
+                    if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (bench) printf("bench: loading screen after a spawn: %d frames, %.2f s; the bar never went back: %s (worst step %.4f), biggest one-frame step %.3f\n",
                                           loadFrames, GetTime() - loadStart, barLowest >= 0.0f ? "yes" : "NO", barLowest, barJump);
-                        loading = false; spawnLoad = false;
+                        loading = false; spawnLoad = false; entryLoad = false;
                     }
                 }
                 // (No per-frame cursor warp: the cursor is locked with DisableCursor while playing, #204 / #205.)

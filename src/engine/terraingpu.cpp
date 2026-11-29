@@ -158,8 +158,8 @@ namespace {
             BlockGpu b{};
             b.o[0] = j.block.origin.x; b.o[1] = j.block.origin.y; b.o[2] = j.block.origin.z; b.o[3] = j.block.stride;
             b.n[0] = g.n.x; b.n[1] = g.n.y; b.n[2] = g.n.z; b.n[3] = j.block.footprint;
-            b.t1[0] = g.t1.x; b.t1[1] = g.t1.y; b.t1[2] = g.t1.z; b.t1[3] = g.umin;
-            b.t2[0] = g.t2.x; b.t2[1] = g.t2.y; b.t2[2] = g.t2.z; b.t2[3] = g.vmin;
+            b.t1[0] = g.t1.x; b.t1[1] = g.t1.y; b.t1[2] = g.t1.z; b.t1[3] = g.i0;
+            b.t2[0] = g.t2.x; b.t2[1] = g.t2.y; b.t2[2] = g.t2.z; b.t2[3] = g.j0;
             b.s[0] = g.su; b.s[1] = g.sv;
             b.a[0] = j.block.E; b.a[1] = g.nu; b.a[2] = g.nv; b.a[3] = (int)(grid.size() / 8); // nodes (two vec4 each)
             b.b[0] = (int)(isl.size() / 12); b.b[1] = (int)(j.islands.size() / 12); b.b[2] = (int)out;
