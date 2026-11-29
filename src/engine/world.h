@@ -217,6 +217,11 @@ std::string ErosionCachePath();
 // (#2261) A joined client's bake cache: <dir>/world_<seed>_<hash of the Welcome's world-gen text and bodies>.erosion. When
 // it doesn't exist but `legacy` (the per-name client_<name>.sav.erosion from before) does, that file is copied in first.
 std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy);
+// (#2371) A single-player save's bake and the shared copy of its world's (saves/bakes, keyed like the joined one): before
+// the bake, a save with no cache gets the shared copy (true: copied in); after it, a run that baked, or a missing shared
+// copy, puts the save's cache there. shared "" = off (MP and scenarios set their own cache path).
+bool SharedBake_Before(const std::string& cache, const std::string& shared);
+void SharedBake_After(const std::string& cache, const std::string& shared, bool baked);
 // (#346) after each save, the world file and player records are copied to <save>.backups/<date-time>/; the newest
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)

@@ -53,6 +53,7 @@
 #include "playerinput.h"
 #include "worldtypes.h"
 #include "voxel.h"
+#include "erosion.h"
 #include <raymath.h>
 #include <deque>
 
@@ -1325,6 +1326,7 @@ namespace {
     }
 
     void ForgetSync(uint32_t conn); // (below, with the join sync)
+    bool BakeOffer(const Scene& world, uint64_t& hash, uint64_t& bytes); // (#998, below, with the join sync)
     bool SaveRecord(uint32_t session); // (#346, below)
     void StartSync(Scene& world, uint32_t conn, uint32_t session);
     void Drop(uint32_t conn, NetBye why) {
@@ -1747,6 +1749,7 @@ namespace {
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers;
         w.motd = motd; // (#326)
+        BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
         SendMsg(conn, w);
         const EventsShower sh = Events_GetShower();
         SendMsg(conn, MsgShower{ sh.start, sh.end, sh.id });
@@ -2154,7 +2157,86 @@ namespace {
     };
     std::unordered_map<uint32_t, SyncJob> syncs;   // by connection
     constexpr uint32_t kSyncMaxPending = 1u << 20; // bytes in flight on a connection before the sync waits
-    void ForgetSync(uint32_t conn) { syncs.erase(conn); }
+    // ---- The erosion bake for a joining client (#998) ----
+    // A client without this world's bake makes it itself: ~80 s on a desktop, 336 s on a laptop. The server's cache file
+    // (ErosionCachePath, ~40 MB, deflated already) goes instead when the client asks (its cache holds another hash), in
+    // pieces at RAYLIBGAME_BAKE_KBPS (default 8 MB/s; the link's queue limits it too), beside the join sync.
+    struct BakeFile { uint64_t hash = 0; std::vector<uint8_t> bytes; };
+    std::shared_ptr<const BakeFile> bakeFile; // read at the first ask, kept for the next joins
+    struct BakeJob { std::shared_ptr<const BakeFile> file; uint64_t offset = 0; double budget = 0.0, lastAt = 0.0, started = 0.0; };
+    std::unordered_map<uint32_t, BakeJob> bakes; // by connection
+    int bakesSent = 0;
+    double BakeRate() { // bytes a second
+        static double rate = [] { const char* s = getenv("RAYLIBGAME_BAKE_KBPS"); const double k = s ? atof(s) : 8192.0; return std::max(16.0, k) * 1024.0; }();
+        return rate;
+    }
+    // The bake this world was generated with, when its cache file holds it (the file header's hash = the one in memory).
+    bool BakeOffer(const Scene& world, uint64_t& hash, uint64_t& bytes) {
+        hash = 0; bytes = 0;
+        uint64_t mem = 0, file = 0;
+        for (const auto& obj : world.objects) { // (one body has a bake: the cache path is the world's)
+            const auto* p = dynamic_cast<const Planetoid*>(obj.get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (pf && pf->erosionHash() != 0) { mem = pf->erosionHash(); break; }
+        }
+        const std::string path = ErosionCachePath();
+        if (mem == 0 || !PlanetErosion::PeekHash(path, file) || file != mem) return false;
+        std::error_code ec;
+        const uintmax_t n = std::filesystem::file_size(path, ec);
+        if (ec || n < 44 || n > kBakeMaxBytes) return false;
+        hash = mem; bytes = n;
+        return true;
+    }
+    void OnBakeWant(const Scene& world, uint32_t conn, uint64_t want) {
+        if (!bakeFile || bakeFile->hash != want) {
+            bakeFile.reset();
+            uint64_t hash = 0, bytes = 0;
+            if (BakeOffer(world, hash, bytes) && hash == want) {
+                auto f = std::make_shared<BakeFile>();
+                f->hash = hash;
+                f->bytes.resize((size_t)bytes);
+                FILE* in = fopen(ErosionCachePath().c_str(), "rb");
+                const bool read = in && fread(f->bytes.data(), 1, f->bytes.size(), in) == f->bytes.size();
+                if (in) fclose(in);
+                uint64_t inFile = 0;
+                if (read) memcpy(&inFile, f->bytes.data() + 36, sizeof(inFile)); // (the header's hash: the file may have changed since the peek)
+                if (read && inFile == want) bakeFile = f;
+            }
+        }
+        if (!bakeFile) {
+            HostLog("connection %u asked for erosion bake %016llx: not this server's (or its cache file is gone)", conn, (unsigned long long)want);
+            SendMsg(conn, MsgBakeData{ want, 0, 0, {} }); // (the client bakes it itself)
+            return;
+        }
+        BakeJob& job = bakes[conn];
+        job = BakeJob{};
+        job.file = bakeFile; job.lastAt = job.started = GetTime();
+        HostLog("connection %u: sending the erosion bake, %.1f MB", conn, bakeFile->bytes.size() / 1048576.0);
+    }
+    void StepBakes() {
+        for (auto it = bakes.begin(); it != bakes.end();) {
+            BakeJob& job = it->second;
+            const double now = GetTime();
+            if (Net_PendingBytes(it->first) > kSyncMaxPending) { job.lastAt = now; ++it; continue; } // the link is behind: wait
+            job.budget = std::min(job.budget + (now - job.lastAt) * BakeRate(), BakeRate() * 0.25);
+            job.lastAt = now;
+            const std::vector<uint8_t>& b = job.file->bytes;
+            while (job.offset < b.size() && job.budget > 0.0) {
+                const size_t n = std::min<size_t>(kBakePiece, b.size() - job.offset);
+                MsgBakeData d; d.hash = job.file->hash; d.offset = job.offset; d.total = b.size();
+                d.bytes.assign(b.begin() + job.offset, b.begin() + job.offset + n);
+                SendMsg(it->first, d);
+                job.offset += n; job.budget -= (double)n;
+            }
+            if (job.offset >= b.size()) {
+                HostLog("connection %u: erosion bake sent, %.1f MB in %.1f s", it->first, b.size() / 1048576.0, now - job.started);
+                ++bakesSent;
+                it = bakes.erase(it);
+            } else ++it;
+        }
+    }
+
+    void ForgetSync(uint32_t conn) { syncs.erase(conn); bakes.erase(conn); }
     uint32_t nextSnapshot = 1;
     int syncsDone = 0;
     uint64_t syncBytesSent = 0;
@@ -2358,6 +2440,12 @@ namespace {
                 if (it->second.joined) return; // already in
                 if (!NetRead(r, h)) { Refuse(m.conn, NetReject::Malformed, ""); return; }
                 OnHello(world, m.conn, h);
+                return;
+            }
+            case NetMsg::BakeWant: { // (#998)
+                MsgBakeWant b;
+                if (!it->second.joined || !NetRead(r, b)) return;
+                OnBakeWant(world, m.conn, b.hash);
                 return;
             }
             case NetMsg::Ping: {
@@ -2776,6 +2864,7 @@ void Host_Update(Scene& world) {
     StepRemotes(world);
     FlushInstanceDeltas(); // (#1446) items with their own data that changed in a remote player's inventory, to that player
     StepSyncs(world);
+    StepBakes(); // (#998)
     GpuTimer_CpuMark("host: remote players");
     SendSnapshots(world);
     SendAnimals(world);   // (#334) and the animals near each player

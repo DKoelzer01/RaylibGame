@@ -1728,6 +1728,35 @@ int main(int argc, char** argv)
             const std::string bake = JoinedErosionCachePath("saves/mp_cache", gJoin.welcome.seed, gJoin.welcome.worldgen, gJoin.welcome.bodies, std::string(WorldSavePath()) + ".erosion");
             SetErosionCachePath(bake.c_str());
             printf("join: erosion cache %s\n", bake.c_str());
+            // (#998) Not cached: the server's own bake file comes over the link (~40 MB: seconds on a LAN, under a minute
+            // on most links) instead of baking it here (336 s on a laptop). If the server can't send it, we bake it.
+            uint64_t have = 0;
+            const bool cached = PlanetErosion::PeekHash(bake, have) && have == gJoin.welcome.bakeHash;
+            if (gJoin.welcome.bakeHash != 0 && !cached && !EnvFlag("RAYLIBGAME_NO_BAKE_FETCH") && NetClient_FetchBake(gJoin, bake)) {
+                const double f0 = GetTime();
+                while (gJoin.bake == NetClient::Bake::Fetching && gJoin.state == NetClient::State::Joined && !WindowShouldClose() && !cancelled) {
+                    NetClient_Update(gJoin);
+                    const double mb = gJoin.bakeGot / 1048576.0, totalMb = gJoin.welcome.bakeBytes / 1048576.0, secs = GetTime() - f0;
+                    static double lastPrint = -10.0;
+                    if (bench && GetTime() - lastPrint > 2.0) { lastPrint = GetTime(); printf("join: erosion bake from the server: %.1f of %.1f MB\n", mb, totalMb); }
+                    BeginDrawing(); ClearBackground(BLACK);
+                    Slideshow_Draw(0.5f);
+                    const int bw = GetScreenWidth() / 3, bx = (GetScreenWidth() - bw) / 2, by = GetScreenHeight() / 2;
+                    DrawText("Downloading the world's terrain from the server", bx, by - 40, 28, RAYWHITE);
+                    DrawRectangle(bx, by, bw, 14, Fade(RAYWHITE, 0.15f));
+                    DrawRectangle(bx, by, (int)(bw * std::clamp((float)(mb / std::max(0.001, totalMb)), 0.02f, 1.0f)), 14, SKYBLUE);
+                    DrawText(TextFormat("%.1f of %.1f MB, %.1f MB/s", mb, totalMb, secs > 0.5 ? mb / secs : 0.0), bx, by + 24, 20, Fade(RAYWHITE, 0.7f));
+                    if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
+                    EndDrawing();
+                }
+                printf("join: erosion bake from the server: %s, %.1f MB in %.1f s\n",
+                       gJoin.bake == NetClient::Bake::Done ? "done" : cancelled ? "cancelled" : "failed (baking it here)", gJoin.bakeGot / 1048576.0, GetTime() - f0);
+                if (cancelled || WindowShouldClose() || gJoin.state != NetClient::State::Joined) {
+                    if (gJoin.conn) NetClient_Disconnect(gJoin);
+                    gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+                    return cancelled ? std::string(kJoinCancelled) : std::string("the server closed the connection during the download");
+                }
+            }
         }
         // #757: the server's world-gen settings become this save's sidecar (generateWorld reads it), and its sandbox flag.
         const WorldGenParams joinParams = WorldGenParams_FromText(gJoin.welcome.worldgen);
@@ -2709,6 +2738,53 @@ int main(int argc, char** argv)
                     const Vector3 d = Vector3Normalize(Vector3Add(c, Vector3Add(Vector3Scale(t1, b.e / wf->radius), Vector3Scale(t2, b.n / wf->radius))));
                     printf("bench: probe water:   %s %.1f m over: level %.1f, ground %.1f (before water %.1f) at %.4f %.4f (%+.0f E %+.0f N m)\n",
                            kname[b.kind], b.over, b.level, b.ground, b.base, asinf(d.y) * RAD2DEG, atan2f(d.z, d.x) * RAD2DEG, b.e, b.n);
+                }
+                // #631: the river centrelines and waterfalls within R, every 8 m: level, bed (level - depth), the ground and the
+                // ground before the river carve, and the ground 6 m beyond each bank. A bed over the ground is water in the air;
+                // banks under the level spill it; ground over the level shows through.
+                if (const RiverNetwork* net = wf->rivers()) {
+                    auto en = [&](Vector3 d, float& e, float& nn) {
+                        const Vector3 p = Vector3Scale(d, 1.0f / Vector3DotProduct(d, c));
+                        e = Vector3DotProduct(Vector3Subtract(p, c), t1) * wf->radius;
+                        nn = Vector3DotProduct(Vector3Subtract(p, c), t2) * wf->radius;
+                    };
+                    int rows = 0;
+                    net->forEachCentrePoint(8.0f, [&](Vector3 d, float level, float depth) {
+                        float e, nn; en(d, e, nn);
+                        if (fabsf(e) > probeWaterR || fabsf(nn) > probeWaterR || rows >= 400) return;
+                        const RiverNetwork::Hit h = net->nearest(d, 60.0f);
+                        float bankL = 0.0f, bankR = 0.0f;
+                        if (h.found) {
+                            const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, h.down));
+                            const float off = (h.halfWidth + 6.0f) / wf->radius;
+                            bankL = wf->elevation(Vector3Normalize(Vector3Add(d, Vector3Scale(side, off))), 0.0f);
+                            bankR = wf->elevation(Vector3Normalize(Vector3Subtract(d, Vector3Scale(side, off))), 0.0f);
+                        }
+                        float lv, lo;
+                        const bool inLake = net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin;
+                        // The ground the rivers run on (relief out, before their valleys and channels), and the lowest water
+                        // level of the river links within the valleys' reach (the deepest valley floor that may cut here).
+                        float lowLevel = 1e30f, lowDist = 0.0f;
+                        net->forEachPieceNear(d, 175.0f, [&](float dist, float plv, float) { if (plv < lowLevel) { lowLevel = plv; lowDist = dist; } });
+                        printf("bench: probe river: %+5.0f E %+5.0f N  level %6.1f bed %6.1f ground %6.1f base %6.1f  half %4.1f banks %6.1f %6.1f  river ground %6.1f, lowest water near %6.1f %3.0f m off%s\n",
+                               e, nn, level, level - depth, wf->elevation(d, 0.0f), wf->elevationBase(d, 0.0f), h.halfWidth, bankL, bankR,
+                               wf->riverBankHeight(d), lowLevel, lowDist, inLake ? " (lake)" : "");
+                        ++rows;
+                    });
+                    for (const RiverNetwork::Fall& f : net->waterfalls()) {
+                        float e, nn; en(f.lip, e, nn);
+                        if (fabsf(e) > probeWaterR || fabsf(nn) > probeWaterR) continue;
+                        const float g0 = wf->elevation(f.lip, 0.0f);
+                        float gUp[3], gDn[3];
+                        for (int i = 0; i < 3; ++i) {
+                            const float s = (4.0f + 8.0f * i) / wf->radius;
+                            gUp[i] = wf->elevation(Vector3Normalize(Vector3Subtract(f.lip, Vector3Scale(f.down, s))), 0.0f);
+                            gDn[i] = wf->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, s))), 0.0f);
+                        }
+                        printf("bench: probe fall: %+5.0f E %+5.0f N  top %6.1f drop %5.1f half %4.1f  at %.2f of a %.0f m link  ground at lip %6.1f, upstream 4/12/20 m %6.1f %6.1f %6.1f, downstream %6.1f %6.1f %6.1f; --view-fall %.7f %.7f %.7f %.5f %.5f %.5f\n",
+                               e, nn, f.top, f.drop, f.halfWidth, f.t, f.linkLen, g0, gUp[0], gUp[1], gUp[2], gDn[0], gDn[1], gDn[2],
+                               f.lip.x, f.lip.y, f.lip.z, f.down.x, f.down.y, f.down.z);
+                    }
                 }
                 // Open ground under the height map (#941): columns whose generated density is not solid 2-40 m under elevation().
                 long cols = 0, open = 0; float deepest = 0.0f, oe = 0.0f, on = 0.0f, oground = 0.0f;
@@ -10709,9 +10785,11 @@ int main(int argc, char** argv)
         }
         // The game window (#821): Tab (or E on foot, when not looking at a cockpit to board) opens and closes it at its last
         // screen; C and K open Crafting and Skills on foot (in a rocket they roll and dock). All rebindable in Settings.
+        // (#2369) None of these open behind a loading screen (the playtest opened the inventory with Tab while a world loaded).
+        // A scenario's scripted presses (gScenarioInput, gFakePressed) reach the window keys like the player's.
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
-        if (!bench && gameState == 1 && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
-        if (!bench && gameState == 1 && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
+        if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
@@ -10720,7 +10798,7 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         // M: the map (aboard a rocket M is its orbit map).
-        if (!bench && gameState == 1 && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }

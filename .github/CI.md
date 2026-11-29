@@ -53,7 +53,7 @@ files recompiles only those plus the links.
 Off until the repository variable is set: Settings > Secrets and variables > Actions > Variables > New repository
 variable `SELF_HOSTED_ENABLED` = `true`. While it is unset, the job is skipped at once (never queued for a missing
 runner). `NIGHTLY_BRANCH` (optional) picks the branch the nightly run builds, default `staging`; a schedule only
-fires from the default branch's (`main`'s) copy of the workflow, so the nightly starts once this file reaches `main`.
+fires from the default branch's copy of the workflow (`staging` since 2026-11-29, #2329), so the cron here is the nightly.
 
 The runners (three ephemeral GPU runners in Docker on deweyserver, all with the labels below; a job takes whichever is
 free) need: the packages of `tools/linux/Dockerfile.build` (build-essential, cmake, git,
@@ -128,8 +128,8 @@ tier first; its summary line says which and why.
 - **The batched run's range:** its summary names the commits it covers since the last batch. When it is red,
   `tools/ci/bisect_scenario.sh <scenario> <last green> <red>` bisects the first-parent commits (the PR merges) in the
   deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
-- **Until `selfhosted.yml` is on `main`** no cron fires (see "The nightly trigger" below): the timed batch waits for
-  that (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
+- **The cron fires from `staging`** (the default branch since 2026-11-29, #2329; see "The nightly trigger" below), so
+  the timed batch runs by itself (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
   (`-f tier=scheduled` skips it when staging's tip already has a passing run).
 - `vars.INTEGRATION_BRANCH` names the integration branch (default `staging`).
 - **The plan job runs on `ubuntu-latest` (#2144)**, so a run that plans a skip or no scenarios never waits for a GPU
@@ -178,8 +178,9 @@ Start it by hand on a branch:
 `gh workflow run selfhosted.yml -r <branch> -f regression=headless` (`-f ref=<branch>` builds another branch with this
 branch's workflow; `-f regression_sets="planet multiplayer"` adds the multiplayer set).
 
-**The nightly trigger.** A `schedule` fires only from the default branch's (`main`'s) copy of the workflow, so the
-`cron` in this file does nothing until `selfhosted.yml` is on `main`. Until then the nightly is started from outside:
+**The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
+`staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
+silent (keep exactly one nightly run). If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.

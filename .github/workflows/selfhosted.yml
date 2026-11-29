@@ -155,7 +155,8 @@ jobs:
     name: GPU check, headless scenarios, server and join tests
     needs: [plan, package]
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
-    timeout-minutes: 120
+    # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
+    timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 210 || 120 }}
     outputs: # (#2219) the `passed` job: a run red only on known failures still passes
       new: ${{ steps.marks.outputs.new }}
       known: ${{ steps.marks.outputs.known }}
@@ -443,7 +444,7 @@ jobs:
           bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/parity.log" "$RUN/parity-pressure.log" \
             "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         run: |
           [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
           f="$RUN/gpu-samples.csv"
@@ -459,10 +460,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Save the run summary for the deweyserver MCP tools (ci_summary, scenario_history; #1476)
-        if: ${{ !cancelled() }}
+        if: ${{ always() }} # (#2416) also after a timeout cancel: the partial run keeps its summary row and logs
         run: bash tools/ci/save_summary.sh gpu
       - name: Upload test results
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ always() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: selfhosted-test-results
