@@ -19,7 +19,7 @@ constexpr float kReach = 6000.0f; // m from the start
 }
 
 SCENARIO("water/river-on-ground") {
-    s.tags = { "water", "terrain" };
+    s.tags = { "world", "water", "terrain" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 300.0;
     s.record = false;
