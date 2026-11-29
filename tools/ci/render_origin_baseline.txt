@@ -18,7 +18,7 @@
 21 src/engine/world.cpp
 4 src/engine/worldtypes.h
 1 src/space/ambience.cpp
-2 src/space/animals.cpp
+3 src/space/animals.cpp
 2 src/space/avatar.cpp
 1 src/space/beltmodels.cpp
 1 src/space/belttool.cpp
