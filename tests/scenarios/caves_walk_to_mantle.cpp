@@ -251,6 +251,15 @@ SCENARIO("caves/walk-to-mantle") {
             if (!mid1 && depth(S.path[i]) >= kDepth.middle) mid1 = i;
             if (!deep1 && depth(S.path[i]) >= kDepth.deep) deep1 = i;
         }
+        { // TEMP #2517: rock types along the walk by band
+            int cnt[3][(int)RockType::Count] = {};
+            for (size_t i = 0; i < S.path.size(); ++i) {
+                const int band = i >= deep1 && deep1 ? 2 : i >= mid1 && mid1 ? 1 : 0;
+                ++cnt[band][(int)f.rockTypeAt(S.path[i])];
+            }
+            for (int b = 0; b < 3; ++b) { printf("scenario: TEMP band %d rock:", b); for (int r = 0; r < (int)RockType::Count; ++r) printf(" %d", cnt[b][r]); printf("\n"); }
+            for (int k : { 0, 1, 2, 3 }) { const size_t i = k == 0 ? 0 : k == 1 ? mid1 : k == 2 ? deep1 : S.path.size() - 1; printf("scenario: TEMP look %d depth %.0f rock %d\n", k, depth(S.path[i]), (int)f.rockTypeAt(S.path[i])); }
+        }
         S.looks = { 0, mid1, deep1, S.path.size() - 1 };
         for (auto& l : S.looks) l = std::min(l, S.path.size() - 2); // each look faces the next node
         return true;
