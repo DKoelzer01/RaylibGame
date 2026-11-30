@@ -14487,6 +14487,7 @@ int main(int argc, char** argv)
                 pendingNewWorld = NewWorld_Draw(); // the New World screen (#504)
             } else if (gameState == 1) {
                 gAvatars = gBenchAvatars; // (#328)
+                gAvatars.insert(gAvatars.end(), Avatar_TestAvatars().begin(), Avatar_TestAvatars().end()); // (#2646) scenarios
                 if (gNetClient) NetClient_FillAvatars(*gNetClient, world, gAvatars); // the other players on the server (#750)
                 // Joined to a server as a client (#329): the terrain tool asks it to dig and place; our inventory follows it.
                 if (gNetClient && gNetRole == NetRole::Client && gNetClient->state == NetClient::State::Joined) {
