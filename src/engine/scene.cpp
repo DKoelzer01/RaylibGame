@@ -1257,6 +1257,7 @@ void Scene::drawScene(int gamestate) {
         if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
+        if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
     EndMode3D();
