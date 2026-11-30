@@ -653,7 +653,9 @@ namespace {
                 Planetoid* b = Planetoid::find(bid);
                 if (!b) continue;
                 MsgMachineView v; v.body = b->netId; v.plot = plot; v.part = part; v.view = Factory::Watched(it->second.key);
-                if (v.view.valid) SendMsg(conn, v);
+                if (!v.view.valid) continue;
+                v.view.runLine = Alchemy_PanelLine(bid, plot, part); // (#1401) the host's run line for a vessel ("" for other machines)
+                SendMsg(conn, v);
             }
         }
         if (SimTick() - lastMachineStates >= 30) { // 2 Hz
