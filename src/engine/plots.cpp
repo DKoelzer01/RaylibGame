@@ -3,6 +3,7 @@
 #include "worldtypes.h"
 #include "machinetiers.h"
 #include "multiblock.h"
+#include "translucent.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -917,8 +918,19 @@ void Plot::rebuildDirty(const PlanetField* field) {
 
 void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
     if (s.mesh.vaoId) UnloadMesh(s.mesh);
+    if (s.glass.vaoId) UnloadMesh(s.glass);
     s.mesh = Mesh{};
+    s.glass = Mesh{};
     s.dirty = false;
+    // (#2581) Glass cells go to their own mesh, drawn in the translucent queue: [first, end) vertex ranges in pos.
+    const bool splitGlass = Translucent_Enabled();
+    std::vector<std::pair<size_t, size_t>> glassRanges;
+    auto isGlassCell = [&](Int3 q) {
+        auto it = cells.find(q);
+        if (it == cells.end()) return false;
+        const Part& gp = parts[it->second.part];
+        return IsShape(gp.type) && PartPatternOf(gp) == PatGlass;
+    };
     std::map<std::array<int, 6>, float> vertexSky; // (#922) probed corners
     std::vector<float> pos, nrm, sky; // per vertex u = how buried (1 - sky exposure; parts.vs / parts.fs, #216)
     std::vector<unsigned char> col;
@@ -1052,7 +1064,9 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
         color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
         const Vector3 base = { (float)(c.x - lo.x), (float)(c.y - lo.y), (float)(c.z - lo.z) };
-        // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden.
+        const bool glassCell = splitGlass && isGlassCell(c);
+        // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
+        // opaque face behind a glass neighbour, which is seen through it.
         for (int f = 0; f < 6; ++f) {
             std::vector<Vector3> poly = CubeFace(f);
             for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
@@ -1060,7 +1074,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             if (PolyArea(poly) > 0.999f) {
                 CellShape ns;
                 const Int3 nc = { c.x + kFaceD[f].x, c.y + kFaceD[f].y, c.z + kFaceD[f].z };
-                if (CellShapeAt(*this, nc, ns) && ns.full) continue;
+                if (CellShapeAt(*this, nc, ns) && ns.full && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
             }
             const float shade = f == 3 ? 1.0f : f == 2 ? 0.7f : 0.85f + 0.05f * (f & 1);
             Color fc = { (unsigned char)(color.r * shade), (unsigned char)(color.g * shade), (unsigned char)(color.b * shade), color.a };
@@ -1093,30 +1107,64 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             if (!poly.empty()) pushSkyVerts(Vector3Add(cellLo, polyCentre(poly)), n); else pushSky(cellSky);
         }
         pushSky(cellSky); // anything emitted without a face of its own; "buried" = 1 - sky (meshes without it read 0 = open)
-        (void)firstVertex;
+        if (glassCell && pos.size() / 3 > firstVertex) glassRanges.push_back({ firstVertex, pos.size() / 3 });
     }
     if (pos.empty()) return;
-    s.mesh.vertexCount = (int)(pos.size() / 3);
-    s.mesh.triangleCount = s.mesh.vertexCount / 3;
-    s.mesh.vertices = (float*)MemAlloc((unsigned int)(pos.size() * sizeof(float)));
-    s.mesh.normals = (float*)MemAlloc((unsigned int)(nrm.size() * sizeof(float)));
-    s.mesh.colors = (unsigned char*)MemAlloc((unsigned int)col.size());
-    memcpy(s.mesh.vertices, pos.data(), pos.size() * sizeof(float));
-    memcpy(s.mesh.normals, nrm.data(), nrm.size() * sizeof(float));
-    memcpy(s.mesh.colors, col.data(), col.size());
-    s.mesh.texcoords = (float*)MemAlloc((unsigned int)(sky.size() * sizeof(float)));
-    memcpy(s.mesh.texcoords, sky.data(), sky.size() * sizeof(float));
-    GpuMemTag gm672_("parts"); // VRAM accounting (#302)
-    UploadMesh(&s.mesh, false);
+    // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
+    auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
+        if (p.empty()) return;
+        m.vertexCount = (int)(p.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
+        memcpy(m.vertices, p.data(), p.size() * sizeof(float));
+        memcpy(m.normals, n.data(), n.size() * sizeof(float));
+        memcpy(m.colors, cl.data(), cl.size());
+        memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
+        GpuMemTag gm672_("parts"); // VRAM accounting (#302)
+        UploadMesh(&m, false);
+    };
+    if (glassRanges.empty()) { upload(s.mesh, pos, nrm, col, sky); return; }
+    std::vector<float> op, on, os, gp, gn, gs;
+    std::vector<unsigned char> oc, gc;
+    size_t next = 0, r = 0;
+    const size_t total = pos.size() / 3;
+    while (next < total) {
+        const bool inGlass = r < glassRanges.size() && next >= glassRanges[r].first;
+        const size_t end = inGlass ? glassRanges[r].second : (r < glassRanges.size() ? glassRanges[r].first : total);
+        auto& p = inGlass ? gp : op; auto& n = inGlass ? gn : on; auto& sk = inGlass ? gs : os; auto& cl = inGlass ? gc : oc;
+        p.insert(p.end(), pos.begin() + 3 * next, pos.begin() + 3 * end);
+        n.insert(n.end(), nrm.begin() + 3 * next, nrm.begin() + 3 * end);
+        cl.insert(cl.end(), col.begin() + 4 * next, col.begin() + 4 * end);
+        sk.insert(sk.end(), sky.begin() + 2 * next, sky.begin() + 2 * end);
+        if (inGlass) ++r;
+        next = end;
+    }
+    upload(s.mesh, op, on, oc, os);
+    upload(s.glass, gp, gn, gc, gs);
 }
 
 Plot::~Plot() {
-    for (auto& kv : sections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
+    for (auto& kv : sections) {
+        if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
+        if (kv.second.glass.vaoId) UnloadMesh(kv.second.glass);
+    }
 }
 
 int Plot::meshTriangles() const {
     int n = 0;
-    for (const auto& kv : sections) if (kv.second.mesh.vaoId) n += kv.second.mesh.triangleCount;
+    for (const auto& kv : sections) {
+        if (kv.second.mesh.vaoId) n += kv.second.mesh.triangleCount;
+        if (kv.second.glass.vaoId) n += kv.second.glass.triangleCount;
+    }
+    return n;
+}
+
+int Plot::glassTriangles() const {
+    int n = 0;
+    for (const auto& kv : sections) if (kv.second.glass.vaoId) n += kv.second.glass.triangleCount;
     return n;
 }
 
@@ -1145,19 +1193,44 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     material.shader = shader;
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     const float half = kSectionCells * kCellSize * 0.5f;
+    const Matrix view = rlGetMatrixModelview();
+    const Matrix inv = MatrixInvert(view);
+    const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
     for (auto& kv : sections) {
-        if (!kv.second.mesh.vaoId) continue;
+        if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
         // Cull sections outside the view (a big factory has hundreds of them).
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(Vector3Transform({ half, half, half }, model), half * 1.7321f)) continue;
-        DrawMesh(kv.second.mesh, material, model);
-        if (ctx.drawCalls) ++*ctx.drawCalls;
+        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        if (kv.second.mesh.vaoId) {
+            DrawMesh(kv.second.mesh, material, model);
+            if (ctx.drawCalls) ++*ctx.drawCalls;
+        }
+        if (kv.second.glass.vaoId) {
+            // (#2581) Drawn later, sorted with the other translucent items. The flush runs after other passes changed the
+            // shader's texture units, so it binds the lighting again; parts.fs blends while `translucent` is 1.
+            const Mesh glass = kv.second.glass;
+            const std::function<void(Shader&)> bind = ctx.bindSunLighting;
+            int* calls = ctx.drawCalls;
+            Translucent_Submit(Vector3DistanceSqr(centre, eye), [glass, shader, bind, model, calls] {
+                Shader sh = shader;
+                material.shader = sh;
+                rlEnableShader(sh.id);
+                if (bind) bind(sh);
+                const int on = 1, off = 0;
+                const int loc = GetShaderLocation(sh, "translucent");
+                SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
+                DrawMesh(glass, material, model);
+                SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
+                if (calls) ++*calls;
+            });
+        }
     }
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
-    for (auto& kv : sections) {
+    for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         if (kv.second.mesh.vaoId) DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
     }
 }

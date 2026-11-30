@@ -22,6 +22,9 @@ uniform vec4 sunOccluder;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec4 fogShell;
+// (#2581) 1 while the translucent queue draws a section's glass (plots.cpp): premultiplied alpha out, back faces lit
+// from their own side. 0 for the opaque pass.
+uniform int translucent;
 
 #include "shadow.glsl"
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
@@ -203,6 +206,7 @@ void main()
     albedo = mix(albedo, base, clamp((aa - 0.01) / 0.03, 0.0, 1.0)); // detail fades past ~1 cm per pixel
 
     vec3 n = normalize(fragNormal);
+    if (translucent == 1 && !gl_FrontFacing) n = -n; // the far side of a pane, seen through its near side
     float sunVis = 1.0;
     if (sunOccluder.w > 0.0) {
         vec3 oc = fragPosition - sunOccluder.xyz;
@@ -225,5 +229,16 @@ void main()
         fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
     }
     color = mix(color, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(1.0 - exp(-fogDensity * fogDist), 0.0, 1.0));
+    if (translucent == 1) {
+        // Glass: the pane lets most light through, more of it reflects at grazing angles (Schlick-like), the 0.5 m frame
+        // and the reflection streaks are opaque-ish. Premultiplied: the blend is ONE, ONE_MINUS_SRC_ALPHA (translucent.cpp).
+        float frame = 1.0 - groove(gridEdge(uv, 0.5), 0.018, aa);
+        float s = fract((uv.x + uv.y) * 0.9);
+        float streak = smoothstep(0.05, 0.0, abs(s - 0.35)) * 0.3 + smoothstep(0.02, 0.0, abs(s - 0.45)) * 0.2;
+        float fres = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 4.0);
+        float a = clamp(0.18 + 0.6 * fres + streak + frame, 0.0, 1.0);
+        finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)) * a, a);
+        return;
+    }
     finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
 }

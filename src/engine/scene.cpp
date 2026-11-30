@@ -16,6 +16,7 @@
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
+#include "translucent.h"
 #include "trees.h"
 #include <raylib.h>
 #include <rlgl.h>
@@ -1251,6 +1252,8 @@ void Scene::drawScene(int gamestate) {
         frameFrustumOn = frameCull;
         if (onDraw3D) onDraw3D();
         ArtDraw_Flush(*this); // (#2454) the art models submitted before the shadow pass, with the same lighting
+        Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
+        GpuTimer_Mark("translucent");
         frameFrustumOn = false;
         frameLighting = nullptr;
     EndMode3D();
