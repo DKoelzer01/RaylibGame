@@ -144,7 +144,36 @@ void Listen() {
 }
 
 std::function<void(const MsgFire&)> gFireRequest;
+uint32_t gFireSession = 0;
 std::function<void(uint32_t, int, const DamageEvent&)> gRemoteShotHit;
+
+uint32_t ShotPredictor::Fire(uint8_t kind, double now) {
+    Shot s;
+    s.local = next++;
+    if (next == 0) next = 0x80000000u;
+    s.kind = kind; s.at = now;
+    shots.push_back(s);
+    return s.local;
+}
+uint32_t ShotPredictor::Claim(uint32_t server, uint8_t kind, double now) {
+    for (Shot& s : shots) // (oldest first: shots go out and come back in order)
+        if (!s.server && s.kind == kind && now - s.at <= kWait) { s.server = server; return s.local; }
+    return 0;
+}
+uint32_t ShotPredictor::Ended(uint32_t server) {
+    for (size_t i = 0; i < shots.size(); ++i)
+        if (shots[i].server == server) { const uint32_t l = shots[i].local; shots.erase(shots.begin() + i); return l; }
+    return 0;
+}
+void ShotPredictor::Expire(double now, std::vector<uint32_t>& end) {
+    for (size_t i = 0; i < shots.size();) {
+        const Shot& s = shots[i];
+        if (!s.server && now - s.at > kWait) end.push_back(s.local); // (refused: it never flew)
+        else if (!(s.server && now - s.at > kKeep)) { ++i; continue; }
+        shots.erase(shots.begin() + i);
+    }
+}
+ShotPredictor& Ranged_Predictor() { static ShotPredictor p; return p; }
 
 bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t body, const DVec3& from, Vector3 dir, float draw,
                      uint64_t owner, ProjSpawn& out, std::string& why) {
@@ -196,6 +225,11 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     Listen();
     static double clock = -1.0;
     const double now = SimTime();
+    if (!Ranged_Predictor().shots.empty()) { // (#2682) our shots the server refused: gone
+        std::vector<uint32_t> end;
+        Ranged_Predictor().Expire(now, end);
+        for (uint32_t id : end) Projectiles_End(id);
+    }
     const float dt = clock < 0.0 ? 0.0f : (float)std::clamp(now - clock, 0.0, 0.1);
     clock = now;
     const bool was = gAiming;
@@ -246,11 +280,17 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
 
     if (gNetRole == NetRole::Client) {
         // (#1222) A joined player: the server throws (it pays the ammo from the inventory it keeps, which comes back as
-        // inventory deltas, and judges the hits); its flight comes back with the creature fx. The feel stays here.
+        // inventory deltas, and judges the hits). The feel stays here, and (#2682) so does its flight, at once: the server's
+        // copy in the creature fx is matched to it (Animals_ApplyFx), and the server's end ends it.
         if (!gFireRequest) return;
         MsgFire f;
         f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw;
         gFireRequest(f);
+        ProjSpawn s;
+        s.body = here->netId; s.pos = from; s.vel = vel; s.kind = shot.kind; s.owner = gFireSession;
+        s.item = shot.ammo; s.authoritative = false; s.listener = 0; // (a flight only, as the server's copies)
+        s.id = Ranged_Predictor().Fire((uint8_t)shot.kind, now);
+        Projectiles_Spawn(s);
     } else {
         ProjSpawn s;
         std::string why;
@@ -280,3 +320,47 @@ void Ranged_Draw3D(Scene& world) {
     }
     rlPopMatrix();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2682): a client's own shots matched to the server's copies ----
+#include <gtest/gtest.h>
+
+TEST(ShotPredictor, TheServersCopyOfOurShotIsMatchedOldestFirstAndItsEndEndsOurs) {
+    ShotPredictor p;
+    const uint32_t a = p.Fire(3, 10.0), b = p.Fire(3, 10.7);
+    EXPECT_NE(a, b);
+    EXPECT_GE(a, 0x80000000u) << "a local id never meets a server's";
+    EXPECT_EQ(p.Claim(17, 3, 10.1), a) << "the first copy back is the first shot";
+    EXPECT_EQ(p.Claim(18, 3, 10.8), b);
+    EXPECT_EQ(p.Claim(19, 3, 10.9), 0u) << "a third copy is not ours (no shot waits)";
+    EXPECT_EQ(p.Ended(18), b);
+    EXPECT_EQ(p.Ended(18), 0u) << "(ended once)";
+    EXPECT_EQ(p.Ended(17), a);
+    EXPECT_TRUE(p.shots.empty());
+}
+
+TEST(ShotPredictor, AnotherKindOrALateCopyIsNotOurs) {
+    ShotPredictor p;
+    const uint32_t a = p.Fire(3, 10.0);
+    EXPECT_EQ(p.Claim(17, 4, 10.1), 0u) << "another kind: someone else's shot";
+    EXPECT_EQ(p.Claim(17, 3, 10.0 + ShotPredictor::kWait + 0.1), 0u) << "past the wait: not this one";
+    EXPECT_EQ(p.Claim(17, 3, 10.2), a);
+}
+
+TEST(ShotPredictor, AShotTheServerNeverSendsEndsAfterTheWaitAMatchedOneIsKept) {
+    ShotPredictor p;
+    const uint32_t a = p.Fire(3, 10.0), b = p.Fire(3, 10.2);
+    EXPECT_EQ(p.Claim(17, 3, 10.1), a);
+    std::vector<uint32_t> end;
+    p.Expire(10.0 + ShotPredictor::kWait - 0.1, end);
+    EXPECT_TRUE(end.empty()) << "still waiting";
+    p.Expire(10.2 + ShotPredictor::kWait + 0.1, end);
+    ASSERT_EQ(end.size(), 1u);
+    EXPECT_EQ(end[0], b) << "the refused one ends; the matched one waits for the server's end";
+    EXPECT_EQ(p.shots.size(), 1u);
+    end.clear();
+    p.Expire(10.0 + ShotPredictor::kKeep + 1.0, end);
+    EXPECT_TRUE(end.empty()) << "a matched one is dropped from the list, not ended (its flight ends on its own)";
+    EXPECT_TRUE(p.shots.empty());
+}
+#endif

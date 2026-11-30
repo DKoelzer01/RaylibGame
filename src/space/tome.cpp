@@ -3,6 +3,8 @@
 #include "magicsight.h"
 #include "research.h"
 #include "inventory.h"
+#include "spelltokens.h"
+#include "mana.h"
 
 #include <algorithm>
 #include <cmath>
@@ -153,6 +155,9 @@ std::string Tome_Validate() {
         for (const std::string& d : p.needs) if (!Tome_Find(d)) out += "page " + p.id + ": needs '" + d + "', no such page\n";
         if (!Research_Nodes().empty())
             for (const std::string& r : p.research) if (!Research_Find(r)) out += "page " + p.id + ": needs research '" + r + "', no such node\n";
+        if (!SpellTokens_All().empty()) // (#2595) "spell:<token id>" unlocks a spell part
+            for (const std::string& u : p.unlocks)
+                if (u.rfind("spell:", 0) == 0 && SpellTokens_Find(u.substr(6)) < 0) out += "page " + p.id + ": unlocks '" + u + "', no such spell token\n";
     }
     for (const ResearchNode& n : Research_Nodes())
         if (!n.tome.empty() && !Tome_Find(n.tome)) out += "research " + n.id + ": needs tome page '" + n.tome + "', no such page\n";
@@ -242,6 +247,15 @@ void Tome_ApplyEffects(const TomeState& team, MagicPlayerState& me) {
 }
 
 bool Tome_ResearchAllowed(const ResearchNode& n, const TomeState& team) { return n.tome.empty() || team.Has(n.tome); }
+
+bool SpellTokens_Unlocked(const TomeState& team, const std::string& token, bool all) {
+    if (all) return true;
+    const std::string key = "spell:" + token;
+    bool listed = false;
+    for (const TomePage& p : pages)
+        if (std::find(p.unlocks.begin(), p.unlocks.end(), key) != p.unlocks.end()) { if (team.Has(p.id)) return true; listed = true; }
+    return !listed;   // on no page: always available (root, touch, self, burn)
+}
 
 bool Tome_SpendItem(const TomeState& team, MagicPlayerState& me, Inventory& inv, const std::string& item) {
     if (!team.Has("research_table") || !Aspects_Of("item:" + item) || inv.count(item) <= 0) return false;
@@ -383,6 +397,62 @@ TEST(Tome, ATeamsPagesRoundTrip) {
     Tome_SetTeamText(4, a.Text());
     EXPECT_EQ(Tome_TeamText(4), a.Text());
     EXPECT_EQ(Tome_TeamText(5), "");
+}
+
+TEST(Tome, LockedSpellTokensAreOnExactlyOnePage) {
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(Tome_Load());
+    ASSERT_TRUE(Mana_Load());
+    ASSERT_TRUE(SpellTokens_Load());
+    EXPECT_EQ(Tome_Validate(), "") << "every spell: unlock names a real token";
+    for (const SpellToken& t : SpellTokens_All()) {
+        int pagesListing = 0;
+        for (const TomePage& p : Tome_Pages())
+            if (std::find(p.unlocks.begin(), p.unlocks.end(), "spell:" + t.id) != p.unlocks.end()) ++pagesListing;
+        const bool free = t.id == "root" || t.id == "touch" || t.id == "self" || t.id == "burn";
+        EXPECT_EQ(pagesListing, free ? 0 : 1) << t.id;
+    }
+}
+
+TEST(Tome, ASpellPartIsUsableWhenNoPageListsItOrTheTeamOwnsOne) {
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(Tome_Load());
+    TomeState team;
+    EXPECT_TRUE(SpellTokens_Unlocked(team, "burn", false)) << "on no page: a wand's starter always casts";
+    EXPECT_TRUE(SpellTokens_Unlocked(team, "touch", false));
+    EXPECT_FALSE(SpellTokens_Unlocked(team, "heal", false));
+    EXPECT_FALSE(SpellTokens_Unlocked(team, "chill", false));
+    EXPECT_TRUE(SpellTokens_Unlocked(team, "chill", true)) << "creative and RAYLIBGAME_MAGIC_ALL open everything";
+    team.pages.insert("spellcraft");
+    EXPECT_TRUE(SpellTokens_Unlocked(team, "heal", false));
+    EXPECT_FALSE(SpellTokens_Unlocked(team, "chill", false)) << "another page";
+    team.pages.insert("cold_and_light");
+    EXPECT_TRUE(SpellTokens_Unlocked(team, "chill", false));
+    EXPECT_TRUE(SpellTokens_Unlocked(team, "light", false));
+}
+
+TEST(Tome, ValidationCatchesAnUnknownSpellUnlock) {
+    ASSERT_TRUE(Mana_Load());
+    ASSERT_TRUE(SpellTokens_Load());
+    std::string error;
+    ASSERT_TRUE(Aspects_LoadText("aspect a | A\n", error)) << error;
+    ASSERT_TRUE(Tome_LoadText("page p | P | unlocks spell:heal spell:nonsense\n", error)) << error;
+    const std::string v = Tome_Validate();
+    EXPECT_NE(v.find("spell:nonsense"), std::string::npos) << v;
+    EXPECT_EQ(v.find("spell:heal"), std::string::npos) << v;
+    ASSERT_TRUE(Tome_Load());
+}
+
+TEST(Tome, EveryUnlockedRecipeIsAnItem) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Tome_Load());
+    ItemDB withMagic;
+    ASSERT_TRUE(withMagic.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    withMagic.loadExtra("resources/data/magic_items.txt");
+    for (const TomePage& p : Tome_Pages())
+        for (const std::string& u : p.unlocks)
+            if (u == "recipe:wand" || u == "recipe:staff" || u == "recipe:scepter")
+                EXPECT_NE(withMagic.find(u.substr(7)), nullptr) << p.id << " unlocks " << u;
 }
 
 // (#2592) The server's unlock: a page the player can buy bumps the team's version and spends the aspects; a page that costs

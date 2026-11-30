@@ -44,8 +44,12 @@ void MachineAct_SetAlt(uint64_t bodyId, uint32_t plotId, int part, const std::st
 // (#1271 L6c, #2326) An assembler's mode (count: 0 assembles, 1 disassembles) and a machine's recipe pick (item: an output
 // one of its recipes makes, "" any). 14 is staging's alternate recipe (#2169).
 constexpr int kMachineActAssemblerMode = 15, kMachineActPickRecipe = 16;
+// (#1400) A phial or a full jar used on an alchemy vessel (item: what the requester holds): the host fills, pours and sends
+// the inventory deltas; its refusal comes back as a chat line.
+constexpr int kMachineActPhial = 17;
 // MsgMachineAction's reader refuses an action above kNetMachineActionMax (netproto.h): widen it with a new action.
-static_assert(kMachineActPickRecipe <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
+static_assert(kMachineActPhial <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
+static_assert(kMachineActPhial == kMachineActPickRecipe + 1, "machine action codes must not overlap");
 static_assert(kMachineActChooseAlt == kMachineActOpenCache + 1 && kMachineActAssemblerMode == kMachineActChooseAlt + 1, "machine action codes must not overlap");
 
 // Set while joined (main.cpp): body is the local Planetoid id; action as MsgMachineAction.

@@ -1428,7 +1428,7 @@ constexpr float kCaveCell = 256.0f;
 constexpr int kCaveCellReach = 3;      // a passage and its branches run at most ~700 m: cells within 3 of a point can reach it
 constexpr float kCavernShare = 0.006f;  // (#1465) the share of deep (100 m+) main-passage vertices with a large cavern (GUESS)
 constexpr float kSheetShare = 0.03f;    // (#1465) the share of main-passage vertices 30-120 m down (in layered rock) with a sheet cave (GUESS)
-struct CaveSeg { Vector3 a, b, up; float ra, rb, flat; int kind = 0; bool link = false; }; // kind: 0 passage, 1 mouth (rougher, rubble floor), 2 rubble apron (solid); link: a connector between bands (#2070 step 4, CPU only)
+struct CaveSeg { Vector3 a, b, up; float ra, rb, flat; int kind = 0; bool link = false; bool reach = false; int walk = -1; }; // kind: 0 passage, 1 mouth (rougher, rubble floor), 2 rubble apron (solid); link: a connector between bands (#2070 step 4, CPU only)
 struct CaveMouth { Vector3 at, out; int kind = 0; float radius = 0.0f, depth = 0.0f; }; // radius, depth: shafts (kind 1, #1067) // (#615 step 3) an entrance: its axis point at the face, outward; kind 0 hillside, 1 karst sink (#1052: at the doline floor, out = up), 2 resurgence; 3 a chamber's centre (#1058: not an entrance)
 // (#1474) A crystal cave: a chamber in the crystal region (underground.h). a, b: the chamber segment's ends; r, flat: its
 // radius and height ratio; up: the local vertical. spikes: its giant crystals (also solid segments in segs), a, b, radius.
@@ -1481,6 +1481,9 @@ static bool CaveConnectOn() { static const bool on = !(getenv("RAYLIBGAME_CAVE_C
 // within kLinkBottomReach; it falls at most kLinkSlope (tan 30 degrees: under the 35 the issue allows, so the walls' wander
 // keeps it walkable), coiling into a spiral ramp where the straight run is too short for that.
 constexpr float kLinkShare = 0.6f, kLinkTopReach = 150.0f, kLinkBottomReach = 300.0f, kLinkSlope = 0.57735f, kLinkMinR = 2.5f;
+// (#2070 step 6) A karst sink's descent toward the middle band: rise over run (27 degrees, under the connectors' 30) and its
+// radius (wide enough to be a connector's top). GUESS.
+constexpr float kStubSlope = 0.5f, kStubR = 3.0f;
 // (#2070 step 3) A band's network: the walk's radii (main passages, side passages), segment length, side-passage share and
 // size, the share of main vertices with a chamber or a cavern, and the starts per cell, its first radius and its length.
 // Band 0's values are the walk's as tuned before the bands (its numbers and caves stay as they were); the middle and deep
@@ -1747,7 +1750,9 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             if (hi < lo) continue;
             depth = lo + (hi - lo) * u;
         }
+        const size_t w0 = segs->size();
         walk(Vector3Scale(dir, R + e0 - depth), head, depth, r, 0.5f + 0.4f * U(rng), bw.n0 + (int)(U(rng) * (float)bw.nSpan), 0);
+        for (size_t k = w0; k < segs->size(); ++k) (*segs)[k].walk = tries; // (#2070 step 6: a connector marks the walk it lands on)
     }
     // (#2070 step 4) A connector down from the band above, so no band is an island: from the band above's cell under the try
     // (that band never reads this one: no cycle), its deepest wide vertex near the try, down to this band's nearest wide
@@ -1764,39 +1769,33 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         const Vector3 onR = Vector3Scale(adir, Rs);
         const bool inCell = sl > 1.0f && (int)floorf(onR.x / kCaveCell) == cx && (int)floorf(onR.y / kCaveCell) == cy && (int)floorf(onR.z / kCaveCell) == cz;
         const float rLink = kLinkMinR + 1.0f + 1.0f * Ug(g), flatLink = 0.75f, rho = 20.0f + 15.0f * Ug(g);
-        if (inCell && Ug(g) < kLinkShare) {
-            auto across = [&](Vector3 p, Vector3 q) { return R * Vector3Length(Vector3Subtract(Vector3Normalize(p), Vector3Normalize(q))); }; // m along the ground (chord)
-            // Not from a vertex inside a chamber or cavern: their boulders and columns are solid and would plug the way
-            // (a chamber's centre carries no radius: its half-width is at most 45 m).
-            auto inRoom = [](const CaveCellData& c, Vector3 p) {
-                for (const CaveMouth& m : c.mouths)
-                    if ((m.kind == 3 || m.kind == 4) && Vector3Distance(m.at, p) < (m.kind == 3 ? 50.0f : m.radius + 10.0f)) return true;
-                return false;
-            };
-            const Vector3 uq = Vector3Scale(adir, R - kCaveBandSphere[band - 1]);
-            const auto upper = CaveCell(f, seed, (int)floorf(uq.x / kCaveCell), (int)floorf(uq.y / kCaveCell), (int)floorf(uq.z / kCaveCell), band - 1);
-            // The top deep enough that every box its carve reaches gathers this band (CaveBandMask: kCaveBandReach above the
-            // band's top, less the segment's reach 3 r + 2 and a margin).
-            const float topMin = (band == 1 ? kDepth.middle : kDepth.deep) - kCaveBandReach + 3.0f * rLink + 10.0f;
-            Vector3 top{}; float topR = 1e30f;
-            for (const CaveSeg& sg : upper->segs) {
-                if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || across(sg.b, adir) > kLinkTopReach) continue;
-                const float l = Vector3Length(sg.b);
-                if (l >= topR || R + f.elevation(Vector3Scale(sg.b, 1.0f / l)) - l < topMin || inRoom(*upper, sg.b)) continue;
-                topR = l; top = sg.b;                                    // the deepest (nearest the centre)
-            }
+        auto across = [&](Vector3 p, Vector3 q) { return R * Vector3Length(Vector3Subtract(Vector3Normalize(p), Vector3Normalize(q))); }; // m along the ground (chord)
+        // Not from a vertex inside a chamber or cavern: their boulders and columns are solid and would plug the way
+        // (a chamber's centre carries no radius: its half-width is at most 45 m).
+        auto inRoom = [](const CaveCellData& c, Vector3 p) {
+            for (const CaveMouth& m : c.mouths)
+                if ((m.kind == 3 || m.kind == 4) && Vector3Distance(m.at, p) < (m.kind == 3 ? 50.0f : m.radius + 10.0f)) return true;
+            return false;
+        };
+        // The top deep enough that every box its carve reaches gathers this band (CaveBandMask: kCaveBandReach above the
+        // band's top, less the segment's reach 3 r + 2 and a margin).
+        const float topMin = (band == 1 ? kDepth.middle : kDepth.deep) - kCaveBandReach + 3.0f * rLink + 10.0f;
+        auto deepEnough = [&](Vector3 p) { const float l = Vector3Length(p); return R + f.elevation(Vector3Scale(p, 1.0f / l)) - l >= topMin; };
+        // A connector from top (a vertex of the band above, topR from the centre) down to this band. reach (#2070 step 6): the
+        // top is on a way in from the ground, so the walk it lands on is too (the next band's connectors look for it).
+        auto link = [&](Vector3 top, float topR, bool reach) {
             // The bottom: the nearest vertex far enough for a plain descending passage at the slope (with 10% to spare), else
             // the nearest (a spiral ramp makes up the run).
             Vector3 bot{}; float botH = 1e30f, botFar = 1e30f; Vector3 far{};
-            if (topR < 1e29f)
-                for (const CaveSeg& sg : data->segs) {
-                    if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || Vector3Length(sg.b) >= topR) continue;
-                    const float h = across(sg.b, top);
-                    if (h > kLinkBottomReach || inRoom(*data, sg.b)) continue;
-                    if (h < botH) { botH = h; bot = sg.b; }
-                    if (h >= 1.1f * (topR - Vector3Length(sg.b)) / kLinkSlope && h < botFar) { botFar = h; far = sg.b; }
-                }
-            if (botFar < 1e29f) { botH = botFar; bot = far; }
+            int botWalk = -1, farWalk = -1;
+            for (const CaveSeg& sg : data->segs) {
+                if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || Vector3Length(sg.b) >= topR) continue;
+                const float h = across(sg.b, top);
+                if (h > kLinkBottomReach || inRoom(*data, sg.b)) continue;
+                if (h < botH) { botH = h; bot = sg.b; botWalk = sg.walk; }
+                if (h >= 1.1f * (topR - Vector3Length(sg.b)) / kLinkSlope && h < botFar) { botFar = h; far = sg.b; farWalk = sg.walk; }
+            }
+            if (botFar < 1e29f) { botH = botFar; bot = far; botWalk = farWalk; }
             if (botH < 1e29f) {
                 // The path in the tangent plane at the top: e1 toward the bottom, e2 level across it.
                 const Vector3 upv = Vector3Normalize(top);
@@ -1848,12 +1847,57 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                     CaveLink lk; lk.top = top; lk.bottom = bot; lk.first = (int)segs->size(); lk.count = (int)path.size() - 1; lk.spiral = turns > 0;
                     for (size_t k = 1; k < path.size(); ++k) {
                         CaveSeg sg; sg.a = path[k - 1]; sg.b = path[k]; sg.ra = rLink; sg.rb = rLink; sg.flat = flatLink;
-                        sg.up = Vector3Normalize(Vector3Add(sg.a, sg.b)); sg.link = true;
+                        sg.up = Vector3Normalize(Vector3Add(sg.a, sg.b)); sg.link = true; sg.reach = reach;
                         segs->push_back(sg);
                     }
                     data->links.push_back(lk);
+                    if (reach && botWalk >= 0)
+                        for (CaveSeg& s2 : *segs) if (s2.walk == botWalk) s2.reach = true;
                 }
             }
+        };
+        if (inCell && Ug(g) < kLinkShare) {
+            const Vector3 uq = Vector3Scale(adir, R - kCaveBandSphere[band - 1]);
+            const auto upper = CaveCell(f, seed, (int)floorf(uq.x / kCaveCell), (int)floorf(uq.y / kCaveCell), (int)floorf(uq.z / kCaveCell), band - 1);
+            Vector3 top{}; float topR = 1e30f;
+            for (const CaveSeg& sg : upper->segs) {
+                if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || across(sg.b, adir) > kLinkTopReach) continue;
+                const float l = Vector3Length(sg.b);
+                if (l >= topR || !deepEnough(sg.b) || inRoom(*upper, sg.b)) continue;
+                topR = l; top = sg.b;                                    // the deepest (nearest the centre)
+            }
+            if (topR < 1e29f) link(top, topR, false);
+        }
+        // (#2070 step 6) Every way in from the ground goes on down: the band above's reachable walks near this cell (a karst
+        // sink's descent in the shallow band; a walk a reachable connector landed on in the middle band), each by its deepest
+        // wide vertex, get a connector here when that vertex lies over this cell (on this band's sphere: one cell owns it).
+        // The cells within kCaveCellReach of this one's, on the band above's sphere. At most 4 a cell.
+        {
+            const Vector3 cc = Vector3Normalize({ (cx + 0.5f) * kCaveCell, (cy + 0.5f) * kCaveCell, (cz + 0.5f) * kCaveCell });
+            const Vector3 uq = Vector3Scale(cc, R - kCaveBandSphere[band - 1]);
+            const int ux = (int)floorf(uq.x / kCaveCell), uy = (int)floorf(uq.y / kCaveCell), uz = (int)floorf(uq.z / kCaveCell);
+            int made = 0;
+            for (int dz = -1; dz <= 1 && made < 4; ++dz)
+                for (int dy = -1; dy <= 1 && made < 4; ++dy)
+                    for (int dx = -1; dx <= 1 && made < 4; ++dx) {
+                        const auto upper = CaveCell(f, seed, ux + dx, uy + dy, uz + dz, band - 1);
+                        // The deepest wide reachable vertex of each walk (walk ids are per cell).
+                        std::vector<std::pair<int, size_t>> best; // walk, seg
+                        for (size_t k = 0; k < upper->segs.size(); ++k) {
+                            const CaveSeg& sg = upper->segs[k];
+                            if (!sg.reach || sg.kind != 0 || sg.link || sg.rb < kLinkMinR || !deepEnough(sg.b) || inRoom(*upper, sg.b)) continue;
+                            auto it = std::find_if(best.begin(), best.end(), [&](const auto& e) { return e.first == sg.walk; });
+                            if (it == best.end()) best.push_back({ sg.walk, k });
+                            else if (Vector3Length(sg.b) < Vector3Length(upper->segs[it->second].b)) it->second = k;
+                        }
+                        for (const auto& [w, k] : best) {
+                            const Vector3 top = upper->segs[k].b;
+                            const Vector3 onR = Vector3Scale(Vector3Normalize(top), Rs);
+                            if ((int)floorf(onR.x / kCaveCell) != cx || (int)floorf(onR.y / kCaveCell) != cy || (int)floorf(onR.z / kCaveCell) != cz) continue;
+                            if (made++ >= 4) break;
+                            link(top, Vector3Length(top), true);
+                        }
+                    }
         }
     }
     if (band != 0) { // (#2070) the deeper bands hold networks only: the mouths, karst, lava tubes and sinkholes are near the surface
@@ -2271,6 +2315,26 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                     push(pos, pos2, r, r2, 0.9f, 0);
                     pos = pos2; pdir = dir2; r = r2; h = h2;
                     head = Vector3Normalize(Vector3Subtract(head, Vector3Scale(pdir, Vector3DotProduct(head, pdir))));
+                }
+                // (#2070 step 6) The sink's passage goes on down, so a way in from the ground reaches the deeper bands: a
+                // descending passage (rise/run kStubSlope, widening to kStubR, bending gently) to where the middle band's
+                // connectors may start (their tops must lie deep enough for every box their carve reaches to gather the
+                // middle band: CaveBandMask). Marked reach: the middle band's cells give its end a connector. No random numbers
+                // (the sinks' draws stay as they were).
+                if (CaveConnectOn()) {
+                    const float want = kDepth.middle - kCaveBandReach + 3.0f * (kLinkMinR + 2.0f) + 15.0f;
+                    for (int k = 0; k < 24 && f.elevation(pdir) - h < want; ++k) {
+                        const float L = 15.0f, turn = 0.25f * det::Sinf(1.7f * (float)k + (float)tries);
+                        head = Vector3Normalize(Vector3Add(Vector3Scale(head, det::Cosf(turn)), Vector3Scale(Vector3CrossProduct(pdir, head), det::Sinf(turn))));
+                        const float r2 = std::min(kStubR, r + 0.5f), h2 = h - L * kStubSlope;
+                        const Vector3 dir2 = at(pdir, Vector3Scale(head, L));
+                        if (f.elevation(dir2) - h2 - 1.5f * r2 < 4.0f) break;      // the ground falls away: no roof
+                        const Vector3 pos2 = Vector3Scale(dir2, R + h2);
+                        push(pos, pos2, r, r2, 0.75f, 0);
+                        segs->back().reach = true; segs->back().walk = 100000 + tries;
+                        pos = pos2; pdir = dir2; r = r2; h = h2;
+                        head = Vector3Normalize(Vector3Subtract(head, Vector3Scale(pdir, Vector3DotProduct(head, pdir))));
+                    }
                 }
                 break;
             }
@@ -4056,23 +4120,66 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                                (trilinear(wd.data(), { g.x, g.y, z1 }) - trilinear(wd.data(), { g.x, g.y, z0 })) / std::max(1e-3f, z1 - z0) };
                         const float gl = Vector3Length(grad);
                         if (gl > 1e-6f) n = Vector3Scale(grad, -1.0f / gl);
+                        // (#2493) A filling pit read as crumpled foil: over a near-level fill the density's gradient is mostly the
+                        // tiny steps between columns, so it tilts every vertex its own way. The columns' surface heights over ~1 m
+                        // (slope(), the current's own grade) give the surface's real tilt: take that normal for a surface, and keep
+                        // the gradient's for a sheet or a fall (near-vertical gradient) and for steep steps, where it is the shape.
+                        // RAYLIBGAME_WATER_HF_NORMAL=0: the gradient normal everywhere, as before (A/B).
+                        static const bool hfNormal = !(getenv("RAYLIBGAME_WATER_HF_NORMAL") && getenv("RAYLIBGAME_WATER_HF_NORMAL")[0] == '0');
+                        Vector3 hfDown; float hfGrade;
+                        if (hfNormal && sim.slope(bp, kind, hfDown, hfGrade)) {
+                            const float up = Vector3DotProduct(n, radial);
+                            auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
+                            // The columns decide: where their surface is gentle (grade < 0.6, 31 deg) the vertex is on it however
+                            // far the gradient tilted it; a fall or a step between columns is steep there and keeps its own. An
+                            // underside (the gradient pointing down) keeps its own too.
+                            const float w = smooth(-0.3f, 0.0f, up) * (1.0f - smooth(0.6f, 1.2f, hfGrade));
+                            if (w > 0.0f) {
+                                const Vector3 hn = Vector3Normalize(Vector3Add(radial, Vector3Scale(hfDown, hfGrade))); // tilts towards downhill
+                                n = Vector3Normalize(Vector3Lerp(n, hn, w));
+                            }
+                        }
                         depth = std::max(0.3f, sim.depthBelow(bp, kind));
                         // Its current (#677): down the simulated surface's slope at Manning's speed, v = depth^(2/3) sqrt(slope) /
                         // n (n 0.03, at most 4 m/s): a channel runs, a level pool stands still - awake, steady or asleep alike.
-                        Vector3 down; float grade;
-                        Vector3 solverDir; float solverSpeed;
-                        if (sim.simFlow(bp, solverDir, solverSpeed)) { // the solver's own flow, published per column (#695)
-                            simFlow = Vector3Subtract(solverDir, Vector3Scale(radial, Vector3DotProduct(solverDir, radial)));
+                        // One point's current: the solver's own flow, published per column (#695), else Manning down the slope.
+                        auto currentAt = [&](Vector3 q, Vector3& dir, float& speed) {
+                            Vector3 down; float grade;
+                            if (sim.simFlow(q, dir, speed)) return true;
+                            if (sim.slope(q, kind, down, grade) && grade > 1e-4f) {
+                                dir = down;
+                                speed = std::min(4.0f, powf(std::max(0.05f, sim.depthBelow(q, kind)), 2.0f / 3.0f) * sqrtf(grade) / 0.03f);
+                                return true;
+                            }
+                            return false;
+                        };
+                        // (#2493) The drawn current is the mean over ~1 m around the vertex (the point and 1 m each way along the
+                        // surface), faded by how much those agree. water.fs carries its pattern metres along the current, so a
+                        // direction or speed that changed from column to column (a pit filling from the sea swirls, its slope
+                        // steps) sheared the pattern into shards with foam on their edges. A river or a chute agrees with itself
+                        // and keeps its current; a swirl draws nearly still. RAYLIBGAME_WATER_FLOW_MEAN=0: the vertex's own column (A/B).
+                        static const bool flowMean = !(getenv("RAYLIBGAME_WATER_FLOW_MEAN") && getenv("RAYLIBGAME_WATER_FLOW_MEAN")[0] == '0');
+                        Vector3 cDir; float cSpeed;
+                        if (currentAt(bp, cDir, cSpeed)) {
+                            Vector3 sum = Vector3Scale(cDir, cSpeed);
+                            float speedSum = cSpeed;
+                            int count = 1;
+                            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(radial, fabsf(radial.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                            const Vector3 t2 = Vector3CrossProduct(radial, t1);
+                            const Vector3 offs[4] = { t1, Vector3Negate(t1), t2, Vector3Negate(t2) };
+                            for (const Vector3& o : offs) {
+                                if (!flowMean) break;
+                                Vector3 d; float v;
+                                if (currentAt(Vector3Add(bp, o), d, v)) { sum = Vector3Add(sum, Vector3Scale(d, v)); speedSum += v; ++count; }
+                            }
+                            const float meanLen = Vector3Length(sum);
+                            const float agree = speedSum > 1e-4f ? meanLen / speedSum : 0.0f; // 1: all one way, ~0: a swirl
+                            const Vector3 dir = meanLen > 1e-4f ? Vector3Scale(sum, 1.0f / meanLen) : cDir;
+                            simFlow = Vector3Subtract(dir, Vector3Scale(radial, Vector3DotProduct(dir, radial)));
                             const float fl = Vector3Length(simFlow);
                             simFlow = fl > 1e-4f ? Vector3Scale(simFlow, 1.0f / fl) : Vector3{ 0, 0, 0 };
-                            simSpeed = solverSpeed;
-                        } else if (sim.slope(bp, kind, down, grade) && grade > 1e-4f) {
-                            simFlow = Vector3Subtract(down, Vector3Scale(radial, Vector3DotProduct(down, radial)));
-                            const float fl = Vector3Length(simFlow);
-                            if (fl > 1e-4f) {
-                                simFlow = Vector3Scale(simFlow, 1.0f / fl);
-                                simSpeed = std::min(4.0f, powf(std::max(0.05f, sim.depthBelow(bp, kind)), 2.0f / 3.0f) * sqrtf(grade) / 0.03f);
-                            }
+                            const float a = std::clamp((agree - 0.5f) / 0.4f, 0.0f, 1.0f);
+                            simSpeed = speedSum / (float)count * a * a * (3.0f - 2.0f * a);
                         }
                         // Along the water's own surface (#677): the solver's flow is level (east, north), so on a step, a chute or
                         // a falling sheet it pointed into the surface and water.fs had nothing left to draw. Moving water on a
