@@ -66,6 +66,10 @@ public:
     // It also reports span: how many metres up from h the same rock goes on (the walls climb a bed per step, not a metre).
     using RockSlope = std::function<float(float h, float& span)>;
     void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
+    // Tests (#2524): the same pieces with their index and the point's fraction along each (0: behind its start, 1: past its
+    // end), and the link a piece drains into (-1: the sea, or a legacy network).
+    void forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int piece, float dist, float level, float t)>& fn) const;
+    int downstreamPiece(int piece) const;
     // Bake-native: the river head (a source) nearest to dir with water over minLevel, and its downstream direction (#625 looks).
     bool nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const;
 

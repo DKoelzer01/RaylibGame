@@ -1268,6 +1268,22 @@ void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::functio
     }
 }
 
+void RiverNetwork::forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int, float, float, float)>& fn) const {
+    const Vector3 p = Vector3Scale(dir, R);
+    for (int i : index[cellOf(dir)]) {
+        const Piece& pc = pieces[i];
+        if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
+        float d, t;
+        const float lv = valleyLevel(pc, p, d, t, true, nullptr);
+        if (d < reach) fn(i, d, lv, t);
+    }
+}
+
+int RiverNetwork::downstreamPiece(int piece) const {
+    // Nodes and pieces share the index (bake-native); legacy networks never fill nodeParent.
+    return bake && piece >= 0 && piece < (int)nodeParent.size() ? nodeParent[piece] : -1;
+}
+
 float RiverNetwork::carve(Vector3 dir, float h) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
