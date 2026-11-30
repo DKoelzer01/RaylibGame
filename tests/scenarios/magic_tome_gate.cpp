@@ -11,7 +11,7 @@
 #include <string>
 
 SCENARIO("magic/tome-gate") {
-    s.tags = { "magic", "alchemy", "machines" };
+    s.tags = { "magic", "alchemy", "machines", "factory" }; // "factory": the runner's scenario part that carries the magic ones
     s.world = ScenarioWorld::Sandbox;
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
     s.timeout = 30.0;
