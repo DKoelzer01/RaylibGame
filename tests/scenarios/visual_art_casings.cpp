@@ -1,7 +1,7 @@
 // visual/art-casings (#2465): multiblock parts drawn per item (models.txt "part:<item>"; Part::material picks the item
 // from multiblocks.txt's lists), not per part type. In the sandbox by day, in a row seen from the front (their fittings
-// face +z): a bronze and a steel casing, then every hatch item, then a controller (no model yet: the control). Checks:
-// each part's item, each modelled item has its own model, the controller stays in the plot mesh, the mesher's per-part
+// face +z): a bronze and a steel casing, every hatch item, every controller item, then a plain cube (no model: the
+// control). Checks: each part's item, each has its own model, the cube stays in the plot mesh, the mesher's per-part
 // hook agrees. Shot: art_casings.
 #include "scenario.h"
 #include "artdraw.h"
@@ -15,10 +15,17 @@
 
 namespace {
 Plot* plot = nullptr;
-const Part bronze{ PartType::MbCasing, { 0, 0, 0 }, 0, 0 }, steel{ PartType::MbCasing, { 1, 0, 0 }, 0, 1 };
-const char* const kHatches[] = { "fluid_in_hatch", "fluid_out_hatch", "item_in_hatch", "item_out_hatch", "lv_energy_hatch" };
-std::vector<Part> hatches; // one per hatch item, in multiblocks.txt's order
-Part control{ PartType::MbController, { 0, 0, 0 }, 0, 0 };
+struct Fitting { PartType type; int material; const char* item; };
+const Fitting kFittings[] = { // multiblocks.txt's hatch and controller lists, in order
+    { PartType::MbCasing, 0, "bronze_casing" }, { PartType::MbCasing, 1, "steel_casing" },
+    { PartType::MbHatch, 0, "fluid_in_hatch" }, { PartType::MbHatch, 1, "fluid_out_hatch" },
+    { PartType::MbHatch, 2, "item_in_hatch" }, { PartType::MbHatch, 3, "item_out_hatch" },
+    { PartType::MbHatch, 4, "lv_energy_hatch" },
+    { PartType::MbController, 0, "large_tank_controller" }, { PartType::MbController, 1, "coke_oven_battery_controller" },
+    { PartType::MbController, 2, "large_macerator_controller" }, { PartType::MbController, 3, "large_boiler_controller" },
+};
+std::vector<Part> parts; // one per entry of kFittings, in a row along +x
+const Part control{ PartType::Cube, { 11, 0, 0 }, 0, 0 };
 }
 
 SCENARIO("visual/art-casings") {
@@ -27,7 +34,7 @@ SCENARIO("visual/art-casings") {
     s.args = { "--day" };
     s.timeout = 60.0;
     s.needsRender = true;
-    s.step("casings, hatches and a controller", 15.0, [](ScenarioCtx& c) {
+    s.step("casings, hatches, controllers and a cube", 15.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play");
         if (c.T < 1.0) return false;
         terrainTool.creative = false;
@@ -37,31 +44,37 @@ SCENARIO("visual/art-casings") {
         const Vector3 ground = Vector3Scale(p, c.field->radius + c.field->elevation(p) + 0.05f);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
-        c.check("casing items", std::string(PartItem(bronze)) == "bronze_casing" && std::string(PartItem(steel)) == "steel_casing", PartItem(steel));
-        hatches.clear();
-        for (int m = 0; m < 5; ++m) {
-            hatches.push_back({ PartType::MbHatch, { 2 + m, 0, 0 }, 0, (uint8_t)m });
-            c.check("hatch item", std::string(PartItem(hatches.back())) == kHatches[m], PartItem(hatches.back()));
+        parts.clear();
+        int x = 0;
+        for (const Fitting& f : kFittings) {
+            parts.push_back({ f.type, { x++, 0, 0 }, 0, (uint8_t)f.material });
+            c.check("item", std::string(PartItem(parts.back())) == f.item, PartItem(parts.back()));
+            c.check("placed", plot->place(parts.back()) >= 0);
         }
-        control.origin = { 7, 0, 0 };
-        for (const Part& q : { bronze, steel, control }) c.check("placed", plot->place(q) >= 0);
-        for (const Part& q : hatches) c.check("hatch placed", plot->place(q) >= 0);
-        c.camera(plot->toBody({ 2.0f, 1.6f, 3.4f }), plot->toBody({ 2.0f, 0.25f, 0.25f }), plot->up);
+        c.check("the cube placed", plot->place(control) >= 0);
+        c.camera(plot->toBody({ 2.8f, 1.9f, 4.4f }), plot->toBody({ 2.8f, 0.25f, 0.25f }), plot->up);
         return true;
     });
     s.step("the models load and swap in", 20.0, [](ScenarioCtx& c) {
-        c.waitingFor("the casing and hatch models loaded and drawn");
-        if (!art::ArtModelFor("part:bronze_casing") || !art::ArtModelFor("part:steel_casing") || ArtDraw_LastCount() < 7 || c.t < 1.0) return false;
-        for (const char* h : kHatches) if (!art::ArtModelFor(std::string("part:") + h)) return false;
-        c.check("the bronze casing has its model", Machines_PartHasArt(bronze));
-        c.check("the steel casing has its model", Machines_PartHasArt(steel));
-        for (const Part& q : hatches) c.check("the hatch has its own model", Machines_PartHasArt(q), PartItem(q));
-        c.check("the controller has none yet (code box)", !Machines_PartHasArt(control));
-        bool skip = gPartArtModelOf && gPartArtModelOf(bronze) && gPartArtModelOf(steel);
-        for (const Part& q : hatches) skip = skip && gPartArtModelOf(q);
-        c.check("the mesher skips the casings and hatches", skip);
-        c.check("the mesher keeps the controller", gPartArtModelOf && !gPartArtModelOf(control));
+        c.waitingFor("every casing, hatch and controller model loaded and drawn");
+        for (const Fitting& f : kFittings) if (!art::ArtModelFor(std::string("part:") + f.item)) return false;
+        if (ArtDraw_LastCount() < (int)parts.size() || c.t < 1.0) return false;
+        bool skip = gPartArtModelOf != nullptr;
+        for (const Part& q : parts) {
+            c.check("has its own model", Machines_PartHasArt(q), PartItem(q));
+            skip = skip && gPartArtModelOf(q);
+        }
+        c.check("the cube has none (plot mesh)", !Machines_PartHasArt(control));
+        c.check("the mesher skips every multiblock part", skip);
+        c.check("the mesher keeps the cube", gPartArtModelOf && !gPartArtModelOf(control));
         c.shot("art_casings", 100.0);
+        c.camera(plot->toBody({ 4.4f, 0.9f, 1.9f }), plot->toBody({ 4.4f, 0.25f, 0.25f }), plot->up); // the controllers up close
+        return true;
+    });
+    s.step("the controllers up close", 5.0, [](ScenarioCtx& c) {
+        c.waitingFor("0.5 s for the camera");
+        if (c.t < 0.5) return false;
+        c.shot("art_controllers", 100.0);
         return true;
     });
 }
