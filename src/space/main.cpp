@@ -4241,6 +4241,11 @@ int main(int argc, char** argv)
                                 const float w = pf->waterElevation(dirs[i]);
                                 const float e = pf->elevation(dirs[i]);
                                 if (w != PlanetField::kNoWater) {
+                                    if (prev < 1e29f && w - prev > worstUp) { // TEMP #2605 diagnosis
+                                        float lv = 0.0f, lo = 0.0f; const bool lk = net->lakeAt(dirs[i], lv, lo);
+                                        printf("bench: rivers: TEMP rise %.3f at i %zu of %zu dir %.6f,%.6f,%.6f: path level %.2f (prev pt %.2f), water %.2f, min so far %.2f, ground %.2f, lake %d (%.2f, %.0f m)\n",
+                                               w - prev, i, dirs.size(), dirs[i].x, dirs[i].y, dirs[i].z, levels[i], i ? levels[i - 1] : 0.0f, w, prev, e, lk ? 1 : 0, lv, lo);
+                                    }
                                     if (prev < 1e29f) worstUp = std::max(worstUp, w - prev);
                                     prev = std::min(prev, w);
                                 }
