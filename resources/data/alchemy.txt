@@ -36,6 +36,7 @@ essence beast   | glow 0.4 | text Endures: hearth draughts.
 essence light   | glow 1.0 | text Shows: night-eye draughts.
 essence order   | glow 0.7 | text Settles: the cleansing draught.
 essence motion  | glow 0.6 | text Quickens.
+essence aether  | glow 0.8 | text Pure power: made by the mana mixer and the infusion coil.
 
 potion healing         | Healing draught   | brew life 2, plant 2  | makes 2 | effect heal 40           | seconds 0   | colour e05050 | text Mends 40 health at once.
 potion night_vision    | Night-eye draught | brew light 2, fire 1  | makes 2 | effect night_vision      | seconds 180 | colour f0e070 | text See in the dark for 3 minutes.

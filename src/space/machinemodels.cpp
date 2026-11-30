@@ -148,6 +148,12 @@ float TopReach(PartType type) {
     }
 }
 
+// (#1254) An essence tank's essence: a pulsing block. (#2465) Code-drawn also when its .glb draws the frame round it.
+static void DrawEssence(const Frame& f, const Painter& p) {
+    const float pulse = 0.55f + 0.15f * sinf((float)GameClock() * 1.7f);
+    p.cube({ 0, f.h * 0.5f, 0 }, { f.w * 0.84f, f.h * 0.86f, f.d * 0.84f }, Color{ (unsigned char)(205 * pulse), (unsigned char)(190 * pulse), (unsigned char)(255 * pulse), 255 });
+}
+
 void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) {
     const float t = (float)GameClock();
     const float spin = working ? t : 0.0f;
@@ -360,8 +366,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         break;
     }
     case PartType::EssenceTank: { // (#1254) a glass tank on a steel band; its essence shimmers
-        const float pulse = 0.55f + 0.15f * sinf(t * 1.7f);
-        p.cube({ 0, top * 0.5f, 0 }, { f.w * 0.84f, f.h * 0.86f, f.d * 0.84f }, Color{ (unsigned char)(205 * pulse), (unsigned char)(190 * pulse), (unsigned char)(255 * pulse), 255 });
+        DrawEssence(f, p);
         p.cube({ 0, top + 0.03f, 0 }, { f.w * 1.01f, 0.06f, f.d * 1.01f }, kSteel);
         break;
     }
@@ -798,6 +803,7 @@ void Machines_Draw3D(Scene& world) {
         const art::ModelEntry* entry = nullptr;
         const auto art = PartArt(q.plot->parts[s.part], &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
         if (!art) DrawMachine(s.type, s.f, pp, working);
+        else if (s.type == PartType::EssenceTank) DrawEssence(s.f, pp); // (#2465) the .glb is the frame; the essence pulses in it
         if (s.type == PartType::Anvil) { // (#1613) the piece on the face: the model's top when a .glb draws the anvil
             Frame f = s.f;
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
