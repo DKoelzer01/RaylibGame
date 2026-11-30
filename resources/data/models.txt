@@ -25,3 +25,4 @@ model part:cutter machines/cutter.glb
 model item:pickaxe tools/pickaxe.glb
 model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
+model part:research_table machines/research_table.glb
