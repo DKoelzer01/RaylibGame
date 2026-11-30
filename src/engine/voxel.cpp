@@ -1797,7 +1797,8 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                 // run: whole turns of the coil (a 10-gon, ~12-22 m sides) where the run alone is too short for the fall.
                 constexpr int kPerTurn = 10;
                 const Vector3 runEnd = Vector3Subtract(Vector3Scale(Vector3Normalize(bot), topR), top);
-                const float runLen = Vector3Length(runEnd), fall = topR - Vector3Length(bot), need = fall / kLinkSlope;
+                        // (need: for 97% of the slope; deeper down the same angle covers ~1% less ground than in the top's plane)
+                const float runLen = Vector3Length(runEnd), fall = topR - Vector3Length(bot), need = fall / (0.97f * kLinkSlope);
                 const float perim = (float)kPerTurn * 2.0f * rho * det::Sinf(PI / (float)kPerTurn);
                 const int turns = runLen >= need ? 0 : (int)ceilf((need - runLen) / perim);
                 std::vector<Vector3> pts{ Vector3Zero() };
@@ -1815,7 +1816,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                 for (size_t k = 0; k < pts.size() && ok; ++k) {
                     const float rad = topR - fall * len[k] / len.back();
                     const Vector3 d = Vector3Normalize(Vector3Add(top, pts[k]));
-                    path[k] = k + 1 == pts.size() ? bot : Vector3Scale(d, rad);
+                    path[k] = k == 0 ? top : k + 1 == pts.size() ? bot : Vector3Scale(d, rad); // (the ends exactly the two bands' vertices)
                     // Kept under its roof (the ground may dip on the way), here and halfway from the last point.
                     if (k == 0) continue;                                     // (the top: the band above's own vertex)
                     ok = R + f.elevation(d) - rad >= minDepth(rLink);
