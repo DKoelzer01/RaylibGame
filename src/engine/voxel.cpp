@@ -1766,6 +1766,13 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         const float rLink = kLinkMinR + 1.0f + 1.0f * Ug(g), flatLink = 0.75f, rho = 20.0f + 15.0f * Ug(g);
         if (inCell && Ug(g) < kLinkShare) {
             auto across = [&](Vector3 p, Vector3 q) { return R * Vector3Length(Vector3Subtract(Vector3Normalize(p), Vector3Normalize(q))); }; // m along the ground (chord)
+            // Not from a vertex inside a chamber or cavern: their boulders and columns are solid and would plug the way
+            // (a chamber's centre carries no radius: its half-width is at most 45 m).
+            auto inRoom = [](const CaveCellData& c, Vector3 p) {
+                for (const CaveMouth& m : c.mouths)
+                    if ((m.kind == 3 || m.kind == 4) && Vector3Distance(m.at, p) < (m.kind == 3 ? 50.0f : m.radius + 10.0f)) return true;
+                return false;
+            };
             const Vector3 uq = Vector3Scale(adir, R - kCaveBandSphere[band - 1]);
             const auto upper = CaveCell(f, seed, (int)floorf(uq.x / kCaveCell), (int)floorf(uq.y / kCaveCell), (int)floorf(uq.z / kCaveCell), band - 1);
             // The top deep enough that every box its carve reaches gathers this band (CaveBandMask: kCaveBandReach above the
@@ -1775,7 +1782,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             for (const CaveSeg& sg : upper->segs) {
                 if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || across(sg.b, adir) > kLinkTopReach) continue;
                 const float l = Vector3Length(sg.b);
-                if (l >= topR || R + f.elevation(Vector3Scale(sg.b, 1.0f / l)) - l < topMin) continue;
+                if (l >= topR || R + f.elevation(Vector3Scale(sg.b, 1.0f / l)) - l < topMin || inRoom(*upper, sg.b)) continue;
                 topR = l; top = sg.b;                                    // the deepest (nearest the centre)
             }
             // The bottom: the nearest vertex far enough for a plain descending passage at the slope (with 10% to spare), else
@@ -1785,7 +1792,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                 for (const CaveSeg& sg : data->segs) {
                     if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || Vector3Length(sg.b) >= topR) continue;
                     const float h = across(sg.b, top);
-                    if (h > kLinkBottomReach) continue;
+                    if (h > kLinkBottomReach || inRoom(*data, sg.b)) continue;
                     if (h < botH) { botH = h; bot = sg.b; }
                     if (h >= 1.1f * (topR - Vector3Length(sg.b)) / kLinkSlope && h < botFar) { botFar = h; far = sg.b; }
                 }

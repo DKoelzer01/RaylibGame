@@ -6,6 +6,7 @@
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -46,7 +47,32 @@ SCENARIO("caves/connector-view") {
                 c.metric(what + ": distance from the start (m)", bestD[k], "m");
                 S.pick.push_back(*best[k]);
             }
+        // Open all the way: the terrain along each connector's axis every 1 m (generated ground; solid >= ISO_LEVEL). A run
+        // of 2 m or more of solid on the axis blocks the way.
+        int samples = 0, solid = 0, blocked = 0;
+        for (const auto& l : links) {
+            int run = 0, worstRun = 0;
+            for (size_t i = 0; i + 1 < l.pts.size(); ++i) {
+                const float len = Vector3Distance(l.pts[i], l.pts[i + 1]);
+                for (float t = 0.0f; t < len; t += 1.0f) {
+                    const bool rock = c.field->baseDensity(Vector3Lerp(l.pts[i], l.pts[i + 1], t / len)) >= ISO_LEVEL;
+                    ++samples; solid += rock;
+                    run = rock ? run + 1 : 0;
+                    worstRun = std::max(worstRun, run);
+                    if (run == 2) {
+                        const Vector3 q = Vector3Lerp(l.pts[i], l.pts[i + 1], t / len);
+                        printf("scenario: blocked connector (band %d, %s, %zu points) at segment %zu of %zu, %.1f m deep, %.0f m from the start\n", l.band,
+                               l.spiral ? "spiral" : "plain", l.pts.size(), i, l.pts.size() - 1, depth(q),
+                               c.field->radius * Vector3Length(Vector3Subtract(Vector3Normalize(q), home)));
+                    }
+                }
+            }
+            blocked += worstRun >= 2;
+        }
+        c.metric("connector axis samples in rock (share)", samples ? (float)solid / (float)samples : 0.0f);
+        c.metric("connectors blocked (2 m+ of rock on the axis)", (float)blocked);
         c.check("connectors into both deeper bands within 1.5 km", n[1] > 0 && n[2] > 0);
+        c.check("no connector blocked by rock on its axis", blocked == 0);
         return true;
     });
     for (int k = 0; k < 6; ++k) {
@@ -61,7 +87,13 @@ SCENARIO("caves/connector-view") {
             if (c.t < 0.05) c.cue();
             c.waitingFor("the passage's terrain built (an idle world)");
             if (c.t < 3.0 || !WorldIdle()) return false;
-            c.grab(std::string(S.pick[li].spiral ? "spiral" : "plain") + "-" + std::to_string(k % 3));
+            const std::string name = std::string(S.pick[li].spiral ? "spiral" : "plain") + "-" + std::to_string(k % 3);
+            // How far the view runs open (generated ground) before rock: a few m means a wall in the face.
+            const Vector3 look = Vector3Normalize(Vector3Subtract(Vector3Add(pts[i + 1], Vector3Scale(up, 0.5f)), eye));
+            float open = 0.0f;
+            while (open < 60.0f && c.field->baseDensity(Vector3Add(eye, Vector3Scale(look, open))) < ISO_LEVEL) open += 0.5f;
+            c.metric(name + ": open ahead (m)", open, "m", false);
+            c.grab(name);
             return true;
         });
     }
