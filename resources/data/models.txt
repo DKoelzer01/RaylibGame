@@ -44,5 +44,10 @@ model part:fluid_out_hatch machines/fluid_out_hatch.glb
 model part:item_in_hatch machines/item_in_hatch.glb
 model part:item_out_hatch machines/item_out_hatch.glb
 model part:lv_energy_hatch machines/lv_energy_hatch.glb
+# multiblock controllers: their casing with a readout on the front (+z) and a mark of what each runs below it
+model part:large_tank_controller machines/large_tank_controller.glb
+model part:coke_oven_battery_controller machines/coke_oven_battery_controller.glb
+model part:large_macerator_controller machines/large_macerator_controller.glb
+model part:large_boiler_controller machines/large_boiler_controller.glb
 # (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
 model part:rocket_engine rocketry/rocket_engine.glb
