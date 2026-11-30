@@ -1401,8 +1401,10 @@ bool RiverNetwork::save(const std::string& path, uint64_t key) const {
     const std::string tmp = path + ".tmp" + std::to_string((unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count() & 0xffffff);
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) return false;
-    bool ok = fwrite(kRiverMagic, 1, 4, f) == 4 && fwrite(&k, sizeof k, 1, f) == 1 && fwrite(&len, sizeof len, 1, f) == 1 &&
-              fwrite(body.data(), 1, body.size(), f) == body.size() && fwrite(&sum, sizeof sum, 1, f) == 1;
+    // The body deflated in pieces on threads, as the bake's grids (73 MB raw on seed 42).
+    bool ok = fwrite(kRiverMagic, 1, 4, f) == 4 && fwrite(&k, sizeof k, 1, f) == 1 && fwrite(&len, sizeof len, 1, f) == 1 && fwrite(&sum, sizeof sum, 1, f) == 1;
+    if (ok) WritePieces(f, body);
+    ok = ok && !ferror(f);
     ok = fclose(f) == 0 && ok;
     if (ok) { std::remove(path.c_str()); ok = std::rename(tmp.c_str(), path.c_str()) == 0; }
     if (!ok) std::remove(tmp.c_str());
@@ -1416,8 +1418,8 @@ std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64
     uint64_t k = 0, len = 0, sum = 0;
     std::vector<unsigned char> body;
     bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, kRiverMagic, 4) == 0 && fread(&k, sizeof k, 1, f) == 1 && k == StampedKey(key) &&
-              fread(&len, sizeof len, 1, f) == 1 && len < (1ull << 32);
-    if (ok) { body.resize((size_t)len); ok = fread(body.data(), 1, body.size(), f) == body.size() && fread(&sum, sizeof sum, 1, f) == 1 && sum == Fnv(body.data(), body.size()); }
+              fread(&len, sizeof len, 1, f) == 1 && len < (1ull << 31) && fread(&sum, sizeof sum, 1, f) == 1;
+    if (ok) ok = ReadPieces(f, body, (size_t)len) && sum == Fnv(body.data(), body.size());
     fclose(f);
     if (!ok) return nullptr;
     std::unique_ptr<RiverNetwork> net(new RiverNetwork());

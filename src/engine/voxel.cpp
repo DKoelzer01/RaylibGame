@@ -1016,12 +1016,10 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     mix(has, sizeof has);
     for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
-        // A fixed spread of directions (a hash of i), most on land: the samples need not hit rivers, only the functions' code.
+        // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
+        // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
         uint32_t a = i * 2654435761u + 0x2523u; a ^= a >> 15; a *= 0x2c1b3c6du; a ^= a >> 12;
-        uint32_t b = a * 0x297a2d39u + 0x9e3779b9u; b ^= b >> 15; b *= 0x846ca68bu; b ^= b >> 16;
-        const float z = 2.0f * (a & 0xffffff) / 16777215.0f - 1.0f, phi = 2.0f * PI * (b & 0xffffff) / 16777215.0f;
-        const float s = sqrtf(std::max(0.0f, 1.0f - z * z));
-        const Vector3 d{ s * cosf(phi), z, s * sinf(phi) };
+        const Vector3 d = Vector3Normalize({ (float)(int)(a & 1023) - 511.5f, (float)(int)((a >> 10) & 1023) - 511.5f, (float)(int)((a >> 20) & 1023) - 511.5f });
         const float base = rp.fineHeight ? rp.fineHeight(d) : 0.0f;
         mixF(base);
         if (rp.bankHeight) mixF(rp.bankHeight(d));
@@ -1104,9 +1102,12 @@ const RiverNetwork* PlanetField::rivers() const {
         }
         const float totalS = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
         const RiverNetwork::Stats st = riverState->net->stats();
+        const uint64_t content = riverState->net->contentHash();
+        const char* how = riverState->stored ? "loaded" : key ? "built and stored" : "built";
         LOG_INFO("Rivers", "network %s in %.2f s (key and load %.2f s; %d cells of %.0f m; %d nodes lowered onto and %d falls' lips moved up to another river's valley; content %016llx)\n",
-                 riverState->stored ? "loaded" : key ? "built and stored" : "built", totalS, loadS, st.cells, st.cellSize, st.nodesLowered,
-                 st.valleyLipsMoved, (unsigned long long)riverState->net->contentHash()); // (#2523: host and client print the same content)
+                 how, totalS, loadS, st.cells, st.cellSize, st.nodesLowered, st.valleyLipsMoved, (unsigned long long)content);
+        // (#2523) On stdout too, for tools/test_join.sh (log.txt is shared by the clients): host and clients must hold the same network.
+        printf("rivers: network %s, content %016llx\n", how, (unsigned long long)content);
         StartPhases::Add("river-network", 1000.0 * totalS, std::to_string(st.cells) + " cells" + (riverState->stored ? " (stored)" : "")); // (#2433)
     });
     return riverState->net.get();
