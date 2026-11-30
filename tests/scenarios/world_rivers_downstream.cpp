@@ -4,8 +4,9 @@
 // 5 m through the field's queries, the water surface only falls where there is water to see (5 cm of slack; a level under
 // dry ground, e.g. a lake's cells where the ground stands over its level, is no surface), there is water in the channel,
 // and the path ends at the sea. Field queries only: no chunks needed.
-// Seed 42 (2026-11-30): before #2605 the walk's surface rose 0.715 m 58 m outside a lake whose level stood over the river
-// (waterElevation gave the lake's margin the lake's level over a lower river); after it, see the PR.
+// Seed 42 (2026-11-30): before #2605 the walk's surface rose 0.715 m where the longest river reached a lake (river 50.04 m,
+// lake 50.75 m): the #631 fall-cut pass lowered river nodes onto other rivers' cut valleys under the next lake's level
+// (rivers.cpp), and waterElevation gave a lake's margin the lake's level over a lower river (voxel.cpp). After: 0 m.
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"
