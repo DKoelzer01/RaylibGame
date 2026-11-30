@@ -117,6 +117,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "suit.h"
 #include "toolwear.h"
 #include "recipebook.h"
+#include "ranged.h"
 #include "station.h"
 #include "weather.h"
 #include "magic.h"
@@ -10806,7 +10807,7 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open(); // (#823: typing a command)
-        if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov; // Settings (the telescope zooms from it)
+        if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov * Ranged_FovScale(); // Settings (the telescope zooms from it; a drawn bow narrows it, #1221)
         // Near plane: 0.5 m keeps depth precision out to the 2 km pass split, but the frustum corners
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
         // Close to terrain or a build it drops to 0.2 m (looking at a wall, far precision matters less).
@@ -14589,8 +14590,25 @@ int main(int argc, char** argv)
                     // back to. The screen stays up while the dialog is open (the answer decides whether the world opens).
                     if (entryLoad && LoadCancel_Frame(gNetRole == NetRole::Client ? (hostedHere ? LoadCancelKind::Host : LoadCancelKind::Join) : LoadCancelKind::Load))
                         pendingMenu.action = MenuAction::CancelLoad;
-                    const bool timedOut = GetTime() - loadStart > (preparing ? 90.0 : 20.0);
+                    // (#2436) RAYLIBGAME_LOAD_TIMEOUT_S=N: both timeouts N s (tests: harness/load-timeout ends a screen on it).
+                    static const double kLoadTimeoutEnv = getenv("RAYLIBGAME_LOAD_TIMEOUT_S") ? atof(getenv("RAYLIBGAME_LOAD_TIMEOUT_S")) : -1.0;
+                    // (#2586) A scenario waits up to 120 s (GUESS) for readiness: the timeout is wall clock, and a loaded runner
+                    // builds a world in ~10x the time this PC does, so 20 s ended perf/ screens on a world still building.
+                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : preparing ? 90.0 : 20.0;
+                    const bool timedOut = GetTime() - loadStart > loadTimeoutS;
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
+                        if (!(barClosing && barShown >= 0.999f)) {
+                            // (#2436, A13) The fallback, not the normal end: logged with what was still building, counted, and a
+                            // perf/soak scenario fails on it. (Water's Fluid ready condition joins `built` above when it lands.)
+                            static long loadTimeouts = 0;
+                            float preload = 1.0f;
+                            const bool preloadPending = SpawnPreloadPending(&preload);
+                            const std::string why = TextFormat("%s; world idle %d, spawn preload %s (%.0f%%)", preparing ? "preparing the spawn" : "building the world",
+                                                               WorldIdle() ? 1 : 0, preloadPending ? "pending" : "done", preload * 100.0f);
+                            TraceLog(LOG_WARNING, "loading: the loading screen ended on its %.1f s timeout, not on readiness (%ld so far): %s",
+                                     loadTimeoutS, ++loadTimeouts, why.c_str());
+                            Scenario_LoadTimedOut(GetTime() - loadStart, why);
+                        }
                         if (bench) printf("bench: loading screen after a spawn: %d frames, %.2f s; the bar never went back: %s (worst step %.4f), biggest one-frame step %.3f\n",
                                           loadFrames, GetTime() - loadStart, barLowest >= 0.0f ? "yes" : "NO", barLowest, barJump);
                         Slideshow_Unload(); // (#1603) its textures (4 MB each) until the next menu or loading screen loads one again

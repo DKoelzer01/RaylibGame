@@ -6,11 +6,12 @@
 #   reason. A message with no announcement may end; one that does is refused unless it says the queue is finished ("every item done or blocked", "queue empty").
 # - Loop guard: at most 3 refusals in a row per session (the count resets when a stop is allowed or after 30 minutes);
 #   every refusal and cap release is logged to $env:TEMP/stop-guard.log.
-# TODO (#2466 item 1): also refuse when the board lookup returns a Ready issue for the session's area (no lookup yet).
+# (#2560) Queue check: stop-guard-queue.ps1. At every Stop the session's docs/queues/<area>.txt (area from build/session-area.txt or docs/queues/areas.txt; read from origin/staging) is looked at: an open item not marked (blocked and not in build/session-blocked.txt refuses the stop, whatever the message says.
 # Fails open: any error lets the stop through.
 $ErrorActionPreference = 'Stop'
 try {
     . (Join-Path $PSScriptRoot 'stop-guard-classify.ps1')
+    . (Join-Path $PSScriptRoot 'stop-guard-queue.ps1')
     $raw = [Console]::In.ReadToEnd()
     if (-not $raw) { exit 0 }
     $in = $raw | ConvertFrom-Json
@@ -39,21 +40,62 @@ try {
     $state = Join-Path $env:TEMP "stop-guard-$sid.count"
     $log = Join-Path $env:TEMP 'stop-guard.log'
     $hit = Test-StopAnnounce $text
-    if (-not $hit) { Remove-Item $state -ErrorAction SilentlyContinue; exit 0 }
+    # (#2560) The queue decides first: an open, unblocked item in the session's queue file refuses the stop whatever the
+    # message says ("Queue empty." included). Unknown area, no gh or a slow lookup (budget 6 s of the hook's 10): no queue check.
+    $qitem = ''
+    try {
+        $area = Get-SessionArea $cwd
+        if ($area) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $skipFile = Join-Path $cwd 'build/session-blocked.txt'
+            $skip = @(); if (Test-Path $skipFile) { $skip = @(Get-Content $skipFile | ForEach-Object { if ($_ -match '#?(\d+)') { $Matches[1] } }) }
+            $isOpen = {
+                param($n)
+                if ($env:RAYLIBGAME_STOP_GUARD_OPEN) { return (@($env:RAYLIBGAME_STOP_GUARD_OPEN -split ',') -contains $n) } # tests: these issues are open
+                if ($sw.Elapsed.TotalSeconds -gt 6) { return $false }
+                $j = & gh issue view $n --repo DKoelzer01/RaylibGame --json state,labels 2>$null | ConvertFrom-Json
+                if (-not $j) { return $false }
+                return ($j.state -eq 'OPEN' -and -not ($j.labels | Where-Object { $_.name -eq 'fixed in open PR' }))
+            }
+            $qitem = Select-OpenQueueItem (Get-QueueText $cwd $area) $skip $isOpen
+        }
+    } catch { $qitem = ''; Add-Content (Join-Path $env:TEMP "stop-guard.log") "$(Get-Date -Format s) queue check failed: $($_.Exception.Message)" }
+    if (-not $hit -and -not $qitem) { Remove-Item $state -ErrorAction SilentlyContinue; exit 0 }
+    if (-not $hit) { $hit = "queue: $qitem" }
 
-    $n = 0
+    # (#2560, user 2026-11-30) The refusal count resets only when the transcript shows a tool call since the last refusal: a session
+    # that answers with text only ("still waiting") keeps counting toward the cap, one that works is not capped. Cap: 5.
+    # State file: "<refusals> <transcript bytes at the last refusal>".
+    $cap = 5
+    $n = 0; $off = 0
     if (Test-Path $state) {
         $age = (Get-Date) - (Get-Item $state).LastWriteTime
-        if ($age.TotalMinutes -lt 30) { $n = [int](Get-Content $state -ErrorAction SilentlyContinue) }
+        if ($age.TotalMinutes -lt 30) {
+            $parts = @((Get-Content $state -ErrorAction SilentlyContinue) -split '\s+')
+            $n = [int]$parts[0]; if ($parts.Count -gt 1) { $off = [int64]$parts[1] }
+        }
     }
-    if ($n -ge 3) {
-        Add-Content $log "$(Get-Date -Format s) $sid cap reached after $n refusals; stop allowed ('$hit')"
+    $size = 0
+    if ($in.transcript_path -and (Test-Path $in.transcript_path)) {
+        $size = (Get-Item $in.transcript_path).Length
+        if ($n -gt 0 -and $size -gt $off) {
+            $fs = [IO.File]::Open($in.transcript_path, 'Open', 'Read', 'ReadWrite')
+            try { [void]$fs.Seek($off, 'Begin'); $buf = New-Object byte[] ($size - $off); [void]$fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+            if ([Text.Encoding]::UTF8.GetString($buf) -match '"type"\s*:\s*"tool_use"') { $n = 0 }
+        }
+    }
+    if ($n -ge $cap) {
+        Add-Content $log "$(Get-Date -Format s) $sid cap reached after $n refusals with no tool call; stop allowed ('$hit')"
         Remove-Item $state -ErrorAction SilentlyContinue
         exit 0
     }
-    Set-Content $state ($n + 1)
-    Add-Content $log "$(Get-Date -Format s) $sid refused ($($n + 1)/3): '$hit'"
-    $reason = "Your last message names work you have not done ('$hit'). Do it now, or take the next Ready issue of your area (CLAUDE.md, Don't wait). To stop, say which queue items are done or blocked, and on what."
+    Set-Content $state "$($n + 1) $size"
+    Add-Content $log "$(Get-Date -Format s) $sid refused ($($n + 1)/$cap): '$hit'"
+    if ($qitem) {
+        $reason = "Your queue ($area) has an open item: $qitem. Take it now (CLAUDE.md, Don't wait). If it is blocked, add its number and the reason to build/session-blocked.txt and comment on the issue; then you may stop."
+    } else {
+        $reason = "Your last message names work you have not done ('$hit'). Do it now, or take the next Ready issue of your area (CLAUDE.md, Don't wait). To stop, say which queue items are done or blocked, and on what."
+    }
     @{ decision = 'block'; reason = $reason } | ConvertTo-Json -Compress
     exit 0
 } catch { exit 0 }

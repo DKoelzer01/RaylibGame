@@ -1423,45 +1423,44 @@ float PlanetErosion::heightAt(Vector3 dv, float footprint) const {
     return fineAt(dv);
 }
 
-namespace {
-    // #1989: bytes deflated as kPieces pieces on threads (#362's pattern): per piece its raw and deflated length, then the bytes.
-    void WritePieces(FILE* f, const std::vector<unsigned char>& raw) {
-        std::vector<unsigned char*> c(kPieces, nullptr);
-        std::vector<int> cs(kPieces, 0), len(kPieces, 0);
-        const size_t per = (raw.size() + kPieces - 1) / kPieces;
-        std::vector<std::thread> pool;
-        for (int k = 0; k < kPieces; ++k) {
-            const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
-            len[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressData(raw.data() + a, len[k], &cs[k]); });
-        }
-        for (auto& t : pool) t.join();
-        for (int k = 0; k < kPieces; ++k) {
-            const int z = c[k] ? cs[k] : 0, rl = c[k] ? len[k] : 0;
-            fwrite(&rl, sizeof(int), 1, f); fwrite(&z, sizeof(int), 1, f);
-            if (z > 0) fwrite(c[k], 1, z, f);
-            if (c[k]) MemFree(c[k]);
-        }
+// #1989: bytes deflated as kPieces pieces on threads (#362's pattern): per piece its raw and deflated length, then the bytes.
+// Also the stored river network's body (#2523).
+void WritePieces(FILE* f, const std::vector<unsigned char>& raw) {
+    std::vector<unsigned char*> c(kPieces, nullptr);
+    std::vector<int> cs(kPieces, 0), len(kPieces, 0);
+    const size_t per = (raw.size() + kPieces - 1) / kPieces;
+    std::vector<std::thread> pool;
+    for (int k = 0; k < kPieces; ++k) {
+        const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
+        len[k] = (int)(b - a);
+        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressData(raw.data() + a, len[k], &cs[k]); });
     }
-    bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total) {
-        out.assign(total, 0);
-        size_t at = 0;
-        for (int k = 0; k < kPieces; ++k) {
-            int rl = 0, cs = 0;
-            if (fread(&rl, sizeof(int), 1, f) != 1 || fread(&cs, sizeof(int), 1, f) != 1 || rl < 0 || cs < 0 || at + (size_t)rl > total) return false;
-            if (cs == 0) { if (rl != 0) return false; continue; }
-            std::vector<unsigned char> buf(cs);
-            if (fread(buf.data(), 1, cs, f) != (size_t)cs) return false;
-            int got = 0;
-            unsigned char* d = DecompressData(buf.data(), cs, &got);
-            const bool good = d && got == rl;
-            if (good) memcpy(out.data() + at, d, (size_t)rl);
-            if (d) MemFree(d);
-            if (!good) return false;
-            at += (size_t)rl;
-        }
-        return at == total;
+    for (auto& t : pool) t.join();
+    for (int k = 0; k < kPieces; ++k) {
+        const int z = c[k] ? cs[k] : 0, rl = c[k] ? len[k] : 0;
+        fwrite(&rl, sizeof(int), 1, f); fwrite(&z, sizeof(int), 1, f);
+        if (z > 0) fwrite(c[k], 1, z, f);
+        if (c[k]) MemFree(c[k]);
     }
+}
+bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total) {
+    out.assign(total, 0);
+    size_t at = 0;
+    for (int k = 0; k < kPieces; ++k) {
+        int rl = 0, cs = 0;
+        if (fread(&rl, sizeof(int), 1, f) != 1 || fread(&cs, sizeof(int), 1, f) != 1 || rl < 0 || cs < 0 || at + (size_t)rl > total) return false;
+        if (cs == 0) { if (rl != 0) return false; continue; }
+        std::vector<unsigned char> buf(cs);
+        if (fread(buf.data(), 1, cs, f) != (size_t)cs) return false;
+        int got = 0;
+        unsigned char* d = DecompressData(buf.data(), cs, &got);
+        const bool good = d && got == rl;
+        if (good) memcpy(out.data() + at, d, (size_t)rl);
+        if (d) MemFree(d);
+        if (!good) return false;
+        at += (size_t)rl;
+    }
+    return at == total;
 }
 
 void PlanetErosion::computeHash() {

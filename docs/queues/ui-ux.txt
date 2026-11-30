@@ -1,7 +1,9 @@
 # UI/UX and Adventure queue (#2466): first is next
-#2240 shader compile progress bar: recheck with a cleared shader cache, with a capture
-#2405 Magic U7: tome pages in ruin caches, creature essence drops
-#2403 Magic U5: burden symptoms, the visible half (after U1 #2400, merged in #2446)
-#2402 Magic U4: shrine part and the night cure
-#1253 Magic 6: spell grammar v1
-#2063 scanner density mode: ore family odds per area
+#2578 spell grammar phase 1: PR C #2616 and PR T #2612 open (mark ready when green), then D #2594, E #2595, F1 #2596, F2 #2597, G #2598, spikes #2589
+#2507 shrine part and the night cure (#2402): runner evidence
+#2240 shader compile progress bar: recheck with a cleared cache, with a capture
+#2423 ui/map-live fails since the #2103 sync
+#2279 cancel a new world's first erosion bake
+#1733 catalog doesn't scroll with the mouse wheel
+#1729 frame cap applies only after leaving the settings menu
+#1626 recording indicator keeps flashing after stopping a GIF

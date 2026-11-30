@@ -1213,6 +1213,20 @@ namespace {
         };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
+    // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
+    // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
+    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops) {
+        TeamEvent(session, "count", "slain");
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return;
+        Remote& rm = rit->second;
+        std::map<std::string, double> before;
+        for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
+        std::string got;
+        for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
+        for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
+        printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
+    }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
         uint64_t body = 0; Vector3 at{}; double scale = 1.0;
@@ -1247,17 +1261,7 @@ namespace {
         const DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0); // (#1509) heavy, from behind (the client's word: its own swing and aim)
         std::vector<std::pair<std::string, int>> drops;
         ++animalHits;
-        if (Animals_HitNetEvent(netId, ev, drops)) {
-            TeamEvent(session, "count", "slain"); // (#338) a kill counts for the hunter's team
-            // The drops into the hunter's inventory as the server keeps it, and the change to its client in one go (UI/UX's pattern).
-            Remote& rm = rit->second;
-            std::map<std::string, double> before;
-            for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
-            std::string got;
-            for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
-            for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
-            printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
-        }
+        if (Animals_HitNetEvent(netId, ev, drops)) CreditKill(session, netId, drops);
         (void)world;
     }
 
@@ -2864,6 +2868,12 @@ int Host_CreativeGives() { return creativeGives; }
 int Host_CreativeRefused() { return creativeRefused; }
 int Host_LoadoutsRefused() { return loadoutsRefused; }
 std::string Host_HeldItem(uint32_t session) { return HeldItem(session); }
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut) {
+    std::vector<std::pair<std::string, int>> drops;
+    if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut)) return false;
+    CreditKill(session, netId, drops);
+    return true;
+}
 int Host_ConnectionsRefused() { return pendingRefused; }
 int Host_SilentDropped() { return silentDropped; }
 

@@ -41,7 +41,7 @@ namespace {
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
     // A fall's frame (body-local): up at the lip, downstream along the ground, across the river.
-    struct Frame { DVec3 lip; Vector3 up, down, across; float width, drop; };
+    struct Frame { DVec3 lip; Vector3 up, down, across; float width, drop, pool; }; // pool: the plunge pool's radius (m; 0 none)
     Frame FrameOf(const PlanetField& pf, const RiverNetwork::Fall& f) {
         Frame fr;
         fr.up = f.lip;
@@ -50,6 +50,7 @@ namespace {
         fr.across = Vector3Normalize(Vector3CrossProduct(fr.up, fr.down));
         fr.width = std::max(1.2f, 1.8f * f.halfWidth);
         fr.drop = f.drop;
+        fr.pool = f.poolRadius;
         return fr;
     }
     // How big the fall's effects are (#614: a small fall made mist and foam as big as a large one): the water's power, by
@@ -228,7 +229,8 @@ void Waterfalls_Draw3D(Scene& world) {
         if (!full) continue;
         // White water where the sheet meets the pool: a foam disc on the lower water, sized by the fall's power (#614).
         const DVec3 foot = SheetPoint(fr, 1.0f, 0.0f) + DVec3(Vector3Scale(fr.up, 0.06f));
-        const float rad = std::min(fr.width * 0.85f, 0.5f * fr.width + 0.3f * fr.drop) * (0.45f + 0.55f * PowerOf(fr));
+        // (#641) Where the fall has a plunge pool, the foam covers the bowl's middle (0.7 x its radius) instead.
+        const float rad = (fr.pool > 0.0f ? 0.7f * fr.pool : std::min(fr.width * 0.85f, 0.5f * fr.width + 0.3f * fr.drop)) * (0.45f + 0.55f * PowerOf(fr));
         const Vector3 ctr = toRender(foot), upW = p->dirToWorld(fr.up);
         constexpr int kSeg = 16;
         for (int k = 0; k < kSeg; ++k) {

@@ -15,6 +15,8 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <cstdint>
 #include <raylib.h>
 
 class PlanetErosion;
@@ -48,11 +50,22 @@ public:
     // it never rises downstream and meets the river it joins at that river's level. No stepped levels, no valley carve.
     RiverNetwork(const PlanetErosion& bake, float radius, const Params& params);
     bool bakeNative() const { return bake != nullptr; }
+    // (#2523, surface model step 1) A bake-native network stored beside its bake: save() writes everything the queries read,
+    // Load() gives it back for the same key, or null (no file, another key or code build, a damaged file). The caller's key
+    // holds the inputs the build sampled (the bake's hash, a fingerprint of the ground); the file also carries rivers.cpp's
+    // build stamp, so a rebuilt rivers.cpp builds the network again once instead of loading an old one.
+    bool save(const std::string& path, uint64_t key) const;
+    static std::unique_ptr<RiverNetwork> Load(const std::string& path, uint64_t key, const PlanetErosion& bake);
+    uint64_t contentHash() const; // FNV-1a over what save() writes (a loaded network equals the one built)
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
     float carve(Vector3 dir, float h) const;
     // #1988: fn(dist m, water level m, half width m) for each river piece indexed near dir within reach m (lake pieces skipped).
-    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const;
+    // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
+    // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.
+    // It also reports span: how many metres up from h the same rock goes on (the walls climb a bed per step, not a metre).
+    using RockSlope = std::function<float(float h, float& span)>;
+    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
     // Bake-native: the river head (a source) nearest to dir with water over minLevel, and its downstream direction (#625 looks).
     bool nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const;
 
@@ -100,7 +113,9 @@ public:
     struct Link { Vector3 a, b; float la, lb, wa, wb, da, db; bool inLake; };
     void forEachLink(const std::function<void(const Link&)>& fn) const;
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
-    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f; }; // t: the lip's fraction along its link of linkLen m
+    // poolRadius/poolDepth (#641): the plunge pool at the fall's foot (m; 0: none), a bowl centred 0.6 x poolRadius past the
+    // lip; the river's water reaches its edge.
+    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f, poolRadius = 0.0f, poolDepth = 0.0f; }; // t: the lip's fraction along its link of linkLen m
     std::vector<Fall> waterfalls() const;
     static constexpr float kMaxReach = 300.0f; // valley carving reaches at most this far from a centreline
     float reach() const { return reachM; }    // this network's reach (Params::maxReach)
@@ -128,6 +143,10 @@ public:
     void setFlowState(const std::vector<std::pair<int, float>>& cur, const std::vector<std::pair<int, float>>& set) const;
 
 private:
+    RiverNetwork() = default; // Load()
+    void serialise(std::vector<unsigned char>& out) const;
+    bool deserialise(const unsigned char* p, size_t size);
+    void initFlow(); // every piece at its natural flow (#656)
     float R = 1.0f, cell = 420.0f, reachM = kMaxReach;
     int n = 1; // cells per face edge
     std::vector<float> h, F, L, hw, dep;
@@ -139,7 +158,17 @@ private:
     std::vector<int> lakeIdOf;             // per cell: its lake's id, or -1
     std::vector<LakeInfo> lakes;
     static constexpr int kBackFalls = 3; // falls up its main stream a link's valley keeps a gorge head under (#631)
-    struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f; bool inLake = false; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
+    // #641: a fall's site, made with the network (bake-native): the floor beside the river below the lip on each bank (0: right
+    // of the flow, 1: left), every kSiteStep m from the lip; past the last knot the last value holds.
+    static constexpr int kSiteKnots = 24;
+    static constexpr float kSiteStep = 5.0f; // m
+    // The plunge pool: centre (body-local m, on the lower water), radius and depth under the water (m); radius 0: none.
+    struct FallSite { float floorW[2][kSiteKnots]; Vector3 poolC{}; float poolR = 0.0f, poolD = 0.0f; };
+    // The pool of piece i holding p (body-local m) past its lip: its site, else nullptr; dc = the distance from its centre.
+    const FallSite* poolAt(int i, Vector3 p, float& dc) const;
+    std::vector<FallSite> sites;
+    void buildSites();
+    struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f; bool inLake = false; int site = -1; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
     std::vector<Piece> pieces;
     std::vector<std::vector<int>> index; // cell -> pieces within reach
     Stats st;
@@ -163,7 +192,7 @@ private:
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
     // The water level a piece's valley floors at for a point p (body-local m), with its distance and segment parameter (#631).
     // valley: for the valley cut (a gorge head behind a lip upstream), not the channel.
-    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley = false) const;
+    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley = false, const RockSlope* rockSlope = nullptr) const;
 };
 
 #endif

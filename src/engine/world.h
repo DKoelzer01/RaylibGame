@@ -59,6 +59,9 @@ struct LodSettings {
     // (per body) or more than cacheNodes nodes; then the least recently wanted go first.
     int cacheVertices = 8 << 20;   // ~580 MB of GPU memory (72 bytes a vertex with its indices)
     int cacheNodes = 40000;
+    // (#1924) The cheap far-terrain shading (#1610 item 4: one texture fetch per material, no blend noise) from this
+    // distance (m); 0: off. Set by the terrain detail preset; RAYLIBGAME_FAR_CHEAP overrides it (benches: default off).
+    float farCheapFrom = 0.0f;
 };
 extern LodSettings lodSettings;
 // #134 experiment: chunks the main pass leaves out (RAYLIBGAME_OCC_SKIP in benches; empty otherwise).

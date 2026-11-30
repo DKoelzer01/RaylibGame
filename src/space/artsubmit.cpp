@@ -20,15 +20,27 @@ bool PartHasArt(PartType t) {
     if (t >= PartType::Count) return false;
     signed char& v = gPartArt[(size_t)t];
     if (v < 0) {
-        const char* item = PartCostItem(t);
-        v = item && *item && art::ArtModelFor(std::string("part:") + item) ? 1 : 0;
+        const std::string id = Machines_PartArtId(t);
+        v = !id.empty() && art::ArtModelFor(id) ? 1 : 0;
     }
+    return v == 1;
+}
+
+// (#2465) Per part type and material (a part's item is a function of the two): the same cache for the per-part hook.
+std::array<std::array<signed char, 256>, (size_t)PartType::Count> gPartItemArt;
+
+bool PartHasArtOf(const Part& p) {
+    if (p.type >= PartType::Count) return false;
+    signed char& v = gPartItemArt[(size_t)p.type][p.material];
+    if (v < 0) v = Machines_PartHasArt(p) ? 1 : 0;
     return v == 1;
 }
 
 void Submit(Scene& world, const std::vector<AvatarState>* players) {
     if (art::ArtModels_Poll(GetTime()) > 0) { // a model loaded or reloaded: plots re-mesh without (or with) its cells
         gPartArt.fill(-1);
+        for (auto& row : gPartItemArt) row.fill(-1);
+        Machines_ArtChanged();
         for (const auto& obj : world.objects)
             if (Planetoid* b = dynamic_cast<Planetoid*>(obj.get()); b && b->plots)
                 for (auto& p : b->plots->plots) p->remeshAll();
@@ -42,5 +54,7 @@ void Submit(Scene& world, const std::vector<AvatarState>* players) {
 void ArtGame_Install(Scene& world, const std::vector<AvatarState>* players) {
     gPartArt.fill(-1);
     gPartArtModel = PartHasArt;
+    for (auto& row : gPartItemArt) row.fill(-1);
+    gPartArtModelOf = PartHasArtOf;
     world.onSubmitModels = [&world, players] { Submit(world, players); };
 }

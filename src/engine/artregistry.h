@@ -29,9 +29,21 @@ struct ModelEntry {
     Matrix placement() const;
 };
 
+// One models.txt attach line (#2558): an adapter drawn where an attached part touches a host, instead of a stub baked
+// into the host's model (the tuyere where a bellows meets a furnace):
+//   attach <attached id> <host id> <adapter id> <x> <y> <z>
+// x y z: the joint (the bellows' nozzle tip) in the attached part's frame: metres from its footprint's floor centre,
+// y up, z toward its front, x along its own +x. The adapter's origin goes on the shared face in line with that point;
+// its +z points out of the host toward the attached part.
+struct AttachRule {
+    std::string attached, host, adapter;
+    Vector3 anchor{0, 0, 0};
+};
+
 // Parses models.txt text into out (replacing it). False and *err (with the line number) on the first bad line; the
-// entries before it are kept. A repeated id: the later line wins.
-bool ParseModelTable(const std::string& text, std::vector<ModelEntry>& out, std::string* err);
+// entries before it are kept. A repeated id: the later line wins. attach (optional) gets the attach lines.
+bool ParseModelTable(const std::string& text, std::vector<ModelEntry>& out, std::string* err,
+                     std::vector<AttachRule>* attach = nullptr);
 
 // Points the registry at a table and a models root, forgetting every loaded model. jobs = null loads inline (tests);
 // results still appear at the next ArtModels_Poll. Without a call, the first use takes the defaults with WorldJobs().
@@ -43,6 +55,8 @@ void ArtModels_Shutdown(); // forget everything (waits for nothing: a running lo
 // for an id with an entry starts its load. entry (optional) gets the table entry, or null; it stays valid until the
 // next ArtModels_Poll (a table reload replaces the entries).
 std::shared_ptr<const ArtModel> ArtModelFor(const std::string& id, const ModelEntry** entry = nullptr);
+// Main thread. The table's attach lines (#2558); valid until the next ArtModels_Poll.
+const std::vector<AttachRule>& ArtAttachRules();
 // The clip for a game state: the entry's clip line, else a clip named like the state; -1 if neither exists.
 int ClipFor(const ArtModel& model, const ModelEntry* entry, const std::string& state);
 // Main thread, once a frame: swaps in finished loads, and every 0.5 s (nowSeconds, any monotonic clock) re-reads
