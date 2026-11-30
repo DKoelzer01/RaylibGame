@@ -2,7 +2,9 @@
 # A focus caps how complex a spell can be (parts = shape + effects + modifiers), how many effects it may carry, and how many
 # spells it holds (switch between them with the spell keys). Bigger foci wind up slower. Every number is a GUESS to tune.
 #   focus <id> | <name> | parts <max> | effects <max> | slots <spells held> | windup <permille of the base wind-up>
+#         | nodes <graph nodes, the root not counted> | expanded <plan nodes a cast> | depth <trigger nesting>
+#         | delay <ms between casts> | recharge <ms after the last slot's cast>   (the grammar's caps, #2578; parts goes with v1)
 
-focus wand    | Wand    | parts 3 | effects 1 | slots 2 | windup 1000
-focus staff   | Staff   | parts 5 | effects 2 | slots 4 | windup 1150
-focus scepter | Scepter | parts 8 | effects 4 | slots 6 | windup 1300
+focus wand    | Wand    | parts 3 | effects 1 | slots 2 | windup 1000 | nodes 6  | expanded 4  | depth 1 | delay 250 | recharge 800
+focus staff   | Staff   | parts 5 | effects 2 | slots 4 | windup 1150 | nodes 10 | expanded 12 | depth 2 | delay 350 | recharge 1200
+focus scepter | Scepter | parts 8 | effects 4 | slots 6 | windup 1300 | nodes 16 | expanded 40 | depth 3 | delay 500 | recharge 1800
