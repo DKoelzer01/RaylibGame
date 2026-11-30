@@ -81,6 +81,7 @@
 #include "particles.h"
 #include "projectiles.h"
 #include "spellfx.h"
+#include "spellhost.h"
 #include "ambience.h"
 #include "lightlevel.h"
 #include "flares.h"
@@ -412,6 +413,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Events_Reset();
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
+        SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
         Ambience_Reset();
         Waterfalls_Reset();
         WaterCaves_Reset(); // (#1242)
@@ -11091,6 +11093,7 @@ int main(int argc, char** argv)
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }
+        if (Magic_Enabled() && gNetRole != NetRole::Client) SpellHost_Step(world, SimTick()); // (#2596) the cast host: decks, then the spells in flight (offline and host)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }

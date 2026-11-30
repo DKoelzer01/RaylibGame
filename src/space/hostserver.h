@@ -50,6 +50,33 @@ std::string Host_HeldItem(uint32_t session);          // (#1868) the item the se
 // inventory and to its client). True if it fell; dealtOut: the damage done.
 struct DamageEvent;
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+// (#2596) A joined player as the spell host needs it (spellworld.cpp). The pointers are into the server's copy of the player
+// and stay valid until the session list changes. held: Host_HeldItem; heldData: the record of the held copy when one copy of
+// that item in the inventory carries a record (an inscribed focus, a composed tool), else "". feet: body-local on `body`.
+struct MagicPlayerState;
+struct SurvivalState;
+class Inventory;
+class Player;
+struct HostSpellCaster {
+    MagicPlayerState* magic = nullptr;
+    SurvivalState* survival = nullptr;
+    Inventory* inventory = nullptr;
+    Player* player = nullptr;
+    int team = 0;
+    uint32_t conn = 0;
+    std::string held, heldData;
+    uint64_t body = 0;               // the NetId of the body it stands on (0: none)
+    Vector3 feet{};
+    double scale = 1.0;              // that body's scale
+    Vector3 forwardLocal{ 0, 0, 1 }; // its view direction, body-local (from its last input)
+};
+bool Host_SpellCaster(uint32_t session, HostSpellCaster& out);   // false: no such player
+// (#2596) May this session's spell touch that creature? The checks of a swing (OnAnimalHit) without its cooldown: the creature
+// exists, is on the player's body, came within reachM of `fromLocal` (body-local) in the last kHitRewind seconds (x the body's
+// scale), and no claim blocks it. atLocal: the creature's place now.
+bool Host_SpellTouch(uint32_t session, uint64_t netId, Vector3 fromLocal, float reachM, Vector3& atLocal);
+// (#2596, spec 6.3) Does a remote holding these action bits block? The Secondary bit, unless the held item is a focus (it casts).
+bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem);
 int Host_FiresMade();                                 // (#1222 tests) joined players' throws and shots made
 int Host_FiresRefused();                              // (#1222 tests) and refused (reach, cooldown, stamina, no weapon or ammo)
 std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason
