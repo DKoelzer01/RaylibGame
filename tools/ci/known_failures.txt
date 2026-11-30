@@ -11,6 +11,9 @@
 join: creature \(                      | #1421 | [UI/UX, until 2026-12-05] clients spend the join sync while the creature lives (fix in review)
 test_join: the creature bit nobody     | #1421 | [UI/UX, until 2026-12-05] the host's own count of the creature's bites: the clients are still in the join sync when it fell (run 46247343754: bites on players 0)
 bench: join \([a-z]+, session          | #1421 | [UI/UX, until 2026-12-05] each session's verdict includes the creature check above
+bench: join: could not join            | #2720 | [Tools, until 2026-12-07] the host stalls 15 s in its handshake step on a loaded runner (load1 17-49 on 12 CPUs); the clients give up
+test_join: bake download \(#998\)       | #2720 | [Tools, until 2026-12-07] follows the failed join above: alice and bob never get the bake offer
+test_join: rejoin cache \(#2261\): carol 'no verdict' | #2720 | [Tools, until 2026-12-07] carol's join ran out of time on the same loaded runner
 join: team \(                          | #1421 | [UI/UX, until 2026-12-05] the creature killed a player, who respawned far from the other (the fix keeps them alive)
 parity fluid/                          | #968  | [Water, until never] CPU vs GPU fluid paths part by a unit (diagnostic, informational)
 bench: half:                           | #968  | [Water, until never] the exact-halfway rounding check (diagnostic)
