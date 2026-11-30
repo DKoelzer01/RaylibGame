@@ -496,6 +496,20 @@ double Profiler_CommitMB() {
 #endif
     return 0.0;
 }
+double Profiler_RssMB() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) return pmc.WorkingSetSize / 1048576.0;
+#elif defined(__linux__)
+    if (FILE* f = fopen("/proc/self/status", "r")) {
+        char line[256]; double kb = 0.0;
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "VmRSS: %lf kB", &kb) == 1) break;
+        fclose(f);
+        return kb / 1024.0;
+    }
+#endif
+    return 0.0;
+}
 double Profiler_VramUsedMB() {
     if (!glad_glGetIntegerv) return 0.0;
     int total = 0, avail = 0;
