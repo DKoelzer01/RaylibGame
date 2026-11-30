@@ -60,6 +60,7 @@ struct Registry {
     double nextCheck = 0;
     std::vector<Slot> slots;
     std::unordered_map<std::string, size_t> byId;
+    std::vector<AttachRule> attach; // (#2558) the table's attach lines
 };
 
 Registry& R() {
@@ -89,7 +90,8 @@ void LoadTable(Registry& r) {
     r.tableTime = ModTime(r.tablePath);
     std::string text, err;
     std::vector<ModelEntry> entries;
-    if (r.tableTime && ReadText(r.tablePath, text) && !ParseModelTable(text, entries, &err))
+    r.attach.clear();
+    if (r.tableTime && ReadText(r.tablePath, text) && !ParseModelTable(text, entries, &err, &r.attach))
         LOG_WARN("art", "%s: %s (the entries before it are used)", r.tablePath.c_str(), err.c_str());
     std::vector<Slot> slots;
     std::unordered_map<std::string, size_t> byId;
@@ -126,8 +128,9 @@ Matrix ModelEntry::placement() const {
                           MatrixTranslate(offset.x, offset.y, offset.z));
 }
 
-bool ParseModelTable(const std::string& text, std::vector<ModelEntry>& out, std::string* err) {
+bool ParseModelTable(const std::string& text, std::vector<ModelEntry>& out, std::string* err, std::vector<AttachRule>* attach) {
     out.clear();
+    if (attach) attach->clear();
     std::unordered_map<std::string, size_t> seen;
     std::istringstream in(text);
     std::string line;
@@ -163,6 +166,11 @@ bool ParseModelTable(const std::string& text, std::vector<ModelEntry>& out, std:
             if (out.empty()) return bad("clip before any model line");
             if (!(w >> state >> clip)) return bad("clip needs <game state> <clip name>");
             out.back().clips.emplace_back(state, clip);
+        } else if (word == "attach") {
+            AttachRule a;
+            if (!(w >> a.attached >> a.host >> a.adapter >> a.anchor.x >> a.anchor.y >> a.anchor.z))
+                return bad("attach needs <attached id> <host id> <adapter id> <x> <y> <z>");
+            if (attach) attach->push_back(std::move(a));
         } else {
             return bad("unknown line '" + word + "'");
         }
@@ -197,6 +205,8 @@ std::shared_ptr<const ArtModel> ArtModelFor(const std::string& id, const ModelEn
     }
     return s.live;
 }
+
+const std::vector<AttachRule>& ArtAttachRules() { return Ready().attach; }
 
 int ClipFor(const ArtModel& model, const ModelEntry* entry, const std::string& state) {
     if (entry)
@@ -305,6 +315,26 @@ TEST(ArtRegistry, ParsesTable) {
     EXPECT_FALSE(art::ParseModelTable("model creature:a a.glb\nmodel creature:b b.glb tint 3\n", e, &err));
     EXPECT_NE(err.find("line 2"), std::string::npos);
     EXPECT_EQ(e.size(), 1u); // the entries before the bad line stay
+}
+
+// (#2558) attach lines: an adapter drawn where an attached part touches its host.
+TEST(ArtRegistry, ParsesAttachLines) {
+    std::vector<art::ModelEntry> e;
+    std::vector<art::AttachRule> a;
+    std::string err;
+    const char* text = "model part:bellows machines/bellows.glb\n"
+                       "attach part:bellows part:bloomery port:tuyere 0 0.19 0.25  # the nozzle tip\n";
+    ASSERT_TRUE(art::ParseModelTable(text, e, &err, &a)) << err;
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].attached, "part:bellows");
+    EXPECT_EQ(a[0].host, "part:bloomery");
+    EXPECT_EQ(a[0].adapter, "port:tuyere");
+    EXPECT_FLOAT_EQ(a[0].anchor.y, 0.19f);
+    EXPECT_FLOAT_EQ(a[0].anchor.z, 0.25f);
+    ASSERT_TRUE(art::ParseModelTable(text, e, &err)) << err; // without an attach list the lines are skipped
+    EXPECT_EQ(e.size(), 1u);
+    EXPECT_FALSE(art::ParseModelTable("attach part:bellows part:bloomery port:tuyere 0 0.19\n", e, &err, &a));
+    EXPECT_NE(err.find("attach needs"), std::string::npos);
 }
 
 TEST(ArtRegistry, FallbackLoadAndHotReload) {

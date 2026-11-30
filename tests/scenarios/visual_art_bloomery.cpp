@@ -7,6 +7,7 @@
 #include "artdraw.h"
 #include "artregistry.h"
 #include "buildtool.h"
+#include "machinemodels.h"
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
@@ -39,12 +40,20 @@ SCENARIO("visual/art-bloomery") {
         c.check("bellows placed", BuildTool_Place(*c.body, *plot, { PartType::Bellows, { -1, 0, 1 }, (uint8_t)RotateOrientation(0, 1), 0 }, false));
         const int at = plot->partAt({ -1, 0, 0 });
         c.check("the bellows fills the cell west of the bloomery", at >= 0 && plot->parts[at].type == PartType::Bellows);
+        // (#2558) a second bellows on another face and the other cell of it: south of cell {1,0,0}, its front (+z) at the
+        // furnace. Each gets a tuyere in line with its own nozzle, not at the 2x2 seam.
+        c.check("second bellows placed", BuildTool_Place(*c.body, *plot, { PartType::Bellows, { 1, 0, -1 }, 0, 0 }, false));
+        // A blast furnace north of it (cells z 3..4) with a bellows against its west side, as the first one.
+        c.check("blast furnace placed", BuildTool_Place(*c.body, *plot, { PartType::BlastFurnace, { 0, 0, 3 }, 0, 0 }, false));
+        c.check("third bellows placed", BuildTool_Place(*c.body, *plot, { PartType::Bellows, { -1, 0, 4 }, (uint8_t)RotateOrientation(0, 1), 0 }, false));
         c.camera(plot->toBody({ 0.3f, 1.5f, 2.9f }), plot->toBody({ 0.75f, 0.45f, 0.5f }), plot->up); // the front: the tap arch
         return true;
     });
     s.step("the models load and swap in", 20.0, [](ScenarioCtx& c) {
         c.waitingFor("part:bloomery and part:bellows loaded and drawn");
-        if (!art::ArtModelFor("part:bloomery") || !art::ArtModelFor("part:bellows") || ArtDraw_LastCount() < 2) {
+        if (!art::ArtModelFor("part:bloomery") || !art::ArtModelFor("part:bellows") || !art::ArtModelFor("port:tuyere") ||
+            !art::ArtModelFor("part:blast_furnace") ||
+            ArtDraw_LastCount() < 2) {
             trisBefore = std::max(trisBefore, plot->meshTriangles()); // still the boxes, before the swap's re-mesh
             return false;
         }
@@ -52,6 +61,7 @@ SCENARIO("visual/art-bloomery") {
         c.check("the plot mesh skips the bloomery", gPartArtModel && gPartArtModel(PartType::Bloomery));
         c.check("the plot mesh skips the bellows", gPartArtModel && gPartArtModel(PartType::Bellows));
         c.gt("art instances drawn", ArtDraw_LastCount(), 1.5);
+        c.eq("a tuyere drawn at each bellows (#2558)", Machines_AdaptersDrawn(), 3);
         c.metric("plot mesh triangles, boxes", trisBefore, "", false);
         c.metric("plot mesh triangles, models", plot->meshTriangles(), "", false);
         c.lt("the boxes left the plot mesh", plot->meshTriangles(), trisBefore);
@@ -68,6 +78,18 @@ SCENARIO("visual/art-bloomery") {
     s.step("the bellows from above", 5.0, [](ScenarioCtx& c) {
         if (c.t < 1.0) return false;
         c.shot("art_bloomery_bellows_top", 100.0);
+        c.camera(plot->toBody({ 2.2f, 1.1f, -1.6f }), plot->toBody({ 0.75f, 0.2f, 0.0f }), plot->up); // the south bellows
+        return true;
+    });
+    s.step("the second bellows", 5.0, [](ScenarioCtx& c) {
+        if (c.t < 1.0) return false;
+        c.shot("art_bloomery_bellows_south", 100.0);
+        c.camera(plot->toBody({ -2.0f, 2.2f, 5.6f }), plot->toBody({ 0.3f, 0.8f, 1.9f }), plot->up); // the blast furnace
+        return true;
+    });
+    s.step("the blast furnace", 5.0, [](ScenarioCtx& c) {
+        if (c.t < 1.0) return false;
+        c.shot("art_blast_furnace", 100.0);
         return true;
     });
 }
