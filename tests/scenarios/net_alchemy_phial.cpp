@@ -94,21 +94,35 @@ SCENARIO("net/alchemy-phial") {
         S.plotId = plot->id;
         S.tank = plot->partAt({ 0, 0, 0 });
         Factory::Sync(c.world);
-        Factory::WaitTicks(3);
+        S.sent = false;
+        S.t0 = 0.0; // (the next step's c.t starts at 0)
+        return true;
+    });
+    // On the runner the factory thread had not taken the new tank yet when the pour ran in the step above: wait for it.
+    s.step("the factory knows the tank: fire in it, phials in his hands", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        Factory::FluidMove fm;
-        fm.hasTo = true;
-        fm.to = TankKey(c);
-        fm.toWhich = 0;
-        fm.item = "essence_fire";
-        fm.count = 20;
-        fm.cap = 256;
-        c.eq("fire poured into the tank", Factory::MoveFluids({ fm })[0], 20);
+        c.waitingFor("the factory to know the tank");
+        const std::vector<Factory::FluidSlots> known = Factory::ReadFluids({ TankKey(c) });
+        if (known.empty() || !known[0].valid) return false;
+        static bool poured = false;
+        if (!poured) {
+            Factory::FluidMove fm;
+            fm.hasTo = true;
+            fm.to = TankKey(c);
+            fm.toWhich = 0;
+            fm.item = "essence_fire";
+            fm.count = 20;
+            fm.cap = 256;
+            if (Factory::MoveFluids({ fm })[0] != 20) return false; // (retried next frame)
+            poured = true;
+        }
+        c.waitingFor(TextFormat("tank fire %d", TankMeasures(c, "essence_fire")));
+        if (TankMeasures(c, "essence_fire") != 20) return false;
         c.eq("the tank holds 20 fire", TankMeasures(c, "essence_fire"), 20);
         c.check("bob is given 3 empty phials", Host_TestGive(S.bob.welcome.session, "phial", 3));
         S.sent = false;
-        S.t0 = 0.0; // (the next step's c.t starts at 0)
+        S.t0 = 0.0;
         return true;
     });
     s.step("the host fills his phials from the tank", 10.0, [](ScenarioCtx& c) {
@@ -121,7 +135,7 @@ SCENARIO("net/alchemy-phial") {
             S.t0 = c.t;
             return false;
         }
-        c.waitingFor(TextFormat("phial_fire %d", Have("phial")));
+        c.waitingFor(TextFormat("phial_fire %d (empty phials %d, tank fire %d)", Have("phial_fire"), Have("phial"), TankMeasures(c, "essence_fire")));
         if (Have("phial_fire") != 3) {
             if (c.t - S.t0 > 5.0) c.fail("bob's phials not filled 5 s after asking");
             return false;
