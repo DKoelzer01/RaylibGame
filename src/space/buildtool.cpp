@@ -1,7 +1,10 @@
 #include "profiler.h"
 #include "machinemodels.h"
+#include "machinetiers.h"
 #include "machineact.h"
 #include "buildtool.h"
+#include "belttool.h"
+#include "researchgate.h"
 #include "playerinput.h"
 #include "waterworks.h"
 #include "survival.h"
@@ -27,9 +30,52 @@
 #include "net.h"
 #include "hostserver.h" // (#1684) Host_BroadcastPartEdits
 #include "ruincache.h"  // (#2072)
+#include "teamstore.h"  // (#2072) a joined client's team: its alternate recipes
 #include "navigation.h" // (#2072) Nav_MinimapRect: the cache panel keeps clear of the minimap
 #include "combat.h"     // (#2072) Combat_Drop: a cache's overflow
 #include "playersession.h"
+#include "multiblock.h" // (#1429 PR 3)
+#include "composed.h"   // (#1613) the smith's hammer an anvil needs
+#include "forge.h"
+#include "toolwear.h"
+
+bool BuildTool_IsHammer(const std::string& held) { // (#1613) a smith's hammer, worn out or not (a worn one still strikes, to say so)
+    return held == "tool_hammer" || Composed_HammerTier(held, ToolWear_HeldData(held)) > 0;
+}
+
+AnvilRmb BuildTool_AnvilRmb(uint64_t body, uint32_t plot, int part, const std::string& held) {
+    if (!held.empty()) { // one of it on the anvil
+        if (!Factory::Accepts(PartType::Anvil, held)) return AnvilRmb::Refused;
+        if (!inventory.remove(held, 1)) return AnvilRmb::Nothing;
+        MachineAct_Insert(body, plot, part, held, 1);
+        return AnvilRmb::Put;
+    }
+    // Empty-handed: the finished piece if there is one, else the last piece put on (the machine screen's view of it).
+    const MachineView v = Factory::View(body, plot, part);
+    const bool done = std::any_of(v.outSlots.begin(), v.outSlots.end(), [](const auto& s) { return !s.first.empty(); });
+    int slot = -1;
+    for (int i = 0; i < (int)v.inSlots.size(); ++i) if (!v.inSlots[i].first.empty()) slot = i;
+    if (done) MachineAct_Extract(body, plot, part);
+    else if (slot >= 0) MachineAct_TakeSlot(body, plot, part, slot, 0);
+    else return AnvilRmb::Nothing;
+    return AnvilRmb::Took;
+}
+
+AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
+    // (#1613) A smith's hammer in hand of the job's metal tier or better; every strike on work wears it. Creative: free.
+    const MachineView v = Factory::View(body, plot, part);
+    std::string job = v.output.substr(0, v.output.find(' ')); // the recipe in progress, else the one picked, else its first input
+    if (job.empty()) job = v.pick;
+    if (job.empty()) for (const auto& s : v.inSlots) if (!s.first.empty()) { job = s.first; break; }
+    if (!terrainTool.creative && !job.empty()) {
+        const std::string& held = terrainTool.heldTool;
+        const AnvilStrike ok = Composed_AnvilStrike(held, ToolWear_HeldData(held), Forge_JobTier(job));
+        if (ok != AnvilStrike::Ok) return ok;
+        ToolWear_OnStroke(held, 1);
+    }
+    Factory::Strike(body, plot, part);
+    return AnvilStrike::Ok;
+}
 #include <ctime>
 
 #include "uipalette.h"
@@ -38,6 +84,8 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <set>
 
 // (buildTool: the local PlayerSession's, src/space/playersession.cpp, #313)
 
@@ -63,6 +111,7 @@ namespace {
 
 bool IsMachineItem(const std::string& id) {
     for (int t = 0; t < (int)PartType::Count; ++t) if (id == PartCostItem((PartType)t) && IsMachine((PartType)t)) return true;
+    { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) return true; } // (#1427 L7a) a tiered variant
     return false;
 }
 
@@ -92,6 +141,11 @@ void BuildTool_EndFoundationBatch(Planetoid& body) {
     static const bool async = !(getenv("RAYLIBGAME_BLUEPRINT_ASYNC") && getenv("RAYLIBGAME_BLUEPRINT_ASYNC")[0] == '0');
     if (async) for (const TerrainEdit& e : foundationBatch) foundationsPending.push_back({ body.id, e });
     else if (!foundationBatch.empty()) ApplyTerrainEdits(body, foundationBatch.data(), foundationBatch.size());
+    foundationBatch.clear();
+}
+void BuildTool_TakeFoundationBatch(std::vector<TerrainEdit>& out) {
+    foundationBatching = false;
+    out.insert(out.end(), foundationBatch.begin(), foundationBatch.end());
     foundationBatch.clear();
 }
 int BuildTool_PendingFoundations() { return (int)foundationsPending.size(); }
@@ -152,6 +206,157 @@ void BuildTool_LayFoundation(Planetoid& body, Plot& plot, const Part& part) {
 }
 
 BuildToolNetEdit gBuildToolNetEdit;
+std::function<void(Planetoid& body, Plot& plot, int partIndex)> gFormRequest;
+
+// (#1429 PR 3) "Large tank formed": the toast for a controller going formed or unformed. An unformed controller that was
+// broken itself says nothing (it is gone).
+static void ToastFormed(const Plot& plot, int partIndex, bool formed) {
+    if (partIndex < 0 || partIndex >= (int)plot.parts.size()) return;
+    const MbDef* d = Multiblock_DefForController(plot.parts[partIndex]);
+    if (!d) return;
+    GameUI_Toast(TextFormat("%s %s", d->name.c_str(), formed ? "formed" : "unformed"));
+}
+
+void BuildTool_NoteFormed(const Planetoid& body, const Plot& plot, int partIndex, bool formed) {
+    if (partIndex < 0 || partIndex >= (int)plot.parts.size() || player.nearest != &body) return;
+    const Int3 o = plot.parts[partIndex].origin;
+    const Vector3 at = plot.toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize });
+    if (Vector3Distance(at, body.toLocalD(player.position).toFloat()) > 48.0f) return; // a structure out of sight: no toast
+    ToastFormed(plot, partIndex, formed);
+}
+
+// After a part was placed or broken in this process's own world (solo, or a host's own player): the structures that no longer
+// validate unform; a host tells its clients (a joined client's server does this, in the order of its edits).
+static void RecheckLocal(Planetoid& body, Plot& plot) {
+    if (plot.formed.empty()) return;
+    for (int idx : Multiblock_Recheck(plot)) {
+        ToastFormed(plot, idx, false);
+        if (gNetRole == NetRole::Host) Host_BroadcastForm(body, plot, idx, false);
+    }
+}
+
+// The wrench on a controller, in this process's own world (solo, or a host's own player).
+static void FormLocally(Planetoid& body, Plot& plot, int partIndex) {
+    const MbResult r = Multiblock_CheckController(plot, partIndex);
+    if (!r.formed) { GameUI_Toast(TextFormat("Can't form: %s", r.problem.c_str())); Audio_Play(Sfx::Error, 0.5f); return; }
+    Multiblock_SetFormed(plot, partIndex, true);
+    ToastFormed(plot, partIndex, true);
+    Audio_Play(Sfx::Build, 0.5f, 1.2f);
+    if (gNetRole == NetRole::Host) Host_BroadcastForm(body, plot, partIndex, true);
+}
+
+// (#1429 PR 5) The structure ghost: each player's own view, no server state. A controller's ghost shows while a wrench is
+// held after aiming at it, or stays on after E on the controller (E again hides it). Kept by the controller's cell, so a
+// ghost survives the list of parts changing; one whose controller is gone is dropped.
+namespace {
+struct StructureGhost {
+    uint64_t body = 0; uint32_t plot = 0; Int3 cell{ 0, 0, 0 };
+    bool operator==(const StructureGhost& o) const { return body == o.body && plot == o.plot && cell == o.cell; }
+};
+std::vector<StructureGhost> ghostsOn;
+StructureGhost wrenchGhost;
+bool wrenchGhostOn = false;
+
+// The controller part at a ghost's cell, or -1 (with its plot and body).
+int GhostController(const StructureGhost& g, Planetoid*& body, Plot*& plot) {
+    body = Planetoid::find(g.body);
+    plot = body && body->plots ? body->plots->byId(g.plot) : nullptr;
+    if (!plot) return -1;
+    const int i = plot->partAt(g.cell);
+    return i >= 0 && plot->parts[i].type == PartType::MbController ? i : -1;
+}
+
+// Items that other items in `need` are made from (a hatch from a casing) go last, so "Craft missing" crafts the hatch from a
+// casing already carried before counting the casings still to make (GameUI_QueueToHold plans in order).
+std::vector<std::pair<std::string, int>> CraftOrder(const std::map<std::string, int>& need) {
+    const auto& recipes = itemDB.recipes();
+    std::set<std::string> ingredient;
+    for (const Recipe& r : recipes)
+        if (need.count(r.output)) for (const auto& in : r.inputs) if (need.count(in.first) && in.first != r.output) ingredient.insert(in.first);
+    std::vector<std::pair<std::string, int>> out;
+    for (int pass = 0; pass < 2; ++pass)
+        for (const auto& kv : need) if ((ingredient.count(kv.first) != 0) == (pass == 1)) out.push_back(kv);
+    return out;
+}
+
+void CraftMissing(const std::map<std::string, int>& need) {
+    if (need.empty()) { GameUI_Toast("Nothing missing: wrench + RMB on the controller forms it"); return; }
+    const int before = GameUI_CraftQueueLength();
+    const std::vector<std::string> failed = GameUI_QueueToHold(CraftOrder(need));
+    std::string names;
+    for (const std::string& id : failed) {
+        const ItemDef* d = itemDB.find(id);
+        names += (names.empty() ? "" : ", ") + (d ? d->name : id);
+    }
+    const bool queued = GameUI_CraftQueueLength() > before || failed.size() < need.size();
+    if (!failed.empty()) { GameUI_Toast(TextFormat("Can't craft %s: missing materials or recipe", names.c_str())); Audio_Play(Sfx::Error, 0.5f); }
+    else GameUI_Toast(queued ? "Crafting the missing parts" : "You carry every part: build them into the ghost");
+}
+
+// Each shown structure's cells still to build: a part's ghost where one is missing (the layer to build next brighter, the
+// rest faint, so a tall structure builds bottom-up without clutter), red with crosses where a part is wrong or in the way.
+void DrawStructureGhosts(Scene& world) {
+    std::vector<StructureGhost> shown = ghostsOn;
+    if (wrenchGhostOn && std::find(shown.begin(), shown.end(), wrenchGhost) == shown.end()) shown.push_back(wrenchGhost);
+    std::vector<std::vector<Vector3>> faces;
+    CellShapeFaces(CellShape{}, faces); // a full cube, in cell units
+    for (const StructureGhost& g : shown) {
+        Planetoid* body = nullptr; Plot* plot = nullptr;
+        const int ctl = GhostController(g, body, plot);
+        if (ctl < 0 || body != player.nearest) continue;
+        const MbDef* def = nullptr;
+        const MbResult r = Multiblock_CheckController(*plot, ctl, &def, true);
+        if (!def || (r.nextLayer < 0 && r.grow.empty())) continue; // every cell right, and no optional segment to add
+        const MbPlan plan = Multiblock_Plan(*def, Multiblock_All(), r);
+        rlDrawRenderBatchActive();
+        rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(plot->cellModel(*body, world.renderOrigin)));
+        rlDisableBackfaceCulling();
+        rlDisableDepthMask();
+        for (size_t i = 0; i < r.cells.size(); ++i) {
+            const MbCellResult& c = r.cells[i];
+            if (c.status == MbCell::Ok) continue;
+            const bool next = c.layer == r.nextLayer;
+            const bool bad = c.status != MbCell::Missing;
+            const ItemDef* item = plan.part[i].empty() ? nullptr : itemDB.find(plan.part[i]);
+            const Color tint = bad ? Ui().bad : item ? item->color : Ui().good;
+            const Color fill = Fade(tint, bad ? 0.30f : next ? 0.32f : 0.05f), edge = Fade(tint, bad || next ? 0.95f : 0.25f);
+            // Shrunk 4 cm each side when missing (it reads as "goes here"), grown 2 cm when wrong (it stands off the part there).
+            const float scale = bad ? 1.0f + 0.04f / kCellSize : 1.0f - 0.08f / kCellSize;
+            const Vector3 lo = { (float)c.world.x, (float)c.world.y, (float)c.world.z };
+            auto toPlot = [&](Vector3 v) {
+                const Vector3 s = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), scale), { 0.5f, 0.5f, 0.5f });
+                return Vector3Scale(Vector3Add(lo, s), kCellSize);
+            };
+            for (const auto& poly : faces) {
+                for (size_t k = 1; k + 1 < poly.size(); ++k) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[k]), toPlot(poly[k + 1]), fill);
+                for (size_t k = 0; k < poly.size(); ++k) DrawLine3D(toPlot(poly[k]), toPlot(poly[(k + 1) % poly.size()]), edge);
+                if (bad && poly.size() == 4) { DrawLine3D(toPlot(poly[0]), toPlot(poly[2]), edge); DrawLine3D(toPlot(poly[1]), toPlot(poly[3]), edge); } // (#1432) not by colour alone
+            }
+        }
+        // (#2224) The next optional segment, once every cell is right: edges only, faint, in the part's colour (a cell to clear
+        // or rebuild where the top is now reads the same: the whole outline is "the structure one repeat taller").
+        for (const MbCellResult& c : r.grow) {
+            const MbLegend* l = def->key(c.key);
+            if (!l || l->role == MbRole::Air) continue; // air to clear: the parts around it outline the shape
+            const ItemDef* item = (l->role == MbRole::Casing || l->role == MbRole::Part) ? itemDB.find(l->id) : nullptr;
+            const Color edge = Fade(item ? item->color : Ui().good, 0.35f);
+            const float scale = 1.0f - 0.16f / kCellSize; // 8 cm in each side: inside a part still standing there
+            const Vector3 lo = { (float)c.world.x, (float)c.world.y, (float)c.world.z };
+            auto toPlot = [&](Vector3 v) {
+                const Vector3 s = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), scale), { 0.5f, 0.5f, 0.5f });
+                return Vector3Scale(Vector3Add(lo, s), kCellSize);
+            };
+            for (const auto& poly : faces)
+                for (size_t k = 0; k < poly.size(); ++k) DrawLine3D(toPlot(poly[k]), toPlot(poly[(k + 1) % poly.size()]), edge);
+        }
+        rlDrawRenderBatchActive();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+        rlPopMatrix();
+    }
+}
+} // namespace
 
 bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part) {
     if (!plot.canPlace(part)) return false;
@@ -210,6 +415,14 @@ static int LocalTeam() {
     if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
     return team;
 }
+// (#2072) A machine type's alternate recipes that the local player's team has (a joined client: its team's, from the host).
+static std::vector<std::string> TeamAltsFor(PartType type) {
+    std::vector<std::string> out;
+    if (!IsMachine(type)) return out;
+    const int team = MachineAct_Remote() ? TeamStore_LocalTeam() : LocalTeam();
+    for (const std::string& id : Factory::AltsOf(type)) if (Caches_TeamHasAlt(team, id)) out.push_back(id);
+    return out;
+}
 static void RefreshLocalClaims() {
     if (gNetRole == NetRole::Client) return;
     static uint32_t seen = 0xFFFFFFFFu;
@@ -229,10 +442,20 @@ static void RefreshLocalClaims() {
     Claims_SetMirror(list);
 }
 
-bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& part, bool charge) {
+bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charge) {
+    // (#1427 L7a) a machine's material is its variant's step (0 for untiered ones: the shape material the build tool last held
+    // never rides along)
+    Part part = placed;
+    if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type));
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
     const PartType t = part.type;
+    if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), t)) { // (#1271 L6b: a player's placing; creative and scripted placements are free)
+        const ResearchNode* n = ResearchGate_NodeForPart(t);
+        GameUI_Toast(TextFormat("Research %s first (Research tab)", n ? n->name.c_str() : "it"));
+        Audio_Play(Sfx::Error, 0.5f);
+        return false;
+    }
     const char* item = PartItem(part);
     // (#900) A claim banner claims its ground for the placer's team here too, as a server does for a joined player (or it
     // is refused, nothing spent: over the budget, or over another team's claim).
@@ -252,11 +475,13 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& part, bool charge)
         return false;
     }
     BuildTool_ApplyPart(body, plot, part);
+    RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
-    if (IsMachine(part.type) || IsRocketPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
+    if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
+    if (IsMachine(part.type) && part.material > 0) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
     return true;
 }
 
@@ -326,6 +551,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     }
     const uint32_t bannerClaim = ClaimBannerTier(removed.type) >= 0 && gNetRole != NetRole::Client ? Claims_OfBanner(body->name, hitPlot->id, part) : 0; // (#900)
     if (hitPlot->remove(part)) {
+        RecheckLocal(*body, *hitPlot); // (#1429 PR 3) a structure that lost a part unforms
         if (bannerClaim) { Claims_Remove(bannerClaim); GameUI_Toast("The banner is down: the land is no longer claimed"); }
         if (removed.type == PartType::Meteorite && !terrainTool.creative) { // (#177) space rock: nickel-iron, now and then platinum or iridium ore
             const int n = GameRng_Int(6, 10), pt = GameRng_Int(0, 99) < 35 ? 2 : 0, ir = GameRng_Int(0, 99) < 12 ? 1 : 0; // the authority rolls (#316)
@@ -391,9 +617,10 @@ void BuildTool_BenchAimAt(Plot& plot, Int3 cell) {
 void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     TickPlacedParts(world);
     BuildTool_ApplyPendingFoundations(kFoundationFrameMs); // (#1183) a placement's foundations, a frame's share at a time
-    if (!usable) { buildTool.active = false; breakAiming = false; breakHeld = 0.0f; return; }
+    if (!usable) { buildTool.active = false; breakAiming = false; breakHeld = 0.0f; BeltTool_Cancel(); return; }
     RefreshLocalClaims(); // (#900) the map's claims in a game run here
-    UpdateBreak(world, in);
+    if (BeltTool_Update(world, in)) { breakAiming = false; breakHeld = 0.0f; breakPart = -1; } // (#2054) on a belt or dragging one: LMB is the belt tool's
+    else UpdateBreak(world, in);
     if (in.hit(Act::BuildMode)) {
         buildTool.active = !buildTool.active;
         buildTool.orientManual = false; // parts face you again (#196)
@@ -402,6 +629,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (buildTool.part != buildTool.autoPart) { buildTool.autoPart = buildTool.part; buildTool.orientManual = false; } // another part: automatic facing
     aim = Aim{};
     if (!buildTool.active) return;
+    if (BeltTool_On()) return; // (#2054) the conveyor lays belts: BeltTool_Update aimed and placed
     if (in.enabled) {
         const float wheel = in.wheel;
         // The wheel picks the shape (any shape from the selected material); machines come from the hotbar.
@@ -424,7 +652,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     Vector3 dir, ld; DVec3 lo;
     player.aimRay(world, *body, lo, ld, dir); // (F4, #1412: the eye in double with the frame path; the camera before)
     aim.body = body;
-    aim.part = { (PartType)buildTool.part, { 0, 0, 0 }, (uint8_t)buildTool.orient, (uint8_t)buildTool.material };
+    aim.part = { (PartType)buildTool.part, { 0, 0, 0 }, (uint8_t)buildTool.orient, (uint8_t)(IsMachine((PartType)buildTool.part) || IsMultiblockPart((PartType)buildTool.part) ? buildTool.variant : buildTool.material) }; // (#1427: a machine's variant; #1429: a multiblock part's list index)
 
     // Nearest part face along the ray, and the terrain.
     float bestPart = buildTool.reach;
@@ -590,6 +818,9 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
 }
 
 void BuildTool_Draw3D(Scene& world) {
+    DrawStructureGhosts(world); // (#1429 PR 5) in build mode or out: the parts go in with the build tool
+    BeltTool_Draw3D(world);     // (#2054) the conveyor in build mode: the belts laid and the run being dragged
+    if (BeltTool_On()) return;
     if (!buildTool.active || !aim.body) return;
     Planetoid& body = *aim.body;
     const Plot* frame = aim.plot;
@@ -679,7 +910,8 @@ void BuildTool_DrawHUD() {
     const int cx = GetScreenWidth() / 2, cy = GetScreenHeight() / 2;
     DrawLine(cx - 8, cy, cx + 8, cy, RAYWHITE);
     DrawLine(cx, cy - 8, cx, cy + 8, RAYWHITE);
-    const Part p{ t, { 0, 0, 0 }, 0, (uint8_t)buildTool.material };
+    if (BeltTool_On()) { BeltTool_DrawHUD(); return; } // (#2054)
+    const Part p{ t, { 0, 0, 0 }, 0, (uint8_t)(IsMachine(t) || IsMultiblockPart(t) ? buildTool.variant : buildTool.material) };
     const char* item = PartItem(p);
     const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : PartName(t);
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
@@ -701,10 +933,16 @@ namespace {
     double crankAt = -10.0; // (#1269) the last frame a hand crank was turned (GetTime)
 }
 bool BuildTool_AimingCampfire() { return machineAim.part >= 0 && machineAim.type == PartType::Campfire; }
+bool BuildTool_AimingController() { return machineAim.part >= 0 && machineAim.type == PartType::MbController; }
+bool BuildTool_GhostShown(uint64_t body, uint32_t plot, Int3 controllerCell) {
+    const StructureGhost g{ body, plot, controllerCell };
+    return (wrenchGhostOn && wrenchGhost == g) || std::find(ghostsOn.begin(), ghostsOn.end(), g) != ghostsOn.end();
+}
 bool BuildTool_AimingUsable() {
     if (machineAim.part < 0) return false;
     const PartType t = machineAim.type;
     if (t == PartType::Campfire || t == PartType::RuinCache || t == PartType::Lever) return true;
+    if (!TeamAltsFor(t).empty()) return true; // (#2072) E picks its next alternate recipe
     if (t != PartType::Gate) return false; // E acts on a gate only while it is a locked vault door (a fence gate: the inventory)
     Planetoid* gb = Planetoid::find(machineAim.body);
     Plot* gp = gb && gb->plots ? gb->plots->byId(machineAim.plot) : nullptr;
@@ -741,6 +979,13 @@ PlayerInput Interact_FilterRmb(const PlayerInput& in) {
 
 void Machine_Update(Scene& world, const PlayerInput& in) {
     MachineInteract(world, in);
+    // (#1429 PR 5) The wrench's ghost: the controller last aimed at with the wrench held, until the wrench is put away.
+    if (Hotbar_Slot(Hotbar_Selected()) != "wrench") wrenchGhostOn = false;
+    else if (machineAim.part >= 0 && machineAim.type == PartType::MbController) {
+        Planetoid* wb = Planetoid::find(machineAim.body);
+        const Plot* wp = wb && wb->plots ? wb->plots->byId(machineAim.plot) : nullptr;
+        if (wp && machineAim.part < (int)wp->parts.size()) { wrenchGhost = { machineAim.body, machineAim.plot, wp->parts[machineAim.part].origin }; wrenchGhostOn = true; }
+    }
     // Latch where a held RMB began, after the aim is known: a press on empty space keeps its item working while held (a
     // shield, a telescope zoom swept over a chest), a press on an interactable stays the interactable's until released.
     if (!in.down(Act::Secondary)) rmbStart = RmbStart::None;
@@ -761,7 +1006,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (pl->raycast(lo, ld, best, c, f, d)) {
             const int part = pl->partAt(c);
             const PartType pt = part >= 0 ? pl->parts[part].type : PartType::Count;
-            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || pt == PartType::RuinCache)) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
+            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || pt == PartType::MbController || pt == PartType::RuinCache)) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
                 best = d;
                 machineAim = { body->id, pl->id, part, pt, c };
             }
@@ -787,6 +1032,30 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     if (machineAim.part < 0 || !in.enabled) return;
+    if (machineAim.type == PartType::MbController) { // (#1429 PR 3) the wrench (RMB, outside build mode) forms the structure around a controller; it opens nothing
+        Planetoid* mb = Planetoid::find(machineAim.body);
+        Plot* mp = mb && mb->plots ? mb->plots->byId(machineAim.plot) : nullptr;
+        if (!mp || machineAim.part >= (int)mp->parts.size() || mp->parts[machineAim.part].type != PartType::MbController) return;
+        if (in.hit(Act::Use)) { // (#1429 PR 5) E, in build mode too: its ghost on or off
+            const StructureGhost g{ machineAim.body, machineAim.plot, mp->parts[machineAim.part].origin };
+            const auto it = std::find(ghostsOn.begin(), ghostsOn.end(), g);
+            const bool show = it == ghostsOn.end();
+            if (show) ghostsOn.push_back(g); else ghostsOn.erase(it);
+            GameUI_Toast(show ? "Structure ghost shown (E on the controller hides it)" : "Structure ghost hidden");
+            return;
+        }
+        if (in.hit(Act::Insert)) { // (#1429 PR 5) I: craft the parts the structure still needs, through the planner
+            const MbDef* def = nullptr;
+            const MbResult r = Multiblock_CheckController(*mp, machineAim.part, &def);
+            if (def) CraftMissing(Multiblock_Plan(*def, Multiblock_All(), r).need);
+            return;
+        }
+        if (buildTool.active || !in.hit(Act::Secondary)) return;
+        if (Hotbar_Slot(Hotbar_Selected()) != "wrench") { GameUI_Toast("Hold a wrench and right-click the controller to form the structure"); return; }
+        if (gFormRequest) gFormRequest(*mb, *mp, machineAim.part); // joined: the server checks it and tells everyone
+        else FormLocally(*mb, *mp, machineAim.part);
+        return;
+    }
     if (machineAim.type == PartType::Gate) { // (#1641) a vault door: RMB (outside build mode) or E opens it with a dungeon_key, which it takes
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* gb = Planetoid::find(machineAim.body);
@@ -851,6 +1120,27 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     if (machineAim.type == PartType::Cable) return; // looked at only: its panel shows the network (#570)
+    // (#1613, the user's rules) RMB on an anvil: with a hammer in hand, hold to strike; with anything else, a press puts one on
+    // it (the workpiece, drawn on the anvil); empty-handed, a press takes it off (the finished piece first).
+    if (machineAim.type == PartType::Anvil && !buildTool.active && in.hit(Act::Secondary) && !BuildTool_IsHammer(terrainTool.heldTool)) {
+        const std::string held = Hotbar_Slot(Hotbar_Selected());
+        const AnvilRmb r = BuildTool_AnvilRmb(machineAim.body, machineAim.plot, machineAim.part, inventory.count(held) > 0 ? held : std::string());
+        if (r == AnvilRmb::Refused) { const auto* d = itemDB.find(held); GameUI_Toast(TextFormat("The anvil doesn't work %s", d ? d->name.c_str() : held.c_str())); }
+        else if (r == AnvilRmb::Nothing) GameUI_Toast("Nothing on the anvil: RMB with a metal puts it on, hold RMB with a hammer to forge");
+        else Audio_Play(Sfx::Pickup, 0.4f, r == AnvilRmb::Put ? 0.8f : 1.2f);
+        return;
+    }
+    if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
+        static double nextStrike = 0.0, nextHint = 0.0;
+        if (GetTime() < nextStrike) return;
+        const AnvilStrike r = BuildTool_StrikeAnvil(machineAim.body, machineAim.plot, machineAim.part);
+        if (r == AnvilStrike::Ok) { Audio_Play(Sfx::Build, 0.45f, 1.6f); nextStrike = GetTime() + 0.45; }
+        else if (GetTime() >= nextHint) {
+            GameUI_Toast(r == AnvilStrike::NoHammer ? "Hammering needs a smith's hammer in hand (craft one: Tab)" : "This metal needs a better hammer");
+            nextHint = GetTime() + 2.0;
+        }
+        return;
+    }
     if (machineAim.type == PartType::HandCrank) { // (#1269) hold RMB (outside build mode) to turn it
         if (!buildTool.active && in.down(Act::Secondary)) { Factory::Crank(machineAim.body, machineAim.plot, machineAim.part); crankAt = GetTime(); }
         return;
@@ -877,6 +1167,18 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         } else GameUI_Toast("The campfire needs fuel to light");
         return;
     }
+    if (in.hit(Act::Use)) { // (#2072) E on a machine with alternate recipes the team has: the next one (then the base recipes)
+        const std::vector<std::string> alts = TeamAltsFor(machineAim.type);
+        if (!alts.empty()) {
+            const MachineView v = Factory::View(machineAim.body, machineAim.plot, machineAim.part);
+            const auto at = std::find(alts.begin(), alts.end(), v.alt);
+            const std::string next = at == alts.end() ? alts[0] : at + 1 == alts.end() ? std::string() : *(at + 1);
+            MachineAct_SetAlt(machineAim.body, machineAim.plot, machineAim.part, next);
+            const CacheAlt* a = next.empty() ? nullptr : Caches_FindAlt(next);
+            GameUI_Toast(a ? TextFormat("Alternate recipe: %s", a->name.c_str()) : "Base recipes");
+            return;
+        }
+    }
     if (machineAim.type == PartType::Bed) {
         // A bed (#800): RMB (outside build mode) makes it your spawn; in a joined game the server sets it.
         if (!buildTool.active && in.hit(Act::Secondary)) {
@@ -898,6 +1200,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Audio_Play(Sfx::Pickup, 0.3f, 1.0f);
         return;
     }
+    if (in.hit(Act::Insert) && (machineAim.type == PartType::SteamLab || (machineAim.type >= PartType::LvLab && machineAim.type <= PartType::HvLab)) && ResearchGate_HandIn() > 0) return; // (#1271 L6b-2) milestone deliveries and finds, at a lab
     if (in.hit(Act::Insert)) {
         // Everything in the inventory the machine might take: fuel for generators, recipe inputs,
         // anything for a chest (the simulation hands back what does not fit).
@@ -958,6 +1261,45 @@ void Machine_DrawHUD() {
         return;
     }
     if (machineAim.part < 0) return;
+    if (machineAim.type == PartType::MbController) { // (#1429 PR 3)
+        const Planetoid* cb = Planetoid::find(machineAim.body);
+        const Plot* cp = cb && cb->plots ? cb->plots->byId(machineAim.plot) : nullptr;
+        const MbDef* cd = cp && machineAim.part < (int)cp->parts.size() ? Multiblock_DefForController(cp->parts[machineAim.part]) : nullptr;
+        const bool on = cp && std::binary_search(cp->formed.begin(), cp->formed.end(), machineAim.part);
+        const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
+        if (on || !cd) {
+            DrawRectangle(x - 8, y - 6, 480, 52, Fade(BLACK, 0.55f));
+            // (#2224) A stretchable one says how far it is stretched: "3 of 6 layers".
+            std::string layers;
+            if (on && cd && cd->stretchLayer >= 0)
+                layers = TextFormat(", %d of %d layers", Multiblock_CheckController(*cp, machineAim.part).stretch, cd->stretchMax);
+            DrawText(TextFormat("%s controller: %s%s", cd ? cd->name.c_str() : "multiblock", on ? "formed" : "not formed", layers.c_str()), x, y, 20, SKYBLUE);
+            DrawText(on ? "break a part of the structure to unform it" : "wrench + RMB to form the structure", x, y + 24, 16, RAYWHITE);
+            return;
+        }
+        // (#1429 PR 5) Not formed: its first problem and the parts list, each part against what you carry.
+        const MbResult r = Multiblock_CheckController(*cp, machineAim.part);
+        const MbPlan plan = Multiblock_Plan(*cd, Multiblock_All(), r);
+        constexpr int kRows = 6;
+        const int rows = std::min((int)plan.need.size(), kRows) + ((int)plan.need.size() > kRows ? 1 : 0);
+        DrawRectangle(x - 8, y - 6, 460, 72 + rows * 20 + 22, Fade(BLACK, 0.55f));
+        DrawText(TextFormat("%s controller: not formed", cd->name.c_str()), x, y, 20, SKYBLUE);
+        DrawText(r.problem.c_str(), x, y + 24, 16, Color{ 255, 190, 110, 255 });
+        int ly = y + 48, shown = 0;
+        DrawText(plan.need.empty() ? "every part is in place" : "parts still to place:", x, ly, 16, Fade(RAYWHITE, 0.8f));
+        ly += 20;
+        for (const auto& kv : plan.need) {
+            if (shown++ == kRows) { DrawText(TextFormat("  and %d more kinds", (int)plan.need.size() - kRows), x, ly, 16, Fade(RAYWHITE, 0.7f)); ly += 20; break; }
+            const ItemDef* d = itemDB.find(kv.first);
+            const int have = (int)inventory.count(kv.first);
+            DrawText(TextFormat("  %d  %s", kv.second, d ? d->name.c_str() : kv.first.c_str()), x, ly, 16, RAYWHITE);
+            DrawText(TextFormat("have %d", have), x + 330, ly, 16, have >= kv.second ? Ui().good : Color{ 255, 190, 110, 255 });
+            ly += 20;
+        }
+        const std::string useKey = PlayerInput_KeyName(PlayerInput_Binding(Act::Use)); // a copy: the names share one buffer
+        DrawText(TextFormat("%s: ghost on/off   %s: craft missing   wrench + RMB: form", useKey.c_str(), PlayerInput_KeyName(PlayerInput_Binding(Act::Insert))), x, ly + 4, 16, Fade(RAYWHITE, 0.85f));
+        return;
+    }
     if (machineAim.type == PartType::Lever) { // (#1641 slice 2c)
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         DrawRectangle(x - 8, y - 6, 300, 52, Fade(BLACK, 0.55f));
@@ -1049,7 +1391,16 @@ void Machine_DrawHUD() {
     const std::vector<std::string> in = WrapItemList(chest ? "holds: " : "in: ", v.input, w - 16, 16, 4);
     const std::vector<std::string> out = chest ? std::vector<std::string>{} : WrapItemList("out: ", v.output, w - 16, 16, 2);
     const std::string runLine = Alchemy_IsVessel(machineAim.type) ? Alchemy_PanelLine(machineAim.body, machineAim.plot, machineAim.part) : std::string(); // (#1254)
-    const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1);
+    // (#2072) its alternate recipe, when the team has any for it (E cycles them)
+    std::string altLine;
+    if (!v.alt.empty() || !TeamAltsFor(machineAim.type).empty()) {
+        const CacheAlt* a = v.alt.empty() ? nullptr : Caches_FindAlt(v.alt);
+        const std::string name = a ? a->name.substr(0, a->name.find(" (")) : v.alt.empty() ? "base" : v.alt; // (the short name: the panel's width; the toast says the rest)
+        altLine = TextFormat("recipe: %s  (E: next alternate)", name.c_str());
+    }
+    // (#2071) a drill: what is left of the deposit it works
+    const std::string depLine = v.depositLeft >= 0 ? TextFormat("deposit: %lld units left", v.depositLeft) : "";
+    const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1);
     DrawRectangle(x - 8, y - 6, w, 72 + 20 * lines, Fade(BLACK, 0.55f));
     DrawText(TextFormat("%s: %s", PartName(machineAim.type), v.valid ? MachineStatusName(v.status) : "..."), x, y, 20, SKYBLUE);
     if (v.duration > 0) {
@@ -1062,15 +1413,26 @@ void Machine_DrawHUD() {
         DrawText(TextFormat("%.1f RPM (%s), stress %d%% - running at %d%%", v.rpm, v.rotStatus, v.stressPercent, v.speedPercent), x, y + 68 + 20 * lines, 16,
                  v.stressPercent > 100 ? Color{ 255, 190, 70, 255 } : RAYWHITE);
     }
+    { // (#1271 L6b) recipes of this machine the research has not unlocked, and what unlocks them
+        static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
+        if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
+        if (!note.empty()) {
+            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0);
+            DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
+            DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });
+        }
+    }
     for (const std::string& l : in) { DrawText(l.c_str(), x, ty, 16, RAYWHITE); ty += 20; }
     for (const std::string& l : out) { DrawText(l.c_str(), x, ty, 16, RAYWHITE); ty += 20; }
     if (!runLine.empty()) { DrawText(runLine.c_str(), x, ty, 16, runLine.find("refused") != std::string::npos ? Color{ 255, 150, 110, 255 } : Color{ 205, 190, 255, 255 }); ty += 20; }
+    if (!altLine.empty()) { DrawText(altLine.c_str(), x, ty, 16, Color{ 150, 230, 170, 255 }); ty += 20; }
+    if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
-    else DrawText(chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "hold RMB to hammer   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
 }
 
 // The world is going (#902): the aim points into its bodies and plots.
-void BuildTool_ForgetWorld() { aim = {}; }
+void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"

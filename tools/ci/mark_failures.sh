@@ -83,10 +83,48 @@ while IFS= read -r l; do # (#2293) a scenario still RUNNING when the job ended c
 done < <(running_lines)
 for r in "$rcDir"/rc-*.txt; do
   [ -f "$r" ] || continue
-  read -r logName rc < "$r"
+  read -r logName rc planned < "$r" # (#2468) planned: how many scenarios the part was to run (absent: not known)
   [ "${rc:-0}" = 0 ] && continue
   if [ "$rc" = started ]; then # the step's own timeout ended it: the scenarios after the last one listed never ran
     bad=$((bad + 1)); why+="- \`$logName\`: the step did not finish (its timeout ended it)"$'\n'; continue
+  fi
+  if [[ "$logName" == join-logs/* ]]; then
+    # (#2468) The server and join tests (step "Dedicated server and multiplayer"): the step only reports, like the scenario
+    # steps. A FAIL line with no known line counts; a non-zero exit with no FAIL line at all means the run broke (a crash,
+    # a timeout, a missing log). Exit non-zero with every FAIL line known (#1421's join lines) is not red.
+    jl=$(tr -d '\r' < "$rcDir/$logName" 2>/dev/null | grep -E -- '-> FAIL' | grep -v '=== ')
+    if [ -z "$jl" ]; then
+      bad=$((bad + 1)); why+="- \`$logName\` exited $rc with no FAIL line listed (the server or join test broke)"$'\n'
+    else
+      while IFS= read -r l; do
+        [ -n "$(knownIssue "$l")" ] && continue
+        bad=$((bad + 1)); why+="- \`$(cut -c1-120 <<< "$l")\` ($logName)"$'\n'
+      done <<< "$jl"
+    fi
+    continue
+  fi
+  if [ ! -f "$rcDir/$logName" ]; then
+    # (#2468) The log is gone (the shared run folder was cleaned by another run, or the part never started): the exit code
+    # alone says nothing about a scenario. The part's results.json files decide; none at all means the run broke.
+    # Only this part's folder counts (scenarios-1.log -> scenarios/part1, scenarios-pose.log -> scenarios/pose...): another
+    # part's passes say nothing about a part that never started. Every results.json in it must say PASS.
+    part=${logName#scenarios-}; part=${part%.log}
+    nres=0; nbad=0
+    for d in "$rcDir/scenarios/part$part" "$rcDir/scenarios/$part"; do
+      [ -d "$d" ] || continue
+      while IFS= read -r rj; do
+        nres=$((nres + 1)); grep -q '"verdict": "PASS"' "$rj" || nbad=$((nbad + 1))
+      done < <(find "$d" -name results.json -type f 2>/dev/null)
+      break
+    done
+    # a part that ran 3 of 40 scenarios (all PASS) and then lost its log is not green: all the planned ones must be there
+    short=0; [[ "${planned:-}" =~ ^[0-9]+$ ]] && [ "$nres" -lt "$planned" ] && short=1
+    if [ "$nres" -gt 0 ] && [ "$nbad" -eq 0 ] && [ $short -eq 0 ]; then
+      echo "mark_failures: $logName is missing (exit $rc) but its $nres results.json files all say PASS: not counted"
+    else
+      bad=$((bad + 1)); why+="- \`$logName\` exited $rc and its log is missing ($nres results.json for its part, $nbad not PASS$([ $short -eq 1 ] && echo ", planned $planned"))"$'\n'
+    fi
+    continue
   fi
   if ! tr -d '\r' < "$rcDir/$logName" 2>/dev/null | grep -qE '^scenario: === [^ ]+ FAIL in '; then
     bad=$((bad + 1)); why+="- \`$logName\` exited $rc with no failed scenario listed (the run broke)"$'\n'

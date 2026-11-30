@@ -37,7 +37,7 @@ fi
 
 depth=""; [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ] && depth="--depth=1"
 others=""
-for b in staging ladder; do
+for b in staging; do # (#2381: the ladder branch is retired)
     # (#2009 incident) --depth only in a clone that is already shallow: a depth fetch into a full clone makes it shallow
     # (the shared repo lost its history this way on 2026-11-27 and every merge of origin/staging failed)
     git fetch -q --no-tags $depth origin "$b" 2>/dev/null

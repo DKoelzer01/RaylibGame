@@ -2,6 +2,7 @@
 #include "netid.h"
 #include "factory.h"
 #include "plots.h"
+#include "player.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -159,7 +160,11 @@ void Station_Reset() {
     Scene& world = *gScene;
     for (const Station& s : stations)
         for (auto it = world.objects.begin(); it != world.objects.end(); ++it)
-            if (auto* p = dynamic_cast<Planetoid*>(it->get()); p && p->id == s.body) { world.objects.erase(it); break; }
+            if (auto* p = dynamic_cast<Planetoid*>(it->get()); p && p->id == s.body) {
+                if (player.nearest == p) player.nearest = nullptr; // (#1709) the player stood on it (docked, got out): no dangling body
+                world.objects.erase(it);
+                break;
+            }
     stations.clear();
 }
 

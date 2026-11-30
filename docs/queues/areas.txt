@@ -1,0 +1,9 @@
+# cwd regex | area (stop-guard-queue.ps1, #2560); a session can also write its area to build/session-area.txt
+# RaylibGame-c9 is left out on purpose: UI/UX and the user's own session share it (the coordinator, #2560). Add it per session with build/session-area.txt only if that file is not shared.
+RaylibGame-lod | lighting
+RaylibGame-terrain | terrain
+RaylibGame-art | art
+nogl-ubend-off | tools-and-ci
+prog- | progression
+RaylibGame-p10 | water
+RaylibGame-space | space

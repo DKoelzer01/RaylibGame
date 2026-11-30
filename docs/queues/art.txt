@@ -1,0 +1,8 @@
+# Art queue (#2466): first is next
+#2620 held models for bow and sling (with Lighting)
+#2557 attachment points appear where the attached part or conduit joins; #2559 conduit mini-ports
+#2465 the rest of the parts with no model (check models.txt against the part list)
+#2464 follow-ups from the water wheel; #2577 workpiece colour follow-ups
+#1996 Blender refinement pass: prepare the plan from the style test; wait for the user's pick before the full pass
+#2456 local art model study (with Deweyserver Infrastructure; nothing installed without the user's OK)
+Style guide upkeep and the next models by the inventory ranking (docs/art/inventory.md)

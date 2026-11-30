@@ -1,0 +1,10 @@
+# Lighting and Graphics queue (#2466): first is next
+#2619 sling and bow (#1221 PR 2b): CI red (InventoryTest hafting), fix and push
+#2624 magic/burden-shade fails on the runner (no baseline for its shot)
+#1222 Combat 8: server-side shots for joined players (projectile core PR 3)
+#2620 held models for bow and sling: agree the hand-off with Art
+#2581 translucency (spell phase, after the core)
+#2493 pit water shards (with Water)
+#2502 caves/cavern-view: camera sits 0.5 m from a pillar (CLIPPED)
+#2623 caves/connector-view: pale fog, no terrain drawn (with Terrain)
+#1924 low-end laptop fps (blocked: laptop profile); #1996 Blender pass (blocked: user's style pick)

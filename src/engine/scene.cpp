@@ -1,9 +1,11 @@
 #include "scene.h"
+#include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
 #include "wind.h"
 #include "gpumem.h"
 #include "headless.h"
+#include "ores.h"
 #include "gputimer.h"
 #include "gpucompute.h"
 #include "utils/logger.h"
@@ -256,6 +258,22 @@ static void UnloadShadowmapRenderTexture(RenderTexture2D target) {
 // Scene
 // ---------------------------------------------------------------------------------------------
 
+// (#1603) The star cubemap (skybox.png, 32 MB on the GPU), shared: the menu's scene and the world's each loaded their own.
+namespace {
+    Texture2D gSkyCube{};
+    int gSkyRefs = 0;
+    Texture2D SkyCubemap_Acquire() {
+        if (gSkyRefs++ == 0) {
+            GpuMemTag gm_("sky"); // VRAM accounting (#302)
+            Image img = LoadImage("resources/skybox.png");
+            gSkyCube = LoadTextureCubemap(img, CUBEMAP_LAYOUT_AUTO_DETECT);
+            UnloadImage(img);
+        }
+        return gSkyCube;
+    }
+    void SkyCubemap_Release() { if (gSkyRefs > 0 && --gSkyRefs == 0) { UnloadTexture(gSkyCube); gSkyCube = Texture2D{}; } }
+}
+
 Scene::Scene(std::string name, bool isActive)
     : name(name), isActive(isActive),
       rootObject("root", "root", {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, WHITE, 1.0f)
@@ -269,9 +287,7 @@ Scene::Scene(std::string name, bool isActive)
     SetShaderValue(sky, GetShaderLocation(sky, "environmentMap"), &kCubemapMap, SHADER_UNIFORM_INT);
     SetShaderValue(sky, GetShaderLocation(sky, "doGamma"), &kZero, SHADER_UNIFORM_INT);
     SetShaderValue(sky, GetShaderLocation(sky, "vflipped"), &kZero, SHADER_UNIFORM_INT);
-    Image img = LoadImage("resources/skybox.png");
-    skybox.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture = LoadTextureCubemap(img, CUBEMAP_LAYOUT_AUTO_DETECT);
-    UnloadImage(img);
+    skybox.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture = SkyCubemap_Acquire(); // (#1603) one for both scenes (menu, world)
 
     // Materials. LoadMaterialDefault allocates the maps array once; we own it for the scene's lifetime.
     terrainMaterial = LoadMaterialDefault();
@@ -342,6 +358,14 @@ void Scene::applyLightingShader() {
     { const int unit = kTerrainDetailUnit; const int loc = GetShaderLocation(s, "terrainDetail"); if (loc >= 0) SetShaderValue(s, loc, &unit, SHADER_UNIFORM_INT); }
     const Vector3 noClip = { 1e30f, 1e30f, 1e30f }; // default for anything that is not a chunk
     SetShaderValue(s, locChunkClip, &noClip, SHADER_UNIFORM_VEC3);
+    { // (#1466) the ore table: each kind's mineral colour and pattern (ores.txt)
+        float colours[3 * kOresMax]; int patterns[kOresMax];
+        Ores_ShaderTable(colours, patterns);
+        const int count = Ores_Count();
+        if (const int loc = GetShaderLocation(s, "oreColour"); loc >= 0) SetShaderValueV(s, loc, colours, SHADER_UNIFORM_VEC3, kOresMax);
+        if (const int loc = GetShaderLocation(s, "orePattern"); loc >= 0) SetShaderValueV(s, loc, patterns, SHADER_UNIFORM_INT, kOresMax);
+        if (const int loc = GetShaderLocation(s, "oreCount"); loc >= 0) SetShaderValue(s, loc, &count, SHADER_UNIFORM_INT);
+    }
 
     const int res = SHADOW_MAP_SIZE;
     SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
@@ -557,6 +581,10 @@ void Scene::drawScene(int gamestate) {
     // (#2130) No-render: the camera and the sun's light are this frame's (game code reads them); the passes are skipped.
     if (NoRender()) return;
 
+    // (#2454) The frame's art models, placed before the shadow pass so they cast shadows (artdraw.h).
+    ArtDraw_BeginFrame();
+    if (onSubmitModels) onSubmitModels();
+
     // --- Shadow pass ---
     // Read the light's matrices back from rlgl inside BeginMode3D so the shader's light matrix is
     // exactly what the depth pass rendered with. (DrawMesh overwrites any hand-set "mvp" uniform.)
@@ -620,6 +648,7 @@ void Scene::drawScene(int gamestate) {
                         }
                     rlDisableShader();
                 }
+                if (!wide) ArtDraw_DrawDepth(outMatrix); // (#2454) art models, as the trees: the near cascades only
             EndMode3D();
         EndTextureMode();
     };
@@ -653,6 +682,9 @@ void Scene::drawScene(int gamestate) {
     {   // Distant forests: the canopy tint takes over where the real trees fade out.
         const float treeDist = kTreeDrawDistance;
         SetShaderValue(s, GetShaderLocation(s, "treeDistance"), &treeDist, SHADER_UNIFORM_FLOAT);
+        { static const float farCheapEnv = getenv("RAYLIBGAME_FAR_CHEAP") ? (float)atof(getenv("RAYLIBGAME_FAR_CHEAP")) : -1.0f; // (#1610 item 4) m; 0 off
+          const float farCheap = farCheapEnv >= 0.0f ? farCheapEnv : lodSettings.farCheapFrom; // (#1924) else the preset's
+          SetShaderValue(s, GetShaderLocation(s, "farCheapFrom"), &farCheap, SHADER_UNIFORM_FLOAT); }
         const float farForest = FarForestOn();
         SetShaderValue(s, GetShaderLocation(s, "farForest"), &farForest, SHADER_UNIFORM_FLOAT);
         BiomeTint_Bind(s); // (#2032) ground grass and the canopy tint by biome
@@ -727,6 +759,12 @@ void Scene::drawScene(int gamestate) {
                                  atmosphere.enabled && !underwater ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
         SetShaderValue(s, locFogShell, shell, SHADER_UNIFORM_VEC4);
     }
+    { // (#1591) the game clock for the lava crust's pulse (looked up per shader: it hot-reloads)
+        static unsigned int timeFor = 0; static int locTime = -1;
+        if (timeFor != s.id) { timeFor = s.id; locTime = GetShaderLocation(s, "time"); }
+        const float now = (float)fmod(GameClock(), 3600.0);
+        if (locTime >= 0) SetShaderValue(s, locTime, &now, SHADER_UNIFORM_FLOAT);
+    }
     // Hemisphere ambient (#130): the local up at the camera, or zero (off: flat ambient; RAYLIBGAME_HEMI=0 for A/B).
     static const bool hemiOff = getenv("RAYLIBGAME_HEMI") && getenv("RAYLIBGAME_HEMI")[0] == '0';
     const Vector3 hemiUp = atmosphere.enabled && !hemiOff ? atmUp : Vector3{ 0, 0, 0 };
@@ -789,7 +827,9 @@ void Scene::drawScene(int gamestate) {
         const Vector3 sunView = Vector3Subtract(Vector3Transform(sunN, view), Vector3Transform({ 0, 0, 0 }, view));
         const float elev = Vector3DotProduct(atmUp, sunN);
         const float te = std::clamp((elev - 0.02f) / 0.14f, 0.0f, 1.0f);
-        const float strength = moonLight <= 0.0f ? 0.4f * te * te * (3.0f - 2.0f * te) * (1.0f - 0.8f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
+        // Overcast keeps half of it (#137; it was cut to a fifth). Stronger than 0.4 speckles grass (the march's jitter
+        // against thin blades); the grounding term in the SSAO pass carries the base-of-object darkening instead.
+        const float strength = moonLight <= 0.0f ? 0.4f * te * te * (3.0f - 2.0f * te) * (1.0f - 0.5f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
         SceneTarget_SetContact(sunView, strength);
         SceneTarget_SetHiZView(MatrixMultiply(view, rlGetMatrixProjection())); // #134: the view this frame's depth is drawn with
     }
@@ -1193,6 +1233,7 @@ void Scene::drawScene(int gamestate) {
         static const bool frameCull = [] { const char* e = getenv("RAYLIBGAME_FRAME_CULL"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_FRAME_CULL"); }();
         frameFrustumOn = frameCull;
         if (onDraw3D) onDraw3D();
+        ArtDraw_Flush(*this); // (#2454) the art models submitted before the shadow pass, with the same lighting
         frameFrustumOn = false;
         frameLighting = nullptr;
     EndMode3D();
@@ -1227,7 +1268,7 @@ void Scene::drawUI(int gamestate) {
 Scene::~Scene() {
     if (skybox.meshCount > 0) {
         UnloadShader(skybox.materials[0].shader);
-        UnloadTexture(skybox.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture);
+        SkyCubemap_Release();
         UnloadModel(skybox);
     }
     if (terrainTexturesLoaded) {

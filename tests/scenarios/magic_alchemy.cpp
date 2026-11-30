@@ -21,7 +21,7 @@
 
 namespace {
 Plot* plot = nullptr;
-int distillery = -1, generator = -1, tank = -1, tank2 = -1, cauldron = -1, outlet = -1;
+int distillery = -1, generator = -1, tank = -1, tank2 = -1, tank3 = -1, cauldron = -1, outlet = -1;
 Vector3 ground{}, up{}, east{};
 int fizzledBefore = 0;
 Vector3 waterAt{};
@@ -150,5 +150,56 @@ SCENARIO("magic/alchemy") {
         c.check("the fizzle left the water alone", water > 0.9f * kWaterM3, TextFormat("%.3f of %.2f m^3", water, kWaterM3));
         Factory::SetSpeed(1);
         return true;
+    });
+    s.step("a mana jar pours into a tank as essence", 20.0, [](ScenarioCtx& c) {
+        static bool placed = false;
+        static int phase = 0;
+        if (!placed) {
+            placed = true;
+            Factory::Sync(c.world);
+            if (!c.check("a standalone tank placed", BuildTool_Place(*c.body, *plot, { PartType::EssenceTank, { 12, 0, -4 }, 0 }, false))) return true;
+            tank3 = PartAt({ 12, 0, -4 });
+            Factory::Sync(c.world);
+            Factory::WaitTicks(2);
+            phase = 1;
+        }
+        Factory::Sync(c.world);
+        std::string refusal;
+        if (phase == 1) {
+            c.check("jar_water pours 2 into the tank", Alchemy_PourJars(Key(c, tank3), PartType::EssenceTank, "jar_water", 2, refusal) == 2 && refusal.empty());
+            Factory::WaitTicks(2);
+            Factory::Sync(c.world);
+            phase = 2;
+        } else if (phase == 2) {
+            const MachineView v = Factory::View(c.body->id, plot->id, tank3);
+            c.waitingFor("tank view");
+            if (!v.valid) {
+                Factory::WaitTicks(2);
+                Factory::Sync(c.world);
+                return false;
+            }
+            if (Count(v.inSlots, "essence_water") != 16) {
+                c.check("16 essence_water in the tank", false);
+                Factory::WaitTicks(2);
+                Factory::Sync(c.world);
+                return false;
+            }
+            refusal.clear();
+            const int result = Alchemy_PourJars(Key(c, tank3), PartType::EssenceTank, "jar_fire", 1, refusal);
+            c.check("jar_fire refuses (aspects never mix)", result == 0 && !refusal.empty());
+            Factory::WaitTicks(2);
+            Factory::Sync(c.world);
+            phase = 3;
+        } else if (phase == 3) {
+            const MachineView v = Factory::View(c.body->id, plot->id, tank3);
+            if (!v.valid) {
+                Factory::WaitTicks(2);
+                Factory::Sync(c.world);
+                return false;
+            }
+            c.check("still 16 essence_water", v.valid && Count(v.inSlots, "essence_water") == 16);
+            return true;
+        }
+        return false;
     });
 }

@@ -1,8 +1,11 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
 #include "cliptelemetry.h"
+#include "envflag.h"
+#include "factory.h"
 #include "erosion.h"
 #include "survival.h"
+#include "waterfield.h"
 #include "fluid.h"
 #include "player.h"
 #include "playersession.h"
@@ -12,9 +15,12 @@
 #include "voxel.h"
 #include "world.h"
 #include "profiler.h"
+#include "mainbudget.h"
 #include "gputimer.h"
 #include "envflag.h"
 #include "headless.h"
+#include "glcaps.h"
+#include "startphases.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -163,6 +169,12 @@ struct Run {
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
+    std::string budgets; // (#2437) the main-thread budget scopes (MainBudget_SummaryJson), taken when it finished
+    std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
+    int width = 0, height = 0;
+    int loadTimeouts = 0; // (#2436) loading screens that ended on their timeout, not on readiness
+    bool loadTimeoutsJudged = false;
+    bool coldBakeJudged = false; // (#2434)
 } R;
 
 double Wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -188,6 +200,22 @@ std::string ResultsJson() {
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
+    // (#2433, perf review #2412 A2) Where the world start went, and (A7) what this run's timing was measured on.
+    j += "  \"load\": {\"phases\": " + StartPhases::Json() + ", \"held_seconds\": " + Num(R.runHeld) + ", \"world_ready_seconds\": " +
+         Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + "},\n";
+    {
+        const char* host = getenv("COMPUTERNAME"); if (!host) host = getenv("HOSTNAME");
+#ifdef RAYLIBGAME_O1_BUILD
+        const bool o1 = true;
+#else
+        const bool o1 = false;
+#endif
+        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/slot.sh's quiet holder; unset = not known to be quiet
+        j += "  \"stamp\": {\"opt\": \"" + std::string(o1 ? "-O1" : "-O3") + "\", \"timing_valid\": " + (o1 ? "false" : "true") +
+             ", \"host\": \"" + JsonEsc(host ? host : "") + "\", \"gpu\": \"" + JsonEsc(R.gpu) + "\", \"resolution\": \"" +
+             std::to_string(R.width) + "x" + std::to_string(R.height) + "\", \"quiet_slot\": " + (quiet && quiet[0] == '1' ? "true" : "false") +
+             ", \"cores\": " + std::to_string(std::thread::hardware_concurrency()) + ", \"commit\": \"" + JsonEsc(kGameVersion) + "\"},\n";
+    }
     j += "  \"steps\": [";
     for (size_t i = 0; i < R.stepTimes.size(); ++i)
         j += std::string(i ? ",\n    " : "\n    ") + "{\"name\": \"" + JsonEsc(R.stepTimes[i].name) + "\", \"sim_seconds\": " + Num(R.stepTimes[i].sim) +
@@ -216,6 +244,8 @@ std::string ResultsJson() {
          "\", \"reason\": \"" + JsonEsc(R.keepReason) + "\"}";
     const std::string prof = R.finished ? R.profile : Profiler_SummaryJson(); // (#871) the run summary; "" when off
     if (!prof.empty()) j += ",\n  \"profile\": " + prof;
+    // (#2437) Each budget scope: runs, overruns and the worst one in play. The scenario gate (Tools and CI) reads these.
+    j += ",\n  \"budgets\": " + (R.finished ? R.budgets : MainBudget_SummaryJson());
     j += "\n}\n";
     return j;
 }
@@ -244,6 +274,25 @@ void Finish(const std::string& verdict, const std::string& reason) {
             R.finished = false; Finish("FAIL", "the camera or the player was inside solid (expectNoClip)"); return;
         }
     }
+    if (!R.loadTimeoutsJudged) { // (#2436) A perf or soak number taken on a world still building is no number: a timed-out
+        R.loadTimeoutsJudged = true; // loading screen fails them. (Once: the FAIL below calls Finish again.)
+        R.metrics.push_back({ "loading_timeouts", "screens", (double)R.loadTimeouts, true });
+        const bool timed = R.def.name.rfind("perf/", 0) == 0 || R.def.name.rfind("soak/", 0) == 0;
+        if (timed && R.loadTimeouts > 0 && verdict == "PASS") {
+            R.checks.push_back({ "every loading screen ended on readiness, not its timeout", "==", "0", std::to_string(R.loadTimeouts), (double)R.loadTimeouts, false });
+            R.finished = false; Finish("FAIL", "a loading screen ended on its timeout (the world was not ready)"); return;
+        }
+    }
+    if (!R.coldBakeJudged) { // (#2434) After the CI warm-up step every scenario starts from a warm erosion bake: a miss is a
+        R.coldBakeJudged = true; // cache that no longer matches (the 8 "second start bakes again" issues), 25+ min lost per part.
+        static const bool mustHit = EnvFlag("RAYLIBGAME_BAKE_MUST_HIT"); // (the warm-up step sets it to 0)
+        std::string miss;
+        for (const auto& p : StartPhases::Snapshot()) if (p.name == "bake" && p.detail.rfind("MISS", 0) == 0) miss = p.detail;
+        if (mustHit && !miss.empty() && !R.def.hasTag("bakes") && verdict == "PASS") { // tag "bakes": it changes world-gen on purpose
+            R.checks.push_back({ "the erosion bake came from the cache", "==", "hit", miss, 1.0, false });
+            R.finished = false; Finish("FAIL", "unexpected cold bake: " + miss); return;
+        }
+    }
     R.finished = true;
     R.verdict = verdict; R.reason = reason;
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
@@ -251,6 +300,10 @@ void Finish(const std::string& verdict, const std::string& reason) {
            R.checks.size(), failed, SimTime() - R.simStart, Wall() - R.wallStart);
     // (#871) The profile covers the scenario, not the bench frames after it.
     R.profile = Profiler_SummaryJson();
+    R.budgets = MainBudget_SummaryJson();
+    for (const MainBudgetStat& b : MainBudget_Stats()) // (#2437) only the scopes that overran
+        if (b.overruns > 0)
+            printf("scenario: budget %s: %ld of %ld runs over %.1f ms, worst %.1f ms\n", b.name, b.overruns, b.runs, b.budgetMs, b.worstMs);
     Profiler_PrintSummary();
     Profiler_Enable(false);
     WriteResults();
@@ -522,7 +575,14 @@ bool Scenario_Frame(Scene& world) {
     if (R.simStart < 0.0) {
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
+        R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
+        StartPhases::Add("first-frame", (now - R.startedAt) * 1000.0, "world ready"); // the whole start, process to first playable frame
+        printf("[Load] phases: %s\n", StartPhases::Line().c_str());
+#ifdef RAYLIBGAME_O1_BUILD
+        printf("[Load] (timings not valid: -O1 build)\n");
+#endif
         ClipTelemetry_Reset(); // (#1442) the scenario's own frames, not the loading screen's
+        MainBudget_Reset();    // (#2437) and its own budget overruns
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
     }
@@ -600,6 +660,13 @@ bool Scenario_Frame(Scene& world) {
     }
     return true;
 }
+
+void Scenario_LoadTimedOut(double seconds, const std::string& why) {
+    if (!R.active || R.finished) return;
+    ++R.loadTimeouts;
+    R.notes.push_back("a loading screen ended on its timeout after " + Num(seconds) + " s: " + why);
+}
+int Scenario_LoadTimeouts() { return R.loadTimeouts; }
 
 // (#1422) Each frame of a loading screen once the world was ready: a heartbeat, and the wall backstop (Scenario_Frame doesn't
 // run then, so a run held in a loading screen ended only when the parent killed it, with nothing said).
@@ -705,6 +772,101 @@ void ScenarioCtx::camera(Vector3 eyeLocal, Vector3 targetLocal, Vector3 upLocal)
     player.position = world.renderOrigin + world.camera.position;
 }
 
+// ---- State hashes against goldens (#1015) ----
+namespace {
+constexpr uint64_t kFnvBasis = 1469598103934665603ull;
+uint64_t Fnv(uint64_t h, const void* p, size_t n) {
+    const uint8_t* b = (const uint8_t*)p;
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+// The body's edits as the save writes them (RGN5, regions and chunks in key order): equal edits, equal bytes.
+uint64_t EditsHash(const Planetoid* body) {
+    uint64_t h = kFnvBasis;
+    if (!body || !body->edits) return h;
+    for (const TerrainDeltas::Key r : Regions_List(*body->edits)) {
+        const std::vector<uint8_t> bytes = Region_Encode(*body->edits, r);
+        h = Fnv(h, &r, sizeof r);
+        h = Fnv(h, bytes.data(), bytes.size());
+    }
+    return h;
+}
+// Every site's bricks in key order: the simulated fill and the flags (not the drawn water, which eases on the main thread).
+uint64_t WaterHash() {
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    uint64_t h = kFnvBasis;
+    for (const WaterField::Site& site : snap->sites) {
+        h = Fnv(h, &site.body, sizeof site.body);
+        std::vector<int64_t> keys;
+        for (const auto& kv : site.bricks) keys.push_back(kv.first);
+        std::sort(keys.begin(), keys.end());
+        for (const int64_t k : keys) {
+            const WaterField::Brick& b = *site.bricks.at(k);
+            h = Fnv(h, &k, sizeof k);
+            h = Fnv(h, b.fill.data(), b.fill.size());
+            h = Fnv(h, b.flags.data(), b.flags.size());
+        }
+    }
+    return h;
+}
+const char* kGoldenFile = "tests/scenarios/golden_hashes.txt";
+// The runner's run folder links only resources/ and assets/ from the checkout (as saves/golden-load, #1940): there the
+// goldens are beside the real resources/.
+std::string GoldenFilePath() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::is_regular_file(kGoldenFile, ec)) return kGoldenFile;
+    const fs::path beside = fs::canonical("resources", ec).parent_path() / kGoldenFile;
+    return !ec && fs::is_regular_file(beside, ec) ? beside.string() : kGoldenFile;
+}
+}
+
+bool ScenarioCtx::hashState(const std::string& label, const std::vector<std::string>& subsystems) {
+    const bool update = EnvFlag("RAYLIBGAME_GOLDEN_UPDATE");
+    std::vector<std::string> lines;
+    const std::string goldenPath = GoldenFilePath();
+    bool haveFile = false;
+    if (FILE* f = fopen(goldenPath.c_str(), "rb")) {
+        haveFile = true;
+        char b[512];
+        while (fgets(b, sizeof b, f)) { std::string s = b; while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back(); lines.push_back(s); }
+        fclose(f);
+    }
+    bool all = true, changed = false;
+    for (const std::string& sub : subsystems) {
+        const std::string name = "hash " + label + " " + sub;
+        uint64_t h = 0;
+        if (sub == "factory") h = Factory::StateHash();
+        else if (sub == "edits") h = EditsHash(body);
+        else if (sub == "water") h = WaterHash();
+        else { all = Record(name, 0.0, "is", "a subsystem", false, "unknown subsystem (factory, edits, water)") && all; continue; }
+        char hex[24]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+        const std::string key = R.def.name + " " + label + " " + sub + " ";
+        auto it = std::find_if(lines.begin(), lines.end(), [&](const std::string& l) { return l.rfind(key, 0) == 0; });
+        const std::string want = it == lines.end() ? std::string() : it->substr(key.size());
+        if (want == hex) { Record(name, 1.0, "==", want, true); continue; }
+        if (update) {
+            if (it == lines.end()) lines.push_back(key + hex); else *it = key + hex;
+            changed = true;
+            note(name + ": golden " + (want.empty() ? "added" : "updated from " + want) + ": " + hex + " (RAYLIBGAME_GOLDEN_UPDATE)");
+            Record(name, 1.0, "==", hex, true);
+            continue;
+        }
+        all = Record(name, 0.0, "==", want.empty() ? "a golden" : want, false,
+                     !haveFile ? "got " + std::string(hex) + "; the goldens file wasn't found (" + goldenPath + ", nor beside resources/)"
+                     : want.empty() ? "got " + std::string(hex) + "; no golden: add the line '" + key + hex + "' to " + kGoldenFile
+                                  : "got " + std::string(hex) + " (a deliberate change: RAYLIBGAME_GOLDEN_UPDATE=1 and say why in the PR; else the run doesn't repeat)") && all;
+    }
+    if (changed) {
+        // Into the run's folder, never the checkout: a shared work tree (the sandbox, the runner) with a changed tracked file
+        // refuses the next branch's checkout (#1908). Copy it over tests/scenarios/golden_hashes.txt by hand.
+        const std::string out = R.runDir + "/golden_hashes.txt";
+        if (FILE* f = fopen(out.c_str(), "wb")) { for (const std::string& l : lines) fprintf(f, "%s\n", l.c_str()); fclose(f); note("updated goldens written to " + out + ": copy it over " + kGoldenFile); }
+        else note("could not write " + out);
+    }
+    return all;
+}
+
 // ---- Visual checks against baselines (#870 visual tier) ----
 std::string Scenario_RunDir() { return R.runDir; }
 std::string Scenario_BaselineDir() {
@@ -712,6 +874,13 @@ std::string Scenario_BaselineDir() {
     return e && *e ? e : "//DEWEYSERVER/files/claude-media/raylib-baselines";
 }
 namespace {
+// (#2461) Copy `from` over `to`: MinGW's libstdc++ copy_file(overwrite_existing) fails with "File exists" on Windows, so the
+// old file goes first.
+void ReplaceFile(const std::string& from, const std::string& to, std::error_code& ec) {
+    fs::remove(to, ec); // (no file: not an error)
+    ec.clear();
+    fs::copy_file(from, to, ec);
+}
 // Compares the image file `shotPath` with the scenario's baseline NAME.png (both shrunk to 320x180): records a check (the %
 // of pixels that differ by more than 24 in a channel, under `tolPct`) and a metric (the mean difference). No baseline (or
 // RAYLIBGAME_BASELINE_UPDATE=1): the shot becomes it. On a failure a difference image goes next to the shot.
@@ -724,7 +893,7 @@ bool CompareShot(const std::string& name, const std::string& shotPath, double to
     if (!fs::exists(shotPath, ec)) return Record("shot " + name, 0.0, "is", "taken", false, "no image at " + shotPath);
     if (update || !fs::exists(base, ec)) {
         fs::create_directories(dir, ec);
-        fs::copy_file(shotPath, base, fs::copy_options::overwrite_existing, ec);
+        ReplaceFile(shotPath, base, ec);
         const std::string why = update ? "updated (RAYLIBGAME_BASELINE_UPDATE)" : "recorded (there was none)";
         R.notes.push_back("baseline " + name + " " + why + ": " + base);
         printf("scenario: baseline %s %s: %s\n", name.c_str(), why.c_str(), base.c_str());
@@ -797,6 +966,14 @@ bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
     UnloadImage(im);
     return CompareShot(file, path, tolerancePct);
 }
+bool ScenarioCtx::shotImage(const std::string& name, const Image& image, double tolerancePct) {
+    std::error_code ec;
+    fs::create_directories(R.runDir + "/shots", ec);
+    const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
+    const std::string path = R.runDir + "/shots/" + file;
+    if (!ExportImage(image, path.c_str())) return Record("shot " + file, 0.0, "is", "taken", false, "could not write " + path);
+    return CompareShot(file, path, tolerancePct);
+}
 void ScenarioCtx::grab(const std::string& name) {
     const char* dir = getenv("RAYLIBGAME_SLIDE_SHOTS");
     if (!dir || !*dir || NoRender()) return; // (#2130: nothing drawn, nothing to grab)
@@ -833,5 +1010,24 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
     EXPECT_EQ(FailedChecksReason({ check("a", false), check("b", false), check("c", false), check("d", false), check("e", false) }),
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
+}
+// (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
+TEST(Scenario, ReplaceFileOverwrites) {
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "raylibgame_replacefile_test";
+    fs::create_directories(dir, ec);
+    const std::string a = (dir / "a.txt").string(), b = (dir / "b.txt").string();
+    auto write = [](const std::string& p, const char* s) { FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs(s, f); fclose(f); };
+    write(a, "new");
+    write(b, "old");
+    ReplaceFile(a, b, ec);
+    EXPECT_FALSE(ec) << ec.message();
+    char buf[8] = {};
+    FILE* f = fopen(b.c_str(), "rb");
+    ASSERT_TRUE(f);
+    fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    EXPECT_STREQ(buf, "new");
+    fs::remove_all(dir, ec);
 }
 #endif

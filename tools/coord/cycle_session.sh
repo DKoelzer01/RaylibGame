@@ -103,6 +103,13 @@ check)
     read -r ctx _ _ <<< "$(profile "$sid")"
     echo "$name ($id): $ctx tokens of context (threshold $threshold), $status/$state"
     [ "$ctx" != "?" ] && [ "$ctx" -ge "$threshold" ] ;;
+request)
+    # (#2560) Tell the session's Stop guard that a restart is pending, so it may end its turn with queue items open.
+    line=$(find_one "${2:?usage: request <name>}") || exit 2
+    IFS=$'\t' read -r id sid name status state cwd <<< "$line"
+    fwd=${cwd//\\//}; [ -d "$fwd/build" ] || { echo "cycle: no build folder in $cwd"; exit 2; }
+    echo "restart requested for $name $(date -u +%FT%TZ)" > "$fwd/build/restart-requested"
+    echo "cycle: $name ($id): marker written at $fwd/build/restart-requested; the session may now stop, then: restart $name" ;;
 restart)
     usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]"
     who=${2:?$usage}; shift 2
@@ -154,9 +161,27 @@ restart)
         exit 0
     fi
     claude stop "$id" || { echo "cycle: stop failed"; exit 1; }
+    rm -f "${oldcwd//\\//}/build/restart-requested" "$fwd/build/restart-requested" # (#2560) the new session is guarded again
     if [ $canrm = 1 ]; then claude rm "$id" || echo "cycle: rm $id failed: the stopped copy stays listed as '$name'"
     else echo "cycle: kept the stopped entry $id (its cwd is a Claude worktree, which rm could delete): 'claude agents' lists '$name' twice; the new one is the running one"; fi
-    (cd "$cwd" && claude "${args[@]}" "$prompt") ;;
+    (cd "$cwd" && claude "${args[@]}" "$prompt")
+    # (#2467) A restart is done when the new session is WORKING, not when it started: a Progression restart sat 9 h on a
+    # permission prompt with nobody told. Within CYCLE_HEALTH_WAIT seconds (default 180) its transcript must show a tool
+    # call; otherwise say so (exit 4) with the status the agents list gives, for the coordinator to look at.
+    wait=${CYCLE_HEALTH_WAIT:-180}; t0=$SECONDS; health=""
+    while [ $((SECONDS - t0)) -lt "$wait" ]; do
+        nl=$(agents | awk -F'\t' -v n="$name" -v old="$id" '$3 == n && $1 != old' | tail -1)
+        if [ -n "$nl" ]; then
+            IFS=$'\t' read -r nid nsid _ nstatus nstate _ <<< "$nl"
+            nt=$(transcript "$nsid")
+            # a tool RESULT: a call with no result is a permission prompt waiting (the 9 h Progression case)
+            if [ -n "$nt" ] && grep -q '"type":"tool_result"' "$nt" 2>/dev/null; then health=ok; break; fi
+        fi
+        sleep 10
+    done
+    if [ "$health" = ok ]; then echo "cycle: health: $name ($nid) is working (a tool call within $((SECONDS - t0)) s)"; exit 0; fi
+    echo "cycle: HEALTH: $name did not make a tool call within ${wait} s (${nstatus:-no new session listed}/${nstate:-?}): it may be blocked on a permission prompt: attach and look (claude attach \"$name\")" >&2
+    exit 4 ;;
 *)
     sed -n '4,28p' "$0"; exit 2 ;;
 esac

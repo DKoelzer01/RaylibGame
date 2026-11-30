@@ -38,9 +38,11 @@ Materials and progression
   save as RGN4. Placing uses the filler in hand first.
 - Stone tools, their repair and the tier-0 quest use stone; loose stones (tree-system variant 9) are
   picked up with LMB for 1-2 stone.
-- Gems are rare: 1 in 3000 rock strokes (quartz 1 in ~1900); veins come later. Tests use
-  `terrainTool.gemBoost`. Superseded 2026-11-28 (#1474): no random gem drops from mining; see "Rulings recorded
-  2026-11-28".
+- (2026-11-28, #1474) Gems come only from natural formations (pegmatite, corundum in marble, volcanic glass and
+  peridot, kimberlite pipes, vugs; geodes and crystal caves next), never at random from rock: the 1-in-3000 stroke
+  drop and `gemBoost` are gone. CPU/GPU parity wherever a formation carves. New gems: diamond (kimberlite), peridot and
+  obsidian (volcanic). The `gem_eye` perk is ore sense only (formations show in the suit scan), no boost to the
+  processing byproduct (#2211, Progression).
 
 World and rendering
 - Lakes = whole filled basins of the river flood, level held 3 m under the land sampled around them;
@@ -137,8 +139,9 @@ Rulings 2026-11-19 to 2026-11-21 (user)
 - Weapons (#1219): per-item instance data first (#1446: parts, quality, sockets, wear on unstackable items), then the
   weapons. **All tools are composed items too** (#1449): one item per class (tool_pickaxe...), with head/handle/binding
   materials, anvil quality, sockets and wear on the copy; mining tier from the head material. Disassembling a composed
-  item gives back the **raw materials** its parts were made of (ingots, planks...), scaled by the tier yield - not the
-  parts (user, 2026-11-22). Factory slots (#1446 step 2b): chests carry items with data for players;
+  item gives back the **raw materials its parts were made of** (ingots, planks...), scaled by the tier yield and by the
+  item's remaining durability, not the parts (user, 2026-11-22; L7c). Factory slots (#1446 step 2b): chests carry items
+  with data for players;
   belts, inserters and machines refuse them, except an assembler in Disassemble mode.
 - Machines with several recipes get a recipe picker ("Makes": Any or one output), saved per machine (L6c, #1459).
 - Underground plan (#1465, after the ladder and Plan 11): metals at full GregTech scale (+1-2 magic metals), real-ish
@@ -456,3 +459,51 @@ the earlier playtest batches is in git history and the closed issues.
   pools) and water springs in wet hill biomes (head 1.2 m over the ground: streams). --test-oil, --test-spring.
 - Follow-up ideas from the user: express rivers/lakes (and later magma) as sources too; springs show as
   thin films on steep scree (consider a carved channel or a lower film limit for springs).
+
+## The `ladder` branch is retired (user, 2026-11-29, #2381)
+
+- `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
+
+## Perf review rulings (user, 2026-11-29, #2412)
+
+- This PC is the perf authority: a perf check in every playtest build AND a nightly quiet run on the staging tip (Windows scheduled task OK, the PC left on, #2435). Profiler on by default in playtest builds (#2437).
+- Load-time targets (GUESS, adjust after the first nightly numbers): new world <= 45 s cold, <= 12 s with a known seed; load a save <= 12 s; MP rejoin <= 15 s; no frame over 50 ms in play outside a loading screen; no loading screen ended by its timeout. No laptop min-spec set yet.
+- Owners: Tools and CI owns perf tooling and the nightly; topic sessions own their rows; the coordinator owns the morning line and the issues.
+- Runner perf budgets (#1690) stay report-only; the runner gates exact work counters, not ms. No quiet window on deweyserver (Frigate keeps running).
+- One content-addressed generation cache for all worlds, capped at the newest 10 (A4).
+- Issues: #2433 (phase line and stamp), #2434 (second start must load), #2435 (PC perf check and nightly), #2436 (soak scenarios and readiness load end), #2437 (profiler and main-thread budgets).
+
+## Art overhaul and content workflow (user, 2026-11-29, #2450)
+
+- Style: keep the current low-poly look; the rough parts are the animations and the missing textures. A style-test slice (3-4 models, #2452) comes before the full pass; the user picks a direction from it, then #1996 (Blender refinement pass) becomes the full pass and moves from Lighting and Graphics to Art.
+- Art files: Git LFS in this repo, provided models stay small and simple; Blender sources may live on deweyserver if needed. Model set and size budgets in the issues are GUESSes for the user to confirm.
+- Code models stay as the fallback: a data file maps an object to an optional `.glb`; a missing file draws the current code model. Swaps happen one model at a time. Small PRs into staging, no long-lived art branch.
+- Ownership: the new **Art** session owns the art pass and asset pipeline (#2451-#2454, #2456); **Tools and CI** owns the engine editor (#2455, a separate `editor.exe`; `game.exe`, its tests and timing are unaffected) and the engine/game boundary check and audit (#2457); Art and Deweyserver Infrastructure collaborate. Lighting and Graphics keeps the renderer side of #1719 (static .glb pipeline).
+- A local art model on deweyserver may generate interim assets (#2456: study only, nothing installed without the user's OK); human-made art replaces them later.
+- Style-test slice (#2452, user 2026-11-29): the woolback, the avatar, the anvil (chosen over the furnace) and the pickaxe. The roughness ranking of the inventory (#2451, `docs/art/inventory.md`) is accepted as presented.
+- Asset storage (#2453, user 2026-11-29): `.blend` sources live on the deweyserver share (`Z:\art-sources\<pack>\`); only exported `.glb` models are in the repo (Git LFS); static check 12 refuses `.blend` files.
+- Not decided: splitting the engine into its own repo (the #2457 audit is the input).
+
+## Process audit 2 rulings (user, 2026-11-29, #2459)
+
+- Tier 1 first, as one batch, top priority, built by Tools and CI: #2466 (T1a: sessions take their own next item: a queue per area and a turn-end hook), #2467 (T1b: no waiting on the user for revertible choices; blocked-prompt alert; health check after a restart), #2468 (T1c: runner waits: dispatch arms a waiter, GitHub green means 0 NEW).
+- A session with a recommendation for a revertible choice takes it without waiting for the user; each such choice goes on one list the user reviews. Irreversible or outward-facing actions, and anything already ruled in this file, stay held.
+- After tier 1 lands: a 7-day process freeze. No rule, hook, skill or CI-tooling change except one batch a day, drawn in order from #2469 (tier 2 and 3 checklist).
+- Each area needs two or more Ready issues with a clear owner (T1a's hook reads that queue).
+
+## Surface terrain: one cohesive model (user, 2026-11-29, #2516)
+
+- Plan and research track approved: "Yes, the research track and surface terrain plan can go ahead as planned." Decisions 1-11 of the review taken as recommended (`build/surface-model-review.md`, comment on #2516).
+- Bake the river graph and the feature list (falls, pools, alcoves, shelters); a separate Stage B/C bake version; swamps flattened in the bake input. The water level is decided once, and the ground near water is built from it.
+- Waterfalls (step 2, #641) go first. Fall kinds follow the rock. Small streams get their own valley.
+- Placed alcoves at water (the approval comment lists "reverse the no-overhangs-at-rivers rule for placed alcoves only") are NOT recorded as a ruling yet: they conflict with the 2026-11-19 overhang ruling below (noise field, not placed features). Terrain asked the user; record the answer here.
+- Research track: R1 (#2530) after step 4; R2/R3 (#2531, #2532) on the user's go after steps 7 and 6.
+- Still gated: step 9 (#2529, deleting option A) is irreversible: ask again after a step-5 playtest. Boulders in fall aprons wait for Water to confirm. Steps 2 (Fall poolRadius/poolDepth) and 5 (claimPond, lake ids) touch Water's side.
+- Owner: Terrain. Sub-issues #2522-#2532, #641, #1232.
+
+## Earlier rulings behind #2516 (recorded 2026-11-29 from Terrain's sources)
+
+- Overhangs and arches (user, 2026-11-19, #999, comment 7031735227, study decisions 1-14 in comment 7032181113): buildable overhangs wanted; earlier cliffs and overhangs were "well below the user's standards". Overhangs come from a **Minecraft-style noise field, not placed geological features**; rare, scaled by the Cliffs-and-canyons slider; arches bigger (up to ~100 m); retire the old 3D band afterwards; no collapse when undermined; no map markers for natural features; floating islands stay for now.
+- Lakes (bake-native, #547; supersedes the "Lakes = whole filled basins ... held 3 m under the land ... capped (4 m) bank" lines above): a lake is a filled basin of the flood deeper than `lakeDepth`; its level is the basin's highest filled height; no held-under rule, no bank (`src/engine/rivers.cpp:643`, `:951`).
+
+- Below a fall the rock decides (user, 2026-11-29, #641, comment 7266080630): a plunge pool at the base, then banks that vary along the river (a cliff where a hard bed crops out, talus or a gentle bank in soft rock), with no fixed cross-section; width and wall angle change along the river. The even 1 m/m slopes of #2441's gorge head past each fall's lip read as a man-made V. Sets #2516 step 2 (#641) and ties it to step 6 (#2527, cliff-band field).

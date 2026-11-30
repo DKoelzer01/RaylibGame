@@ -73,6 +73,19 @@ std::atomic<bool> gFilmDryDue{ false }; // (#454) set by Update, taken by the ne
 constexpr int kSubsteps = 3;           // CPU simulation steps per 50 ms (water moves a cell a step)
 constexpr double kTickSeconds = 0.025; // a tick (a job + meshes) every 25 ms: water moved in 1-3 cell jumps every 50-100 ms, hard to follow (#366)
 constexpr float kGpuSubstepSeconds = 0.05f / (2 * kSubsteps); // the GPU runs twice the CPU's substeps: 120 a second (GpuTick)
+// (#1425) A tick's job can start only when the last one has finished, so a frame longer than a tick (under ~40 FPS) used to
+// drop the time beyond the one tick it ran. The job now runs the ticks that fell due (at most kMaxCatchUp, 0.2 s): one job,
+// that many ticks' substeps. Set by Update before the job starts; the job and the flow readout read it.
+constexpr int kMaxCatchUp = 8;
+int gTickMul = 1;
+// The ticks due at `accum` seconds of unspent time (0 when less than one), taken off it. What stays is capped at 0.1 s: a
+// hitch longer than kMaxCatchUp ticks is dropped rather than replayed.
+int TicksDue(double& accum) {
+    if (accum < kTickSeconds) return 0;
+    const int due = std::min((int)(accum / kTickSeconds), kMaxCatchUp);
+    accum = std::min(accum - due * kTickSeconds, 0.1);
+    return due;
+}
 // Smaller cells take shorter substeps (W4c #642): a cell gives at most what it holds a substep, so a quarter-metre surface
 // cell capped a deep channel at ~4 m/s with 120 a second. 1 at 1 m, 4 at 0.25 m.
 inline int SubstepScale() {
@@ -1122,7 +1135,7 @@ void RunJob() {
     static double stepAcc = 0.0;
     stepAcc += kSubsteps * (kTickSeconds / 0.05);
     int n = (int)stepAcc; stepAcc -= n;
-    n *= std::max(1, speed.load());
+    n *= std::max(1, speed.load()) * gTickMul;
     for (int k = 0; k < n; ++k) {
         ++stepCount;
         for (auto& s : sites) for (Site::Spring& sp : s->springs) StepSpring(*s, sp); // the cells: the GPU (GpuTick) or CpuTick below
@@ -1130,11 +1143,11 @@ void RunJob() {
         if (!levelOff && stepCount % LevelEvery() == 0) for (auto& s : sites) LevelSite(*s);
     }
     // CPU mode: the GPU's step on the CPU (#654), at its substep count (120 a second).
-    if (!gpuMode) CpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()));
+    if (!gpuMode) CpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul);
     // GPU lockstep (tests, #680): the job runs on the main thread and steps the GPU here, where the CPU steps - after this
     // tick's commands, classification and levelling, before the publish and the settle checks - so both modes keep one
     // order (the dispatch used to come before the job: the sleep checks saw the state a tick early).
-    else if (gInlineGpu) GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()));
+    else if (gInlineGpu) GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul);
     const auto t1 = std::chrono::steady_clock::now();
     // Publish: a new snapshot of the water field (waterfield.h) sharing every unchanged brick; the changed bricks'
     // bounds go out with it, so the chunks there redraw their water (the chunk mesher draws all fluid, #360).
@@ -1511,6 +1524,7 @@ constexpr unsigned kColBytes = 20;                    // the column flow's scrat
 bool GpuInit() {
     if (G.init) return G.ok;
     G.init = true;
+    GpuMemTag gm_("fluid"); // VRAM accounting (#302, #1603: the brick buffers)
     G.ok = Compute_Available() && G.step.load("resources/compute/fluid_step.comp") && G.delta.load("resources/compute/fluid_delta.comp");
     if (G.ok) {
         G.list.create(64 * 4); G.deltas.create(64 * 16); G.inS.create(64 * 4); G.flags.create(64 * 4); G.nbrs.create(64 * 24);
@@ -1596,7 +1610,7 @@ void GpuFlowRead() {
     ++diagFlowReads;
     std::vector<int> fx((size_t)G.fluxBlocks * kCellsPerBrick * 4);
     G.flux.download(fx.data(), (unsigned)(fx.size() * 4));
-    const float perSecond = WaterField::CellVolume() / (255.0f * (float)kTickSeconds * (float)std::max(1, speed.load())); // fill units a tick -> m^3/s
+    const float perSecond = WaterField::CellVolume() / (255.0f * (float)kTickSeconds * (float)(std::max(1, speed.load()) * gTickMul)); // fill units a dispatch (a tick, or the ticks it caught up, #1425) -> m^3/s
     std::lock_guard<std::mutex> lk(flowMx);
     for (size_t w = 0; w < G.watchCells.size() && w < flowWatches.size(); ++w) {
         Vector3 sum{};
@@ -2547,7 +2561,58 @@ void UpdateRiverFlow() {
     }
 }
 
+// (#1469) Lava that touches water cools to rock: twice a second the published bricks are scanned for lava cells with water
+// in a face neighbour; each becomes ground (a basalt fill sphere), so the crust grows as lava keeps flowing against water
+// and the water's own cells stay untouched. Host-side, from the published snapshot: the CPU and GPU kernels don't know it
+// (no parity surface). At most kCrustPerPass cells a pass keeps the chunk rebuilds flat.
+static void CrustLava() {
+    static double nextScan = 0.0;
+    const double now = GetTime();
+    if (now < nextScan) return;
+    nextScan = now + 0.5;
+    int lava = -1;
+    for (int k = 0; k < (int)kinds.size(); ++k) if (kinds[k].id == "lava") lava = k;
+    if (lava < 0) return;
+    constexpr size_t kCrustPerPass = 24;
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    std::vector<std::pair<uint64_t, Vector3>> hits;
+    const float cell = WaterField::CellSize();
+    for (const WaterField::Site& s : snap->sites) {
+        for (const auto& [key, bp] : s.bricks) {
+            const WaterField::Brick* b = bp.get();
+            if (!((b->kinds >> lava) & 1) || hits.size() >= kCrustPerPass) continue;
+            const int bi = (int)(key >> 22) - 1024, bj = (int)((key >> 11) & 2047) - 1024, bk = (int)(key & 2047) - 1024;
+            for (int z = 0; z < WaterField::kBrick; ++z)
+                for (int y = 0; y < WaterField::kBrick; ++y)
+                    for (int x = 0; x < WaterField::kBrick; ++x) {
+                        const int i = WaterField::CellIdx(x, y, z);
+                        if (b->fill[i] == 0 || (b->flags[i] & WaterField::kSolid) || WaterField::CellKind(b->flags[i]) != lava) continue;
+                        const int ci = bi * WaterField::kBrick + x, cj = bj * WaterField::kBrick + y, ck = bk * WaterField::kBrick + z;
+                        static const int kN[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                        bool touchesWater = false;
+                        for (const auto& d : kN) {
+                            uint8_t f = 0, fl = 0;
+                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f > 0 && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true;
+                        }
+                        if (!touchesWater || hits.size() >= kCrustPerPass) continue;
+                        const Vector3 at = Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (ci + 0.5f) * cell),
+                                           Vector3Add(Vector3Scale(s.n, (cj + 0.5f) * cell), Vector3Scale(s.u, (ck + 0.5f) * cell))));
+                        hits.push_back({ s.body, at });
+                    }
+        }
+    }
+    for (const auto& [id, at] : hits) {
+        Planetoid* p = Planetoid::find(id);
+        if (!p) continue;
+        TerrainEdit e;
+        e.center = at; e.radius = 0.55f * cell; e.strength = 0.0f;
+        e.fill = true; e.paint = (int)VoxelMaterial::Basalt;
+        ApplyTerrainEdits(*p, &e, 1);
+    }
+}
+
 void Fluid::Update(Scene& world, float dt) {
+    CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
     accum += dt;
     // RAYLIBGAME_FLUID_LOCKSTEP=1 (tests): wait for a running step instead of skipping the tick, so the water keeps the game's
@@ -2572,7 +2637,7 @@ void Fluid::Update(Scene& world, float dt) {
         waited += GetTime() - w0;
         if (++lsTicks % 40 == 0) { printf("fluid lockstep: %lld waits, %.1f s waited in all\n", lsTicks, waited); fflush(stdout); }
     }
-    accum = std::min(accum - kTickSeconds, 0.1);
+    gTickMul = std::max(1, TicksDue(accum)); // (#1425) lockstep sets accum to one tick: 1
     ++diagTicks;
     UpdatePartSnaps(world); // build parts placed or removed: refresh the water there (#391)
     bool work;
@@ -2615,7 +2680,7 @@ void Fluid::Update(Scene& world, float dt) {
         gInlineGpu = false; running = false;
         return;
     }
-    if (gpuMode) { std::lock_guard<std::mutex> lock(simMx); GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load())); } // 120 a second, as before
+    if (gpuMode) { std::lock_guard<std::mutex> lock(simMx); GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul); } // 120 a second, as before
     (void)world;
     { std::lock_guard<std::mutex> c(cmdMx); jobCommands.swap(commands); } // this tick's commands: those issued before it (#814)
     running = true;
@@ -3197,6 +3262,21 @@ bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+// #1425: at 30 FPS two 60 Hz sim steps pass between jobs, so 33 ms is due at each start: the job must run the 1 tick plus the
+// remainder it carries, and over a second the ticks run must match real time (40), where one tick a start gave 30.
+TEST(Fluid, TicksDueKeepsRealTimeWhenFramesAreLongerThanATick) {
+    for (const double frame : { 1.0 / 60, 1.0 / 30, 1.0 / 20, 1.0 / 10 }) {
+        double accum = 0.0; long long ticks = 0;
+        const int frames = (int)std::lround(1.0 / frame);
+        for (int f = 0; f < frames; ++f) { accum += frame; ticks += TicksDue(accum); }
+        EXPECT_NEAR((double)ticks, 40.0, 1.5) << "frame " << frame << " s";
+    }
+    double hitch = 5.0; // a 5 s stall: replay at most kMaxCatchUp ticks, and keep at most 0.1 s
+    EXPECT_EQ(TicksDue(hitch), kMaxCatchUp);
+    EXPECT_LE(hitch, 0.1 + 1e-9);
+    double little = 0.01;
+    EXPECT_EQ(TicksDue(little), 0);
+}
 // #1855 M9: cells past +-1024 (a 256 m site of 0.25 m cells reaches them) kept apart by their keys; brick keys merged them.
 TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
     EXPECT_EQ(Key(0, 0, 1030), Key(0, 1, -1018)) << "the old collision (the reason for CellKey)";

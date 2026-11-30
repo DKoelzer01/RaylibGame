@@ -1,6 +1,7 @@
 #include "itemicons.h"
 #include "inventory.h"
 #include "buildtool.h"
+#include "composed.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -8,6 +9,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include "gpumem.h"
 
 // Icons are painted into a float canvas from signed distance functions: each shape is anti-aliased
 // (coverage from the distance), shaded (light from the top left), and edged with a darker outline of
@@ -440,19 +442,71 @@ void Computer(Canvas& cv, C3 c) {
 }
 
 enum class ToolKind { Pickaxe, Shovel, Axe, Hoe };
+Sdf ToolHeadShape(ToolKind t) {
+    switch (t) {
+    case ToolKind::Pickaxe: return Poly({ { 6, 20 }, { 18, 11 }, { 32, 8 }, { 46, 11 }, { 58, 20 }, { 55, 22 }, { 44, 16 }, { 32, 14 }, { 20, 16 }, { 9, 22 } });
+    case ToolKind::Shovel: return Union(Poly({ { 22, 24 }, { 22, 10 }, { 32, 2 }, { 42, 10 }, { 42, 24 } }), Box(32, 26, 4, 3));
+    case ToolKind::Axe: return Poly({ { 30, 8 }, { 50, 3 }, { 56, 15 }, { 52, 28 }, { 30, 22 } });
+    default: return Poly({ { 30, 8 }, { 52, 8 }, { 54, 22 }, { 48, 22 }, { 46, 14 }, { 30, 14 } }); // hoe
+    }
+}
 void Tool(Canvas& cv, ToolKind t, C3 head, C3 handle) {
     const float ang = 0.72f; // the tool leans to the right
     auto R = [&](Sdf s) { return Rot(s, 32, 32, ang); };
     cv.paint(R(Capsule(32, 58, 32, 12, 3)), Lin(handle));
-    Sdf h;
-    switch (t) {
-    case ToolKind::Pickaxe: h = Poly({ { 6, 20 }, { 18, 11 }, { 32, 8 }, { 46, 11 }, { 58, 20 }, { 55, 22 }, { 44, 16 }, { 32, 14 }, { 20, 16 }, { 9, 22 } }); break;
-    case ToolKind::Shovel: h = Union(Poly({ { 22, 24 }, { 22, 10 }, { 32, 2 }, { 42, 10 }, { 42, 24 } }), Box(32, 26, 4, 3)); break;
-    case ToolKind::Axe: h = Poly({ { 30, 8 }, { 50, 3 }, { 56, 15 }, { 52, 28 }, { 30, 22 } }); break;
-    case ToolKind::Hoe: h = Poly({ { 30, 8 }, { 52, 8 }, { 54, 22 }, { 48, 22 }, { 46, 14 }, { 30, 14 } }); break;
-    }
-    cv.paint(R(h), Lin(head, 0.4f), 1.6f);
+    cv.paint(R(ToolHeadShape(t)), Lin(head, 0.4f), 1.6f);
 }
+// (#1634) A loose tool head (<material>_pick_head etc.): the tool's head shape alone, scaled to fill the icon, in the
+// material's colour, with the dark eye the handle goes through.
+Sdf Fit(Sdf a, float cx, float cy, float s) { return [=](float x, float y) { return a((x - 32.0f) / s + cx, (y - 32.0f) / s + cy) * s; }; }
+void ToolHeadIcon(Canvas& cv, ToolKind t, C3 c) {
+    struct F { float cx, cy, s, eyeY; };
+    const F f = t == ToolKind::Pickaxe ? F{ 32, 15, 1.1f, 11.5f } : t == ToolKind::Shovel ? F{ 32, 15, 1.9f, 26.0f }
+              : t == ToolKind::Axe ? F{ 43, 15.5f, 1.8f, 15.0f } : F{ 42, 15, 1.9f, 11.0f };
+    cv.paint(Fit(ToolHeadShape(t), f.cx, f.cy, f.s), Lin(c, 0.4f), 1.6f);
+    cv.paint(Fit(Box(32, f.eyeY, 2.4f, 2.2f, 0.6f), f.cx, f.cy, f.s), Flat(c * 0.3f));
+}
+// (#1219) Weapons, leaning as the tools do: the head in its colour on a wooden grip.
+enum class WeaponKind { Knife, Sword, Greatsword, Spear, Mace };
+void WeaponIcon(Canvas& cv, WeaponKind k, C3 head) {
+    const float ang = 0.72f;
+    auto R = [&](Sdf s) { return Rot(s, 32, 32, ang); };
+    switch (k) {
+    case WeaponKind::Knife:
+        cv.paint(R(Capsule(32, 58, 32, 42, 3.2f)), Lin(kWood));
+        cv.paint(R(Box(32, 41, 7, 1.6f)), Lin(head * 0.7f));
+        cv.paint(R(Poly({ { 29, 40 }, { 35, 40 }, { 34, 22 }, { 32, 16 }, { 30, 22 } })), Lin(head, 0.4f), 1.4f);
+        break;
+    case WeaponKind::Sword:
+    case WeaponKind::Greatsword: {
+        const bool big = k == WeaponKind::Greatsword;
+        const float w = big ? 4.2f : 3.2f, guard = big ? 11.0f : 9.0f;
+        cv.paint(R(Capsule(32, 60, 32, 48, 3.0f)), Lin(kWood));
+        cv.paint(R(Box(32, 47, guard, 2.0f)), Lin(head * 0.7f));
+        cv.paint(R(Poly({ { 32 - w, 45 }, { 32 + w, 45 }, { 32 + w, 10 }, { 32, 3 }, { 32 - w, 10 } })), Lin(head, 0.4f), 1.4f);
+        cv.line(32, 44, 32, 9, 0.6f, kWhite, 0.25f); // the fuller
+        break;
+    }
+    case WeaponKind::Spear:
+        cv.paint(R(Capsule(32, 62, 32, 16, 2.4f)), Lin(kWood));
+        cv.paint(R(Poly({ { 27, 18 }, { 37, 18 }, { 32, 2 } })), Lin(head, 0.4f), 1.4f);
+        break;
+    case WeaponKind::Mace:
+        cv.paint(R(Capsule(32, 60, 32, 22, 3.0f)), Lin(kWood));
+        cv.paint(R(Circle(32, 16, 10)), Round(head, 29, 12, 11), 1.4f);
+        for (int s = 0; s < 4; ++s) { const float a = s * 1.5708f; cv.paint(R(Circle(32 + 10 * cosf(a), 16 + 10 * sinf(a), 2.6f)), Flat(head * 0.75f)); }
+        break;
+    }
+}
+// (#1219) A weapon head on its own: a blade, a spearhead or a mace head (rough: darker, no shine).
+void WeaponHeadIcon(Canvas& cv, WeaponKind k, C3 c, bool rough) {
+    const C3 col = rough ? c * 0.8f : c;
+    if (k == WeaponKind::Spear) cv.paint(Rot(Poly({ { 22, 50 }, { 42, 50 }, { 32, 10 } }), 32, 32, 0.6f), Lin(col, 0.4f), 1.6f);
+    else if (k == WeaponKind::Mace) { cv.paint(Circle(32, 32, 16), Round(col, 27, 26, 18), 1.6f); for (int s = 0; s < 6; ++s) { const float a = s * 1.0472f; cv.paint(Circle(32 + 16 * cosf(a), 32 + 16 * sinf(a), 3.5f), Flat(col * 0.75f)); } }
+    else cv.paint(Rot(Poly({ { 27, 56 }, { 37, 56 }, { 37, 16 }, { 32, 6 }, { 27, 16 } }), 32, 32, 0.72f), Lin(col, 0.4f), 1.6f);
+    if (!rough) cv.shine(26, 24, 5, 1.5f, 0.4f);
+}
+
 void Shears(Canvas& cv) {
     cv.paint(Rot(Poly({ { 30, 32 }, { 34, 32 }, { 50, 6 }, { 46, 6 } }), 32, 32, 0.25f), Lin(kSteel));
     cv.paint(Rot(Poly({ { 30, 32 }, { 34, 32 }, { 18, 6 }, { 14, 6 } }), 32, 32, -0.25f), Lin(kSteel * 0.9f));
@@ -545,6 +599,21 @@ void PaintItem(Canvas& cv, const ItemDef& d) {
         Tool(cv, t, c, starts("titanium") || starts("steel") ? C3{ 0.3f, 0.3f, 0.34f } : kWood);
         return;
     }
+    // (#1634) Loose tool heads: the head alone (they took their material's icon)
+    if (ends("_pick_head") || ends("_shovel_head") || ends("_axe_head") || ends("_hoe_head")) {
+        ToolHeadIcon(cv, ends("_pick_head") ? ToolKind::Pickaxe : ends("_shovel_head") ? ToolKind::Shovel : ends("_axe_head") ? ToolKind::Axe : ToolKind::Hoe, c);
+        return;
+    }
+    // (#1219) Composed weapons and their heads
+    if (starts("weapon_")) {
+        const WeaponKind k = ends("_knife") ? WeaponKind::Knife : ends("_greatsword") ? WeaponKind::Greatsword : ends("_sword") ? WeaponKind::Sword : ends("_spear") ? WeaponKind::Spear : WeaponKind::Mace;
+        WeaponIcon(cv, k, c);
+        return;
+    }
+    if (ends("_blade") || ends("_spearhead") || ends("_mace_head")) {
+        WeaponHeadIcon(cv, ends("_spearhead") ? WeaponKind::Spear : ends("_mace_head") ? WeaponKind::Mace : WeaponKind::Sword, c, starts("rough_"));
+        return;
+    }
     if (id == "campfire") { Campfire(cv); return; }
     if (id == "chest") { Chest(cv, c); return; }
     if (IsMachineItem(id)) {
@@ -554,7 +623,7 @@ void PaintItem(Canvas& cv, const ItemDef& d) {
         else if (ends("generator")) s = Sym::Bolt;
         else if (id == "battery") s = Sym::Plus;
         else if (ends("macerator")) s = Sym::Teeth;
-        else if (is({ "ore_washer", "water_pump", "boiler" })) s = Sym::Drop;
+        else if (is({ "ore_washer", "water_pump", "rotary_pump", "boiler" })) s = Sym::Drop;
         else if (is({ "electrolyzer", "chemical_reactor", "refinery" })) s = Sym::Flask;
         else if (id == "centrifuge" || id == "fusion_reactor") s = Sym::Ring;
         else if (id == "miner") s = Sym::Drill;
@@ -583,7 +652,7 @@ void PaintItem(Canvas& cv, const ItemDef& d) {
     if (ends("_circuit")) { Circuit(cv, c, starts("advanced") ? 6 : starts("good") ? 4 : 2); return; }
     if (ends("_suit")) { Suit(cv, c); return; }
     if (ends("_seeds")) { Seeds(cv, c); return; }
-    if (is({ "quartz", "amethyst", "ruby", "sapphire", "emerald" })) { Gem(cv, c); return; }
+    if (is({ "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" })) { Gem(cv, c); return; }
     if (is({ "granite", "basalt", "sandstone", "limestone", "marble" })) { Cube(cv, c, Pat::Stone); return; }
     if (id == "brick" || ends("_brick")) { Cube(cv, c, Pat::Brick); return; } // fired and dressed stone (#1098)
     if (id == "heat_shield_tile") { Cube(cv, c, Pat::Tiles); return; }
@@ -659,7 +728,24 @@ std::unordered_map<std::string, int> cellOf;
 
 void ItemIcons_Init() {
     ItemIcons_Unload();
-    const auto& items = itemDB.items();
+    // Every item's own icon, then (#1449 part 3) one per composed class and head material, keyed "<class>@<material>":
+    // the same picture with the head in the material's colour, so each copy shows its head (ItemIcons_Key).
+    std::vector<ItemDef> items = itemDB.items();
+    std::vector<std::string> keys;
+    for (const ItemDef& d : items) keys.push_back(d.id);
+    const size_t base = items.size();
+    const std::vector<std::string> mats = Composed_MaterialIds();
+    for (size_t i = 0; i < base; ++i) {
+        if (!Composed_Is(items[i].id)) continue;
+        for (const std::string& m : mats) {
+            const PartMaterial* pm = Composed_Material(m);
+            if (!pm) continue;
+            ItemDef v = items[i];
+            v.color = Color{ pm->r, pm->g, pm->b, 255 };
+            items.push_back(v);
+            keys.push_back(items[i].id + "@" + m);
+        }
+    }
     const int n = (int)items.size();
     if (n == 0) return;
     const int rows = (n + kCols - 1) / kCols;
@@ -672,7 +758,7 @@ void ItemIcons_Init() {
         pool.emplace_back([&, t] {
             for (int i = t; i < n; i += threads) {
                 Canvas cv;
-                cv.seed = (int)std::hash<std::string>{}(items[i].id) & 0x7FFF;
+                cv.seed = (int)std::hash<std::string>{}(keys[i]) & 0x7FFF;
                 PaintItem(cv, items[i]);
                 const int ox = (i % kCols) * kPx, oy = (i / kCols) * kPx;
                 for (int y = 0; y < kPx; ++y)
@@ -685,7 +771,8 @@ void ItemIcons_Init() {
             }
         });
     for (auto& th : pool) th.join();
-    for (int i = 0; i < n; ++i) cellOf[items[i].id] = i;
+    for (int i = 0; i < n; ++i) cellOf[keys[i]] = i;
+    GpuMemTag gm_("item icons"); // VRAM accounting (#302, #1603)
     atlas = LoadTextureFromImage(atlasImage);
     GenTextureMipmaps(&atlas);
     SetTextureFilter(atlas, TEXTURE_FILTER_TRILINEAR);
@@ -700,6 +787,12 @@ void ItemIcons_Unload() {
 }
 
 bool ItemIcons_Has(const std::string& id) { return atlas.id > 0 && cellOf.count(id) > 0; }
+std::string ItemIcons_Key(const std::string& id, const std::string& data) {
+    const std::string head = Composed_HeadOf(id, data);
+    if (head.empty()) return id;
+    std::string key = id + "@" + head;
+    return cellOf.count(key) ? key : id;
+}
 Texture2D ItemIcons_Texture() { return atlas; }
 
 Rectangle ItemIcons_Source(const std::string& id) {

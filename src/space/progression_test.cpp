@@ -17,8 +17,14 @@
 #include "animals.h"
 #include "farming.h"
 #include "tools.h"
+#include "composed.h"
 #include "navigation.h"
 #include "suit.h"
+#include "rotationplot.h"
+#include "rotationsources.h"
+#include "researchgate.h"
+#include "research.h"
+#include "researchtab.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -27,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,7 +71,7 @@ namespace {
     // those too (M21, M22), and a full grid refuses a craft's output.
     void Stash() {
         static const char* kStash[] = { "granite", "basalt", "sandstone", "limestone", "marble",
-                                        "quartz", "amethyst", "ruby", "sapphire", "emerald", "grain_seeds", "root_seeds", "flax_seeds", "berries" };
+                                        "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond", "grain_seeds", "root_seeds", "flax_seeds", "berries" };
         for (const char* id : kStash) { const int n = inventory.count(id); if (n > 0) inventory.remove(id, n); }
     }
     // Saw one log (of whatever wood is carried) into planks; false with no logs.
@@ -73,19 +80,27 @@ namespace {
             if (rc.inputs.size() == 1 && ItemMatches("any_log", rc.inputs[0].first) && inventory.count(rc.inputs[0].first) > 0) return inventory.craft(rc);
         return false;
     }
-    bool Craft(const std::string& item, int want) {
+    // `head`: a composed tool's recipe by its head part (tool_pickaxe from iron_pick_head); a composed item makes `want` new
+    // copies (count() never sees items with records).
+    bool Craft(const std::string& item, int want, const std::string& head = {}) {
         Stash();
         const Recipe* r = nullptr;
-        for (const Recipe& rc : itemDB.recipes()) if (rc.output == item) { r = &rc; break; }
-        if (!r) { printf("bench: progression: no recipe for %s\n", item.c_str()); failed = 1; return false; }
+        for (const Recipe& rc : itemDB.recipes())
+            if (rc.output == item && (head.empty() || std::any_of(rc.inputs.begin(), rc.inputs.end(), [&](const auto& in) { return in.first == head; }))) { r = &rc; break; }
+        if (!r) { printf("bench: progression: no recipe for %s %s\n", item.c_str(), head.c_str()); failed = 1; return false; }
+        const bool composed = Composed_Is(item);
         // Like a player: craft missing hand-craftable ingredients first (wire for cables, ...).
-        while (inventory.count(item) < want) {
-            for (const auto& in : r->inputs) {
-                // Wildcard planks: saw whichever logs are carried.
-                while (in.first == "any_planks" && inventory.count(in.first) < in.second && SawLog()) {}
-                if (inventory.count(in.first) < in.second)
-                    for (const Recipe& sub : itemDB.recipes())
-                        if (sub.output == in.first) { Craft(in.first, in.second); break; }
+        for (int made = 0; composed ? made < want : inventory.count(item) < want; ++made) {
+            // (#1614) Until every input is there: crafting one input can use up another (a spring takes a rod a piston needs)
+            for (int pass = 0, crafted = 1; crafted && pass < 4; ++pass) {
+                crafted = 0;
+                for (const auto& in : r->inputs) {
+                    // Wildcard planks: saw whichever logs are carried.
+                    while (in.first == "any_planks" && inventory.count(in.first) < in.second && SawLog()) {}
+                    if (inventory.count(in.first) < in.second)
+                        for (const Recipe& sub : itemDB.recipes())
+                            if (sub.output == in.first) { Craft(in.first, in.second); crafted = 1; break; }
+                }
             }
             if (!inventory.craft(*r)) {
                 printf("bench: progression: cannot craft %s:", item.c_str());
@@ -96,6 +111,35 @@ namespace {
             }
         }
         return true;
+    }
+    // (#1449 T1) Hold a composed tool: the copy with that head (as a player picks it on the hotbar). KeepPickaxe re-crafts
+    // that head's tool when it wears out.
+    std::string heldClass, heldMaterial;
+    int CopyCell(const std::string& cls, const std::string& headMaterial) {
+        const auto& g = inventory.grid();
+        for (int i = 0; i < Inventory::kCells; ++i) if (g[i].id == cls && Composed_HeadOf(cls, g[i].data) == headMaterial) return i;
+        return -1;
+    }
+    bool Hold(const std::string& cls, const std::string& headMaterial) {
+        const int i = CopyCell(cls, headMaterial);
+        if (i >= 0) { inventory.preferred = i; terrainTool.heldTool = heldClass = cls; heldMaterial = headMaterial; return true; }
+        printf("bench: progression: no %s with a %s head to hold\n", cls.c_str(), headMaterial.c_str());
+        failed = 1;
+        return false;
+    }
+    // (#1613) A player holding RMB on the anvil with a smith's hammer of that head in hand (the check and the wear are the
+    // game's: BuildTool_StrikeAnvil); the tool held before is held again after. A refusal is said once and retried (the
+    // anvil's view lags a tick behind a new job); a lasting one times the step out.
+    bool StrikeWith(const std::string& hammerHead) {
+        const std::string cls = heldClass, mat = heldMaterial;
+        if (!Hold("tool_hammer", hammerHead)) return false;
+        const AnvilStrike r = BuildTool_StrikeAnvil(body->id, plot->id, parts["anvil"]);
+        if (!cls.empty() && cls != "tool_hammer") Hold(cls, mat);
+        if (r == AnvilStrike::Ok) return true;
+        static std::set<std::string> said;
+        if (said.insert(hammerHead + (r == AnvilStrike::NoHammer ? ":none" : ":weak")).second)
+            printf("bench: progression: the anvil refused a %s hammer (%s)\n", hammerHead.c_str(), r == AnvilStrike::NoHammer ? "no hammer" : "too weak");
+        return false;
     }
     // Dig points around the start at a depth until `want` of an item are held.
     bool DigFor(const std::string& item, int want, float depth) {
@@ -176,6 +220,15 @@ namespace {
     // pickaxe out before the MV ladder; without one the digs failed silently and used up the ore samples).
     std::string lastPickaxe;
     bool KeepPickaxe() {
+        if (!heldMaterial.empty() && terrainTool.heldTool == heldClass) { // (#1449 T1) a composed copy: count() never sees it
+            if (CopyCell(heldClass, heldMaterial) >= 0) return Hold(heldClass, heldMaterial);
+            const ComposedClass* c = Composed_Class(heldClass);
+            std::string part = c ? c->headPart : std::string();
+            for (char& ch : part) if (ch == ' ') ch = '_';
+            if (!Craft(heldClass, 1, heldMaterial + "_" + part)) return false;
+            printf("bench: progression: crafted a new %s %s (the last one wore out)\n", heldMaterial.c_str(), heldClass.c_str());
+            return Hold(heldClass, heldMaterial);
+        }
         if (!terrainTool.heldTool.empty() && inventory.count(terrainTool.heldTool) > 0) { lastPickaxe = terrainTool.heldTool; return true; }
         if (lastPickaxe.empty() || !Craft(lastPickaxe, 1)) return false;
         printf("bench: progression: crafted a new %s (the last one wore out)\n", lastPickaxe.c_str());
@@ -198,6 +251,13 @@ namespace {
         parts[name] = (int)plot->parts.size() - 1;
         placedFrame = frameNo; // gives wait a few frames: the layout goes to the factory with the next Sync (#372)
         return plot->partCount() == before + 1;
+    }
+    // (#1271 L5) A turned part (a shaft, a windmill, a press about x) whose footprint starts at `cell`.
+    bool PlaceO(const std::string& name, PartType t, Int3 cell, Int3 axis) {
+        if (!BuildTool_Place(*body, *plot, RotationPlot_PartAt(t, cell, RotationPlot_OrientFor(axis)), true)) { printf("bench: progression: could not place a %s\n", name.c_str()); failed = 1; return false; }
+        parts[name] = (int)plot->parts.size() - 1;
+        placedFrame = frameNo;
+        return true;
     }
     void Give(const std::string& machine, const std::string& item, int count) {
         if (item.rfind("any_", 0) == 0) { // a wildcard: the real items carried, the most plentiful first
@@ -274,17 +334,17 @@ namespace {
         steps.clear();
         auto add = [](const std::string& n, std::function<bool()> f) { steps.push_back({ n, std::move(f) }); };
         // Tier 0: wood, dirt, stone; clay, a crucible, a campfire to fire it.
-        add("chop trees for 70 logs", [] { while (inventory.count("any_log") < 70) if (!TerrainTool_HarvestNearest(*body, home, true)) return false; return true; });
+        // (#1271 L6b-3) the fibre for every rope first: once 340 logs are felled the bushes near home ran out
+        add("harvest bushes for 70 fibre", [] { while (inventory.count("fibre") < 70) if (!TerrainTool_HarvestNearest(*body, home, false)) { printf("bench: progression: no bush left near home (fibre %d)\n", inventory.count("fibre")); return false; } return true; });
+        add("chop trees for 340 logs", [] { while (inventory.count("any_log") < 340) if (!TerrainTool_HarvestNearest(*body, home, true)) return false; return true; });
         add("dig 84 dirt", [] { return DigFor("dirt", 84, 1.0f); });
         add("harvest bushes for fibre, pick up loose stones; craft and hold a stone pickaxe", [] {
             while (inventory.count("fibre") < 2) if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
             while (inventory.count("stone") < 4) if (!TerrainTool_HarvestNearest(*body, home, false, true)) return false;
-            if (!Craft("stone_pickaxe", 1)) return false;
-            terrainTool.heldTool = "stone_pickaxe";
-            return true;
+            return Craft("tool_pickaxe", 1, "stone_pick_head") && Hold("tool_pickaxe", "stone"); // (#1449 T1) head first, then hafted
         });
-        add("dig 72 stone (any rock, #587)", [] { return DigFor("any_stone", 72, 5.0f); });
-        add("dig 28 clay (#206: found, not crafted); craft a crucible mould and a campfire", [] { return DigClay(28) && Craft("crucible_mold", 1) && Craft("campfire", 1); });
+        add("dig 90 stone (any rock, #587)", [] { return DigFor("any_stone", 90, 5.0f); });
+        add("dig 44 clay (#206: found, not crafted); craft a crucible mould and a campfire", [] { return DigClay(44) && Craft("crucible_mold", 1) && Craft("campfire", 1); });
         add("place the campfire and fire the crucible", [] {
             static bool started = false;
             if (!started) { started = true; if (!Place("campfire", PartType::Campfire, { 0, 0, 0 })) return false; return false; }
@@ -299,33 +359,128 @@ namespace {
             return Survival_UseItem("berries") && QuestBook_CountOf("eat") >= 1.0;
         });
         add("find ore veins", [] { FindOre(); return true; });
-        add("mine 38 copper, 8 tin, 52 iron ore and 16 coal", [] { return MineOre("copper_ore", 38) && MineOre("tin_ore", 8) && MineOre("iron_ore", 52) && MineOre("coal", 16); });
+        add("mine 80 copper, 12 tin, 200 iron ore and 140 coal", [] { return MineOre("copper_ore", 80) && MineOre("tin_ore", 12) && MineOre("iron_ore", 200) && MineOre("coal", 140); });
         add("craft and place a kiln", [] { return Craft("kiln", 1) && Place("kiln", PartType::Kiln, { 3, 0, 0 }); });
-        add("smelt copper", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "copper_ore", 38); Give("kiln", "any_log", 8); } return Collect("kiln", "copper_ingot", 38); });
-        add("smelt tin", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "tin_ore", 8); Give("kiln", "any_log", 2); } return Collect("kiln", "tin_ingot", 8); });
-        add("smelt iron", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "iron_ore", 50); Give("kiln", "any_log", 12); } return Collect("kiln", "iron_ingot", 50); }); // plates come from ingots now (#212); 2 ore stay for the electric furnace
-        add("alloy 28 bronze", [] {
+        add("smelt copper", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "copper_ore", 80); Give("kiln", "any_log", 16); } return Collect("kiln", "copper_ingot", 80); });
+        add("smelt tin", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "tin_ore", 12); Give("kiln", "any_log", 3); } return Collect("kiln", "tin_ingot", 12); });
+        add("alloy 44 bronze", [] {
             static bool fed = false;
-            if (!fed) { fed = true; Give("kiln", "copper_ingot", 21); Give("kiln", "tin_ingot", 7); Give("kiln", "any_log", 3); }
-            return Collect("kiln", "bronze_ingot", 28);
+            if (!fed) { fed = true; Give("kiln", "copper_ingot", 33); Give("kiln", "tin_ingot", 11); Give("kiln", "any_log", 4); }
+            return Collect("kiln", "bronze_ingot", 44);
         });
-        // Tier 2: steam (boiler + cables + forge hammer), coke, steel.
-        add("craft a boiler, a forge hammer and cables", [] {
-            return Craft("bronze_plate", 10) && Craft("boiler", 1) && Craft("forge_hammer", 1) && Craft("copper_wire", 4) && Craft("cable", 4);
+        // Tier 1 (#1271): a fired mould, a cast head, the anvil, a bronze pickaxe.
+        add("mould clay and fire it in the kiln", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; if (!Craft("clay_mould", 1)) return false; Give("kiln", "clay_mould", 1); Give("kiln", "any_log", 1); }
+            return Collect("kiln", "fired_mould", 1);
         });
-        add("place and wire the steam machines", [] {
-            if (!Place("boiler", PartType::Boiler, { 0, 0, 4 }) || !Place("forge_hammer", PartType::ForgeHammer, { 3, 0, 4 })) return false;
-            for (int x = 0; x < 4; ++x) if (!BuildTool_Place(*body, *plot, { PartType::Cable, { x, 0, 3 }, 0 }, true)) { failed = 1; return false; }
-            Give("boiler", "any_log", 7);
+        add("cast a rough pick head in the kiln", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; Give("kiln", "fired_mould", 1); Give("kiln", "bronze_ingot", 2); Give("kiln", "any_log", 1); }
+            return Collect("kiln", "rough_bronze_pick_head", 1);
+        });
+        add("craft and place an anvil", [] { return Craft("anvil", 1) && Place("anvil", PartType::Anvil, { 0, 0, 12 }); });
+        // (#1613) Hammering needs a smith's hammer: a stone one by hand works bronze.
+        add("shape a stone hammer head; haft a stone hammer", [] { return Craft("stone_hammer_head", 1) && Craft("tool_hammer", 1, "stone_hammer_head"); });
+        add("hammer the head at the anvil; haft a bronze pickaxe", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; Give("anvil", "rough_bronze_pick_head", 1); }
+            if (!StrikeWith("stone")) return false;
+            return Collect("anvil", "bronze_pick_head", 1) && Craft("tool_pickaxe", 1, "bronze_pick_head") && Hold("tool_pickaxe", "bronze");
+        });
+        // (#1613) Iron needs a bronze hammer or better: a second mould casts its head, the stone hammer finishes it.
+        add("mould and fire a second mould", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; if (!Craft("clay_mould", 1)) return false; Give("kiln", "clay_mould", 1); Give("kiln", "any_log", 1); }
+            return Collect("kiln", "fired_mould", 1);
+        });
+        add("cast a rough hammer head in the kiln", [] { // (picked on its screen: a mould and one ingot also cast a blade)
+            static bool fed = false;
+            if (!fed) { fed = true; Factory::SetPick(body->id, plot->id, parts["kiln"], "rough_bronze_hammer_head"); Give("kiln", "fired_mould", 1); Give("kiln", "bronze_ingot", 1); Give("kiln", "any_log", 1); }
+            if (!Collect("kiln", "rough_bronze_hammer_head", 1)) return false;
+            Factory::SetPick(body->id, plot->id, parts["kiln"], ""); // (back to any)
             return true;
         });
-        add("hammer 8 bronze plates", [] { static bool fed = false; if (!fed) { fed = true; Give("forge_hammer", "bronze_ingot", 8); } return Collect("forge_hammer", "bronze_plate", 8); });
+        add("finish it at the anvil; haft a bronze hammer", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; Give("anvil", "rough_bronze_hammer_head", 1); }
+            if (!StrikeWith("stone")) return false;
+            return Collect("anvil", "bronze_hammer_head", 1) && Craft("tool_hammer", 1, "bronze_hammer_head");
+        });
+        // Tier 2 (#1271): charcoal, a bloomery, ingots at the anvil; a windmill turns a press.
+        add("burn 198 logs into charcoal in the campfire (coal under them)", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; Give("campfire", "coal", 30); Give("campfire", "any_log", 198); }
+            return Collect("campfire", "charcoal", 198);
+        });
+        add("craft and place a bloomery", [] { return Craft("bloomery", 1) && Place("bloomery", PartType::Bloomery, { 3, 0, 12 }); });
+        add("smelt 198 iron blooms", [] { static bool fed = false; if (!fed) { fed = true; Give("bloomery", "iron_ore", 198); Give("bloomery", "charcoal", 198); } return Collect("bloomery", "iron_bloom", 198); }); // 2 ore stay for the electric furnace
+        add("hammer 16 blooms into iron at the anvil", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; Give("anvil", "iron_bloom", 16); }
+            if (!StrikeWith("bronze")) return false;
+            return Collect("anvil", "iron_ingot", 16);
+        });
+        add("craft a press, a windmill and shafts; set them up in the wind", [] {
+            while (inventory.count("fibre") < 24) if (!TerrainTool_HarvestNearest(*body, home, false)) { printf("bench: progression: no bush left near home (fibre %d)\n", inventory.count("fibre")); return false; }
+            if (!Craft("rope", 8) || !Craft("mechanical_press", 1) || !Craft("windmill", 1) || !Craft("gearbox", 1) || !Craft("shaft", 2)) return false; // (shafts last: the press, windmill and cogs take theirs)
+            RotationSources_SetWindOverride(true, 10.0f); // (a good wind: the weather's own varies)
+            return Place("press", PartType::Press, { 6, 0, 12 }) && PlaceO("shaft", PartType::Shaft, { 8, 0, 12 }, { 1, 0, 0 })
+                && Place("gearbox", PartType::Gearbox, { 9, 0, 12 }) && PlaceO("windmill", PartType::Windmill, { 10, 0, 12 }, { 1, 0, 0 });
+        });
+        add("press 182 blooms into iron with the windmill (its 5 minutes of tier 2)", [] {
+            static bool fed = false;
+            static int carried = 0; // (#1614) what the press's own recipe left of the anvil's ingots (it changes with the recipe)
+            if (!fed) { fed = true; carried = inventory.count("iron_ingot"); Give("press", "iron_bloom", 182); }
+            return Collect("press", "iron_ingot", 182 + carried) && QuestBook_CountOf("wheel_press") >= 300.0;
+        });
+        add("press 16 bronze plates", [] { static bool fed = false; if (!fed) { fed = true; Give("press", "bronze_ingot", 16); } return Collect("press", "bronze_plate", 16); });
+        // Glass first: the steam labs take 2 each.
+        add("dig 96 sand", [] { return DigSand(96); });
+        add("make 24 glass", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "sand", 96); Give("kiln", "any_log", 7); } return Collect("kiln", "glass", 24); });
+        // (#1271 L6b-3) Tier 3 with the research gate on: the steam lab and its packs come with tier 3; a steam lab over the
+        // windmill's gearbox researches steam power, a second on the steam engine's shaft wire drawing (tier 3's working build).
+        add("tier 3: a steam lab over the windmill's gearbox", [] {
+            return Craft("steam_lab", 1) && Craft("shaft", 1) && PlaceO("labshaft", PartType::Shaft, { 9, 1, 12 }, { 0, 1, 0 }) && Place("steam_lab", PartType::SteamLab, { 9, 2, 12 });
+        });
+        add("press 40 iron plates for steam packs", [] { static bool fed = false; if (!fed) { fed = true; Give("press", "iron_ingot", 40); } return Collect("press", "iron_plate", 40); });
+        add("craft 20 steam packs; the steam lab researches steam power", [] {
+            static bool fed = false;
+            ResearchState& rs = Research_Team(ResearchTab_Team());
+            if (!fed) { fed = true; if (!Craft("steam_pack", 20)) return false; rs.queue = { "steam_power" }; Give("steam_lab", "steam_pack", 20); }
+            return rs.Done("steam_power");
+        });
+        // Tier 3: a boiler and a steam engine, coke, steel.
+        add("craft a boiler, a steam engine, a second steam lab and a gearbox", [] {
+            return Craft("bronze_plate", 10) && Craft("boiler", 1) && Craft("iron_plate", 6) && Craft("cogwheel", 2) && Craft("steam_engine", 1)
+                && Craft("steam_lab", 1) && Craft("gearbox", 1) && Craft("shaft", 2);
+        });
+        add("place the boiler, the steam engine against it and the lab on its shaft", [] {
+            if (!Place("boiler", PartType::Boiler, { 0, 0, 16 }) || !Place("steam_engine", PartType::SteamEngine, { 2, 0, 16 })) return false;
+            if (!PlaceO("engineshaft", PartType::Shaft, { 4, 0, 16 }, { 1, 0, 0 }) || !Place("gearbox2", PartType::Gearbox, { 5, 0, 16 })
+                || !PlaceO("labshaft2", PartType::Shaft, { 5, 1, 16 }, { 0, 1, 0 }) || !Place("steam_lab2", PartType::SteamLab, { 5, 2, 16 })) return false;
+            Give("boiler", "any_log", 12);
+            return true;
+        });
+        add("the steam lab on the steam engine researches wire drawing (tier 3's working build)", [] {
+            static bool fed = false;
+            ResearchState& rs = Research_Team(ResearchTab_Team());
+            if (!fed) { fed = true; if (!Craft("steam_pack", 20)) return false; rs.queue = { "wire_drawing" }; Give("steam_lab2", "steam_pack", 20); }
+            Collect("boiler", "-", 0); // (keeps the boiler's water up; its empty buckets back)
+            return rs.Done("wire_drawing");
+        });
+        add("the other tier 3 core nodes (scripted: 100 more steam packs of the same)", [] {
+            ResearchState& rs = Research_Team(ResearchTab_Team());
+            for (const ResearchNode& n : Research_Nodes()) if (n.tier == 3 && n.core) rs.done.insert(n.id);
+            printf("bench: progression: tier 3's other core nodes granted (the lab path ran for two of them)\n");
+            return true;
+        });
         add("craft and place a coke oven and a blast furnace", [] {
             return Craft("coke_oven", 1) && Craft("blast_furnace", 1) && Place("coke_oven", PartType::CokeOven, { 9, 0, 0 }) && Place("blast_furnace", PartType::BlastFurnace, { 12, 0, 0 });
         });
-        add("bake 8 coke", [] { static bool fed = false; if (!fed) { fed = true; Give("coke_oven", "coal", 16); } return Collect("coke_oven", "coke", 8); });
-        add("make 34 steel", [] { static bool fed = false; if (!fed) { fed = true; Give("blast_furnace", "iron_ingot", 34); Give("blast_furnace", "coke", 8); } return Collect("blast_furnace", "steel_ingot", 34); });
-        add("hammer 34 steel plates", [] { static bool fed = false; if (!fed) { fed = true; Give("forge_hammer", "steel_ingot", 34); Give("boiler", "any_log", 17); } return Collect("forge_hammer", "steel_plate", 34); });
+        add("bake 28 coke", [] { static bool fed = false; if (!fed) { fed = true; Give("coke_oven", "coal", 56); } return Collect("coke_oven", "coke", 28); });
+        add("make 110 steel", [] { static bool fed = false; if (!fed) { fed = true; Give("blast_furnace", "iron_ingot", 110); Give("blast_furnace", "coke", 28); } return Collect("blast_furnace", "steel_ingot", 110); });
+        add("press 96 steel plates (14 ingots stay for rods and screws, #1614)", [] { static bool fed = false; if (!fed) { fed = true; Give("press", "steel_ingot", 96); } return Collect("press", "steel_plate", 96); });
         add("pen two hornhides in a ring of fences (then take their hide)", [] {
             static int phase = 0;
             if (phase == 0) {
@@ -355,9 +510,26 @@ namespace {
             return inventory.count("hide") >= 4;
         });
         // Tier 3: glass, vacuum tubes; a field; two suit modules.
-        add("dig 24 sand", [] { return DigSand(24); });
-        add("make 6 glass", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "sand", 24); Give("kiln", "any_log", 2); } return Collect("kiln", "glass", 6); });
-        add("craft 4 vacuum tubes", [] { return Craft("copper_wire", 8) && Craft("vacuum_tube", 4); });
+        add("craft 18 vacuum tubes", [] { return Craft("copper_wire", 36) && Craft("vacuum_tube", 18); });
+        add("craft and place a borehole rig (tier 3's task, #2071)", [] {
+            // (scripted: its mechanisms, rods and planks; tier 3's own steel plates are the milestone's)
+            inventory.add("mechanism", 2); inventory.add("iron_rod", 4); inventory.add("steel_plate", 2); inventory.add("oak_planks", 8);
+            return Craft("borehole_rig", 1) && Place("borehole_rig", PartType::BoreholeRig, { 18, 0, 0 });
+        });
+        add("tier 3's milestone: hand in 50 steel plates, 20 cogwheels, 10 vacuum tubes and a find at a lab", [] {
+            if (!Craft("cogwheel", 20)) return false;
+            if (inventory.count("ruin_schematic") == 0) inventory.add("ruin_schematic", 1); // (scripted: the finds step is to come)
+            ResearchGate_HandIn();
+            const bool met = ResearchGate_MilestoneMet(Research_Team(ResearchTab_Team()), 3);
+            if (!met) { printf("bench: progression: tier 3 milestone not met:"); if (const TierMilestone* m = ResearchGate_Milestone(3)) for (int l = 0; l < (int)m->lines.size(); ++l) printf(" %d=%d", l, (int)Research_Team(ResearchTab_Team()).milestoneDone.count({ 3, l })); printf("\n"); }
+            return met;
+        });
+        add("the quest book reaches tier 4 (the research milestone met)", [] { return QuestBook_Tier() >= 4; });
+        add("the tier 4 core nodes (scripted: LV packs come with the LV assembler, the next step)", [] {
+            ResearchState& rs = Research_Team(ResearchTab_Team());
+            for (const ResearchNode& n : Research_Nodes()) if (n.tier == 4 && n.core) rs.done.insert(n.id);
+            return true;
+        });
         add("till a field and plant seeds from the bushes", [] {
             while (inventory.count("grain_seeds") + inventory.count("root_seeds") + inventory.count("flax_seeds") < 1)
                 if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
@@ -388,7 +560,7 @@ namespace {
             return QuestBook_CountOf("pour") >= 1.0;
         });
         add("craft and fit two suit modules (a food pouch and an oxygen tank)", [] {
-            while (inventory.count("fibre") < 40) if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
+            while (inventory.count("fibre") < 40) if (!TerrainTool_HarvestNearest(*body, home, false)) { printf("bench: progression: no bush left near home (fibre %d)\n", inventory.count("fibre")); return false; }
             if (!Craft("food_pouch", 1) || !Craft("oxygen_tank_module", 1)) return false;
             Suit_Reset();
             return Suit_Fit("food_pouch") && Suit_Fit("oxygen_tank_module") && QuestBook_CountOf("modules") >= 2.0;
@@ -413,7 +585,46 @@ namespace {
             if (!Craft("field_suit", 1) || !Suit_Wear("field_suit")) return false;
             return Suit_Modules().size() == 4 && QuestBook_CountOf("waypoint") >= 1.0;
         });
-        add("the quest book opens the MV tier", [] { return QuestBook_Tier() >= 5; });
+        add("craft and place a macerator (#996: a tier 4 core node now, the user's decision)", [] {
+            return Craft("lv_hull", 1) && Craft("copper_wire", 8) && Craft("basic_circuit", 2) && Craft("macerator", 1) && Place("macerator", PartType::Macerator, { 6, 0, 8 });
+        });
+        add("craft and place an LV assembler, cabled to the generator", [] {
+            static bool fed = false;
+            if (!fed) {
+                // (scripted: its parts, more than the base run makes: 12 steel plates, 4 vacuum tubes, 16 copper wire)
+                inventory.add("steel_plate", 12); inventory.add("vacuum_tube", 4); inventory.add("copper_wire", 16);
+                if (!Craft("lv_assembler", 1) || !Place("lv_assembler", PartType::LvAssembler, { 9, 0, 8 })) return false;
+                for (int x = 4; x < 11; ++x) BuildTool_Place(*body, *plot, { PartType::Cable, { x, 0, 7 }, 0 }, false); // (the cable is scripted too)
+                fed = true;
+            }
+            return true;
+        });
+        add("the LV assembler assembles a basic circuit on the generator's power", [] {
+            static bool fed = false;
+            if (!fed) {
+                Give("generator", "any_log", 4);
+                Factory::SetPick(body->id, plot->id, parts["lv_assembler"], "basic_circuit"); // (its recipe picked, as on its screen: an LV pack takes the same parts)
+                inventory.add("vacuum_tube", 2); inventory.add("copper_wire", 4); inventory.add("steel_plate", 1); // (a circuit's parts, scripted too)
+                Give("lv_assembler", "vacuum_tube", 2); Give("lv_assembler", "copper_wire", 4); Give("lv_assembler", "steel_plate", 1);
+                fed = true;
+            }
+            return Collect("lv_assembler", "basic_circuit", 1);
+        });
+        add("craft and place an LV borehole rig (tier 4's task, #2071)", [] {
+            inventory.add("lv_hull", 1); inventory.add("lv_motor", 1); inventory.add("steel_gear", 2); inventory.add("basic_circuit", 1); inventory.add("iron_rod", 4); // (scripted)
+            return Craft("lv_borehole_rig", 1) && Place("lv_borehole_rig", PartType::LvBoreholeRig, { 12, 0, 8 });
+        });
+        add("tier 4's tasks all done (its research milestone waits for the LV assembler)", [] {
+            static double told = 0.0;
+            bool all = true;
+            for (int k = 0; k < QuestBook_TaskCount(4); ++k)
+                if (!QuestBook_TaskDone(4, k)) {
+                    all = false;
+                    if (GetTime() - told > 10.0) printf("bench: progression: tier 4 task not done yet: %s\n", QuestBook_TaskText(4, k));
+                }
+            if (!all && GetTime() - told > 10.0) told = GetTime();
+            return all;
+        });
         if (full) BuildFull();
     }
 
@@ -494,6 +705,10 @@ namespace {
     // (rocketry's tier), and a miner working its deposit.
     void BuildFull() {
         auto add = [](const std::string& n, std::function<bool()> f) { steps.push_back({ n, std::move(f) }); };
+        // (#1271 L6b-3) The full run beyond tier 4 isn't scripted for research yet (LV packs need the LV assembler): the gate
+        // goes off here, as a step after the base run's, not while the steps are built (#1826: off from the start, the quest
+        // book passed tier 3 without its milestone, and the tier 3 hand-in then worked on tier 4's and never met).
+        add("research gate off for the rest of the ladder (not scripted beyond tier 4)", [] { ResearchGate_SetOn(false); return true; });
         add("mine for the MV and HV ladder (iron, coal, copper) and dig stone", [] {
             const bool ok = MineOre("iron_ore", 185) && MineOre("coal", 530) && MineOre("copper_ore", 160) && DigFor("any_stone", 40, 6.0f);
             static bool told = false; // (the step retries every frame)
@@ -504,21 +719,42 @@ namespace {
                             terrainTool.heldTool.empty() ? "nothing" : terrainTool.heldTool.c_str(), terrainTool.heldTool.empty() ? 0 : inventory.count(terrainTool.heldTool));
             return ok;
         });
-        add("smelt 170 iron in the kiln", Run("kiln", { { "iron_ore", 170 }, { "coal", 34 } }, "iron_ingot", 170));
+        // (#1271 L2, L5) iron from blooms: charcoal from logs, the bloomery, the windmill-driven press
+        add("chop 180 more logs for charcoal", [] { while (inventory.count("any_log") < 180) if (!TerrainTool_HarvestNearest(*body, home, true)) return false; return true; });
+        add("burn 170 charcoal", Run("campfire", { { "coal", 22 }, { "any_log", 170 } }, "charcoal", 170));
+        add("smelt 170 iron blooms", Run("bloomery", { { "iron_ore", 170 }, { "charcoal", 170 } }, "iron_bloom", 170));
+        add("press 170 blooms into iron", Run("press", { { "iron_bloom", 170 } }, "iron_ingot", 170));
         add("smelt 145 copper in the kiln", Run("kiln", { { "copper_ore", 145 }, { "coal", 29 } }, "copper_ingot", 145));
         add("bake 172 coke", Run("coke_oven", { { "coal", 344 } }, "coke", 172));
         add("make 163 steel", Run("blast_furnace", { { "iron_ingot", 163 }, { "coke", 163 } }, "steel_ingot", 163));
-        // Bauxite needs an iron pickaxe, ilmenite a steel one.
-        add("craft iron and steel pickaxes; mine bauxite and ilmenite", [] {
-            if (!Craft("iron_pickaxe", 1)) return false;
-            terrainTool.heldTool = "iron_pickaxe";
+        // Bauxite needs an iron pickaxe, ilmenite a steel one. (#1449 T2) Their heads are forged at the anvil: the head picked
+        // on its screen (iron ingots also make blades and mace heads there), then struck.
+        auto forge = [](const char* head, const char* ingot, int n, const char* hammer) {
+            return [=] {
+                static std::set<std::string> fed;
+                if (!fed.count(head)) { fed.insert(head); Factory::SetPick(body->id, plot->id, parts["anvil"], head); Give("anvil", ingot, n); }
+                if (!StrikeWith(hammer)) return false; // (#1613) a hammer of the metal's tier
+                return Collect("anvil", head, 1);
+            };
+        };
+        add("forge an iron pick head at the anvil", forge("iron_pick_head", "iron_ingot", 3, "bronze"));
+        // (#1613) Steel needs a steel hammer; the bronze one forges its head (a hammer head is a tier easier).
+        add("forge a steel hammer head; haft a steel hammer", [] {
+            static bool fed = false;
+            if (!fed) { fed = true; Factory::SetPick(body->id, plot->id, parts["anvil"], "steel_hammer_head"); Give("anvil", "steel_ingot", 1); }
+            if (!StrikeWith("bronze")) return false;
+            return Collect("anvil", "steel_hammer_head", 1) && Craft("tool_hammer", 1, "steel_hammer_head");
+        });
+        add("forge a steel pick head at the anvil", forge("steel_pick_head", "steel_ingot", 3, "steel"));
+        add("haft iron and steel pickaxes; mine bauxite and ilmenite", [] {
+            Factory::SetPick(body->id, plot->id, parts["anvil"], ""); // (back to any)
+            if (!Craft("tool_pickaxe", 1, "iron_pick_head") || !Hold("tool_pickaxe", "iron")) return false;
             if (!MineOre("bauxite_ore", 14)) return false;
-            if (!Craft("steel_pickaxe", 1)) return false;
-            terrainTool.heldTool = "steel_pickaxe";
+            if (!Craft("tool_pickaxe", 1, "steel_pick_head") || !Hold("tool_pickaxe", "steel")) return false;
             return MineOre("ilmenite_ore", 4);
         });
         add("fuel the boiler again", [] { Give("boiler", "coal", 20); return true; });
-        add("hammer 160 steel plates", Run("forge_hammer", { { "steel_ingot", 160 } }, "steel_plate", 160));
+        add("press 160 steel plates", Run("press", { { "steel_ingot", 160 } }, "steel_plate", 160));
         add("dig 184 sand", [] { return DigSand(184); });
         add("make 46 glass", Run("kiln", { { "sand", 184 }, { "coal", 12 } }, "glass", 46));
         add("craft 40 vacuum tubes and 12 basic circuits", [] { return Craft("vacuum_tube", 40) && Craft("basic_circuit", 12); });
@@ -527,9 +763,10 @@ namespace {
             return Craft("macerator", 1) && Craft("ore_washer", 1) && Craft("centrifuge", 1) && Craft("water_pump", 1) && Craft("generator", 1) && Craft("cable", 16);
         });
         add("place and wire the LV ore line", [] {
-            if (!Place("macerator", PartType::Macerator, { 0, 0, 12 }) || !Place("ore_washer", PartType::OreWasher, { 3, 0, 12 }) || !Place("centrifuge", PartType::Centrifuge, { 6, 0, 12 }) ||
-                !Place("water_pump", PartType::WaterPump, { 9, 0, 12 }) || !Place("generator2", PartType::Generator, { 12, 0, 12 })) return false;
-            if (!Cables(11, 0, 13)) return false;
+            // (row 24: row 12 holds the tier 1-2 workshop since the ladder's anvil, #1271 L2; a second macerator stood on it)
+            if (!Place("macerator", PartType::Macerator, { 0, 0, 24 }) || !Place("ore_washer", PartType::OreWasher, { 3, 0, 24 }) || !Place("centrifuge", PartType::Centrifuge, { 6, 0, 24 }) ||
+                !Place("water_pump", PartType::WaterPump, { 9, 0, 24 }) || !Place("generator2", PartType::Generator, { 12, 0, 24 })) return false;
+            if (!Cables(23, 0, 13)) return false;
             Give("generator2", "coal", 12);
             return true;
         });
@@ -563,12 +800,14 @@ namespace {
             Give("mv_generator", "coal", 8);
             return true;
         });
+        // (#1427 L7b) tier 5's MV assembler (its own recipe; scripted parts and placement: the full run checks the ladder, not more grind)
+        add("place an MV assembler (tier 5's task)", [] { return BuildTool_Place(*body, *plot, { PartType::LvAssembler, { 12, 0, 16 }, 0, (uint8_t)1 }, false); });
         add("pump 20 more water", Run("water_pump", {}, "water", 20));
         add("electrolyse water into 10 hydrogen", Run("electrolyzer", { { "water", 10 } }, "hydrogen", 10));
         add("make 5 polyethylene", Run("chemical_reactor", { { "coal", 5 }, { "hydrogen", 10 } }, "polyethylene", 5));
         add("electrolyse bauxite dust into 12 aluminium (MV gate)", Run("electrolyzer", { { "bauxite_dust", 24 } }, "aluminium_ingot", 12));
         add("refuel the boiler", [] { Give("boiler", "coal", 6); return true; });
-        add("hammer 11 aluminium plates", Run("forge_hammer", { { "aluminium_ingot", 11 } }, "aluminium_plate", 11));
+        add("press 11 aluminium plates", Run("press", { { "aluminium_ingot", 11 } }, "aluminium_plate", 11));
         add("a miner on the MV row works its deposit", [] {
             static bool placed = false;
             if (!placed) {
@@ -590,6 +829,7 @@ namespace {
             Give("hv_generator", "coke", 3);
             return true;
         });
+        add("place an HV assembler (tier 6's task)", [] { return BuildTool_Place(*body, *plot, { PartType::LvAssembler, { 12, 0, 20 }, 0, (uint8_t)2 }, false); });
         add("arc furnace: 3 titanium from ilmenite and coke", Run("arc_furnace", { { "ilmenite_dust", 6 }, { "coke", 3 } }, "titanium_ingot", 3));
         add("arc furnace: titanium alloy (HV gate)", Run("arc_furnace", { { "titanium_ingot", 3 }, { "aluminium_ingot", 1 } }, "titanium_alloy_ingot", 4));
         // The other HV machines (placed without charging and seeded: a recipe check, not more grind).
@@ -661,9 +901,16 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
                 return done ? 1 : -1;
             }
             const int need = full ? 7 : 5;
+            // (#1271 L6b-3) the base run, gate on: tier 4's tasks all done; its research milestone (40 circuits, the LV packs'
+            // throughput) needs the LV assembler (L6c), so the base run passes with only the milestone left
+            bool ok = QuestBook_Tier() >= need;
+            if (!full && !ok && QuestBook_Tier() == 4 && ResearchGate_On()) {
+                ok = true;
+                for (int k = 0; k < QuestBook_TaskCount(4); ++k) ok = ok && QuestBook_TaskDone(4, k);
+            }
             printf("bench: progression: bare hands to %s in %.0f s, quest tier %d -> %s\n", full ? "titanium alloy (rocketry)" : "a working LV machine",
-                   GetTime() - testStart, QuestBook_Tier(), QuestBook_Tier() >= need ? "PASS" : "FAIL");
-            return QuestBook_Tier() >= need ? 1 : -1;
+                   GetTime() - testStart, QuestBook_Tier(), ok ? "PASS" : "FAIL");
+            return ok ? 1 : -1;
         }
     } else if (GetTime() - stepStart > 120.0 || failed) {
         printf("bench: progression: FAIL at \"%s\" (logs %d, copper %d/%d ore/ingot, tin %d/%d, iron %d/%d, coal %d, bronze %d, steel %d/%d)\n", steps[current].name.c_str(),

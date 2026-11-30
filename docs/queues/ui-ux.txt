@@ -1,0 +1,9 @@
+# UI/UX and Adventure queue (#2466): first is next
+#2578 spell grammar phase 1: PR C #2616 and PR T #2612 open (mark ready when green), then D #2594, E #2595, F1 #2596, F2 #2597, G #2598, spikes #2589
+#2507 shrine part and the night cure (#2402): runner evidence
+#2240 shader compile progress bar: recheck with a cleared cache, with a capture
+#2423 ui/map-live fails since the #2103 sync
+#2279 cancel a new world's first erosion bake
+#1733 catalog doesn't scroll with the mouse wheel
+#1729 frame cap applies only after leaving the settings menu
+#1626 recording indicator keeps flashing after stopping a GIF

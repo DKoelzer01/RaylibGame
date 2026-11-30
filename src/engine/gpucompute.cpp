@@ -1,5 +1,7 @@
 #include "gpucompute.h"
+#include "cavekinds.h"
 #include "shaderasync.h"
+#include "startphases.h"
 #include "utils/logger.h"
 
 #include <raylib.h>
@@ -70,6 +72,8 @@ std::string LoadShaderSource(const std::string& path, std::vector<std::string>& 
                     const std::string file = dir + line.substr(q0 + 1, q1 - q0 - 1);
                     inc.push_back(file);
                     out += Load(file, inc, depth + 1);
+                } else if (line.find("#pragma cave_kinds") != std::string::npos && line.find_first_not_of(" \t") == line.find('#')) {
+                    out += CaveKinds_Glsl(); // (#1465) the cave segment kinds' table, from cavekinds.h
                 } else {
                     out += line;
                 }
@@ -237,6 +241,7 @@ bool ComputeProgram::load(const std::string& p) {
         const double t0 = GetTime();
         if (const unsigned prog = BinCache::Load(BinCache::PathFor(p, src))) {
             const double ms = (GetTime() - t0) * 1000.0;
+            StartPhases::Accum("shaders-warm", ms, "compute binaries from the cache"); // (#2433)
             LOG_DEBUG("Compute", "%s: cached binary in %.1f ms", p.c_str(), ms); // (#2245)
             if (ms > 50.0) TraceLog(LOG_WARNING, "Compute shader %s: cached binary loaded in %.0f ms", p.c_str(), ms);
             unload();
@@ -251,6 +256,7 @@ bool ComputeProgram::load(const std::string& p) {
         const unsigned prog = ShaderAsync_Finish(it->second.first, p.c_str());
         const double waitedMs = (GetTime() - t0) * 1000.0, sinceMs = (t0 - it->second.second) * 1000.0;
         gPending.erase(it);
+        StartPhases::Accum("shaders-cold", waitedMs, "compute compiles (background; the wait counted)"); // (#2433)
         LOG_DEBUG("Compute", "%s: took the background compile (%s, waited %.1f ms, started %.0f ms before)", p.c_str(),
                   wasDone ? "done" : "not done", waitedMs, sinceMs); // (#2245)
         if (waitedMs > 50.0 || !wasDone)
@@ -273,6 +279,7 @@ bool ComputeProgram::load(const std::string& p) {
     if (prog == 0) { LOG_ERROR("Compute", "compute shader %s failed to link\n", p.c_str()); return false; }
     // (#1047) a slow compile stalls its frame: a driver with a cold shader cache took seconds a shader
     const double ms = (GetTime() - t0) * 1000.0;
+    StartPhases::Accum("shaders-cold", ms, "compute compiles"); // (#2433)
     LOG_DEBUG("Compute", "%s: compiled and linked in %.1f ms", p.c_str(), ms);
     if (ms > 50.0) TraceLog(LOG_WARNING, "Compute shader %s: compiled and linked in %.0f ms", p.c_str(), ms);
     if (cache) BinCache::Save(BinCache::PathFor(p, src), prog);

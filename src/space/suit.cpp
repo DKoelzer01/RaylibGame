@@ -6,6 +6,9 @@
 #include "inventory.h"
 #include "player.h"
 #include "survival.h"
+#include "orefamilies.h"
+#include "oreveins.h"
+#include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -102,11 +105,18 @@ void Resize(int slots) {
 }
 
 void Scan(Scene& world) {
-    S().scanDist = -1.0f; S().scanKind.clear();
+    S().scanDist = -1.0f; S().scanKind.clear(); S().scanOdds.clear();
     Planetoid* body = player.nearest;
     const PlanetField* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
     if (!pf) return;
     const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
+    // (#2063) Density mode: the families' rough odds over the 3x3x3 deposit cells (96 m each) around you.
+    {
+        const int cx = (int)floorf(me.x / kVeinCell), cy = (int)floorf(me.y / kVeinCell), cz = (int)floorf(me.z / kVeinCell);
+        std::vector<VeinDeposit> around;
+        for (int z = cz - 1; z <= cz + 1; ++z) for (int y = cy - 1; y <= cy + 1; ++y) for (int x = cx - 1; x <= cx + 1; ++x) around.push_back(pf->depositOf(x, y, z));
+        S().scanOdds = OreVeins_OddsText(OreVeins_Odds(around, me), 3);
+    }
     const Vector3 up = Vector3Normalize(me);
     Vector3 east = Vector3CrossProduct({ 0, 1, 0 }, up);
     east = Vector3Length(east) < 1e-3f ? Vector3{ 1, 0, 0 } : Vector3Normalize(east);
@@ -122,9 +132,18 @@ void Scan(Scene& world) {
                 const float depth = pf->radius + pf->elevation(dir) - Vector3Length(p);
                 if (depth < 1.0f) continue;
                 const int k = pf->oreKind(p, depth);
-                if (k < 0) continue;
+                if (k < 0 || GemFormations_IsGemKind(k)) continue; // (#1474) gems show only through gem_eye, below
                 best = dist; S().scanDist = dist; S().scanKind = PlanetField::OreKindName(k); S().scanLocal = p;
+                if (const char* fam = pf->depositFamilyAt(p)) S().scanKind += std::string(" (") + fam + ")"; // (#1467) its vein family
             }
+    // (#1474, user 2026-11-28) The gem_eye perk: gem formations show in the scan, 32 m a rank (GUESS). Formations are a few
+    // m across, so the scan asks for their centres rather than sampling for them.
+    const float gemReach = 32.0f * (SkillStat("gem_sense") - 1.0f);
+    Vector3 at; int gk = -1;
+    if (gemReach > 0.0f && pf->gemFormationNear(me, std::min(gemReach, best), at, gk)) {
+        S().scanDist = Vector3Distance(at, me); S().scanKind = PlanetField::OreKindName(gk); S().scanLocal = at;
+        S().scanKind += " (gem formation)";
+    }
 }
 
 } // namespace
@@ -192,17 +211,22 @@ void Suit_ApplyStatsTo(Player& p, const SuitStats& st, float walkMul) {
 void Suit_Apply(Scene& world, float dt) {
     (void)dt;
     Load();
-    if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();
-    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
+    if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
     if (S().stats.scanner && SimTime() - S().lastScan > 1.0) { S().lastScan = SimTime(); Scan(world); }
     if (!S().stats.scanner) S().scanDist = -1.0f;
 }
 
 void Suit_DrawHUD() {
     if (!S().stats.scanner || survival.dead) return;
-    const int x = GetScreenWidth() - 300, y = 380;
-    if (S().scanDist < 0.0f) { DrawText("ORE SCANNER: nothing within 64 m", x, y, 16, Fade(RAYWHITE, 0.6f)); return; }
-    DrawText(TextFormat("ORE SCANNER: %s %.0f m", S().scanKind.c_str(), S().scanDist), x, y, 16, Color{ 255, 200, 120, 255 });
+    const int x = GetScreenWidth() - 300, y = 456; // below the position readout under the minimap (it ends near y 440 at 1080p)
+    if (S().scanDist < 0.0f) DrawText("ORE SCANNER: nothing within 64 m", x, y, 16, Fade(RAYWHITE, 0.6f));
+    else DrawText(TextFormat("ORE SCANNER: %s %.0f m", S().scanKind.c_str(), S().scanDist), x, y, 16, Color{ 255, 200, 120, 255 });
+    { // (#2063) the odds line: family ids read "copper_porphyry"; keep it on screen whatever its length
+        std::string odds = S().scanOdds.empty() ? "no veins around" : S().scanOdds;
+        std::replace(odds.begin(), odds.end(), '_', ' ');
+        const char* text = TextFormat("Odds: %s", odds.c_str());
+        DrawText(text, std::min(x, GetScreenWidth() - MeasureText(text, 14) - 10), y + 20, 14, Fade(RAYWHITE, 0.75f));
+    }
 }
 
 // (#822) A carried module into a given slot (a fitted one there goes back to the inventory first): true if fitted.

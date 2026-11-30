@@ -1,0 +1,7 @@
+# Tools and CI queue (#2466): first is next
+#2560 Stop hook: restart-requested marker (user approved 2026-11-30)
+#2374 CI and test review: where time can be shaved (read the nightly numbers)
+#2469 process tier 2 and 3: one batch a day during the freeze
+#2545 prereview.sh warns mixed line endings on binary .glb
+#2423, #2321, #2497, #2422: flaky or failing runner rows: fix or file each with an owner
+#2455 engine editor v1 (design merged in #2569)

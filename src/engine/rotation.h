@@ -32,7 +32,7 @@ struct SourceSpec { int rpm, suPerRpm; };              // nominal speed, stress 
 struct ConsumerSpec { int stressPerRpm, minRpm, ratedRpm; }; // stress per RPM while working; stalls under minRpm; 1x at ratedRpm
 constexpr SourceSpec kHandCrank   { 32, 8 };    // 256 SU while held
 constexpr SourceSpec kWaterWheel  { 16, 16 };   // 256 SU at full current (step 3 scales the speed by the flow)
-constexpr SourceSpec kWindmillSail{ 8, 32 };    // per sail: 256 SU at full wind (doc: 256 SU a sail, Create's scale)
+constexpr SourceSpec kWindmillSail{ 16, 16 };   // per sail: 256 SU at full wind (doc: 256 SU a sail, Create's scale); 16 RPM (#1271 L5: 8 was under every machine's minimum)
 constexpr int kWindmillSails = 4;               // (#1270) a windmill's sails: 1024 SU at full wind
 constexpr SourceSpec kWindmill    { kWindmillSail.rpm, kWindmillSail.suPerRpm * kWindmillSails };
 constexpr SourceSpec kSteamEngine { 64, 16 };   // 1024 SU (tier 3)
@@ -42,6 +42,15 @@ constexpr ConsumerSpec kPress     { 8, 16, 32 };
 constexpr ConsumerSpec kBellows   { 2, 8, 16 };
 constexpr ConsumerSpec kMixer     { 4, 32, 64 };
 constexpr ConsumerSpec kMechPump  { 4, 8, 32 };
+// (#1271 L3) between rotation and LV: the dynamo loads its shaft like a machine and makes up to kDynamoEuPerTick at its rated speed;
+// the motor draws kMotorEuPerTick and turns its shaft as a source (at full power: its rated speed and capacity).
+constexpr ConsumerSpec kDynamo    { 8, 16, 64 };  // 512 SU at 64 RPM
+constexpr ConsumerSpec kSteamLab  { 4, 16, 32 };  // (#1271 L6) the steam lab: a research unit at its rated speed in its recipe's time
+constexpr ConsumerSpec kSteamAssembler { 4, 16, 32 }; // (#1271 L6b-2) a steam pack in its recipe's time at 32 RPM
+constexpr SourceSpec kMotor       { 64, 4 };      // 256 SU
+constexpr int kDynamoEuPerTick = 32;             // an LV generator's worth
+constexpr int kMotorEuPerTick = 16;
+constexpr int kEngineSteamPerTick = 8;           // a boiler's full output (machines.txt): a steam engine at full speed
 
 // ---- The graph (the factory rebuilds it when a plot's layout changes; per tick it updates the sources and `running`) ----
 enum class NodeKind : uint8_t { Transmission, Source, Consumer };

@@ -1,0 +1,10 @@
+# Water queue (#2466): first is next
+#2506 fluid pressure pass (#2037): PR open, get the runner evidence clean, then merge-ready
+#2493 water in a pit beside the sea renders as garbled shards (pit water smoothing; PR #2580 queue note; with Lighting)
+#2362 GPU and CPU water part on fluid/u-bend at tick 6 (parity)
+#2291 column-pair water flow on by default (face flow spreads deep water too slowly)
+#2205 dam bench fails on staging (upstream holds 0.75 m over the crest)
+#2005 water poured into a freshly carved pit pools on the rim
+#2040 water poured on Luna leaves the spot faster than on Terra
+#423 smooth water surfaces: waits for the user's playtest; answer playtest findings first
+#1703 Plan 11 rendering track and #1698 F6 (after F8a #2114 lands)

@@ -2,12 +2,14 @@
 // The team store sends both to the team's members when they change (hostserver's TeamStoreTick).
 #include "caches.h"
 #include "research.h"
+#include "tome.h"
 
 #include <algorithm>
 
 void Caches_ApplyTeam(int teamId, const std::vector<CacheRoll>& rolls) {
     for (const CacheRoll& r : rolls) {
         if (r.kind == CacheReward::Alt) Caches_AddTeamAlt(teamId, r.id);
+        if (r.kind == CacheReward::Page && Tome_Find(r.id)) Tome_Team(teamId).pages.insert(r.id); // (#2405) found, not bought: no aspects spent
         if (r.kind != CacheReward::Boost || r.units <= 0) continue;
         const ResearchNode* n = Research_Find(r.id);
         ResearchState& s = Research_Team(teamId);
@@ -43,5 +45,27 @@ TEST(Caches, ApplyTeamAddsResearchUnitsAndAlternates) {
     EXPECT_TRUE(Research_Team(5).Done(n->id)) << "enough units finish the node";
     EXPECT_EQ(Research_Team(5).progress.count(n->id), 0u);
     Research_Reset(); Caches_ResetTeams();
+}
+
+// (#2405) A found page joins the team's tome without spending anything; a page the tome doesn't know is ignored. Every page
+// the shipped caches can hold exists in the tome, is not a late burden page, and is one the Arcane line doesn't hand out.
+TEST(Caches, ApplyTeamGivesATomePageAndTheShippedPagesExist) {
+    ASSERT_TRUE(Tome_Load());
+    ASSERT_TRUE(Caches_Load());
+    Tome_Reset();
+    CacheRoll page; page.kind = CacheReward::Page; page.id = "wider_sight";
+    CacheRoll ghost; ghost.kind = CacheReward::Page; ghost.id = "no_such_page";
+    Caches_ApplyTeam(7, { page, ghost });
+    EXPECT_TRUE(Tome_Team(7).Has("wider_sight"));
+    EXPECT_FALSE(Tome_Team(7).Has("no_such_page"));
+    EXPECT_FALSE(Tome_Team(8).Has("wider_sight")) << "only the opening team's tome";
+    ASSERT_FALSE(Caches_Pages().empty());
+    for (const CachePage& p : Caches_Pages()) {
+        const TomePage* t = Tome_Find(p.id);
+        ASSERT_NE(t, nullptr) << "caches.txt holds a page the tome doesn't have: " << p.id;
+        EXPECT_LE(t->minBurden, 0.0f) << p.id << " is a late burden page";
+        EXPECT_NE(p.id, "first_sight") << "discovery gives First Sight";
+    }
+    Tome_Reset();
 }
 #endif

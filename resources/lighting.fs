@@ -12,7 +12,12 @@ centroid in float fragSky;       // 1 = open to the sky, 0 = buried (caves, deep
 centroid in float fragOcclusion; // short-range ambient occlusion (#132): 0 open .. 1 enclosed
 in vec2 fragCanopy;     // planets: forest canopy cover and latitude (painted in beyond the real trees)
 flat in float fragClimate; // the packed climate, per triangle (#254: interpolated, it striped the biome tints)
-in float fragOreKind;   // planets: which ore, (1 + kind) / 8 (0 none)
+in float fragOreKind;   // planets: which ore, (1 + kind) / 256 (0 none)
+// (#1466) The ore table (ores.txt, Ores_ShaderTable): each kind's mineral colour and pattern (0-5, the ore block below).
+const int kOres = 64;   // ores.h kOresMax
+uniform vec3 oreColour[kOres];
+uniform int orePattern[kOres];
+uniform int oreCount;
 in float fragMacro;     // planets: slow brightness / warmth variation (70-250 m), per vertex (lighting.vs)
 
 // Material maps: bound by DrawMesh to the units of the matching raylib material slots.
@@ -27,6 +32,7 @@ flat in float fragLodFade;   // #243: 0 none; (0, 1) fading in; (-1, 0) fading o
 flat in uint fragMatIds;       // #480 (arena): the triangle's three material ids, 8 bits each (fragColor.xyz: their barycentrics)
 uniform mat4 matModel;          // body-local -> world (DrawMesh, or the arena flush: all chunks of a body share the rotation)
 uniform float texScale;            // world units -> texture repeats
+uniform float time;                // s (the game clock mod 3600; #1591: the lava crust's pulse)
 uniform int arenaDraw;             // 1: a terrain arena multi-draw (lighting.vs; #480: the triangle's palette slots)
 
 #define MAX_LIGHTS          4
@@ -55,6 +61,7 @@ uniform vec3 fogColor;          // linear
 uniform float fogDensity;       // 0 = off
 uniform vec4 fogShell;          // atmosphere: render-space centre + outer radius (w = 0: fog the whole distance)
 uniform float treeDistance;     // real trees are drawn to here (m); the canopy tint takes over near it
+uniform float farCheapFrom;     // (#1610 item 4) the cheap far-terrain path from here (m); 0: off
 uniform float forestFloorAo;   // (#933 layer 2) strength: the forest floor under the real trees takes less sky light (0: off; RAYLIBGAME_FOLIAGE_AO=0, _STRENGTH)
 uniform float farForest;        // #745: 1 = deeper canopy tint, starting earlier and denser (RAYLIBGAME_FAR_FOREST)
 
@@ -239,6 +246,9 @@ void main()
     vec3 localNormal = normalize(fragLocalNormal);
     Triplanar tp = makeTriplanar(fragTexPos, localNormal);
     float farMix = smoothstep(60.0, 280.0, length(viewPos - fragPosition));
+    // (#1610 item 4) Past farCheapFrom (m; 0 off; the Low/Medium presets set 150, #1924): one fetch per material (the
+    // dominant axis) and one blend-noise octave.
+    bool cheapFar = farCheapFrom > 0.0 && length(viewPos - fragPosition) > farCheapFrom;
     Triplanar tpFar = makeTriplanar(fragTexPos * 0.21 + vec3(17.3, 5.1, 9.7), localNormal);
 
     // The base rock / roughness maps feed the asteroid and fantasy palettes; the planet palette takes
@@ -286,14 +296,15 @@ void main()
         bool hasClimate = decodeClimate(ctemp, cmoist);
         // material id -> texture layer: stone, dirt, ice, ore (stone, rusted), sand, gravel, grass, snow, clay (#206),
         // then the rock strata (#587): granite, basalt, sandstone, limestone, marble, then pebbles, silt, mud (#595), then
-        // farmland (#1085: tilled dirt, the dirt layer with furrows below)
-        const int kMaterials = 18;
-        const float layerOf[kMaterials] = float[kMaterials](6.0, 0.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 0.0);
-        const float roughOf[kMaterials] = float[kMaterials](0.75, 0.95, 0.15, 0.35, 0.9, 0.85, 0.95, 0.7, 0.6, 0.65, 0.75, 0.85, 0.75, 0.45, 0.7, 0.9, 0.45, 0.95);
+        // farmland (#1085: tilled dirt, the dirt layer with furrows below), then a volcano's ash (#1591: the gravel layer,
+        // darkened) and its crater's lava crust (#1591: the basalt layer, dark, with glowing cracks below)
+        const int kMaterials = 20;
+        const float layerOf[kMaterials] = float[kMaterials](6.0, 0.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 0.0, 2.0, 10.0);
+        const float roughOf[kMaterials] = float[kMaterials](0.75, 0.95, 0.15, 0.35, 0.9, 0.85, 0.95, 0.7, 0.6, 0.65, 0.75, 0.85, 0.75, 0.45, 0.7, 0.9, 0.45, 0.95, 0.95, 0.6);
         // Strength of the (asteroid rock) normal map per material: rocky ones only; on grass, dirt and
         // sand its craters read as the asteroid texture showing through.
-        const float bumpOf[kMaterials] = float[kMaterials](1.0, 0.8, 0.6, 1.0, 0.7, 1.0, 0.7, 0.5, 0.6, 1.0, 1.0, 0.8, 0.8, 0.5, 1.0, 0.5, 0.4, 0.5); // detail normal strength
-        const float shinyOf[kMaterials] = float[kMaterials](0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.3, 0.25, 0.15, 0.1, 0.0, 0.05, 0.4, 0.2, 0.0, 0.45, 0.0); // ice, ore, a little snow, wet clay, polished-ish marble, wet stones and mud
+        const float bumpOf[kMaterials] = float[kMaterials](1.0, 0.8, 0.6, 1.0, 0.7, 1.0, 0.7, 0.5, 0.6, 1.0, 1.0, 0.8, 0.8, 0.5, 1.0, 0.5, 0.4, 0.5, 0.6, 1.0); // detail normal strength
+        const float shinyOf[kMaterials] = float[kMaterials](0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.3, 0.25, 0.15, 0.1, 0.0, 0.05, 0.4, 0.2, 0.0, 0.45, 0.0, 0.0, 0.15); // ice, ore, a little snow, wet clay, polished-ish marble, wet stones and mud
         vec3 a = vec3(0.0);
         float r = 0.0, aoSum = 0.0, shiny = 0.0;
         // Detail maps fade out by ~120 m (mips flatten them before that; #183: sampling them out to 280 m cost 0.2 ms)
@@ -328,13 +339,15 @@ void main()
         float hmax = -1.0;
         // Two octaves of value noise (~1.8 m and ~0.6 m), phased per material id (consistent across triangles), strong
         // enough to move an edge across a whole triangle: the edge then wanders instead of following the mesh's stair steps.
-        float blendNoise = 0.6 * periodicNoise(fragTexPos, 0.55) + 0.4 * periodicNoise(fragTexPos + vec3(7.3), 1.6);
+        // (#1924) The cheap far path keeps the coarse octave (it moves the edges: without it they follow the triangles and a
+        // snow cap reads as a polygon) and drops the fine one, which is sub-pixel at 150 m+ (its mean, 0.5, stands in).
+        float blendNoise = 0.6 * periodicNoise(fragTexPos, 0.55) + 0.4 * (cheapFar ? 0.5 : periodicNoise(fragTexPos + vec3(7.3), 1.6));
         for (int k = 0; k < n; k++) {
             cs[k] = vec3(0.0); hw[k] = -1.0;
             float wi = aw[k] / max(total, 0.001);
             if (wi < 0.01) continue;
             int i = min(aid[k], kMaterials - 1);
-            vec3 c = sampleLayer(tp, layerOf[i]);
+            vec3 c = cheapFar ? sampleLayerDominant(tp, layerOf[i]) : sampleLayer(tp, layerOf[i]);
             // Far away the repeat of one scale shows: blend in the same layer ~5x larger.
             if (farMix > 0.01) c = mix(c, sampleLayerDominant(tpFar, layerOf[i]), 0.55 * farMix); // one fetch: the dominant axis (#183)
             cs[k] = c;
@@ -351,38 +364,39 @@ void main()
             vec3 c = cs[k];
             if (hasClimate) c *= i == 6 ? mix(vec3(1.0), biomeTint(i, ctemp, cmoist), biomeClimateWeight) * biomeGrass(biomeIdOf(fragClimate)) : biomeTint(i, ctemp, cmoist); // #2032: grass by biome
             if (i == 3) {
-                // Ore: flecks of the mineral's colour in the stone, by kind (iron rust, copper green,
-                // tin pale, coal black, bauxite red, ilmenite dark violet).
-                int kind = int(fragOreKind * 8.0 + 0.5) - 1;
-                vec3 mineral = kind == 1 ? vec3(0.10, 0.42, 0.30) : kind == 2 ? vec3(0.62, 0.62, 0.64) : kind == 3 ? vec3(0.03, 0.03, 0.035)
-                             : kind == 4 ? vec3(0.62, 0.22, 0.16) : kind == 5 ? vec3(0.13, 0.08, 0.16) : vec3(0.58, 0.27, 0.08);
-                // Each kind also has its own pattern (#1433): iron and bauxite, coal and ilmenite are close in colour for
-                // everyone (and copper and bauxite for red-green colour blindness), so the shape tells them apart:
-                // iron thin veins, copper veins with green crust patches, tin a fine speckle, coal broad dull seams,
-                // bauxite round nodules, ilmenite dense metallic glints.
+                // Ore: flecks of the mineral's colour in the stone, by kind: its colour and pattern from the ore table
+                // (#1466, ores.txt: iron rust, copper green, tin pale, coal black, bauxite red, ilmenite dark violet).
+                int kind = int(fragOreKind * 256.0 + 0.5) - 1;
+                bool known = kind >= 0 && kind < oreCount;
+                vec3 mineral = oreColour[known ? kind : 0]; // (no kind: the first's colour, no pattern of its own)
+                int pat = known ? orePattern[kind] : -1;
+                // Each pattern (#1433): iron and bauxite, coal and ilmenite are close in colour for everyone (and copper
+                // and bauxite for red-green colour blindness), so the shape tells them apart: 0 veins (iron), 1 veins with
+                // green crust patches (copper), 2 a fine speckle (tin), 3 broad dull seams (coal), 4 round nodules
+                // (bauxite), 5 dense metallic glints (ilmenite).
                 float fleck = smoothstep(0.30, 0.55, dot(c, vec3(0.333)) + 0.15 * sin(dot(fragTexPos, vec3(7.1, 5.3, 6.7))));
                 float vp = dot(fragTexPos, vec3(0.37, 0.81, 0.45)) * 1.4 + vnoise(fragTexPos * 0.7) * 1.8;
                 float vein = smoothstep(0.16, 0.04, abs(fract(vp) - 0.5));
                 float glint = step(0.94, hash3(floor(fragTexPos * 7.0)));
                 float amount = 0.2 + 0.35 * fleck; // the mineral's share
-                if (kind == 0) amount += 0.45 * vein;                                                   // iron: veins
-                else if (kind == 1) amount += 0.45 * vein + 0.5 * smoothstep(0.55, 0.68, vnoise(fragTexPos * 1.3)); // copper: + crust
-                else if (kind == 2) { amount = 0.2 + 0.45 * step(0.8, hash3(floor(fragTexPos * 12.0))); glint = 0.0; } // tin: speckle
-                else if (kind == 3) { // coal: broad layered seams, dull (no glints)
+                if (pat == 0) amount += 0.45 * vein;                                                   // iron: veins
+                else if (pat == 1) amount += 0.45 * vein + 0.5 * smoothstep(0.55, 0.68, vnoise(fragTexPos * 1.3)); // copper: + crust
+                else if (pat == 2) { amount = 0.2 + 0.45 * step(0.8, hash3(floor(fragTexPos * 12.0))); glint = 0.0; } // tin: speckle
+                else if (pat == 3) { // coal: broad layered seams, dull (no glints)
                     float seam = smoothstep(0.30, 0.18, abs(fract(fragTexPos.y * 0.9 + vnoise(fragTexPos * 0.3) * 0.5) - 0.5));
                     amount = 0.15 + 0.8 * seam; glint = 0.0;
-                } else if (kind == 4) { // bauxite: round nodules (pisoliths) a few cm to a hand across
+                } else if (pat == 4) { // bauxite: round nodules (pisoliths) a few cm to a hand across
                     vec3 q = fragTexPos * 1.8;
                     vec3 cell = floor(q);
                     vec3 o = vec3(hash3(cell), hash3(cell + 17.0), hash3(cell + 31.0)) * 0.4 - 0.2;
                     float nodule = smoothstep(0.32, 0.24, length(fract(q) - 0.5 - o));
                     amount = 0.18 + 0.75 * nodule;
-                } else if (kind == 5) { // ilmenite: dense small metallic crystals
+                } else if (pat == 5) { // ilmenite: dense small metallic crystals
                     glint = 0.5 * step(0.86, hash3(floor(fragTexPos * 9.0)));
                     amount += 0.3 + 0.2 * vein; // the dark mineral as the ground, the crystals on it
                 }
                 c = mix(c * 0.6, mineral, clamp(amount, 0.0, 1.0));
-                c += (kind == 5 ? vec3(0.55, 0.55, 0.6) : mineral * 0.6) * glint; // ilmenite's crystals shine steel-grey
+                c += (pat == 5 ? vec3(0.55, 0.55, 0.6) : mineral * 0.6) * glint; // crystals (ilmenite) shine steel-grey
             }
             if (i == 17) {
                 // Farmland (#1085): darker turned soil in furrows every 25 cm (the old farmland part's pattern, parts.fs).
@@ -394,6 +408,19 @@ void main()
                 float f = abs(fract(along / 0.25) - 0.5) * 2.0;
                 c *= vec3(0.78, 0.72, 0.68) * (0.65 + 0.45 * f);
             }
+            if (i == 18) c *= vec3(0.40, 0.38, 0.37); // (#1591) volcanic ash: the gravel darkened to grey-black
+            if (i == 19) {
+                // (#1591) Lava crust: dark cooled basalt plates with glowing seams where two noise cells meet (~1 m plates,
+                // finer cracks), pulsing slowly. The glow is emitted: it lights the crater at night and shows in fog.
+                float n1 = periodicNoise(fragTexPos, 0.9), n2 = periodicNoise(fragTexPos + vec3(3.1), 2.7);
+                float seam = 1.0 - smoothstep(0.02, 0.09, abs(n1 - 0.5)) + 0.6 * (1.0 - smoothstep(0.01, 0.05, abs(n2 - 0.5)));
+                float pulse = 0.75 + 0.25 * sin(time * 0.9 + 6.2832 * periodicNoise(fragTexPos, 0.15));
+                c *= 0.35;
+                // Far off the seams alias into glitter: fade to their mean, an even dull glow (50-300 m)
+                float lavaNear = 1.0 - smoothstep(50.0, 300.0, length(viewPos - fragPosition));
+                float glow = mix(0.55, 2.5 * clamp(seam, 0.0, 1.0) + 0.15, lavaNear);
+                emissive += vec3(1.0, 0.33, 0.07) * glow * pulse * wi;
+            }
             a += c * wi;
             vec2 ra = vec2(roughOf[i], 1.0);
             if (near > 0.01) ra = mix(ra, sampleDetail(tp, layerOf[i], wi * bumpOf[i] * near, dX, dY, dZ), near);
@@ -404,22 +431,19 @@ void main()
         // Slow brightness and warmth changes over ~70-250 m break up what tiling is left.
         float macro = fragMacro; // per vertex (70-250 m features; #183)
         albedo *= mix(vec3(0.84, 0.86, 0.9), vec3(1.14, 1.1, 1.02), macro);
-        // (#1022) Strata in buried rock: layers by height along the planet's up (distance from its centre, the fog shell's),
-        // so cave walls show beds cutting across a passage instead of the texture reading as rings around the bore. Uneven
-        // bed thickness and tone, thin dark bedding seams, fine laminations; the boundaries wander a little.
+        // Buried rock varies in tone in 3D patches (#2517), fixed to the rock (body-local fragTexPos), so a cave wall shows
+        // neither the texture's rings around the bore (#1022) nor level sheets: the 1.9 m beds by height with dark seams
+        // that were here read as flat 2 m sheets on every wall. Real bedding comes from the strata's materials.
         if (fogShell.w > 0.0 && fragSky < 0.95) {
             float rockW = 0.0;
             for (int i = 0; i < n; ++i) { int m = aid[i]; if (m == 0 || m == 3 || (m >= 9 && m <= 13)) rockW += aw[i]; }
             rockW = clamp(rockW / max(total, 1e-4), 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.95, fragSky));
             if (rockW > 0.01) {
-                float h = length(fragPosition - fogShell.xyz) + 0.7 * (periodicNoise(fragTexPos, 0.12) - 0.5) + 0.25 * (periodicNoise(fragTexPos, 0.5) - 0.5);
-                float s = h / 1.9, bed = floor(s), f = fract(s);
-                float t1 = hash3(vec3(bed, 7.0, 3.0)), t2 = hash3(vec3(bed, 1.0, 11.0));
-                vec3 tone = mix(vec3(0.6, 0.59, 0.58), vec3(1.22, 1.17, 1.08), t1);
-                tone *= mix(vec3(1.0), vec3(1.12, 0.96, 0.82), step(0.68, t2));          // some beds warmer (iron-stained)
-                float seam = 1.0 - 0.45 * smoothstep(0.07, 0.0, min(f, 1.0 - f) * (0.7 + 0.6 * t2));
-                float lam = 0.94 + 0.12 * hash3(vec3(floor(h / 0.35), 5.0, 9.0));
-                albedo *= mix(vec3(1.0), tone * seam * lam, rockW);
+                float n1 = periodicNoise(fragTexPos, 0.15), n2 = periodicNoise(fragTexPos + vec3(5.7, 2.3, 8.1), 0.45); // ~7 m and ~2 m
+                float iron = periodicNoise(fragTexPos + vec3(11.3, 4.9, 1.7), 0.1);                                    // ~10 m
+                vec3 tone = mix(vec3(0.74, 0.73, 0.72), vec3(1.16, 1.12, 1.06), smoothstep(0.2, 0.8, 0.65 * n1 + 0.35 * n2));
+                tone *= mix(vec3(1.0), vec3(1.12, 0.96, 0.82), smoothstep(0.62, 0.78, iron)); // some patches warmer (iron-stained)
+                albedo *= mix(vec3(1.0), tone, rockW);
             }
         }
         if (fragCanopy.x > 0.01) {

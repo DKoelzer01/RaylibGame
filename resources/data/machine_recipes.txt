@@ -1,4 +1,4 @@
-# Machine recipes: machine | outputs | inputs | ticks (20 a second) | EU per tick (eu machines)
+# Machine recipes: machine | outputs | inputs | ticks (20 a second) | EU per tick (eu machines) [| tier: LV, MV, ... (#1427: the machine's first tier if left out; a machine runs its tier's recipes and below, those under it overclocked, machine_tiers.txt)]
 campfire        | charcoal 1       | oak_log 1                 | 200 | 0
 campfire        | charcoal 1       | birch_log 1               | 200 | 0
 campfire        | charcoal 1       | maple_log 1               | 200 | 0
@@ -13,39 +13,37 @@ campfire        | cooked_fish 1    | raw_trout 1               | 200 | 0
 campfire        | cooked_fish 1    | raw_catfish 1             | 200 | 0
 kiln            | copper_ingot 1   | copper_ore 1              | 200 | 0
 kiln            | tin_ingot 1      | tin_ore 1                 | 200 | 0
-kiln            | iron_ingot 1     | iron_ore 1                | 300 | 0
 kiln            | brick 2          | clay 1                    | 160 | 0
 kiln            | bronze_ingot 4   | copper_ingot 3, tin_ingot 1 | 400 | 0
 kiln            | glass 1          | sand 4                    | 200 | 0
 kiln            | copper_ingot 1   | copper_dust 1             | 100 | 0
 kiln            | tin_ingot 1      | tin_dust 1                | 100 | 0
-kiln            | iron_ingot 1     | iron_dust 1               | 150 | 0
 coke_oven       | coke 1           | coal 2                    | 600 | 0
 blast_furnace   | steel_ingot 1    | iron_ingot 1              | 600 | 0
-forge_hammer    | bronze_plate 1   | bronze_ingot 1            | 100 | 4
-forge_hammer    | iron_plate 1     | iron_ingot 1              | 100 | 4
-forge_hammer    | steel_plate 1    | steel_ingot 1             | 160 | 6
-alloy_smelter   | bronze_ingot 4   | copper_ingot 3, tin_ingot 1 | 200 | 6
-steam_macerator | copper_dust 1    | copper_ore 1              | 200 | 4
-steam_macerator | tin_dust 1       | tin_ore 1                 | 200 | 4
-steam_macerator | iron_dust 1      | iron_ore 1                | 200 | 4
-steam_macerator | sand 1           | stone 1                   | 100 | 2
 furnace         | iron_ingot 1     | iron_ore 1                | 200 | 8
 furnace         | iron_ingot 1     | iron_dust 1               | 100 | 8
 furnace         | copper_ingot 1   | copper_dust 1             | 100 | 8
 furnace         | glass 1          | sand 4                    | 160 | 8
 macerator       | sand 2           | stone 1                   | 100 | 4
-# Milestone 8. LV ore processing: ore -> 2 crushed -> purified (water) -> dust + byproduct -> ingot.
-macerator       | iron_crushed 2     | iron_ore 1                | 150 | 8
-macerator       | copper_crushed 2   | copper_ore 1              | 150 | 8
-macerator       | tin_crushed 2      | tin_ore 1                 | 150 | 8
-macerator       | bauxite_crushed 2  | bauxite_ore 1             | 150 | 8
-macerator       | ilmenite_crushed 2 | ilmenite_ore 1            | 150 | 8
-ore_washer      | iron_purified 1    | iron_crushed 1, water 1   | 100 | 8
-ore_washer      | copper_purified 1  | copper_crushed 1, water 1 | 100 | 8
-ore_washer      | tin_purified 1     | tin_crushed 1, water 1    | 100 | 8
-ore_washer      | bauxite_purified 1 | bauxite_crushed 1, water 1 | 100 | 8
-ore_washer      | ilmenite_purified 1 | ilmenite_crushed 1, water 1 | 100 | 8
+# (#2211) Gems as a rare byproduct of crushing their host stone (the user, 2026-11-28: formations, #1474, are the main
+# source; mining stone drops none). Carried exactly per machine: 0.25% = one gem every 400 stones. GUESS rates.
+macerator       | sand 2, amethyst 0.25%, quartz 0.5% | granite 1   | 100 | 4
+macerator       | sand 2, ruby 0.25%                  | marble 1    | 100 | 4
+macerator       | sand 2, sapphire 0.25%              | basalt 1    | 100 | 4
+macerator       | sand 2, emerald 0.25%               | limestone 1 | 100 | 4
+macerator       | gravel 2         | concrete 1                | 100 | 4
+# Milestone 8. Ore processing (#996, ladder L4): the LV macerator alone gives x1.5 (2 ore -> 3 crushed, smelted 1:1); the MV
+# chain (washer: 3 crushed -> 4 purified; centrifuge: dust + byproduct; dust smelted 1:1) gives x2 plus the byproducts.
+macerator       | iron_crushed 3     | iron_ore 2                | 150 | 8
+macerator       | copper_crushed 3   | copper_ore 2              | 150 | 8
+macerator       | tin_crushed 3      | tin_ore 2                 | 150 | 8
+macerator       | bauxite_crushed 3  | bauxite_ore 2             | 150 | 8
+macerator       | ilmenite_crushed 3 | ilmenite_ore 2            | 150 | 8
+ore_washer      | iron_purified 4   | iron_crushed 3, water 1   | 300 | 8
+ore_washer      | copper_purified 4 | copper_crushed 3, water 1 | 300 | 8
+ore_washer      | tin_purified 4    | tin_crushed 3, water 1    | 300 | 8
+ore_washer      | bauxite_purified 4| bauxite_crushed 3, water 1 | 300 | 8
+ore_washer      | ilmenite_purified 4| ilmenite_crushed 3, water 1 | 300 | 8
 centrifuge      | iron_dust 4, nickel_dust 1     | iron_purified 4     | 200 | 10
 centrifuge      | copper_dust 4, gold_dust 1     | copper_purified 4   | 200 | 10
 centrifuge      | tin_dust 4, iron_dust 1        | tin_purified 4      | 200 | 10
@@ -58,11 +56,7 @@ furnace         | tin_ingot 1        | tin_crushed 1             | 150 | 8
 furnace         | tin_ingot 1        | tin_dust 1                | 100 | 8
 furnace         | nickel_ingot 1     | nickel_dust 1             | 100 | 8
 furnace         | gold_ingot 1       | gold_dust 1               | 100 | 8
-forge_hammer    | aluminium_plate 1  | aluminium_ingot 1         | 120 | 6
 # Plates and dusts that had no recipe (--test-recipes).
-forge_hammer    | copper_plate 1     | copper_ingot 1            | 100 | 4
-forge_hammer    | tin_plate 1        | tin_ingot 1               | 100 | 4
-forge_hammer    | titanium_plate 1   | titanium_ingot 1          | 200 | 8
 macerator       | bronze_dust 1      | bronze_ingot 1            | 100 | 4
 macerator       | aluminium_dust 1   | aluminium_ingot 1         | 100 | 6
 macerator       | titanium_dust 1    | titanium_ingot 1          | 160 | 8
@@ -70,12 +64,21 @@ macerator       | titanium_dust 1    | titanium_ingot 1          | 160 | 8
 electrolyzer    | hydrogen 2, oxygen 1 | water 2                 | 100 | 32
 electrolyzer    | aluminium_ingot 2  | bauxite_dust 4            | 400 | 64
 chemical_reactor | polyethylene 1    | coal 1, hydrogen 2        | 200 | 30
-miner           | iron_ore 1         | -                         | 200 | 32
-miner           | copper_ore 1       | -                         | 200 | 32
-miner           | tin_ore 1          | -                         | 200 | 32
-miner           | coal 1             | -                         | 200 | 32
-miner           | bauxite_ore 1      | -                         | 240 | 32
-miner           | ilmenite_ore 1     | -                         | 300 | 32
+# (#2071) The miner works the deposit below it (deposits.txt: reach 128 m, its finite pool): 1 unit a second at 64 EU/t
+# (user-confirmed), the main ore of every vein family (ore_families.txt)
+miner           | iron_ore 1         | -                         | 20 | 64
+miner           | copper_ore 1       | -                         | 20 | 64
+miner           | tin_ore 1          | -                         | 20 | 64
+miner           | coal 1             | -                         | 20 | 64
+miner           | bauxite_ore 1      | -                         | 20 | 64
+miner           | ilmenite_ore 1     | -                         | 20 | 64
+miner           | galena_ore 1       | -                         | 20 | 64
+miner           | pentlandite_ore 1  | -                         | 20 | 64
+miner           | magnetite_ore 1    | -                         | 20 | 64
+miner           | cinnabar_ore 1     | -                         | 20 | 64
+miner           | chromite_ore 1     | -                         | 20 | 64
+miner           | wolframite_ore 1   | -                         | 20 | 64
+miner           | gold_ore 1         | -                         | 20 | 64
 # HV (512 V).
 arc_furnace     | titanium_ingot 1   | ilmenite_dust 2, coke 1   | 600 | 120
 arc_furnace     | titanium_alloy_ingot 4 | titanium_ingot 3, aluminium_ingot 1 | 400 | 120
@@ -133,3 +136,215 @@ mana_siphon     | jar_frost 1 | mana_jar 1 | 600 | 0
 mana_siphon     | jar_storm 1 | mana_jar 1 | 600 | 0
 mana_siphon     | jar_shard 1 | mana_jar 1 | 600 | 0
 mana_siphon     | jar_rot 1 | mana_jar 1 | 600 | 0
+# (#2072) Alternate recipes from ruin caches (Satisfactory style): a 6th column "alt <id>" (caches.txt names it). A machine
+# runs one only when its team has it and a player chose it for that machine (E on it); its base recipes stay. GUESS: all.
+kiln            | charcoal 3       | oak_log 2                 | 400  | 0  | alt bulk_charcoal
+kiln            | charcoal 3       | birch_log 2               | 400  | 0  | alt bulk_charcoal
+kiln            | charcoal 3       | maple_log 2               | 400  | 0  | alt bulk_charcoal
+kiln            | charcoal 3       | pine_log 2                | 400  | 0  | alt bulk_charcoal
+kiln            | charcoal 3       | spruce_log 2              | 400  | 0  | alt bulk_charcoal
+kiln            | bronze_ingot 5   | copper_dust 3, tin_dust 1 | 400  | 0  | alt rich_bronze
+kiln            | glass 2          | quartz 1                  | 200  | 0  | alt quartz_glass
+coke_oven       | coke 3           | coal 5                    | 1200 | 0  | alt packed_coke
+blast_furnace   | steel_ingot 1    | iron_dust 1               | 400  | 0  | alt dust_steel
+electrolyzer    | aluminium_ingot 1 | bauxite_ore 2            | 400  | 64 | alt bauxite_direct
+# (#1271 L3) the press takes over the forge hammer's plates (the 8 V steam machines are gone)
+mechanical_press | steel_plate 1      | steel_ingot 1             | 160 | 0
+mechanical_press | aluminium_plate 1  | aluminium_ingot 1         | 120 | 0
+mechanical_press | titanium_plate 1   | titanium_ingot 1          | 200 | 0
+# (#1271 L6) the steam lab (a rotation machine: 200 ticks at its rated 32 RPM)
+steam_lab        | research_t3 1      | steam_pack 1              | 200 | 0
+# (#211, #1271 L2) Metallurgy: iron from a bloomery (ore + charcoal -> a bloom; bellows on a shaft make it up to twice as fast),
+# the bloom hammered into an ingot at the anvil (strikes) or in the press; bronze tool heads cast in fired moulds in the kiln
+# and finished at the anvil. The kiln no longer smelts iron.
+bloomery         | iron_bloom 1       | iron_ore 1, charcoal 1    | 400 | 0
+kiln             | fired_mould 1      | clay_mould 1              | 160 | 0
+kiln             | rough_bronze_pick_head 1 | bronze_ingot 2, fired_mould 1 | 300 | 0
+kiln             | rough_bronze_axe_head 1  | bronze_ingot 2, fired_mould 1 | 300 | 0
+anvil            | iron_ingot 1       | iron_bloom 1              | 120 | 0
+anvil            | bronze_pick_head 1 | rough_bronze_pick_head 1  | 80  | 0
+anvil            | bronze_axe_head 1  | rough_bronze_axe_head 1   | 80  | 0
+# (#1219) weapon heads: bronze cast in a fired mould and finished at the anvil; iron and steel forged at the anvil
+kiln             | rough_bronze_blade 1     | bronze_ingot 1, fired_mould 1 | 300 | 0
+kiln             | rough_bronze_spearhead 1 | bronze_ingot 1, fired_mould 1 | 300 | 0
+kiln             | rough_bronze_mace_head 1 | bronze_ingot 2, fired_mould 1 | 300 | 0
+anvil            | bronze_blade 1     | rough_bronze_blade 1      | 80  | 0
+anvil            | bronze_spearhead 1 | rough_bronze_spearhead 1  | 80  | 0
+anvil            | bronze_mace_head 1 | rough_bronze_mace_head 1  | 80  | 0
+anvil            | iron_blade 1       | iron_ingot 1              | 120 | 0
+anvil            | iron_spearhead 1   | iron_ingot 1              | 120 | 0
+anvil            | iron_mace_head 1   | iron_ingot 2              | 120 | 0
+anvil            | steel_blade 1      | steel_ingot 1             | 160 | 0
+anvil            | steel_spearhead 1  | steel_ingot 1             | 160 | 0
+anvil            | steel_mace_head 1  | steel_ingot 2             | 160 | 0
+# (#1613) hammer heads, as the weapon heads (one ingot)
+kiln             | rough_bronze_hammer_head 1 | bronze_ingot 1, fired_mould 1 | 300 | 0
+anvil            | bronze_hammer_head 1 | rough_bronze_hammer_head 1 | 80  | 0
+anvil            | iron_hammer_head 1   | iron_ingot 1               | 120 | 0
+anvil            | steel_hammer_head 1  | steel_ingot 1              | 160 | 0
+# (#1449 T2) iron and steel tool heads forged at the anvil like the weapon heads (the ingots of the old tool recipes; times
+# as the weapon heads': GUESS). Hafted by hand (recipes.txt).
+anvil            | iron_pick_head 1     | iron_ingot 3            | 120 | 0
+anvil            | iron_shovel_head 1   | iron_ingot 2            | 120 | 0
+anvil            | iron_axe_head 1      | iron_ingot 3            | 120 | 0
+anvil            | iron_hoe_head 1      | iron_ingot 2            | 120 | 0
+anvil            | steel_pick_head 1    | steel_ingot 3           | 160 | 0
+anvil            | steel_shovel_head 1  | steel_ingot 2           | 160 | 0
+anvil            | steel_axe_head 1     | steel_ingot 3           | 160 | 0
+anvil            | steel_hoe_head 1     | steel_ingot 2           | 160 | 0
+mechanical_press | iron_ingot 1       | iron_bloom 1              | 100 | 0
+# (#1734) the trip hammer: bloom work on shaft power, faster than the press (4 s at its rated speed, GUESS); never heads
+trip_hammer      | iron_ingot 1       | iron_bloom 1              | 80  | 0
+# (#1734) the mixer: alloy dust at equal yield (the user, 2026-11-23); crushed ore from the millstone works as dust here
+# (GUESS), so a rotation-age line runs millstone -> mixer -> kiln without smelting copper and tin first
+mixer            | bronze_dust 4      | copper_dust 3, tin_dust 1         | 200 | 0
+mixer            | bronze_dust 4      | copper_crushed 3, tin_crushed 1   | 200 | 0
+kiln             | bronze_ingot 1     | bronze_dust 1             | 100 | 0
+furnace          | bronze_ingot 1     | bronze_dust 1             | 100 | 8
+# (#1734) the rotary sieve: what passes the mesh, and now and then something caught in it ("8%": an outcome by chance, carried
+# per machine in hundredths, so every 100 gravel give exactly 8 iron ore). GUESS rates; the ores by biome later (#1982).
+rotary_sieve     | sand 1, iron_ore 8%, copper_ore 6%, tin_ore 4%           | gravel 1 | 40 | 0
+rotary_sieve     | clay 1, tin_ore 10%                                      | sand 4   | 60 | 0
+rotary_sieve     | fibre 1, grain_seeds 10%, root_seeds 5%, flax_seeds 5%   | dirt 2   | 40 | 0
+# (#1734) the rotary pump: one water unit (kWaterPerUnit, 0.5 m^3) in 500 ticks at its rated 32 RPM = 20 L/s (the user, 2026-11-27); waterworks lifts it
+# from under the pump into its pipes, as the electric pump's water (the same draining rules, #1414)
+rotary_pump      | water 1            | -                         | 500 | 0
+# (#2071) the borehole rig works the deposit below it (deposits.txt: reach 32 m, its finite pool): 1 unit per 4 s at its rated
+# 32 RPM (user-confirmed), the main ore of every vein family; the LV borehole rig (64 m) 1 per 2 s at 16 EU/t
+borehole_rig     | iron_ore 1         | -                         | 80 | 0
+borehole_rig     | copper_ore 1       | -                         | 80 | 0
+borehole_rig     | tin_ore 1          | -                         | 80 | 0
+borehole_rig     | coal 1             | -                         | 80 | 0
+borehole_rig     | bauxite_ore 1      | -                         | 80 | 0
+borehole_rig     | ilmenite_ore 1     | -                         | 80 | 0
+borehole_rig     | galena_ore 1       | -                         | 80 | 0
+borehole_rig     | pentlandite_ore 1  | -                         | 80 | 0
+borehole_rig     | magnetite_ore 1    | -                         | 80 | 0
+borehole_rig     | cinnabar_ore 1     | -                         | 80 | 0
+borehole_rig     | chromite_ore 1     | -                         | 80 | 0
+borehole_rig     | wolframite_ore 1   | -                         | 80 | 0
+borehole_rig     | gold_ore 1         | -                         | 80 | 0
+lv_borehole_rig  | iron_ore 1         | -                         | 40 | 16
+lv_borehole_rig  | copper_ore 1       | -                         | 40 | 16
+lv_borehole_rig  | tin_ore 1          | -                         | 40 | 16
+lv_borehole_rig  | coal 1             | -                         | 40 | 16
+lv_borehole_rig  | bauxite_ore 1      | -                         | 40 | 16
+lv_borehole_rig  | ilmenite_ore 1     | -                         | 40 | 16
+lv_borehole_rig  | galena_ore 1       | -                         | 40 | 16
+lv_borehole_rig  | pentlandite_ore 1  | -                         | 40 | 16
+lv_borehole_rig  | magnetite_ore 1    | -                         | 40 | 16
+lv_borehole_rig  | cinnabar_ore 1     | -                         | 40 | 16
+lv_borehole_rig  | chromite_ore 1     | -                         | 40 | 16
+lv_borehole_rig  | wolframite_ore 1   | -                         | 40 | 16
+lv_borehole_rig  | gold_ore 1         | -                         | 40 | 16
+# (#1271 L6b-2) the steam assembler makes steam packs (twice as fast as by hand, and without you)
+steam_assembler  | steam_pack 1       | iron_plate 1, cogwheel 1, coal 1 | 100 | 0
+# (#1271 L6c) the LV assembler: the real route for circuits and the LV/MV packs, and with tiers (#1427 L7b) the MV pack in an MV assembler and up, the HV and rocket packs in an HV one
+lv_assembler     | basic_circuit 1    | vacuum_tube 2, copper_wire 4, steel_plate 1 | 160 | 16
+lv_assembler     | lv_pack 2          | steel_plate 1, copper_wire 2, vacuum_tube 1 | 200 | 12
+lv_assembler     | mv_pack 2          | basic_circuit 2, steel_plate 1, iron_crushed 3 | 300 | 24 | MV
+lv_assembler     | hv_pack 2          | aluminium_plate 2, gold_ingot 1, iron_purified 2 | 400 | 96 | HV
+lv_assembler     | rocket_pack 1      | titanium_alloy_plate 1, advanced_circuit 1, rocket_fuel 1 | 600 | 128 | HV
+# (#1427 L7e) From LV on, each job of the steam and rotation era has an electric machine (and its tiers):
+# the compressor presses plates, the cutter saws planks; the macerator grinds the millstone's flour and gravel;
+# the electric furnace smelts the kiln's ores and bronze, fires bricks and bakes coke.
+compressor       | iron_plate 1       | iron_ingot 1              | 60  | 8
+compressor       | bronze_plate 1     | bronze_ingot 1            | 60  | 8
+compressor       | copper_plate 1     | copper_ingot 1            | 60  | 8
+compressor       | tin_plate 1        | tin_ingot 1               | 60  | 8
+compressor       | steel_plate 1      | steel_ingot 1             | 100 | 12
+compressor       | aluminium_plate 1  | aluminium_ingot 1         | 80  | 24 | MV
+compressor       | titanium_plate 1   | titanium_ingot 1          | 120 | 96 | HV
+cutter           | oak_planks 6       | oak_log 1                 | 50  | 4
+cutter           | birch_planks 6     | birch_log 1               | 50  | 4
+cutter           | pine_planks 6      | pine_log 1                | 50  | 4
+cutter           | maple_planks 6     | maple_log 1               | 50  | 4
+cutter           | spruce_planks 6    | spruce_log 1              | 50  | 4
+macerator       | flour 1            | grain 1                   | 100 | 4
+macerator       | sand 1             | gravel 1                  | 80  | 4
+furnace         | copper_ingot 1     | copper_ore 1              | 120 | 8
+furnace         | tin_ingot 1        | tin_ore 1                 | 120 | 8
+furnace         | bronze_ingot 4     | copper_ingot 3, tin_ingot 1 | 200 | 12
+furnace         | brick 2            | clay 1                    | 120 | 8
+furnace         | coke 1             | coal 2                    | 200 | 12
+# (#1473) The vein families' ores, processed (the LV line: macerator, ore washer, centrifuge, then the furnace). The
+# centrifuge splits each purified ore into its metal's dust and its real byproducts (GregTech style): galena carries
+# silver; sphalerite (marmatite) iron; native gold silver; pentlandite iron; chromite and wolframite iron; the sulfides
+# give sulfur. Chromium and tungsten only reduce in the arc furnace (HV and rocketry in the material column, #1614).
+# GUESS yields and times. Cinnabar waits for mercury (a fluid, later): crushed and washed it gives sulfur.
+macerator       | galena_crushed 3   | galena_ore 2              | 150 | 8
+ore_washer      | galena_purified 4  | galena_crushed 3, water 1 | 300 | 8
+centrifuge      | lead_dust 4, silver_dust 1, sulfur 1 | galena_purified 4 | 200 | 10
+macerator       | sphalerite_crushed 3 | sphalerite_ore 2          | 150 | 8
+ore_washer      | sphalerite_purified 4 | sphalerite_crushed 3, water 1 | 300 | 8
+centrifuge      | zinc_dust 4, iron_dust 1, sulfur 1 | sphalerite_purified 4 | 200 | 10
+macerator       | acanthite_crushed 3 | acanthite_ore 2           | 150 | 8
+ore_washer      | acanthite_purified 4 | acanthite_crushed 3, water 1 | 300 | 8
+centrifuge      | silver_dust 4, sulfur 1        | acanthite_purified 4 | 200 | 10
+macerator       | magnetite_crushed 3 | magnetite_ore 2           | 150 | 8
+ore_washer      | magnetite_purified 4 | magnetite_crushed 3, water 1 | 300 | 8
+centrifuge      | iron_dust 5                    | magnetite_purified 4 | 200 | 10
+macerator       | pentlandite_crushed 3 | pentlandite_ore 2         | 150 | 8
+ore_washer      | pentlandite_purified 4 | pentlandite_crushed 3, water 1 | 300 | 8
+centrifuge      | nickel_dust 4, iron_dust 1, sulfur 1 | pentlandite_purified 4 | 200 | 10
+macerator       | cinnabar_crushed 3 | cinnabar_ore 2            | 150 | 8
+ore_washer      | cinnabar_purified 4 | cinnabar_crushed 3, water 1 | 300 | 8
+centrifuge      | sulfur 2                       | cinnabar_purified 4 | 200 | 10
+macerator       | chromite_crushed 3 | chromite_ore 2            | 150 | 8
+ore_washer      | chromite_purified 4 | chromite_crushed 3, water 1 | 300 | 8
+centrifuge      | chromium_dust 3, iron_dust 1   | chromite_purified 4 | 200 | 10
+macerator       | wolframite_crushed 3 | wolframite_ore 2          | 150 | 8
+ore_washer      | wolframite_purified 4 | wolframite_crushed 3, water 1 | 300 | 8
+centrifuge      | tungsten_dust 3, iron_dust 1   | wolframite_purified 4 | 200 | 10
+macerator       | gold_crushed 3     | gold_ore 2                | 150 | 8
+ore_washer      | gold_purified 4    | gold_crushed 3, water 1   | 300 | 8
+centrifuge      | gold_dust 4, silver_dust 1     | gold_purified 4     | 200 | 10
+furnace         | lead_ingot 1       | lead_dust 1               | 100 | 8
+furnace         | zinc_ingot 1       | zinc_dust 1               | 100 | 8
+furnace         | silver_ingot 1     | silver_dust 1             | 100 | 8
+arc_furnace     | chromium_ingot 1   | chromium_dust 2, coke 1   | 300 | 120
+arc_furnace     | tungsten_ingot 1   | tungsten_dust 2, coke 1   | 500 | 160
+mechanical_press | lead_plate 1       | lead_ingot 1              | 100 | 0
+mechanical_press | zinc_plate 1       | zinc_ingot 1              | 100 | 0
+mechanical_press | silver_plate 1     | silver_ingot 1            | 100 | 0
+mechanical_press | nickel_plate 1     | nickel_ingot 1            | 100 | 0
+# (#1473) The material column's alloys (#1614: one new alloy per tier), made where their inputs first meet. GUESS ratios
+# and times; their components (rods, wire, gears...) come with the component PRs (#1614).
+kiln             | brass_ingot 4      | copper_ingot 3, zinc_ingot 1 | 400 | 0
+kiln             | solder_ingot 2     | tin_ingot 1, lead_ingot 1    | 200 | 0
+kiln             | electrum_ingot 2   | gold_ingot 1, silver_ingot 1 | 300 | 0
+blast_furnace    | invar_ingot 3      | iron_ingot 2, nickel_ingot 1 | 600 | 0
+arc_furnace      | stainless_steel_ingot 4 | steel_ingot 2, chromium_ingot 1, nickel_ingot 1 | 600 | 120
+arc_furnace      | tungstensteel_ingot 2 | steel_ingot 1, tungsten_ingot 1 | 800 | 160
+mechanical_press | brass_plate 1      | brass_ingot 1             | 100 | 0
+mechanical_press | invar_plate 1      | invar_ingot 1             | 140 | 0
+mechanical_press | stainless_steel_plate 1 | stainless_steel_ingot 1 | 180 | 0
+mechanical_press | tungstensteel_plate 1 | tungstensteel_ingot 1  | 240 | 0
+# (#1612) The vein families' ores smelted at their ladder tiers (each machine's own gate): lead, native gold and silver in
+# the kiln (tier 1, as copper and tin); magnetite in the bloomery as iron ore (tier 2); zinc and nickel sulfides in the
+# blast furnace (tier 3); chromite and wolframite in the arc furnace with coke (late). GUESS yields and times; the LV line
+# above (macerator, washer, centrifuge, furnace) gives more. Cinnabar waits for mercury (a fluid, later).
+kiln             | lead_ingot 1       | galena_ore 2              | 200 | 0
+kiln             | gold_ingot 1       | gold_ore 2                | 240 | 0
+kiln             | silver_ingot 1     | acanthite_ore 2           | 240 | 0
+bloomery         | iron_bloom 1       | magnetite_ore 1, charcoal 1 | 400 | 0
+blast_furnace    | zinc_ingot 1       | sphalerite_ore 2          | 400 | 0
+blast_furnace    | nickel_ingot 1     | pentlandite_ore 2         | 500 | 0
+arc_furnace      | chromium_ingot 1   | chromite_ore 2, coke 1    | 400 | 120
+arc_furnace      | tungsten_ingot 1   | wolframite_ore 2, coke 1  | 600 | 160
+# (#1614 PR 3) The steam assembler makes the steam age's assemblies too (on a shaft, unattended): the same parts as by hand,
+# faster and in bulk; the components' own machines (lathe, wiremill) are where the metal is saved. GUESS times.
+steam_assembler  | mechanism 1        | cogwheel 2, iron_rod 1, iron_screw 2 | 120 | 0
+steam_assembler  | piston 1           | bronze_plate 1, iron_rod 2, iron_spring 1 | 160 | 0
+steam_assembler  | valve 1            | bronze_plate 1, iron_spring 1, iron_screw 2 | 140 | 0
+# (#1614 PR 5) The LV assembler makes the LV assemblies unattended (the same parts as by hand). GUESS times.
+lv_assembler     | lv_motor 1         | steel_rod 2, copper_wire 4, iron_plate 1 | 160 | 16
+lv_assembler     | lv_pump 1          | lv_motor 1, valve 1, cable 1, steel_screw 2 | 200 | 16
+lv_assembler     | lv_heating_coil 1  | copper_wire 8, steel_screw 1 | 120 | 12
+# (#1614 PR 6) MV and HV assemblies in the assembler of their tier (an MV or HV assembler, or overclocked above). GUESS times.
+lv_assembler     | mv_motor 1         | invar_rod 2, copper_wire 8, steel_plate 1 | 200 | 48 | MV
+lv_assembler     | mv_pump 1          | mv_motor 1, valve 1, cable 2, steel_screw 2 | 240 | 48 | MV
+lv_assembler     | mv_heating_coil 1  | nickel_wire 8, steel_screw 1 | 160 | 32 | MV
+lv_assembler     | hv_motor 1         | steel_rod 2, aluminium_wire 8, aluminium_plate 1 | 240 | 128 | HV
+lv_assembler     | hv_pump 1          | hv_motor 1, valve 1, cable 2, steel_screw 2 | 280 | 128 | HV
+lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_screw 1 | 200 | 96 | HV

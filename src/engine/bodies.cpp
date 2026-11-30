@@ -131,7 +131,8 @@ std::string FormatBodyDef(const BodyDef& d) {
         else s += " position=" + Num(d.position.x) + "," + Num(d.position.y) + "," + Num(d.position.z);
         s += d.spinFromDay ? " day=" + Num(d.dayLength) : " spin=" + Num(d.spinDegPerSec);
     }
-    if (d.gravity >= 0.0f) s += " gravity=" + Num(d.gravity);
+    // round trip, #1857 M15
+    if (d.gravity >= 0.0f) s += " gravity=" + Num(d.gravity); else if (d.hasGravity) s += " gravity=auto";
     if (d.hasSeed) s += " seed=" + std::to_string(d.seed);
     return s;
 }

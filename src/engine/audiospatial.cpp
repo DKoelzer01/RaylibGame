@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 float AudioDistanceGain(float d, const AudioAttenuation& a) {
     const float ref = std::max(0.01f, a.refDistance);
@@ -365,7 +366,7 @@ TEST(AudioSteam, BlockFifoHandsOutAnyCounts) {
 }
 
 TEST(AudioSendRing, WritersSumAtTheirCursorsAndResync) {
-    static AudioSendRing r; // (32 KB: not on the test's stack)
+    auto rp = std::make_unique<AudioSendRing>(); AudioSendRing& r = *rp; // 32 KB so heap, not on the test's stack; not static so --gtest_repeat starts from a fresh ring (#1685)
     float one[256], two[256], out[1024];
     for (int i = 0; i < 256; ++i) { one[i] = 1.0f; two[i] = 2.0f; }
     uint64_t a = 0, b = 0;                       // fresh writers start kLead ahead of the reader

@@ -36,6 +36,10 @@ struct AvatarState {
 
 // Draw inside the 3D pass, before InstanceBatch_Flush (the boxes go through the instance batch).
 void Avatar_Draw3D(Scene& world, const std::vector<AvatarState>& avatars);
+// (#2452) From Scene::onSubmitModels, with the same avatars, before Avatar_Draw3D: those the avatar .glb can pose
+// (models.txt "avatar:player"; not prone, swimming or flying) are drawn by it, and Avatar_Draw3D then draws only what
+// they hold.
+void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars);
 // After the 3D pass (2D): names over the heads, fading with distance.
 void Avatar_DrawNameplates(Scene& world, const std::vector<AvatarState>& avatars);
 // A Player's own state as an avatar (the local player for RAYLIBGAME_AVATAR_SELF, bench players); the extras (held item,

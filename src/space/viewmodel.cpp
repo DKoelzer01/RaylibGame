@@ -1,5 +1,7 @@
 #include "viewmodel.h"
 #include "animals.h"
+#include "artdraw.h"
+#include "artregistry.h"
 #include "buildtool.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -12,8 +14,14 @@
 #include "telescope.h"
 #include "terraintool.h"
 #include "tools.h"
+#include "composed.h"
+#include "itemdata.h"
+#include "melee.h"
+#include "toolwear.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "locallights.h"
+#include "rlights.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -34,20 +42,20 @@ namespace {
     // Swing (a mining stroke or a chop) and dip (switching what is held), 0..1 progress.
     int seenSwings = 0;
     float swing = 1.0f, dip = 1.0f, lowered = 0.0f;
-    bool meleeOn = false; float mPitch = 0.0f, mYaw = 0.0f, mSide = 0.0f; // (#1216) the melee swing's pose (degrees, m)
+    bool meleeOn = false; float mPitch = 0.0f, mYaw = 0.0f, mSide = 0.0f; bool mBack = false; // (#1216) the melee swing's pose (degrees, m)
     std::string held;           // what the hand holds: "" hands, a tool id, or an item id (a cube)
     bool visible = false;
 
     std::string Held() {
         if (buildTool.active) {
             const std::string& s = Hotbar_Slot(Hotbar_Selected());
-            return s == kHotbarTerrainTool || inventory.count(s) <= 0 ? std::string() : s; // only what is carried (#272)
+            return s == kHotbarTerrainTool || inventory.held(s) <= 0 ? std::string() : s; // only what is carried (#272; #1503: held counts a composed copy)
         }
         if (Hotbar_Selected() >= 0) { // a torch in hand (#558: it showed an empty glove, selecting it clears heldTool)
             const std::string& s = Hotbar_Slot(Hotbar_Selected());
-            if (Hotbar_IsLight(s) && inventory.count(s) > 0) return s;
+            if (Hotbar_IsLight(s) && inventory.held(s) > 0) return s;
         }
-        return inventory.count(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string();
+        return inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(); // (#1503) count() ignores a composed copy: it drew an empty glove
     }
 
     // The held torch's flame (#558): a few additive sprites in the hands' own view space, rising from the head.
@@ -118,7 +126,7 @@ void Viewmodel_Update(Scene& world, float dt) {
     if (dt > 0.0f || !Animals_MeleeBusy()) {
         int ph = 0; float f = 0.0f, charge = 0.0f; bool back = false;
         meleeOn = Animals_MeleePose(ph, f, charge, back);
-        mPitch = mYaw = mSide = 0.0f;
+        mPitch = mYaw = mSide = 0.0f; mBack = back;
         if (meleeOn) {
             const float k = 1.0f + 0.4f * charge;
             const float cockP = 40.0f * k, cockY = 35.0f * k, endP = -50.0f, endY = -40.0f;
@@ -135,6 +143,33 @@ void Viewmodel_Update(Scene& world, float dt) {
     const float lowerTarget = (GameUI_InventoryOpen() || Nav_MapOpen()) ? 1.0f : 0.0f;
     lowered += (lowerTarget - lowered) * std::min(1.0f, 8.0f * dt);
 }
+
+// (#1588) The light the world's own point lights give the hand at the eye: local lights (lamps, torches, campfires, glowing
+// machines; shadow.glsl's (1 - d/range)^2 falloff, its wrap ~0.75 for a hand) and the scene's point / spot lights (the
+// camera light, the held lamp; lighting.fs's alpha x 3 / (1 + 4 (d/range)^2), a spot at half: the hand sits at its beam's
+// edge). By luminance, 0..1. Before, the hand took only the sky, the sun and the headlamp: black in a torch-lit cave
+// while the walls around it were bright.
+static float LocalLightAtEye(const Scene& world) {
+    const Vector3 eye = world.camera.position;
+    auto lum = [](float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; };
+    float sum = 0.0f;
+    for (const LocalLight& L : world.localLights) {
+        const float d = Vector3Distance(L.position, eye);
+        if (d >= L.range || L.range <= 0.0f) continue;
+        const float f = 1.0f - d / L.range;
+        sum += lum(L.color.x, L.color.y, L.color.z) * L.intensity * f * f * 0.75f;
+    }
+    for (const Light& L : world.lights) {
+        if (!L.enabled || (L.type != LIGHT_POINT && L.type != LIGHT_SPOT)) continue;
+        const float range = L.type == LIGHT_POINT ? std::max(L.target.x, 1.0f) : std::max(Vector3Distance(L.target, L.position), 1.0f);
+        const float dl = Vector3Distance(L.position, eye) / range;
+        const float a = L.color.a / 255.0f * 3.0f / (1.0f + 4.0f * dl * dl) * (L.type == LIGHT_SPOT ? 0.5f : 1.0f);
+        sum += lum(L.color.r / 255.0f, L.color.g / 255.0f, L.color.b / 255.0f) * a;
+    }
+    return std::isfinite(sum) ? std::min(sum, 1.0f) : 0.0f;
+}
+static float gViewmodelLight = -1.0f; // (#1588) the hand's eased light (Viewmodel_Light)
+float Viewmodel_Light() { return gViewmodelLight; }
 
 void Viewmodel_Draw(Scene& world) {
     visible = settings.showHands && !player.flyMode && !Rocket_Boarded() && !telescope.active && !survival.dead;
@@ -158,9 +193,13 @@ void Viewmodel_Draw(Scene& world) {
     }
     float target = (0.08f + 0.27f * day) * sky + 0.65f * day * sunVis * sky;
     if (survival.headlamp) target = std::max(target, 0.8f);
-    static float light = -1.0f;
+    target = std::min(1.0f, target + LocalLightAtEye(world)); // (#1588) lamps, torches, the camera light
+    // (#1588) The eased value carries over frames: one non-finite target or frame time made it NaN for good, and every box
+    // drew black from then on (a NaN colour clamps to 0). Both are guarded.
+    if (!std::isfinite(target)) target = 0.35f;
+    float& light = gViewmodelLight;
     const float dtl = GameFrameTime();
-    light = light < 0.0f || dtl <= 0.0f ? target : light + (target - light) * (1.0f - expf(-dtl / 0.15f));
+    light = light < 0.0f || !std::isfinite(light) || !(dtl > 0.0f) ? target : light + (target - light) * (1.0f - expf(-dtl / 0.15f));
     const float handLight = IsTorch(held) ? std::max(light, 0.55f) : light; // a held torch lights its own hand (#558)
 
     rlDrawRenderBatchActive();
@@ -229,6 +268,55 @@ void Viewmodel_Draw(Scene& world) {
         rlDrawRenderBatchActive();
         rlEnableDepthMask();
         rlSetBlendMode(BLEND_ALPHA);
+    } else if (!held.empty() && held.rfind("weapon_", 0) == 0) {
+        // (#1219) A composed weapon: a short grip in the fist, its head in the head material's colour (the held copy's record).
+        const Color wood = { 120, 84, 50, 255 };
+        Color head = { 170, 170, 175, 255 };
+        if (const PartMaterial* m = Composed_Material(ItemData::Get(ToolWear_HeldData(held), "h"))) head = { m->r, m->g, m->b, 255 };
+        const WeaponClass wc = Weapon_ClassOf(held);
+        const Matrix grip = MatrixMultiply(MatrixScale(0.65f, 0.65f, 0.65f), local({ 0, 0.09f, -0.07f }, { -14, 0, 10 }));
+        auto onGrip = [&](Vector3 p, Vector3 rotDeg = { 0, 0, 0 }) { return MatrixMultiply(At(p, rotDeg), grip); };
+        // (#1587, playtest: "you slap enemies with the back of a sword") The swing is mostly a pitch (40 deg back to 50 down) with
+        // some yaw across: an upright blade facing the view swept its flat forward. Turned about its length so the edge leads
+        // the chop. (#1587 FAIL, "diagonal compared to the swing direction") 70 deg left it 20 deg off at impact, and the swing's
+        // yaw (+35 to -40 deg) spins a near-upright blade about its length, so the edge faced the motion only for an instant:
+        // Now measured from the swing itself: the blade tip's motion through the middle of the hit window (the pose below, as
+        // the hand's), in the grip's own frame, gives the turn about the blade's length that puts the edge along it. A forward
+        // swing and a chained back one sweep different diagonals: each has its own (held for the whole swing, no twisting).
+        auto edgeTurnFor = [&](bool backSwing) {
+            const float cockP = 40.0f, cockY = 35.0f, endP = -50.0f, endY = -40.0f, sgn = backSwing ? -1.0f : 1.0f;
+            auto gripAt = [&](float f) {
+                const float p = cockP + (endP - cockP) * f, y = sgn * (cockY + (endY - cockY) * f), side = 0.06f * (y / 40.0f);
+                const Matrix h = MatrixMultiply(MatrixRotateXYZ({ DEG2RAD * (8.0f + p), DEG2RAD * (-12.0f - y), DEG2RAD * 4.0f }), MatrixTranslate(0.27f + side, -0.235f, -0.52f));
+                return MatrixMultiply(MatrixScale(0.65f, 0.65f, 0.65f), MatrixMultiply(At({ 0, 0.09f, -0.07f }, { -14, 0, 10 }), h));
+            };
+            const Matrix g0 = gripAt(0.5f), g1 = gripAt(0.52f);
+            const Vector3 tip = { 0, 0.4f, 0 };
+            const Vector3 d = Vector3Subtract(Vector3Transform(tip, g1), Vector3Transform(tip, g0)); // view space
+            const Matrix inv = MatrixInvert(g0);
+            const Vector3 dl = Vector3Subtract(Vector3Transform(d, inv), Vector3Transform({ 0, 0, 0 }, inv)); // the grip's frame
+            return RAD2DEG * atan2f(-dl.z, dl.x); // At's Y turn that lays the blade's local X (its edge) along it
+        };
+        static const float kEdgeFwd = edgeTurnFor(false), kEdgeBack = edgeTurnFor(true);
+        const float kEdgeTurn = mBack ? kEdgeBack : kEdgeFwd;
+        switch (wc) {
+            case WeaponClass::Spear:
+                Box(onGrip({ 0, 0.12f, 0 }), { 0.024f, 0.62f, 0.024f }, wood, light);
+                Box(onGrip({ 0, 0.47f, 0 }, { 0, kEdgeTurn, 0 }), { 0.05f, 0.12f, 0.012f }, head, light); // (#1587) its edge leads
+                break;
+            case WeaponClass::Mace:
+                Box(onGrip({ 0, 0, 0 }), { 0.03f, 0.36f, 0.03f }, wood, light);
+                Box(onGrip({ 0, 0.2f, 0 }, { 0, 45, 0 }), { 0.09f, 0.09f, 0.09f }, head, light);
+                break;
+            default: { // knife, sword, greatsword: a guard and a blade
+                const float len = wc == WeaponClass::Knife ? 0.16f : wc == WeaponClass::TwoHanded ? 0.62f : 0.46f;
+                const float w = wc == WeaponClass::TwoHanded ? 0.06f : 0.045f;
+                Box(onGrip({ 0, -0.04f, 0 }), { 0.03f, 0.12f, 0.03f }, wood, light);
+                Box(onGrip({ 0, 0.025f, 0 }, { 0, kEdgeTurn, 0 }), { wc == WeaponClass::Knife ? 0.06f : 0.13f, 0.02f, 0.03f }, Color{ (unsigned char)(head.r * 0.7f), (unsigned char)(head.g * 0.7f), (unsigned char)(head.b * 0.7f), 255 }, light);
+                Box(onGrip({ 0, 0.035f + len * 0.5f, 0 }, { 0, kEdgeTurn, 0 }), { w, len, 0.012f }, head, light); // (#1587) its edge leads
+                break;
+            }
+        }
     } else if (held.empty() || tool.type == ToolType::Hands) {
         if (held.empty()) {
             Box(local({ 0, 0.005f, -0.1f }, { -12, 0, 0 }), { 0.08f, 0.03f, 0.07f }, glove, light); // open fingers
@@ -256,9 +344,30 @@ void Viewmodel_Draw(Scene& world) {
     } else {
         // A tool: a wooden handle rising nearly upright out of the fist (leaning a little forward and
         // in), its head across the top. It leaned 52 degrees forward and read as lying along the view.
-        const Color wood = { 120, 84, 50, 255 }, head = TierColour(tool.tier);
+        const Color wood = { 120, 84, 50, 255 };
+        Color head = TierColour(tool.tier);
+        // (#1449) A composed tool's head in its own head material's colour (the held copy's record), as weapons do.
+        if (const PartMaterial* m = Composed_Material(ItemData::Get(ToolWear_HeldData(held), "h"))) head = { m->r, m->g, m->b, 255 };
         // Scaled to 0.65: full size, the head filled the upper right of the view.
         const Matrix handle = MatrixMultiply(MatrixScale(0.65f, 0.65f, 0.65f), local({ 0, 0.09f, -0.07f }, { -14, 0, 10 }));
+        // (#2452) A tool with an art model (models.txt "item:<tool>") draws it in the handle's frame (the .glb is built
+        // in it: origin at the handle's centre, the handle along +y), its "head" material tinted the head's colour.
+        if (tool.type == ToolType::Pickaxe) {
+            const art::ModelEntry* entry = nullptr;
+            if (const auto m = art::ArtModelFor("item:pickaxe", &entry)) {
+                ArtTint tint;
+                tint.material = m->materialIndex("head");
+                const unsigned char c[3] = { head.r, head.g, head.b };
+                for (int k = 0; k < 3; ++k) tint.rgb[k] = powf(c[k] / 255.0f, 2.2f); // the base colour factor is linear
+                rlDrawRenderBatchActive(); // the boxes drawn so far (the hand) go first
+                ArtDraw_DrawNow(m, MatrixMultiply(entry->placement(), handle), light, tint);
+                rlDrawRenderBatchActive();
+                rlEnableBackfaceCulling();
+                EndMode3D();
+                rlSetClipPlanes(nearDefault, farDefault);
+                return;
+            }
+        }
         Box(handle, { 0.028f, 0.42f, 0.028f }, wood, light);
         auto onHandle = [&](Vector3 p, Vector3 rotDeg = { 0, 0, 0 }) { return MatrixMultiply(At(p, rotDeg), handle); };
         switch (tool.type) {

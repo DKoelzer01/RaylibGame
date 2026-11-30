@@ -1,4 +1,5 @@
 #include "recorder.h"
+#if !(defined(RAYLIBGAME_NO_RECORDER) && RAYLIBGAME_NO_RECORDER) // (#1626) -DRAYLIBGAME_RECORDER=OFF: all of it out (recorder.h has the no-ops)
 #include "world.h"
 #include "gameui.h" // (#1119) the start and stop toasts
 #include "menus.h"        // (#2263) settings.captureDir
@@ -542,3 +543,4 @@ TEST(RecorderCaptureRoot, AnUnwritablePlaceFallsBack) {
     fs::remove_all(base, ec);
 }
 #endif
+#endif // RAYLIBGAME_NO_RECORDER (#1626)

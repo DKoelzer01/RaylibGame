@@ -5,9 +5,11 @@
 # cache <kind> | rolls <n> | parts <w> | blueprint <w> | alt <w> | boost <w>
 #   how many rewards it holds, and the weights of each reward's category. A category with nothing left for the team
 #   (every blueprint and alternate recipe already had, every research node done) rolls parts instead.
-cache small      | rolls 2 | parts 75 | blueprint 10 | alt 5  | boost 10
-cache vault      | rolls 3 | parts 60 | blueprint 15 | alt 10 | boost 15
-cache deep_vault | rolls 4 | parts 50 | blueprint 15 | alt 20 | boost 15
+cache small      | rolls 2 | parts 75 | blueprint 10 | alt 5  | boost 10 | page 6
+cache vault      | rolls 3 | parts 60 | blueprint 15 | alt 10 | boost 15 | page 8
+cache deep_vault | rolls 4 | parts 50 | blueprint 15 | alt 20 | boost 15 | page 10
+# page <weight> (#2405, GUESS): the weight of a tome page, only in a world with magic on (RAYLIBGAME_MAGIC); without it the
+# category is not drawn at all and the rolls are exactly as they were. A found page costs the team no aspects.
 #
 # rarity <name> <weight>: a parts reward's rarity. The tier it draws from (T: the team's tier): common T-1 or T (30/70),
 # uncommon T, rare T in the shallows and T+1 from the middle band down; the deep band rolls everything one tier up.
@@ -51,8 +53,27 @@ parts 9 rare     | ev_hull 1-1 | superconductor 4-8
 # tier n on (deep caches: one tier early). More presets come with their layouts.
 blueprint starter_rocket | tier 7 | Starter rocket
 #
-# alt <id> | tier <n> | <shown name>: an alternate recipe (the factory's recipe flagged with that id) the team unlocks.
-# None yet: they come with their recipes (#2072 slice 2b).
+# alt <id> | tier <n> | <shown name>: an alternate recipe the team unlocks (its rows: machine_recipes.txt, "alt <id>").
+# A player then chooses it for a machine (E on the machine). The ladder's (LV assembler, wiremill) come with its machines.
+alt bulk_charcoal  | tier 1 | Bulk charcoal (kiln: 3 charcoal from 2 logs)
+alt rich_bronze    | tier 1 | Rich bronze (kiln: 5 bronze from crushed copper and tin)
+alt quartz_glass   | tier 1 | Quartz glass (kiln: 2 glass from 1 quartz)
+alt packed_coke    | tier 3 | Packed coke (coke oven: 3 coke from 5 coal)
+alt dust_steel     | tier 3 | Dust steel (blast furnace: steel from iron dust, faster)
+alt bauxite_direct | tier 5 | Direct bauxite (electrolyzer: aluminium from raw bauxite)
+#
+# page <tome page id> | <shown name> (#2405, GUESS): the pages a cache can hold (tome.txt). A page is drawn only when the team could
+# be given it now (not owned, its prerequisite pages and research done). Left out: first_sight (discovery gives it), the
+# research table (the Arcane quest line) and the late burden pages.
+page wider_sight   | Wider Sight
+page far_sight     | Far Sight
+page stone_sight   | Sight through Stone
+page siphon        | The Siphon
+page distillery    | The Distillery
+page cauldron      | The Cauldron
+page transmutation | The Transmutation Circle
+page shrine        | The Shrine
+page insight       | Insight
 #
 # boost | share <percent> | min <units>: research units added straight into a node the team could start now (its tier at
 # most T, deep caches T+1; the tier's core nodes weigh twice).

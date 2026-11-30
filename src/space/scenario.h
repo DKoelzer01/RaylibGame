@@ -81,10 +81,22 @@ struct ScenarioCtx {
     // RAYLIBGAME_BASELINE_UPDATE=1: the shot becomes the baseline (the check passes, noted). On a failure the shot and a
     // difference image stay in shots/ and the recording is kept.
     bool shot(const std::string& name, double tolerancePct = 3.0);
+    // (#2451) The same for an image the scenario composed (a contact sheet of several views): saved as shots/NAME.png and
+    // compared with its baseline like a screen shot.
+    bool shotImage(const std::string& name, const Image& image, double tolerancePct = 3.0);
     // (#1071) A picture for the menu slideshow, not a check: only when RAYLIBGAME_SLIDE_SHOTS names a folder, the screen
     // goes there once as <scenario>-<name>.png (the scenario's '/' as '_'); otherwise nothing happens. Scenarios that
     // already frame their subject well call it at that moment (run them with --no-hud --native-window).
     void grab(const std::string& name);
+    // (#1015) State hashes against goldens: one check per subsystem, "hash LABEL SUBSYSTEM", against the line
+    // "<scenario> LABEL SUBSYSTEM <16 hex digits>" in tests/scenarios/golden_hashes.txt. Subsystems: "factory" (every plot's
+    // machines, item networks and shafts: Factory::StateHash), "edits" (body 0's terrain edits, as the save encodes them),
+    // "water" (the fluid snapshot's fill and flags, brick by brick). No golden yet: the check fails and prints the line to
+    // add; RAYLIBGAME_GOLDEN_UPDATE=1 passes instead and writes the updated file into the run's folder (never the checkout:
+    // #1908), to copy over the checked-in one. A golden needs a run that
+    // repeats: the factory in lockstep (s.env RAYLIBGAME_FACTORY_LOCKSTEP=1), the fluid with RAYLIBGAME_FLUID_LOCKSTEP=1.
+    // Call it at a moment fixed by state or WaitTicks, never by the wall clock. Returns whether every check passed.
+    bool hashState(const std::string& label, const std::vector<std::string>& subsystems = { "factory", "edits", "water" });
 
     // Helpers the fluid and terrain tests share.
     Vector3 spawnDirLocal() const;            // the start's direction, body-local (--spawn-dir override, else the field's)
@@ -158,6 +170,11 @@ bool Scenario_Frame(Scene& world);
 void Scenario_Loading(); // (#1422) each frame of a loading screen: heartbeats and the wall backstop for a run held there
 int Scenario_Shutdown(); // the process exit code (#2137): 0 for a PASS or no scenario, 1 for any other verdict
 bool Scenario_Active();
+// (#2436, perf review A13) A loading screen ended on its timeout (20 s; 90 s preparing a spawn) instead of on readiness:
+// recorded as a note and the loading_timeouts metric, and a perf/ or soak/ scenario's PASS turns into a FAIL (its numbers
+// would be measured on a world still building).
+void Scenario_LoadTimedOut(double seconds, const std::string& why);
+int Scenario_LoadTimeouts(); // how many so far in this run
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
 inline bool gScenarioInput = false;

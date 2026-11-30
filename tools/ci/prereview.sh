@@ -3,7 +3,7 @@
 if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe" "/c/Program Files/Git/bin/bash.exe" "/usr/bin/bash"; do [ -x "$b" ] && exec "$b" "$0" "$@"; done; echo "needs bash" >&2; exit 2; fi
 # Mechanical pre-review of a diff (#1877): what a script can catch before a Claude session spends review turns on it.
 # Used by sessions before they ask for review or label a PR ready, on subagent diffs, and as the guardrail of the planned
-# local coding tool (local_code: --files and --max-lines are its chunk scope).
+# code worker (code_worker: --files and --max-lines are its chunk scope).
 #
 #   tools/ci/prereview.sh [BASE] [--files a,b,dir/,*.glob] [--max-lines N] [--committed]
 #
@@ -79,7 +79,9 @@ fi
 # --- line endings (work-tree files: git stores LF and converts on checkout, so the diff can't show them)
 for p in "${changed[@]}" "${untracked[@]}"; do
     [ -f "$p" ] || continue
-    case "$p" in *.png|*.jpg|*.wav|*.ogg|*.ttf|*.bin|*.gz|*.zip|*.exe|*.dll|tests/saves/*) continue ;; esac
+    case "$p" in *.png|*.jpg|*.wav|*.ogg|*.ttf|*.bin|*.gz|*.zip|*.exe|*.dll|*.glb|*.ktx2|*.mp3|*.otf|tests/saves/*) continue ;; esac
+    # (#2545) any other binary: a NUL byte in the file (CR/LF bytes inside a model or texture are not line endings)
+    [ "$(tr -cd '\0' < "$p" | wc -c)" -gt 0 ] && continue
     # count CRs with tr: a native Windows awk reads in text mode and never sees them
     crlf=$(tr -cd '\r' < "$p" | wc -c); lf=$(( $(wc -l < "$p") - crlf ))
     case "$p" in

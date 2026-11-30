@@ -169,6 +169,8 @@ jobs:
       # (#2121) The slow scenarios and the twins run in the full tier only (tools/ci/nightly_scenarios.txt): the batch and
       # affected tiers' tag:X and all selections leave them out; a scenario named outright still runs.
       RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
+      # (#2434) After the warm-up step every scenario starts from a warm erosion bake: a cold one fails it (tag "bakes" opts out).
+      RAYLIBGAME_BAKE_MUST_HIT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,6 +238,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 40
         working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_BAKE_MUST_HIT: '0' # this step is the one that bakes
         run: |
           SECONDS=0
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
@@ -308,6 +312,9 @@ jobs:
           # Part 1: fluid, frames, factory.
           echo "scenarios-1.log started" > rc-part1.txt # (#2120) still "started" if the step's timeout kills it
           echo "scenarios-2.log started" > rc-part2.txt
+          # (#2468) how many scenarios each part is to run: a part whose log is gone later is judged by its results, which must be all of them
+          plan1=$("$OUT/bin/game" --scenario-list tag:fluid,tag:frames,tag:factory 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
+          plan2=$("$OUT/bin/game" --scenario-list tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
             > scenarios-1.log 2>&1 &
@@ -321,8 +328,8 @@ jobs:
           wait $pid1; rc1=$?
           wait $pid2; rc2=$?
           set -e
-          echo "scenarios-1.log $rc1" > rc-part1.txt
-          echo "scenarios-2.log $rc2" > rc-part2.txt
+          echo "scenarios-1.log $rc1 $plan1" > rc-part1.txt
+          echo "scenarios-2.log $rc2 $plan2" > rc-part2.txt
           for n in 1 2; do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
@@ -424,6 +431,7 @@ jobs:
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
         timeout-minutes: 20
+        continue-on-error: true # (#2468) reports; the "Failures, known or NEW" step decides the job (known #1421 lines no longer turn it red)
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
           EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
@@ -431,8 +439,15 @@ jobs:
           # (#2293) their FAIL lines also into join-logs/join.log: save_summary.sh (ci_summary) and mark_failures.sh read the
           # folder; the step's stdout alone never reached them. pipefail: the test's exit code, not tee's, fails the step.
           set -o pipefail
+          echo "join-logs/join.log started" > "$RUN/rc-join.txt" # (#2468) still "started" if the step's timeout kills it
+          set +e
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          rc=${PIPESTATUS[0]}
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          rcj=${PIPESTATUS[0]}
+          [ "$rc" = 0 ] && rc=$rcj
+          echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
+          exit $rc
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

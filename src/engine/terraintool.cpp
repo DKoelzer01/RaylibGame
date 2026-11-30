@@ -11,6 +11,7 @@
 #include "tools.h"
 #include "plots.h"
 #include "fluid.h"
+#include "ores.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -54,7 +55,7 @@ namespace {
     int HitsToFell(const Plant& p) { return TerrainTool_HitsToFell(p, tool); }
 
     ToolSpec HeldTool() {
-        if (terrainTool.heldTool.empty() || inventory.count(terrainTool.heldTool) <= 0) return ToolSpec{};
+        if (terrainTool.heldTool.empty() || inventory.held(terrainTool.heldTool) <= 0) return ToolSpec{}; // (#1449) copies with data count
         return ToolOf(terrainTool.heldTool);
     }
 
@@ -226,7 +227,11 @@ static void SetToolSphere(const Scene& world); // (#1089) below
 void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     PROFILE_FUNCTION();
     const Vector3 dir = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
-    const bool aimOff = terrainTool.noAim || terrainTool.aimHeldOff; // (#1564: the crosshair on a creature, a part, a cockpit)
+    // (#1573, user) A weapon in hand (knife, sword, greatsword, spear, mace: weapon_*) is for fighting only: no aim at the
+    // ground, so no dig / place / till / chop and no preview; LMB / RMB are combat's. Tools (the axe included) keep theirs.
+    const bool weaponHeld = terrainTool.heldTool.rfind("weapon_", 0) == 0;
+    // (#1564) No terrain aim while the crosshair is on a creature, a part or a cockpit.
+    const bool aimOff = terrainTool.noAim || terrainTool.aimHeldOff || weaponHeld;
     hasHit = !aimOff && RaycastTerrain(world, Ray{ world.camera.position, dir }, player.flyMode ? 150.0f : terrainTool.reach, hit) && !PartInFront(world, dir, hit);
     hasPlant = false;
     plantBody = player.nearest;
@@ -279,7 +284,7 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     const bool bucket = terrainTool.heldTool == "bucket" || terrainTool.heldTool == "water_bucket";
     if (bucket && in.hit(Act::Secondary)) TerrainTool_Bucket(world);
 
-    digging = gPrimaryLatch.allows(in.down(Act::Primary)); // (#895: not after a break, until the button is pressed again)
+    digging = gPrimaryLatch.allows(in.down(Act::Primary)) && !terrainTool.aimingThrow; // (#895: not after a break, until the button is pressed again; #1221: LMB throws)
     // (#1098, the user) RMB places ground only with a terrain material in hand (dirt, sand, clay, gravel, regolith, raw stone:
     // each as itself) or a block stack in the off hand (#836); a tool or bare hands never place what is carried. The terraform
     // tool places freely; creative places for free, but only with ground in hand too (#1577: bare hands or a tool placed).
@@ -514,7 +519,7 @@ static float MiningRadius() {
 void TerrainTool_ScaleYield(DigYield& got, float oreMul, float stoneMul) {
     for (auto& kv : got.items) {
         bool ore = false;
-        for (int k = 0; k < PlanetField::kOreKindCount && !ore; ++k) if (const char* o = PlanetField::OreKindName(k); o && kv.first == o) ore = true;
+        for (int k = 0; k < PlanetField::OreKindCount() && !ore; ++k) if (const char* o = PlanetField::OreKindName(k); o && kv.first == o) ore = true;
         const bool kind = kv.first == "granite" || kv.first == "basalt" || kv.first == "limestone" || kv.first == "marble" || kv.first == "sandstone";
         if (ore) kv.second *= oreMul; else if (kind) kv.second *= stoneMul;
     }
@@ -538,7 +543,7 @@ const char* TerrainTool_ItemAt(Planetoid& p, Vector3 local, int material) { retu
 
 // Collect what the sphere holds: sample it on a grid (solid samples by material, two items per cubic metre), counting
 // only what the tool can dig (softOnly: hands and shovels leave rock in place).
-DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hitLocal, bool softOnly, float gemBoost) {
+DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hitLocal, bool softOnly) {
     DigYield out;
     std::map<std::string, float>& got = out.items;
     const float step = r / 4.0f;
@@ -581,8 +586,8 @@ DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hit
                     continue;
                 }
                 const char* item = ItemAt(p, q, m);
-                got[item] += cell * 2.0f;
-                if (!stoneKindAt && m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) stoneKindAt = item; // #587: a stratum's rock hosts its gem
+                got[item] += cell * 2.0f * (m == VoxelMaterial::Ore ? Ores_YieldOfItem(item) : 1.0f); // (#1474: gem kinds pay a few per formation)
+                if (!stoneKindAt && m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) stoneKindAt = item; // #587: the stratum's rock
                 if (strcmp(item, "stone") == 0) { // the kind of stone the rock is here (building variety), one look per stroke
                     if (!stoneKindAt) { const auto* pfk = dynamic_cast<const PlanetField*>(p.field.get()); stoneKindAt = pfk ? pfk->stoneKind(hitLocal) : "stone"; }
                     if (strcmp(stoneKindAt, "stone") != 0) got[stoneKindAt] += cell * 0.8f;
@@ -591,17 +596,15 @@ DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hit
                 if (m == VoxelMaterial::Grass) grass = true;
                 if (swampHere && (m == VoxelMaterial::Grass || m == VoxelMaterial::Regolith)) got["peat"] += cell * 0.8f; // Plan 5 B: swamp ground is peat
             }
-    if (stoneKindAt) { // rock now and then holds a gem: quartz anywhere, and the gem of its stone kind (M22)
-        const char* gem = GameRng_Int(0, 29999) < 10 * gemBoost ? GemForStone(stoneKindAt) : GameRng_Int(0, 29999) < 16 * gemBoost ? "quartz" : nullptr; // rare: 1 in 3000 strokes a gem, 1 in 1900 quartz (veins later)
-        if (gem && itemDB.find(gem)) out.gem = gem;
-        else if (gRockFind) if (const char* find = gRockFind(p, hitLocal); find && itemDB.find(find)) out.gem = find; // (#1250) a resonant crystal on a ley line
-    }
+    // (#1474, user 2026-11-28) No gem at random from rock: gems come only from their formations (ores.txt gem kinds, mined
+    // as ore above). A rock stroke on a ley line can still turn up a resonant crystal (#1250).
+    if (stoneKindAt && gRockFind) if (const char* find = gRockFind(p, hitLocal); find && itemDB.find(find)) out.gem = find;
     if (grass && GameRng_Int(0, 99) < 6) { // grass now and then turns up a seed
         static const char* seeds[3] = { "grain_seeds", "root_seeds", "flax_seeds" };
         const char* s = seeds[GameRng_Int(0, 2)];
         if (itemDB.find(s)) out.seed = s;
     }
-    if (!softOnly) for (int k = 0; k < PlanetField::kOreKindCount; ++k)
+    if (!softOnly) for (int k = 0; k < PlanetField::OreKindCount(); ++k)
         if (const char* oreName = PlanetField::OreKindName(k); oreName && got.count(oreName)) { out.ore = true; break; }
     return out;
 }
@@ -627,6 +630,8 @@ static Color DustColor(VoxelMaterial m) {
         case VoxelMaterial::Sandstone: return { 212, 182, 132, 255 };
         case VoxelMaterial::Limestone: return { 206, 202, 186, 255 };
         case VoxelMaterial::Marble: return { 236, 234, 230, 255 };
+        case VoxelMaterial::Ash: return { 70, 66, 64, 255 };    // (#1591) volcanic ash
+        case VoxelMaterial::Lava: return { 150, 52, 20, 255 };  // (#1591) a crater's glowing crust
         default: return { 128, 126, 124, 255 };
     }
 }
@@ -756,7 +761,7 @@ bool TerrainTool_Stroke(bool dig) {
         return true;
     }
     const bool rockHit = HitRock() || HitOre(); // (before the edit changes what is there)
-    DigYield got = TerrainTool_DigYield(p, centre, r, hit.local, softOnly, terrainTool.gemBoost * SkillStat("gem_chance"));
+    DigYield got = TerrainTool_DigYield(p, centre, r, hit.local, softOnly);
     // (#883) Mining's perks: more ore, more stone of the rock's own kind
     TerrainTool_ScaleYield(got, SkillStat("ore_yield"), SkillStat("stone_yield"));
     for (auto& kv : got.items) inventory.addFractional(kv.first, kv.second);
@@ -1020,14 +1025,13 @@ bool TerrainTool_DigAt(Planetoid& p, Vector3 local) {
     const VoxelMaterial m = p.field->material(local, base);
     const char* item = ItemAt(p, local, m);
     if (!terrainTool.terraform && !DigRuleFor(HeldTool(), m, item).can) return false;
-    inventory.add(item, 1);
+    if (const float y = m == VoxelMaterial::Ore ? Ores_YieldOfItem(item) : 1.0f; y < 1.0f) inventory.addFractional(item, y); // (#1474) gems
+    else inventory.add(item, 1);
     if (strcmp(item, "dirt") == 0) inventory.addFractional("gravel", 0.2f); // stones in the soil
     const bool stratum = m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble; // #587: the item is its rock already
-    if (strcmp(item, "stone") == 0 || stratum) if (const auto* pfk = dynamic_cast<const PlanetField*>(p.field.get())) { // its kind of stone, and now and then a gem
-        const char* k = stratum ? item : pfk->stoneKind(local);
-        if (!stratum && strcmp(k, "stone") != 0) inventory.addFractional(k, 0.4f);
-        const char* gem = GameRng_Int(0, 29999) < 10 * terrainTool.gemBoost ? GemForStone(k) : GameRng_Int(0, 29999) < 16 * terrainTool.gemBoost ? "quartz" : nullptr; // rare: 1 in 3000 strokes a gem, 1 in 1900 quartz (veins later)
-        if (gem && itemDB.find(gem)) inventory.add(gem, 1);
+    if (strcmp(item, "stone") == 0 && !stratum) if (const auto* pfk = dynamic_cast<const PlanetField*>(p.field.get())) { // its kind of stone
+        const char* k = pfk->stoneKind(local);
+        if (strcmp(k, "stone") != 0) inventory.addFractional(k, 0.4f);
     }
     ApplyTerrainEdit(p, TerrainEdit{ local, 1.2f, -0.6f });
     return true;

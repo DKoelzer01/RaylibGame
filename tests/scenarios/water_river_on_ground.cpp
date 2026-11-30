@@ -5,7 +5,9 @@
 // the start every 10 m and every waterfall there: the bed (level - depth) over the ground, and each lip's ground just upstream
 // (a lip over falling ground is a sheet hanging in the air). Field queries only: no chunks needed.
 // Budgets (seed 42): staging had 11.7% of the bed over 3 m and 18 of 18 falls hanging; the #631 fix 2.0% and 1 of 18 (plus
-// 3 ledges). The limits 3% and 0.1 are GUESSES with some margin.
+// 3 ledges), its gorge heads under a staircase's lips 1.9% and none. The limits 3% and 0.1 of the falls hanging or on a
+// ledge are GUESSES with some margin. Box notches (each fall's ground 3 m past the lip, 30 m out from either bank, cut over
+// half the drop): 44% of the sides before the gorge head past the lip, 8% after; budget 20% (GUESS).
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"
@@ -13,6 +15,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace {
 constexpr float kReach = 6000.0f; // m from the start
@@ -34,8 +37,16 @@ SCENARIO("water/river-on-ground") {
         const float R = c.field->radius, cosReach = cosf(kReach / R);
         long n = 0, over3 = 0;
         float worst = 0.0f;
+        // (#641) A fall's plunge pool is a bowl up to 6 m under its water: the channel's own depth doesn't hold there, and the
+        // water fills it (world/surface-consistency checks that it does), so its points are skipped.
+        std::vector<std::pair<Vector3, float>> pools; // centre (unit direction), radius (m)
+        for (const RiverNetwork::Fall& f : net->waterfalls())
+            if (f.poolRadius > 0.0f && Vector3DotProduct(f.lip, home) >= cosReach)
+                pools.push_back({ Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, 0.6f * f.poolRadius / R))), f.poolRadius });
         net->forEachCentrePoint(10.0f, [&](Vector3 d, float level, float depth) {
             if (Vector3DotProduct(d, home) < cosReach) return;
+            for (const auto& [pc, pr] : pools)
+                if (Vector3Distance(d, pc) * R < pr) return;
             float lv, lo;
             if (net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin) return; // a lake's water
             const float over = level - depth - c.field->elevation(d, 0.0f);
@@ -43,24 +54,43 @@ SCENARIO("water/river-on-ground") {
             if (over > 3.0f) ++over3;
             worst = std::max(worst, over);
         });
-        int falls = 0, hanging = 0, ledges = 0;
+        int falls = 0, hanging = 0, ledges = 0, sides = 0, boxSides = 0;
         float worstLip = 0.0f;
         for (const RiverNetwork::Fall& f : net->waterfalls()) {
             if (Vector3DotProduct(f.lip, home) < cosReach) continue;
             ++falls;
             // The ground 4 and 12 m upstream of the lip: the water runs on it there. More than 3 m under the top at both is a
             // sheet standing out over ground that fell well before the lip (hanging); at 4 m only, the lip sits a few metres
-            // past the cliff's edge (a ledge: counted, not judged).
+            // past the cliff's edge (a ledge).
             auto at = [&](float m) { return c.field->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R))), 0.0f); };
             const float hang = f.top - at(-4.0f);
-            if (hang > 3.0f && f.top - at(-12.0f) <= 3.0f) ++ledges;
-            if (hang > 3.0f && f.top - at(-12.0f) > 3.0f) {
-                ++hanging;
-                c.note(TextFormat("hanging fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
-                                  f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
+            if (hang > 3.0f) {
+                const bool ledge = f.top - at(-12.0f) <= 3.0f;
+                ++(ledge ? ledges : hanging);
+                // What cut the ground 4 m upstream: the ground before the rivers' valleys and the links lower than the fall
+                // whose valleys reach there (how far off, their water and half width).
+                const Vector3 up4 = Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, -4.0f / R)));
+                std::string near;
+                const float base = c.field->elevationBase(up4, 0.0f);
+                net->forEachPieceNear(up4, 175.0f, [&](float dist, float plv, float hw) {
+                    if (plv < f.top - 3.0f) near += TextFormat(" [%.0f m off, water %.1f, half %.1f]", dist, plv, hw);
+                });
+                c.note(TextFormat("  4 m upstream: before water %.1f, river ground %.1f; links within 175 m with water under the top - 3:%s", base,
+                                  c.field->riverBankHeight(up4), near.c_str()));
+                c.note(TextFormat("%s fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
+                                  ledge ? "ledge" : "hanging", f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
                                   asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
             }
             worstLip = std::max(worstLip, hang);
+            // A box notch: 3 m past the lip and 30 m out from either bank, the valley below was cut down under half the drop,
+            // so the cliff ran straight across the whole valley (gorge631 captures); a gorge head keeps that ground up.
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
+            for (float sgn : { -1.0f, 1.0f }) {
+                const float off = sgn * (f.halfWidth + 30.0f) / R;
+                const Vector3 q = Vector3Normalize(Vector3Add(Vector3Add(f.lip, Vector3Scale(f.down, 3.0f / R)), Vector3Scale(side, off)));
+                ++sides;
+                if (f.top - c.field->elevation(q, 0.0f) > 0.5f * f.drop) ++boxSides;
+            }
         }
         const double share = n ? (double)over3 / n : 0.0;
         c.note(TextFormat("%ld river points within %.0f m (every 10 m): %ld with the bed over 3 m above the ground (%.1f%%), worst %.1f m",
@@ -70,9 +100,13 @@ SCENARIO("water/river-on-ground") {
         c.metric("river bed over 3 m above the ground", 100.0 * share, "%");
         c.metric("falls hanging over 3 m", hanging, "falls");
         c.metric("falls with a ledge over 3 m at 4 m only", ledges, "falls");
+        c.note(TextFormat("%d of %d fall sides cut over half the drop 30 m out from the bank, 3 m past the lip (box notches)", boxSides, sides));
+        c.metric("fall sides cut like a box notch", sides ? 100.0 * boxSides / sides : 0.0, "%");
         c.check("sampled river points near the start", n > 0);
+        c.lt("share of fall sides cut like a box notch (%, GUESS budget; 44% before the gorge heads past the lip, 8% after)",
+             sides ? 100.0 * boxSides / sides : 0.0, 20.0);
         c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 3.0);
-        c.lt("share of falls hanging over 3 m (GUESS budget)", falls ? (double)hanging / falls : 0.0, 0.1);
+        c.lt("share of falls hanging or on a ledge over 3 m (GUESS budget)", falls ? (double)(hanging + ledges) / falls : 0.0, 0.1);
         return true;
     });
 }

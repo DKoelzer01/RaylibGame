@@ -14,7 +14,7 @@
 namespace {
     struct Inst { float row[12]; float color[4]; float params[4]; }; // model rows (3x4), colour, params
     std::vector<Inst> cubes, cyls;
-    int lastCount = 0;
+    int lastCount = 0, lastCubes = 0, lastCyls = 0;
 
     struct Shape { unsigned int vao = 0, vbo = 0, ibo = 0, inst = 0, instCap = 0; int indexCount = 0; };
     Shape cubeShape, cylShape;
@@ -136,19 +136,29 @@ void IB_SetBuried(float b) { buried = std::clamp(b, 0.0f, 1.0f); }
 
 void InstanceBatch_Flush(Scene& world) {
     lastCount = 0;
+    lastCubes = (int)cubes.size(); lastCyls = (int)cyls.size();
     if (cubes.empty() && cyls.empty()) return;
     Init();
     shader.reloadIfChanged();
     if (shader.shader.id == 0) { cubes.clear(); cyls.clear(); return; }
     rlDrawRenderBatchActive();
     const Matrix viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
-    rlEnableShader(shader.shader.id);
-    const unsigned int id = shader.shader.id;
+    InstanceBatch_BindLighting(world, shader.shader);
+    rlDisableBackfaceCulling(); // instances may be mirrored (the plot frame is left-handed)
+    Draw(cubeShape, cubes, 0, viewProj);
+    Draw(cylShape, cyls, 1, viewProj);
+    rlEnableBackfaceCulling();
+    rlDisableShader();
+}
+
+void InstanceBatch_BindLighting(Scene& world, Shader& sh) {
+    rlEnableShader(sh.id);
+    const unsigned int id = sh.id;
     auto v3 = [&](const char* n, Vector3 v) { rlSetUniform(rlGetLocationUniform(id, n), &v, RL_SHADER_UNIFORM_VEC3, 1); };
     v3("viewPos", world.camera.position);
     v3("sunDir", world.frameSun);
     v3("sunFade", world.sunFade); // #276
-    LocalLights_Bind(shader.shader); // #139: its samplers on their own units (left at 0 they clash in type: an error on strict drivers), and the lights
+    LocalLights_Bind(sh); // #139: its samplers on their own units (left at 0 they clash in type: an error on strict drivers), and the lights
     rlEnableShader(id);
     v3("ambient", world.frameAmbient);
     v3("ambientUp", world.frameAmbientUp); // #130
@@ -163,15 +173,13 @@ void InstanceBatch_Flush(Scene& world) {
         }
         rlSetUniform(rlGetLocationUniform(id, "sunOccluder"), occ, RL_SHADER_UNIFORM_VEC4, 1);
     }
-    if (world.frameLighting) { world.frameLighting(shader.shader); rlEnableShader(id); }
-    rlDisableBackfaceCulling(); // instances may be mirrored (the plot frame is left-handed)
-    Draw(cubeShape, cubes, 0, viewProj);
-    Draw(cylShape, cyls, 1, viewProj);
-    rlEnableBackfaceCulling();
-    rlDisableShader();
+    if (world.frameLighting) { world.frameLighting(sh); rlEnableShader(id); }
 }
 
 int InstanceBatch_LastCount() { return lastCount; }
+void InstanceBatch_LastCounts(int& c, int& y) { c = lastCubes; y = lastCyls; }
+int InstanceBatch_CubeTriangles() { return 12; }     // Init: 6 faces of 2
+int InstanceBatch_CylinderTriangles() { return 48; } // Init: S = 12 sides of 2, two caps of S
 
 void InstanceBatch_Unload() {
     for (Shape* s : { &cubeShape, &cylShape }) {
