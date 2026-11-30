@@ -1,5 +1,7 @@
 #include "researchgate.h"
 #include "researchtab.h"
+#include "magic.h"
+#include "tome.h"
 #include "factory.h"
 #include "net.h"
 #include "simclock.h"
@@ -107,11 +109,11 @@ void ResearchGate_Update() {
     static double nextThroughput = 0.0;
     if (now >= nextThroughput || nextThroughput - now > 20.0) { nextThroughput = now + 10.0; if (ResearchGate_On()) CheckThroughput(); } // (#1271 L6b-2)
     std::vector<std::string> locked;
-    if (ResearchGate_On() && !terrainTool.creative) { // (creative: every machine recipe)
+    if ((ResearchGate_On() || Magic_Enabled()) && !terrainTool.creative) { // (creative: every machine recipe)
         const ResearchState& team = ResearchGate_Team();
         for (const Factory::RecipeInfo& r : Factory::RecipeList())
             for (const auto& o : r.out)
-                if (!ResearchGate_RecipeAllowed(team, o.first)) locked.push_back(o.first);
+                if ((ResearchGate_On() && !ResearchGate_RecipeAllowed(team, o.first)) || ResearchGate_TomeBlocksRecipe(o.first)) locked.push_back(o.first); // (#1348: the tome's pages too)
         std::sort(locked.begin(), locked.end());
         locked.erase(std::unique(locked.begin(), locked.end()), locked.end());
     }
@@ -136,6 +138,18 @@ std::string ResearchGate_MachineLockNote(PartType t) {
     return std::to_string(n) + (n == 1 ? " recipe" : " recipes") + " locked: research " + (first ? first->name + " (tier " + std::to_string(first->tier) + ")" : std::string("it"));
 }
 const ResearchState& ResearchGate_Team() { return Research_Team(selectedTeam ? selectedTeam : ResearchTab_Team()); }
+
+bool ResearchGate_TomeBlocksPart(PartType t) {
+    if (!Magic_Enabled() || terrainTool.creative) return false;
+    Part p{};
+    p.type = t;
+    return !Tome_MachineAllowed(Tome_Team(selectedTeam ? selectedTeam : ResearchTab_Team()), PartItem(p));
+}
+
+bool ResearchGate_TomeBlocksRecipe(const std::string& output) {
+    if (!Magic_Enabled() || terrainTool.creative) return false;
+    return !Tome_RecipeAllowed(Tome_Team(selectedTeam ? selectedTeam : ResearchTab_Team()), output);
+}
 
 bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error) {
     std::map<int, TierMilestone> out;

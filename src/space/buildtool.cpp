@@ -26,6 +26,7 @@
 #include <deque>
 #include "claims.h"
 #include "playerrecord.h"
+#include "tome.h"
 #include "menus.h"
 #include "net.h"
 #include "hostserver.h" // (#1684) Host_BroadcastPartEdits
@@ -453,6 +454,12 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), t)) { // (#1271 L6b: a player's placing; creative and scripted placements are free)
         const ResearchNode* n = ResearchGate_NodeForPart(t);
         GameUI_Toast(TextFormat("Research %s first (Research tab)", n ? n->name.c_str() : "it"));
+        Audio_Play(Sfx::Error, 0.5f);
+        return false;
+    }
+    if (charge && ResearchGate_TomeBlocksPart(t)) { // (#1348: the tome's page that lists the machine; creative and scripted placements are free)
+        const TomePage* pg = Tome_PageFor(std::string("machine:") + PartItem(part));
+        GameUI_Toast(TextFormat("Write %s in the Tome first", pg ? pg->name.c_str() : "its page"));
         Audio_Play(Sfx::Error, 0.5f);
         return false;
     }
