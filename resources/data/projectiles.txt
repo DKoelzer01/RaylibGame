@@ -15,3 +15,12 @@ sling_stone  | 1 | 0.04 | 0.05 | 8 | 30 | blunt  | 8 | 2   | self           | 0.
 arrow_flint  | 1 | 0.03 | 0.03 | 10 | 45 | pierce | 9 | 1.5 | self          | 0.35 | arrow | 150,140,120
 arrow_bronze | 1 | 0.03 | 0.03 | 10 | 45 | pierce | 12 | 1.5 | self         | 0.2  | arrow | 205,150,75
 arrow_iron   | 1 | 0.03 | 0.03 | 10 | 45 | pierce | 15 | 1.5 | self         | 0.1  | arrow | 175,170,175
+# Spell bolts (#2578 phase 2, spec 2.3; #2711): one row a mana kind, in its colour (mana.txt). The spawn sets the speed and
+# the effect does the damage; the life is a backstop (the spell interpreter ends a bolt on its own tick).
+spell_bolt       | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 240,232,255
+spell_bolt_fire  | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 232,100,44
+spell_bolt_frost | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 154,216,255
+spell_bolt_life  | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 88,192,80
+spell_bolt_storm | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 160,128,255
+spell_bolt_shard | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 96,224,208
+spell_bolt_rot   | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 112,128,48
