@@ -465,7 +465,7 @@ std::string SpellPlan_Describe(const SpellPlan& p, int step) {
 #include <sstream>
 
 namespace {
-void Setup() {
+void LoadAll() {
     ASSERT_TRUE(Mana_Load());
     ASSERT_TRUE(SpellTokens_Load());
     ASSERT_TRUE(Foci_Load());
@@ -493,7 +493,7 @@ const char* kEcho3 = "g1/rt,to,bu,oh,ec:3/0.0-1,1.0-2,1.1-3,3.0-4";
 }
 
 TEST(SpellCompile, OneNodeMatchesV1CostOnAether) {
-    Setup();
+    LoadAll();
     const Result r = Compile(SpellGraph_Starter(), Focus("wand"));
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.steps.size(), 1u);
@@ -503,7 +503,7 @@ TEST(SpellCompile, OneNodeMatchesV1CostOnAether) {
 }
 
 TEST(SpellCompile, ModifierOrderFloorsEachStep) {
-    Setup();
+    LoadAll();
     const Result a = Compile("g1/rt,pw,rg,to,bu/0.0-1,1.0-2,2.0-3,3.0-4");
     ASSERT_TRUE(a.ok) << Codes(a);
     EXPECT_EQ(a.plan.steps[0].costTenths, 217) << "80 x 1.4 = 112, x 1.3 = 145 (145.6 floored), x 1.5 = 217 (217.5 floored)";
@@ -512,7 +512,7 @@ TEST(SpellCompile, ModifierOrderFloorsEachStep) {
 }
 
 TEST(SpellCompile, PayloadCostsTenPercentMore) {
-    Setup();
+    LoadAll();
     const Result r = Compile(kRow2);
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.nodes.size(), 2u);
@@ -527,7 +527,7 @@ TEST(SpellCompile, PayloadCostsTenPercentMore) {
 }
 
 TEST(SpellCompile, RepeatExpandsWithDelays) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,rp:3,to,ch/0.0-1,1.0-2,2.0-3");
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.nodes.size(), 3u);
@@ -539,7 +539,7 @@ TEST(SpellCompile, RepeatExpandsWithDelays) {
 }
 
 TEST(SpellCompile, IfPricesTheDearerBranchAndADecisionPricesExactly) {
-    Setup();
+    LoadAll();
     const Result r = Compile(kRow4);
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.ifs.size(), 1u);
@@ -553,7 +553,7 @@ TEST(SpellCompile, IfPricesTheDearerBranchAndADecisionPricesExactly) {
 }
 
 TEST(SpellCompile, PayloadIfPricesTheDearerSideAtTheRelease) {
-    Setup();
+    LoadAll();
     const Result r = Compile(kRow5);
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.ifs.size(), 1u);
@@ -567,7 +567,7 @@ TEST(SpellCompile, PayloadIfPricesTheDearerSideAtTheRelease) {
 }
 
 TEST(SpellCompile, RepeatOverAnIfMakesOneIf) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,rp:3,ih,se,he,to,bu/0.0-1,1.0-2,2.0-3,2.1-5,3.0-4,5.0-6");
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.ifs.size(), 1u);
@@ -575,7 +575,7 @@ TEST(SpellCompile, RepeatOverAnIfMakesOneIf) {
 }
 
 TEST(SpellCompile, TwinMakesTwoGroupsAndAModifierBeforeItReachesBoth) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,pw,tw,to,bu,to,bu/0.0-1,1.0-2,2.0-3,2.1-5,3.0-4,5.0-6", "scepter");
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.nodes.size(), 2u);
@@ -585,7 +585,7 @@ TEST(SpellCompile, TwinMakesTwoGroupsAndAModifierBeforeItReachesBoth) {
 }
 
 TEST(SpellCompile, ASharedSubtreePaysTwice) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,tw,to,bu/0.0-1,1.0-2,1.1-2,2.0-3");
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.nodes.size(), 2u);
@@ -593,7 +593,7 @@ TEST(SpellCompile, ASharedSubtreePaysTwice) {
 }
 
 TEST(SpellCompile, EchoThreeFitsAWandAndUnrollsToFourNodes) {
-    Setup();
+    LoadAll();
     const Result r = Compile(kEcho3, "wand");
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.nodes.size(), 4u);
@@ -608,7 +608,7 @@ TEST(SpellCompile, EchoThreeFitsAWandAndUnrollsToFourNodes) {
 }
 
 TEST(SpellCompile, EmptyPayloadDropsTheTrigger) {
-    Setup();
+    LoadAll();
     const Result r = Compile(kEcho3, "wand");
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.nodes[0].triggers.size(), 1u);
@@ -617,14 +617,14 @@ TEST(SpellCompile, EmptyPayloadDropsTheTrigger) {
 }
 
 TEST(SpellCompile, EchoFourCastsTooManyOnAWand) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,to,bu,oh,ec:4/0.0-1,1.0-2,1.1-3,3.0-4", "wand");
     EXPECT_FALSE(r.ok);
     EXPECT_TRUE(Has(r, SpellError::TooManyCasts)) << Codes(r);
 }
 
 TEST(SpellCompile, DissonanceCountsEachPairOnce) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,tw,to,bu,to,ch/0.0-1,1.0-2,1.1-4,2.0-3,4.0-5", "scepter");
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.steps[0].dissonancePairs, 1);
@@ -635,7 +635,7 @@ TEST(SpellCompile, DissonanceCountsEachPairOnce) {
 }
 
 TEST(SpellCompile, BigSpellsAndWindupUseTheLargerBranch) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,rp:3,tw,to,bu,se,he/0.0-1,1.0-2,2.0-3,2.1-5,3.0-4,5.0-6", "scepter");
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.steps[0].casts, 6);
@@ -648,7 +648,7 @@ TEST(SpellCompile, BigSpellsAndWindupUseTheLargerBranch) {
 }
 
 TEST(SpellCompile, LastTickOfANestedAfter) {
-    Setup();
+    LoadAll();
     FocusType f = Focus("scepter");
     const Result r = Compile(Graph("g1/rt,to,bu,af:10,to,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), f);
     ASSERT_TRUE(r.ok) << Codes(r);
@@ -657,7 +657,7 @@ TEST(SpellCompile, LastTickOfANestedAfter) {
 }
 
 TEST(SpellCompile, DumpIsStable) {
-    Setup();
+    LoadAll();
     const Result r = Compile(SpellGraph_Starter(), Focus("wand"));
     ASSERT_TRUE(r.ok);
     EXPECT_EQ(SpellPlan_Dump(r.plan), "step 0 nodes=1 cost=120 casts=1 burden=0 dissonance=0 windup=350 last=0\n"
@@ -668,7 +668,7 @@ TEST(SpellCompile, DumpIsStable) {
 }
 
 TEST(SpellCompile, EachErrorCodeIsReported) {
-    Setup();
+    LoadAll();
     EXPECT_TRUE(Has(Compile("g1/rt/"), SpellError::Empty));
     EXPECT_TRUE(Has(Compile("g1/rt,bu/0.0-1"), SpellError::WireType));
     EXPECT_TRUE(Has(Compile("g1/rt,to,se/0.0-1,0.0-2"), SpellError::PinFull));
@@ -690,7 +690,7 @@ TEST(SpellCompile, EachErrorCodeIsReported) {
 }
 
 TEST(SpellCompile, ErrorsThatNeedAnEditedFocusOrGraph) {
-    Setup();
+    LoadAll();
     FocusType deep = Focus("scepter"); deep.maxDepth = 1;
     EXPECT_TRUE(Has(Compile(Graph("g1/rt,to,bu,oh,to,bu,oh,to,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-6,6.0-7,7.0-8"), deep), SpellError::TooDeep));
     FocusType small = Focus("scepter"); small.maxExpanded = 2;
@@ -713,7 +713,7 @@ TEST(SpellCompile, ErrorsThatNeedAnEditedFocusOrGraph) {
 }
 
 TEST(SpellCompile, WarningsDoNotFailAndNameTheNode) {
-    Setup();
+    LoadAll();
     const Result a = Compile("g1/rt,to,bu,se/0.0-1,1.0-2");
     EXPECT_TRUE(a.ok);
     const SpellIssue* u = Find(a, SpellError::Unreachable);
@@ -727,7 +727,7 @@ TEST(SpellCompile, WarningsDoNotFailAndNameTheNode) {
 }
 
 TEST(SpellCompile, AnErrorNamesItsNode) {
-    Setup();
+    LoadAll();
     const Result r = Compile("g1/rt,to/0.0-1");
     const SpellIssue* i = Find(r, SpellError::NoEffect);
     ASSERT_NE(i, nullptr);
@@ -736,7 +736,7 @@ TEST(SpellCompile, AnErrorNamesItsNode) {
 }
 
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {
-    Setup();
+    LoadAll();
     std::ifstream f("resources/data/spelltokens.txt");
     std::stringstream ss; ss << f.rdbuf();
     std::string err;
@@ -750,7 +750,7 @@ TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {
 
 // Random graphs: the compiler never crashes, and a plan it accepts keeps every promise the caps make.
 TEST(SpellCompileFuzz, RandomGraphsNeverCrashAndAcceptedPlansHoldTheirCaps) {
-    Setup();
+    LoadAll();
     uint32_t seed = 0xC0FFEEu;
     auto rnd = [&](int n) { seed = seed * 1664525u + 1013904223u; return (int)((seed >> 8) % (uint32_t)n); };
     const int tokens = (int)SpellTokens_All().size();
