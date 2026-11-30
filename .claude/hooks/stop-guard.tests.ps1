@@ -37,16 +37,26 @@ $hook = Join-Path $PSScriptRoot 'stop-guard.ps1'
 $sid = 'test' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $wt = 'C:/x/.claude/worktrees/t'
 function Run-Hook($cwd, $msg, $env0) {
-    $json = @{ session_id = $sid; cwd = $cwd; last_assistant_message = $msg } | ConvertTo-Json -Compress
+    $h = @{ session_id = $sid; cwd = $cwd; last_assistant_message = $msg }
+    if ($script:tp) { $h.transcript_path = $script:tp }
+    $json = $h | ConvertTo-Json -Compress
     $env:RAYLIBGAME_STOP_GUARD = $env0
     $out = $json | powershell -NoProfile -ExecutionPolicy Bypass -File $hook
     $env:RAYLIBGAME_STOP_GUARD = $null
     return ($out -join '')
 }
 $announce = "Done.`nNext: #2434."
-1..3 | ForEach-Object { Check "refusal $_ of 3" ((Run-Hook $wt $announce $null) -match '"decision":"block"') }
-Check "the 4th stop is allowed (cap)" ((Run-Hook $wt $announce $null) -eq '')
+1..5 | ForEach-Object { Check "refusal $_ of 5" ((Run-Hook $wt $announce $null) -match '"decision":"block"') }
+Check "the 6th stop with no tool call in between is allowed (cap)" ((Run-Hook $wt $announce $null) -eq '')
 Check "the cap resets after an allowed stop" ((Run-Hook $wt $announce $null) -match 'block')
+# a tool call in the transcript since the last refusal resets the count: 4 more refusals, a tool call, then 5 more are refused
+$trf = Join-Path $env:TEMP "sg-tr-$sid.jsonl"; Set-Content $trf '{"type":"user","message":"hi"}'; $script:tp = $trf
+1..3 | ForEach-Object { Run-Hook $wt $announce $null | Out-Null }
+Add-Content $trf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}'
+Check "after a tool call the count restarts (refusal 1 again)" ((Run-Hook $wt $announce $null) -match 'block')
+1..4 | ForEach-Object { Run-Hook $wt $announce $null | Out-Null }
+Check "a text-only turn after that keeps counting: stop 6 since the tool call is allowed" ((Run-Hook $wt $announce $null) -eq '')
+$script:tp = $null; Remove-Item $trf -ErrorAction SilentlyContinue
 Check "a real block message is allowed" ((Run-Hook $wt "Blocked on the user's OK." $null) -eq '')
 Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook 'C:/Users/dewey/RaylibGame-lod' $announce $null) -match 'block')
 Run-Hook 'C:/Users/dewey/RaylibGame-lod' "Blocked." $null | Out-Null

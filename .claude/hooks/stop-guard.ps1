@@ -63,18 +63,34 @@ try {
     if (-not $hit -and -not $qitem) { Remove-Item $state -ErrorAction SilentlyContinue; exit 0 }
     if (-not $hit) { $hit = "queue: $qitem" }
 
-    $n = 0
+    # (#2560, user 2026-11-30) The refusal count resets only when the transcript shows a tool call since the last refusal: a session
+    # that answers with text only ("still waiting") keeps counting toward the cap, one that works is not capped. Cap: 5.
+    # State file: "<refusals> <transcript bytes at the last refusal>".
+    $cap = 5
+    $n = 0; $off = 0
     if (Test-Path $state) {
         $age = (Get-Date) - (Get-Item $state).LastWriteTime
-        if ($age.TotalMinutes -lt 30) { $n = [int](Get-Content $state -ErrorAction SilentlyContinue) }
+        if ($age.TotalMinutes -lt 30) {
+            $parts = @((Get-Content $state -ErrorAction SilentlyContinue) -split '\s+')
+            $n = [int]$parts[0]; if ($parts.Count -gt 1) { $off = [int64]$parts[1] }
+        }
     }
-    if ($n -ge 3) {
-        Add-Content $log "$(Get-Date -Format s) $sid cap reached after $n refusals; stop allowed ('$hit')"
+    $size = 0
+    if ($in.transcript_path -and (Test-Path $in.transcript_path)) {
+        $size = (Get-Item $in.transcript_path).Length
+        if ($n -gt 0 -and $size -gt $off) {
+            $fs = [IO.File]::Open($in.transcript_path, 'Open', 'Read', 'ReadWrite')
+            try { [void]$fs.Seek($off, 'Begin'); $buf = New-Object byte[] ($size - $off); [void]$fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+            if ([Text.Encoding]::UTF8.GetString($buf) -match '"type"\s*:\s*"tool_use"') { $n = 0 }
+        }
+    }
+    if ($n -ge $cap) {
+        Add-Content $log "$(Get-Date -Format s) $sid cap reached after $n refusals with no tool call; stop allowed ('$hit')"
         Remove-Item $state -ErrorAction SilentlyContinue
         exit 0
     }
-    Set-Content $state ($n + 1)
-    Add-Content $log "$(Get-Date -Format s) $sid refused ($($n + 1)/3): '$hit'"
+    Set-Content $state "$($n + 1) $size"
+    Add-Content $log "$(Get-Date -Format s) $sid refused ($($n + 1)/$cap): '$hit'"
     if ($qitem) {
         $reason = "Your queue ($area) has an open item: $qitem. Take it now (CLAUDE.md, Don't wait). If it is blocked, add its number and the reason to build/session-blocked.txt and comment on the issue; then you may stop."
     } else {

@@ -251,7 +251,10 @@ void Projectiles_Draw(Scene& world) {
         // Under the body's localModel (double translation): a float toWorld 60 km out steps ~4 mm and jitters (#271/#284).
         const Matrix m = body->localModel(p.s.pos, world.renderOrigin);
         const Vector3 at{ m.m12, m.m13, m.m14 };
-        if (Vector3Distance(at, world.camera.position) > 120.0f) continue;
+        // Not past 120 m; nor within 1.5 m of the eye: the player's own shot starts 0.5 m out and filled the view for a frame
+        // (#1221 captures; the hands show it leaving).
+        const float dist = Vector3Distance(at, world.camera.position);
+        if (dist > 120.0f || dist < 1.5f) continue;
         const Vector3 d = Vector3Normalize(p.s.vel); // body-local, as the model's axes are
         const ProjKindSpec& spec = Proj_Kind(p.s.kind);
         rlPushMatrix();
