@@ -117,6 +117,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "suit.h"
 #include "toolwear.h"
 #include "recipebook.h"
+#include "ranged.h"
 #include "station.h"
 #include "weather.h"
 #include "magic.h"
@@ -10806,7 +10807,7 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open(); // (#823: typing a command)
-        if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov; // Settings (the telescope zooms from it)
+        if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov * Ranged_FovScale(); // Settings (the telescope zooms from it; a drawn bow narrows it, #1221)
         // Near plane: 0.5 m keeps depth precision out to the 2 km pass split, but the frustum corners
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
         // Close to terrain or a build it drops to 0.2 m (looking at a wall, far precision matters less).

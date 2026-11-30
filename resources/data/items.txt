@@ -124,6 +124,11 @@ weapon_spear      | Spear      | tool | 170,150,120 | Thrusts (pierce) at the lo
 weapon_mace       | Mace       | tool | 150,145,140 | Crushes (blunt): breaks guards and poise.
 # (#1221) Thrown weapons (projectiles.txt): hold RMB to aim, LMB throws. A spear can be thrown the same way.
 throwing_stone    | Throwing stone | 64 | 125,120,112 | A round stone that fits the hand. Hold RMB to aim, LMB throws it (blunt); pick it up where it lands.
+weapon_sling      | Sling      | 1  | 170,130, 90 | Hold RMB to aim, LMB slings a stone or gravel you carry (blunt, far).
+weapon_bow        | Bow        | 1  | 150,110, 65 | Hold RMB to draw (full in 0.8 s: faster, and the view narrows), LMB looses your best arrow.
+arrow_flint       | Flint arrow  | 64 | 150,140,120 | Shot from a bow (pierce). Pick it up where it lands, if it didn't break.
+arrow_bronze      | Bronze arrow | 64 | 205,150, 75 | Shot from a bow: hits harder than flint, breaks less.
+arrow_iron        | Iron arrow   | 64 | 175,170,175 | Shot from a bow: the hardest-hitting arrow, and the one that breaks least.
 # (#1219) Weapon heads, <material>_<part> (composed.h): stone ones knapped by hand, bronze cast in a mould and finished at an
 # anvil, iron and steel forged at an anvil.
 stone_blade           | Stone blade           | 64 | 140,135,130 | Knapped stone. Haft it (Tab) with planks: one makes a knife, two a sword, three a greatsword.

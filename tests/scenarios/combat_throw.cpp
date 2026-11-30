@@ -49,12 +49,12 @@ void Pin() { if (Idx() >= 0) Animals_TestPin(Idx(), S.at, S.face); }
 Vector3 DummyCentre() { return Vector3Add(S.at, Vector3Scale(Vector3Normalize(S.at), 0.6f)); } // half a hornhide's 1.2 m
 
 // Look along the arc that lands a `kind` shot on the dummy's middle (the view is the throw's direction).
-void AimAtDummy(ScenarioCtx& c, const char* kind) {
+void AimAtDummy(ScenarioCtx& c, const char* kind, float speed = 0.0f) { // speed 0: the kind's (a drawn bow passes its own)
     ProjKind k;
     if (!Proj_KindNamed(kind, k)) return;
     const Vector3 eye = EyeLocal(c);
     Vector3 vel;
-    Throw_Aim(eye, DummyCentre(), Vector3Normalize(eye), Proj_Kind(k).speed, 9.81f * Fluid::GravityScale(*c.body), vel);
+    Throw_Aim(eye, DummyCentre(), Vector3Normalize(eye), speed > 0.0f ? speed : Proj_Kind(k).speed, 9.81f * Fluid::GravityScale(*c.body), vel);
     player.forward = c.body->dirToWorld(Vector3Normalize(vel));
 }
 
@@ -65,10 +65,10 @@ void Give(int slot, const char* id, int count) {
 
 void Track() { S.hp0 = Animals_HealthOf(Idx()); S.throws0 = Ranged_Throws(); S.hits0 = Ranged_Hits(); S.piles0 = Combat_DroppedPiles(); S.parts0 = Projectiles_Events(ProjEvent::Part); S.pressFrame = -1; }
 
-// Hold RMB 0.4 s (the aim), then tap LMB for a frame; true once the throw is out.
-bool AimAndThrow(ScenarioCtx& c, double from) {
+// Hold RMB `hold` s (the aim; a bow's draw), then tap LMB for a frame; true once the throw is out.
+bool AimAndThrow(ScenarioCtx& c, double from, double hold = 0.4) {
     gFakeHeld |= kRmb;
-    if (c.t < from + 0.4) return false;
+    if (c.t < from + hold) return false;
     if (S.pressFrame < 0) { gFakeHeld |= kLmb; S.pressFrame = c.frame; c.cue(); return false; }
     if (c.frame > S.pressFrame) gFakeHeld &= ~kLmb;
     return Ranged_Throws() > S.throws0;
@@ -207,6 +207,121 @@ SCENARIO("combat/projectile-wall") {
         const Vector3 eye = EyeLocal(c);
         if (Combat_PileNear(c.body->name, eye, 6.0f, pile)) c.lt("it lies in front of the wall (m from the eye)", Vector3Distance(pile, eye), 4.6);
         else c.note("the stone broke at the wall (no pile)");
+        gScenarioInput = false;
+        return true;
+    });
+}
+
+// combat/bow-arc (#1221 PR 2b): a bow drawn full (0.8 s: 60 m/s, the view narrowed) hits a dummy 20 m off and uses one
+// arrow; a sling slings gravel at it (30 m/s) and hits too.
+SCENARIO("combat/bow-arc") {
+    s.tags = { "combat" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 60.0;
+    s.args = { "--day" };
+    Settle(s);
+    s.step("a dummy 20 m ahead; a bow, a sling, arrows and gravel", 5.0, [](ScenarioCtx& c) {
+        if (c.t < 0.5) return false;
+        for (const char* id : { "arrow_flint", "arrow_bronze", "arrow_iron", "throwing_stone", "stone", "gravel" }) inventory.removeAmount(id, inventory.count(id));
+        Give(0, "weapon_bow", 1);
+        Give(1, "weapon_sling", 1);
+        Give(2, "arrow_flint", 3);
+        Give(3, "gravel", 5);
+        DummyAhead(c, 20.0f);
+        gScenarioInput = true;
+        gFakeSlot = 0;
+        return true;
+    });
+    s.step("the bow: a full draw narrows the view, the arrow hits", 6.0, [](ScenarioCtx& c) {
+        Pin();
+        if (Hotbar_Selected() != 0) { c.waitingFor("the bow in hand"); return false; }
+        static double from = -1.0;
+        static float drawMax = 0.0f, fovMin = 1.0f;
+        if (from < 0.0) { from = c.t; Track(); }
+        if (S.pressFrame < 0) { AimAtDummy(c, "arrow_flint", 60.0f); drawMax = std::max(drawMax, Ranged_Draw()); fovMin = std::min(fovMin, Ranged_FovScale()); }
+        if (!AimAndThrow(c, from, 1.0)) { c.waitingFor("the shot"); return false; }
+        if (Ranged_Hits() == S.hits0 && Projectiles_Count() > 0) { c.waitingFor("the arrow to land"); return false; }
+        gFakeHeld = 0;
+        c.near("drawn full", drawMax, 1.0, 1e-3);
+        c.lt("the view narrowed (x)", fovMin, 0.8);
+        c.eq("it hit the dummy", Ranged_Hits() - S.hits0, 1);
+        c.check("the dummy is hurt", Animals_HealthOf(Idx()) < S.hp0);
+        c.eq("one arrow used", inventory.count("arrow_flint"), 2);
+        return true;
+    });
+    s.step("the sling: gravel at 30 m/s hits too", 6.0, [](ScenarioCtx& c) {
+        Pin();
+        static int stage = 0;
+        static double from = 0.0;
+        if (stage == 0) { if (c.t < 0.7) return false; gFakeSlot = 1; stage = 1; return false; } // (the cooldown)
+        if (stage == 1) { if (Hotbar_Selected() != 1) { c.waitingFor("the sling in hand"); return false; } from = c.t; Track(); stage = 2; }
+        if (S.pressFrame < 0) AimAtDummy(c, "sling_stone");
+        if (!AimAndThrow(c, from)) { c.waitingFor("the shot"); return false; }
+        if (Ranged_Hits() == S.hits0 && Projectiles_Count() > 0) { c.waitingFor("the stone to land"); return false; }
+        gFakeHeld = 0;
+        c.eq("it hit the dummy", Ranged_Hits() - S.hits0, 1);
+        c.eq("one gravel used", inventory.count("gravel"), 4);
+        gScenarioInput = false;
+        return true;
+    });
+}
+
+// combat/arrow-recover (#1221 PR 2b): arrows shot into the ground 8 m ahead land as piles (an iron arrow breaks 10 %);
+// walking onto one takes the arrow back.
+SCENARIO("combat/arrow-recover") {
+    s.tags = { "combat" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 60.0;
+    s.args = { "--day" };
+    Settle(s);
+    s.step("a bow and 5 iron arrows", 5.0, [](ScenarioCtx& c) {
+        if (c.t < 0.5) return false;
+        for (const char* id : { "arrow_flint", "arrow_bronze", "arrow_iron" }) inventory.removeAmount(id, inventory.count(id));
+        Give(0, "weapon_bow", 1);
+        Give(2, "arrow_iron", 5);
+        Vector3 flat, right;
+        S.at = GroundAhead(c, 8.0f, flat, right);
+        gScenarioInput = true;
+        gFakeSlot = 0;
+        return true;
+    });
+    s.step("shoot into the ground until one lands as a pile", 15.0, [](ScenarioCtx& c) {
+        if (Hotbar_Selected() != 0) { c.waitingFor("the bow in hand"); return false; }
+        static double from = -1.0;
+        static int shots = 0;
+        static int piles0 = -1;
+        if (piles0 < 0) piles0 = Combat_DroppedPiles();
+        if (Combat_DroppedPiles() > piles0 && Projectiles_Count() == 0) {
+            gFakeHeld = 0;
+            c.metric("shots until a pile", shots, "", false);
+            c.eq("arrows left", inventory.count("arrow_iron"), 5 - shots);
+            return true;
+        }
+        if (shots >= 5) { c.fail("5 arrows, no pile (all broke?)"); return true; }
+        if (from < 0.0) {
+            if (Projectiles_Count() > 0 || c.t < 0.7 * shots) { gFakeHeld = 0; return false; } // (the last one in flight; the cooldown)
+            from = c.t; Track();
+        }
+        player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(S.at, EyeLocal(c))));
+        if (!AimAndThrow(c, from, 0.3)) { c.waitingFor("the shot"); return false; }
+        gFakeHeld = 0; ++shots; from = -1.0;
+        return false;
+    });
+    s.step("walk onto the pile: the arrow comes back", 6.0, [](ScenarioCtx& c) {
+        static bool moved = false;
+        static int before = 0;
+        Vector3 pile;
+        if (!moved) {
+            if (!c.check("a pile near the aim point", Combat_PileNear(c.body->name, S.at, 4.0f, pile))) { c.fail("no pile"); return true; }
+            if (c.t < 0.3) return false;
+            before = inventory.count("arrow_iron");
+            player.position = c.body->toWorldD(DVec3(Vector3Add(pile, Vector3Scale(Vector3Normalize(pile), 0.3f))));
+            player.velocity = c.body->surfaceVelocity(player.position.toFloat());
+            moved = true;
+            return false;
+        }
+        if (inventory.count("arrow_iron") <= before) { c.waitingFor("the pickup"); return false; }
+        c.eq("the arrow is back", inventory.count("arrow_iron"), before + 1);
         gScenarioInput = false;
         return true;
     });
