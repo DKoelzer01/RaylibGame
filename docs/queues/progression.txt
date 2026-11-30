@@ -1,10 +1,8 @@
 # Progression queue (#2466): first is next
-#2536 phials and jars in a joined game (#1400): PR open, evidence run in progress; merge-ready then
-#2508 large-boiler light/smoke check: the fix is still open, boiler diag run queued
-#2570 a joined player sees a vessel's run line (#1401): mark ready when CI is green
-#2388 Magic P2: integer mana algebra in permille
-#2389 Magic P3: transmute.txt data model, validator and yield
-#2393 Magic P10: mana mixer and infusion coil (after P2, P3)
-#2071 ore drill: automated mining of large finite deep deposits (borehole rig)
-#2072 ruin caches: the rest of the slices (openers, enemy drop, hidden key)
+#2508 large-boiler light/smoke check: fix in PR #2641
+#2393 Magic P10: mana mixer and infusion coil (P2 #2388 and P3 #2389 are merged in staging)
+#1401 a joined player sees a vessel's run line: PR #2570, mark ready when CI is green
+#2559 the rest (conduit any-slot follow-ups)
+#1402 Magic P6
+#1348 Magic P7
 #2497 factory/summary-ingame and #2422 factory/rotation flakes (~10% of runner runs)
