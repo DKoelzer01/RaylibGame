@@ -37,7 +37,7 @@ fluid/leak                 # 139
 caves/chamber-view         # 125
 audio/directions           # 119
 world/locate               # 112
-world/surface-views        # ~600 (11 camera sites; a capture set for this PC, #2522)
+world/surface-views        # ~600 (13 camera sites; a capture set for this PC, #2522)
 fluid/u-bend-pressure      # 112
 light/pit-sun              # 111
 factory/rotation-sources   # 104
