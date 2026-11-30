@@ -2574,6 +2574,48 @@ TEST(GameUiPreview, DraggingAcrossItTurnsThePlayer) {
     ImGui::SetCurrentContext(prev);
 }
 
+// (#1733) The wheel over a catalog slot scrolls the list; over a slot of a plain grid it stays the slot's (#862). The real NoteHover
+// on slots of a scrolling child, the wheel injected (the same headless ImGui context as the tests above).
+TEST(GameUiCatalog, WheelScrollsTheListOverASlotButNotAPlainGrid) {
+    auto scrollAfterWheel = [](SlotGrid* grid) {
+        ImGuiContext* prev = ImGui::GetCurrentContext();
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(800.0f, 600.0f); io.DeltaTime = 1.0f / 60.0f; io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.Fonts->AddFontDefault();
+        float scrollY = 0.0f;
+        auto frame = [&](float wheel) {
+            io.AddMousePosEvent(100.0f, 100.0f);          // over the first slot
+            if (wheel != 0.0f) io.AddMouseWheelEvent(0.0f, wheel);
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+            ImGui::Begin("catalog test", nullptr, ImGuiWindowFlags_NoDecoration);
+            ImGui::BeginChild("creativeitems");
+            for (int i = 0; i < 40; ++i) {                 // 40 slots of 48 px in a column: taller than the child
+                ImGui::PushID(i);
+                ImGui::InvisibleButton("item", ImVec2(48.0f, 48.0f));
+                NoteHover(grid, i);
+                ImGui::PopID();
+            }
+            scrollY = ImGui::GetScrollY();
+            ImGui::EndChild();
+            ImGui::End();
+            ImGui::Render();
+        };
+        frame(0.0f); frame(0.0f);                          // hovered, settled
+        frame(-1.0f); frame(0.0f);                         // one notch down
+        ImGui::DestroyContext(ctx);
+        ImGui::SetCurrentContext(prev);
+        return scrollY;
+    };
+    cursorStack = InvSlot{};
+    EXPECT_GT(scrollAfterWheel(&catalogGrid), 0.0f) << "the catalog list scrolls under the wheel, hovering a slot";
+    EXPECT_FLOAT_EQ(scrollAfterWheel(&playerGrid), 0.0f) << "a plain grid's slot keeps the wheel (#862)";
+}
+
 // (#1078) A drag in the quest tree pans it; it must not move the Tab window. ImGui moves a movable window from a press on
 // no item, so the tree's canvas is an InvisibleButton (questtree.cpp). Without it (the control) the window moves.
 TEST(GameUiQuestTree, ADragOnTheCanvasDoesNotMoveTheWindow) {
