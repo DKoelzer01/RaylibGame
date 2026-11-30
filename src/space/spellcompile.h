@@ -8,6 +8,7 @@
 
 #include "foci.h"
 #include "spellgraph.h"
+#include "spelltokens.h"
 
 #include <cstdint>
 #include <string>
