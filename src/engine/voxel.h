@@ -192,7 +192,7 @@ private:
 // floor, ridged mountains, hills, river valleys), 3D caves, ore veins that get richer with depth,
 // and an unmineable mantle 1.5% of the radius below sea level. Same uniform density gradient as
 // asteroids. Moons: no oceans or snow, craters instead of ridges.
-class RiverNetwork;
+#include "rivers.h" // RiverNetwork::Params (#2523)
 class PlanetField : public DensityField {
 public:
     float radius;                 // sea level (m)
@@ -357,6 +357,12 @@ public:
     bool editable(Vector3 p) const override;
     // The river drainage network (rivers.h), built on first use; nullptr on moons.
     const RiverNetwork* rivers() const;
+    // (#2523) rivers() loaded the network stored beside the bake (false: built it, or not yet asked); a network built afresh
+    // from the same inputs (tests: it must equal the stored one), and the stored network's key for those inputs (0: none).
+    bool riversStored() const { return riverState && riverState->stored; }
+    std::unique_ptr<RiverNetwork> buildRivers() const;
+    uint64_t riverCacheKey() const;
+    std::unique_ptr<RiverNetwork> loadRivers(const std::string& path, uint64_t key) const; // RiverNetwork::Load on this bake (null: none)
     float maxRadius() const override { return radius + maxElevation; }
     float minRadius() const override { return mantleRadius - 1.0f; } // digging stops at the mantle
     float occluderRadius() const override { return mantleRadius; }
@@ -427,7 +433,8 @@ public:
     float maxElevationValue() const { return maxElevation; }
     bool isMoon() const { return moon; }
 private:
-    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; ~RiverState(); };
+    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
+    RiverNetwork::Params riverParams() const; // the network's build settings and the ground functions it samples
     // Height-grid nodes (prepareBlock) on the cube faces' global lattices, shared by the blocks that use them (#251):
     // stacked blocks of a column read the same nodes. Sharded; a shard is dropped when full.
     struct GridNodeCache;
