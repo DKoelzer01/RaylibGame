@@ -17,7 +17,10 @@ struct Fake : SpellWorldApi {
     bool alive = true;
     int health = 100;
     int hitsLeft = -1;   // touches that may still hit; -1 without limit
-    std::vector<Creature> crs;
+    // Assigned from a braced list one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    struct CreatureList : std::vector<Creature> {
+        CreatureList& operator=(std::initializer_list<Creature> l) { clear(); for (const Creature& c : l) push_back(c); return *this; }
+    } crs;
     std::vector<std::string> applies;   // "tick token targetKind power"
     std::vector<Ref> refunds;
     bool Alive(uint64_t) override { return alive; }
