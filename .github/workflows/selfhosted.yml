@@ -480,8 +480,9 @@ jobs:
             rc=${PIPESTATUS[0]}
           fi
           # (#2720) the host and three clients run at once: under a load1 of 17-49 on 12 CPUs the host stalled 15 s in its
-          # handshake step and the clients gave up joining. Start when load1 < 8 (GUESS), or after 8 min anyway.
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          # handshake step and the clients gave up joining. Start when under 6 of the 12 cores are busy at normal priority
+          # (GUESS; the nice-10 builds don't count, #2726), or after 8 min anyway.
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 6 480 -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
           rcj=${PIPESTATUS[0]}
           [ "$rc" = 0 ] && rc=$rcj
           echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
