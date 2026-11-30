@@ -10837,7 +10837,24 @@ int main(int argc, char** argv)
         const float frameDt = std::min(GameFrameTime(), 0.1f); // fixed while recording (#375)
         // The animation clock (GameClock) and the simulation steps stop behind the single-player pause menu (#511: the world,
         // the factory, fluids and time of day all wait); a host keeps running for its clients, and so does an unfocused window (#525).
-        const bool paused = gameState == 2 && gNetRole == NetRole::Offline;
+        // (#2691) A dedicated server with nobody connected for a minute pauses its world (no sim steps; the loop only
+        // listens, at 10 Hz). The first connection ends the pause before its Hello is answered: the world clock and the
+        // factory jump by the paused time (far plots catch up by rates), so the Welcome carries the caught-up clock.
+        static ServerIdle serverIdle;
+        if (serverMode && gameState == 1 && !bench) {
+            const bool wasIdle = serverIdle.Paused();
+            const double pausedFor = serverIdle.Update(Host_Connections(), GetTime());
+            if (!wasIdle && serverIdle.Paused()) {
+                printf("server: nobody connected for %.0f s: the world pauses until someone connects\n", serverIdle.idleAfter);
+                FramePacer_SetTarget(10); SetFrameTarget(10);
+            } else if (wasIdle && !serverIdle.Paused()) {
+                gTimeSkipSeconds += pausedFor;
+                Factory::SkipTicks((long long)(pausedFor * kTicksPerSecond));
+                printf("server: a connection: the world resumes after %.0f s paused (the clock and the factory caught up)\n", pausedFor);
+                FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz);
+            }
+        }
+        const bool paused = (gameState == 2 && gNetRole == NetRole::Offline) || serverIdle.Paused();
         // (#1923) Joined or hosting, the pause menu is only a menu, like any open window: the world keeps stepping (bodies,
         // the player carried on them, animals, the factory, fluids) with no input (gameInput needs gameState 1). The steps
         // below test simState: with gameState they stopped the world behind a client's menu (it looked like the server
@@ -11121,8 +11138,8 @@ int main(int argc, char** argv)
                     else if (cmd == "help") printf("server: commands: help, status, list, save, say <text>, kick <name> [reason], stop; "
                                                    "admin (#345): owner NAME, op NAME, deop NAME, ops, ban NAME [reason], unban NAME, banip IP [reason], unbanip IP, bans, "
                                                    "whitelist on|off|add NAME|remove NAME|list\n");
-                    else if (cmd == "status") printf("server: %d player(s) online of %d, %d joins; world time %.0f s; %d FPS; save %s; %d autosaves\n", Host_OnlinePlayers(),
-                                                     serverCfg.maxPlayers, Host_Joins(), WorldTime(), GetFPS(), hostSave.c_str(), Host_Autosaves());
+                    else if (cmd == "status") printf("server: %d player(s) online of %d, %d joins; world time %.0f s%s; %d FPS; save %s; %d autosaves\n", Host_OnlinePlayers(),
+                                                     serverCfg.maxPlayers, Host_Joins(), WorldTime(), serverIdle.Paused() ? " (paused: nobody connected)" : "", GetFPS(), hostSave.c_str(), Host_Autosaves());
                     else if (cmd == "list") {
                         int n = 0;
                         for (const HostPlayer& p : Host_ListPlayers()) if (p.online) { ++n; printf("server:   %s (session %u, %s, %s)\n", p.name.c_str(), p.session, Admin_RoleName(Admin_RoleOf(p.name, p.uuid)), p.address.c_str()); }

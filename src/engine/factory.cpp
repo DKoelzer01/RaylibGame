@@ -3577,6 +3577,19 @@ void Factory::Advance(float simDt) {
     tickCv.wait_for(lk, std::chrono::seconds(30), [] { return tickCredit.load() == 0 && tickCount.load() == ticksTaken.load(); });
 }
 
+void Factory::SkipTicks(long long n) {
+    if (remoteMode || n <= 0) return;
+    std::lock_guard<std::mutex> lock(simMutex); // between ticks
+    for (PlotSim& ps : plots) {
+        // Summary plots keep lastAdvance: their next advance covers the skipped ticks by rates. A measuring window and the
+        // near buckets move with the clock, so the pause counts as neither measured nor near time.
+        if (ps.mode != PlotSim::Mode::Summary) ps.modeSince += n;
+        ps.bucketSince += n;
+    }
+    ticksTaken += n; // (both: the lockstep wait compares them)
+    tickCount += n;
+}
+
 uint64_t Factory::StateHash() {
     std::lock_guard<std::mutex> lock(simMutex); // between ticks
     std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> byPlot;

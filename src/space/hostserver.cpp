@@ -3076,6 +3076,7 @@ bool Host_Listening() { return listening; }
 int Host_Joins() { return joins; }
 int Host_Autosaves() { return autosaves; }
 int Host_OnlinePlayers() { return (int)std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return s.online; }); }
+int Host_Connections() { return (int)peers.size(); }
 void Host_SetLocalClient(uint32_t conn) { localClients.insert(conn); }
 std::vector<NetMessage> Host_TakeLocalClientMessages(uint32_t conn) {
     std::vector<NetMessage> out;
@@ -3261,6 +3262,27 @@ TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_FALSE(Build_SameCommit("e5f5f1", "e5f5f132")) << "6 digits: too short to tell commits apart";
     EXPECT_FALSE(Build_SameCommit("unknown", "e5f5f13"));
     EXPECT_TRUE(Build_SameCommit("unknown", "unknown")) << "(unchanged: equal strings match)";
+}
+
+// (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.
+TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
+    ServerIdle idle;
+    idle.idleAfter = 60.0;
+    EXPECT_DOUBLE_EQ(idle.Update(0, 100.0), 0.0);
+    EXPECT_FALSE(idle.Paused()) << "just emptied";
+    EXPECT_DOUBLE_EQ(idle.Update(0, 159.0), 0.0);
+    EXPECT_FALSE(idle.Paused()) << "59 s empty";
+    idle.Update(0, 160.0);
+    EXPECT_TRUE(idle.Paused()) << "60 s empty";
+    idle.Update(0, 5000.0);
+    EXPECT_TRUE(idle.Paused());
+    EXPECT_DOUBLE_EQ(idle.Update(1, 7360.0), 7200.0) << "a connection: the pause (from 160 s) ends and is reported once";
+    EXPECT_FALSE(idle.Paused());
+    EXPECT_DOUBLE_EQ(idle.Update(1, 7400.0), 0.0) << "reported once";
+    idle.Update(0, 7500.0);
+    EXPECT_DOUBLE_EQ(idle.Update(1, 7530.0), 0.0) << "a short gap between players: no pause";
+    idle.Update(0, 7600.0);
+    EXPECT_FALSE(idle.Paused()) << "the empty time starts again from the last leave";
 }
 
 TEST(HostTimeout, ALoadingClientGetsLongerThanOneInTheGame) { // (#1033)

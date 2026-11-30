@@ -62,6 +62,29 @@ bool Host_Listening();
 int Host_Joins();                                     // joins accepted so far
 int Host_Autosaves();                                 // autosaves written so far
 int Host_OnlinePlayers();                             // sessions connected now
+int Host_Connections();                               // (#2691) connections, joined or still in the handshake
+
+// (#2691) An empty dedicated server pauses its world: no connection for idleAfter seconds stops the sim steps; the first
+// connection (before its Hello, so the Welcome carries the caught-up clock) ends the pause, and the world clock and the
+// factory then jump by the paused time (a persistent world keeps real time; far factory plots catch up by rates).
+struct ServerIdle {
+    double idleAfter = 60.0; // s (GUESS, #2479)
+    double emptySince = -1.0, pausedAt = -1.0;
+    bool Paused() const { return pausedAt >= 0.0; }
+    // Each frame: the connections now and the wall clock (s). Returns the seconds the pause lasted on the frame it ends, else 0.
+    double Update(int connections, double now) {
+        if (connections > 0) {
+            emptySince = -1.0;
+            if (!Paused()) return 0.0;
+            const double paused = now - pausedAt;
+            pausedAt = -1.0;
+            return paused > 0.0 ? paused : 0.0;
+        }
+        if (emptySince < 0.0) emptySince = now;
+        if (!Paused() && now - emptySince >= idleAfter) pausedAt = now;
+        return 0.0;
+    }
+};
 // Tests (#327): a session's player as the server simulates it (body NetId, body-local feet); false: no such player.
 bool Host_PlayerLocal(Scene& world, uint32_t session, uint64_t& body, DVec3& local);
 bool Host_TeleportPlayer(Scene& world, uint32_t session, uint64_t body, const DVec3& local, bool hover); // (#1171) an op's /tp
