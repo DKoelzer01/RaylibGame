@@ -48,7 +48,7 @@ printf '%s' "$marked"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     { echo "### Null-GL scenarios, shard $shard of $count: $passes passed, $new NEW and $old known failures"
       printf '%s' "$marked"
-      [ $new -gt 0 ] && echo "" && echo "NEW failures need a fix, or an issue and a line in \`tools/ci/known_failures.txt\` ending "(nogl only)"."; } >> "$GITHUB_STEP_SUMMARY"
+      [ $new -gt 0 ] && echo "" && echo "NEW failures need a fix, or an issue and a line in \`tools/ci/known_failures.txt\` ending \"(nogl only)\"."; } >> "$GITHUB_STEP_SUMMARY"
 fi
 selftest=0
 if [ "$shard" = 1 ]; then
