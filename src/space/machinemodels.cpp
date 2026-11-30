@@ -178,6 +178,15 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
         if (working) p.glow({ 0, 0.05f, 0 }, { 0.3f, 0.06f, 0.3f }, kGlowOrange);
         break;
     }
+    case PartType::Snare: // with a catch: the hare in the noose, as DrawMachine (the frame's slab is half the cell)
+        if (working) {
+            const float slab = f.h * 0.5f;
+            p.cube({ 0.05f, slab + 0.08f, 0.02f }, { 0.16f, 0.1f, 0.24f }, { 130, 105, 80, 255 });
+            p.cube({ 0.05f, slab + 0.14f, 0.15f }, { 0.08f, 0.08f, 0.08f }, { 140, 112, 86, 255 });
+            p.cube({ 0.03f, slab + 0.21f, 0.15f }, { 0.02f, 0.08f, 0.02f }, { 150, 120, 95, 255 });
+            p.cube({ 0.07f, slab + 0.21f, 0.15f }, { 0.02f, 0.08f, 0.02f }, { 150, 120, 95, 255 });
+        }
+        break;
     case PartType::Distillery: // essence dripping on the condenser's front, as DrawMachine
         p.glow({ 0.26f, f.h + 0.15f, 0.101f }, { 0.08f, 0.12f, 0.01f }, working ? Color{ 205, 190, 255, 255 } : Color{ 45, 40, 60, 255 });
         break;

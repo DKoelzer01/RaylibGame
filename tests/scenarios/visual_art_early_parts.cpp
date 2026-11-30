@@ -1,8 +1,8 @@
 // visual/art-early-parts (#2672 batch B): early-game parts drawn by their .glb models (models.txt "part:<item>") in place of
-// their code boxes: the campfire, electric furnace, kiln, chest, cauldron, distillery and bed. In the sandbox by day, in a
-// row 1.5 m apart (cells 0, 3, ... 18 along x: 0 to 9 m), seen from the front (+z) and a little above.
-// Checks: each model loads, the plot mesh leaves their cells out, the art pass draws each view's (culled: four in the first, three in the second).
-// Shots: art_early_parts (the first four), art_early_parts2 (the cauldron, distillery and bed).
+// their code boxes: the campfire, electric furnace, kiln, chest, cauldron, distillery, bed, fence, ladder, snare and millstone.
+// In the sandbox by day, in a row 1.5 m apart (cells 0, 3, ... 30 along x: 0 to 15 m), seen from the front (+z), above.
+// Checks: each model loads, the plot mesh leaves their cells out, the art pass draws each view's (culled: 4, 3, 4).
+// Shots: art_early_parts (the first four), art_early_parts2 (the cauldron, distillery, bed), art_early_parts3 (fence, ladder, snare, millstone).
 #include "scenario.h"
 #include "artdraw.h"
 #include "artregistry.h"
@@ -17,7 +17,8 @@ Plot* plot = nullptr;
 struct Piece { PartType type; const char* id; };
 const Piece kPieces[] = { { PartType::Campfire, "part:campfire" }, { PartType::Furnace, "part:electric_furnace" },
                           { PartType::Kiln, "part:kiln" }, { PartType::Chest, "part:chest" }, { PartType::Cauldron, "part:cauldron" },
-                          { PartType::Distillery, "part:distillery" }, { PartType::Bed, "part:bed" } };
+                          { PartType::Distillery, "part:distillery" }, { PartType::Bed, "part:bed" }, { PartType::Fence, "part:fence" },
+                          { PartType::Ladder, "part:ladder" }, { PartType::Snare, "part:snare" }, { PartType::Millstone, "part:millstone" } };
 }
 
 SCENARIO("visual/art-early-parts") {
@@ -60,6 +61,13 @@ SCENARIO("visual/art-early-parts") {
         c.waitingFor("the cauldron, distillery and bed drawn (art instances in view " + std::to_string(ArtDraw_LastCount()) + ")");
         if (ArtDraw_LastCount() < 3 || c.t < 0.5) return false;
         c.shot("art_early_parts2", 100.0);
+        c.camera(plot->toBody({ 11.5f, 2.3f, 6.0f }), plot->toBody({ 12.6f, 0.4f, 0.5f }), plot->up);
+        return true;
+    });
+    s.step("the fence, ladder, snare and millstone", 5.0, [](ScenarioCtx& c) {
+        c.waitingFor("the fence, ladder, snare and millstone drawn (art instances in view " + std::to_string(ArtDraw_LastCount()) + ")");
+        if (ArtDraw_LastCount() < 4 || c.t < 0.5) return false;
+        c.shot("art_early_parts3", 100.0);
         return true;
     });
 }
