@@ -93,7 +93,9 @@ SCENARIO("world/surface-consistency") {
 
         // Falls.
         const float kAt[4] = { 3.0f, 10.0f, 30.0f, 80.0f };
-        std::vector<float> floorW[4], slope[4], vness[4], pool[4], lipShare, floorCv, slopeCv;
+        std::vector<float> floorW[4], slope[4], vness[4], pool[4], lipShare, floorCv, slopeCv, poolDepth;
+        int pools = 0;
+        long poolSamples = 0, poolDry = 0;
         int falls = 0;
         bool printed = false;
         for (const RiverNetwork::Fall& f : net->waterfalls()) {
@@ -156,6 +158,24 @@ SCENARIO("world/surface-consistency") {
             };
             if (const float k = cv(fw); k >= 0.0f) floorCv.push_back(k);
             if (const float k = cv(ws); k >= 0.0f) slopeCv.push_back(k);
+            // #641 plunge pools: inside 0.9 x the rim past the lip, every 2 m, the river's water must cover the ground (dry
+            // ground beside a ribbon of water is the fault Water warned of), and the deepest point is the pool's depth.
+            if (f.poolRadius > 0.0f) {
+                ++pools;
+                float deepest = 0.0f;
+                const float cAlong = 0.6f * f.poolRadius;
+                for (float x = -f.poolRadius; x <= f.poolRadius; x += 2.0f)
+                    for (float y = -f.poolRadius; y <= f.poolRadius; y += 2.0f) {
+                        if (x * x + y * y > 0.81f * f.poolRadius * f.poolRadius || cAlong + x < 1.0f) continue;
+                        const Vector3 q = at(f.lip, f.down, cAlong + x, side, y);
+                        const RiverNetwork::Hit h = net->nearest(q, 60.0f);
+                        const float gq = ground(q);
+                        ++poolSamples;
+                        if (!h.found || h.dist >= h.halfWidth || gq > h.level) ++poolDry;
+                        else deepest = std::max(deepest, h.level - gq);
+                    }
+                poolDepth.push_back(deepest);
+            }
         }
         c.note(TextFormat("%d falls within %.0f m", falls, kReach));
         c.metric("falls measured", falls, "falls");
@@ -173,6 +193,13 @@ SCENARIO("world/surface-consistency") {
                           (int)floorCv.size(), (int)slopeCv.size(), Median(floorCv), Median(slopeCv)));
         c.metric("fall floor width spread along the river (median CV, +5..+60 m)", Median(floorCv), "");
         c.metric("fall wall slope spread along the river (median CV, +5..+60 m)", Median(slopeCv), "");
+        c.note(TextFormat("plunge pools: %d, %ld samples inside, %ld dry or uncovered; median deepest %.1f m", pools, poolSamples, poolDry, Median(poolDepth)));
+        c.metric("plunge pools near the start", pools, "pools");
+        c.metric("plunge pool samples dry or uncovered", poolSamples ? 100.0 * poolDry / poolSamples : 0.0, "%");
+        c.metric("plunge pool depth (median)", Median(poolDepth), "m");
+        // With pools on (RAYLIBGAME_FALL_POOL), the water covers their floor: under 5% dry (GUESS: the rim's last 10% and
+        // ground the gorge walls hold up between the samples).
+        if (pools > 0) c.check("plunge pools hold water", poolSamples > 0 && poolDry * 20 < poolSamples);
 
         // Confluences: links meeting at a node (their downstream ends within 1 m), and a hash of every link's levels.
         std::map<std::tuple<long, long, long>, std::vector<float>> ends;

@@ -103,7 +103,9 @@ public:
     struct Link { Vector3 a, b; float la, lb, wa, wb, da, db; bool inLake; };
     void forEachLink(const std::function<void(const Link&)>& fn) const;
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
-    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f; }; // t: the lip's fraction along its link of linkLen m
+    // poolRadius/poolDepth (#641): the plunge pool at the fall's foot (m; 0: none), a bowl centred 0.6 x poolRadius past the
+    // lip; the river's water reaches its edge.
+    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f, poolRadius = 0.0f, poolDepth = 0.0f; }; // t: the lip's fraction along its link of linkLen m
     std::vector<Fall> waterfalls() const;
     static constexpr float kMaxReach = 300.0f; // valley carving reaches at most this far from a centreline
     float reach() const { return reachM; }    // this network's reach (Params::maxReach)
@@ -146,7 +148,10 @@ private:
     // of the flow, 1: left), every kSiteStep m from the lip; past the last knot the last value holds.
     static constexpr int kSiteKnots = 24;
     static constexpr float kSiteStep = 5.0f; // m
-    struct FallSite { float floorW[2][kSiteKnots]; };
+    // The plunge pool: centre (body-local m, on the lower water), radius and depth under the water (m); radius 0: none.
+    struct FallSite { float floorW[2][kSiteKnots]; Vector3 poolC{}; float poolR = 0.0f, poolD = 0.0f; };
+    // The pool of piece i holding p (body-local m) past its lip: its site, else nullptr; dc = the distance from its centre.
+    const FallSite* poolAt(int i, Vector3 p, float& dc) const;
     std::vector<FallSite> sites;
     void buildSites();
     struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f; bool inLake = false; int site = -1; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)

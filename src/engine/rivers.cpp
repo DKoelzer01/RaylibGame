@@ -449,6 +449,16 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
             Hit& best = t > 0.0f && t < 1.0f ? inside : insideCap;
             if (h.level < best.level) best = h;
         }
+        // (#641) A fall's plunge pool: the lower water out to the pool's rim, wider than the river (the half width reported is
+        // the distance at which the rim lies along this point's line out from the river).
+        float pdc;
+        if (const FallSite* s = poolAt(i, p, pdc)) {
+            Hit h;
+            fill(h, pc, d, t, i);
+            h.level = std::min(h.level, pc.lb);
+            h.halfWidth = std::max(h.halfWidth, d + (s->poolR - pdc));
+            if (h.level < inside.level) inside = h;
+        }
     }
     if (inside.level < 1e29f) hit = inside;
     else if (insideCap.level < 1e29f) hit = insideCap;
@@ -609,6 +619,7 @@ std::vector<RiverNetwork::Fall> RiverNetwork::waterfalls() const {
         f.halfWidth = pc.wa + (pc.wb - pc.wa) * pc.fallT;
         f.t = pc.fallT;
         f.linkLen = 2.0f * pc.halfLen;
+        if (pc.site >= 0) { f.poolRadius = sites[pc.site].poolR; f.poolDepth = sites[pc.site].poolD; }
         out.push_back(f);
     }
     return out;
@@ -1073,9 +1084,31 @@ void RiverNetwork::buildSites() {
                 s.floorW[bank][k] = std::max(0.0f, w + 3.0f * (noise(a / 15.0f, 0x6410u) - 0.5f));
             }
         }
+        // The plunge pool (#641 review step 3): radius half + 0.3 x the drop (at most 25 m), depth 0.25 x the drop (1-6 m),
+        // centred 0.6 x the radius past the lip so the headwall wraps the plunge (GUESSes). RAYLIBGAME_FALL_POOL=0: none.
+        static const bool noPool = getenv("RAYLIBGAME_FALL_POOL") && getenv("RAYLIBGAME_FALL_POOL")[0] == '0';
+        const float drop = pc.la - pc.lb, half = pc.wa + (pc.wb - pc.wa) * pc.fallT;
+        if (!noPool && drop > 0.0f) {
+            s.poolR = std::min(25.0f, half + 0.3f * drop);
+            s.poolD = std::clamp(0.25f * drop, 1.0f, 6.0f);
+            const Vector3 dirv = Vector3Normalize(Vector3Subtract(pc.b, pc.a));
+            s.poolC = Vector3Add(lip, Vector3Scale(dirv, 0.6f * s.poolR));
+        }
         pc.site = (int)sites.size();
         sites.push_back(s);
     }
+}
+
+const RiverNetwork::FallSite* RiverNetwork::poolAt(int i, Vector3 p, float& dc) const {
+    const Piece& pc = pieces[i];
+    if (pc.site < 0) return nullptr;
+    const FallSite& s = sites[pc.site];
+    if (s.poolR <= 0.0f) return nullptr;
+    dc = Vector3Distance(p, s.poolC);
+    if (dc >= s.poolR) return nullptr;
+    // Only past the plane through the lip: the bowl never undercuts the cliff the river falls from.
+    const Vector3 lip = Vector3Lerp(pc.a, pc.b, pc.fallT);
+    return Vector3DotProduct(Vector3Subtract(p, lip), Vector3Subtract(pc.b, pc.a)) >= 0.0f ? &s : nullptr;
 }
 
 void RiverNetwork::forEachLink(const std::function<void(const Link&)>& fn) const {
@@ -1243,6 +1276,19 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         const Piece& pc = pieces[i];
         if (pc.inLake) continue;
         if (Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kBankReach) continue;
+        // (#641) The plunge pool: a bowl poolD under the lower water inside 0.7 x its radius, a gravel bar 0.3 m under it
+        // out to 0.85, then up to the water at the rim and the bank beyond (the river's water reaches the rim: nearest()).
+        if (pc.site >= 0 && sites[pc.site].poolR > 0.0f) {
+            const FallSite& s = sites[pc.site];
+            const float dc = Vector3Distance(p, s.poolC);
+            const bool past = Vector3DotProduct(Vector3Subtract(p, Vector3Lerp(pc.a, pc.b, pc.fallT)), Vector3Subtract(pc.b, pc.a)) >= 0.0f;
+            if (past && dc < s.poolR + kBankReach) {
+                const float r = dc / s.poolR;
+                const float bowl = std::max(0.0f, 1.0f - (r / 0.7f) * (r / 0.7f));
+                h = std::min(h, r < 1.0f ? pc.lb - 0.3f * (1.0f - std::clamp((r - 0.85f) / 0.15f, 0.0f, 1.0f)) - (s.poolD - 0.3f) * bowl
+                                         : pc.lb + (dc - s.poolR) * kBank);
+            }
+        }
         float d, t;
         const float level = valleyLevel(pc, p, d, t); // (#631) behind its start, the water there: no notch under a lip upstream
         const float half = pc.wa + (pc.wb - pc.wa) * t;
