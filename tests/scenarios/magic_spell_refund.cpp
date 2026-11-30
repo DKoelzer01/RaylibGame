@@ -67,7 +67,7 @@ bool Accepted(ScenarioCtx& c, uint64_t hint, const char* what) {
 }
 
 SCENARIO("magic/spell-refund") {
-    s.tags = { "magic" };
+    s.tags = { "magic", "factory" }; // "factory": the runner scenario part that carries the magic ones
     s.world = ScenarioWorld::Sandbox;
     s.env = { { "RAYLIBGAME_MAGIC", "1" }, { "RAYLIBGAME_MAGIC_ALL", "1" } };
     s.timeout = 90.0;

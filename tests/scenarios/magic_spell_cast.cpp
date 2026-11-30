@@ -102,7 +102,7 @@ bool PressAndWait(ScenarioCtx& c, uint64_t bit, const char* what) {
 }
 
 SCENARIO("magic/spell-cast") {
-    s.tags = { "magic" };
+    s.tags = { "magic", "factory" }; // "factory": the runner scenario part that carries the magic ones
     s.world = ScenarioWorld::Sandbox;
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
     s.timeout = 90.0;
