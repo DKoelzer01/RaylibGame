@@ -2,6 +2,7 @@
 
 #include "plots.h"
 #include "tome.h"
+#include "mana.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -206,6 +207,34 @@ void Alchemy_Recipes(std::vector<Factory::RecipeInfo>& out) {
         r.ticks = settings.brewTicks;
         r.eu = 0;
         out.push_back(r);
+    }
+    // (#2393 P10) The mana mixer: the algebra on essences, one recipe per move at 8 measures of each input (integer, pinned by Mana_*Measures).
+    if (!Mana_Loaded()) Mana_Load();
+    if (Mana_Loaded()) {
+        constexpr int kMix = 8; // measures of each input
+        auto essence = [](int kind) { const std::string id = Mana_Kind(kind).id; return Aspects_Find(id) ? Alchemy_EssenceItem(id) : std::string(); };
+        // y: what the move uses and makes; kindA (and kindB, or -1) the input kinds.
+        auto add = [&](const ManaYieldI& y, int kindA, int kindB) {
+            if (y.kind < 0 || y.out <= 0 || y.usedA <= 0) return;
+            const std::string ea = essence(kindA), eb = kindB >= 0 ? essence(kindB) : std::string(), eo = essence(y.kind);
+            if (ea.empty() || eo.empty() || (kindB >= 0 && eb.empty())) return;
+            Factory::RecipeInfo r;
+            r.machine = PartType::ManaMixer;
+            r.in.push_back({ ea, y.usedA });
+            if (kindB >= 0 && y.usedB > 0) r.in.push_back({ eb, y.usedB });
+            r.out.push_back({ eo, y.out });
+            r.ticks = settings.brewTicks;
+            r.eu = settings.distillEu * 4; // GUESS (MV machine): four distilleries' draw
+            out.push_back(r);
+        };
+        const int n = Mana_Count(), aether = Mana_Aether();
+        for (int a = 0; a < n; ++a) {
+            for (int b = a + 1; b < n; ++b) if (Mana_Combine(a, b) >= 0) add(Mana_CombineMeasures(a, kMix, b, kMix), a, b); // includes a kind with its inverse: Aether
+            if (a == aether) continue;
+            if (Mana_Inverse(a) >= 0) add(Mana_InvertMeasures(a, kMix), a, -1);
+            add(Mana_ToAetherMeasures(a, kMix), a, -1);
+            if (Mana_Kind(a).op == ManaOp::Base) add(Mana_FromAetherMeasures(a, kMix), aether, -1); // the input is Aether essence
+        }
     }
 }
 
@@ -591,6 +620,33 @@ TEST(Alchemy, RecipesComeFromTheAspectsAndTheBrews) {
     EXPECT_EQ(in["water"], 1);
     EXPECT_EQ(in["phial"], 1) << "an empty phial per potion";
     EXPECT_LE(cleanse->in.size(), 4u) << "fits a machine's four input slots";
+}
+
+TEST(Alchemy, ManaMixerRecipesFollowTheAlgebra) {
+    LoadShipped();
+    ASSERT_TRUE(Mana_Loaded() || Mana_Load());
+    std::vector<Factory::RecipeInfo> rs;
+    Alchemy_Recipes(rs);
+    int mixes = 0;
+    const Factory::RecipeInfo* storm = nullptr; const Factory::RecipeInfo* cancel = nullptr; const Factory::RecipeInfo* fromAether = nullptr;
+    for (const auto& r : rs) {
+        if (r.machine != PartType::ManaMixer) continue;
+        ++mixes;
+        EXPECT_LE(r.in.size(), 2u);
+        ASSERT_EQ(r.out.size(), 1u);
+        for (const auto& i : r.in) EXPECT_EQ(i.first.rfind("essence_", 0), 0u);
+        std::map<std::string, int> in(r.in.begin(), r.in.end());
+        if (r.out[0].first == "essence_storm" && in.count("essence_fire") && in.count("essence_air")) storm = &r;
+        if (r.out[0].first == "essence_aether" && in.count("essence_fire") && in.count("essence_frost")) cancel = &r;
+        if (r.out[0].first == "essence_fire" && r.in.size() == 1 && in.count("essence_aether")) fromAether = &r;
+    }
+    EXPECT_GT(mixes, 10);
+    ASSERT_NE(storm, nullptr) << "fire and air combine into Storm";
+    const ManaYieldI y = Mana_CombineMeasures(Mana_Find("fire"), 8, Mana_Find("air"), 8);
+    EXPECT_EQ(storm->out[0].second, y.out);
+    EXPECT_GT(storm->out[0].second, 0);
+    ASSERT_NE(cancel, nullptr) << "a kind and its inverse cancel into Aether";
+    ASSERT_NE(fromAether, nullptr) << "Aether turns back into a base";
 }
 
 TEST(Alchemy, ItemsLoadIntoTheItemTable) {
