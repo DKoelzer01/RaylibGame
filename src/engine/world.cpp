@@ -83,6 +83,19 @@ namespace {
     constexpr size_t kUploadBacklogCap = 4096; // results waiting for upload past which no new GPU batches go out (#387)
     double gUploadMaxMs = 0.0, gUploadLoopMs = 0.0, gWaterUpdMs = 0.0; // the [jobs] line: the slowest upload, the loop total, the slowest UpdateWater (#509)
     std::vector<ChunkMeshData> waterResults;   // water-only rebuilds (#360), filled by workers (resultsMutex)
+    // (#2723) The traced node (World_TraceNode): one atomic test on the hot path while no trace runs.
+    std::atomic<bool> gTraceOn{ false };
+    std::mutex gTraceM;
+    uint64_t gTraceBody = 0;
+    NodeKey gTraceKey{};
+    std::chrono::steady_clock::time_point gTraceT0;
+    NodeTrace gTrace;
+    void TraceMark(uint64_t body, const NodeKey& key, double NodeTrace::*at) {
+        if (!gTraceOn.load(std::memory_order_relaxed)) return;
+        std::lock_guard<std::mutex> lock(gTraceM);
+        if (body != gTraceBody || !(key == gTraceKey) || gTrace.*at >= 0.0) return;
+        gTrace.*at = std::chrono::duration<double>(std::chrono::steady_clock::now() - gTraceT0).count();
+    }
     std::atomic<long long> gWaterBuilds{ 0 };  // water-only rebuilds done, and their worker time (ms x 1000)
     std::atomic<long long> gWaterUs{ 0 };
     std::atomic<int> gWaterInFlight{ 0 };      // water-only rebuilds queued or running (capped: they go ahead of view builds)
@@ -719,6 +732,13 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
 
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     ++gRequests;
+    if (gTraceOn.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(gTraceM);
+        if (p.id == gTraceBody && key == gTraceKey) {
+            if (gTrace.request < 0.0) { gTrace.request = std::chrono::duration<double>(std::chrono::steady_clock::now() - gTraceT0).count(); gTrace.priority = priority; }
+            ++gTrace.requests;
+        }
+    }
     const uint32_t version = ++p.requestedVersion[key];
     if (p.nodes.find(key) == p.nodes.end()) {
         auto chunk = std::make_unique<Chunk>();
@@ -744,6 +764,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     Jobs().submit(priority, [field, edits, id, key, version, wanted, gpu, priority, token] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
+        TraceMark(id, key, &NodeTrace::prep);
         ChunkMeshData data;
         data.planetoidId = id;
         data.key = key;
@@ -771,20 +792,28 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 auto shared = std::make_shared<ChunkMeshData>(std::move(data));
                 auto grid = std::make_shared<const PlanetField::BlockGrid>(job.grid); // the materials read the surface from it (#148)
                 job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid](std::shared_ptr<const float> batch, size_t offset) {
+                    TraceMark(shared->planetoidId, shared->key, &NodeTrace::gpuDone);
                     JobSystem::tagNext(JobTag::ChunkMesh);
                     Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid] {
                         if (wanted->load() != version) { ++gSkipped; return; }
                         BuildChunkMeshFromBase(*field, *edits, *shared, batch.get() + offset, prepMs, grid.get(), grid);
+                        TraceMark(shared->planetoidId, shared->key, &NodeTrace::meshed);
                         std::lock_guard<std::mutex> lock(resultsMutex);
                         results.push_back(std::move(*shared));
                         ++gBuilt;
                     });
                 };
+                TraceMark(id, key, &NodeTrace::gpuQueued);
                 TerrainGpu_Submit(std::move(job));
                 return;
             }
         }
         BuildChunkMesh(*field, *edits, data);
+        if (gTraceOn.load(std::memory_order_relaxed)) {
+            TraceMark(id, key, &NodeTrace::meshed);
+            std::lock_guard<std::mutex> lock(gTraceM);
+            if (id == gTraceBody && key == gTraceKey) gTrace.cpuPath = true;
+        }
         std::lock_guard<std::mutex> lock(resultsMutex);
         results.push_back(std::move(data));
         ++gBuilt;
@@ -1418,6 +1447,7 @@ static void IntegrateResult(const ChunkMeshData& r) {
     if (r.overflow) LOG_ERROR("World", "Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
     const bool wasReady = it->second->ready;
     it->second->setMesh(r);
+    TraceMark(r.planetoidId, r.key, &NodeTrace::uploaded);
     if (!wasReady && it->second->inRing)
         if (auto ring = gPreload.find(p->id); ring != gPreload.end()) ++ring->second.ready; // (#294 progress)
     // Readiness changed: the draw list may change. Not for a preload-ring build (#296): the view did not ask for
@@ -1752,6 +1782,15 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
     // collected), so results can't pile up faster than frames take them.
     TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
+    if (gTraceOn.load(std::memory_order_relaxed)) { // (#2723) the pipeline's state while the traced node is on its way
+        const int gpuQueue = TerrainGpu_Pending();
+        std::lock_guard<std::mutex> lock(gTraceM);
+        if (gTrace.uploaded < 0.0) {
+            gTrace.holdFrames += pendingUploads.size() > kUploadBacklogCap ? 1 : 0;
+            gTrace.gpuQueuePeak = std::max(gTrace.gpuQueuePeak, gpuQueue);
+            gTrace.uploadBacklogPeak = std::max(gTrace.uploadBacklogPeak, (int)pendingUploads.size());
+        }
+    }
     // (#2437) Its own budget row, so streaming at speed is named, not "unattributed" (#2412 round 2): the frame's upload
     // budget plus one upload's overshoot (the loop stops after the one that crossed it).
     MainBudget_Record("terrain uploads", uploadBudgetMs + 3.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tUploads).count());
@@ -1917,6 +1956,20 @@ bool SpawnPreloadPending(float* progress) {
 }
 
 const WorldStats& GetWorldStats() { return stats; }
+
+void World_TraceNode(uint64_t body, const NodeKey& key) {
+    std::lock_guard<std::mutex> lock(gTraceM);
+    gTraceBody = body;
+    gTraceKey = key;
+    gTrace = NodeTrace{};
+    gTraceT0 = std::chrono::steady_clock::now();
+    gTraceOn.store(true);
+}
+
+NodeTrace World_NodeTrace() {
+    std::lock_guard<std::mutex> lock(gTraceM);
+    return gTrace;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Raycast + edits

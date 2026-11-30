@@ -177,6 +177,16 @@ inline bool gJobLog = false;           // --perf-log: the job queue and mix ever
 void BeginSpawnPreload();
 bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
+// (#2723) One node's trip through the build pipeline, for streaming-latency tests. World_TraceNode starts a trace (times
+// in s since that call; -1: not reached yet). holdFrames: frames the upload back-pressure held new GPU batches meanwhile.
+struct NodeTrace {
+    double request = -1.0, prep = -1.0, gpuQueued = -1.0, gpuDone = -1.0, meshed = -1.0, uploaded = -1.0;
+    float priority = 0.0f;
+    int requests = 0, holdFrames = 0, gpuQueuePeak = 0, uploadBacklogPeak = 0;
+    bool cpuPath = false;
+};
+void World_TraceNode(uint64_t body, const NodeKey& key);
+NodeTrace World_NodeTrace();
 
 bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit);
 void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit); // local-space brush
