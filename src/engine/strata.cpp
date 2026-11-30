@@ -438,7 +438,10 @@ TEST(Strata, UndergroundRockIsA3DField) {
     std::sort(runs.begin(), runs.end());
     const float median = runs[runs.size() / 2], p90 = runs[runs.size() * 9 / 10];
     printf("dyke runs: %zu, median %.1f m, p90 %.1f m, max %.1f m\n", runs.size(), median, p90, runs.back());
-    EXPECT_LT(median, 8.0f) << "dykes are blobs, not sheets";
+    // Seed 42: median 5 m, p90 11 m (lines cross the 3.5 m sheets at angles; a grazing one runs far along). A plain |n|
+    // threshold gave 9 m and 22 m (max 105 m: blobs).
+    EXPECT_LT(median, 7.0f) << "dykes are blobs, not sheets";
+    EXPECT_LT(p90, 16.0f) << "dykes are blobs, not sheets";
     gStrataDeep = false;
     EXPECT_EQ(Strata_RockAtDepth(c, Vector3{ 0.0f, 59300.0f, 0.0f }, -700.0f, 700.0f, 1.0f, 42u), Strata_RockAt(c, -700.0f, 42u));
     gStrataDeep = true;
