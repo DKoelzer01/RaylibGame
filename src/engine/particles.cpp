@@ -296,6 +296,11 @@ void Particles_Clear() { pool.clear(); nextSlot = 0; }
 int Particles_Count() { int n = 0; for (const Particle& p : pool) n += p.alive() ? 1 : 0; return n; }
 void Particles_Unload() { Particles_Clear(); if (sprite.id > 0) UnloadTexture(sprite); sprite = Texture2D{}; litShader.unload(); }
 
+bool Particles_DrawLate() {
+    static const bool on = !(getenv("RAYLIBGAME_PARTICLES_LATE") && getenv("RAYLIBGAME_PARTICLES_LATE")[0] == '0');
+    return on;
+}
+
 float Particles_NearFade(float dist, float size) {
     static const bool on = !(getenv("RAYLIBGAME_PARTICLE_NEAR_FADE") && getenv("RAYLIBGAME_PARTICLE_NEAR_FADE")[0] == '0');
     if (!on) return 1.0f;

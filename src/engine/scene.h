@@ -131,6 +131,9 @@ class Scene {
         Vector3 lightningDir = { 0, 1, 0 }; //   toward lightningDir (world, unit) and lifts the open-sky ambient briefly
         Vector3 cloudDrift = { 0, 0, 0 }; // weather: how far the wind has carried the clouds (planet-local m)
         std::function<void()> onDraw3D;  // extra world-space drawing at the end of the main pass
+        // (#2581) After the translucent flush, same lighting: what writes no depth and must not be painted over by glass
+        // in front of it (particles).
+        std::function<void()> onDraw3DLate;
         // (#2454) Art models for this frame (ArtDraw_Submit), before the shadow pass: they cast shadows and draw after onDraw3D.
         std::function<void()> onSubmitModels;
         std::function<void(Shader&)> frameLighting;  // set during onDraw3D: binds shadow cascades + headlamp to a shader

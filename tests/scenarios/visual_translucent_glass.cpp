@@ -5,6 +5,7 @@
 // as "against a full neighbour" while glass drew opaque). RAYLIBGAME_TRANSLUCENT=0 runs the old opaque path (A/B).
 #include "scenario.h"
 #include "buildtool.h"
+#include "particles.h"
 #include "player.h"
 #include "playerinput.h"
 #include "plots.h"
@@ -116,5 +117,21 @@ SCENARIO("visual/translucent-glass") {
         c.eq("the ghost cell is in front of the pane", o.z, base.z + 5);
         if (Translucent_Enabled()) c.eq("the ghost is one more queue item", Translucent_LastCount(), glassItems + 1);
         return c.t > 2.0;
+    });
+    // (#2581) Fire and smoke between the camera and the glass wall: drawn after the glass (onDraw3DLate), so the glass
+    // behind them no longer paints over them. RAYLIBGAME_PARTICLES_LATE=0 draws them before the glass, as before (A/B).
+    s.step("fire and smoke in front of the glass", 5.0, [](ScenarioCtx& c) {
+        c.camera(At(base.x + 3.0f, base.y + 1.8f, base.z + 8.0f), At(base.x + 3.0f, base.y + 1.2f, base.z + 1.0f), Up());
+        static float next = 0.0f;
+        if (c.t >= next) {
+            next = (float)c.t + 0.25f;
+            ParticleBurst fire; fire.kind = ParticleKind::Fire; fire.color = { 255, 170, 60, 255 }; fire.count = 10; fire.size = 0.3f; fire.life = 0.8f; fire.speed = 0.8f;
+            ParticleBurst smoke; smoke.kind = ParticleKind::Smoke; smoke.color = { 70, 66, 62, 255 }; smoke.count = 4; smoke.size = 0.4f; smoke.life = 1.6f; smoke.speed = 0.5f;
+            Particles_Emit(*c.body, At(base.x + 2.5f, base.y + 0.2f, base.z + 2.6f), fire);
+            Particles_Emit(*c.body, At(base.x + 3.5f, base.y + 0.2f, base.z + 2.6f), smoke);
+        }
+        if (c.t < 2.5) return false;
+        c.gt("particles drawn in front of the glass", Particles_DrawnCount(), 0.5);
+        return true;
     });
 }
