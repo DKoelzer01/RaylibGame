@@ -496,7 +496,12 @@ the earlier playtest batches is in git history and the closed issues.
 - Plan and research track approved: "Yes, the research track and surface terrain plan can go ahead as planned." Decisions 1-11 of the review taken as recommended (`build/surface-model-review.md`, comment on #2516).
 - Bake the river graph and the feature list (falls, pools, alcoves, shelters); a separate Stage B/C bake version; swamps flattened in the bake input. The water level is decided once, and the ground near water is built from it.
 - Waterfalls (step 2, #641) go first. Fall kinds follow the rock. Small streams get their own valley.
-- The earlier "no overhangs at rivers" rule is reversed for **placed alcoves only**: placed alcoves are allowed at water.
+- Placed alcoves at water (the approval comment lists "reverse the no-overhangs-at-rivers rule for placed alcoves only") are NOT recorded as a ruling yet: they conflict with the 2026-11-19 overhang ruling below (noise field, not placed features). Terrain asked the user; record the answer here.
 - Research track: R1 (#2530) after step 4; R2/R3 (#2531, #2532) on the user's go after steps 7 and 6.
 - Still gated: step 9 (#2529, deleting option A) is irreversible: ask again after a step-5 playtest. Boulders in fall aprons wait for Water to confirm. Steps 2 (Fall poolRadius/poolDepth) and 5 (claimPond, lake ids) touch Water's side.
 - Owner: Terrain. Sub-issues #2522-#2532, #641, #1232.
+
+## Earlier rulings behind #2516 (recorded 2026-11-29 from Terrain's sources)
+
+- Overhangs and arches (user, 2026-11-19, #999, comment 7031735227, study decisions 1-14 in comment 7032181113): buildable overhangs wanted; earlier cliffs and overhangs were "well below the user's standards". Overhangs come from a **Minecraft-style noise field, not placed geological features**; rare, scaled by the Cliffs-and-canyons slider; arches bigger (up to ~100 m); retire the old 3D band afterwards; no collapse when undermined; no map markers for natural features; floating islands stay for now.
+- Lakes (bake-native, #547; supersedes the "Lakes = whole filled basins ... held 3 m under the land ... capped (4 m) bank" lines above): a lake is a filled basin of the flood deeper than `lakeDepth`; its level is the basin's highest filled height; no held-under rule, no bank (`src/engine/rivers.cpp:643`, `:951`).
