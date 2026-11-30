@@ -309,11 +309,10 @@ void DrawStructureGhosts(Scene& world) {
         const MbResult r = Multiblock_CheckController(*plot, ctl, &def, true);
         if (!def || (r.nextLayer < 0 && r.grow.empty())) continue; // every cell right, and no optional segment to add
         const MbPlan plan = Multiblock_Plan(*def, Multiblock_All(), r);
-        rlDrawRenderBatchActive();
-        rlPushMatrix();
-        rlMultMatrixf(MatrixToFloat(plot->cellModel(*body, world.renderOrigin)));
-        rlDisableBackfaceCulling();
-        rlDisableDepthMask();
+        // (#2581) The cells to draw, then drawn in the translucent queue with the glass (a large tank's ghost sits among its
+        // glass layers): one item per structure; RAYLIBGAME_TRANSLUCENT=0 draws them here as before.
+        struct GhostBox { Vector3 lo; float scale; Color fill, edge; bool bad, linesOnly; };
+        std::vector<GhostBox> boxes;
         for (size_t i = 0; i < r.cells.size(); ++i) {
             const MbCellResult& c = r.cells[i];
             if (c.status == MbCell::Ok) continue;
@@ -324,16 +323,7 @@ void DrawStructureGhosts(Scene& world) {
             const Color fill = Fade(tint, bad ? 0.30f : next ? 0.32f : 0.05f), edge = Fade(tint, bad || next ? 0.95f : 0.25f);
             // Shrunk 4 cm each side when missing (it reads as "goes here"), grown 2 cm when wrong (it stands off the part there).
             const float scale = bad ? 1.0f + 0.04f / kCellSize : 1.0f - 0.08f / kCellSize;
-            const Vector3 lo = { (float)c.world.x, (float)c.world.y, (float)c.world.z };
-            auto toPlot = [&](Vector3 v) {
-                const Vector3 s = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), scale), { 0.5f, 0.5f, 0.5f });
-                return Vector3Scale(Vector3Add(lo, s), kCellSize);
-            };
-            for (const auto& poly : faces) {
-                for (size_t k = 1; k + 1 < poly.size(); ++k) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[k]), toPlot(poly[k + 1]), fill);
-                for (size_t k = 0; k < poly.size(); ++k) DrawLine3D(toPlot(poly[k]), toPlot(poly[(k + 1) % poly.size()]), edge);
-                if (bad && poly.size() == 4) { DrawLine3D(toPlot(poly[0]), toPlot(poly[2]), edge); DrawLine3D(toPlot(poly[1]), toPlot(poly[3]), edge); } // (#1432) not by colour alone
-            }
+            boxes.push_back({ { (float)c.world.x, (float)c.world.y, (float)c.world.z }, scale, fill, edge, bad, false });
         }
         // (#2224) The next optional segment, once every cell is right: edges only, faint, in the part's colour (a cell to clear
         // or rebuild where the top is now reads the same: the whole outline is "the structure one repeat taller").
@@ -343,18 +333,40 @@ void DrawStructureGhosts(Scene& world) {
             const ItemDef* item = (l->role == MbRole::Casing || l->role == MbRole::Part) ? itemDB.find(l->id) : nullptr;
             const Color edge = Fade(item ? item->color : Ui().good, 0.35f);
             const float scale = 1.0f - 0.16f / kCellSize; // 8 cm in each side: inside a part still standing there
-            const Vector3 lo = { (float)c.world.x, (float)c.world.y, (float)c.world.z };
-            auto toPlot = [&](Vector3 v) {
-                const Vector3 s = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), scale), { 0.5f, 0.5f, 0.5f });
-                return Vector3Scale(Vector3Add(lo, s), kCellSize);
-            };
-            for (const auto& poly : faces)
-                for (size_t k = 0; k < poly.size(); ++k) DrawLine3D(toPlot(poly[k]), toPlot(poly[(k + 1) % poly.size()]), edge);
+            boxes.push_back({ { (float)c.world.x, (float)c.world.y, (float)c.world.z }, scale, BLANK, edge, false, true });
         }
-        rlDrawRenderBatchActive();
-        rlEnableDepthMask();
-        rlEnableBackfaceCulling();
-        rlPopMatrix();
+        if (boxes.empty()) continue;
+        const Matrix model = plot->cellModel(*body, world.renderOrigin);
+        const bool queued = Translucent_Enabled();
+        const Vector3 lo0 = boxes.front().lo; // (sorted by the structure's first cell)
+        auto draw = [model, boxes = std::move(boxes), faces, queued]() {
+            const bool lines = !queued || Translucent_FrontPass(); // (unculled: once, in the front pass)
+            auto pm = [queued](Color c) { return queued ? Color{ (unsigned char)(c.r * c.a / 255), (unsigned char)(c.g * c.a / 255), (unsigned char)(c.b * c.a / 255), c.a } : c; };
+            rlDrawRenderBatchActive();
+            rlPushMatrix();
+            rlMultMatrixf(MatrixToFloat(model));
+            if (!queued) { rlDisableBackfaceCulling(); rlDisableDepthMask(); }
+            for (const GhostBox& b : boxes) {
+                auto toPlot = [&](Vector3 v) {
+                    const Vector3 s = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), b.scale), { 0.5f, 0.5f, 0.5f });
+                    return Vector3Scale(Vector3Add(b.lo, s), kCellSize);
+                };
+                const Color fill = pm(b.fill), edge = pm(b.edge);
+                for (const auto& poly : faces) {
+                    if (!b.linesOnly) for (size_t k = 1; k + 1 < poly.size(); ++k) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[k]), toPlot(poly[k + 1]), fill);
+                    if (!lines) continue;
+                    for (size_t k = 0; k < poly.size(); ++k) DrawLine3D(toPlot(poly[k]), toPlot(poly[(k + 1) % poly.size()]), edge);
+                    if (b.bad && poly.size() == 4) { DrawLine3D(toPlot(poly[0]), toPlot(poly[2]), edge); DrawLine3D(toPlot(poly[1]), toPlot(poly[3]), edge); } // (#1432) not by colour alone
+                }
+            }
+            rlDrawRenderBatchActive();
+            if (!queued) { rlEnableDepthMask(); rlEnableBackfaceCulling(); }
+            rlPopMatrix();
+        };
+        if (!queued) { draw(); continue; }
+        const Vector3 centre = Vector3Transform({ (lo0.x + 0.5f) * kCellSize, (lo0.y + 0.5f) * kCellSize, (lo0.z + 0.5f) * kCellSize }, model);
+        const Matrix iv = MatrixInvert(rlGetMatrixModelview());
+        Translucent_Submit(Vector3DistanceSqr(centre, { iv.m12, iv.m13, iv.m14 }), std::move(draw));
     }
 }
 } // namespace
