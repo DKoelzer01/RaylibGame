@@ -59,6 +59,10 @@ void Animals_AddLights(Scene& world);
 struct MsgCreatureFx;
 void Animals_TakeFx(MsgCreatureFx& out);
 void Animals_ApplyFx(const MsgCreatureFx& m);
+// (#1222) A host: a player's shot launched (its clients fly it too) and ended. Nothing elsewhere.
+enum class ProjKind : uint16_t;
+void Animals_FxShot(uint32_t id, uint64_t body, const DVec3& pos, Vector3 vel, ProjKind kind, uint64_t owner);
+void Animals_FxEnded(uint32_t id);
 int Animals_ProjectilesThrown();
 int Animals_ProjectileHits();
 int Animals_Thefts();
