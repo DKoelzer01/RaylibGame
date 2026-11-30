@@ -89,6 +89,9 @@ bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount);
 int Host_TomePagesSent();                                                      // (#2592 tests) TomePages messages sent
 int Host_TomeUnlocks();                                                        // (#2592 tests) TomeUnlock requests applied
 int Host_TomeUnlocksRefused();                                                 // (#2592 tests) TomeUnlock requests refused
+int Host_FocusEdits();                                                         // (#2595 tests) FocusEdit requests applied
+int Host_FocusEditsRefused();                                                  // (#2595 tests) FocusEdit requests refused
+int Host_FocusSlotsSent();                                                     // (#2595 tests) FocusSlot messages sent
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out
