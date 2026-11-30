@@ -108,7 +108,7 @@ SCENARIO("net/alchemy-phial") {
         c.eq("the tank holds 20 fire", TankMeasures(c, "essence_fire"), 20);
         c.check("bob is given 3 empty phials", Host_TestGive(S.bob.welcome.session, "phial", 3));
         S.sent = false;
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's c.t starts at 0)
         return true;
     });
     s.step("the host fills his phials from the tank", 10.0, [](ScenarioCtx& c) {
@@ -129,7 +129,7 @@ SCENARIO("net/alchemy-phial") {
         c.eq("the tank gave 3", TankMeasures(c, "essence_fire"), 17);
         c.eq("no empty phials left", Have("phial"), 0);
         S.sent = false;
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's c.t starts at 0)
         return true;
     });
     s.step("he pours them back", 10.0, [](ScenarioCtx& c) {
@@ -151,7 +151,7 @@ SCENARIO("net/alchemy-phial") {
         c.eq("no full phials", Have("phial_fire"), 0);
         c.check("bob is given 2 fire jars", Host_TestGive(S.bob.welcome.session, "jar_fire", 2));
         S.sent = false;
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's c.t starts at 0)
         return true;
     });
     s.step("two fire jars pour in as 8 measures each", 10.0, [](ScenarioCtx& c) {
@@ -174,7 +174,7 @@ SCENARIO("net/alchemy-phial") {
         S.bob.chat.clear();
         c.check("bob is given 1 water jar", Host_TestGive(S.bob.welcome.session, "jar_water", 1));
         S.sent = false;
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's c.t starts at 0)
         return true;
     });
     s.step("a water jar is refused: aspects never mix", 10.0, [](ScenarioCtx& c) {
