@@ -573,9 +573,13 @@ static CatalogGrid catalogGrid;
 // The slot under the mouse this frame (set while the grids are drawn, read once after: GameUI_Draw).
 static SlotGrid* hoverGrid = nullptr;
 static int hoverSlot = -1;
+// (#1733) The wheel over a catalog slot scrolls the list, unless a stack is on the cursor or Shift is held (then it moves items, #862).
+static bool WheelMovesItems(const SlotGrid* g) {
+    return g != &catalogGrid || !cursorStack.empty() || ImGui::GetIO().KeyShift;
+}
 static void NoteHover(SlotGrid* g, int i) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { hoverGrid = g; hoverSlot = i; }
-    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY); // the wheel moves items over a slot, not the page (#862)
+    if (WheelMovesItems(g)) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY); // the wheel moves items over a slot, not the page (#862)
 }
 // The drag preview (a split in progress): the share a slot would get, drawn on it.
 static void DrawDragShare(ImDrawList* dl, const SlotGrid* g, int i, ImVec2 p, ImVec2 q) {
@@ -2217,7 +2221,7 @@ void GameUI_Draw(Scene& world) {
         in.lDown = ImGui::IsMouseDown(ImGuiMouseButton_Left); in.rDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
         in.lRelease = ImGui::IsMouseReleased(ImGuiMouseButton_Left); in.rRelease = ImGui::IsMouseReleased(ImGuiMouseButton_Right);
         in.lDouble = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-        in.wheel = hoverGrid ? io.MouseWheel : 0.0f;
+        in.wheel = hoverGrid && WheelMovesItems(hoverGrid) ? io.MouseWheel : 0.0f;
         in.shift = io.KeyShift; in.ctrl = io.KeyCtrl;
         in.hotbarKey = hoverGrid && !io.WantTextInput ? Hotbar_KeySlot() : -1;
         in.offHandKey = !io.WantTextInput && PlayerInput_BindingPressed(Act::SwapOffHand);
