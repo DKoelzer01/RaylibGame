@@ -4093,7 +4093,8 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                         // surface), faded by how much those agree. water.fs carries its pattern metres along the current, so a
                         // direction or speed that changed from column to column (a pit filling from the sea swirls, its slope
                         // steps) sheared the pattern into shards with foam on their edges. A river or a chute agrees with itself
-                        // and keeps its current; a swirl draws nearly still.
+                        // and keeps its current; a swirl draws nearly still. RAYLIBGAME_WATER_FLOW_MEAN=0: the vertex's own column (A/B).
+                        static const bool flowMean = !(getenv("RAYLIBGAME_WATER_FLOW_MEAN") && getenv("RAYLIBGAME_WATER_FLOW_MEAN")[0] == '0');
                         Vector3 cDir; float cSpeed;
                         if (currentAt(bp, cDir, cSpeed)) {
                             Vector3 sum = Vector3Scale(cDir, cSpeed);
@@ -4103,6 +4104,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                             const Vector3 t2 = Vector3CrossProduct(radial, t1);
                             const Vector3 offs[4] = { t1, Vector3Negate(t1), t2, Vector3Negate(t2) };
                             for (const Vector3& o : offs) {
+                                if (!flowMean) break;
                                 Vector3 d; float v;
                                 if (currentAt(Vector3Add(bp, o), d, v)) { sum = Vector3Add(sum, Vector3Scale(d, v)); speedSum += v; ++count; }
                             }
