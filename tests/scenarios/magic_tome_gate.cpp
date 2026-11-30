@@ -11,7 +11,7 @@
 #include <string>
 
 SCENARIO("magic/tome-gate") {
-    s.tags = { "magic", "research" };
+    s.tags = { "magic", "alchemy", "machines" };
     s.world = ScenarioWorld::Sandbox;
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
     s.timeout = 30.0;
