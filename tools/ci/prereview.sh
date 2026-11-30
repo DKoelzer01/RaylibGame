@@ -119,7 +119,11 @@ done
 [ ${#untracked[@]} -gt 0 ] && note "untracked files (not in the diff yet): ${untracked[*]}"
 
 # --- static checks (NetMsg ids, bake version, protocol reservations, scenario steps...)
-sc_out=$(GITHUB_STEP_SUMMARY=/dev/null "$BASH" tools/ci/static_checks.sh "$mb" 2>&1) # "$BASH": a PATH `bash` may be busybox (#2324)
+# (#2669) The self-tests of the CI scripts (4 minutes here) only run when the diff touches tools/ci; static checks stop at
+# 5 minutes (exit 124 is a blocker) and say so first, so a slow machine never looks like a hang.
+skip_self=1; for p in "${changed[@]:-}" "${untracked[@]:-}"; do case "$p" in tools/ci/*) skip_self=0 ;; esac; done
+echo "prereview: static checks running (self-tests of tools/ci $([ $skip_self = 1 ] && echo skipped || echo included); limit 300 s)..." >&2
+sc_out=$(STATIC_SKIP_SELFTESTS=$skip_self GITHUB_STEP_SUMMARY=/dev/null timeout 300 "$BASH" tools/ci/static_checks.sh "$mb" 2>&1) # "$BASH": a PATH `bash` may be busybox (#2324)
 sc_rc=$?
 # warnings about files this diff doesn't touch are already on the base branch: not this diff's problem
 changed_set=" ${changed[*]:-} ${untracked[*]:-} "
