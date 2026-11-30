@@ -511,3 +511,10 @@ the earlier playtest batches is in git history and the closed issues.
 ## Spell casting input (user, 2026-11-30, #2596)
 
 - Right click casts while a focus is held; a chest, machine or other interactable under the cursor still opens instead of casting (spec build/spec-spell-phase1.md 6.3; scenario magic/spell-cast checks it).
+
+## Spell grammar phases 2-7 (user, 2026-11-30, #2578; plan build/plan-spell-phases-2-7.md, questions U1-U16)
+
+- U1 phases 2-7 use the research roadmap's revision 3 numbers; 8 parity, 9 earthworks, 10 automation follow. U2 heals on other players in phase 2, damage once #1222 (Combat 8) is merged, under the friendly-fire setting. U3 owners as planned (UI/UX and Adventure builds 2-7; Lighting and Graphics the projectile core, fold mask, material table, creature impulse; Water the fluid adapter; Progression essence items; Art the looks). U4 phase 4 runs beside 2-3.
+- U5 a scroll is **consumed** when inscribed from (not kept). U6 libraries 32 personal / 64 team, any member edits the team spellbook. U7 phase 5 splits into 5a (lights, runes, blink; save version bump) and 5b (terrain). U8 `conjure` ships as an opaque emissive placeholder behind RAYLIBGAME_MAGIC.
+- U9 `dig` gives the full yield **and Mining XP**. U10 `beam` in phase 3 if #1222 is merged by then. U11 hold-to-cast toggle in phase 4, off by default. U12 kind-fed casting picks ley, then jar, then pool. U13 pool by focus tier 100 / 150 / 220 mana.
+- U14 the flight pack already exists (#163, `flight_pack` in suit_modules.txt: H hovers on suit power): the hover spell reuses its physics, nothing waits on a design. The armour enchant is the part that waits. U15 refunded mana **takes back its strain** too (reverses the phase 1 spec's default, question 2): a refund of a big step gives back 0.5 strain per unit refunded. U16 design passes: inverse-kind interactions first (blocks 7c), world taint with phase 10, armour enchant last.
