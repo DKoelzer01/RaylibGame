@@ -11,6 +11,8 @@
   - Plan 13, Space (#1262; tiers 8-15): https://claude.ai/artifact/NaNNSfcfJs6r1an5SFU7m7.
   - Combat (#1215-#1222; decisions in its section 14): https://claude.ai/artifact/EH4w7X5sJ6YS6Hm9vMJ3XJ.
   - Plan 12, creatures (#1223-#1228): https://claude.ai/artifact/BAuGD4A613nu9LZyuDvjPG.
+  - Art pass (#2450; after the inventory #2451 and style test #2452, 2026-11-29): https://claude.ai/artifact/ExZH7LBnBqz7Nhak8P3kyg.
+    Rules in docs/art/ (style-guide.md, assets.md, inventory.md).
   - Magic (#1001, issues #1248-#1259; decisions in section 14; `RAYLIBGAME_MAGIC=1`): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf.
   - Audio (#1003, #1238-#1246, Steam Audio #1020; v2 behind `RAYLIBGAME_AUDIO_V2=1`, fetch the SDK with
     tools/fetch_steamaudio.sh; voice chat is OUT of scope): https://claude.ai/artifact/2DUKL3mr2JMLTfZRFN3ccA.
