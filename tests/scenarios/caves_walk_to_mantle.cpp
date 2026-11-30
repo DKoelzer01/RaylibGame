@@ -84,11 +84,24 @@ SCENARIO("caves/walk-to-mantle") {
         std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
         int starts = 0, byKind[4] = {};
         auto start = [&](size_t i) { if (dist[i] > 0.0f) { dist[i] = 0.0f; q.push({ 0.0f, (int)i }); ++starts; } };
+        // Each entrance enters at its nearest node (within 60 m): a hillside mouth or resurgence walks in; a karst sink is a
+        // shaft, so its node is a climb down (the drop is reported).
+        float worstDrop = 0.0f;
         for (const auto& m : mouths) {
             ++byKind[std::clamp(m.kind, 0, 3)];
-            if (m.kind != 0 && m.kind != 2) continue;
+            int best = -1;
             for (size_t i = 0; i < nodes.size(); ++i)
-                if (Vector3Distance(nodes[i], m.at) < 6.0f) start(i);
+                if (best < 0 || Vector3Distance(nodes[i], m.at) < Vector3Distance(nodes[best], m.at)) best = (int)i;
+            if (best >= 0 && Vector3Distance(nodes[best], m.at) < 60.0f) {
+                start((size_t)best);
+                if (m.kind == 1) worstDrop = std::max(worstDrop, Vector3Length(m.at) - Vector3Length(nodes[best]));
+            }
+        }
+        c.metric("deepest karst-sink drop to its passage (m)", worstDrop, "m");
+        {
+            Vector3 at{}, out{};
+            const bool any = f.nearestCaveMouth(home, 5000.0f, at, out, 0);
+            c.metric("nearest hillside mouth from the start (m, -1 none within 5 km)", any ? f.radius * Vector3Length(Vector3Subtract(Vector3Normalize(at), home)) : -1.0f, "m");
         }
         float shallowest = 1e30f;
         for (size_t i = 0; i < nodes.size(); ++i) {
