@@ -1994,13 +1994,20 @@ void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
     // old one may still be in use by worker builds).
     {
         PROFILE_SCOPE("edits: fold"); // (#1791) the parts of a big edit, by name in a profile
+        const double t0 = GetTime(); const size_t before = p.edits->chunks.size(); // PROBE #2732
         TerrainDeltasBuilder b(*p.edits);
+        const double t1 = GetTime();
         std::unordered_set<TerrainDeltas::Key> touchedChunks;
         for (size_t i = 0; i < count; ++i) b.apply(edits[i], *p.field, &touchedChunks);
-        p.edits = b.finish();
+        const double t2 = GetTime();
+        { auto old = p.edits; p.edits = b.finish(); const long shared = old.use_count(); const double t3 = GetTime(); old.reset(); const double t4 = GetTime();
+          printf("PROBE fold: %zu strokes, chunks %zu -> %zu (touched %zu): copy %.2f ms, apply %.2f ms, drop old %.2f ms (old snapshot refs %ld)\n",
+                 count, before, p.edits->chunks.size(), touchedChunks.size(), (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t4 - t3) * 1e3, shared); }
         for (TerrainDeltas::Key k : touchedChunks) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
     }
+    const double a0 = GetTime(); // PROBE #2732
     AfterTerrainEdits(p, edits, count);
+    printf("PROBE after-edits: %.2f ms\n", (GetTime() - a0) * 1e3);
 }
 
 std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits) {

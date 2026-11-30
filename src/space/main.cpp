@@ -12224,6 +12224,7 @@ int main(int argc, char** argv)
             };
             if (phase == 0 && sf == 5) {
                 fly();
+                if (getenv("PROBE_STROKES")) printf("PROBE: scattered %d strokes\n", NetSync_ScatterStrokes(world, atoi(getenv("PROBE_STROKES")), 42)); // PROBE #2732
                 const Vector3 d0 = p->dirToLocal(StartSpawnDir(*p));
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(d0, fabsf(d0.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
                 Vector3 d = d0;
