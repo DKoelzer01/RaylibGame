@@ -929,10 +929,14 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
         // in it take its level. Lakes are big: kept out to coarse levels of detail.
         float lake;
         int lid = -1; float lo = 0.0f;
-        if (fp < 1024.0f && net->lakeAt(dir, lake, lo, lid) && lo < RiverNetwork::kLakeMargin) w = lake;
-        else if (fp < 128.0f) {
+        const bool inLake = fp < 1024.0f && net->lakeAt(dir, lake, lo, lid) && lo < RiverNetwork::kLakeMargin;
+        if (inLake) w = lake;
+        if ((!inLake || lo > 0.0f) && fp < 128.0f) {
+            // (#2605) In the margin round a lake's cells, a river lower than the lake keeps its own level: the river's valley
+            // cut can take the ground there under the lake's level, and the lake's water then stood over the river as a step
+            // (0.7 m on seed 42's longest river, 58 m out from a lake).
             const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
-            if (rh.found && rh.dist < rh.halfWidth * 1.05f) w = rh.level;
+            if (rh.found && rh.dist < rh.halfWidth * 1.05f && (!inLake || rh.level < w)) w = rh.level;
         }
     }
     if (fp >= 96.0f) return w; // ponds are not resolved (their bowls fade out by here)
@@ -4120,23 +4124,66 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                                (trilinear(wd.data(), { g.x, g.y, z1 }) - trilinear(wd.data(), { g.x, g.y, z0 })) / std::max(1e-3f, z1 - z0) };
                         const float gl = Vector3Length(grad);
                         if (gl > 1e-6f) n = Vector3Scale(grad, -1.0f / gl);
+                        // (#2493) A filling pit read as crumpled foil: over a near-level fill the density's gradient is mostly the
+                        // tiny steps between columns, so it tilts every vertex its own way. The columns' surface heights over ~1 m
+                        // (slope(), the current's own grade) give the surface's real tilt: take that normal for a surface, and keep
+                        // the gradient's for a sheet or a fall (near-vertical gradient) and for steep steps, where it is the shape.
+                        // RAYLIBGAME_WATER_HF_NORMAL=0: the gradient normal everywhere, as before (A/B).
+                        static const bool hfNormal = !(getenv("RAYLIBGAME_WATER_HF_NORMAL") && getenv("RAYLIBGAME_WATER_HF_NORMAL")[0] == '0');
+                        Vector3 hfDown; float hfGrade;
+                        if (hfNormal && sim.slope(bp, kind, hfDown, hfGrade)) {
+                            const float up = Vector3DotProduct(n, radial);
+                            auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
+                            // The columns decide: where their surface is gentle (grade < 0.6, 31 deg) the vertex is on it however
+                            // far the gradient tilted it; a fall or a step between columns is steep there and keeps its own. An
+                            // underside (the gradient pointing down) keeps its own too.
+                            const float w = smooth(-0.3f, 0.0f, up) * (1.0f - smooth(0.6f, 1.2f, hfGrade));
+                            if (w > 0.0f) {
+                                const Vector3 hn = Vector3Normalize(Vector3Add(radial, Vector3Scale(hfDown, hfGrade))); // tilts towards downhill
+                                n = Vector3Normalize(Vector3Lerp(n, hn, w));
+                            }
+                        }
                         depth = std::max(0.3f, sim.depthBelow(bp, kind));
                         // Its current (#677): down the simulated surface's slope at Manning's speed, v = depth^(2/3) sqrt(slope) /
                         // n (n 0.03, at most 4 m/s): a channel runs, a level pool stands still - awake, steady or asleep alike.
-                        Vector3 down; float grade;
-                        Vector3 solverDir; float solverSpeed;
-                        if (sim.simFlow(bp, solverDir, solverSpeed)) { // the solver's own flow, published per column (#695)
-                            simFlow = Vector3Subtract(solverDir, Vector3Scale(radial, Vector3DotProduct(solverDir, radial)));
+                        // One point's current: the solver's own flow, published per column (#695), else Manning down the slope.
+                        auto currentAt = [&](Vector3 q, Vector3& dir, float& speed) {
+                            Vector3 down; float grade;
+                            if (sim.simFlow(q, dir, speed)) return true;
+                            if (sim.slope(q, kind, down, grade) && grade > 1e-4f) {
+                                dir = down;
+                                speed = std::min(4.0f, powf(std::max(0.05f, sim.depthBelow(q, kind)), 2.0f / 3.0f) * sqrtf(grade) / 0.03f);
+                                return true;
+                            }
+                            return false;
+                        };
+                        // (#2493) The drawn current is the mean over ~1 m around the vertex (the point and 1 m each way along the
+                        // surface), faded by how much those agree. water.fs carries its pattern metres along the current, so a
+                        // direction or speed that changed from column to column (a pit filling from the sea swirls, its slope
+                        // steps) sheared the pattern into shards with foam on their edges. A river or a chute agrees with itself
+                        // and keeps its current; a swirl draws nearly still. RAYLIBGAME_WATER_FLOW_MEAN=0: the vertex's own column (A/B).
+                        static const bool flowMean = !(getenv("RAYLIBGAME_WATER_FLOW_MEAN") && getenv("RAYLIBGAME_WATER_FLOW_MEAN")[0] == '0');
+                        Vector3 cDir; float cSpeed;
+                        if (currentAt(bp, cDir, cSpeed)) {
+                            Vector3 sum = Vector3Scale(cDir, cSpeed);
+                            float speedSum = cSpeed;
+                            int count = 1;
+                            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(radial, fabsf(radial.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                            const Vector3 t2 = Vector3CrossProduct(radial, t1);
+                            const Vector3 offs[4] = { t1, Vector3Negate(t1), t2, Vector3Negate(t2) };
+                            for (const Vector3& o : offs) {
+                                if (!flowMean) break;
+                                Vector3 d; float v;
+                                if (currentAt(Vector3Add(bp, o), d, v)) { sum = Vector3Add(sum, Vector3Scale(d, v)); speedSum += v; ++count; }
+                            }
+                            const float meanLen = Vector3Length(sum);
+                            const float agree = speedSum > 1e-4f ? meanLen / speedSum : 0.0f; // 1: all one way, ~0: a swirl
+                            const Vector3 dir = meanLen > 1e-4f ? Vector3Scale(sum, 1.0f / meanLen) : cDir;
+                            simFlow = Vector3Subtract(dir, Vector3Scale(radial, Vector3DotProduct(dir, radial)));
                             const float fl = Vector3Length(simFlow);
                             simFlow = fl > 1e-4f ? Vector3Scale(simFlow, 1.0f / fl) : Vector3{ 0, 0, 0 };
-                            simSpeed = solverSpeed;
-                        } else if (sim.slope(bp, kind, down, grade) && grade > 1e-4f) {
-                            simFlow = Vector3Subtract(down, Vector3Scale(radial, Vector3DotProduct(down, radial)));
-                            const float fl = Vector3Length(simFlow);
-                            if (fl > 1e-4f) {
-                                simFlow = Vector3Scale(simFlow, 1.0f / fl);
-                                simSpeed = std::min(4.0f, powf(std::max(0.05f, sim.depthBelow(bp, kind)), 2.0f / 3.0f) * sqrtf(grade) / 0.03f);
-                            }
+                            const float a = std::clamp((agree - 0.5f) / 0.4f, 0.0f, 1.0f);
+                            simSpeed = speedSum / (float)count * a * a * (3.0f - 2.0f * a);
                         }
                         // Along the water's own surface (#677): the solver's flow is level (east, north), so on a step, a chute or
                         // a falling sheet it pointed into the surface and water.fs had nothing left to draw. Moving water on a

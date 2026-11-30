@@ -24,6 +24,7 @@
 #include <vector>
 
 class Scene;
+class Inventory;
 enum class PartType : uint8_t;
 
 struct AlchemySettings {
@@ -89,6 +90,12 @@ void Alchemy_Install();                             // with RAYLIBGAME_MAGIC, af
 void Alchemy_Update(Scene& world, double now);      // pipe runs and spills, twice a second (not on a joined client)
 // RMB on a vessel with phials or jars in hand: empty ones fill from it, full ones pour in. False: not phials or jars (open its screen).
 bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, const std::string& held);
+// (#1400) Whether `held` on a vessel of `type` is a phial or jar use (an empty phial on a vessel, a full phial on a vessel,
+// a full jar on an essence tank).
+bool Alchemy_IsPhialUse(PartType type, const std::string& held);
+// The use itself on the inventory it belongs to (the host's for a joined player). False: not a phial use. `say` gets the
+// refusal or note to show the player ("" none).
+bool Alchemy_UsePhialsFor(Inventory& inv, uint64_t body, uint32_t plot, int part, PartType type, const std::string& held, std::string& say);
 int Alchemy_PourJars(const Factory::MachineKey& key, PartType type, const std::string& jar, int count, std::string& refusal);
 // The run state shown on a vessel's look-at panel ("" none): "Run: Fire essence", "Run refused: Fire and Life would mix".
 std::string Alchemy_PanelLine(uint64_t body, uint32_t plot, int part);

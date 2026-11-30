@@ -61,6 +61,43 @@ TEST(StationRooms, ASolidBlockAndAnEmptyPlotHaveNoRooms) {
     EXPECT_TRUE(Station_FindRooms(empty).empty());
 }
 
+TEST(StationRooms, FirstScanStartsAtOneAtmosphere) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    const std::vector<AirRoom> rooms = Station_FindRooms(p);
+    const std::vector<float> pr = Station_CarryPressure({}, {}, rooms, true);
+    ASSERT_EQ(pr.size(), 1u);
+    EXPECT_FLOAT_EQ(pr[0], 1.0f);
+}
+
+TEST(StationRooms, AVentedRoomSealedAgainStartsEmpty) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    const Part hole = p.parts[p.partAt({ 2, 0, 2 })];
+    ASSERT_TRUE(p.remove(p.partAt({ 2, 0, 2 })));
+    const std::vector<AirRoom> open = Station_FindRooms(p);
+    EXPECT_TRUE(open.empty());
+    ASSERT_GE(p.place(hole), 0); // patched: the room is back, with nothing in it
+    const std::vector<AirRoom> sealed = Station_FindRooms(p);
+    const std::vector<float> pr = Station_CarryPressure(open, {}, sealed, false);
+    ASSERT_EQ(pr.size(), 1u);
+    EXPECT_FLOAT_EQ(pr[0], 0.0f);
+}
+
+TEST(StationRooms, ANewWallKeepsTheAirOnBothSides) {
+    Plot p;
+    BuildShell(p, 9, 5, 5);
+    const std::vector<AirRoom> before = Station_FindRooms(p);
+    ASSERT_EQ(before.size(), 1u);
+    for (int z = 1; z <= 3; ++z)
+        for (int y = 1; y <= 3; ++y) p.place(Part{ PartType::Cube, { 4, y, z }, 0, 0 });
+    const std::vector<AirRoom> after = Station_FindRooms(p);
+    ASSERT_EQ(after.size(), 2u);
+    const std::vector<float> pr = Station_CarryPressure(before, { 0.8f }, after, false);
+    EXPECT_FLOAT_EQ(pr[0], 0.8f);
+    EXPECT_FLOAT_EQ(pr[1], 0.8f);
+}
+
 TEST(StationRooms, AWireThroughAWallLeaks) {
     Plot p;
     BuildShell(p, 5, 5, 5);
