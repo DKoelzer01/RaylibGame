@@ -193,8 +193,8 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
                 const unsigned tb = tex(mat.baseColorImage), tn = tex(mat.normalImage), tm = tex(mat.metalRoughImage), te = tex(mat.emissiveImage);
                 const float cutoff = mat.alpha == art::Material::Alpha::Opaque ? -1.0f : mat.alphaCutoff; // Blend draws as Mask for now
                 glUniform1f(locCutoff, cutoff);
-                if (p.material >= 0 && p.material == in.tint.material)
-                    glUniform4f(locBase, mat.baseColor[0] * in.tint.rgb[0], mat.baseColor[1] * in.tint.rgb[1], mat.baseColor[2] * in.tint.rgb[2], mat.baseColor[3]);
+                if (const float* t = in.tint.rgbFor(p.material))
+                    glUniform4f(locBase, mat.baseColor[0] * t[0], mat.baseColor[1] * t[1], mat.baseColor[2] * t[2], mat.baseColor[3]);
                 else
                     glUniform4fv(locBase, 1, mat.baseColor);
                 if (tb) BindTexture(kUnitBase, tb);
@@ -303,3 +303,37 @@ void ArtDraw_Unload() {
     lit.unload(); depth.unload();
     shadersLoaded = false;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2454): several tinted materials an instance (the avatar's suit and accent) ----
+#include "unit_helpers.h"
+
+TEST(ArtTint, FourMaterialsAndTheRestUntinted) {
+    ArtTint t;
+    EXPECT_EQ(t.rgbFor(0), nullptr); // a default tint tints nothing
+    EXPECT_TRUE(t.add(2, 0.5f, 0.25f, 1.0f));
+    EXPECT_TRUE(t.add(5, 0.1f, 0.2f, 0.3f));
+    EXPECT_TRUE(t.add(0, 1.0f, 0.0f, 0.0f));
+    EXPECT_TRUE(t.add(7, 0.0f, 1.0f, 0.0f));
+    EXPECT_FALSE(t.add(9, 1.0f, 1.0f, 1.0f)); // a fifth: full
+    EXPECT_FALSE(t.add(-1, 1.0f, 1.0f, 1.0f));
+    ASSERT_NE(t.rgbFor(2), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(2)[1], 0.25f);
+    ASSERT_NE(t.rgbFor(5), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(5)[2], 0.3f);
+    ASSERT_NE(t.rgbFor(7), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(7)[1], 1.0f);
+    EXPECT_EQ(t.rgbFor(9), nullptr);
+    EXPECT_EQ(t.rgbFor(-1), nullptr);
+}
+
+TEST(ArtTint, TheFirstFieldsStillWorkAlone) {
+    ArtTint t; // as callers before add() set it
+    t.material = 1; t.rgb[0] = 0.2f;
+    ASSERT_NE(t.rgbFor(1), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(1)[0], 0.2f);
+    EXPECT_TRUE(t.add(3, 0.0f, 0.0f, 1.0f)); // goes to the next slot, the first stays
+    EXPECT_FLOAT_EQ(t.rgbFor(1)[0], 0.2f);
+    EXPECT_FLOAT_EQ(t.rgbFor(3)[2], 1.0f);
+}
+#endif
