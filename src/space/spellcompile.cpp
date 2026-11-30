@@ -241,6 +241,8 @@ struct Compiler {
         pn.parent = ctx.scope; pn.depth = ctx.depth; pn.level = ctx.level; pn.graphNode = node;
         pn.reachDm = t.reachDm;
         for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; }
+        // A bolt lives for its range over its speed (integer ticks, floored); its triggers start when it ends.
+        if (t.Shape() == CarrierShape::Bolt) pn.lifeTicks = std::max(1, pn.reachDm * 60 / t.speedDm);
 
         // The effects, in wire order.
         for (int w : out[node][0]) pn.effects.push_back(g.nodes[g.wires[w].to].token);
@@ -324,12 +326,12 @@ struct Compiler {
             const PlanNode& pn = plan.nodes[i];
             int base = 0;
             if (pn.parent >= 0) {
-                base = tick[pn.parent];
+                base = tick[pn.parent] + plan.nodes[pn.parent].lifeTicks;
                 for (const PlanTrigger& tr : plan.nodes[pn.parent].triggers)
                     if (std::find(tr.children.begin(), tr.children.end(), i) != tr.children.end() && tr.token == tokAfter) base += tr.param * kSpellTenthTicks;
             }
             tick[i] = base + pn.delayTicks;
-            st.lastTick = std::max(st.lastTick, tick[i]);
+            st.lastTick = std::max(st.lastTick, tick[i] + pn.lifeTicks);
         }
     }
 
@@ -423,6 +425,7 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
             s += " mods=";
             for (size_t m = 0; m < n.mods.size(); ++m) s += (m ? "," : "") + SpellTokens_All()[n.mods[m]].id;
             for (const PlanCond& c : n.conds) s += Fmt(" if%d%s", c.ifId, c.want ? "+" : "-");
+            if (n.lifeTicks > 0) s += Fmt(" life=%d", n.lifeTicks);
             s += "\n";
         }
     }
@@ -436,7 +439,14 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     std::string s;
     if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + (p.ifs[n.conds.back().ifId].cond == SpellCond::Hurt ? "hurt" : p.ifs[n.conds.back().ifId].cond == SpellCond::Creature ? "creature" : "?") + ": ";
     for (int m : n.mods) s += toks[m].name + " ";
-    s += toks[n.carrier].name + ": ";
+    s += toks[n.carrier].name;
+    switch (toks[n.carrier].Shape()) {   // the carrier's reach, by shape (dm -> m)
+        case CarrierShape::Touch: s += Fmt(" %.1f m", n.reachDm / 10.0); break;
+        case CarrierShape::Bolt:  s += Fmt(" %d m", n.reachDm / 10); break;
+        case CarrierShape::Burst: s += Fmt(" %.1f m", n.reachDm / 10.0); break;
+        case CarrierShape::Self:  break;
+    }
+    s += ": ";
     for (size_t e = 0; e < n.effects.size(); ++e) s += (e ? " + " : "") + toks[n.effects[e]].name;
     if (n.delayTicks > 0) s += Fmt(" (+%.2f s)", n.delayTicks / 60.0);
     for (const PlanTrigger& t : n.triggers) {
@@ -775,6 +785,98 @@ TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {
     EXPECT_TRUE(r.ok) << Codes(r);
     if (r.ok) EXPECT_EQ(r.plan.steps[0].burdenNodes, 2);
     ASSERT_TRUE(SpellTokens_Load());
+}
+
+namespace {
+// P1b: the shipped tokens plus the two carrier rows of spec 2.1 (the real rows land with their world side, P4/P5), and
+// On hit open to a bolt. Reloads the shipped tokens when it goes out of scope.
+struct BoltAndBurstRows {
+    BoltAndBurstRows() {
+        std::ifstream f("resources/data/spelltokens.txt");
+        std::stringstream ss; ss << f.rdbuf();
+        std::string text = ss.str(), err;
+        const std::string from = "| On hit | carriers touch";
+        const size_t at = text.find(from);
+        EXPECT_NE(at, std::string::npos);
+        if (at != std::string::npos) text.replace(at, from.size(), from + " bolt");
+        text += "\ntoken bolt  | bo | carrier | Bolt  | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point\n"
+                "token burst | br | carrier | Burst | cost 50 | reach 40  | area 8 | finds creature player point\n";
+        EXPECT_TRUE(SpellTokens_LoadText(text, err)) << err;
+    }
+    ~BoltAndBurstRows() { SpellTokens_Load(); }
+};
+}
+
+TEST(SpellCompile, BoltLivesRangeOverSpeed) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result a = Compile("g1/rt,bo,bu/0.0-1,1.0-2");
+    ASSERT_TRUE(a.ok) << Codes(a);
+    EXPECT_EQ(a.plan.steps[0].costTenths, 150) << "(40 + 60) x 1.5";
+    EXPECT_EQ(a.plan.nodes[0].lifeTicks, 180) << "900 dm at 300 dm/s = 3 s";
+    EXPECT_EQ(a.plan.steps[0].lastTick, 180);
+    const Result b = Compile("g1/rt,rg,bo,bu/0.0-1,1.0-2,2.0-3");
+    ASSERT_TRUE(b.ok) << Codes(b);
+    EXPECT_EQ(b.plan.nodes[0].reachDm, 1350);
+    EXPECT_EQ(b.plan.nodes[0].lifeTicks, 270);
+    EXPECT_EQ(b.plan.steps[0].costTenths, 195) << "100 x 1.3 = 130, x 1.5";
+}
+
+TEST(SpellCompile, BurstAndTouchHaveNoLife) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result a = Compile("g1/rt,br,bu/0.0-1,1.0-2");
+    ASSERT_TRUE(a.ok) << Codes(a);
+    EXPECT_EQ(a.plan.steps[0].costTenths, 165) << "(50 + 60) x 1.5";
+    EXPECT_EQ(a.plan.nodes[0].lifeTicks, 0);
+    const Result b = Compile("g1/rt,rg,br,bu/0.0-1,1.0-2,2.0-3");
+    ASSERT_TRUE(b.ok) << Codes(b);
+    EXPECT_EQ(b.plan.steps[0].costTenths, 214) << "110 x 1.3 = 143, x 1.5";
+    EXPECT_EQ(b.plan.nodes[0].reachDm, 60);
+    EXPECT_EQ(Compile("g1/rt,to,bu/0.0-1,1.0-2").plan.nodes[0].lifeTicks, 0);
+}
+
+TEST(SpellCompile, BoltPayloadStartsWhenTheBoltEnds) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result hit = Compile("g1/rt,bo,bu,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");
+    ASSERT_TRUE(hit.ok) << Codes(hit);
+    EXPECT_EQ(hit.plan.steps[0].costTenths, 298) << "150 + (10 + 80) x 1.1 x 1.5 = 148";
+    EXPECT_EQ(hit.plan.steps[0].lastTick, 180);
+    const Result later = Compile("g1/rt,bo,bu,af:50,bo,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");
+    ASSERT_TRUE(later.ok) << Codes(later);
+    EXPECT_EQ(later.plan.steps[0].costTenths, 315);
+    EXPECT_EQ(later.plan.steps[0].lastTick, 660) << "180 flight + 300 (After 5 s) + 180 for the second bolt";
+}
+
+TEST(SpellCompile, TwoRangedBoltsAreTooSlow) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result r = Compile("g1/rt,rg,rg,bo,bu,af:50,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4,3.1-5,5.0-6,6.0-7");
+    EXPECT_FALSE(r.ok);
+    EXPECT_TRUE(Has(r, SpellError::TooSlow)) << Codes(r);
+    EXPECT_EQ(Compile("g1/rt,rg,rg,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4").plan.nodes[0].lifeTicks, 405) << "2025 dm";
+}
+
+TEST(SpellCompile, BurstTakesNoOnHitAndABoltMayHeal) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    EXPECT_TRUE(Has(Compile("g1/rt,br,bu,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier));
+    const Result r = Compile("g1/rt,bo,he/0.0-1,1.0-2");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 180);
+}
+
+TEST(SpellCompile, DumpShowsLifeAndDescribeNamesTheShape) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result a = Compile("g1/rt,bo,bu/0.0-1,1.0-2");
+    ASSERT_TRUE(a.ok) << Codes(a);
+    EXPECT_NE(SpellPlan_Dump(a.plan).find(" life=180"), std::string::npos);
+    EXPECT_EQ(SpellPlan_Describe(a.plan, 0).find("Bolt 90 m: Burn"), 0u) << SpellPlan_Describe(a.plan, 0);
+    const Result t = Compile("g1/rt,to,bu/0.0-1,1.0-2");
+    EXPECT_EQ(SpellPlan_Dump(t.plan).find("life="), std::string::npos) << "the phase 1 golden strings stay";
+    EXPECT_EQ(SpellPlan_Describe(t.plan, 0).find("Touch 3.0 m: Burn"), 0u) << SpellPlan_Describe(t.plan, 0);
 }
 
 // Random graphs: the compiler never crashes, and a plan it accepts keeps every promise the caps make.

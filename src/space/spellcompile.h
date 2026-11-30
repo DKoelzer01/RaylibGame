@@ -32,6 +32,7 @@ struct PlanNode {
     std::vector<int> mods;             // modifier tokens that apply, in order
     int powerPermille = 1000, reachDm = 0;
     int delayTicks = 0;                // after its scope starts (repeat spacing), 60 Hz ticks
+    int lifeTicks = 0;                 // a bolt's flight (range / speed, floored, at least 1); its triggers start when it ends. 0 for the rest
     std::vector<PlanCond> conds;       // every one must have been decided its way; the innermost is last
     std::vector<PlanTrigger> triggers;
     int parent = -1;                   // plan node whose trigger holds it (-1: fired by the cast)
