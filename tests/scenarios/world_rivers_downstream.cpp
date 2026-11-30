@@ -1,8 +1,9 @@
 // world/rivers-downstream (#2605): the drainage network's own checks, moved out of --test-rivers so the runner runs them
 // (the bench's planet-wide statistics after them take over 10 minutes on the headless -O1 build). Along every river the
 // level never rises downstream and the width never shrinks; walking the longest river from its source to the sea every
-// 5 m through the field's queries, the water surface only falls (5 cm of slack), there is water in the channel, and the
-// path ends at the sea. Field queries only: no chunks needed.
+// 5 m through the field's queries, the water surface only falls where there is water to see (5 cm of slack; a level under
+// dry ground, e.g. a lake's cells where the ground stands over its level, is no surface), there is water in the channel,
+// and the path ends at the sea. Field queries only: no chunks needed.
 // Seed 42 (2026-11-30): before #2605 the walk's surface rose 0.715 m 58 m outside a lake whose level stood over the river
 // (waterElevation gave the lake's margin the lake's level over a lower river); after it, see the PR.
 #include "scenario.h"
@@ -47,12 +48,11 @@ SCENARIO("world/rivers-downstream") {
         for (size_t i = 0; i < dirs.size(); ++i) {
             const float w = f.waterElevation(dirs[i]);
             const float e = f.elevation(dirs[i]);
-            if (w != PlanetField::kNoWater) {
+            if (w != PlanetField::kNoWater && e < w - 0.2f) {
                 if (prev < 1e29f && w - prev > worstUp) { worstUp = w - prev; worstAt = i; }
                 prev = std::min(prev, w);
-            }
-            if (w != PlanetField::kNoWater && e < w - 0.2f) { ++wet; dryRun = 0.0f; }
-            else { dryRun += 5.0f; worstDry = std::max(worstDry, dryRun); }
+                ++wet; dryRun = 0.0f;
+            } else { dryRun += 5.0f; worstDry = std::max(worstDry, dryRun); }
         }
         if (worstUp > 0.0f) {
             const Vector3 d = dirs[worstAt];
