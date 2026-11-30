@@ -1,6 +1,6 @@
 // magic/mixer (#2393 P10): with RAYLIBGAME_MAGIC on, in the sandbox: a mana mixer on a generator takes Fire and Water essence
 // (poured in as from tanks, as magic/alchemy pours Order into the cauldron) and makes Steam by the algebra (Fire + Water ->
-// Steam, 8 measures of each in); a mixer holding only one input does nothing.
+// Steam, 8 measures of each in), not Frost (the move Fire has alone).
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -30,7 +30,7 @@ SCENARIO("magic/mixer") {
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
     s.timeout = 90.0;
-    s.step("a mana mixer on a generator, Fire alone does nothing", 15.0, [](ScenarioCtx& c) {
+    s.step("a mana mixer on a generator, Fire and Water poured in", 15.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
         up = c.spawnDirLocal();
         ground = Vector3Scale(up, c.field->radius + c.field->elevation(up) + 0.05f);
@@ -47,18 +47,12 @@ SCENARIO("magic/mixer") {
         Factory::WaitTicks(3);
         Factory::SetSpeed(20);
         Factory::InsertFuel(c.body->id, plot->id, generator, "coal", 8);
+        // Both at once: a mixer holding only Fire already starts the Fire -> Frost move (one input has moves of its own), so the
+        // pair has to arrive in the same batch for Fire + Water -> Steam to be the recipe that matches.
         Factory::FluidMove fire; fire.hasTo = true; fire.to = Key(c, mixer); fire.toWhich = 0; fire.item = "essence_fire"; fire.count = 8; fire.cap = 16;
-        c.check("Fire poured into the mixer", Factory::MoveFluids({ fire })[0] == 8);
-        return true;
-    });
-    s.step("one input only: no output", 6.0, [](ScenarioCtx& c) {
-        Watch(c);
-        Factory::Sync(c.world);
-        if (c.T < 4.0) return false; // the generator is up and the mixer has had its chance
-        const MachineView v = Factory::View(c.body->id, plot->id, mixer);
-        c.check("Fire alone makes nothing", Count(v.outSlots, "essence_steam") == 0 && Count(v.inSlots, "essence_steam") == 0);
-        Factory::FluidMove water; water.hasTo = true; water.to = Key(c, mixer); water.toWhich = 0; water.item = "essence_water"; water.count = 8; water.cap = 16;
-        c.check("Water poured into the mixer", Factory::MoveFluids({ water })[0] == 8);
+        Factory::FluidMove water = fire; water.item = "essence_water";
+        const auto moved =Factory::MoveFluids({ fire, water });
+        c.check("Fire and Water poured into the mixer", moved.size() == 2 && moved[0] == 8 && moved[1] == 8);
         return true;
     });
     s.step("Fire and Water make Steam", 40.0, [](ScenarioCtx& c) {
@@ -70,6 +64,7 @@ SCENARIO("magic/mixer") {
         if (steam < 1) return false;
         c.metric("Steam made from 8 Fire and 8 Water", steam, "measures", false);
         c.check("the inputs were used", Count(v.inSlots, "essence_fire") < 8 && Count(v.inSlots, "essence_water") < 8);
+        c.check("no Frost: the pair, not Fire alone, was mixed", Count(v.outSlots, "essence_frost") == 0 && Count(v.inSlots, "essence_frost") == 0);
         Factory::SetSpeed(1);
         return true;
     });
