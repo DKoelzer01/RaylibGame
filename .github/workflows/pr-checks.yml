@@ -287,7 +287,7 @@ jobs:
 
   # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
   # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
-  # "CI ok" needs the shards; a shard fails only on a failure not listed in tools/ci/known_failures_nogl.txt.
+  # "CI ok" needs the shards; a shard fails only on a failure not listed in tools/ci/known_failures.txt as "(nogl only)".
   nogl-scenarios:
     name: Null-GL scenarios ${{ matrix.shard }}/8
     needs: linux

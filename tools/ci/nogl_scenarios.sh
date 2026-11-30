@@ -29,7 +29,7 @@ mkdir -p "$out"
 rc=$?
 grep -E -- '^scenario: [^ ]+ -> ' "$out/run.log"
 passes="$(grep -cE -- '^scenario: [^ ]+ -> PASS' "$out/run.log" || true)"
-# (#2123) Each failure, "known (#N)" when it matches a line of known_failures_nogl.txt (this checkout's plus staging's),
+# (#2123) Each failure, "known (#N)" when it matches a "(nogl only)" line of known_failures.txt (this checkout's plus staging's; #2469),
 # else NEW. Only NEW failures fail the shard: "CI ok" needs the shards, and a tracked flake must not block every merge.
 known="$(bash "$here/known_list.sh" known_failures_nogl.txt)"
 new=0 old=0 marked=""
@@ -48,7 +48,7 @@ printf '%s' "$marked"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     { echo "### Null-GL scenarios, shard $shard of $count: $passes passed, $new NEW and $old known failures"
       printf '%s' "$marked"
-      [ $new -gt 0 ] && echo "" && echo "NEW failures need a fix, or an issue and a line in \`tools/ci/known_failures_nogl.txt\`."; } >> "$GITHUB_STEP_SUMMARY"
+      [ $new -gt 0 ] && echo "" && echo "NEW failures need a fix, or an issue and a line in \`tools/ci/known_failures.txt\` ending \"(nogl only)\"."; } >> "$GITHUB_STEP_SUMMARY"
 fi
 selftest=0
 if [ "$shard" = 1 ]; then

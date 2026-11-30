@@ -117,6 +117,7 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
                 if (t.outs < 2 || t.outs > 4) { error = at + "outs is 2 to 4"; return false; }
             } else if (kw == "cond" && c == TokenClass::Control) {
                 if (r == "hurt") t.cond = SpellCond::Hurt;
+                else if (r == "creature") t.cond = SpellCond::Creature;
                 else { error = at + "unknown cond '" + r + "'"; return false; }
             } else { error = at + "unknown key '" + kw + "' for a " + cls; return false; }
         }
@@ -198,7 +199,7 @@ const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Fin
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 15u);
+    EXPECT_EQ(SpellTokens_All().size(), 19u);
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
     EXPECT_EQ(Tok("on_hit").carriers.size(), 1u);
@@ -270,6 +271,40 @@ TEST(SpellTokens, RejectsUnknownKeyAndUnknownKind) {
     EXPECT_NE(err.find("speed"), std::string::npos) << err;
     EXPECT_FALSE(SpellTokens_LoadText("token e | ee | effect | E | kind nonsense | cost 10 | targets point\n", err));
     EXPECT_NE(err.find("nonsense"), std::string::npos) << err;
+}
+
+TEST(SpellTokens, Phase2EffectsLoad) {
+    LoadShipped();
+    EXPECT_EQ(SpellTokens_Validate(), "");
+    const SpellToken& sk = Tok("shock");
+    EXPECT_EQ(sk.code, "sk");
+    EXPECT_EQ(sk.kind, Mana_Find("storm"));
+    EXPECT_EQ(sk.damageType, (int)DamageType::Energy);
+    EXPECT_EQ(sk.damage, 10);
+    EXPECT_EQ(sk.status, (int)StatusKind::Shock);
+    EXPECT_EQ(sk.finds, kFindCreature);
+    const SpellToken& bl = Tok("bleed");
+    EXPECT_EQ(bl.kind, Mana_Find("shard"));
+    EXPECT_EQ(bl.damageType, (int)DamageType::Slash);
+    EXPECT_EQ(bl.damage, 6);
+    EXPECT_EQ(bl.status, (int)StatusKind::Bleed);
+    const SpellToken& po = Tok("poison");
+    EXPECT_EQ(po.kind, Mana_Find("rot"));
+    EXPECT_EQ(po.damageType, (int)DamageType::Pierce);
+    EXPECT_EQ(po.damage, 4);
+    EXPECT_EQ(po.status, (int)StatusKind::Poison);
+}
+
+TEST(SpellTokens, CondCreatureParses) {
+    LoadShipped();
+    EXPECT_EQ(Tok("if_creature").code, "ic");
+    EXPECT_EQ(Tok("if_creature").cls, TokenClass::Control);
+    EXPECT_EQ(Tok("if_creature").cond, SpellCond::Creature);
+    EXPECT_EQ(Tok("if_hurt").cond, SpellCond::Hurt);
+    std::string err;
+    EXPECT_FALSE(SpellTokens_LoadText("token c | cc | control | C | cond nonsense\n", err));
+    EXPECT_NE(err.find("nonsense"), std::string::npos) << err;
+    ASSERT_TRUE(SpellTokens_Load()); // (the shipped table back)
 }
 
 TEST(SpellTokens, RejectsTwoRoots) {

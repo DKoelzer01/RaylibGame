@@ -356,8 +356,9 @@ jobs:
           grep -E "^scenario: " scenarios-pose.log | grep -vE "heartbeat|waiting" | tail -40 || true
           echo "scenarios pose twins: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
-      # (#1882, #1871) World generation metrics: 8 seeds, each an in-process erosion bake of ~60 s. Only in the full tier (the
-      # nightly, develop, promotion), not in a batch or a bot-dispatched run (~24 min off the train, #2353). A PR that touches
+      # (#1882, #1871) World generation metrics: 8 seeds, each an in-process erosion bake of ~160 s (~23 min unloaded). Only in the
+      # full tier, not in a batch or a bot-dispatched run (~24 min off the train, #2353); the 8-seed run weekly (#2694, below), the
+      # 1-seed one in every full-tier run. A PR that touches
       # the terrain runs the 1-seed variant by name through its affected set (tools/ci/scenario_map.txt).
       - name: World generation metrics (tag:worldgen; full tier only, #1882)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
@@ -369,8 +370,14 @@ jobs:
         run: |
           echo "scenarios-worldgen.log started" > rc-worldgen.txt # (#2120) still "started" if the step's timeout kills it
           set +e
+          # (#2694, user 2026-11-30) The 8-planet metrics run weekly: the nightly of Wednesday night (05:00 UTC Thursday). Every
+          # other full-tier run (the other nights, a push to develop, a dispatch) runs the 1-planet variant only; name
+          # worldgen/metrics-8 in a dispatch's extra_scenarios to run it on request. (The literal below is static check 5's.)
+          sel=(--scenario worldgen/metrics-1)
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%u)" = 4 ]; then sel=(--scenario tag:worldgen); fi
+          echo "worldgen metrics: ${sel[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario tag:worldgen --scenario-no-record --scenario-out "$RUN/scenarios/worldgen" \
+            "${sel[@]}" --scenario-no-record --scenario-out "$RUN/scenarios/worldgen" \
             > scenarios-worldgen.log 2>&1
           rc=$?
           set -e
@@ -549,20 +556,30 @@ jobs:
           done
           log="$RUN/regression-$SHARD.log"
           set +e
+          rm -f "$RUN/regression-summary-$SHARD.md" # (#2694) never a leftover of an earlier run: a step killed by its timeout wrote none
           start=$SECONDS
           for s in $SETS; do
             RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless --shard "$SHARD/4"
           done 2>&1 | tee "$log"
+          echo "$(( (SECONDS - start) / 60 ))" > "$RUN/regression-minutes-$SHARD"
+          set -e
+          if ! grep -q "^=== regression (" "$log"; then echo "::error::the regression did not finish"; exit 1; fi
+      # (#2694) Its own step, `!cancelled()`: shard 2 on 11-30 hit the step's timeout, the summary was never written and the
+      # artifact held an old run's. The summary now says so ("did not finish") when the run was cut off.
+      - name: Regression summary and verdict
+        if: ${{ !cancelled() }}
+        run: |
+          log="$RUN/regression-$SHARD.log"
           {
             echo "## Regression --only headless, shard $SHARD/4 ($SETS, $RAYLIBGAME_VERSION)"
-            echo "$(( (SECONDS - start) / 60 )) min in all"
+            if [ -f "$RUN/regression-minutes-$SHARD" ]; then echo "$(cat "$RUN/regression-minutes-$SHARD") min in all"
+            else echo "**the run was cut off (the step's timeout or a crash): the results below are what finished**"; fi
             echo
             bash tools/ci/regression_summary.sh "$log" tools/regression_known.txt
           } > "$RUN/regression-summary-$SHARD.md"
-          rc=$? # 1 when a failure is not in tools/regression_known.txt
-          set -e
+          rc=$? # (of the group: the summary script's exit) 1 when a failure is not in tools/regression_known.txt
           cat "$RUN/regression-summary-$SHARD.md" >> "$GITHUB_STEP_SUMMARY"
-          if ! grep -q "^=== regression (" "$log"; then echo "::error::the regression did not finish"; exit 1; fi
+          if [ ! -f "$RUN/regression-minutes-$SHARD" ]; then echo "::error::the regression did not finish"; exit 1; fi
           if [ "$rc" -ne 0 ]; then echo "::error::new regression failures (not in tools/regression_known.txt): see the job summary"; fi
           exit "$rc"
       - name: Save the run summary for the deweyserver MCP tools (#1476)

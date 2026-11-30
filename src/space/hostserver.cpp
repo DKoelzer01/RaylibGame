@@ -4,6 +4,9 @@
 #include "netinterest.h"
 #include "netguard.h"
 #include "tome.h"
+#include "spellhost.h"
+#include "focusbooks.h"
+#include "envflag.h"
 #include "research.h"
 #include "gputimer.h"
 #include "events.h"
@@ -304,6 +307,7 @@ namespace {
     }
     void SendInventoryDeltas(uint32_t conn, const Inventory& inv, const std::map<std::string, double>& before); // (below)
     void FlushInstanceDeltas(); // (below, #1446)
+    void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
     std::string RemoteHeldData(uint32_t session, const std::string& held); // (below, #1219)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
@@ -1926,6 +1930,7 @@ namespace {
             const uint32_t sid = s->id;
             remotes[sid].inventory.onAdded = [sid](const std::string& id, double n) { TeamEvent(sid, "obtained", id, n); };
             remotes[sid].inventory.journal = true; // (#1446) its items with data reach the player through FlushInstanceDeltas
+            SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
     }
@@ -1950,12 +1955,34 @@ namespace {
         if (!Composed_Is(held)) return ToolOf(held);
         return ToolOf(held, RemoteHeldData(session, held));
     }
+    // (#2595) A focus book's filled slots to its owner: the client mirrors the program text (the item carries only "b=<id>").
+    int focusSlotsSent = 0, focusEdits = 0, focusEditsRefused = 0;
+    void SendFocusBook(uint32_t conn, uint32_t book) {
+        for (int s = 0; s < kFocusBookSlots; ++s) {
+            const std::string& program = FocusBooks_Get(book, s);
+            if (program.empty()) continue;
+            SendMsg(conn, MsgFocusSlot{ book, (uint8_t)s, program });
+            ++focusSlotsSent;
+        }
+    }
+    void SendFocusBooksOf(uint32_t conn, const Inventory& inv) { // at the join: every inscribed focus the player holds
+        SpellHost_EnsureTables(); // (Foci_Find below needs the foci)
+        std::set<uint32_t> sent;
+        for (const InvSlot& c : inv.grid())
+            if (!c.empty() && c.hasData() && Foci_Find(c.id) >= 0)
+                if (const uint32_t book = Focus_BookId(c.data); book && sent.insert(book).second) SendFocusBook(conn, book);
+    }
     void FlushInstanceDeltas() {
+        SpellHost_EnsureTables(); // (a focus entering an inventory sends its book)
         for (auto& [session, r] : remotes) {
             if (r.inventory.instanceLog.empty()) continue;
             if (const uint32_t conn = ConnOf(session))
-                for (const Inventory::InstanceChange& ch : r.inventory.instanceLog)
+                for (const Inventory::InstanceChange& ch : r.inventory.instanceLog) {
                     SendMsg(conn, MsgInventoryDelta{ ch.id, (double)ch.sign, ch.data, ch.newData });
+                    // (#2595) an inscribed focus entering the inventory (a pickup, a chest, a converted copy): its book follows the delta
+                    if (ch.sign > 0 && Foci_Find(ch.id) >= 0)
+                        if (const uint32_t book = Focus_BookId(ch.data)) SendFocusBook(conn, book);
+                }
             r.inventory.instanceLog.clear();
         }
     }
@@ -2229,6 +2256,10 @@ namespace {
             if (!rm.creative && rm.inventory.count(item) < cost) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; } // (#823) free in creative
             if (!rm.creative && ResearchGate_On()) if (const int team = TeamOfSession(session); team && !ResearchGate_PartAllowed(Research_Team(team), part.type)) { // (#1271 L6b) the team's research
                 if (const uint32_t c = ConnOf(session)) SendMsg(c, MsgChat{ 0, "Your team hasn't researched that machine yet (Research tab)" });
+                RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
+            }
+            if (!rm.creative && Magic_Enabled()) if (const int team = TeamOfSession(session); team && !Tome_MachineAllowed(Tome_Team(team), item)) { // (#1348) the team's tome
+                if (const uint32_t c = ConnOf(session)) SendMsg(c, MsgChat{ 0, "Your team hasn't written that machine's page in the Tome yet" });
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
             uint32_t bannerClaim = 0; // (#343) a claim banner claims the land around it for the placer's team (or is refused: budget, overlap)
@@ -2849,6 +2880,28 @@ namespace {
                 SendChangedTomePages();          // (to every member now, not at the end of the frame)
                 return;
             }
+            case NetMsg::FocusEdit: { // (#2595) a player inscribes a spell program into a slot of a focus they hold
+                MsgFocusEdit e;
+                if (!it->second.joined || !NetRead(r, e)) return;
+                auto rit = remotes.find(it->second.session);
+                const int team = TeamOfSession(it->second.session);
+                const uint32_t conn = ConnOf(it->second.session);
+                if (rit == remotes.end() || !conn) return;
+                if (Tome_Pages().empty()) Tome_Load();
+                // (no cast deck yet: nothing is winding up; the deck of the cast PR passes its state here)
+                const SpellEditResult res = SpellHost_ApplyEdit(rit->second.inventory, e.item, e.book, e.slot, e.program,
+                                                                Tome_Team(team), EnvFlag("RAYLIBGAME_MAGIC_ALL"), false);
+                if (!res.ok) {
+                    ++focusEditsRefused;
+                    SendMsg(conn, MsgChat{ 0, "Inscribing failed: " + res.error });
+                    return;
+                }
+                ++focusEdits;
+                FlushInstanceDeltas(); // (a converted copy: the client learns the new record first; FocusSlot is the acknowledgement)
+                SendMsg(conn, MsgFocusSlot{ res.book, e.slot, FocusBooks_Get(res.book, e.slot) });
+                ++focusSlotsSent;
+                return;
+            }
             case NetMsg::ResearchQueue: { // (#1886) the research tab's queue changes: the team's research is kept here
                 MsgResearchQueue q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3197,6 +3250,9 @@ bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount) 
 int Host_TomePagesSent() { return tomePagesSent; }
 int Host_TomeUnlocks() { return tomeUnlocks; }
 int Host_TomeUnlocksRefused() { return tomeUnlocksRefused; }
+int Host_FocusEdits() { return focusEdits; }
+int Host_FocusEditsRefused() { return focusEditsRefused; }
+int Host_FocusSlotsSent() { return focusSlotsSent; }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
