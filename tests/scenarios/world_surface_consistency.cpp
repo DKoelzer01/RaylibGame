@@ -93,7 +93,7 @@ SCENARIO("world/surface-consistency") {
 
         // Falls.
         const float kAt[4] = { 3.0f, 10.0f, 30.0f, 80.0f };
-        std::vector<float> floorW[4], slope[4], vness[4], pool[4], lipShare;
+        std::vector<float> floorW[4], slope[4], vness[4], pool[4], lipShare, floorCv, slopeCv;
         int falls = 0;
         bool printed = false;
         for (const RiverNetwork::Fall& f : net->waterfalls()) {
@@ -133,6 +133,29 @@ SCENARIO("world/surface-consistency") {
                 if (up - ground(at(f.lip, f.down, 2.0f, side, o)) > 0.5f * f.drop) ++cliff;
             }
             if (inValley) lipShare.push_back((float)cliff / inValley);
+            // #641 ("the rock decides", user 2026-11-29): below a fall the floor and walls change along the river, not one
+            // fixed cross-section. Sections every 5 m from +5 to +60 m: the spread (coefficient of variation) of the floor
+            // width and of the wall slope down this fall's reach.
+            std::vector<float> fw, ws;
+            for (float a = 5.0f; a <= 60.0f; a += 5.0f) {
+                std::vector<float> g;
+                for (float o = -kHalfSpan; o <= kHalfSpan; o += 1.0f) g.push_back(ground(at(f.lip, f.down, a, side, o)));
+                const RiverNetwork::Hit h = net->nearest(at(f.lip, f.down, a, side, 0.0f), 60.0f);
+                const Section sc = Measure(g, h.found ? std::min(w, h.level) : w, f.drop);
+                if (!sc.ok) continue;
+                fw.push_back(sc.floorW);
+                if (sc.slope > 0.0f) ws.push_back(sc.slope);
+            }
+            auto cv = [](const std::vector<float>& v) {
+                if (v.size() < 4) return -1.0f;
+                float m = 0.0f, q = 0.0f;
+                for (float x : v) m += x;
+                m /= (float)v.size();
+                for (float x : v) q += (x - m) * (x - m);
+                return m > 0.0f ? sqrtf(q / (float)v.size()) / m : -1.0f;
+            };
+            if (const float k = cv(fw); k >= 0.0f) floorCv.push_back(k);
+            if (const float k = cv(ws); k >= 0.0f) slopeCv.push_back(k);
         }
         c.note(TextFormat("%d falls within %.0f m", falls, kReach));
         c.metric("falls measured", falls, "falls");
@@ -146,6 +169,10 @@ SCENARIO("world/surface-consistency") {
             c.metric(TextFormat("fall pool depth at +%d m (median)", d), Median(pool[k]), "m");
         }
         c.metric("valley floor cut as a straight cliff at the lip (median share)", Median(lipShare), "");
+        c.note(TextFormat("+5..+60 m below the lips: %d falls with floor and %d with wall spreads; median CV floor %.2f, wall slope %.2f",
+                          (int)floorCv.size(), (int)slopeCv.size(), Median(floorCv), Median(slopeCv)));
+        c.metric("fall floor width spread along the river (median CV, +5..+60 m)", Median(floorCv), "");
+        c.metric("fall wall slope spread along the river (median CV, +5..+60 m)", Median(slopeCv), "");
 
         // Confluences: links meeting at a node (their downstream ends within 1 m), and a hash of every link's levels.
         std::map<std::tuple<long, long, long>, std::vector<float>> ends;
