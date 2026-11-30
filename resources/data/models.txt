@@ -26,6 +26,11 @@ model port:cable ports/port_cable.glb
 model part:gearbox machines/gearbox.glb
 model part:stress_gauge machines/stress_gauge.glb
 model creature:woolback creatures/woolback.glb
+# (#2625) the other quadrupeds: Z:\art-sources\creatures\quadruped_build.py (SPECIES=<id>), the woolback's rig and clips
+model creature:plains_runner creatures/plains_runner.glb
+model creature:hornhide creatures/hornhide.glb
+model creature:thornback creatures/thornback.glb
+model creature:dusk_stalker creatures/dusk_stalker.glb
 model avatar:player creatures/avatar.glb
 model part:compressor machines/compressor.glb
 model part:cutter machines/cutter.glb
