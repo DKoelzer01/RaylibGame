@@ -12,6 +12,10 @@
 
 class Inventory;
 
+// The data a spell needs (mana kinds, spell tokens, foci), loaded on first use: nothing in the game loads them at start, only the
+// tests did. Cheap when loaded; false when a table would not load (the caller refuses).
+bool SpellHost_EnsureTables();
+
 struct SpellEditResult {
     bool ok = false;
     std::string error;       // the text for "Inscribing failed: <error>" when !ok
