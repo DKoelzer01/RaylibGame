@@ -167,6 +167,10 @@ std::vector<SlotDragPreview> SlotRules_DragPreview() {
     return out;
 }
 
+bool SlotRules_WheelMovesItems(const SlotGrid* g, bool stackHeld, bool shift) {
+    return g && (!g->infinite() || stackHeld || shift);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#862): every rule on two in-memory grids (A the "inventory", B the "chest"; each one's other side is the
 // other) and a Catalog. Stacks of 64 (the grids' own cap: no item tables needed).
@@ -231,6 +235,16 @@ struct TestGrid : SlotGrid {
     void drop(int i, int64_t centi) override { dropped.push_back({ i, centi }); cells[i].centi -= centi; if (cells[i].centi <= 0) cells[i] = InvSlot{}; }
     bool infinite() const override { return catalog; }
 };
+
+TEST(SlotRules, WheelOverTheCatalogScrollsUnlessAStackIsHeldOrShiftIsDown) { // (#1733)
+    TestGrid inv(4), cat(4);
+    cat.catalog = true;
+    EXPECT_TRUE(SlotRules_WheelMovesItems(&inv, false, false)) << "a plain grid: the wheel moves items";
+    EXPECT_FALSE(SlotRules_WheelMovesItems(&cat, false, false)) << "the catalog: the wheel scrolls the list";
+    EXPECT_TRUE(SlotRules_WheelMovesItems(&cat, true, false)) << "a held stack: the wheel moves items";
+    EXPECT_TRUE(SlotRules_WheelMovesItems(&cat, false, true)) << "Shift: a slot action";
+    EXPECT_FALSE(SlotRules_WheelMovesItems(nullptr, true, true)) << "no slot under the mouse";
+}
 
 InvSlot S(const char* id, int n) { InvSlot s; s.id = id; s.centi = (int64_t)n * 100; return s; }
 int N(const InvSlot& s, const char* id) { return !s.empty() && s.id == id ? (int)(s.centi / 100) : 0; }

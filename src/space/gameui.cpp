@@ -575,7 +575,7 @@ static SlotGrid* hoverGrid = nullptr;
 static int hoverSlot = -1;
 // (#1733) The wheel over a catalog slot scrolls the list, unless a stack is on the cursor or Shift is held (then it moves items, #862).
 static bool WheelMovesItems(const SlotGrid* g) {
-    return g != &catalogGrid || !cursorStack.empty() || ImGui::GetIO().KeyShift;
+    return SlotRules_WheelMovesItems(g, !cursorStack.empty(), ImGui::GetIO().KeyShift);
 }
 static void NoteHover(SlotGrid* g, int i) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { hoverGrid = g; hoverSlot = i; }
