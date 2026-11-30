@@ -320,6 +320,7 @@ namespace {
                 MsgCreatureFx fx;
                 if (c.state != NetClient::State::Joined || !NetRead(r, fx)) return;
                 ++c.creatureFxMsgs;
+                for (const MsgCreatureFx::Shot& s : fx.shots) if (s.kind > 2) ++c.playerShotsHeard; // (#1222: past the creature rows)
                 if (gAnimalsReplicated) Animals_ApplyFx(fx);
                 return;
             }
