@@ -188,9 +188,8 @@ eroded() {
     export RAYLIBGAME_EROSION=1
     L --seed 42 --bench 10 # perf bench
     L --seed 42 --bench 5 --test-stand 3 --look-down --crack-check # reads the screen
-    H --seed 42 --bench 5 --test-planet-walk 1000 # wall clock: 45 s per leg
-    H --seed 42 --bench 3 --test-pond
-    H --seed 42 --bench 3 --test-rivers
+    # (#2694) planet-walk, pond and rivers (seed 42) ran here a second time under RAYLIBGAME_EROSION=1, which has been the
+    # default since #362: planet() above runs the same commands. 33 min a night.
     L --seed 42 --bench 5 --test-flow-sea # step-time gate
     H --seed 42 --bench 3 --test-build 2000
     H --seed 42 --bench 3 --test-placement
