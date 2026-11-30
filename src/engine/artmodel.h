@@ -34,6 +34,8 @@ struct Image {
     std::vector<uint8_t> rgba8;  // decoded, width * height * 4, top row first
     bool srgb = false;           // used as base colour or emissive: sRGB; normal and metal-rough: linear
     bool nearest = false;        // a sampler asks magFilter NEAREST (Blender "Closest"): pixel-art tiles stay crisp (#2550)
+    int wrapS = 10497, wrapT = 10497; // the sampler's wrap modes, GL enums: 10497 REPEAT, 33071 CLAMP_TO_EDGE, 33648 MIRRORED_REPEAT
+    bool wrapSet = false;        // (loader) a sampler has set wrapS/wrapT
 };
 
 struct Material {   // glTF metallic-roughness; -1 = no texture

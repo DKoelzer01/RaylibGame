@@ -284,6 +284,12 @@ std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::strin
         const int idx = (int)IndexOf(data->images, v.texture->image);
         // 9728 = GL_NEAREST in glTF's sampler enum; one nearest use makes the image nearest (one GL texture per image).
         if (idx >= 0 && v.texture->sampler && v.texture->sampler->mag_filter == 9728) m->images[idx].nearest = true;
+        // Its wrap modes (GL enums, glTF's default REPEAT); the first use with a sampler decides (#2550).
+        if (idx >= 0 && v.texture->sampler && !m->images[idx].wrapSet) {
+            m->images[idx].wrapS = v.texture->sampler->wrap_s;
+            m->images[idx].wrapT = v.texture->sampler->wrap_t;
+            m->images[idx].wrapSet = true;
+        }
         return idx;
     };
 
