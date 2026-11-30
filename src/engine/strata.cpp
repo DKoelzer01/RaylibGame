@@ -128,6 +128,28 @@ RockType Strata_RockAt(const StrataColumn& c, float h, unsigned int seed) {
     return kind < 0.55f ? RockType::Sandstone : RockType::Limestone;
 }
 
+RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed) {
+    if (!gStrataDeep || depth < 15.0f) return Strata_RockAt(c, h, seed);
+    const float w = std::clamp((depth - 15.0f) / 25.0f, 0.0f, 1.0f); // the 3D field fades in from 15 to 40 m under the ground
+    auto n = [&](float scale, uint32_t salt) { return ValueNoise(Scaled(p, 1.0f / scale), seed ^ salt) - 0.5f; }; // -0.5..0.5
+    // The crystalline basement under the sediment pile (200-500 m thick by region, its floor rough by +-20 m), and under a
+    // granite core's skin: granite, plain rock (gneiss) and rare marble in 3D blobs (~80 m, ragged at ~25 m), cut by
+    // basalt dykes - thin near-vertical sheets (~3-4 m) where a ~150 m field crosses zero. (GUESS values)
+    const float sedBase = 200.0f + 300.0f * ValueNoise(Scaled(p, 1.0f / 4000.0f), seed ^ 0x2517Au) + 40.0f * n(60.0f, 0x2517Bu);
+    if ((c.province != 2 && depth > sedBase) || (c.province == 1 && depth > 40.0f)) {
+        if (fabsf(n(150.0f, 0x2517Cu)) < 0.012f) return RockType::Basalt;
+        const float b = n(80.0f, 0x2517Du) + 0.3f * n(25.0f, 0x2517Eu) + (c.province == 1 ? 0.25f : 0.0f);
+        return b > 0.08f ? RockType::Granite : b < -0.28f ? RockType::Marble : RockType::Soft;
+    }
+    if (c.province == 1 || c.province == 3) return Strata_RockAt(c, h, seed); // a granite skin, massive karst limestone
+    // Sediments and basalt flows keep their beds (layers are right there) but warped in 3D, +-12 m over ~60 m and +-4 m over
+    // ~15 m, so a bed waves along a passage instead of lying as a flat sheet; resistant lenses (sandstone) in the soft beds.
+    const float warp = w * (24.0f * n(60.0f, 0x2517Fu) + 8.0f * n(15.0f, 0x25180u));
+    const RockType r = Strata_RockAt(c, h + warp / std::max(hScale, 1e-3f), seed);
+    if (r == RockType::Soft && c.province == 0 && n(30.0f, 0x25181u) > 0.32f + 0.2f * (1.0f - w)) return RockType::Sandstone;
+    return r;
+}
+
 namespace {
     // Fault field (#590): the region weight (0 outside the rare fault regions) and the signed value whose zero crossing
     // is the fault line (> 0 on the raised side). ~25 km cells give lines tens of km long; a ~6 km warp curves them.
