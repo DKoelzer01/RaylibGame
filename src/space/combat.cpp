@@ -12,6 +12,7 @@
 #include "statusbar.h"
 #include "net.h"
 #include "itemdata.h"
+#include "ranged.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -47,6 +48,7 @@ static bool RmbUsedByHand(const PlayerSession& s) {
     if (held.empty()) return false;
     if (s.terrainTool.holdingItem || TerrainTool_IsFiller(held) || held == "bucket" || held == "water_bucket") return true;
     if (Hotbar_IsLight(held) || Hotbar_IsPlaceable(held)) return true;
+    if (Ranged_RmbAims(held)) return true; // (#1221) a throwing stone: RMB aims it
     const ToolType t = ToolOf(held).type;
     return t == ToolType::Hoe; // (its RMB tills; #1085: a shovel no longer does)
 }
