@@ -2,6 +2,8 @@
 # Don't re-diagnose these; read the issue. Remove a line when its issue is fixed.
 #   <extended regex matched against the failure line> | <issue> | [<owner>, until <YYYY-MM-DD>] <note>
 # No '|' inside a pattern: the line is split on it (one line per alternative instead).
+# (#2469) This is the one list. A line whose note ends "(nogl only)" is for the hosted null-GL shards (#2123, pr-checks.yml)
+# and is not known on the runner; a scenario that cannot pass without the GPU at all belongs in nogl_exclude.txt.
 # (#2122) Owner: L&G, Water, UI/UX, Progression, Space, Tools or Coordinator. "until" is at most 7 days ahead (static check
 # 8); past it the owner fixes the failure, drops the line or renews it. "until never" only for a baseline or diagnostic kept
 # by design. Tools and CI's 4-hourly digest proposes dropping a line after 5 passes in a row, and a line for any runner
@@ -31,3 +33,5 @@ perf/creatures-crowd -> FAIL              | #2586 | [L&G, until 2026-12-03] "loa
 perf/creatures-crowd-200 -> FAIL          | #2586 | [L&G, until 2026-12-03] same as perf/creatures-crowd: the loading screen times out on a loaded runner
 creatures/arena-scavenger -> FAIL         | #2601 | [L&G, until 2026-12-03] the thief sometimes never takes the pile (about 18/20 pass)
 fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-06] fails in ~75% of runs (5/20 pass), also on branches without the #2037 pressure change; being diagnosed
+water/diagonal-corner -> FAIL            | #1773 | [Water, until 2026-12-05] the corner wedge (3.7 cm): water remeshes are wall-clock paced, so a fast null-GL sim rebuilds rarely (3 of the last 40 PR runs) (nogl only)
+net/late-join-lag -> FAIL                | #1972 | [Tools, until 2026-12-05] sim-time join deadlines expire when the sim runs 30-50x real time (3 of the last 40 PR runs; GPU runner 14/20) (nogl only)
