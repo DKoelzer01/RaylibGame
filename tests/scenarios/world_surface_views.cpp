@@ -34,6 +34,7 @@ SCENARIO("world/surface-views") {
         const float cosReach = cosf(kReach / R);
         const RiverNetwork* net = c.field->rivers();
         if (!c.check("a river network", net != nullptr)) return true;
+        S.views.clear(); // (a second run in one process starts over)
 
         auto ground = [&](Vector3 d) { return c.field->elevation(d, 0.0f); };
         auto at = [&](Vector3 base, Vector3 along, double a, Vector3 side, double b) {
@@ -46,8 +47,9 @@ SCENARIO("world/surface-views") {
         };
 
         // FALLS
+        const std::vector<RiverNetwork::Fall> allFalls = net->waterfalls(); // (kept: falls points into it)
         std::vector<const RiverNetwork::Fall*> falls;
-        for (const auto& f : net->waterfalls()) {
+        for (const auto& f : allFalls) {
             if (Vector3DotProduct(f.lip, home) >= cosReach) {
                 falls.push_back(&f);
             }
