@@ -187,6 +187,9 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
             p.cube({ 0.07f, slab + 0.21f, 0.15f }, { 0.02f, 0.08f, 0.02f }, { 150, 120, 95, 255 });
         }
         break;
+    case PartType::Torch: // the glowing core over the model's head at the stick (the flame is particles), as DrawMachine
+        p.glow({ -f.w * 0.5f + kTorchStick, f.h + 0.03f, -f.d * 0.5f + kTorchStick }, { 0.07f, 0.05f, 0.07f }, Color{ 255, 190, 80, 255 });
+        break;
     case PartType::Distillery: // essence dripping on the condenser's front, as DrawMachine
         p.glow({ 0.26f, f.h + 0.15f, 0.101f }, { 0.08f, 0.12f, 0.01f }, working ? Color{ 205, 190, 255, 255 } : Color{ 45, 40, 60, 255 });
         break;

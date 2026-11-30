@@ -51,6 +51,11 @@ model part:fence machines/fence.glb
 model part:ladder machines/ladder.glb   # against the cell's -x face, as its 15% frame
 model part:snare machines/snare.glb   # a catch is code-drawn (DrawLive)
 model part:millstone machines/millstone.glb   # the base: the runner stone turns over it in code (rotationmodels.cpp)
+model part:torch machines/torch.glb   # at its cell's low x/z corner; the core glows in code, the flame is particles
+model part:claim_banner machines/banner.glb   # MODEL=banner..banner4: the pole and flag by tier
+model part:bronze_claim_banner machines/banner2.glb
+model part:steel_claim_banner machines/banner3.glb
+model part:titanium_claim_banner machines/banner4.glb
 model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
 model part:ruin_cache ruins/ruin_cache.glb
