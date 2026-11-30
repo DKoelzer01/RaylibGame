@@ -60,3 +60,4 @@ void BurdenSymptoms_Update(Scene& world, float dt);   // local player: advances 
 uint64_t BurdenSymptoms_ShadeId();                    // the shade's animal net id, 0 none (tests)
 void BurdenSymptoms_DrawHUD();                        // the edge shimmer
 void BurdenSymptoms_Draw3D(Scene& world);             // the wisp
+void BurdenSymptoms_Shoo();                           // (#1253) the local player cast: the wisp drifts off
