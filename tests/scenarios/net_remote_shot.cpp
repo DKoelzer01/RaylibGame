@@ -39,6 +39,7 @@ struct State {
     Vector3 at{}, face{};
     float hp0 = 0.0f;
     int made0 = 0, refused0 = 0, hits0 = 0;
+    int arrows0 = 0; // before the give (a rerun finds bob's record from the last run in the save)
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void Update() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
@@ -96,6 +97,7 @@ SCENARIO("net/remote-shot") {
         DVec3 eye;
         if (!BobEye(c, eye)) { c.waitingFor("bob's player on the scenario body"); return false; }
         if (!S.net) {
+            S.arrows0 = std::max(0, Host_ItemCount(Bob(), "arrow_flint"));
             c.check("the host gives bob a bow", Host_TestGive(Bob(), "weapon_bow", 1));
             c.check("and 3 flint arrows", Host_TestGive(Bob(), "arrow_flint", 3));
             NetClient_SetLoadout(S.bob, "weapon_bow", false, 0);
@@ -113,7 +115,7 @@ SCENARIO("net/remote-shot") {
         Pin();
         c.waitingFor(TextFormat("the server to let bob hold the bow (holds '%s')", Host_HeldItem(Bob()).c_str()));
         if (Host_HeldItem(Bob()) != "weapon_bow" || c.clock - S.t0 < 1.0) return false;
-        c.eq("bob's arrows, as the server keeps them", Host_ItemCount(Bob(), "arrow_flint"), 3);
+        c.eq("bob's arrows, as the server keeps them (3 given)", Host_ItemCount(Bob(), "arrow_flint") - S.arrows0, 3);
         S.hp0 = Animals_HealthOf(Idx());
         S.made0 = Host_FiresMade(); S.refused0 = Host_FiresRefused(); S.hits0 = Ranged_RemoteHits();
         NetClient_Fire(S.bob, AimedShot(c, eye));
@@ -127,7 +129,7 @@ SCENARIO("net/remote-shot") {
         c.waitingFor(TextFormat("fires made %d, refused %d", Host_FiresMade() - S.made0, Host_FiresRefused() - S.refused0));
         if (Host_FiresRefused() > S.refused0) { c.fail("the server refused bob's shot: " + Host_FireRefusal()); return true; }
         if (Host_FiresMade() == S.made0) return false;
-        c.eq("one arrow paid (2 left)", Host_ItemCount(Bob(), "arrow_flint"), 2);
+        c.eq("one arrow paid (2 of 3 left)", Host_ItemCount(Bob(), "arrow_flint") - S.arrows0, 2);
         return true;
     });
     s.step("it hits the hornhide, and bob sees his arrow", 5.0, [](ScenarioCtx& c) {
@@ -156,7 +158,7 @@ SCENARIO("net/remote-shot") {
         if (Host_FiresRefused() - S.refused0 < 2) return false;
         c.eq("both refused", Host_FiresRefused() - S.refused0, 2);
         c.eq("no shot made", Host_FiresMade() - S.made0, 0);
-        c.eq("no arrow paid for them", Host_ItemCount(Bob(), "arrow_flint"), 2);
+        c.eq("no arrow paid for them", Host_ItemCount(Bob(), "arrow_flint") - S.arrows0, 2);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob);
         return true;
