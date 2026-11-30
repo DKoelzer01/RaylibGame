@@ -252,12 +252,13 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
     const auto model = avatars.empty() ? nullptr : art::ArtModelFor("avatar:player", &entry);
     if (!model) return;
     const art::ArtModel& m = *model;
-    struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, head, upperR, foreR, handR, suit; };
+    struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, head, upperR, foreR, handR, suit, accent; };
     static Rig rig;
     if (rig.gen != m.generation) {
         auto clip = [&](const char* s) { return art::ClipFor(m, entry, s); };
         rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
-                m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit") };
+                m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit"),
+                m.materialIndex("accent") };
     }
     const double now = GameClock();
     static art::Pose pose, other, mix;
@@ -303,10 +304,10 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             turn(rig.foreR, -55.0f);
         }
         turn(rig.head, -std::clamp(a.lookPitch * RAD2DEG, -60.0f, 60.0f));
-        ArtTint tint;
-        const Color suit = SuitOf(a);
-        tint.material = rig.suit;
-        tint.rgb[0] = Linear(suit.r); tint.rgb[1] = Linear(suit.g); tint.rgb[2] = Linear(suit.b);
+        ArtTint tint; // the suit in the picked colour, the chest stripe and crest in the tier's accent (as DrawBody)
+        const Color suit = SuitOf(a), accent = TierAccent(a.suitTier);
+        tint.add(rig.suit, Linear(suit.r), Linear(suit.g), Linear(suit.b));
+        tint.add(rig.accent, Linear(accent.r), Linear(accent.g), Linear(accent.b));
         const Matrix obj = { r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 };
         const Matrix toRender = MatrixMultiply(entry->placement(), obj);
         ArtDraw_Submit(model, toRender, tint, &pose);
