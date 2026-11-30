@@ -88,6 +88,7 @@ SCENARIO("caves/walk-to-mantle") {
         // shaft, so its node is a climb down (the drop is reported).
         float worstDrop = 0.0f;
         for (const auto& m : mouths) {
+            if (depth(m.at) > 5.0f) continue; // (the deeper bands' own sink and mouth records are buried: no way in from the ground)
             ++byKind[std::clamp(m.kind, 0, 3)];
             int best = -1;
             for (size_t i = 0; i < nodes.size(); ++i)
@@ -100,8 +101,8 @@ SCENARIO("caves/walk-to-mantle") {
         c.metric("deepest karst-sink drop to its passage (m)", worstDrop, "m");
         {
             Vector3 at{}, out{};
-            const bool any = f.nearestCaveMouth(home, 5000.0f, at, out, 0);
-            c.metric("nearest hillside mouth from the start (m, -1 none within 5 km)", any ? f.radius * Vector3Length(Vector3Subtract(Vector3Normalize(at), home)) : -1.0f, "m");
+            const bool any = f.nearestCaveMouth(home, 2000.0f, at, out, 0);
+            c.metric("nearest hillside mouth from the start (m, -1 none within 2 km)", any ? f.radius * Vector3Length(Vector3Subtract(Vector3Normalize(at), home)) : -1.0f, "m");
         }
         float shallowest = 1e30f;
         for (size_t i = 0; i < nodes.size(); ++i) {
