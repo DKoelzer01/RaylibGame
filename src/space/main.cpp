@@ -79,6 +79,7 @@
 #include "hotbar.h"
 #include "itemicons.h"
 #include "particles.h"
+#include "spellfx.h"
 #include "ambience.h"
 #include "lightlevel.h"
 #include "flares.h"
@@ -409,6 +410,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Claims_Reset(); // (#343)
         Events_Reset();
         Particles_Clear();
+        SpellFx_Clear(); // (#2703) its lights hold their body
         Ambience_Reset();
         Waterfalls_Reset();
         WaterCaves_Reset(); // (#1242)
@@ -943,6 +945,7 @@ int main(int argc, char** argv)
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
+    if (const char* g = getenv("RAYLIBGAME_STRATA_DEEP")) gStrataDeep = g[0] == '1'; // #2517 A/B (underground rock field)
     if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
@@ -1775,6 +1778,7 @@ int main(int argc, char** argv)
         gAnimalsReplicated = true; Animals_Reset();
         gAnimalHitRequest = [](uint64_t netId, int flags) { NetClient_HitAnimal(gJoin, netId, flags); }; // (#1509) flags
         gFireRequest = [](const MsgFire& f) { NetClient_Fire(gJoin, f); }; // (#1222) throws and shots: the server's
+        gFireSession = gJoin.welcome.session; // (#2682) and our own come back with this owner
         gNavSharePin = [](bool add, const NavPin& p) { return NetClient_SendMapPin(gJoin, add, p.body, p.dir, p.name); }; // (#1886) the team's map pins
         gResearchQueueRequest = [](ResearchQueueOp op, const std::string& node) { NetClient_SendResearchQueue(gJoin, (uint8_t)op, node); }; // (#1886) and its research queue
         gAnimalUseRequest = [](uint64_t netId, int action) { NetClient_UseAnimal(gJoin, netId, action); };
@@ -1845,8 +1849,11 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); Particles_Draw(world); GpuTimer_Mark("3d:particles"); DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world);
+    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
+    // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
+    // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
+    world.onDraw3DLate = [&world] { if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
     ArtGame_Install(world, &gAvatars); // (#2452) .glb models from resources/data/models.txt, where present
     terrainTool.till = [&world](Planetoid& body, Vector3 ground, float radius) { return Farm_Till(world, body, ground, radius); }; // a hoe's RMB (#1085)
     terrainTool.swapHeld = [](const std::string& from, const std::string& to, const char* ev) { // a bucket filled or emptied
@@ -10028,9 +10035,14 @@ int main(int argc, char** argv)
                         const float bands[4] = { 8.0f, 150.0f, 500.0f, f->radius - f->mantleRadius - 20.0f };
                         float orePct[3];
                         int caveSamples = 0, solidSamples = 0;
+                        // (#2694) The nightly's regression hung here for the whole 1200 s timeout (the output stopped after the
+                        // line above). The sampling is bounded to 90 s of wall clock and each phase says how long it took, so
+                        // the next run shows where the time goes instead of a silent timeout.
+                        const double sampleT0 = GetTime(); // wall-clock: a bound on the test's own cost, not a sim input
+                        auto overBudget = [&] { return GetTime() - sampleT0 > 90.0; };
                         for (int band = 0; band < 3; ++band) {
                             int ore = 0, solid = 0;
-                            for (int i = 0; i < 20000; ++i) {
+                            for (int i = 0; i < 20000 && !overBudget(); ++i) {
                                 const Vector3 d = randomDir();
                                 const float depth = bands[band] + unit(rng) * (bands[band + 1] - bands[band]);
                                 const Vector3 pt = Vector3Scale(d, f->radius + f->elevation(d) - depth);
@@ -10041,11 +10053,12 @@ int main(int argc, char** argv)
                                 if (f->material(pt, base) == VoxelMaterial::Ore) ++ore;
                             }
                             orePct[band] = 100.0f * ore / std::max(1, solid);
+                            printf("bench: ore band %d sampled (%d solid) at %.1f s\n", band, solid, GetTime() - sampleT0);
                         }
                         const float cavePct = 100.0f * caveSamples / std::max(1, caveSamples + solidSamples);
                         // Which kind of cave: share of underground (30 m .. mantle) inside a tunnel / a cavern core.
                         int inTunnel = 0, inCavern = 0, probes = 0;
-                        for (int i = 0; i < 40000; ++i) {
+                        for (int i = 0; i < 40000 && !overBudget(); ++i) {
                             const Vector3 d = randomDir();
                             const float depth = 30.0f + unit(rng) * (f->radius - f->mantleRadius - 80.0f);
                             const Vector3 pt = Vector3Scale(d, f->radius + f->elevation(d) - depth);
@@ -10059,8 +10072,9 @@ int main(int argc, char** argv)
                             }
                             if (f->caverns.fractal(2, pt.x, pt.y * 1.4f, pt.z) > PlanetField::kCavernLevel) ++inCavern;
                         }
-                        printf("bench: caves 30 m .. mantle: tunnels %.2f%% of the volume, caverns %.2f%%\n",
-                               100.0f * inTunnel / std::max(1, probes), 100.0f * inCavern / std::max(1, probes));
+                        printf("bench: caves 30 m .. mantle: tunnels %.2f%% of the volume, caverns %.2f%% (%d probes, %.1f s since the ore bands began%s)\n",
+                               100.0f * inTunnel / std::max(1, probes), 100.0f * inCavern / std::max(1, probes), probes, GetTime() - sampleT0,
+                               overBudget() ? "; STOPPED at the 90 s budget" : "");
                         // Ore: found at every depth, most of it near the surface (deposits plus pockets of the common ores).
                         const bool oreOk = orePct[2] > 0.3f && orePct[0] >= orePct[1] && orePct[1] >= orePct[2] * 0.8f;
                         printf("bench: ore by depth: 8-150 m %.1f%%, 150-500 m %.1f%%, 500 m-mantle %.1f%%; caves %.1f%% of underground: %s\n",
@@ -10836,7 +10850,25 @@ int main(int argc, char** argv)
         const float frameDt = std::min(GameFrameTime(), 0.1f); // fixed while recording (#375)
         // The animation clock (GameClock) and the simulation steps stop behind the single-player pause menu (#511: the world,
         // the factory, fluids and time of day all wait); a host keeps running for its clients, and so does an unfocused window (#525).
-        const bool paused = gameState == 2 && gNetRole == NetRole::Offline;
+        // (#2691) A dedicated server with nobody connected for a minute pauses its world (no sim steps; the loop only
+        // listens, at 10 Hz). The first connection ends the pause before its Hello is answered: the world clock and the
+        // factory jump by the paused time (far plots catch up by rates), so the Welcome carries the caught-up clock.
+        static ServerIdle serverIdle;
+        if (serverMode && gameState == 1 && !bench) {
+            serverIdle.idleAfter = serverCfg.idlePauseSeconds;
+            const bool wasIdle = serverIdle.Paused();
+            const double pausedFor = serverIdle.Update(Host_Connections(), GetTime());
+            if (!wasIdle && serverIdle.Paused()) {
+                printf("server: nobody connected for %.0f s: the world pauses until someone connects\n", serverIdle.idleAfter);
+                FramePacer_SetTarget(10); SetFrameTarget(10);
+            } else if (wasIdle && !serverIdle.Paused()) {
+                gTimeSkipSeconds += pausedFor;
+                Factory::SkipTicks((long long)(pausedFor * kTicksPerSecond));
+                printf("server: a connection: the world resumes after %.0f s paused (the clock and the factory caught up)\n", pausedFor);
+                FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz);
+            }
+        }
+        const bool paused = (gameState == 2 && gNetRole == NetRole::Offline) || serverIdle.Paused();
         // (#1923) Joined or hosting, the pause menu is only a menu, like any open window: the world keeps stepping (bodies,
         // the player carried on them, animals, the factory, fluids) with no input (gameInput needs gameState 1). The steps
         // below test simState: with gameState they stopped the world behind a client's menu (it looked like the server
@@ -11120,8 +11152,8 @@ int main(int argc, char** argv)
                     else if (cmd == "help") printf("server: commands: help, status, list, save, say <text>, kick <name> [reason], stop; "
                                                    "admin (#345): owner NAME, op NAME, deop NAME, ops, ban NAME [reason], unban NAME, banip IP [reason], unbanip IP, bans, "
                                                    "whitelist on|off|add NAME|remove NAME|list\n");
-                    else if (cmd == "status") printf("server: %d player(s) online of %d, %d joins; world time %.0f s; %d FPS; save %s; %d autosaves\n", Host_OnlinePlayers(),
-                                                     serverCfg.maxPlayers, Host_Joins(), WorldTime(), GetFPS(), hostSave.c_str(), Host_Autosaves());
+                    else if (cmd == "status") printf("server: %d player(s) online of %d, %d joins; world time %.0f s%s; %d FPS; save %s; %d autosaves\n", Host_OnlinePlayers(),
+                                                     serverCfg.maxPlayers, Host_Joins(), WorldTime(), serverIdle.Paused() ? " (paused: nobody connected)" : "", GetFPS(), hostSave.c_str(), Host_Autosaves());
                     else if (cmd == "list") {
                         int n = 0;
                         for (const HostPlayer& p : Host_ListPlayers()) if (p.online) { ++n; printf("server:   %s (session %u, %s, %s)\n", p.name.c_str(), p.session, Admin_RoleName(Admin_RoleOf(p.name, p.uuid)), p.address.c_str()); }
@@ -11201,6 +11233,7 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Ambience_Update"); Ambience_Update(world, frameDt); } // rain splashes, fireflies, machine smoke
             if (!loading) { PROFILE_SCOPE("gu: Waterfalls_Update"); Waterfalls_Update(world, frameDt); } // falls near the camera: sheets, mist and spray (#540)
             { MAIN_BUDGET("particles", 1.0); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
+            SpellFx_Update(frameDt); // (#2703) spell lights age out
             // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
@@ -11381,7 +11414,7 @@ int main(int argc, char** argv)
         if (crackCheck) world.clearColor = MAGENTA;
         while (world.lights.size() < 4) world.lights.push_back(Light{});
         LightLevel_Update(world, simState == 1); // (#1739) torches and lamp blocks through the light grid
-        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
+        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); SpellFx_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
         if (getenv("RAYLIBGAME_CAMERA_LIGHT") && simState == 1) { LocalLight L; L.position = world.camera.position; L.range = 60.0f; L.color = { 1.0f, 0.95f, 0.85f }; L.intensity = 2.5f; world.localLights.push_back(L); } // (#615 captures) a light at the eye, to see caves
         if (simState == 1 && Potion_NightVision()) { LocalLight L; L.position = world.camera.position; L.range = 40.0f; L.color = { 0.75f, 0.95f, 0.8f }; L.intensity = 1.6f; world.localLights.push_back(L); } // (#1254) the night-eye draught: the dark around you shows
         {   // Slot 3: a torch in hand (#218), a flickering point light at the hand. (#1093, the user) Torches never burn out,
@@ -14398,6 +14431,7 @@ int main(int argc, char** argv)
                     loading = false; spawnLoad = false;
                     Animals_Reset();
                     Particles_Clear();
+                    SpellFx_Clear(); // (#2703)
                     worldFresh = false;
                     toMenu();
                     if (cancel && wasJoined) Menu_MultiplayerFailed(wasHosting, wasHosting ? "Hosting cancelled: the server stopped" : "Joining cancelled"); // back where the join started

@@ -52,6 +52,9 @@ void Particles_Unload();
 // (#1126) A billboard of `size` m whose centre is `dist` m from the eye: 1 shown, falling to 0 as it nears the eye, so a
 // puff drifting into the camera fades instead of filling the screen. RAYLIBGAME_PARTICLE_NEAR_FADE=0: always 1 (A/B).
 float Particles_NearFade(float dist, float size);
+// (#2581) Particles draw after the translucent queue (Scene::onDraw3DLate), so glass behind them does not paint over them.
+// RAYLIBGAME_PARTICLES_LATE=0: before it, in onDraw3D (A/B).
+bool Particles_DrawLate();
 // (#2087, tests) The sky a burst emitted there sees (1 open .. 0 buried); whether the last draw lit its smoke and dust
 // through particles.fs (false: RAYLIBGAME_PARTICLE_LIGHT=0, the shader failed, or none drawn).
 float Particles_SkyAt(const Planetoid& body, Vector3 local);

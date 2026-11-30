@@ -32,7 +32,14 @@ struct Fake : SpellWorldApi {
             if (c.id == from.hint && c.dist <= reachM) { hit = { SpellTarget::Creature, c.id }; if (hitsLeft > 0) --hitsLeft; return true; }
         return false;
     }
-    bool Test(const SpellCtx&, SpellCond cond) override { return cond == SpellCond::Hurt && health < 100; }
+    bool Test(const SpellCtx& ctx, SpellCond cond) override {
+        if (cond == SpellCond::Hurt) return health < 100;
+        if (cond != SpellCond::Creature) return false;
+        // In a payload scope the carrier's target decides; at cast scope the hint must name a creature within 30 m.
+        if (ctx.target.kind != SpellTarget::None) return ctx.target.kind == SpellTarget::Creature;
+        for (const Creature& c : crs) if (c.id == ctx.hint && c.dist <= 30.0f) return true;
+        return false;
+    }
     void Apply(const SpellCtx&, const SpellTarget& t, const DVec3&, int token, int power, uint32_t) override {
         applies.push_back(std::to_string(now) + " " + SpellTokens_All()[token].id + " " + std::to_string((int)t.kind) + " " + std::to_string(power));
         if (SpellTokens_All()[token].id == "heal") health = 100;
@@ -164,6 +171,49 @@ TEST(SpellRunTest, AnIfIsDecidedOnceWhenAHealChangesIt) {
     ASSERT_EQ(w.applies.size(), 2u);
     EXPECT_EQ(w.applies[0], "0 heal 2 1000");
     EXPECT_EQ(w.applies[1], "9 heal 2 1000");
+}
+
+const char* kIfCreature = "g1/rt,ic,to,bu,se,he/0.0-1,1.0-2,2.0-3,1.1-4,4.0-5";   // if creature: Touch Burn, else Self Heal
+
+TEST(SpellRunTest, IfCreatureAtCastScopeUsesTheHint) {
+    LoadAll();
+    {
+        Runner run; Fake w; w.crs = { { 7, 1.0f } };
+        Cast(*run.r, w, PlanOf(kIfCreature), Ctx(1, 7));
+        ASSERT_EQ(w.applies.size(), 1u);
+        EXPECT_EQ(w.applies[0], "0 burn 1 1000");
+    }
+    {
+        Runner run; Fake w; w.crs = { { 7, 1.0f } };
+        Cast(*run.r, w, PlanOf(kIfCreature), Ctx(1, 0));
+        ASSERT_EQ(w.applies.size(), 1u) << "no hint: the else side";
+        EXPECT_EQ(w.applies[0], "0 heal 2 1000");
+    }
+    {
+        Runner run; Fake w; w.crs = { { 7, 31.0f } };
+        Cast(*run.r, w, PlanOf(kIfCreature), Ctx(1, 7));
+        ASSERT_EQ(w.applies.size(), 1u) << "a hint beyond 30 m is no creature";
+        EXPECT_EQ(w.applies[0], "0 heal 2 1000");
+    }
+}
+
+TEST(SpellRunTest, IfCreatureInAPayloadUsesItsTarget) {
+    LoadAll();
+    const char* afterIf = "g1/rt,to,li,af:1,ic,se,he,se,li/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-7,5.0-6,7.0-8";   // after a touch: if creature Heal else Light
+    {   // on hit: the payload's target is the creature: Heal
+        Runner run; Fake w; w.crs = { { 7, 1.0f } };
+        Cast(*run.r, w, PlanOf("g1/rt,to,bu,oh,ic,se,he,se,li/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-7,5.0-6,7.0-8"), Ctx(1, 7));
+        ASSERT_EQ(w.applies.size(), 2u);
+        EXPECT_EQ(w.applies[0], "0 burn 1 1000");
+        EXPECT_EQ(w.applies[1], "0 heal 2 1000");
+    }
+    {   // the touch missed and lit a point: the payload's target is a Point: Light
+        Runner run; Fake w;
+        Cast(*run.r, w, PlanOf(afterIf), Ctx(1, 7), 6);
+        ASSERT_EQ(w.applies.size(), 2u);
+        EXPECT_EQ(w.applies[0], "0 light 3 1000");
+        EXPECT_EQ(w.applies[1], "6 light 2 1000") << "else side, on the caster";
+    }
 }
 
 TEST(SpellRunTest, APayloadIfRefundsTheDifference) {

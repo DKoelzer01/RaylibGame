@@ -75,6 +75,7 @@ enum class PartType : uint8_t {
     TripHammer, Mixer, RotarySieve, RotaryPump,                      // (#1734) rotation-age machines on a shaft: bloom work; alloy dust; sifting; water from under it
     BoreholeRig, LvBoreholeRig,                                      // (#2071) drills on a deposit's finite pool (deposits.txt): on a shaft (32 m reach); on LV (64 m)
     ManaMixer, InfusionCoil,                                         // (#2393 P10) magic machines on LV: the algebra on essences (combine, invert, cancel, from-Aether); EU into Aether essence
+    Shrine,                                                          // (#2402) a ward against burden: ~16 m around it symptoms pause, and a night spent there removes burden (shrine.h)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -208,6 +209,7 @@ public:
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
+    int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
     ~Plot();
 
@@ -233,7 +235,7 @@ public:
     bool raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const; // (#1277) aim rays
 
 private:
-    struct Section { Mesh mesh{}; bool dirty = true; };
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
     std::unordered_map<Int3, Section> sections;
     int livePartCount = 0;
     void markDirty(Int3 cell);
