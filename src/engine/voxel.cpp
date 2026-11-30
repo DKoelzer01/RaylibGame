@@ -1485,6 +1485,14 @@ static bool CaveConnectOn() { static const bool on = !(getenv("RAYLIBGAME_CAVE_C
 // within kLinkBottomReach; it falls at most kLinkSlope (tan 30 degrees: under the 35 the issue allows, so the walls' wander
 // keeps it walkable), coiling into a spiral ramp where the straight run is too short for that.
 constexpr float kLinkShare = 0.6f, kLinkTopReach = 150.0f, kLinkBottomReach = 300.0f, kLinkSlope = 0.57735f, kLinkMinR = 2.5f;
+// (#2070) A connector's path must miss the rooms on its way (a chamber's or cavern's boulders and columns plug it): up to
+// kLinkTries bottoms are tried in turn. kDeepDrift: the deep band's walks fall this share of each segment's length (about
+// 17 degrees; with the wander's +-0.2 at most 0.5, under the walkable 0.7). GUESSES.
+constexpr int kLinkTries = 6;
+constexpr float kDeepDrift = 0.3f;
+// (#2070) The last descent, from where a way in from the ground lands in the deep band to the bottom of the caves: its end
+// kLinkSumpRun m along the ground from the landing; none where the landing is within kLinkSumpMinFall m of the bottom. GUESSES.
+constexpr float kLinkSumpRun = 60.0f, kLinkSumpMinFall = 15.0f;
 // (#2070 step 6) A karst sink's descent toward the middle band: rise over run (27 degrees, under the connectors' 30) and its
 // radius (wide enough to be a connector's top). GUESS.
 constexpr float kStubSlope = 0.5f, kStubR = 3.0f;
@@ -1698,7 +1706,10 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             if (e2 < 0.0f && band == 0) break;                             // not under the sea (the bands under it run on: 250 m+ of rock)
             const float lo2 = depthLo(r2), hi2 = depthHi(r2, e2);
             if (hi2 < lo2) break;                                          // (#2070) the crust is too thin here for the band
-            const float depth2 = std::clamp(depth + wander, lo2, hi2);
+            // (#2070) The deep band's walks drift down (kDeepDrift x the segment's length, on top of the wander; no number
+            // drawn for it), so a walk a connector lands on leads on toward the mantle instead of keeping its start depth.
+            const float drift = band == 2 ? kDeepDrift * L : 0.0f;
+            const float depth2 = std::clamp(depth + wander + drift, lo2, hi2);
             const Vector3 pos2 = Vector3Scale(dir2, R + e2 - depth2);
             // The middle must stay deep too (the ground between may dip): else the passage ends here.
             const Vector3 mid = Vector3Scale(Vector3Add(pos, pos2), 0.5f);
@@ -1785,79 +1796,149 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         // band's top, less the segment's reach 3 r + 2 and a margin).
         const float topMin = (band == 1 ? kDepth.middle : kDepth.deep) - kCaveBandReach + 3.0f * rLink + 10.0f;
         auto deepEnough = [&](Vector3 p) { const float l = Vector3Length(p); return R + f.elevation(Vector3Scale(p, 1.0f / l)) - l >= topMin; };
+        // (#2070) The rooms a connector's path could meet: this cell's own and those of the band above whose walks start
+        // within kCaveCellReach cells (the gather's reach; found once a cell, on its first connector). A connector that
+        // crossed a middle-band chamber came out plugged by its boulders (caves/connector-view, seed 42, 436 m down).
+        // (This band's rooms in the cells next door are not seen: a cell never reads its own band.)
+        std::vector<std::pair<Vector3, float>> rooms; // centre, radius
+        bool roomsFound = false;
+        auto crossesRoom = [&](Vector3 p) {
+            if (!roomsFound) {
+                roomsFound = true;
+                auto take = [&](const CaveCellData& c) {
+                    for (const CaveMouth& m : c.mouths)
+                        if (m.kind == 3 || m.kind == 4) rooms.push_back({ m.at, m.kind == 3 ? 50.0f : m.radius + 10.0f });
+                };
+                take(*data);
+                const float upperR = R - kCaveBandSphere[band - 1];
+                const Vector3 uq = Vector3Scale(Vector3Normalize({ (cx + 0.5f) * kCaveCell, (cy + 0.5f) * kCaveCell, (cz + 0.5f) * kCaveCell }), upperR);
+                const int ux = (int)floorf(uq.x / kCaveCell), uy = (int)floorf(uq.y / kCaveCell), uz = (int)floorf(uq.z / kCaveCell);
+                for (int dz = -kCaveCellReach; dz <= kCaveCellReach; ++dz)
+                    for (int dy = -kCaveCellReach; dy <= kCaveCellReach; ++dy)
+                        for (int dx = -kCaveCellReach; dx <= kCaveCellReach; ++dx) {
+                            const Vector3 mid = { (ux + dx + 0.5f) * kCaveCell, (uy + dy + 0.5f) * kCaveCell, (uz + dz + 0.5f) * kCaveCell };
+                            if (fabsf(Vector3Length(mid) - upperR) > 2.0f * kCaveCell) continue; // (far off the band's sphere: no start projects into it)
+                            take(*CaveCell(f, seed, ux + dx, uy + dy, uz + dz, band - 1));
+                        }
+            }
+            for (const auto& [at, rad] : rooms)
+                if (Vector3Distance(at, p) < rad) return true;
+            return false;
+        };
+        // One descending passage from top (topR from the centre) to bot: built, and true, where it stays under its roof and
+        // misses the rooms. bendU: the run's sideways bend (a number in 0-1).
+        auto descend = [&](Vector3 top, float topR, Vector3 bot, float bendU, bool reach) {
+            // The path in the tangent plane at the top: e1 toward the bottom, e2 level across it.
+            const Vector3 upv = Vector3Normalize(top);
+            Vector3 e1 = Vector3Subtract(Vector3Scale(Vector3Normalize(bot), topR), top);
+            e1 = Vector3Subtract(e1, Vector3Scale(upv, Vector3DotProduct(e1, upv)));
+            if (Vector3Length(e1) < 1.0f) e1 = Vector3CrossProduct(upv, fabsf(upv.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 });
+            e1 = Vector3Normalize(e1);
+            const Vector3 e2 = Vector3CrossProduct(upv, e1);
+            // Points along the ground's tangent plane at the top (offsets from it), then each one's radius from the length
+            // run: whole turns of the coil (a 10-gon, ~12-22 m sides) where the run alone is too short for the fall.
+            constexpr int kPerTurn = 10;
+            const Vector3 runEnd = Vector3Subtract(Vector3Scale(Vector3Normalize(bot), topR), top);
+                    // (need: for 97% of the slope; deeper down the same angle covers ~1% less ground than in the top's plane)
+            const float runLen = Vector3Length(runEnd), fall = topR - Vector3Length(bot), need = fall / (0.97f * kLinkSlope);
+            const float perim = (float)kPerTurn * 2.0f * rho * det::Sinf(PI / (float)kPerTurn);
+            const int turns = runLen >= need ? 0 : (int)ceilf((need - runLen) / perim);
+            std::vector<Vector3> pts{ Vector3Zero() };
+            for (int k = 1; k <= turns * kPerTurn; ++k) {
+                const float a = 2.0f * PI * (float)k / (float)kPerTurn;
+                pts.push_back(Vector3Add(Vector3Scale(e1, rho * det::Sinf(a)), Vector3Scale(e2, rho * (1.0f - det::Cosf(a)))));
+            }
+            const int runSegs = std::max(1, (int)ceilf(runLen / 18.0f));
+            const Vector3 runStart = pts.back();
+            // The run bends to one side and back (up to 15% of its length): not a ruled line.
+            const float bend = (bendU - 0.5f) * 0.3f * runLen;
+            const Vector3 runSide = runLen > 1.0f ? Vector3Normalize(Vector3CrossProduct(upv, runEnd)) : e2;
+            for (int k = 1; k <= runSegs; ++k) {
+                const float t = (float)k / (float)runSegs;
+                pts.push_back(Vector3Add(Vector3Lerp(runStart, runEnd, t), Vector3Scale(runSide, bend * det::Sinf(PI * t))));
+            }
+            std::vector<float> len(pts.size(), 0.0f);
+            for (size_t k = 1; k < pts.size(); ++k) len[k] = len[k - 1] + Vector3Distance(pts[k - 1], pts[k]);
+            std::vector<Vector3> path(pts.size());
+            bool ok = len.back() > 1.0f;
+            for (size_t k = 0; k < pts.size() && ok; ++k) {
+                const float rad = topR - fall * len[k] / len.back();
+                const Vector3 d = Vector3Normalize(Vector3Add(top, pts[k]));
+                path[k] = k == 0 ? top : k + 1 == pts.size() ? bot : Vector3Scale(d, rad); // (the ends exactly the two bands' vertices)
+                // Kept under its roof (the ground may dip on the way), here and halfway from the last point.
+                if (k == 0) continue;                                     // (the top: the band above's own vertex)
+                ok = R + f.elevation(d) - rad >= minDepth(rLink);
+                if (ok) {
+                    const Vector3 mid = Vector3Scale(Vector3Add(path[k - 1], path[k]), 0.5f);
+                    const float ml = Vector3Length(mid);
+                    ok = R + f.elevation(Vector3Scale(mid, 1.0f / ml)) - ml >= minDepth(rLink) && !crossesRoom(mid) && !crossesRoom(path[k]);
+                }
+            }
+            if (!ok) return false;
+            CaveLink lk; lk.top = top; lk.bottom = bot; lk.first = (int)segs->size(); lk.count = (int)path.size() - 1; lk.spiral = turns > 0;
+            for (size_t k = 1; k < path.size(); ++k) {
+                CaveSeg sg; sg.a = path[k - 1]; sg.b = path[k]; sg.ra = rLink; sg.rb = rLink; sg.flat = flatLink;
+                sg.up = Vector3Normalize(Vector3Add(sg.a, sg.b)); sg.link = true; sg.reach = reach;
+                segs->push_back(sg);
+            }
+            data->links.push_back(lk);
+            return true;
+        };
         // A connector from top (a vertex of the band above, topR from the centre) down to this band. reach (#2070 step 6): the
         // top is on a way in from the ground, so the walk it lands on is too (the next band's connectors look for it).
         auto link = [&](Vector3 top, float topR, bool reach) {
             // The bottom: the nearest vertex far enough for a plain descending passage at the slope (with 10% to spare), else
             // the nearest (a spiral ramp makes up the run).
-            Vector3 bot{}; float botH = 1e30f, botFar = 1e30f; Vector3 far{};
-            int botWalk = -1, farWalk = -1;
+            struct Cand { Vector3 b; int walk; float h, l; }; // a bottom: its walk, m along the ground from the top, radius from the centre
+            std::vector<Cand> cands;
+            int pick = -1, farPick = -1;
             for (const CaveSeg& sg : data->segs) {
-                if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || Vector3Length(sg.b) >= topR) continue;
+                const float l = Vector3Length(sg.b);
+                if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || l >= topR) continue;
                 const float h = across(sg.b, top);
                 if (h > kLinkBottomReach || inRoom(*data, sg.b)) continue;
-                if (h < botH) { botH = h; bot = sg.b; botWalk = sg.walk; }
-                if (h >= 1.1f * (topR - Vector3Length(sg.b)) / kLinkSlope && h < botFar) { botFar = h; far = sg.b; farWalk = sg.walk; }
+                const int ci = (int)cands.size();
+                cands.push_back({ sg.b, sg.walk, h, l });
+                if (pick < 0 || h < cands[(size_t)pick].h) pick = ci;
+                if (h >= 1.1f * (topR - l) / kLinkSlope && (farPick < 0 || h < cands[(size_t)farPick].h)) farPick = ci;
             }
-            if (botFar < 1e29f) { botH = botFar; bot = far; botWalk = farWalk; }
-            if (botH < 1e29f) {
-                // The path in the tangent plane at the top: e1 toward the bottom, e2 level across it.
-                const Vector3 upv = Vector3Normalize(top);
-                Vector3 e1 = Vector3Subtract(Vector3Scale(Vector3Normalize(bot), topR), top);
-                e1 = Vector3Subtract(e1, Vector3Scale(upv, Vector3DotProduct(e1, upv)));
-                if (Vector3Length(e1) < 1.0f) e1 = Vector3CrossProduct(upv, fabsf(upv.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 });
-                e1 = Vector3Normalize(e1);
-                const Vector3 e2 = Vector3CrossProduct(upv, e1);
-                // Points along the ground's tangent plane at the top (offsets from it), then each one's radius from the length
-                // run: whole turns of the coil (a 10-gon, ~12-22 m sides) where the run alone is too short for the fall.
-                constexpr int kPerTurn = 10;
-                const Vector3 runEnd = Vector3Subtract(Vector3Scale(Vector3Normalize(bot), topR), top);
-                        // (need: for 97% of the slope; deeper down the same angle covers ~1% less ground than in the top's plane)
-                const float runLen = Vector3Length(runEnd), fall = topR - Vector3Length(bot), need = fall / (0.97f * kLinkSlope);
-                const float perim = (float)kPerTurn * 2.0f * rho * det::Sinf(PI / (float)kPerTurn);
-                const int turns = runLen >= need ? 0 : (int)ceilf((need - runLen) / perim);
-                std::vector<Vector3> pts{ Vector3Zero() };
-                for (int k = 1; k <= turns * kPerTurn; ++k) {
-                    const float a = 2.0f * PI * (float)k / (float)kPerTurn;
-                    pts.push_back(Vector3Add(Vector3Scale(e1, rho * det::Sinf(a)), Vector3Scale(e2, rho * (1.0f - det::Cosf(a)))));
-                }
-                const int runSegs = std::max(1, (int)ceilf(runLen / 18.0f));
-                const Vector3 runStart = pts.back();
-                // The run bends to one side and back (up to 15% of its length): not a ruled line.
-                const float bend = (Ug(g) - 0.5f) * 0.3f * runLen;
-                const Vector3 runSide = runLen > 1.0f ? Vector3Normalize(Vector3CrossProduct(upv, runEnd)) : e2;
-                for (int k = 1; k <= runSegs; ++k) {
-                    const float t = (float)k / (float)runSegs;
-                    pts.push_back(Vector3Add(Vector3Lerp(runStart, runEnd, t), Vector3Scale(runSide, bend * det::Sinf(PI * t))));
-                }
-                std::vector<float> len(pts.size(), 0.0f);
-                for (size_t k = 1; k < pts.size(); ++k) len[k] = len[k - 1] + Vector3Distance(pts[k - 1], pts[k]);
-                std::vector<Vector3> path(pts.size());
-                bool ok = len.back() > 1.0f;
-                for (size_t k = 0; k < pts.size() && ok; ++k) {
-                    const float rad = topR - fall * len[k] / len.back();
-                    const Vector3 d = Vector3Normalize(Vector3Add(top, pts[k]));
-                    path[k] = k == 0 ? top : k + 1 == pts.size() ? bot : Vector3Scale(d, rad); // (the ends exactly the two bands' vertices)
-                    // Kept under its roof (the ground may dip on the way), here and halfway from the last point.
-                    if (k == 0) continue;                                     // (the top: the band above's own vertex)
-                    ok = R + f.elevation(d) - rad >= minDepth(rLink);
-                    if (ok) {
-                        const Vector3 mid = Vector3Scale(Vector3Add(path[k - 1], path[k]), 0.5f);
-                        const float ml = Vector3Length(mid);
-                        ok = R + f.elevation(Vector3Scale(mid, 1.0f / ml)) - ml >= minDepth(rLink);
-                    }
-                }
-                if (ok) {
-                    CaveLink lk; lk.top = top; lk.bottom = bot; lk.first = (int)segs->size(); lk.count = (int)path.size() - 1; lk.spiral = turns > 0;
-                    for (size_t k = 1; k < path.size(); ++k) {
-                        CaveSeg sg; sg.a = path[k - 1]; sg.b = path[k]; sg.ra = rLink; sg.rb = rLink; sg.flat = flatLink;
-                        sg.up = Vector3Normalize(Vector3Add(sg.a, sg.b)); sg.link = true; sg.reach = reach;
-                        segs->push_back(sg);
-                    }
-                    data->links.push_back(lk);
-                    if (reach && botWalk >= 0)
-                        for (CaveSeg& s2 : *segs) if (s2.walk == botWalk) s2.reach = true;
-                }
+            if (cands.empty()) return;
+            if (farPick >= 0) pick = farPick;
+            // (#2070) The bottoms to try, in turn, until a path misses every room. The deep band: the deepest wide vertices in
+            // reach first (the spiral ramp makes up the run; landing on the nearest left the way down ending 200 m over the
+            // mantle), then the nearest as above. The middle band: the nearest as above, then the next nearest.
+            std::vector<int> byRank(cands.size());
+            for (size_t k = 0; k < byRank.size(); ++k) byRank[k] = (int)k;
+            std::stable_sort(byRank.begin(), byRank.end(), [&](int a, int b) {
+                return band == 2 ? cands[(size_t)a].l < cands[(size_t)b].l : cands[(size_t)a].h < cands[(size_t)b].h;
+            });
+            std::vector<int> tries;
+            if (band != 2) tries.push_back(pick);
+            for (int ci : byRank) {
+                if ((int)tries.size() >= kLinkTries) break;
+                if (band == 2 || ci != pick) tries.push_back(ci);
+            }
+            if (std::find(tries.begin(), tries.end(), pick) == tries.end()) tries.push_back(pick);
+            const float bendU = Ug(g); // (one draw a connector, whichever bottom it takes: the cell's later numbers stay)
+            for (int ci : tries) {
+                const Vector3 bot = cands[(size_t)ci].b;
+                const int botWalk = cands[(size_t)ci].walk;
+                if (!descend(top, topR, bot, bendU, reach)) continue;
+                if (!reach) return;
+                if (botWalk >= 0)
+                    for (CaveSeg& s2 : *segs) if (s2.walk == botWalk) s2.reach = true;
+                // (#2070) The deep band: a way in from the ground goes on to the bottom of the caves, a last descent from the
+                // landing to the walks' own floor over the mantle (kLinkSumpRun m on along the connector's heading, else back).
+                const float botL = Vector3Length(bot), floorL = f.mantleRadius + kDepth.mantleClearance + rLink;
+                if (band != 2 || botL - floorL < kLinkSumpMinFall) return;
+                const Vector3 upb = Vector3Scale(bot, 1.0f / botL);
+                Vector3 on = Vector3Subtract(bot, top);
+                on = Vector3Subtract(on, Vector3Scale(upb, Vector3DotProduct(on, upb)));
+                if (Vector3Length(on) < 1.0f) on = Vector3CrossProduct(upb, fabsf(upb.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 });
+                on = Vector3Scale(Vector3Normalize(on), kLinkSumpRun);
+                for (float sign : { 1.0f, -1.0f })
+                    if (descend(bot, botL, Vector3Scale(Vector3Normalize(Vector3Add(bot, Vector3Scale(on, sign))), floorL), bendU, true)) break;
+                return;
             }
         };
         if (inCell && Ug(g) < kLinkShare) {
