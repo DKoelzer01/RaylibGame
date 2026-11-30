@@ -1,0 +1,8 @@
+# Foci (#1253, Magic pass 2 U3 slice c): the wand, staff and scepter a spell is built into. File order is the tier order.
+# A focus caps how complex a spell can be (parts = shape + effects + modifiers), how many effects it may carry, and how many
+# spells it holds (switch between them with the spell keys). Bigger foci wind up slower. Every number is a GUESS to tune.
+#   focus <id> | <name> | parts <max> | effects <max> | slots <spells held> | windup <permille of the base wind-up>
+
+focus wand    | Wand    | parts 3 | effects 1 | slots 2 | windup 1000
+focus staff   | Staff   | parts 5 | effects 2 | slots 4 | windup 1150
+focus scepter | Scepter | parts 8 | effects 4 | slots 6 | windup 1300

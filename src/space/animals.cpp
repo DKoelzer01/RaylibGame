@@ -200,6 +200,8 @@ struct Animal {
     std::string ore;             // (#1226) an ooze: the ore it ate (its colour, its drop); set from where it lives
     int generation = 0;          // (#1226) an ooze: 0 whole, 1-2 split off
     float daylight = 0.0f;                     // night hunters: seconds of daylight seen (they leave)
+    bool haunt = false;                        // (#2496) a burden's shade: minds only player hauntSession, is never saved
+    uint32_t hauntSession = 0;                 // (the local player: 0, as in the targets list)
     // Plan 5 A: needs (0..1) that drive the choice between grazing, wandering and resting; the herd; a
     // chase target (predators); the gait for the walk animation.
     float hunger = 0.3f, fatigue = 0.2f;
@@ -764,6 +766,55 @@ int Animals_Spawn(Scene& world, Planetoid& body, const std::string& id, Vector3 
         ++made;
     }
     return made;
+}
+
+uint64_t Animals_SpawnHaunt(Scene& world, const std::string& id, float dist) {
+    Planetoid* here = player.nearest;
+    const auto* pf = here ? dynamic_cast<const PlanetField*>(here->field.get()) : nullptr;
+    const int si = SpeciesIndex(id);
+    if (!pf || si < 0) return 0;
+    (void)world;
+    const Vector3 local = here->toLocalD(player.position).toFloat(); // (body-local doubles, not render space: Plan 11 #1412)
+    const Vector3 up = Vector3Normalize(local);
+    Vector3 east, north;
+    TangentFrame(up, east, north);
+    uint32_t h = Hash((uint64_t)(local.x * 7.0f) ^ ((uint64_t)(local.z * 13.0f) << 20), (uint32_t)(WorldTime() * 10.0));
+    for (int tries = 0; tries < 6; ++tries) { // a ring round the player: the first bearing with ground
+        const float t = 2.0f * PI * Rand01(h);
+        const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(up, pf->radius), Vector3Add(Vector3Scale(east, dist * cosf(t)), Vector3Scale(north, dist * sinf(t)))));
+        Vector3 at; float e;
+        if (!Ground(*here, *pf, d, at, e)) continue;
+        Animal a;
+        a.species = si;
+        a.body = here->name;
+        a.pos = DVec3(at);
+        a.heading = t + PI; // facing the player
+        a.health = species[si].health;
+        a.rng = h ^ 0x5bd1e995u;
+        a.productReady = WorldTime();
+        a.haunt = true;
+        a.hauntSession = 0;
+        a.netId = NetId_Allocate(NetKind::Animal);
+        animals.push_back(a);
+        gAiGridDirty = true;
+        return a.netId;
+    }
+    return 0;
+}
+
+bool Animals_Despawn(uint64_t netId) {
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return false;
+    animals.erase(animals.begin() + i); gAiGridDirty = true;
+    AimAfterErase(i);
+    return true;
+}
+
+float Animals_DistanceToPlayer(uint64_t netId) {
+    const int i = Animals_FindNet(netId);
+    Planetoid* here = player.nearest;
+    if (i < 0 || !here || animals[i].body != here->name) return -1.0f;
+    return (float)(animals[i].pos - here->toLocalD(player.position)).length(); // (doubles: 60 km out a float is ~4 mm coarse)
 }
 
 int Animals_Nearest(Vector3 local, float range) {
@@ -1507,7 +1558,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         const float dist = nearestCentre(body, a.pos.toFloat());
         // (#334) the nearest player on its body: what it flees, follows, hunts (none: it keeps to itself)
         const Tgt* tg = nullptr; float pdist = 1e9f;
-        for (const Tgt& t : targets) if (t.body == body) { const float d = Vector3Distance(a.pos.toFloat(), t.local); if (d < pdist) { pdist = d; tg = &t; } }
+        for (const Tgt& t : targets) if (t.body == body && (!a.haunt || t.session == a.hauntSession)) { const float d = Vector3Distance(a.pos.toFloat(), t.local); if (d < pdist) { pdist = d; tg = &t; } }
         const bool sameBody = tg != nullptr;
         const Vector3 tgLocal = tg ? tg->local : Vector3{};
         const bool lifecycle = CaveLifecycleOn();
@@ -2662,7 +2713,7 @@ static AvatarState HumanoidOf(const Animal& a, const Species& s, const Planetoid
     av.position = body.toWorldD(v.at); // (absolute world, as player.position)
     av.up = v.u; av.facing = v.f;
     av.velocity = Vector3Scale(v.f, a.moveSpeed);
-    av.held = a.thrower ? "stone" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick)
+    av.held = a.thrower ? "stone" : s.held == "none" ? "" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick; #2496 a shade: empty-handed)
     const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
     av.action = winding ? 1 : 0;
     av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
@@ -2811,6 +2862,7 @@ void Animals_Save(FILE* f) {
         // (#1740) ordinary cave creatures are not kept: the rules spawn them again where a player goes underground. Nests stay
         // (guardians); tamed, named and boss creatures will be kept when those exist (none are cave species today).
         if (CaveLifecycleOn() && CavePopulation(a.species) && species[a.species].id != "creature_nest") continue;
+        if (a.haunt) continue; // (#2496) a shade belongs to the moment: it does not outlive a reload
         fprintf(f, "animal %s %s %f %f %f %f %f %f %d %.2f %.2f\n", species[a.species].id.c_str(), a.body.c_str(), a.pos.x, a.pos.y, a.pos.z,
                 a.heading, a.health, a.age, a.fed ? 1 : 0, a.lastBred, a.productReady);
         fprintf(f, "animal_id %llu\n", (unsigned long long)a.netId); // its own line: older builds skip it (#317)

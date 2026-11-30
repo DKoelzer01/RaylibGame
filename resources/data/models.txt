@@ -10,12 +10,19 @@
 #   model creature:woolback creatures/woolback.glb
 #   clip walk walk
 model part:anvil machines/anvil.glb
+model workpiece:bloom workpieces/bloom.glb   # (#2577) the piece on an anvil face; its "metal" material takes the metal's colour
+model workpiece:bar workpieces/bar.glb
+model workpiece:head workpieces/head.glb
 model part:bloomery machines/bloomery.glb
 model part:bellows machines/bellows.glb
 model port:tuyere machines/tuyere.glb
 attach part:bellows part:bloomery port:tuyere 0 0.19 0.25   # the nozzle tip, at the bellows' front face
 model part:blast_furnace machines/blast_furnace.glb
 attach part:bellows part:blast_furnace port:tuyere 0 0.19 0.25
+# (#2559) conduit mini-ports, drawn where a conduit joins a machine face: origin = the joint on the face, +z out of it.
+model port:belt ports/port_belt.glb
+model port:pipe ports/port_pipe.glb
+model port:cable ports/port_cable.glb
 model part:gearbox machines/gearbox.glb
 model part:stress_gauge machines/stress_gauge.glb
 model creature:woolback creatures/woolback.glb
@@ -26,3 +33,8 @@ model item:pickaxe tools/pickaxe.glb
 model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
 model part:research_table machines/research_table.glb
+model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
+model part:ruin_cache ruins/ruin_cache.glb
+# (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
+model part:rocket_engine rocketry/rocket_engine.glb
+model part:fuel_tank rocketry/fuel_tank.glb

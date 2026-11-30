@@ -104,6 +104,34 @@ int OreVeins_Member(const VeinDeposit& d, Vector3 p) {
     return m ? m->kind : -1;
 }
 
+std::vector<OreOdds> OreVeins_Odds(const std::vector<VeinDeposit>& deposits, Vector3 at) {
+    std::vector<OreOdds> out;
+    float total = 0.0f;
+    for (const VeinDeposit& d : deposits) {
+        if (!d.exists || d.family < 0) continue;
+        const float w = d.envelope * d.envelope / (1.0f + Vector3Distance(d.centre, at) / kVeinCell);
+        if (w <= 0.0f) continue;
+        auto it = std::find_if(out.begin(), out.end(), [&](const OreOdds& o) { return o.family == d.family; });
+        if (it == out.end()) { out.push_back({ d.family, w }); } else it->share += w;
+        total += w;
+    }
+    for (OreOdds& o : out) o.share /= total;
+    std::sort(out.begin(), out.end(), [](const OreOdds& a, const OreOdds& b) { return a.share != b.share ? a.share > b.share : a.family < b.family; });
+    return out;
+}
+
+std::string OreVeins_OddsText(const std::vector<OreOdds>& odds, int maxN) {
+    std::string s;
+    const auto& fams = OreFamilies_All();
+    int n = 0;
+    for (const OreOdds& o : odds) {
+        if (n >= maxN || o.share < 0.01f || o.family < 0 || o.family >= (int)fams.size()) break;
+        s += (s.empty() ? "" : "  ") + fams[o.family].id + " " + std::to_string((int)std::lround(o.share * 100.0f)) + "%";
+        ++n;
+    }
+    return s;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -137,6 +165,36 @@ TEST(OreVeins, EachShapeHoldsItsPointsAndNoneReachesPastItsCell) {
         for (float n1 : { -1.0f, 1.0f })
             for (const Vector3 dir : { Vector3{ 1, 0, 0 }, Vector3{ 0, 1, 0 }, Vector3{ 0, 0, 1 }, Vector3Normalize({ 1, 1, 1 }) })
                 EXPECT_FALSE(OreVeins_Inside(d, Vector3Add(d.centre, Vector3Scale(dir, kVeinReach + 2.5f)), n1, 0.0f)) << OreFamilies_ShapeName(d.shape);
+}
+
+TEST(OreVeins, OddsAreSharesOfTheNearbyDepositsBiggestAndNearestFirst) {
+    auto dep = [](int family, float envelope, Vector3 centre) { VeinDeposit d; d.exists = true; d.family = family; d.envelope = envelope; d.centre = centre; return d; };
+    const Vector3 at{ 0, 0, 0 };
+    EXPECT_TRUE(OreVeins_Odds({}, at).empty());
+    VeinDeposit none; none.family = 0; // does not exist
+    EXPECT_TRUE(OreVeins_Odds({ none, dep(-1, 5, at) }, at).empty()) << "absent and family-less deposits are ignored";
+    const auto even = OreVeins_Odds({ dep(0, 10, at), dep(1, 10, at) }, at);
+    ASSERT_EQ(even.size(), 2u);
+    EXPECT_FLOAT_EQ(even[0].share, 0.5f);
+    EXPECT_EQ(even[0].family, 0) << "a tie goes to the lower family";
+    const auto big = OreVeins_Odds({ dep(0, 5, at), dep(1, 10, at) }, at);
+    EXPECT_EQ(big[0].family, 1);
+    EXPECT_FLOAT_EQ(big[0].share, 0.8f) << "100 against 25: a footprint, envelope squared";
+    const auto near = OreVeins_Odds({ dep(0, 10, { kVeinCell, 0, 0 }), dep(1, 10, at) }, at);
+    EXPECT_EQ(near[0].family, 1) << "the nearer of two equal deposits counts for more";
+    const auto same = OreVeins_Odds({ dep(0, 10, at), dep(0, 10, at), dep(1, 10, at) }, at);
+    EXPECT_EQ(same[0].family, 0);
+    EXPECT_NEAR(same[0].share + same[1].share, 1.0f, 1e-5f) << "shares sum to 1";
+    EXPECT_NEAR(same[0].share, 2.0f / 3.0f, 1e-5f) << "a family's deposits add up";
+}
+
+TEST(OreVeins, OddsTextNamesTheTopFamiliesAndDropsTheTrace) {
+    const auto& fams = OreFamilies_All();
+    ASSERT_GE(fams.size(), 3u);
+    EXPECT_EQ(OreVeins_OddsText({}, 3), "");
+    const std::vector<OreOdds> odds = { { 0, 0.625f }, { 1, 0.25f }, { 2, 0.12f }, { 0, 0.005f } };
+    EXPECT_EQ(OreVeins_OddsText(odds, 2), fams[0].id + " 63%  " + fams[1].id + " 25%");
+    EXPECT_EQ(OreVeins_OddsText(odds, 9), fams[0].id + " 63%  " + fams[1].id + " 25%  " + fams[2].id + " 12%") << "under 1% is left out";
 }
 
 TEST(OreVeins, TheFamilyFitsItsRockAndDepthAndFollowsRarity) {
