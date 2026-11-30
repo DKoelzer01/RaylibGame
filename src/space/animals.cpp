@@ -960,13 +960,18 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
     for (const MsgCreatureFx::Shot& s : m.shots) {
         const Planetoid* b = Planetoid::findNet(s.body);
         if (!b) continue;
+        // (#2682) our own shot: it flies here already (Ranged_Frame); the server's copy only tells us its id
+        if (s.owner && s.owner == gFireSession && Ranged_Predictor().Claim(s.id, s.kind, SimTime())) continue;
         ProjSpawn p;
         p.body = s.body; p.pos = s.pos; p.vel = s.vel;
         p.kind = s.kind < Proj_KindCount() ? (ProjKind)s.kind : ProjKind::Stone; // (#1222: a projectiles.txt row; players' shots too)
         p.owner = s.owner; p.id = s.id; p.listener = 0; p.authoritative = false; // (a flight only)
         Projectiles_Spawn(p);
     }
-    for (uint32_t id : m.ended) Projectiles_End(id);
+    for (uint32_t id : m.ended) {
+        const uint32_t ours = Ranged_Predictor().Ended(id); // (#2682) the server's end of our own shot ends ours
+        Projectiles_End(ours ? ours : id);
+    }
     for (const MsgCreatureFx::Event& e : m.events) {
         if (e.species >= species.size()) continue;
         const CreatureSpec* cs = Creature_Spec(species[e.species].id);
