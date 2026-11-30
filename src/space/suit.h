@@ -38,6 +38,7 @@ struct SuitState {
     SuitStats stats;
     // The ore scanner: the nearest deposit within 64 m, looked for once a second.
     std::string scanKind;
+    std::string scanOdds;   // (#2063) the density mode: "iron 62%  copper 25%" among the deposits within one 96 m cell of you
     float scanDist = -1.0f;
     Vector3 scanLocal = { 0, 0, 0 };
     double lastScan = -10.0;
