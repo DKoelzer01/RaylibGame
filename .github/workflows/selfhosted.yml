@@ -118,11 +118,13 @@ jobs:
 
   # The server package on its own (#1028): its result is what tools/ci/deweyserver-update-server.sh looks at, so a failing
   # scenario or regression test never holds back a server build whose build and unit tests passed.
+  # (#2144) It needs no GPU: on the CPU-only build runner (deweyserver's raylibgame-runner@c1), so it doesn't wait 30-80 min
+  # behind the GPU jobs. The GPU job builds again itself (incremental, its own cache); only the tarball passes on.
   package:
     name: Linux server build, unit tests, package
     needs: plan
     if: ${{ needs.plan.outputs.skip != 'true' }}
-    runs-on: [self-hosted, linux, raylibgame-linux, gpu]
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
