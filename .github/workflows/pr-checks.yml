@@ -272,6 +272,11 @@ jobs:
       - name: Dedicated server smoke test (null GL, sandbox world)
         timeout-minutes: 5
         run: EXE="$PWD/build/ci/bin/game" RAYLIBGAME_NO_GL=1 bash tools/test_server.sh
+      # (#2706) A host and two clients over GNS on loopback, on the flat sandbox (no erosion bake: no GPU needed). The planet
+      # join (bake download, rejoin cache) stays on the self-hosted runner; this moved the join's logic off it for PRs.
+      - name: Join test (null GL, sandbox world)
+        timeout-minutes: 15
+        run: EXE="$PWD/build/ci/bin/game" RAYLIBGAME_NO_GL=1 SANDBOX=1 bash tools/test_join.sh
       # (#1960) the game for the null-GL scenario shards, with any shared libraries it loads from the build tree
       - name: Stage the game for the scenario shards
         run: |

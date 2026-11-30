@@ -50,6 +50,11 @@ on:
         required: false
         default: ""
         type: string
+      force:
+        description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -97,6 +102,7 @@ jobs:
       skip: ${{ steps.plan.outputs.skip }}
       scenarios: ${{ steps.plan.outputs.scenarios }}
       server: ${{ steps.plan.outputs.server }}
+      gpu: ${{ steps.plan.outputs.gpu }}
       regression: ${{ steps.plan.outputs.regression }}
       base: ${{ steps.plan.outputs.base }}
       sha: ${{ steps.plan.outputs.sha }}
@@ -113,6 +119,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           TIER_INPUT: ${{ inputs.tier || 'auto' }}
           REGRESSION_INPUT: ${{ inputs.regression || 'none' }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/ci_plan.sh
 
@@ -121,7 +128,9 @@ jobs:
   package:
     name: Linux server build, unit tests, package
     needs: plan
-    if: ${{ needs.plan.outputs.skip != 'true' }}
+    # (#2706) Not on a PR's run (affected): hosted CI already builds Linux and runs game_tests on every PR, and the package
+    # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
+    if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 75
     steps:
@@ -154,6 +163,11 @@ jobs:
   linux-gpu:
     name: GPU check, headless scenarios, server and join tests
     needs: [plan, package]
+    # (#2706) A PR's run with no GPU-path change, no affected scenario and no server test has nothing for the runner.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
+      && (needs.package.result == 'success' || needs.package.result == 'skipped')
+      && !(needs.plan.outputs.tier == 'affected' && needs.plan.outputs.gpu == 'false' && needs.plan.outputs.scenarios == '' && needs.plan.outputs.server != 'true') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
     timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 210 || 120 }}
@@ -202,6 +216,9 @@ jobs:
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
           rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
+          # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
+          # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
+          rm -f "$RUN"/rc-*.txt
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
@@ -289,10 +306,16 @@ jobs:
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure || '0' }}
         run: |
           if [ -z "$AFFECTED" ]; then echo "scenarios: none for these changes (tools/ci/scenario_map.txt)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # (#2706) Hosted CI's null-GL shards (pr-checks.yml, tools/ci/nogl_scenarios.sh) run the sandbox scenarios on every
+          # PR: the runner runs only the rest of the selection (tags expanded by the game, the nightly skip list applied).
+          nogl=$(bash "$GITHUB_WORKSPACE/tools/ci/nogl_scenarios.sh" "$OUT/bin/game" list 2>/dev/null || true)
+          sel=$("$OUT/bin/game" --scenario-list "$AFFECTED" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' |
+            grep -vxF -f <(echo "${nogl:-#none}") | paste -sd, - || true)
+          if [ -z "$sel" ]; then echo "scenarios ($AFFECTED): all run on hosted CI's null-GL shards" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           echo "scenarios-affected.log started" > rc-affected.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario "$AFFECTED" --scenario-no-record --scenario-out "$RUN/scenarios/affected" > scenarios-affected.log 2>&1
+            --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/affected" > scenarios-affected.log 2>&1
           rc=$?
           set -e
           echo "scenarios-affected.log $rc" > rc-affected.txt
@@ -441,8 +464,12 @@ jobs:
           set -o pipefail
           echo "join-logs/join.log started" > "$RUN/rc-join.txt" # (#2468) still "started" if the step's timeout kills it
           set +e
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
-          rc=${PIPESTATUS[0]}
+          rc=0
+          # (#2706) a PR's run: hosted CI runs test_server.sh (and a sandbox test_join) on every PR; the runner keeps the planet join
+          if [ "$TIER" != affected ]; then
+            EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+            rc=${PIPESTATUS[0]}
+          fi
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
           rcj=${PIPESTATUS[0]}
           [ "$rc" = 0 ] && rc=$rcj
