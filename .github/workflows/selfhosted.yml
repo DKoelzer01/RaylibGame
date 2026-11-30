@@ -144,8 +144,8 @@ jobs:
         timeout-minutes: 60
         run: |
           start=$SECONDS
-          bash tools/build_linux.sh --inside --out "$OUT" --jobs "$(nproc)"
-          cmake --build "$OUT/build" -j "$(nproc)" --target game_tests
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
+          bash tools/ci/compile_slot.sh -- cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests
           echo "build: $((SECONDS - start)) s ($RAYLIBGAME_VERSION)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Unit tests (game_tests)
         timeout-minutes: 10
@@ -207,7 +207,7 @@ jobs:
         id: build
         timeout-minutes: 60
         run: |
-          bash tools/build_linux.sh --inside --out "$OUT" --jobs "$(nproc)"
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
       - name: Run folder
         run: |
           # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
@@ -560,7 +560,7 @@ jobs:
         if: ${{ env.LATE != '1' }}
         timeout-minutes: 30
         run: |
-          bash tools/build_linux.sh --inside --out "$OUT" --jobs "$(nproc)"
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
       - name: Run folder
         if: ${{ env.LATE != '1' }}
         run: |

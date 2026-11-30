@@ -27,12 +27,20 @@ mkdir -p "$dir/out" "$dir/run"
 touch "$root/slot$slot.lock" # its time = the job's start (tools/ci/save_summary.sh keeps only this job's files)
 echo "ci-persist slot $slot ($dir), held by pid $holder"
 branch="${REF#refs/heads/}"
+# (#2706) Build jobs from the container's CPU quota (docker --cpus: cgroup v2 cpu.max "400000 100000" = 4): nproc counts
+# the host's 12 cores, so a 4-CPU runner compiled with -j12.
+jobs=$(nproc)
+if read -r quota period < /sys/fs/cgroup/cpu.max 2> /dev/null && [ "$quota" != max ] && [ "${period:-0}" -gt 0 ]; then
+    q=$(( (quota + period - 1) / period )); [ "$q" -ge 1 ] && [ "$q" -lt "$jobs" ] && jobs=$q
+fi
+echo "build jobs: $jobs (nproc $(nproc))"
 {
     echo "OUT=$dir/out"
     echo "RUN=$dir/run"
     echo "CI_SLOT=$slot"
+    echo "BUILD_JOBS=$jobs"
     echo "CCACHE_DIR=$root/ccache"
-    echo "CCACHE_MAXSIZE=2G"
+    echo "CCACHE_MAXSIZE=4G" # (#2706) one ccache for both runners (deweyserver mounts it over ci-persist/ccache)
     echo "RAYLIBGAME_VERSION=$branch $(git rev-parse --short HEAD)"
 } >> "$GITHUB_ENV"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "runner ${RUNNER_NAME:-?}, ci-persist slot $slot" >> "$GITHUB_STEP_SUMMARY"; fi
