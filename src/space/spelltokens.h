@@ -14,6 +14,7 @@
 enum class TokenClass : uint8_t { Root, Carrier, Effect, Modifier, Trigger, Multi, Control };
 enum class SpellCond : uint8_t { None, Hurt, Creature };
 enum : uint8_t { kFindCreature = 1, kFindPlayer = 2, kFindPoint = 4 };
+enum class CarrierShape : uint8_t { Self, Touch, Bolt, Burst };
 
 struct SpellToken {
     std::string id, code, name;
@@ -28,6 +29,10 @@ struct SpellToken {
     bool hasParam = false; int paramMin = 0, paramMax = 0, paramDefault = 0;
     int outs = 1;                  // multi: output pins
     SpellCond cond = SpellCond::None;
+    std::string flies;            // carrier: flies row id (1-31 chars of [a-z0-9_])
+    int speedDm = 0;              // carrier: speed in decimetres per second
+    int area = 0;                 // carrier: area in decimetres
+    CarrierShape Shape() const;   // carrier: Self, Touch, Bolt, or Burst
     bool Is(const char* key) const;   // has an effect key ("damage", "heal", "light", "status"): how effect handlers pick tokens
 };
 
