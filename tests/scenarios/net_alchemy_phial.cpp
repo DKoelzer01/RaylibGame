@@ -94,6 +94,7 @@ SCENARIO("net/alchemy-phial") {
         S.plotId = plot->id;
         S.tank = plot->partAt({ 0, 0, 0 });
         Factory::Sync(c.world);
+        Factory::WaitTicks(3); // the sim takes the layout only on granted ticks (as magic/alchemy)
         S.sent = false;
         S.t0 = 0.0; // (the next step's c.t starts at 0)
         return true;
@@ -103,6 +104,7 @@ SCENARIO("net/alchemy-phial") {
         if (S.skip) return true;
         UpdateAll();
         Factory::Sync(c.world); // once a frame, as the game does: it sends the changed plot's layout and takes the results
+        Factory::WaitTicks(1);  // (granted ticks: the sim takes a layout only on a tick)
         c.waitingFor("the factory to know the tank");
         const std::vector<Factory::FluidSlots> known = Factory::ReadFluids({ TankKey(c) });
         if (known.empty() || !known[0].valid) return false;
