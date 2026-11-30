@@ -18,12 +18,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace {
-    constexpr double kBucket = kMeteorShowerBucketSeconds, kShowerLength = 120.0;
-    long long lastBucket = -1;
+    constexpr double kShowerLength = 120.0;
+    // (#2716) The players' shower timers: a key per player (a session for a remote player, InterestCentre::who; 0 for a
+    // centre with no session: tests) -> the world time (s) of their next shower. kAnyPlayer: a forced shower's meteors.
+    constexpr uint32_t kLocalPlayer = 0xFFFFFFFFu, kAnyPlayer = 0xFFFFFFFEu;
+    std::map<uint32_t, double> nextShower;
+    uint32_t showerFor = kAnyPlayer;
+    bool localTimer = true;
     double showerEnd = -1.0, showerStart = -1.0;
     int impactsDone = 0;
     uint32_t showerId = 0, seenShower = 0;   // showers so far (the host's count on a client); the last one this viewer saw
@@ -99,9 +105,11 @@ namespace {
     }
 }
 
-void Events_Reset() { lastBucket = -1; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
+void Events_Reset() { nextShower.clear(); showerFor = kAnyPlayer; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
 bool Events_ShowerOn() { return WorldTime() < showerEnd; }
 void Events_ForceShower() { force = true; }
+void Events_SetLocalPlayerTimer(bool on) { localTimer = on; if (!on) nextShower.erase(kLocalPlayer); }
+int Events_PlayerTimers() { return (int)nextShower.size(); }
 int Events_Streaks() { return streaksDrawn; }
 uint32_t Events_ShowerCount() { return showerId; }
 void Events_ImpactTargets(int& atPlayer, int& atCentres) { atPlayer = impactsAtPlayer; atCentres = impactsAtCentres; }
@@ -111,39 +119,53 @@ void Events_ApplyShower(const EventsShower& s) { // a client: the host's shower,
     showerStart = s.start; showerEnd = s.end; showerId = s.id;
 }
 
-// The authority's part (#316, user 2026-11-15): ONE world-wide shower, rolled on the gameplay RNG once per 10 minutes of
-// world time, wherever the players are and whatever their sky (each sees the streaks only where it is dark). Its two
-// meteorites come down near a player or an interest centre picked by the same RNG.
+// The authority's part (#2716, user 2026-11-30; #316): each player's timer brings a shower 1-2 hours of world time after
+// their last, rolled on the gameplay RNG; its two meteorites come down near that player. One shower at a time, seen by
+// everyone under a dark sky.
+static double ShowerGap() { return kMeteorShowerMinGapSeconds + (kMeteorShowerMaxGapSeconds - kMeteorShowerMinGapSeconds) * GameRng_Unit(); }
 static void SimulateShowers(Scene& world) {
     const double now = WorldTime();
-    const long long bucket = (long long)floor(now / kBucket);
-    if (bucket != lastBucket || force) {
-        const bool fresh = lastBucket >= 0 || force;                        // not on the first look after loading
-        lastBucket = bucket;
-        if (force || (fresh && GameRng_Unit() < kMeteorShowerOdds)) {
-            showerStart = now; showerEnd = now + kShowerLength; impactsDone = 0; ++showerId;
-        }
-        force = false;
-    }
-    if (now >= showerEnd) return;
-    const double f = (now - showerStart) / kShowerLength;
-    if (!((impactsDone == 0 && f > 0.33) || (impactsDone == 1 && f > 0.72))) return;
-    ++impactsDone;
-    // Where people are: the local player on (or near) a planet's ground, and every interest centre (other players).
-    struct Target { Planetoid* body; Vector3 local; bool centre; };
-    std::vector<Target> targets;
+    // Who is here: the local player (not a --host server's stand-in) and every interest centre (the other players).
+    struct Target { uint32_t key; Planetoid* body; Vector3 local; bool centre, ground; };
+    std::vector<Target> here;
     auto onGround = [](Planetoid* b, Vector3 local) {
         const auto* pf = b ? dynamic_cast<const PlanetField*>(b->field.get()) : nullptr;
         return pf && AboveGround(*pf, local) < 400.0f;
     };
-    if (Planetoid* b = player.nearest; b && !player.flyMode) {
-        const Vector3 me = b->toLocalOf(player.position, world.renderOrigin);
-        if (onGround(b, me)) targets.push_back({ b, me, false });
+    if (localTimer) {
+        Planetoid* b = player.nearest;
+        const Vector3 me = b ? b->toLocalOf(player.position, world.renderOrigin) : Vector3{};
+        here.push_back({ kLocalPlayer, b, me, false, b && !player.flyMode && onGround(b, me) });
     }
-    for (const InterestCentre& c : gInterestCentres)
-        if (Planetoid* b = Planetoid::find(c.body); onGround(b, c.local)) targets.push_back({ b, c.local, true });
-    if (targets.empty()) { printf("events: meteor %d burns up: nobody on the ground\n", impactsDone); return; } // unseen
-    const Target& t = targets[GameRng_Int(0, (int)targets.size() - 1)];
+    for (const InterestCentre& c : gInterestCentres) {
+        Planetoid* b = Planetoid::find(c.body);
+        here.push_back({ c.who, b, c.local, true, onGround(b, c.local) });
+    }
+    auto present = [&](uint32_t key) { for (const Target& t : here) if (t.key == key) return true; return false; };
+    // The timers, in key order (deterministic): a newcomer's first wait; one who was away when due is dropped (a fresh wait
+    // when they come back; session ids restart with the server, so only the local player's timer is saved); a due one
+    // starts a shower when none is on (else on a frame after it ends). After a world-time jump each fires at most once.
+    for (const Target& t : here) if (!nextShower.count(t.key)) nextShower[t.key] = now + ShowerGap();
+    for (auto it = nextShower.begin(); it != nextShower.end();) {
+        if (now >= it->second && !present(it->first)) it = nextShower.erase(it); else ++it;
+    }
+    for (auto& [key, at] : nextShower) {
+        if (now < at) continue;
+        if (force || now < showerEnd) continue;
+        showerStart = now; showerEnd = now + kShowerLength; impactsDone = 0; ++showerId; showerFor = key;
+        at = now + ShowerGap();
+        printf("events: meteor shower %u for %s (next in %.0f min)\n", showerId, key == kLocalPlayer ? "the local player" : TextFormat("player %u", key), (at - now) / 60.0);
+    }
+    if (force) { showerStart = now; showerEnd = now + kShowerLength; impactsDone = 0; ++showerId; showerFor = kAnyPlayer; force = false; }
+    if (now >= showerEnd) return;
+    const double f = (now - showerStart) / kShowerLength;
+    if (!((impactsDone == 0 && f > 0.33) || (impactsDone == 1 && f > 0.72))) return;
+    ++impactsDone;
+    // Where it comes down: by the player it is for (a forced one: any player on the ground, picked by the same RNG).
+    std::vector<const Target*> targets;
+    for (const Target& t : here) if (t.ground && (showerFor == kAnyPlayer || t.key == showerFor)) targets.push_back(&t);
+    if (targets.empty()) { printf("events: meteor %d burns up: its player isn't on the ground\n", impactsDone); return; } // unseen
+    const Target& t = *targets[GameRng_Int(0, (int)targets.size() - 1)];
     const char* who = t.centre ? "an interest centre" : "the local player";
     for (int tries = 0; tries < 6; ++tries) { // where it lands changes the world: the authority rolls it (#316)
         const float dist = 80.0f + 100.0f * GameRng_Unit(), bearing = GameRng_Unit() * 2.0f * PI;
@@ -211,16 +233,25 @@ void Events_AddLights(Scene& world) {
     }
 }
 
-// "events_meteor bucket start end id impacts" (#316: the shower is world state now; an older save's line has the bucket only)
-void Events_Save(FILE* f) { fprintf(f, "events_meteor %lld %.3f %.3f %u %d\n", lastBucket, showerStart, showerEnd, showerId, impactsDone); }
+// "events_meteor -1 start end id impacts for" (#316: the shower is world state; the first field was the 10-minute bucket
+// until #2716, `for` the player it is for) and "events_meteor_next time" (#2716: the local player's next shower; -1 none).
+void Events_Save(FILE* f) {
+    fprintf(f, "events_meteor -1 %.3f %.3f %u %d %u\n", showerStart, showerEnd, showerId, impactsDone, showerFor);
+    const auto me = nextShower.find(kLocalPlayer);
+    fprintf(f, "events_meteor_next %.3f\n", me == nextShower.end() ? -1.0 : me->second);
+}
 bool Events_LoadLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "events_meteor_next") == 0) {
+        double at = -1.0;
+        if (fscanf(f, " %lf", &at) == 1 && at >= 0.0 && localTimer) nextShower[kLocalPlayer] = at;
+        return true;
+    }
     if (strcmp(tok, "events_meteor") != 0) return false;
     char line[256] = {};
     if (!fgets(line, sizeof line, f)) return true;
-    long long b = -1; double s = -1.0, e = -1.0; unsigned id = 0; int done = 0;
-    const int n = sscanf(line, " %lld %lf %lf %u %d", &b, &s, &e, &id, &done);
-    if (n >= 1) lastBucket = b;
-    if (n == 5) { showerStart = s; showerEnd = e; showerId = id; seenShower = id; impactsDone = done; }
+    long long b = -1; double s = -1.0, e = -1.0; unsigned id = 0, who = kAnyPlayer; int done = 0;
+    const int n = sscanf(line, " %lld %lf %lf %u %d %u", &b, &s, &e, &id, &done, &who);
+    if (n >= 5) { showerStart = s; showerEnd = e; showerId = id; seenShower = id; impactsDone = done; showerFor = n == 6 ? who : kAnyPlayer; }
     return true;
 }
 

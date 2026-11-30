@@ -405,7 +405,7 @@ namespace {
             auto rit = remotes.find(s.id);
             if (rit == remotes.end() || !rit->second.player.nearest) continue;
             const Planetoid* b = rit->second.player.nearest;
-            gInterestCentres.push_back({ (uint64_t)b->id, b->toLocalD(rit->second.player.position).toFloat() });
+            gInterestCentres.push_back({ (uint64_t)b->id, b->toLocalD(rit->second.player.position).toFloat(), (uint32_t)s.id }); // (#2716) who: their shower timer
         }
     }
     // A client's swing at an animal: the animal must be on its player's body and within reach of the server's player (+ the

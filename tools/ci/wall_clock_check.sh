@@ -22,7 +22,10 @@ fi
 
 errors=0; hits=0
 tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
-for f in tests/scenarios/*.cpp tests/scenarios/*.h; do
+# (#2669) One grep picks the files that can hold a read (a superset of the awk pattern below): the per-file git show + awk
+# below took 5+ minutes over all ~230 files on Windows (process starts), and only the few files with a read need them.
+mapfile -t cands < <(grep -lE '::now\(\)|GetTime\(\)|GetFrameTime\(\)|clock\(\)|time\((nullptr|NULL|0)\)|c\.wall' tests/scenarios/*.cpp tests/scenarios/*.h 2> /dev/null)
+for f in "${cands[@]:-}"; do
     [ -f "$f" ] || continue
     : > "$tmp"
     [ -n "$BASE" ] && git show "$BASE:$f" 2> /dev/null | tr -d '\r' > "$tmp"

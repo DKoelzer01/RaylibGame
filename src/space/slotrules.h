@@ -67,6 +67,9 @@ void SlotRules_SetGrids(const std::vector<SlotGrid*>& grids);
 // One frame: the input and the slot under the mouse (g null: none). Returns true when it did something.
 bool SlotRules_Frame(const SlotInput& in, SlotGrid* g, int i);
 void SlotRules_Cancel();                                   // the window closed: a drag in progress ends without effect
+// (#1733) Does the mouse wheel over this slot act on items (#862)? Not over the catalog's (infinite) slots, where it scrolls the
+// list, unless a stack is on the cursor or Shift is down. False with no slot under the mouse.
+bool SlotRules_WheelMovesItems(const SlotGrid* g, bool stackHeld, bool shift);
 // A drag in progress, for drawing its preview: the slots dragged across and what each would get (centi; a split's share).
 struct SlotDragPreview { const SlotGrid* grid; int slot; int64_t centi; };
 std::vector<SlotDragPreview> SlotRules_DragPreview();

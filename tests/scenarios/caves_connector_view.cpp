@@ -64,6 +64,16 @@ SCENARIO("caves/connector-view") {
                         printf("scenario: blocked connector (band %d, %s, %zu points) at segment %zu of %zu, %.1f m deep, %.0f m from the start\n", l.band,
                                l.spiral ? "spiral" : "plain", l.pts.size(), i, l.pts.size() - 1, depth(q),
                                c.field->radius * Vector3Length(Vector3Subtract(Vector3Normalize(q), home)));
+                        // What stands there: the solids and rooms whose capsule holds the point (kind as cavekinds.h).
+                        std::vector<PlanetField::CaveSpan> near;
+                        c.field->caveSpansNear(Vector3SubtractValue(q, 160.0f), Vector3AddValue(q, 160.0f), near);
+                        for (const auto& sp : near) {
+                            if (sp.kind < 2) continue;
+                            const Vector3 ab = Vector3Subtract(sp.b, sp.a);
+                            const float u = std::clamp(Vector3DotProduct(Vector3Subtract(q, sp.a), ab) / std::max(1e-6f, Vector3LengthSqr(ab)), 0.0f, 1.0f);
+                            const float d = Vector3Distance(q, Vector3Add(sp.a, Vector3Scale(ab, u))), r = sp.ra + (sp.rb - sp.ra) * u;
+                            if (d < r + 2.0f) printf("scenario:   in a kind-%d span (radius %.1f m, %.1f m from its axis)\n", sp.kind, r, d);
+                        }
                     }
                 }
             }
