@@ -43,3 +43,4 @@ model part:rocket_engine rocketry/rocket_engine.glb
 model part:fuel_tank rocketry/fuel_tank.glb
 model part:cockpit rocketry/cockpit.glb
 model part:guidance_computer rocketry/guidance_computer.glb
+model part:landing_leg rocketry/landing_leg.glb
