@@ -579,6 +579,7 @@ DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hit
                 // no stones in placed dirt, no stone kinds, peat, gems or seeds, no perks. Placing and digging it back can't
                 // make anything.
                 if (const int pm = p.edits ? p.edits->placedAt(q) : -1; pm >= 0) {
+                    if (VoxelMaterialTranslucent(pm)) continue; // (#2581) a spell's mana field cost no item: it gives none back
                     // (#1846) The filler item for that ground, never ItemAt's body specials: placed stone on the moon gave
                     // back anorthite (aluminium from free stone). Dirt and regolith both place as Regolith, so that one comes
                     // back as the body's own (dirt where there is soil, regolith where there isn't).
@@ -632,6 +633,7 @@ static Color DustColor(VoxelMaterial m) {
         case VoxelMaterial::Marble: return { 236, 234, 230, 255 };
         case VoxelMaterial::Ash: return { 70, 66, 64, 255 };    // (#1591) volcanic ash
         case VoxelMaterial::Lava: return { 150, 52, 20, 255 };  // (#1591) a crater's glowing crust
+        case VoxelMaterial::ManaField: return { 150, 170, 255, 255 }; // (#2581) a spell's mana field (GUESS: its kind tint comes in PR 9)
         default: return { 128, 126, 124, 255 };
     }
 }

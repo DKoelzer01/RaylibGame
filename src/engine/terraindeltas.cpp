@@ -48,14 +48,15 @@ float TerrainDeltas::sample(Vector3 pos) const {
     return (c00 * (1 - fy) + c10 * fy) * (1 - fz) + (c01 * (1 - fy) + c11 * fy) * fz;
 }
 
-int TerrainDeltas::materialAt(Vector3 pos) const {
+int TerrainDeltas::materialAt(Vector3 pos, bool opaqueOnly) const {
     if (chunks.empty()) return -1;
     const Vector3 p = Vector3Scale(pos, 1.0f / kVoxelSize);
     auto mat = [&](int x, int y, int z) -> int {
         const int cx = FloorDiv(x, kDeltaChunk), cy = FloorDiv(y, kDeltaChunk), cz = FloorDiv(z, kDeltaChunk);
         auto it = chunks.find(KeyOf(cx, cy, cz));
         if (it == chunks.end()) return -1;
-        return MatOf(it->second->mat(Idx(x - cx * kDeltaChunk, y - cy * kDeltaChunk, z - cz * kDeltaChunk)));
+        const int m = MatOf(it->second->mat(Idx(x - cx * kDeltaChunk, y - cy * kDeltaChunk, z - cz * kDeltaChunk)));
+        return opaqueOnly && VoxelMaterialTranslucent(m) ? -1 : m;
     };
     const int m = mat((int)lroundf(p.x), (int)lroundf(p.y), (int)lroundf(p.z));
     if (m >= 0) return m;
