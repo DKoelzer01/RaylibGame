@@ -9,4 +9,6 @@
 model part:anvil machines/anvil.glb
 model creature:woolback creatures/woolback.glb
 model avatar:player creatures/avatar.glb
+model part:compressor machines/compressor.glb
+model part:cutter machines/cutter.glb
 model item:pickaxe tools/pickaxe.glb
