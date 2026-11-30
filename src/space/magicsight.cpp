@@ -110,6 +110,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "survival.h"       // QuestBook_Count
 #include "tome.h"           // (#1251) aspects from studies, the team's pages
 #include "burden.h"         // (#1255) strain and burden
+#include "shrine.h"         // (#2402) the ward
 #include "burdensymptoms.h" // (#2403) shimmer and wisp
 #include "spellcast.h"      // (#1253) casting
 #include "mana.h"
@@ -235,7 +236,8 @@ namespace {
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     if (!Magic_Enabled()) return;
     MagicPlayerState& s = LocalSession().magic;
-    BurdenSymptoms_Update(world, dt); // (#2403) the wisp
+    Shrine_Update(world, dt);         // (#2402) the ward and the night cure
+    BurdenSymptoms_Update(world, dt); // (#2403) the wisp (after the ward: it pauses inside it)
     static const bool grant = EnvFlag("RAYLIBGAME_MAGIC_SIGHT"); // until discovery (#1250) teaches First Sight
     if (const int team = Teams_Of(PlayerId_Local())) Tome_ApplyEffects(Tome_Team(team), s); // (#1251) the team's pages: First Sight, range, through rock (no team yet: none)
     if (grant && MagicSight_Learn(s)) { // =show: and shown (captures)

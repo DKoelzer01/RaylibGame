@@ -22,6 +22,9 @@ void Station_Init(Scene* world);                // once at start (loads need the
 void Station_Update(Scene& world);             // before the player and the rocket each frame
 bool Station_Is(const Planetoid& body);
 int Station_Count();
+// (#1275) True when a world position is inside a sealed room of the station `body` with air to breathe (>= 0.5 atm). A room
+// opened to space (a missing or destroyed wall) is not a room, so it has none.
+bool Station_Pressurised(Planetoid& body, DVec3 worldPos);
 Planetoid* Station_Nearest(Scene& world, DVec3 pos, float range); // a station body within range
 void Station_Reset();                          // a new world / a load: remove every station
 void Station_Save(FILE* f);

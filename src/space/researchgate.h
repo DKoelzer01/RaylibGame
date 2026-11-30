@@ -44,8 +44,15 @@ bool ResearchGate_PartAllowed(const ResearchState& team, PartType t);
 // The research that gates now: a selected team's (a server checking a player's craft), else the local player's team.
 void ResearchGate_SelectTeam(int team); // 0: the local player's again
 const ResearchState& ResearchGate_Team();
+// (#1348) The tome gates the magic machines and recipes a page lists (tome.txt "unlocks machine:<item> recipe:<output>"):
+// true when RAYLIBGAME_MAGIC is on, not creative, a page lists it and the gating team (as ResearchGate_Team) hasn't written it.
+bool ResearchGate_TomeBlocksPart(PartType t);
+bool ResearchGate_TomeBlocksRecipe(const std::string& output);
 
 // ---- Tier milestones ----
+// Tiers 3-7 each have one; tier 8 (Luna, Plan 13 / #1276) may have one too (optional: a tiers.txt without it stays valid, and
+// a tier without a milestone never gates). Tiers 0-2 end on tasks.
+constexpr int kFirstMilestoneTier = 3, kLastMilestoneTier = 8, kRequiredMilestoneTier = 7;
 struct MilestoneOption {
     std::string kind;          // deliver, build, find
     std::string what;          // deliver: the item; build: lab_node | throughput | rocket_on_pad; find: the find id

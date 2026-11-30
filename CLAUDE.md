@@ -115,7 +115,11 @@ test; add a line when something goes wrong).
   the coordinator.
 - **Restarts (#1897, user 2026-11-26; threshold ~180K since 2026-11-29, cost per call scales with context):** the coordinator restarts a topic session above ~180K context at a task boundary:
   `tools/coord/cycle_session.sh check <name>`, ask it to finish and write `build/session-handoff.md` (wait for idle),
-  then `restart <id|name>`. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
+  then `restart <id|name>`. **A topic session restarts itself (user, 2026-11-30):** at a task boundary above ~180K
+  (`cycle_session.sh check <your name>`), write your handoff (done, PRs, next, blocked), run `tools/coord/cycle_session.sh self`
+  (detached restart; needs a handoff written in the last 60 min), and end the turn with no further tool calls. The coordinator
+  stays the backstop above 250K. (The coordinator's own form: `restart <id|name>` or `restart <id|name> --when-idle <minutes>`: it writes the `build/restart-requested` marker, which
+  lets the Stop guard end the session's turn, and waits for two idle reads; #2469). 180K is the only threshold. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
   `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
 - **Models (user, 2026-11-28, #2327):** routine sessions and work run on Sonnet (Tools and CI, Progression, and the
@@ -131,8 +135,11 @@ test; add a line when something goes wrong).
   test in the spec; for files over ~1,000 lines give the function, its line range and the insertion point. Review every
   diff (passing tests don't prove it right); nits only: apply as-is. `code_worker_batch(name)` gives one `apply`
   command. Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
+  **A code_worker batch names its reviewer** in the PR body (the session or role that reads every diff before `ready`).
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
-  "noted"); a message marked "FYI" needs no reply. Batch your requests.
+  "noted"); a message marked "FYI" needs no reply. Batch your requests. **No "PR ready" message to the coordinator (#2469):**
+  label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
+  is listed by `tools/coord/pr_sweep.sh [hours]` for the coordinator's report.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
   note each number in netproto.h's history comment. staging (was m84) = 43; the former ladder took 44-72 (merged in #2381).
 - **Part/type order:** new part types append at the end (saves and NetPart ids depend on it); the ladder's parts are already merged

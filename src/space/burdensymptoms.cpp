@@ -9,6 +9,7 @@
 #include "magicsight.h"
 #include "net.h"
 #include "playersession.h"
+#include "shrine.h"
 #include "subtitles.h"
 #include "world.h"
 
@@ -98,7 +99,8 @@ namespace {
     BurdenQuiet LocalQuiet() {
         BurdenQuiet q;
         q.menu = GameUI_InventoryOpen();
-        // Not yet wired: asleep, fight, shrine ward, pause (no shrine until U4 #2402; the others have no shared flag).
+        q.inWard = Shrine_LocalInWard(); // (#2402)
+        // Not yet wired: asleep, fight, pause (no shared flag for them yet).
         return q;
     }
 

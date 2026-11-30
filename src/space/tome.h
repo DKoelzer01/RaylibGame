@@ -76,6 +76,12 @@ void Tome_ApplyEffects(const TomeState& team, MagicPlayerState& me);
 // (#2595) Is a spell token (by id) usable by the team? True when no page lists "spell:<token>" (root, touch, self, burn: a wand's
 // starter always casts) or the team owns a page that does; `all` (creative, RAYLIBGAME_MAGIC_ALL=1) opens every token.
 bool SpellTokens_Unlocked(const TomeState& team, const std::string& token, bool all);
+// (#1348) Machines and recipes a page lists ("machine:<item>", "recipe:<output>") need the team to own such a page; one no page
+// lists is free (as spell tokens). Pure rules: the callers apply them with RAYLIBGAME_MAGIC on and not in creative.
+bool Tome_Unlocked(const TomeState& team, const std::string& key);   // key: "machine:<item>", "recipe:<output>" or "spell:<token>"
+const TomePage* Tome_PageFor(const std::string& key);                // the first page that lists the key, nullptr when none
+bool Tome_MachineAllowed(const TomeState& team, const std::string& item); // the machine's item (a part's PartItem)
+bool Tome_RecipeAllowed(const TomeState& team, const std::string& output); // crafting the output: its recipe page and, for a machine's own item, its machine page
 // The cross link: a research node that needs a tome page may start only once the team owns it.
 bool Tome_ResearchAllowed(const ResearchNode& n, const TomeState& team);
 // Spending an item for its aspects (the research table's job; until the table is a placeable machine, owning its page is

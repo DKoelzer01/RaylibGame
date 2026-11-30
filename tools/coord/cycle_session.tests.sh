@@ -42,4 +42,26 @@ check "request exits 0" $? 0
 echo '{"type":"user","message":"hello"}' > "$tmp/home/.claude/projects/p/snew.jsonl"
 run x 3
 [ ! -f "$tmp/wd/build/restart-requested" ]; check "restart removes the marker" $? 0
+
+# (#2469) restart --when-idle: busy for the first 3 reads, then idle: waits, needs two idle reads in a row, then restarts
+mkdir -p "$tmp/bin2"
+cat > "$tmp/bin2/claude" <<'EOF'
+#!/bin/bash
+case "$1" in
+  agents) n=$(cat "$TMPD/busy" 2>/dev/null || echo 0)
+          if [ "$n" -gt 0 ]; then st=busy; echo $((n - 1)) > "$TMPD/busy"; else st=idle; fi
+          if [ -f "$TMPD/started" ]; then echo '[{"kind":"background","id":"new1","sessionId":"snew","name":"Stubby","status":"idle","state":"x","cwd":"'"$TMPD"'/wd"}]'
+          else echo '[{"kind":"background","id":"old1","sessionId":"sold","name":"Stubby","status":"'"$st"'","state":"x","cwd":"'"$TMPD"'/wd"}]'; fi ;;
+  stop|rm) ;;
+  *) touch "$TMPD/started" ;;
+esac
+EOF
+chmod +x "$tmp/bin2/claude"
+wi() { TMPD="$tmp" HOME="$tmp/home" PATH="$tmp/bin2:$PATH" CYCLE_IDLE_POLL=0 CYCLE_HEALTH_WAIT=3 bash "$root/tools/coord/cycle_session.sh" restart old1 "$@" > "$tmp/out.txt" 2>&1; }
+rm -f "$tmp/started"; echo 3 > "$tmp/busy"; wi --when-idle 1
+grep -q "waiting up to 1 min" "$tmp/out.txt" && [ -f "$tmp/started" ]; check "busy for 3 reads, --when-idle waits then restarts" $? 0
+rm -f "$tmp/started"; echo 3 > "$tmp/busy"; wi
+rc=$?; check "busy without --when-idle is refused (exit 3)" $rc 3
+rm -f "$tmp/started"; echo 100000 > "$tmp/busy"; echo '{"type":"user","message":"x"}' > /dev/null; TMPD="$tmp" HOME="$tmp/home" PATH="$tmp/bin2:$PATH" CYCLE_IDLE_POLL=1 bash "$root/tools/coord/cycle_session.sh" restart old1 --when-idle 0 > "$tmp/out.txt" 2>&1
+check "never idle within the limit -> not restarted (exit 3)" $? 3
 exit $fail

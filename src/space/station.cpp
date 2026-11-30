@@ -7,6 +7,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include "frames.h"
+#include "stationvolumes.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -17,8 +18,17 @@
 #include <vector>
 
 namespace {
+    // (#1275) The rooms of one plot and their air (atm), rebuilt when the plot's version changes. Air is not saved: a loaded
+    // station's rooms start at 1 atm; a wall that is gone is the breach (stationvolumes.h).
+    struct PlotAir {
+        bool seen = false;
+        uint32_t version = 0;
+        std::vector<AirRoom> rooms;
+        std::vector<float> pressure;
+    };
     // A two-body orbit around the parent: elements from the state at founding (or at a load).
     struct Station {
+        std::unordered_map<uint32_t, PlotAir> air; // by plot id
         uint64_t body = 0, parent = 0;
         std::string parentName;
         double mu = 1.0, a = 1.0, e = 0.0, n = 0.0, M0 = 0.0, t0 = 0.0;
@@ -128,6 +138,29 @@ void Station_Update(Scene& world) {
         ++it;
     }
     if (moved) world.syncRenderPositions();
+}
+
+bool Station_Pressurised(Planetoid& body, DVec3 worldPos) {
+    if (!body.plots) return false;
+    for (Station& s : stations) {
+        if (s.body != body.id) continue;
+        const DVec3 local = body.toLocalD(worldPos);
+        for (auto& plot : body.plots->plots) {
+            PlotAir& pa = s.air[plot->id];
+            if (!pa.seen || pa.version != plot->version) { // a plot built or changed since the last look: new rooms, air carried over
+                std::vector<AirRoom> rooms = Station_FindRooms(*plot);
+                pa.pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
+                pa.rooms = std::move(rooms);
+                pa.seen = true;
+                pa.version = plot->version;
+            }
+            const Int3 cell = plot->cellAt(plot->toPlot(local));
+            for (size_t i = 0; i < pa.rooms.size(); ++i)
+                for (const Int3& m : pa.rooms[i].members)
+                    if (m == cell) return pa.pressure[i] >= 0.5f; // below half an atmosphere is not breathable
+        }
+    }
+    return false;
 }
 
 bool Station_Is(const Planetoid& body) { for (const Station& s : stations) if (s.body == body.id) return true; return false; }

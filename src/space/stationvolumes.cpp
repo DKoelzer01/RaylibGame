@@ -61,6 +61,55 @@ TEST(StationRooms, ASolidBlockAndAnEmptyPlotHaveNoRooms) {
     EXPECT_TRUE(Station_FindRooms(empty).empty());
 }
 
+TEST(StationRooms, FirstScanStartsAtOneAtmosphere) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    const std::vector<AirRoom> rooms = Station_FindRooms(p);
+    const std::vector<float> pr = Station_CarryPressure({}, {}, rooms, true);
+    ASSERT_EQ(pr.size(), 1u);
+    EXPECT_FLOAT_EQ(pr[0], 1.0f);
+}
+
+TEST(StationRooms, AVentedRoomSealedAgainStartsEmpty) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    const Part hole = p.parts[p.partAt({ 2, 0, 2 })];
+    ASSERT_TRUE(p.remove(p.partAt({ 2, 0, 2 })));
+    const std::vector<AirRoom> open = Station_FindRooms(p);
+    EXPECT_TRUE(open.empty());
+    ASSERT_GE(p.place(hole), 0); // patched: the room is back, with nothing in it
+    const std::vector<AirRoom> sealed = Station_FindRooms(p);
+    const std::vector<float> pr = Station_CarryPressure(open, {}, sealed, false);
+    ASSERT_EQ(pr.size(), 1u);
+    EXPECT_FLOAT_EQ(pr[0], 0.0f);
+}
+
+TEST(StationRooms, ANewWallKeepsTheAirOnBothSides) {
+    Plot p;
+    BuildShell(p, 9, 5, 5);
+    const std::vector<AirRoom> before = Station_FindRooms(p);
+    ASSERT_EQ(before.size(), 1u);
+    for (int z = 1; z <= 3; ++z)
+        for (int y = 1; y <= 3; ++y) p.place(Part{ PartType::Cube, { 4, y, z }, 0, 0 });
+    const std::vector<AirRoom> after = Station_FindRooms(p);
+    ASSERT_EQ(after.size(), 2u);
+    const std::vector<float> pr = Station_CarryPressure(before, { 0.8f }, after, false);
+    EXPECT_FLOAT_EQ(pr[0], 0.8f);
+    EXPECT_FLOAT_EQ(pr[1], 0.8f);
+}
+
+TEST(StationRooms, ASolidGateHoldsAirAPlainOneLeaks) {
+    Plot p;
+    BuildShell(p, 9, 9, 9);
+    for (int z = 2; z <= 3; ++z) for (int y = 2; y <= 3; ++y) ASSERT_TRUE(p.remove(p.partAt({ 0, y, z }))); // a 1 m doorway in the x = 0 wall
+    const int gate = p.place(Part{ PartType::Gate, { 0, 2, 2 }, 0, 0 }); // a plain gate: a thin board, walked through
+    ASSERT_GE(gate, 0);
+    EXPECT_TRUE(Station_FindRooms(p).empty());
+    ASSERT_TRUE(p.remove(gate));
+    ASSERT_GE(p.place(Part{ PartType::Gate, { 0, 2, 2 }, 0, 1 }), 0); // material 1: a vault door, solid, shut
+    EXPECT_EQ(Station_FindRooms(p).size(), 1u);
+}
+
 TEST(StationRooms, AWireThroughAWallLeaks) {
     Plot p;
     BuildShell(p, 5, 5, 5);

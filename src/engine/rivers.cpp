@@ -960,9 +960,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             int stem[8];
             const int nStem = stemOf(k, stem);
             const float g = cutGround(pos[k], nodePiece[k], stem, nStem);
-            if (g < pc.la - kUnder) lv[k] = g - 0.3f;
+            // (#2605) Never under the next lake downstream (floorL): a river lowered onto a cut valley next to a lake reached it
+            // 0.7 m under its surface (seed 42's longest river), a wall of water at the shore.
+            if (g < pc.la - kUnder) lv[k] = std::max(g - 0.3f, floorL[k]);
         });
-        for (int k : topo) { const int p = nodeParent[k]; if (p >= 0) lv[p] = std::min(lv[p], lv[k]); } // sources first
+        for (int k : topo) { const int p = nodeParent[k]; if (p >= 0) lv[p] = std::max(floorL[p], std::min(lv[p], lv[k])); } // sources first
         std::vector<char> changed(pieces.size(), 0);
         for (int k = 0; k < M; ++k) {
             Piece& pc = pieces[nodePiece[k]];
