@@ -1,0 +1,46 @@
+# Queue half of the Stop hook (#2560): a session may not end its turn while its docs/queues/<area>.txt has an open,
+# unblocked item, whatever its last message says. Tests: stop-guard.tests.ps1.
+
+# The first queue line whose issue is open and not skipped, or ''.
+#   $queueText  the queue file ("#N note" per line, first = next; a line with "(blocked" is blocked)
+#   $skip       issue numbers the session declared blocked (build/session-blocked.txt)
+#   $isOpen     scriptblock: issue number -> $true when the issue is open and not waiting on a merge (label "fixed in open PR")
+#   $max        how many open-looking lines to look at (each lookup is a network call)
+function Select-OpenQueueItem([string]$queueText, [string[]]$skip, [scriptblock]$isOpen, [int]$max = 4) {
+    $looked = 0
+    foreach ($line in ($queueText -split "`r?`n")) {
+        if ($line -notmatch '^\s*#(\d+)\b') { continue }
+        $n = $Matches[1]
+        if ($line -match '\(blocked' -or $skip -contains $n) { continue }
+        if ($looked -ge $max) { break }
+        $looked++
+        if (& $isOpen $n) { return $line.Trim() }
+    }
+    return ''
+}
+
+# The session's area: build/session-area.txt in its checkout, else the first docs/queues/areas.txt line "regex | area" whose
+# regex matches the cwd. '' = unknown (the phrase check alone applies).
+function Get-SessionArea([string]$cwd) {
+    $f = Join-Path $cwd 'build/session-area.txt'
+    if (Test-Path $f) { $a = (Get-Content $f -TotalCount 1).Trim(); if ($a) { return $a } }
+    $map = Join-Path $cwd 'docs/queues/areas.txt'
+    if (Test-Path $map) {
+        foreach ($l in (Get-Content $map)) {
+            if ($l -match '^\s*#' -or $l -notmatch '\|') { continue }
+            $re, $area = ($l -split '\|', 2) | ForEach-Object { $_.Trim() }
+            if ($re -and $area -and ($cwd -replace '\\', '/') -match $re) { return $area }
+        }
+    }
+    return ''
+}
+
+# The queue file from origin/staging (a session's own checkout may be stale, #2560 gap 3/4), else the working copy.
+function Get-QueueText([string]$cwd, [string]$area) {
+    $ErrorActionPreference = 'Continue' # git's stderr (not a repo, no origin/staging) must not throw under the hook's 'Stop'
+    $t = & git -C $cwd show "origin/staging:docs/queues/$area.txt" 2>$null
+    if ($LASTEXITCODE -eq 0 -and $t) { return ($t -join "`n") }
+    $f = Join-Path $cwd "docs/queues/$area.txt"
+    if (Test-Path $f) { return (Get-Content $f -Raw) }
+    return ''
+}

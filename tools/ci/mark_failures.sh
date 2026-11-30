@@ -83,7 +83,7 @@ while IFS= read -r l; do # (#2293) a scenario still RUNNING when the job ended c
 done < <(running_lines)
 for r in "$rcDir"/rc-*.txt; do
   [ -f "$r" ] || continue
-  read -r logName rc < "$r"
+  read -r logName rc planned < "$r" # (#2468) planned: how many scenarios the part was to run (absent: not known)
   [ "${rc:-0}" = 0 ] && continue
   if [ "$rc" = started ]; then # the step's own timeout ended it: the scenarios after the last one listed never ran
     bad=$((bad + 1)); why+="- \`$logName\`: the step did not finish (its timeout ended it)"$'\n'; continue
@@ -117,10 +117,12 @@ for r in "$rcDir"/rc-*.txt; do
       done < <(find "$d" -name results.json -type f 2>/dev/null)
       break
     done
-    if [ "$nres" -gt 0 ] && [ "$nbad" -eq 0 ]; then
+    # a part that ran 3 of 40 scenarios (all PASS) and then lost its log is not green: all the planned ones must be there
+    short=0; [[ "${planned:-}" =~ ^[0-9]+$ ]] && [ "$nres" -lt "$planned" ] && short=1
+    if [ "$nres" -gt 0 ] && [ "$nbad" -eq 0 ] && [ $short -eq 0 ]; then
       echo "mark_failures: $logName is missing (exit $rc) but its $nres results.json files all say PASS: not counted"
     else
-      bad=$((bad + 1)); why+="- \`$logName\` exited $rc and its log is missing ($nres results.json for its part, $nbad not PASS)"$'\n'
+      bad=$((bad + 1)); why+="- \`$logName\` exited $rc and its log is missing ($nres results.json for its part, $nbad not PASS$([ $short -eq 1 ] && echo ", planned $planned"))"$'\n'
     fi
     continue
   fi

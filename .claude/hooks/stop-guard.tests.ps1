@@ -53,4 +53,31 @@ Run-Hook 'C:/Users/dewey/RaylibGame-lod' "Blocked." $null | Out-Null
 Check "the user's own session (repo root) is not guarded" ((Run-Hook 'C:/x/RaylibGame' $announce $null) -eq '')
 Check "RAYLIBGAME_STOP_GUARD=0 turns it off" ((Run-Hook $wt $announce '0') -eq '')
 Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
+
+# --- the queue half (#2560)
+. (Join-Path $PSScriptRoot 'stop-guard-queue.ps1')
+$q = "# queue`n#10 first`n#11 second (blocked: waits on the user)`n#12 third`n"
+$open = { param($n) @('10', '12') -contains $n }
+Check "the first open item is returned" ((Select-OpenQueueItem $q @() $open) -eq '#10 first')
+Check "a (blocked line is skipped" ((Select-OpenQueueItem $q @() { param($n) $n -eq '11' }) -eq '')
+Check "a session-blocked number is skipped" ((Select-OpenQueueItem $q @('10') $open) -eq '#12 third')
+Check "closed items are skipped" ((Select-OpenQueueItem $q @() { param($n) $n -eq '12' }) -eq '#12 third')
+Check "an empty queue gives nothing" ((Select-OpenQueueItem '' @() $open) -eq '')
+Check "only the first N open-looking lines are looked up" ((Select-OpenQueueItem "#1 a`n#2 b`n#3 c" @() { param($n) $n -eq '3' } 2) -eq '')
+
+$qwt = Join-Path $env:TEMP "sgq-$sid/.claude/worktrees/t"
+New-Item -ItemType Directory -Force (Join-Path $qwt 'build'), (Join-Path $qwt 'docs/queues') | Out-Null
+Set-Content (Join-Path $qwt 'build/session-area.txt') 'demo'
+Set-Content (Join-Path $qwt 'docs/queues/demo.txt') "#10 open one`n#12 open two"
+$env:RAYLIBGAME_STOP_GUARD_OPEN = '10,12'
+Check "queue with an open item refuses a plain report" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
+Check "queue with an open item refuses 'Queue empty.'" ((Run-Hook $qwt "Queue empty." $null) -match '"decision":"block"')
+Set-Content (Join-Path $qwt 'build/session-blocked.txt') "#10 waits on the user`n#12 waits on a run"
+Check "every item declared blocked lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+Remove-Item (Join-Path $qwt 'build/session-blocked.txt')
+$env:RAYLIBGAME_STOP_GUARD_OPEN = '99'
+Check "no open item in the queue lets a plain report through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+$env:RAYLIBGAME_STOP_GUARD_OPEN = $null
+Remove-Item (Join-Path $env:TEMP "sgq-$sid") -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
 exit $fail

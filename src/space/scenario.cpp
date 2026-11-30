@@ -174,6 +174,7 @@ struct Run {
     int width = 0, height = 0;
     int loadTimeouts = 0; // (#2436) loading screens that ended on their timeout, not on readiness
     bool loadTimeoutsJudged = false;
+    bool coldBakeJudged = false; // (#2434)
 } R;
 
 double Wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -280,6 +281,16 @@ void Finish(const std::string& verdict, const std::string& reason) {
         if (timed && R.loadTimeouts > 0 && verdict == "PASS") {
             R.checks.push_back({ "every loading screen ended on readiness, not its timeout", "==", "0", std::to_string(R.loadTimeouts), (double)R.loadTimeouts, false });
             R.finished = false; Finish("FAIL", "a loading screen ended on its timeout (the world was not ready)"); return;
+        }
+    }
+    if (!R.coldBakeJudged) { // (#2434) After the CI warm-up step every scenario starts from a warm erosion bake: a miss is a
+        R.coldBakeJudged = true; // cache that no longer matches (the 8 "second start bakes again" issues), 25+ min lost per part.
+        static const bool mustHit = EnvFlag("RAYLIBGAME_BAKE_MUST_HIT"); // (the warm-up step sets it to 0)
+        std::string miss;
+        for (const auto& p : StartPhases::Snapshot()) if (p.name == "bake" && p.detail.rfind("MISS", 0) == 0) miss = p.detail;
+        if (mustHit && !miss.empty() && !R.def.hasTag("bakes") && verdict == "PASS") { // tag "bakes": it changes world-gen on purpose
+            R.checks.push_back({ "the erosion bake came from the cache", "==", "hit", miss, 1.0, false });
+            R.finished = false; Finish("FAIL", "unexpected cold bake: " + miss); return;
         }
     }
     R.finished = true;

@@ -1,6 +1,8 @@
 #include "machinemodels.h"
 #include "artdraw.h"
 #include "artregistry.h"
+#include "belttool.h"
+#include "conduit.h"
 #include "multiblockmodels.h"
 #include "rotationmodels.h"
 #include "factory.h"
@@ -543,7 +545,97 @@ static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::Model
     return art::ArtModelFor(std::string("part:") + item, entry);
 }
 
+static int adaptersLastFrame = 0;
+int Machines_AdaptersDrawn() { return adaptersLastFrame; }
+
+// (#2558) Adapters (models.txt "attach"): where an attached part (a bellows) touches a host (a bloomery) on a side face,
+// the adapter (a tuyere) is drawn on the shared cell face in line with the attached part's joint (its nozzle tip), its +z
+// out of the host. Touching is the sim's rule (factory.cpp: a neighbouring cell); a face the attached part's front meets
+// is taken first. Both parts must be drawn by their models: a code-model host has no room made for it.
+static void SubmitAdapters(const Planetoid& body, const Plot& plot, const MachineSpot& s, const DVec3& renderOrigin) {
+    const char* item = PartCostItem(s.type);
+    if (!item || !*item) return;
+    const std::string id = std::string("part:") + item;
+    static std::vector<std::pair<Int3, CellShape>> fp; // main thread only (the art pass)
+    const Part& part = plot.parts[s.part];
+    for (const art::AttachRule& rule : art::ArtAttachRules()) {
+        if (rule.attached != id) continue;
+        const art::ModelEntry* entry = nullptr;
+        auto adapter = art::ArtModelFor(rule.adapter, &entry);
+        if (!adapter) continue;
+        Plot::Footprint(part, fp);
+        const int* m = Orientation(part.orient); // columns: the part's x, y, z in plot axes
+        const Int3 front{ (int)lroundf(s.f.front.x), 0, (int)lroundf(s.f.front.z) };
+        const Int3 sides[4] = { front, { -front.z, 0, front.x }, { front.z, 0, -front.x }, { -front.x, 0, -front.z } };
+        bool drawn = false;
+        for (const Int3& d : sides) {
+            for (const auto& [c, shape] : fp) {
+                const int q = plot.partAt({ c.x + d.x, c.y, c.z + d.z });
+                if (q < 0 || q == s.part) continue;
+                const char* hostItem = PartCostItem(plot.parts[q].type);
+                if (!hostItem || rule.host != std::string("part:") + hostItem || !SpotArt(plot.parts[q].type, nullptr)) continue;
+                // The joint in plot metres, moved onto the shared face and kept inside this cell's face.
+                const Vector3 a = rule.anchor;
+                Vector3 p = { s.floorPlot.x + m[0] * a.x + m[1] * a.y + m[2] * a.z,
+                              s.floorPlot.y + m[3] * a.x + m[4] * a.y + m[5] * a.z,
+                              s.floorPlot.z + m[6] * a.x + m[7] * a.y + m[8] * a.z };
+                const Vector3 lo = { c.x * kCellSize, c.y * kCellSize, c.z * kCellSize };
+                p.x = d.x ? (c.x + 0.5f + 0.5f * d.x) * kCellSize : std::clamp(p.x, lo.x, lo.x + kCellSize);
+                p.z = d.z ? (c.z + 0.5f + 0.5f * d.z) * kCellSize : std::clamp(p.z, lo.z, lo.z + kCellSize);
+                p.y = std::clamp(p.y, lo.y, lo.y + kCellSize);
+                MachineSpot at = s;
+                at.floorPlot = p;
+                at.f.front = { (float)-d.x, 0.0f, (float)-d.z }; // out of the host
+                const float yaw = atan2f(at.f.front.x, -at.f.front.z); // as a machine's model: see Machines_SubmitArt
+                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                ArtDraw_Submit(adapter, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+                ++adaptersLastFrame;
+                drawn = true;
+                break;
+            }
+            if (drawn) break; // one adapter per rule: the sim takes air from one furnace face too
+        }
+    }
+}
+
+static int portsLastFrame = 0;
+int Machines_PortsDrawn() { return portsLastFrame; }
+
+// (#2559) Conduit mini-ports (models.txt "port:belt"): where a belt run ends at a machine's side port (the sim's rule,
+// Conduit_BeltEndAtPort), a chute on the machine face, centred on the belt's centreline and sitting on the cell floor,
+// its +z out of the face. Drawn on code-model machines too: it marks the join either way.
+static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
+    if (plot.belts.empty()) return;
+    const art::ModelEntry* entry = nullptr;
+    auto chute = art::ArtModelFor("port:belt", &entry);
+    if (!chute) return;
+    const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+    const Int3 out[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } }; // faces N E S W (conduit.h)
+    constexpr float kSlotM = kCellSize / 8.0f, kSillY = 0.15f; // m: a slot; the model's origin over its sill
+    for (const ConduitRun& r : plot.belts) {
+        if (r.points.size() < 2) continue;
+        const std::pair<CInt3, CInt3> ends[2] = { { r.points.front(), r.points[1] }, { r.points.back(), r.points[r.points.size() - 2] } };
+        for (const auto& [end, next] : ends)
+            for (const ConduitPortAt& p : ports) {
+                if (p.face < 0 || p.face > 3 || !Conduit_BeltEndAtPort(end, next, p)) continue;
+                const CInt3 cell = Conduit_CellOf(p.slot);
+                const Int3 n = out[p.face];
+                MachineSpot at{};
+                at.floorPlot = { n.x ? (cell.x + 0.5f + 0.5f * n.x) * kCellSize : (end.x + 0.5f) * kSlotM,
+                                 cell.y * kCellSize + kSillY,
+                                 n.z ? (cell.z + 0.5f + 0.5f * n.z) * kCellSize : (end.z + 0.5f) * kSlotM };
+                const float yaw = atan2f((float)n.x, (float)n.z); // as Machines_SubmitArt's, front = n
+                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                ArtDraw_Submit(chute, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+                ++portsLastFrame;
+                break;
+            }
+    }
+}
+
 void Machines_SubmitArt(Scene& world) {
+    adaptersLastFrame = 0;
+    portsLastFrame = 0;
     for (const auto& obj : world.objects) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->isActive || !body->plots) continue;
@@ -552,6 +644,7 @@ void Machines_SubmitArt(Scene& world) {
             if (Vector3Distance(plot->toBody({ 0, 0, 0 }), camBody) > 500.0f) continue;
             const PlotCache& pc = SpotsOf(*body, *plot);
             const Vector3 camPlot = plot->toPlot(camBody);
+            SubmitBeltPorts(*body, *plot, world.renderOrigin);
             for (const MachineSpot& s : pc.spots) {
                 const art::ModelEntry* entry = nullptr;
                 auto model = SpotArt(s.type, &entry);
@@ -576,6 +669,7 @@ void Machines_SubmitArt(Scene& world) {
                     local = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixMultiply(entry->placement(), MatrixTranslate(0, -half, 0)), MatrixScale(-1, 1, 1)), r), MatrixTranslate(0, half, 0));
                 }
                 ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)));
+                SubmitAdapters(*body, *plot, s, world.renderOrigin);
             }
         }
     }

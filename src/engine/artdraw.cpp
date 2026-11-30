@@ -2,6 +2,7 @@
 #include "artdraw.h"
 #include "artmodel.h"
 #include "frustum.h"
+#include "glcaps.h"
 #include "gpumem.h"
 #include "instancebatch.h"
 #include "scene.h"
@@ -76,9 +77,15 @@ void Upload(GpuModel& g, const art::ArtModel& m) {
         if (id) {
             rlGenTextureMipmaps(id, img.width, img.height, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, &mips);
             rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_MIP_LINEAR);
-            rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
-            rlTextureParameters(id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
-            rlTextureParameters(id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
+            // Pixel-art tiles (#2550) magnify nearest so texels stay square; minification keeps trilinear mips.
+            rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, img.nearest ? RL_TEXTURE_FILTER_NEAREST : RL_TEXTURE_FILTER_LINEAR);
+            // The sampler's wrap modes (#2550): glTF uses the GL enums; anything else repeats.
+            auto wrap = [](int w) { return w == RL_TEXTURE_WRAP_CLAMP || w == RL_TEXTURE_WRAP_MIRROR_REPEAT ? w : RL_TEXTURE_WRAP_REPEAT; };
+            rlTextureParameters(id, RL_TEXTURE_WRAP_S, wrap(img.wrapS));
+            rlTextureParameters(id, RL_TEXTURE_WRAP_T, wrap(img.wrapT));
+            // Anisotropic where supported, as the terrain's layers (#286): small pixel tiles seen at a grazing angle
+            // otherwise blur to their smallest mip.
+            if (GL_Caps().anisotropic) rlTextureParameters(id, RL_TEXTURE_FILTER_ANISOTROPIC, (int)std::min(8.0f, GL_Caps().maxAnisotropy));
         }
         g.textures.push_back(id);
     }
