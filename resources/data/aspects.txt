@@ -20,6 +20,7 @@ aspect plant   | Plant   | latin Herba    | colour 70b040
 aspect beast   | Beast   | latin Bestia   | colour b07848
 aspect light   | Light   | latin Lux      | colour fff0a0
 aspect order   | Order   | latin Ordo     | colour e0e0f0
+aspect aether  | Aether  | latin Aether   | colour f0e8ff
 aspect motion  | Motion  | latin Motus    | colour c0d0ff
 
 # Nodes: their kind, and the lines that cross there.

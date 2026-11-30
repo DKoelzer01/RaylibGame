@@ -86,6 +86,9 @@ fuel jar_storm 560
 distillery      | 32 | eu        | 0  |
 essence_tank    | 0  | none      | 0  |
 cauldron        | 0  | fuel      | 0  | oak_log birch_log maple_log pine_log spruce_log oak_planks birch_planks maple_planks pine_planks spruce_planks charcoal coal coke peat
+# (#2393) MV magic machines: the mana mixer (the algebra on essences, its recipes come from the mana functions) and the infusion coil (EU into Aether essence)
+mana_mixer      | 128 | eu       | 0  |
+infusion_coil   | 128 | eu       | 0  |
 # (#1271 L6) the steam lab: driven by a shaft (rotation), it researches tier 3 with steam packs
 steam_lab        | 0  | rotation | 0  |
 # (#211, #1271 L2) bloomery: ore and charcoal into iron blooms (no power: the charcoal is its fuel); bellows: air for a bloomery

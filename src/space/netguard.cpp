@@ -30,6 +30,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::BeltResync: return { 2, 8 };    // (#1735: a client asks at most once a second per plot; a few plots at once)
         case NetMsg::MapPin: return { 4, 12 };       // (#1886: clicks on the full map, right clicks removing pins)
         case NetMsg::ResearchQueue: return { 4, 12 }; // (#1886: research tab clicks, Up and Remove)
+        case NetMsg::SetGem: return { 2, 6 }; // (#1219, #2649: a click in the gem screen; it was missing, so every SetGem was dropped)
         case NetMsg::BakeWant: return { 0.2, 2 };    // (#998) once a join, when its erosion cache is not the server's
         case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
         case NetMsg::Bye: return { 1, 2 };
@@ -101,6 +102,7 @@ bool NetGuard_Test() {
         NetGuard g;
         check(NetGuard_Admit(g, NetMsg::Input, 10000, true, 0.0, why) == GuardVerdict::Drop && why == "oversized message", "oversized dropped");
         check(NetGuard_Admit(g, NetMsg::PlayerState, 40, true, 0.1, why) == GuardVerdict::Drop, "a server-only kind from a client dropped");
+        { NetGuard sg; std::string w; check(NetGuard_Admit(sg, NetMsg::SetGem, 80, true, 0.0, w) == GuardVerdict::Accept, "a client's SetGem admitted (#2649)"); }
         check(NetGuard_Admit(g, NetMsg::Input, 40, false, 0.2, why) == GuardVerdict::Drop && why == "malformed message", "malformed dropped");
         bool kicked = false;
         for (int i = 0; i < 200 && !kicked; ++i) kicked = NetGuard_Admit(g, NetMsg::Count, 8, false, 0.3 + i * 0.01, why) == GuardVerdict::Kick;

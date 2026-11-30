@@ -30,7 +30,7 @@ constexpr int kProjMaxSubsteps = 8;     // a tick (so 120 m/s at 60 Hz before st
 constexpr float kProjPlayerRadius = 0.45f, kProjPlayerHeight = 1.7f; // m: the capsule a shot hits a player in
 constexpr uint8_t kProjHitsPlayers = 1, kProjHitsCreatures = 2; // ProjSpawn::targets
 
-enum class ProjLook : uint8_t { Stone, Spear, Dart };
+enum class ProjLook : uint8_t { Stone, Spear, Dart, Arrow }; // Arrow (#2620): models.txt "proj:arrow", else a thin shaft
 struct ProjKindSpec {
     std::string id;
     float gravity = 1.0f;     // x the body's pull
@@ -92,6 +92,10 @@ void Projectiles_End(uint32_t id);
 void Projectiles_SetListener(uint8_t listener, std::function<ProjNext(const ProjHit&)> fn);
 void Projectiles_Step(Scene& world, float dt); // the sim step (main thread)
 void Projectiles_Draw(Scene& world);
+// (#2620) From Scene::onSubmitModels (artsubmit.cpp), before Projectiles_Draw: arrow-look shots by the "proj:arrow" model,
+// turned along their flight. Projectiles_Draw draws them as code only while the model is missing.
+void Projectiles_SubmitArt(Scene& world);
+int Projectiles_ArtDrawn(); // (tests) arrows the model drew in the last submit
 void Projectiles_Reset();
 int Projectiles_Count();
 int Projectiles_Events(ProjEvent what); // authoritative events of that kind so far (tests)

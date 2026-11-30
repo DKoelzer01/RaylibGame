@@ -1,4 +1,5 @@
 #include "starmath.h"
+#include "envflag.h"
 
 #include <algorithm>
 #include <cmath>
@@ -59,9 +60,45 @@ double Star_Visibility(DVec3 observer, DVec3 starPos, double starRadius, DVec3 o
     return 1.0 - cover;
 }
 
+double Star_VisibilityMany(DVec3 observer, DVec3 starPos, double starRadius, const StarOccluder* occluders, int count) {
+    double v = 1.0;
+    for (int i = 0; i < count; ++i) {
+        v *= Star_Visibility(observer, starPos, starRadius, occluders[i].pos, occluders[i].radius);
+    }
+    return std::clamp(v, 0.0, 1.0);
+}
+
+namespace {
+    struct StarState { bool configured = false; double radius = 0.0, luminosity = 1.0; StarOrbit orbit; } gStar;
+}
+
+void Star_Configure(double radius, double luminosity, double distance, double year) {
+    gStar.configured = distance > 0.0 && year > 0.0;
+    gStar.radius = radius;
+    gStar.luminosity = luminosity;
+    gStar.orbit = { distance, year, 0.0 };
+}
+void Star_Clear() { gStar = StarState(); }
+bool Star_Active() { return gStar.configured && EnvFlag("RAYLIBGAME_STAR"); }
+double Star_Radius() { return gStar.radius; }
+double Star_Luminosity() { return gStar.luminosity; }
+DVec3 Star_Position(double t) { return gStar.configured ? Star_OrbitPosition(gStar.orbit, t) : DVec3{ 1.0, 0.0, 0.0 }; }
+DVec3 Star_SunDirection(double t) { return Star_LightDirection({ 0.0, 0.0, 0.0 }, Star_Position(t)); }
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1273): the star helpers ----
 #include "unit_helpers.h"
+
+TEST(StarMath, SunDirectionTurnsThroughTheYear) {
+    Star_Configure(1.0e6, 1.0, 2.0e8, 86400.0);
+    EXPECT_NEAR(Star_SunDirection(0.0).x, 1.0, 1e-12);                  // today's start direction
+    EXPECT_NEAR(Star_SunDirection(86400.0 / 4.0).z, 1.0, 1e-12);        // a quarter year on
+    EXPECT_NEAR(Star_SunDirection(86400.0 / 2.0).x, -1.0, 1e-12);
+    EXPECT_NEAR(Star_SunDirection(86400.0).x, 1.0, 1e-9);               // the year closes
+    EXPECT_NEAR(Star_SunDirection(12345.0).length(), 1.0, 1e-12);
+    Star_Clear();
+    EXPECT_FALSE(Star_Active());
+}
 
 TEST(StarMath, TerraYearClosesAndMatchesGM) {
     const double year = Star_YearSeconds(24.0, 3600.0); // Plan 13: ~24 game days of one hour
@@ -117,5 +154,29 @@ TEST(StarMath, VisibilityEclipse) {
     EXPECT_GT(partial, 0.0); EXPECT_LT(partial, 1.0);
     EXPECT_DOUBLE_EQ(Star_Visibility(eye, star, starR, { 4.0e9 + 5.0e5, 0, 0 }, 1.0e4), 1.0);     // behind the observer
     EXPECT_DOUBLE_EQ(Star_Visibility(eye, star, starR, { -1.0e9, 0, 0 }, 1.0e8), 1.0);            // beyond the star
+}
+
+TEST(StarMath, VisibilityManyNoOccluders) {
+    // No occluders -> exactly 1.0
+    EXPECT_DOUBLE_EQ(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, nullptr, 0), 1.0);
+}
+
+TEST(StarMath, VisibilityManyTotalEclipse) {
+    // observer {0,0,0}, star at {2.0e8,0,0} radius 1.0e6, one occluder at {5.0e5,0,0} radius 1.0e4
+    // a moon covering the whole disc: angular radius 0.02 vs star 0.005 -> result < 1e-9
+    const StarOccluder oc{ { 5.0e5, 0, 0 }, 1.0e4 };
+    EXPECT_LT(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, &oc, 1), 1e-9);
+}
+
+TEST(StarMath, VisibilityManyOffAxis) {
+    // same star, occluder at {5.0e5, 5.0e5, 0} radius 1.0e4 (far off the line) -> result > 0.999999
+    const StarOccluder oc{ { 5.0e5, 5.0e5, 0 }, 1.0e4 };
+    EXPECT_GT(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, &oc, 1), 0.999999);
+}
+
+TEST(StarMath, VisibilityManyTwoOccluders) {
+    // a total-eclipse occluder plus an off-axis one -> result < 1e-9
+    const StarOccluder both[2] = { { { 5.0e5, 0, 0 }, 1.0e4 }, { { 5.0e5, 5.0e5, 0 }, 1.0e4 } };
+    EXPECT_LT(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, both, 2), 1e-9);
 }
 #endif
