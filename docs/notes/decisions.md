@@ -490,3 +490,13 @@ the earlier playtest batches is in git history and the closed issues.
 - A session with a recommendation for a revertible choice takes it without waiting for the user; each such choice goes on one list the user reviews. Irreversible or outward-facing actions, and anything already ruled in this file, stay held.
 - After tier 1 lands: a 7-day process freeze. No rule, hook, skill or CI-tooling change except one batch a day, drawn in order from #2469 (tier 2 and 3 checklist).
 - Each area needs two or more Ready issues with a clear owner (T1a's hook reads that queue).
+
+## Surface terrain: one cohesive model (user, 2026-11-29, #2516)
+
+- Plan and research track approved: "Yes, the research track and surface terrain plan can go ahead as planned." Decisions 1-11 of the review taken as recommended (`build/surface-model-review.md`, comment on #2516).
+- Bake the river graph and the feature list (falls, pools, alcoves, shelters); a separate Stage B/C bake version; swamps flattened in the bake input. The water level is decided once, and the ground near water is built from it.
+- Waterfalls (step 2, #641) go first. Fall kinds follow the rock. Small streams get their own valley.
+- The earlier "no overhangs at rivers" rule is reversed for **placed alcoves only**: placed alcoves are allowed at water.
+- Research track: R1 (#2530) after step 4; R2/R3 (#2531, #2532) on the user's go after steps 7 and 6.
+- Still gated: step 9 (#2529, deleting option A) is irreversible: ask again after a step-5 playtest. Boulders in fall aprons wait for Water to confirm. Steps 2 (Fall poolRadius/poolDepth) and 5 (claimPond, lake ids) touch Water's side.
+- Owner: Terrain. Sub-issues #2522-#2532, #641, #1232.
