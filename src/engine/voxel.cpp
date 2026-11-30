@@ -5708,7 +5708,8 @@ TEST(Voxel, ManaFieldMeshesTranslucentApartFromTheGround) {
     for (size_t v = 0; v < m.positions.size() / 3; ++v) {
         const Vector3 p = at(m.positions, v);
         nearFloating += Vector3Distance(p, floating) < radius + 0.3f;
-        if (flatDist(p, sunk) < 0.5f) { groundUnderSunk += fabsf(p.y - ManaFlatField::kGround) < 0.05f; aboveGroundAtSunk += p.y > ManaFlatField::kGround + 0.1f; }
+        // (the fill raised the ground's top samples a little: the surface under the field sits up to a lattice step higher)
+        if (flatDist(p, sunk) < 0.5f) { groundUnderSunk += fabsf(p.y - ManaFlatField::kGround) < 0.15f; aboveGroundAtSunk += p.y > ManaFlatField::kGround + kVoxelSize; }
         manaOpaque += m.matIds[v] == (unsigned char)VoxelMaterial::ManaField;
     }
     EXPECT_EQ(nearFloating, 0) << "the floating field is in the opaque mesh";
@@ -5733,10 +5734,14 @@ TEST(Voxel, ManaFieldMeshesTranslucentApartFromTheGround) {
     EXPECT_EQ(stray, 0);
     EXPECT_EQ(below, 0) << "the sunk field's shell goes into the ground";
     EXPECT_GE(outward * 10, onFloating * 9) << "the shell's normals point out of the field";
+    // Inside the disk where the sunk field meets the ground only the shared face could lie (the rim's triangles reach air).
     int flatOnGround = 0;
     for (size_t t = 0; t + 2 < m.transIndices.size(); t += 3) {
         bool all = true;
-        for (int k = 0; k < 3; ++k) all &= fabsf(at(m.transPositions, m.transIndices[t + k]).y - ManaFlatField::kGround) < 0.02f;
+        for (int k = 0; k < 3; ++k) {
+            const Vector3 p = at(m.transPositions, m.transIndices[t + k]);
+            all &= fabsf(p.y - ManaFlatField::kGround) < 0.15f && flatDist(p, sunk) < radius - 0.3f;
+        }
         flatOnGround += all;
     }
     EXPECT_EQ(flatOnGround, 0) << "the field's face against the ground was kept (it z-fights the ground)";
