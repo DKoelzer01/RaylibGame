@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "focusbooks.h"
 #include "playerrecord.h"
 #include "commandline.h"
 #include "terraintool.h"
@@ -458,6 +459,13 @@ namespace {
                 }
                 return;
             }
+            case NetMsg::FocusSlot: { // (#2595) one slot of a focus book as the server keeps it; a client mirrors it (a host in this process has the real table)
+                MsgFocusSlot f;
+                if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
+                ++c.focusSlotMsgs;
+                if (gNetRole == NetRole::Client) FocusBooks_Mirror(f.book, f.slot, f.program);
+                return;
+            }
             case NetMsg::Graves: { // (#804) the server's graves: drawn here; ours (and our team's) marked on the compass
                 MsgGraves g;
                 if (c.state != NetClient::State::Joined || !NetRead(r, g)) return;
@@ -847,6 +855,12 @@ bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vecto
     m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
     SendMsg(c, m);
     ++c.mapPinsSent;
+    return true;
+}
+
+bool NetClient_SendFocusEdit(NetClient& c, const std::string& item, uint32_t book, int slot, const std::string& program) {
+    if (c.state != NetClient::State::Joined || !c.conn || item.empty() || slot < 0 || slot >= kFocusBookSlots) return false;
+    SendMsg(c, MsgFocusEdit{ item, book, (uint8_t)slot, program });
     return true;
 }
 

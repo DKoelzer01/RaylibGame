@@ -324,8 +324,8 @@ sum ""; sum "**Integer simulation files** ($(tr -d '\r' < "$SIMLIST" | grep -vc 
 # The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design). A line past its date is a
 # warning (its owner fixes it or renews it, at most 7 days ahead); a missing or malformed tag, or a date further out, is an
 # error. KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
-# The null-GL shards' list (#2123) follows the same rules.
-for KF in tools/ci/known_failures.txt tools/ci/known_failures_nogl.txt; do
+# (#2469) The null-GL shards' lines (#2123) are in the same file, tagged "(nogl only)".
+for KF in tools/ci/known_failures.txt; do
 if [ -f "$KF" ]; then
     today="${KNOWN_TODAY:-$(date -u +%F)}"
     latest=$(date -u -d "$today +7 days" +%F 2>/dev/null || echo 9999-12-31)
