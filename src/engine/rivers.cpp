@@ -1402,7 +1402,7 @@ void RiverNetwork::initFlow() {
 // ---------------------------------------------------------------------------------------------
 
 namespace {
-    constexpr char kRiverMagic[4] = { 'R', 'I', 'V', '1' };
+    constexpr char kRiverMagic[4] = { 'R', 'I', 'V', '2' }; // RIV2: + fall sites (#641)
     // rivers.cpp's build: the build code lives here, so a rebuilt file never loads a network an older build made.
     constexpr const char* kRiverBuildStamp = __DATE__ " " __TIME__;
 
@@ -1450,6 +1450,7 @@ void RiverNetwork::serialise(std::vector<unsigned char>& out) const {
         o.v3(pc.mid); o.pod(pc.halfLen); o.pod(pc.fallT); o.pod(pc.reachSlope); o.pod((uint8_t)pc.inLake);
         o.pod(pc.backTop); o.pod(pc.backDist); o.v3(pc.backLip); o.v3(pc.backDir);
         for (int b : pc.backFalls) o.pod(b);
+        o.pod(pc.site);
     }
     { // the index, flattened: per cell its count, then every list
         std::vector<int> counts(index.size()), all;
@@ -1457,6 +1458,7 @@ void RiverNetwork::serialise(std::vector<unsigned char>& out) const {
         o.vec(counts); o.vec(all);
     }
     o.vec(lake); o.vec(lakeSteps);
+    o.vec(sites); // #641: floats and a Vector3 only (no padding)
 }
 
 bool RiverNetwork::deserialise(const unsigned char* p, size_t size) {
@@ -1476,10 +1478,12 @@ bool RiverNetwork::deserialise(const unsigned char* p, size_t size) {
         in.v3(pc.mid); in.pod(pc.halfLen); in.pod(pc.fallT); in.pod(pc.reachSlope); in.pod(inLake); pc.inLake = inLake != 0;
         in.pod(pc.backTop); in.pod(pc.backDist); in.v3(pc.backLip); in.v3(pc.backDir);
         for (int& b : pc.backFalls) in.pod(b);
+        in.pod(pc.site);
     }
     std::vector<int> counts, all;
     in.vec(counts); in.vec(all);
     in.vec(lake); in.vec(lakeSteps);
+    in.vec(sites);
     if (!in.ok || in.at != size || n < 1) return false;
     // Every index the queries follow must be in range (a damaged file must not crash a chunk build).
     const size_t N = (size_t)6 * n * n, M = nodeCell.size();
@@ -1488,6 +1492,7 @@ bool RiverNetwork::deserialise(const unsigned char* p, size_t size) {
     for (size_t k = 0; k < M; ++k)
         if (nodeParent[k] < -1 || nodeParent[k] >= (int)M || nodePiece[k] < 0 || nodePiece[k] >= (int)np || nodeTopo[k] < 0 || nodeTopo[k] >= (int)M) return false;
     for (const Piece& pc : pieces) for (int b : pc.backFalls) if (b < -1 || b >= (int)np) return false;
+    for (const Piece& pc : pieces) if (pc.site < -1 || pc.site >= (int)sites.size()) return false;
     for (const auto& fl : fineLake) if (fl.second < 0 || fl.second >= (int)lakes.size()) return false;
     index.assign(N, {});
     size_t at = 0;
