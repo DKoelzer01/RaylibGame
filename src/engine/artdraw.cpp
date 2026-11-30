@@ -2,6 +2,7 @@
 #include "artdraw.h"
 #include "artmodel.h"
 #include "frustum.h"
+#include "glcaps.h"
 #include "gpumem.h"
 #include "instancebatch.h"
 #include "scene.h"
@@ -33,12 +34,18 @@ struct Inst {
     int globalBase = -1;           // posed: its node globals in globalPool; -1: the rest pose's (GpuModel::restGlobals)
     std::vector<int> skinBase;     // per skin, its first joint matrix in jointPool
 };
-std::vector<Inst> insts;
-// This frame's posed matrices (ArtDraw_Submit). The joint matrices go to the GPU once a frame, as one SSBO that every
-// skinned draw indexes from its jointBase.
-std::vector<Matrix> globalPool, jointPool;
-unsigned jointSsbo = 0;
-bool jointsUploaded = false;
+// Instances with their posed matrices. The joint matrices go to the GPU once, as one SSBO that every skinned draw indexes
+// from its jointBase. Two of them: the frame's queue (ArtDraw_Submit) and the one-off immediate draw (ArtDraw_DrawNow), so
+// a viewmodel drawn after the frame's upload never rewrites the queue's buffer.
+struct Batch {
+    std::vector<Inst> insts;
+    std::vector<Matrix> globalPool, jointPool;
+    unsigned jointSsbo = 0;
+    bool jointsUploaded = false;
+    void clear() { insts.clear(); globalPool.clear(); jointPool.clear(); jointsUploaded = false; }
+    void release() { clear(); if (jointSsbo) { glDeleteBuffers(1, &jointSsbo); jointSsbo = 0; } }
+};
+Batch queued, now;
 constexpr int kJointBinding = 20; // art.vs's Joints block (bindings 0-15 are the compute passes')
 HotShader lit{ "resources/art.vs", "resources/art.fs" };
 HotShader depth{ "resources/art.vs", "resources/art_depth.fs" };
@@ -70,9 +77,15 @@ void Upload(GpuModel& g, const art::ArtModel& m) {
         if (id) {
             rlGenTextureMipmaps(id, img.width, img.height, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, &mips);
             rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_MIP_LINEAR);
-            rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
-            rlTextureParameters(id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
-            rlTextureParameters(id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
+            // Pixel-art tiles (#2550) magnify nearest so texels stay square; minification keeps trilinear mips.
+            rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, img.nearest ? RL_TEXTURE_FILTER_NEAREST : RL_TEXTURE_FILTER_LINEAR);
+            // The sampler's wrap modes (#2550): glTF uses the GL enums; anything else repeats.
+            auto wrap = [](int w) { return w == RL_TEXTURE_WRAP_CLAMP || w == RL_TEXTURE_WRAP_MIRROR_REPEAT ? w : RL_TEXTURE_WRAP_REPEAT; };
+            rlTextureParameters(id, RL_TEXTURE_WRAP_S, wrap(img.wrapS));
+            rlTextureParameters(id, RL_TEXTURE_WRAP_T, wrap(img.wrapT));
+            // Anisotropic where supported, as the terrain's layers (#286): small pixel tiles seen at a grazing angle
+            // otherwise blur to their smallest mip.
+            if (GL_Caps().anisotropic) rlTextureParameters(id, RL_TEXTURE_FILTER_ANISOTROPIC, (int)std::min(8.0f, GL_Caps().maxAnisotropy));
         }
         g.textures.push_back(id);
     }
@@ -140,22 +153,24 @@ void BindTexture(int unit, unsigned id) {
     glBindTexture(GL_TEXTURE_2D, id);
 }
 
-// Every submitted instance's meshes with `sh` (lit or depth). withMaterial: the material's uniforms and textures.
-int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
+// Every instance of `b` with `sh` (lit or depth). withMaterial: the material's uniforms and textures. flatLight >= 0: the
+// viewmodel's flat light factor instead of the world lighting (art.fs).
+int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, float flatLight = -1.0f) {
     const Frustum f = Frustum::fromViewProj(viewProj);
     const int locModel = GetShaderLocation(sh, "matModel");
     rlSetUniformMatrix(GetShaderLocation(sh, "matViewProj"), viewProj);
     const int locBase = GetShaderLocation(sh, "baseColor"), locEmissive = GetShaderLocation(sh, "emissive");
     const int locMR = GetShaderLocation(sh, "metalRough"), locMaps = GetShaderLocation(sh, "maps");
     const int locCutoff = GetShaderLocation(sh, "alphaCutoff"), locJointBase = GetShaderLocation(sh, "jointBase");
-    if (!jointsUploaded && !jointPool.empty()) {
-        if (!jointSsbo) glGenBuffers(1, &jointSsbo);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, jointSsbo);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(jointPool.size() * sizeof(Matrix)), jointPool.data(), GL_STREAM_DRAW);
+    { const int loc = GetShaderLocation(sh, "flatLight"); if (loc >= 0) glUniform1f(loc, flatLight); } // uniforms persist: set every call
+    if (!b.jointsUploaded && !b.jointPool.empty()) {
+        if (!b.jointSsbo) glGenBuffers(1, &b.jointSsbo);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, b.jointSsbo);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(b.jointPool.size() * sizeof(Matrix)), b.jointPool.data(), GL_STREAM_DRAW);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        jointsUploaded = true;
+        b.jointsUploaded = true;
     }
-    if (jointSsbo) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kJointBinding, jointSsbo);
+    if (b.jointSsbo) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kJointBinding, b.jointSsbo);
     {
         const int units[4] = { kUnitBase, kUnitNormal, kUnitMetalRough, kUnitEmissive };
         const char* names[4] = { "texBase", "texNormal", "texMetalRough", "texEmissive" };
@@ -163,7 +178,7 @@ int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
     }
     const art::Material plain;
     int drawn = 0;
-    for (const Inst& in : insts) {
+    for (const Inst& in : b.insts) {
         GpuModel& g = *Gpu(in.model);
         if (!Visible(f, g, in.toRender)) continue;
         ++drawn;
@@ -174,7 +189,7 @@ int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
             // A skinned mesh ignores its node's transform (glTF): its joints place it. Other meshes follow their node, posed
             // when the instance is (a sword on a hand bone).
             const bool skinned = node.skin >= 0 && node.skin < (int)in.skinBase.size();
-            const Matrix* globals = in.globalBase >= 0 ? &globalPool[in.globalBase] : g.restGlobals.data();
+            const Matrix* globals = in.globalBase >= 0 ? &b.globalPool[in.globalBase] : g.restGlobals.data();
             const Matrix model = node.skin >= 0 ? in.toRender : MatrixMultiply(globals[ni], in.toRender);
             rlSetUniformMatrix(locModel, model);
             glUniform1i(locJointBase, skinned ? in.skinBase[node.skin] : -1);
@@ -185,8 +200,8 @@ int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
                 const unsigned tb = tex(mat.baseColorImage), tn = tex(mat.normalImage), tm = tex(mat.metalRoughImage), te = tex(mat.emissiveImage);
                 const float cutoff = mat.alpha == art::Material::Alpha::Opaque ? -1.0f : mat.alphaCutoff; // Blend draws as Mask for now
                 glUniform1f(locCutoff, cutoff);
-                if (p.material >= 0 && p.material == in.tint.material)
-                    glUniform4f(locBase, mat.baseColor[0] * in.tint.rgb[0], mat.baseColor[1] * in.tint.rgb[1], mat.baseColor[2] * in.tint.rgb[2], mat.baseColor[3]);
+                if (const float* t = in.tint.rgbFor(p.material))
+                    glUniform4f(locBase, mat.baseColor[0] * t[0], mat.baseColor[1] * t[1], mat.baseColor[2] * t[2], mat.baseColor[3]);
                 else
                     glUniform4fv(locBase, 1, mat.baseColor);
                 if (tb) BindTexture(kUnitBase, tb);
@@ -214,36 +229,39 @@ int DrawAll(Shader& sh, const Matrix& viewProj, bool withMaterial) {
     glActiveTexture(GL_TEXTURE0);
     return drawn;
 }
-}
 
-void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint, const art::Pose* pose) {
-    if (!model) return;
+void Add(Batch& b, const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint, const art::Pose* pose) {
     Inst in{ model, toRender, tint };
     const art::ArtModel& m = *model;
     if (pose && pose->local.size() != m.nodes.size()) pose = nullptr; // a pose from before a reload: the rest pose
     if (pose || !m.skins.empty()) {
         art::Pose rest;
         if (!pose) { art::RestPose(m, rest); pose = &rest; }
-        in.globalBase = (int)globalPool.size();
-        globalPool.resize(globalPool.size() + m.nodes.size());
-        art::NodeGlobals(m, *pose, &globalPool[in.globalBase]);
+        in.globalBase = (int)b.globalPool.size();
+        b.globalPool.resize(b.globalPool.size() + m.nodes.size());
+        art::NodeGlobals(m, *pose, &b.globalPool[in.globalBase]);
         for (size_t s = 0; s < m.skins.size(); ++s) {
-            const int base = (int)jointPool.size();
-            jointPool.resize(jointPool.size() + m.skins[s].joints.size());
-            art::JointMatrices(m, (int)s, *pose, &jointPool[base], &globalPool[in.globalBase]);
+            const int base = (int)b.jointPool.size();
+            b.jointPool.resize(b.jointPool.size() + m.skins[s].joints.size());
+            art::JointMatrices(m, (int)s, *pose, &b.jointPool[base], &b.globalPool[in.globalBase]);
             in.skinBase.push_back(base);
         }
     }
-    insts.push_back(std::move(in));
+    b.insts.push_back(std::move(in));
+}
+}
+
+void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint, const art::Pose* pose) {
+    if (model) Add(queued, model, toRender, tint, pose);
 }
 
 void ArtDraw_DrawDepth(const Matrix& viewProj) {
-    if (insts.empty()) return;
+    if (queued.insts.empty()) return;
     LoadShaders();
     if (depth.shader.id == 0) return;
     rlDrawRenderBatchActive();
     rlEnableShader(depth.shader.id);
-    DrawAll(depth.shader, viewProj, false);
+    DrawAll(queued, depth.shader, viewProj, false);
     rlDisableShader();
 }
 
@@ -252,23 +270,35 @@ void ArtDraw_Flush(Scene& world) {
     for (auto it = cache.begin(); it != cache.end();) { // models no longer held (unloaded, or replaced by a reload)
         if (it->second.src.expired()) { Release(it->second); it = cache.erase(it); } else ++it;
     }
-    if (insts.empty()) return;
+    if (queued.insts.empty()) return;
     LoadShaders();
-    if (lit.shader.id == 0) { insts.clear(); return; }
+    if (lit.shader.id == 0) { queued.insts.clear(); return; }
     rlDrawRenderBatchActive();
     const Matrix viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     InstanceBatch_BindLighting(world, lit.shader);
-    lastCount = DrawAll(lit.shader, viewProj, true);
+    lastCount = DrawAll(queued, lit.shader, viewProj, true);
     rlDisableShader();
-    insts.clear();
+    queued.insts.clear();
 }
 
-void ArtDraw_BeginFrame() {
-    insts.clear();
-    globalPool.clear();
-    jointPool.clear();
-    jointsUploaded = false;
+int ArtDraw_DrawNow(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toView, float light, const ArtTint& tint, const art::Pose* pose) {
+    if (!model) return 0;
+    LoadShaders();
+    if (lit.shader.id == 0) return 0;
+    now.clear();
+    Add(now, model, toView, tint, pose);
+    rlDrawRenderBatchActive();
+    const bool cullWasOn = glIsEnabled(GL_CULL_FACE); // the viewmodel draws its boxes without culling: keep the caller's state
+    rlEnableShader(lit.shader.id);
+    const Matrix viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    const int drawn = DrawAll(now, lit.shader, viewProj, true, std::max(0.0f, std::isfinite(light) ? light : 0.0f));
+    rlDisableShader();
+    if (!cullWasOn) glDisable(GL_CULL_FACE);
+    now.insts.clear();
+    return drawn;
 }
+
+void ArtDraw_BeginFrame() { queued.clear(); }
 
 int ArtDraw_LastCount() { return lastCount; }
 int ArtDraw_CachedModels() { return (int)cache.size(); }
@@ -276,8 +306,41 @@ int ArtDraw_CachedModels() { return (int)cache.size(); }
 void ArtDraw_Unload() {
     for (auto& kv : cache) Release(kv.second);
     cache.clear();
-    insts.clear();
-    if (jointSsbo) { glDeleteBuffers(1, &jointSsbo); jointSsbo = 0; }
+    queued.release(); now.release();
     lit.unload(); depth.unload();
     shadersLoaded = false;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2454): several tinted materials an instance (the avatar's suit and accent) ----
+#include "unit_helpers.h"
+
+TEST(ArtTint, FourMaterialsAndTheRestUntinted) {
+    ArtTint t;
+    EXPECT_EQ(t.rgbFor(0), nullptr); // a default tint tints nothing
+    EXPECT_TRUE(t.add(2, 0.5f, 0.25f, 1.0f));
+    EXPECT_TRUE(t.add(5, 0.1f, 0.2f, 0.3f));
+    EXPECT_TRUE(t.add(0, 1.0f, 0.0f, 0.0f));
+    EXPECT_TRUE(t.add(7, 0.0f, 1.0f, 0.0f));
+    EXPECT_FALSE(t.add(9, 1.0f, 1.0f, 1.0f)); // a fifth: full
+    EXPECT_FALSE(t.add(-1, 1.0f, 1.0f, 1.0f));
+    ASSERT_NE(t.rgbFor(2), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(2)[1], 0.25f);
+    ASSERT_NE(t.rgbFor(5), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(5)[2], 0.3f);
+    ASSERT_NE(t.rgbFor(7), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(7)[1], 1.0f);
+    EXPECT_EQ(t.rgbFor(9), nullptr);
+    EXPECT_EQ(t.rgbFor(-1), nullptr);
+}
+
+TEST(ArtTint, TheFirstFieldsStillWorkAlone) {
+    ArtTint t; // as callers before add() set it
+    t.material = 1; t.rgb[0] = 0.2f;
+    ASSERT_NE(t.rgbFor(1), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(1)[0], 0.2f);
+    EXPECT_TRUE(t.add(3, 0.0f, 0.0f, 1.0f)); // goes to the next slot, the first stays
+    EXPECT_FLOAT_EQ(t.rgbFor(1)[0], 0.2f);
+    EXPECT_FLOAT_EQ(t.rgbFor(3)[2], 1.0f);
+}
+#endif

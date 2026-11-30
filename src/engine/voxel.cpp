@@ -418,6 +418,7 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
     LOG_INFO("Erosion", "%zu ponds from the bake (#360)\n", b.ponds().size());
     erosionState->active.store(true, std::memory_order_release);
     riverState = std::make_shared<RiverState>();
+    if (!cachePath.empty()) riverState->cachePath = cachePath + ".rivers"; // (#2523) the network beside its bake
 }
 float PlanetField::profileLandHeight(Vector3 dir, float fp) const { return land(dir, fp).h; }
 Vector3 PlanetField::uphillAt(Vector3 dir) const {
@@ -1001,49 +1002,113 @@ uint64_t PlanetField::drainableLake(int lakeId) const {
 
 PlanetField::RiverState::~RiverState() = default;
 
+// (#2523) The stored network's key: the bake, the build's settings, and a fingerprint of every runtime function the build
+// samples (the ground beside the rivers, the regional shift, the runoff, the bake's meander and valley shapes) at 256 fixed
+// places. A change to any of them - code, tuning env or world settings - builds the network again instead of loading water
+// placed on ground that has since moved. rivers.cpp's own changes are caught by its build stamp (RiverNetwork::save).
+static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosion& ero, float radius) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= ((const unsigned char*)p)[i]; h *= 1099511628211ull; } };
+    auto mixF = [&](float v) { mix(&v, sizeof v); };
+    const uint64_t bakeHash = ero.hash(); mix(&bakeHash, sizeof bakeHash);
+    for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
+    const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
+    mix(has, sizeof has);
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (uint32_t i = 0; i < 256; ++i) {
+        // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
+        // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
+        uint32_t a = i * 2654435761u + 0x2523u; a ^= a >> 15; a *= 0x2c1b3c6du; a ^= a >> 12;
+        const Vector3 d = Vector3Normalize({ (float)(int)(a & 1023) - 511.5f, (float)(int)((a >> 10) & 1023) - 511.5f, (float)(int)((a >> 20) & 1023) - 511.5f });
+        const float base = rp.fineHeight ? rp.fineHeight(d) : 0.0f;
+        mixF(base);
+        if (rp.bankHeight) mixF(rp.bankHeight(d));
+        if (rp.regionalShift) mixF(rp.regionalShift(d, base));
+        if (rp.runoff) mixF(rp.runoff(d));
+        if (rp.meanderShift) { const Vector3 m = rp.meanderShift(d, 4.0e6f); mixF(m.x); mixF(m.y); mixF(m.z); }
+        if (ero.bFace >= 0) mixF(ero.valleyCut(d, base, 40.0f, base - 12.0f, 10.0f));
+    }
+    return h ? h : 1;
+}
+
+RiverNetwork::Params PlanetField::riverParams() const {
+    RiverNetwork::Params rp;
+    if (erosion()) {
+        // Terrain-first rivers (Plan 7 step 5, #359): on the bake's own 200 m grid, from ~2 km^2 of drainage (upland
+        // streams), barely meandering (the baked valleys already wind), each level held under the full ground
+        // along its curve (rivers only cut now).
+        rp.cell = 200.0f; rp.riverArea = 2.0e6f; rp.meander = 0.05f; rp.maxReach = 180.0f; rp.lakeDepth = 2.5f;
+        rp.fineHeight = [this](Vector3 d) { return elevationBase(d, 8.0f); };
+    }
+    const PlanetErosion* ero = erosion();
+    if (ero && ero->hasFlow()) {
+        // Bake-native rivers (#547): the bake's own final drainage on its 50 m grid; streams from 1 km^2.
+        rp.riverArea = 1.0e6f; rp.lakeDepth = 1.5f;
+        if (ero->bFace >= 0) rp.meanderShift = [ero](Vector3 d, float a) { return ero->meanderShift(d, a); }; // #1988 (option B)
+        // Runoff (#637): moister climates and a busier water cycle put more water into every km^2 drained (wider, deeper rivers).
+        rp.runoff = [this](Vector3 d) { return (0.5f + climateAt(d, 100.0f).moist) * gen.waterCycle; };
+        // (#637) Rivers fill their worn valley floors from a water cycle of 1 up; at 0.5 only the discharge width (narrow streams).
+        // RAYLIBGAME_RIVER_VALLEY=0: off (A/B).
+        rp.valleyFill = !(getenv("RAYLIBGAME_RIVER_VALLEY") && getenv("RAYLIBGAME_RIVER_VALLEY")[0] == '0') ? std::clamp((gen.waterCycle - 0.5f) / 0.5f, 0.0f, 1.0f) : 0.0f;
+        if (!EnvFlag("RAYLIBGAME_RIVER_BANKS_OLD")) rp.bankHeight = [this](Vector3 d) { return riverBankHeight(d); }; // #640 (A/B: =1 off)
+        // #631: the falls' lips on the ground a river runs on: elevation() takes the gullies' relief out along every river,
+        // so lips placed on the ground with it stood up to 9 m over the water's real ground (a fall hanging in the air).
+        if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
+            rp.fineHeight = [this](Vector3 d) { return riverBankHeight(d); };
+        // #903: the biomes' regional reshaping (swamps pulled ~24 m down) moves the water with the ground; at a coarse
+        // footprint only the regional part counts (dunes are bumps the channel cuts through). A/B: =1 the old levels.
+        if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD")) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
+    }
+    return rp;
+}
+
+std::unique_ptr<RiverNetwork> PlanetField::buildRivers() const {
+    const RiverNetwork::Params rp = riverParams();
+    const PlanetErosion* ero = erosion();
+    if (ero && ero->hasFlow()) return std::make_unique<RiverNetwork>(*ero, radius, rp);
+    // With the bake, the network sees the baked surface itself: land() adds the gullies (+-75 m at this footprint),
+    // whose troughs read as closed basins: phantom lakes 130 m under the ground and canyons cut to them (#360).
+    return std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
+        return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
+    }, rp);
+}
+
+uint64_t PlanetField::riverCacheKey() const {
+    const PlanetErosion* ero = erosion();
+    return ero && ero->hasFlow() ? RiverCacheKey(riverParams(), *ero, radius) : 0;
+}
+
+std::unique_ptr<RiverNetwork> PlanetField::loadRivers(const std::string& path, uint64_t key) const {
+    const PlanetErosion* ero = erosion();
+    return ero ? RiverNetwork::Load(path, key, *ero) : nullptr;
+}
+
 const RiverNetwork* PlanetField::rivers() const {
     static const bool noRivers = EnvFlag("RAYLIBGAME_NO_RIVERS"); // profiling (#365): no river or lake overlay
     if (moon || sandbox || !riverState || noRivers) return nullptr;
     std::call_once(riverState->once, [this] {
-        RiverNetwork::Params rp;
-        if (erosion()) {
-            // Terrain-first rivers (Plan 7 step 5, #359): on the bake's own 200 m grid, from ~2 km^2 of drainage (upland
-            // streams), barely meandering (the baked valleys already wind), each level held under the full ground
-            // along its curve (rivers only cut now).
-            rp.cell = 200.0f; rp.riverArea = 2.0e6f; rp.meander = 0.05f; rp.maxReach = 180.0f; rp.lakeDepth = 2.5f;
-            rp.fineHeight = [this](Vector3 d) { return elevationBase(d, 8.0f); };
-        }
         const auto t0 = std::chrono::steady_clock::now();
-        const PlanetErosion* ero = erosion();
-        if (ero && ero->hasFlow()) {
-            // Bake-native rivers (#547): the bake's own final drainage on its 50 m grid; streams from 1 km^2.
-            rp.riverArea = 1.0e6f; rp.lakeDepth = 1.5f;
-            if (ero->bFace >= 0) rp.meanderShift = [ero](Vector3 d, float a) { return ero->meanderShift(d, a); }; // #1988 (option B)
-            // Runoff (#637): moister climates and a busier water cycle put more water into every km^2 drained (wider, deeper rivers).
-            rp.runoff = [this](Vector3 d) { return (0.5f + climateAt(d, 100.0f).moist) * gen.waterCycle; };
-            // (#637) Rivers fill their worn valley floors from a water cycle of 1 up; at 0.5 only the discharge width (narrow streams).
-            // RAYLIBGAME_RIVER_VALLEY=0: off (A/B).
-            rp.valleyFill = !(getenv("RAYLIBGAME_RIVER_VALLEY") && getenv("RAYLIBGAME_RIVER_VALLEY")[0] == '0') ? std::clamp((gen.waterCycle - 0.5f) / 0.5f, 0.0f, 1.0f) : 0.0f;
-            if (!EnvFlag("RAYLIBGAME_RIVER_BANKS_OLD")) rp.bankHeight = [this](Vector3 d) { return riverBankHeight(d); }; // #640 (A/B: =1 off)
-            // #631: the falls' lips on the ground a river runs on: elevation() takes the gullies' relief out along every river,
-            // so lips placed on the ground with it stood up to 9 m over the water's real ground (a fall hanging in the air).
-            if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
-                rp.fineHeight = [this](Vector3 d) { return riverBankHeight(d); };
-            // #903: the biomes' regional reshaping (swamps pulled ~24 m down) moves the water with the ground; at a coarse
-            // footprint only the regional part counts (dunes are bumps the channel cuts through). A/B: =1 the old levels.
-            if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD")) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
-            riverState->net = std::make_unique<RiverNetwork>(*ero, radius, rp);
-        } else
-        // With the bake, the network sees the baked surface itself: land() adds the gullies (+-75 m at this footprint),
-        // whose troughs read as closed basins: phantom lakes 130 m under the ground and canyons cut to them (#360).
-        riverState->net = std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
-            return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
-        }, rp);
-        LOG_INFO("Rivers", "network built in %.2f s (%d cells of %.0f m; %d nodes lowered onto and %d falls' lips moved up to another river's valley)\n",
-                 std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count(), riverState->net->stats().cells,
-                 riverState->net->stats().cellSize, riverState->net->stats().nodesLowered, riverState->net->stats().valleyLipsMoved);
-        StartPhases::Add("river-network", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
-                         std::to_string(riverState->net->stats().cells) + " cells"); // (#2433)
+        // (#2523) A bake-native network is built once and stored beside the bake: later starts (and a client's own cache) load
+        // it. RAYLIBGAME_RIVERS_BAKED=0: always build (A/B).
+        static const bool storeOn = !(getenv("RAYLIBGAME_RIVERS_BAKED") && getenv("RAYLIBGAME_RIVERS_BAKED")[0] == '0');
+        const std::string& path = riverState->cachePath;
+        const uint64_t key = storeOn && !path.empty() ? riverCacheKey() : 0;
+        if (key) riverState->net = loadRivers(path, key);
+        riverState->stored = riverState->net != nullptr;
+        const float loadS = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+        if (!riverState->stored) {
+            riverState->net = buildRivers();
+            if (key && !riverState->net->save(path, key)) LOG_WARN("Rivers", "could not write the river network cache %s\n", path.c_str());
+        }
+        const float totalS = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+        const RiverNetwork::Stats st = riverState->net->stats();
+        const uint64_t content = riverState->net->contentHash();
+        const char* how = riverState->stored ? "loaded" : key ? "built and stored" : "built";
+        LOG_INFO("Rivers", "network %s in %.2f s (key and load %.2f s; %d cells of %.0f m; %d nodes lowered onto and %d falls' lips moved up to another river's valley; content %016llx)\n",
+                 how, totalS, loadS, st.cells, st.cellSize, st.nodesLowered, st.valleyLipsMoved, (unsigned long long)content);
+        // (#2523) On stdout too, for tools/test_join.sh (log.txt is shared by the clients): host and clients must hold the same network.
+        printf("rivers: network %s, content %016llx\n", how, (unsigned long long)content);
+        StartPhases::Add("river-network", 1000.0 * totalS, std::to_string(st.cells) + " cells" + (riverState->stored ? " (stored)" : "")); // (#2433)
     });
     return riverState->net.get();
 }
@@ -2533,7 +2598,8 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
                 const float g3 = v22 ? 2.6f : 2.9f, g1 = v22 ? 1.4f : 0.8f;
                 const float r3 = N.det.fractal(o3, px * f3 + 101.0f, py * f3, pz * f3);
                 const float r1 = N.b.fractal(o1, px * f1 + 7.0f, py * f1, pz * f1);
-                const float wn = std::max(0.0f, 0.35f + g3 * r3 + g1 * (0.3f - fabsf(r1)));
+                const float g1k = g1 * K.crease;                               // (#2431: chambers 0.5, the kind table)
+                const float wn = std::max(0.0f, 0.35f + g3 * r3 + g1k * (0.3f - fabsf(r1)));
                 const float fa = (len - 0.5f * rw) / (0.4f * rw);
                 const float fc = std::clamp(fa, 0.0f, 1.0f);
                 const float fade = fc * fc * (3.0f - 2.0f * fc);

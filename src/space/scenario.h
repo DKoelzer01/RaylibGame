@@ -170,6 +170,11 @@ bool Scenario_Frame(Scene& world);
 void Scenario_Loading(); // (#1422) each frame of a loading screen: heartbeats and the wall backstop for a run held there
 int Scenario_Shutdown(); // the process exit code (#2137): 0 for a PASS or no scenario, 1 for any other verdict
 bool Scenario_Active();
+// (#2436, perf review A13) A loading screen ended on its timeout (20 s; 90 s preparing a spawn) instead of on readiness:
+// recorded as a note and the loading_timeouts metric, and a perf/ or soak/ scenario's PASS turns into a FAIL (its numbers
+// would be measured on a world still building).
+void Scenario_LoadTimedOut(double seconds, const std::string& why);
+int Scenario_LoadTimeouts(); // how many so far in this run
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
 inline bool gScenarioInput = false;

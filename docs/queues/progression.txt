@@ -1,5 +1,6 @@
 # Progression queue (#2466): first is next
-#2169 ruin caches: alternate recipes (PR, runner run queued; merge when green)
+#2508 large-boiler firebox light/smoke: #2509 fix incomplete, FireDoors cache empty in runner (see issue comment)
+#1400 phials in a joined game (branch magic-phial-net-1400 pushed; join scenario in code_worker job 965c; open the PR)
 #1347 siphons on one ley node share its rate (P1; branch magic-siphon-share-1347, scenario fails)
 #2388 Magic P2: integer mana algebra in permille
 #2389 Magic P3: transmute.txt data model, validator and yield

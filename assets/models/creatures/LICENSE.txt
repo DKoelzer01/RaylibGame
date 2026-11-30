@@ -1,0 +1,1 @@
+in-house: Art session (Claude), style-test slice #2452; sources Z:rt-sources\creatures\woolback_build.py, avatar_build.py

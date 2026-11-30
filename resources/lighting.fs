@@ -246,7 +246,8 @@ void main()
     vec3 localNormal = normalize(fragLocalNormal);
     Triplanar tp = makeTriplanar(fragTexPos, localNormal);
     float farMix = smoothstep(60.0, 280.0, length(viewPos - fragPosition));
-    // (#1610 item 4) Past farCheapFrom (m; 0 off, the default): one fetch per material (the dominant axis) and no blend noise.
+    // (#1610 item 4) Past farCheapFrom (m; 0 off; the Low/Medium presets set 150, #1924): one fetch per material (the
+    // dominant axis) and one blend-noise octave.
     bool cheapFar = farCheapFrom > 0.0 && length(viewPos - fragPosition) > farCheapFrom;
     Triplanar tpFar = makeTriplanar(fragTexPos * 0.21 + vec3(17.3, 5.1, 9.7), localNormal);
 
@@ -338,7 +339,9 @@ void main()
         float hmax = -1.0;
         // Two octaves of value noise (~1.8 m and ~0.6 m), phased per material id (consistent across triangles), strong
         // enough to move an edge across a whole triangle: the edge then wanders instead of following the mesh's stair steps.
-        float blendNoise = cheapFar ? 0.5 : 0.6 * periodicNoise(fragTexPos, 0.55) + 0.4 * periodicNoise(fragTexPos + vec3(7.3), 1.6);
+        // (#1924) The cheap far path keeps the coarse octave (it moves the edges: without it they follow the triangles and a
+        // snow cap reads as a polygon) and drops the fine one, which is sub-pixel at 150 m+ (its mean, 0.5, stands in).
+        float blendNoise = 0.6 * periodicNoise(fragTexPos, 0.55) + 0.4 * (cheapFar ? 0.5 : periodicNoise(fragTexPos + vec3(7.3), 1.6));
         for (int k = 0; k < n; k++) {
             cs[k] = vec3(0.0); hw[k] = -1.0;
             float wi = aw[k] / max(total, 0.001);
@@ -428,22 +431,19 @@ void main()
         // Slow brightness and warmth changes over ~70-250 m break up what tiling is left.
         float macro = fragMacro; // per vertex (70-250 m features; #183)
         albedo *= mix(vec3(0.84, 0.86, 0.9), vec3(1.14, 1.1, 1.02), macro);
-        // (#1022) Strata in buried rock: layers by height along the planet's up (distance from its centre, the fog shell's),
-        // so cave walls show beds cutting across a passage instead of the texture reading as rings around the bore. Uneven
-        // bed thickness and tone, thin dark bedding seams, fine laminations; the boundaries wander a little.
+        // Buried rock varies in tone in 3D patches (#2517), fixed to the rock (body-local fragTexPos), so a cave wall shows
+        // neither the texture's rings around the bore (#1022) nor level sheets: the 1.9 m beds by height with dark seams
+        // that were here read as flat 2 m sheets on every wall. Real bedding comes from the strata's materials.
         if (fogShell.w > 0.0 && fragSky < 0.95) {
             float rockW = 0.0;
             for (int i = 0; i < n; ++i) { int m = aid[i]; if (m == 0 || m == 3 || (m >= 9 && m <= 13)) rockW += aw[i]; }
             rockW = clamp(rockW / max(total, 1e-4), 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.95, fragSky));
             if (rockW > 0.01) {
-                float h = length(fragPosition - fogShell.xyz) + 0.7 * (periodicNoise(fragTexPos, 0.12) - 0.5) + 0.25 * (periodicNoise(fragTexPos, 0.5) - 0.5);
-                float s = h / 1.9, bed = floor(s), f = fract(s);
-                float t1 = hash3(vec3(bed, 7.0, 3.0)), t2 = hash3(vec3(bed, 1.0, 11.0));
-                vec3 tone = mix(vec3(0.6, 0.59, 0.58), vec3(1.22, 1.17, 1.08), t1);
-                tone *= mix(vec3(1.0), vec3(1.12, 0.96, 0.82), step(0.68, t2));          // some beds warmer (iron-stained)
-                float seam = 1.0 - 0.45 * smoothstep(0.07, 0.0, min(f, 1.0 - f) * (0.7 + 0.6 * t2));
-                float lam = 0.94 + 0.12 * hash3(vec3(floor(h / 0.35), 5.0, 9.0));
-                albedo *= mix(vec3(1.0), tone * seam * lam, rockW);
+                float n1 = periodicNoise(fragTexPos, 0.15), n2 = periodicNoise(fragTexPos + vec3(5.7, 2.3, 8.1), 0.45); // ~7 m and ~2 m
+                float iron = periodicNoise(fragTexPos + vec3(11.3, 4.9, 1.7), 0.1);                                    // ~10 m
+                vec3 tone = mix(vec3(0.74, 0.73, 0.72), vec3(1.16, 1.12, 1.06), smoothstep(0.2, 0.8, 0.65 * n1 + 0.35 * n2));
+                tone *= mix(vec3(1.0), vec3(1.12, 0.96, 0.82), smoothstep(0.62, 0.78, iron)); // some patches warmer (iron-stained)
+                albedo *= mix(vec3(1.0), tone, rockW);
             }
         }
         if (fragCanopy.x > 0.01) {

@@ -15,6 +15,8 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <cstdint>
 #include <raylib.h>
 
 class PlanetErosion;
@@ -48,6 +50,13 @@ public:
     // it never rises downstream and meets the river it joins at that river's level. No stepped levels, no valley carve.
     RiverNetwork(const PlanetErosion& bake, float radius, const Params& params);
     bool bakeNative() const { return bake != nullptr; }
+    // (#2523, surface model step 1) A bake-native network stored beside its bake: save() writes everything the queries read,
+    // Load() gives it back for the same key, or null (no file, another key or code build, a damaged file). The caller's key
+    // holds the inputs the build sampled (the bake's hash, a fingerprint of the ground); the file also carries rivers.cpp's
+    // build stamp, so a rebuilt rivers.cpp builds the network again once instead of loading an old one.
+    bool save(const std::string& path, uint64_t key) const;
+    static std::unique_ptr<RiverNetwork> Load(const std::string& path, uint64_t key, const PlanetErosion& bake);
+    uint64_t contentHash() const; // FNV-1a over what save() writes (a loaded network equals the one built)
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
     float carve(Vector3 dir, float h) const;
@@ -128,6 +137,10 @@ public:
     void setFlowState(const std::vector<std::pair<int, float>>& cur, const std::vector<std::pair<int, float>>& set) const;
 
 private:
+    RiverNetwork() = default; // Load()
+    void serialise(std::vector<unsigned char>& out) const;
+    bool deserialise(const unsigned char* p, size_t size);
+    void initFlow(); // every piece at its natural flow (#656)
     float R = 1.0f, cell = 420.0f, reachM = kMaxReach;
     int n = 1; // cells per face edge
     std::vector<float> h, F, L, hw, dep;

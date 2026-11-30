@@ -67,6 +67,18 @@ void Teeth(int n, float r, float h, float size, Color c) {
     }
 }
 
+// A closed rim round the local y axis: n planks, each as long as its side of the n-gon at the outer edge so
+// neighbours meet (#2464: square teeth left gaps and read as loose blocks). r = mid radius, depth = radial size.
+void Rim(int n, float r, float h, float depth, Color c) {
+    const float chord = 2.0f * (r + 0.5f * depth) * tanf(PI / n);
+    for (int k = 0; k < n; ++k) {
+        rlPushMatrix();
+        rlRotatef(360.0f * k / n, 0, 1, 0);
+        IB_Cube({ r, 0, 0 }, { depth, h, chord }, c);
+        rlPopMatrix();
+    }
+}
+
 // The part in its own frame: y = its axis, origin at its centre, already turned by its angle.
 void DrawPart(PartType t) {
     switch (t) {
@@ -143,7 +155,7 @@ void DrawPart(PartType t) {
         IB_Cylinder({ 0, -0.25f, 0 }, 0.07f, 0.07f, 0.5f, kWood);
         for (float side : { -0.2f, 0.2f }) {
             for (int k = 0; k < 4; ++k) { rlPushMatrix(); rlRotatef(45.0f * k, 0, 1, 0); IB_Cube({ 0, side, 0 }, { 1.4f, 0.04f, 0.06f }, kDarkWood); rlPopMatrix(); }
-            rlPushMatrix(); rlTranslatef(0, side, 0); Teeth(16, 0.68f, 0.04f, 0.14f, kWood); rlPopMatrix(); // the rim, as short boards round it
+            rlPushMatrix(); rlTranslatef(0, side, 0); Rim(16, 0.68f, 0.04f, 0.07f, kWood); rlPopMatrix(); // the rim: 16 boards that close the ring
         }
         for (int k = 0; k < 8; ++k) { rlPushMatrix(); rlRotatef(45.0f * k, 0, 1, 0); IB_Cube({ 0.66f, 0, 0 }, { 0.16f, 0.44f, 0.05f }, k == 0 ? kMark : kLight); rlPopMatrix(); } // one red paddle: the direction shows
         break;

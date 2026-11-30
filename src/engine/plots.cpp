@@ -17,6 +17,8 @@
 #include <cstring>
 #include <sstream>
 
+bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
+
 // ---------------------------------------------------------------------------------------------
 // Part definitions
 // ---------------------------------------------------------------------------------------------
@@ -883,6 +885,10 @@ void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& o
     }
 }
 
+void Plot::remeshAll() {
+    for (auto& kv : sections) kv.second.dirty = true;
+}
+
 void Plot::rebuildDirty(const PlanetField* field) {
     std::unordered_map<Int3, std::vector<Int3>> byDirty;
     bool any = false;
@@ -1022,6 +1028,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         const CellShape& shape = ref.shape;
         const Part& pp = parts[ref.part];
         if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+        if (gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artmodels.cpp)
         Color color = IsShape(pp.type) ? GetBuildMaterial(pp.material).color : PartColor(pp.type);
         if (!IsShape(pp.type) && pp.material > 0 && IsMachine(pp.type)) { // (#1427 L7d) a tiered variant: tinted toward its tier's colour
             const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));

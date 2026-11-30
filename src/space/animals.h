@@ -27,6 +27,7 @@ class Planetoid;
 
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled);
 void Animals_Draw3D(Scene& world);
+void Animals_SubmitArt(Scene& world); // (#2452) species drawn by a .glb (models.txt "creature:<id>"): from Scene::onSubmitModels
 int Animals_DrawnCount(); // tests (#2140): creatures past the distance and view culls in the last Animals_Draw3D
 void Animals_DrawHUD();
 struct PlayerInput;
@@ -91,6 +92,11 @@ uint64_t Animals_NetId(int index);                              // its stable id
 int Animals_SimulatedCount();                                   // simulated in the last update: near an interest centre (#318)
 int Animals_SimulatedNear(const Planetoid& body, Vector3 local, float range); // of those, within range of a body-local point
 int Animals_Spawn(Scene& world, Planetoid& body, const std::string& species, Vector3 bodyLocal, int count, bool young = false, float spread = 18.0f);
+// (#2496) A haunting creature (the burden's shade): one `species` on the ground `dist` m from the local player. It minds only
+// that player (no other player draws it) and is never saved. Returns its net id (0: no ground found round the player).
+uint64_t Animals_SpawnHaunt(Scene& world, const std::string& species, float dist);
+bool Animals_Despawn(uint64_t netId);           // gone at once, no drops or toast (the caller tells why); false: no such animal
+float Animals_DistanceToPlayer(uint64_t netId); // m from the local player; -1: no such animal, or on another body
 // Every species as (id, display name), in animals.txt order: the Creative tab's spawner (#529).
 std::vector<std::pair<std::string, std::string>> Animals_SpeciesList();
 double Animals_BiteWindUp();            // s from a hostile's warning to its strike (#165)
