@@ -145,11 +145,10 @@ uint downFlux(uint u, uint l, bool lProc, bool lExists) {
 // The fall, except into a cell held up by pressure (#1168: FluidKernel::fall): none into a cell whose head stands at or
 // above the falling water's surface (from that cell's bottom).
 const int kPushMax = 32; // the pressure pass's push at most (fill units a substep; FluidKernel::kPushMax)
-const int kConfined = 1 << 30; // a head with real confinement behind it (#2037; FluidKernel::kConfined)
 uint fall(uint u, int gl, uint l, bool lProc, bool lExists) {
     uint f = downFlux(u, l, lProc, lExists);
     if (f == 0u || pressure == 0 || gl < 0) return f;
-    return ((pr[gl] & kConfined) != 0 && (pr[gl] & ~kConfined) >= 255 + int(SH(u) + F(u))) ? 0u : f;
+    return pr[gl] >= 255 + int(SH(u) + F(u)) ? 0u : f;
 }
 
 // Whether a cell rests (can spread sideways): on solid, a full cell, or another fluid kind.
@@ -193,10 +192,9 @@ bool sameWater(uint c, uint kind) { return (FL(c) & SOLID) == 0u && F(c) > 0u &&
 // ---- The pressure pass (#1168): FluidKernel::headPrev / headNow / upMove, the same integer steps. ----
 int headPrev(int gi, bool proc) {
     uint c = inC[gi];
-    if (proc || pr[gi] > 0) return pr[gi] & ~kConfined;
+    if (proc || pr[gi] > 0) return pr[gi];
     return F(c) >= CAP(c) ? 255 : int(SH(c) + F(c));
 }
-bool confinedPrev(int gi, bool proc) { return (proc || pr[gi] > 0) && (pr[gi] & kConfined) != 0; }
 bool capped(int gi) { // a cell under solid: where water is confined (FluidKernel::capped)
     uint s; int x, y, z;
     cellPos(gi, s, x, y, z);
@@ -208,7 +206,7 @@ int headNow(uint slot, int x, int y, int z, uint c) {
     if ((FL(c) & SOLID) != 0u || F(c) == 0u) return 0;
     if (F(c) < CAP(c)) return int(SH(c) + F(c));
     uint kind = KIND(c);
-    int h = 255, hc = -(1 << 29); // the open maximum (unmarked sources) and the confined one (#2037)
+    int h = 255;
     bool meCapped = capped(int(slot) * 4096 + x + 16 * y + 256 * z);
     for (int k = 0; k < 6; ++k) {
         int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
@@ -216,12 +214,10 @@ int headNow(uint slot, int x, int y, int z, uint c) {
         int gn = neighbour(slot, x, y, z, dx, dy, dz, pn, face);
         if (gn < 0 || !sameWater(inC[gn], kind)) continue;
         int hn = headPrev(gn, pn);
-        if (dz > 0) { if (confinedPrev(gn, pn)) hc = max(hc, hn + 255); else h = max(h, hn + 255); }
-        else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) { if (confinedPrev(gn, pn)) hc = max(hc, hn - 256); else h = max(h, hn - 256); } }
-        else if (meCapped || capped(gn)) hc = max(hc, hn - 1); // sideways only through confined water
+        if (dz > 0) h = max(h, hn + 255);
+        else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) h = max(h, hn - 256); }
+        else if (meCapped || capped(gn)) h = max(h, hn - 1); // sideways only through confined water
     }
-    bool confined = hc > h;
-    h = max(h, hc);
     for (int k = 0; k < 6; ++k) { // a sleeping neighbour whose stored head this one would raise is asked to wake
         int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
         bool pn; int face;
@@ -232,7 +228,7 @@ int headNow(uint slot, int x, int y, int z, uint c) {
         int want = dz > 0 ? h - 256 : dz < 0 ? h + 255 : h - 1;
         if (nFull && want > headPrev(gn, false) + wakeUnits) atomicOr(flagsOut[slot], 1u << uint(1 + face));
     }
-    return confined ? (h | kConfined) : h;
+    return h;
 }
 int upMove(int gc) {
     if (pressure == 0) return 0;
@@ -248,8 +244,7 @@ int upMove(int gc) {
     if (F(a) > 0u && (KIND(a) != KIND(c) || F(a) >= CAP(a))) return 0;
     if ((FL(a) & (SOURCE | SINK)) == SOURCE) return 0;
     if ((FL(c) & SOURCE) != 0u && (FL(a) & DUG) == 0u) return 0;
-    if ((pr[gc] & kConfined) == 0) return 0; // open water's head is no pressure (#2037)
-    int excess = (pr[gc] & ~kConfined) - (255 + int(SH(a) + F(a)));
+    int excess = pr[gc] - (255 + int(SH(a) + F(a)));
     if (excess < 4) return 0;
     uint as_; int ax, ay, az;
     cellPos(ga, as_, ax, ay, az);
@@ -743,7 +738,7 @@ void main() {
         int upOut = 0, upIn = 0; // the pressure pass (#1168): the head now, and what full cells push up
         if (pressure != 0) {
             prN[g] = headNow(slot, x, y, z, c);
-            if (abs((prN[g] & ~kConfined) - (pr[g] & ~kConfined)) > wakeUnits || ((prN[g] ^ pr[g]) & kConfined) != 0) atomicOr(flagsOut[slot], 1u);
+            if (abs(prN[g] - pr[g]) > wakeUnits) atomicOr(flagsOut[slot], 1u);
             upOut = upMove(g);
             upIn = (gb >= 0 && pB) ? upMove(gb) : 0;
         }

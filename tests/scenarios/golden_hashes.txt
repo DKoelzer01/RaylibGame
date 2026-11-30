@@ -4,4 +4,4 @@
 # RAYLIBGAME_GOLDEN_UPDATE=1 (it writes the updated file into the run's folder: copy it here) and say why in the PR.
 determinism/state-hash cranked edits ef4394ca259e9bd3
 determinism/state-hash cranked factory ce7c13e3f130eefc
-determinism/state-hash flowing water f8754735d7987f6d
+determinism/state-hash flowing water 7e7bb1e5abf02a77

@@ -30,4 +30,3 @@ factory/large-boiler -> FAIL              | #2508 | [Progression, until 2026-12-
 perf/creatures-crowd -> FAIL              | #2586 | [L&G, until 2026-12-03] "loading screen ended on its timeout" on a loaded runner (17/20 pass)
 perf/creatures-crowd-200 -> FAIL          | #2586 | [L&G, until 2026-12-03] same as perf/creatures-crowd: the loading screen times out on a loaded runner
 creatures/arena-scavenger -> FAIL         | #2601 | [L&G, until 2026-12-03] the thief sometimes never takes the pile (about 18/20 pass)
-fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-06] fails in ~75% of runs (5/20 pass), also on branches without the #2037 pressure change; being diagnosed
