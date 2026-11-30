@@ -25,7 +25,7 @@ SCENARIO("space/star-year") {
         if (c.T < 1.0 || !WorldIdle()) return false;
         S = State{};
         _putenv("RAYLIBGAME_STAR=1");
-        if (!Star_Active()) { c.fail("no star line in bodies.txt, or the switch did not take"); return true; }
+        if (!c.check("star on", Star_Active(), "no star line in bodies.txt, or the switch did not take")) return true;
         c.note(TextFormat("star radius %.0f m, distance %.0f m", Star_Radius(), Star_Position(0.0).length()));
         return true;
     });
@@ -34,17 +34,14 @@ SCENARIO("space/star-year") {
     s.step("sun direction through the year", 30.0, [](ScenarioCtx& c) {
         const Case& k = cases[S.phase];
         if (S.target != k.t + 1.0) { SetWorldTime(k.t); S.target = k.t + 1.0; return false; } // set the clock; check next frame
-        if (!Near(c.world.sunDirection, k.x, k.y, k.z)) {
-            c.fail(TextFormat("%s: sun direction (%.3f, %.3f, %.3f), expected (%.0f, %.0f, %.0f)", k.name, c.world.sunDirection.x, c.world.sunDirection.y,
-                              c.world.sunDirection.z, k.x, k.y, k.z));
-            return true;
-        }
-        c.note(TextFormat("%s ok", k.name));
+        c.check(k.name, Near(c.world.sunDirection, k.x, k.y, k.z),
+                TextFormat("sun direction (%.3f, %.3f, %.3f), expected (%.0f, %.0f, %.0f)", c.world.sunDirection.x, c.world.sunDirection.y,
+                           c.world.sunDirection.z, k.x, k.y, k.z));
         return ++S.phase >= 4;
     });
     s.step("switch off", 5.0, [](ScenarioCtx& c) {
         _putenv("RAYLIBGAME_STAR=0");
-        (void)c;
-        return !Star_Active();
+        c.check("switch off", !Star_Active(), "RAYLIBGAME_STAR=0 left the star on");
+        return true;
     });
 }
