@@ -47,6 +47,11 @@ test; add a line when something goes wrong).
   SendInput; scenario input is synthetic inside the game); start helper processes hidden (`-WindowStyle Hidden`, no new
   console window). Ask the user before any run that opens a window while they are at the PC; a slot guards only session
   against session. A window that steals focus is an incident: log it in `docs/notes/incidents.md`.
+- **Disk (#2065, user 2026-11-30):** C: fills with run output under `build/` (one bench run was 9.6 GB). Keep captures and bench
+  output on the share (`Z:\claude-media\...`, the recorder already writes there); a scratch run folder under `build/` older
+  than 2 days is moved to `claude-media/agent-runs/<checkout>/` by `tools/coord/disk_sweep.sh [--do] [--pressure]`
+  (also removes `build/gns`, `build/o3` unused for 7 days, old logs, merged clean worktrees). The coordinator runs it when C:
+  has under 20 GB free; delete your own scratch folders when a run is judged.
 - Prefer the self-hosted runner for headless checks (below); this PC is for what needs a real display or the user's machine.
 - **Build sandbox on deweyserver** (no slot needed, nothing runs on this PC): `tools/sandbox.sh '<command>'` pushes your
   last commit to a scratch ref (not your branch: push that yourself; #2127), builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
