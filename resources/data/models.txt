@@ -38,6 +38,12 @@ model part:ruin_cache ruins/ruin_cache.glb
 # (#2465) multiblock parts and tiered variants are drawn per item: part:<the part's item> (a variant falls back to its base)
 model part:bronze_casing machines/bronze_casing.glb
 model part:steel_casing machines/steel_casing.glb
+# multiblock hatches: their casing with the fitting on the front (+z); green lamp = in, red = out
+model part:fluid_in_hatch machines/fluid_in_hatch.glb
+model part:fluid_out_hatch machines/fluid_out_hatch.glb
+model part:item_in_hatch machines/item_in_hatch.glb
+model part:item_out_hatch machines/item_out_hatch.glb
+model part:lv_energy_hatch machines/lv_energy_hatch.glb
 # (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
 model part:rocket_engine rocketry/rocket_engine.glb
 model part:fuel_tank rocketry/fuel_tank.glb
