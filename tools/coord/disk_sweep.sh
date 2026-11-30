@@ -78,7 +78,7 @@ while read -r p; do
     h=$(git -C "$p" rev-parse HEAD 2>/dev/null); br=$(git -C "$p" branch --show-current)
     if git -C "$root" merge-base --is-ancestor "$h" origin/staging 2>/dev/null || { [ -n "$br" ] && [ "$(git -C "$root" rev-parse "origin/$br" 2>/dev/null)" = "$h" ]; }; then
         mb=$(du -sm "$p" 2>/dev/null | cut -f1); total=$((total + mb))
-        if [ $do = 1 ]; then git -C "$root" worktree remove --force "$p" 2>&1 | tail -1; echo "REMOVED worktree $mb MB $p"; else echo "WOULD REMOVE worktree $mb MB $p"; fi
+        if [ $do = 1 ]; then if git -C "$root" worktree remove --force "$p" > /dev/null 2>&1; then echo "REMOVED worktree $mb MB $p"; else echo "PARTLY removed (a file is locked) $p"; fi; else echo "WOULD REMOVE worktree $mb MB $p"; fi
     fi
 done < <(git -C "$root" worktree list --porcelain | awk '/^worktree /{print substr($0,10)}' | awk '{print length, $0}' | sort -rn | cut -d' ' -f2-)
 echo "disk_sweep: $([ $do = 1 ] && echo freed || echo could free) about $total MB (C: had $free_gb GB free)"
