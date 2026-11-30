@@ -1029,7 +1029,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
