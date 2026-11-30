@@ -56,6 +56,7 @@ SCENARIO("net/alchemy-phial") {
     s.tags = { "multiplayer", "net" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--host", "saves/scenario-net-alchemy-phial.sav", "--port", std::to_string(kPort) };
+    s.env = { { "RAYLIBGAME_MAGIC", "1" } }; // Alchemy_Install: the essences are fluids to the factory, phials and jars are items (as magic/alchemy)
     s.timeout = 120.0;
     s.realTime = true;
     s.step("bob joins; an essence tank by him on the host", 40.0, [](ScenarioCtx& c) {
