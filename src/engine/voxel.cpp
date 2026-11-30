@@ -4056,6 +4056,22 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                                (trilinear(wd.data(), { g.x, g.y, z1 }) - trilinear(wd.data(), { g.x, g.y, z0 })) / std::max(1e-3f, z1 - z0) };
                         const float gl = Vector3Length(grad);
                         if (gl > 1e-6f) n = Vector3Scale(grad, -1.0f / gl);
+                        // (#2493) A filling pit read as crumpled foil: over a near-level fill the density's gradient is mostly the
+                        // tiny steps between columns, so it tilts every vertex its own way. The columns' surface heights over ~1 m
+                        // (slope(), the current's own grade) give the surface's real tilt: take that normal for a surface, and keep
+                        // the gradient's for a sheet or a fall (near-vertical gradient) and for steep steps, where it is the shape.
+                        // RAYLIBGAME_WATER_HF_NORMAL=0: the gradient normal everywhere, as before (A/B).
+                        static const bool hfNormal = !(getenv("RAYLIBGAME_WATER_HF_NORMAL") && getenv("RAYLIBGAME_WATER_HF_NORMAL")[0] == '0');
+                        Vector3 hfDown; float hfGrade;
+                        if (hfNormal && sim.slope(bp, kind, hfDown, hfGrade)) {
+                            const float up = Vector3DotProduct(n, radial);
+                            auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
+                            const float w = smooth(0.15f, 0.45f, up) * (1.0f - smooth(0.6f, 1.2f, hfGrade)); // a surface, not a sheet; grade 1 = 45 deg
+                            if (w > 0.0f) {
+                                const Vector3 hn = Vector3Normalize(Vector3Add(radial, Vector3Scale(hfDown, hfGrade))); // tilts towards downhill
+                                n = Vector3Normalize(Vector3Lerp(n, hn, w));
+                            }
+                        }
                         depth = std::max(0.3f, sim.depthBelow(bp, kind));
                         // Its current (#677): down the simulated surface's slope at Manning's speed, v = depth^(2/3) sqrt(slope) /
                         // n (n 0.03, at most 4 m/s): a channel runs, a level pool stands still - awake, steady or asleep alike.
