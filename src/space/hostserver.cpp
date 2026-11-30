@@ -3,6 +3,8 @@
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
+#include "tome.h"
+#include "research.h"
 #include "gputimer.h"
 #include "events.h"
 #include "joininfo.h"
@@ -523,10 +525,35 @@ namespace {
         SendMsg(conn, m);
         ++teamStoreMsgs;
     }
+    void SendTomePages(uint32_t conn, int team); // (#2592)
     void SendQuestBook(uint32_t conn, int team) {
         MsgQuestBook m; m.team = (uint32_t)team; m.text = TeamQuests_Text(team);
         SendMsg(conn, m);
         SendTeamStore(conn, team); // (#1886) a book goes out on join and team changes: the progression store with it
+        SendTomePages(conn, team); // (#2592) and the team's tome pages (after the store: the client learns its team from it)
+    }
+    // (#2592) The team's tome is the server's: every member gets the whole set (and its version) at the join, on a team
+    // change, and whenever it changed (SendChangedTomePages: a TomeUnlock, First Sight, a cache's page).
+    struct TomeSent { int team = 0; uint32_t version = 0; };
+    std::map<uint32_t, TomeSent> tomeSent;           // conn -> the team and version it was last sent
+    int tomePagesSent = 0, tomeUnlocks = 0, tomeUnlocksRefused = 0;
+    void SendTomePages(uint32_t conn, int team) {
+        if (Tome_Pages().empty()) Tome_Load();
+        const TomeState& t = Tome_Team(team);
+        MsgTomePages m; m.version = t.version; m.pages.assign(t.pages.begin(), t.pages.end());
+        SendMsg(conn, m);
+        tomeSent[conn] = { team, t.version };
+        ++tomePagesSent;
+    }
+    void SendChangedTomePages() {
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            const int team = TeamOfSession(p.session);
+            if (!team) continue;
+            const auto it = tomeSent.find(conn);
+            if (it != tomeSent.end() && it->second.team == team && it->second.version == Tome_Team(team).version) continue;
+            SendTomePages(conn, team);
+        }
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -2801,6 +2828,18 @@ namespace {
                 teamStoreNow.insert(team); // to the team at the next tick, not in up to 5 s
                 return;
             }
+            case NetMsg::TomeUnlock: { // (#2592) a player writes a tome page for their team: the cost comes from their server-side aspects
+                MsgTomeUnlock u;
+                if (!it->second.joined || !NetRead(r, u)) return;
+                auto rit = remotes.find(it->second.session);
+                const int team = TeamOfSession(it->second.session);
+                if (Tome_Pages().empty()) Tome_Load();
+                if (rit == remotes.end() || !team || !Tome_ServerUnlock(team, rit->second.magic, u.page)) { ++tomeUnlocksRefused; return; }
+                ++tomeUnlocks;
+                rit->second.magicSentAt = -1e9; // (the spent aspects reach the player at once)
+                SendChangedTomePages();          // (to every member now, not at the end of the frame)
+                return;
+            }
             case NetMsg::ResearchQueue: { // (#1886) the research tab's queue changes: the team's research is kept here
                 MsgResearchQueue q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -2977,6 +3016,7 @@ void Host_Update(Scene& world) {
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendMagic();          // (#2400) and their magic state, when it changed
+    SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3143,6 +3183,10 @@ bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 
 }
 std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second); }
 int Host_MagicStatesSent() { return magicStatesSent; }
+bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.magic.aspects[aspect] = amount; return true; }
+int Host_TomePagesSent() { return tomePagesSent; }
+int Host_TomeUnlocks() { return tomeUnlocks; }
+int Host_TomeUnlocksRefused() { return tomeUnlocksRefused; }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);

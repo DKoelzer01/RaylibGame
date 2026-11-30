@@ -6,6 +6,7 @@
 #include "combat.h"
 #include "teamquests.h"
 #include "teamstore.h"
+#include "tome.h"
 #include "factory.h"
 #include "farming.h"
 #include "claims.h"
@@ -441,8 +442,20 @@ namespace {
             case NetMsg::TeamStore: { // (#1886) our team's research, explored map and blueprint library as the server keeps them
                 MsgTeamStore t;
                 if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                if ((int)t.team != c.teamStoreTeam) { c.tomeVersion = 0; c.tomePages.clear(); } // (#2592) another team's tome has its own versions: the TomePages after this store replaces it
                 ++c.teamStores; c.teamStoreTeam = (int)t.team; c.teamStoreText = t.text;
                 if (gNetRole == NetRole::Client) TeamStore_ApplyFromHost((int)t.team, t.text); // (a host in this process has the real ones)
+                return;
+            }
+            case NetMsg::TomePages: { // (#2592) our team's written tome pages as the server keeps them: the whole set, replacing ours
+                MsgTomePages t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                if (t.version < c.tomeVersion) return; // (an older set that arrived late)
+                ++c.tomePageMsgs; c.tomeVersion = t.version; c.tomePages = t.pages;
+                if (gNetRole == NetRole::Client && c.teamStoreTeam) { // (a host in this process has the real tome)
+                    TomeState& tome = Tome_Team(c.teamStoreTeam);
+                    tome.pages.clear(); tome.pages.insert(t.pages.begin(), t.pages.end()); tome.version = t.version; // (its effects come with MagicState and magicsight.cpp's Tome_ApplyEffects)
+                }
                 return;
             }
             case NetMsg::Graves: { // (#804) the server's graves: drawn here; ours (and our team's) marked on the compass
@@ -834,6 +847,12 @@ bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vecto
     m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
     SendMsg(c, m);
     ++c.mapPinsSent;
+    return true;
+}
+
+bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page) {
+    if (c.state != NetClient::State::Joined || !c.conn || page.empty() || page.size() > kMaxTomePageId) return false;
+    SendMsg(c, MsgTomeUnlock{ page });
     return true;
 }
 

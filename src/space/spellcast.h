@@ -6,6 +6,7 @@
 // RAYLIBGAME_MAGIC. Every number here is a GUESS for the user to tune after a playtest.
 
 #include "magicsight.h"
+#include "spellcompile.h"
 #include "spells.h"
 
 enum class CastOutcome {
@@ -19,11 +20,13 @@ struct CastResult {
     CastOutcome outcome = CastOutcome::Refused;
     float spent = 0.0f;       // pool units taken
     bool backlash = false;    // the strain reached its backlash point: the caller applies Burden_BacklashHealth and empties the pool
+    float costFactor = 1.0f;  // Burden_CostFactor at the attempt: a refund of `tenths` gives back tenths / 10 x this (#2594)
 };
 
 constexpr float kCastStrainPerUnit = 0.5f;  // strain per pool unit spent on a big spell (5+ parts only)
 constexpr float kCastDirectBurden = 2.0f;   // burden a spell with a Void or Rot effect leaves, cast or fizzled (the doc: 1-5 each)
-constexpr int kBigSpellParts = 5;           // parts at which a spell counts as big (strain, and misfires at Frayed)
+constexpr float kCastDissonanceStrain = 5.0f; // strain each pair of cancelling kinds in one cast leaves (#2594)
+constexpr int kBigSpellParts = 5;          // parts at which a spell counts as big (strain, and misfires at Frayed)
 
 // Pool units a cast of `sp` on mana kind `kindUsed` takes now (mana cost in tenths / 10, x1.1 from Marked: Burden_CostFactor).
 // -1 when it is refused.
@@ -31,6 +34,12 @@ float Cast_PoolCost(const Spell& sp, int kindUsed, float burden);
 
 // Attempts a cast. `roll` in [0, 1) decides a misfire (the caller draws it: the server's seeded stream).
 CastResult Cast_Attempt(MagicPlayerState& s, const Spell& sp, int kindUsed, float roll);
+
+// (#2594, the spell grammar; spec 3.4) Attempts one step of a compiled plan. `priceTenths` = SpellPlan_Price of the step with the
+// cast scope's ifs decided, taken at the fire tick; the cost is that / 10 x Burden_CostFactor, rounded to a tenth once, here.
+// Misfire (roll < Burden_MisfireChance for the step's `casts`): half spent, nothing runs. Cast or fizzle: burden += min(5, 2 per
+// Void/Rot node), strain += 0.5 per unit spent on a big step, strain += 5 per dissonant pair at any size.
+CastResult Cast_AttemptStep(MagicPlayerState& s, const PlanStep& step, int priceTenths, float roll);
 
 // A spell from text, "shape:effect+effect:modifier+modifier" (the modifier part may be left out), e.g. "touch:burn+light:power".
 // False on an unknown id or no shape. Until foci (slice c) hold spells, the bound spell comes from RAYLIBGAME_MAGIC_SPELL.
