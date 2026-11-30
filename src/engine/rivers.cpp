@@ -1044,6 +1044,38 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         const float l = len[k] + 2.0f * pieces[nodePiece[k]].halfLen;
         if (p >= 0) len[p] = std::max(len[p], l); else st.longestKm = std::max(st.longestKm, l / 1000.0f);
     }
+    buildSites();
+}
+
+void RiverNetwork::buildSites() {
+    // #641 (user, 2026-11-29: the variation belongs to the bake): each fall's floor profile is made once with the network and
+    // kept with it. The floor beside the river: up to 0.2 x the drop (at most 12 m, GUESS), 0.4x-1.6x that along the river
+    // (value noise on 25 m), and the wall's foot wanders +-1.5 m on 15 m. Seeded by the lip's place (1 m), not the piece's
+    // number, so a fall keeps its shape when other rivers change.
+    sites.clear();
+    for (Piece& pc : pieces) {
+        pc.site = -1;
+        if (pc.fallT < 0.0f) continue;
+        const Vector3 lip = Vector3Lerp(pc.a, pc.b, pc.fallT);
+        const uint32_t place = Hash((uint32_t)(int32_t)lroundf(lip.x), Hash((uint32_t)(int32_t)lroundf(lip.y), (uint32_t)(int32_t)lroundf(lip.z)));
+        FallSite s;
+        for (int bank = 0; bank < 2; ++bank) {
+            const uint32_t key = place * 2u + (uint32_t)bank;
+            auto noise = [&](float u, uint32_t salt) {
+                const int u0 = (int)u;
+                const float fu = u - (float)u0, sm = fu * fu * (3.0f - 2.0f * fu);
+                auto n = [&](int k) { return (Hash((uint32_t)k, key ^ salt) & 0xffff) / 65535.0f; };
+                return n(u0) + (n(u0 + 1) - n(u0)) * sm;
+            };
+            for (int k = 0; k < kSiteKnots; ++k) {
+                const float a = kSiteStep * (float)k;
+                const float w = std::min(12.0f, 0.2f * (pc.la - pc.lb)) * (0.4f + 1.2f * noise(a / 25.0f, 0x641u));
+                s.floorW[bank][k] = std::max(0.0f, w + 3.0f * (noise(a / 15.0f, 0x6410u) - 0.5f));
+            }
+        }
+        pc.site = (int)sites.size();
+        sites.push_back(s);
+    }
 }
 
 void RiverNetwork::forEachLink(const std::function<void(const Link&)>& fn) const {
@@ -1169,21 +1201,14 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
         const float head = f.la - (rock ? 0.5f : kHeadSlope) * std::max(0.0f, along - kHeadFlat);
         if (head <= level) return;
         float floorW = 0.0f;
-        if (rock) {
-            // The floor beside the river below the lip: up to 0.2 x the drop (at most 12 m, GUESS), from 0.4x to 1.6x that
-            // along the river (value noise on 25 m, its own per lip and per bank), and the wall's foot wanders +-3 m on 9 m
-            // so it is not a line ruled parallel to the river.
+        if (rock && f.site >= 0) {
+            // The floor beside the river below the lip, from the fall's stored site (buildSites; +-3 m on 9 m drew the low hard
+            // beds as wavy ribbons).
             const bool left = Vector3DotProduct(Vector3Subtract(p, lip), Vector3CrossProduct(dir, lip)) > 0.0f;
-            const uint32_t key = (uint32_t)(&f - pieces.data()) * 2u + (left ? 1u : 0u);
-            auto noise = [&](float u, uint32_t salt) {
-                const int u0 = (int)u;
-                const float fu = u - (float)u0, s = fu * fu * (3.0f - 2.0f * fu);
-                auto n = [&](int k) { return (Hash((uint32_t)k, key ^ salt) & 0xffff) / 65535.0f; };
-                return n(u0) + (n(u0 + 1) - n(u0)) * s;
-            };
-            const float a = std::max(0.0f, along);
-            floorW = std::min(12.0f, 0.2f * (f.la - f.lb)) * (0.4f + 1.2f * noise(a / 25.0f, 0x641u));
-            floorW = std::max(0.0f, floorW + 6.0f * (noise(a / 9.0f, 0x6410u) - 0.5f));
+            const float* w = sites[f.site].floorW[left ? 1 : 0];
+            const float u = std::min(std::max(0.0f, along) / kSiteStep, (float)(kSiteKnots - 1));
+            const int k = std::min((int)u, kSiteKnots - 2);
+            floorW = w[k] + (w[k + 1] - w[k]) * (u - (float)k);
         }
         lv = std::max(lv, level + wall(std::max(0.0f, bank - floorW), head - level));
     };
