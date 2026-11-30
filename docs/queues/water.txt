@@ -5,3 +5,4 @@
 #879 --test-pond swim: the player placed in the flooded pit
 #1703 Plan 11 rendering track (after F8a #2114)
 #1698 Plan 11 F6: animals and other bodies in frames (after F8a)
+#2493 pit water garbled while filling: mesh-only smoothing of the sim fill before marching (Lighting does foam/normals after); user 2026-11-29
