@@ -130,6 +130,28 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
     sha=$(cat "$BD/head")
     git -C "$B/repo" cat-file -e "$sha^{commit}" 2>/dev/null || { status "$id" error "the batch's head $sha is missing"; continue; }
   fi
+  # (#2618) a chunk that needs one this batch left out can't work: it shares a file with that chunk or names one of its
+  # files in its spec. It ends at once as `skipped` instead of spending its 60 steps on code that isn't there (spell-b:
+  # spellgraph ran without spelltokens). Skipped chunks join left_out, so a chain of dependents stops too.
+  dep=""
+  if [ -n "$BD" ] && [ -s "$BD/left_out" ]; then
+    while read -r fid _; do
+      while read -r f; do
+        if jq -e --arg f "$f" '.files | index($f)' "$job" >/dev/null || jq -r .spec "$job" | grep -qF -- "$(basename "$f")"; then dep=$fid; break 2; fi
+      done < <(jq -r '.files[]' "$J/$fid/job.json")
+    done < "$BD/left_out"
+  fi
+  if [ -n "$dep" ]; then
+    jq -n --arg id "$id" --arg dep "$dep" --arg dname "$(jq -r .name "$J/$dep/job.json")" --arg dst "$(jq -r '.status // "?"' "$J/$dep/result.json" 2>/dev/null)" \
+       --arg batch "$batch" --arg base "$sha" \
+       '{id: $id, status: "skipped", base: $base, rounds: 0, steps: 0, wall_s: 0, lines_changed: 0, depends_on: $dep,
+         summary: "skipped: depends on \($dname) (\($dep), \($dst)), which this batch left out",
+         diff: "", batch: {name: $batch, in_batch_result: false, status_tool: "code_worker_batch(\"\($batch)\")"},
+         note: "Fix or split the chunk it depends on, then resubmit both under a NEW batch name (in this one they would be skipped again)."}' > "$jd/result.json"
+    echo "$id skipped" >> "$BD/left_out"; status "$id" done skipped
+    if [ -s "$BD/chunks" ] && ! pending_in_batch "$batch"; then batch_check "$batch"; fi
+    continue
+  fi
   # the build folder: the batch's, or the shared branch this base is closest to
   key=$( [ -n "$BD" ] && cat "$BD/key" 2>/dev/null ); [ -n "$key" ] || key=$(build_key "$base_ref" "$sha")
   [ -n "$BD" ] && echo "$key" > "$BD/key"

@@ -241,6 +241,12 @@ weapon_spear 1       = stone_spearhead 1, any_planks 3
 weapon_mace 1        = stone_mace_head 1, any_planks 2
 # (#1221) Throwing stones: rounded by hand from one stone (GUESS: 4 a stone)
 throwing_stone 4     = any_stone 1
+# (#1221) A sling, a bow and arrows (GUESS: the amounts)
+weapon_sling 1       = rope 2, hide 1
+weapon_bow 1         = any_planks 3, rope 2
+arrow_flint 8        = any_stone 1, any_planks 1, feather 2
+arrow_bronze 8       = bronze_blade 1, any_planks 1, feather 2
+arrow_iron 8         = iron_plate 1, any_planks 1, feather 2
 weapon_knife 1       = bronze_blade 1, any_planks 1
 weapon_sword 1       = bronze_blade 2, any_planks 1
 weapon_greatsword 1  = bronze_blade 3, any_planks 2
