@@ -63,6 +63,7 @@ namespace {
         bool fxaa = false, samplesDirty = false, aaForced = false;
         GLuint ldrFbo = 0, ldrTex = 0, fxaaProg = 0;
         int ldrW = 0, ldrH = 0;
+        bool coverage = false; // (#2581) SceneTarget_ClearCoverage ran this frame: the composite reads alpha as coverage
     } S;
     constexpr GLuint kExposureBinding = 5;
 
@@ -128,6 +129,7 @@ uniform int tonemap;
 uniform float knee;
 uniform float brightnessEV; // (#1166) Settings > Brightness: an exposure offset in stops (0: as tuned)
 uniform int nanDebug; // RAYLIBGAME_NAN_CHECK=1: non-finite pixels in magenta (#402)
+uniform int coverageOn; // (#2581) 1: the scene's alpha is the translucent coverage (SceneTarget_ClearCoverage this frame)
 uniform sampler2D bloomTex; // #140: the blur chain's top level (linear), 0 strength = none
 uniform float bloomStrength;
 uniform float bloomLevels;
@@ -255,13 +257,17 @@ float ssao() {
     return (1.0 - occ * ssaoStrength * mix(1.0, 0.4, sunFacing)) * groundTerm;
 }
 void main() {
-    vec3 c = texelFetch(scene, ivec2(gl_FragCoord.xy), 0).rgb;
+    vec4 sc = texelFetch(scene, ivec2(gl_FragCoord.xy), 0);
+    vec3 c = sc.rgb;
     if (any(isnan(c)) || any(isinf(c))) { if (nanDebug == 1) { color = vec4(1.0, 0.0, 1.0, 1.0); return; } c = vec3(0.0); } // ~0.1% of pixels are NaN / Inf (#402); RGBA8 stored them as 0
     vec3 lin = pow(max(c, vec3(0.0)), vec3(2.2));
-    if (contactStrength > 0.0) lin *= contactShadow();
-    if (ssaoDebug == 1) { color = vec4(vec3(ssaoStrength > 0.0 ? ssao() : 1.0), 1.0); return; }
+    // (#2581 PR 2) Translucent coverage: glass and fields write no depth, so the AO below is the surface's behind them;
+    // it fades where they cover the pixel.
+    float cover = coverageOn == 1 && !isnan(sc.a) ? clamp(sc.a, 0.0, 1.0) : 0.0;
+    if (contactStrength > 0.0) lin *= mix(contactShadow(), 1.0, cover);
+    if (ssaoDebug == 1) { color = vec4(vec3(ssaoStrength > 0.0 ? mix(ssao(), 1.0, cover) : 1.0), 1.0); return; }
     if (ssaoDebug == 2) { if (ssaoStrength > 0.0) ssao(); color = vec4(vec3(groundTerm), 1.0); return; }
-    if (ssaoStrength > 0.0) lin *= ssao(); // #933
+    if (ssaoStrength > 0.0) lin *= mix(ssao(), 1.0, cover); // #933
     if (bloomStrength > 0.0) lin = mix(lin, texture(bloomTex, gl_FragCoord.xy / vec2(textureSize(scene, 0))).rgb / bloomLevels, bloomStrength); // #140
     lin = lin * (exposure > 0.0 ? exposure : 1.0) * exp2(brightnessEV); // (#1166) the player's brightness
     vec3 t = tonemap == 1 ? aces(lin) : tonemap == 2 ? min(lin, vec3(1.0)) : kneeCurve(lin);
@@ -699,6 +705,16 @@ bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, i
     return true;
 }
 
+void SceneTarget_ClearCoverage() {
+    if (!S.fbo || !S.hdr) return;
+    rlDrawRenderBatchActive();
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    S.coverage = true;
+}
+
 void SceneTarget_End() {
     if (!S.fbo) return;
     rlDrawRenderBatchActive();
@@ -790,6 +806,8 @@ void SceneTarget_End() {
         glUniform1i(S.locTonemap, S.tonemap); glUniform1f(S.locKnee, S.knee);
         glUniform1f(glGetUniformLocation(S.prog, "brightnessEV"), S.brightnessEV); // (#1166)
         glUniform1i(glGetUniformLocation(S.prog, "nanDebug"), nanCheck);
+        glUniform1i(glGetUniformLocation(S.prog, "coverageOn"), S.coverage ? 1 : 0); // (#2581)
+        S.coverage = false; // (set again by next frame's translucent pass)
         const bool bloomOn = S.bloom && S.bloomTex[0];
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, bloomOn ? S.bloomTex[0] : 0);

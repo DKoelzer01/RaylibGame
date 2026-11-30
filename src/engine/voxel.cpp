@@ -3411,7 +3411,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     sky = std::clamp(1.0f - (depth - 2.0f - slack) / 8.0f, 0.0f, 1.0f); // buried more than ~10 m: no sky (caves, deep pits)
     if (moon) return depth < 2.5f + slack ? VoxelMaterial::Regolith : VoxelMaterial::Rock; // grey dust over rock (asteroid palette)
     // Bare rock is its stratum's (#587): granite, basalt, sandstone, limestone, marble, or plain (soft) rock.
-    auto rockHere = [&] { return RockMaterialOf(rockTypeAt(p)); };
+    auto rockHere = [&] { return RockMaterialOf(rockTypeAt(p, depth)); };
     if (depth < -15.0f) return Vector3DotProduct(normal, up) > 0.35f ? VoxelMaterial::Grass : rockHere(); // floating islands: turf on top, rock beneath
     // (#1591) How far up a volcano this is (0 off one, 1 at the vent); only the surface asks
     const float vw = depth < 2.5f + slack && gen.volcanoes ? volcanoWeight(p) : 0.0f;
@@ -4993,12 +4993,18 @@ static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p, float 
 }
 
 RockType PlanetField::rockTypeAt(Vector3 p) const {
+    const float d = Vector3Length(p);
+    if (moon || d < 1.0f) return rockTypeAt(p, 0.0f);
+    return rockTypeAt(p, radius + elevation(Vector3Scale(p, 1.0f / d)) - d);
+}
+
+RockType PlanetField::rockTypeAt(Vector3 p, float depth) const {
     if (moon) return RockType::Basalt; // the maria: dark basalt plains
     const float d = Vector3Length(p);
     if (d < 1.0f) return RockType::Soft;
     const PlanetErosion* eroded = erosion();
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
-    return Strata_RockAt(CachedColumn(*this, p, d), (d - radius) / scale, fieldSeed);
+    return Strata_RockAtDepth(CachedColumn(*this, p, d), p, (d - radius) / scale, depth, scale, fieldSeed);
 }
 
 float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {

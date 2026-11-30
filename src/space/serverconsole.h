@@ -6,7 +6,7 @@
 // through its config parser, and stops it by typing "stop".
 //
 // server.cfg: "key = value" lines, '#' comments. Keys: save, port, max_players, password, autosave_minutes, motd, seed
-// (a new world only), log. A missing file is written with the defaults first. Command-line flags given after --server
+// (a new world only), log, idle_pause_seconds (#2691). A missing file is written with the defaults first. Command-line flags given after --server
 // override it.
 //
 // Console (stdin, one command a line): help, status, list, save, say <text>, kick <name> [reason], stop.
@@ -26,7 +26,8 @@ struct ServerConfig {
     std::string motd;
     unsigned int seed = 0;          // 0: the save's own, or a random one for a new world
     std::string log = "server/server.log";
-    std::string ownerId;            // (#1086) a menu-hosted game: the hosting player's id (UUID), always the owner whatever
+    double idlePauseSeconds = 60.0; // (#2691) nobody connected this long: the world pauses until someone connects (0: never)
+    std::string ownerId;           // (#1086) a menu-hosted game: the hosting player's id (UUID), always the owner whatever
                                     // name anyone uses; empty on a dedicated server (its admin.txt decides)
 };
 

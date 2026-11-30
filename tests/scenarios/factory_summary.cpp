@@ -91,6 +91,10 @@ SCENARIO("factory/summary-ingame") {
     s.step("back near: what it made while away", 10.0, [](ScenarioCtx& c) {
         Factory::Sync(c.world);
         if (c.t < 1.0) return false; // (the near message reaches the sim and advances the plot to now)
+        bool est = true;
+        Sand(&est);
+        c.waitingFor("the plot's sand is no longer estimated (the plot is advanced to now)");
+        if (est) return false;
         const long long away = Ticks() - awayTick;
         const long long made = Sand() - sandAtLeave;
         const double expected = (double)sandAtWarm * away / std::max(1LL, nearTicks);

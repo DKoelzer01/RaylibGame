@@ -200,7 +200,7 @@ void ResearchTab_Draw() {
         ImGui::PopID();
     }
     ImGui::Spacing();
-    const int mt = std::clamp(tier < 3 ? 3 : tier, 3, 7); // the milestone the team works on (research from tier 3)
+    const int mt = std::clamp(tier < 3 ? 3 : tier, 3, 7 + (ResearchGate_Milestone(8) ? 1 : 0)); // the milestone the team works on (research from tier 3)
     ImGui::Text("Tier %d milestone", mt);
     ImGui::Separator();
     int core = 0, coreDone = 0;

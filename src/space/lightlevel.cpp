@@ -115,9 +115,8 @@ void Reset(const Planetoid* body) {
 }
 
 void RebuildPlot(const Planetoid& body, Plot& plot, PlotCache& c, std::vector<uint64_t>& changedBricks) {
-    static int lampMat = -2, glassMat = -2;
+    static int lampMat = -2;
     if (lampMat == -2) lampMat = BuildMaterialForItem("lamp");
-    if (glassMat == -2) glassMat = BuildMaterialForItem("glass");
     for (auto& kv : c.opaque) changedBricks.push_back(kv.first);
     c.version = plot.version;
     c.sources.clear();
@@ -126,7 +125,7 @@ void RebuildPlot(const Planetoid& body, Plot& plot, PlotCache& c, std::vector<ui
     const LightCell torch = LightGrid::Emission(kTorchReach, 1.0f, 0.62f, 0.3f), lamp = LightGrid::Emission(kLampReach, 1.0f, 0.92f, 0.76f);
     for (const Part& p : plot.parts) {
         const bool isTorch = p.type == PartType::Torch, isLamp = lampMat >= 0 && IsShape(p.type) && p.material == lampMat;
-        const bool solid = IsShape(p.type) && p.material != glassMat;
+        const bool solid = PartBlocksSky(p); // (#2581) every glass (clear and stained) lets light by, not only plain glass
         if (!isTorch && !solid) continue;
         Plot::Footprint(p, fp);
         if (fp.empty()) continue;
