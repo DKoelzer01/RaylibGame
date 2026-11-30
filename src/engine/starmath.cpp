@@ -60,6 +60,14 @@ double Star_Visibility(DVec3 observer, DVec3 starPos, double starRadius, DVec3 o
     return 1.0 - cover;
 }
 
+double Star_VisibilityMany(DVec3 observer, DVec3 starPos, double starRadius, const StarOccluder* occluders, int count) {
+    double v = 1.0;
+    for (int i = 0; i < count; ++i) {
+        v *= Star_Visibility(observer, starPos, starRadius, occluders[i].pos, occluders[i].radius);
+    }
+    return std::clamp(v, 0.0, 1.0);
+}
+
 namespace {
     struct StarState { bool configured = false; double radius = 0.0, luminosity = 1.0; StarOrbit orbit; } gStar;
 }
@@ -146,5 +154,29 @@ TEST(StarMath, VisibilityEclipse) {
     EXPECT_GT(partial, 0.0); EXPECT_LT(partial, 1.0);
     EXPECT_DOUBLE_EQ(Star_Visibility(eye, star, starR, { 4.0e9 + 5.0e5, 0, 0 }, 1.0e4), 1.0);     // behind the observer
     EXPECT_DOUBLE_EQ(Star_Visibility(eye, star, starR, { -1.0e9, 0, 0 }, 1.0e8), 1.0);            // beyond the star
+}
+
+TEST(StarMath, VisibilityManyNoOccluders) {
+    // No occluders -> exactly 1.0
+    EXPECT_DOUBLE_EQ(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, nullptr, 0), 1.0);
+}
+
+TEST(StarMath, VisibilityManyTotalEclipse) {
+    // observer {0,0,0}, star at {2.0e8,0,0} radius 1.0e6, one occluder at {5.0e5,0,0} radius 1.0e4
+    // a moon covering the whole disc: angular radius 0.02 vs star 0.005 -> result < 1e-9
+    const StarOccluder oc{ { 5.0e5, 0, 0 }, 1.0e4 };
+    EXPECT_LT(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, &oc, 1), 1e-9);
+}
+
+TEST(StarMath, VisibilityManyOffAxis) {
+    // same star, occluder at {5.0e5, 5.0e5, 0} radius 1.0e4 (far off the line) -> result > 0.999999
+    const StarOccluder oc{ { 5.0e5, 5.0e5, 0 }, 1.0e4 };
+    EXPECT_GT(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, &oc, 1), 0.999999);
+}
+
+TEST(StarMath, VisibilityManyTwoOccluders) {
+    // a total-eclipse occluder plus an off-axis one -> result < 1e-9
+    const StarOccluder both[2] = { { { 5.0e5, 0, 0 }, 1.0e4 }, { { 5.0e5, 5.0e5, 0 }, 1.0e4 } };
+    EXPECT_LT(Star_VisibilityMany({ 0, 0, 0 }, { 2.0e8, 0, 0 }, 1.0e6, both, 2), 1e-9);
 }
 #endif
