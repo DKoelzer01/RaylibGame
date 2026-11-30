@@ -1,5 +1,6 @@
 # Tools and CI queue (#2466): first is next
 #2468 dispatch waiter, step-16 verdict, one run per commit (user: top priority)
+#2542 mergebot merges runner-evidence PRs before their runner run finishes (seen twice)
 #2434 a second start must load
 #2435 PC perf check and nightly
 #2455 engine editor design doc

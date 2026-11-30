@@ -7,6 +7,12 @@
 #   model creature:woolback creatures/woolback.glb
 #   clip walk walk
 model part:anvil machines/anvil.glb
+model part:bloomery machines/bloomery.glb
+model part:bellows machines/bellows.glb
 model creature:woolback creatures/woolback.glb
 model avatar:player creatures/avatar.glb
+model part:compressor machines/compressor.glb
+model part:cutter machines/cutter.glb
 model item:pickaxe tools/pickaxe.glb
+model part:steam_assembler machines/steam_assembler.glb
+model part:lv_assembler machines/lv_assembler.glb
