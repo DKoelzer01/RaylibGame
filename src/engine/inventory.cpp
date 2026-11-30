@@ -716,12 +716,14 @@ TEST_F(InventoryTest, SortMergesTheGridAndKeepsAverageHeat) {
 }
 
 // (#1219) Weapons from recipes.txt: hafting a head makes one composed copy whose record names the head's material; every
-// weapon recipe names a head the class takes (so none crafts a plain, partless weapon).
+// weapon recipe names a head the class takes (so none crafts a plain, partless weapon). The sling and bow (#1221) are
+// plain items on purpose and are skipped by name, so a new melee weapon still has to be composed.
 TEST_F(InventoryTest, HaftingAHeadMakesAComposedWeapon) {
     ASSERT_TRUE(Composed_Load());
     const Recipe* sword = nullptr;
     for (const Recipe& r : itemDB.recipes()) {
         if (r.output.rfind("weapon_", 0) != 0) continue;
+        if (r.output == "weapon_sling" || r.output == "weapon_bow") continue; // (#1221) launchers are plain items, not composed
         std::vector<std::string> parts; for (const auto& in : r.inputs) parts.push_back(in.first);
         const std::string d = Composed_FromParts(r.output, parts);
         EXPECT_TRUE(Composed_Stats(r.output, d).valid) << r.output << " from " << (parts.empty() ? std::string("?") : parts[0]);
