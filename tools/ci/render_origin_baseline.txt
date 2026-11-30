@@ -43,10 +43,12 @@
 1 src/space/magicdiscovery.cpp
 1 src/space/magicmachines.cpp
 1 src/space/magicsight.cpp
-1 src/space/multiblockmodels.cpp
 160 src/space/main.cpp
+1 src/space/multiblockmodels.cpp
 1 src/space/navigation.cpp
 1 src/space/progression_test.cpp
+1 src/space/projectiles.cpp
+2 src/space/ranged.cpp
 2 src/space/ring_test.cpp
 13 src/space/rocket.cpp
 3 src/space/rocket_test.cpp

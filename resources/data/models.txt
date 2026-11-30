@@ -46,3 +46,6 @@ model part:item_out_hatch machines/item_out_hatch.glb
 model part:lv_energy_hatch machines/lv_energy_hatch.glb
 # (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
 model part:rocket_engine rocketry/rocket_engine.glb
+model part:fuel_tank rocketry/fuel_tank.glb
+model part:cockpit rocketry/cockpit.glb
+model part:guidance_computer rocketry/guidance_computer.glb
