@@ -1,11 +1,15 @@
 #include "burdensymptoms.h"
 
+#include "animals.h"
+#include "audio.h"
 #include "burden.h"
 #include "envflag.h"
 #include "gameui.h"
 #include "magic.h"
 #include "magicsight.h"
+#include "net.h"
 #include "playersession.h"
+#include "subtitles.h"
 #include "world.h"
 
 #include <raylib.h>
@@ -14,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <vector>
 
 // ---- The rules (pure) ----
 
@@ -64,6 +69,27 @@ void Wisp_Offset(const BurdenWisp& w, float& right, float& up, float& fwd) {
     fwd = 1.5f + 0.25f * sinf(t * 0.6f + 2.0f);     // a little ahead, drifting
 }
 
+ShadeAct Shade_Update(BurdenShade& s, float burden, long long day, float dist, float dt, const BurdenQuiet& quiet) {
+    if (s.present) {
+        s.away = (dist < 0.0f || dist > kShadeLeash) ? s.away + dt : 0.0f;
+        if (s.away < kShadeLeashFor) return ShadeAct::None;
+        s.present = false; s.away = 0.0f;
+        return ShadeAct::Dismiss;
+    }
+    if (s.warnIn >= 0.0f) {
+        if (quiet.any() || burden < kShadeBurden) { s.warnIn = -1.0f; return ShadeAct::None; } // called off; the day keeps its shade
+        s.warnIn -= dt;
+        if (s.warnIn > 0.0f) return ShadeAct::None;
+        s.warnIn = -1.0f; s.present = true; s.away = 0.0f; s.lastDay = day;
+        return ShadeAct::Summon;
+    }
+    if (burden < kShadeBurden || quiet.any() || day == s.lastDay) return ShadeAct::None;
+    s.warnIn = kShadeWarn;
+    return ShadeAct::Warn;
+}
+
+void Shade_Gone(BurdenShade& s) { s.present = false; s.away = 0.0f; }
+
 // ---- The game (the local player) ----
 
 namespace {
@@ -75,11 +101,44 @@ namespace {
         // Not yet wired: asleep, fight, shrine ward, pause (no shrine until U4 #2402; the others have no shared flag).
         return q;
     }
+
+    BurdenShade gShade;
+    uint64_t gShadeId = 0; // the shade's animal net id (0: none out)
+
+    // The shade on the game side: a host or a single player runs it (a client's animals are the server's).
+    void ShadeUpdate(Scene& world, float dt) {
+        if (gNetRole == NetRole::Client) return;
+        const double daySec = BodyDaySeconds(world) > 0.0 ? BodyDaySeconds(world) : 3600.0; // (no spin: an hour)
+        const long long day = (long long)std::floor(WorldTime() / daySec);
+        float dist = -1.0f;
+        if (gShade.present) {
+            if (Animals_FindNet(gShadeId) < 0) { Shade_Gone(gShade); gShadeId = 0; } // it fell (its drops were toasted)
+            else dist = Animals_DistanceToPlayer(gShadeId);
+        }
+        switch (Shade_Update(gShade, LocalSession().magic.burden, day, dist, dt, LocalQuiet())) {
+            case ShadeAct::Warn:
+                GameUI_Toast("Your burden draws something to you. A shade is coming.");
+                Subtitles_Event("A cold presence draws near", true, nullptr, Audio_GetListener());
+                break;
+            case ShadeAct::Summon:
+                gShadeId = Animals_SpawnHaunt(world, "shade", kShadeDist);
+                if (!gShadeId) Shade_Gone(gShade); // no ground round the player: today's is spent (GUESS: not retried)
+                break;
+            case ShadeAct::Dismiss:
+                Animals_Despawn(gShadeId);
+                gShadeId = 0;
+                GameUI_Toast("The shade loses you and fades.");
+                break;
+            case ShadeAct::None: break;
+        }
+    }
 }
 
+uint64_t BurdenSymptoms_ShadeId() { return gShadeId; }
+
 void BurdenSymptoms_Update(Scene& world, float dt) {
-    (void)world;
     if (!Magic_Enabled()) return;
+    ShadeUpdate(world, dt);
     // Captures: RAYLIBGAME_MAGIC_BURDEN=<0-100> sets the burden once; RAYLIBGAME_MAGIC_WISP=1 brings the wisp at once.
     static bool seeded = false;
     if (!seeded) {
@@ -184,6 +243,63 @@ TEST(BurdenSymptoms, ACastShoosIt) {
     EverPresent(w, 45.0f, kWispFade + 0.5f);
     EXPECT_FALSE(w.present);
     EXPECT_GT(w.untilNext, kWispChanceEvery - 1.0f) << "and it does not come straight back (the clock restarted)";
+}
+
+// ---- The shade (#2496) ----
+namespace {
+    // Runs the shade's rules for `seconds` in 0.5 s steps; returns the actions seen, in order (None left out).
+    std::vector<ShadeAct> RunShade(BurdenShade& s, float burden, long long day, float seconds, float dist = 10.0f, const BurdenQuiet& q = {}) {
+        std::vector<ShadeAct> out;
+        for (float t = 0.0f; t < seconds; t += 0.5f) { const ShadeAct a = Shade_Update(s, burden, day, dist, 0.5f, q); if (a != ShadeAct::None) out.push_back(a); }
+        return out;
+    }
+}
+
+TEST(BurdenShade, OnlyAtOverburdened) {
+    BurdenShade s;
+    EXPECT_TRUE(RunShade(s, 79.0f, 1, 600.0f).empty()) << "Frayed: no shade";
+    BurdenShade t;
+    EXPECT_EQ(RunShade(t, 85.0f, 1, kShadeWarn + 1.0f), (std::vector<ShadeAct>{ ShadeAct::Warn, ShadeAct::Summon })) << "announced, then it comes";
+    EXPECT_TRUE(t.present);
+}
+
+TEST(BurdenShade, OnceAnInGameDay) {
+    BurdenShade s;
+    RunShade(s, 90.0f, 3, kShadeWarn + 1.0f);
+    ASSERT_TRUE(s.present);
+    Shade_Gone(s); // killed
+    EXPECT_TRUE(RunShade(s, 90.0f, 3, 3600.0f).empty()) << "the same day: no second shade";
+    EXPECT_EQ(RunShade(s, 90.0f, 4, kShadeWarn + 1.0f).size(), 2u) << "the next day: another";
+}
+
+TEST(BurdenShade, QuietCancelsTheAnnouncementWithoutSpendingTheDay) {
+    for (int bit = 0; bit < 6; ++bit) {
+        BurdenQuiet q;
+        (&q.loading)[bit] = true;
+        BurdenShade s;
+        EXPECT_TRUE(RunShade(s, 95.0f, 2, 600.0f, 10.0f, q).empty()) << "nothing starts while quiet, reason " << bit;
+        ASSERT_EQ(Shade_Update(s, 95.0f, 2, 10.0f, 0.5f, {}), ShadeAct::Warn);
+        RunShade(s, 95.0f, 2, 1.0f, 10.0f, q); // a menu opened during the announcement
+        EXPECT_LT(s.warnIn, 0.0f);
+        EXPECT_FALSE(s.present);
+        EXPECT_EQ(RunShade(s, 95.0f, 2, kShadeWarn + 1.0f).size(), 2u) << "the day still has its shade";
+    }
+}
+
+TEST(BurdenShade, FadesWhenItsPlayerGetsAway) {
+    BurdenShade s;
+    RunShade(s, 90.0f, 1, kShadeWarn + 1.0f);
+    ASSERT_TRUE(s.present);
+    EXPECT_TRUE(RunShade(s, 90.0f, 1, 60.0f, 20.0f).empty()) << "near: it stays";
+    EXPECT_TRUE(RunShade(s, 90.0f, 1, kShadeLeashFor - 1.0f, kShadeLeash + 5.0f).empty()) << "a moment away: not yet";
+    RunShade(s, 90.0f, 1, 1.0f, 10.0f); // back again: the clock restarts
+    const auto acts = RunShade(s, 90.0f, 1, kShadeLeashFor + 1.0f, kShadeLeash + 5.0f);
+    EXPECT_EQ(acts, (std::vector<ShadeAct>{ ShadeAct::Dismiss }));
+    EXPECT_FALSE(s.present);
+    EXPECT_EQ(RunShade(s, 90.0f, 1, 3600.0f).size(), 0u) << "and it does not come back that day";
+    BurdenShade o;
+    RunShade(o, 90.0f, 1, kShadeWarn + 1.0f);
+    EXPECT_EQ(RunShade(o, 90.0f, 1, kShadeLeashFor + 1.0f, -1.0f).size(), 1u) << "its player on another body counts as away";
 }
 
 TEST(BurdenSymptoms, WispFadesInAndStaysNearTheShoulder) {

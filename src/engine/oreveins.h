@@ -11,6 +11,7 @@
 #include <functional>
 #include <raylib.h>
 #include <string>
+#include <vector>
 
 constexpr float kVeinCell = 96.0f;  // m: a deposit cell (as the old deposit grid)
 constexpr float kVeinReach = 22.0f; // m: every shape stays this close to its centre (the centre is >= 24 m from the cell's edges)
@@ -46,6 +47,13 @@ bool OreVeins_Inside(const VeinDeposit& d, Vector3 p, float n1, float n2);
 inline float OreVeins_GeodeLining(float radius) { return 1.3f * radius + 0.6f; }
 // The ore kind at p inside the deposit: its family's member by weight, per 2 m block (clumps, not speckle). -1: none.
 int OreVeins_Member(const VeinDeposit& d, Vector3 p);
+// (#2063) The scanner's density mode: rough odds per ore family among the deposits around `at` (a deposit weighs its footprint,
+// envelope squared, falling off with distance: a near, big deposit counts for more). Shares sum to 1, biggest first; deposits
+// that don't exist or have no family are ignored. GUESS weighting, tune after a playtest.
+struct OreOdds { int family = -1; float share = 0.0f; };
+std::vector<OreOdds> OreVeins_Odds(const std::vector<VeinDeposit>& deposits, Vector3 at);
+// "iron 62%  copper 25%  tin 13%": the top `maxN` families by id, shares rounded and below 1% left out; "" for none.
+std::string OreVeins_OddsText(const std::vector<OreOdds>& odds, int maxN);
 uint32_t OreVeins_Hash(int x, int y, int z, uint32_t seed);
 float OreVeins_Unit(uint32_t& h); // the old deposit's LCG step: uniform [0, 1)
 

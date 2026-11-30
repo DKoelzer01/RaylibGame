@@ -1,13 +1,15 @@
 // visual/art-anvil (#2452): the anvil drawn by its .glb (resources/data/models.txt "part:anvil") in place of its code box,
 // with the workpiece on the model's face. In the sandbox by day: an anvil with an iron bloom on it, seen close from two
 // sides. Checks: the registry has the model and the plot mesh leaves the anvil's cell out (gPartArtModel); the art pass
-// drew an instance; the plot mesh lost the box's triangles. Shots: art_anvil_front, art_anvil_side.
+// drew an instance; the plot mesh lost the box's triangles; the bloom is drawn by workpiece:bloom (#2577: it was a grey
+// bar). Shots: art_anvil_front, art_anvil_side.
 #include "scenario.h"
 #include "artdraw.h"
 #include "artregistry.h"
 #include "buildtool.h"
 #include "factory.h"
 #include "inventory.h"
+#include "machinemodels.h"
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
@@ -51,7 +53,7 @@ SCENARIO("visual/art-anvil") {
         c.waitingFor("part:anvil loaded and drawn");
         Factory::Sync(c.world);
         Factory::View(bodyId, plot->id, anvil); // watched: its workpiece reaches the main thread (factory_anvil_workpiece)
-        if (!art::ArtModelFor("part:anvil") || ArtDraw_LastCount() < 1) { // still the box: its mesh, before the swap's re-mesh
+        if (!art::ArtModelFor("part:anvil") || !art::ArtModelFor("workpiece:bloom") || ArtDraw_LastCount() < 1) { // still the box: its mesh, before the swap's re-mesh
             trisBefore = std::max(trisBefore, plot->meshTriangles());
             return false;
         }
@@ -71,6 +73,8 @@ SCENARIO("visual/art-anvil") {
         if (c.t < 1.0) return false;
         const std::string w = Factory::Workpiece(bodyId, plot->id, anvil);
         c.check("the bloom is the workpiece (drawn on the model's face)", w == "iron_bloom", w);
+        c.check("workpiece:bloom loaded", art::ArtModelFor("workpiece:bloom") != nullptr);
+        c.eq("the bloom drawn by its .glb, tinted rust-brown (#2577)", Machines_WorkpiecesDrawn(), 1);
         c.shot("art_anvil_side", 100.0);
         return true;
     });
