@@ -17,6 +17,16 @@ page cauldron        | The Cauldron         | latin Cortina         | branch alc
 page transmutation   | The Transmutation Circle | latin Circulus Mutationis | branch alchemy | cost order 8 crystal 6 earth 4 | needs research_table | unlocks machine:transmutation_circle | text One material into another sharing its aspects, paid in Aether.
 page shrine          | The Shrine           | latin Sacellum        | branch wards      | cost earth 6 life 6 order 4      | needs research_table | unlocks machine:shrine | text A place to rest that wards off burden.
 page insight         | Insight              | latin Perspicientia   | branch wards      | cost order 6 light 4 storm 2     | needs research_table | research lv_power | text How mana and machines meet, written plainly: the research tree's mana dynamo and scholar's ward need it.
+# Spellcraft (#2595, the spell grammar #2578): "spell:<token>" unlocks a part of the spell graph. root, touch, self and burn are on
+# no page, so a wand's starter always casts. Costs are a GUESS.
+page spellcraft      | Spellcraft           | latin Ars Texendi     | branch spellcraft | cost order 4 fire 2 life 2       | needs first_sight  | unlocks spell:heal recipe:wand | text A spell is parts wired together in a focus.
+page cold_and_light  | Cold and Light       | latin Gelu et Lux     | branch spellcraft | cost light 4 water 4             | needs spellcraft   | unlocks spell:chill spell:light | text Two more effects.
+page shaping         | Shaping              | latin Formatio        | branch spellcraft | cost order 6 motion 4            | needs spellcraft   | unlocks spell:power spell:range | text Parts that change the carrier after them.
+page bound_moments   | Bound Moments        | latin Momenta Ligata  | branch spellcraft | cost motion 6 crystal 4          | needs shaping      | unlocks spell:on_hit spell:after | text A carrier can release a second spell.
+page weaving         | Weaving              | latin Textura         | branch spellcraft | cost order 8 air 4               | needs bound_moments | unlocks spell:twin spell:repeat | text Cast twice, or again and again.
+page reckoning       | Reckoning            | latin Ratio           | branch spellcraft | cost order 8 crystal 4 void 2    | needs weaving      | unlocks spell:if_hurt spell:echo | text A spell that chooses, and one that calls itself.
+page staff_making    | The Staff            | latin Baculum         | branch spellcraft | cost earth 6 crystal 6 life 4    | needs shaping      | unlocks recipe:staff | text A longer focus.
+page scepter_making  | The Scepter          | latin Sceptrum        | branch spellcraft | cost crystal 10 order 8 storm 4  | needs staff_making reckoning | unlocks recipe:scepter | text The largest focus.
 # Late, optional pages (#1255): shown only at burden 20 and up (decided 2026-11-21); never needed for anything.
 page void_mastery    | Void Mastery         | latin Dominium Vacui  | branch attunement | cost void 12 order 4             | needs wider_sight  | burden 20 | text What the burden opened in you: the emptiness under the stone answers.
 page rot_mastery     | Rot Mastery          | latin Dominium Putredinis | branch alchemy | cost rot 12 life 4             | needs research_table | burden 20 | text Decay, understood: what breaks down can be steered.

@@ -84,11 +84,19 @@ struct Pass {
     // ---- The pressure pass (#1168), run in the vertical pass (0) from A and the last substep's heads (g.pr). ----
     // A neighbour's head: its last substep's if its slot runs this tick; a read-only ring slot (a sleeping brick) holds the
     // heads it went to sleep with (the host copies every slot's); with none stored, its own surface.
+    // (#2037) A head carries kConfined when real confinement (a capped cell's sideways head) stands behind it. In open water a
+    // full cell's head comes only from the cell above, and the one-substep-old heads the pass reads then show a false excess
+    // wherever a surface drains sideways: the push and the fall hold-back acted on that lag, more on Terra (faster surface
+    // drop) than on Luna, so Terra's dam break ran 0.60 of Luna's scaled flow instead of ~0.41. Only a marked head pushes
+    // water up or holds a fall back. The mark rides with the head: it passes through full cells above and below.
+    static constexpr int32_t kConfined = 1 << 30;
+    static int32_t headValue(int32_t pr) { return pr & ~kConfined; }
     int32_t headPrev(int gi, bool proc) const {
         const uint32_t c = inC[gi];
-        if (proc || g.pr[gi] > 0) return g.pr[gi];
+        if (proc || g.pr[gi] > 0) return headValue(g.pr[gi]);
         return F(c) >= CAP(c) ? 255 : (int32_t)(SH(c) + F(c));
     }
+    bool confinedPrev(int gi, bool proc) const { return (proc || g.pr[gi] > 0) && (g.pr[gi] & kConfined) != 0; }
     // This cell's head now: a part-filled cell's is its surface; a full one's is the highest of its own surface, the cell
     // above's head + a row, a side neighbour's - 1 and the cell below's - a row - 1. Every loop of neighbours passes a side
     // or an upward step, so a head with no surface behind it decays a unit a step instead of circulating; the cost is a
@@ -106,22 +114,25 @@ struct Pass {
         if ((FL(c) & SOLID) || F(c) == 0u) return 0;
         if (F(c) < CAP(c)) return (int32_t)(SH(c) + F(c));
         const uint32_t kind = KIND(c);
-        int32_t h = 255;
+        int32_t h = 255, hc = INT32_MIN / 2; // h: the open maximum (unmarked sources), hc: the confined one
         const bool meCapped = capped(slot * 4096 + x + 16 * y + 256 * z);
+        auto take = [&](int32_t v, bool marked) { (marked ? hc : h) = std::max(marked ? hc : h, v); };
         for (int k = 0; k < 6; ++k) {
             const int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
             bool pn; int face;
             const int gn = neighbour(slot, x, y, z, dx, dy, dz, pn, face);
             if (gn < 0 || !sameWater(inC[gn], kind)) continue;
             const int32_t hn = headPrev(gn, pn);
-            if (dz > 0) h = std::max(h, hn + 255);
-            else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) h = std::max(h, hn - 256); }
+            if (dz > 0) take(hn + 255, confinedPrev(gn, pn));
+            else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) take(hn - 256, confinedPrev(gn, pn)); }
             // Sideways only through confined water: into or out of a capped cell. Between two open cells (a channel, a pond)
             // the ordinary flow levels the water; a head carried along an open channel at 1 unit a cell, while its bed drops
             // a row at a time, pushed water up and held falls in moving streams (the leak drained slow, a spring's trench
             // carried 0.42 of its 1 m^3/s, a flow never slept: runner 44914459334 with the pass on).
-            else if (meCapped || capped(gn)) h = std::max(h, hn - 1);
+            else if (meCapped || capped(gn)) take(hn - 1, true);
         }
+        const bool confined = hc > h; // strictly higher: a tie is open water's own head
+        h = std::max(h, hc);
         // A sleeping neighbour (a ring slot) whose stored head this one would raise is asked to wake (a face request, as the
         // column pairs ask): resting water used to sleep before the pressure crossed it, and a covered tunnel never passed it.
         for (int k = 0; k < 6; ++k) {
@@ -134,7 +145,7 @@ struct Pass {
             const int32_t want = dz > 0 ? h - 256 : dz < 0 ? h + 255 : h - 1; // what this cell would give it
             if (nFull && want > headPrev(gn, false) + p.wakeUnits) g.flags[slot] |= 1u << (1 + face);
         }
-        return h;
+        return confined ? (h | kConfined) : h;
     }
     // Units a full cell gc pushes up into the cell over it this substep: half the excess of its head over that cell's
     // surface (from gc's bottom), at most that cell's room after what falls into it from above, and what gc keeps after its
@@ -153,7 +164,8 @@ struct Pass {
         if (F(a) > 0u && (KIND(a) != KIND(c) || F(a) >= CAP(a))) return 0;
         if ((FL(a) & (SOURCE | SINK)) == SOURCE) return 0;
         if ((FL(c) & SOURCE) && !(FL(a) & DUG)) return 0;
-        const int excess = g.pr[gc] - (255 + (int)(SH(a) + F(a)));
+        if (!(g.pr[gc] & kConfined)) return 0; // open water's head is no pressure (#2037)
+        const int excess = headValue(g.pr[gc]) - (255 + (int)(SH(a) + F(a)));
         if (excess < 4) return 0; // (the settle tolerance: a few mm, as wakeUnits)
         int as, ax, ay, az;
         cellPos(ga, as, ax, ay, az);
@@ -174,7 +186,7 @@ struct Pass {
     uint32_t fall(uint32_t u, int gl, uint32_t l, bool lProc, bool lExists) const {
         const uint32_t f = downFlux(u, l, lProc, lExists);
         if (f == 0u || !p.pressure || gl < 0) return f;
-        return g.pr[gl] >= 255 + (int32_t)(SH(u) + F(u)) ? 0u : f;
+        return (g.pr[gl] & kConfined) && headValue(g.pr[gl]) >= 255 + (int32_t)(SH(u) + F(u)) ? 0u : f;
     }
     bool rests(int slot, int x, int y, int z, uint32_t c) const {
         bool proc; int face;
@@ -684,7 +696,7 @@ struct Pass {
             int upOut = 0, upIn = 0;
             if (p.pressure) {
                 g.prN[gi] = headNow(slot, x, y, z, c);
-                if (std::abs(g.prN[gi] - g.pr[gi]) > p.wakeUnits) g.flags[slot] |= 1u; // a moving head keeps its brick awake
+                if (std::abs(headValue(g.prN[gi]) - headValue(g.pr[gi])) > p.wakeUnits || ((g.prN[gi] ^ g.pr[gi]) & kConfined) != 0) g.flags[slot] |= 1u; // a moving head keeps its brick awake
                 upOut = upMove(gi);
                 upIn = (gb >= 0 && pB) ? upMove(gb) : 0;
             }
@@ -935,7 +947,6 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
 // dam in the first half second, about sqrt(scale) as much (a gravity wave's flux goes as sqrt(g)), and keeps every unit.
 TEST(FluidKernel, FlowScalesWithBodyGravity) {
     Params p = WaterParams();
-    p.pressure = false; // the sideways share's scaling; the pressure pass does not follow g yet (#2037)
     const float luna = 0.98f / 5.886f;
     auto past = [](const Grid& g) { // fill units past the dam (x > 8 of brick 0, and the later bricks)
         uint64_t t = 0;

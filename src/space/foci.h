@@ -15,6 +15,12 @@ struct FocusType {
     int maxEffects = 0;
     int slots = 0;           // spells it holds
     int windupPermille = 1000; // x the base wind-up (bigger foci are slower)
+    // (#2593, the spell grammar) What a spell graph may be in this focus (spellcompile.h); 0 = the table gives none.
+    int maxNodes = 0;          // graph nodes, the root not counted
+    int maxExpanded = 0;       // plan nodes a cast may expand to (repeats, twins and echoes count)
+    int maxDepth = 0;          // trigger nesting
+    int delayMs = 0;           // after a cast before the next may start
+    int rechargeMs = 0;        // after the last filled slot's cast, before the first again
 };
 
 bool Foci_LoadText(const std::string& text, std::string& error);  // replaces the table only on success

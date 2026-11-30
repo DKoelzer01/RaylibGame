@@ -38,6 +38,7 @@ model item:pickaxe tools/pickaxe.glb
 model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
 model part:research_table machines/research_table.glb
+model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
 model part:ruin_cache ruins/ruin_cache.glb
 # (#2465) multiblock parts and tiered variants are drawn per item: part:<the part's item> (a variant falls back to its base)
@@ -65,3 +66,9 @@ model part:cabin rocketry/cabin.glb
 # (#2640) the clucker (biped) and the tunnel lurker (six legs): art-sources/creatures/clucker_build.py, lurker_build.py
 model creature:clucker creatures/clucker.glb
 model creature:tunnel_lurker creatures/tunnel_lurker.glb
+# (#2620) ranged weapons: art-sources/tools/ranged_build.py (MODEL=bow|sling|stone|arrow). The bow's string and the sling's
+# swing are drawn by the game (viewmodel.cpp); proj:arrow flies along its +y (projectiles.cpp).
+model item:weapon_bow tools/bow.glb
+model item:weapon_sling tools/sling.glb
+model item:throwing_stone tools/stone.glb
+model proj:arrow tools/arrow.glb
