@@ -14591,7 +14591,9 @@ int main(int argc, char** argv)
                         pendingMenu.action = MenuAction::CancelLoad;
                     // (#2436) RAYLIBGAME_LOAD_TIMEOUT_S=N: both timeouts N s (tests: harness/load-timeout ends a screen on it).
                     static const double kLoadTimeoutEnv = getenv("RAYLIBGAME_LOAD_TIMEOUT_S") ? atof(getenv("RAYLIBGAME_LOAD_TIMEOUT_S")) : -1.0;
-                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : preparing ? 90.0 : 20.0;
+                    // (#2586) A scenario waits up to 120 s (GUESS) for readiness: the timeout is wall clock, and a loaded runner
+                    // builds a world in ~10x the time this PC does, so 20 s ended perf/ screens on a world still building.
+                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : preparing ? 90.0 : 20.0;
                     const bool timedOut = GetTime() - loadStart > loadTimeoutS;
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (!(barClosing && barShown >= 0.999f)) {
