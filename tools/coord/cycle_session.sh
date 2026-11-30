@@ -103,6 +103,13 @@ check)
     read -r ctx _ _ <<< "$(profile "$sid")"
     echo "$name ($id): $ctx tokens of context (threshold $threshold), $status/$state"
     [ "$ctx" != "?" ] && [ "$ctx" -ge "$threshold" ] ;;
+request)
+    # (#2560) Tell the session's Stop guard that a restart is pending, so it may end its turn with queue items open.
+    line=$(find_one "${2:?usage: request <name>}") || exit 2
+    IFS=$'\t' read -r id sid name status state cwd <<< "$line"
+    fwd=${cwd//\\//}; [ -d "$fwd/build" ] || { echo "cycle: no build folder in $cwd"; exit 2; }
+    echo "restart requested for $name $(date -u +%FT%TZ)" > "$fwd/build/restart-requested"
+    echo "cycle: $name ($id): marker written at $fwd/build/restart-requested; the session may now stop, then: restart $name" ;;
 restart)
     usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]"
     who=${2:?$usage}; shift 2
@@ -154,6 +161,7 @@ restart)
         exit 0
     fi
     claude stop "$id" || { echo "cycle: stop failed"; exit 1; }
+    rm -f "${oldcwd//\\//}/build/restart-requested" "$fwd/build/restart-requested" # (#2560) the new session is guarded again
     if [ $canrm = 1 ]; then claude rm "$id" || echo "cycle: rm $id failed: the stopped copy stays listed as '$name'"
     else echo "cycle: kept the stopped entry $id (its cwd is a Claude worktree, which rm could delete): 'claude agents' lists '$name' twice; the new one is the running one"; fi
     (cd "$cwd" && claude "${args[@]}" "$prompt")
