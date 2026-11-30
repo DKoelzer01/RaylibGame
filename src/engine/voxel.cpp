@@ -801,7 +801,10 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // #1988 (option B): each river's valley along its (meandering) line, down to just above the water.
         if (fp < 512.0f && erosion()->bFace >= 0) {
             float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
-            netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); });
+            // #641: the gorge walls round and below the falls climb the beds here, each as steep as its rock holds (Strata_Hardness
+            // 0 soft .. 1 hardest -> 0.5 .. 6 m/m, GUESS).
+            const RiverNetwork::RockSlope rockSlope = [this, dir](float hh) { const float k = Strata_Hardness(rockTypeAt(Vector3Scale(dir, radius + hh))); return 0.5f + 5.5f * k * k; };
+            netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); }, &rockSlope);
             h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
         }
         if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }

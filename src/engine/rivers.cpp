@@ -1095,7 +1095,23 @@ bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vecto
     return true;
 }
 
-float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley) const {
+namespace {
+    // (#641) How high a wall rises `run` m out from its foot at `base` m (at most `cap` m over it): up the beds in 1 m steps,
+    // each as steep as the rock at that height holds (m rise per m out).
+    float RockRise(float run, float base, float cap, const RiverNetwork::RockSlope& slope) {
+        float z = 0.0f, used = 0.0f;
+        for (int s = 0; s < 96 && z < cap; ++s) {
+            const float k = std::max(0.2f, slope(base + z + 0.5f));
+            const float step = std::min(1.0f, cap - z);
+            if (used + step / k >= run) return z + (run - used) * k;
+            used += step / k;
+            z += step;
+        }
+        return std::min(z, cap);
+    }
+}
+
+float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley, const RockSlope* rockSlope) const {
     d = SegDist(p, pc.a, pc.b, t);
     const float level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb;
     static const bool old = getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'; // A/B (#631)
@@ -1132,6 +1148,13 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     static const bool noBowl = getenv("RAYLIBGAME_RIVER_FALL_BOWL") && getenv("RAYLIBGAME_RIVER_FALL_BOWL")[0] == '0';
     constexpr float kHeadFlat = 6.0f, kHeadSlope = 1.0f; // m, m/m (GUESS: a 45-degree gorge head)
     const float bank = std::max(0.0f, d - (pc.wa + (pc.wb - pc.wa) * std::clamp(t, 0.0f, 1.0f))); // m out from this link's bank
+    // #641 (user, 2026-11-29: "the rock decides"; the even 1 m/m walls read as a man-made V): with rockSlope the walls climb
+    // the beds at p, each as steep as its rock holds (cliffs in hard beds, laid-back banks in soft), and below a fall the
+    // river keeps a floor beside it whose width changes along the river and from bank to bank. RAYLIBGAME_FALL_ROCK=0: the
+    // fixed slope (A/B).
+    static const bool noRock = getenv("RAYLIBGAME_FALL_ROCK") && getenv("RAYLIBGAME_FALL_ROCK")[0] == '0';
+    const RockSlope* rock = noRock ? nullptr : rockSlope;
+    auto wall = [&](float run, float cap) { return rock ? RockRise(run, level, cap, *rock) : std::min(cap, kHeadSlope * run); };
     auto gorgeHead = [&](const Piece& f, bool past) {
         const Vector3 lip = Vector3Lerp(f.a, f.b, f.fallT);
         const Vector3 dir = Vector3Normalize(Vector3Subtract(f.b, f.a));
@@ -1139,11 +1162,24 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
         if ((along >= 0.0f) != past) return;
         if (!past) {
             const float head = f.la - kHeadSlope * std::max(0.0f, Vector3Distance(p, lip) - kHeadFlat);
-            lv = std::max(lv, std::min(head, level + kHeadSlope * d));
+            if (head > level) lv = std::max(lv, level + wall(d, head - level));
             return;
         }
         const float head = f.la - kHeadSlope * std::max(0.0f, along - kHeadFlat);
-        lv = std::max(lv, std::min(head, level + kHeadSlope * bank));
+        if (head <= level) return;
+        float floorW = 0.0f;
+        if (rock) {
+            // The floor beside the river below the lip: up to 0.2 x the drop (at most 12 m, GUESS), from 0.4x to 1.6x that
+            // along the river (value noise on 25 m, its own per lip and per bank).
+            const bool left = Vector3DotProduct(Vector3Subtract(p, lip), Vector3CrossProduct(dir, lip)) > 0.0f;
+            const uint32_t key = (uint32_t)(&f - pieces.data()) * 2u + (left ? 1u : 0u);
+            const float u = std::max(0.0f, along) / 25.0f;
+            const int u0 = (int)u;
+            const float fu = u - (float)u0, s = fu * fu * (3.0f - 2.0f * fu);
+            auto n = [&](int k) { return (Hash((uint32_t)k, key ^ 0x641u) & 0xffff) / 65535.0f; };
+            floorW = std::min(12.0f, 0.2f * (f.la - f.lb)) * (0.4f + 1.2f * (n(u0) + (n(u0 + 1) - n(u0)) * s));
+        }
+        lv = std::max(lv, level + wall(std::max(0.0f, bank - floorW), head - level));
     };
     for (int bi : pc.backFalls) {
         if (bi < 0) break;
@@ -1154,14 +1190,14 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     return lv;
 }
 
-void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const {
+void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope) const {
     const auto& list = index[cellOf(dir)];
     const Vector3 p = Vector3Scale(dir, R);
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
         float d, t;
-        const float lv = valleyLevel(pc, p, d, t, true);
+        const float lv = valleyLevel(pc, p, d, t, true, rockSlope);
         if (d >= reach) continue;
         fn(d, lv, pc.wa + (pc.wb - pc.wa) * t);
     }

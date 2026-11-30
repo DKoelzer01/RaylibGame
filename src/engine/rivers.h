@@ -52,7 +52,10 @@ public:
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
     float carve(Vector3 dir, float h) const;
     // #1988: fn(dist m, water level m, half width m) for each river piece indexed near dir within reach m (lake pieces skipped).
-    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const;
+    // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
+    // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.
+    using RockSlope = std::function<float(float h)>;
+    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
     // Bake-native: the river head (a source) nearest to dir with water over minLevel, and its downstream direction (#625 looks).
     bool nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const;
 
@@ -163,7 +166,7 @@ private:
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
     // The water level a piece's valley floors at for a point p (body-local m), with its distance and segment parameter (#631).
     // valley: for the valley cut (a gorge head behind a lip upstream), not the channel.
-    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley = false) const;
+    float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley = false, const RockSlope* rockSlope = nullptr) const;
 };
 
 #endif
