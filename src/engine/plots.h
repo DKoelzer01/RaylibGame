@@ -88,6 +88,10 @@ inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == Par
 // (#2452) Set by the game: true when an art model (.glb, models.txt "part:<save name>") draws this part type, so the
 // plot's static mesh leaves its cells out (they still collide and are hit). Null: every part is meshed (tools, tests).
 extern bool (*gPartArtModel)(PartType t);
+// (#2465) The same for one part, which the mesher asks: a part whose item varies (a multiblock casing's material, a tiered
+// machine's variant) can have a model of its own ("part:<its item>"). Null: gPartArtModel decides.
+struct Part;
+extern bool (*gPartArtModelOf)(const Part& p);
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
 inline bool IsBeam(PartType t) { return t == PartType::Beam2 || t == PartType::Beam4 || t == PartType::Beam8; } // a placement mode now: a line of cubes (#200)
 inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post); } // structure: built from a material
