@@ -1,0 +1,147 @@
+#include "spellcarriers.h"
+
+#include "animals.h"
+#include "mana.h"
+#include "spellhost.h"
+
+#include <raymath.h>
+
+#include <map>
+
+// STUB-BEGIN
+void SpellCarriers_Init(SpellCarrierSink) {}
+ProjKind SpellCarriers_Row(const std::string&, int) { return ProjKind::Stone; }
+bool SpellCarriers_MapEvent(const ProjHit&, const std::function<uint64_t(int)>&, SpellCarrierEnd&) { return false; }
+uint32_t SpellCarriers_Launch(const SpellCtx&, const SpellToken&, int, uint8_t, bool, uint32_t) { return 0; }
+DVec3 SpellCarriers_End(uint32_t) { return {}; }
+int SpellCarriers_Live() { return 0; }
+void SpellCarriers_Reset() {}
+// STUB-END
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2767; spec build/spec-spell-phase2.md 8.1, suite SpellCarriers) ----
+#include <gtest/gtest.h>
+
+namespace {
+void Tables() { ASSERT_TRUE(Mana_Load()); ASSERT_TRUE(SpellTokens_Load()); }
+std::string RowId(const std::string& flies, int kind) { return Proj_Kind(SpellCarriers_Row(flies, kind)).id; }
+}
+
+TEST(SpellCarriers, RowFollowsTheFirstEffectsKind) {
+    Tables();
+    EXPECT_EQ(RowId("spell_bolt", Mana_Find("fire")), "spell_bolt_fire");
+    EXPECT_EQ(RowId("spell_bolt", Mana_Find("frost")), "spell_bolt_frost");
+    EXPECT_EQ(RowId("spell_bolt", Mana_Find("rot")), "spell_bolt_rot");
+    ProjKind k;
+    ASSERT_FALSE(Proj_KindNamed("spell_bolt_" + Mana_Kind(Mana_Aether()).id, k)) << "Aether has no row of its own";
+    EXPECT_EQ(RowId("spell_bolt", Mana_Aether()), "spell_bolt") << "a kind with no row flies as the plain one";
+    EXPECT_EQ(RowId("spell_bolt", -1), "spell_bolt") << "no effect: the plain one";
+    EXPECT_EQ(RowId("spell_bolt", 9999), "spell_bolt") << "no such kind: the plain one";
+    EXPECT_EQ(SpellCarriers_Row("no_such_row", Mana_Find("fire")), ProjKind::Stone) << "no such row: row 0";
+}
+
+TEST(SpellCarriers, ShippedFliesRowsExist) {
+    Tables();
+    int flying = 0;
+    for (const SpellToken& t : SpellTokens_All()) {
+        if (t.flies.empty()) continue;
+        ++flying;
+        ProjKind k;
+        ASSERT_TRUE(Proj_KindNamed(t.flies, k)) << t.id << " flies as a row projectiles.txt does not have";
+        EXPECT_GE(Proj_Kind(k).life * 60.0f, 900.0f) << t.id << ": the row's life is a backstop above the interpreter's";
+        EXPECT_EQ(t.Shape(), CarrierShape::Bolt) << t.id;
+    }
+    EXPECT_GE(flying, 1) << "the bolt ships";
+    const int bolt = SpellTokens_Find("bolt");
+    ASSERT_GE(bolt, 0);
+    EXPECT_EQ(SpellTokens_All()[bolt].code, "bo");
+    EXPECT_EQ(SpellTokens_All()[bolt].flies, "spell_bolt");
+    EXPECT_EQ(SpellTokens_All()[bolt].reachDm, 900);
+    EXPECT_EQ(SpellTokens_All()[bolt].speedDm, 300);
+}
+
+TEST(SpellCarriers, ListenerMapsEvents) {
+    const auto netOf = [](int index) { return (uint64_t)(1000 + index); };
+    ProjHit h;
+    h.id = 12; h.pos = DVec3{ 1.0, 2.0, 3.0 }; h.rest = DVec3{ 0.5, 2.0, 3.0 };
+    SpellCarrierEnd e;
+
+    h.what = ProjEvent::Terrain;
+    ASSERT_TRUE(SpellCarriers_MapEvent(h, netOf, e));
+    EXPECT_EQ(e.carrier, 12u);
+    EXPECT_EQ(e.what, CarrierEnd::Solid);
+    EXPECT_EQ(e.target.kind, SpellTarget::None);
+    EXPECT_DOUBLE_EQ(e.at.x, 0.5) << "the ground: the last free point, not inside the rock";
+
+    h.what = ProjEvent::Part;
+    ASSERT_TRUE(SpellCarriers_MapEvent(h, netOf, e));
+    EXPECT_EQ(e.what, CarrierEnd::Solid);
+    EXPECT_DOUBLE_EQ(e.at.x, 0.5);
+
+    h.what = ProjEvent::Creature; h.creature = 4;
+    ASSERT_TRUE(SpellCarriers_MapEvent(h, netOf, e));
+    EXPECT_EQ(e.what, CarrierEnd::Creature);
+    EXPECT_EQ(e.target.kind, SpellTarget::Creature);
+    EXPECT_EQ(e.target.id, 1004u) << "the creature's NetId, not its index";
+    EXPECT_DOUBLE_EQ(e.at.x, 1.0);
+
+    h.what = ProjEvent::Player; h.creature = -1; h.session = 0;
+    ASSERT_TRUE(SpellCarriers_MapEvent(h, netOf, e));
+    EXPECT_EQ(e.what, CarrierEnd::Player);
+    EXPECT_EQ(e.target.kind, SpellTarget::Player);
+    EXPECT_EQ(e.target.id, kSpellLocalCaster) << "session 0 is the local player";
+    h.session = 5;
+    ASSERT_TRUE(SpellCarriers_MapEvent(h, netOf, e));
+    EXPECT_EQ(e.target.id, 5u) << "a remote player's caster id is its session";
+
+    h.what = ProjEvent::Expire;
+    ASSERT_TRUE(SpellCarriers_MapEvent(h, netOf, e));
+    EXPECT_EQ(e.what, CarrierEnd::Expire);
+    EXPECT_EQ(e.target.kind, SpellTarget::None);
+    EXPECT_DOUBLE_EQ(e.at.x, 1.0);
+
+    h.authoritative = false;
+    EXPECT_FALSE(SpellCarriers_MapEvent(h, netOf, e)) << "a client's copy ends nothing";
+}
+
+TEST(SpellCarriers, LaunchFliesAShotAndEndStopsIt) {
+    Tables();
+    Projectiles_Reset();
+    SpellCarriers_Reset();
+    const int bolt = SpellTokens_Find("bolt");
+    ASSERT_GE(bolt, 0);
+    const SpellToken& tok = SpellTokens_All()[bolt];
+    SpellCtx from;
+    from.caster = kSpellLocalCaster; from.body = 77;
+    from.origin = DVec3{ 100.0, 0.0, 0.0 };
+    from.dir = Vector3{ 0.0f, 1.0f, 0.0f };
+
+    const uint32_t id = SpellCarriers_Launch(from, tok, Mana_Find("fire"), kFindCreature, false, 0);
+    ASSERT_NE(id, 0u);
+    EXPECT_EQ(Projectiles_Count(), 1);
+    EXPECT_EQ(SpellCarriers_Live(), 1);
+    DVec3 at;
+    ASSERT_TRUE(Projectiles_Where(id, at));
+    EXPECT_NEAR(at.y, kSpellBoltStartM, 1e-6) << "a cast's bolt starts a little along the aim";
+    const DVec3 was = SpellCarriers_End(id);
+    EXPECT_NEAR(was.x, 100.0, 1e-6);
+    EXPECT_NEAR(was.y, kSpellBoltStartM, 1e-6);
+    EXPECT_EQ(Projectiles_Count(), 0);
+    EXPECT_EQ(SpellCarriers_Live(), 0);
+
+    from.target = SpellTarget{ SpellTarget::Creature, 9 };   // a payload's bolt starts where its trigger's carrier ended
+    const uint32_t second = SpellCarriers_Launch(from, tok, -1, kFindCreature, false, 0);
+    ASSERT_NE(second, 0u);
+    EXPECT_NE(second, id);
+    ASSERT_TRUE(Projectiles_Where(second, at));
+    EXPECT_NEAR(at.y, 0.0, 1e-6);
+
+    from.body = 0;
+    EXPECT_EQ(SpellCarriers_Launch(from, tok, -1, kFindCreature, false, 0), 0u) << "no body: no bolt";
+    from.body = 77;
+    EXPECT_EQ(SpellCarriers_Launch(from, SpellTokens_All()[SpellTokens_Find("touch")], -1, kFindCreature, false, 0), 0u) << "a touch does not fly";
+    SpellCarriers_Reset();
+    EXPECT_EQ(Projectiles_Count(), 0) << "a reset ends what flies";
+    EXPECT_EQ(SpellCarriers_Live(), 0);
+}
+#endif

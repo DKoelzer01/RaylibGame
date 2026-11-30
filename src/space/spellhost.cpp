@@ -351,6 +351,10 @@ int SpellHost_CastsRun() { return H().core ? H().core->Casts() : 0; }
 int SpellHost_CastsRefused() { return H().core ? H().core->Refused() : 0; }
 const std::vector<SpellHostEvent>& SpellHost_Events() { return H().events; }
 
+void SpellHost_OnCarrier(uint32_t carrier, CarrierEnd what, const SpellTarget& target, const DVec3& at, long long tick) {
+    (void)carrier; (void)what; (void)target; (void)at; (void)tick;   // STUB
+}
+
 void SpellHost_Reset() {
     HostState& h = H();
     h.core.reset();
@@ -459,6 +463,11 @@ struct FakeApi : SpellWorldApi {
     bool Test(const SpellCtx&, SpellCond) override { return false; }
     void Apply(const SpellCtx&, const SpellTarget&, const DVec3&, int, int, uint32_t) override { ++applied; }
     void Refund(uint64_t, int, float, uint32_t, int) override { ADD_FAILURE() << "the host pays refunds itself"; }
+    // Carriers that fly (#2767): a launch is counted and given an id; nothing lands unless the test reports it (SpellHost_OnCarrier).
+    int launches = 0, ended = 0;
+    uint32_t lastCarrier = 0;
+    uint32_t Launch(const SpellCtx&, int, int, uint8_t, uint32_t) override { ++launches; return ++lastCarrier; }
+    DVec3 EndCarrier(uint32_t) override { ++ended; return {}; }
 };
 
 struct HostRig {
@@ -900,6 +909,98 @@ TEST(SpellHost, MissRefundsThroughTheHost) {
         EXPECT_EQ(rig.api.applied, 2) << "the carrier and its payload each burned";
         EXPECT_NEAR(rig.magic.pool, 100.0f - out[0].spent, 0.01f);
     }
+}
+
+// ---- P4 (#2767; spec build/spec-spell-phase2.md 8.1): bolts through the host, and the strain a refund takes back ----
+
+namespace {
+const char* kBoltHit = "g1/rt,bo,bu,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";          // Bolt Burn; on hit Self Heal
+const char* kBigOnHit = "g1/rt,rp:4,to,bu,oh,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6";   // 4 x (Touch Burn; on hit Self Heal): a big step
+void Pages(std::initializer_list<const char*> pages) {
+    for (const char* p : pages) Tome_Team(0).pages.insert(p);
+    ++Tome_Team(0).version;
+}
+}
+
+TEST(SpellHost, BoltFliesThroughTheHost) {
+    HostRig rig;
+    TomeGuard tome;
+    Pages({ "spellcraft", "bound_moments", "flung_spells" });
+    Hold(rig, "staff", kBoltHit);
+    const auto plan = PlanOf("staff", kBoltHit);
+    ASSERT_TRUE(plan != nullptr) << "Bolt Burn; on hit Self Heal compiles for a staff";
+    const int life = plan->nodes[plan->steps[0].first].lifeTicks;
+    ASSERT_EQ(life, 180) << "90 m at 30 m/s";
+
+    {   // the world reports a creature hit 20 ticks after the launch
+        const SpellCastAnswer a = Req(100);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 100 + Deck_Ticks(a.windupMs);
+        Clock clock(100);
+        clock.To(fire);
+        ASSERT_EQ(rig.api.launches, 1) << "the host hands the launch to the world";
+        EXPECT_EQ(rig.api.applied, 0) << "nothing applies at launch";
+        SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Creature, SpellTarget{ SpellTarget::Creature, 55 }, DVec3{}, fire + 20);
+        clock.To(fire + 19);
+        EXPECT_EQ(rig.api.applied, 0) << "not before its tick";
+        clock.To(fire + 21);
+        EXPECT_EQ(rig.api.applied, 2) << "Burn on the creature, then the on-hit Self Heal";
+        clock.To(fire + life + 5);
+        EXPECT_EQ(rig.api.ended, 0) << "a bolt that arrived is not ended again at its life";
+        for (const SpellHostEvent& e : SpellHost_Events()) EXPECT_FALSE(e.refund) << "nothing to give back";
+    }
+    {   // nothing is met: the host ends the bolt at its life and gives the payload back
+        SpellHost_Reset();
+        rig.magic = MagicPlayerState();
+        rig.api.launches = rig.api.ended = rig.api.applied = 0;
+        const SpellCastAnswer a = Req(2000);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 2000 + Deck_Ticks(a.windupMs);
+        Clock clock(2000);
+        clock.To(fire + life - 1);
+        ASSERT_EQ(rig.api.launches, 1);
+        EXPECT_EQ(rig.api.ended, 0);
+        clock.To(fire + life + 1);
+        EXPECT_EQ(rig.api.ended, 1) << "ended at the end of its life";
+        EXPECT_EQ(rig.api.applied, 0) << "Burn reaches no point";
+        ASSERT_EQ(SpellHost_Events().size(), 2u);
+        const SpellHostEvent& refund = SpellHost_Events()[1];
+        EXPECT_TRUE(refund.refund);
+        EXPECT_EQ(refund.reason, (int)kRefundMiss);
+        EXPECT_NEAR(refund.refunded, 14.8f, 0.01f) << "the Self Heal that hung on the hit";
+        EXPECT_EQ(refund.tick, fire + life);
+    }
+    SpellHost_OnCarrier(9999, CarrierEnd::Solid, SpellTarget{}, DVec3{}, 5000);   // an unknown carrier: ignored
+}
+
+TEST(SpellHost, RefundLowersStrainOnABigStep) {
+    HostRig rig;
+    TomeGuard tome;
+    Pages({ "spellcraft", "bound_moments", "weaving" });
+    Hold(rig, "scepter", kBigOnHit);
+    const auto plan = PlanOf("scepter", kBigOnHit);
+    ASSERT_TRUE(plan != nullptr);
+    ASSERT_TRUE(plan->steps[0].big);
+    rig.magic.poolMax = 1000.0f; rig.magic.pool = 1000.0f;
+    rig.api.hits = false;   // every touch misses: each on-hit payload comes back
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    ASSERT_EQ(out[0].outcome, SpellCastOutcome::Cast);
+    const float spent = out[0].spent;
+    EXPECT_NEAR(rig.magic.strain, spent * kCastStrainPerUnit, 0.01f) << "a big step strains 0.5 a unit spent";
+    clock.To(fire + 60, &out);
+    float refunded = 0.0f;
+    int misses = 0;
+    for (const SpellHostEvent& e : SpellHost_Events()) if (e.refund) { refunded += e.refunded; misses += e.reason == (int)kRefundMiss; }
+    ASSERT_GT(misses, 0);
+    ASSERT_GT(refunded, 0.0f);
+    EXPECT_NEAR(rig.magic.pool, 1000.0f - spent + refunded, 0.01f);
+    EXPECT_NEAR(rig.magic.strain, (spent - refunded) * kCastStrainPerUnit, 0.01f) << "the refund takes its strain back: 0.5 a unit";
 }
 
 TEST(SpellHost, BacklashHurtsAndEmptiesThePool) {
