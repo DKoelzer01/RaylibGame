@@ -549,20 +549,30 @@ jobs:
           done
           log="$RUN/regression-$SHARD.log"
           set +e
+          rm -f "$RUN/regression-summary-$SHARD.md" # (#2694) never a leftover of an earlier run: a step killed by its timeout wrote none
           start=$SECONDS
           for s in $SETS; do
             RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless --shard "$SHARD/4"
           done 2>&1 | tee "$log"
+          echo "$(( (SECONDS - start) / 60 ))" > "$RUN/regression-minutes-$SHARD"
+          set -e
+          if ! grep -q "^=== regression (" "$log"; then echo "::error::the regression did not finish"; exit 1; fi
+      # (#2694) Its own step, `!cancelled()`: shard 2 on 11-30 hit the step's timeout, the summary was never written and the
+      # artifact held an old run's. The summary now says so ("did not finish") when the run was cut off.
+      - name: Regression summary and verdict
+        if: ${{ !cancelled() }}
+        run: |
+          log="$RUN/regression-$SHARD.log"
           {
             echo "## Regression --only headless, shard $SHARD/4 ($SETS, $RAYLIBGAME_VERSION)"
-            echo "$(( (SECONDS - start) / 60 )) min in all"
+            if [ -f "$RUN/regression-minutes-$SHARD" ]; then echo "$(cat "$RUN/regression-minutes-$SHARD") min in all"
+            else echo "**the run was cut off (the step's timeout or a crash): the results below are what finished**"; fi
             echo
             bash tools/ci/regression_summary.sh "$log" tools/regression_known.txt
           } > "$RUN/regression-summary-$SHARD.md"
-          rc=$? # 1 when a failure is not in tools/regression_known.txt
-          set -e
+          rc=$? # (of the group: the summary script's exit) 1 when a failure is not in tools/regression_known.txt
           cat "$RUN/regression-summary-$SHARD.md" >> "$GITHUB_STEP_SUMMARY"
-          if ! grep -q "^=== regression (" "$log"; then echo "::error::the regression did not finish"; exit 1; fi
+          if [ ! -f "$RUN/regression-minutes-$SHARD" ]; then echo "::error::the regression did not finish"; exit 1; fi
           if [ "$rc" -ne 0 ]; then echo "::error::new regression failures (not in tools/regression_known.txt): see the job summary"; fi
           exit "$rc"
       - name: Save the run summary for the deweyserver MCP tools (#1476)
