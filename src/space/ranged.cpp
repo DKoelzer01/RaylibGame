@@ -35,19 +35,40 @@ constexpr double kCooldown = 0.6;       // s between throws (GUESS)
 constexpr float kStaminaCost = 8.0f;    // a throw (GUESS: a light swing's cost)
 constexpr float kSpearDamageScale = 1.25f; // a thrown spear: its thrust's damage x this (GUESS: committing the spear pays)
 constexpr float kArcStep = 1.0f / 30.0f, kArcTime = 3.0f; // s: the shown arc's step and length
+// A bow (combat doc section 7): a full draw takes 0.8 s and shoots 60 m/s (a quick shot: the arrow row's 45). Half the
+// damage on a quick shot, all of it drawn (GUESS); the view narrows to 70 % while drawn (GUESS).
+constexpr float kBowDraw = 0.8f, kBowFullSpeed = 60.0f, kBowQuickDamage = 0.5f, kBowZoom = 0.7f;
 
 bool gAiming = false;
-float gAimFor = 0.0f;
+float gAimFor = 0.0f, gDraw = 0.0f, gFov = 1.0f;
 double gNextThrow = 0.0;
 int gThrows = 0, gHits = 0;
 // The aimed arc, body-local, for the draw.
 uint64_t gArcBody = 0;
 std::vector<DVec3> gArc;
 
-// What a held item throws as (false: not a throwable).
-bool ThrownKind(const std::string& held, ProjKind& out) {
-    if (held == "throwing_stone") return Proj_KindNamed("thrown_stone", out);
-    if (held == "weapon_spear") return Proj_KindNamed("thrown_spear", out);
+// What the held item shoots: the kind, and the ammo it uses (the held item itself for a thrown one; "" none carried).
+struct Shot {
+    ProjKind kind{};
+    std::string ammo;
+    bool fromCell = false; // thrown: the selected cell itself (a composed spear keeps its record)
+    bool bow = false;
+};
+bool ShotFor(const std::string& held, Shot& out) {
+    out = Shot{};
+    if (held == "throwing_stone" || held == "weapon_spear") {
+        out.ammo = held; out.fromCell = true;
+        return Proj_KindNamed(held == "throwing_stone" ? "thrown_stone" : "thrown_spear", out.kind);
+    }
+    if (held == "weapon_sling") { // (GUESS: throwing stones first, then plain stone, then gravel)
+        for (const char* a : { "throwing_stone", "stone", "gravel" }) if (inventory.count(a) >= 1) { out.ammo = a; break; }
+        return Proj_KindNamed("sling_stone", out.kind);
+    }
+    if (held == "weapon_bow") { // the best arrow carried (GUESS); each arrow is its own kind (its row's id)
+        out.bow = true;
+        for (const char* a : { "arrow_iron", "arrow_bronze", "arrow_flint" }) if (inventory.count(a) >= 1) { out.ammo = a; break; }
+        return Proj_KindNamed(out.ammo.empty() ? "arrow_flint" : out.ammo, out.kind);
+    }
     return false;
 }
 
@@ -92,7 +113,9 @@ bool Combat7_On() {
     return on;
 }
 
-bool Ranged_RmbAims(const std::string& held) { return Combat7_On() && held == "throwing_stone"; }
+bool Ranged_RmbAims(const std::string& held) { return Combat7_On() && (held == "throwing_stone" || held == "weapon_sling" || held == "weapon_bow"); }
+float Ranged_Draw() { return gDraw; }
+float Ranged_FovScale() { return gFov; }
 bool Ranged_Aiming() { return gAiming; }
 int Ranged_Throws() { return gThrows; }
 int Ranged_Hits() { return gHits; }
@@ -108,23 +131,28 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     gAiming = false;
     terrainTool.aimingThrow = false;
     gArc.clear();
-    ProjKind kind;
+    Shot shot;
     // The selected hotbar cell (a plain item like a stone never becomes terrainTool.heldTool; a spear does).
     const int sel = Hotbar_Selected();
     const int cell = Inventory::kGrid + sel;
     const std::string held = sel >= 0 ? inventory.grid()[cell].id : std::string();
     const bool can =Combat7_On() && here && here->field && in.enabled && !player.flyMode && !buildTool.active && !survival.dead &&
-                     ThrownKind(held, kind) && (Ranged_RmbAims(held) || !terrainTool.rmbBlocks);
-    if (!can || !in.down(Act::Secondary)) { gAimFor = 0.0f; return; }
+                     ShotFor(held, shot) && (Ranged_RmbAims(held) || !terrainTool.rmbBlocks);
+    // The bow's zoom eases in and out (about 0.15 s).
+    auto ease = [&](float target) { gFov += (target - gFov) * std::min(1.0f, dt * 12.0f); };
+    if (!can || !in.down(Act::Secondary)) { gAimFor = 0.0f; gDraw = 0.0f; ease(1.0f); return; }
     gAiming = true;
     terrainTool.aimingThrow = true;
     gAimFor = was ? gAimFor + dt : 0.0f;
+    gDraw = shot.bow ? std::clamp(gAimFor / kBowDraw, 0.0f, 1.0f) : 0.0f;
+    ease(shot.bow ? 1.0f - (1.0f - kBowZoom) * gDraw : 1.0f);
 
-    const ProjKindSpec& spec = Proj_Kind(kind);
+    const ProjKindSpec& spec = Proj_Kind(shot.kind);
+    const float speed = shot.bow ? spec.speed + (kBowFullSpeed - spec.speed) * gDraw : spec.speed;
     const DVec3 eye = here->toLocalRenderD(world.camera.position, world.renderOrigin);
     const Vector3 look = here->dirToLocal(Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)));
     const DVec3 from = eye + Vector3Scale(look, 0.5f);
-    const Vector3 vel = Vector3Scale(look, spec.speed);
+    const Vector3 vel = Vector3Scale(look, speed);
 
     // The arc: the same integration as the flight, sampled for the draw (terrain only: a part the shot would hit is shown
     // by the shot).
@@ -147,19 +175,23 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
         Audio_Play(Sfx::Error, 0.3f);
         return;
     }
+    if (shot.ammo.empty()) { GameUI_Toast(shot.bow ? "No arrows" : "Nothing to sling: carry stones or gravel"); Audio_Play(Sfx::Error, 0.3f); return; }
     if (survival.stamina < kStaminaCost) { GameUI_Toast("Too tired to throw"); return; }
 
     ProjSpawn s;
-    s.body = here->netId; s.pos = from; s.vel = vel; s.kind = kind;
+    s.body = here->netId; s.pos = from; s.vel = vel; s.kind = shot.kind;
     s.owner = 0; s.listener = kListener; s.targets = kProjHitsCreatures; // (no friendly fire: other players are never hit, #1222 adds PvP's rule)
-    s.item = held;
-    InvSlot& slot = inventory.grid()[cell];
-    if (slot.empty()) return;
-    if (slot.hasData()) { // a composed spear: that one, record and all
-        const InvSlot taken = inventory.takeInstance(cell);
-        s.itemData = taken.data;
-    } else if (!inventory.removeAmount(held, 1.0)) return;
+    s.item = shot.ammo;
+    if (shot.fromCell) {
+        InvSlot& slot = inventory.grid()[cell];
+        if (slot.empty()) return;
+        if (slot.hasData()) { // a composed spear: that one, record and all
+            const InvSlot taken = inventory.takeInstance(cell);
+            s.itemData = taken.data;
+        } else if (!inventory.removeAmount(held, 1.0)) return;
+    } else if (!inventory.removeAmount(shot.ammo, 1.0)) return;
     s.damage = spec.damage > 0.0f ? spec.damage : kSpearDamageScale * Weapon_BaseDamage(held, s.itemData);
+    if (shot.bow) s.damage *= kBowQuickDamage + (1.0f - kBowQuickDamage) * gDraw;
 
     Projectiles_Spawn(s);
     survival.stamina = std::max(0.0f, survival.stamina - kStaminaCost);
