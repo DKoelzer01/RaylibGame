@@ -79,8 +79,8 @@ SCENARIO("magic/spell-join-gated") {
             c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
             S.skip = true; return true;
         }
-        c.check("magic is on", Magic_Enabled());
         if (S.bob.state == NetClient::State::Idle) {
+            c.check("magic is on", Magic_Enabled());
             Teams_CreateSolo(PlayerId_FromName("bob"), "bob"); // (the host's save outlives a run where saves/ persists)
             Tome_Reset();
             NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob");
@@ -165,7 +165,7 @@ SCENARIO("magic/spell-join-gated") {
         if (S.skip) return true;
         Update();
         HostSpellCaster h;
-        if (!c.check("bob's player on the host", Host_SpellCaster(Bob(), h) && h.survival && h.magic)) { c.fail("no player"); return true; }
+        if (!(Host_SpellCaster(Bob(), h) && h.survival && h.magic)) { c.fail("bob's player is not on the host"); return true; }
         if (!S.sent) {
             c.waitingFor(TextFormat("bob's deck to be ready (%d ms)", SpellHost_WaitMs(Bob(), SimTick())));
             if (SpellHost_WaitMs(Bob(), SimTick()) > 0 || c.clock - S.t0 < 1.0) return false;
@@ -195,7 +195,7 @@ SCENARIO("magic/spell-join-gated") {
         // D: Chill's page (Cold and Light) is not written.
         S.refused0 = Host_FocusEditsRefused(); S.edits0 = Host_FocusEdits();
         S.bob.chat.clear();
-        c.check("D: bob asks to inscribe Chill into slot 2", NetClient_SendFocusEdit(S.bob, "wand", S.book, 2, kChill));
+        c.check("D: bob asks to inscribe Chill over slot 1 (a wand has two slots)", NetClient_SendFocusEdit(S.bob, "wand", S.book, 1, kChill));
         S.sent = false; S.t0 = c.clock;
         return true;
     });
@@ -211,7 +211,6 @@ SCENARIO("magic/spell-join-gated") {
         c.check("D: the chat line says inscribing failed", line.find("Inscribing failed") != std::string::npos, line);
         c.check("D: with the Locked text", line.find("not in your tome yet") != std::string::npos, line);
         c.eq("D: no edit applied", Host_FocusEdits(), S.edits0);
-        c.check("D: slot 2 stays empty", FocusBooks_Get(S.book, 2).empty());
         c.check("D: slot 1 keeps Heal", FocusBooks_Get(S.book, 1) == S.heal);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob);

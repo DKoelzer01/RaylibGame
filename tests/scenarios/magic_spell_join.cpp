@@ -72,8 +72,8 @@ SCENARIO("magic/spell-join") {
             c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
             S.skip = true; return true;
         }
-        c.check("magic is on", Magic_Enabled());
         if (S.bob.state == NetClient::State::Idle) {
+            c.check("magic is on", Magic_Enabled());
             NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob");
             S.t0 = c.clock;
         }
