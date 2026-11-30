@@ -292,7 +292,9 @@ def capture_stats(capture: str, ctx: Context, max_frames: int = 40) -> dict:
         f = int(name[6:10])
         rows.append(f"f{f:04d} luma {st.mean[0]:5.1f}±{st.stddev[0]:4.1f} black {100 * black:4.1f}% white {100 * white:4.1f}% "
                     f"magenta {100 * magenta:4.1f}% top/bottom {top:5.1f}/{bot:5.1f}" + ("" if delta is None else f" Δ {delta:4.1f}%"))
-        if st.stddev[0] < 6:
+        if st.mean[0] < 20:  # a night scene has little spread too: say dark rather than "nothing drawn"
+            flags.append(f"f{f:04d} very dark (luma {st.mean[0]:.0f}): night or unlit? (a drawn night scene is normal)")
+        elif st.stddev[0] < 6:
             flags.append(f"f{f:04d} near-uniform (luma spread {st.stddev[0]:.1f}): nothing drawn, or the camera inside something")
         if black > 0.6:
             flags.append(f"f{f:04d} {100 * black:.0f}% black")
