@@ -13,9 +13,11 @@
 
 // A part that lets air through even in a full cell: wiring, belts, pipes, a torch, a ladder, a fence or a gate (a gate is a
 // door: doors between rooms come with the module parts).
-inline bool PartPassesAir(PartType t) {
+// A solid gate (a vault door or a portcullis, shut) is a door that holds air; a plain gate is walked through, and leaks.
+inline bool PartPassesAir(const Part& p) {
+    const PartType t = p.type;
     return t == PartType::Cable || t == PartType::Conveyor || t == PartType::Pipe || t == PartType::Outlet || t == PartType::Torch ||
-           t == PartType::Ladder || t == PartType::Fence || t == PartType::Gate || t == PartType::Shaft || t == PartType::Lever;
+           t == PartType::Ladder || t == PartType::Fence || (t == PartType::Gate && !GateSolid(p)) || t == PartType::Shaft || t == PartType::Lever;
 }
 
 struct AirRoom {
@@ -43,7 +45,8 @@ inline std::vector<AirRoom> Station_FindRooms(const Plot& plot) {
         const auto it = plot.cells.find(c);
         if (it == plot.cells.end()) return false;
         const Part& p = plot.parts[it->second.part];
-        if (!it->second.shape.full || PartPassesAir(p.type)) return false;
+        const bool door = p.type == PartType::Gate && GateSolid(p); // a shut door is a thin board that fills its opening
+        if ((!it->second.shape.full && !door) || PartPassesAir(p)) return false;
         const auto d = plot.damage.find(it->second.part);
         return d == plot.damage.end() || d->second < 1.0f;
     };

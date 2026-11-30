@@ -248,13 +248,27 @@ void Tome_ApplyEffects(const TomeState& team, MagicPlayerState& me) {
 
 bool Tome_ResearchAllowed(const ResearchNode& n, const TomeState& team) { return n.tome.empty() || team.Has(n.tome); }
 
-bool SpellTokens_Unlocked(const TomeState& team, const std::string& token, bool all) {
-    if (all) return true;
-    const std::string key = "spell:" + token;
+bool Tome_Unlocked(const TomeState& team, const std::string& key) {
     bool listed = false;
     for (const TomePage& p : pages)
         if (std::find(p.unlocks.begin(), p.unlocks.end(), key) != p.unlocks.end()) { if (team.Has(p.id)) return true; listed = true; }
-    return !listed;   // on no page: always available (root, touch, self, burn)
+    return !listed;   // on no page: always available (a spell's root, touch, self, burn; every ordinary machine)
+}
+
+const TomePage* Tome_PageFor(const std::string& key) {
+    for (const TomePage& p : pages)
+        if (std::find(p.unlocks.begin(), p.unlocks.end(), key) != p.unlocks.end()) return &p;
+    return nullptr;
+}
+
+bool Tome_MachineAllowed(const TomeState& team, const std::string& item) { return Tome_Unlocked(team, "machine:" + item); }
+
+bool Tome_RecipeAllowed(const TomeState& team, const std::string& output) {
+    return Tome_Unlocked(team, "recipe:" + output) && Tome_Unlocked(team, "machine:" + output);
+}
+
+bool SpellTokens_Unlocked(const TomeState& team, const std::string& token, bool all) {
+    return all || Tome_Unlocked(team, "spell:" + token);
 }
 
 bool Tome_SpendItem(const TomeState& team, MagicPlayerState& me, Inventory& inv, const std::string& item) {
@@ -429,6 +443,29 @@ TEST(Tome, ASpellPartIsUsableWhenNoPageListsItOrTheTeamOwnsOne) {
     team.pages.insert("cold_and_light");
     EXPECT_TRUE(SpellTokens_Unlocked(team, "chill", false));
     EXPECT_TRUE(SpellTokens_Unlocked(team, "light", false));
+}
+
+// (#1348) The magic machines and recipes follow the tome's pages (tome.txt "unlocks machine:<item> recipe:<output>").
+TEST(Tome, AMachineOrRecipeAPageListsNeedsThePage) {
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(Tome_Load());
+    TomeState team;
+    EXPECT_TRUE(Tome_MachineAllowed(team, "stone_pickaxe")) << "no page lists it: free";
+    EXPECT_TRUE(Tome_RecipeAllowed(team, "stone_pickaxe"));
+    EXPECT_FALSE(Tome_MachineAllowed(team, "research_table"));
+    EXPECT_FALSE(Tome_MachineAllowed(team, "mana_siphon"));
+    EXPECT_FALSE(Tome_RecipeAllowed(team, "mana_jar")) << "the siphon page lists the jar recipe";
+    EXPECT_FALSE(Tome_RecipeAllowed(team, "mana_siphon")) << "crafting a machine's item needs its page too";
+    ASSERT_NE(Tome_PageFor("machine:mana_siphon"), nullptr);
+    EXPECT_EQ(Tome_PageFor("machine:mana_siphon")->id, "siphon");
+    EXPECT_EQ(Tome_PageFor("machine:stone_pickaxe"), nullptr);
+    team.pages.insert("research_table");
+    EXPECT_TRUE(Tome_MachineAllowed(team, "research_table"));
+    EXPECT_FALSE(Tome_MachineAllowed(team, "mana_siphon")) << "another page";
+    team.pages.insert("siphon");
+    EXPECT_TRUE(Tome_MachineAllowed(team, "mana_siphon"));
+    EXPECT_TRUE(Tome_RecipeAllowed(team, "mana_jar"));
+    EXPECT_TRUE(Tome_RecipeAllowed(team, "mana_siphon"));
 }
 
 TEST(Tome, ValidationCatchesAnUnknownSpellUnlock) {

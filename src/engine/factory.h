@@ -237,6 +237,9 @@ namespace Factory {
     bool Accepts(PartType type, const std::string& item, int mode = 0);
     void Advance(float simDt);                       // one simulation step (#315): grants the ticks it owes (20 Hz x speed)
     void WaitTicks(int n);                           // run n more ticks now and block until they have
+    // (#2691) Move the clock n ticks on without running them (an empty server's pause ending): summary plots catch up by
+    // rates on their next advance; plots outside the summary sim (multiblocks) stand still through the pause.
+    void SkipTicks(long long n);
     // (#1015) A hash of every plot's simulated state (machines, item networks, shafts), between ticks; the same on every
     // machine and worker count. Scenarios compare it with a golden (ScenarioCtx::hashState, run with RAYLIBGAME_FACTORY_LOCKSTEP).
     uint64_t StateHash();
