@@ -33,6 +33,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::SetGem: return { 2, 6 }; // (#1219, #2649: a click in the gem screen; it was missing, so every SetGem was dropped)
         case NetMsg::BakeWant: return { 0.2, 2 };    // (#998) once a join, when its erosion cache is not the server's
         case NetMsg::TomeUnlock: return { 1, 3 };    // (#2592: a click on a tome page)
+        case NetMsg::FocusEdit: return { 2, 6 };     // (#2595: an inscription click)
         case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client

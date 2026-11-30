@@ -18,6 +18,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
+        case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
         default: return "?";
     }
@@ -629,6 +630,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
+        case NetMsg::FocusEdit: { MsgFocusEdit m; return NetRead(r, m); }
+        case NetMsg::FocusSlot: { MsgFocusSlot m; return NetRead(r, m); }
         case NetMsg::Fire: { MsgFire m; return NetRead(r, m); }
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
@@ -946,6 +949,30 @@ bool NetProto_Test() {
         MsgTomePages ea{ 1, {} }, eb; check(RoundTrip(ea, eb) && eb.pages.empty() && eb.version == 1, "tome pages: an empty set");
         NetWriter cw; Id(cw, NetMsg::TomePages); cw.u32(1); cw.varu(kMaxTomePages + 1);
         NetReader cr(cw.bytes.data() + 1, cw.bytes.size() - 1); MsgTomePages co; check(!NetRead(cr, co), "tome pages: a count over the cap is malformed");
+    }
+    { // (#2595) focus edit: the round trip, and the malformed cases
+        MsgFocusEdit a{ "wand", 7, 1, "g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2" }, b; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.item == "wand" && b.book == 7 && b.slot == 1 && b.program == "g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2", "focus edit");
+        samples.push_back(s);
+        MsgFocusEdit e{ "wand", 0, 0, "" }, eo; check(RoundTrip(e, eo) && eo.item == "wand" && eo.book == 0 && eo.slot == 0 && eo.program.empty(), "focus edit: an empty program is valid");
+        NetWriter lw; Id(lw, NetMsg::FocusEdit); lw.str(std::string(kMaxFocusItemId + 1, 'a'));
+        NetReader lr(lw.bytes.data() + 1, lw.bytes.size() - 1); MsgFocusEdit lo; check(!NetRead(lr, lo), "focus edit: an item over 32 characters is malformed");
+        MsgFocusEdit sa{ "wand", 7, 6, "g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2" }, sb; check(!RoundTrip(sa, sb), "focus edit: slot 6 is malformed");
+        NetWriter lw2; Id(lw2, NetMsg::FocusEdit); lw2.str("wand"); lw2.u32(7); lw2.u8(1); lw2.str(std::string(401, 'a'));
+        NetReader lr2(lw2.bytes.data() + 1, lw2.bytes.size() - 1); MsgFocusEdit lo2; check(!NetRead(lr2, lo2), "focus edit: a program over 400 characters is malformed");
+        NetWriter lw3; Id(lw3, NetMsg::FocusEdit); lw3.str(std::string(33, 'a'));
+        NetReader lr3(lw3.bytes.data() + 1, lw3.bytes.size() - 1); MsgFocusEdit lo3; check(!NetRead(lr3, lo3), "focus edit: an item over 32 characters is malformed");
+        NetWriter lw4; Id(lw4, NetMsg::FocusEdit); lw4.str("wand"); lw4.u32(7); lw4.u8(1); lw4.str("G1/RT@1_4");
+        NetReader lr4(lw4.bytes.data() + 1, lw4.bytes.size() - 1); MsgFocusEdit lo4; check(!NetRead(lr4, lo4), "focus edit: a program with an uppercase letter is malformed");
+    }
+    { // (#2595) focus slot: the round trip, and the malformed cases
+        MsgFocusSlot a{ 7, 5, "g1/rt/" }, b; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.book == 7 && b.slot == 5 && b.program == "g1/rt/", "focus slot");
+        samples.push_back(s);
+        MsgFocusSlot e{ 0, 0, "" }, eo; check(!RoundTrip(e, eo), "focus slot: book 0 is malformed");
+        MsgFocusSlot sa{ 7, 6, "g1/rt/" }, sb; check(!RoundTrip(sa, sb), "focus slot: slot 6 is malformed");
+        NetWriter cw; Id(cw, NetMsg::FocusSlot); cw.u32(7); cw.u8(5); cw.str(std::string(401, 'a'));
+        NetReader cr(cw.bytes.data() + 1, cw.bytes.size() - 1); MsgFocusSlot co; check(!NetRead(cr, co), "focus slot: a program over 400 characters is malformed");
     }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
@@ -1462,6 +1489,42 @@ bool NetRead(NetReader& r, MsgTomePages& m) {
     const uint64_t n = r.varu();
     if (n > kMaxTomePages) r.ok = false;
     for (uint64_t i = 0; i < n && r.ok; ++i) m.pages.push_back(r.str(kMaxTomePageId));
+    return Done(r);
+}
+// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
+// (#2595) inscribe a spell program into a slot of a focus
+void NetWrite(NetWriter& w, const MsgFocusEdit& m) {
+    Id(w, NetMsg::FocusEdit); w.str(m.item.substr(0, kMaxFocusItemId)); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
+}
+bool NetRead(NetReader& r, MsgFocusEdit& m) {
+    m.item = r.str(kMaxFocusItemId);
+    if (!r.ok || m.item.empty() || m.item.size() > kMaxFocusItemId) return false;
+    m.book = r.varu();
+    if (!r.ok) return false;
+    m.slot = r.u8();
+    if (!r.ok || m.slot >= kFocusSlots) return false;
+    m.program = r.str(kMaxFocusProgram);
+    if (!r.ok) return false;
+    if (m.program.size() > kMaxFocusProgram) return false;
+    for (char c : m.program) {
+        if (!FocusProgramChar(c)) return false;
+    }
+    return Done(r);
+}
+// (#2595) one slot of a focus book: the program, as the server keeps it
+void NetWrite(NetWriter& w, const MsgFocusSlot& m) {
+    Id(w, NetMsg::FocusSlot); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
+}
+bool NetRead(NetReader& r, MsgFocusSlot& m) {
+    m.book = r.varu();
+    if (!r.ok || m.book == 0) return false;
+    m.slot = r.u8();
+    if (!r.ok || m.slot >= kFocusSlots) return false;
+    m.program = r.str(kMaxFocusProgram);
+    if (!r.ok || m.program.size() > kMaxFocusProgram) return false;
+    for (char c : m.program) {
+        if (!FocusProgramChar(c)) return false;
+    }
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }

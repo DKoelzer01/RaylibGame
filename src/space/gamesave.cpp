@@ -30,6 +30,7 @@
 #include "animals.h"
 #include "flares.h"
 #include "particles.h"
+#include "spellfx.h"
 #include "ambience.h"
 #include "suit.h"
 #include "toolwear.h"
@@ -475,6 +476,7 @@ void GameSave_Register() {
         Flares_Clear(); // (#2062) flares are not saved: none survive into the loaded world
         Fishing_Reset(); // (#902) a line cast in the old world held its body
         Particles_Clear();
+        SpellFx_Clear(); // (#2703) spell lights held the old world's bodies
         Ambience_Reset();
         Station_Reset();
         Suit_Reset();
