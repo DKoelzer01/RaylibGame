@@ -12,6 +12,9 @@
 //    ground under the level by more than 0.5 m within 30 m past the water region's edge (a drowned shore: the water ends on
 //    a straight edge there).
 //  - A hash of every link's levels (0.01 m), for host/client and baked/unbaked comparisons (#2523).
+//  - Perched river points by cause (#2522): ground low before the water, another link's lower valley, or unexplained.
+//  - Ponds (#2522): what becomes of the bake's ponds, by reject reason (PlanetField::pondCensus).
+//  - Cliffs (#2522): the share of bake-steep cells on resistant rock whose ground really has a face (a rise of 4 m or more within 2 m along the bake's gradient).
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"
@@ -260,6 +263,85 @@ SCENARIO("world/surface-consistency") {
                           lakesSeen, kReach, lakeSamples, dryFloor, drowned));
         c.metric("lake dry-floor samples", (double)dryFloor, "samples");
         c.metric("lake drowned-shore samples", (double)drowned, "samples");
+        // Perched river points by cause (#2522, for step 3 #2524): water/river-on-ground's walk (every 10 m of centre line, the
+        // bed over 3 m above the ground), each point filed under the first cause that holds: the ground before any water
+        // shaping (relief faded as by a river) already lies that far under the bed (the level was set too high); another
+        // link's valley or channel floor reaches there from lower water; else unexplained. Also how many lie within 40 m of
+        // a fall's lip.
+        long riverPts = 0, perched = 0, perchedBase = 0, perchedOther = 0, perchedNearFall = 0;
+        std::vector<Vector3> lips;
+        for (const RiverNetwork::Fall& f : net->waterfalls())
+            if (Vector3DotProduct(f.lip, home) >= cosReach) lips.push_back(f.lip);
+        net->forEachCentrePoint(10.0f, [&](Vector3 d, float level, float depth) {
+            if (Vector3DotProduct(d, home) < cosReach) return;
+            float lv, lo;
+            if (net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin) return; // a lake's water
+            ++riverPts;
+            const float bed = level - depth;
+            if (bed - ground(d) <= 3.0f) return;
+            ++perched;
+            for (const Vector3& lip : lips)
+                if (Vector3Distance(d, lip) * R < 40.0f) { ++perchedNearFall; break; }
+            if (bed - c.field->riverBankHeight(d) > 3.0f) { ++perchedBase; return; }
+            bool lower = false;
+            net->forEachPieceNear(d, 175.0f, [&](float, float plv, float) { lower = lower || plv < bed - 3.0f; });
+            if (lower) ++perchedOther;
+        });
+        c.note(TextFormat("perched river points: %ld of %ld (bed over 3 m above the ground): %ld on ground already that low before the water, %ld under another link's lower valley, %ld unexplained; %ld within 40 m of a fall's lip",
+                          perched, riverPts, perchedBase, perchedOther, perched - perchedBase - perchedOther, perchedNearFall));
+        c.metric("perched river points: ground low before the water", (double)perchedBase, "points");
+        c.metric("perched river points: under another link's lower valley", (double)perchedOther, "points");
+        c.metric("perched river points: unexplained", (double)(perched - perchedBase - perchedOther), "points");
+        c.metric("perched river points within 40 m of a fall's lip", (double)perchedNearFall, "points");
+
+        const PlanetField::PondCensus pc = c.field->pondCensus(home, kReach);
+        c.note(TextFormat("ponds: %d in the bake, %d kept (%d within %.0f m); rejected: %d shadowed (same 260 m cell), %d in a lake's water, %d on a lake's bank, %d by a river, %d level too low, %d bowl depth; %d hollows show water",
+                          pc.bake, pc.kept, pc.within, kReach, pc.shadowed, pc.inLake, pc.lakeBank, pc.river, pc.low, pc.depth, pc.wet));
+        c.metric("bake ponds", pc.bake, "ponds");
+        c.metric("ponds kept", pc.kept, "ponds", false);
+        c.metric("pond rejects: shadowed", pc.shadowed, "ponds");
+        c.metric("pond rejects: in a lake's water", pc.inLake, "ponds");
+        c.metric("pond rejects: on a lake's bank", pc.lakeBank, "ponds");
+        c.metric("pond rejects: by a river", pc.river, "ponds");
+        c.metric("pond rejects: level too low", pc.low, "ponds");
+        c.metric("pond rejects: bowl depth", pc.depth, "ponds");
+        c.metric("pond rejects (share of the bake's ponds)", pc.bake ? 100.0f * (pc.bake - pc.kept) / pc.bake : 0.0f, "%");
+
+        long cells = 0, steep = 0, steepHard = 0, faced = 0;
+        std::vector<float> rises;
+        float gs[61];
+        const Vector3 e1 = Vector3Normalize(Vector3CrossProduct(home, fabsf(home.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 e2 = Vector3CrossProduct(home, e1);
+        for (float a = -kReach; a <= kReach; a += 100.0f) {
+            for (float b = -kReach; b <= kReach; b += 100.0f) {
+                const Vector3 d = at(home, e1, a, e2, b);
+                const Vector3 g = c.field->uphillAt(d);
+                const float gl = Vector3Length(g);
+                ++cells;
+                if (gl < 0.6f) continue;
+                const float h = c.field->elevation(d, 0.0f);
+                if (h < 2.0f) continue;
+                ++steep;
+                if (c.field->rockTypeAt(Vector3Scale(d, R + h)) == RockType::Soft) continue;
+                ++steepHard;
+                const Vector3 u = Vector3Normalize(Vector3Subtract(g, d * Vector3DotProduct(g, d)));
+                for (int o = -30; o <= 30; o += 1) {
+                    gs[o + 30] = c.field->elevation(Vector3Normalize(Vector3Add(d, Vector3Scale(u, (float)o / R))), 0.0f);
+                }
+                float maxRise = -1.0f;
+                for (int i = 0; i <= 58; ++i) {
+                    const float rise = gs[i + 2] - gs[i];
+                    if (rise > maxRise) maxRise = rise;
+                }
+                rises.push_back(maxRise);
+                if (maxRise >= 4.0f) ++faced;
+            }
+        }
+        c.note(TextFormat("cliffs: %ld cells of 100 m within %.0f m, %ld bake-steep (gradient >= 0.6), %ld of those on resistant rock, %ld with a face (4 m rise in 2 m); median steepest 2 m rise %.1f m",
+                          cells, kReach, steep, steepHard, faced, Median(rises)));
+        c.metric("bake-steep cells on resistant rock", steepHard, "cells", false);
+        c.metric("bake-steep resistant cells with a face (share)", steepHard ? 100.0f * faced / steepHard : 0.0f, "%", false);
+        c.metric("steepest 2 m rise on bake-steep resistant cells (median)", Median(rises), "m", false);
         c.check("falls measured near the start", falls > 0);
         c.check("links in the network", links > 0);
         return true;
