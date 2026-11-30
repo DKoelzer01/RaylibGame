@@ -255,7 +255,8 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
     const int cross = axis == 0 ? 2 : 0;
     const CInt3 cell = Conduit_CellOf(port.slot);
     const int across = Get(end, cross) - Get(cell, cross) * 8;
-    return port.face < 4 && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
+    return port.face < 4 && (port.face % 2 == 1) == (axis == 0) // (E and W faces take belts running along x, N and S along z)
+        && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
         && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && across >= 2 && across <= 6;
 }
 
