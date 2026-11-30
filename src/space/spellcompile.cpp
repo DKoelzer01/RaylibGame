@@ -618,7 +618,8 @@ TEST(SpellCompile, EmptyPayloadDropsTheTrigger) {
 
 TEST(SpellCompile, EchoFourCastsTooManyOnAWand) {
     LoadAll();
-    const Result r = Compile("g1/rt,to,bu,oh,ec:4/0.0-1,1.0-2,1.1-3,3.0-4", "wand");
+    FocusType f = Focus("wand"); f.maxExpanded = 3;   // echo 3 is the most the token takes: it needs 4 casts
+    const Result r = Compile(Graph(kEcho3), f);
     EXPECT_FALSE(r.ok);
     EXPECT_TRUE(Has(r, SpellError::TooManyCasts)) << Codes(r);
 }
@@ -682,7 +683,7 @@ TEST(SpellCompile, EachErrorCodeIsReported) {
     EXPECT_TRUE(Has(Compile("g1/rt,to,bu,li/0.0-1,1.0-2,1.0-3", "wand"), SpellError::TooManyEffects));
     EXPECT_TRUE(Has(Compile("g1/rt,to,bu,ch/0.0-1,1.0-2,1.0-3", "scepter"), SpellError::InverseOnCarrier));
     EXPECT_TRUE(Has(Compile("g1/rt,se,bu/0.0-1,1.0-2"), SpellError::NoTarget));
-    EXPECT_TRUE(Has(Compile("g1/rt,se,he,oh,he/0.0-1,1.0-2,1.1-3,3.0-4"), SpellError::TriggerCarrier));
+    EXPECT_TRUE(Has(Compile("g1/rt,se,he,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier));
     EXPECT_TRUE(Has(Compile("g1/rt,to,bu,oh/0.0-1,1.0-2,1.1-3"), SpellError::EmptyTrigger));
     const Result costly = Compile("g1/rt,to,bu/0.0-1,1.0-2", "staff", 100);
     EXPECT_TRUE(Has(costly, SpellError::TooCostly));
@@ -761,12 +762,26 @@ TEST(SpellCompileFuzz, RandomGraphsNeverCrashAndAcceptedPlansHoldTheirCaps) {
         GraphNode root; root.token = SpellTokens_Root(); g.nodes.push_back(root);
         const int n = 1 + rnd(17);
         for (int i = 1; i <= n; ++i) {
+            // Mostly well-typed: pick the parent and one of its pins, then a part that pin takes; one in eight is pure noise.
+            const int parent = rnd(i);
+            const SpellToken& pt = SpellTokens_All()[g.nodes[parent].token];
+            int pin = 0, want = 0;   // want: 0 Flow, 1 Deliver, 2 Event
+            if (pt.cls == TokenClass::Root) pin = rnd(8);
+            else if (pt.cls == TokenClass::Multi) pin = rnd(pt.outs);
+            else if (pt.cls == TokenClass::Carrier) { pin = rnd(2); want = pin ? 2 : 1; }
+            else if (pt.cls == TokenClass::Control && pt.cond != SpellCond::None) pin = rnd(2);
             GraphNode nd; nd.token = rnd(tokens);
+            for (int tries = 0; tries < 40 && rnd(8) != 0; ++tries) {
+                const TokenClass c = SpellTokens_All()[nd.token].cls;
+                const int have = c == TokenClass::Effect ? 1 : c == TokenClass::Trigger ? 2 : c == TokenClass::Root ? 3 : 0;
+                if (have == want) break;
+                nd.token = rnd(tokens);
+            }
             if (SpellTokens_All()[nd.token].cls == TokenClass::Root) nd.token = SpellTokens_Find("touch");
             if (SpellTokens_All()[nd.token].hasParam && rnd(2)) nd.param = SpellTokens_All()[nd.token].paramMin + rnd(SpellTokens_All()[nd.token].paramMax - SpellTokens_All()[nd.token].paramMin + 1);
             g.nodes.push_back(nd);
-            g.wires.push_back({ rnd(i), rnd(8), i });   // mostly a tree: each part hangs on an earlier one
-            if (rnd(4) == 0) g.wires.push_back({ rnd(i), rnd(8), 1 + rnd(n) });   // sometimes a stray wire, even a loop
+            g.wires.push_back({ parent, pin, i });
+            if (rnd(16) == 0) g.wires.push_back({ rnd(i), rnd(8), 1 + rnd(n) });   // sometimes a stray wire, even a loop
         }
         const FocusType& f = Foci_Types()[rnd((int)Foci_Types().size())];
         const Result r = Compile(g, f);
