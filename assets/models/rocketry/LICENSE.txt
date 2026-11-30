@@ -1,0 +1,1 @@
+in-house: Art session (Claude), rocket and station parts #2465; source Z:\art-sources\rocketry\rocket_parts_build.py
