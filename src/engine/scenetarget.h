@@ -31,6 +31,10 @@ long long SceneTarget_Frame();    // frames ended so far (the one being drawn ha
 long long SceneTarget_HiZFrame(); // the frame the current pyramid was built in (-1: none)
 // Restores the standard depth state and copies the colour to the window.
 void SceneTarget_End();
+// (#2581) Before the translucent pass: clears only the scene's alpha to 0. The premultiplied translucent blend then leaves
+// each pixel's coverage in alpha, and the composite fades SSAO and contact shadows (measured on the opaque depth behind
+// the glass) by it. Not called (nothing translucent this frame): the composite ignores alpha. No-op without HDR.
+void SceneTarget_ClearCoverage();
 // (#1164) The opaque scene so far (colour, depth) resolved for screen-space reflections; drawing continues into the target.
 bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, int& h);
 void SceneTarget_Unload();

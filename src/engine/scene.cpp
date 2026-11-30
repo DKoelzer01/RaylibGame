@@ -1252,6 +1252,9 @@ void Scene::drawScene(int gamestate) {
         frameFrustumOn = frameCull;
         if (onDraw3D) onDraw3D();
         ArtDraw_Flush(*this); // (#2454) the art models submitted before the shadow pass, with the same lighting
+        // (#2581 PR 2) alpha = translucent coverage, for the composite's AO. A/B: RAYLIBGAME_TRANSLUCENT_COVERAGE=0.
+        static const bool coverage = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT_COVERAGE"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT_COVERAGE"); }();
+        if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
         frameFrustumOn = false;

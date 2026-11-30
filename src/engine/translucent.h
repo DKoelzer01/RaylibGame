@@ -13,6 +13,7 @@
 // RAYLIBGAME_TRANSLUCENT=0: producers draw these materials opaque as before (A/B).
 bool Translucent_Enabled();
 void Translucent_Submit(float distanceSq, std::function<void()> draw);
+int Translucent_Pending();  // items waiting for the next flush
 void Translucent_Flush();   // draws and empties the queue
 int Translucent_LastCount(); // items drawn by the last flush (tests, the profiler)
 
