@@ -126,6 +126,8 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
 
 // (#1735 PR 3) The belt end rule above: a belt whose end point is `end` (the next point along it: `next`) meets `port`.
 bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port);
+// (#2559) a pipe or cable end whose size x size block fits in the face's cell, running along the face's normal.
+bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt& port);
 
 // "N:power_in E:power_in S:fluid_out@2,6:max2": whitespace-separated <face letter>:<kind>[@u,v][:max<n>].
 bool Conduit_ParsePorts(const std::string& spec, std::vector<ConduitPortDef>& out, std::string* why);
