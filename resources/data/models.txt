@@ -31,3 +31,4 @@ model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
 model part:research_table machines/research_table.glb
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
+model part:ruin_cache ruins/ruin_cache.glb
