@@ -1165,19 +1165,25 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
             if (head > level) lv = std::max(lv, level + wall(d, head - level));
             return;
         }
-        const float head = f.la - kHeadSlope * std::max(0.0f, along - kHeadFlat);
+        // With the rock, the gorge reaches twice as far downstream (its top falls 0.5 m per m past the lip, GUESS).
+        const float head = f.la - (rock ? 0.5f : kHeadSlope) * std::max(0.0f, along - kHeadFlat);
         if (head <= level) return;
         float floorW = 0.0f;
         if (rock) {
             // The floor beside the river below the lip: up to 0.2 x the drop (at most 12 m, GUESS), from 0.4x to 1.6x that
-            // along the river (value noise on 25 m, its own per lip and per bank).
+            // along the river (value noise on 25 m, its own per lip and per bank), and the wall's foot wanders +-3 m on 9 m
+            // so it is not a line ruled parallel to the river.
             const bool left = Vector3DotProduct(Vector3Subtract(p, lip), Vector3CrossProduct(dir, lip)) > 0.0f;
             const uint32_t key = (uint32_t)(&f - pieces.data()) * 2u + (left ? 1u : 0u);
-            const float u = std::max(0.0f, along) / 25.0f;
-            const int u0 = (int)u;
-            const float fu = u - (float)u0, s = fu * fu * (3.0f - 2.0f * fu);
-            auto n = [&](int k) { return (Hash((uint32_t)k, key ^ 0x641u) & 0xffff) / 65535.0f; };
-            floorW = std::min(12.0f, 0.2f * (f.la - f.lb)) * (0.4f + 1.2f * (n(u0) + (n(u0 + 1) - n(u0)) * s));
+            auto noise = [&](float u, uint32_t salt) {
+                const int u0 = (int)u;
+                const float fu = u - (float)u0, s = fu * fu * (3.0f - 2.0f * fu);
+                auto n = [&](int k) { return (Hash((uint32_t)k, key ^ salt) & 0xffff) / 65535.0f; };
+                return n(u0) + (n(u0 + 1) - n(u0)) * s;
+            };
+            const float a = std::max(0.0f, along);
+            floorW = std::min(12.0f, 0.2f * (f.la - f.lb)) * (0.4f + 1.2f * noise(a / 25.0f, 0x641u));
+            floorW = std::max(0.0f, floorW + 6.0f * (noise(a / 9.0f, 0x6410u) - 0.5f));
         }
         lv = std::max(lv, level + wall(std::max(0.0f, bank - floorW), head - level));
     };
