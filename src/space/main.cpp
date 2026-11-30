@@ -2505,6 +2505,7 @@ int main(int argc, char** argv)
         printf("host: autosave %s\n", autosaveMinutes > 0.0 ? TextFormat("every %g minutes, and on shutdown", autosaveMinutes) : "off (still on shutdown)");
         Host_Start(hostPort, status);
         printf("host: %s\n", status.c_str());
+        Events_SetLocalPlayerTimer(false); // (#2716) this process's own player is a stand-in at the spawn: no meteor showers
         if (hostEdits > 0) printf("host: %d dig strokes scattered around the start (--host-edits, #776)\n", NetSync_ScatterStrokes(world, hostEdits, 42));
         if (serverMode) { // (#345) the admin lists live next to the save: <save dir>/admin.txt, audit.log
             const std::filesystem::path saveDir = std::filesystem::path(hostSave).parent_path();
@@ -12193,17 +12194,23 @@ int main(int argc, char** argv)
                 benchMeteor = false;
             }
         }
-        // --test-shower (#316): meteor showers are one world-wide event rolled by the authority. The local player flies 3 km
-        // up (no longer a target, no sky to see); another player (an interest centre) stands 1.5 km away on the ground.
-        //   1. crossing a 10-minute bucket rolls the gameplay RNG (no darkness or position needed);
-        //   2. a client crossing a bucket rolls nothing and starts nothing; it applies the host's shower as sent;
+        // --test-shower (#316, #2716): each player's timer brings a shower 1-2 h of world time after their last, rolled by the
+        // authority. The local player flies 3 km up (no target, no sky to see); another player (an interest centre, session
+        // 7) stands 1.5 km away on the ground.
+        //   1. both players get a timer; jumping 2 h ahead starts exactly one shower (the gameplay RNG rolls it);
+        //   2. a client jumping 2 h rolls nothing and starts nothing; it applies the host's shower as sent;
         //   3. a forced shower starts although the local player is in the air, and both meteorites land at the centre;
-        //   4. the shower is saved and loaded with the world.
+        //   4. the shower and the local player's timer are saved and loaded with the world;
+        //   5. the gaps: the local player alone, world time stepped 5 min a frame for 100 h: every gap between showers is
+        //      1-2 h (plus a step), and there are about 100 h / 1.5 h of them;
+        //   6. a --host server's stand-in (Events_SetLocalPlayerTimer(false)) has no timer and gets no shower in 20 h.
         if (benchShower && gameState == 1 && !loading && WorldIdle()) {
             static int sf = 0, phase = 0;
             static bool rolled = false, clientQuiet = false, clientApplied = false, started = false, landed = false, kept = false;
             static uint32_t count0 = 0;
             static uint64_t rng0 = 0;
+            static int timers = 0, gapsBad = 0, gaps = 0;
+            static double lastStart = -1.0, gapMin = 1e9, gapMax = 0.0;
             static Vector3 centre{};
             static EventsShower host{};
             Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
@@ -12225,17 +12232,20 @@ int main(int argc, char** argv)
                     if (pf->elevation(d) > 5.0f) break;
                 }
                 centre = Vector3Scale(d, pf->radius + pf->elevation(d) + 1.0f);
-                gInterestCentres = { InterestCentre{ p->id, centre } };
+                gInterestCentres = { InterestCentre{ p->id, centre, 7 } };
+            } else if (phase == 0 && sf == 8) { // the centre's timer is set by now
+                timers = Events_PlayerTimers();
                 rng0 = GameRng_State(); count0 = Events_ShowerCount();
-                SetWorldTime((floor(WorldTime() / 600.0) + 1.0) * 600.0 + 1.0); // into the next bucket
+                SetWorldTime(WorldTime() + kMeteorShowerMaxGapSeconds + 1.0); // both timers are due: one shower, the other waits
                 phase = 1; sf = 0;
             } else if (phase == 1 && sf == 3) {
                 fly();
-                rolled = GameRng_State() != rng0;
-                // As a client: another bucket rolls nothing; the host's shower applies as sent.
+                rolled = timers == 2 && GameRng_State() != rng0 && Events_ShowerCount() == count0 + 1 && Events_ShowerOn();
+                printf("bench: shower: timers %d, showers after a 2-h jump %u\n", timers, Events_ShowerCount() - count0);
+                // As a client: a jump rolls nothing; the host's shower applies as sent.
                 gNetRole = NetRole::Client;
                 rng0 = GameRng_State(); count0 = Events_ShowerCount();
-                SetWorldTime(WorldTime() + 600.0);
+                SetWorldTime(WorldTime() + kMeteorShowerMaxGapSeconds + 1.0);
                 phase = 2; sf = 0;
             } else if (phase == 2 && sf == 3) {
                 clientQuiet = GameRng_State() == rng0 && Events_ShowerCount() == count0;
@@ -12264,7 +12274,7 @@ int main(int argc, char** argv)
                     const bool saved = SaveWorld(world);
                     Events_Reset(); // forget it: the load must bring it back
                     const bool loaded = saved && LoadWorldSave(world);
-                    kept = loaded;
+                    kept = loaded && Events_PlayerTimers() == 1; // the local player's timer (a session's is not saved)
                     phase = 4; sf = 0;
                 }
             } else if (phase == 4 && sf == 3) {
@@ -12274,19 +12284,36 @@ int main(int argc, char** argv)
                 count0 = Events_ShowerCount();
                 phase = 5; sf = 0;
             } else if (phase == 5) {
-                // 5. the rate: one bucket per frame for kRateBuckets buckets; the share that started a shower should be near
-                //    kMeteorShowerOdds (5%, user 2026-11-15). Each jump also ends the previous shower before its meteorites.
-                constexpr int kRateBuckets = 600;
-                SetWorldTime((floor(WorldTime() / kMeteorShowerBucketSeconds) + 1.0) * kMeteorShowerBucketSeconds + 1.0);
-                if (sf > kRateBuckets) {
-                    const int showers = (int)(Events_ShowerCount() - count0);
-                    const double expect = kMeteorShowerOdds * kRateBuckets, sigma = sqrt(expect * (1.0 - kMeteorShowerOdds));
-                    const bool rateOk = fabs(showers - expect) < 4.0 * sigma;
-                    printf("bench: shower: rate %d showers in %d buckets (%.1f%%, expected %.0f%% = %.0f +- %.0f)\n", showers, kRateBuckets,
-                           100.0 * showers / kRateBuckets, 100.0 * kMeteorShowerOdds, expect, 4.0 * sigma);
-                    const bool ok = rolled && clientQuiet && clientApplied && started && landed && kept && rateOk;
-                    printf("bench: shower: bucket rolled the game RNG %d, client rolled nothing %d, client applied the host's shower %d, forced shower with the player in the air %d, both meteorites at the other player %d, kept over save/load %d, rate %d -> %s\n",
-                           (int)rolled, (int)clientQuiet, (int)clientApplied, (int)started, (int)landed, (int)kept, (int)rateOk, ok ? "PASS" : "FAIL");
+                // 5. the gaps (user 2026-11-30: once every hour or two per player): the local player alone, world time stepped
+                //    5 min a frame (a shower lasts 2 min, so none blocks the next); each start's gap from the one before.
+                constexpr double kStep = 300.0;
+                constexpr int kSteps = 1200; // 100 h
+                if (sf > 1 && Events_ShowerCount() != count0) {
+                    const double start = Events_GetShower().start;
+                    if (lastStart >= 0.0) {
+                        const double gap = start - lastStart;
+                        ++gaps; gapMin = std::min(gapMin, gap); gapMax = std::max(gapMax, gap);
+                        if (gap < kMeteorShowerMinGapSeconds - 1.0 || gap > kMeteorShowerMaxGapSeconds + kStep + 1.0) ++gapsBad;
+                    }
+                    lastStart = start; count0 = Events_ShowerCount();
+                }
+                SetWorldTime(WorldTime() + kStep);
+                if (sf > kSteps) {
+                    Events_SetLocalPlayerTimer(false); // 6. a --host server's stand-in
+                    count0 = Events_ShowerCount();
+                    phase = 6; sf = 0;
+                }
+            } else if (phase == 6) {
+                SetWorldTime(WorldTime() + 300.0);
+                if (sf > 240) { // 20 h
+                    const bool standInQuiet = Events_ShowerCount() == count0 && Events_PlayerTimers() == 0;
+                    Events_SetLocalPlayerTimer(true);
+                    const bool gapsOk = gapsBad == 0 && gaps >= 50 && gaps <= 80; // ~100 h / 1.55 h = 64
+                    printf("bench: shower: %d gaps in 100 h, %.0f..%.0f min (want %.0f..%.0f + a 5-min step), %d out of range\n",
+                           gaps, gapMin / 60.0, gapMax / 60.0, kMeteorShowerMinGapSeconds / 60.0, kMeteorShowerMaxGapSeconds / 60.0, gapsBad);
+                    const bool ok = rolled && clientQuiet && clientApplied && started && landed && kept && gapsOk && standInQuiet;
+                    printf("bench: shower: a 2-h jump started one shower %d, client rolled nothing %d, client applied the host's shower %d, forced shower with the player in the air %d, both meteorites at the other player %d, kept over save/load %d, gaps 1-2 h %d, stand-in got none %d -> %s\n",
+                           (int)rolled, (int)clientQuiet, (int)clientApplied, (int)started, (int)landed, (int)kept, (int)gapsOk, (int)standInQuiet, ok ? "PASS" : "FAIL");
                     benchShower = false;
                 }
             }
