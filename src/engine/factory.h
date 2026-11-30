@@ -67,6 +67,7 @@ struct MachineView {             // published per machine each tick
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
     std::string alt;                // (#2072) the alternate recipe chosen for it ("" the base recipes)
     long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
+    std::string runLine;            // (#1401) an alchemy vessel's run line; the host fills it for a client's watched machine ("" none)
     bool valid = false;
 };
 
