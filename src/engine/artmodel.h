@@ -33,6 +33,7 @@ struct Image {
     int width = 0, height = 0;   // <= kMaxImageSize each
     std::vector<uint8_t> rgba8;  // decoded, width * height * 4, top row first
     bool srgb = false;           // used as base colour or emissive: sRGB; normal and metal-rough: linear
+    bool nearest = false;        // a sampler asks magFilter NEAREST (Blender "Closest"): pixel-art tiles stay crisp (#2550)
 };
 
 struct Material {   // glTF metallic-roughness; -1 = no texture
