@@ -39,6 +39,9 @@ echo "build jobs: $jobs (nproc $(nproc))"
     echo "RUN=$dir/run"
     echo "CI_SLOT=$slot"
     echo "BUILD_JOBS=$jobs"
+    # (#2706) the game's job workers too (src/engine/jobsystem.cpp: hardware_concurrency - 1 = 11 in a 4-CPU runner, the
+    # scenarios ran 11 workers on a 4-CPU quota): one fewer than the quota, a core left for the main thread
+    echo "RAYLIBGAME_JOB_THREADS=$((jobs > 1 ? jobs - 1 : 1))"
     echo "CCACHE_DIR=$root/ccache"
     echo "CCACHE_MAXSIZE=4G" # (#2706) one ccache for both runners (deweyserver mounts it over ci-persist/ccache)
     echo "RAYLIBGAME_VERSION=$branch $(git rev-parse --short HEAD)"
