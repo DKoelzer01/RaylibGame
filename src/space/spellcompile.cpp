@@ -701,9 +701,9 @@ TEST(SpellCompile, DumpIsStable) {
     ASSERT_TRUE(r.ok);
     EXPECT_EQ(SpellPlan_Dump(r.plan), "step 0 nodes=1 cost=120 casts=1 burden=0 dissonance=0 windup=350 last=0\n"
                                        "  0 touch parent=-1 depth=0 level=0 delay=0 cost=120 fx=burn mods=\n");
-    EXPECT_EQ(SpellPlan_Describe(r.plan, 0), "Touch: Burn.");
+    EXPECT_EQ(SpellPlan_Describe(r.plan, 0), "Touch 3.0 m: Burn.");   // the reach by shape (P1b)
     const Result two = Compile(kRow2);
-    EXPECT_EQ(SpellPlan_Describe(two.plan, 0), "Power Touch: Burn. On hit: Self: Heal.");
+    EXPECT_EQ(SpellPlan_Describe(two.plan, 0), "Power Touch 3.0 m: Burn. On hit: Self: Heal.");
 }
 
 TEST(SpellCompile, EachErrorCodeIsReported) {
