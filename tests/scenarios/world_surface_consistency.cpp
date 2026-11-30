@@ -4,12 +4,13 @@
 //  - Falls (#641 review step 0): cross-sections at +3, +10, +30 and +80 m past each lip, sampled every 1 m out to 80 m from
 //    the centre line: the floor width (ground within 1.5 m of the water below the fall), the walls' mean slope, how straight
 //    they are ("V-ness": the share of wall samples within 0.5 m of the straight line from the floor's edge to where the wall
-//    reaches 80% of the drop) and the pool depth (water below the fall minus the lowest ground in the section). The lip line:
+//    reaches 80% of the drop) and the pool depth (the river's level at the section minus its lowest ground). The lip line:
 //    across the valley, the share of the valley floor (ground 2 m upstream within 2 m of the top) where the ground drops by
 //    more than half the fall within 2 m either side of the lip (a cliff line straight across, the box notch's real fault).
 //  - Confluences: links ending at the same node; the spread of their downstream levels there (a step a tributary falls).
 //  - Lakes: on a 10 m grid over each lake near the start, ground above the level inside the basin's cells (a dry floor) and
-//    ground under the level more than 0.5 m with no water (a drowned shore, a hole beside the lake).
+//    ground under the level by more than 0.5 m within 30 m past the water region's edge (a drowned shore: the water ends on
+//    a straight edge there).
 //  - A hash of every link's levels (0.01 m), for host/client and baked/unbaked comparisons (#2523).
 #include "scenario.h"
 #include "rivers.h"
@@ -104,7 +105,9 @@ SCENARIO("world/surface-consistency") {
             for (int k = 0; k < 4; ++k) {
                 std::vector<float> g;
                 for (float o = -kHalfSpan; o <= kHalfSpan; o += 1.0f) g.push_back(ground(at(f.lip, f.down, kAt[k], side, o)));
-                const Section sc = Measure(g, w, f.drop);
+                // The water here: the river keeps falling past the pool, so each section is read against its own level.
+                const RiverNetwork::Hit h = net->nearest(at(f.lip, f.down, kAt[k], side, 0.0f), 60.0f);
+                const Section sc = Measure(g, h.found ? std::min(w, h.level) : w, f.drop);
                 if (sc.ok) {
                     floorW[k].push_back(sc.floorW);
                     slope[k].push_back(sc.slope);
@@ -167,6 +170,7 @@ SCENARIO("world/surface-consistency") {
                           links, (unsigned long long)hash, confluences, stepped, worstStep));
         c.metric("confluences with a level step over 0.5 m", stepped, "confluences");
         c.metric("worst confluence level step", worstStep, "m");
+        c.metric("confluences near the start", confluences, "confluences");
 
         // Lakes near the start: dry floor and drowned shore on a 10 m grid.
         long lakeSamples = 0, dryFloor = 0, drowned = 0;
@@ -192,7 +196,9 @@ SCENARIO("world/surface-consistency") {
                         const float gq = ground(q);
                         ++lakeSamples;
                         if (near && qo <= 0.0f && gq > L.level + 0.5f) ++dryFloor;
-                        if ((!near || qo >= RiverNetwork::kLakeMargin) && gq < L.level - 0.5f) ++drowned;
+                        // Just past the water region's edge (lakeAt reports out to 2 x the margin): ground under the level
+                        // there ends the water on a straight edge; farther out it is another valley or below the outlet.
+                        if (near && qo >= RiverNetwork::kLakeMargin && qo < RiverNetwork::kLakeMargin + 30.0f && gq < L.level - 0.5f) ++drowned;
                     }
             }
         }
