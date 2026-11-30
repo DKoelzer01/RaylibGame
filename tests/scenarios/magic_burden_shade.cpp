@@ -9,6 +9,7 @@
 #include "player.h"
 #include "playersession.h"
 #include "world.h"
+#include <filesystem>
 #include <raymath.h>
 
 namespace {
@@ -54,7 +55,11 @@ SCENARIO("magic/burden-shade") {
         const Vector3 eye = Vector3Add(c.body->toLocalOf(player.position, c.world.renderOrigin), Vector3Scale(up, 1.6f));
         player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(Vector3Add(at, Vector3Scale(up, 0.9f)), eye)));
         if (c.t < 1.5) return false;
-        c.shot("burden_shade", 100.0);
+        // (#2624) The shot is a picture kept for review (100 %: no pixel gate). The Linux runner runs this scenario
+        // (tag:creatures) but has no baseline store, so recording the first baseline there would fail: skip it, noted.
+        std::error_code ec;
+        if (std::filesystem::is_directory(Scenario_BaselineDir(), ec)) c.shot("burden_shade", 100.0);
+        else c.note("no baseline store at " + Scenario_BaselineDir() + ": no shot");
         return true;
     });
     s.step("killed, it leaves Rot essence", 10.0, [](ScenarioCtx& c) {
