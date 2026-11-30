@@ -1415,7 +1415,7 @@ int main(int argc, char** argv)
     if (vramReport && IsWindowReady()) GpuMem_Install(); // --vram (#302): count GPU allocations per subsystem from here on
     // A long world-generation step (the erosion bake, #362) runs on a thread; meanwhile draw the loading screen with its
     // progress, so the window stays responsive. From inside a frame (the debug menu's Regenerate) just wait.
-    gBeforeSaveWorld = [] { BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation
+    gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
     gWorldGenWait = [bench](float progress, const char* what) {
         if (gJoin.conn) NetClient_Update(gJoin); // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
         if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return; }
@@ -12206,7 +12206,7 @@ int main(int argc, char** argv)
         //   6. a --host server's stand-in (Events_SetLocalPlayerTimer(false)) has no timer and gets no shower in 20 h.
         if (benchShower && gameState == 1 && !loading && WorldIdle()) {
             static int sf = 0, phase = 0;
-            static bool rolled = false, clientQuiet = false, clientApplied = false, started = false, landed = false, kept = false;
+            static bool rolled = false, clientQuiet = false, clientApplied = false, started = false, landed = false, kept = false, sawLanding = false;
             static uint32_t count0 = 0;
             static uint64_t rng0 = 0;
             static int timers = 0, gapsBad = 0, gaps = 0;
@@ -12262,14 +12262,24 @@ int main(int argc, char** argv)
                 const EventsShower s = Events_GetShower();
                 if (sf == 4) SetWorldTime(s.start + 0.40 * (s.end - s.start));
                 if (sf == 8) SetWorldTime(s.start + 0.80 * (s.end - s.start));
-                if (sf == 12) {
+                sawLanding = sawLanding || Events_PendingLandings() > 0; // (#2732) the crater folds on a worker: a frame or more
+                static float worstFrame = 0.0f; // (#2732) the impacts' frames: 130-170 ms each when the crater folded here (-O1)
+                if (sf > 4) worstFrame = std::max(worstFrame, GetFrameTime());
+                if (sf == 12) printf("bench: shower: worst frame around the impacts %.1f ms\n", worstFrame * 1e3f);
+                if (sf >= 12 && (Events_PendingLandings() == 0 || sf > 600)) {
                     int atPlayer = 0, atCentres = 0;
                     Events_ImpactTargets(atPlayer, atCentres);
-                    int near = 0;
-                    if (p->plots) for (auto& pl : p->plots->plots) for (const Part& part : pl->parts)
-                        if (part.type == PartType::Meteorite && Vector3Distance(pl->toBody({ (part.origin.x + 0.5f) * kCellSize, 0.0f, (part.origin.z + 0.5f) * kCellSize }), centre) < 260.0f) ++near;
-                    landed = atCentres == 2 && atPlayer == 0 && near >= 1;
-                    printf("bench: shower: meteorites at the centre %d, at the local player %d, meteorite parts near the centre %d (shower %.0f..%.0f s, now %.0f s, started %d)\n", atCentres, atPlayer, near, s.start, s.end, WorldTime(), (int)started);
+                    int near = 0, inCrater = 0;
+                    if (p->plots) for (auto& pl : p->plots->plots) for (const Part& part : pl->parts) {
+                        if (part.type != PartType::Meteorite) continue;
+                        const Vector3 at = pl->toBody({ (part.origin.x + 0.5f) * kCellSize, (part.origin.y + 0.5f) * kCellSize, (part.origin.z + 0.5f) * kCellSize });
+                        if (Vector3Distance(at, centre) >= 260.0f) continue;
+                        ++near;
+                        inCrater += p->densityAt(Vector3Add(at, Vector3Scale(Vector3Normalize(at), 2.5f))) < ISO_LEVEL; // the bowl over it is open
+                    }
+                    landed = atCentres == 2 && atPlayer == 0 && near >= 1 && inCrater == near && sawLanding && Events_PendingLandings() == 0;
+                    printf("bench: shower: meteorites at the centre %d, at the local player %d, meteorite parts near the centre %d (%d in an open crater), landed over later frames %d, still landing %d (shower %.0f..%.0f s, now %.0f s, started %d, frame %d)\n",
+                           atCentres, atPlayer, near, inCrater, (int)sawLanding, Events_PendingLandings(), s.start, s.end, WorldTime(), (int)started, sf);
                     host = s;
                     const bool saved = SaveWorld(world);
                     Events_Reset(); // forget it: the load must bring it back

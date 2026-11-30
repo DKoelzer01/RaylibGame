@@ -19,7 +19,9 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -55,8 +57,54 @@ namespace {
         return Vector3DotProduct(Vector3Normalize(world.sunDirection), body.dirToWorld(Vector3Normalize(local))) < -0.1f;
     }
 
-    // A meteor comes down `dist` m from `me` (body-local: a player or an interest centre) on a bearing.
-    bool Impact(Scene& world, Planetoid& body, Vector3 me, float dist, float bearing) {
+    // (#2732) A crater's terrain, folded on a worker: the carve took 130-170 ms on the main thread (-O1), each impact.
+    // Stage Crater: the bowl folds; once it is in, the meteorite is placed and its foundation folds (Stage Foundation).
+    struct Landing {
+        std::string body; Vector3 bottom; uint8_t rot = 0;
+        enum class Stage { Crater, Foundation } stage = Stage::Crater;
+        std::shared_ptr<TerrainFold> fold;
+    };
+    std::vector<Landing> landings;
+
+    void PlaceMeteorite(Planetoid& body, Vector3 bottom, uint8_t rot, std::vector<TerrainEdit>* foundation) {
+        if (!body.plots) body.plots = std::make_unique<PlotSet>();
+        Plot* plot = body.plots->plotFor(bottom, 0.0f, true);
+        if (!plot) return;
+        const Part m{ PartType::Meteorite, plot->cellAt(plot->toPlot(bottom)), rot, 0 };
+        if (plot->place(m) < 0) return;
+        if (!foundation) { BuildTool_LayFoundation(body, *plot, m); return; }
+        BuildTool_BeginFoundationBatch();
+        BuildTool_LayFoundation(body, *plot, m);
+        BuildTool_TakeFoundationBatch(*foundation);
+    }
+
+    // Moves each landing on when its fold is done (now: all of them, waiting; for a save). Folded again from the new
+    // snapshot when another edit landed meanwhile (PublishTerrainFold refuses a stale base).
+    void AdvanceLandings(bool now) {
+        for (auto it = landings.begin(); it != landings.end();) {
+            Planetoid* body = Planetoid::find(it->body);
+            if (!body) { it = landings.erase(it); continue; } // the world changed
+            if (!now && !it->fold->done.load(std::memory_order_acquire)) { ++it; continue; }
+            if (now) while (!it->fold->done.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!PublishTerrainFold(*body, *it->fold)) {
+                if (now) ApplyTerrainEdits(*body, it->fold->edits.data(), it->fold->edits.size());
+                else { it->fold = FoldTerrainEditsAsync(*body, it->fold->edits); ++it; continue; }
+            }
+            if (it->stage == Landing::Stage::Crater) {
+                std::vector<TerrainEdit> foundation;
+                PlaceMeteorite(*body, it->bottom, it->rot, &foundation);
+                if (!foundation.empty()) {
+                    if (now) ApplyTerrainEdits(*body, foundation.data(), foundation.size());
+                    else { it->fold = FoldTerrainEditsAsync(*body, std::move(foundation)); it->stage = Landing::Stage::Foundation; ++it; continue; }
+                }
+            }
+            it = landings.erase(it);
+        }
+    }
+
+    // A meteor comes down `dist` m from `me` (body-local: a player or an interest centre) on a bearing. async: its crater
+    // and meteorite land over the next frames (#2732); otherwise now (tests that look at the crater at once).
+    bool Impact(Scene& world, Planetoid& body, Vector3 me, float dist, float bearing, bool async = true) {
         const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
         if (!pf) return false;
         const Vector3 up = Vector3Normalize(me);
@@ -72,15 +120,11 @@ namespace {
         c.center = Vector3Subtract(ground, Vector3Scale(d, 1.2f));
         c.radius = 3.5f;
         c.carve = true;
-        ApplyTerrainEdit(body, c);
-        // The meteorite at the bottom, half sunk.
+        // The meteorite at the bottom, half sunk (its turn rolled now: the gameplay RNG's order doesn't depend on the fold).
         const Vector3 bottom = Vector3Subtract(ground, Vector3Scale(d, 1.2f + 3.5f - 0.6f));
-        if (!body.plots) body.plots = std::make_unique<PlotSet>();
-        Plot* plot = body.plots->plotFor(bottom, 0.0f, true);
-        if (plot) {
-            const Part m{ PartType::Meteorite, plot->cellAt(plot->toPlot(bottom)), (uint8_t)GameRng_Int(0, 23), 0 };
-            if (plot->place(m) >= 0) BuildTool_LayFoundation(body, *plot, m);
-        }
+        const uint8_t rot = (uint8_t)GameRng_Int(0, 23);
+        if (async) landings.push_back({ body.name, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }) });
+        else { ApplyTerrainEdit(body, c); PlaceMeteorite(body, bottom, rot, nullptr); }
         if (body.trees) body.trees->addClearing(ground, 6.0f);
         ParticleBurst dust;
         dust.kind = ParticleKind::Dust; dust.color = { 110, 95, 80, 220 }; dust.count = 60;
@@ -105,7 +149,9 @@ namespace {
     }
 }
 
-void Events_Reset() { nextShower.clear(); showerFor = kAnyPlayer; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
+void Events_FinishLandings() { AdvanceLandings(true); }
+int Events_PendingLandings() { return (int)landings.size(); }
+void Events_Reset() { landings.clear(); nextShower.clear(); showerFor = kAnyPlayer; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
 bool Events_ShowerOn() { return WorldTime() < showerEnd; }
 void Events_ForceShower() { force = true; }
 void Events_SetLocalPlayerTimer(bool on) { localTimer = on; if (!on) nextShower.erase(kLocalPlayer); }
@@ -179,6 +225,7 @@ static void SimulateShowers(Scene& world) {
 }
 
 void Events_Update(Scene& world, float dt) {
+    if (!landings.empty()) { PROFILE_SCOPE("events: landings"); AdvanceLandings(false); } // (#2732) craters folded on a worker
     if (Net_IsAuthority()) SimulateShowers(world);
     // The viewer's part (cosmetic, per client): the toast and streaks, where this player's sky is dark.
     Planetoid* body = player.nearest;
@@ -256,5 +303,5 @@ bool Events_LoadLine(const char* tok, FILE* f) {
 }
 
 bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing) {
-    return Impact(world, body, body.toLocalOf(player.position, world.renderOrigin), dist, bearing);
+    return Impact(world, body, body.toLocalOf(player.position, world.renderOrigin), dist, bearing, false); // the crater at once
 }
