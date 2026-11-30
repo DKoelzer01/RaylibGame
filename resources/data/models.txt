@@ -10,6 +10,9 @@
 #   model creature:woolback creatures/woolback.glb
 #   clip walk walk
 model part:anvil machines/anvil.glb
+model workpiece:bloom workpieces/bloom.glb   # (#2577) the piece on an anvil face; its "metal" material takes the metal's colour
+model workpiece:bar workpieces/bar.glb
+model workpiece:head workpieces/head.glb
 model part:bloomery machines/bloomery.glb
 model part:bellows machines/bellows.glb
 model port:tuyere machines/tuyere.glb
