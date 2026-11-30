@@ -1,5 +1,7 @@
 #include "viewmodel.h"
 #include "animals.h"
+#include "artdraw.h"
+#include "artregistry.h"
 #include "buildtool.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -348,6 +350,24 @@ void Viewmodel_Draw(Scene& world) {
         if (const PartMaterial* m = Composed_Material(ItemData::Get(ToolWear_HeldData(held), "h"))) head = { m->r, m->g, m->b, 255 };
         // Scaled to 0.65: full size, the head filled the upper right of the view.
         const Matrix handle = MatrixMultiply(MatrixScale(0.65f, 0.65f, 0.65f), local({ 0, 0.09f, -0.07f }, { -14, 0, 10 }));
+        // (#2452) A tool with an art model (models.txt "item:<tool>") draws it in the handle's frame (the .glb is built
+        // in it: origin at the handle's centre, the handle along +y), its "head" material tinted the head's colour.
+        if (tool.type == ToolType::Pickaxe) {
+            const art::ModelEntry* entry = nullptr;
+            if (const auto m = art::ArtModelFor("item:pickaxe", &entry)) {
+                ArtTint tint;
+                tint.material = m->materialIndex("head");
+                const unsigned char c[3] = { head.r, head.g, head.b };
+                for (int k = 0; k < 3; ++k) tint.rgb[k] = powf(c[k] / 255.0f, 2.2f); // the base colour factor is linear
+                rlDrawRenderBatchActive(); // the boxes drawn so far (the hand) go first
+                ArtDraw_DrawNow(m, MatrixMultiply(entry->placement(), handle), light, tint);
+                rlDrawRenderBatchActive();
+                rlEnableBackfaceCulling();
+                EndMode3D();
+                rlSetClipPlanes(nearDefault, farDefault);
+                return;
+            }
+        }
         Box(handle, { 0.028f, 0.42f, 0.028f }, wood, light);
         auto onHandle = [&](Vector3 p, Vector3 rotDeg = { 0, 0, 0 }) { return MatrixMultiply(At(p, rotDeg), handle); };
         switch (tool.type) {
