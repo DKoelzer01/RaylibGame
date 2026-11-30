@@ -115,7 +115,10 @@ test; add a line when something goes wrong).
   the coordinator.
 - **Restarts (#1897, user 2026-11-26; threshold ~180K since 2026-11-29, cost per call scales with context):** the coordinator restarts a topic session above ~180K context at a task boundary:
   `tools/coord/cycle_session.sh check <name>`, ask it to finish and write `build/session-handoff.md` (wait for idle),
-  then `restart <id|name>` (or `restart <id|name> --when-idle <minutes>`: it writes the `build/restart-requested` marker, which
+  then `restart <id|name>`. **A topic session restarts itself (user, 2026-11-30):** at a task boundary above ~180K
+  (`cycle_session.sh check <your name>`), write your handoff (done, PRs, next, blocked), run `tools/coord/cycle_session.sh self`
+  (detached restart; needs a handoff written in the last 60 min), and end the turn with no further tool calls. The coordinator
+  stays the backstop above 250K. (The coordinator's own form: `restart <id|name>` or `restart <id|name> --when-idle <minutes>`: it writes the `build/restart-requested` marker, which
   lets the Stop guard end the session's turn, and waits for two idle reads; #2469). 180K is the only threshold. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
   `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
