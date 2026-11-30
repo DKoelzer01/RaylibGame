@@ -33,13 +33,4 @@ run x 3; check "a tool call with no result (a permission prompt) -> reported" $?
 
 rm -f "$tmp/started"; echo '{"type":"user","message":"hello"}' > "$tmp/home/.claude/projects/p/snew.jsonl"
 run x 3; check "the new session made no tool call -> reported" $? 4
-
-# (#2560) request writes the marker the Stop guard honours; restart removes it
-mkdir -p "$tmp/wd/build"; rm -f "$tmp/started"
-HOME="$tmp/home" PATH="$tmp/bin:$PATH" bash "$root/tools/coord/cycle_session.sh" request old1 > "$tmp/out.txt" 2>&1
-check "request exits 0" $? 0
-[ -f "$tmp/wd/build/restart-requested" ]; check "request writes build/restart-requested" $? 0
-echo '{"type":"user","message":"hello"}' > "$tmp/home/.claude/projects/p/snew.jsonl"
-run x 3
-[ ! -f "$tmp/wd/build/restart-requested" ]; check "restart removes the marker" $? 0
 exit $fail

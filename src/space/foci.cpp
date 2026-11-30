@@ -42,15 +42,9 @@ bool Foci_LoadText(const std::string& text, std::string& error) {
             else if (kw == "effects") f.maxEffects = v;
             else if (kw == "slots") f.slots = v;
             else if (kw == "windup") f.windupPermille = v;
-            else if (kw == "nodes") f.maxNodes = v;
-            else if (kw == "expanded") f.maxExpanded = v;
-            else if (kw == "depth") f.maxDepth = v;
-            else if (kw == "delay") f.delayMs = v;
-            else if (kw == "recharge") f.rechargeMs = v;
             else { error = at + "unknown focus field '" + kw + "'"; return false; }
         }
         if (f.maxParts < 2 || f.maxEffects < 1 || f.slots < 1 || f.windupPermille < 1) { error = at + "parts >= 2, effects >= 1, slots >= 1, windup >= 1"; return false; }
-        if (f.maxNodes < 0 || f.maxExpanded < 0 || f.maxDepth < 0 || f.delayMs < 0 || f.rechargeMs < 0) { error = at + "nodes, expanded, depth, delay and recharge can't be negative"; return false; }
         for (const FocusType& o : out) if (o.id == id) { error = at + "duplicate focus '" + id + "'"; return false; }
         out.push_back(f);
     }
