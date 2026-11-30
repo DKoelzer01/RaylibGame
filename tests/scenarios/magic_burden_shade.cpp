@@ -18,7 +18,7 @@ int rotBefore = 0;
 }
 
 SCENARIO("magic/burden-shade") {
-    s.tags = { "magic", "creatures" };
+    s.tags = { "magic", "creatures", "visual" }; // (visual: it takes a shot, so not on the null-GL shards; the GPU runner runs it)
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
