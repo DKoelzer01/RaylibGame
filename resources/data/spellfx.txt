@@ -1,0 +1,12 @@
+# Spell effect visuals (#2703): the particle bursts each client shows for a SpellFx Deliver, by the effect's 2-letter code
+# (resources/data/spelltokens.txt, spec-spell-phase1 4.3 and 5.1). A code may have several lines (drawn together); a code
+# with none shows nothing (an unknown code is ignored). The light effect's glow comes from SpellFx Light, not from here.
+#
+# burst <code> | <kind: smoke fire dust debris spark splash firefly> | colour <RRGGBB> | count <n> | size <m> | life <s>
+#              | speed <m/s> | spread <0 along the surface normal .. 1 any direction>
+burst bu | fire    | colour ffb040 | count 24 | size 0.25 | life 0.6 | speed 2.5 | spread 0.8
+burst bu | smoke   | colour 3a3532 | count 8  | size 0.35 | life 1.4 | speed 0.8 | spread 0.5
+burst ch | spark   | colour a8e0ff | count 30 | size 0.06 | life 0.7 | speed 3.0 | spread 1.0
+burst ch | dust    | colour e4f2ff | count 12 | size 0.30 | life 1.2 | speed 0.6 | spread 1.0
+burst he | firefly | colour 90ffa8 | count 16 | size 0.08 | life 1.5 | speed 0.9 | spread 0.4
+burst li | spark   | colour ffe8a0 | count 18 | size 0.05 | life 0.5 | speed 2.0 | spread 1.0
