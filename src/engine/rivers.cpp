@@ -12,7 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdlib>
+#include <cstring>
 
 namespace {
     const Vector3 kN[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
@@ -851,10 +851,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     for (int k = 0; k < M; ++k) nodeDisc[k] = discWidthOf(k);
     for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) nodeChildQ[nodeParent[k]] += std::max(nodeQ[k], 1.0f);
     nodeTopo = topo;
-    flowCur.reset(new std::atomic<float>[pieces.size()]);
-    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1.0f, std::memory_order_relaxed);
-    flowSet.assign(pieces.size(), -1.0f);
-    flowSent.assign(pieces.size(), 1.0f);
+    initFlow();
     // Heads (#625): every source, and whether a waterfall comes within its first 3 links.
     for (int k = 0; k < M; ++k) {
         if (mainChildN[k] >= 0) continue;
@@ -1275,4 +1272,157 @@ int RiverNetwork::pieceBeyond(int piece, Vector3 centre, float dist) const {
     for (int k = nodeParent[piece], j = 0; k >= 0 && k < (int)pieces.size() && k < (int)nodeParent.size() && j < 64; k = nodeParent[k], ++j) // from the next link: this one starts upstream
         if (Vector3Distance(pieces[k].a, centre) > dist) return k;
     return -1;
+}
+
+void RiverNetwork::initFlow() {
+    flowCur.reset(new std::atomic<float>[pieces.size()]);
+    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1.0f, std::memory_order_relaxed);
+    flowSet.assign(pieces.size(), -1.0f);
+    flowSent.assign(pieces.size(), 1.0f);
+    flowAny.store(false, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stored network (#2523)
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+    constexpr char kRiverMagic[4] = { 'R', 'I', 'V', '1' };
+    // rivers.cpp's build: the build code lives here, so a rebuilt file never loads a network an older build made.
+    constexpr const char* kRiverBuildStamp = __DATE__ " " __TIME__;
+
+    uint64_t Fnv(const unsigned char* p, size_t n, uint64_t h = 1469598103934665603ull) {
+        for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+        return h;
+    }
+    uint64_t StampedKey(uint64_t key) { return Fnv((const unsigned char*)kRiverBuildStamp, strlen(kRiverBuildStamp), key); }
+
+    struct Out {
+        std::vector<unsigned char>& b;
+        template <class T> void pod(const T& v) { const auto* p = (const unsigned char*)&v; b.insert(b.end(), p, p + sizeof(T)); }
+        void v3(Vector3 v) { pod(v.x); pod(v.y); pod(v.z); }
+        template <class T> void vec(const std::vector<T>& v) { pod((uint32_t)v.size()); if (!v.empty()) { const auto* p = (const unsigned char*)v.data(); b.insert(b.end(), p, p + v.size() * sizeof(T)); } }
+    };
+    struct In {
+        const unsigned char* p; size_t n, at = 0; bool ok = true;
+        template <class T> void pod(T& v) { if (!ok || at + sizeof(T) > n) { ok = false; return; } memcpy(&v, p + at, sizeof(T)); at += sizeof(T); }
+        void v3(Vector3& v) { pod(v.x); pod(v.y); pod(v.z); }
+        template <class T> void vec(std::vector<T>& v, uint32_t maxCount = 1u << 28) {
+            uint32_t c = 0; pod(c);
+            if (!ok || c > maxCount || at + (size_t)c * sizeof(T) > n) { ok = false; return; }
+            v.resize(c);
+            if (c) memcpy(v.data(), p + at, (size_t)c * sizeof(T));
+            at += (size_t)c * sizeof(T);
+        }
+    };
+}
+
+void RiverNetwork::serialise(std::vector<unsigned char>& out) const {
+    Out o{ out };
+    o.pod(R); o.pod(cell); o.pod(reachM); o.pod(n);
+    o.pod(st); // ints and floats only (no padding)
+    o.vec(lakes); // a Vector3 and four 4-byte fields (no padding)
+    { // the lake cells, in cell order (the map's own order differs between runs)
+        std::vector<std::pair<int, int>> fl(fineLake.begin(), fineLake.end());
+        std::sort(fl.begin(), fl.end());
+        o.pod((uint32_t)fl.size());
+        for (const auto& [g, id] : fl) { o.pod(g); o.pod(id); }
+    }
+    o.vec(nodeCell); o.vec(nodeParent); o.vec(nodePiece); o.vec(nodeDisc); o.vec(nodeQ); o.vec(nodeChildQ); o.vec(nodeTopo);
+    o.pod((uint32_t)pieces.size());
+    for (const Piece& pc : pieces) { // field by field: the struct has padding
+        o.v3(pc.a); o.v3(pc.b); o.pod(pc.la); o.pod(pc.lb); o.pod(pc.wa); o.pod(pc.wb); o.pod(pc.da); o.pod(pc.db);
+        o.v3(pc.mid); o.pod(pc.halfLen); o.pod(pc.fallT); o.pod(pc.reachSlope); o.pod((uint8_t)pc.inLake);
+        o.pod(pc.backTop); o.pod(pc.backDist); o.v3(pc.backLip); o.v3(pc.backDir);
+        for (int b : pc.backFalls) o.pod(b);
+    }
+    { // the index, flattened: per cell its count, then every list
+        std::vector<int> counts(index.size()), all;
+        for (size_t c = 0; c < index.size(); ++c) { counts[c] = (int)index[c].size(); all.insert(all.end(), index[c].begin(), index[c].end()); }
+        o.vec(counts); o.vec(all);
+    }
+    o.vec(lake); o.vec(lakeSteps);
+}
+
+bool RiverNetwork::deserialise(const unsigned char* p, size_t size) {
+    In in{ p, size };
+    in.pod(R); in.pod(cell); in.pod(reachM); in.pod(n);
+    in.pod(st);
+    in.vec(lakes);
+    uint32_t nl = 0; in.pod(nl);
+    for (uint32_t i = 0; i < nl && in.ok; ++i) { int g = 0, id = 0; in.pod(g); in.pod(id); fineLake[g] = id; }
+    in.vec(nodeCell); in.vec(nodeParent); in.vec(nodePiece); in.vec(nodeDisc); in.vec(nodeQ); in.vec(nodeChildQ); in.vec(nodeTopo);
+    uint32_t np = 0; in.pod(np);
+    if (!in.ok || np > (1u << 26)) return false;
+    pieces.resize(np);
+    for (Piece& pc : pieces) {
+        uint8_t inLake = 0;
+        in.v3(pc.a); in.v3(pc.b); in.pod(pc.la); in.pod(pc.lb); in.pod(pc.wa); in.pod(pc.wb); in.pod(pc.da); in.pod(pc.db);
+        in.v3(pc.mid); in.pod(pc.halfLen); in.pod(pc.fallT); in.pod(pc.reachSlope); in.pod(inLake); pc.inLake = inLake != 0;
+        in.pod(pc.backTop); in.pod(pc.backDist); in.v3(pc.backLip); in.v3(pc.backDir);
+        for (int& b : pc.backFalls) in.pod(b);
+    }
+    std::vector<int> counts, all;
+    in.vec(counts); in.vec(all);
+    in.vec(lake); in.vec(lakeSteps);
+    if (!in.ok || in.at != size || n < 1) return false;
+    // Every index the queries follow must be in range (a damaged file must not crash a chunk build).
+    const size_t N = (size_t)6 * n * n, M = nodeCell.size();
+    if (counts.size() != N || lake.size() != N || lakeSteps.size() != N) return false;
+    if (nodeParent.size() != M || nodePiece.size() != M || nodeDisc.size() != M || nodeQ.size() != M || nodeChildQ.size() != M || nodeTopo.size() != M || pieces.size() != M) return false;
+    for (size_t k = 0; k < M; ++k)
+        if (nodeParent[k] < -1 || nodeParent[k] >= (int)M || nodePiece[k] < 0 || nodePiece[k] >= (int)np || nodeTopo[k] < 0 || nodeTopo[k] >= (int)M) return false;
+    for (const Piece& pc : pieces) for (int b : pc.backFalls) if (b < -1 || b >= (int)np) return false;
+    for (const auto& fl : fineLake) if (fl.second < 0 || fl.second >= (int)lakes.size()) return false;
+    index.assign(N, {});
+    size_t at = 0;
+    for (size_t c = 0; c < N; ++c) {
+        if (counts[c] < 0 || at + (size_t)counts[c] > all.size()) return false;
+        index[c].assign(all.begin() + at, all.begin() + at + counts[c]);
+        at += counts[c];
+    }
+    if (at != all.size()) return false;
+    for (int i : all) if (i < 0 || i >= (int)np) return false;
+    return true;
+}
+
+uint64_t RiverNetwork::contentHash() const {
+    std::vector<unsigned char> b;
+    serialise(b);
+    return Fnv(b.data(), b.size());
+}
+
+bool RiverNetwork::save(const std::string& path, uint64_t key) const {
+    if (!bake || path.empty()) return false;
+    std::vector<unsigned char> body;
+    serialise(body);
+    const uint64_t k = StampedKey(key), sum = Fnv(body.data(), body.size()), len = body.size();
+    // Through a temporary file and a rename: a reader (another run sharing the save) never sees half a file.
+    const std::string tmp = path + ".tmp" + std::to_string((unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count() & 0xffffff);
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(kRiverMagic, 1, 4, f) == 4 && fwrite(&k, sizeof k, 1, f) == 1 && fwrite(&len, sizeof len, 1, f) == 1 &&
+              fwrite(body.data(), 1, body.size(), f) == body.size() && fwrite(&sum, sizeof sum, 1, f) == 1;
+    ok = fclose(f) == 0 && ok;
+    if (ok) { std::remove(path.c_str()); ok = std::rename(tmp.c_str(), path.c_str()) == 0; }
+    if (!ok) std::remove(tmp.c_str());
+    return ok;
+}
+
+std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64_t key, const PlanetErosion& ero) {
+    FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
+    if (!f) return nullptr;
+    char magic[4] = {};
+    uint64_t k = 0, len = 0, sum = 0;
+    std::vector<unsigned char> body;
+    bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, kRiverMagic, 4) == 0 && fread(&k, sizeof k, 1, f) == 1 && k == StampedKey(key) &&
+              fread(&len, sizeof len, 1, f) == 1 && len < (1ull << 32);
+    if (ok) { body.resize((size_t)len); ok = fread(body.data(), 1, body.size(), f) == body.size() && fread(&sum, sizeof sum, 1, f) == 1 && sum == Fnv(body.data(), body.size()); }
+    fclose(f);
+    if (!ok) return nullptr;
+    std::unique_ptr<RiverNetwork> net(new RiverNetwork());
+    net->bake = &ero;
+    if (!net->deserialise(body.data(), body.size())) return nullptr;
+    net->initFlow();
+    return net;
 }
