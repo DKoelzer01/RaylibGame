@@ -131,6 +131,10 @@ test; add a line when something goes wrong).
   test in the spec; for files over ~1,000 lines give the function, its line range and the insertion point. Review every
   diff (passing tests don't prove it right); nits only: apply as-is. `code_worker_batch(name)` gives one `apply`
   command. Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
+  **Strict rule (user, 2026-11-30, overnight trial):** implementation goes through `code_worker` unless it cannot
+  achieve what is needed (needs a running game or capture, design judgement across files, a protocol/save decision, or
+  the worker failed twice on the chunk). Split work into chunks it can do; write the code yourself only for what is
+  left, and say in the PR body which chunks you wrote by hand and why. Review every diff before it lands.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
