@@ -7,6 +7,7 @@
 #include "player.h"
 #include "survival.h"
 #include "orefamilies.h"
+#include "oreveins.h"
 #include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
@@ -104,11 +105,18 @@ void Resize(int slots) {
 }
 
 void Scan(Scene& world) {
-    S().scanDist = -1.0f; S().scanKind.clear();
+    S().scanDist = -1.0f; S().scanKind.clear(); S().scanOdds.clear();
     Planetoid* body = player.nearest;
     const PlanetField* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
     if (!pf) return;
     const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
+    // (#2063) Density mode: the families' rough odds over the 3x3x3 deposit cells (96 m each) around you.
+    {
+        const int cx = (int)floorf(me.x / kVeinCell), cy = (int)floorf(me.y / kVeinCell), cz = (int)floorf(me.z / kVeinCell);
+        std::vector<VeinDeposit> around;
+        for (int z = cz - 1; z <= cz + 1; ++z) for (int y = cy - 1; y <= cy + 1; ++y) for (int x = cx - 1; x <= cx + 1; ++x) around.push_back(pf->depositOf(x, y, z));
+        S().scanOdds = OreVeins_OddsText(OreVeins_Odds(around, me), 3);
+    }
     const Vector3 up = Vector3Normalize(me);
     Vector3 east = Vector3CrossProduct({ 0, 1, 0 }, up);
     east = Vector3Length(east) < 1e-3f ? Vector3{ 1, 0, 0 } : Vector3Normalize(east);
@@ -212,8 +220,9 @@ void Suit_Apply(Scene& world, float dt) {
 void Suit_DrawHUD() {
     if (!S().stats.scanner || survival.dead) return;
     const int x = GetScreenWidth() - 300, y = 380;
-    if (S().scanDist < 0.0f) { DrawText("ORE SCANNER: nothing within 64 m", x, y, 16, Fade(RAYWHITE, 0.6f)); return; }
-    DrawText(TextFormat("ORE SCANNER: %s %.0f m", S().scanKind.c_str(), S().scanDist), x, y, 16, Color{ 255, 200, 120, 255 });
+    if (S().scanDist < 0.0f) DrawText("ORE SCANNER: nothing within 64 m", x, y, 16, Fade(RAYWHITE, 0.6f));
+    else DrawText(TextFormat("ORE SCANNER: %s %.0f m", S().scanKind.c_str(), S().scanDist), x, y, 16, Color{ 255, 200, 120, 255 });
+    DrawText(S().scanOdds.empty() ? "Odds: no veins around" : TextFormat("Odds: %s", S().scanOdds.c_str()), x, y + 20, 14, Fade(RAYWHITE, 0.75f)); // (#2063)
 }
 
 // (#822) A carried module into a given slot (a fitted one there goes back to the inventory first): true if fitted.
