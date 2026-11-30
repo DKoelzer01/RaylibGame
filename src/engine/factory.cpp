@@ -4414,7 +4414,7 @@ TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimWithLongCrafts) {
     constexpr long long kTicks = 10 * 60 * kTicksPerSecond;
     const auto full = OracleRun(false, kTicks, 300), summary = OracleRun(true, kTicks, 300);
     summaryOn = was;
-    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace" };
+    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace", "undrained maker" }; // (one per oracle plot: the list ended at four and printf read past it on Windows)
     for (size_t p = 0; p < full.size(); ++p)
         for (const auto& [item, a] : full[p]) {
             const long long bsum = summary[p].count(item) ? summary[p].at(item) : 0;
