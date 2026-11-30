@@ -252,7 +252,7 @@ TEST(Tome, TheShippedTablesLoadAndValidate) {
     ASSERT_TRUE(Research_Load());
     ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt and tome.txt (tests run from the repo root)";
     EXPECT_EQ(Tome_Validate(), "");
-    EXPECT_EQ(Aspects_All().size(), 16u) << "the doc's 16 aspects to start";
+    EXPECT_EQ(Aspects_All().size(), 17u) << "the doc's 17 aspects to start";
     ASSERT_NE(Tome_Find("first_sight"), nullptr) << "discovery's page, and research's resonance tuning needs it";
     EXPECT_NE(Aspects_Of("node:storm"), nullptr);
     for (const char* k : { "earth", "water", "fire", "air", "storm", "shard", "aether" })
