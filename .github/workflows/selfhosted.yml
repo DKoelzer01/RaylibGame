@@ -482,6 +482,17 @@ jobs:
           [ "$rc" = 0 ] && rc=$rcj
           echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
           exit $rc
+      - name: Server soak over sim hours (test_server_soak.sh, nightly only)
+        # (#2735) a --server stepping uncapped for up to 4 sim hours must not get slower or grow. Reports only: its log is
+        # not in join-logs (mark_failures), so a FAIL doesn't turn the job red until it has passed on staging a while.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
+        timeout-minutes: 16
+        continue-on-error: true
+        env:
+          EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion
+        run: |
+          set -o pipefail
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 900 -- bash tools/test_server_soak.sh 2>&1 | tee "$RUN/soak.log"
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
