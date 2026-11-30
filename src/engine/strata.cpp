@@ -137,7 +137,15 @@ RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float dep
     // basalt dykes - thin near-vertical sheets (~3-4 m) where a ~150 m field crosses zero. (GUESS values)
     const float sedBase = 200.0f + 300.0f * ValueNoise(Scaled(p, 1.0f / 4000.0f), seed ^ 0x2517Au) + 40.0f * n(60.0f, 0x2517Bu);
     if ((c.province != 2 && depth > sedBase) || (c.province == 1 && depth > 40.0f)) {
-        if (fabsf(n(150.0f, 0x2517Cu)) < 0.012f) return RockType::Basalt;
+        // The dyke: within 1.75 m of the field's zero surface, by |n| / |grad n| (a plain |n| threshold widened into blobs
+        // tens of metres across where the noise is flat; there, no dyke). The gradient by 1 m differences, only near zero.
+        const float n0 = n(150.0f, 0x2517Cu);
+        if (fabsf(n0) < 0.05f) {
+            auto at = [&](float dx, float dy, float dz) { return ValueNoise(Scaled(Vector3{ p.x + dx, p.y + dy, p.z + dz }, 1.0f / 150.0f), seed ^ 0x2517Cu) - 0.5f; };
+            const float gx = at(1.0f, 0.0f, 0.0f) - n0, gy = at(0.0f, 1.0f, 0.0f) - n0, gz = at(0.0f, 0.0f, 1.0f) - n0;
+            const float g = std::sqrt(gx * gx + gy * gy + gz * gz);
+            if (g > 1e-6f && fabsf(n0) < 1.75f * g) return RockType::Basalt;
+        }
         const float b = n(80.0f, 0x2517Du) + 0.3f * n(25.0f, 0x2517Eu) + (c.province == 1 ? 0.25f : 0.0f);
         return b > 0.08f ? RockType::Granite : b < -0.28f ? RockType::Marble : RockType::Soft;
     }
