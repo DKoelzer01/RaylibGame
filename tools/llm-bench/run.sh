@@ -57,7 +57,7 @@ else
          if [ "$KIND" = plain ]; then echo "hidden exit skipped"   # a script/static check: no game build to test
          else
            # (the base-fail check left the base + tests build in place: rebuild after it)
-           { [ "$KIND" = unit ] && [ "${MUST_FAIL:-0}" != 1 ]; } || cmake --build /cache/out/build -j "$JOBS" --target game_tests > /run/hidden-build.log 2>&1
+           { [ "$KIND" = unit ] && [ "${MUST_FAIL:-0}" != 1 ]; } || bash /compile-slots/compile_slot.sh -- cmake --build /cache/out/build -j "$JOBS" --target game_tests > /run/hidden-build.log 2>&1
            timeout 300 /cache/out/bin/game_tests --gtest_brief=1 > /run/hidden.log 2>&1; echo "hidden exit $?"
          fi
          if [ "$KIND" = testwrite ]; then   # (#2215) the model'"'"'s test must fail with the fix reverted
@@ -70,7 +70,7 @@ docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$K
   --gpus device=GPU-26c7bdf7-5620-6610-af3f-b4b131814584 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
   --cpus 4 --cpu-shares "${CPU_SHARES:-512}" --memory 12g --pids-limit 4096 --security-opt no-new-privileges --cap-drop ALL \
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$T:/task:ro" -v "$RUN:/run" \
-  -v "$B/bin:/bench:ro" -v "$HOME/runner-stack/cache-1:/gpulock" \
+  -v "$B/bin:/bench:ro" -v "$HOME/runner-stack/cache-1:/gpulock" -v "$HOME/compile-slots:/compile-slots" \
   -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=3G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -e RAYLIBGAME_FAST_BUILD=1 -e JOBS=4 -e KIND="$kind" -e TEST_CMD="$test_cmd" -e API="$API" -e LABEL="$label" -e MUST_FAIL="${MUST_FAIL:-0}" -e CTX_CHARS="${CTX_CHARS:-80000}" -e AIDER_EDIT_FORMAT="${AIDER_EDIT_FORMAT:-diff}" \
   -w /work llm-bench:1 bash -c "$inner" > "$RUN/inner.log" 2>&1

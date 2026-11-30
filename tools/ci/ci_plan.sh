@@ -65,6 +65,18 @@ if [ -n "$kind" ]; then # the timed batch: skipped when its commit already has a
     fi
 fi
 [ "${REGRESSION_INPUT:-none}" = headless ] && regression=true
+# (#2706) A PR's run on a commit that already has a finished run (success or failure, not cancelled) repeats that run's
+# verdict at once instead of rebuilding and rerunning it: 36 of 37 runs on 11-29/30 were hand dispatches, several on
+# the same commit. Its plan fails when the earlier run failed, so the merge bot (it reads the newest run on the head SHA)
+# never sees a pass that wasn't earned. FORCE=true (the dispatch's force input) runs it again.
+dup=""
+if [ "$tier" = affected ] && [ "${FORCE:-false}" != true ] && [ -n "$head" ]; then
+    dup=$(gh api "repos/$repo/actions/workflows/selfhosted.yml/runs?head_sha=$head&status=completed&per_page=30" \
+        --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID:-0} and (.conclusion == \"success\" or .conclusion == \"failure\"))] | sort_by(.created_at) | last | select(. != null) | \"\(.id) \(.conclusion)\"" 2>/dev/null) || dup=""
+    if [ -n "$dup" ]; then
+        skip=true; why="$why; ${head:0:8} already has run ${dup% *} (${dup#* }): its verdict stands (dispatch with force=true to run it again)"
+    fi
+fi
 
 scenarios="" server=false
 if [ "$tier" = affected ]; then
@@ -123,8 +135,18 @@ if [ "$tier" = affected ]; then
 else
     scenarios=ALL; server=true
 fi
+# (#2706) A PR's run needs the GPU job only for the GPU check (shader, terrain, fluid, render or build changes:
+# tools/ci/gpu_changes.sh against the merge base), affected scenarios or the server tests: gpu=false and nothing else
+# to run skips the runner entirely.
+gpu=true
+if [ "$tier" = affected ] && [ -n "${baseSha:-}" ]; then
+    g=$(EVENT=push BEFORE="$baseSha" AFTER="${HEAD_SHA:-HEAD}" GITHUB_OUTPUT=/dev/null GITHUB_STEP_SUMMARY="" bash "$(dirname "$0")/gpu_changes.sh" 2>/dev/null |
+        sed -n 's/^GPU steps: \([a-z]*\).*/\1/p')
+    [ "$g" = false ] && gpu=false
+fi
 {
     echo "tier=$tier"
+    echo "gpu=$gpu"
     echo "skip=$skip"
     echo "scenarios=$scenarios"
     echo "server=$server"
@@ -132,6 +154,9 @@ fi
     echo "sha=$head" # (the `passed` job posts self-hosted/passed on it)
     echo "base=${baseSha:-}" # (the affected tier: the merge base, so the GPU check is gated on the PR's own changes)
 } >> "$out"
-line="CI tier: **$tier**$([ $skip = true ] && echo ' (skipped)') - $why. Scenarios: ${scenarios:-none}; server and join tests: $server; regression: $regression"
+line="CI tier: **$tier**$([ $skip = true ] && echo ' (skipped)') - $why. Scenarios: ${scenarios:-none}; server and join tests: $server; GPU check: $gpu; regression: $regression"
 echo "$line"
 echo "$line" >> "$summary"
+# (#2706) a repeat of a failed run fails too (see above)
+if [ "${dup#* }" = failure ]; then echo "::error::${head:0:8} already failed in run ${dup% *}; dispatch with force=true to run it again"; exit 1; fi
+exit 0
