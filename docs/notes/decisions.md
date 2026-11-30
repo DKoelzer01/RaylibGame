@@ -496,7 +496,7 @@ the earlier playtest batches is in git history and the closed issues.
 - Plan and research track approved: "Yes, the research track and surface terrain plan can go ahead as planned." Decisions 1-11 of the review taken as recommended (`build/surface-model-review.md`, comment on #2516).
 - Bake the river graph and the feature list (falls, pools, alcoves, shelters); a separate Stage B/C bake version; swamps flattened in the bake input. The water level is decided once, and the ground near water is built from it.
 - Waterfalls (step 2, #641) go first. Fall kinds follow the rock. Small streams get their own valley.
-- Placed alcoves at water (the approval comment lists "reverse the no-overhangs-at-rivers rule for placed alcoves only") are NOT recorded as a ruling yet: they conflict with the 2026-11-19 overhang ruling below (noise field, not placed features). Terrain asked the user; record the answer here.
+- Placed alcoves are allowed, at water too (user 2026-11-29, on #2516 and #999): falls, cliff bands, bends, sea notches (#2528), alongside the noise-driven overhangs of #1232 (fed by the cliff band, #2527). This amends the 2026-11-19 ruling below: both mechanisms may exist; if generated overhangs fall short, more may be placed as features later.
 - Research track: R1 (#2530) after step 4; R2/R3 (#2531, #2532) on the user's go after steps 7 and 6.
 - Still gated: step 9 (#2529, deleting option A) is irreversible: ask again after a step-5 playtest. Boulders in fall aprons wait for Water to confirm. Steps 2 (Fall poolRadius/poolDepth) and 5 (claimPond, lake ids) touch Water's side.
 - Owner: Terrain. Sub-issues #2522-#2532, #641, #1232.
