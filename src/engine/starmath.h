@@ -34,4 +34,20 @@ double Star_DiscCover(double rs, double ro, double sep);
 // front of it. An occluder farther than the star, or behind the observer, covers nothing.
 double Star_Visibility(DVec3 observer, DVec3 starPos, double starRadius, DVec3 occluderPos, double occluderRadius);
 
+// ---- The system's star (stage 1, #1273) ----
+// The `star` line of bodies.txt. Stage 1 moves the star, not the planets: it circles the home planet (the origin) at
+// `distance` m once per `year` s, starting on +X so today's sun direction is the start. Real orbits around the star wait
+// for Plan 11's frames. Off unless RAYLIBGAME_STAR=1 (the A/B switch back to the fixed sun direction).
+void Star_Configure(double radius, double luminosity, double distance, double year);
+void Star_Clear();
+bool Star_Active();
+double Star_Radius();
+double Star_Luminosity();
+DVec3 Star_Position(double t);       // relative to the home planet at world time t
+DVec3 Star_SunDirection(double t);   // unit, from the home planet towards the star
+
+struct StarOccluder { DVec3 pos; double radius; };
+// How much of the star an observer sees with several spheres (moons, planets) that may stand in front of it: the product of each one's Star_Visibility (occluders do not overlap on the sky in the cases we care about; a product never exceeds the least visibility). 1 = all, 0 = total eclipse. Star position and radius are the ones given.
+double Star_VisibilityMany(DVec3 observer, DVec3 starPos, double starRadius, const StarOccluder* occluders, int count);
+
 #endif
