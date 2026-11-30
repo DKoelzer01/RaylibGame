@@ -1496,13 +1496,13 @@ void NetWrite(NetWriter& w, const MsgFocusEdit& m) {
 }
 bool NetRead(NetReader& r, MsgFocusEdit& m) {
     m.item = r.str(kMaxFocusItemId);
-    if (!Done(r) || m.item.empty() || m.item.size() > kMaxFocusItemId) return false;
+    if (!r.ok || m.item.empty() || m.item.size() > kMaxFocusItemId) return false;
     m.book = r.varu();
-    if (!Done(r)) return false;
+    if (!r.ok) return false;
     m.slot = r.u8();
-    if (!Done(r) || m.slot >= kFocusSlots) return false;
+    if (!r.ok || m.slot >= kFocusSlots) return false;
     m.program = r.str(kMaxFocusProgram);
-    if (!Done(r)) return false;
+    if (!r.ok) return false;
     if (m.program.size() > kMaxFocusProgram) return false;
     for (char c : m.program) {
         if (!FocusProgramChar(c)) return false;
@@ -1515,11 +1515,11 @@ void NetWrite(NetWriter& w, const MsgFocusSlot& m) {
 }
 bool NetRead(NetReader& r, MsgFocusSlot& m) {
     m.book = r.varu();
-    if (!Done(r) || m.book == 0) return false;
+    if (!r.ok || m.book == 0) return false;
     m.slot = r.u8();
-    if (!Done(r) || m.slot >= kFocusSlots) return false;
+    if (!r.ok || m.slot >= kFocusSlots) return false;
     m.program = r.str(kMaxFocusProgram);
-    if (!Done(r) || m.program.size() > kMaxFocusProgram) return false;
+    if (!r.ok || m.program.size() > kMaxFocusProgram) return false;
     for (char c : m.program) {
         if (!FocusProgramChar(c)) return false;
     }
