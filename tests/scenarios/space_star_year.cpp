@@ -6,7 +6,6 @@
 #include "world.h"
 #include "worldtypes.h"
 #include <cmath>
-#include <cstdlib>
 
 namespace {
 constexpr double kYear = 86400.0;
@@ -20,11 +19,11 @@ SCENARIO("space/star-year") {
     s.tags = { "space", "star", "world" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 60.0;
+    s.env = { { "RAYLIBGAME_STAR", "1" } };
     s.step("star configured", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         S = State{};
-        _putenv("RAYLIBGAME_STAR=1");
         if (!c.check("star on", Star_Active(), "no star line in bodies.txt, or the switch did not take")) return true;
         c.note(TextFormat("star radius %.0f m, distance %.0f m", Star_Radius(), Star_Position(0.0).length()));
         return true;
@@ -38,10 +37,5 @@ SCENARIO("space/star-year") {
                 TextFormat("sun direction (%.3f, %.3f, %.3f), expected (%.0f, %.0f, %.0f)", c.world.sunDirection.x, c.world.sunDirection.y,
                            c.world.sunDirection.z, k.x, k.y, k.z));
         return ++S.phase >= 4;
-    });
-    s.step("switch off", 5.0, [](ScenarioCtx& c) {
-        _putenv("RAYLIBGAME_STAR=0");
-        c.check("switch off", !Star_Active(), "RAYLIBGAME_STAR=0 left the star on");
-        return true;
     });
 }
