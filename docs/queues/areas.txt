@@ -4,6 +4,6 @@ RaylibGame-lod | lighting
 RaylibGame-terrain | terrain
 RaylibGame-art | art
 nogl-ubend-off | tools-and-ci
-prog-belts | progression
+prog- | progression
 RaylibGame-p10 | water
 RaylibGame-space | space
