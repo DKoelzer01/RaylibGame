@@ -30,7 +30,9 @@ constexpr int kProjMaxSubsteps = 8;     // a tick (so 120 m/s at 60 Hz before st
 constexpr float kProjPlayerRadius = 0.45f, kProjPlayerHeight = 1.7f; // m: the capsule a shot hits a player in
 constexpr uint8_t kProjHitsPlayers = 1, kProjHitsCreatures = 2; // ProjSpawn::targets
 
-enum class ProjLook : uint8_t { Stone, Spear, Dart, Arrow }; // Arrow (#2620): models.txt "proj:arrow", else a thin shaft
+// Arrow (#2620): models.txt "proj:arrow", else a thin shaft. Bolt (#2711, spell bolts): an unlit core in the row's colour
+// with an additive halo, and a light (Projectiles_AddLights).
+enum class ProjLook : uint8_t { Stone, Spear, Dart, Arrow, Bolt };
 struct ProjKindSpec {
     std::string id;
     float gravity = 1.0f;     // x the body's pull
@@ -65,6 +67,9 @@ struct ProjSpawn {
     uint8_t listener = 0;     // whose rules apply to its events (0: creature shots, 2: the player's weapons)
     uint8_t targets = kProjHitsPlayers; // what it can hit besides terrain and parts (creatures don't hit creatures; no friendly fire)
     bool authoritative = true; // false: a client's copy (no hit tests; it ends by Projectiles_End or its lifetime)
+    // (#2711) A player it never hits: its caster (ProjHit::session numbering: 0 the local player, else a remote session;
+    // 0xFFFFFFFF: none). A spell bolt leaves from the eye, inside its caster's capsule.
+    uint32_t skipSession = 0xFFFFFFFFu;
     std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
 
@@ -92,6 +97,9 @@ void Projectiles_End(uint32_t id);
 void Projectiles_SetListener(uint8_t listener, std::function<ProjNext(const ProjHit&)> fn);
 void Projectiles_Step(Scene& world, float dt); // the sim step (main thread)
 void Projectiles_Draw(Scene& world);
+// (#2711) A point light at each bolt-look shot near the camera, in its row's colour, into world.localLights (each frame,
+// after the list is refilled).
+void Projectiles_AddLights(Scene& world);
 // (#2620) From Scene::onSubmitModels (artsubmit.cpp), before Projectiles_Draw: arrow-look shots by the "proj:arrow" model,
 // turned along their flight. Projectiles_Draw draws them as code only while the model is missing.
 void Projectiles_SubmitArt(Scene& world);

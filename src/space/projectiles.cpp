@@ -5,6 +5,7 @@
 #include "artregistry.h"
 #include "fluid.h"       // Fluid::GravityScale: the body's pull over Terra's
 #include "instancebatch.h"
+#include "locallights.h"
 #include "melee.h"       // Melee_SegmentDistance
 #include "player.h"
 #include "plots.h"
@@ -114,6 +115,7 @@ bool Proj_ParseKind(const std::string& line, ProjKindSpec& out, std::string* err
     else if (f[11] == "spear") k.look = ProjLook::Spear;
     else if (f[11] == "dart") k.look = ProjLook::Dart;
     else if (f[11] == "arrow") k.look = ProjLook::Arrow;
+    else if (f[11] == "bolt") k.look = ProjLook::Bolt;
     else return fail("unknown look '" + f[11] + "'");
     int r = 0, g = 0, b = 0;
     if (sscanf(f[12].c_str(), "%d,%d,%d", &r, &g, &b) != 3) return fail("colour is r,g,b");
@@ -213,14 +215,14 @@ void Projectiles_Step(Scene& world, float dt) {
                 if (!p.s.authoritative) return false;
                 if (p.s.targets & kProjHitsPlayers) {
                     const float reach = kProjPlayerRadius + spec.radius;
-                    if (localVulnerable && here == body) {
+                    if (localVulnerable && here == body && p.s.skipSession != 0) {
                         const Vector3 f = feet.toFloat(), pu = Vector3Normalize(f);
                         if (Melee_SegmentDistance(af, bf, f, Vector3Add(f, Vector3Scale(pu, kProjPlayerHeight))) < reach) {
                             what = ProjEvent::Player; session = 0; hitPos = b; return true;
                         }
                     }
                     for (const AnimalTarget& t : gAnimalTargets) {
-                        if (t.body != p.s.body || !t.vulnerable) continue;
+                        if (t.body != p.s.body || !t.vulnerable || t.session == p.s.skipSession) continue;
                         const Vector3 tu = Vector3Normalize(t.local);
                         if (Melee_SegmentDistance(af, bf, t.local, Vector3Add(t.local, Vector3Scale(tu, kProjPlayerHeight))) >= reach) continue;
                         what = ProjEvent::Player; session = t.session; hitPos = b; return true;
@@ -285,6 +287,7 @@ void Projectiles_SubmitArt(Scene& world) {
 
 void Projectiles_Draw(Scene& world) {
     const bool arrowArt = art::ArtModelFor("proj:arrow") != nullptr; // (#2620) those drew in Projectiles_SubmitArt
+    bool bolts = false;
     for (const Proj& p : shots) {
         const ProjKindSpec& spec = Proj_Kind(p.s.kind);
         if (spec.look == ProjLook::Arrow && arrowArt) continue;
@@ -304,8 +307,48 @@ void Projectiles_Draw(Scene& world) {
             case ProjLook::Arrow: // (#2620) no model: a thin shaft along its flight, the grey point leading
                 for (int s = -3; s <= 3; ++s) IB_Cube(Vector3Scale(d, 0.1f * s), { 0.025f, 0.025f, 0.025f }, s == 3 ? Color{ 90, 92, 98, 255 } : spec.color);
                 break;
+            case ProjLook::Bolt: bolts = true; break; // drawn below, after the lit cubes
         }
         rlPopMatrix();
+    }
+    if (!bolts) return;
+    // (#2711) Bolts glow: an unlit core (the default shader: no shading, the row's colour toward white) and an additive halo
+    // with a short tail, no depth write so the halo does not cut the core or each other.
+    rlDrawRenderBatchActive();
+    rlDisableDepthMask();
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1) BeginBlendMode(BLEND_ADDITIVE);
+        for (const Proj& p : shots) {
+            const ProjKindSpec& spec = Proj_Kind(p.s.kind);
+            if (spec.look != ProjLook::Bolt) continue;
+            Matrix m;
+            if (!ShotFrame(world, p, m)) continue;
+            const Vector3 d = Vector3LengthSqr(p.s.vel) > 1e-6f ? Vector3Normalize(p.s.vel) : Vector3{ 0, 0, 0 };
+            rlPushMatrix();
+            rlMultMatrixf(MatrixToFloat(m));
+            if (pass == 0) DrawSphereEx({ 0, 0, 0 }, 0.07f, 6, 8, ColorLerp(spec.color, WHITE, 0.6f));
+            else for (int s = 0; s < 4; ++s) DrawSphereEx(Vector3Scale(d, -0.14f * s), 0.16f - 0.03f * s, 6, 8, ColorAlpha(spec.color, 0.35f - 0.07f * s));
+            rlPopMatrix();
+        }
+        rlDrawRenderBatchActive();
+    }
+    EndBlendMode();
+    rlEnableDepthMask();
+}
+
+void Projectiles_AddLights(Scene& world) {
+    for (const Proj& p : shots) {
+        const ProjKindSpec& spec = Proj_Kind(p.s.kind);
+        if (spec.look != ProjLook::Bolt) continue;
+        Matrix m;
+        if (!ShotFrame(world, p, m)) continue;
+        LocalLight L;
+        L.position = { m.m12, m.m13, m.m14 }; // render space
+        L.range = 6.0f;
+        L.color = { spec.color.r / 255.0f, spec.color.g / 255.0f, spec.color.b / 255.0f };
+        L.color = { L.color.x * L.color.x, L.color.y * L.color.y, L.color.z * L.color.z }; // linear (gamma 2)
+        L.intensity = 1.4f;
+        world.localLights.push_back(L);
     }
 }
 
@@ -389,6 +432,17 @@ TEST(Projectiles, KindsComeFromTheDataFileWithTheCreatureShotsFirst) {
     ASSERT_TRUE(Proj_KindNamed("thrown_stone", k));
     EXPECT_EQ(Proj_Kind(k).recover, "throwing_stone");
     EXPECT_FALSE(Proj_KindNamed("no_such_kind", k));
+}
+
+TEST(Projectiles, SpellBoltRowsHaveTheBoltLook) { // (#2711)
+    ProjKind k;
+    for (const char* id : { "spell_bolt", "spell_bolt_fire", "spell_bolt_frost", "spell_bolt_life", "spell_bolt_storm", "spell_bolt_shard", "spell_bolt_rot" }) {
+        ASSERT_TRUE(Proj_KindNamed(id, k)) << id;
+        EXPECT_EQ(Proj_Kind(k).look, ProjLook::Bolt) << id;
+        EXPECT_EQ(Proj_Kind(k).type, DamageType::Energy) << id;
+    }
+    EXPECT_LT(Proj_KindCount(), 256) << "a kind goes over the network as a uint8_t";
+    EXPECT_EQ(ProjSpawn{}.skipSession, 0xFFFFFFFFu) << "by default a shot skips no player";
 }
 
 TEST(Projectiles, ParseKindRejectsBadRows) {
