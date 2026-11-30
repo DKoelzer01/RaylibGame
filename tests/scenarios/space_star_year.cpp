@@ -17,7 +17,7 @@ struct State { int phase = 0; double target = 0.0; } S;
 }
 
 SCENARIO("space/star-year") {
-    s.tags = { "space", "star" };
+    s.tags = { "space", "star", "world" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 60.0;
     s.step("star configured", 30.0, [](ScenarioCtx& c) {
