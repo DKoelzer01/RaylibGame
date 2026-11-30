@@ -1,0 +1,134 @@
+#include "shrine.h"
+
+#include "burden.h"
+#include "gameui.h"
+#include "magic.h"
+#include "magicsight.h"
+#include "playersession.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+
+#include <raylib.h>
+#include <raymath.h>
+
+#include <algorithm>
+#include <cmath>
+
+// ---- The rules (pure) ----
+
+bool Shrine_InWard(const PlotSet& plots, const DVec3& bodyLocal, float range) {
+    for (const auto& plot : plots.plots) {
+        if (!plot) continue;
+        const Vector3 p = plot->toPlot(bodyLocal); // plot space (m), small floats
+        for (const Part& part : plot->parts) {
+            if (part.type != PartType::Shrine) continue;
+            // The pillar is 2 x 3 x 2 cells from its origin; the ward is round its middle.
+            const Vector3 c = { (part.origin.x + 1.0f) * kCellSize, (part.origin.y + 1.5f) * kCellSize, (part.origin.z + 1.0f) * kCellSize };
+            if (Vector3Distance(p, c) <= range) return true;
+        }
+    }
+    return false;
+}
+
+float ShrineNight_Step(ShrineNight& n, float dt, bool dark, bool inWard) {
+    if (dark) {
+        n.dark += dt;
+        if (inWard) n.inWard += dt;
+        n.wasDark = true;
+        return 0.0f;
+    }
+    float cure = 0.0f;
+    if (n.wasDark) { // dawn
+        if (n.dark >= kShrineMinNight && n.inWard >= 0.5f * n.dark) cure = kShrineNightCure;
+        n = ShrineNight{};
+    }
+    return cure;
+}
+
+// ---- The game (the local player) ----
+
+namespace {
+    bool gInWard = false;
+    ShrineNight gNight;
+}
+
+bool Shrine_LocalInWard() { return gInWard; }
+
+void Shrine_Update(Scene& world, float dt) {
+    if (!Magic_Enabled()) return;
+    gInWard = false;
+    bool dark = false;
+    if (player.nearest) {
+        const DVec3 p = player.nearest->toLocalD(player.position); // body-local, in doubles (Plan 11)
+        if (player.nearest->plots) gInWard = Shrine_InWard(*player.nearest->plots, p);
+        const Vector3 up = Vector3Normalize(p.toFloat());
+        dark = Vector3DotProduct(Vector3Normalize(world.sunDirection), player.nearest->dirToWorld(up)) < -0.1f; // as the night hunters see it
+    }
+    MagicPlayerState& s = LocalSession().magic;
+    if (const float cure = ShrineNight_Step(gNight, dt, dark, gInWard); cure > 0.0f && s.burden > 0.0f) {
+        Burden_Cure(s, cure);
+        GameUI_Toast("A night in the shrine's ward eases your burden");
+    }
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2402): the ward's reach, and what counts as a night in it ----
+#include <gtest/gtest.h>
+
+namespace {
+    // Runs a night: `darkSec` of darkness (`wardFrac` of it in the ward), then dawn. Returns the cure at dawn.
+    float Night(ShrineNight& n, float darkSec, float wardFrac) {
+        float cure = 0.0f;
+        for (float t = 0.0f; t < darkSec; t += 1.0f) cure += ShrineNight_Step(n, 1.0f, true, t < darkSec * wardFrac);
+        return cure + ShrineNight_Step(n, 1.0f, false, true);
+    }
+}
+
+TEST(Shrine, ANightInTheWardCures10) {
+    ShrineNight n;
+    EXPECT_FLOAT_EQ(Night(n, 600.0f, 1.0f), 10.0f);
+    EXPECT_FLOAT_EQ(n.dark, 0.0f) << "and the count starts over";
+}
+
+TEST(Shrine, MostlyOutsideTheWardCuresNothing) {
+    ShrineNight n;
+    EXPECT_FLOAT_EQ(Night(n, 600.0f, 0.3f), 0.0f);
+    ShrineNight m;
+    EXPECT_FLOAT_EQ(Night(m, 600.0f, 0.5f), 10.0f) << "half of it is enough";
+}
+
+TEST(Shrine, ADuskFlickerIsNotANight) {
+    ShrineNight n;
+    EXPECT_FLOAT_EQ(Night(n, 10.0f, 1.0f), 0.0f);
+}
+
+TEST(Shrine, DaylightAloneNeverCures) {
+    ShrineNight n;
+    float total = 0.0f;
+    for (int i = 0; i < 1000; ++i) total += ShrineNight_Step(n, 1.0f, false, true);
+    EXPECT_FLOAT_EQ(total, 0.0f);
+}
+
+TEST(Shrine, EachNightCuresOnce) {
+    ShrineNight n;
+    EXPECT_FLOAT_EQ(Night(n, 600.0f, 1.0f) + Night(n, 600.0f, 1.0f), 20.0f);
+}
+
+TEST(Shrine, TheShrineIsAShippedPartWithAnItemAndARecipe) {
+    EXPECT_STREQ(PartSaveName(PartType::Shrine), "Shrine");
+    EXPECT_EQ(PartFromSaveName("Shrine"), PartType::Shrine);
+    EXPECT_STREQ(PartItem(Part{ PartType::Shrine, { 0, 0, 0 }, 0, 0 }), "shrine");
+}
+
+TEST(Shrine, WardReachesSixteenMetresFromThePillarsMiddle) {
+    PlotSet set;
+    Plot* plot = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(plot, nullptr);
+    ASSERT_GE(plot->place(Part{ PartType::Shrine, { 0, 0, 0 }, 0, 0 }), 0);
+    const Vector3 mid = plot->toBody(Vector3{ 0.5f, 0.75f, 0.5f }); // the pillar's centre
+    EXPECT_TRUE(Shrine_InWard(set, DVec3(mid)));
+    EXPECT_TRUE(Shrine_InWard(set, DVec3(plot->toBody(Vector3{ 15.0f, 0.75f, 0.5f }))));
+    EXPECT_FALSE(Shrine_InWard(set, DVec3(plot->toBody(Vector3{ 17.5f, 0.75f, 0.5f }))));
+}
+#endif
