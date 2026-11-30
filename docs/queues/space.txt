@@ -1,7 +1,5 @@
 # Space queue (#2466): first is next
-#1709 --test-station: the station-core rocket reaches no orbit; check the flight with Art's new part models
-#1273 Plan 13 step 1: the star as a body, orbit, eclipses
-#1275 step 3: stations v2 (modules, pressure, breaches, docking)
-#1276 step 4: Luna as a real destination
+#1275 step 3: stations v2 (rooms #2668 in review; next pressure and breaches, then docking; the air model helpers #2657 are merged)
+#1276 step 4: Luna as a real destination (landing scenario #2661 merged: next the destination content)
 #1278 step 5: per-body erosion bake and region saves (with Terrain)
 #1279 step 6: the Belt and the manoeuvre planner (then #1280, #1281...)

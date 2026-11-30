@@ -1660,9 +1660,13 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgMachineAction fireBack;
     EXPECT_TRUE(RoundTrip(fire, fireBack)) << "a campfire's light / put out (action 10, #1103) reaches the server";
     EXPECT_EQ(fireBack.action, 10);
-    MsgMachineAction pick = fire; pick.action = kNetMachineActionMax; pick.item = "basic_circuit"; pick.count = 0; // the largest: a recipe pick (16, #2326)
+    MsgMachineAction pick = fire; pick.action = 16; pick.item = "basic_circuit"; pick.count = 0; // a recipe pick (16, #2326)
     EXPECT_TRUE(RoundTrip(pick, fireBack)) << "a recipe pick (action 16) reaches the server";
     EXPECT_EQ(fireBack.action, 16);
+    MsgMachineAction phial = fire; phial.action = kNetMachineActionMax; phial.item = "phial_fire"; phial.count = 0; // the largest: a phial on a vessel (17, #1400)
+    EXPECT_TRUE(RoundTrip(phial, fireBack)) << "a phial use (action 17) reaches the server";
+    EXPECT_EQ(fireBack.action, 17);
+    EXPECT_EQ(fireBack.item, "phial_fire");
     MsgMachineAction cache = fire; cache.action = 13; cache.count = 0;
     EXPECT_TRUE(RoundTrip(cache, fireBack)) << "a cache's open (13, #2150) reaches the server";
     MsgMachineAction alt = fire; alt.action = 14; alt.item = "packed_coke"; alt.count = 0;

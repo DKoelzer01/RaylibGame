@@ -343,7 +343,18 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             const Vector3 z = Vector3Normalize(Vector3CrossProduct({ 1, 0, 0 }, y)), x = Vector3CrossProduct(y, z);
             const Vector3 o = Vector3Subtract(wrist, Vector3Scale(y, 0.05f));
             const Matrix hand = { x.x, y.x, z.x, o.x, x.y, y.y, z.y, o.y, x.z, y.z, z.z, o.z, 0, 0, 0, 1 };
-            artHands[a.session] = { MatrixMultiply(hand, toRender), true };
+            const Matrix handR = MatrixMultiply(hand, toRender);
+            // (#2665) A ranged weapon with its art model (models.txt "item:<id>", as the first-person view) drawn by it at
+            // the hand; the code item is then skipped. Grips (GUESS): the bow's stave and the sling's cords along the
+            // tools' upright (HeldItem's 80 degrees about x: the stave up, the cords hanging down); the stone in the palm.
+            const bool ranged = a.held == "weapon_bow" || a.held == "weapon_sling" || a.held == "throwing_stone";
+            const art::ModelEntry* he = nullptr;
+            const auto heldArt = ranged ? art::ArtModelFor("item:" + a.held, &he) : nullptr;
+            if (heldArt) {
+                const Matrix grip = a.held == "throwing_stone" ? MatrixTranslate(0.0f, -0.06f, 0.04f) : MatrixRotateX(80.0f * DEG2RAD);
+                ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR));
+            }
+            artHands[a.session] = { handR, !heldArt };
         } else {
             artHands[a.session] = { MatrixIdentity(), false }; // no hand joint: nothing held drawn
         }
