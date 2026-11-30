@@ -38,3 +38,5 @@ model part:ruin_cache ruins/ruin_cache.glb
 # (#2465) multiblock parts and tiered variants are drawn per item: part:<the part's item> (a variant falls back to its base)
 model part:bronze_casing machines/bronze_casing.glb
 model part:steel_casing machines/steel_casing.glb
+# (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
+model part:rocket_engine rocketry/rocket_engine.glb
