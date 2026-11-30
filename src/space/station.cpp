@@ -224,3 +224,58 @@ bool Station_LoadLine(const char* tok, FILE* f) {
 }
 
 void Station_Init(Scene* world) { gScene = world; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "stationair.h"
+
+namespace {
+StationAir TwoModules(bool doorOpen, float hole) {
+    StationAir a;
+    a.modules = { { 1, 30.0f, 1.0f }, { 2, 30.0f, 1.0f } };
+    a.doors = { { 1, 2, doorOpen } };
+    if (hole > 0.0f) a.breaches = { { 1, hole } };
+    return a;
+}
+}
+
+TEST(StationAir, BreachVentsOnlyItsGroupWhenDoorsClosed) {
+    StationAir a = TwoModules(false, 0.05f);
+    for (int i = 0; i < 200; ++i) a.step(0.1f); // 20 s: 1/e^1.33 of the air left
+    EXPECT_LT(a.pressureOf(1), 0.5f);
+    EXPECT_EQ(a.pressureOf(2), 1.0f);
+}
+
+TEST(StationAir, OpenDoorSharesTheLoss) {
+    StationAir a = TwoModules(true, 0.05f);
+    for (int i = 0; i < 200; ++i) a.step(0.1f);
+    EXPECT_NEAR(a.pressureOf(1), a.pressureOf(2), 1e-6f);
+    EXPECT_LT(a.pressureOf(1), 1.0f);
+    EXPECT_GT(a.pressureOf(1), 0.5f); // twice the volume: half the rate (the closed case is under 0.5 at the same time)
+}
+
+TEST(StationAir, NeverNegative) {
+    StationAir a = TwoModules(true, 100.0f);
+    for (int i = 0; i < 10; ++i) a.step(1.0f);
+    EXPECT_GE(a.pressureOf(1), 0.0f);
+    EXPECT_GE(a.pressureOf(2), 0.0f);
+}
+
+TEST(StationAir, RepairStopsTheLeak) {
+    StationAir a = TwoModules(false, 0.01f);
+    for (int i = 0; i < 50; ++i) a.step(0.1f);
+    const float p = a.pressureOf(1);
+    EXPECT_LT(p, 1.0f);
+    a.breaches.clear();
+    for (int i = 0; i < 50; ++i) a.step(0.1f);
+    EXPECT_NEAR(a.pressureOf(1), p, 1e-6f);
+}
+
+TEST(StationAir, UnknownModuleIsZeroAndUnknownDoorsAreIgnored) {
+    StationAir a = TwoModules(true, 0.0f);
+    a.doors.push_back({ 1, 99, true });
+    a.step(0.1f);
+    EXPECT_EQ(a.pressureOf(99), 0.0f);
+    EXPECT_EQ(a.pressureOf(1), 1.0f);
+}
+#endif
