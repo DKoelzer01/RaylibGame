@@ -7,6 +7,7 @@
 
 #include "plots.h"
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -21,6 +22,7 @@ struct AirRoom {
     int cells = 0;       // empty cells in it
     float volume = 0.0f; // m^3
     Int3 seed{};         // one of its cells
+    std::vector<Int3> members; // every cell of it
 };
 
 // The enclosed rooms of `plot`: flood fill (6-connected) of the cells that do not seal air, from a shell one cell outside
@@ -46,13 +48,14 @@ inline std::vector<AirRoom> Station_FindRooms(const Plot& plot) {
         return d == plot.damage.end() || d->second < 1.0f;
     };
     std::unordered_set<Int3> seen;
-    auto fill = [&](Int3 start, int& count) { // a stack fill of the non-sealing cells connected to `start` inside the box
+    auto fill = [&](Int3 start, int& count, std::vector<Int3>* members) { // a stack fill of the non-sealing cells connected to `start` inside the box
         std::vector<Int3> stack{ start };
         seen.insert(start);
         while (!stack.empty()) {
             const Int3 c = stack.back();
             stack.pop_back();
             ++count;
+            if (members) members->push_back(c);
             const Int3 n[6] = { { c.x + 1, c.y, c.z }, { c.x - 1, c.y, c.z }, { c.x, c.y + 1, c.z }, { c.x, c.y - 1, c.z }, { c.x, c.y, c.z + 1 }, { c.x, c.y, c.z - 1 } };
             for (const Int3& m : n) {
                 if (m.x < lo.x || m.y < lo.y || m.z < lo.z || m.x > hi.x || m.y > hi.y || m.z > hi.z) continue;
@@ -62,7 +65,7 @@ inline std::vector<AirRoom> Station_FindRooms(const Plot& plot) {
         }
     };
     int outside = 0;
-    fill(lo, outside); // the box's corner cell is empty by construction: the outside
+    fill(lo, outside, nullptr); // the box's corner cell is empty by construction: the outside
     for (int z = lo.z; z <= hi.z; ++z)
         for (int y = lo.y; y <= hi.y; ++y)
             for (int x = lo.x; x <= hi.x; ++x) {
@@ -70,11 +73,32 @@ inline std::vector<AirRoom> Station_FindRooms(const Plot& plot) {
                 if (seals(c) || seen.count(c)) continue;
                 AirRoom r;
                 r.seed = c;
-                fill(c, r.cells);
+                fill(c, r.cells, &r.members);
                 r.volume = (float)r.cells * kCellSize * kCellSize * kCellSize;
-                rooms.push_back(r);
+                rooms.push_back(std::move(r));
             }
     return rooms;
+}
+
+// The pressure (atm) of each room of `now` after the plot changed from `before` (with `beforeP`): a room keeps the volume-
+// weighted mean pressure of the old rooms its cells were in; cells that were outside or in no old room count as vacuum, so
+// a room sealed off a vented space starts empty and a room split by a new wall keeps its air on both sides. `fresh`: the
+// first scan of a loaded plot, where every room starts at 1 atm (air is derived, not saved: only breaches are, as walls).
+inline std::vector<float> Station_CarryPressure(const std::vector<AirRoom>& before, const std::vector<float>& beforeP, const std::vector<AirRoom>& now, bool fresh) {
+    std::vector<float> out(now.size(), fresh ? 1.0f : 0.0f);
+    if (fresh) return out;
+    std::unordered_map<Int3, float> was; // cell -> its old room's pressure
+    for (size_t i = 0; i < before.size() && i < beforeP.size(); ++i)
+        for (const Int3& c : before[i].members) was[c] = beforeP[i];
+    for (size_t i = 0; i < now.size(); ++i) {
+        float sum = 0.0f;
+        for (const Int3& c : now[i].members) {
+            const auto it = was.find(c);
+            if (it != was.end()) sum += it->second;
+        }
+        out[i] = now[i].members.empty() ? 0.0f : sum / (float)now[i].members.size();
+    }
+    return out;
 }
 
 #endif
