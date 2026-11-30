@@ -99,7 +99,17 @@ SCENARIO("creatures/arena-scavenger") {
             return false;
         }
         if (phase == 1) {
-            if (Animals_Thefts() == S.thefts0) { c.waitingFor("the theft"); return false; }
+            if (Animals_Thefts() == S.thefts0) {
+                // (#2601) a red run says why: the thief's mood (flee blocks the theft) and how far it is from the nearest pile
+                // (it takes one within 1.4 m)
+                const int t = Idx(2);
+                Vector3 pile{};
+                const bool any = t >= 0 && Combat_PileNear(c.body->name, Animals_Position(t), 30.0f, pile);
+                c.waitingFor(t < 0 ? std::string("the theft (the thief is gone)")
+                                   : std::string("the theft (thief ") + Animals_MoodName(t) + ", nearest pile " +
+                                         (any ? std::to_string(Vector3Distance(pile, Animals_Position(t))) + " m" : std::string("none within 30 m")) + ")");
+                return false;
+            }
             c.check("the scavenger took the pile", true);
             S.stone0 = LocalSession().inventory.count("stone");
             const int t = Idx(2);

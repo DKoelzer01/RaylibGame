@@ -37,8 +37,16 @@ SCENARIO("water/river-on-ground") {
         const float R = c.field->radius, cosReach = cosf(kReach / R);
         long n = 0, over3 = 0;
         float worst = 0.0f;
+        // (#641) A fall's plunge pool is a bowl up to 6 m under its water: the channel's own depth doesn't hold there, and the
+        // water fills it (world/surface-consistency checks that it does), so its points are skipped.
+        std::vector<std::pair<Vector3, float>> pools; // centre (unit direction), radius (m)
+        for (const RiverNetwork::Fall& f : net->waterfalls())
+            if (f.poolRadius > 0.0f && Vector3DotProduct(f.lip, home) >= cosReach)
+                pools.push_back({ Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, 0.6f * f.poolRadius / R))), f.poolRadius });
         net->forEachCentrePoint(10.0f, [&](Vector3 d, float level, float depth) {
             if (Vector3DotProduct(d, home) < cosReach) return;
+            for (const auto& [pc, pr] : pools)
+                if (Vector3Distance(d, pc) * R < pr) return;
             float lv, lo;
             if (net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin) return; // a lake's water
             const float over = level - depth - c.field->elevation(d, 0.0f);
