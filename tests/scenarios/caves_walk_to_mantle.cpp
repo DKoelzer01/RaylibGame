@@ -1,9 +1,12 @@
-// caves/walk-to-mantle (#2070 step 6, the acceptance walk): can a player walk from a hillside cave mouth down through the
-// shallow, middle and deep bands to the bottom of the caves (20 m above the mantle)? The cave graph near the start
-// (caveSpansNear: every band's passages, chambers and the connectors between them, whose ends are the bands' own
-// vertices) as nodes at the segments' ends and edges a 1.7 m capsule can use: not rubble, roomy enough, no steeper than
-// a walkable slope. Dijkstra from every mouth to the deepest node it reaches; then the capsule's clearance every 1 m
-// along that path, sampled from the generated ground (solid >= ISO_LEVEL); then looks along the way for a person to judge.
+// caves/walk-to-mantle (#2070 step 6, the acceptance walk): can a player walk from a way into the caves on the ground down
+// through the shallow, middle and deep bands toward the bottom of the caves (20 m above the mantle)? The cave graph near
+// the start (caveSpansNear: every band's passages, chambers and the connectors between them, whose ends are the bands'
+// own vertices) as nodes at the segments' ends and edges a 1.7 m capsule can use: not rubble, roomy enough, no steeper
+// than a walkable slope; a node inside another passage's bore joins it too (crossings). Dijkstra from every entrance on
+// the ground to the deepest node it reaches; then the capsule's clearance every 1 m along that path, sampled from the
+// generated ground (solid >= ISO_LEVEL); then looks along the way for a person to judge.
+// Seed 42 (2026-11-30): before the karst sinks' descents the walk stopped 37 m down; with them, 729 m (206 m above the
+// mantle). The check is the deep band; the gap to the mantle and the capsule's pinches are reported.
 #include "depthtable.h"
 #include "scenario.h"
 #include "voxel.h"
