@@ -40,6 +40,7 @@ fi
 sha=$(gh api "$R/actions/runs/$id" --jq .head_sha 2>/dev/null)
 knownText=$(KNOWN_FAILURES_REF="$sha" bash "$root/tools/ci/known_list.sh")
 echo "run $id: https://github.com/DKoelzer01/RaylibGame/actions/runs/$id"
+echo "runner-check: THIS PROCESS IS THE WAITER (up to 60 min). It must run as a background command (run_in_background): its exit wakes the session. If you started it in the foreground, you are blocked: stop it, re-run with --run $id in the background, and take your next queue item meanwhile (#2468)."
 end=$((SECONDS+3600))
 until [ "$(gh api $R/actions/runs/$id --jq .status)" = completed ] || [ $SECONDS -gt $end ]; do sleep 60; done
 if [ "$(gh api $R/actions/runs/$id --jq .status)" != completed ]; then
