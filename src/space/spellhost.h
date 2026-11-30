@@ -9,6 +9,7 @@
 #include "tome.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 

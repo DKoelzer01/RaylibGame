@@ -66,6 +66,8 @@ public:
     SpellRun& Run() { return *run_; }
     int Refused() const { return refused_; }
     int Casts() const { return casts_; }
+    // Was the step that started cast `castId` a big one (strain at 0.5 a unit)? false when unknown; the last 512 casts are kept.
+    bool Big(uint32_t castId) const;
 
 private:
     struct Entry { FocusDeck deck; std::shared_ptr<const SpellPlan> plan; int focusType = -1; uint64_t hint = 0; };
@@ -73,6 +75,7 @@ private:
     Lookup lookup_;
     std::map<uint64_t, Entry> decks_;
     int refused_ = 0, casts_ = 0;
+    std::map<uint32_t, bool> big_;
 };
 
 #endif

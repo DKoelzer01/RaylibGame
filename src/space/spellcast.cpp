@@ -6,43 +6,6 @@
 #include <algorithm>
 #include <cmath>
 
-float Cast_PoolCost(const Spell& sp, int kindUsed, float burden) {
-    const int tenths = Spell_CostTenths(sp, kindUsed);
-    if (tenths < 0) return -1.0f;
-    return (float)tenths / 10.0f * Burden_CostFactor(burden);
-}
-
-namespace {
-// Void and Rot effects are strong acts: they leave burden directly (the doc section 6).
-bool HasDirectBurden(const Spell& sp) {
-    const int voidKind = Mana_Find("void"), rotKind = Mana_Find("rot");
-    const auto& table = Spells_Effects();
-    for (int e : sp.effects) {
-        if (e < 0 || e >= (int)table.size()) continue;
-        const int k = table[e].kind;
-        if (k >= 0 && (k == voidKind || k == rotKind)) return true;
-    }
-    return false;
-}
-}
-
-CastResult Cast_Attempt(MagicPlayerState& s, const Spell& sp, int kindUsed, float roll) {
-    CastResult r;
-    const float cost = Cast_PoolCost(sp, kindUsed, s.burden);
-    if (cost < 0.0f) return r;  // Refused
-    if (cost > MagicSight_Available(s)) { r.outcome = CastOutcome::NoMana; return r; }
-
-    const int parts = Spell_Parts(sp);
-    const bool misfire = roll < Burden_MisfireChance(s.burden, parts);
-    r.outcome = misfire ? CastOutcome::Fizzled : CastOutcome::Cast;
-    r.spent = misfire ? 0.5f * cost : cost;
-    s.pool = std::max(0.0f, s.pool - r.spent);
-
-    if (HasDirectBurden(sp)) Burden_Add(s, kCastDirectBurden);
-    if (parts >= kBigSpellParts) r.backlash = Strain_Add(s, r.spent * kCastStrainPerUnit);
-    return r;
-}
-
 CastResult Cast_AttemptStep(MagicPlayerState& s, const PlanStep& step, int priceTenths, float roll) {
     CastResult r;
     if (priceTenths <= 0) return r;  // Refused
@@ -69,65 +32,9 @@ float Cast_RefundStep(MagicPlayerState& s, int tenths, float costFactor, bool bi
     return refund;
 }
 
-bool Spell_Parse(const std::string& text, Spell& out) {
-    Spell sp;
-    auto split = [](const std::string& s, char sep) {
-        std::vector<std::string> v;
-        size_t a = 0;
-        for (;;) {
-            const size_t b = s.find(sep, a);
-            v.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
-            if (b == std::string::npos) break;
-            a = b + 1;
-        }
-        return v;
-    };
-    const std::vector<std::string> sections = split(text, ':');
-    if (sections.empty() || sections.size() > 3) return false;
-    sp.shape = Spells_FindShape(sections[0]);
-    if (sp.shape < 0) return false;
-    if (sections.size() > 1)
-        for (const std::string& e : split(sections[1], '+')) {
-            if (e.empty()) continue;
-            const int i = Spells_FindEffect(e);
-            if (i < 0) return false;
-            sp.effects.push_back(i);
-        }
-    if (sections.size() > 2)
-        for (const std::string& m : split(sections[2], '+')) {
-            if (m.empty()) continue;
-            const int i = Spells_FindModifier(m);
-            if (i < 0) return false;
-            sp.modifiers.push_back(i);
-        }
-    out = sp;
-    return true;
-}
-
-float Cast_ReachMetres(const Spell& sp) {
-    const auto& shapes = Spells_Shapes();
-    if (sp.shape < 0 || sp.shape >= (int)shapes.size()) return 0.0f;
-    const std::string& id = shapes[sp.shape].id;
-    float reach = id == "touch" ? 3.0f : id == "projectile" ? 20.0f : 0.0f;
-    const int range = Spells_FindModifier("range");
-    for (int m : sp.modifiers) if (m == range) reach *= 1.5f;
-    return reach;
-}
-
-float Cast_PowerFactor(const Spell& sp) {
-    const int power = Spells_FindModifier("power");
-    float f = 1.0f;
-    for (int m : sp.modifiers) if (m == power) f *= kCastPowerFactor;
-    return f;
-}
-
-float Cast_WindupSeconds(const Spell& sp) {
-    return kCastWindupBase + kCastWindupPerPart * (float)std::max(0, Spell_Parts(sp) - 1);
-}
-
-void Windup_Start(CastWindup& w, const Spell& sp) {
+void Windup_Start(CastWindup& w, float seconds) {
     w.active = true;
-    w.left = Cast_WindupSeconds(sp);
+    w.left = seconds;
 }
 
 WindupStep Windup_Step(CastWindup& w, float dt, bool staggered) {
@@ -141,102 +48,69 @@ WindupStep Windup_Step(CastWindup& w, float dt, bool staggered) {
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
-// ---- Unit tests (#1253 U3a): cost, refusals, misfires, strain, burden, the wind-up ----
+// ---- Unit tests (#1253 U3a, ported to plan steps with #2596): cost, refusals, misfires, strain, burden, the wind-up ----
 #include <gtest/gtest.h>
 
 namespace {
-void LoadShipped() {
-    ASSERT_TRUE(Mana_Load());
-    ASSERT_TRUE(Spells_Load());
-}
-Spell Make(const char* shape, std::vector<const char*> eff, std::vector<const char*> mod = {}) {
-    Spell s; s.shape = Spells_FindShape(shape);
-    for (const char* e : eff) s.effects.push_back(Spells_FindEffect(e));
-    for (const char* m : mod) s.modifiers.push_back(Spells_FindModifier(m));
-    return s;
-}
+void LoadShipped() { ASSERT_TRUE(Mana_Load()); }
 }
 
-TEST(SpellCast, CostIsTenthsTimesTheBurdenFactor) {
-    LoadShipped();
-    const int fire = Mana_Find("fire");
-    const Spell touchBurn = Make("touch", { "burn" });
-    EXPECT_FLOAT_EQ(Cast_PoolCost(touchBurn, fire, 0.0f), 8.0f);
-    EXPECT_FLOAT_EQ(Cast_PoolCost(touchBurn, fire, 45.0f), 8.8f) << "Marked pays 10% more";
-    EXPECT_FLOAT_EQ(Cast_PoolCost(touchBurn, Mana_Find("frost"), 0.0f), -1.0f);
-}
-
-TEST(SpellCast, RefusedAndNoManaSpendNothing) {
-    LoadShipped();
-    const int fire = Mana_Find("fire");
-    MagicPlayerState s;
-    EXPECT_EQ(Cast_Attempt(s, Spell{}, fire, 0.9f).outcome, CastOutcome::Refused);
-    EXPECT_EQ(Cast_Attempt(s, Make("touch", { "burn" }), Mana_Find("frost"), 0.9f).outcome, CastOutcome::Refused);
-    s.pool = 5.0f;
-    const CastResult r = Cast_Attempt(s, Make("touch", { "burn" }), fire, 0.9f);
-    EXPECT_EQ(r.outcome, CastOutcome::NoMana);
-    EXPECT_FLOAT_EQ(s.pool, 5.0f);
-}
-
+// (v1's RefusedAndNoManaSpendNothing and ACastTakesTheCostFromThePool live on in AStepCosts... below.)
 TEST(SpellCast, MagicSightHoldsBackPartOfThePool) {
     LoadShipped();
     MagicPlayerState s;
     s.sight = true; s.shown = true;
-    s.pool = 100.0f;
-    s.pool = MagicSight_Reserved(s) + 7.0f;  // 7 free: the 8-unit spell can't be paid
-    EXPECT_EQ(Cast_Attempt(s, Make("touch", { "burn" }), Mana_Find("fire"), 0.9f).outcome, CastOutcome::NoMana);
+    s.pool = MagicSight_Reserved(s) + 7.0f;  // 7 free: an 8-unit step can't be paid
+    PlanStep step; step.casts = 2;
+    EXPECT_EQ(Cast_AttemptStep(s, step, 80, 0.9f).outcome, CastOutcome::NoMana);
+    s.pool = MagicSight_Reserved(s) + 8.0f;
+    EXPECT_EQ(Cast_AttemptStep(s, step, 80, 0.9f).outcome, CastOutcome::Cast);
 }
 
-TEST(SpellCast, ACastTakesTheCostFromThePool) {
+TEST(SpellCast, SmallStepsStrainNothing) {
     LoadShipped();
+    PlanStep step; step.casts = 2;
     MagicPlayerState s;
-    const CastResult r = Cast_Attempt(s, Make("touch", { "burn" }), Mana_Find("fire"), 0.9f);
+    const CastResult r = Cast_AttemptStep(s, step, 80, 0.9f);
     EXPECT_EQ(r.outcome, CastOutcome::Cast);
     EXPECT_FLOAT_EQ(r.spent, 8.0f);
     EXPECT_FLOAT_EQ(s.pool, 92.0f);
     EXPECT_FALSE(r.backlash);
-    EXPECT_FLOAT_EQ(s.strain, 0.0f) << "small spells strain nothing";
+    EXPECT_FLOAT_EQ(s.strain, 0.0f);
+    EXPECT_FLOAT_EQ(s.burden, 0.0f);
 }
 
-TEST(SpellCast, BigSpellsMisfireAtFrayedAndFizzleForHalf) {
+TEST(SpellCast, BigStepsMisfireAtFrayedAndFizzleForHalf) {
     LoadShipped();
-    const Spell big = Make("projectile", { "burn", "light" }, { "power", "range" });  // 5 parts
-    ASSERT_EQ(Spell_Parts(big), 5);
+    PlanStep big; big.casts = 5; big.big = true;
     MagicPlayerState s;
     s.burden = 70.0f;
     ASSERT_GT(Burden_MisfireChance(s.burden, 5), 0.0f);
-    const float cost = Cast_PoolCost(big, Mana_Find("fire"), s.burden);
-    const CastResult r = Cast_Attempt(s, big, Mana_Find("fire"), 0.0f);
+    const float cost = std::floor(24.0f * Burden_CostFactor(s.burden) * 10.0f + 0.5f) / 10.0f;
+    const CastResult r = Cast_AttemptStep(s, big, 240, 0.0f);
     EXPECT_EQ(r.outcome, CastOutcome::Fizzled);
     EXPECT_FLOAT_EQ(r.spent, 0.5f * cost);
     EXPECT_FLOAT_EQ(s.pool, 100.0f - 0.5f * cost);
     MagicPlayerState t;
     t.burden = 70.0f;
-    EXPECT_EQ(Cast_Attempt(t, big, Mana_Find("fire"), 0.999f).outcome, CastOutcome::Cast) << "a high roll goes off";
+    EXPECT_EQ(Cast_AttemptStep(t, big, 240, 0.999f).outcome, CastOutcome::Cast) << "a high roll goes off";
 }
 
-TEST(SpellCast, BigSpellsStrainAndCanBacklash) {
+TEST(SpellCast, BigStepsCanBacklash) {
     LoadShipped();
-    const Spell big = Make("projectile", { "burn", "light" }, { "power", "range" });
+    PlanStep big; big.casts = 5; big.big = true;
     MagicPlayerState s;
-    const CastResult r = Cast_Attempt(s, big, Mana_Find("fire"), 0.9f);
-    EXPECT_EQ(r.outcome, CastOutcome::Cast);
-    EXPECT_FLOAT_EQ(s.strain, r.spent * kCastStrainPerUnit);
+    EXPECT_FALSE(Cast_AttemptStep(s, big, 240, 0.9f).backlash);
     s.strain = 99.0f;
-    EXPECT_TRUE(Cast_Attempt(s, big, Mana_Find("fire"), 0.9f).backlash);
+    EXPECT_TRUE(Cast_AttemptStep(s, big, 240, 0.9f).backlash);
 }
 
-TEST(SpellCast, VoidEffectsLeaveBurdenCastOrFizzled) {
+TEST(SpellCast, TheWardingCharmCutsACastsBurden) {
     LoadShipped();
-    MagicPlayerState s;
-    EXPECT_EQ(Cast_Attempt(s, Make("touch", { "dig" }), Mana_Find("void"), 0.9f).outcome, CastOutcome::Cast);
-    EXPECT_FLOAT_EQ(s.burden, kCastDirectBurden);
-    MagicPlayerState c;
-    EXPECT_EQ(Cast_Attempt(c, Make("touch", { "burn" }), Mana_Find("fire"), 0.9f).outcome, CastOutcome::Cast);
-    EXPECT_FLOAT_EQ(c.burden, 0.0f);
+    PlanStep step; step.casts = 2; step.burdenNodes = 1;
     MagicPlayerState w;
     w.wardingCharm = true;
-    Cast_Attempt(w, Make("touch", { "dig" }), Mana_Find("void"), 0.9f);
+    Cast_AttemptStep(w, step, 80, 0.9f);
     EXPECT_FLOAT_EQ(w.burden, kCastDirectBurden * 0.75f) << "the charm cuts it by a quarter";
 }
 
@@ -281,45 +155,14 @@ TEST(SpellCast, AStepLeavesBurdenAndDissonanceStrain) {
     EXPECT_FLOAT_EQ(u.strain, b.spent * kCastStrainPerUnit) << "big steps strain 0.5 a unit";
 }
 
-TEST(SpellCast, ParseReadsShapeEffectsAndModifiers) {
-    LoadShipped();
-    Spell sp;
-    ASSERT_TRUE(Spell_Parse("touch:burn+light:power", sp));
-    EXPECT_EQ(Spell_Parts(sp), 4);
-    EXPECT_TRUE(Spell_Parse("self:heal", sp));
-    EXPECT_TRUE(sp.modifiers.empty());
-    const Spell keep = sp;
-    EXPECT_FALSE(Spell_Parse("touch:fireball", sp));
-    EXPECT_FALSE(Spell_Parse("wand:burn", sp));
-    EXPECT_FALSE(Spell_Parse("", sp));
-    EXPECT_EQ(sp.effects, keep.effects) << "a failed parse leaves the output alone";
-}
-
-TEST(SpellCast, ReachAndPowerFollowTheShapeAndModifiers) {
-    LoadShipped();
-    Spell sp;
-    ASSERT_TRUE(Spell_Parse("touch:burn", sp));
-    EXPECT_FLOAT_EQ(Cast_ReachMetres(sp), 3.0f);
-    EXPECT_FLOAT_EQ(Cast_PowerFactor(sp), 1.0f);
-    ASSERT_TRUE(Spell_Parse("touch:burn:power+range", sp));
-    EXPECT_FLOAT_EQ(Cast_ReachMetres(sp), 4.5f);
-    EXPECT_FLOAT_EQ(Cast_PowerFactor(sp), kCastPowerFactor);
-    ASSERT_TRUE(Spell_Parse("self:heal", sp));
-    EXPECT_FLOAT_EQ(Cast_ReachMetres(sp), 0.0f);
-}
-
-TEST(SpellCast, WindupGrowsWithPartsAndAStaggerInterruptsIt) {
-    LoadShipped();
-    const Spell one = Make("touch", {}), four = Make("touch", { "burn" }, { "power", "range" });
-    EXPECT_FLOAT_EQ(Cast_WindupSeconds(one), kCastWindupBase);
-    EXPECT_FLOAT_EQ(Cast_WindupSeconds(four), kCastWindupBase + 3.0f * kCastWindupPerPart);
+TEST(SpellCast, AWindupFiresOnceAndAStaggerInterruptsIt) {
     CastWindup w;
     EXPECT_EQ(Windup_Step(w, 0.1f, false), WindupStep::Idle);
-    Windup_Start(w, one);
+    Windup_Start(w, kCastWindupBase);
     EXPECT_EQ(Windup_Step(w, 0.2f, false), WindupStep::Pending);
     EXPECT_EQ(Windup_Step(w, 0.2f, false), WindupStep::Ready);
     EXPECT_EQ(Windup_Step(w, 0.2f, false), WindupStep::Idle) << "it fires once";
-    Windup_Start(w, one);
+    Windup_Start(w, kCastWindupBase);
     EXPECT_EQ(Windup_Step(w, 0.1f, true), WindupStep::Interrupted);
     EXPECT_FALSE(w.active);
 }

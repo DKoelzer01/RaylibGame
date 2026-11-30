@@ -10,6 +10,11 @@ bool SpellCastCore::Winding(uint64_t caster) const {
     return it != decks_.end() && it->second.deck.winding;
 }
 
+bool SpellCastCore::Big(uint32_t castId) const {
+    const auto it = big_.find(castId);
+    return it != big_.end() && it->second;
+}
+
 const FocusDeck* SpellCastCore::Deck(uint64_t caster) const {
     const auto it = decks_.find(caster);
     return it == decks_.end() ? nullptr : &it->second.deck;
@@ -75,6 +80,8 @@ void SpellCastCore::Step(long long tick, SpellWorldApi& api, std::vector<SpellCa
         if (res.outcome == CastOutcome::Cast) {
             ce.outcome = SpellCastOutcome::Cast;
             ce.castId = SpellRun_Start(*run_, e.plan, e.deck.pos, ctx, decided, res.costFactor, tick);
+            if (big_.size() >= 512) big_.erase(big_.begin());
+            big_[ce.castId] = step.big;
             ++casts_;
         } else if (res.outcome == CastOutcome::Fizzled) ce.outcome = SpellCastOutcome::Fizzled;
         else ce.outcome = SpellCastOutcome::NoMana;

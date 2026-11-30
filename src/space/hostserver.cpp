@@ -6,6 +6,7 @@
 #include "tome.h"
 #include "spellhost.h"
 #include "focusbooks.h"
+#include "foci.h"
 #include "envflag.h"
 #include "research.h"
 #include "gputimer.h"
@@ -1248,7 +1249,7 @@ namespace {
             auto rit = remotes.find(session);
             if (rit == remotes.end()) return;
             Player& pl = rit->second.player;
-            rit->second.survival.blocking = (rit->second.lastHeld >> (int)Act::Secondary) & 1ull; // (its held input; its stamina is simulated here too)
+            rit->second.survival.blocking = Host_BlocksWith(rit->second.lastHeld, HeldItem(session)); // (its held input; its stamina is simulated here too; #2596: a held focus casts, never blocks)
             Combat_DamageFor(rit->second.survival, pl, e); // (#337: the server's copy takes the damage and the shove)
             const uint32_t conn = ConnOf(session);
             if (!conn || !pl.nearest) return;
@@ -3025,6 +3026,39 @@ bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, fl
     CreditKill(session, netId, drops);
     return true;
 }
+bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem) { return ((heldBits >> (int)Act::Secondary) & 1ull) != 0 && Foci_Find(heldItem) < 0; }
+bool Host_SpellCaster(uint32_t session, HostSpellCaster& out) {
+    auto rit = remotes.find(session);
+    if (rit == remotes.end()) return false;
+    Remote& r = rit->second;
+    out = HostSpellCaster{};
+    out.magic = &r.magic;
+    out.survival = &r.survival;
+    out.inventory = &r.inventory;
+    out.player = &r.player;
+    out.team = TeamOfSession(session);
+    out.conn = ConnOf(session);
+    out.held = HeldItem(session);
+    if (!out.held.empty()) {
+        for (const InvSlot& c : r.inventory.grid()) if (c.id == out.held && c.hasData()) { out.heldData = c.data; break; }
+    }
+    uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+    if (RemoteLocal(r, body, at, scale)) { out.body = body; out.feet = at; out.scale = scale; }
+    out.forwardLocal = r.forwardLocal;
+    return true;
+}
+bool Host_SpellTouch(uint32_t session, uint64_t netId, Vector3 fromLocal, float reachM, Vector3& atLocal) {
+    auto rit = remotes.find(session);
+    uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+    const int i = Animals_FindNet(netId);
+    if (rit == remotes.end() || i < 0 || !RemoteLocal(rit->second, body, at, scale)) return false;
+    const Planetoid* b = rit->second.player.nearest;
+    if (!b || Animals_Body(i) != b->name) return false;
+    if (Animals_HitDistance(i, fromLocal, kHitRewind) * (float)scale > reachM) return false;
+    if (ClaimBlocks(session, b, Animals_Position(i))) return false;
+    atLocal = Animals_Position(i);
+    return true;
+}
 int Host_FiresMade() { return firesMade; }
 int Host_FiresRefused() { return firesRefused; }
 std::string Host_FireRefusal() { return fireRefusal; }
@@ -3374,6 +3408,22 @@ TEST(HostLoadout, TheHeldItemCountsOnlyWhenThePlayerHasIt) {
     EXPECT_EQ(HeldItem(id + 1), "") << "no such session";
     remotes.erase(id);
     sessions.pop_back();
+}
+
+// (#2596) A held focus casts, never blocks.
+TEST(SpellHost, RemoteHoldingFocusNeverBlocks) {
+    ASSERT_TRUE(Foci_Load());
+    const uint64_t rmb = 1ull << (int)Act::Secondary;
+    EXPECT_TRUE(Host_BlocksWith(rmb, "wooden_shield")); EXPECT_TRUE(Host_BlocksWith(rmb, ""));
+    EXPECT_FALSE(Host_BlocksWith(rmb, "wand")); EXPECT_FALSE(Host_BlocksWith(rmb, "staff")); EXPECT_FALSE(Host_BlocksWith(0, ""));
+    const uint32_t id = 0xF2596u; Session s; s.id = id; s.loadout.session = id; s.loadout.held = "wand"; sessions.push_back(s);
+    Remote& r = remotes[id]; ASSERT_GE(r.inventory.addInstance("wand", "b=7"), 0);
+    HostSpellCaster c; ASSERT_TRUE(Host_SpellCaster(id, c));
+    EXPECT_EQ(c.held, "wand"); EXPECT_EQ(c.heldData, "b=7"); EXPECT_EQ(c.magic, &r.magic); EXPECT_EQ(c.survival, &r.survival); EXPECT_EQ(c.inventory, &r.inventory); EXPECT_EQ(c.player, &r.player);
+    EXPECT_EQ(c.body, 0u) << "not on a body";
+    EXPECT_FALSE(Host_SpellCaster(id + 1, c)) << "no such session";
+    Vector3 at{}; EXPECT_FALSE(Host_SpellTouch(id, 0x123456789ull, Vector3{ 0, 0, 0 }, 3.0f, at)) << "no such creature";
+    remotes.erase(id); sessions.pop_back();
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.

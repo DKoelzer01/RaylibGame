@@ -5,7 +5,7 @@
 // data. A token is one node of the spell graph (spellgraph.h): a carrier delivers, an effect acts, a modifier scales, a trigger
 // hangs a payload on an event, a multi fans out, a control repeats or branches. The 2-letter `code` is what saved programs
 // store: unique, never reused, never renamed. The index is the token's id in memory only (never on the wire or in a save).
-// Costs are tenths of a mana measure and factors permille, as spells.txt has them.
+// Costs are tenths of a mana measure and factors permille (as v1's spells.txt had them; it went with #2596).
 
 #include <cstdint>
 #include <string>
