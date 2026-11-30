@@ -278,7 +278,10 @@ public:
     // #1990: the erosion bake's column: strataColumn + the biome's bake multipliers (biomes.txt `bake`), from a bake-free
     // estimate at the input land height h0 (m): biomeOf/variantAt on climateAt(dir, h0), never elevation() or the bake.
     StrataColumn bakeStrataColumn(Vector3 dir, float h0) const;
+    // The rock at body-local point p: its stratum's at the surface and, `depth` m under the ground, the 3D rock field
+    // (#2517, Strata_RockAtDepth). Without a depth it is measured from elevation() (digging, probes; not per vertex).
     RockType rockTypeAt(Vector3 p) const;
+    RockType rockTypeAt(Vector3 p, float depth) const;
     // Tests (#561): true on this thread = the bake is ignored (erosion() answers nullptr), so land() / elevationBase()
     // give the noise terrain the GPU point kernel ports (it has no bake).
     static inline thread_local bool tIgnoreBake = false;
