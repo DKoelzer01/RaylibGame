@@ -2563,6 +2563,15 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
 // pairs; bipeds alternate) with knees bending on the back swing; the head dips to graze; resting folds the
 // legs and lowers the body; the tail sways. Box() draws one part rotated about its own top (a joint).
 static inline void DrawCubeB(Vector3 p, float w, float h, float l, Color c) { IB_Cube(p, { w, h, l }, c); } // batched, lit (instancebatch.h)
+// (#1228) A ruin sentinel's eye: dull red to white-hot as a shot charges (the telegraph). Also over its .glb (#2672).
+static void SentinelEye(const Species& s, const Animal& a) {
+    const Vector3 sz = s.size;
+    const CreatureSpec* tc = Creature_Spec(s.id);
+    const float charge = a.throwWindAt >= 0.0 && tc ? std::clamp((float)((simClock - a.throwWindAt) / std::max(0.1f, tc->throwWindUp)), 0.0f, 1.0f) : 0.0f;
+    const Color eye = { 255, (unsigned char)(60 + 195 * charge), (unsigned char)(40 + 200 * charge * charge), 255 };
+    DrawCubeB({ 0, sz.y * 0.72f, sz.x * 0.36f }, sz.z * 0.22f, sz.y * 0.1f, sz.x * 0.04f, eye);
+}
+
 template <typename ShadeFn>
 static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
     const Vector3 sz = s.size;                       // length (z), height (y), width (x)
@@ -2579,14 +2588,11 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
     }
     if (s.turret) { // (#1228) a ruin sentinel: stone pedestal, a bronze head on it facing its heading, a barrel, and an eye that
         // glows from dull red to white-hot as a shot charges (the telegraph you can see)
-        const CreatureSpec* tc = Creature_Spec(s.id);
-        const float charge = a.throwWindAt >= 0.0 && tc ? std::clamp((float)((simClock - a.throwWindAt) / std::max(0.1f, tc->throwWindUp)), 0.0f, 1.0f) : 0.0f;
         DrawCubeB({ 0, sz.y * 0.2f, 0 }, sz.z * 0.9f, sz.y * 0.4f, sz.x * 0.9f, shade(s.body, 0.9f));            // pedestal
         DrawCubeB({ 0, sz.y * 0.42f, 0 }, sz.z * 0.6f, sz.y * 0.08f, sz.x * 0.6f, shade(s.body, 1.1f));          // collar
         DrawCubeB({ 0, sz.y * 0.62f, 0 }, sz.z * 0.7f, sz.y * 0.32f, sz.x * 0.7f, shade(s.head, 1.0f));          // head
         DrawCubeB({ 0, sz.y * 0.64f, sz.x * 0.55f }, sz.z * 0.14f, sz.y * 0.12f, sz.x * 0.5f, shade(s.head, 0.7f)); // barrel
-        const Color eye = { 255, (unsigned char)(60 + 195 * charge), (unsigned char)(40 + 200 * charge * charge), 255 };
-        DrawCubeB({ 0, sz.y * 0.72f, sz.x * 0.36f }, sz.z * 0.22f, sz.y * 0.1f, sz.x * 0.04f, eye);              // the eye
+        SentinelEye(s, a);
         return;
     }
     if (s.nest) { // (#1223) a nest: a low mound of lumps, the egg-like pods on top (no legs, no head, never moves)
@@ -2794,7 +2800,19 @@ void Animals_SubmitArt(Scene& world) {
         }
         const Matrix obj = { v.r.x * v.k, v.u.x * v.k, v.f.x * v.k, v.base.x, v.r.y * v.k, v.u.y * v.k, v.f.y * v.k, v.base.y,
                              v.r.z * v.k, v.u.z * v.k, v.f.z * v.k, v.base.z, 0, 0, 0, 1 };
-        ArtDraw_Submit(model, MatrixMultiply(entry->placement(), obj), {}, &loco);
+        Matrix local = entry->placement();
+        ArtTint tint;
+        if (s.blob) { // (#2672) the ooze as its code model: wobbling, smaller once split, its slime and lumps the ore's colours
+            const ItemDef* od = a.ore.empty() ? nullptr : itemDB.find(a.ore);
+            const Color oc = od ? od->color : s.head;
+            const float w = 1.0f + 0.07f * sinf(t * 2.3f + (float)(a.rng % 17));
+            const float g = a.generation == 0 ? 1.0f : a.generation == 1 ? 0.8f : 0.62f;
+            local = MatrixMultiply(local, MatrixScale(g / w, g * w, g / w));
+            auto lin = [](unsigned char c) { return powf(c / 255.0f, 2.2f); }; // sRGB byte -> the linear factor ArtTint multiplies
+            tint.add(m.materialIndex("slime"), lin((unsigned char)((s.body.r + oc.r) / 2)), lin((unsigned char)((s.body.g + oc.g) / 2)), lin((unsigned char)((s.body.b + oc.b) / 2)));
+            tint.add(m.materialIndex("ore"), lin(oc.r), lin(oc.g), lin(oc.b));
+        }
+        ArtDraw_Submit(model, MatrixMultiply(local, obj), tint, &loco);
     }
     Avatar_SubmitArt(world, humanoids);
     if (eased.size() > animals.size() * 2 + 64) // forget animals gone for a while
@@ -2830,6 +2848,7 @@ void Animals_Draw3D(Scene& world) {
         rlMultMatrixf(MatrixToFloat(m));
         rlScalef(k, k, k);
         if (!SpeciesArt(s)) DrawAnimalModel(s, a, shade); // (#2452) else its .glb (Animals_SubmitArt)
+        else if (s.turret) SentinelEye(s, a);             // (#2672) the charge glow over the sentinel's .glb
         if ((int)i == aimed) DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * 1.15f, s.size.y * 1.1f, s.size.x * 1.15f, YELLOW);
         rlPopMatrix();
     }
