@@ -20,8 +20,8 @@ bool PartHasArt(PartType t) {
     if (t >= PartType::Count) return false;
     signed char& v = gPartArt[(size_t)t];
     if (v < 0) {
-        const char* item = PartCostItem(t);
-        v = item && *item && art::ArtModelFor(std::string("part:") + item) ? 1 : 0;
+        const std::string id = Machines_PartArtId(t);
+        v = !id.empty() && art::ArtModelFor(id) ? 1 : 0;
     }
     return v == 1;
 }
