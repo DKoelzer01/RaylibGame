@@ -42,5 +42,10 @@ void Events_ImpactTargets(int& atPlayer, int& atCentres); // where meteorites la
 // Tests: a meteor comes down `dist` metres from the player on a bearing (radians): true if it landed (dry ground).
 bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing);
 int Events_Streaks();                      // streaks drawn so far (tests)
+// (#2732) A meteor's crater and meteorite land over a few frames (the terrain folds on a worker): these finish them now
+// (before a save) and count the ones still landing (tests).
+void Events_FinishLandings();
+int Events_PendingLandings();
+int Events_LandedLater();                  // landings that finished on a later frame (tests)
 
 #endif
