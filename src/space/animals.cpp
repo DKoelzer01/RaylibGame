@@ -771,7 +771,8 @@ uint64_t Animals_SpawnHaunt(Scene& world, const std::string& id, float dist) {
     const auto* pf = here ? dynamic_cast<const PlanetField*>(here->field.get()) : nullptr;
     const int si = SpeciesIndex(id);
     if (!pf || si < 0) return 0;
-    const Vector3 local = here->toLocalOf(player.position, world.renderOrigin);
+    (void)world;
+    const Vector3 local = here->toLocalD(player.position).toFloat(); // (body-local doubles, not render space: Plan 11 #1412)
     const Vector3 up = Vector3Normalize(local);
     Vector3 east, north;
     TangentFrame(up, east, north);
