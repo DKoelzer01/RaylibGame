@@ -3,6 +3,7 @@
 #include "focusbooks.h"
 #include "foci.h"
 #include "inventory.h"
+#include "mana.h"
 #include "spellcompile.h"
 #include "spellgraph.h"
 #include "spelltokens.h"
@@ -17,8 +18,16 @@ std::string FirstError(const std::vector<SpellIssue>& issues) {
 }
 }
 
+bool SpellHost_EnsureTables() {
+    if (!Mana_Loaded() && !Mana_Load()) return false;          // (effects name a mana kind: first)
+    if (SpellTokens_All().empty() && !SpellTokens_Load()) return false;
+    if (Foci_Types().empty() && !Foci_Load()) return false;
+    return true;
+}
+
 SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uint32_t book, int slot, const std::string& program,
                                     const TomeState& team, bool allTokens, bool winding) {
+    if (!SpellHost_EnsureTables()) return Refuse("spells are not available");
     const int type = Foci_Find(item);
     if (type < 0) return Refuse("that is not a focus");
     const FocusType& focus = Foci_Types()[type];

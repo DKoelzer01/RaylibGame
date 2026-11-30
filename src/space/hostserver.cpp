@@ -1964,12 +1964,14 @@ namespace {
         }
     }
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv) { // at the join: every inscribed focus the player holds
+        SpellHost_EnsureTables(); // (Foci_Find below needs the foci)
         std::set<uint32_t> sent;
         for (const InvSlot& c : inv.grid())
             if (!c.empty() && c.hasData() && Foci_Find(c.id) >= 0)
                 if (const uint32_t book = Focus_BookId(c.data); book && sent.insert(book).second) SendFocusBook(conn, book);
     }
     void FlushInstanceDeltas() {
+        SpellHost_EnsureTables(); // (a focus entering an inventory sends its book)
         for (auto& [session, r] : remotes) {
             if (r.inventory.instanceLog.empty()) continue;
             if (const uint32_t conn = ConnOf(session))
