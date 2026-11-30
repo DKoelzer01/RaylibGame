@@ -61,6 +61,14 @@ CastResult Cast_AttemptStep(MagicPlayerState& s, const PlanStep& step, int price
     return r;
 }
 
+float Cast_RefundStep(MagicPlayerState& s, int tenths, float costFactor, bool bigStep) {
+    if (tenths <= 0) return 0.0f;
+    const float refund = std::floor((float)tenths / 10.0f * costFactor * 10.0f + 0.5f) / 10.0f;
+    s.pool = std::min(s.poolMax, s.pool + refund);
+    if (bigStep) s.strain = std::max(0.0f, s.strain - refund * kCastStrainPerUnit);
+    return refund;
+}
+
 bool Spell_Parse(const std::string& text, Spell& out) {
     Spell sp;
     auto split = [](const std::string& s, char sep) {
@@ -314,5 +322,71 @@ TEST(SpellCast, WindupGrowsWithPartsAndAStaggerInterruptsIt) {
     Windup_Start(w, one);
     EXPECT_EQ(Windup_Step(w, 0.1f, true), WindupStep::Interrupted);
     EXPECT_FALSE(w.active);
+}
+
+TEST(SpellCastRefund, GivesBackPoolAndStrain) {
+    LoadShipped();
+    MagicPlayerState s;
+    s.pool = 50.0f;
+    s.poolMax = 100.0f;
+    s.strain = 10.0f;
+    const float refund = Cast_RefundStep(s, 148, 1.0f, true);
+    EXPECT_NEAR(refund, 14.8f, 0.001f);
+    EXPECT_NEAR(s.pool, 64.8f, 0.001f);
+    EXPECT_NEAR(s.strain, 2.6f, 0.001f);
+}
+
+TEST(SpellCastRefund, CostFactorScalesAndRoundsToATenth) {
+    LoadShipped();
+    MagicPlayerState s;
+    s.pool = 0.0f;
+    s.poolMax = 100.0f;
+    const float refund = Cast_RefundStep(s, 148, 1.1f, false);
+    EXPECT_NEAR(refund, 16.3f, 0.001f);
+    EXPECT_NEAR(s.pool, 16.3f, 0.001f);
+}
+
+TEST(SpellCastRefund, NotBigLeavesStrain) {
+    LoadShipped();
+    MagicPlayerState s;
+    s.pool = 0.0f;
+    s.poolMax = 100.0f;
+    s.strain = 10.0f;
+    Cast_RefundStep(s, 148, 1.0f, false);
+    EXPECT_FLOAT_EQ(s.strain, 10.0f);
+}
+
+TEST(SpellCastRefund, PoolIsCappedButTheReturnIsNot) {
+    LoadShipped();
+    MagicPlayerState s;
+    s.pool = 95.0f;
+    s.poolMax = 100.0f;
+    const float refund = Cast_RefundStep(s, 148, 1.0f, false);
+    EXPECT_NEAR(refund, 14.8f, 0.001f);
+    EXPECT_EQ(s.pool, 100.0f);
+}
+
+TEST(SpellCastRefund, StrainNeverBelowZero) {
+    LoadShipped();
+    MagicPlayerState s;
+    s.pool = 0.0f;
+    s.poolMax = 100.0f;
+    s.strain = 1.0f;
+    Cast_RefundStep(s, 148, 1.0f, true);
+    EXPECT_FLOAT_EQ(s.strain, 0.0f);
+}
+
+TEST(SpellCastRefund, NothingToRefund) {
+    LoadShipped();
+    MagicPlayerState s;
+    s.pool = 0.0f;
+    s.poolMax = 100.0f;
+    s.strain = 10.0f;
+    EXPECT_EQ(Cast_RefundStep(s, 0, 1.0f, false), 0.0f);
+    EXPECT_EQ(s.pool, 0.0f);
+    EXPECT_EQ(s.strain, 10.0f);
+    EXPECT_EQ(Cast_RefundStep(s, -5, 1.0f, false), 0.0f);
+    EXPECT_EQ(s.pool, 0.0f);
+    EXPECT_EQ(s.strain, 10.0f);
 }
 #endif
