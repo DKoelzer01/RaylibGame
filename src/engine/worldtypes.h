@@ -25,6 +25,7 @@ public:
     Mesh mesh{};          // GPU mesh (empty if the node contains no surface; unused with the terrain arena)
     ArenaAlloc arena{};   // terrain arena ranges (terrainarena.h), when the arena is available
     Mesh waterMesh{};     // sea surface in this node (empty if none)
+    Mesh transMesh{};     // (#2581) translucent ground's shell (a mana field; ChunkMeshData::trans*), drawn by the translucent queue
     FoliageGpu grass{};   // grass tufts (finest level only)
     // The build version this node still wants (0 once freed). Queued jobs check it and skip work
     // nobody wants any more (flying fast used to fill the workers with builds for nodes long passed).
@@ -68,6 +69,7 @@ public:
     void drawChunkDepth(const RenderContext& ctx, const Matrix& model);
     void drawWater(const RenderContext& ctx, const Matrix& model);  // with ctx.batch bound to the water material
     void drawGrass(const RenderContext& ctx, const Matrix& model);  // grass shader bound (Planetoid::drawFoliage)
+    void uploadTranslucent(const ChunkMeshData& data);
 
 private:
     void releaseMesh(bool keepWater = false);

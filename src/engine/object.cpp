@@ -95,6 +95,8 @@ void Chunk::releaseMesh(bool keepWater) {
         MemFree(mesh.indices);
     }
     mesh = Mesh{};
+    if (transMesh.vaoId > 0) UnloadMesh(transMesh);
+    transMesh = Mesh{};
     Foliage_Release(grass);
     if (keepWater) return;
     if (waterMesh.vaoId > 0) UnloadMesh(waterMesh);
@@ -139,6 +141,24 @@ void Chunk::uploadWater(const ChunkMeshData& data) {
     if (waterMesh.vaoId > 0) DropCpuVertexData(waterMesh);
 }
 
+// (#2581) The translucent ground's shell. Its vertex colour carries the parts shader's pattern id for a mana field in
+// alpha (parts.fs kPatManaField) and the field's tint (GUESS: one tint until the kind tints, plan PR 9).
+void Chunk::uploadTranslucent(const ChunkMeshData& data) {
+    if (data.transIndices.empty()) return;
+    constexpr unsigned char kPatManaField = 25;
+    transMesh.vertexCount = (int)(data.transPositions.size() / 3);
+    transMesh.triangleCount = (int)(data.transIndices.size() / 3);
+    transMesh.vertices = CopyToRaylib(data.transPositions);
+    transMesh.normals = CopyToRaylib(data.transNormals);
+    std::vector<unsigned char> colors((size_t)transMesh.vertexCount * 4);
+    for (size_t v = 0; v < colors.size(); v += 4) { colors[v] = 150; colors[v + 1] = 175; colors[v + 2] = 255; colors[v + 3] = kPatManaField; }
+    transMesh.colors = CopyToRaylib(colors);
+    transMesh.indices = CopyToRaylib(data.transIndices);
+    GpuMemTag gmTrans_("translucent ground"); // VRAM accounting (#302)
+    UploadMesh(&transMesh, false);
+    if (transMesh.vaoId > 0) DropCpuVertexData(transMesh);
+}
+
 void Chunk::setMesh(const ChunkMeshData& data) {
     ready = true;
     // Water a water-only rebuild meshed from a newer snapshot stays (this build saw older water); it is redrawn
@@ -150,6 +170,7 @@ void Chunk::setMesh(const ChunkMeshData& data) {
     if (keepWater) { waterDirty = true; waterMag = 255; waterDirtySince = GetTime(); }
     else uploadWater(data);
     Foliage_Upload(grass, data.grass);
+    uploadTranslucent(data); // (a field floating in the air has no opaque surface beside it)
     if (data.positions.empty()) return; // node has no terrain surface
     if (TerrainArena_Available()) { arena = TerrainArena_Upload(data); return; } // shared buffers, one draw per pass
     mesh.vertexCount = (int)(data.positions.size() / 3);
