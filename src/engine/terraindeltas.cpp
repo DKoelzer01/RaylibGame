@@ -236,6 +236,15 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                 } else if (e.fill) {
                     const float base = field.baseDensity(p);
                     const float fillTo = ISO_LEVEL - DENSITY_GRADIENT * sd;
+                    // (#2581) A translucent fill (a mana field) only fills air: the ground it overlaps keeps its density and its
+                    // material (no bare dirt under it, no pinned foot), so the ground seen through the field is the ground as it was.
+                    if (e.paint >= 0 && VoxelMaterialTranslucent(e.paint)) {
+                        if (base + v * kDeltaStep >= ISO_LEVEL || base + v * kDeltaStep >= fillTo) continue;
+                        const int q = std::clamp((int)ceilf((fillTo - base) / kDeltaStep), -32767, 32767);
+                        chunk->set(i, (int16_t)q);
+                        if (base + q * kDeltaStep >= ISO_LEVEL) chunk->setMat(i, (uint8_t)(e.paint + 1));
+                        continue;
+                    }
                     if (base + v * kDeltaStep < fillTo) {
                         // Placed ground is what was air before (#1097: it is what the fill paid for, 2 items a m^3); ground
                         // that was there already keeps its own material and digs as itself.

@@ -4669,8 +4669,10 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
     }
     // (#2581) Translucent ground (a mana field) is air to everything below (the opaque mesh, its normals, AO and sky probes),
     // so the ground behind a field is meshed; near levels mesh its shell with air separately (`text`), and coarse levels
-    // leave it out (it fades out before them). Its density is mirrored about the iso level (air as far below as it was
-    // above), and the opaque ground's is in `text`, so both meshes put the surface between them in the same place.
+    // leave it out (it fades out before them). For the opaque mesh a field point takes the unedited ground's density there
+    // (the field only filled air, so the ground under it meshes exactly as before it was cast, no step up to meet it);
+    // where that was solid (the field fills a hole dug earlier) its density mirrored about the iso level. The shell's
+    // `text` mirrors the opaque ground the same way.
     // Collision, fluids and digging read the density, not the mesh: a field holds weight and dams water.
     // RAYLIBGAME_TRANSLUCENT=0: drawn opaque, as placed ground.
     std::vector<uint8_t> tmask;
@@ -4680,7 +4682,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
         if (stride <= 2.0f) text = ext;
         for (size_t k = 0; k < ext.size(); ++k) {
             const float mirrored = std::min(2.0f * ISO_LEVEL - ext[k], ISO_LEVEL - 1e-4f);
-            if (tmask[k]) ext[k] = mirrored;
+            if (tmask[k]) ext[k] = base[k] < ISO_LEVEL ? base[k] : mirrored;
             else if (!text.empty() && ext[k] >= ISO_LEVEL) text[k] = mirrored;
         }
     }
@@ -5706,17 +5708,18 @@ TEST(Voxel, ManaFieldMeshesTranslucentApartFromTheGround) {
     auto flatDist = [](Vector3 a, Vector3 c) { return sqrtf((a.x - c.x) * (a.x - c.x) + (a.z - c.z) * (a.z - c.z)); };
 
     // Opaque: nothing of either field; the flat ground runs on under the sunk one; no vertex takes the field's material.
-    int nearFloating = 0, groundUnderSunk = 0, manaOpaque = 0, aboveGroundAtSunk = 0;
+    int nearFloating = 0, groundUnderSunk = 0, manaOpaque = 0, groundMoved = 0;
     for (size_t v = 0; v < m.positions.size() / 3; ++v) {
         const Vector3 p = at(m.positions, v);
         nearFloating += Vector3Distance(p, floating) < radius + 0.3f;
-        // (the fill raised the ground's top samples a little: the surface under the field sits up to a lattice step higher)
-        if (flatDist(p, sunk) < 0.5f) { groundUnderSunk += fabsf(p.y - ManaFlatField::kGround) < 0.15f; aboveGroundAtSunk += p.y > ManaFlatField::kGround + kVoxelSize; }
+        // The field only fills air: the ground under it and around its foot is exactly where it was (user, 2026-11-30: the
+        // ground must not rise to meet the field).
+        if (flatDist(p, sunk) < radius + 0.5f) { groundUnderSunk += flatDist(p, sunk) < 0.5f; groundMoved += fabsf(p.y - ManaFlatField::kGround) > 0.01f; }
         manaOpaque += m.matIds[v] == (unsigned char)VoxelMaterial::ManaField;
     }
     EXPECT_EQ(nearFloating, 0) << "the floating field is in the opaque mesh";
     EXPECT_GT(groundUnderSunk, 0) << "the ground under the sunk field is not meshed";
-    EXPECT_EQ(aboveGroundAtSunk, 0) << "the sunk field's dome is in the opaque mesh";
+    EXPECT_EQ(groundMoved, 0) << "the ground under or beside the sunk field moved (or its dome is in the opaque mesh)";
     EXPECT_EQ(manaOpaque, 0) << "opaque vertices took the field's material";
 
     // Translucent: both fields' shells, nothing else, and no face lying on the ground.
