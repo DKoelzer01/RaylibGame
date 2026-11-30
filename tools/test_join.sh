@@ -80,6 +80,16 @@ if [ -f "$tmp/host.sav.erosion" ]; then
         fi
     done
 fi
+# (#2523) The river network: the host's and every client's own (built, or loaded from its stored file) hold the same content.
+fail_rivers=""
+host_riv=$(grep -ho "^rivers: network .*content [0-9a-f]*" "$tmp/host.log" | head -1 | grep -o "[0-9a-f]*$")
+for n in alice bob carol; do
+    [ -f "$tmp/$n.log" ] || continue
+    c_riv=$(grep -ho "^rivers: network .*content [0-9a-f]*" "$tmp/$n.log" | head -1)
+    if [ -z "$host_riv" ] || [ -z "$c_riv" ]; then echo "test_join: river network (#2523): $n '${c_riv:-none}', host '${host_riv:-none}' (not reported: not checked)"
+    elif [ "${c_riv##* }" != "$host_riv" ]; then echo "test_join: river network (#2523): $n '$c_riv' vs host $host_riv -> FAIL"; fail_rivers=1
+    else echo "test_join: river network (#2523): $n '$c_riv' = host -> PASS"; fi
+done
 sleep 1
 kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
 grep -h "^join:\|^bench: join" "$tmp/alice.log" "$tmp/bob.log"
@@ -89,4 +99,4 @@ grep -h "^join: creature" "$tmp/alice.log" "$tmp/bob.log"
 if [ "${CREATURE:-1}" = "1" ] && ! grep -q "^host: creature: fell (bites on players [1-9]" "$tmp/host.log"; then echo "test_join: the creature bit nobody (the host counts its bites) -> FAIL"; fail_bite=1; fi
 pass=$(cat "$tmp/alice.log" "$tmp/bob.log" | grep "^bench: join" | grep -c "PASS"); fail=$((2 - pass))
 echo "=== test_join: $pass PASS, $fail FAIL (logs in $tmp)"
-[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ] && [ -z "$fail_cache" ] && [ -z "$fail_ship" ]
+[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ] && [ -z "$fail_cache" ] && [ -z "$fail_ship" ] && [ -z "$fail_rivers" ]
