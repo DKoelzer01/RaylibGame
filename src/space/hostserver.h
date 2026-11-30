@@ -77,6 +77,14 @@ bool Host_SpellCaster(uint32_t session, HostSpellCaster& out);   // false: no su
 bool Host_SpellTouch(uint32_t session, uint64_t netId, Vector3 fromLocal, float reachM, Vector3& atLocal);
 // (#2596, spec 6.3) Does a remote holding these action bits block? The Secondary bit, unless the held item is a focus (it casts).
 bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem);
+// (#2597, spec 5.1) A spell's effect (its particles, a light) to the joined players on its body within 150 m of it, and to the
+// caster (a session id; kSpellLocalCaster and up: the host's own player, who needs no message). Nothing when nobody is joined.
+struct MsgSpellFx;
+void Host_SpellFx(uint64_t caster, const MsgSpellFx& m);
+int Host_CastRequests();     // (#2597 tests) CastRequests that reached the spell host (past NetGuard)
+int Host_CastsRefused();     // (#2597 tests) of those, refused at the request (Busy, an empty slot...)
+int Host_CastResultsSent();  // (#2597 tests) CastResult messages sent
+int Host_SpellFxSent();      // (#2597 tests) SpellFx messages sent
 int Host_FiresMade();                                 // (#1222 tests) joined players' throws and shots made
 int Host_FiresRefused();                              // (#1222 tests) and refused (reach, cooldown, stamina, no weapon or ammo)
 std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason

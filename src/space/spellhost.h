@@ -88,6 +88,9 @@ struct SpellHostEvent {
     uint32_t castId = 0;
     float refunded = 0.0f;       // pool units given back (Cast_RefundStep's return)
     int reason = 0;              // SpellRefundReason
+    int steps = 0;               // (#2597) a cast event: the plan's step count
+    int waitMs = 0;              // (#2597) a cast event: until the deck accepts the next request
+    bool burdenOnly = false;     // (#2597) NoMana: the step fits a full pool only without the burden surcharge
 };
 const std::vector<SpellHostEvent>& SpellHost_Events();
 int SpellHost_CastsRun();        // casts that went off (SpellCastCore::Casts)
@@ -99,6 +102,18 @@ float SpellHost_WindupFill(long long startTick, long long fireTick, long long ti
 // The program the caster's held focus casts from `slot` now ("" none): Focus_Program of its book, or RAYLIBGAME_MAGIC_SPELL's
 // override (spec section 9). For the HUD and the spell keys.
 std::string SpellHost_ProgramOf(Scene* world, uint64_t caster, int slot);
+
+// ---- F2 (#2597): a joined player's cast ----
+
+// SpellHost_RequestAt for a remote player's CastRequest, which names the copy it casts from: `book` 0 is a plain copy of the held
+// focus, else the copy carrying that book. The inventory must hold that copy (else NoFocus), and it stays the copy of this caster's
+// casts until its next request (the check at the fire tick uses it too).
+SpellCastAnswer SpellHost_RequestBook(Scene* world, long long tick, uint64_t caster, uint32_t book, int slot, uint64_t hint);
+// The caster left (a disconnect) or starts again (a join): its deck, wind-up and picked copy are dropped. Its live casts run out
+// (the caster is no longer alive to the interpreter) and a refund to it is dropped.
+void SpellHost_Drop(uint64_t caster);
+// Milliseconds until `caster`'s deck accepts a request (0: now, or no deck): the waitMs of a Busy answer.
+int SpellHost_WaitMs(uint64_t caster, long long tick);
 
 // Tests: casters come from `casters` (it fills the caster and the item it holds: id and record) and the world side is `api`,
 // instead of the real world (spellworld.h). Setting or clearing a rig also does SpellHost_Reset(). (nullptr, nullptr): the real world.

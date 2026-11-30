@@ -38,6 +38,25 @@ struct NetPredicted { // fx..: the view sent with it; fly..: a creative flyer's 
     bool fly = false; uint64_t flyBody = 0; DVec3 flyLocal{}; Vector3 flyVel{};
 };
 
+// (#2597, spec 5.2) The client's side of a cast: it predicts nothing. A press starts the wind-up bar and sends a CastRequest;
+// the gate holds further requests back while a wind-up is shown and until the wait the server last named has passed, so a held
+// key sends one request a cast, not one a frame. Pure (times in seconds from any clock), so a test drives it without a network.
+constexpr double kCastGateTimeout = 3.0;      // GUESS: s after the shown wind-up's end with no answer: the gate opens again
+constexpr int kCastPredictedWindupMs = 350;   // GUESS: the bar's length until WindupStarted corrects it (a wand's wind-up)
+struct CastGate {
+    uint32_t seq = 0;                 // the last request sent through the gate (0: none yet)
+    bool winding = false;             // a wind-up is shown
+    double windStart = 0.0, windEnd = 0.0;
+    double readyAt = 0.0;             // no request before this
+    int pendingSpentTenths = 0;       // spent by casts the server reported since the last MagicState: the HUD draws the pool less this
+};
+bool CastGate_MaySend(const CastGate& g, double now);
+uint32_t CastGate_Sent(CastGate& g, double now, int predictedWindupMs = kCastPredictedWindupMs); // the request's seq
+// A CastResult. Results of another request than the gate's last (a raw send, an old one) change only the pending spend.
+void CastGate_Result(CastGate& g, const MsgCastResult& m, double now);
+void CastGate_MagicState(CastGate& g);                              // the server's pool arrived: nothing is pending
+bool CastGate_Winding(const CastGate& g, double now, float& fraction); // the bar: shown, and its fill 0..1
+
 struct NetClient {
     enum class State { Idle, Connecting, AwaitingWelcome, Joined, Rejected, Closed };
     State state = State::Idle;
@@ -88,6 +107,11 @@ struct NetClient {
     MagicPlayerState magic;                      // (#2400) this player's magic state as the server keeps it (main.cpp applies gJoin's)
     PotionState potions;                         // (#2400) and its potions
     int magicStates = 0;                         // (#2400) MagicState messages heard
+    // (#2597) casts: the gate, the server's answers not yet shown (the HUD pops them for its toasts; at most 64 kept), counters
+    CastGate cast;
+    std::deque<MsgCastResult> castResults;
+    MsgCastResult lastCastResult; MsgSpellFx lastSpellFx;
+    int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0;
     int focusSlotMsgs = 0; // (#2595) FocusSlot heard: a focus book's slot as the server keeps it (mirrored into FocusBooks)
     int tomePageMsgs = 0; uint32_t tomeVersion = 0; std::vector<std::string> tomePages; // (#2592) TomePages heard, and the team's set as the server last sent it (an older version is ignored)
     double worstError = 0.0, lastError = 0.0;    // m: the prediction against the server at the acknowledged input
@@ -202,7 +226,13 @@ bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vecto
 // (#1886) a research queue change (op: ResearchQueueOp 1 add, 2 remove, 3 up); the host's next team store shows the result
 bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& node);
 bool NetClient_SendFocusEdit(NetClient& c, const std::string& item, uint32_t book, int slot, const std::string& program); // (#2595) inscribe a spell program ("" clears the slot): the server decides, FocusSlot answers
-bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page); // (#2592) write a tome page for the team: the server decides, TomePages answers
+bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page);
+// (#2597) A press of the cast key: `slot` of the focus copy with `book` (0: a plain copy), aimed at creature `hint` (0 none).
+// Sends a CastRequest when the gate allows it and starts the wind-up bar; returns the request's seq, 0 when nothing was sent
+// (not joined, a bad slot, a wind-up shown, the server's wait not over).
+uint32_t NetClient_Cast(NetClient& c, uint32_t book, int slot, uint64_t hint, int predictedWindupMs = kCastPredictedWindupMs);
+// Tests: one CastRequest as given, below the gate (the server's Busy and NetGuard are reached this way).
+bool NetClient_SendCastRaw(NetClient& c, const MsgCastRequest& m); // (#2592) write a tome page for the team: the server decides, TomePages answers
 void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
 void NetClient_Fire(NetClient& c, const MsgFire& f); // (#1222) a throw or shot: the server makes it from what it keeps for us
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)

@@ -1,5 +1,8 @@
 #include "netclient.h"
 #include "focusbooks.h"
+#include "mana.h"
+#include "spellfx.h"
+#include "spelltokens.h"
 #include "playerrecord.h"
 #include "commandline.h"
 #include "terraintool.h"
@@ -408,6 +411,36 @@ namespace {
                 c.magic = m;
                 c.potions = p;
                 ++c.magicStates;
+                CastGate_MagicState(c.cast); // (#2597) the pool is the server's again: nothing spent is pending
+                return;
+            }
+            case NetMsg::CastResult: { // (#2597) what became of our cast request: the wind-up bar, the gate, the HUD's toasts
+                MsgCastResult k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                ++c.castResultMsgs;
+                c.lastCastResult = k;
+                CastGate_Result(c.cast, k, GetTime());
+                c.castResults.push_back(k);
+                while (c.castResults.size() > 64) c.castResults.pop_front();
+                return;
+            }
+            case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
+                MsgSpellFx f;
+                if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
+                ++c.spellFxMsgs;
+                c.lastSpellFx = f;
+                if (gNetRole != NetRole::Client) return; // (a host in this process showed it itself)
+                const Planetoid* b = Planetoid::findNet(f.body);
+                if (!b) return;
+                std::string code;
+                for (char ch : f.code) if (ch) code.push_back(ch);
+                const Vector3 at{ (float)f.x, (float)f.y, (float)f.z };
+                if (f.kind == kNetSpellFxDeliver) SpellFx_Deliver(code, *b, at);
+                else if (f.kind == kNetSpellFxLight) {
+                    const int t = SpellTokens_FindCode(code);
+                    const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
+                    SpellFx_Light(b, at, f.a, f.b, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
+                }
                 return;
             }
             case NetMsg::Claims: { // (#343) the land claims: the map's circles and the border near another team's
@@ -864,6 +897,50 @@ bool NetClient_SendFocusEdit(NetClient& c, const std::string& item, uint32_t boo
     return true;
 }
 
+// ---- (#2597) the cast gate ----
+bool CastGate_MaySend(const CastGate& g, double now) {
+    if (g.winding && now <= g.windEnd + kCastGateTimeout) return false; // (past that: the answer never came)
+    return now >= g.readyAt;
+}
+uint32_t CastGate_Sent(CastGate& g, double now, int predictedWindupMs) {
+    if (++g.seq == 0) g.seq = 1;
+    g.winding = true;
+    g.windStart = now;
+    g.windEnd = now + std::max(0, predictedWindupMs) / 1000.0;
+    return g.seq;
+}
+void CastGate_Result(CastGate& g, const MsgCastResult& m, double now) {
+    const NetCastOutcome o = (NetCastOutcome)m.outcome;
+    if (o == NetCastOutcome::Refunded) { g.pendingSpentTenths = std::max(0, g.pendingSpentTenths - (int)m.refundTenths); return; }
+    if (o == NetCastOutcome::Cast || o == NetCastOutcome::Fizzled) g.pendingSpentTenths += m.spentTenths;
+    if (m.seq != g.seq) return;
+    if (o == NetCastOutcome::WindupStarted) { g.windEnd = g.windStart + m.waitMs / 1000.0; return; } // (the bar's true length)
+    g.winding = false;
+    g.readyAt = now + m.waitMs / 1000.0;
+}
+void CastGate_MagicState(CastGate& g) { g.pendingSpentTenths = 0; }
+bool CastGate_Winding(const CastGate& g, double now, float& fraction) {
+    fraction = 0.0f;
+    if (!g.winding || now > g.windEnd + kCastGateTimeout) return false;
+    fraction = g.windEnd > g.windStart ? (float)std::min(1.0, std::max(0.0, (now - g.windStart) / (g.windEnd - g.windStart))) : 1.0f;
+    return true;
+}
+
+uint32_t NetClient_Cast(NetClient& c, uint32_t book, int slot, uint64_t hint, int predictedWindupMs) {
+    if (c.state != NetClient::State::Joined || !c.conn || slot < 0 || slot >= kFocusSlots) return 0;
+    const double now = GetTime();
+    if (!CastGate_MaySend(c.cast, now)) return 0;
+    const uint32_t seq = CastGate_Sent(c.cast, now, predictedWindupMs);
+    SendMsg(c, MsgCastRequest{ seq, book, (uint8_t)slot, hint });
+    ++c.castsSent;
+    return seq;
+}
+bool NetClient_SendCastRaw(NetClient& c, const MsgCastRequest& m) {
+    if (c.state != NetClient::State::Joined || !c.conn) return false;
+    SendMsg(c, m);
+    return true;
+}
+
 bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page) {
     if (c.state != NetClient::State::Joined || !c.conn || page.empty() || page.size() > kMaxTomePageId) return false;
     SendMsg(c, MsgTomeUnlock{ page });
@@ -1074,5 +1151,115 @@ TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     // A change to an item the client never heard of: nothing happens.
     ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
     EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2597): the client's cast gate (spec 5.2) ----
+#include <gtest/gtest.h>
+
+namespace {
+MsgCastResult GateResult(uint32_t seq, NetCastOutcome o, int waitMs, int spent = 0, int refund = 0) {
+    MsgCastResult m; m.seq = seq; m.outcome = (uint8_t)o; m.waitMs = (uint16_t)waitMs; m.spentTenths = (uint16_t)spent; m.refundTenths = (uint16_t)refund;
+    return m;
+}
+}
+
+TEST(CastGate, NoSendWhileAWindupIsShown) {
+    CastGate g;
+    EXPECT_TRUE(CastGate_MaySend(g, 10.0)) << "nothing sent yet";
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    EXPECT_EQ(seq, 1u);
+    float f = -1.0f;
+    EXPECT_TRUE(CastGate_Winding(g, 10.0, f));
+    EXPECT_FLOAT_EQ(f, 0.0f);
+    for (double t = 10.0; t < 10.35; t += 1.0 / 60.0) EXPECT_FALSE(CastGate_MaySend(g, t)) << "a held key sends nothing more, t " << t;
+    EXPECT_FALSE(CastGate_MaySend(g, 11.0)) << "the bar is over but the answer is still awaited";
+}
+
+TEST(CastGate, WindupStartedCorrectsTheBarLength) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0, 350);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::WindupStarted, 800), 10.05);
+    float f = 0.0f;
+    EXPECT_TRUE(CastGate_Winding(g, 10.4, f));
+    EXPECT_NEAR(f, 0.5f, 1e-4f) << "half of the server's 800 ms, from the press";
+    EXPECT_FALSE(CastGate_MaySend(g, 10.4));
+    EXPECT_TRUE(CastGate_Winding(g, 10.9, f));
+    EXPECT_FLOAT_EQ(f, 1.0f) << "full while the cast's answer is on its way";
+}
+
+TEST(CastGate, NoSendBeforeTheWaitHasPassed) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::WindupStarted, 350), 10.02);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Cast, 500, 120), 10.37);
+    float f = 0.0f;
+    EXPECT_FALSE(CastGate_Winding(g, 10.38, f)) << "the cast ends the bar";
+    EXPECT_EQ(g.pendingSpentTenths, 120);
+    EXPECT_FALSE(CastGate_MaySend(g, 10.38));
+    EXPECT_FALSE(CastGate_MaySend(g, 10.86));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.88)) << "500 ms after the cast";
+    EXPECT_EQ(CastGate_Sent(g, 10.88), seq + 1);
+}
+
+TEST(CastGate, ARefusalOrAnInterruptEndsTheBarAndWaits) {
+    CastGate g;
+    uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Refused, 200), 10.03);
+    float f = 0.0f;
+    EXPECT_FALSE(CastGate_Winding(g, 10.04, f));
+    EXPECT_FALSE(CastGate_MaySend(g, 10.2));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.24));
+    seq = CastGate_Sent(g, 10.24);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::WindupStarted, 350), 10.26);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Interrupted, 200), 10.30);
+    EXPECT_FALSE(CastGate_Winding(g, 10.31, f));
+    EXPECT_EQ(g.pendingSpentTenths, 0) << "an interrupt spends nothing";
+    EXPECT_FALSE(CastGate_MaySend(g, 10.45));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.51));
+}
+
+TEST(CastGate, AnotherRequestsResultLeavesTheGateAlone) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq + 100, NetCastOutcome::Refused, 0), 10.01); // (a raw send's answer)
+    float f = 0.0f;
+    EXPECT_TRUE(CastGate_Winding(g, 10.02, f));
+    EXPECT_FALSE(CastGate_MaySend(g, 10.02));
+}
+
+TEST(CastGate, TheGateOpensAgainWhenNoAnswerComes) {
+    CastGate g;
+    CastGate_Sent(g, 10.0, 350);
+    EXPECT_FALSE(CastGate_MaySend(g, 10.35 + kCastGateTimeout - 0.01));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.35 + kCastGateTimeout + 0.01));
+    float f = 0.0f;
+    EXPECT_FALSE(CastGate_Winding(g, 10.35 + kCastGateTimeout + 0.01, f)) << "and the bar is gone";
+}
+
+TEST(CastGate, PendingSpendUntilTheNextMagicState) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Cast, 500, 120), 10.4);
+    EXPECT_EQ(g.pendingSpentTenths, 120);
+    EXPECT_FLOAT_EQ(MagicSight_ShownPool(50.0f, g.pendingSpentTenths), 38.0f) << "the HUD's pool: 12.0 less";
+    EXPECT_FLOAT_EQ(MagicSight_ShownPool(5.0f, g.pendingSpentTenths), 0.0f);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Refunded, 0, 0, 90), 10.5);
+    EXPECT_EQ(g.pendingSpentTenths, 30) << "a refund before the state gives back";
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Refunded, 0, 0, 90), 10.6);
+    EXPECT_EQ(g.pendingSpentTenths, 0) << "never below nothing";
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Fizzled, 500, 60), 10.7);
+    EXPECT_EQ(g.pendingSpentTenths, 60);
+    CastGate_MagicState(g);
+    EXPECT_EQ(g.pendingSpentTenths, 0) << "the server's pool is the truth again";
+}
+
+TEST(CastGate, ClientCastNeedsAJoinedClientAndAValidSlot) {
+    NetClient c;
+    EXPECT_EQ(NetClient_Cast(c, 0, 0, 0), 0u) << "not joined";
+    EXPECT_FALSE(NetClient_SendCastRaw(c, MsgCastRequest{ 1, 0, 0, 0 }));
+    EXPECT_EQ(c.castsSent, 0);
+    EXPECT_EQ(c.cast.seq, 0u);
 }
 #endif
