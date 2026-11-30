@@ -168,7 +168,17 @@ namespace {
     void CastUpdate(Scene& world, float dt, const PlayerInput& in) {
         MagicPlayerState& s = LocalSession().magic;
         const Spell* sp = BoundSpell();
-        if (sp && in.hit(Act::Cast) && !windup.active) Windup_Start(windup, *sp);
+        // Captures: RAYLIBGAME_MAGIC_CAST=<s> casts by itself every s seconds (health starts at 40 so a Heal shows).
+        static const float autoEvery = getenv("RAYLIBGAME_MAGIC_CAST") ? (float)atof(getenv("RAYLIBGAME_MAGIC_CAST")) : 0.0f;
+        static float autoLeft = autoEvery;
+        static bool autoStarted = false;
+        bool autoPress = false;
+        if (autoEvery > 0.0f) {
+            if (!autoStarted) { autoStarted = true; LocalSession().survival.health = 40.0f; }
+            autoLeft -= dt;
+            if (autoLeft <= 0.0f) { autoLeft = autoEvery; autoPress = true; }
+        }
+        if (sp && (in.hit(Act::Cast) || autoPress) && !windup.active) Windup_Start(windup, *sp);
         const WindupStep step = Windup_Step(windup, dt, false); // a stagger interrupts it (the combat poise hook comes with slice c)
         if (step != WindupStep::Ready || !sp) return;
         const int kind = sp->effects.empty() ? -1 : Spells_Effects()[sp->effects[0]].kind;
