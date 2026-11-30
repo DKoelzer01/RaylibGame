@@ -371,12 +371,12 @@ TEST(Strata, BedsSkewedLenticularAndTiled) {
 }
 
 // #2517: underground rock from a 3D field. Within 15 m of the ground it is the stratum's (the surface keeps its look); at
-// 100 m a level line through sediments crosses rock changes (flat sheets by height never change along one); at 700 m,
+// 100 m level lines through sediments cross rock changes (flat sheets by height never change along one); at 700 m,
 // under the sediment pile, it is crystalline basement (granite, plain rock, marble) with a few percent of basalt dykes and
 // no sandstone or limestone; RAYLIBGAME_STRATA_DEEP=0 gives the stratum's rock at every depth.
 TEST(Strata, UndergroundRockIsA3DField) {
     StrataColumn c; c.province = 0; c.thick = 80.0f; c.hardShare = 115;
-    int same = 0, n = 0, linesWithChanges = 0, lines = 0;
+    int same = 0, n = 0, linesWithChanges = 0, lines = 0, flatChanges = 0;
     int deep[(int)RockType::Count] = {}, deepN = 0;
     for (int i = 0; i < 40; ++i) {
         const Vector3 o = { 1000.0f * i, 60000.0f, 700.0f * i };
@@ -386,13 +386,17 @@ TEST(Strata, UndergroundRockIsA3DField) {
             same += Strata_RockAtDepth(c, Vector3{ o.x, o.y + h, o.z }, h, depth, 1.0f, 42u) == Strata_RockAt(c, h, 42u);
             ++n;
         }
-        // A level line 100 m down, 400 m long: changes along it.
-        int changes = 0; RockType last = RockType::Count;
-        for (float x = 0.0f; x < 400.0f; x += 2.0f) {
-            const RockType r = Strata_RockAtDepth(c, Vector3{ o.x + x, o.y - 100.0f, o.z }, -100.0f, 100.0f, 1.0f, 42u);
-            changes += last != RockType::Count && r != last; last = r;
+        // A level line 100 m down, 400 m long: changes along it (with the field off, flat sheets, a level line never has any).
+        for (bool on : { true, false }) {
+            gStrataDeep = on;
+            int changes = 0; RockType last = RockType::Count;
+            for (float x = 0.0f; x < 400.0f; x += 2.0f) {
+                const RockType r = Strata_RockAtDepth(c, Vector3{ o.x + x, o.y - 100.0f, o.z }, -100.0f, 100.0f, 1.0f, 42u);
+                changes += last != RockType::Count && r != last; last = r;
+            }
+            if (on) { linesWithChanges += changes > 0; ++lines; } else flatChanges += changes;
         }
-        linesWithChanges += changes > 0; ++lines;
+        gStrataDeep = true;
         // The basement.
         for (float x = 0.0f; x < 400.0f; x += 4.0f) {
             ++deep[(int)Strata_RockAtDepth(c, Vector3{ o.x + x, o.y - 700.0f, o.z + 0.5f * x }, -700.0f, 700.0f, 1.0f, 42u)];
@@ -400,7 +404,10 @@ TEST(Strata, UndergroundRockIsA3DField) {
         }
     }
     EXPECT_EQ(same, n) << "the rock near the surface moved";
-    EXPECT_GT(linesWithChanges, lines / 2) << "the rock 100 m down still lies in flat sheets";
+    // Sediments keep their beds (80 m thick here) warped +-16 m, so a level line crosses a bed boundary only near one: about
+    // 40% of lines (16 of 40 on seed 42); flat sheets give none.
+    EXPECT_EQ(flatChanges, 0);
+    EXPECT_GT(linesWithChanges, lines / 4) << "the rock 100 m down still lies in flat sheets";
     EXPECT_EQ(deep[(int)RockType::Sandstone] + deep[(int)RockType::Limestone], 0) << "sediments in the basement at 700 m";
     EXPECT_GT(deep[(int)RockType::Granite], deepN / 5);
     EXPECT_GT(deep[(int)RockType::Soft], deepN / 10);
