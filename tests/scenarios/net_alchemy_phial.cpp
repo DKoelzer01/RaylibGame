@@ -119,7 +119,11 @@ SCENARIO("net/alchemy-phial") {
             fm.item = "essence_fire";
             fm.count = 20;
             fm.cap = 256;
-            if (Factory::MoveFluids({ fm })[0] != 20) return false; // (retried next frame)
+            const int moved = Factory::MoveFluids({ fm })[0];
+            if (moved != 20) { // (retried next frame)
+                c.waitingFor(TextFormat("the tank is known (%zu in-slot fluids, %d free) but the pour moved %d of 20", known[0].in.size(), known[0].freeIn, moved));
+                return false;
+            }
             poured = true;
         }
         c.waitingFor(TextFormat("tank fire %d", TankMeasures(c, "essence_fire")));
