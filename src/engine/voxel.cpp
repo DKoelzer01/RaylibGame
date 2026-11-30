@@ -776,6 +776,8 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
     for (const SimplexNoise* f : fields) { float p[4]; f->gpuParams(p); out.insert(out.end(), p, p + 4); }
 }
 
+static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
+
 float PlanetField::elevation(Vector3 dir, float fp) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const Land l = land(dir, fp);
@@ -802,7 +804,20 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // #1988 (option B): each river's valley along its (meandering) line, down to just above the water.
         if (fp < 512.0f && erosion()->bFace >= 0) {
             float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
-            netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); });
+            // #641: the gorge walls round and below the falls climb the beds here, each as steep as its rock holds (Strata_Hardness
+            // 0 soft .. 1 hardest -> 0.5 .. 6 m/m, GUESS).
+            // The strata column is fetched once per sample, only when a wall is climbed. The callback captures one pointer (it
+            // stays in std::function's own buffer: no allocation per elevation() call).
+            struct RockCtx { const PlanetField* f; Vector3 dir; StrataColumn col; bool have; } rc{ this, dir, {}, false };
+            const RiverNetwork::RockSlope rockSlope = [c = &rc](float hh, float& span) {
+                if (!c->have) { c->col = CachedColumn(*c->f, Vector3Scale(c->dir, c->f->radius), c->f->radius); c->have = true; }
+                const float scl = c->f->erosion()->heightScale > 0.0f ? c->f->erosion()->heightScale : 1.0f;
+                const StrataBed b = Strata_BedAt(c->col, hh / scl, c->f->fieldSeed);
+                span = (1.0f - b.frac) * b.thick * scl; // m up to this bed's top
+                const float k = Strata_Hardness(Strata_RockAt(c->col, hh / scl, c->f->fieldSeed));
+                return 0.5f + 5.5f * k * k;
+            };
+            netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); }, &rockSlope);
             h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
         }
         if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }
@@ -1014,7 +1029,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.

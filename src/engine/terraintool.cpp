@@ -284,7 +284,7 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     const bool bucket = terrainTool.heldTool == "bucket" || terrainTool.heldTool == "water_bucket";
     if (bucket && in.hit(Act::Secondary)) TerrainTool_Bucket(world);
 
-    digging = gPrimaryLatch.allows(in.down(Act::Primary)); // (#895: not after a break, until the button is pressed again)
+    digging = gPrimaryLatch.allows(in.down(Act::Primary)) && !terrainTool.aimingThrow; // (#895: not after a break, until the button is pressed again; #1221: LMB throws)
     // (#1098, the user) RMB places ground only with a terrain material in hand (dirt, sand, clay, gravel, regolith, raw stone:
     // each as itself) or a block stack in the off hand (#836); a tool or bare hands never place what is carried. The terraform
     // tool places freely; creative places for free, but only with ground in hand too (#1577: bare hands or a tool placed).

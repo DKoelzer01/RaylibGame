@@ -51,3 +51,6 @@ model part:large_macerator_controller machines/large_macerator_controller.glb
 model part:large_boiler_controller machines/large_boiler_controller.glb
 # (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
 model part:rocket_engine rocketry/rocket_engine.glb
+model part:fuel_tank rocketry/fuel_tank.glb
+model part:cockpit rocketry/cockpit.glb
+model part:guidance_computer rocketry/guidance_computer.glb
