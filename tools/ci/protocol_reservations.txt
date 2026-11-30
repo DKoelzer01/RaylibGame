@@ -57,3 +57,4 @@ erosion 36 | staging         | #1990 | strata climate (caprock, karst) + skewed 
 74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
 80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx
 81 | staging         | #2393 | the mana mixer and infusion coil part types in NetPart
+84 | staging         | #2595 | FocusEdit and FocusSlot: inscribing a focus's spell program, and the server's answer (NetMsg 60, 61; spell grammar phase 1, PR E)
