@@ -20,6 +20,9 @@ try {
     # Topic sessions: Claude-made worktrees and the sibling checkouts (RaylibGame-lod, -terrain, -p10, -c9, -art...). Not the
     # user's own session at the repo root (a folder named exactly RaylibGame).
     if ($cwd -notmatch '/\.claude/worktrees/' -and $cwd -notmatch '/RaylibGame-[^/]+(/|$)') { exit 0 }
+    # (#2560) A restart is pending (tools/coord/cycle_session.sh request <name> wrote the marker): let the session end its turn,
+    # or the restart always finds it busy. The restart removes the marker.
+    if (Test-Path -LiteralPath "$cwd/build/restart-requested") { exit 0 }
 
     $text = "$($in.last_assistant_message)"
     if (-not $text -and $in.transcript_path -and (Test-Path $in.transcript_path)) {
