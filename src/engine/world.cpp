@@ -21,6 +21,8 @@
 #include "gputimer.h"
 #include "scenetarget.h"
 #include "waterfield.h"
+#include "translucent.h"
+#include <array>
 #include <chrono>
 #include <filesystem>
 
@@ -572,6 +574,43 @@ static void SyncGrassBlockers(Planetoid& p) {
     }
 }
 
+// (#2581) Translucent ground (a spell's mana field, ChunkMeshData::trans*): one translucent-queue item per node that has
+// some, drawn with the parts shader in its field mode (parts.fs `translucent` 2: fresnel rim, glow, a slow pattern, fading
+// out 100-150 m off). Not a node fading out (#243): its replacement draws the field. Casts no shadow (not in the depth pass).
+static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx, const ChunkPlacer& placer) {
+    const Vector3 c = (p.worldPos - ctx.renderOrigin).toFloat();
+    const float scale = p.scale;
+    const std::array<float, 4> occluder = { c.x, c.y, c.z, (p.kind == BodyKind::Planet || p.kind == BodyKind::Moon) ? std::max(0.0f, p.radius - 60.0f) * scale : 0.0f };
+    for (Chunk* ch : p.drawList) {
+        if (ch->transMesh.vaoId == 0 || ch->fadeOut || !ch->isActive) continue;
+        const Matrix model = placer.model(ch->key);
+        const float h = ch->key.size() * 0.5f;
+        const Vector3 centre = Vector3Transform({ h, h, h }, model);
+        if (ctx.frustum && !ctx.frustum->sphereVisible(centre, h * 1.7320508f * scale)) continue;
+        const Mesh mesh = ch->transMesh;
+        const Shader shader = *ctx.partShader;
+        const int occluderLoc = ctx.partOccluderLoc;
+        const std::function<void(Shader&)> bind = ctx.bindSunLighting;
+        int* calls = ctx.drawCalls;
+        Translucent_Submit(Vector3DistanceSqr(centre, ctx.cameraPos), [mesh, shader, occluderLoc, occluder, bind, model, calls] {
+            static Material material = LoadMaterialDefault();
+            Shader sh = shader;
+            material.shader = sh;
+            rlEnableShader(sh.id);
+            if (bind) bind(sh);
+            SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
+            const int field = 2, off = 0;
+            const float t = (float)fmod(GetTime(), 3600.0);
+            const int loc = GetShaderLocation(sh, "translucent");
+            SetShaderValue(sh, GetShaderLocation(sh, "time"), &t, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sh, loc, &field, SHADER_UNIFORM_INT);
+            DrawMesh(mesh, material, model);
+            SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
+            if (calls) ++*calls;
+        });
+    }
+}
+
 void Planetoid::draw(const RenderContext& ctx) {
     if (!isActive) return;
     if (plots && field && profile && profile->foliage) SyncGrassBlockers(*this); // (#830) grass only grows on worlds with foliage (#1274)
@@ -593,6 +632,7 @@ void Planetoid::draw(const RenderContext& ctx) {
     }
     if (drawList.empty() || !ctx.terrainMaterial) return;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
+    if (ctx.partShader) SubmitTranslucentGround(*this, ctx, placer);
     ChunkBatch batch(*ctx.terrainMaterial, ctx.terrainLayers, ctx.terrainLayersLoc); // bound once for all chunks
     // Earthlike worlds use the texture-layer palette (dirt, sand, grass, ...); other bodies the scene's (world file `palette`, #1274).
     const int palette = profile && profile->planetPalette ? 2 : ctx.scenePalette;

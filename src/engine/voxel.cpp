@@ -4555,9 +4555,11 @@ static void MeshTranslucentGround(const std::vector<float>& text, const std::vec
     std::vector<Vector3> verts;
     std::vector<int> idx;
     std::vector<int> edgeCache((size_t)S * S * S * 3, -1);
-    for (int z = 0; z < cells; ++z)
-        for (int y = 0; y < cells; ++y)
-            for (int x = 0; x < cells; ++x)
+    // The node's own cells, not the overlap cell the opaque mesh shares with its +x/+y/+z neighbours: a blended surface
+    // drawn twice there would show as a brighter band (the overlap only covers LOD cracks, and fields fade before those).
+    for (int z = 0; z < cells - 1; ++z)
+        for (int y = 0; y < cells - 1; ++y)
+            for (int x = 0; x < cells - 1; ++x)
                 marchCube(x, y, z, dens, S, verts, idx, edgeCache, ISO_LEVEL);
     if (verts.empty() || verts.size() > 65535) return; // 16-bit indices, as the opaque mesh
     std::vector<int> edgeOf(verts.size(), -1); // marchCube's edge key: (lower sample's index) * 3 + axis

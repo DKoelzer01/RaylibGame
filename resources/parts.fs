@@ -23,8 +23,9 @@ uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec4 fogShell;
 // (#2581) 1 while the translucent queue draws a section's glass (plots.cpp): premultiplied alpha out, back faces lit
-// from their own side. 0 for the opaque pass.
+// from their own side. 2: a mana field's shell (translucent ground, world.cpp SubmitTranslucentGround). 0 for the opaque pass.
 uniform int translucent;
+uniform float time; // s (the game clock mod 3600): a mana field's drift
 
 #include "shadow.glsl"
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
@@ -154,6 +155,7 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
         return base * (0.7 + 0.6 * fbm(uv * 10.0)) + vec3(step(0.97, h21(floor(uv * 70.0)))) * 0.2;
     }
     if (pat == 15) { emit = 1.0; return base; }   // lamp
+    if (pat == 25) return base;                   // (#2581) a mana field: its look is main()'s translucent mode 2
     if (pat == 20 || pat == 24) {   // machine casing / rocket hull: panels, bevels, rivets, vents
         float period = pat == 24 ? 1.0 : 0.5;
         float e = gridEdge(uv, period);
@@ -206,7 +208,7 @@ void main()
     albedo = mix(albedo, base, clamp((aa - 0.01) / 0.03, 0.0, 1.0)); // detail fades past ~1 cm per pixel
 
     vec3 n = normalize(fragNormal);
-    if (translucent == 1 && !gl_FrontFacing) n = -n; // the far side of a pane, seen through its near side
+    if (translucent != 0 && !gl_FrontFacing) n = -n; // the far side of a pane or field, seen through its near side
     float sunVis = 1.0;
     if (sunOccluder.w > 0.0) {
         vec3 oc = fragPosition - sunOccluder.xyz;
@@ -221,6 +223,20 @@ void main()
     vec3 color = albedo * ((hemiOn() ? hemiAmbient(ambient, n) * 1.4 : ambient * (1.4 + 0.3 * n.y)) * fragSky + vec3(1.0, 0.96, 0.88) * sunTint() * sun + lampLight(fragPosition, n)) + vec3(specular)
                + albedo * emit * 1.2;
     float dist = length(viewPos - fragPosition), fogDist = dist;
+    float fieldAlpha = 0.0;
+    if (translucent == 2) {
+        // (#2581) A mana field: clear face-on, bright at grazing angles (its outline reads against anything), lit faintly and
+        // glowing in its tint (above 1: it blooms), with soft bands drifting up through it. The pattern runs in node-local
+        // metres with periods that divide a node, so it has no seams. Fades out 100-150 m off (fields last seconds; the
+        // mesher stops at 2 m strides).
+        vec3 tint = base;
+        float fres = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 3.0);
+        vec3 q = fragLocal + vec3(0.0, -0.35 * time, 0.0);
+        float band = fbm(vec2(q.x + q.z, q.y) * 1.5 + 2.0 * fbm(vec2(q.z - q.x, q.y) * 0.5));
+        float swirl = smoothstep(0.5, 0.72, band);
+        color = color * 0.35 + tint * (0.5 + 2.2 * fres + 1.1 * swirl);
+        fieldAlpha = clamp(0.1 + 0.6 * fres + 0.22 * swirl, 0.0, 0.85) * (1.0 - smoothstep(100.0, 150.0, dist));
+    }
     if (fogShell.w > 0.0) {
         vec3 rd = (fragPosition - viewPos) / max(dist, 1e-3);
         vec3 oc = viewPos - fogShell.xyz;
@@ -229,6 +245,7 @@ void main()
         fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
     }
     color = mix(color, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(1.0 - exp(-fogDensity * fogDist), 0.0, 1.0));
+    if (translucent == 2) { finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)) * fieldAlpha, fieldAlpha); return; }
     if (translucent == 1) {
         // Glass: the pane lets most light through, more of it reflects at grazing angles (Schlick-like), the 0.5 m frame
         // and the reflection streaks are opaque-ish. Premultiplied: the blend is ONE, ONE_MINUS_SRC_ALPHA (translucent.cpp).

@@ -69,7 +69,7 @@ public:
     void drawChunkDepth(const RenderContext& ctx, const Matrix& model);
     void drawWater(const RenderContext& ctx, const Matrix& model);  // with ctx.batch bound to the water material
     void drawGrass(const RenderContext& ctx, const Matrix& model);  // grass shader bound (Planetoid::drawFoliage)
-    void uploadTranslucent(const ChunkMeshData& data);
+    void uploadTranslucent(const ChunkMeshData& data); // (#2581)
 
 private:
     void releaseMesh(bool keepWater = false);
