@@ -52,6 +52,11 @@ test; add a line when something goes wrong).
   than 2 days is moved to `claude-media/agent-runs/<checkout>/` by `tools/coord/disk_sweep.sh [--do] [--pressure]`
   (also removes `build/gns`, `build/o3` unused for 7 days, old logs, merged clean worktrees). The coordinator runs it when C:
   has under 20 GB free; delete your own scratch folders when a run is judged.
+- **Notes of note live on the share (user, 2026-11-30):** findings, plans, reviews, audits and design write-ups go to
+  `Z:\claude-media\notes\<area>\<YYYY-MM-DD>-<name>.md` (`media_list`/`media_get` read them; link the file from its issue
+  or PR), not only in a worktree's `build/` folder: deleting a worktree loses what is left there. Handoff files stay in
+  `build/` (the restart reads them), but anything the next session or the user should still find in a week is also copied
+  to the share. Decisions for `docs/notes/` stay in the repo.
 - Prefer the self-hosted runner for headless checks (below); this PC is for what needs a real display or the user's machine.
 - **Build sandbox on deweyserver** (no slot needed, nothing runs on this PC): `tools/sandbox.sh '<command>'` pushes your
   last commit to a scratch ref (not your branch: push that yourself; #2127), builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
