@@ -2592,7 +2592,7 @@ static void CrustLava() {
                         bool touchesWater = false;
                         for (const auto& d : kN) {
                             uint8_t f = 0, fl = 0;
-                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f > 0 && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true;
+                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f >= kindMinSpread[0] && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true; // a film or speck is no water to cool it
                         }
                         if (!touchesWater || hits.size() >= kCrustPerPass) continue;
                         const Vector3 at = Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (ci + 0.5f) * cell),
