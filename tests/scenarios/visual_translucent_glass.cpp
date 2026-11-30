@@ -4,7 +4,9 @@
 // the opaque ones and queued every frame, and the stone faces behind the glass stay in the opaque mesh (they were hidden
 // as "against a full neighbour" while glass drew opaque). RAYLIBGAME_TRANSLUCENT=0 runs the old opaque path (A/B).
 #include "scenario.h"
+#include "buildtool.h"
 #include "player.h"
+#include "playerinput.h"
 #include "plots.h"
 #include "translucent.h"
 #include "world.h"
@@ -14,7 +16,7 @@
 namespace {
 Plot* plot = nullptr;
 Int3 base{};
-int stoneTris = 0;
+int stoneTris = 0, glassItems = 0;
 Vector3 At(float x, float y, float z) { return plot->toBody({ x * kCellSize, y * kCellSize, z * kCellSize }); }
 Vector3 Up() { return Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))); }
 int Place(int x, int y, int z, const char* item) {
@@ -82,6 +84,37 @@ SCENARIO("visual/translucent-glass") {
     });
     s.step("close, at a grazing angle along the glass wall", 5.0, [](ScenarioCtx& c) {
         c.camera(At(base.x - 1.5f, base.y + 1.5f, base.z + 3.0f), At(base.x + 5.0f, base.y + 1.5f, base.z + 2.0f), Up());
+        glassItems = Translucent_LastCount();
+        return c.t > 2.0;
+    });
+    // (#2581 PR 2b) The build tool's ghost in front of the red pane: queued and sorted with the glass, so it is drawn over
+    // the pane (drawn before the glass, the pane painted over it).
+    s.step("the build ghost in front of the red glass", 5.0, [](ScenarioCtx& c) {
+        // On foot (c.camera flies, and the game's own update turns the build tool off for a flying player before the frame
+        // draws): the player stood in front of the pane once, then turned to look at it each frame, as play draws it.
+        // (the feet on the cell row the player spawned on, base.y - 1: the ground)
+        const Vector3 feet = At(base.x + 2.5f, base.y - 1.0f, base.z + 9.0f), at = At(base.x + 2.5f, base.y + 1.0f, base.z + 4.5f);
+        static bool placed = false;
+        if (!placed) {
+            placed = true;
+            player.flyMode = false;
+            player.position = c.world.renderOrigin + DVec3(c.body->toWorld(feet));
+            player.velocity = c.body->surfaceVelocity(c.body->toWorld(feet)); // (airborne velocity is world-frame: move with the ground)
+            player.nearest = c.body;
+        }
+        // Look at the pane from where the eye actually is (the player lands ~1.5 m off the spot asked for).
+        player.applyToCamera(c.world);
+        player.forward = Vector3Normalize(Vector3Subtract(c.body->toWorld(at), c.world.camera.position));
+        player.applyToCamera(c.world);
+        buildTool.active = true; buildTool.part = (int)PartType::Cube;
+        PlayerInput in;
+        BuildTool_Update(c.world, in, true);
+        if (c.t < 0.5) return false;
+        Vector3 no{}; Int3 o{};
+        const Plot* ap = BuildTool_AimPlacement(&no, &o);
+        c.check("aiming at the pane's plot", ap == plot);
+        c.eq("the ghost cell is in front of the pane", o.z, base.z + 5);
+        if (Translucent_Enabled()) c.eq("the ghost is one more queue item", Translucent_LastCount(), glassItems + 1);
         return c.t > 2.0;
     });
 }
