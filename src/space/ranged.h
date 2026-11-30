@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 class Scene;
 class Planetoid;
@@ -25,8 +26,26 @@ struct ProjSpawn;
 struct MsgFire;
 struct DamageEvent;
 
-// (#1222) A joined client's shot, to the server (main.cpp sets it while joined).
+// (#1222) A joined client's shot, to the server (main.cpp sets it while joined), and this client's session (its own shots
+// come back in the creature fx with it as their owner, #2682).
 extern std::function<void(const MsgFire&)> gFireRequest;
+extern uint32_t gFireSession;
+
+// (#2682) A joined client's own shots fly at once (a flight only) instead of a round trip later. Each waits for the server's
+// copy in the creature fx: the oldest waiting one of the same kind takes it (the server's copy is not flown; its end ends
+// ours). One the server never sends (refused: cooldown, ammo, reach) ends after kWait.
+struct ShotPredictor {
+    static constexpr double kWait = 1.5;  // s a shot waits for the server's (GUESS: well over a round trip)
+    static constexpr double kKeep = 30.0; // s a matched one is kept for the server's end (longer than any shot's life)
+    struct Shot { uint32_t local = 0; uint8_t kind = 0; double at = 0.0; uint32_t server = 0; };
+    std::vector<Shot> shots;
+    uint32_t next = 0x80000000u; // (local ids: the high bit, never a server's id)
+    uint32_t Fire(uint8_t kind, double now);                    // a new shot's local id
+    uint32_t Claim(uint32_t server, uint8_t kind, double now);  // the server's copy: our shot's local id (0: not ours)
+    uint32_t Ended(uint32_t server);                            // the server's end: our shot's local id (0: none)
+    void Expire(double now, std::vector<uint32_t>& end);        // unanswered shots to end now
+};
+ShotPredictor& Ranged_Predictor();
 // (#1222) A host: a joined player's shot hit creature `creature` (an index): the server applies it and credits the kill
 // (hostserver.cpp sets it: Host_HitCreature).
 extern std::function<void(uint32_t session, int creature, const DamageEvent& e)> gRemoteShotHit;
