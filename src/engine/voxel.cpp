@@ -775,6 +775,8 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
     for (const SimplexNoise* f : fields) { float p[4]; f->gpuParams(p); out.insert(out.end(), p, p + 4); }
 }
 
+static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
+
 float PlanetField::elevation(Vector3 dir, float fp) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const Land l = land(dir, fp);
@@ -803,7 +805,17 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
             // #641: the gorge walls round and below the falls climb the beds here, each as steep as its rock holds (Strata_Hardness
             // 0 soft .. 1 hardest -> 0.5 .. 6 m/m, GUESS).
-            const RiverNetwork::RockSlope rockSlope = [this, dir](float hh) { const float k = Strata_Hardness(rockTypeAt(Vector3Scale(dir, radius + hh))); return 0.5f + 5.5f * k * k; };
+            // The strata column is fetched once per sample, only when a wall is climbed. The callback captures one pointer (it
+            // stays in std::function's own buffer: no allocation per elevation() call).
+            struct RockCtx { const PlanetField* f; Vector3 dir; StrataColumn col; bool have; } rc{ this, dir, {}, false };
+            const RiverNetwork::RockSlope rockSlope = [c = &rc](float hh, float& span) {
+                if (!c->have) { c->col = CachedColumn(*c->f, Vector3Scale(c->dir, c->f->radius), c->f->radius); c->have = true; }
+                const float scl = c->f->erosion()->heightScale > 0.0f ? c->f->erosion()->heightScale : 1.0f;
+                const StrataBed b = Strata_BedAt(c->col, hh / scl, c->f->fieldSeed);
+                span = (1.0f - b.frac) * b.thick * scl; // m up to this bed's top
+                const float k = Strata_Hardness(Strata_RockAt(c->col, hh / scl, c->f->fieldSeed));
+                return 0.5f + 5.5f * k * k;
+            };
             netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); }, &rockSlope);
             h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
         }

@@ -1161,13 +1161,15 @@ bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vecto
 }
 
 namespace {
-    // (#641) How high a wall rises `run` m out from its foot at `base` m (at most `cap` m over it): up the beds in 1 m steps,
-    // each as steep as the rock at that height holds (m rise per m out).
+    // (#641) How high a wall rises `run` m out from its foot at `base` m (at most `cap` m over it): up the beds a bed at a
+    // time (at most 8 m a step), each as steep as its rock holds (m rise per m out). 1 m steps cost a quarter more chunk
+    // build time near falls (Water's review of #2563).
     float RockRise(float run, float base, float cap, const RiverNetwork::RockSlope& slope) {
         float z = 0.0f, used = 0.0f;
-        for (int s = 0; s < 96 && z < cap; ++s) {
-            const float k = std::max(0.2f, slope(base + z + 0.5f));
-            const float step = std::min(1.0f, cap - z);
+        for (int s = 0; s < 48 && z < cap; ++s) {
+            float span = 1.0f;
+            const float k = std::max(0.2f, slope(base + z + 0.01f, span));
+            const float step = std::min({ std::clamp(span, 0.5f, 8.0f), cap - z });
             if (used + step / k >= run) return z + (run - used) * k;
             used += step / k;
             z += step;
@@ -1227,12 +1229,12 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
         if ((along >= 0.0f) != past) return;
         if (!past) {
             const float head = f.la - kHeadSlope * std::max(0.0f, Vector3Distance(p, lip) - kHeadFlat);
-            if (head > level) lv = std::max(lv, level + wall(d, head - level));
+            if (head > lv) lv = std::max(lv, level + wall(d, head - level));
             return;
         }
         // With the rock, the gorge reaches twice as far downstream (its top falls 0.5 m per m past the lip, GUESS).
         const float head = f.la - (rock ? 0.5f : kHeadSlope) * std::max(0.0f, along - kHeadFlat);
-        if (head <= level) return;
+        if (head <= lv) return; // (the floor already stands at this head or over: the wall changes nothing)
         float floorW = 0.0f;
         if (rock && f.site >= 0) {
             // The floor beside the river below the lip, from the fall's stored site (buildSites; +-3 m on 9 m drew the low hard

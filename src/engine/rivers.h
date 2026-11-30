@@ -54,7 +54,8 @@ public:
     // #1988: fn(dist m, water level m, half width m) for each river piece indexed near dir within reach m (lake pieces skipped).
     // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
     // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.
-    using RockSlope = std::function<float(float h)>;
+    // It also reports span: how many metres up from h the same rock goes on (the walls climb a bed per step, not a metre).
+    using RockSlope = std::function<float(float h, float& span)>;
     void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
     // Bake-native: the river head (a source) nearest to dir with water over minLevel, and its downstream direction (#625 looks).
     bool nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const;
