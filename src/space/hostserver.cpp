@@ -1269,15 +1269,18 @@ namespace {
     // cooldown and holding a ranged weapon with its ammo; the shot leaves from where their client said, if that is near the
     // eye the server has. Paid from the inventory kept here (the change goes to them), flown here (hits judged here, kills
     // credited to them: listener 3) and to every client near it with the creature fx.
-    void OnFire(uint32_t session, const MsgFire& f) {
+    void OnFire(Scene& world, uint32_t session, const MsgFire& f) {
         auto refuse = [&](const std::string& why) { ++firesRefused; fireRefusal = why; };
         auto rit = remotes.find(session);
         if (rit == remotes.end()) { refuse("no such player"); return; }
         Remote& rm = rit->second;
-        Planetoid* b = rm.player.nearest;
+        // Where the server has them: the state it sends (its body-local feet; the world position of a player not stepped
+        // since a spawn lags the turning planet, #856).
+        Player::NetState ps;
+        Planetoid* b = rm.player.netState(world, ps) ? Planetoid::findNet(ps.body) : nullptr;
         if (!b || b->netId != f.body) { refuse("not on that body"); return; }
         if (rm.survival.dead) { refuse("dead"); return; }
-        const DVec3 feet = b->toLocalD(rm.player.position);
+        const DVec3 feet = ps.local;
         const DVec3 eye = feet + Vector3Scale(Vector3Normalize(feet.toFloat()), 1.6f);
         if ((f.pos - eye).length() * b->scale > kFireReach) { refuse(TextFormat("%.1f m from the eye", (f.pos - eye).length() * b->scale)); return; }
         double& last = lastFire[session];
@@ -2779,7 +2782,7 @@ namespace {
             case NetMsg::Fire: { // (#1222) a throw or shot: made, paid and flown here
                 MsgFire f;
                 if (!it->second.joined || !NetRead(r, f)) return;
-                OnFire(it->second.session, f);
+                OnFire(world, it->second.session, f);
                 return;
             }
             case NetMsg::MapPin: { // (#1886) a player's map pin, for their team's shared pins
