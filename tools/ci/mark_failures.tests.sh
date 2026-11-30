@@ -50,4 +50,12 @@ mkj join-killed started; echo "join: creature (alice): saw 0, health -1 -> -1 be
 expect "join step killed by its timeout -> red" 1 "$tmp/join-killed"
 mkj join-clean 0; echo "join: ok -> PASS" > "$tmp/join-clean/join-logs/join.log"
 expect "join step clean -> green" 0 "$tmp/join-clean"
+
+# (#2468) the planned count (third field of rc-partN.txt): a part that ran 3 of 40, all PASS, then lost its log
+mk short; echo "scenarios-1.log 1 40" > "$tmp/short/rc-part1.txt"
+for i in 1 2 3; do mkdir -p "$tmp/short/scenarios/part1/s$i"; echo '{"scenario": "s", "verdict": "PASS"}' > "$tmp/short/scenarios/part1/s$i/results.json"; done
+expect "log missing, 3 of 40 planned all PASS -> red" 1 "$tmp/short"
+mk full; echo "scenarios-1.log 1 1" > "$tmp/full/rc-part1.txt"
+echo '{"scenario": "a", "verdict": "PASS"}' > "$tmp/full/scenarios/part1/a/results.json"
+expect "log missing, every planned scenario passed -> green" 0 "$tmp/full"
 exit $fail

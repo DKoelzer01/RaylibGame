@@ -312,6 +312,9 @@ jobs:
           # Part 1: fluid, frames, factory.
           echo "scenarios-1.log started" > rc-part1.txt # (#2120) still "started" if the step's timeout kills it
           echo "scenarios-2.log started" > rc-part2.txt
+          # (#2468) how many scenarios each part is to run: a part whose log is gone later is judged by its results, which must be all of them
+          plan1=$("$OUT/bin/game" --scenario-list tag:fluid,tag:frames,tag:factory 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
+          plan2=$("$OUT/bin/game" --scenario-list tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
             > scenarios-1.log 2>&1 &
@@ -325,8 +328,8 @@ jobs:
           wait $pid1; rc1=$?
           wait $pid2; rc2=$?
           set -e
-          echo "scenarios-1.log $rc1" > rc-part1.txt
-          echo "scenarios-2.log $rc2" > rc-part2.txt
+          echo "scenarios-1.log $rc1 $plan1" > rc-part1.txt
+          echo "scenarios-2.log $rc2 $plan2" > rc-part2.txt
           for n in 1 2; do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
