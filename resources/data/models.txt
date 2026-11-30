@@ -66,6 +66,12 @@ model part:cabin rocketry/cabin.glb
 # (#2640) the clucker (biped) and the tunnel lurker (six legs): art-sources/creatures/clucker_build.py, lurker_build.py
 model creature:clucker creatures/clucker.glb
 model creature:tunnel_lurker creatures/tunnel_lurker.glb
+# (#2672 batch A) static creatures: art-sources/creatures/static_build.py (MODEL=ooze|sentinel|nest). The ooze's wobble,
+# size and colours and the sentinel's eye stay in code (animals.cpp). The humanoids (lost miner, cave scavenger) draw as
+# the avatar's model.
+model creature:mineral_ooze creatures/mineral_ooze.glb
+model creature:ruin_sentinel creatures/ruin_sentinel.glb
+model creature:creature_nest creatures/creature_nest.glb
 # (#2620) ranged weapons: art-sources/tools/ranged_build.py (MODEL=bow|sling|stone|arrow). The bow's string and the sling's
 # swing are drawn by the game (viewmodel.cpp); proj:arrow flies along its +y (projectiles.cpp).
 model item:weapon_bow tools/bow.glb
