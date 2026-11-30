@@ -28,6 +28,7 @@ struct TerrainToolSettings {
     float fillRadius = 1.0f;     // its radius (m)
     std::string heldTool;        // the tool item in hand (hotbar); empty or not carried: bare hands
     bool rmbBlocks = false;      // a shield in the off hand and nothing RMB uses in hand: RMB blocks, never builds (#165)
+    bool aimingThrow = false;    // (#1221) RMB held with a throwable in hand: LMB throws it, never digs
     int swings = 0;              // counts mining strokes and chops (the hands animate a swing on each)
     float swingTime = 0.3f;      // how long the current swing takes (its cooldown): the hands animate over it
     // A shovel's RMB on soft ground tills it into farmland (set by the game; returns true if it did).

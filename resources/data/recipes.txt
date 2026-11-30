@@ -239,6 +239,8 @@ weapon_sword 1       = stone_blade 2, any_planks 1
 weapon_greatsword 1  = stone_blade 3, any_planks 2
 weapon_spear 1       = stone_spearhead 1, any_planks 3
 weapon_mace 1        = stone_mace_head 1, any_planks 2
+# (#1221) Throwing stones: rounded by hand from one stone (GUESS: 4 a stone)
+throwing_stone 4     = any_stone 1
 weapon_knife 1       = bronze_blade 1, any_planks 1
 weapon_sword 1       = bronze_blade 2, any_planks 1
 weapon_greatsword 1  = bronze_blade 3, any_planks 2
