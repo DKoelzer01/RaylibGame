@@ -1800,6 +1800,17 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                 if (h >= 1.1f * (topR - Vector3Length(sg.b)) / kLinkSlope && h < botFar) { botFar = h; far = sg.b; farWalk = sg.walk; }
             }
             if (botFar < 1e29f) { botH = botFar; bot = far; botWalk = farWalk; }
+            // (#2070) The deep band: the deepest wide vertex in reach instead (the spiral ramp makes up the run). Its walks keep
+            // their start depth (+-8 m a segment), so landing on the nearest left the way down ending 200 m over the mantle.
+            if (band == 2) {
+                float deepL = 1e30f;
+                for (const CaveSeg& sg : data->segs) {
+                    if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR) continue;
+                    const float l = Vector3Length(sg.b);
+                    if (l >= topR || l >= deepL || across(sg.b, top) > kLinkBottomReach || inRoom(*data, sg.b)) continue;
+                    deepL = l; bot = sg.b; botWalk = sg.walk; botH = across(sg.b, top);
+                }
+            }
             if (botH < 1e29f) {
                 // The path in the tangent plane at the top: e1 toward the bottom, e2 level across it.
                 const Vector3 upv = Vector3Normalize(top);
