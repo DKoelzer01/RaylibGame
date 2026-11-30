@@ -36,7 +36,9 @@ try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
 $env:PATH = "C:\Program Files\CMake\bin;C:\raylib\w64devkit\bin;$env:PATH"
 # (#2669) One hook build per checkout at a time: two edits in a row used to start two builds with interleaved output. A named
 # mutex per checkout; a later hook waits up to 90 s for the first, then leaves it to that build (it compiles the same tree).
-$mutex = New-Object System.Threading.Mutex($false, 'Global\raylibgame-build-check-' + ([BitConverter]::ToString((New-Object Security.Cryptography.MD5CryptoServiceProvider).ComputeHash([Text.Encoding]::UTF8.GetBytes($repo.ToLowerInvariant()))) -replace '-', ''))
+$key = [BitConverter]::ToString((New-Object Security.Cryptography.MD5CryptoServiceProvider).ComputeHash([Text.Encoding]::UTF8.GetBytes($repo.ToLowerInvariant()))) -replace '-', ''
+$mutexName = "Global\raylibgame-build-check-$key"
+$mutex = New-Object System.Threading.Mutex($false, $mutexName)
 $have = $false
 try { $have = $mutex.WaitOne(90000) } catch [System.Threading.AbandonedMutexException] { $have = $true }
 if (-not $have) { exit 0 }
@@ -46,9 +48,15 @@ try {
     # "Building CXX object" lines as "build/check failed".
     $logf = Join-Path $env:TEMP ('build-check-' + $PID + '.log')
     $p = Start-Process -FilePath cmake -ArgumentList @('--build', "`"$build`"", '-j', '4') -NoNewWindow -PassThru -RedirectStandardOutput $logf -RedirectStandardError ($logf + '.err')
+    $null = $p.Handle # keeps the process handle open: without it ExitCode reads empty after WaitForExit (a PowerShell quirk)
     $done = $p.WaitForExit(200000)
     if (-not $done) {
-        [Console]::Out.WriteLine("build-check: the build of $([IO.Path]::GetFileName($file)) is still running after 200 s; this is not a failure. Run it through tools/quiet.sh to see the result.")
+        # Stopped, not left running: a child that outlives the hook keeps the harness's output pipe open, so the hook would
+        # still hit its 240 s timeout and show half a build as a failure. The next edit or a manual build continues from the
+        # objects already built.
+        & taskkill /T /F /PID $p.Id 2>&1 | Out-Null
+        Remove-Item $logf, ($logf + '.err') -ErrorAction SilentlyContinue
+        [Console]::Out.WriteLine("build-check: the build after editing $([IO.Path]::GetFileName($file)) was stopped at 200 s; this is not a failure. Run it through tools/quiet.sh to see the result (it continues from the objects built so far).")
         exit 0
     }
     $p.WaitForExit()
