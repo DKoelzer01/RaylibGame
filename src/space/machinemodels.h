@@ -24,6 +24,9 @@ int Machines_DrawnCount(); // tests: machines given models last frame
 // (#2465) A part type's models.txt id: "part:<cost item>", or "part:<name>" for a part the world places whose cost item
 // is the material it breaks into (meteorite, ruin cache, traps). "": none.
 std::string Machines_PartArtId(PartType t);
+// (#2465) True when a .glb draws this part: "part:<its item>" for a multiblock part or a tiered variant, else its type's.
+struct Part;
+bool Machines_PartHasArt(const Part& p);
 // Where a working machine's smoke comes out (#220): its chimney tops, or the middle of its top (campfire: over the
 // flames), body-local. Returns how many (at most max).
 class Plot;

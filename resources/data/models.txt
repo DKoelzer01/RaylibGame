@@ -31,3 +31,6 @@ model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
 model part:research_table machines/research_table.glb
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
+# (#2465) multiblock parts and tiered variants are drawn per item: part:<the part's item> (a variant falls back to its base)
+model part:bronze_casing machines/bronze_casing.glb
+model part:steel_casing machines/steel_casing.glb
