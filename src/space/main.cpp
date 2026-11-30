@@ -10030,9 +10030,14 @@ int main(int argc, char** argv)
                         const float bands[4] = { 8.0f, 150.0f, 500.0f, f->radius - f->mantleRadius - 20.0f };
                         float orePct[3];
                         int caveSamples = 0, solidSamples = 0;
+                        // (#2694) The nightly's regression hung here for the whole 1200 s timeout (the output stopped after the
+                        // line above). The sampling is bounded to 90 s of wall clock and each phase says how long it took, so
+                        // the next run shows where the time goes instead of a silent timeout.
+                        const double sampleT0 = GetTime(); // wall-clock: a bound on the test's own cost, not a sim input
+                        auto overBudget = [&] { return GetTime() - sampleT0 > 90.0; };
                         for (int band = 0; band < 3; ++band) {
                             int ore = 0, solid = 0;
-                            for (int i = 0; i < 20000; ++i) {
+                            for (int i = 0; i < 20000 && !overBudget(); ++i) {
                                 const Vector3 d = randomDir();
                                 const float depth = bands[band] + unit(rng) * (bands[band + 1] - bands[band]);
                                 const Vector3 pt = Vector3Scale(d, f->radius + f->elevation(d) - depth);
@@ -10043,11 +10048,12 @@ int main(int argc, char** argv)
                                 if (f->material(pt, base) == VoxelMaterial::Ore) ++ore;
                             }
                             orePct[band] = 100.0f * ore / std::max(1, solid);
+                            printf("bench: ore band %d sampled (%d solid) at %.1f s\n", band, solid, GetTime() - sampleT0);
                         }
                         const float cavePct = 100.0f * caveSamples / std::max(1, caveSamples + solidSamples);
                         // Which kind of cave: share of underground (30 m .. mantle) inside a tunnel / a cavern core.
                         int inTunnel = 0, inCavern = 0, probes = 0;
-                        for (int i = 0; i < 40000; ++i) {
+                        for (int i = 0; i < 40000 && !overBudget(); ++i) {
                             const Vector3 d = randomDir();
                             const float depth = 30.0f + unit(rng) * (f->radius - f->mantleRadius - 80.0f);
                             const Vector3 pt = Vector3Scale(d, f->radius + f->elevation(d) - depth);
@@ -10061,8 +10067,9 @@ int main(int argc, char** argv)
                             }
                             if (f->caverns.fractal(2, pt.x, pt.y * 1.4f, pt.z) > PlanetField::kCavernLevel) ++inCavern;
                         }
-                        printf("bench: caves 30 m .. mantle: tunnels %.2f%% of the volume, caverns %.2f%%\n",
-                               100.0f * inTunnel / std::max(1, probes), 100.0f * inCavern / std::max(1, probes));
+                        printf("bench: caves 30 m .. mantle: tunnels %.2f%% of the volume, caverns %.2f%% (%d probes, %.1f s since the ore bands began%s)\n",
+                               100.0f * inTunnel / std::max(1, probes), 100.0f * inCavern / std::max(1, probes), probes, GetTime() - sampleT0,
+                               overBudget() ? "; STOPPED at the 90 s budget" : "");
                         // Ore: found at every depth, most of it near the surface (deposits plus pockets of the common ores).
                         const bool oreOk = orePct[2] > 0.3f && orePct[0] >= orePct[1] && orePct[1] >= orePct[2] * 0.8f;
                         printf("bench: ore by depth: 8-150 m %.1f%%, 150-500 m %.1f%%, 500 m-mantle %.1f%%; caves %.1f%% of underground: %s\n",
