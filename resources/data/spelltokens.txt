@@ -1,7 +1,6 @@
 # Spell tokens (#2591, the spell grammar #2578): every part a spell program can hold. See src/space/spelltokens.h.
 # token <id> | <code> | <class> | <name> | <key value>...    costs in tenths of a mana measure, factors in permille.
-# The code is what saved programs store: 2 lower-case letters, never reused, never renamed. "ic" is reserved for if_creature.
-token root    | rt | root     | Cast
+# The code is what saved programs store: 2 lower-case letters, never reused, never renamed.token root    | rt | root     | Cast
 token touch   | to | carrier  | Touch   | cost 20 | reach 30 | finds creature point
 token self    | se | carrier  | Self    | cost 10 | finds player
 token burn    | bu | effect   | Burn    | kind fire  | cost 60 | damage heat 12 | status burn | targets creature
@@ -16,3 +15,7 @@ token twin    | tw | multi    | Twin    | outs 2
 token repeat  | rp | control  | Repeat  | param 2 4 3
 token echo    | ec | control  | Echo    | param 1 3 1
 token if_hurt | ih | control  | If hurt | cond hurt
+token shock       | sk | effect  | Shock       | kind storm | cost 70 | damage energy 10 | status shock  | targets creature
+token bleed       | bl | effect  | Bleed       | kind shard | cost 60 | damage slash 6   | status bleed  | targets creature
+token poison      | po | effect  | Poison      | kind rot   | cost 50 | damage pierce 4  | status poison | targets creature
+token if_creature | ic | control | If creature | cond creature

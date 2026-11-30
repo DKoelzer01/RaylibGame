@@ -552,6 +552,33 @@ TEST(SpellCompile, IfPricesTheDearerBranchAndADecisionPricesExactly) {
     EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { -1 }), 135);
 }
 
+TEST(SpellCompile, AfflictionCosts) {
+    LoadAll();
+    const Result sk = Compile("g1/rt,to,sk/0.0-1,1.0-2");
+    const Result bl = Compile("g1/rt,to,bl/0.0-1,1.0-2");
+    const Result po = Compile("g1/rt,to,po/0.0-1,1.0-2");
+    ASSERT_TRUE(sk.ok && bl.ok && po.ok) << Codes(sk) << Codes(bl) << Codes(po);
+    EXPECT_EQ(sk.plan.steps[0].costTenths, 135) << "(20 + 70) x 1.5";
+    EXPECT_EQ(bl.plan.steps[0].costTenths, 120) << "(20 + 60) x 1.5";
+    EXPECT_EQ(po.plan.steps[0].costTenths, 105) << "(20 + 50) x 1.5";
+    EXPECT_EQ(po.plan.steps[0].burdenNodes, 1) << "poison is Rot";
+    EXPECT_EQ(sk.plan.steps[0].burdenNodes, 0);
+    EXPECT_EQ(bl.plan.steps[0].burdenNodes, 0);
+}
+
+TEST(SpellCompile, IfCreaturePrices) {
+    LoadAll();
+    const Result r = Compile("g1/rt,ic,to,bu,se,he/0.0-1,1.0-2,2.0-3,1.1-4,4.0-5");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.ifs.size(), 1u);
+    EXPECT_EQ(r.plan.ifs[0].cond, SpellCond::Creature);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 135) << "the dearer side: touch burn";
+    EXPECT_EQ(r.plan.ifs[0].thenTenths, 135);
+    EXPECT_EQ(r.plan.ifs[0].elseTenths, 120);
+    EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { 1 }), 135);
+    EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { 0 }), 120) << "decided then";
+}
+
 TEST(SpellCompile, PayloadIfPricesTheDearerSideAtTheRelease) {
     LoadAll();
     const Result r = Compile(kRow5);
