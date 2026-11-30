@@ -16,14 +16,25 @@ struct Event {
     long long tick = 0;
     uint32_t cast = 0;
     uint64_t seq = 0;                 // handed out in queueing order: with (tick, cast) it is the whole ordering rule
-    enum Kind : uint8_t { Fire, Release } kind = Fire;
+    enum Kind : uint8_t { Fire, Release, Timeout, Arrive } kind = Fire;
     int node = 0, trig = 0;           // Fire: the plan node; Release: the node and the index of its trigger
-    SpellCtx ctx;                     // the scope's: origin and target are what a payload starts from
+    uint32_t carrier = 0;             // Timeout, Arrive: the flying carrier
+    CarrierEnd what = CarrierEnd::Expire;   // Arrive: how it ended
+    SpellCtx ctx;                     // the scope's: origin and target are what a payload starts from; Arrive: where and what it met
     bool operator<(const Event& o) const { return std::tie(tick, cast, seq) < std::tie(o.tick, o.cast, o.seq); }
+};
+
+// A bolt in flight: its node and the scope it launched from, and the (tick, seq) of its Timeout event so an arrival can remove it.
+struct Carrier {
+    int node = 0;
+    SpellCtx ctx;
+    long long timeoutTick = 0;
+    uint64_t timeoutSeq = 0;
 };
 
 struct Inst {
     uint32_t id = 0;
+    std::map<uint32_t, Carrier> carriers;
     uint64_t caster = 0;
     std::shared_ptr<const SpellPlan> plan;
     int step = 0;
@@ -81,6 +92,7 @@ struct SpellRun {
     int tokOnHit = -1;
     std::map<uint32_t, Inst> inst;    // ordered: the oldest of a caster is its lowest id
     std::set<Event> queue;
+    std::map<uint32_t, uint32_t> carrierCast;   // flying carrier id -> the instance that launched it
     bool trace = false;
     std::string log;
 
@@ -99,6 +111,11 @@ struct SpellRun {
         e.cast = in.id; e.seq = seq++;
         queue.insert(e);
         ++in.pending;
+    }
+    int CarriersOf(uint64_t caster) const {
+        int n = 0;
+        for (const auto& kv : inst) if (kv.second.caster == caster) n += (int)kv.second.carriers.size();
+        return n;
     }
 };
 
@@ -158,10 +175,64 @@ void End(SpellRun& r, Inst& in, SpellWorldApi& api, long long tick) {
         }
     }
     r.Log("t=%lld c=%u end miss=%d other=%d", tick, in.id, miss, other);
+    for (const auto& kv : in.carriers) { api.EndCarrier(kv.first); r.carrierCast.erase(kv.first); }   // no effects: it never arrived
     if (miss > 0) api.Refund(in.caster, miss, in.costFactor, in.id, kRefundMiss);
     if (other > 0) api.Refund(in.caster, other, in.costFactor, in.id, kRefundEnded);
     for (auto it = r.queue.begin(); it != r.queue.end();) it = it->cast == in.id ? r.queue.erase(it) : std::next(it);
     r.inst.erase(in.id);
+}
+
+uint8_t FindsOf(const PlanNode& n) {
+    uint8_t bits = 0;
+    for (int ef : n.effects) bits |= Tok(ef).finds;
+    return bits;
+}
+
+int KindOf(const PlanNode& n) { return n.effects.empty() ? -1 : Tok(n.effects[0]).kind; }   // the first effect's mana kind picks a bolt's look
+
+// Does an effect reach a target? A player is reached by player effects, and also by creature effects (damage) when the caster may
+// hurt that player; the caster is never hurt by its own creature effects.
+bool Reaches(const SpellToken& ef, const SpellTarget& t, uint64_t caster, SpellWorldApi& api) {
+    switch (t.kind) {
+    case SpellTarget::Creature: return (ef.finds & kFindCreature) != 0;
+    case SpellTarget::Player:
+        if (ef.finds & kFindPlayer) return true;
+        return (ef.finds & kFindCreature) && t.id != caster && api.Hostile(caster, t.id);
+    default: return (ef.finds & kFindPoint) != 0;
+    }
+}
+
+void ApplyEffects(SpellRun& r, Inst& in, int node, const SpellCtx& ctx, const SpellTarget& target, const DVec3& at, SpellWorldApi& api, long long tick) {
+    const PlanNode& n = in.plan->nodes[node];
+    for (int ef : n.effects) {
+        if (!Reaches(Tok(ef), target, in.caster, api)) continue;
+        r.Log("t=%lld c=%u apply n=%d e=%d pw=%d", tick, in.id, node, ef, n.powerPermille);
+        api.Apply(ctx, target, at, ef, n.powerPermille, in.id);
+    }
+}
+
+// A carrier that has met its end: `on_hit` payloads release now when it hit, `after` ones that many tenths of a second later.
+void ScheduleTriggers(SpellRun& r, Inst& in, int node, const SpellCtx& scope, const DVec3& at, const SpellTarget& target, bool hit, long long tick) {
+    const PlanNode& n = in.plan->nodes[node];
+    for (int t = 0; t < (int)n.triggers.size(); ++t) {
+        const PlanTrigger& tr = n.triggers[t];
+        Event rel; rel.kind = Event::Release; rel.node = node; rel.trig = t;
+        rel.ctx = scope; rel.ctx.origin = at; rel.ctx.target = target; rel.ctx.hint = 0;
+        if (tr.token == r.tokOnHit) { if (!hit) continue; rel.tick = tick; }
+        else rel.tick = tick + (long long)tr.param * kSpellTenthTicks;
+        r.Push(in, rel);
+    }
+}
+
+// A bolt's end (arrival, timeout, or a launch that found no room): effects that reach what it met, then its triggers.
+void Land(SpellRun& r, Inst& in, int node, const SpellCtx& scope, CarrierEnd what, const SpellTarget& met, const DVec3& at, SpellWorldApi& api, long long tick) {
+    const bool hit = what == CarrierEnd::Creature || what == CarrierEnd::Player;
+    const SpellTarget target = hit ? met : SpellTarget{ SpellTarget::Point, 0 };   // a wall or the end of its life is a point
+    r.Log("t=%lld c=%u arrive n=%d what=%d tk=%d tid=%llu", tick, in.id, node, (int)what, (int)target.kind, (unsigned long long)target.id);
+    SpellCtx ctx = scope;
+    ctx.origin = at; ctx.target = target;
+    ApplyEffects(r, in, node, ctx, target, at, api, tick);
+    ScheduleTriggers(r, in, node, scope, at, target, hit, tick);
 }
 
 void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long tick) {
@@ -171,32 +242,70 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
     in.fired[e.node] = 1;
 
     SpellCtx ctx = e.ctx;
+    const SpellToken& tok = Tok(n.carrier);
+    const CarrierShape shape = tok.Shape();
+
+    if (shape == CarrierShape::Bolt) {
+        // Nothing applies and no trigger is scheduled at launch: the bolt's end does both (Arrive).
+        const uint32_t cid = r.CarriersOf(in.caster) >= kSpellCarriersPerCaster ? 0 : api.Launch(ctx, n.carrier, KindOf(n), FindsOf(n), in.id);
+        if (cid == 0) {   // too many in the air, or the world has no room: it ends where it stands
+            r.Log("t=%lld c=%u nocarrier n=%d", tick, in.id, e.node);
+            Land(r, in, e.node, ctx, CarrierEnd::Expire, SpellTarget{ SpellTarget::Point, 0 }, ctx.origin, api, tick);
+            return;
+        }
+        Event to; to.tick = tick + n.lifeTicks; to.kind = Event::Timeout; to.node = e.node; to.carrier = cid;
+        const uint64_t toSeq = r.seq;   // Push hands out the next number
+        r.Push(in, to);
+        in.carriers[cid] = Carrier{ e.node, ctx, to.tick, toSeq };
+        r.carrierCast[cid] = in.id;
+        r.Log("t=%lld c=%u launch n=%d cid=%u life=%d", tick, in.id, e.node, cid, n.lifeTicks);
+        return;
+    }
+
     SpellTarget target;
     DVec3 at = ctx.origin;
     bool hit = false;
-    if (Tok(n.carrier).reachDm > 0) {   // a reaching carrier (touch): look for something at its end
-        if (ctx.target.kind == SpellTarget::Creature) ctx.hint = ctx.target.id;   // a payload goes for what its trigger hit
-        hit = api.Touch(ctx, (float)n.reachDm / 10.0f, target, at);
-        if (!hit) { target = SpellTarget{ SpellTarget::Point, 0 }; }
-    } else {                            // self
-        target = SpellTarget{ SpellTarget::Player, in.caster };
+    if (shape == CarrierShape::Burst) {
+        std::vector<SpellTarget> hits;
+        std::vector<DVec3> ats;
+        api.Burst(ctx, (float)n.reachDm / 10.0f, tok.area, hits, ats);
+        hit = !hits.empty();
+        target = hit ? hits[0] : SpellTarget{ SpellTarget::Point, 0 };
+        r.Log("t=%lld c=%u burst n=%d hits=%d", tick, in.id, e.node, (int)hits.size());
+        if (!hit) ApplyEffects(r, in, e.node, ctx, target, at, api, tick);   // the touch-miss rule: the point at the centre
+        for (size_t i = 0; i < hits.size(); ++i) ApplyEffects(r, in, e.node, ctx, hits[i], i < ats.size() ? ats[i] : at, api, tick);
+    } else {
+        if (shape == CarrierShape::Touch) {   // look for something at its end
+            if (ctx.target.kind == SpellTarget::Creature) ctx.hint = ctx.target.id;   // a payload goes for what its trigger hit
+            hit = api.Touch(ctx, (float)n.reachDm / 10.0f, target, at);
+            if (!hit) { target = SpellTarget{ SpellTarget::Point, 0 }; }
+        } else {                            // self
+            target = SpellTarget{ SpellTarget::Player, in.caster };
+        }
+        r.Log("t=%lld c=%u fire n=%d hit=%d tk=%d tid=%llu", tick, in.id, e.node, hit ? 1 : 0, (int)target.kind, (unsigned long long)target.id);
+        ApplyEffects(r, in, e.node, ctx, target, at, api, tick);
     }
-    r.Log("t=%lld c=%u fire n=%d hit=%d tk=%d tid=%llu", tick, in.id, e.node, hit ? 1 : 0, (int)target.kind, (unsigned long long)target.id);
+    ScheduleTriggers(r, in, e.node, e.ctx, at, target, hit, tick);
+}
 
-    const uint8_t bit = target.kind == SpellTarget::Creature ? kFindCreature : target.kind == SpellTarget::Player ? kFindPlayer : kFindPoint;
-    for (int ef : n.effects) {
-        if (!(Tok(ef).finds & bit)) continue;
-        r.Log("t=%lld c=%u apply n=%d e=%d pw=%d", tick, in.id, e.node, ef, n.powerPermille);
-        api.Apply(ctx, target, at, ef, n.powerPermille, in.id);
+// A Timeout or an Arrive event of a flying carrier. Whichever comes first ends it; the other finds it gone and does nothing.
+void Settle(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long tick) {
+    const auto it = in.carriers.find(e.carrier);
+    if (it == in.carriers.end()) return;
+    const Carrier c = it->second;
+    CarrierEnd what = e.what;
+    SpellTarget met = e.ctx.target;
+    DVec3 at = e.ctx.origin;
+    if (e.kind == Event::Timeout) {
+        at = api.EndCarrier(e.carrier);
+        what = CarrierEnd::Expire;
+    } else {   // the bolt arrived: its Timeout must not keep the instance, and its refund, waiting out the bolt's life
+        Event key; key.tick = c.timeoutTick; key.cast = in.id; key.seq = c.timeoutSeq;
+        if (r.queue.erase(key) > 0) --in.pending;
     }
-    for (int t = 0; t < (int)n.triggers.size(); ++t) {
-        const PlanTrigger& tr = n.triggers[t];
-        Event rel; rel.kind = Event::Release; rel.node = e.node; rel.trig = t;
-        rel.ctx = e.ctx; rel.ctx.origin = at; rel.ctx.target = target; rel.ctx.hint = 0;
-        if (tr.token == r.tokOnHit) { if (!hit) continue; rel.tick = tick; }
-        else rel.tick = tick + (long long)tr.param * kSpellTenthTicks;
-        r.Push(in, rel);
-    }
+    in.carriers.erase(it);
+    r.carrierCast.erase(e.carrier);
+    Land(r, in, c.node, c.ctx, what, met, at, api, tick);
 }
 
 void Release(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long tick) {
@@ -240,7 +349,8 @@ void SpellRun_Step(SpellRun& r, long long tick, SpellWorldApi& api) {
         --in.pending;
         if (in.kill) continue;
         if (e.kind == Event::Fire) { --budget; Fire(r, in, e, api, tick); }
-        else Release(r, in, e, api, tick);
+        else if (e.kind == Event::Release) Release(r, in, e, api, tick);
+        else Settle(r, in, e, api, tick);
     }
     endMarked();
     for (auto it = r.inst.begin(); it != r.inst.end();) {
@@ -256,8 +366,20 @@ int SpellRun_Live(const SpellRun& r, uint64_t caster) {
     return n;
 }
 
-void SpellRun_OnCarrier(SpellRun&, uint32_t, CarrierEnd, const SpellTarget&, const DVec3&, long long) {}
-bool SpellRun_IsBig(const SpellRun&, uint32_t) { return false; }
+void SpellRun_OnCarrier(SpellRun& r, uint32_t carrier, CarrierEnd what, const SpellTarget& target, const DVec3& at, long long tick) {
+    const auto c = r.carrierCast.find(carrier);
+    if (c == r.carrierCast.end()) return;
+    const auto it = r.inst.find(c->second);
+    if (it == r.inst.end()) return;
+    Event e; e.tick = tick; e.kind = Event::Arrive; e.carrier = carrier; e.what = what;
+    e.ctx.target = target; e.ctx.origin = at;
+    r.Push(it->second, e);
+}
+
+bool SpellRun_IsBig(const SpellRun& r, uint32_t castId) {
+    const auto it = r.inst.find(castId);
+    return it != r.inst.end() && it->second.plan->steps[it->second.step].big;
+}
 
 float SpellRun_Roll(const SpellRun& r, uint64_t caster, long long tick, uint32_t castCounter) {
     const uint64_t state = Mix(r.seed ^ Mix(caster ^ Mix((uint64_t)tick ^ Mix(castCounter))));

@@ -546,7 +546,7 @@ TEST(SpellRunTest, SeventeenthCarrierIsNotLaunched) {
     LoadAll();
     BoltAndBurstRows rows;
     Runner run; Fake w; w.lands = false;
-    const auto plan = PlanOf("g1/rt,rp:4,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4");
+    const auto plan = PlanOf("g1/rt,rp:4,bo,bu/0.0-1,1.0-2,2.0-3");
     for (int i = 0; i < 5; ++i) Cast(*run.r, w, plan, Ctx(), 0);
     for (long long t = 1; t <= 27; ++t) Step(*run.r, w, t);
     EXPECT_EQ(w.launches, kSpellCarriersPerCaster);
