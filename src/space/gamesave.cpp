@@ -673,6 +673,7 @@ bool GameSave_TestSplit(Scene& world) {
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
 // read and write, which is where the player and the teams live.
 #include "unit_helpers.h"
+#include "tome.h"
 
 namespace {
 std::string Slurp(const std::string& p) {
@@ -883,5 +884,64 @@ TEST_F(SaveTest, APlayerRecordFromANewerBuildIsNotRead) {
     EXPECT_FALSE(PlayerRecord_Read(path, p, inv, sv, m));
     Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nend_record\n");
     EXPECT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+}
+
+// (#2589 spike S1, spell phase 1) A focus with its book record in a player's record, and the team_tome block's reader with
+// long lines: where the focus books block will live (Teams_Save, beside team_tome) has no fixed token width.
+TEST_F(SaveTest, FocusRecordSurvivesAPlayerRecord) {
+    if (!itemDB.find("wand")) ASSERT_TRUE(itemDB.loadExtraText("wand | Wand | 1 | 190,150,230 | A focus for small spells.\n"));
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; SurvivalState sv;
+    const int a = inv.addInstance("wand", "b=zzzzzzz");
+    const int b = inv.addInstance("wand", "b=1");
+    inv.add("wand", 1); // a plain one too
+    ASSERT_GE(a, 0); ASSERT_GE(b, 0);
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("wizard"); meta.name = "wizard";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_EQ(inv2.grid()[a].data, "b=zzzzzzz");
+    EXPECT_EQ(inv2.grid()[b].data, "b=1");
+    EXPECT_EQ(inv2.countInstances("wand"), 2);
+    EXPECT_EQ(inv2.count("wand"), 1) << "the plain wand apart from them";
+}
+
+TEST_F(SaveTest, TeamTomeBlockReadsLongLines) {
+    // The spell books will be six lines of up to ~415 characters in the block beside team_tome. The team_tome reader reads
+    // 511-byte pieces of a line and joins them, so a line of any length comes back (here the tome's own "pages" line, 2.6 KB).
+    const std::string a = PlayerId_FromName("alice");
+    const int t = Teams_Join(a, "alice's team", 0xD04A2F);
+    std::string text = "pages";
+    for (int i = 0; i < 260; ++i) text += " page" + std::to_string(1000 + i); // 9 characters a word
+    text += "\n";
+    Tome_SetTeamText(t, text);
+    const std::string want = Tome_TeamText(t);
+    ASSERT_GT(want.size(), 2000u);
+    const std::string p = dir + "/teams_tome.txt";
+    { FILE* f = fopen(p.c_str(), "w"); Teams_Save(f, "", nullptr); fclose(f); }
+    EXPECT_NE(Slurp(p).find("team_tome"), std::string::npos);
+    Teams_Reset(); Tome_Reset();
+    FILE* f = fopen(p.c_str(), "r");
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) ASSERT_TRUE(Teams_LoadLine(tok, f, "")) << tok;
+    fclose(f);
+    EXPECT_EQ(Tome_TeamText(t), want) << "a 2.6 KB line survives";
+    Tome_Reset();
+}
+
+TEST_F(SaveTest, AnUnknownBlockWithLongLinesIsSkippedByTheLoad) {
+    // The focus books block is new: a build that does not know it (and the load of a world with it before the reader is
+    // written) skips its words one by one, then reads the lines after it. Six lines of 400 characters.
+    std::string block = "focus_books 9\n";
+    for (int s = 0; s < 6; ++s) {
+        block += "fb 3 " + std::to_string(s) + " ";
+        for (int w = 0; w < 50; ++w) block += "node" + std::to_string(w) + ",";
+        block += "\n";
+    }
+    block += "focus_books_end\ndifficulty 2\nend_extras\n";
+    worldDifficulty = 1;
+    ReadExtras(block);
+    EXPECT_EQ(worldDifficulty, 2) << "the line after the block is read";
 }
 #endif

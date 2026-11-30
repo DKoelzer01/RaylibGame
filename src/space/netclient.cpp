@@ -1037,4 +1037,34 @@ TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
     EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
 }
+
+// (#2589 spike S3, spell phase 1) A plain focus in the hand cell becomes an inscribed one the way the code can do it today:
+// take the plain one (a plain delta, never in the journal), add the instance (+1 in the journal). Where does it land, on the
+// server's inventory and on a client's that follows the deltas (FlushInstanceDeltas in hostserver.cpp sends instanceLog
+// entries as MsgInventoryDelta; the plain removal goes by SendInventoryDeltas)?
+TEST(NetClientInventory, APlainFocusBecomingAnInstanceChangesCell) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(itemDB.loadExtraText("wand | Wand | 1 | 190,150,230 | A focus.\nwand_t | Wand tool | 2 | 190,150,230 | A focus.\n"));
+    for (const char* id : { "wand", "wand_t" }) {
+        const int hand = Inventory::kGrid + 3; // a hotbar cell
+        Inventory server; server.journal = true;
+        Inventory client;
+        server.grid()[hand] = InvSlot{ id, 100 };
+        client.grid()[hand] = InvSlot{ id, 100 };
+        // server: remove the plain one, add the instance
+        server.removeAmount(id, 1.0);
+        ASSERT_EQ(server.count(id), 0) << id << ": the plain one is gone";
+        const int serverCell = server.addInstance(id, "b=zzzzzzz");
+        ASSERT_GE(serverCell, 0);
+        // client: the plain delta, then the journal's delta
+        ApplyInventoryDelta(client, MsgInventoryDelta{ id, -1.0, {}, {} });
+        for (const Inventory::InstanceChange& ch : server.instanceLog)
+            ApplyInventoryDelta(client, MsgInventoryDelta{ ch.id, (double)ch.sign, ch.data, ch.newData });
+        const int clientCell = client.findInstance(id, "b=zzzzzzz");
+        EXPECT_EQ(serverCell, clientCell) << id << ": both sides agree on the cell";
+        EXPECT_NE(serverCell, hand) << id << ": the item does NOT keep its cell (it went to " << serverCell << ", was " << hand << ")";
+        EXPECT_TRUE(server.grid()[hand].empty()) << id;
+        EXPECT_TRUE(client.grid()[hand].empty()) << id;
+    }
+}
 #endif

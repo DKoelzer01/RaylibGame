@@ -1025,4 +1025,54 @@ TEST(Combat, AGraveOnTheMapSaysWhenItOpensToOthers) {
     EXPECT_FALSE(Combat_GraveMark("luna", "Grave 3", label)) << "on another body";
     Combat_Reset();
 }
+
+// (#2589 spike S2, spell phase 1) A focus (here `wand`, a kind 1 item as magic_items.txt will list it) with its book record
+// goes into a grave and a dropped pile and comes back whole: the record is what a focus carries, nothing else.
+namespace {
+void EnsureWand() { UnitTest::EnsureItemDB(); if (!itemDB.find("wand")) ASSERT_TRUE(itemDB.loadExtraText("wand | Wand | 1 | 190,150,230 | A focus for small spells.\n")); }
+std::string SaveText() { FILE* f = tmpfile(); Combat_Save(f); const long n = ftell(f); rewind(f); std::string s((size_t)n, '\0'); if (n > 0 && fread(&s[0], 1, (size_t)n, f) != (size_t)n) s.clear(); fclose(f); return s; }
+}
+
+TEST(Combat, GraveKeepsAFocusRecord) {
+    EnsureWand();
+    // A dropped pile made by the game: saved with "wand|b=zzzzzzz", loaded back, saved again to the same text.
+    Combat_Reset();
+    InvSlot w{ "wand", 100 }; w.data = "b=zzzzzzz";
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, w, "alice-uuid"));
+    const std::string first = SaveText();
+    EXPECT_NE(first.find("wand|b=zzzzzzz 100"), std::string::npos) << first;
+    ASSERT_EQ(SaveAndLoad().size(), 1u);
+    EXPECT_EQ(SaveText(), first) << "the pile round trips byte for byte";
+    // A grave (as Combat_Save writes it) with the wand beside a plain stack: walked up to, the wand is back as itself.
+    Combat_Reset();
+    SaveAndLoad("grave terra 0 60000 0 -1 2 wand|b=zzzzzzz 100 stone 300 Grave 1\ngrave_mp 1 100 100 0 -\n"
+                "dropped terra 0 60000 50 1 1 wand|b=abc 100\ndropped_mp 2147483649 0 alice-uuid\n");
+    EXPECT_NE(SaveText().find("grave terra"), std::string::npos);
+    Inventory inv;
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "bob-uuid", false, false));
+    EXPECT_GE(inv.findInstance("wand", "b=zzzzzzz"), 0) << "the wand with its record";
+    EXPECT_EQ(inv.count("stone"), 3);
+    EXPECT_EQ(inv.countInstances("wand"), 1);
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 50 }, inv, "bob-uuid", false, false)); // the pile (older than 2 s: anyone's)
+    EXPECT_GE(inv.findInstance("wand", "b=abc"), 0);
+    Combat_Reset();
+}
+
+// The token of an item in a grave line is read into 512 bytes ("id|record"): a record that fits comes back, one that
+// does not is lost with its item. 300 characters fit; the limit is 511 minus the id and the bar. Pinned as it is today.
+TEST(Combat, GraveLongRecordIsAKnownLimit) {
+    EnsureWand();
+    auto pileWith = [&](size_t recordChars) {
+        Combat_Reset();
+        InvSlot w{ "wand", 100 }; w.data = "b=" + std::string(recordChars - 2, 'a');
+        Combat_DropFor("terra", { 0, 60000, 0 }, w, "alice-uuid");
+        const size_t piles = SaveAndLoad().size();
+        const std::string again = SaveText();
+        Combat_Reset();
+        return std::make_pair(piles, again.find(w.data) != std::string::npos);
+    };
+    EXPECT_EQ(pileWith(300), std::make_pair((size_t)1, true)) << "300 characters survive a save";
+    EXPECT_EQ(pileWith(505), std::make_pair((size_t)1, true)) << "wand| + 505 = 510: the last that fits";
+    EXPECT_EQ(pileWith(520), std::make_pair((size_t)0, false)) << "past 511 the item is lost on load (the limit the focus books avoid)";
+}
 #endif
