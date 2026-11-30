@@ -59,6 +59,8 @@ SCENARIO("caves/walk-to-mantle") {
             if (fresh) { nodes.push_back(p); adj.emplace_back(); }
             return it->second;
         };
+        struct Walkable { const PlanetField::CaveSpan* sp; int a, b; };
+        std::vector<Walkable> walk;
         int edges = 0, tooTight = 0, tooSteep = 0;
         for (const auto& sp : spans) {
             if (sp.kind == 2) continue; // rubble is solid
@@ -69,7 +71,72 @@ SCENARIO("caves/walk-to-mantle") {
             if (rise / run > kMaxSlope && sp.kind != 3) { ++tooSteep; continue; } // (a chamber's span is its room, not a slope)
             const int a = node(sp.a), b = node(sp.b);
             adj[a].push_back({ b, len }); adj[b].push_back({ a, len });
+            walk.push_back({ &sp, a, b });
             ++edges;
+        }
+        // Passages that cross or open into each other share no vertex: a node inside another walkable span's bore (1 m
+        // inside its wall) joins that span's ends. A 32 m grid over the spans' boxes finds them.
+        int crossings = 0;
+        {
+            constexpr float kGrid = 32.0f;
+            auto cellOf = [&](Vector3 p) { return std::make_tuple((int)floorf(p.x / kGrid), (int)floorf(p.y / kGrid), (int)floorf(p.z / kGrid)); };
+            std::map<std::tuple<int, int, int>, std::vector<int>> grid;
+            for (size_t w = 0; w < walk.size(); ++w) {
+                const auto& sp = *walk[w].sp;
+                const float r = std::max(sp.ra, sp.rb);
+                const auto [x0, y0, z0] = cellOf(Vector3SubtractValue(Vector3Min(sp.a, sp.b), r));
+                const auto [x1, y1, z1] = cellOf(Vector3AddValue(Vector3Max(sp.a, sp.b), r));
+                for (int z = z0; z <= z1; ++z)
+                    for (int y = y0; y <= y1; ++y)
+                        for (int x = x0; x <= x1; ++x) grid[{ x, y, z }].push_back((int)w);
+            }
+            for (size_t n = 0; n < nodes.size(); ++n) {
+                const auto it = grid.find(cellOf(nodes[n]));
+                if (it == grid.end()) continue;
+                for (int w : it->second) {
+                    const auto& e = walk[(size_t)w];
+                    if (e.a == (int)n || e.b == (int)n) continue;
+                    const Vector3 ab = Vector3Subtract(e.sp->b, e.sp->a);
+                    const float t = std::clamp(Vector3DotProduct(Vector3Subtract(nodes[n], e.sp->a), ab) / std::max(Vector3DotProduct(ab, ab), 1e-6f), 0.0f, 1.0f);
+                    const Vector3 onAxis = Vector3Add(e.sp->a, Vector3Scale(ab, t));
+                    if (Vector3Distance(nodes[n], onAxis) > e.sp->ra + (e.sp->rb - e.sp->ra) * t - 1.0f) continue;
+                    for (int end : { e.a, e.b }) {
+                        const float d = Vector3Distance(nodes[n], nodes[(size_t)end]);
+                        adj[n].push_back({ end, d }); adj[(size_t)end].push_back({ (int)n, d });
+                    }
+                    ++crossings;
+                }
+            }
+        }
+        c.metric("crossings (a node inside another passage)", (float)crossings);
+        { // The connected pieces of the cave graph: how many, and how near the ground the one that reaches deepest comes.
+            std::vector<int> comp(nodes.size(), -1);
+            std::vector<std::pair<float, float>> span; // per piece: shallowest, deepest
+            std::vector<int> size;
+            for (size_t s0 = 0; s0 < nodes.size(); ++s0) {
+                if (comp[s0] >= 0) continue;
+                const int id = (int)span.size();
+                span.push_back({ 1e30f, -1e30f }); size.push_back(0);
+                std::vector<int> stack{ (int)s0 }; comp[s0] = id;
+                while (!stack.empty()) {
+                    const int u = stack.back(); stack.pop_back();
+                    const float d = depth(nodes[(size_t)u]);
+                    span[(size_t)id].first = std::min(span[(size_t)id].first, d); span[(size_t)id].second = std::max(span[(size_t)id].second, d);
+                    ++size[(size_t)id];
+                    for (const auto& [v, w] : adj[(size_t)u]) if (comp[(size_t)v] < 0) { comp[(size_t)v] = id; stack.push_back(v); }
+                }
+            }
+            int big = 0, deepId = 0, biggest = 0;
+            for (size_t k = 0; k < span.size(); ++k) {
+                big += size[k] >= 20;
+                biggest = std::max(biggest, size[k]);
+                if (span[k].second > span[(size_t)deepId].second) deepId = (int)k;
+            }
+            c.metric("graph pieces (20+ nodes)", (float)big);
+            c.metric("largest piece (nodes)", (float)biggest);
+            c.metric("deepest piece: nodes", (float)size[(size_t)deepId]);
+            c.metric("deepest piece: shallowest node (m under the ground)", span[(size_t)deepId].first, "m");
+            c.metric("deepest piece: deepest node (m under the ground)", span[(size_t)deepId].second, "m");
         }
         c.metric("cave spans in the box", (float)spans.size());
         c.metric("walkable edges", (float)edges);
