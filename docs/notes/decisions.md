@@ -518,3 +518,13 @@ the earlier playtest batches is in git history and the closed issues.
 - U5 a scroll is **consumed** when inscribed from (not kept). U6 libraries 32 personal / 64 team, any member edits the team spellbook. U7 phase 5 splits into 5a (lights, runes, blink; save version bump) and 5b (terrain). U8 `conjure` ships as an opaque emissive placeholder behind RAYLIBGAME_MAGIC.
 - U9 `dig` gives the full yield **and Mining XP**. U10 `beam` in phase 3 if #1222 is merged by then. U11 hold-to-cast toggle in phase 4, off by default. U12 kind-fed casting picks ley, then jar, then pool. U13 pool by focus tier 100 / 150 / 220 mana.
 - U14 the flight pack already exists (#163, `flight_pack` in suit_modules.txt: H hovers on suit power): the hover spell reuses its physics, nothing waits on a design. The armour enchant is the part that waits. U15 refunded mana **takes back its strain** too (reverses the phase 1 spec's default, question 2): a refund of a big step gives back 0.5 strain per unit refunded. U16 design passes: inverse-kind interactions first (blocks 7c), world taint with phase 10, armour enchant last.
+
+## Spell grammar phase 2 questions (user, 2026-11-30, #2578)
+The user took all seven recommendations of build/spec-spell-phase2.md section 10:
+1. With pvp on, spells hurt other teams only, never inside the target's own claim (not teammates).
+2. A heal reaches any player it meets, an enemy included (`targets player`; aim is the player's job).
+3. A burst (4 m radius) passes through walls in phase 2; line of sight comes with phase 3's `area`.
+4. A direct burst centres on the caster (a nova); the ranged explosion is Bolt -> on hit -> Burst.
+5. A bolt arcs slightly (gravity 0.3), so phase 3's `flat` matters.
+6. `touch` finds players, so Touch -> Heal on a friend is legal.
+7. `poison` is Rot and adds 2 burden a cast like any Rot effect.
