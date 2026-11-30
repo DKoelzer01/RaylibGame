@@ -2533,7 +2533,8 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
                 const float g3 = v22 ? 2.6f : 2.9f, g1 = v22 ? 1.4f : 0.8f;
                 const float r3 = N.det.fractal(o3, px * f3 + 101.0f, py * f3, pz * f3);
                 const float r1 = N.b.fractal(o1, px * f1 + 7.0f, py * f1, pz * f1);
-                const float wn = std::max(0.0f, 0.35f + g3 * r3 + g1 * (0.3f - fabsf(r1)));
+                const float g1k = g1 * K.crease;                               // (#2431: chambers 0.5, the kind table)
+                const float wn = std::max(0.0f, 0.35f + g3 * r3 + g1k * (0.3f - fabsf(r1)));
                 const float fa = (len - 0.5f * rw) / (0.4f * rw);
                 const float fc = std::clamp(fa, 0.0f, 1.0f);
                 const float fade = fc * fc * (3.0f - 2.0f * fc);
