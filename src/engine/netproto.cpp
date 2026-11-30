@@ -1180,7 +1180,7 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     }
     w.vari(v.depositLeft); // (#2071, protocol 63)
     w.str(v.alt.substr(0, 64)); // (#2072, protocol 73)
-    w.str(v.runLine.substr(0, 128)); // (#1401, protocol 78)
+    w.str(v.runLine.substr(0, 128)); // (#1401, protocol 84)
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
