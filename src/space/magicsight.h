@@ -51,3 +51,10 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line);
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in);
 void MagicSight_Draw3D(Scene& world);
 void MagicSight_DrawHUD(Scene& world);
+
+// (#2596) The cast, the local player's side. The slot of the held focus the cast key uses (0 at start; the spell keys step it).
+int MagicSight_CastSlot();
+void MagicSight_SetCastSlot(int slot);   // clamped to 0..5
+// The next (dir +1) or previous (-1) slot from `slot` among `slots` whose `filled[i]` is true, wrapping; `slot` itself when no
+// other slot is filled or slots <= 0 (pure: Focus_Cycle's rule on a focus book).
+int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled);

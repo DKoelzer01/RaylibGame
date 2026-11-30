@@ -60,6 +60,48 @@ SpellCastAnswer SpellHost_Request(Scene& world, long long tick, uint64_t caster,
 void SpellHost_Step(Scene& world, long long tick, std::vector<SpellCastEvent>* out = nullptr);
 // For the HUD wind-up bar: true while `caster` winds up; `fraction` 0..1 of the wind-up elapsed.
 bool SpellHost_Winding(uint64_t caster, long long tick, float& fraction);
-void SpellHost_Reset();          // a new world, a left game: drops decks and live casts
+void SpellHost_Reset();          // a new world, a left game: drops decks, live casts, events and counters
+
+// ---- F1 contract, second part (the lead, 2026-11-30) ----
+
+// The local session's caster id; a remote player's is its session id on the host (hostserver.h, always below 2^32).
+constexpr uint64_t kSpellLocalCaster = 1ull << 32;
+
+// SpellHost_Request and SpellHost_Step with a world that may be null (the two above forward here with &world). With a test rig
+// set (below) the world is never touched, so a unit test passes nullptr.
+SpellCastAnswer SpellHost_RequestAt(Scene* world, long long tick, uint64_t caster, int slot, uint64_t hint);
+void SpellHost_StepAt(Scene* world, long long tick, std::vector<SpellCastEvent>* out);
+
+// What happened, for the HUD (toasts, sounds), the runner's scenarios and tests: one entry a cast event of SpellHost_Step and one
+// a refund, every caster's, oldest first; the last 64 are kept. seq starts at 1 and rises by one an event (SpellHost_Reset
+// starts again at 1 and empties the list), so a reader remembers the last seq it handled.
+struct SpellHostEvent {
+    uint32_t seq = 0;
+    long long tick = 0;
+    uint64_t caster = 0;
+    bool refund = false;         // false: a cast event (outcome, step, spent, backlash, castId); true: a refund (refunded, reason, castId)
+    SpellCastOutcome outcome = SpellCastOutcome::Cast;
+    int step = 0;
+    float spent = 0.0f;
+    bool backlash = false;
+    uint32_t castId = 0;
+    float refunded = 0.0f;       // pool units given back (Cast_RefundStep's return)
+    int reason = 0;              // SpellRefundReason
+};
+const std::vector<SpellHostEvent>& SpellHost_Events();
+int SpellHost_CastsRun();        // casts that went off (SpellCastCore::Casts)
+int SpellHost_CastsRefused();    // requests refused (SpellCastCore::Refused)
+const FocusDeck* SpellHost_Deck(uint64_t caster);   // nullptr: this caster has not cast yet (HUD pips, tests)
+// The fill of the wind-up bar (pure): 0 at startTick, 1 at fireTick, clamped to 0..1; 1 when fireTick <= startTick.
+// SpellHost_Winding's fraction is this with the tick the wind-up was accepted at and the deck's fireTick.
+float SpellHost_WindupFill(long long startTick, long long fireTick, long long tick);
+// The program the caster's held focus casts from `slot` now ("" none): Focus_Program of its book, or RAYLIBGAME_MAGIC_SPELL's
+// override (spec section 9). For the HUD and the spell keys.
+std::string SpellHost_ProgramOf(Scene* world, uint64_t caster, int slot);
+
+// Tests: casters come from `casters` (it fills the caster and the item it holds: id and record) and the world side is `api`,
+// instead of the real world (spellworld.h). Setting or clearing a rig also does SpellHost_Reset(). (nullptr, nullptr): the real world.
+using SpellHostCasterFn = std::function<bool(uint64_t id, SpellCaster& out, std::string& heldItem, std::string& heldData)>;
+void SpellHost_TestRig(SpellHostCasterFn casters, SpellWorldApi* api);
 
 #endif

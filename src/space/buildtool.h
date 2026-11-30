@@ -108,6 +108,14 @@ void Machine_Update(Scene& world, const PlayerInput& in);
 // in a frame it answers from the aim of the frame before, after it from this frame's.
 bool Interact_RmbConsumed();
 PlayerInput Interact_FilterRmb(const PlayerInput& in); // `in` without RMB when it is consumed: what the held item's handlers get
+// (#2596, spec 6.3; user: right click casts while a focus is the selected hotbar item) True when a right click is a cast now:
+// magic is on (Magic_Enabled), build mode is off, no interactable takes the click (!Interact_RmbConsumed) and the local player's
+// selected hotbar item is a focus (Foci_Find(id) >= 0). Then the right button is taken from the readers below the cast:
+// Focus_FilterRmb gives `in` without its Secondary bits (held, pressed, released), else `in` unchanged. The cast reads the
+// unfiltered input. Focus_StripRmb is the pure rule (tests): strip when `casts`.
+bool Focus_CastsRmb();
+PlayerInput Focus_StripRmb(const PlayerInput& in, bool casts);
+PlayerInput Focus_FilterRmb(const PlayerInput& in);
 void Machine_DrawHUD();
 // A ", "-separated item list wrapped into lines of at most maxW px, capped at maxLines ("+N more", #567).
 std::vector<std::string> WrapItemList(const char* prefix, const std::string& list, int maxW, int size, int maxLines);
