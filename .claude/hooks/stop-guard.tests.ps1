@@ -75,6 +75,10 @@ Check "queue with an open item refuses 'Queue empty.'" ((Run-Hook $qwt "Queue em
 Set-Content (Join-Path $qwt 'build/session-blocked.txt') "#10 waits on the user`n#12 waits on a run"
 Check "every item declared blocked lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
 Remove-Item (Join-Path $qwt 'build/session-blocked.txt')
+Set-Content (Join-Path $qwt 'build/restart-requested') 'restart requested'
+Check "a pending restart marker lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+Remove-Item (Join-Path $qwt 'build/restart-requested')
+Check "without the marker the open queue item refuses again" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
 $env:RAYLIBGAME_STOP_GUARD_OPEN = '99'
 Check "no open item in the queue lets a plain report through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
 $env:RAYLIBGAME_STOP_GUARD_OPEN = $null
