@@ -155,7 +155,7 @@ SCENARIO("world/surface-consistency") {
             ++links;
             for (float v : { l.la, l.lb }) { hash ^= (uint64_t)(int64_t)lroundf(v * 100.0f); hash *= 1099511628211ull; }
             if (l.inLake || Vector3DotProduct(Vector3Normalize(l.b), home) < cosReach) return;
-            ends[{ lroundf(l.b.x), lroundf(l.b.y), lroundf(l.b.z) }].push_back(l.lb);
+            ends[{ lroundf(l.b.x / 5.0f), lroundf(l.b.y / 5.0f), lroundf(l.b.z / 5.0f) }].push_back(l.lb); // 5 m: one node
         });
         int confluences = 0, stepped = 0;
         float worstStep = 0.0f;
