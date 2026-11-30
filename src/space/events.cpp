@@ -60,7 +60,7 @@ namespace {
     // (#2732) A crater's terrain, folded on a worker: the carve took 130-170 ms on the main thread (-O1), each impact.
     // Stage Crater: the bowl folds; once it is in, the meteorite is placed and its foundation folds (Stage Foundation).
     struct Landing {
-        std::string body; Vector3 bottom; uint8_t rot = 0;
+        uint64_t body = 0; Vector3 bottom; uint8_t rot = 0;
         enum class Stage { Crater, Foundation } stage = Stage::Crater;
         std::shared_ptr<TerrainFold> fold;
     };
@@ -123,7 +123,7 @@ namespace {
         // The meteorite at the bottom, half sunk (its turn rolled now: the gameplay RNG's order doesn't depend on the fold).
         const Vector3 bottom = Vector3Subtract(ground, Vector3Scale(d, 1.2f + 3.5f - 0.6f));
         const uint8_t rot = (uint8_t)GameRng_Int(0, 23);
-        if (async) landings.push_back({ body.name, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }) });
+        if (async) landings.push_back({ (uint64_t)body.id, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }) });
         else { ApplyTerrainEdit(body, c); PlaceMeteorite(body, bottom, rot, nullptr); }
         if (body.trees) body.trees->addClearing(ground, 6.0f);
         ParticleBurst dust;
