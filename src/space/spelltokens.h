@@ -12,7 +12,7 @@
 #include <vector>
 
 enum class TokenClass : uint8_t { Root, Carrier, Effect, Modifier, Trigger, Multi, Control };
-enum class SpellCond : uint8_t { None, Hurt };
+enum class SpellCond : uint8_t { None, Hurt, Creature };
 enum : uint8_t { kFindCreature = 1, kFindPlayer = 2, kFindPoint = 4 };
 
 struct SpellToken {
