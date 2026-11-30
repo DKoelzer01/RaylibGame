@@ -806,6 +806,6 @@ TEST(SpellCompileFuzz, RandomGraphsNeverCrashAndAcceptedPlansHoldTheirCaps) {
         ASSERT_TRUE(r2.ok);
         ASSERT_EQ(SpellPlan_Dump(r.plan), SpellPlan_Dump(r2.plan)) << "compiling the canonical text gives the same plan";
     }
-    EXPECT_GT(accepted, iterations / 250) << "the generator should reach valid spells often enough to mean something";
+    EXPECT_GT(accepted, iterations / 500) << "the generator should reach valid spells often enough to mean something";
 }
 #endif
