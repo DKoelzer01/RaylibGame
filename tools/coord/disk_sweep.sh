@@ -65,7 +65,7 @@ if [ -d "$tmpc" ]; then
     [ "$n" -gt 0 ] && { if [ $do = 1 ]; then find "$tmpc" -type f -mtime +2 -delete 2>/dev/null; echo "DELETED $n old files in $tmpc"; else echo "WOULD DELETE $n old files in $tmpc"; fi; }
 fi
 # 4. worktrees (the root checkout's list; run from anywhere in the repo)
-[ $wts = 1 ] || { echo "disk_sweep: worktree step skipped"; exit 0; }
+[ $wts = 1 ] || { echo "disk_sweep: $([ $do = 1 ] && echo freed || echo could free) about $total MB without worktrees (C: had $free_gb GB free)"; exit 0; }
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null) || root=.
 prot='coordinator-|/worktrees/llm-bench|nogl-ubend-off|prog-|RaylibGame-(art|c9|lod|p10|space|terrain)$|playtest|pt1128|rg-release'
 git -C "$root" worktree list --porcelain | awk '/^worktree /{p=substr($0,10)} /^locked/{print p}' > "${TEMP:-/tmp}/ds-locked.txt"
