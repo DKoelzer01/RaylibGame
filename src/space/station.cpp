@@ -228,6 +228,7 @@ void Station_Init(Scene* world) { gScene = world; }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "stationair.h"
+#include "dockaid.h"
 
 namespace {
 StationAir TwoModules(bool doorOpen, float hole) {
@@ -277,5 +278,55 @@ TEST(StationAir, UnknownModuleIsZeroAndUnknownDoorsAreIgnored) {
     a.step(0.1f);
     EXPECT_EQ(a.pressureOf(99), 0.0f);
     EXPECT_EQ(a.pressureOf(1), 1.0f);
+}
+
+TEST(DockAid, HeadOnApproach) {
+    DockAid aid = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, -2.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.range, 100.0, 1e-9);
+    EXPECT_NEAR(aid.closingSpeed, 2.0, 1e-9);
+    EXPECT_NEAR(aid.lateralSpeed, 0.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 0.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 50.0, 1e-9);
+    EXPECT_NEAR(aid.alignmentDeg, 0.0, 1e-9);
+}
+
+TEST(DockAid, Miss) {
+    DockAid aid = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(-2.0, 1.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.closingSpeed, 2.0, 1e-9);
+    EXPECT_NEAR(aid.lateralSpeed, 1.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 40.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 44.72135954999579, 1e-9);
+}
+
+TEST(DockAid, MovingApart) {
+    DockAid aid = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, 3.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.closingSpeed, -3.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 0.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 100.0, 1e-9);
+}
+
+TEST(DockAid, NotMoving) {
+    DockAid aid = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.closingSpeed, 0.0, 1e-9);
+    EXPECT_NEAR(aid.lateralSpeed, 0.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 0.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 100.0, 1e-9);
+}
+
+TEST(DockAid, Misaligned) {
+    DockAid aid1 = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 1.0, 0.0));
+    EXPECT_NEAR(aid1.alignmentDeg, 90.0, 1e-9);
+    DockAid aid2 = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, 1.0));
+    EXPECT_NEAR(aid2.alignmentDeg, 180.0, 1e-9);
+}
+
+TEST(DockAid, Tolerance) {
+    DockAid aid = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, -0.3), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_TRUE(DockWithinTolerance(aid, 100.0, 0.5, 0.1, 5.0));
+    EXPECT_FALSE(DockWithinTolerance(aid, 50.0, 0.5, 0.1, 5.0));
+    DockAid aid2 = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, 3.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_FALSE(DockWithinTolerance(aid2, 100.0, 0.5, 0.1, 5.0));
+    DockAid aid3 = ComputeDockAid(DVec3(100.0, 100.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 1.0, 0.0));
+    EXPECT_FALSE(DockWithinTolerance(aid3, 100.0, 0.5, 0.1, 5.0));
 }
 #endif
