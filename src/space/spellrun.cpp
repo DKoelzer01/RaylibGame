@@ -256,6 +256,9 @@ int SpellRun_Live(const SpellRun& r, uint64_t caster) {
     return n;
 }
 
+void SpellRun_OnCarrier(SpellRun&, uint32_t, CarrierEnd, const SpellTarget&, const DVec3&, long long) {}
+bool SpellRun_IsBig(const SpellRun&, uint32_t) { return false; }
+
 float SpellRun_Roll(const SpellRun& r, uint64_t caster, long long tick, uint32_t castCounter) {
     const uint64_t state = Mix(r.seed ^ Mix(caster ^ Mix((uint64_t)tick ^ Mix(castCounter))));
     return (float)(Mix(state) >> 40) / 16777216.0f;   // 24 bits: exact in a float, in [0, 1)
