@@ -1,6 +1,8 @@
 #include "machinemodels.h"
 #include "artdraw.h"
 #include "artregistry.h"
+#include "belttool.h"
+#include "conduit.h"
 #include "multiblockmodels.h"
 #include "rotationmodels.h"
 #include "factory.h"
@@ -15,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include <unordered_map>
 
@@ -47,12 +50,15 @@ const Color kGlowOrange = { 255, 150, 50, 255 }, kGlass = { 120, 200, 230, 255 }
 // (#1613) The piece on an anvil: a bar on its face, in its metal's colour (from the item's name: no item has a colour of
 // its own). GUESS: 0.36 x 0.10 x 0.12 m, a little longer for a finished head (it reads as "done"). Full colour, not
 // darkened like the casing details: all instanced details render too dark today (#1962).
-void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
-    if (item.empty()) return;
+// (#2577) The piece's shape ("bloom", "head" or "bar", the models.txt "workpiece:<shape>" ids) and colour; null: none.
+// A bloom is tested before the metals: iron_bloom is a slaggy rust-brown lump, not an iron bar.
+const char* WorkpieceLook(const std::string& item, Color* colour) {
+    if (item.empty()) return nullptr;
     static const struct { const char* metal; Color c; } kMetals[] = {
+        { "bloom", { 120, 82, 62, 255 } }, // a bloom: slaggy, rust-brown
         { "copper", { 196, 112, 64, 255 } }, { "bronze", { 176, 130, 62, 255 } }, { "tin", { 190, 192, 196, 255 } },
         { "gold", { 222, 180, 60, 255 } }, { "tungsten", { 96, 98, 108, 255 } }, { "steel", { 150, 156, 166, 255 } },
-        { "iron", { 150, 146, 142, 255 } }, { "bloom", { 120, 82, 62, 255 } }, // a bloom: slaggy, rust-brown
+        { "iron", { 150, 146, 142, 255 } },
     };
     auto word = [&](const char* w) { // a whole _-separated word of the id ("tin" isn't in "casting")
         const std::string k = std::string("_") + w + "_", id = "_" + item + "_";
@@ -60,8 +66,15 @@ void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
     };
     Color c = kSteel;
     for (const auto& m : kMetals) if (word(m.metal)) { c = m.c; break; }
-    const bool head = word("head");
-    p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { head ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
+    if (colour) *colour = c;
+    return word("bloom") ? "bloom" : word("head") ? "head" : "bar";
+}
+
+void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
+    Color c;
+    const char* shape = WorkpieceLook(item, &c);
+    if (!shape) return;
+    p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { !strcmp(shape, "head") ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
 }
 
 void Chimney(const Painter& p, const Frame& f, float x, float z, float r, float h, Color c) {
@@ -504,7 +517,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             const Part& part = plot.parts[i];
             // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
             const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare;
-            const bool artOnly = !detailed && gPartArtModel && gPartArtModel(part.type);
+            const bool artOnly = !detailed && (gPartArtModelOf ? gPartArtModelOf(part) : gPartArtModel && gPartArtModel(part.type));
             if (part.type == PartType::Count || (!detailed && !artOnly)) continue;
             MachineSpot s;
             if (!SpotOf(plot, i, s)) continue;
@@ -536,14 +549,156 @@ void Machines_ArtChanged() { // (#2465) the spot lists depend on which parts a m
     for (auto& kv : plotCache) kv.second.version = 0xFFFFFFFFu;
 }
 
+std::string Machines_PartArtId(PartType t) {
+    switch (t) { // (#2465) placed by the world, their cost item is what they break into ("stone"): their own name
+    case PartType::Meteorite: return "part:meteorite";
+    case PartType::RuinCache: return "part:ruin_cache";
+    case PartType::PressurePlate: return "part:pressure_plate";
+    case PartType::GasVent: return "part:gas_vent";
+    default: break;
+    }
+    const char* item = PartCostItem(t);
+    return item && *item ? std::string("part:") + item : std::string();
+}
+
 // (#2452) The art model drawing a spot's part type (models.txt "part:<item>"), with its entry; null: the code model.
 static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::ModelEntry** entry) {
-    const char* item = PartCostItem(t);
-    if (!item || !*item) return nullptr;
-    return art::ArtModelFor(std::string("part:") + item, entry);
+    const std::string id = Machines_PartArtId(t);
+    return id.empty() ? nullptr : art::ArtModelFor(id, entry);
+}
+
+// (#2465) The art model drawing one part: a part whose item varies tries "part:<its item>" first (a multiblock casing's
+// material, a tiered machine's variant), then its type's model. A multiblock part has no shared fallback: each material
+// is its own look (user, 2026-11-29: colours = casing material). A tiered variant falls back to its family's base model.
+static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::ModelEntry** entry) {
+    if (IsShape(p.type)) return nullptr;
+    const bool multiblock = IsMultiblockPart(p.type);
+    if (multiblock || (p.material > 0 && IsMachine(p.type))) {
+        const char* item = PartItem(p);
+        if (item && *item)
+            if (auto m = art::ArtModelFor(std::string("part:") + item, entry)) return m;
+        if (multiblock) return nullptr;
+    }
+    return SpotArt(p.type, entry);
+}
+
+bool Machines_PartHasArt(const Part& p) { return PartArt(p, nullptr) != nullptr; }
+
+static int adaptersLastFrame = 0;
+int Machines_AdaptersDrawn() { return adaptersLastFrame; }
+
+// (#2558) Adapters (models.txt "attach"): where an attached part (a bellows) touches a host (a bloomery) on a side face,
+// the adapter (a tuyere) is drawn on the shared cell face in line with the attached part's joint (its nozzle tip), its +z
+// out of the host. Touching is the sim's rule (factory.cpp: a neighbouring cell); a face the attached part's front meets
+// is taken first. Both parts must be drawn by their models: a code-model host has no room made for it.
+static void SubmitAdapters(const Planetoid& body, const Plot& plot, const MachineSpot& s, const DVec3& renderOrigin) {
+    const std::string id = Machines_PartArtId(s.type);
+    if (id.empty()) return;
+    static std::vector<std::pair<Int3, CellShape>> fp; // main thread only (the art pass)
+    const Part& part = plot.parts[s.part];
+    for (const art::AttachRule& rule : art::ArtAttachRules()) {
+        if (rule.attached != id) continue;
+        const art::ModelEntry* entry = nullptr;
+        auto adapter = art::ArtModelFor(rule.adapter, &entry);
+        if (!adapter) continue;
+        Plot::Footprint(part, fp);
+        const int* m = Orientation(part.orient); // columns: the part's x, y, z in plot axes
+        const Int3 front{ (int)lroundf(s.f.front.x), 0, (int)lroundf(s.f.front.z) };
+        const Int3 sides[4] = { front, { -front.z, 0, front.x }, { front.z, 0, -front.x }, { -front.x, 0, -front.z } };
+        bool drawn = false;
+        for (const Int3& d : sides) {
+            for (const auto& [c, shape] : fp) {
+                const int q = plot.partAt({ c.x + d.x, c.y, c.z + d.z });
+                if (q < 0 || q == s.part) continue;
+                if (rule.host != Machines_PartArtId(plot.parts[q].type) || !PartArt(plot.parts[q], nullptr)) continue;
+                // The joint in plot metres, moved onto the shared face and kept inside this cell's face.
+                const Vector3 a = rule.anchor;
+                Vector3 p = { s.floorPlot.x + m[0] * a.x + m[1] * a.y + m[2] * a.z,
+                              s.floorPlot.y + m[3] * a.x + m[4] * a.y + m[5] * a.z,
+                              s.floorPlot.z + m[6] * a.x + m[7] * a.y + m[8] * a.z };
+                const Vector3 lo = { c.x * kCellSize, c.y * kCellSize, c.z * kCellSize };
+                p.x = d.x ? (c.x + 0.5f + 0.5f * d.x) * kCellSize : std::clamp(p.x, lo.x, lo.x + kCellSize);
+                p.z = d.z ? (c.z + 0.5f + 0.5f * d.z) * kCellSize : std::clamp(p.z, lo.z, lo.z + kCellSize);
+                p.y = std::clamp(p.y, lo.y, lo.y + kCellSize);
+                MachineSpot at = s;
+                at.floorPlot = p;
+                at.f.front = { (float)-d.x, 0.0f, (float)-d.z }; // out of the host
+                const float yaw = atan2f(at.f.front.x, -at.f.front.z); // as a machine's model: see Machines_SubmitArt
+                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                ArtDraw_Submit(adapter, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+                ++adaptersLastFrame;
+                drawn = true;
+                break;
+            }
+            if (drawn) break; // one adapter per rule: the sim takes air from one furnace face too
+        }
+    }
+}
+
+static int workpiecesLastFrame = 0;
+int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
+
+// (#2577) The piece on an anvil drawn by models.txt "workpiece:<shape>" (bloom, bar, head): on the anvil model's top
+// face, along the anvil's front, its "metal" material tinted by the metal colour (as the pickaxe head). The code bar
+// (DrawWorkpiece) draws a shape with no model.
+static void SubmitWorkpiece(const Planetoid& body, const Plot& plot, const MachineSpot& s, const art::ArtModel& anvil,
+                            const art::ModelEntry& anvilEntry, const DVec3& renderOrigin) {
+    Color c;
+    const char* shape = WorkpieceLook(Factory::Workpiece(body.id, plot.id, s.part), &c);
+    if (!shape) return;
+    const art::ModelEntry* entry = nullptr;
+    auto piece = art::ArtModelFor(std::string("workpiece:") + shape, &entry);
+    if (!piece) return;
+    MachineSpot at = s;
+    at.floorPlot.y += anvil.bounds.max.y * anvilEntry.scale + anvilEntry.offset.y; // the anvil model's face
+    const float yaw = atan2f(s.f.front.x, -s.f.front.z); // as Machines_SubmitArt's machines
+    const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+    auto lin = [](unsigned char v) { return powf(v / 255.0f, 2.2f); }; // sRGB byte -> the linear factor ArtTint multiplies
+    ArtTint tint;
+    tint.add(piece->materialIndex("metal"), lin(c.r), lin(c.g), lin(c.b));
+    ArtDraw_Submit(piece, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)), tint);
+    ++workpiecesLastFrame;
+}
+
+static int portsLastFrame = 0;
+int Machines_PortsDrawn() { return portsLastFrame; }
+
+// (#2559) Conduit mini-ports (models.txt "port:belt"): where a belt run ends at a machine's side port (the sim's rule,
+// Conduit_BeltEndAtPort), a chute on the machine face, centred on the belt's centreline and sitting on the cell floor,
+// its +z out of the face. Drawn on code-model machines too: it marks the join either way.
+static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
+    if (plot.belts.empty()) return;
+    const art::ModelEntry* entry = nullptr;
+    auto chute = art::ArtModelFor("port:belt", &entry);
+    if (!chute) return;
+    const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+    const Int3 out[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } }; // faces N E S W (conduit.h)
+    constexpr float kSlotM = kCellSize / 8.0f, kSillY = 0.15f; // m: a slot; the model's origin over its sill
+    for (const ConduitRun& r : plot.belts) {
+        if (r.points.size() < 2) continue;
+        const std::pair<CInt3, CInt3> ends[2] = { { r.points.front(), r.points[1] }, { r.points.back(), r.points[r.points.size() - 2] } };
+        for (const auto& [end, next] : ends)
+            for (const ConduitPortAt& p : ports) {
+                if (p.face < 0 || p.face > 3 || !Conduit_BeltEndAtPort(end, next, p)) continue;
+                const CInt3 cell = Conduit_CellOf(p.slot);
+                const Int3 n = out[p.face];
+                MachineSpot at{};
+                at.floorPlot = { n.x ? (cell.x + 0.5f + 0.5f * n.x) * kCellSize : (end.x + 0.5f) * kSlotM,
+                                 cell.y * kCellSize + kSillY,
+                                 n.z ? (cell.z + 0.5f + 0.5f * n.z) * kCellSize : (end.z + 0.5f) * kSlotM };
+                const float yaw = atan2f((float)n.x, (float)n.z); // as Machines_SubmitArt's, front = n
+                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                ArtDraw_Submit(chute, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+                ++portsLastFrame;
+                break;
+            }
+    }
 }
 
 void Machines_SubmitArt(Scene& world) {
+    adaptersLastFrame = 0;
+    workpiecesLastFrame = 0;
+    portsLastFrame = 0;
     for (const auto& obj : world.objects) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->isActive || !body->plots) continue;
@@ -552,9 +707,10 @@ void Machines_SubmitArt(Scene& world) {
             if (Vector3Distance(plot->toBody({ 0, 0, 0 }), camBody) > 500.0f) continue;
             const PlotCache& pc = SpotsOf(*body, *plot);
             const Vector3 camPlot = plot->toPlot(camBody);
+            SubmitBeltPorts(*body, *plot, world.renderOrigin);
             for (const MachineSpot& s : pc.spots) {
                 const art::ModelEntry* entry = nullptr;
-                auto model = SpotArt(s.type, &entry);
+                auto model = PartArt(plot->parts[s.part], &entry);
                 if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
                 Matrix local;
                 if (IsMachine(s.type)) {
@@ -576,6 +732,8 @@ void Machines_SubmitArt(Scene& world) {
                     local = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixMultiply(entry->placement(), MatrixTranslate(0, -half, 0)), MatrixScale(-1, 1, 1)), r), MatrixTranslate(0, half, 0));
                 }
                 ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)));
+                SubmitAdapters(*body, *plot, s, world.renderOrigin);
+                if (s.type == PartType::Anvil) SubmitWorkpiece(*body, *plot, s, *model, *entry, world.renderOrigin);
             }
         }
     }
@@ -638,12 +796,14 @@ void Machines_Draw3D(Scene& world) {
         rlMultMatrixf(MatrixToFloat(mm));
         IB_SetBuried(s.buried);
         const art::ModelEntry* entry = nullptr;
-        const auto art = SpotArt(s.type, &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
+        const auto art = PartArt(q.plot->parts[s.part], &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
         if (!art) DrawMachine(s.type, s.f, pp, working);
         if (s.type == PartType::Anvil) { // (#1613) the piece on the face: the model's top when a .glb draws the anvil
             Frame f = s.f;
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
-            DrawWorkpiece(Factory::Workpiece(q.body->id, q.plot->id, s.part), f, pp);
+            const std::string item = Factory::Workpiece(q.body->id, q.plot->id, s.part);
+            const char* shape = WorkpieceLook(item, nullptr);
+            if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
         }
         IB_SetBuried(0.0f);
         ++drawnLastFrame;

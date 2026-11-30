@@ -11,8 +11,18 @@ inventory and its ranking are in [inventory.md](inventory.md). Open look questio
   No smooth shading: every face flat.
 - **Same silhouettes as the code models.** A .glb replaces a code model one for one (code models stay as the fallback),
   so keep its proportions, pivot and size: a swap must not move the object, its hit box or what it holds.
-- **Texture = colour, not detail.** One small base-colour PNG per model, baked from flat colours with a light noise
-  (10-15 % value variation) so large faces don't look like plastic. No normal maps, no painted lighting or AO.
+- **Pixel tiles, not noise** (user, 2026-11-29, #2550: the Faithful 64x modded look). Each material is a 64 x 64 px
+  pixel-art tile with a palette of 4-6 colours: planks with seams, butt joints and nails; riveted, bevelled plates;
+  brick courses. No procedural noise. Tiles repeat at a fixed density, 64 px per metre (GUESS, one Minecraft block),
+  projected per face along its main axis (`box_uvs` in `Z:\art-sources\lib\artkit.py`), so texels have the same size on
+  every face; small decals (screens, lamps, dials) fit one tile to their face instead. The exporter writes
+  magFilter NEAREST (Blender "Closest") and the game magnifies those textures nearest, so pixels stay square. Tiles live
+  in `Z:\art-sources\tiles\`, drawn by `lib/tiles.py`; a hand-painted PNG there replaces the generated one. Keep
+  metallic at 0.4 or less: the tile carries the shading. No normal maps, no painted lighting or AO.
+- **Tiers share a frame; the casing shows the material** (user, 2026-11-29, #2550). A machine family keeps one base
+  frame across tiers and gains components per tier (more arms, motors, cabling, a screen), as Factorio's assemblers
+  1/2/3. The colour comes from the casing material (oak, iron, steel, brass), never a tier colour. Every 1 m machine
+  casing wears the same trim (`casing_trim`: foot and lid bands, corner posts).
 - **Tintable parts are white.** A part the game colours (suit colour, tier accent, a tool head's material) is a separate
   material, light grey or white in the texture, named for its role; the game multiplies it by a linear colour
   (`ArtTint`, `powf(c / 255, 2.2)`). One tint per draw today (#2513); the avatar's accent waits for a multi-material tint.
@@ -21,7 +31,7 @@ inventory and its ranking are in [inventory.md](inventory.md). Open look questio
 
 | model | triangles | texture | joints | clips |
 |---|---|---|---|---|
-| anvil (machine part) | 86 | 256 px | - | - |
+| anvil (machine part) | 86 | 3 tiles of 64 px (#2550; was 256 px baked) | - | - |
 | pickaxe (held tool) | 96 | 128 px | - | - |
 | woolback (creature) | 408 | 256 px | 14 | idle, walk, run, graze, rest |
 | avatar (player) | 416 | 256 px | 13 | idle, walk, run, crouch, jump, swing |

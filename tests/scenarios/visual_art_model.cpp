@@ -17,8 +17,8 @@
 #include <vector>
 
 // A .glb: one 1 m cube centred on the origin (24 vertices: flat normals, each face's UVs 0..1) with a 2x2 checker
-// texture, red and blue, sampled nearest-looking (8 x 8 pixels). Shared with visual/art-viewmodel (art_test_glb.h).
-std::string WriteCubeGlb(const std::string& path) {
+// texture, red and blue (8 x 8 pixels). Shared with visual/art-viewmodel and visual/art-pixel (art_test_glb.h).
+std::string WriteCubeGlb(const std::string& path, const char* sampler, int cell) {
     std::vector<float> pos, nrm, uv;
     std::vector<uint16_t> idx;
     const float n[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
@@ -36,7 +36,7 @@ std::string WriteCubeGlb(const std::string& path) {
         }
         idx.insert(idx.end(), { base, (uint16_t)(base + 1), (uint16_t)(base + 2), base, (uint16_t)(base + 2), (uint16_t)(base + 3) });
     }
-    Image img = GenImageChecked(8, 8, 4, 4, Color{ 220, 30, 30, 255 }, Color{ 30, 60, 220, 255 });
+    Image img = GenImageChecked(8, 8, cell, cell, Color{ 220, 30, 30, 255 }, Color{ 30, 60, 220, 255 });
     int pngSize = 0;
     unsigned char* png = ExportImageToMemory(img, ".png", &pngSize);
     UnloadImage(img);
@@ -53,18 +53,18 @@ std::string WriteCubeGlb(const std::string& path) {
     const int vI = add(idx.data(), idx.size() * 2), vImg = add(png, (size_t)pngSize);
     MemFree(png);
     while (bin.size() % 4) bin.push_back(0);
-    char body[2048];
+    char body[2304];
     snprintf(body, sizeof body,
         "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":%d}],\"bufferViews\":[%s],"
         "\"accessors\":[{\"bufferView\":%d,\"componentType\":5126,\"count\":24,\"type\":\"VEC3\",\"min\":[-0.5,-0.5,-0.5],\"max\":[0.5,0.5,0.5]},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":24,\"type\":\"VEC3\"},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":24,\"type\":\"VEC2\"},"
         "{\"bufferView\":%d,\"componentType\":5123,\"count\":36,\"type\":\"SCALAR\"}],"
-        "\"images\":[{\"bufferView\":%d,\"mimeType\":\"image/png\"}],\"samplers\":[{}],\"textures\":[{\"source\":0,\"sampler\":0}],"
+        "\"images\":[{\"bufferView\":%d,\"mimeType\":\"image/png\"}],\"samplers\":[%s],\"textures\":[{\"source\":0,\"sampler\":0}],"
         "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0,\"roughnessFactor\":0.8}}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0}]}],"
         "\"nodes\":[{\"name\":\"cube\",\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}",
-        (int)bin.size(), views.c_str(), vP, vN, vU, vI, vImg);
+        (int)bin.size(), views.c_str(), vP, vN, vU, vI, vImg, sampler);
     std::string json = body;
     while (json.size() % 4) json += ' ';
     std::vector<uint8_t> out;

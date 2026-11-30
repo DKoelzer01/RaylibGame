@@ -192,7 +192,7 @@ private:
 // floor, ridged mountains, hills, river valleys), 3D caves, ore veins that get richer with depth,
 // and an unmineable mantle 1.5% of the radius below sea level. Same uniform density gradient as
 // asteroids. Moons: no oceans or snow, craters instead of ridges.
-class RiverNetwork;
+#include "rivers.h" // RiverNetwork::Params (#2523)
 class PlanetField : public DensityField {
 public:
     float radius;                 // sea level (m)
@@ -357,6 +357,12 @@ public:
     bool editable(Vector3 p) const override;
     // The river drainage network (rivers.h), built on first use; nullptr on moons.
     const RiverNetwork* rivers() const;
+    // (#2523) rivers() loaded the network stored beside the bake (false: built it, or not yet asked); a network built afresh
+    // from the same inputs (tests: it must equal the stored one), and the stored network's key for those inputs (0: none).
+    bool riversStored() const { return riverState && riverState->stored; }
+    std::unique_ptr<RiverNetwork> buildRivers() const;
+    uint64_t riverCacheKey() const;
+    std::unique_ptr<RiverNetwork> loadRivers(const std::string& path, uint64_t key) const; // RiverNetwork::Load on this bake (null: none)
     float maxRadius() const override { return radius + maxElevation; }
     float minRadius() const override { return mantleRadius - 1.0f; } // digging stops at the mantle
     float occluderRadius() const override { return mantleRadius; }
@@ -392,6 +398,10 @@ public:
     // outward (downhill) direction, body-local. Tests and captures.
     bool nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector3& outward, int kind = -1) const; // kind: -1 any entrance, 0 hillside, 1 karst sink, 2 resurgence (#1052), 3 a chamber centre (#1058)
     void caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out, std::vector<float>* radii = nullptr) const; // #1116: the entries of one kind within range (tests)
+    // (#2070 step 4) The connectors between cave bands whose top lies within range (m along the ground) of dir: each one's
+    // points, top (a vertex of the band above) to bottom; band: the band it leads down into (1 middle, 2 deep). Tests, captures.
+    struct CaveLinkPath { std::vector<Vector3> pts; float radius = 0.0f; int band = 0; bool spiral = false; };
+    void caveLinksNear(Vector3 dir, float range, std::vector<CaveLinkPath>& out) const;
     struct CaveShaft { Vector3 top, up; float radius, depth; };          // #1067: a shaft open to the sky (karst sink, tube skylight)
     void shaftsNear(Vector3 lo, Vector3 hi, std::vector<CaveShaft>& out) const; // those whose shaft can reach the box [lo, hi]
     int caveMouthsNear(Vector3 dir, float range) const; // (#615 step 3) how many mouths within range (m) of a direction (stats)
@@ -427,7 +437,8 @@ public:
     float maxElevationValue() const { return maxElevation; }
     bool isMoon() const { return moon; }
 private:
-    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; ~RiverState(); };
+    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
+    RiverNetwork::Params riverParams() const; // the network's build settings and the ground functions it samples
     // Height-grid nodes (prepareBlock) on the cube faces' global lattices, shared by the blocks that use them (#251):
     // stacked blocks of a column read the same nodes. Sharded; a shard is dropped when full.
     struct GridNodeCache;

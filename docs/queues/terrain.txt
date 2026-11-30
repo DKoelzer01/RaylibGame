@@ -1,6 +1,9 @@
 # Terrain queue (#2466): first is next
-#2070 caves to the mantle: step 3 (middle and deep networks), then connectors, ore by depth, acceptance, perf
-#2431 caves: carve min-thickness / roof rule (floating rock from the carve itself)
-#2025 caves/islands floating rock over budget (the carve rule above is the fix)
-#631 rivers floating: bake/carve side follow-ups
-#1465 underground plan: the rest of the list after #2070
+#2517 underground materials from a 3D noise field, real beds only where Strata_BedAt says so (render half done in #2553; reconcile with #2516)
+#2524 surface model step 3: corridor ground; #2525 step 4: river long profile by rock hardness
+#2605 --test-rivers fails on staging (surface rises 0.715 m on the longest river)
+#2623 caves/connector-view: pale fog, no terrain drawn
+#2070 caves to the mantle: step 4 on (connectors, ore by depth, acceptance, perf)
+#2526 step 5 still water, then #2527 step 6 cliff-band field, #2528 step 7 alcoves (Water confirms the fall apron boulders)
+#2530 R1 cliff retreat research (after step 4); R2 #2531 and R3 #2532 on the user's go
+#2025 and #631 follow-ups

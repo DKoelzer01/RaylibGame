@@ -37,20 +37,57 @@ $hook = Join-Path $PSScriptRoot 'stop-guard.ps1'
 $sid = 'test' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $wt = 'C:/x/.claude/worktrees/t'
 function Run-Hook($cwd, $msg, $env0) {
-    $json = @{ session_id = $sid; cwd = $cwd; last_assistant_message = $msg } | ConvertTo-Json -Compress
+    $h = @{ session_id = $sid; cwd = $cwd; last_assistant_message = $msg }
+    if ($script:tp) { $h.transcript_path = $script:tp }
+    $json = $h | ConvertTo-Json -Compress
     $env:RAYLIBGAME_STOP_GUARD = $env0
     $out = $json | powershell -NoProfile -ExecutionPolicy Bypass -File $hook
     $env:RAYLIBGAME_STOP_GUARD = $null
     return ($out -join '')
 }
 $announce = "Done.`nNext: #2434."
-1..3 | ForEach-Object { Check "refusal $_ of 3" ((Run-Hook $wt $announce $null) -match '"decision":"block"') }
-Check "the 4th stop is allowed (cap)" ((Run-Hook $wt $announce $null) -eq '')
+1..5 | ForEach-Object { Check "refusal $_ of 5" ((Run-Hook $wt $announce $null) -match '"decision":"block"') }
+Check "the 6th stop with no tool call in between is allowed (cap)" ((Run-Hook $wt $announce $null) -eq '')
 Check "the cap resets after an allowed stop" ((Run-Hook $wt $announce $null) -match 'block')
+# a tool call in the transcript since the last refusal resets the count: 4 more refusals, a tool call, then 5 more are refused
+$trf = Join-Path $env:TEMP "sg-tr-$sid.jsonl"; Set-Content $trf '{"type":"user","message":"hi"}'; $script:tp = $trf
+1..3 | ForEach-Object { Run-Hook $wt $announce $null | Out-Null }
+Add-Content $trf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}'
+Check "after a tool call the count restarts (refusal 1 again)" ((Run-Hook $wt $announce $null) -match 'block')
+1..4 | ForEach-Object { Run-Hook $wt $announce $null | Out-Null }
+Check "a text-only turn after that keeps counting: stop 6 since the tool call is allowed" ((Run-Hook $wt $announce $null) -eq '')
+$script:tp = $null; Remove-Item $trf -ErrorAction SilentlyContinue
 Check "a real block message is allowed" ((Run-Hook $wt "Blocked on the user's OK." $null) -eq '')
 Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook 'C:/Users/dewey/RaylibGame-lod' $announce $null) -match 'block')
 Run-Hook 'C:/Users/dewey/RaylibGame-lod' "Blocked." $null | Out-Null
 Check "the user's own session (repo root) is not guarded" ((Run-Hook 'C:/x/RaylibGame' $announce $null) -eq '')
 Check "RAYLIBGAME_STOP_GUARD=0 turns it off" ((Run-Hook $wt $announce '0') -eq '')
+Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
+
+# --- the queue half (#2560)
+. (Join-Path $PSScriptRoot 'stop-guard-queue.ps1')
+$q = "# queue`n#10 first`n#11 second (blocked: waits on the user)`n#12 third`n"
+$open = { param($n) @('10', '12') -contains $n }
+Check "the first open item is returned" ((Select-OpenQueueItem $q @() $open) -eq '#10 first')
+Check "a (blocked line is skipped" ((Select-OpenQueueItem $q @() { param($n) $n -eq '11' }) -eq '')
+Check "a session-blocked number is skipped" ((Select-OpenQueueItem $q @('10') $open) -eq '#12 third')
+Check "closed items are skipped" ((Select-OpenQueueItem $q @() { param($n) $n -eq '12' }) -eq '#12 third')
+Check "an empty queue gives nothing" ((Select-OpenQueueItem '' @() $open) -eq '')
+Check "only the first N open-looking lines are looked up" ((Select-OpenQueueItem "#1 a`n#2 b`n#3 c" @() { param($n) $n -eq '3' } 2) -eq '')
+
+$qwt = Join-Path $env:TEMP "sgq-$sid/.claude/worktrees/t"
+New-Item -ItemType Directory -Force (Join-Path $qwt 'build'), (Join-Path $qwt 'docs/queues') | Out-Null
+Set-Content (Join-Path $qwt 'build/session-area.txt') 'demo'
+Set-Content (Join-Path $qwt 'docs/queues/demo.txt') "#10 open one`n#12 open two"
+$env:RAYLIBGAME_STOP_GUARD_OPEN = '10,12'
+Check "queue with an open item refuses a plain report" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
+Check "queue with an open item refuses 'Queue empty.'" ((Run-Hook $qwt "Queue empty." $null) -match '"decision":"block"')
+Set-Content (Join-Path $qwt 'build/session-blocked.txt') "#10 waits on the user`n#12 waits on a run"
+Check "every item declared blocked lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+Remove-Item (Join-Path $qwt 'build/session-blocked.txt')
+$env:RAYLIBGAME_STOP_GUARD_OPEN = '99'
+Check "no open item in the queue lets a plain report through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+$env:RAYLIBGAME_STOP_GUARD_OPEN = $null
+Remove-Item (Join-Path $env:TEMP "sgq-$sid") -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
 exit $fail
