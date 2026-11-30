@@ -51,7 +51,7 @@ SCENARIO("magic/mixer") {
         // pair has to arrive in the same batch for Fire + Water -> Steam to be the recipe that matches.
         Factory::FluidMove fire; fire.hasTo = true; fire.to = Key(c, mixer); fire.toWhich = 0; fire.item = "essence_fire"; fire.count = 8; fire.cap = 16;
         Factory::FluidMove water = fire; water.item = "essence_water";
-        const auto moved =Factory::MoveFluids({ fire, water });
+        const auto moved =Factory::MoveFluids({ water, fire });
         c.check("Fire and Water poured into the mixer", moved.size() == 2 && moved[0] == 8 && moved[1] == 8);
         return true;
     });
