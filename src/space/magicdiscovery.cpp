@@ -3,6 +3,7 @@
 #include "magicsight.h"
 #include "manafield.h"
 
+#include "net.h"
 #include <raymath.h>
 #include <algorithm>
 #include <map>
@@ -80,6 +81,13 @@ namespace {
     }
 }
 
+// (#2592) First Sight is the team's page and the server's to write: a joined client asks (TomeUnlock; the page costs nothing),
+// a host or a single player writes it here (the host's tick sends the team its TomePages).
+static void GrantFirstSight() {
+    if (gNetRole == NetRole::Client && gTomeUnlockRequest) gTomeUnlockRequest("first_sight");
+    else Tome_Team(ResearchTab_Team()).Grant("first_sight");
+}
+
 bool MagicDiscovery_IsPage(const std::string& id) { return id == kPage && Magic_Enabled(); }
 
 bool MagicDiscovery_ReadPage() {
@@ -90,7 +98,7 @@ bool MagicDiscovery_ReadPage() {
     inventory.remove(kPage, 1);
     s.found = true;
     QuestBook_Count("arcane_read");
-    Tome_Team(ResearchTab_Team()).pages.insert("first_sight"); // (#1251) the team's first tome page (research's resonance tuning needs it)
+    GrantFirstSight(); // (#1251) the team's first tome page (research's resonance tuning needs it)
     GameUI_Toast("First Sight. The world is threaded with faint currents: tap Y to see them, hold Y on something to study it.");
     return true;
 }
@@ -127,7 +135,7 @@ void MagicDiscovery_Update(Scene& world, float dt) {
     if (showTome && WorldIdle()) {
         showTome = false;
         s.found = true;
-        Tome_Team(ResearchTab_Team()).pages.insert("first_sight");
+        GrantFirstSight();
         for (const auto& [id, n] : std::map<std::string, float>{ { "air", 7 }, { "light", 5 }, { "order", 6 }, { "crystal", 3 }, { "earth", 4 } }) s.aspects[id] += n;
         GameUI_ShowTab("Tome");
     }

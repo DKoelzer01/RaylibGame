@@ -85,6 +85,10 @@ bool Host_TestSetFood(uint32_t session, float food);                          //
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a pool and a study of "node:storm", sent at once
 std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
 int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent
+bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount); // (#2592 tests) a player's server-side aspects
+int Host_TomePagesSent();                                                      // (#2592 tests) TomePages messages sent
+int Host_TomeUnlocks();                                                        // (#2592 tests) TomeUnlock requests applied
+int Host_TomeUnlocksRefused();                                                 // (#2592 tests) TomeUnlock requests refused
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out
