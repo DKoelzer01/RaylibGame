@@ -233,8 +233,17 @@ public:
     // Ray (body-local) against part cells: the nearest hit cell, its face normal (plot space), distance.
     bool raycast(Vector3 o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const;
     bool raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const; // (#1277) aim rays
+    // (#2733) The occupied cells' bounding box (inclusive cell indices; min > max when there are none), kept by place and
+    // remove. The queries above return early when they can't reach it: they walked the cell hash for every plot on the
+    // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
+    Int3 cellMin() const { return boxMin; }
+    Int3 cellMax() const { return boxMax; }
 
 private:
+    Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
+    void growBox(Int3 c);
+    void rebuildBox();
+    bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
     struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
     std::unordered_map<Int3, Section> sections;
     int livePartCount = 0;
