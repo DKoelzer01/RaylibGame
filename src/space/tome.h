@@ -22,7 +22,7 @@ struct TomePage {
     std::map<std::string, int> cost;     // aspect -> amount
     std::vector<std::string> needs;      // pages
     std::vector<std::string> research;   // research nodes (the cross link)
-    std::vector<std::string> unlocks;    // "machine:<id>", "recipe:<id>" (later steps)
+    std::vector<std::string> unlocks;    // "machine:<id>", "recipe:<id>" (later steps), "spell:<token id>" (#2595)
     int sightTier = -1;                  // effect: magic sight's range tier (-1 none)
     bool throughRock = false;            // effect: lines seen through rock
     float minBurden = 0.0f;              // (#1255) shown and writable only at this burden or more (the late Void and Rot pages: 20)
@@ -62,6 +62,9 @@ bool Tome_CanUnlock(const TomeState& team, const MagicPlayerState& me, const Res
 bool Tome_Unlock(TomeState& team, MagicPlayerState& me, const ResearchState& research, const std::string& page); // spends the aspects
 // The team's pages' effects on a member's sight (range tier, through rock): never lowers what the member has.
 void Tome_ApplyEffects(const TomeState& team, MagicPlayerState& me);
+// (#2595) Is a spell token (by id) usable by the team? True when no page lists "spell:<token>" (root, touch, self, burn: a wand's
+// starter always casts) or the team owns a page that does; `all` (creative, RAYLIBGAME_MAGIC_ALL=1) opens every token.
+bool SpellTokens_Unlocked(const TomeState& team, const std::string& token, bool all);
 // The cross link: a research node that needs a tome page may start only once the team owns it.
 bool Tome_ResearchAllowed(const ResearchNode& n, const TomeState& team);
 // Spending an item for its aspects (the research table's job; until the table is a placeable machine, owning its page is
