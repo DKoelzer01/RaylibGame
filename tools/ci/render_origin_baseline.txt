@@ -38,7 +38,7 @@
 3 src/space/gameui.cpp
 1 src/space/hostserver.cpp
 1 src/space/lightlevel.cpp
-8 src/space/machinemodels.cpp
+11 src/space/machinemodels.cpp
 2 src/space/magic.cpp
 1 src/space/magicdiscovery.cpp
 1 src/space/magicmachines.cpp
