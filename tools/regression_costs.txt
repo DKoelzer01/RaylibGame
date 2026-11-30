@@ -1,0 +1,85 @@
+# (#2694) Seconds each headless regression test takes on the runner (nightly 2026-11-30, run 46357576540: the slowest of its
+# runs, under load), used by tools/regression.sh to spread the tests over the --shard I/N jobs by cost (longest first onto the
+# lightest shard) instead of every Nth. A test not listed counts as 90 s. Refresh it from a nightly's regression logs
+# ("=== cmd" then "--- N s"); a stale number only unbalances the shards, it never skips a test.
+#   <test's flag, with its argument (or the script)> | <seconds>
+--test-rivers | 958
+--test-planet-walk 1000 | 609
+--test-decor | 491
+--test-pump-boiler | 444
+--test-precision | 438
+--test-pond | 427
+--test-fingerprint | 409
+--test-pump | 378
+--test-pump-hand | 359
+--test-suit | 348
+--test-net-dig | 337
+--test-dam | 319
+--test-airjump | 289
+--test-bucket | 286
+--test-spring | 275
+--test-net-sync | 271
+--test-threats | 268
+--test-water | 258
+--test-net-build | 254
+--test-build 10000 | 245
+--test-save-split | 236
+--test-hunger | 235
+--test-net-move | 220
+--test-part-wall | 199
+--test-map | 198
+--test-leak-parts | 185
+--test-flow-meter | 184
+--test-hover | 164
+--test-dam-break | 150
+--test-chop | 140
+--test-moon | 132
+--test-build 2000 | 127
+--test-materials | 122
+--test-fall | 118
+--test-teams | 106
+--test-oil | 106
+--test-wall | 101
+--test-two-players | 98
+--test-animal-path | 95
+--test-trees | 92
+--test-pressure | 90
+--test-bed | 88
+--test-placement | 86
+--test-dig 10 | 84
+--test-weather | 83
+--test-machines | 82
+--test-interest | 82
+--test-hotbar | 79
+--test-tools | 78
+--test-mp-bots 6 | 78
+--test-netids | 75
+--test-combat | 74
+--test-hole | 72
+--test-host | 60
+--test-doorway | 59
+--test-joined-items | 56
+--test-time-follow | 55
+--test-meteor | 55
+--test-progression | 54
+--test-gravity | 53
+--test-player-cost 8 | 47
+--test-crafting | 45
+--test-mine 20 | 44
+--test-trapping | 43
+--test-fishing | 43
+--test-farm | 43
+--test-dam-divert | 43
+--test-facing | 42
+--test-fill | 41
+--test-quests | 40
+--test-net | 39
+--test-recipes | 38
+--test-inventory | 38
+--test-progression full | 37
+--test-net-abuse | 24
+--test-server-admin | 0
+--test-net-interest | 0
+--test-net-guard | 0
+--test-machine-stack | 0
+--test-mantle | 300

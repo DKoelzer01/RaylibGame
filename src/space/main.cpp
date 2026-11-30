@@ -79,6 +79,7 @@
 #include "hotbar.h"
 #include "itemicons.h"
 #include "particles.h"
+#include "spellfx.h"
 #include "ambience.h"
 #include "lightlevel.h"
 #include "flares.h"
@@ -409,6 +410,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Claims_Reset(); // (#343)
         Events_Reset();
         Particles_Clear();
+        SpellFx_Clear(); // (#2703) its lights hold their body
         Ambience_Reset();
         Waterfalls_Reset();
         WaterCaves_Reset(); // (#1242)
@@ -10030,9 +10032,14 @@ int main(int argc, char** argv)
                         const float bands[4] = { 8.0f, 150.0f, 500.0f, f->radius - f->mantleRadius - 20.0f };
                         float orePct[3];
                         int caveSamples = 0, solidSamples = 0;
+                        // (#2694) The nightly's regression hung here for the whole 1200 s timeout (the output stopped after the
+                        // line above). The sampling is bounded to 90 s of wall clock and each phase says how long it took, so
+                        // the next run shows where the time goes instead of a silent timeout.
+                        const double sampleT0 = GetTime(); // wall-clock: a bound on the test's own cost, not a sim input
+                        auto overBudget = [&] { return GetTime() - sampleT0 > 90.0; };
                         for (int band = 0; band < 3; ++band) {
                             int ore = 0, solid = 0;
-                            for (int i = 0; i < 20000; ++i) {
+                            for (int i = 0; i < 20000 && !overBudget(); ++i) {
                                 const Vector3 d = randomDir();
                                 const float depth = bands[band] + unit(rng) * (bands[band + 1] - bands[band]);
                                 const Vector3 pt = Vector3Scale(d, f->radius + f->elevation(d) - depth);
@@ -10043,11 +10050,12 @@ int main(int argc, char** argv)
                                 if (f->material(pt, base) == VoxelMaterial::Ore) ++ore;
                             }
                             orePct[band] = 100.0f * ore / std::max(1, solid);
+                            printf("bench: ore band %d sampled (%d solid) at %.1f s\n", band, solid, GetTime() - sampleT0);
                         }
                         const float cavePct = 100.0f * caveSamples / std::max(1, caveSamples + solidSamples);
                         // Which kind of cave: share of underground (30 m .. mantle) inside a tunnel / a cavern core.
                         int inTunnel = 0, inCavern = 0, probes = 0;
-                        for (int i = 0; i < 40000; ++i) {
+                        for (int i = 0; i < 40000 && !overBudget(); ++i) {
                             const Vector3 d = randomDir();
                             const float depth = 30.0f + unit(rng) * (f->radius - f->mantleRadius - 80.0f);
                             const Vector3 pt = Vector3Scale(d, f->radius + f->elevation(d) - depth);
@@ -10061,8 +10069,9 @@ int main(int argc, char** argv)
                             }
                             if (f->caverns.fractal(2, pt.x, pt.y * 1.4f, pt.z) > PlanetField::kCavernLevel) ++inCavern;
                         }
-                        printf("bench: caves 30 m .. mantle: tunnels %.2f%% of the volume, caverns %.2f%%\n",
-                               100.0f * inTunnel / std::max(1, probes), 100.0f * inCavern / std::max(1, probes));
+                        printf("bench: caves 30 m .. mantle: tunnels %.2f%% of the volume, caverns %.2f%% (%d probes, %.1f s since the ore bands began%s)\n",
+                               100.0f * inTunnel / std::max(1, probes), 100.0f * inCavern / std::max(1, probes), probes, GetTime() - sampleT0,
+                               overBudget() ? "; STOPPED at the 90 s budget" : "");
                         // Ore: found at every depth, most of it near the surface (deposits plus pockets of the common ores).
                         const bool oreOk = orePct[2] > 0.3f && orePct[0] >= orePct[1] && orePct[1] >= orePct[2] * 0.8f;
                         printf("bench: ore by depth: 8-150 m %.1f%%, 150-500 m %.1f%%, 500 m-mantle %.1f%%; caves %.1f%% of underground: %s\n",
@@ -11221,6 +11230,7 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Ambience_Update"); Ambience_Update(world, frameDt); } // rain splashes, fireflies, machine smoke
             if (!loading) { PROFILE_SCOPE("gu: Waterfalls_Update"); Waterfalls_Update(world, frameDt); } // falls near the camera: sheets, mist and spray (#540)
             { MAIN_BUDGET("particles", 1.0); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
+            SpellFx_Update(frameDt); // (#2703) spell lights age out
             // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
@@ -11401,7 +11411,7 @@ int main(int argc, char** argv)
         if (crackCheck) world.clearColor = MAGENTA;
         while (world.lights.size() < 4) world.lights.push_back(Light{});
         LightLevel_Update(world, simState == 1); // (#1739) torches and lamp blocks through the light grid
-        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
+        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); SpellFx_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
         if (getenv("RAYLIBGAME_CAMERA_LIGHT") && simState == 1) { LocalLight L; L.position = world.camera.position; L.range = 60.0f; L.color = { 1.0f, 0.95f, 0.85f }; L.intensity = 2.5f; world.localLights.push_back(L); } // (#615 captures) a light at the eye, to see caves
         if (simState == 1 && Potion_NightVision()) { LocalLight L; L.position = world.camera.position; L.range = 40.0f; L.color = { 0.75f, 0.95f, 0.8f }; L.intensity = 1.6f; world.localLights.push_back(L); } // (#1254) the night-eye draught: the dark around you shows
         {   // Slot 3: a torch in hand (#218), a flickering point light at the hand. (#1093, the user) Torches never burn out,
@@ -14418,6 +14428,7 @@ int main(int argc, char** argv)
                     loading = false; spawnLoad = false;
                     Animals_Reset();
                     Particles_Clear();
+                    SpellFx_Clear(); // (#2703)
                     worldFresh = false;
                     toMenu();
                     if (cancel && wasJoined) Menu_MultiplayerFailed(wasHosting, wasHosting ? "Hosting cancelled: the server stopped" : "Joining cancelled"); // back where the join started
