@@ -38,6 +38,32 @@ model item:pickaxe tools/pickaxe.glb
 model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
 model part:research_table machines/research_table.glb
+# (#2672 batch B) early-game parts: art-sources/machines/early_build.py (MODEL=campfire|furnace|kiln|chest). A working
+# door's glow and the campfire's embers stay code-drawn over them (machinemodels.cpp DrawLive).
+model part:campfire machines/campfire.glb
+model part:electric_furnace machines/furnace.glb   # the part's item (PartCostItem); "furnace" is its recipe map
+model part:kiln machines/kiln.glb
+model part:chest machines/chest.glb
+model part:bed machines/bed.glb   # MODEL=bed: 1 x 2 m, the pillow at the back (-z)
+model part:cauldron machines/cauldron.glb   # the brew and its fire glow in code (DrawLive)
+model part:distillery machines/distillery.glb   # the essence drip glows in code (DrawLive)
+model part:fence machines/fence.glb
+model part:ladder machines/ladder.glb   # against the cell's -x face, as its 15% frame
+model part:snare machines/snare.glb   # a catch is code-drawn (DrawLive)
+model part:millstone machines/millstone.glb   # the base: the runner stone turns over it in code (rotationmodels.cpp)
+model part:torch machines/torch.glb   # at its cell's low x/z corner; the core glows in code, the flame is particles
+model part:claim_banner machines/banner.glb   # MODEL=banner..banner4: the pole and flag by tier
+model part:bronze_claim_banner machines/banner2.glb
+model part:steel_claim_banner machines/banner3.glb
+model part:titanium_claim_banner machines/banner4.glb
+# (#2672 batch D) the steam tier: art-sources/machines/steam_build.py (MODEL=<the file's name>). What moves or glows is drawn
+# in code over them (machinemodels.cpp DrawLive): door and crucible glow, the hammer head, the grinder wheel, the lab's dish.
+model part:coke_oven machines/coke_oven.glb
+model part:boiler machines/boiler.glb
+model part:forge_hammer machines/forge_hammer.glb
+model part:alloy_smelter machines/alloy_smelter.glb
+model part:steam_macerator machines/steam_macerator.glb
+model part:steam_lab machines/steam_lab.glb
 model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
 model part:ruin_cache ruins/ruin_cache.glb
@@ -66,6 +92,12 @@ model part:cabin rocketry/cabin.glb
 # (#2640) the clucker (biped) and the tunnel lurker (six legs): art-sources/creatures/clucker_build.py, lurker_build.py
 model creature:clucker creatures/clucker.glb
 model creature:tunnel_lurker creatures/tunnel_lurker.glb
+# (#2672 batch A) static creatures: art-sources/creatures/static_build.py (MODEL=ooze|sentinel|nest). The ooze's wobble,
+# size and colours and the sentinel's eye stay in code (animals.cpp). The humanoids (lost miner, cave scavenger) draw as
+# the avatar's model.
+model creature:mineral_ooze creatures/mineral_ooze.glb
+model creature:ruin_sentinel creatures/ruin_sentinel.glb
+model creature:creature_nest creatures/creature_nest.glb
 # (#2620) ranged weapons: art-sources/tools/ranged_build.py (MODEL=bow|sling|stone|arrow). The bow's string and the sling's
 # swing are drawn by the game (viewmodel.cpp); proj:arrow flies along its +y (projectiles.cpp).
 model item:weapon_bow tools/bow.glb

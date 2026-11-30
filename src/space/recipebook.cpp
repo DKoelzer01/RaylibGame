@@ -1,5 +1,6 @@
 #include "recipebook.h"
 #include "researchgate.h"
+#include "tome.h"
 #include "playerinput.h"
 #include "playersession.h"
 #include "simclock.h"
@@ -93,12 +94,15 @@ void RecipeBook_Update() {
 bool RecipeBook_Unlocked(const Recipe& r) {
     Load();
     if (ResearchGate_On() && !ResearchGate_RecipeAllowed(ResearchGate_Team(), r.output)) return false; // (#1271) its research node
+    if (ResearchGate_TomeBlocksRecipe(r.output)) return false; // (#1348) its tome page
     auto it = unlocks.find(r.output);
     return it == unlocks.end() || QuestBook_Met(it->second.kind, it->second.target, it->second.n);
 }
 
 bool RecipeBook_LockedByResearch(const Recipe& r) {
-    if (terrainTool.creative || !ResearchGate_On() || ResearchGate_RecipeAllowed(ResearchGate_Team(), r.output)) return false;
+    if (terrainTool.creative) return false;
+    const bool research = ResearchGate_On() && !ResearchGate_RecipeAllowed(ResearchGate_Team(), r.output);
+    if (!research && !ResearchGate_TomeBlocksRecipe(r.output)) return false;
     Load();
     for (const auto& in : r.inputs) if (!RecipeBook_Discovered(in.first)) return false; // (not found yet: still to discover)
     auto it = unlocks.find(r.output);
@@ -107,6 +111,11 @@ bool RecipeBook_LockedByResearch(const Recipe& r) {
 
 std::string RecipeBook_LockReason(const Recipe& r) {
     if (!RecipeBook_LockedByResearch(r)) return "";
+    if (ResearchGate_TomeBlocksRecipe(r.output)) { // (#1348) the page that lists it
+        const TomePage* pg = Tome_PageFor("recipe:" + r.output);
+        if (!pg) pg = Tome_PageFor("machine:" + r.output);
+        return pg ? "Locked: write the page " + pg->name + " in the Tome" : "Locked: write its page in the Tome";
+    }
     const ResearchNode* n = ResearchGate_NodeForRecipe(r.output);
     if (!n) n = ResearchGate_NodeForMachineItem(r.output);
     return n ? "Locked: research " + n->name + " (tier " + std::to_string(n->tier) + ", Research tab)" : "Locked: research it first";

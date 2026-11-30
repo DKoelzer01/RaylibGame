@@ -120,6 +120,11 @@ void main()
     // shears the pattern. Plus crests across the current running downstream, stronger where it is fast.
     vec3 fdir = fragFlow.xyz;
     float speed = fragFlow.w;
+    // (#2493) A current the vertices agree on: each vertex's direction is a unit vector, so the interpolated one is shorter
+    // where they disagree (a filling pit's inflow swirls from vertex to vertex). Advected that far (up to ~9 m) a direction
+    // swinging across one triangle sheared the pattern into crumpled shards with foam on their edges. Such water draws
+    // still; a current the vertices agree on (length near 1: rivers, chutes, falls) keeps its full look.
+    speed *= smoothstep(0.6, 0.95, length(fdir));
     // (#1164) The speed the pattern moves at: slow water still visibly moving, fast water capped (user: "slow rivers barely
     // show movement, fast is too extreme"). 0.05 m/s reads ~0.5 m/s, 0.5 -> 0.87, 2 -> 1.4, capped at 2.2 (5 m/s on). The
     // real speed still sets the streaks' strength and the foam.

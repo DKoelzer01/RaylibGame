@@ -6,6 +6,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 #
 #   tools/coord/cycle_session.sh status                   every background session: context tokens, state, cwd
 #   tools/coord/cycle_session.sh check <id|name>          exit 0 when it is over the threshold (180K), 1 when not
+#   tools/coord/cycle_session.sh self [--handoff <file>]  a session restarts ITSELF (detached, after its turn ends; handoff <60 min old)
 #   tools/coord/cycle_session.sh restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]
 #                                                         stop it, take it off the list, start it again (same name, cwd,
 #                                                         permission mode and model) with --autocompact 300000
@@ -110,13 +111,51 @@ request)
     fwd=${cwd//\\//}; [ -d "$fwd/build" ] || { echo "cycle: no build folder in $cwd"; exit 2; }
     echo "restart requested for $name $(date -u +%FT%TZ)" > "$fwd/build/restart-requested"
     echo "cycle: $name ($id): marker written at $fwd/build/restart-requested; the session may now stop, then: restart $name" ;;
+self)
+    # (#2469, user 2026-11-30) A topic session restarts ITSELF at a task boundary: write build/session-handoff*.md first, then run
+    # `tools/coord/cycle_session.sh self [--handoff <file>]`, then end the turn. The restart runs detached (a process outside
+    # this session's tree, or `claude stop` would kill the script that starts the replacement), waits for the session to go
+    # idle (marker written, so the Stop guard lets the turn end), stops it and starts the new one. Needs this session's id
+    # (CLAUDE_CODE_SESSION_ID) and a handoff written in the last 60 minutes.
+    shift
+    handoff=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --handoff) handoff=${2:?usage: self [--handoff <file>]}; shift ;;
+            *) echo "cycle: unknown option '$1' (usage: self [--handoff <file>])" >&2; exit 2 ;;
+        esac
+        shift
+    done
+    sid_me=${CLAUDE_CODE_SESSION_ID:-}
+    [ -n "$sid_me" ] || { echo "cycle: CLAUDE_CODE_SESSION_ID is not set: not running inside a session" >&2; exit 2; }
+    line=$(agents | awk -F'\t' -v s="$sid_me" '$2 == s' | head -1)
+    [ -n "$line" ] || { echo "cycle: this session ($sid_me) is not in 'claude agents' (not a background session?): ask the coordinator" >&2; exit 2; }
+    IFS=$'\t' read -r id sid name status state cwd <<< "$line"
+    fwd=${cwd//\//}
+    if [ -z "$handoff" ]; then
+        handoff="$fwd/build/session-handoff-$(slug "$name").md"
+        [ -f "$handoff" ] || handoff="$fwd/build/session-handoff.md"
+    fi
+    case "$handoff" in /*|[A-Za-z]:*) ;; *) handoff="$fwd/$handoff" ;; esac
+    [ -f "$handoff" ] || { echo "cycle: no handoff at $handoff: write it first (done, PRs, next, blocked), then run self again" >&2; exit 2; }
+    [ -n "$(find "$handoff" -mmin -60 2>/dev/null)" ] || { echo "cycle: $handoff is older than 60 min: update it first" >&2; exit 2; }
+    read -r ctx _ _ <<< "$(profile "$sid")"
+    me=$(cd "$(dirname "$0")" && pwd -W 2>/dev/null || pwd)/$(basename "$0")
+    bashexe="C:/Program Files/Git/bin/bash.exe"; [ -x "$bashexe" ] || bashexe=bash
+    log="$fwd/build/self-restart.log"
+    cmdline="\"$bashexe\" -c '\"$me\" restart $id --when-idle 30 --handoff \"$handoff\" > \"$log\" 2>&1'"
+    # Win32_Process.Create starts it outside this session's process tree and job object
+    powershell -NoProfile -Command "\$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = '${cmdline//\'/\'\'}'}; exit ([int]\$r.ReturnValue)" > /dev/null \
+        || { echo "cycle: could not start the detached restart" >&2; exit 1; }
+    echo "cycle: $name ($id, $ctx tokens): restart started, log $log. End your turn now (no further tool calls): the new session reads $handoff." ;;
 restart)
-    usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]"
+    usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>] [--when-idle <minutes>]"
     who=${2:?$usage}; shift 2
-    dry=0; newcwd=""; handoff=""; newmodel=""
+    dry=0; newcwd=""; handoff=""; newmodel=""; whenidle=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --dry) dry=1 ;;
+            --when-idle) whenidle=${2:?$usage}; shift ;;
             --cwd) newcwd=${2:?$usage}; shift ;;
             --handoff) handoff=${2:?$usage}; shift ;;
             --model) newmodel=${2:?$usage}; shift ;;
@@ -128,7 +167,24 @@ restart)
     IFS=$'\t' read -r id sid name status state cwd <<< "$line"
     read -r ctx mode model <<< "$(profile "$sid")"
     oldmodel=$model; [ -n "$newmodel" ] && model=$newmodel # (#2296) a restart onto another model
-    [ "$status" = busy ] && { echo "cycle: '$name' is busy: wait for its idle notice first"; exit 3; }
+    if [ "$status" = busy ] && [ -n "$whenidle" ]; then
+        # (#2469) --when-idle: write the restart marker (the Stop guard then lets the session end its turn), then poll until the
+        # session has read idle twice in a row (a single read can be a stale notice from before its next turn started).
+        fwd0=${cwd//\\//}
+        [ -d "$fwd0/build" ] && echo "restart requested for $name $(date -u +%FT%TZ)" > "$fwd0/build/restart-requested"
+        echo "cycle: '$name' is busy: waiting up to $whenidle min for it to go idle (marker written)"
+        t0=$SECONDS; idle=0
+        while [ $((SECONDS - t0)) -lt $((whenidle * 60)) ]; do
+            sleep "${CYCLE_IDLE_POLL:-20}"
+            line=$(find_one "$who") || exit 2
+            IFS=$'\t' read -r id sid name status state cwd <<< "$line"
+            if [ "$status" = busy ]; then idle=0; else idle=$((idle + 1)); [ $idle -ge 2 ] && break; fi
+        done
+        [ $idle -ge 2 ] || { echo "cycle: '$name' did not go idle within $whenidle min: not restarted"; exit 3; }
+        read -r ctx mode model <<< "$(profile "$sid")"
+        oldmodel=$model; [ -n "$newmodel" ] && model=$newmodel
+    fi
+    [ "$status" = busy ] && { echo "cycle: '$name' is busy: wait for its idle notice first, or use --when-idle <minutes>"; exit 3; }
     oldcwd=$cwd
     if [ -n "$newcwd" ]; then
         [ -d "$newcwd" ] || { echo "cycle: --cwd '$newcwd' is not a folder"; exit 2; }
