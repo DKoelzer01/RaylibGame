@@ -413,6 +413,24 @@ TEST(Strata, UndergroundRockIsA3DField) {
     EXPECT_GT(deep[(int)RockType::Soft], deepN / 10);
     const float dykes = (float)deep[(int)RockType::Basalt] / deepN;
     EXPECT_GT(dykes, 0.003f); EXPECT_LT(dykes, 0.10f);
+    // Dykes are thin sheets: basalt runs along lines through the basement, 0.5 m steps (crossing at any angle, so a run is
+    // the sheet's thickness or more).
+    std::vector<float> runs;
+    for (int i = 0; i < 400; ++i) {
+        const Vector3 o = { 997.0f * i, 59300.0f + 13.0f * (i % 7), 613.0f * i };
+        const float dy = 0.3f * ((i % 5) - 2), dz = 0.5f * ((i % 3) - 1), dl = std::sqrt(1.0f + dy * dy + dz * dz);
+        float run = 0.0f;
+        for (float t = 0.0f; t < 600.0f; t += 0.5f) {
+            const Vector3 p = { o.x + t / dl, o.y + t * dy / dl, o.z + t * dz / dl };
+            if (Strata_RockAtDepth(c, p, -700.0f, 700.0f, 1.0f, 42u) == RockType::Basalt) run += 0.5f;
+            else if (run > 0.0f) { runs.push_back(run); run = 0.0f; }
+        }
+    }
+    ASSERT_GT(runs.size(), 10u);
+    std::sort(runs.begin(), runs.end());
+    const float median = runs[runs.size() / 2], p90 = runs[runs.size() * 9 / 10];
+    printf("dyke runs: %zu, median %.1f m, p90 %.1f m, max %.1f m\n", runs.size(), median, p90, runs.back());
+    EXPECT_LT(median, 8.0f) << "dykes are blobs, not sheets";
     gStrataDeep = false;
     EXPECT_EQ(Strata_RockAtDepth(c, Vector3{ 0.0f, 59300.0f, 0.0f }, -700.0f, 700.0f, 1.0f, 42u), Strata_RockAt(c, -700.0f, 42u));
     gStrataDeep = true;
