@@ -128,6 +128,36 @@ RockType Strata_RockAt(const StrataColumn& c, float h, unsigned int seed) {
     return kind < 0.55f ? RockType::Sandstone : RockType::Limestone;
 }
 
+RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed) {
+    if (!gStrataDeep || depth < 15.0f) return Strata_RockAt(c, h, seed);
+    const float w = std::clamp((depth - 15.0f) / 25.0f, 0.0f, 1.0f); // the 3D field fades in from 15 to 40 m under the ground
+    auto n = [&](float scale, uint32_t salt) { return ValueNoise(Scaled(p, 1.0f / scale), seed ^ salt) - 0.5f; }; // -0.5..0.5
+    // The crystalline basement under the sediment pile (200-500 m thick by region, its floor rough by +-20 m), and under a
+    // granite core's skin: granite, plain rock (gneiss) and rare marble in 3D blobs (~80 m, ragged at ~25 m), cut by
+    // basalt dykes - thin near-vertical sheets (~3-4 m) where a ~150 m field crosses zero. (GUESS values)
+    const float sedBase = 200.0f + 300.0f * ValueNoise(Scaled(p, 1.0f / 4000.0f), seed ^ 0x2517Au) + 40.0f * n(60.0f, 0x2517Bu);
+    if ((c.province != 2 && depth > sedBase) || (c.province == 1 && depth > 40.0f)) {
+        // The dyke: within 1.75 m of the field's zero surface, by |n| / |grad n| (a plain |n| threshold widened into blobs
+        // tens of metres across where the noise is flat; there, no dyke). The gradient by 1 m differences, only near zero.
+        const float n0 = n(150.0f, 0x2517Cu);
+        if (fabsf(n0) < 0.05f) {
+            auto at = [&](float dx, float dy, float dz) { return ValueNoise(Scaled(Vector3{ p.x + dx, p.y + dy, p.z + dz }, 1.0f / 150.0f), seed ^ 0x2517Cu) - 0.5f; };
+            const float gx = at(1.0f, 0.0f, 0.0f) - n0, gy = at(0.0f, 1.0f, 0.0f) - n0, gz = at(0.0f, 0.0f, 1.0f) - n0;
+            const float g = std::sqrt(gx * gx + gy * gy + gz * gz);
+            if (g > 1e-6f && fabsf(n0) < 1.75f * g) return RockType::Basalt;
+        }
+        const float b = n(80.0f, 0x2517Du) + 0.3f * n(25.0f, 0x2517Eu) + (c.province == 1 ? 0.25f : 0.0f);
+        return b > 0.08f ? RockType::Granite : b < -0.28f ? RockType::Marble : RockType::Soft;
+    }
+    if (c.province == 1 || c.province == 3) return Strata_RockAt(c, h, seed); // a granite skin, massive karst limestone
+    // Sediments and basalt flows keep their beds (layers are right there) but warped in 3D, +-12 m over ~60 m and +-4 m over
+    // ~15 m, so a bed waves along a passage instead of lying as a flat sheet; resistant lenses (sandstone) in the soft beds.
+    const float warp = w * (24.0f * n(60.0f, 0x2517Fu) + 8.0f * n(15.0f, 0x25180u));
+    const RockType r = Strata_RockAt(c, h + warp / std::max(hScale, 1e-3f), seed);
+    if (r == RockType::Soft && c.province == 0 && n(30.0f, 0x25181u) > 0.32f + 0.2f * (1.0f - w)) return RockType::Sandstone;
+    return r;
+}
+
 namespace {
     // Fault field (#590): the region weight (0 outside the rare fault regions) and the signed value whose zero crossing
     // is the fault line (> 0 on the raised side). ~25 km cells give lines tens of km long; a ~6 km warp curves them.
@@ -346,6 +376,75 @@ TEST(Strata, BedsSkewedLenticularAndTiled) {
     const Stats e = walk(c);
     gStrataBeds = true;
     EXPECT_NEAR(e.maxT, 80.0, 1e-3); EXPECT_NEAR(e.sum / e.beds, 80.0, 1e-3);
+}
+
+// #2517: underground rock from a 3D field. Within 15 m of the ground it is the stratum's (the surface keeps its look); at
+// 100 m level lines through sediments cross rock changes (flat sheets by height never change along one); at 700 m,
+// under the sediment pile, it is crystalline basement (granite, plain rock, marble) with a few percent of basalt dykes and
+// no sandstone or limestone; RAYLIBGAME_STRATA_DEEP=0 gives the stratum's rock at every depth.
+TEST(Strata, UndergroundRockIsA3DField) {
+    StrataColumn c; c.province = 0; c.thick = 80.0f; c.hardShare = 115;
+    int same = 0, n = 0, linesWithChanges = 0, lines = 0, flatChanges = 0;
+    int deep[(int)RockType::Count] = {}, deepN = 0;
+    for (int i = 0; i < 40; ++i) {
+        const Vector3 o = { 1000.0f * i, 60000.0f, 700.0f * i };
+        // The surface: the stratum's rock.
+        for (float depth : { 0.0f, 5.0f, 14.9f }) {
+            const float h = -depth;
+            same += Strata_RockAtDepth(c, Vector3{ o.x, o.y + h, o.z }, h, depth, 1.0f, 42u) == Strata_RockAt(c, h, 42u);
+            ++n;
+        }
+        // A level line 100 m down, 400 m long: changes along it (with the field off, flat sheets, a level line never has any).
+        for (bool on : { true, false }) {
+            gStrataDeep = on;
+            int changes = 0; RockType last = RockType::Count;
+            for (float x = 0.0f; x < 400.0f; x += 2.0f) {
+                const RockType r = Strata_RockAtDepth(c, Vector3{ o.x + x, o.y - 100.0f, o.z }, -100.0f, 100.0f, 1.0f, 42u);
+                changes += last != RockType::Count && r != last; last = r;
+            }
+            if (on) { linesWithChanges += changes > 0; ++lines; } else flatChanges += changes;
+        }
+        gStrataDeep = true;
+        // The basement.
+        for (float x = 0.0f; x < 400.0f; x += 4.0f) {
+            ++deep[(int)Strata_RockAtDepth(c, Vector3{ o.x + x, o.y - 700.0f, o.z + 0.5f * x }, -700.0f, 700.0f, 1.0f, 42u)];
+            ++deepN;
+        }
+    }
+    EXPECT_EQ(same, n) << "the rock near the surface moved";
+    // Sediments keep their beds (80 m thick here) warped +-16 m, so a level line crosses a bed boundary only near one: about
+    // 40% of lines (16 of 40 on seed 42); flat sheets give none.
+    EXPECT_EQ(flatChanges, 0);
+    EXPECT_GT(linesWithChanges, lines / 4) << "the rock 100 m down still lies in flat sheets";
+    EXPECT_EQ(deep[(int)RockType::Sandstone] + deep[(int)RockType::Limestone], 0) << "sediments in the basement at 700 m";
+    EXPECT_GT(deep[(int)RockType::Granite], deepN / 5);
+    EXPECT_GT(deep[(int)RockType::Soft], deepN / 10);
+    const float dykes = (float)deep[(int)RockType::Basalt] / deepN;
+    EXPECT_GT(dykes, 0.003f); EXPECT_LT(dykes, 0.10f);
+    // Dykes are thin sheets: basalt runs along lines through the basement, 0.5 m steps (crossing at any angle, so a run is
+    // the sheet's thickness or more).
+    std::vector<float> runs;
+    for (int i = 0; i < 400; ++i) {
+        const Vector3 o = { 997.0f * i, 59300.0f + 13.0f * (i % 7), 613.0f * i };
+        const float dy = 0.3f * ((i % 5) - 2), dz = 0.5f * ((i % 3) - 1), dl = std::sqrt(1.0f + dy * dy + dz * dz);
+        float run = 0.0f;
+        for (float t = 0.0f; t < 600.0f; t += 0.5f) {
+            const Vector3 p = { o.x + t / dl, o.y + t * dy / dl, o.z + t * dz / dl };
+            if (Strata_RockAtDepth(c, p, -700.0f, 700.0f, 1.0f, 42u) == RockType::Basalt) run += 0.5f;
+            else if (run > 0.0f) { runs.push_back(run); run = 0.0f; }
+        }
+    }
+    ASSERT_GT(runs.size(), 10u);
+    std::sort(runs.begin(), runs.end());
+    const float median = runs[runs.size() / 2], p90 = runs[runs.size() * 9 / 10];
+    printf("dyke runs: %zu, median %.1f m, p90 %.1f m, max %.1f m\n", runs.size(), median, p90, runs.back());
+    // Seed 42: median 5 m, p90 11 m (lines cross the 3.5 m sheets at angles; a grazing one runs far along). A plain |n|
+    // threshold gave 9 m and 22 m (max 105 m: blobs).
+    EXPECT_LT(median, 7.0f) << "dykes are blobs, not sheets";
+    EXPECT_LT(p90, 16.0f) << "dykes are blobs, not sheets";
+    gStrataDeep = false;
+    EXPECT_EQ(Strata_RockAtDepth(c, Vector3{ 0.0f, 59300.0f, 0.0f }, -700.0f, 700.0f, 1.0f, 42u), Strata_RockAt(c, -700.0f, 42u));
+    gStrataDeep = true;
 }
 
 // #2064: across a fault the beds step by its throw: the raised side's offset is lowered by the uplift.

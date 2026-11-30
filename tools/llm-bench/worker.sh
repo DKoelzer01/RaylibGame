@@ -22,6 +22,16 @@ done
 SUF=$( [ "$LANE" = 1 ] || echo "-$LANE" ); export LANE
 status() { jq -n --arg s "$2" --arg m "${3:-}" '{state: $s, message: $m, at: (now|todate)}' > "$J/$1/status.json"; }
 
+# (#2690) a CI regression shard is running on this host: it gets the CPU (its multiplayer timing tests failed under load
+# on 11-30). Start no job and no pre-warm build until it ends; cron retries every minute, a running job finishes.
+if pgrep -f 'regression\.sh .*--shard' > /dev/null; then
+  for d in "$J"/*/; do
+    [ -f "$d/job.json" ] && [ "$(jq -r '.state // "queued"' "$d/status.json" 2>/dev/null)" = queued ] &&
+      status "$(basename "$d")" queued "waiting: a CI regression shard is running on deweyserver (#2690)"
+  done
+  exit 0
+fi
+
 INVARIANTS='
 Project invariants (a change that breaks one is rejected):
 - Planet-scale positions stay double (DVec3, toLocalD/toWorldD, the body'"'"'s localModel); render-space floats are relative to world.renderOrigin.
