@@ -3577,6 +3577,19 @@ void Factory::Advance(float simDt) {
     tickCv.wait_for(lk, std::chrono::seconds(30), [] { return tickCredit.load() == 0 && tickCount.load() == ticksTaken.load(); });
 }
 
+void Factory::SkipTicks(long long n) {
+    if (remoteMode || n <= 0) return;
+    std::lock_guard<std::mutex> lock(simMutex); // between ticks
+    for (PlotSim& ps : plots) {
+        // Summary plots keep lastAdvance: their next advance covers the skipped ticks by rates. A measuring window and the
+        // near buckets move with the clock, so the pause counts as neither measured nor near time.
+        if (ps.mode != PlotSim::Mode::Summary) ps.modeSince += n;
+        ps.bucketSince += n;
+    }
+    ticksTaken += n; // (both: the lockstep wait compares them)
+    tickCount += n;
+}
+
 uint64_t Factory::StateHash() {
     std::lock_guard<std::mutex> lock(simMutex); // between ticks
     std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> byPlot;
@@ -4249,6 +4262,49 @@ TEST(Factory, AFarPlotMeasuresThenEntersSummaryWithItsCaps) {
         EXPECT_EQ(ps.mode, PlotSim::Mode::Near);
         EXPECT_EQ(StepOf(ps, 0, kMeasureTicks + 202), 1);
     }
+    summaryOn = was;
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#2691) An empty server's pause ends with SkipTicks: the clock jumps without ticks; a summary plot keeps lastAdvance and its
+// next advance makes the skipped minute's crafts by rates; a measuring window moves with the clock.
+TEST(Factory, SkipTicksLetsASummaryPlotCatchUpAndMovesAMeasuringWindow) {
+    LoadRecipes();
+    const bool was = summaryOn;
+    summaryOn = true;
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<std::array<int, 4>> parts;
+    ApplyLayout(TestChains(1, 10, parts));
+    PlotSim& ps = *FindPlot(7, 1);
+    for (size_t g = 0; g < parts.size(); ++g) {
+        int buckets = 0;
+        InsertInto(ps.machines[ps.byPart.at(parts[g][0])], tables.item("coal"), 16, false, buckets);
+        InsertInto(ps.machines[ps.byPart.at(parts[g][1])], tables.item("stone"), 40, false, buckets);
+    }
+    long long made = 0; int active = 0;
+    SetNear(ps, false, 0);
+    for (long long t = 0; t <= kMeasureTicks; ++t) { UpdateMode(ps, t); if (const int s = StepOf(ps, 0, t)) TickPlot(ps, s, made, active); }
+    ASSERT_EQ(ps.mode, PlotSim::Mode::Summary);
+    const Machine& fed = ps.machines[ps.byPart.at(parts[0][1])];
+    ASSERT_EQ(fed.capPerWindow.size(), 1u);
+    const int cap = fed.capPerWindow.begin()->second; // crafts a minute
+    const int stone = tables.item("stone");
+    const int stoneBefore = CountItems(fed.in.data(), InSlots(fed), stone);
+    const long long count0 = tickCount.load(), taken0 = ticksTaken.load();
+    tickCount = kMeasureTicks; ticksTaken = kMeasureTicks;
+    Factory::SkipTicks(kCapTicks); // a minute paused
+    EXPECT_EQ(tickCount.load(), kMeasureTicks + kCapTicks);
+    EXPECT_EQ(ticksTaken.load(), tickCount.load()) << "the lockstep wait compares them";
+    EXPECT_EQ(ps.lastAdvance, kMeasureTicks) << "a summary plot catches up on its next advance, not in the skip";
+    AdvanceSummary(ps, ps.lastAdvance, tickCount.load());
+    const int used = stoneBefore - CountItems(fed.in.data(), InSlots(fed), stone);
+    EXPECT_GE(used, cap - 1) << "the skipped minute's crafts at the plot's cap (" << cap << " a minute)";
+    EXPECT_LE(used, cap + 1);
+    BeginMeasuring(ps, tickCount.load());
+    const long long since = ps.modeSince;
+    Factory::SkipTicks(500);
+    EXPECT_EQ(ps.modeSince, since + 500) << "a measuring window does not count the pause";
+    tickCount = count0; ticksTaken = taken0;
     summaryOn = was;
     plots.clear(); plotIndexDirty = true;
 }

@@ -1,5 +1,7 @@
 #include "researchgate.h"
 #include "researchtab.h"
+#include "magic.h"
+#include "tome.h"
 #include "factory.h"
 #include "net.h"
 #include "simclock.h"
@@ -107,11 +109,11 @@ void ResearchGate_Update() {
     static double nextThroughput = 0.0;
     if (now >= nextThroughput || nextThroughput - now > 20.0) { nextThroughput = now + 10.0; if (ResearchGate_On()) CheckThroughput(); } // (#1271 L6b-2)
     std::vector<std::string> locked;
-    if (ResearchGate_On() && !terrainTool.creative) { // (creative: every machine recipe)
+    if ((ResearchGate_On() || Magic_Enabled()) && !terrainTool.creative) { // (creative: every machine recipe)
         const ResearchState& team = ResearchGate_Team();
         for (const Factory::RecipeInfo& r : Factory::RecipeList())
             for (const auto& o : r.out)
-                if (!ResearchGate_RecipeAllowed(team, o.first)) locked.push_back(o.first);
+                if ((ResearchGate_On() && !ResearchGate_RecipeAllowed(team, o.first)) || ResearchGate_TomeBlocksRecipe(o.first)) locked.push_back(o.first); // (#1348: the tome's pages too)
         std::sort(locked.begin(), locked.end());
         locked.erase(std::unique(locked.begin(), locked.end()), locked.end());
     }
@@ -136,6 +138,18 @@ std::string ResearchGate_MachineLockNote(PartType t) {
     return std::to_string(n) + (n == 1 ? " recipe" : " recipes") + " locked: research " + (first ? first->name + " (tier " + std::to_string(first->tier) + ")" : std::string("it"));
 }
 const ResearchState& ResearchGate_Team() { return Research_Team(selectedTeam ? selectedTeam : ResearchTab_Team()); }
+
+bool ResearchGate_TomeBlocksPart(PartType t) {
+    if (!Magic_Enabled() || terrainTool.creative) return false;
+    Part p{};
+    p.type = t;
+    return !Tome_MachineAllowed(Tome_Team(selectedTeam ? selectedTeam : ResearchTab_Team()), PartItem(p));
+}
+
+bool ResearchGate_TomeBlocksRecipe(const std::string& output) {
+    if (!Magic_Enabled() || terrainTool.creative) return false;
+    return !Tome_RecipeAllowed(Tome_Team(selectedTeam ? selectedTeam : ResearchTab_Team()), output);
+}
 
 bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error) {
     std::map<int, TierMilestone> out;
@@ -195,7 +209,7 @@ void ResearchGate_InstallDisassembly() { // (#1427 L7c) an item's ladder tier fo
 }
 
 void ResearchGate_InstallTierGate() { // (#1271 L6b-2) tiers 3-7 close on their research milestone as well as their tasks (the gate on)
-    gQuestTierGate = [](int tier) { return !ResearchGate_On() || tier < 3 || tier > 7 || ResearchGate_MilestoneMet(ResearchGate_Team(), tier); };
+    gQuestTierGate = [](int tier) { return !ResearchGate_On() || tier < kFirstMilestoneTier || tier > kLastMilestoneTier || (tier > kRequiredMilestoneTier && !ResearchGate_Milestone(tier)) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier); };
 }
 
 bool ResearchGate_LoadMilestones(const char* path) {
@@ -217,10 +231,10 @@ const TierMilestone* ResearchGate_Milestone(int tier) {
 std::string ResearchGate_ValidateMilestones() {
     std::string out;
     for (const auto& [tier, m] : milestones)
-        if (tier < 3 || tier > 7) out += "tier " + std::to_string(tier) + ": a milestone (only tiers 3-7 have them; tiers 0-2 end on tasks)\n";
-    for (int tier = 3; tier <= 7; ++tier) {
+        if (tier < kFirstMilestoneTier || tier > kLastMilestoneTier) out += "tier " + std::to_string(tier) + ": a milestone (only tiers 3-8 have them; tiers 0-2 end on tasks)\n";
+    for (int tier = kFirstMilestoneTier; tier <= kLastMilestoneTier; ++tier) {
         const TierMilestone* m = ResearchGate_Milestone(tier);
-        if (!m) { out += "tier " + std::to_string(tier) + ": no milestone\n"; continue; }
+        if (!m) { if (tier <= kRequiredMilestoneTier) out += "tier " + std::to_string(tier) + ": no milestone\n"; continue; } // (tier 8 is optional)
         bool deliver = false, build = false, find = false;
         for (const MilestoneLine& l : m->lines)
             for (const MilestoneOption& o : l.options) {
@@ -273,7 +287,7 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
 
 int ResearchGate_HandIn() {
     const int tier = QuestBook_Tier();
-    const TierMilestone* m = tier >= 3 && tier <= 7 ? ResearchGate_Milestone(tier) : nullptr;
+    const TierMilestone* m = tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier ? ResearchGate_Milestone(tier) : nullptr;
     if (!m) return 0;
     ResearchState& s = TeamMut();
     int done = 0;
@@ -317,7 +331,7 @@ bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int 
 // Every 10 s: the current tier's throughput lines, from the statistics' per-minute buckets (machine crafts only).
 void CheckThroughput() {
     const int tier = QuestBook_Tier();
-    const TierMilestone* m = tier >= 3 && tier <= 7 ? ResearchGate_Milestone(tier) : nullptr;
+    const TierMilestone* m = tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier ? ResearchGate_Milestone(tier) : nullptr;
     if (!m) return;
     ResearchState& s = TeamMut();
     bool any = false;
@@ -413,6 +427,25 @@ TEST(ResearchGate, ParsingAndValidationCatchBadMilestones) {
     EXPECT_NE(v.find("tier 1: a milestone"), std::string::npos);
     EXPECT_NE(v.find("tier 5: no milestone"), std::string::npos);
     EXPECT_FALSE(ResearchGate_LoadMilestonesText("    milestone | find coal_seam | before any tier\n", error));
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#1276) Luna is tier 8: its milestone is allowed (optional), a tier 9 is not.
+TEST(ResearchGate, ATier8MilestoneIsAllowedAndOptionalAndTier9IsNot) {
+    std::ifstream f("resources/data/tiers.txt");
+    ASSERT_TRUE(f.good()) << "tests run from the repo root";
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string shipped = ss.str();
+    const std::string milestone = "    milestone | deliver helium_3 10 | helium\n    milestone | build rocket_on_pad | a pad\n    milestone | find moon_survey | a survey\n";
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped, error)) << error;
+    if (!ResearchGate_Milestone(8)) EXPECT_EQ(ResearchGate_ValidateMilestones(), "") << "without a tier 8 milestone the table stays valid";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped + "\n8 | Luna | - | text\n" + milestone, error)) << error;
+    EXPECT_NE(ResearchGate_Milestone(8), nullptr);
+    EXPECT_EQ(ResearchGate_ValidateMilestones(), "") << "a complete tier 8 milestone validates";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped + "\n9 | Beyond | - | text\n" + milestone, error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("tier 9: a milestone"), std::string::npos);
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 

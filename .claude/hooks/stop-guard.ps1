@@ -51,7 +51,19 @@ try {
         if ($area) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $skipFile = Join-Path $cwd 'build/session-blocked.txt'
-            $skip = @(); if (Test-Path $skipFile) { $skip = @(Get-Content $skipFile | ForEach-Object { if ($_ -match '#?(\d+)') { $Matches[1] } }) }
+            $skip = @()
+            if (Test-Path $skipFile) {
+                # (#2560) the blocked list is the session's own word: only lines whose reason still holds count (Get-ValidBlocks)
+                $isLive = {
+                    param($kind, $id)
+                    if ($env:RAYLIBGAME_STOP_GUARD_LIVE) { return (@($env:RAYLIBGAME_STOP_GUARD_LIVE -split ',') -contains $id) } # tests
+                    if ($sw.Elapsed.TotalSeconds -gt 4) { return $true } # out of budget: believe the line
+                    if ($kind -eq 'run') { $s = & gh run view $id --repo DKoelzer01/RaylibGame --json status --jq .status 2>$null; return ($s -and $s -ne 'completed') }
+                    $s = & gh api "repos/DKoelzer01/RaylibGame/issues/$id" --jq .state 2>$null
+                    return ($s -eq 'open')
+                }
+                $skip = @(Get-ValidBlocks @(Get-Content $skipFile) $isLive)
+            }
             $isOpen = {
                 param($n)
                 if ($env:RAYLIBGAME_STOP_GUARD_OPEN) { return (@($env:RAYLIBGAME_STOP_GUARD_OPEN -split ',') -contains $n) } # tests: these issues are open

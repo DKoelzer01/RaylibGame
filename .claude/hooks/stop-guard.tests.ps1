@@ -66,6 +66,28 @@ Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyC
 
 # --- the queue half (#2560)
 . (Join-Path $PSScriptRoot 'stop-guard-queue.ps1')
+
+# Get-ValidBlocks: a blocked line counts only while its reason can still be true
+$live = { param($k, $id) @('2114', '46365979440') -contains $id }
+$today = [datetime]'2026-11-30'
+$bl = @(
+    '#2506 waits on runner run 46365979440 (queued) (Water, 2026-11-30)',
+    '#2205 not started, the restarted session takes it first (Water, 2026-11-30)',
+    '#1703 blocked on PR #2114 (still open)',
+    '#2362 fixed by PR #2383 (merged); waits on nothing',
+    '#2291 PR parked by the user (2026-11-29)',
+    '#2493 waiting for Lighting: their normal smoother',
+    '#2040 waits on run 11111111111 (2026-11-26)',
+    '#9 waits on the user (2026-11-20)')
+$v = @(Get-ValidBlocks $bl $live $today)
+Check "a live run keeps the block" ($v -contains '2506')
+Check "'not started' with no dependency is not a block" ($v -notcontains '2205')
+Check "an open dependency issue keeps the block" ($v -contains '1703')
+Check "a merged dependency is not a block" ($v -notcontains '2362')
+Check "waiting on the user keeps the block" ($v -contains '2291')
+Check "waiting on a named session keeps the block" ($v -contains '2493')
+Check "a finished run is not a block" ($v -notcontains '2040')
+Check "a line older than 2 days is ignored" ($v -notcontains '9')
 $q = "# queue`n#10 first`n#11 second (blocked: waits on the user)`n#12 third`n"
 $open = { param($n) @('10', '12') -contains $n }
 Check "the first open item is returned" ((Select-OpenQueueItem $q @() $open) -eq '#10 first')
@@ -82,8 +104,12 @@ Set-Content (Join-Path $qwt 'docs/queues/demo.txt') "#10 open one`n#12 open two"
 $env:RAYLIBGAME_STOP_GUARD_OPEN = '10,12'
 Check "queue with an open item refuses a plain report" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
 Check "queue with an open item refuses 'Queue empty.'" ((Run-Hook $qwt "Queue empty." $null) -match '"decision":"block"')
-Set-Content (Join-Path $qwt 'build/session-blocked.txt') "#10 waits on the user`n#12 waits on a run"
-Check "every item declared blocked lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+$env:RAYLIBGAME_STOP_GUARD_LIVE = '46365979440'
+Set-Content (Join-Path $qwt 'build/session-blocked.txt') "#10 waits on the user`n#12 waits on run 46365979440"
+Check "every item declared blocked (user, live run) lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+Set-Content (Join-Path $qwt 'build/session-blocked.txt') "#10 waits on the user`n#12 not started, past my context limit"
+Check "a blocked line with no real reason does not count" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #12')
+$env:RAYLIBGAME_STOP_GUARD_LIVE = $null
 Remove-Item (Join-Path $qwt 'build/session-blocked.txt')
 Set-Content (Join-Path $qwt 'build/restart-requested') 'restart requested'
 Check "a pending restart marker lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')

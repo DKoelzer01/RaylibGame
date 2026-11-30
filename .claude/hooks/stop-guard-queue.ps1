@@ -44,3 +44,39 @@ function Get-QueueText([string]$cwd, [string]$area) {
     if (Test-Path $f) { return (Get-Content $f -Raw) }
     return ''
 }
+
+# The issue numbers of build/session-blocked.txt lines that still hold (the file is the session's own word, so it is checked):
+# a line blocks its first "#N" only when it is not older than 2 days and gives a reason that can still be true, i.e. it
+#   - waits on the user, or on a named session (Lighting, Terrain, ... with "waiting", "waits" or "blocked"), or
+#   - names another issue or PR that is still open ("#N"), or a runner run that is still queued or running (an 8+ digit id).
+# "Not started, past my context limit" and the like name none of these, so the item is open again (Water, 2026-11-30).
+#   $lines   the file's lines
+#   $isLive  scriptblock: kind ('issue' or 'run'), id -> $true while that issue/PR is open or that run has not finished
+#   $today   the date to age lines against (tests pass a fixed one)
+function Get-ValidBlocks([string[]]$lines, [scriptblock]$isLive, [datetime]$today = (Get-Date)) {
+    $valid = @()
+    foreach ($line in $lines) {
+        if ($line -notmatch '#(\d+)') { continue }
+        $n = $Matches[1]
+        $dates = [regex]::Matches($line, '\b(20\d\d-\d\d-\d\d)\b')
+        if ($dates.Count -gt 0) {
+            $d = [datetime]::MinValue
+            if ([datetime]::TryParse($dates[$dates.Count - 1].Value, [ref]$d) -and ($today.Date - $d.Date).TotalDays -gt 2) { continue }
+        }
+        $ok = $false
+        if ($line -match '(?i)\b(the )?user\b' -or
+            ($line -match '(?i)\b(waiting|waits|blocked)\b' -and $line -match '(?i)\b(Lighting|Terrain|Art|Tools|UI/UX|Progression|Water|Space|Infrastructure|coordinator)\b')) { $ok = $true }
+        if (-not $ok) {
+            foreach ($m in [regex]::Matches($line, '#(\d+)')) {
+                if ($m.Groups[1].Value -ne $n -and (& $isLive 'issue' $m.Groups[1].Value)) { $ok = $true; break }
+            }
+        }
+        if (-not $ok) {
+            foreach ($m in [regex]::Matches($line, '\b(\d{8,})\b')) {
+                if (& $isLive 'run' $m.Groups[1].Value) { $ok = $true; break }
+            }
+        }
+        if ($ok) { $valid += $n }
+    }
+    return $valid
+}

@@ -67,7 +67,8 @@ std::string ServerConfig_Text(const ServerConfig& c) {
       << "autosave_minutes = " << c.autosaveMinutes << "\n"
       << "motd = " << c.motd << "\n"
       << "seed = " << c.seed << "\n"
-      << "log = " << c.log << "\n";
+      << "log = " << c.log << "\n"
+      << "idle_pause_seconds = " << c.idlePauseSeconds << "\n";
     if (!c.ownerId.empty()) s << "owner_id = " << c.ownerId << "\n"; // (#1086) menu hosting only
     return s.str();
 }
@@ -104,7 +105,8 @@ bool ServerConfig_Load(const std::string& path, ServerConfig& out, std::string& 
         else if (key == "max_players" && num(v) && v >= 1 && v <= 64) c.maxPlayers = (int)v;
         else if (key == "autosave_minutes" && num(v) && v >= 0) c.autosaveMinutes = v;
         else if (key == "seed" && num(v) && v >= 0) c.seed = (unsigned int)v;
-        else if (key == "port" || key == "max_players" || key == "autosave_minutes" || key == "seed") {
+        else if (key == "idle_pause_seconds" && num(v) && v >= 0) c.idlePauseSeconds = v; // (#2691)
+        else if (key == "port" || key == "max_players" || key == "autosave_minutes" || key == "seed" || key == "idle_pause_seconds") {
             error = path + ":" + std::to_string(lineNo) + ": bad value for " + key + ": " + val; fclose(f); return false;
         } else printf("server: %s:%d: unknown key '%s' (ignored)\n", path.c_str(), lineNo, key.c_str());
     }
