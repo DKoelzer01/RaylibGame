@@ -143,13 +143,22 @@ void InstanceBatch_Flush(Scene& world) {
     if (shader.shader.id == 0) { cubes.clear(); cyls.clear(); return; }
     rlDrawRenderBatchActive();
     const Matrix viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
-    rlEnableShader(shader.shader.id);
-    const unsigned int id = shader.shader.id;
+    InstanceBatch_BindLighting(world, shader.shader);
+    rlDisableBackfaceCulling(); // instances may be mirrored (the plot frame is left-handed)
+    Draw(cubeShape, cubes, 0, viewProj);
+    Draw(cylShape, cyls, 1, viewProj);
+    rlEnableBackfaceCulling();
+    rlDisableShader();
+}
+
+void InstanceBatch_BindLighting(Scene& world, Shader& sh) {
+    rlEnableShader(sh.id);
+    const unsigned int id = sh.id;
     auto v3 = [&](const char* n, Vector3 v) { rlSetUniform(rlGetLocationUniform(id, n), &v, RL_SHADER_UNIFORM_VEC3, 1); };
     v3("viewPos", world.camera.position);
     v3("sunDir", world.frameSun);
     v3("sunFade", world.sunFade); // #276
-    LocalLights_Bind(shader.shader); // #139: its samplers on their own units (left at 0 they clash in type: an error on strict drivers), and the lights
+    LocalLights_Bind(sh); // #139: its samplers on their own units (left at 0 they clash in type: an error on strict drivers), and the lights
     rlEnableShader(id);
     v3("ambient", world.frameAmbient);
     v3("ambientUp", world.frameAmbientUp); // #130
@@ -164,12 +173,7 @@ void InstanceBatch_Flush(Scene& world) {
         }
         rlSetUniform(rlGetLocationUniform(id, "sunOccluder"), occ, RL_SHADER_UNIFORM_VEC4, 1);
     }
-    if (world.frameLighting) { world.frameLighting(shader.shader); rlEnableShader(id); }
-    rlDisableBackfaceCulling(); // instances may be mirrored (the plot frame is left-handed)
-    Draw(cubeShape, cubes, 0, viewProj);
-    Draw(cylShape, cyls, 1, viewProj);
-    rlEnableBackfaceCulling();
-    rlDisableShader();
+    if (world.frameLighting) { world.frameLighting(sh); rlEnableShader(id); }
 }
 
 int InstanceBatch_LastCount() { return lastCount; }

@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
 #include "wind.h"
@@ -580,6 +581,10 @@ void Scene::drawScene(int gamestate) {
     // (#2130) No-render: the camera and the sun's light are this frame's (game code reads them); the passes are skipped.
     if (NoRender()) return;
 
+    // (#2454) The frame's art models, placed before the shadow pass so they cast shadows (artdraw.h).
+    ArtDraw_BeginFrame();
+    if (onSubmitModels) onSubmitModels();
+
     // --- Shadow pass ---
     // Read the light's matrices back from rlgl inside BeginMode3D so the shader's light matrix is
     // exactly what the depth pass rendered with. (DrawMesh overwrites any hand-set "mvp" uniform.)
@@ -643,6 +648,7 @@ void Scene::drawScene(int gamestate) {
                         }
                     rlDisableShader();
                 }
+                if (!wide) ArtDraw_DrawDepth(outMatrix); // (#2454) art models, as the trees: the near cascades only
             EndMode3D();
         EndTextureMode();
     };
@@ -676,7 +682,8 @@ void Scene::drawScene(int gamestate) {
     {   // Distant forests: the canopy tint takes over where the real trees fade out.
         const float treeDist = kTreeDrawDistance;
         SetShaderValue(s, GetShaderLocation(s, "treeDistance"), &treeDist, SHADER_UNIFORM_FLOAT);
-        { static const float farCheap = getenv("RAYLIBGAME_FAR_CHEAP") ? (float)atof(getenv("RAYLIBGAME_FAR_CHEAP")) : 0.0f; // (#1610 item 4) m; 0 off
+        { static const float farCheapEnv = getenv("RAYLIBGAME_FAR_CHEAP") ? (float)atof(getenv("RAYLIBGAME_FAR_CHEAP")) : -1.0f; // (#1610 item 4) m; 0 off
+          const float farCheap = farCheapEnv >= 0.0f ? farCheapEnv : lodSettings.farCheapFrom; // (#1924) else the preset's
           SetShaderValue(s, GetShaderLocation(s, "farCheapFrom"), &farCheap, SHADER_UNIFORM_FLOAT); }
         const float farForest = FarForestOn();
         SetShaderValue(s, GetShaderLocation(s, "farForest"), &farForest, SHADER_UNIFORM_FLOAT);
@@ -1226,6 +1233,7 @@ void Scene::drawScene(int gamestate) {
         static const bool frameCull = [] { const char* e = getenv("RAYLIBGAME_FRAME_CULL"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_FRAME_CULL"); }();
         frameFrustumOn = frameCull;
         if (onDraw3D) onDraw3D();
+        ArtDraw_Flush(*this); // (#2454) the art models submitted before the shadow pass, with the same lighting
         frameFrustumOn = false;
         frameLighting = nullptr;
     EndMode3D();

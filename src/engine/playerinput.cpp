@@ -23,6 +23,7 @@ constexpr int kDefault[(int)Act::Count] = {
     kMouse + MOUSE_BUTTON_MIDDLE,
     0, // (#1218) the dodge key: unbound
     KEY_Y,
+    KEY_BACKSLASH, // (#1253) cast
 };
 int binding[(int)Act::Count] = {}; // the live bindings (filled from kDefault on first use)
 bool bindingsReady = false;
@@ -48,6 +49,7 @@ constexpr ActInfo kActs[(int)Act::Count] = {
     { "lock_on", "Lock on to a creature (toggle)" },
     { "dodge", "Dodge (also: double-tap a direction)" },
     { "magic_sight", "Magic sight: tap to show or hide, hold to study" },
+    { "cast", "Cast the bound spell" },
 };
 constexpr int kSlotKeys[10] = { KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT, KEY_NINE, KEY_ZERO };
 static_assert((int)Act::Count <= 64, "Act bits fit a uint64_t");

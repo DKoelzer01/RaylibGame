@@ -27,7 +27,7 @@ class Scene;
 enum class PartType : uint8_t;
 
 struct AlchemySettings {
-    int tankMeasures = 256, pipeMeasures = 8, feedMeasures = 16;
+    int tankMeasures = 256, pipeMeasures = 8, feedMeasures = 16, jarMeasures = 8;
     float spillM3 = 0.05f, fizzleSeconds = 3.0f;
     int distillTicks = 100, distillEu = 4, brewTicks = 300;
 };
@@ -56,6 +56,7 @@ inline std::string Alchemy_EssenceItem(const std::string& aspect) { return "esse
 inline std::string Alchemy_PhialItem(const std::string& aspect) { return "phial_" + aspect; }
 inline std::string Alchemy_PotionItem(const PotionDef& p) { return "potion_" + p.id; }
 std::string Alchemy_AspectOfItem(const std::string& item);       // essence_<a> or phial_<a> -> a; else ""
+std::string Alchemy_AspectOfJar(const std::string& item);        // jar_<a> -> a if Aspects_Find(a) != nullptr, else ""
 // The items made from the data, in items.txt's format: an essence and a full phial per aspect, a potion per brew.
 std::string Alchemy_ItemsText();
 // The machine recipes made from the data: the distillery (every "of item:" line of aspects.txt: one item into a measure of
@@ -86,8 +87,9 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
 bool Alchemy_IsVessel(PartType t);                  // distillery, essence tank, cauldron
 void Alchemy_Install();                             // with RAYLIBGAME_MAGIC, after Tome_Load and before the factory starts
 void Alchemy_Update(Scene& world, double now);      // pipe runs and spills, twice a second (not on a joined client)
-// RMB on a vessel with phials in hand: empty ones fill from it, full ones pour in. False: not phials (open its screen).
+// RMB on a vessel with phials or jars in hand: empty ones fill from it, full ones pour in. False: not phials or jars (open its screen).
 bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, const std::string& held);
+int Alchemy_PourJars(const Factory::MachineKey& key, PartType type, const std::string& jar, int count, std::string& refusal);
 // The run state shown on a vessel's look-at panel ("" none): "Run: Fire essence", "Run refused: Fire and Life would mix".
 std::string Alchemy_PanelLine(uint64_t body, uint32_t plot, int part);
 int Alchemy_EssenceKind();                          // the fluid kind of spills (-1 without one)

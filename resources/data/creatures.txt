@@ -51,3 +51,8 @@ mineral_ooze | ooze | aggro=territorial range=6 chase=12 angry=15 sight=0 darksi
 # out to 22 m: dodge it, or take it on a shield. Weak to blunt (x1.5), hard to cut (slash 40%, pierce 50% resisted, armour
 # 2), and it neither bleeds nor is poisoned. Drops a basic circuit, iron plates and scrap: a tech shortcut.
 ruin_sentinel | construct | aggro=territorial firesafe=0 range=20 chase=24 angry=30 sight=26 darksight=0.8 hearing=14 ranged=1 dart=1 dartspeed=28 throw=7 throwmin=0 throwrange=22 throwwindup=1.2 throwcooldown=2.5 damage=6 reach=1.6 windup=0.6 cooldown=1.5 knock=3 type=blunt resist=blunt:-0.5,slash:0.4,pierce:0.5 armour=2 immune=bleed,poison habitat=dungeon cap=2 respawn=1800 sound_idle=sentinel_hum sound_alert=sentinel_ping sound_telegraph=creature_telegraph_sentinel_charge sound_hurt=sentinel_clang sound_death=sentinel_shutdown say_windup=hums_as_it_charges say_hit=strikes_you essence=order:1:0.25
+# The shade (#2496, the magic doc section 6): at Overburdened (burden 80+) one comes for its player once an in-game day,
+# announced first. It is weak (12 health, 4 cold a touch, a slow 0.8 s reach you can see), minds no other player, and fades if
+# its player gets away (burdensymptoms.cpp). Never spawned by the world. It always leaves Rot essence, often Void (GUESS: the
+# doc says Aether, a mana kind with no essence of its own). All numbers GUESS.
+shade | undead | aggro=predator firesafe=0 range=60 chase=80 angry=30 sight=80 darksight=1 hearing=20 damage=4 reach=1.5 windup=0.8 cooldown=1.8 knock=2 type=cold immune=bleed,poison say_windup=reaches_for_you say_hit=chills_you essence=rot:1:1,void:1:0.5

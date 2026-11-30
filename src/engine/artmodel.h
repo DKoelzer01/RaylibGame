@@ -33,9 +33,13 @@ struct Image {
     int width = 0, height = 0;   // <= kMaxImageSize each
     std::vector<uint8_t> rgba8;  // decoded, width * height * 4, top row first
     bool srgb = false;           // used as base colour or emissive: sRGB; normal and metal-rough: linear
+    bool nearest = false;        // a sampler asks magFilter NEAREST (Blender "Closest"): pixel-art tiles stay crisp (#2550)
+    int wrapS = 10497, wrapT = 10497; // the sampler's wrap modes, GL enums: 10497 REPEAT, 33071 CLAMP_TO_EDGE, 33648 MIRRORED_REPEAT
+    bool wrapSet = false;        // (loader) a sampler has set wrapS/wrapT
 };
 
 struct Material {   // glTF metallic-roughness; -1 = no texture
+    std::string name;  // the Blender material name: the game tints by it ("suit", "head"; #2452, ArtTint)
     float baseColor[4] = {1, 1, 1, 1};
     float metallic = 1.0f, roughness = 1.0f; // glTF defaults
     float emissive[3] = {0, 0, 0};
@@ -95,7 +99,9 @@ struct ArtModel {
     BoundingBox animBounds{};  // bounds united with every clip's bounds: cull with this one
     int triangles = 0;
     std::vector<std::string> warnings;  // features in the file that the loader ignores (TEXCOORD_1, morphs...), once each
-    int clipIndex(const std::string& name) const;  // -1 if absent
+    int clipIndex(const std::string& name) const;      // -1 if absent
+    int materialIndex(const std::string& name) const;  // -1 if absent
+    int nodeIndex(const std::string& name) const;      // -1 if absent (e.g. "hand_R": where the avatar holds a tool)
 };
 
 // Loads and decodes a .glb (raylib's cgltf and image decoders; no GL) on any thread. Returns null with *err set when

@@ -218,11 +218,15 @@ bool IsLfsPointer(const void* data, size_t size) {
     return size >= sizeof(kHead) - 1 && memcmp(data, kHead, sizeof(kHead) - 1) == 0;
 }
 
-int ArtModel::clipIndex(const std::string& name) const {
-    for (size_t i = 0; i < clips.size(); ++i)
-        if (clips[i].name == name) return (int)i;
+template <typename T>
+static int IndexByName(const std::vector<T>& v, const std::string& name) {
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].name == name) return (int)i;
     return -1;
 }
+int ArtModel::clipIndex(const std::string& name) const { return IndexByName(clips, name); }
+int ArtModel::materialIndex(const std::string& name) const { return IndexByName(materials, name); }
+int ArtModel::nodeIndex(const std::string& name) const { return IndexByName(nodes, name); }
 
 std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::string* errOut) {
     std::string err;
@@ -277,13 +281,23 @@ std::shared_ptr<const ArtModel> LoadArtModel(const std::string& path, std::strin
         if (!v.texture || !v.texture->image) return -1;
         if (v.texcoord != 0) warn("a texture uses TEXCOORD_1 or later: drawn with TEXCOORD_0");
         if (v.has_transform) warn("KHR_texture_transform ignored");
-        return IndexOf(data->images, v.texture->image);
+        const int idx = (int)IndexOf(data->images, v.texture->image);
+        // 9728 = GL_NEAREST in glTF's sampler enum; one nearest use makes the image nearest (one GL texture per image).
+        if (idx >= 0 && v.texture->sampler && v.texture->sampler->mag_filter == 9728) m->images[idx].nearest = true;
+        // Its wrap modes (GL enums, glTF's default REPEAT); the first use with a sampler decides (#2550).
+        if (idx >= 0 && v.texture->sampler && !m->images[idx].wrapSet) {
+            m->images[idx].wrapS = v.texture->sampler->wrap_s;
+            m->images[idx].wrapT = v.texture->sampler->wrap_t;
+            m->images[idx].wrapSet = true;
+        }
+        return idx;
     };
 
     m->materials.resize(data->materials_count);
     for (size_t i = 0; i < data->materials_count; ++i) {
         const cgltf_material& s = data->materials[i];
         Material& d = m->materials[i];
+        if (s.name) d.name = s.name;
         if (s.has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness& p = s.pbr_metallic_roughness;
             memcpy(d.baseColor, p.base_color_factor, sizeof d.baseColor);
@@ -552,8 +566,9 @@ struct GlbBuilder {
 // Joint 0 at the origin, joint 1 at y = 1 (a child); a triangle whose top vertex (0, 2, 0) follows joint 1. Clip
 // "stretch" moves joint 1 from y = 1 to y = 2 over 1 s, linearly. Clip "bend" turns joint 1 from 0 to 90 degrees
 // about +Z over 1 s while scaling it (1, 2, 1): it pins the scale-rotate-translate order and the quaternion layout.
-// texSize: the base colour texture's size; mime: the image's declared type.
-std::string WriteTestGlb(const char* name, int texSize, const char* mime = "image/png") {
+// texSize: the base colour texture's size; mime: the image's declared type; nearest: the texture's sampler asks
+// magFilter NEAREST (9728), as Blender writes for "Closest" interpolation.
+std::string WriteTestGlb(const char* name, int texSize, const char* mime = "image/png", bool nearest = false) {
     GlbBuilder g;
     const float pos[9] = {0, 0, 0, 1, 0, 0, 0, 2, 0};
     const uint8_t joints[12] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0};
@@ -585,8 +600,8 @@ std::string WriteTestGlb(const char* name, int texSize, const char* mime = "imag
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},"
         "{\"bufferView\":%d,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],"
-        "\"images\":[{\"bufferView\":%d,\"mimeType\":\"%s\"}],\"textures\":[{\"source\":0}],"
-        "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0}}],"
+        "\"images\":[{\"bufferView\":%d,\"mimeType\":\"%s\"}],%s"
+        "\"materials\":[{\"name\":\"head\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0}}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3,\"material\":0}]}],"
         "\"skins\":[{\"joints\":[1,2],\"inverseBindMatrices\":4}],"
         "\"nodes\":[{\"name\":\"body\",\"mesh\":0,\"skin\":0},{\"name\":\"root\",\"children\":[2]},"
@@ -597,7 +612,9 @@ std::string WriteTestGlb(const char* name, int texSize, const char* mime = "imag
         "\"channels\":[{\"sampler\":0,\"target\":{\"node\":2,\"path\":\"rotation\"}},"
         "{\"sampler\":1,\"target\":{\"node\":2,\"path\":\"scale\"}}]}],"
         "\"scenes\":[{\"nodes\":[0,1]}]",
-        vPos, vJ, vW, vI, vInv, vT, vTv, vR, vS, vPng, mime);
+        vPos, vJ, vW, vI, vInv, vT, vTv, vR, vS, vPng, mime,
+        nearest ? "\"samplers\":[{\"magFilter\":9728,\"minFilter\":9987}],\"textures\":[{\"source\":0,\"sampler\":0}],"
+                : "\"textures\":[{\"source\":0}],");
     const std::vector<uint8_t> bytes = g.glb(body);
     const std::string path = std::string(name) + ".glb";
     FILE* f = fopen(path.c_str(), "wb");
@@ -628,14 +645,31 @@ TEST(ArtModel, LoadsSkinnedTexturedGlb) {
     ASSERT_EQ(m->images.size(), 1u);
     EXPECT_EQ(m->images[0].width, 4);
     EXPECT_TRUE(m->images[0].srgb); // base colour
+    EXPECT_FALSE(m->images[0].nearest); // no sampler: linear
     EXPECT_EQ(m->images[0].rgba8[0], 230); // raylib RED = (230, 41, 55)
     EXPECT_EQ(m->materials[0].baseColorImage, 0);
     EXPECT_EQ(m->materials[0].metallic, 0.0f);
     EXPECT_EQ(m->clipIndex("stretch"), 0);
     EXPECT_EQ(m->clipIndex("walk"), -1);
+    EXPECT_EQ(m->materialIndex("head"), 0); // the tint looks materials up by name (#2452)
+    EXPECT_EQ(m->materials[0].name, "head");
+    EXPECT_EQ(m->materialIndex("suit"), -1);
+    EXPECT_EQ(m->nodeIndex(m->nodes[1].name), 1);
+    EXPECT_EQ(m->nodeIndex("no such joint"), -1);
     EXPECT_FLOAT_EQ(m->clips[0].duration, 1.0f);
     EXPECT_NEAR(m->bounds.max.y, 2.0f, 1e-5f);     // rest pose
     EXPECT_NEAR(m->animBounds.max.y, 3.0f, 1e-4f); // the clip's end lifts the tip by 1 m
+}
+
+// Pixel-art tiles (#2550): a NEAREST mag filter in the glTF sampler reaches the image, so ArtDraw uploads it crisp.
+TEST(ArtModel, NearestSamplerMarksImage) {
+    const std::string path = WriteTestGlb("artmodel_test_nearest", 4, "image/png", true);
+    std::string err;
+    auto m = art::LoadArtModel(path, &err);
+    remove(path.c_str());
+    ASSERT_TRUE(m) << err;
+    ASSERT_EQ(m->images.size(), 1u);
+    EXPECT_TRUE(m->images[0].nearest);
 }
 
 TEST(ArtModel, PoseToJointMatrices) {

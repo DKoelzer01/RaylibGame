@@ -18,11 +18,15 @@ bench: flow: reached the channel end   | #1512 | [Water, until 2026-12-05] --tes
 fluid/u-bend-off -> FAIL               | #1168 | [Water, until never] baseline by design: the pressure pass off (RAYLIBGAME_FLUID_PRESSURE=0), the pits stand ~1.77 m apart (want < 0.15)
 fluid/u-bend-off-cpu -> FAIL           | #1168 | [Water, until never] the CPU twin of fluid/u-bend-off, same check
 frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-05] 1 of 3 checks fails in ~10% of runs, on m84 too (run 45238791747); flaky, being made deterministic
-creatures/lurker-ceiling -> FAIL       | #2299 | [L&G, until 2026-12-05] 'walk under it: the drop' passes its 10 s deadline on a loaded runner: the step starts on a loading screen; Lighting owns the fix
 factory/rotation -> FAIL                | #2422 | [Progression, until 2026-12-06] 1-3 of 27 checks fail in ~15% of runs (17/20 recent runs pass): cog RPM, millstone slowed, stress 200%
+factory/summary-ingame -> FAIL         | #2497 | [Tools, until 2026-12-06] "away / near rate" fails in ~10% of runs (18/20 recent pass): sim-thread sampling skew on a loaded runner
 net/late-join-lag -> FAIL               | #1972 | [Tools, until 2026-12-05] the sim runs ahead of the wall-clock join (step deadline, or bob not in yet) (14/20 recent runs pass); PR #2132 (#2119) is the fix to try
 caves/islands -> FAIL                    | #2025 | [L&G, until 2026-12-05] floating rock over budget (825 > 760 m^3) since staging's terrain work reached ladder: a real change, not a flake
 passed its deadline of [0-9]+ s sim \(waiting for (2 s of play and )?an idle world\) | #2119 | [UI/UX, until 2026-12-05] a step's sim deadline runs out while it waits for streaming on a busy runner (sinkhole, ponds, rocket/frame-save, soi-trip: 2026-11-28); drop this line when #2119's fix merges
 build/multiblock-lamps -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render (#2130) it draws nothing, so the drawn check reads 0; fix: needsRender
 build/multiblock-ghost -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render the craft queue (inside GameUI_Draw) never runs; fix: needsRender
 ui/map-live -> FAIL                     | #2423 | [UI/UX, until 2026-12-06] the furnace is not machine on the close-up map (since the #2103 sync); the pit depth is -3.3 m (since #2339, #2341 or #2376)
+factory/large-boiler -> FAIL              | #2508 | [Progression, until 2026-12-03] the firebox door light check passes its deadline in ~60% of runs (8/20 pass); fix open
+perf/creatures-crowd -> FAIL              | #2586 | [L&G, until 2026-12-03] "loading screen ended on its timeout" on a loaded runner (17/20 pass)
+perf/creatures-crowd-200 -> FAIL          | #2586 | [L&G, until 2026-12-03] same as perf/creatures-crowd: the loading screen times out on a loaded runner
+creatures/arena-scavenger -> FAIL         | #2601 | [L&G, until 2026-12-03] the thief sometimes never takes the pile (about 18/20 pass)

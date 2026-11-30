@@ -15,6 +15,8 @@
 #include "jobsystem.h" // (#1650 slice 3) the probes on the pool
 #include "footsteps.h" // (#1240) step noise for creature hearing
 #include "avatar.h" // (#1225) humanoid creatures
+#include "artdraw.h"     // (#2452) species drawn by a .glb
+#include "artregistry.h"
 #include "locallights.h"
 #include "lightlevel.h"
 #include "toolwear.h" // (#1226) an ooze corrodes tools
@@ -23,6 +25,8 @@
 #include "net.h"
 #include "netproto.h" // (#1343, #1364) creature shots and events to clients
 #include "playersession.h"
+#include "projectiles.h" // (#1221) the flight of creature shots
+#include "ranged.h"      // (#1221) the player's throws
 #include "buildtool.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -196,6 +200,8 @@ struct Animal {
     std::string ore;             // (#1226) an ooze: the ore it ate (its colour, its drop); set from where it lives
     int generation = 0;          // (#1226) an ooze: 0 whole, 1-2 split off
     float daylight = 0.0f;                     // night hunters: seconds of daylight seen (they leave)
+    bool haunt = false;                        // (#2496) a burden's shade: minds only player hauntSession, is never saved
+    uint32_t hauntSession = 0;                 // (the local player: 0, as in the targets list)
     // Plan 5 A: needs (0..1) that drive the choice between grazing, wandering and resting; the herd; a
     // chase target (predators); the gait for the walk animation.
     float hunger = 0.3f, fatigue = 0.2f;
@@ -697,7 +703,7 @@ void HitByCreature(int i, const DamageEvent& e, uint64_t attacker, Vector3 from)
 
 // ---------------------------------------------------------------------------------------------
 
-void Animals_Reset() { Animals_ResetCaveSpawns(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; } // (#902: the search held the old world's body)
+void Animals_Reset() { Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; } // (#902: the search held the old world's body)
 int Animals_Count() { return (int)animals.size(); }
 Vector3 Animals_Position(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].pos.toFloat() : Vector3{ 0, 0, 0 }; }
 double Animals_LastUpdateMs() { return lastUpdateMs; }
@@ -760,6 +766,55 @@ int Animals_Spawn(Scene& world, Planetoid& body, const std::string& id, Vector3 
         ++made;
     }
     return made;
+}
+
+uint64_t Animals_SpawnHaunt(Scene& world, const std::string& id, float dist) {
+    Planetoid* here = player.nearest;
+    const auto* pf = here ? dynamic_cast<const PlanetField*>(here->field.get()) : nullptr;
+    const int si = SpeciesIndex(id);
+    if (!pf || si < 0) return 0;
+    (void)world;
+    const Vector3 local = here->toLocalD(player.position).toFloat(); // (body-local doubles, not render space: Plan 11 #1412)
+    const Vector3 up = Vector3Normalize(local);
+    Vector3 east, north;
+    TangentFrame(up, east, north);
+    uint32_t h = Hash((uint64_t)(local.x * 7.0f) ^ ((uint64_t)(local.z * 13.0f) << 20), (uint32_t)(WorldTime() * 10.0));
+    for (int tries = 0; tries < 6; ++tries) { // a ring round the player: the first bearing with ground
+        const float t = 2.0f * PI * Rand01(h);
+        const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(up, pf->radius), Vector3Add(Vector3Scale(east, dist * cosf(t)), Vector3Scale(north, dist * sinf(t)))));
+        Vector3 at; float e;
+        if (!Ground(*here, *pf, d, at, e)) continue;
+        Animal a;
+        a.species = si;
+        a.body = here->name;
+        a.pos = DVec3(at);
+        a.heading = t + PI; // facing the player
+        a.health = species[si].health;
+        a.rng = h ^ 0x5bd1e995u;
+        a.productReady = WorldTime();
+        a.haunt = true;
+        a.hauntSession = 0;
+        a.netId = NetId_Allocate(NetKind::Animal);
+        animals.push_back(a);
+        gAiGridDirty = true;
+        return a.netId;
+    }
+    return 0;
+}
+
+bool Animals_Despawn(uint64_t netId) {
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return false;
+    animals.erase(animals.begin() + i); gAiGridDirty = true;
+    AimAfterErase(i);
+    return true;
+}
+
+float Animals_DistanceToPlayer(uint64_t netId) {
+    const int i = Animals_FindNet(netId);
+    Planetoid* here = player.nearest;
+    if (i < 0 || !here || animals[i].body != here->name) return -1.0f;
+    return (float)(animals[i].pos - here->toLocalD(player.position)).length(); // (doubles: 60 km out a float is ~4 mm coarse)
 }
 
 int Animals_Nearest(Vector3 local, float range) {
@@ -828,91 +883,61 @@ bool Animals_Feed(int i) {
 // ---- (#1225) Thrown projectiles and humanoid creatures ----
 // A creature's throw (a rock or spear) flies on a ballistic arc under the planet's pull (~9.8 m/s^2 along the local down),
 // hits the first player whose body it passes within 0.45 m of (through Combat_Damage: a raised shield facing it blocks; a
-// dodge passes through; never parried), and stops in rock. Gone after 6 s.
+// dodge passes through; never parried), and stops in rock. Gone after 6 s. The flight is the projectile core's (#1221,
+// projectiles.h); the rules of a creature shot's hits are here (listener 0).
 namespace {
-struct Projectile { std::string body; Vector3 pos, vel; float damage; uint64_t owner; double born; bool spear; bool dart = false; uint32_t id = 0; }; // (#1343) id: a server's shots carry it to clients // (#1228) dart: a sentinel's bolt (pierce, fast, flat)
-std::vector<Projectile> projectiles;
 int projectileHits = 0, projectilesThrown = 0;
 // A projectile's hit on a player (local or remote, #1856 M2: a remote player's was blunt for spears and darts too), from `from`.
-DamageEvent ProjectileDamage(const Projectile& p, const DVec3& from) {
+DamageEvent ProjectileDamage(const ProjHit& h, const DVec3& from) {
     DamageEvent e;
-    e.amount = p.damage * Difficulty_ThreatScale();
-    e.kind = DamageKind::Projectile; e.type = (p.spear || p.dart) ? DamageType::Pierce : DamageType::Blunt;
+    e.amount = h.damage * Difficulty_ThreatScale();
+    e.kind = DamageKind::Projectile; e.type = h.kind != ProjKind::Stone ? DamageType::Pierce : DamageType::Blunt;
     e.parryable = true; e.hasSource = true; e.source = from; // (#1776) a parry turns it (no damage, no stagger)
-    e.knockback = 2.0f; e.sourceId = p.owner;
+    e.knockback = 2.0f; e.sourceId = h.owner;
     return e;
 }
 
+// Listener 0: a creature shot's events. A player hit hurts them (the local one here, a remote one through its client);
+// every end of a server's shot goes to its clients (#1343).
+ProjNext CreatureShotEvent(const ProjHit& h) {
+    if (!h.authoritative) return ProjNext::Stop; // (a client's copy: the server decides)
+    if (h.what == ProjEvent::Player) {
+        Planetoid* body = Planetoid::findNet(h.body);
+        const DVec3 from = body ? body->toWorldD(h.from) : h.from;
+        const DamageEvent e = ProjectileDamage(h, from);
+        if (h.session == 0) {
+            const DamageResult r = Combat_Damage(LocalSession(), e);
+            const bool dart = h.kind == ProjKind::Dart;
+            GameUI_Toast(r.parried ? (dart ? "You parry a dart" : "You parry a thrown stone") : dart ? (r.dodged ? "You dodge a dart" : r.blocked ? "Your shield takes a dart" : "A dart hits you!") : r.dodged ? "You dodge a thrown stone" : r.blocked ? "Your shield takes a thrown stone" : h.kind == ProjKind::Spear ? "A spear hits you!" : "A thrown stone hits you!");
+        } else if (gAnimalDamageRemote) gAnimalDamageRemote(h.session, e);
+        ++projectileHits;
+    }
+    if (gNetRole == NetRole::Host && fxEnded.size() < 128) fxEnded.push_back(h.id);
+    return ProjNext::Stop;
+}
+
 void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage, uint64_t owner, bool spear, float speed = 16.0f, bool dart = false) {
+    Planetoid* b = nullptr;
+    for (Planetoid* p : Planetoid::All()) if (p->name == body) { b = p; break; }
+    if (!b) return;
     Vector3 vel;
-    Throw_Aim(from, target, Vector3Normalize(from), speed, 9.81f, vel);
-    static uint32_t nextShot = 1;
-    const uint32_t id = nextShot++;
-    projectiles.push_back({ body, from, vel, damage, owner, simClock, spear, dart, id });
+    Throw_Aim(from, target, Vector3Normalize(from), speed, 9.81f * Fluid::GravityScale(*b), vel); // (the pull it will fly under)
+    ProjSpawn s;
+    s.body = b->netId; s.pos = DVec3(from); s.vel = vel; s.kind = dart ? ProjKind::Dart : spear ? ProjKind::Spear : ProjKind::Stone;
+    s.owner = owner; s.damage = damage; s.listener = 0;
+    const uint32_t id = Projectiles_Spawn(s);
     if (gNetRole == NetRole::Host && fxShots.size() < 128) // (#1343) its clients fly it too
-        for (Planetoid* b : Planetoid::All()) if (b->name == body) { fxShots.push_back({ id, b->netId, DVec3(from), vel, (uint8_t)(dart ? 2 : spear ? 1 : 0), owner }); break; }
+        fxShots.push_back({ id, b->netId, DVec3(from), vel, (uint8_t)(dart ? 2 : spear ? 1 : 0), owner });
     ++projectilesThrown;
 }
 
 void StepProjectiles(Scene& world, float dt) {
-    if (projectiles.empty() || dt <= 0.0f) return;
-    Planetoid* here = player.nearest;
-    const Vector3 feet = here ? here->toLocalOf(player.position, world.renderOrigin) : Vector3{};
-    for (size_t k = 0; k < projectiles.size();) {
-        Projectile& p = projectiles[k];
-        Planetoid* body = BodyNamed(world, p.body);
-        bool gone = !body || simClock - p.born > 6.0;
-        if (!gone) {
-            const Vector3 up = Vector3Normalize(p.pos);
-            const Vector3 before = p.pos;
-            p.vel = Vector3Add(p.vel, Vector3Scale(up, -9.81f * dt));
-            p.pos = Vector3Add(p.pos, Vector3Scale(p.vel, dt));
-            if (body->densityAt(p.pos) >= ISO_LEVEL) gone = true; // into rock or the ground
-            // The local player: their body from the feet up 1.7 m.
-            if (!gone && here == body && !survival.dead && !player.flyMode && !gAnimalsReplicated) { // (a client only flies them: hits are the server's)
-                const Vector3 pu = Vector3Normalize(feet);
-                if (Melee_SegmentDistance(before, p.pos, feet, Vector3Add(feet, Vector3Scale(pu, 1.7f))) < 0.45f) {
-                    const DamageEvent e = ProjectileDamage(p, body->toWorldD(DVec3(Vector3Subtract(p.pos, Vector3Scale(Vector3Normalize(p.vel), 2.0f))))); // from where it came
-                    const DamageResult r = Combat_Damage(LocalSession(), e);
-                    GameUI_Toast(r.parried ? (p.dart ? "You parry a dart" : "You parry a thrown stone") : p.dart ? (r.dodged ? "You dodge a dart" : r.blocked ? "Your shield takes a dart" : "A dart hits you!") : r.dodged ? "You dodge a thrown stone" : r.blocked ? "Your shield takes a thrown stone" : p.spear ? "A spear hits you!" : "A thrown stone hits you!");
-                    ++projectileHits;
-                    gone = true;
-                }
-            }
-            // Remote players (a server): their feet as the animals see them.
-            if (!gone)
-                for (const AnimalTarget& t : gAnimalTargets) {
-                    if (Planetoid::findNet(t.body) != body || !t.vulnerable) continue;
-                    const Vector3 tu = Vector3Normalize(t.local);
-                    if (Melee_SegmentDistance(before, p.pos, t.local, Vector3Add(t.local, Vector3Scale(tu, 1.7f))) >= 0.45f) continue;
-                    const DamageEvent e = ProjectileDamage(p, body->toWorldD(DVec3(before)));
-                    if (gAnimalDamageRemote) gAnimalDamageRemote(t.session, e);
-                    ++projectileHits;
-                    gone = true;
-                    break;
-                }
-        }
-        if (gone) { if (gNetRole == NetRole::Host && fxEnded.size() < 128) fxEnded.push_back(p.id); projectiles[k] = projectiles.back(); projectiles.pop_back(); }
-        else ++k;
-    }
+    static bool listening = false;
+    if (!listening) { listening = true; Projectiles_SetListener(0, CreatureShotEvent); }
+    Projectiles_Step(world, dt);
 }
 
-void DrawProjectiles(Scene& world) {
-    for (const Projectile& p : projectiles) {
-        Planetoid* body = BodyNamed(world, p.body);
-        if (!body) continue;
-        const Vector3 w = body->toWorld(p.pos);
-        if (Vector3Distance(w, world.camera.position) > 120.0f) continue;
-        if (p.dart) { // (#1228) a glowing bolt along its flight
-            const Vector3 d = Vector3Normalize(body->dirToWorld(p.vel));
-            for (int s = 0; s < 3; ++s) IB_Cube(Vector3Add(w, Vector3Scale(d, -0.12f * s)), { 0.05f, 0.05f, 0.05f }, s == 0 ? Color{ 255, 120, 80, 255 } : Color{ 160, 160, 170, 255 });
-            continue;
-        }
-        if (!p.spear) { IB_Cube(w, { 0.16f, 0.14f, 0.16f }, Color{ 120, 115, 105, 255 }); continue; }
-        const Vector3 d = Vector3Normalize(body->dirToWorld(p.vel));
-        for (int s = -2; s <= 2; ++s) IB_Cube(Vector3Add(w, Vector3Scale(d, 0.3f * s)), { 0.05f, 0.05f, 0.05f }, s == 2 ? Color{ 90, 90, 95, 255 } : Color{ 120, 90, 60, 255 });
-    }
-}
+void DrawProjectiles(Scene& world) { Projectiles_Draw(world); }
 } // namespace
 
 
@@ -930,11 +955,12 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
     for (const MsgCreatureFx::Shot& s : m.shots) {
         const Planetoid* b = Planetoid::findNet(s.body);
         if (!b) continue;
-        projectiles.push_back({ b->name, s.pos.toFloat(), s.vel, 0.0f, s.owner, simClock, s.kind == 1, s.kind == 2, s.id });
+        ProjSpawn p;
+        p.body = s.body; p.pos = s.pos; p.vel = s.vel; p.kind = s.kind == 2 ? ProjKind::Dart : s.kind == 1 ? ProjKind::Spear : ProjKind::Stone;
+        p.owner = s.owner; p.id = s.id; p.listener = 0; p.authoritative = false; // (a flight only)
+        Projectiles_Spawn(p);
     }
-    for (uint32_t id : m.ended)
-        for (size_t k = 0; k < projectiles.size(); ++k)
-            if (projectiles[k].id == id) { projectiles[k] = projectiles.back(); projectiles.pop_back(); break; }
+    for (uint32_t id : m.ended) Projectiles_End(id);
     for (const MsgCreatureFx::Event& e : m.events) {
         if (e.species >= species.size()) continue;
         const CreatureSpec* cs = Creature_Spec(species[e.species].id);
@@ -1532,7 +1558,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         const float dist = nearestCentre(body, a.pos.toFloat());
         // (#334) the nearest player on its body: what it flees, follows, hunts (none: it keeps to itself)
         const Tgt* tg = nullptr; float pdist = 1e9f;
-        for (const Tgt& t : targets) if (t.body == body) { const float d = Vector3Distance(a.pos.toFloat(), t.local); if (d < pdist) { pdist = d; tg = &t; } }
+        for (const Tgt& t : targets) if (t.body == body && (!a.haunt || t.session == a.hauntSession)) { const float d = Vector3Distance(a.pos.toFloat(), t.local); if (d < pdist) { pdist = d; tg = &t; } }
         const bool sameBody = tg != nullptr;
         const Vector3 tgLocal = tg ? tg->local : Vector3{};
         const bool lifecycle = CaveLifecycleOn();
@@ -2245,6 +2271,25 @@ Vector3 AnimalCentre(const Animal& a) {
     const Vector3 p = a.pos.toFloat();
     return Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.5f * s.size.y * (0.6f + 0.4f * a.age)));
 }
+} // namespace
+
+int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radius, Vector3* at) {
+    const float len = Vector3Distance(a, b);
+    int best = -1; float bestT = 1e30f;
+    for (size_t i = 0; i < animals.size(); ++i) {
+        const Animal& an = animals[i];
+        if (an.body != body) continue;
+        Vector3 q0, q1, on; float r;
+        AnimalCapsule(an, q0, q1, r);
+        if (Vector3Distance(a, q0) > len + r + radius + Vector3Distance(q0, q1)) continue; // (far: skip the segment test)
+        if (Melee_SegmentDistance(a, b, q0, q1, &on) >= r + radius) continue;
+        const float t = Vector3Distance(a, on);
+        if (t < bestT) { bestT = t; best = (int)i; if (at) *at = on; }
+    }
+    return best;
+}
+
+namespace {
 
 // Terrain or a part between the eye and a point (body-local) on `here`.
 bool Shielded(Scene& world, Planetoid& here, Vector3 eye, Vector3 at) {
@@ -2310,9 +2355,9 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     // hitboxes below, not the crosshair. Tools and axes still swing only at a creature (else LMB mines, digs or fells).
     const bool weaponInHand = terrainTool.heldTool.rfind("weapon_", 0) == 0 && gMeleeClass != WeaponClass::Axe; // (composed weapons; not parts or machines named like them)
     MeleeInput mi;
-    mi.pressed = live && in.hit(Act::Primary) && !gPrimaryLatch.latched &&
+    mi.pressed = live && in.hit(Act::Primary) && !gPrimaryLatch.latched && !Ranged_Aiming() &&
                  (weaponInHand || gMelee.phase != MeleePhase::Idle || aimed >= 0 || lockIdx >= 0 || inArc());
-    mi.held = live && in.down(Act::Primary) && survival.windedLeft <= 0.0f; // (#1218) winded: no heavies
+    mi.held = live && in.down(Act::Primary) && survival.windedLeft <= 0.0f && !Ranged_Aiming(); // (#1218) winded: no heavies
     mi.block = survival.blocking;
     mi.dodge = survival.dodges != gMeleeDodges; // (#1218) a dodge started
     gMeleeDodges = survival.dodges;
@@ -2468,6 +2513,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
         if (aimed >= 0 && RaycastTerrain(world, Ray{ world.camera.position, dirW }, best, th) && th.distance < best - 0.3f) aimed = -1;
     }
     // (#1216) Melee in phases: LMB at a creature goes to the swing (the old one-click hit below with RAYLIBGAME_COMBAT2=0).
+    Ranged_Frame(world, in, here); // (#1221) before the swing: an aimed throw takes LMB
     if (Combat2_On()) MeleeFrame(world, in, here, Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)));
     if (aimed >= 0 && in.enabled && !buildTool.active) {
         Animal& a = animals[aimed];
@@ -2629,56 +2675,147 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
 static int drawnLast = 0;
 int Animals_DrawnCount() { return drawnLast; }
 
+// An animal's frame this frame (render space): its feet, axes (r, u, f; right-handed, f its heading) and size factor.
+// False when it isn't drawn: no body, over 160 m away or out of view.
+struct AnimalView { DVec3 at; Vector3 base, r, u, f; float k; }; // at: body-local, interpolated
+static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string, Planetoid*>& bodies, AnimalView& v) {
+    auto bit = bodies.find(a.body);
+    Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
+    if (!body) return false;
+    // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
+    DVec3 at = a.pos;
+    float heading = a.heading;
+    if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) {
+        const double al = SimAlpha();
+        at = a.prevPos + (a.pos - a.prevPos) * al;
+        heading = a.prevHeading + remainderf(a.heading - a.prevHeading, 2.0f * PI) * (float)al;
+    }
+    v.at = at;
+    v.base = RenderPos(world, *body, at); // (#1698)
+    if (Vector3Distance(v.base, world.camera.position) > 160.0f) return false;
+    const Species& s = species[a.species];
+    const Vector3 lup = Vector3Normalize(at.toFloat());
+    Vector3 east, north;
+    TangentFrame(lup, east, north);
+    v.f = body->dirToWorld(Vector3Add(Vector3Scale(east, cosf(heading)), Vector3Scale(north, sinf(heading))));
+    v.u = body->dirToWorld(a.clinging ? Vector3Negate(lup) : lup); // (#1224) upside down on a ceiling
+    v.r = Vector3CrossProduct(v.u, v.f); // right-handed (r, u, f)
+    v.k = 0.6f + 0.4f * a.age;
+    // (#2140) Out of view: the body's box (a humanoid: 2 m tall), with room for swinging limbs, a held torch and a shield.
+    const Vector3 ext = s.humanoid ? Vector3{ 1.0f, 2.0f, 1.0f } : Vector3Scale(s.size, v.k);
+    return world.inView(Vector3Add(v.base, Vector3Scale(v.u, ext.y * 0.5f)), Vector3Length(ext) * 0.75f + 0.5f);
+}
+
+// (#1225) A humanoid creature as an avatar: the avatar rig in its species' colours, a torch in hand (a thrower: a stone).
+static AvatarState HumanoidOf(const Animal& a, const Species& s, const Planetoid& body, const AnimalView& v) {
+    AvatarState av;
+    av.session = 0x40000000u | (uint32_t)(a.netId & 0x3FFFFFFFu);
+    av.position = body.toWorldD(v.at); // (absolute world, as player.position)
+    av.up = v.u; av.facing = v.f;
+    av.velocity = Vector3Scale(v.f, a.moveSpeed);
+    av.held = a.thrower ? "stone" : s.held == "none" ? "" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick; #2496 a shade: empty-handed)
+    const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
+    av.action = winding ? 1 : 0;
+    av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
+    av.suitColor = s.body;
+    return av;
+}
+
+// (#2452) The species' .glb (models.txt "creature:<species id>"), or null: its code model.
+static std::shared_ptr<const art::ArtModel> SpeciesArt(const Species& s, const art::ModelEntry** entry = nullptr) {
+    if (s.humanoid) return nullptr; // drawn through the avatar rig
+    return art::ArtModelFor("creature:" + s.id, entry);
+}
+
+// (#2452) Animals drawn by a .glb, posed from their state: idle -> walk -> run blended by speed (the species' walk and run
+// speeds) on the gait's phase, so the feet keep pace with the ground; graze and rest eased in over 0.3 s. GUESS: the
+// blend points and the 0.3 s.
+void Animals_SubmitArt(Scene& world) {
+    struct Eased { float graze = 0.0f, rest = 0.0f; uint64_t frame = 0; };
+    static std::unordered_map<uint64_t, Eased> eased; // by netId
+    static uint64_t frame = 0;
+    ++frame;
+    if (animals.empty()) { eased.clear(); return; }
+    const float dt = GameFrameTime(), ease = std::clamp(dt / 0.3f, 0.0f, 1.0f);
+    const float t = (float)GameClock();
+    std::unordered_map<std::string, Planetoid*> bodies;
+    art::Pose loco, other, pose;
+    static std::vector<AvatarState> humanoids; humanoids.clear(); // through the avatar's .glb, if it has one
+    for (const Animal& a : animals) {
+        const Species& s = species[a.species];
+        if (s.humanoid) {
+            AnimalView v;
+            if (ViewOf(world, a, bodies, v)) humanoids.push_back(HumanoidOf(a, s, *bodies[a.body], v));
+            continue;
+        }
+        const art::ModelEntry* entry = nullptr;
+        const auto model = SpeciesArt(s, &entry);
+        if (!model) continue;
+        AnimalView v;
+        if (!ViewOf(world, a, bodies, v)) continue;
+        const art::ArtModel& m = *model;
+        auto clip = [&](const char* state) { return art::ClipFor(m, entry, state); };
+        auto sample = [&](int c, float time, art::Pose& out) {
+            art::RestPose(m, out);
+            if (c >= 0) art::SampleClip(m, c, time, true, out);
+        };
+        auto phaseOf = [&](int c) { return c >= 0 ? a.gait / (2.0f * PI) * m.clips[c].duration : 0.0f; };
+        // Locomotion: idle (its own clock, offset per animal) to walk at the walk speed, to run at the run speed.
+        const int idle = clip("idle"), walk = clip("walk"), run = clip("run");
+        const float v0 = std::max(a.moveSpeed, 0.0f), walkV = std::max(s.walk, 0.1f), runV = std::max(s.run, walkV + 0.1f);
+        sample(idle, t + (float)(a.rng % 97) * 0.37f, loco);
+        if (v0 > 0.02f && walk >= 0) {
+            sample(walk, phaseOf(walk), other);
+            art::BlendPoses(loco, other, std::min(v0 / walkV, 1.0f), pose); loco.local.swap(pose.local);
+            if (v0 > walkV && run >= 0) {
+                sample(run, phaseOf(run), other);
+                art::BlendPoses(loco, other, std::min((v0 - walkV) / (runV - walkV), 1.0f), pose); loco.local.swap(pose.local);
+            }
+        }
+        Eased& e = eased[a.netId];
+        e.frame = frame;
+        const bool resting = a.state == State::Rest, grazing = a.state == State::Graze && a.moveSpeed <= 0.0f;
+        e.graze += ((grazing ? 1.0f : 0.0f) - e.graze) * ease;
+        e.rest += ((resting ? 1.0f : 0.0f) - e.rest) * ease;
+        const int graze = clip("graze"), rest = clip("rest");
+        if (e.graze > 0.01f && graze >= 0) {
+            sample(graze, t + (float)(a.rng % 89) * 0.29f, other);
+            art::BlendPoses(loco, other, e.graze, pose); loco.local.swap(pose.local);
+        }
+        if (e.rest > 0.01f && rest >= 0) {
+            sample(rest, t + (float)(a.rng % 83) * 0.31f, other);
+            art::BlendPoses(loco, other, e.rest, pose); loco.local.swap(pose.local);
+        }
+        const Matrix obj = { v.r.x * v.k, v.u.x * v.k, v.f.x * v.k, v.base.x, v.r.y * v.k, v.u.y * v.k, v.f.y * v.k, v.base.y,
+                             v.r.z * v.k, v.u.z * v.k, v.f.z * v.k, v.base.z, 0, 0, 0, 1 };
+        ArtDraw_Submit(model, MatrixMultiply(entry->placement(), obj), {}, &loco);
+    }
+    Avatar_SubmitArt(world, humanoids);
+    if (eased.size() > animals.size() * 2 + 64) // forget animals gone for a while
+        for (auto it = eased.begin(); it != eased.end();) it = it->second.frame + 600 < frame ? eased.erase(it) : std::next(it);
+}
+
 void Animals_Draw3D(Scene& world) {
     DrawProjectiles(world); // (#1225) stones and spears in flight
+    Ranged_Draw3D(world);   // (#1221) the aimed throw's arc
     drawnLast = 0;
     if (animals.empty()) return;
     static std::vector<AvatarState> humanoids; humanoids.clear(); // (#1225) drawn after the loop, through the avatar rig
     static std::vector<Matrix> shieldMats; shieldMats.clear(); // (#1227) plank shields, drawn after the avatars
-    const Vector3 sun = Vector3Normalize(world.sunDirection);
     std::unordered_map<std::string, Planetoid*> bodies;
     for (size_t i = 0; i < animals.size(); ++i) {
         const Animal& a = animals[i];
-        auto bit = bodies.find(a.body);
-        Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
-        if (!body) continue;
-        // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
-        DVec3 at = a.pos;
-        float heading = a.heading;
-        if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) {
-            const double al = SimAlpha();
-            at = a.prevPos + (a.pos - a.prevPos) * al;
-            heading = a.prevHeading + remainderf(a.heading - a.prevHeading, 2.0f * PI) * (float)al;
-        }
-        const Vector3 base = RenderPos(world, *body, at); // (#1698)
-        if (Vector3Distance(base, world.camera.position) > 160.0f) continue;
+        AnimalView v;
+        if (!ViewOf(world, a, bodies, v)) continue;
+        Planetoid* body = bodies[a.body];
         const Species& s = species[a.species];
-        const Vector3 lup = Vector3Normalize(at.toFloat());
-        Vector3 east, north;
-        TangentFrame(lup, east, north);
-        const Vector3 f = body->dirToWorld(Vector3Add(Vector3Scale(east, cosf(heading)), Vector3Scale(north, sinf(heading))));
-        const Vector3 u = body->dirToWorld(a.clinging ? Vector3Negate(lup) : lup); // (#1224) upside down on a ceiling
-        const Vector3 r = Vector3CrossProduct(u, f); // right-handed (r, u, f)
-        const float k = 0.6f + 0.4f * a.age;
-        {   // (#2140) Out of view: the body's box (a humanoid: 2 m tall), with room for swinging limbs, a held torch and a shield.
-            const Vector3 ext = s.humanoid ? Vector3{ 1.0f, 2.0f, 1.0f } : Vector3Scale(s.size, k);
-            if (!world.inView(Vector3Add(base, Vector3Scale(u, ext.y * 0.5f)), Vector3Length(ext) * 0.75f + 0.5f)) continue;
-        }
+        const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
+        const float k = v.k;
         ++drawnLast;
         const float light = 1.0f; // lit by the instance batch shader (sun, shadows, headlamp)
         auto shade = [&](Color c, float m) { return Color{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; };
         if (s.humanoid) { // (#1225) a cave scavenger: the avatar rig in ragged colours, a torch in hand (the thrower: a stone)
-            AvatarState av;
-            av.session = 0x40000000u | (uint32_t)(a.netId & 0x3FFFFFFFu);
-            av.position = body->toWorldD(at); // (absolute world, as player.position)
-            av.up = u; av.facing = f;
-            av.velocity = Vector3Scale(f, a.moveSpeed);
-            av.held = a.thrower ? "stone" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick)
-            const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
-            av.action = winding ? 1 : 0;
-            av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
-            av.suitColor = s.body;
-            humanoids.push_back(av);
+            humanoids.push_back(HumanoidOf(a, s, *body, v));
             if (s.plankShield) shieldMats.push_back(Matrix{ r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 }); // (#1227)
             continue;
         }
@@ -2686,7 +2823,7 @@ void Animals_Draw3D(Scene& world) {
         rlPushMatrix();
         rlMultMatrixf(MatrixToFloat(m));
         rlScalef(k, k, k);
-        DrawAnimalModel(s, a, shade);
+        if (!SpeciesArt(s)) DrawAnimalModel(s, a, shade); // (#2452) else its .glb (Animals_SubmitArt)
         if ((int)i == aimed) DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * 1.15f, s.size.y * 1.1f, s.size.x * 1.15f, YELLOW);
         rlPopMatrix();
     }
@@ -2725,6 +2862,7 @@ void Animals_Save(FILE* f) {
         // (#1740) ordinary cave creatures are not kept: the rules spawn them again where a player goes underground. Nests stay
         // (guardians); tamed, named and boss creatures will be kept when those exist (none are cave species today).
         if (CaveLifecycleOn() && CavePopulation(a.species) && species[a.species].id != "creature_nest") continue;
+        if (a.haunt) continue; // (#2496) a shade belongs to the moment: it does not outlive a reload
         fprintf(f, "animal %s %s %f %f %f %f %f %f %d %.2f %.2f\n", species[a.species].id.c_str(), a.body.c_str(), a.pos.x, a.pos.y, a.pos.z,
                 a.heading, a.health, a.age, a.fed ? 1 : 0, a.lastBred, a.productReady);
         fprintf(f, "animal_id %llu\n", (unsigned long long)a.netId); // its own line: older builds skip it (#317)
@@ -2911,8 +3049,9 @@ TEST(AnimalAim, StaysOnTheSameAnimalWhenAnEarlierOneGoes) {
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
-    Projectile stone{ "terra", {}, {}, 5.0f, 1, 0.0, false }, spear = stone, dart = stone;
-    spear.spear = true; dart.dart = true;
+    ProjHit stone; stone.damage = 5.0f; stone.owner = 1;
+    ProjHit spear = stone, dart = stone;
+    spear.kind = ProjKind::Spear; dart.kind = ProjKind::Dart;
     EXPECT_EQ(ProjectileDamage(stone, {}).type, DamageType::Blunt);
     EXPECT_EQ(ProjectileDamage(spear, {}).type, DamageType::Pierce);
     EXPECT_EQ(ProjectileDamage(dart, {}).type, DamageType::Pierce);

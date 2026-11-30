@@ -1,0 +1,1 @@
+in-house: Art session (Claude), anvil workpieces #2577; source Z:\art-sources\workpieces\workpiece_build.py

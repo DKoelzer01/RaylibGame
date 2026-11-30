@@ -8,6 +8,8 @@
 // (the erosion bake v27, #1884, brought two more chambers within 800 m: 22 chambers, 825 m^3, yet 37.5 m^3 a chamber
 // against 36.1 before), so a total failed on rooms the caves didn't change. The budget is today's rock per room plus ~5%:
 // a new kind or wall rule that adds floating pieces to the rooms fails here, more rooms in the sample don't.
+// (#2070 step 3) With the middle and deep cave bands the nearest 30 chambers and 6 caverns are measured (CaveIslands_Measure):
+// the middle band's chambers and the deep caverns (the caverns live 500 m+ down now) are in the sample too.
 #include "scenario.h"
 #include "caveislands.h"
 #include "voxel.h"
@@ -16,7 +18,11 @@
 
 namespace {
 constexpr float kRange = 800.0f;          // m from the start
-constexpr double kPerChamber = 38.0;      // m^3 of floating rock a chamber (722 / 20 = 36.1 today; GUESS margin, the user's rule is "none added")
+// m^3 of floating rock a chamber: 722 / 20 = 36.1 (budget 38) until #2431 put the chambers' roof pockets and wander at a
+// passage's size (they folded the dome): 302 / 23 = 13.1; with #2070's middle-band chambers in the sample 472 / 30 = 15.7.
+// #2431 step 2 halved the chambers' crease term (its hard ridges shed sub-metre crumbs): 353 / 30 = 11.8. 13 (GUESS: ~10%
+// over; the user's rule is "none added"). What is left: crumbs off the large outcrop forms (no wall noise in chambers: 162).
+constexpr double kPerChamber = 13.0;
 constexpr int kMinChambers = 10;          // fewer: the check would say little (today 20-22)
 constexpr float kCavernRange = 1200.0f;   // (#1465) large caverns within this (seed 42: 2, r 86 and 91 m, 2 m grid)
 // m^3 floating a cavern: 784 / 2 when caverns landed, 832 / 2 = 416 after ladder joined staging (#2381). A cavern, like the
@@ -47,7 +53,7 @@ SCENARIO("caves/islands") {
         c.check("enough chambers to judge (>= 10)", r.chambers >= kMinChambers, std::to_string(r.chambers));
         const double perChamber = r.chambers > 0 ? (double)r.volume / r.chambers : 0.0;
         c.metric("floating rock a chamber (m^3)", perChamber, "m^3");
-        c.check("floating rock a chamber within today's budget (<= 38 m^3)", perChamber <= kPerChamber,
+        c.check("floating rock a chamber within today's budget (<= 13 m^3, GUESS)", perChamber <= kPerChamber,
                 std::to_string(perChamber) + " m^3 (" + std::to_string(r.volume) + " in " + std::to_string(r.chambers) + ")");
         c.metric("caverns within 1200 m", r.caverns, "");
         c.metric("floating rock in caverns (m^3)", (double)r.cavernVolume, "m^3");

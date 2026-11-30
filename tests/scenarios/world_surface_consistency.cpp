@@ -1,0 +1,267 @@
+// world/surface-consistency (#2522, step 0 of #2516's surface model plan): measures how the rivers, falls, confluences and
+// lakes sit on the ground, so every later step has numbers to beat. No terrain change and no budgets beyond "something was
+// measured": the values are the baseline. Field queries only (no chunks).
+//  - Falls (#641 review step 0): cross-sections at +3, +10, +30 and +80 m past each lip, sampled every 1 m out to 80 m from
+//    the centre line: the floor width (ground within 1.5 m of the water below the fall), the walls' mean slope, how straight
+//    they are ("V-ness": the share of wall samples within 0.5 m of the straight line from the floor's edge to where the wall
+//    reaches 80% of the drop) and the pool depth (the river's level at the section minus its lowest ground). The lip line:
+//    across the valley, the share of the valley floor (ground 2 m upstream within 2 m of the top) where the ground drops by
+//    more than half the fall within 2 m either side of the lip (a cliff line straight across, the box notch's real fault).
+//  - Confluences: links ending at the same node; the spread of their downstream levels there (a step a tributary falls).
+//  - Lakes: on a 10 m grid over each lake near the start, ground above the level inside the basin's cells (a dry floor) and
+//    ground under the level by more than 0.5 m within 30 m past the water region's edge (a drowned shore: the water ends on
+//    a straight edge there).
+//  - A hash of every link's levels (0.01 m), for host/client and baked/unbaked comparisons (#2523).
+#include "scenario.h"
+#include "rivers.h"
+#include "voxel.h"
+#include "world.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <tuple>
+#include <vector>
+
+namespace {
+constexpr float kReach = 6000.0f;  // m from the start
+constexpr float kHalfSpan = 80.0f; // m either side of a fall's centre line
+
+struct Section { float floorW = 0.0f, slope = 0.0f, vness = 0.0f, pool = 0.0f; bool ok = false; };
+
+// One cross-section: ground every 1 m from -kHalfSpan to +kHalfSpan; w = the water below the fall, drop the fall's height.
+Section Measure(const std::vector<float>& g, float w, float drop) {
+    Section s;
+    const int c = (int)g.size() / 2;
+    if (g[c] > w + 1.5f) return s; // the centre isn't on the floor: no section
+    int lo = c, hi = c;
+    while (lo > 0 && g[lo - 1] <= w + 1.5f) --lo;
+    while (hi + 1 < (int)g.size() && g[hi + 1] <= w + 1.5f) ++hi;
+    s.floorW = (float)(hi - lo + 1);
+    s.pool = w - *std::min_element(g.begin() + lo, g.begin() + hi + 1);
+    const float top = w + 0.8f * drop;
+    int wallN = 0, straight = 0;
+    float slopeSum = 0.0f;
+    int walls = 0;
+    for (int dir : { -1, 1 }) {
+        const int e = dir < 0 ? lo : hi; // the floor's edge
+        int t = e;
+        while (t + dir >= 0 && t + dir < (int)g.size() && g[t] < top) t += dir;
+        if (g[t] < top || t == e) continue; // the wall never reaches 80% of the drop within the span
+        const float run = (float)std::abs(t - e), rise = g[t] - g[e];
+        slopeSum += rise / run;
+        ++walls;
+        for (int i = e + dir; i != t; i += dir) {
+            const float line = g[e] + rise * (float)std::abs(i - e) / run;
+            ++wallN;
+            if (fabsf(g[i] - line) <= 0.5f) ++straight;
+        }
+    }
+    s.slope = walls ? slopeSum / walls : 0.0f;
+    s.vness = wallN ? (float)straight / wallN : 0.0f;
+    s.ok = true;
+    return s;
+}
+
+float Median(std::vector<float> v) {
+    if (v.empty()) return 0.0f;
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+}
+} // namespace
+
+SCENARIO("world/surface-consistency") {
+    s.tags = { "world", "water", "terrain" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 300.0;
+    s.record = false;
+    s.step("an idle world", 120.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        return c.T > 1.0 && WorldIdle();
+    });
+    s.step("falls, confluences and lakes near the start", 150.0, [](ScenarioCtx& c) {
+        const RiverNetwork* net = c.field->rivers();
+        if (!c.check("a river network", net != nullptr)) return true;
+        const Vector3 home = c.spawnDirLocal();
+        const float R = c.field->radius, cosReach = cosf(kReach / R);
+        auto ground = [&](Vector3 d) { return c.field->elevation(d, 0.0f); };
+        auto at = [&](Vector3 base, Vector3 along, float a, Vector3 side, float b) {
+            return Vector3Normalize(Vector3Add(base, Vector3Add(Vector3Scale(along, a / R), Vector3Scale(side, b / R))));
+        };
+
+        // Falls.
+        const float kAt[4] = { 3.0f, 10.0f, 30.0f, 80.0f };
+        std::vector<float> floorW[4], slope[4], vness[4], pool[4], lipShare, floorCv, slopeCv, poolDepth;
+        int pools = 0;
+        long poolSamples = 0, poolDry = 0;
+        int falls = 0;
+        bool printed = false;
+        for (const RiverNetwork::Fall& f : net->waterfalls()) {
+            if (Vector3DotProduct(f.lip, home) < cosReach) continue;
+            ++falls;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
+            const float w = f.top - f.drop;
+            std::string text;
+            for (int k = 0; k < 4; ++k) {
+                std::vector<float> g;
+                for (float o = -kHalfSpan; o <= kHalfSpan; o += 1.0f) g.push_back(ground(at(f.lip, f.down, kAt[k], side, o)));
+                // The water here: the river keeps falling past the pool, so each section is read against its own level.
+                const RiverNetwork::Hit h = net->nearest(at(f.lip, f.down, kAt[k], side, 0.0f), 60.0f);
+                const Section sc = Measure(g, h.found ? std::min(w, h.level) : w, f.drop);
+                if (sc.ok) {
+                    floorW[k].push_back(sc.floorW);
+                    slope[k].push_back(sc.slope);
+                    vness[k].push_back(sc.vness);
+                    pool[k].push_back(sc.pool);
+                }
+                if (!printed && f.drop >= 10.0f) {
+                    text += TextFormat("  +%.0f m:", kAt[k]);
+                    for (int i = 0; i < (int)g.size(); i += 8) text += TextFormat(" %.1f", g[i] - w);
+                    text += "\n";
+                }
+            }
+            if (!printed && f.drop >= 10.0f) {
+                printed = true;
+                c.note(TextFormat("a %.1f m fall (lat %.4f lon %.4f, half width %.1f m): ground over the water below it, -80..+80 m every 8 m:\n%s",
+                                  f.drop, asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG, f.halfWidth, text.c_str()));
+            }
+            int inValley = 0, cliff = 0;
+            for (float o = -kHalfSpan; o <= kHalfSpan; o += 1.0f) {
+                const float up = ground(at(f.lip, f.down, -2.0f, side, o));
+                if (up > f.top + 2.0f) continue; // a valley side, not the floor the river crosses
+                ++inValley;
+                if (up - ground(at(f.lip, f.down, 2.0f, side, o)) > 0.5f * f.drop) ++cliff;
+            }
+            if (inValley) lipShare.push_back((float)cliff / inValley);
+            // #641 ("the rock decides", user 2026-11-29): below a fall the floor and walls change along the river, not one
+            // fixed cross-section. Sections every 5 m from +5 to +60 m: the spread (coefficient of variation) of the floor
+            // width and of the wall slope down this fall's reach.
+            std::vector<float> fw, ws;
+            for (float a = 5.0f; a <= 60.0f; a += 5.0f) {
+                std::vector<float> g;
+                for (float o = -kHalfSpan; o <= kHalfSpan; o += 1.0f) g.push_back(ground(at(f.lip, f.down, a, side, o)));
+                const RiverNetwork::Hit h = net->nearest(at(f.lip, f.down, a, side, 0.0f), 60.0f);
+                const Section sc = Measure(g, h.found ? std::min(w, h.level) : w, f.drop);
+                if (!sc.ok) continue;
+                fw.push_back(sc.floorW);
+                if (sc.slope > 0.0f) ws.push_back(sc.slope);
+            }
+            auto cv = [](const std::vector<float>& v) {
+                if (v.size() < 4) return -1.0f;
+                float m = 0.0f, q = 0.0f;
+                for (float x : v) m += x;
+                m /= (float)v.size();
+                for (float x : v) q += (x - m) * (x - m);
+                return m > 0.0f ? sqrtf(q / (float)v.size()) / m : -1.0f;
+            };
+            if (const float k = cv(fw); k >= 0.0f) floorCv.push_back(k);
+            if (const float k = cv(ws); k >= 0.0f) slopeCv.push_back(k);
+            // #641 plunge pools: inside 0.9 x the rim past the lip, every 2 m, the river's water must cover the ground (dry
+            // ground beside a ribbon of water is the fault Water warned of), and the deepest point is the pool's depth.
+            if (f.poolRadius > 0.0f) {
+                ++pools;
+                float deepest = 0.0f;
+                const float cAlong = 0.6f * f.poolRadius;
+                for (float x = -f.poolRadius; x <= f.poolRadius; x += 2.0f)
+                    for (float y = -f.poolRadius; y <= f.poolRadius; y += 2.0f) {
+                        if (x * x + y * y > 0.81f * f.poolRadius * f.poolRadius || cAlong + x < 1.0f) continue;
+                        const Vector3 q = at(f.lip, f.down, cAlong + x, side, y);
+                        const RiverNetwork::Hit h = net->nearest(q, 60.0f);
+                        const float gq = ground(q);
+                        ++poolSamples;
+                        if (!h.found || h.dist >= h.halfWidth || gq > h.level) ++poolDry;
+                        else deepest = std::max(deepest, h.level - gq);
+                    }
+                poolDepth.push_back(deepest);
+            }
+        }
+        c.note(TextFormat("%d falls within %.0f m", falls, kReach));
+        c.metric("falls measured", falls, "falls");
+        for (int k = 0; k < 4; ++k) {
+            const int d = (int)kAt[k];
+            c.note(TextFormat("+%d m past the lip: %d sections; median floor %.1f m, wall slope %.2f m/m, V-ness %.2f, pool %.1f m",
+                              d, (int)floorW[k].size(), Median(floorW[k]), Median(slope[k]), Median(vness[k]), Median(pool[k])));
+            c.metric(TextFormat("fall floor width at +%d m (median)", d), Median(floorW[k]), "m");
+            c.metric(TextFormat("fall wall slope at +%d m (median)", d), Median(slope[k]), "m/m");
+            c.metric(TextFormat("fall wall V-ness at +%d m (median)", d), Median(vness[k]), "");
+            c.metric(TextFormat("fall pool depth at +%d m (median)", d), Median(pool[k]), "m");
+        }
+        c.metric("valley floor cut as a straight cliff at the lip (median share)", Median(lipShare), "");
+        c.note(TextFormat("+5..+60 m below the lips: %d falls with floor and %d with wall spreads; median CV floor %.2f, wall slope %.2f",
+                          (int)floorCv.size(), (int)slopeCv.size(), Median(floorCv), Median(slopeCv)));
+        c.metric("fall floor width spread along the river (median CV, +5..+60 m)", Median(floorCv), "");
+        c.metric("fall wall slope spread along the river (median CV, +5..+60 m)", Median(slopeCv), "");
+        c.note(TextFormat("plunge pools: %d, %ld samples inside, %ld dry or uncovered; median deepest %.1f m", pools, poolSamples, poolDry, Median(poolDepth)));
+        c.metric("plunge pools near the start", pools, "pools");
+        c.metric("plunge pool samples dry or uncovered", poolSamples ? 100.0 * poolDry / poolSamples : 0.0, "%");
+        c.metric("plunge pool depth (median)", Median(poolDepth), "m");
+        // With pools on (RAYLIBGAME_FALL_POOL), the water covers their floor: under 5% dry (GUESS: the rim's last 10% and
+        // ground the gorge walls hold up between the samples).
+        if (pools > 0) c.check("plunge pools hold water", poolSamples > 0 && poolDry * 20 < poolSamples);
+
+        // Confluences: links meeting at a node (their downstream ends within 1 m), and a hash of every link's levels.
+        std::map<std::tuple<long, long, long>, std::vector<float>> ends;
+        uint64_t hash = 1469598103934665603ull;
+        int links = 0;
+        net->forEachLink([&](const RiverNetwork::Link& l) {
+            ++links;
+            for (float v : { l.la, l.lb }) { hash ^= (uint64_t)(int64_t)lroundf(v * 100.0f); hash *= 1099511628211ull; }
+            if (l.inLake || Vector3DotProduct(Vector3Normalize(l.b), home) < cosReach) return;
+            ends[{ lroundf(l.b.x / 5.0f), lroundf(l.b.y / 5.0f), lroundf(l.b.z / 5.0f) }].push_back(l.lb); // 5 m: one node
+        });
+        int confluences = 0, stepped = 0;
+        float worstStep = 0.0f;
+        for (const auto& [k, lv] : ends) {
+            if (lv.size() < 2) continue;
+            ++confluences;
+            const float step = *std::max_element(lv.begin(), lv.end()) - *std::min_element(lv.begin(), lv.end());
+            if (step > 0.5f) ++stepped;
+            worstStep = std::max(worstStep, step);
+        }
+        c.note(TextFormat("%d links, level hash %016llx; %d confluences near the start, %d with a level step over 0.5 m, worst %.1f m",
+                          links, (unsigned long long)hash, confluences, stepped, worstStep));
+        c.metric("confluences with a level step over 0.5 m", stepped, "confluences");
+        c.metric("worst confluence level step", worstStep, "m");
+        c.metric("confluences near the start", confluences, "confluences");
+
+        // Lakes near the start: dry floor and drowned shore on a 10 m grid.
+        long lakeSamples = 0, dryFloor = 0, drowned = 0;
+        int lakesSeen = 0;
+        std::vector<int> seen;
+        for (float a = -kReach; a <= kReach; a += 200.0f) {
+            for (float b = -kReach; b <= kReach; b += 200.0f) {
+                const Vector3 e1 = Vector3Normalize(Vector3CrossProduct(home, fabsf(home.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 d = at(home, e1, a, Vector3CrossProduct(home, e1), b);
+                float lv, out; int id;
+                if (!net->lakeAt(d, lv, out, id) || std::find(seen.begin(), seen.end(), id) != seen.end()) continue;
+                seen.push_back(id);
+                ++lakesSeen;
+                const RiverNetwork::LakeInfo& L = net->lakeInfo(id);
+                const Vector3 u = Vector3Normalize(Vector3CrossProduct(L.dir, fabsf(L.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 v = Vector3CrossProduct(L.dir, u);
+                const float span = L.r + RiverNetwork::kLakeMargin;
+                for (float x = -span; x <= span; x += 10.0f)
+                    for (float y = -span; y <= span; y += 10.0f) {
+                        const Vector3 q = at(L.dir, u, x, v, y);
+                        float ql, qo; int qid;
+                        const bool near = net->lakeAt(q, ql, qo, qid) && qid == id;
+                        const float gq = ground(q);
+                        ++lakeSamples;
+                        if (near && qo <= 0.0f && gq > L.level + 0.5f) ++dryFloor;
+                        // Just past the water region's edge (lakeAt reports out to 2 x the margin): ground under the level
+                        // there ends the water on a straight edge; farther out it is another valley or below the outlet.
+                        if (near && qo >= RiverNetwork::kLakeMargin && qo < RiverNetwork::kLakeMargin + 30.0f && gq < L.level - 0.5f) ++drowned;
+                    }
+            }
+        }
+        c.note(TextFormat("%d lakes within %.0f m: %ld samples, %ld dry floor (ground over the level inside its cells), %ld drowned shore (ground under the level, no water)",
+                          lakesSeen, kReach, lakeSamples, dryFloor, drowned));
+        c.metric("lake dry-floor samples", (double)dryFloor, "samples");
+        c.metric("lake drowned-shore samples", (double)drowned, "samples");
+        c.check("falls measured near the start", falls > 0);
+        c.check("links in the network", links > 0);
+        return true;
+    });
+}

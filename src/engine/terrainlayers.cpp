@@ -159,13 +159,12 @@ Image GenerateTerrainLayerImage(int layer, int size) {
                     c = Mix(c, { 235, 245, 255, 255 }, crack * 0.8f);
                     break;
                 }
-                case LayerStone: { // grey rock: warped strata bands, fine grain, thin cracks, lichen
-                    const float warp = Fbm(u, v, 3, 4, 73u);
-                    const float band = v * 9.0f + warp * 1.6f;                       // 9 wavy layers per tile (seamless)
-                    const float strata = 0.5f + 0.5f * sinf(band * 6.2831853f);
-                    const float layerTone = Rand01((((int)floorf(band) % 9) + 9) % 9, 0, 75u); // each layer a little lighter or darker (mod 9: the tile's 9 layers repeat, #1859)
+                case LayerStone: { // grey rock: broad mottling, fine grain, thin cracks, lichen
+                    // No bands: the tile is 20 m (texScale 0.05) and its v axis is height on a wall, so fixed stripes made
+                    // level 2.2 m sheets with dark seams on every underground wall (#2517). Real bedding is the strata's job.
+                    const float mottle = Fbm(u, v, 3, 3, 73u); // 3-7 m patches of lighter and darker rock, no direction
                     const float grain = Fbm(u, v, 24, 4, 72u);
-                    c = Mix({ 92, 91, 95, 255 }, { 158, 154, 148, 255 }, 0.5f * grain + 0.22f * strata + 0.25f * layerTone);
+                    c = Mix({ 92, 91, 95, 255 }, { 158, 154, 148, 255 }, 0.5f * grain + 0.45f * mottle);
                     float f1, f2; uint32_t id;
                     Worley(u, v, 5, 71u, f1, f2, id);
                     const float crack = 1.0f - std::clamp((f2 - f1) * 70.0f, 0.0f, 1.0f);
@@ -238,9 +237,12 @@ Image GenerateTerrainLayerImage(int layer, int size) {
                     c = Mix(c, { 22, 22, 26, 255 }, (1.0f - std::clamp((f2 - f1) * 45.0f, 0.0f, 1.0f)) * 0.8f);
                     break;
                 }
-                case LayerSandstone: { // warm tan, wavy bedding, sandy grain
-                    const float bed = 0.5f + 0.5f * sinf((v * 11.0f + 0.6f * Fbm(u, v, 3, 3, 111u)) * 6.2831853f);
-                    c = Mix({ 186, 152, 102, 255 }, { 228, 198, 148, 255 }, 0.45f * bed + 0.35f * Fbm(u, v, 8, 3, 112u));
+                case LayerSandstone: { // warm tan, faint patchy laminae, sandy grain
+                    // Fine laminae (~0.6 m, 32 per 20 m tile) that fade in and out: the old 11 strong beds per tile read as
+                    // level 1.8 m sheets on every wall (#2517).
+                    const float bed = 0.5f + 0.5f * sinf((v * 32.0f + 1.5f * Fbm(u, v, 3, 3, 111u)) * 6.2831853f);
+                    const float show = std::clamp(Fbm(u, v, 4, 2, 114u) * 2.5f - 0.9f, 0.0f, 1.0f); // where the laminae show
+                    c = Mix({ 186, 152, 102, 255 }, { 228, 198, 148, 255 }, 0.15f + 0.2f * bed * show + 0.4f * Fbm(u, v, 8, 3, 112u) + 0.15f * Fbm(u, v, 3, 3, 115u));
                     c = Scale(c, 0.93f + 0.14f * Rand01(x, y, 113u));
                     break;
                 }
@@ -455,5 +457,28 @@ TEST(TerrainLayers, EveryLayerTilesWithoutASeam) {
         }
         UnloadImage(img);
     }
+}
+
+// #2517: stone covers most underground walls, where the tile's v axis is height. Bands along u (rows lighter or darker
+// as a whole) read as level sheets of rock, so the spread of the row means must stay close to that of the column means.
+TEST(TerrainLayers, StoneHasNoLevelBands) {
+    constexpr int kSize = 256;
+    Image img = GenerateTerrainLayerImage(LayerStone, kSize);
+    const Color* px = (const Color*)img.data;
+    auto spread = [&](bool rows) {
+        std::vector<double> mean(kSize, 0.0);
+        for (int y = 0; y < kSize; ++y)
+            for (int x = 0; x < kSize; ++x) {
+                const Color p = px[y * kSize + x];
+                mean[rows ? y : x] += (p.r + p.g + p.b) / (3.0 * kSize);
+            }
+        double m = 0.0, v = 0.0;
+        for (double a : mean) m += a / kSize;
+        for (double a : mean) v += (a - m) * (a - m) / kSize;
+        return sqrt(v);
+    };
+    const double rows = spread(true), cols = spread(false);
+    EXPECT_LE(rows, 1.5 * cols + 1.0) << "stone row-mean spread " << rows << " vs column-mean spread " << cols;
+    UnloadImage(img);
 }
 #endif

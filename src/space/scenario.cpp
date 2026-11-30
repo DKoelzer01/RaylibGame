@@ -15,6 +15,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "profiler.h"
+#include "mainbudget.h"
 #include "gputimer.h"
 #include "envflag.h"
 #include "headless.h"
@@ -168,8 +169,12 @@ struct Run {
     long frames = 0;
     std::string started;
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
+    std::string budgets; // (#2437) the main-thread budget scopes (MainBudget_SummaryJson), taken when it finished
     std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
     int width = 0, height = 0;
+    int loadTimeouts = 0; // (#2436) loading screens that ended on their timeout, not on readiness
+    bool loadTimeoutsJudged = false;
+    bool coldBakeJudged = false; // (#2434)
 } R;
 
 double Wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -239,6 +244,8 @@ std::string ResultsJson() {
          "\", \"reason\": \"" + JsonEsc(R.keepReason) + "\"}";
     const std::string prof = R.finished ? R.profile : Profiler_SummaryJson(); // (#871) the run summary; "" when off
     if (!prof.empty()) j += ",\n  \"profile\": " + prof;
+    // (#2437) Each budget scope: runs, overruns and the worst one in play. The scenario gate (Tools and CI) reads these.
+    j += ",\n  \"budgets\": " + (R.finished ? R.budgets : MainBudget_SummaryJson());
     j += "\n}\n";
     return j;
 }
@@ -267,6 +274,25 @@ void Finish(const std::string& verdict, const std::string& reason) {
             R.finished = false; Finish("FAIL", "the camera or the player was inside solid (expectNoClip)"); return;
         }
     }
+    if (!R.loadTimeoutsJudged) { // (#2436) A perf or soak number taken on a world still building is no number: a timed-out
+        R.loadTimeoutsJudged = true; // loading screen fails them. (Once: the FAIL below calls Finish again.)
+        R.metrics.push_back({ "loading_timeouts", "screens", (double)R.loadTimeouts, true });
+        const bool timed = R.def.name.rfind("perf/", 0) == 0 || R.def.name.rfind("soak/", 0) == 0;
+        if (timed && R.loadTimeouts > 0 && verdict == "PASS") {
+            R.checks.push_back({ "every loading screen ended on readiness, not its timeout", "==", "0", std::to_string(R.loadTimeouts), (double)R.loadTimeouts, false });
+            R.finished = false; Finish("FAIL", "a loading screen ended on its timeout (the world was not ready)"); return;
+        }
+    }
+    if (!R.coldBakeJudged) { // (#2434) After the CI warm-up step every scenario starts from a warm erosion bake: a miss is a
+        R.coldBakeJudged = true; // cache that no longer matches (the 8 "second start bakes again" issues), 25+ min lost per part.
+        static const bool mustHit = EnvFlag("RAYLIBGAME_BAKE_MUST_HIT"); // (the warm-up step sets it to 0)
+        std::string miss;
+        for (const auto& p : StartPhases::Snapshot()) if (p.name == "bake" && p.detail.rfind("MISS", 0) == 0) miss = p.detail;
+        if (mustHit && !miss.empty() && !R.def.hasTag("bakes") && verdict == "PASS") { // tag "bakes": it changes world-gen on purpose
+            R.checks.push_back({ "the erosion bake came from the cache", "==", "hit", miss, 1.0, false });
+            R.finished = false; Finish("FAIL", "unexpected cold bake: " + miss); return;
+        }
+    }
     R.finished = true;
     R.verdict = verdict; R.reason = reason;
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
@@ -274,6 +300,10 @@ void Finish(const std::string& verdict, const std::string& reason) {
            R.checks.size(), failed, SimTime() - R.simStart, Wall() - R.wallStart);
     // (#871) The profile covers the scenario, not the bench frames after it.
     R.profile = Profiler_SummaryJson();
+    R.budgets = MainBudget_SummaryJson();
+    for (const MainBudgetStat& b : MainBudget_Stats()) // (#2437) only the scopes that overran
+        if (b.overruns > 0)
+            printf("scenario: budget %s: %ld of %ld runs over %.1f ms, worst %.1f ms\n", b.name, b.overruns, b.runs, b.budgetMs, b.worstMs);
     Profiler_PrintSummary();
     Profiler_Enable(false);
     WriteResults();
@@ -552,6 +582,7 @@ bool Scenario_Frame(Scene& world) {
         printf("[Load] (timings not valid: -O1 build)\n");
 #endif
         ClipTelemetry_Reset(); // (#1442) the scenario's own frames, not the loading screen's
+        MainBudget_Reset();    // (#2437) and its own budget overruns
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
     }
@@ -629,6 +660,13 @@ bool Scenario_Frame(Scene& world) {
     }
     return true;
 }
+
+void Scenario_LoadTimedOut(double seconds, const std::string& why) {
+    if (!R.active || R.finished) return;
+    ++R.loadTimeouts;
+    R.notes.push_back("a loading screen ended on its timeout after " + Num(seconds) + " s: " + why);
+}
+int Scenario_LoadTimeouts() { return R.loadTimeouts; }
 
 // (#1422) Each frame of a loading screen once the world was ready: a heartbeat, and the wall backstop (Scenario_Frame doesn't
 // run then, so a run held in a loading screen ended only when the parent killed it, with nothing said).

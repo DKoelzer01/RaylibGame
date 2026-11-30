@@ -1,0 +1,371 @@
+#include "projectiles.h"
+
+#include "animals.h"     // gAnimalTargets (remote players), gAnimalsReplicated, Animals_SegmentHit
+#include "fluid.h"       // Fluid::GravityScale: the body's pull over Terra's
+#include "instancebatch.h"
+#include "melee.h"       // Melee_SegmentDistance
+#include "player.h"
+#include "plots.h"
+#include "scene.h"
+#include "survival.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+
+#include <raymath.h>
+#include <rlgl.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <vector>
+
+namespace {
+struct Proj {
+    ProjSpawn s;
+    double born = 0.0;
+};
+std::vector<Proj> shots;
+std::map<uint8_t, std::function<ProjNext(const ProjHit&)>> listeners;
+double gClock = 0.0;     // s of steps (the lifetime runs on it)
+uint32_t nextId = 1;
+int gEvents[(int)ProjEvent::Expire + 1] = {};
+
+std::string Trim(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+
+// The creature shots' rows, used when the file is missing (and the first three rows' required names).
+const char* kBuiltIn[] = {
+    "stone | 1 | 0 | 0 | 6 | 16 | blunt | 0 | 2 | - | 0 | stone | 120,115,105",
+    "spear | 1 | 0 | 0 | 6 | 16 | pierce | 0 | 2 | - | 0 | spear | 120,90,60",
+    "dart | 1 | 0 | 0 | 6 | 22 | pierce | 0 | 2 | - | 0 | dart | 255,120,80",
+};
+
+std::vector<ProjKindSpec>& Kinds() {
+    static std::vector<ProjKindSpec> all;
+    static bool loaded = false;
+    if (loaded) return all;
+    loaded = true;
+    std::ifstream f("resources/data/projectiles.txt");
+    std::string line;
+    while (f && std::getline(f, line)) {
+        const std::string t = Trim(line);
+        if (t.empty() || t[0] == '#') continue;
+        ProjKindSpec k; std::string err;
+        if (!Proj_ParseKind(t, k, &err)) { fprintf(stderr, "projectiles.txt: %s\n", err.c_str()); continue; }
+        all.push_back(k);
+    }
+    // The creature shots' ids go over the network as 0, 1, 2: those rows must come first, in that order.
+    for (int i = 0; i < 3; ++i) {
+        ProjKindSpec b; Proj_ParseKind(kBuiltIn[i], b);
+        if ((int)all.size() <= i || all[i].id != b.id) {
+            fprintf(stderr, "projectiles.txt: row %d must be '%s' (the creature shots come first); using the built-in row\n", i + 1, b.id.c_str());
+            all.insert(all.begin() + i, b);
+        }
+    }
+    return all;
+}
+
+// A shot's deterministic roll in [0, 1) (its id: the same on every run, and on a server and its clients).
+float Roll(uint32_t id) {
+    uint32_t x = id * 2654435761u;
+    x ^= x >> 15; x *= 2246822519u; x ^= x >> 13;
+    return (float)(x & 0xFFFFFF) / (float)0x1000000;
+}
+
+ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from, const DVec3& rest, uint32_t session = 0, int creature = -1) {
+    if (p.s.authoritative) ++gEvents[(int)what];
+    auto it = listeners.find(p.s.listener);
+    if (it == listeners.end() || !it->second) return ProjNext::Stop;
+    ProjHit h;
+    h.id = p.s.id; h.what = what; h.body = p.s.body; h.pos = pos; h.from = from; h.rest = rest; h.vel = p.s.vel; h.kind = p.s.kind;
+    h.owner = p.s.owner; h.damage = p.s.damage; h.session = session; h.creature = creature; h.authoritative = p.s.authoritative;
+    h.item = p.s.item; h.itemData = p.s.itemData;
+    return it->second(h);
+}
+}
+
+bool Proj_ParseKind(const std::string& line, ProjKindSpec& out, std::string* error) {
+    auto fail = [&](const std::string& why) { if (error) *error = why + ": '" + line + "'"; return false; };
+    std::vector<std::string> f;
+    std::stringstream ss(line);
+    std::string cell;
+    while (std::getline(ss, cell, '|')) f.push_back(Trim(cell));
+    if (f.size() != 13) return fail("13 columns expected");
+    ProjKindSpec k;
+    k.id = f[0];
+    if (k.id.empty()) return fail("no id");
+    char* end = nullptr;
+    auto num = [&](const std::string& s, float& v) { v = strtof(s.c_str(), &end); return end && end != s.c_str() && *end == 0; };
+    if (!num(f[1], k.gravity) || !num(f[2], k.drag) || !num(f[3], k.radius) || !num(f[4], k.life) || !num(f[5], k.speed) ||
+        !num(f[7], k.damage) || !num(f[8], k.knockback) || !num(f[10], k.breakChance)) return fail("a number column is not a number");
+    bool typed = false;
+    for (int t = 0; t < (int)DamageType::Count; ++t)
+        if (f[6] == DamageType_Name((DamageType)t)) { k.type = (DamageType)t; typed = true; }
+    if (!typed) return fail("unknown damage type '" + f[6] + "'");
+    k.recover = f[9] == "-" ? std::string() : f[9];
+    if (f[11] == "stone") k.look = ProjLook::Stone;
+    else if (f[11] == "spear") k.look = ProjLook::Spear;
+    else if (f[11] == "dart") k.look = ProjLook::Dart;
+    else return fail("unknown look '" + f[11] + "'");
+    int r = 0, g = 0, b = 0;
+    if (sscanf(f[12].c_str(), "%d,%d,%d", &r, &g, &b) != 3) return fail("colour is r,g,b");
+    k.color = Color{ (unsigned char)std::clamp(r, 0, 255), (unsigned char)std::clamp(g, 0, 255), (unsigned char)std::clamp(b, 0, 255), 255 };
+    k.breakChance = std::clamp(k.breakChance, 0.0f, 1.0f);
+    out = k;
+    return true;
+}
+
+const ProjKindSpec& Proj_Kind(ProjKind k) {
+    const std::vector<ProjKindSpec>& all = Kinds();
+    const size_t i = (size_t)k;
+    return i < all.size() ? all[i] : all[0];
+}
+
+bool Proj_KindNamed(const std::string& id, ProjKind& out) {
+    const std::vector<ProjKindSpec>& all = Kinds();
+    for (size_t i = 0; i < all.size(); ++i) if (all[i].id == id) { out = (ProjKind)i; return true; }
+    return false;
+}
+
+int Proj_KindCount() { return (int)Kinds().size(); }
+
+bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, const std::function<bool(const DVec3&, const DVec3&)>& solid, DVec3* prev, float drag) {
+    if (dt <= 0.0f) return false;
+    const float travel = Vector3Length(vel) * dt;
+    const int n = std::clamp((int)std::ceil(travel / kProjSubstep), 1, kProjMaxSubsteps);
+    const float h = dt / (float)n;
+    const float keep = std::max(0.0f, 1.0f - drag * h);
+    for (int i = 0; i < n; ++i) {
+        const DVec3 a = pos;
+        vel = Vector3Add(vel, Vector3Scale(up, -g * h));
+        if (drag > 0.0f) vel = Vector3Scale(vel, keep);
+        pos = pos + Vector3Scale(vel, h);
+        if (solid(a, pos)) { if (prev) *prev = a; return true; }
+    }
+    if (prev) *prev = pos;
+    return false;
+}
+
+uint32_t Projectiles_Spawn(const ProjSpawn& s) {
+    Proj p;
+    p.s = s;
+    if (!p.s.id) p.s.id = nextId++;
+    p.born = gClock;
+    shots.push_back(p);
+    return p.s.id;
+}
+
+void Projectiles_End(uint32_t id) {
+    for (size_t k = 0; k < shots.size(); ++k)
+        if (shots[k].s.id == id) { shots[k] = shots.back(); shots.pop_back(); return; }
+}
+
+void Projectiles_SetListener(uint8_t listener, std::function<ProjNext(const ProjHit&)> fn) { listeners[listener] = std::move(fn); }
+void Projectiles_Reset() { shots.clear(); }
+int Projectiles_Count() { return (int)shots.size(); }
+int Projectiles_Events(ProjEvent what) { return gEvents[(int)what]; }
+
+bool Proj_Breaks(uint32_t id, ProjKind kind) { return Roll(id) < Proj_Kind(kind).breakChance; }
+
+void Projectiles_Step(Scene& world, float dt) {
+    (void)world;
+    if (dt <= 0.0f) return;
+    gClock += dt;
+    if (shots.empty()) return;
+    Planetoid* here = player.nearest;
+    const DVec3 feet = here ? here->toLocalD(player.position) : DVec3{};
+    const bool localVulnerable = here && !survival.dead && !player.flyMode && !gAnimalsReplicated;
+    for (size_t k = 0; k < shots.size();) {
+        Proj& p = shots[k];
+        Planetoid* body = Planetoid::findNet(p.s.body);
+        const ProjKindSpec& spec = Proj_Kind(p.s.kind);
+        bool gone = !body;
+        if (!gone && gClock - p.born > spec.life) { Tell(p, ProjEvent::Expire, p.s.pos, p.s.pos, p.s.pos); gone = true; }
+        if (!gone) {
+            const Vector3 up = Vector3Normalize(p.s.pos.toFloat());
+            const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity;
+            DVec3 hitPos;
+            ProjEvent what = ProjEvent::Terrain;
+            uint32_t session = 0;
+            int creature = -1;
+            // Each sub-step: the ground, the parts, then (on the owning side) what it may hit: the players (the local one
+            // from the feet up, the remote ones as the animals see them) or the creatures.
+            auto solid = [&](const DVec3& a, const DVec3& b) {
+                if (body->densityAt(b.toFloat()) >= ISO_LEVEL) { what = ProjEvent::Terrain; hitPos = b; return true; }
+                const Vector3 af = a.toFloat(), bf = b.toFloat();
+                const Vector3 seg = Vector3Subtract(bf, af);
+                const float len = Vector3Length(seg);
+                if (body->plots && len > 1e-5f) {
+                    const Vector3 dir = Vector3Scale(seg, 1.0f / len);
+                    for (auto& pl : body->plots->plots) {
+                        Int3 c, fn; float d;
+                        if (pl->raycast(af, dir, len + spec.radius, c, fn, d)) { what = ProjEvent::Part; hitPos = a + Vector3Scale(dir, std::max(0.0f, d - spec.radius)); return true; }
+                    }
+                }
+                if (!p.s.authoritative) return false;
+                if (p.s.targets & kProjHitsPlayers) {
+                    const float reach = kProjPlayerRadius + spec.radius;
+                    if (localVulnerable && here == body) {
+                        const Vector3 f = feet.toFloat(), pu = Vector3Normalize(f);
+                        if (Melee_SegmentDistance(af, bf, f, Vector3Add(f, Vector3Scale(pu, kProjPlayerHeight))) < reach) {
+                            what = ProjEvent::Player; session = 0; hitPos = b; return true;
+                        }
+                    }
+                    for (const AnimalTarget& t : gAnimalTargets) {
+                        if (t.body != p.s.body || !t.vulnerable) continue;
+                        const Vector3 tu = Vector3Normalize(t.local);
+                        if (Melee_SegmentDistance(af, bf, t.local, Vector3Add(t.local, Vector3Scale(tu, kProjPlayerHeight))) >= reach) continue;
+                        what = ProjEvent::Player; session = t.session; hitPos = b; return true;
+                    }
+                }
+                if (p.s.targets & kProjHitsCreatures) {
+                    Vector3 at;
+                    const int i = Animals_SegmentHit(body->name, af, bf, spec.radius, &at);
+                    if (i >= 0) { what = ProjEvent::Creature; creature = i; hitPos = DVec3(at); return true; }
+                }
+                return false;
+            };
+            DVec3 prev;
+            if (Proj_Integrate(p.s.pos, p.s.vel, up, g, dt, solid, &prev, spec.drag)) {
+                // Where it came from: 2 m back along its flight (the shield and parry checks face it).
+                const DVec3 from = hitPos - DVec3(Vector3Scale(Vector3Normalize(p.s.vel), 2.0f));
+                const bool hard = what == ProjEvent::Terrain || what == ProjEvent::Part; // always the end of it
+                const ProjNext next = Tell(p, what, hitPos, from, prev, session, creature);
+                if (hard || next == ProjNext::Stop) gone = true;
+            }
+        }
+        if (gone) { shots[k] = shots.back(); shots.pop_back(); }
+        else ++k;
+    }
+}
+
+void Projectiles_Draw(Scene& world) {
+    for (const Proj& p : shots) {
+        Planetoid* body = Planetoid::findNet(p.s.body);
+        if (!body) continue;
+        // Under the body's localModel (double translation): a float toWorld 60 km out steps ~4 mm and jitters (#271/#284).
+        const Matrix m = body->localModel(p.s.pos, world.renderOrigin);
+        const Vector3 at{ m.m12, m.m13, m.m14 };
+        if (Vector3Distance(at, world.camera.position) > 120.0f) continue;
+        const Vector3 d = Vector3Normalize(p.s.vel); // body-local, as the model's axes are
+        const ProjKindSpec& spec = Proj_Kind(p.s.kind);
+        rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(m));
+        switch (spec.look) {
+            case ProjLook::Dart: // (#1228) a glowing bolt along its flight
+                for (int s = 0; s < 3; ++s) IB_Cube(Vector3Scale(d, -0.12f * s), { 0.05f, 0.05f, 0.05f }, s == 0 ? spec.color : Color{ 160, 160, 170, 255 });
+                break;
+            case ProjLook::Spear:
+                for (int s = -2; s <= 2; ++s) IB_Cube(Vector3Scale(d, 0.3f * s), { 0.05f, 0.05f, 0.05f }, s == 2 ? Color{ 90, 90, 95, 255 } : spec.color);
+                break;
+            case ProjLook::Stone: IB_Cube({ 0, 0, 0 }, { 0.16f, 0.14f, 0.16f }, spec.color); break;
+        }
+        rlPopMatrix();
+    }
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#1221): the step does not tunnel, and it is the same every time ----
+#include <gtest/gtest.h>
+
+namespace {
+    // A 0.3 m wall across +x at x = 10.1 .. 10.4 (a shot along +x from 0).
+    bool Wall(const DVec3&, const DVec3& b) { return b.x >= 10.1 && b.x <= 10.4; }
+}
+
+TEST(Projectiles, AFastShotDoesNotTunnelThroughAThinWall) {
+    // 30 m/s at 60 Hz moves 0.5 m a step: whole steps sample x = 10.0 and 10.5 and miss the wall. Sub-steps of 0.25 m see it.
+    DVec3 pos{ 0, 0, 0 };
+    Vector3 vel{ 30.0f, 0, 0 };
+    bool hit = false;
+    for (int i = 0; i < 60 && !hit; ++i) hit = Proj_Integrate(pos, vel, { 0, 1, 0 }, 0.0f, 1.0f / 60.0f, Wall);
+    EXPECT_TRUE(hit);
+    EXPECT_GE(pos.x, 10.1);
+    EXPECT_LE(pos.x, 10.4);
+}
+
+TEST(Projectiles, TheArcFollowsGravityAndIsTheSameEveryRun) {
+    auto fly = [] {
+        DVec3 pos{ 0, 0, 0 };
+        Vector3 vel{ 10.0f, 10.0f, 0 };
+        for (int i = 0; i < 120; ++i) Proj_Integrate(pos, vel, { 0, 1, 0 }, 9.81f, 1.0f / 60.0f, [](const DVec3&, const DVec3&) { return false; });
+        return pos;
+    };
+    const DVec3 a = fly(), b = fly();
+    EXPECT_EQ(a.x, b.x); EXPECT_EQ(a.y, b.y); EXPECT_EQ(a.z, b.z);
+    // 2 s: x = 20 m; y = 10*2 - 9.81*4/2 = 0.38 m (semi-implicit Euler lands a little lower).
+    EXPECT_NEAR(a.x, 20.0, 1e-3);
+    EXPECT_NEAR(a.y, 0.38, 0.25);
+}
+
+TEST(Projectiles, DragShortensTheFlight) {
+    auto range = [](float drag) {
+        DVec3 pos{ 0, 0, 0 };
+        Vector3 vel{ 40.0f, 0, 0 };
+        for (int i = 0; i < 60; ++i) Proj_Integrate(pos, vel, { 0, 1, 0 }, 0.0f, 1.0f / 60.0f, [](const DVec3&, const DVec3&) { return false; }, nullptr, drag);
+        return pos.x;
+    };
+    EXPECT_NEAR(range(0.0f), 40.0, 1e-3);
+    // 1 s at 0.1/s: v(t) = 40 e^-0.1t, so ~38.06 m.
+    EXPECT_NEAR(range(0.1f), 38.06, 0.1);
+}
+
+TEST(Projectiles, AClientCopyKeepsTheServersIdAndEndsWhenTold) {
+    Projectiles_Reset();
+    ProjSpawn s; s.id = 4242; s.authoritative = false;
+    EXPECT_EQ(Projectiles_Spawn(s), 4242u) << "a client flies the server's shot under the server's id";
+    ProjSpawn mine;
+    EXPECT_NE(Projectiles_Spawn(mine), 0u);
+    EXPECT_EQ(Projectiles_Count(), 2);
+    Projectiles_End(4242);
+    EXPECT_EQ(Projectiles_Count(), 1);
+    Projectiles_End(4242); // (already gone: nothing)
+    EXPECT_EQ(Projectiles_Count(), 1);
+    Projectiles_Reset();
+    EXPECT_EQ(Projectiles_Count(), 0);
+}
+
+TEST(Projectiles, SubStepsAreCapped) {
+    DVec3 pos{ 0, 0, 0 };
+    Vector3 vel{ 1000.0f, 0, 0 };
+    int calls = 0;
+    Proj_Integrate(pos, vel, { 0, 1, 0 }, 0.0f, 1.0f / 60.0f, [&](const DVec3&, const DVec3&) { ++calls; return false; });
+    EXPECT_EQ(calls, kProjMaxSubsteps);
+}
+
+TEST(Projectiles, KindsComeFromTheDataFileWithTheCreatureShotsFirst) {
+    EXPECT_EQ(Proj_Kind(ProjKind::Stone).id, "stone");
+    EXPECT_EQ(Proj_Kind(ProjKind::Spear).id, "spear");
+    EXPECT_EQ(Proj_Kind(ProjKind::Dart).id, "dart");
+    ProjKind k;
+    ASSERT_TRUE(Proj_KindNamed("thrown_spear", k));
+    EXPECT_EQ(Proj_Kind(k).type, DamageType::Pierce);
+    EXPECT_EQ(Proj_Kind(k).recover, "self");
+    ASSERT_TRUE(Proj_KindNamed("thrown_stone", k));
+    EXPECT_EQ(Proj_Kind(k).recover, "throwing_stone");
+    EXPECT_FALSE(Proj_KindNamed("no_such_kind", k));
+}
+
+TEST(Projectiles, ParseKindRejectsBadRows) {
+    ProjKindSpec k; std::string err;
+    EXPECT_TRUE(Proj_ParseKind("arrow | 1 | 0.02 | 0.03 | 10 | 50 | pierce | 9 | 1 | arrow | 0.25 | dart | 200,180,140", k, &err)) << err;
+    EXPECT_FLOAT_EQ(k.breakChance, 0.25f);
+    EXPECT_EQ(k.look, ProjLook::Dart);
+    EXPECT_FALSE(Proj_ParseKind("arrow | 1 | 0.02", k, &err));
+    EXPECT_FALSE(Proj_ParseKind("arrow | 1 | 0.02 | 0.03 | 10 | 50 | sharp | 9 | 1 | arrow | 0.25 | dart | 200,180,140", k, &err));
+    EXPECT_FALSE(Proj_ParseKind("arrow | x | 0.02 | 0.03 | 10 | 50 | pierce | 9 | 1 | arrow | 0.25 | dart | 200,180,140", k, &err));
+}
+
+TEST(Projectiles, TheBreakRollIsDeterministicAndNearItsChance) {
+    ProjKind k;
+    ASSERT_TRUE(Proj_KindNamed("thrown_stone", k));
+    int broke = 0;
+    for (uint32_t id = 1; id <= 2000; ++id) { if (Proj_Breaks(id, k)) ++broke; EXPECT_EQ(Proj_Breaks(id, k), Proj_Breaks(id, k)); }
+    EXPECT_NEAR(broke / 2000.0, Proj_Kind(k).breakChance, 0.04);
+}
+#endif

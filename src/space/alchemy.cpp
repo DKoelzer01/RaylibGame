@@ -49,6 +49,7 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
             if (name == "tank_measures") outS.tankMeasures = (int)v;
             else if (name == "pipe_measures") outS.pipeMeasures = (int)v;
             else if (name == "feed_measures") outS.feedMeasures = (int)v;
+            else if (name == "jar_measures") outS.jarMeasures = (int)v;
             else if (name == "spill_m3") outS.spillM3 = (float)v;
             else if (name == "fizzle_seconds") outS.fizzleSeconds = (float)v;
             else if (name == "distill_ticks") outS.distillTicks = (int)v;
@@ -121,6 +122,7 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
         } else return fail("not a set, essence or potion line");
     }
     if (outS.feedMeasures > outS.tankMeasures) { error = "alchemy.txt: feed_measures above tank_measures"; return false; }
+    if (outS.jarMeasures < 1 || outS.jarMeasures > outS.tankMeasures) { error = "alchemy.txt: jar_measures must be 1 .. tank_measures"; return false; }
     settings = outS;
     looks = std::move(outL);
     potions = std::move(outP);
@@ -149,6 +151,11 @@ std::string Alchemy_AspectOfItem(const std::string& item) {
     std::string a;
     if (StartsWith(item, "essence_")) a = item.substr(8);
     else if (StartsWith(item, "phial_")) a = item.substr(6);
+    return Aspects_Find(a) ? a : std::string();
+}
+std::string Alchemy_AspectOfJar(const std::string& item) {
+    std::string a;
+    if (StartsWith(item, "jar_")) a = item.substr(4);
     return Aspects_Find(a) ? a : std::string();
 }
 
@@ -428,6 +435,17 @@ void Alchemy_Update(Scene& world, double now) {
 }
 
 bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, const std::string& held) {
+    if (type == PartType::EssenceTank && !Alchemy_AspectOfJar(held).empty()) {
+        if (gNetRole == NetRole::Client) { GameUI_Toast("Jars work only on the host for now"); return true; }
+        const int have = inventory.count(held);
+        if (have <= 0) return true;
+        const Factory::MachineKey key = std::make_tuple(body, plot, part);
+        std::string refusal;
+        const int n = Alchemy_PourJars(key, type, held, have, refusal);
+        if (!refusal.empty()) GameUI_Toast(refusal.c_str());
+        if (n > 0 && inventory.remove(held, n)) inventory.add("mana_jar", n);
+        return true;
+    }
     if (!Alchemy_IsVessel(type)) return false;
     const std::string heldAspect = Alchemy_AspectOfItem(held);
     const bool empty = held == "phial", full = !heldAspect.empty() && held.rfind("phial_", 0) == 0;
@@ -470,6 +488,29 @@ bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, co
     return true;
 }
 
+int Alchemy_PourJars(const Factory::MachineKey& key, PartType type, const std::string& jar, int count, std::string& refusal) {
+    if (type != PartType::EssenceTank) { refusal = "Jars pour only into an essence tank"; return 0; }
+    const std::string aspect = Alchemy_AspectOfJar(jar);
+    if (aspect.empty()) { refusal = "Not a full jar"; return 0; }
+    const auto& slots = Factory::ReadFluids({ key });
+    if (slots.empty() || !slots[0].valid) { refusal = "Tank not ready"; return 0; }
+    const int which = 0;
+    const auto& stacks = slots[0].in;
+    auto Count = [](const std::vector<std::pair<std::string, int>>& slots, const std::string& item) { int n = 0; for (const auto& [id, k] : slots) if (id == item) n += k; return n; };
+    for (const auto& st : stacks)
+        if (st.second > 0 && st.first != Alchemy_EssenceItem(aspect)) {
+            refusal = TextFormat("This tank holds %s essence: aspects never mix", AspectName(Alchemy_AspectOfItem(st.first)).c_str());
+            return 0;
+        }
+    const AlchemySettings& s = Alchemy_Settings();
+    const int room = s.tankMeasures - Count(stacks, Alchemy_EssenceItem(aspect));
+    const int jars = std::min(count, room / s.jarMeasures);
+    if (jars <= 0) { refusal = "It's full"; return 0; }
+    Factory::FluidMove fm; fm.hasTo = true; fm.to = key; fm.toWhich = 0; fm.item = Alchemy_EssenceItem(aspect); fm.count = jars * s.jarMeasures; fm.cap = s.tankMeasures;
+    const int moved = Factory::MoveFluids({ fm })[0];
+    return moved / s.jarMeasures;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1254) ----
 #include <gtest/gtest.h>
@@ -500,12 +541,23 @@ TEST(Alchemy, ShippedDataLoadsAndEveryAspectHasALook) {
     EXPECT_EQ(Alchemy_AspectOfItem("phial"), "");
 }
 
+TEST(Alchemy, AspectOfJar) {
+    LoadShipped();
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_water"), "water");
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_fire"), "fire");
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_none"), "");
+    EXPECT_EQ(Alchemy_AspectOfJar("mana_jar"), "");
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_nothing"), "");
+    EXPECT_EQ(Alchemy_AspectOfJar("phial_water"), "");
+}
+
 TEST(Alchemy, BadDataIsRefused) {
     LoadShipped();
     std::string error;
     EXPECT_FALSE(Alchemy_LoadText("essence nothing | glow 1\n", error)) << "unknown aspect";
     EXPECT_FALSE(Alchemy_LoadText("set nothing 3\n", error));
     EXPECT_FALSE(Alchemy_LoadText("set tank_measures 0\n", error));
+    EXPECT_FALSE(Alchemy_LoadText("set jar_measures 0\n", error));
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2 | effect fly\n", error)) << "unknown effect";
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2, fire 1, water 1 | effect heal 5\n", error)) << "three essences";
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2 | effect night_vision\n", error)) << "a timed effect needs seconds";
