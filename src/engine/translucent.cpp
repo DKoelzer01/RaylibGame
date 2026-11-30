@@ -62,6 +62,7 @@ void Translucent_Flush() {
 }
 
 int Translucent_LastCount() { return gLastCount; }
+int Translucent_Pending() { return (int)gItems.size(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>

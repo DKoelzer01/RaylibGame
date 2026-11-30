@@ -67,6 +67,7 @@ struct MachineView {             // published per machine each tick
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
     std::string alt;                // (#2072) the alternate recipe chosen for it ("" the base recipes)
     long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
+    std::string runLine;            // (#1401) an alchemy vessel's run line; the host fills it for a client's watched machine ("" none)
     bool valid = false;
 };
 
@@ -236,6 +237,9 @@ namespace Factory {
     bool Accepts(PartType type, const std::string& item, int mode = 0);
     void Advance(float simDt);                       // one simulation step (#315): grants the ticks it owes (20 Hz x speed)
     void WaitTicks(int n);                           // run n more ticks now and block until they have
+    // (#2691) Move the clock n ticks on without running them (an empty server's pause ending): summary plots catch up by
+    // rates on their next advance; plots outside the summary sim (multiblocks) stand still through the pause.
+    void SkipTicks(long long n);
     // (#1015) A hash of every plot's simulated state (machines, item networks, shafts), between ticks; the same on every
     // machine and worker count. Scenarios compare it with a golden (ScenarioCtx::hashState, run with RAYLIBGAME_FACTORY_LOCKSTEP).
     uint64_t StateHash();

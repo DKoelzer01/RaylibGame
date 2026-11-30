@@ -193,6 +193,44 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
     case PartType::Distillery: // essence dripping on the condenser's front, as DrawMachine
         p.glow({ 0.26f, f.h + 0.15f, 0.101f }, { 0.08f, 0.12f, 0.01f }, working ? Color{ 205, 190, 255, 255 } : Color{ 45, 40, 60, 255 });
         break;
+    // (#2672 batch D) The steam tier (Z:\art-sources\machines\steam_build.py). Their models turn with the facing, so these
+    // turn too (a code-drawn machine's details stay in plot axes, as before).
+    case PartType::CokeOven:
+        if (working) {
+            rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+            p.glow({ 0, f.h * 0.35f, f.d * 0.5f + 0.02f }, { f.w * 0.6f, f.h * 0.35f, 0.01f }, Color{ (unsigned char)(220 + 35 * sinf((float)GameClock() * 7.0f)), 120, 40, 255 });
+            rlPopMatrix();
+        }
+        break;
+    case PartType::AlloySmelter: // the melt in each crucible
+        if (working) {
+            rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+            for (float x : { -0.22f, 0.22f }) p.glow({ x, f.h + 0.19f, 0 }, { 0.2f, 0.02f, 0.2f }, kGlowOrange);
+            rlPopMatrix();
+        }
+        break;
+    case PartType::ForgeHammer: { // the head, rising and falling between the model's posts
+        const float lift = working ? 0.25f * (0.5f + 0.5f * sinf((float)GameClock() * 5.0f)) : 0.25f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.cube({ 0, f.h + 0.2f + lift, 0 }, { 0.35f, 0.18f, 0.3f }, kSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::SteamMacerator: { // the grinder wheel on the front, over the hopper's foot
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.12f, f.d * 0.5f + 0.02f); rlRotatef((working ? (float)GameClock() : 0.0f) * 400.0f, 0, 0, 1);
+        p.cube({ 0, 0, 0 }, { 0.3f, 0.05f, 0.04f }, kDarkSteel); p.cube({ 0, 0, 0 }, { 0.05f, 0.3f, 0.04f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::SteamLab: { // the dish on its mast, turning while it works, and the screen in the model's bezel
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.glow({ 0, f.h * 0.3f, f.d * 0.5f + 0.02f }, { f.w * 0.5f, f.h * 0.18f, 0.01f }, working ? Color{ 120, 200, 255, 255 } : Color{ 20, 40, 60, 255 });
+        rlTranslatef(-0.25f, f.h, -0.2f); rlRotatef(working ? (float)GameClock() * 45.0f : 0.0f, 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.025f, 0.025f, 0.3f, kDarkSteel);
+        p.cyl({ 0, 0.3f, 0 }, 0.02f, 0.14f, 0.1f, kSteel);
+        rlPopMatrix();
+        break;
+    }
     default: break;
     }
 }

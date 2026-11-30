@@ -496,6 +496,8 @@ jobs:
   # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 4 shards
   # (--shard I/4, every 4th test), one job each of ~35-40 min on the runner, so other runs get the one GPU runner in
   # between. A shard fails only on new failures: the ones in tools/regression_known.txt (with their issues) are reported apart.
+  # The nightly runs two shards at a time (both runners) and skips a shard that would start after 13:00 UTC (07:00 CST):
+  # on 11-30 its four shards, one at a time, held a runner from 05:08 to past 17:00 UTC while PR runs queued (#2690).
   regression:
     name: Regression (--only headless, shard ${{ matrix.shard }}/4)
     needs: [plan, package, linux-gpu]
@@ -504,28 +506,41 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: ${{ github.event_name == 'schedule' && 2 || 1 }}
       matrix:
         shard: [1, 2, 3, 4]
     env:
       SETS: ${{ inputs.regression_sets || 'planet multiplayer' }} # (#1367) the net tests too: they had not run since they moved to their own set
       SHARD: ${{ matrix.shard }}
     steps:
+      - name: Nightly shard too late (13:00-23:00 UTC is the working day)
+        if: ${{ github.event_name == 'schedule' }}
+        run: |
+          h=$(date -u +%-H)
+          if [ "$h" -ge 13 ] && [ "$h" -lt 23 ]; then
+            echo "::notice::nightly regression shard $SHARD skipped: it would start at ${h}:xx UTC, in the working day (#2690)"
+            echo "LATE=1" >> "$GITHUB_ENV"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ env.LATE != '1' }}
         with:
           ref: ${{ env.REF }}
           persist-credentials: false
       - name: Paths and version
+        if: ${{ env.LATE != '1' }}
         run: bash tools/ci/selfhosted_env.sh
       - name: Build (incremental; another branch's run may have used the build folder in between)
+        if: ${{ env.LATE != '1' }}
         timeout-minutes: 30
         run: |
           bash tools/build_linux.sh --inside --out "$OUT" --jobs "$(nproc)"
       - name: Run folder
+        if: ${{ env.LATE != '1' }}
         run: |
           ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
       - name: tools/regression.sh --only headless --shard
+        if: ${{ env.LATE != '1' }}
         timeout-minutes: 80
         run: |
           # The run folder keeps saves/ (the erosion bake of seed 42 is cached there after the first night).
@@ -551,10 +566,10 @@ jobs:
           if [ "$rc" -ne 0 ]; then echo "::error::new regression failures (not in tools/regression_known.txt): see the job summary"; fi
           exit "$rc"
       - name: Save the run summary for the deweyserver MCP tools (#1476)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.LATE != '1' }}
         run: bash tools/ci/save_summary.sh regression-${{ matrix.shard }}
       - name: Upload the regression log
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.LATE != '1' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: regression-headless-log-${{ matrix.shard }}

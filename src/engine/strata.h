@@ -36,6 +36,12 @@ StrataBed Strata_BedAt(const StrataColumn& c, float h, unsigned int seed);
 // surface point s (m). `seed` = the planet's terrain seed.
 StrataColumn Strata_Column(Vector3 s, float continent, unsigned int seed);
 RockType Strata_RockAt(const StrataColumn& c, float h, unsigned int seed);
+// (#2517) The rock at body-local point p (m), h as for Strata_RockAt, `depth` m under the ground and hScale the bake's
+// height scale (metres per h unit). Within 15 m of the ground it is Strata_RockAt (the surface, the bake and the cliffs keep
+// theirs); deeper, a 3D field takes over by 40 m: sedimentary beds warp and carry lenses, and under the sediment pile
+// (200-500 m) the crystalline basement is blobs of granite, plain rock and marble cut by thin basalt dykes. Underground
+// rock was flat sheets by height alone. RAYLIBGAME_STRATA_DEEP=0: Strata_RockAt at every depth.
+RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed);
 float Strata_Hardness(RockType r);     // 0 soft .. 1 hardest: the bake's talus limit
 float Strata_Erodibility(RockType r);  // the stream-power multiplier (soft ~1.5, granite 0.15)
 const char* Strata_Item(RockType r);   // its items.txt id ("stone" for soft rock)
@@ -60,6 +66,7 @@ void Strata_KarstDolines(Vector3 lo, Vector3 hi, float R, unsigned int seed, std
 float Strata_Volcano(Vector3 s, float planetRadius, unsigned int seed, float* weight = nullptr);
 inline bool gStrataFolds = true; // #591; RAYLIBGAME_FOLDS=0 for A/B (its own bake cache)
 inline bool gStrataBeds = true;  // #2064: skewed, lenticular beds and fault throw; RAYLIBGAME_STRATA_BEDS=0 for A/B (its own bake cache)
+inline bool gStrataDeep = true;  // #2517: the underground rock from a 3D field; RAYLIBGAME_STRATA_DEEP=0 for A/B (mesh only, no bake)
 inline bool gStrataClimate = true; // #1990 step 4: caprock where dry, karst where humid; RAYLIBGAME_STRATA_CLIMATE=0 for A/B
 
 #endif
