@@ -76,17 +76,29 @@ SCENARIO("caves/walk-to-mantle") {
         c.metric("spans too tight for the capsule", (float)tooTight);
         c.metric("spans too steep to walk", (float)tooSteep);
 
-        // Every node near a hillside mouth starts the walk (multi-source Dijkstra).
+        // The walk starts at every node near a hillside mouth or resurgence (entrances a person walks into: a karst sink
+        // is a drop) and at every node within 4 m of the ground (a passage open to the surface). Multi-source Dijkstra.
         std::vector<float> dist(nodes.size(), 1e30f);
         std::vector<int> prev(nodes.size(), -1);
         using QE = std::pair<float, int>;
         std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
-        int starts = 0;
+        int starts = 0, byKind[4] = {};
+        auto start = [&](size_t i) { if (dist[i] > 0.0f) { dist[i] = 0.0f; q.push({ 0.0f, (int)i }); ++starts; } };
         for (const auto& m : mouths) {
-            if (m.kind != 0) continue;
+            ++byKind[std::clamp(m.kind, 0, 3)];
+            if (m.kind != 0 && m.kind != 2) continue;
             for (size_t i = 0; i < nodes.size(); ++i)
-                if (Vector3Distance(nodes[i], m.at) < 6.0f && dist[i] > 0.0f) { dist[i] = 0.0f; q.push({ 0.0f, (int)i }); ++starts; }
+                if (Vector3Distance(nodes[i], m.at) < 6.0f) start(i);
         }
+        float shallowest = 1e30f;
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            shallowest = std::min(shallowest, depth(nodes[i]));
+            if (depth(nodes[i]) < 4.0f) start(i);
+        }
+        c.metric("shallowest cave node (m under the ground)", shallowest, "m");
+        c.metric("entrances in the box: hillside", (float)byKind[0]);
+        c.metric("entrances in the box: karst sink", (float)byKind[1]);
+        c.metric("entrances in the box: resurgence", (float)byKind[2]);
         while (!q.empty()) {
             const auto [d, u] = q.top(); q.pop();
             if (d > dist[u]) continue;
@@ -97,8 +109,7 @@ SCENARIO("caves/walk-to-mantle") {
         float reachable = 0.0f;
         for (size_t i = 0; i < nodes.size(); ++i)
             if (dist[i] < 1e29f) { reachable += 1.0f; if (deepest < 0 || depth(nodes[i]) > depth(nodes[deepest])) deepest = (int)i; }
-        c.metric("hillside mouths in the box", (float)std::count_if(mouths.begin(), mouths.end(), [](const auto& m) { return m.kind == 0; }));
-        c.metric("walk start nodes (at a mouth)", (float)starts);
+        c.metric("walk start nodes (at a mouth or the ground)", (float)starts);
         c.metric("nodes reachable on foot", reachable);
         if (deepest < 0) { c.check("a cave mouth leads somewhere on foot", false); return true; }
         for (int u = deepest; u >= 0; u = prev[u]) S.path.push_back(nodes[u]);
