@@ -9,6 +9,7 @@
 #include "questtree.h"
 #include "weather.h"
 #include "rocket.h"
+#include "station.h"
 #include "inventory.h"
 #include "player.h"
 #include "ship.h"
@@ -303,6 +304,13 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         if (survival.inVacuum && !stats.vacuum) { survival.vacuumTime += dt; if (survival.vacuumTime > 60.0f) { survival.health -= 4.0f * std::min(dt, survival.vacuumTime - 60.0f); survival.lastHarm = "vacuum"; } }
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
+        // (#1275) In a sealed room of a station: air to breathe and no vacuum clock. A wall missing or destroyed makes it no room.
+        if (player.nearest && Station_Is(*player.nearest) && !survival.inGas &&
+            Station_Pressurised(*player.nearest, player.position + DVec3(player.up) * (double)player.eyeHeight)) {
+            survival.breathable = true;
+            survival.inVacuum = false;
+            survival.vacuumTime = 0.0f;
+        }
         if (survival.breathable) survival.oxygen = std::min(100.0f, survival.oxygen + survival.airRefillPerSec * dt);
         else {
             // Underwater drains it faster (a rebreather slows that); bigger tanks last longer.
