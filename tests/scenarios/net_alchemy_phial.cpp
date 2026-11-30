@@ -102,6 +102,7 @@ SCENARIO("net/alchemy-phial") {
     s.step("the factory knows the tank: fire in it, phials in his hands", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
+        Factory::Sync(c.world); // once a frame, as the game does: it sends the changed plot's layout and takes the results
         c.waitingFor("the factory to know the tank");
         const std::vector<Factory::FluidSlots> known = Factory::ReadFluids({ TankKey(c) });
         if (known.empty() || !known[0].valid) return false;
