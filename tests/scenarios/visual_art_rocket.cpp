@@ -12,7 +12,7 @@
 
 namespace {
 Plot* plot = nullptr;
-const Part engine{ PartType::RocketEngine, { 0, 1, 0 }, 0, 0 };
+const Part engine{ PartType::RocketEngine, { 0, 1, 0 }, 0, 0 }, tank{ PartType::FuelTank, { 0, 3, 0 }, 0, 0 }; // the tank on the engine
 }
 
 SCENARIO("visual/art-rocket") {
@@ -32,13 +32,15 @@ SCENARIO("visual/art-rocket") {
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
         c.check("engine placed (one cell up: its bell clear of the ground)", plot->place(engine) >= 0);
-        c.camera(plot->toBody({ -1.5f, 1.3f, -1.5f }), plot->toBody({ 0.5f, 0.9f, 0.5f }), plot->up);
+        c.check("fuel tank placed on it", plot->place(tank) >= 0);
+        c.camera(plot->toBody({ -2.2f, 1.6f, -2.2f }), plot->toBody({ 0.5f, 1.3f, 0.5f }), plot->up);
         return true;
     });
     s.step("the model loads and swaps in", 20.0, [](ScenarioCtx& c) {
         c.waitingFor("part:rocket_engine loaded and drawn");
-        if (!art::ArtModelFor("part:rocket_engine") || ArtDraw_LastCount() < 1 || c.t < 1.0) return false;
+        if (!art::ArtModelFor("part:rocket_engine") || !art::ArtModelFor("part:fuel_tank") || ArtDraw_LastCount() < 2 || c.t < 1.0) return false;
         c.check("the plot mesh skips the engine", gPartArtModel && gPartArtModel(PartType::RocketEngine));
+        c.check("the plot mesh skips the fuel tank", gPartArtModel && gPartArtModel(PartType::FuelTank));
         c.shot("art_rocket", 100.0);
         return true;
     });
