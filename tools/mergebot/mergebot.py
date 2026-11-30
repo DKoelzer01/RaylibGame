@@ -308,6 +308,23 @@ def post_once(state, key, subject, body):
         state["posted"].append(key)
 
 
+def guard_evidence(pr, labels):
+    """(#2542) Auto-merge already on a runner-evidence PR whose runner run is not a pass (queued, running, red): turn it
+    off. The bot enabled it when no run for this head existed yet (an ancestor's run counted, or the label came after the
+    enable), the session then dispatched the run, and GitHub merged on "CI ok" while the run was still queued (#2446, #2539).
+    The next cycle enables it again once the run passes."""
+    n, base, sha = pr["number"], pr["base"]["ref"], pr["head"]["sha"]
+    if "runner-evidence" not in labels or (TRAIN and base in TRAIN_BASES):
+        return
+    st, why = runner_state(sha, base, n)
+    if st == "pass":
+        return
+    log("#%s: auto-merge is on but the runner evidence is not (%s): turning it off" % (n, why))
+    if not DRY:
+        gql("mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}", {"id": pr["node_id"]})
+    pr["auto_merge"] = None
+
+
 def cycle(method, state):
     for pr in req("GET", "/repos/%s/pulls?state=open&per_page=100" % REPO):
         n, base, sha = pr["number"], pr["base"]["ref"], pr["head"]["sha"]
@@ -318,6 +335,8 @@ def cycle(method, state):
                 continue
             if pr["draft"] or "ready" not in labels:
                 continue
+            if pr.get("auto_merge"):
+                guard_evidence(pr, labels)
             if not pr.get("auto_merge"):
                 ok = True
                 if "runner-evidence" in labels and TRAIN and base in TRAIN_BASES:

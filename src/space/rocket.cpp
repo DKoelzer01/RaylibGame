@@ -6,6 +6,7 @@
 static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "survival.h"
 #include "station.h"
+#include "dockaid.h"
 #include "buildtool.h"
 #include "gameui.h"
 #include "inventory.h"
@@ -1067,6 +1068,21 @@ static void DrawOrbitMap(Scene& world) {
     DrawText(info.c_str(), 20, GetScreenHeight() - 70, 20, RAYWHITE);
 }
 
+// (#1275) Docking: Rocket_Dock joins within kDockRange m of the station's nearest part and kDockSpeed m/s relative speed; the
+// HUD's readout measures the same way (the station's nearest part from the centre of mass).
+constexpr double kDockRange = 40.0, kDockSpeed = 2.0;
+static DVec3 StationNearestPart(Planetoid& st) {
+    double best = 1e30;
+    DVec3 at = com;
+    for (const auto& pl : st.plots->plots)
+        for (const auto& kv : pl->cells) {
+            const DVec3 p = st.toWorldD(DVec3(pl->toBody(CellCentre(kv.first))));
+            const double d = (p - com).length();
+            if (d < best) { best = d; at = p; }
+        }
+    return at;
+}
+
 void Rocket_DrawHUD(Scene& world) {
     const int x = 20, w = 470;
     int y = 290;
@@ -1100,6 +1116,22 @@ void Rocket_DrawHUD(Scene& world) {
     DrawText(TextFormat("throttle %3.0f%%   fuel %.0f kg   TWR %.2f   %.0f C   warp %.0fx", t.throttle * 100.0f, t.fuel, t.twr, temperature, Rocket_Warp()), x, y, 16, temperature > 700.0f ? ORANGE : RAYWHITE); y += 24;
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
     if (state == RocketState::OnPad) DrawText("E leave the cockpit", x, y, 14, Fade(RAYWHITE, 0.75f));
+    // (#1275) Docking aid: a station within 2 km: range to its nearest part, relative speed, closest approach if nothing
+    // changes. Green when Rocket_Dock would join now.
+    if (state == RocketState::Flying) {
+        Planetoid* st = Station_Nearest(world, com, 2000.0f);
+        if (st && st->plots) {
+            const DVec3 part = StationNearestPart(*st);
+            const DockAid aid = ComputeDockAid(part - com, DVec3(st->linearVelocity) - DVec3(vel), DVec3(0, 0, 0), DVec3(0, 0, 0));
+            const double rel = std::sqrt(aid.closingSpeed * aid.closingSpeed + aid.lateralSpeed * aid.lateralSpeed);
+            const bool ready = aid.range <= kDockRange && rel <= kDockSpeed;
+            const int by = 290 + 190; // under the flight box
+            DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
+            DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
+            DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
+                                ready ? "K docks now" : TextFormat("dock within %.0f m and %.0f m/s (K)", kDockRange, kDockSpeed)), x, by + 20, 16, ready ? GREEN : Fade(RAYWHITE, 0.8f));
+        }
+    }
 }
 
 void Rocket_Reset() {
@@ -1299,8 +1331,8 @@ bool Rocket_Dock() {
     for (const auto& pl : st->plots->plots)
         for (const auto& kv : pl->cells) nearest = std::min(nearest, (st->toWorldD(DVec3(pl->toBody(CellCentre(kv.first)))) - com).length());
     const float rel = Vector3Length(Vector3Subtract(vel, st->linearVelocity));
-    if (nearest > 40.0) { GameUI_Toast(TextFormat("The station is %.0f m away: dock within 40 m", nearest)); return false; }
-    if (rel > 2.0f) { GameUI_Toast(TextFormat("Closing at %.1f m/s: slow to under 2 to dock", rel)); return false; }
+    if (nearest > kDockRange) { GameUI_Toast(TextFormat("The station is %.0f m away: dock within %.0f m", nearest, kDockRange)); return false; }
+    if (rel > kDockSpeed) { GameUI_Toast(TextFormat("Closing at %.1f m/s: slow to under %.0f to dock", rel, kDockSpeed)); return false; }
     // The rocket's plot joins the station's body, keeping its attitude.
     const Vector3 ex = Vector3RotateByQuaternion({ 1, 0, 0 }, rot), ey = Vector3RotateByQuaternion({ 0, 1, 0 }, rot), ez = Vector3RotateByQuaternion({ 0, 0, -1 }, rot);
     std::unique_ptr<Plot> plot = veh->plots->release(vp);

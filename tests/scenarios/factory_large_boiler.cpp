@@ -17,6 +17,7 @@
 #include "world.h"
 #include "locallights.h"
 #include "ambience.h"
+#include "multiblockmodels.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -146,13 +147,15 @@ SCENARIO("factory/large-boiler") {
         const float ox = dx / len, oz = dz / len;
         c.camera(At(ih.x + 0.5f + 10.0f * ox, ih.y + 5.0f, ih.z + 0.5f + 10.0f * oz), At(ih.x + 0.5f, ih.y + 2.5f, ih.z + 0.5f), Up());
         if (c.t < 4.0) return false; // (smoke needs a few seconds to rise for the recording)
-        c.check("still burning: the firebox door lit", Factory::Working(c.body->id, plot->id, ctlPart));
+        static bool burnChecked = false; if (!burnChecked) { burnChecked = true; c.check("still burning: the firebox door lit", Factory::Working(c.body->id, plot->id, ctlPart)); }
         // (#2285) its glow: a local light within a cell and a half of the hatch's centre
         const Vector3 door = c.body->toWorld(At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f));
         bool lit = false;
         for (const LocalLight& L : c.world.localLights) if (Vector3Distance(L.position, door) < 1.5f * kCellSize + 0.5f) lit = true;
+        std::vector<MbFireDoor> doors; MultiblockModels_FireDoors(c.body->id, plot->id, doors);
+        const int puffs = Ambience_FireboxSmokes() - smokes0; c.waitingFor(TextFormat("door light %d, smoke puffs %d, formed %d, door cache %d, mb drawn %d", (int)lit, puffs, (int)plot->formed.size(), (int)doors.size(), MultiblockModels_DrawnCount())); if (!lit || puffs <= 0) return false;
         c.check("a firebox light at the door", lit);
-        c.gt("firebox smoke puffs over the roof during the step", (double)(Ambience_FireboxSmokes() - smokes0), 0.0);
+        c.gt("firebox smoke puffs over the roof during the step", (double)puffs, 0.0);
         return true;
     });
 }

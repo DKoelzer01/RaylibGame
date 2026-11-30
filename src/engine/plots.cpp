@@ -17,6 +17,9 @@
 #include <cstring>
 #include <sstream>
 
+bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
+bool (*gPartArtModelOf)(const Part& p) = nullptr; // (#2465) plots.h
+
 // ---------------------------------------------------------------------------------------------
 // Part definitions
 // ---------------------------------------------------------------------------------------------
@@ -66,6 +69,7 @@ constexpr const char* kPartSaveNames[] = {
     "MbController", "MbCasing", "MbHatch",
     "TripHammer", "Mixer", "RotarySieve", "RotaryPump",
     "BoreholeRig", "LvBoreholeRig",
+    "ManaMixer", "InfusionCoil",
     "Shrine", // (#2402)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
@@ -184,6 +188,7 @@ const char* PartName(PartType t) {
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
+        case PartType::ManaMixer: return "mana mixer"; case PartType::InfusionCoil: return "infusion coil"; // (#2393)
         case PartType::PressurePlate: return "pressure plate";
         case PartType::GasVent: return "gas vent";
         case PartType::Farmland: return "farmland";
@@ -263,6 +268,7 @@ const char* PartMachineName(PartType t) {
         case PartType::SteamEngine: return "steam_engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric_motor";
+        case PartType::ManaMixer: return "mana_mixer"; case PartType::InfusionCoil: return "infusion_coil"; // (#2393)
         default: return nullptr;
     }
 }
@@ -439,6 +445,7 @@ static Color PartColor(PartType t) {
         case PartType::ClaimBanner: return { 190, 70, 60, 255 }; case PartType::ClaimBanner2: return { 205, 140, 70, 255 }; // (#343) by tier
         case PartType::ClaimBanner3: return { 150, 160, 175, 255 }; case PartType::ClaimBanner4: return { 205, 180, 215, 255 };
         case PartType::Meteorite: return { 70, 62, 58, 255 };
+        case PartType::ManaMixer: return { 110, 90, 170, 255 }; case PartType::InfusionCoil: return { 150, 120, 200, 255 }; // (#2393) violet: the magic machines
         case PartType::PressurePlate: return { 122, 116, 106, 255 }; // a shade off the floor's stone: a careful eye sees it
         case PartType::GasVent: return { 96, 110, 70, 255 };         // a mossy grate
         case PartType::Farmland: return { 86, 60, 38, 255 };
@@ -544,6 +551,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: // (#1193; #1271 L6)
         case PartType::ResearchTable: case PartType::ManaSiphon: case PartType::ManaDynamo: // (#1252)
         case PartType::Distillery: case PartType::EssenceTank: case PartType::Cauldron: // (#1254)
+        case PartType::ManaMixer: case PartType::InfusionCoil: // (#2393)
         case PartType::Millstone: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: // (#1269, #1614, #1734)
         case PartType::Bloomery: // (#1271 L2)
         case PartType::SteamAssembler: // (#1271 L6b-2)
@@ -891,6 +899,10 @@ void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& o
     }
 }
 
+void Plot::remeshAll() {
+    for (auto& kv : sections) kv.second.dirty = true;
+}
+
 void Plot::rebuildDirty(const PlanetField* field) {
     std::unordered_map<Int3, std::vector<Int3>> byDirty;
     bool any = false;
@@ -1030,6 +1042,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         const CellShape& shape = ref.shape;
         const Part& pp = parts[ref.part];
         if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+        if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
         Color color = IsShape(pp.type) ? GetBuildMaterial(pp.material).color : PartColor(pp.type);
         if (!IsShape(pp.type) && pp.material > 0 && IsMachine(pp.type)) { // (#1427 L7d) a tiered variant: tinted toward its tier's colour
             const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));

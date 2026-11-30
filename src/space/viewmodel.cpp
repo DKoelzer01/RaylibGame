@@ -1,10 +1,13 @@
 #include "viewmodel.h"
 #include "animals.h"
+#include "artdraw.h"
+#include "artregistry.h"
 #include "buildtool.h"
 #include "gameui.h"
 #include "hotbar.h"
 #include "inventory.h"
 #include "menus.h"
+#include "ranged.h"
 #include "navigation.h"
 #include "player.h"
 #include "rocket.h"
@@ -52,6 +55,7 @@ namespace {
         if (Hotbar_Selected() >= 0) { // a torch in hand (#558: it showed an empty glove, selecting it clears heldTool)
             const std::string& s = Hotbar_Slot(Hotbar_Selected());
             if (Hotbar_IsLight(s) && inventory.held(s) > 0) return s;
+            if (Ranged_RmbAims(s) && inventory.held(s) > 0) return s; // (#2656) a bow, sling, throwing stone: an empty glove before
         }
         return inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(); // (#1503) count() ignores a composed copy: it drew an empty glove
     }
@@ -223,7 +227,56 @@ void Viewmodel_Draw(Scene& world) {
     Box(local({ 0, 0, 0.11f }), { 0.10f, 0.09f, 0.07f }, cuff, handLight);          // suit cuff
     Box(local({ 0, 0, 0 }), { 0.085f, 0.07f, 0.15f }, glove, handLight);             // glove
     const ToolSpec tool = ToolOf(held);
-    if (IsTorch(held)) {
+    // (#2620) A bow, a sling or a throwing stone with its art model (models.txt "item:<id>", tools/ranged_build.py).
+    const bool rangedArt = (held == "weapon_bow" || held == "weapon_sling" || held == "throwing_stone") && art::ArtModelFor("item:" + held);
+    if (rangedArt) {
+        // Ranged_Draw (0..1): the bow's string pulled back toward the eye with an arrow on it; the sling whirled up to
+        // speed beside the fist. GUESS: the poses and sizes (the bow at 0.55 scale canted 15 degrees, 2.5 sling turns a
+        // second at a full wind-up).
+        const float draw = std::clamp(Ranged_Draw(), 0.0f, 1.0f);
+        const art::ModelEntry* entry = nullptr;
+        const auto m = art::ArtModelFor("item:" + held, &entry);
+        rlDrawRenderBatchActive(); // the hand's boxes first
+        if (held == "weapon_bow") {
+            // At rest in the glove, canted; drawn, it swings to the middle of the view (upright, a little canted) so the
+            // arrow lies along the line of sight under the crosshair (from the glove the pull reads as a line to the corner).
+            const Matrix rest = local({ -0.04f, 0.1f, -0.1f }, { 0, 0, 15 });
+            const Vector3 restP = { rest.m12, rest.m13, rest.m14 }, aimP = { 0.05f, -0.09f, -0.62f };
+            const Quaternion q = QuaternionSlerp(QuaternionFromMatrix(rest), QuaternionFromMatrix(MatrixRotateZ(-8.0f * DEG2RAD)), draw);
+            const Vector3 p = Vector3Lerp(restP, aimP, draw);
+            const Matrix bow = MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(QuaternionToMatrix(q), MatrixTranslate(p.x, p.y, p.z)));
+            ArtDraw_DrawNow(m, MatrixMultiply(entry->placement(), bow), light);
+            // The string, from each nock (the model's (0, +-0.556, 0.114)) to the nock point, a box along each half.
+            const Vector3 nock = { 0, 0, 0.12f + 0.4f * draw };
+            for (float s : { 1.0f, -1.0f }) {
+                const Vector3 a = { 0, s * 0.556f, 0.114f }, d = Vector3Subtract(nock, a);
+                const float len = Vector3Length(d);
+                const Vector3 y = Vector3Scale(d, 1.0f / len), x = Vector3Normalize(Vector3CrossProduct(y, { 0, 0, 1 })), z = Vector3CrossProduct(x, y);
+                const Vector3 c = Vector3Add(a, Vector3Scale(d, 0.5f));
+                const Matrix half = { x.x, y.x, z.x, c.x, x.y, y.y, z.y, c.y, x.z, y.z, z.z, c.z, 0, 0, 0, 1 };
+                Box(MatrixMultiply(half, bow), { 0.01f, len, 0.01f }, { 226, 214, 176, 255 }, light);
+            }
+            const art::ModelEntry* ae = nullptr;
+            if (draw > 0.01f)
+                if (const auto arrow = art::ArtModelFor("proj:arrow", &ae)) { // nocked: its tip forward (-z), past the grip
+                    const Matrix on = MatrixMultiply(MatrixRotateX(-90.0f * DEG2RAD), MatrixTranslate(0.025f, 0.0f, nock.z - 0.35f));
+                    ArtDraw_DrawNow(arrow, MatrixMultiply(MatrixMultiply(ae->placement(), on), bow), light);
+                }
+        } else if (held == "weapon_sling") {
+            // The cords hang from the fist; aimed, they whirl in a circle beside it, in the view's plane (about the view
+            // axis), so the pouch sweeps up past the fist where it shows (hanging down, it is under the screen's edge).
+            // At rest it is held up and forward over the fist (-130 degrees) so it is seen at all. (Ranged_Draw is the bow's only.)
+            static float spin = 0.0f;
+            spin = Ranged_Aiming() ? fmodf(spin + GameFrameTime() * 2.5f * 2.0f * PI, 2.0f * PI) : 0.0f;
+            const Matrix sling = MatrixMultiply(MatrixMultiply(MatrixScale(0.5f, 0.5f, 0.5f), MatrixRotateZ(-130.0f * DEG2RAD + spin)), local({ 0, 0.02f, -0.06f }));
+            ArtDraw_DrawNow(m, MatrixMultiply(entry->placement(), sling), light);
+            const art::ModelEntry* se = nullptr;
+            if (const auto stone = art::ArtModelFor("item:throwing_stone", &se)) // in the pouch (its seat at (0, -0.47, 0))
+                ArtDraw_DrawNow(stone, MatrixMultiply(MatrixMultiply(se->placement(), MatrixTranslate(0, -0.44f, 0)), sling), light);
+        } else { // a throwing stone in the fist
+            ArtDraw_DrawNow(m, MatrixMultiply(MatrixMultiply(entry->placement(), MatrixScale(1.2f, 1.2f, 1.2f)), local({ 0, 0.06f, -0.08f }, { 10, 20, 0 })), light);
+        }
+    } else if (IsTorch(held)) {
         // A thin stick held upright (it was an item cube, #558), a wrapped head, and the particle flame over it.
         const bool fibre = held == "fibre_torch";
         const float lit = std::max(light, 0.55f); // its own flame lights the stick and the glove (they read black at night)
@@ -348,6 +401,24 @@ void Viewmodel_Draw(Scene& world) {
         if (const PartMaterial* m = Composed_Material(ItemData::Get(ToolWear_HeldData(held), "h"))) head = { m->r, m->g, m->b, 255 };
         // Scaled to 0.65: full size, the head filled the upper right of the view.
         const Matrix handle = MatrixMultiply(MatrixScale(0.65f, 0.65f, 0.65f), local({ 0, 0.09f, -0.07f }, { -14, 0, 10 }));
+        // (#2452) A tool with an art model (models.txt "item:<tool>") draws it in the handle's frame (the .glb is built
+        // in it: origin at the handle's centre, the handle along +y), its "head" material tinted the head's colour.
+        if (tool.type == ToolType::Pickaxe) {
+            const art::ModelEntry* entry = nullptr;
+            if (const auto m = art::ArtModelFor("item:pickaxe", &entry)) {
+                ArtTint tint;
+                tint.material = m->materialIndex("head");
+                const unsigned char c[3] = { head.r, head.g, head.b };
+                for (int k = 0; k < 3; ++k) tint.rgb[k] = powf(c[k] / 255.0f, 2.2f); // the base colour factor is linear
+                rlDrawRenderBatchActive(); // the boxes drawn so far (the hand) go first
+                ArtDraw_DrawNow(m, MatrixMultiply(entry->placement(), handle), light, tint);
+                rlDrawRenderBatchActive();
+                rlEnableBackfaceCulling();
+                EndMode3D();
+                rlSetClipPlanes(nearDefault, farDefault);
+                return;
+            }
+        }
         Box(handle, { 0.028f, 0.42f, 0.028f }, wood, light);
         auto onHandle = [&](Vector3 p, Vector3 rotDeg = { 0, 0, 0 }) { return MatrixMultiply(At(p, rotDeg), handle); };
         switch (tool.type) {

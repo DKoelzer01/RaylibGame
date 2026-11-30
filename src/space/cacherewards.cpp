@@ -9,7 +9,7 @@
 void Caches_ApplyTeam(int teamId, const std::vector<CacheRoll>& rolls) {
     for (const CacheRoll& r : rolls) {
         if (r.kind == CacheReward::Alt) Caches_AddTeamAlt(teamId, r.id);
-        if (r.kind == CacheReward::Page && Tome_Find(r.id)) Tome_Team(teamId).pages.insert(r.id); // (#2405) found, not bought: no aspects spent
+        if (r.kind == CacheReward::Page && Tome_Find(r.id)) Tome_Team(teamId).Grant(r.id); // (#2405) found, not bought: no aspects spent (#2592: the version goes up, the host's tick sends TomePages)
         if (r.kind != CacheReward::Boost || r.units <= 0) continue;
         const ResearchNode* n = Research_Find(r.id);
         ResearchState& s = Research_Team(teamId);

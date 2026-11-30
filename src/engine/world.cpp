@@ -1,5 +1,6 @@
 #include "world.h"
 #include "profiler.h"
+#include "mainbudget.h"
 #include "frames.h"
 #include "netid.h"
 #include "gamerng.h"
@@ -32,6 +33,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include "starmath.h"
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -1513,6 +1515,7 @@ void advanceBodies(Scene& world, float dt) {
         if (p->orbitParent) { PlaceBodyOnOrbit(*p); moved = true; } // parents come first in the list
     }
     if (moved) world.syncRenderPositions();
+    if (Star_Active()) world.sunDirection = Star_SunDirection(worldTime).toFloat(); // (#1273) light from the star's position
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1688,6 +1691,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     }
     GpuTimer_CpuMark("w-rings");
 
+    const auto tUploads = std::chrono::steady_clock::now(); // (#2437) the "terrain uploads" budget: the pick and the uploads
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
         for (ChunkMeshData& r : results) pendingUploads.push_back(std::move(r));
@@ -1748,6 +1752,9 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
     // collected), so results can't pile up faster than frames take them.
     TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
+    // (#2437) Its own budget row, so streaming at speed is named, not "unattributed" (#2412 round 2): the frame's upload
+    // budget plus one upload's overshoot (the loop stops after the one that crossed it).
+    MainBudget_Record("terrain uploads", uploadBudgetMs + 3.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tUploads).count());
     GpuTimer_CpuMark("w-integrate");
 
     const auto w0 = std::chrono::steady_clock::now();
@@ -2171,6 +2178,7 @@ bool ReloadSystemDef() {
     int singles = 0;
     for (BodyDef& b : sys.bodies) {
         if (b.kind == BodyKind::Ring) { if (!ring) ring = &b; }
+        else if (b.kind == BodyKind::Star) continue; // not a body in the scene
         else { ++singles; if (!start) start = &b; }
     }
     if (start && worldGen.size > 0) start->radius = (float)worldGen.size;
@@ -2222,6 +2230,7 @@ void generateWorld(Scene& world) {
     PROFILE_FUNCTION();
     if (!worldGen.systemLoaded) ReloadSystemDef();
     gRings.clear();
+    Star_Clear();
     NetId_Reset(); // a new world: allocated ids start again (a load sets the counter from its save, #317)
     worldGen.lastSeed = worldGen.seed ? worldGen.seed : rd();
     gen.seed(worldGen.lastSeed);
@@ -2306,6 +2315,10 @@ void generateWorld(Scene& world) {
         if (!d.orbitParent.empty()) {
             auto it = byName.find(d.orbitParent);
             if (it != byName.end()) parent = it->second;
+        }
+        if (d.kind == BodyKind::Star) { // (#1273) not a Planetoid yet: it drives the sun direction (starmath.h); no draws, so seeds stay
+            Star_Configure(d.radius, d.luminosity, d.distance, d.yearSeconds);
+            continue;
         }
         if (d.kind == BodyKind::Ring && parent) {
             // An orbiting ring (ring.h): its rocks are instances, promoted to voxel bodies up close.

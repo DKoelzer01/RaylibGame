@@ -2561,7 +2561,58 @@ void UpdateRiverFlow() {
     }
 }
 
+// (#1469) Lava that touches water cools to rock: twice a second the published bricks are scanned for lava cells with water
+// in a face neighbour; each becomes ground (a basalt fill sphere), so the crust grows as lava keeps flowing against water
+// and the water's own cells stay untouched. Host-side, from the published snapshot: the CPU and GPU kernels don't know it
+// (no parity surface). At most kCrustPerPass cells a pass keeps the chunk rebuilds flat.
+static void CrustLava() {
+    static double nextScan = 0.0;
+    const double now = GetTime();
+    if (now < nextScan) return;
+    nextScan = now + 0.5;
+    int lava = -1;
+    for (int k = 0; k < (int)kinds.size(); ++k) if (kinds[k].id == "lava") lava = k;
+    if (lava < 0) return;
+    constexpr size_t kCrustPerPass = 24;
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    std::vector<std::pair<uint64_t, Vector3>> hits;
+    const float cell = WaterField::CellSize();
+    for (const WaterField::Site& s : snap->sites) {
+        for (const auto& [key, bp] : s.bricks) {
+            const WaterField::Brick* b = bp.get();
+            if (!((b->kinds >> lava) & 1) || hits.size() >= kCrustPerPass) continue;
+            const int bi = (int)(key >> 22) - 1024, bj = (int)((key >> 11) & 2047) - 1024, bk = (int)(key & 2047) - 1024;
+            for (int z = 0; z < WaterField::kBrick; ++z)
+                for (int y = 0; y < WaterField::kBrick; ++y)
+                    for (int x = 0; x < WaterField::kBrick; ++x) {
+                        const int i = WaterField::CellIdx(x, y, z);
+                        if (b->fill[i] == 0 || (b->flags[i] & WaterField::kSolid) || WaterField::CellKind(b->flags[i]) != lava) continue;
+                        const int ci = bi * WaterField::kBrick + x, cj = bj * WaterField::kBrick + y, ck = bk * WaterField::kBrick + z;
+                        static const int kN[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                        bool touchesWater = false;
+                        for (const auto& d : kN) {
+                            uint8_t f = 0, fl = 0;
+                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f > 0 && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true;
+                        }
+                        if (!touchesWater || hits.size() >= kCrustPerPass) continue;
+                        const Vector3 at = Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (ci + 0.5f) * cell),
+                                           Vector3Add(Vector3Scale(s.n, (cj + 0.5f) * cell), Vector3Scale(s.u, (ck + 0.5f) * cell))));
+                        hits.push_back({ s.body, at });
+                    }
+        }
+    }
+    for (const auto& [id, at] : hits) {
+        Planetoid* p = Planetoid::find(id);
+        if (!p) continue;
+        TerrainEdit e;
+        e.center = at; e.radius = 0.55f * cell; e.strength = 0.0f;
+        e.fill = true; e.paint = (int)VoxelMaterial::Basalt;
+        ApplyTerrainEdits(*p, &e, 1);
+    }
+}
+
 void Fluid::Update(Scene& world, float dt) {
+    CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
     accum += dt;
     // RAYLIBGAME_FLUID_LOCKSTEP=1 (tests): wait for a running step instead of skipping the tick, so the water keeps the game's

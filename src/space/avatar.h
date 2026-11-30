@@ -36,6 +36,10 @@ struct AvatarState {
 
 // Draw inside the 3D pass, before InstanceBatch_Flush (the boxes go through the instance batch).
 void Avatar_Draw3D(Scene& world, const std::vector<AvatarState>& avatars);
+// (#2452) From Scene::onSubmitModels, with the same avatars, before Avatar_Draw3D: those the avatar .glb can pose
+// (models.txt "avatar:player"; prone, swimming and flying need its prone/swim/fly clips, #2646) are drawn by it, and
+// Avatar_Draw3D then draws only what they hold.
+void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars);
 // After the 3D pass (2D): names over the heads, fading with distance.
 void Avatar_DrawNameplates(Scene& world, const std::vector<AvatarState>& avatars);
 // A Player's own state as an avatar (the local player for RAYLIBGAME_AVATAR_SELF, bench players); the extras (held item,
@@ -43,5 +47,7 @@ void Avatar_DrawNameplates(Scene& world, const std::vector<AvatarState>& avatars
 AvatarState Avatar_FromPlayer(const Player& p, uint32_t session);
 // (#822) the inventory screen's preview: one avatar alone in `target`, lit like the world where it stands, seen from `eye`.
 void Avatar_DrawPreview(Scene& world, const AvatarState& a, RenderTexture2D& target, Vector3 eye, Vector3 at, Vector3 up);
+// (#2646) Avatars a scenario places (posed figures to look at); drawn each frame with the other players. Empty in play.
+std::vector<AvatarState>& Avatar_TestAvatars();
 
 #endif

@@ -33,6 +33,7 @@ std::string CaveKinds_Glsl() {
     s += Array("float", "kCK_intrude", [](const CaveKindDef& k) { return F(k.intrude); });
     s += Array("float", "kCK_outcropCap", [](const CaveKindDef& k) { return F(k.outcropCap); });
     s += Array("int", "kCK_wander", [](const CaveKindDef& k) { return std::to_string(k.wander); });
+    s += Array("float", "kCK_crease", [](const CaveKindDef& k) { return F(k.crease); });
     // CaveKind_Index, as in cavekinds.h
     s += "int caveKindIndex(float k) { int i = int(k + 0.5); return k < 0.5 ? 0 : i >= kCaveKindCount ? kCaveKindCount - 1 : i; }\n";
     return s;
@@ -65,5 +66,6 @@ TEST(CaveKinds, TheGlslBlockReadsBackExactly) {
     EXPECT_NE(g.find("const float kCK_outline[7] = float[](0.200000003, 0.400000006, 0.200000003, 0.200000003, 0.200000003, 0.200000003, 0.0);"), std::string::npos) << g;
     EXPECT_NE(g.find("const float kCK_fixedLevel[7] = float[](-1.0, 0.449999988, -1.0, -1.0, -1.0, -1.0, -1.0);"), std::string::npos) << g;
     EXPECT_NE(g.find("const int kCK_solid[7] = int[](0, 0, 1, 0, 0, 0, 0);"), std::string::npos) << g;
+    EXPECT_NE(g.find("const float kCK_crease[7] = float[](1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0);"), std::string::npos) << g << " (#2431: chambers' crease at half weight)";
 }
 #endif
