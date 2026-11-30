@@ -3348,6 +3348,36 @@ TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
     EXPECT_FALSE(never.Paused()) << "idle_pause_seconds = 0: never";
 }
 
+// (#2734) Frames that drop sim time for 5 s in a row warn once; a second without a drop ends the run (Recovered).
+// Percentiles and steps cover the last 60 s.
+TEST(ServerPerf, WarnsAfterFiveSecondsOfDropsAndReportsTheRecovery) {
+    ServerPerf perf;
+    double t = 0.0;
+    for (; t < 10.0; t += 1.0 / 60.0) EXPECT_EQ(perf.Update(t, 2.0f, 1, 0.0), ServerPerf::None) << "a healthy minute";
+    int warns = 0;
+    const double slowFrom = t;
+    for (; t < slowFrom + 8.0; t += 0.15) { // 150 ms frames: each drops 0.05 s
+        const ServerPerf::Event e = perf.Update(t, 150.0f, 6, 0.05);
+        EXPECT_NE(e, ServerPerf::Recovered);
+        if (e == ServerPerf::Warn) { ++warns; EXPECT_GE(t - slowFrom, ServerPerf::kWarnAfter); EXPECT_LT(t - slowFrom, ServerPerf::kWarnAfter + 0.2); }
+    }
+    EXPECT_EQ(warns, 1) << "one warning a run";
+    EXPECT_NEAR(perf.droppedTotal, 0.05 * 54, 0.06);
+    EXPECT_EQ(perf.Update(t + 0.5, 2.0f, 1, 0.0), ServerPerf::None) << "0.5 s without a drop: the run goes on";
+    EXPECT_EQ(perf.Update(t + 1.2, 2.0f, 1, 0.0), ServerPerf::Recovered) << "over 1 s without a drop: recovered";
+    EXPECT_NEAR(perf.lastRunDropped, perf.droppedTotal, 1e-9);
+    EXPECT_NEAR(perf.lastRunSeconds, 7.95, 0.2);
+    EXPECT_FLOAT_EQ(perf.WorkPercentile(1.0), 150.0f);
+    EXPECT_FLOAT_EQ(perf.WorkPercentile(0.0), 2.0f);
+    ServerPerf brief;
+    for (double u = 0.0; u < 3.0; u += 0.15) EXPECT_EQ(brief.Update(u, 150.0f, 6, 0.05), ServerPerf::None) << "a 3 s hitch: no warning";
+    EXPECT_EQ(brief.Update(10.0, 2.0f, 1, 0.0), ServerPerf::None) << "and no recovery line for a run that never warned";
+    for (double u = 10.0; u < 80.0; u += 1.0 / 60.0) brief.Update(u, 4.0f, 1, 0.0);
+    EXPECT_FLOAT_EQ(brief.WorkPercentile(0.95), 4.0f) << "the slow frames left the 60 s window";
+    EXPECT_NEAR(brief.StepsPerFrame(), 1.0, 1e-9);
+    EXPECT_NEAR(brief.FramesPerSecond(), 60.0, 0.5);
+}
+
 TEST(HostTimeout, ALoadingClientGetsLongerThanOneInTheGame) { // (#1033)
     EXPECT_DOUBLE_EQ(Host_SilenceLimit(true, true), 15.0) << "in the game: pings every second, 15 s of silence is gone";
     EXPECT_GE(Host_SilenceLimit(true, false), 60.0) << "joined, still loading: one long frame (~37 s on the runner) must not drop it";

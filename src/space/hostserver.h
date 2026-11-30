@@ -19,7 +19,10 @@
 // everyone as PlayerState at 30 Hz (unreliable); the owner reconciles its prediction, the others interpolate.
 
 #include "dvec3.h"
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -83,6 +86,58 @@ struct ServerIdle {
         if (emptySince < 0.0) emptySince = now;
         if (!Paused() && idleAfter > 0.0 && now - emptySince >= idleAfter) pausedAt = now;
         return 0.0;
+    }
+};
+// (#2734) A dedicated server's frame costs for `status`, the warning when the sim drops time, and the perf line each
+// autosave prints. raylib's GetFPS() averaged only between calls (a first call printed 30 / one frame's time: "281 FPS"
+// was one 106.8 ms frame), and a server that dropped 10.6% of its sim time for a day logged nothing (#2691).
+struct ServerPerf {
+    static constexpr double kWindow = 60.0;     // s of frames the percentiles cover
+    static constexpr double kWarnAfter = 5.0;   // s of dropping in a row before the warning
+    static constexpr double kRunGap = 1.0;      // s without a drop that end a run
+    struct Frame { double t; float workMs; int steps; };
+    std::deque<Frame> frames;                   // the last kWindow seconds
+    double droppedTotal = 0.0;                  // sim s dropped since start (frames over the 0.1 s clamp)
+    double runStart = -1.0, runLastDrop = -1.0, runDropped = 0.0; // the current drop run (wall s, sim s)
+    bool runWarned = false;
+    double lastRunSeconds = 0.0, lastRunDropped = 0.0; // the run a Recovered ended (wall s, sim s)
+    enum Event { None, Warn, Recovered };
+    // Each unpaused frame: the wall clock (s), the frame's work (ms, before the frame-rate wait), the sim steps it ran
+    // and the sim seconds it dropped. Returns Warn once a run of drops has lasted kWarnAfter, Recovered when a warned
+    // run ends (no drop for kRunGap s).
+    Event Update(double now, float workMs, int steps, double dropped) {
+        frames.push_back({ now, workMs, steps });
+        while (!frames.empty() && frames.front().t < now - kWindow) frames.pop_front();
+        Event e = None;
+        if (runStart >= 0.0 && dropped <= 0.0 && now - runLastDrop > kRunGap) {
+            if (runWarned) { e = Recovered; lastRunSeconds = runLastDrop - runStart; lastRunDropped = runDropped; }
+            runStart = -1.0; runWarned = false;
+        }
+        if (dropped > 0.0) {
+            droppedTotal += dropped;
+            if (runStart < 0.0) { runStart = now; runDropped = 0.0; }
+            runLastDrop = now; runDropped += dropped;
+            if (!runWarned && now - runStart >= kWarnAfter) { runWarned = true; e = Warn; }
+        }
+        return e;
+    }
+    float WorkPercentile(double p) const { // ms over the window; 0 with no frames
+        if (frames.empty()) return 0.0f;
+        std::vector<float> w; w.reserve(frames.size());
+        for (const Frame& f : frames) w.push_back(f.workMs);
+        const size_t i = std::min(w.size() - 1, (size_t)(p * (double)(w.size() - 1) + 0.5));
+        std::nth_element(w.begin(), w.begin() + (std::ptrdiff_t)i, w.end());
+        return w[i];
+    }
+    double StepsPerFrame() const {
+        if (frames.empty()) return 0.0;
+        long long s = 0; for (const Frame& f : frames) s += f.steps;
+        return (double)s / (double)frames.size();
+    }
+    double FramesPerSecond() const { // frames in the window over the time it spans
+        if (frames.size() < 2) return 0.0;
+        const double span = frames.back().t - frames.front().t;
+        return span > 0.0 ? (double)(frames.size() - 1) / span : 0.0;
     }
 };
 // Tests (#327): a session's player as the server simulates it (body NetId, body-local feet); false: no such player.
