@@ -13,6 +13,9 @@
 // RAYLIBGAME_TRANSLUCENT=0: producers draw these materials opaque as before (A/B).
 bool Translucent_Enabled();
 void Translucent_Submit(float distanceSq, std::function<void()> draw);
+// Inside a draw callback: true in its second (front-face) call. Lines and other unculled geometry draw only then, or
+// they would blend twice.
+bool Translucent_FrontPass();
 void Translucent_Flush();   // draws and empties the queue
 int Translucent_LastCount(); // items drawn by the last flush (tests, the profiler)
 

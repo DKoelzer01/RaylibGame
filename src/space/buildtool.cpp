@@ -4,6 +4,7 @@
 #include "machineact.h"
 #include "buildtool.h"
 #include "belttool.h"
+#include "translucent.h"
 #include "researchgate.h"
 #include "playerinput.h"
 #include "waterworks.h"
@@ -854,35 +855,49 @@ void BuildTool_Draw3D(Scene& world) {
     // green (or red: can't place) with their edges, inflated 2 cm about the cell centre so they stand off the blocks
     // around them (#199), both sides drawn.
     // cross: can't place - each face also gets its diagonals, a cue that doesn't depend on telling the colours apart (#1432).
+    // (#2581) In the translucent queue, sorted with the glass: drawn here, before the glass, a ghost in front of a glass
+    // wall was painted over by it. The queue culls each pass (the far faces, then the near ones), blends premultiplied
+    // and draws the lines in the front pass only. RAYLIBGAME_TRANSLUCENT=0: drawn here, both sides at once, as before.
     auto ghost = [&](const Plot& p, const std::vector<std::pair<Int3, CellShape>>& cells, Color fill, Color edge, bool cross) {
-        std::vector<std::vector<Vector3>> faces;
-        rlDrawRenderBatchActive();
-        rlPushMatrix();
-        rlMultMatrixf(MatrixToFloat(p.cellModel(body, world.renderOrigin)));
-        rlDisableBackfaceCulling();
-        rlDisableDepthMask();
-        constexpr float kGrow = 1.0f + 0.04f / kCellSize; // 2 cm each side
-        for (const auto& c : cells) {
-            CellShapeFaces(c.second, faces);
-            const Vector3 lo = { (float)c.first.x, (float)c.first.y, (float)c.first.z };
-            auto toPlot = [&](Vector3 v) { // cell units -> plot metres, grown about the cell centre
-                const Vector3 g = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), kGrow), { 0.5f, 0.5f, 0.5f });
-                return Vector3Scale(Vector3Add(lo, g), kCellSize);
-            };
-            for (const auto& poly : faces) {
-                for (size_t i = 1; i + 1 < poly.size(); ++i) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[i]), toPlot(poly[i + 1]), fill);
-                for (size_t i = 0; i < poly.size(); ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[(i + 1) % poly.size()]), edge);
-                if (cross && poly.size() >= 3) { // corner to the opposite corner (a triangle: each corner to the far edge's middle)
-                    const size_t n = poly.size();
-                    if (n >= 4) for (size_t i = 0; i < n / 2; ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[i + n / 2]), edge);
-                    else for (size_t i = 0; i < 3; ++i) DrawLine3D(toPlot(poly[i]), toPlot(Vector3Scale(Vector3Add(poly[(i + 1) % 3], poly[(i + 2) % 3]), 0.5f)), edge);
+        const Matrix model = p.cellModel(body, world.renderOrigin);
+        const bool queued = Translucent_Enabled();
+        auto draw = [model, cells, fill, edge, cross, queued]() {
+            const bool lines = !queued || Translucent_FrontPass();
+            auto pm = [queued](Color c) { return queued ? Color{ (unsigned char)(c.r * c.a / 255), (unsigned char)(c.g * c.a / 255), (unsigned char)(c.b * c.a / 255), c.a } : c; };
+            const Color f = pm(fill), e = pm(edge);
+            std::vector<std::vector<Vector3>> faces;
+            rlDrawRenderBatchActive();
+            rlPushMatrix();
+            rlMultMatrixf(MatrixToFloat(model));
+            if (!queued) { rlDisableBackfaceCulling(); rlDisableDepthMask(); }
+            constexpr float kGrow = 1.0f + 0.04f / kCellSize; // 2 cm each side
+            for (const auto& c : cells) {
+                CellShapeFaces(c.second, faces);
+                const Vector3 lo = { (float)c.first.x, (float)c.first.y, (float)c.first.z };
+                auto toPlot = [&](Vector3 v) { // cell units -> plot metres, grown about the cell centre
+                    const Vector3 g = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), kGrow), { 0.5f, 0.5f, 0.5f });
+                    return Vector3Scale(Vector3Add(lo, g), kCellSize);
+                };
+                for (const auto& poly : faces) {
+                    for (size_t i = 1; i + 1 < poly.size(); ++i) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[i]), toPlot(poly[i + 1]), f);
+                    if (!lines) continue;
+                    for (size_t i = 0; i < poly.size(); ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[(i + 1) % poly.size()]), e);
+                    if (cross && poly.size() >= 3) { // corner to the opposite corner (a triangle: each corner to the far edge's middle)
+                        const size_t n = poly.size();
+                        if (n >= 4) for (size_t i = 0; i < n / 2; ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[i + n / 2]), e);
+                        else for (size_t i = 0; i < 3; ++i) DrawLine3D(toPlot(poly[i]), toPlot(Vector3Scale(Vector3Add(poly[(i + 1) % 3], poly[(i + 2) % 3]), 0.5f)), e);
+                    }
                 }
             }
-        }
-        rlDrawRenderBatchActive();
-        rlEnableDepthMask();
-        rlEnableBackfaceCulling();
-        rlPopMatrix();
+            rlDrawRenderBatchActive();
+            if (!queued) { rlEnableDepthMask(); rlEnableBackfaceCulling(); }
+            rlPopMatrix();
+        };
+        if (!queued || cells.empty()) { draw(); return; }
+        const Int3 c0 = cells.front().first;
+        const Vector3 centre = Vector3Transform({ (c0.x + 0.5f) * kCellSize, (c0.y + 0.5f) * kCellSize, (c0.z + 0.5f) * kCellSize }, model);
+        const Matrix iv = MatrixInvert(rlGetMatrixModelview());
+        Translucent_Submit(Vector3DistanceSqr(centre, { iv.m12, iv.m13, iv.m14 }), draw);
     };
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(aim.part, fp);

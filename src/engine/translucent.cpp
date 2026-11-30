@@ -13,7 +13,10 @@ namespace {
 struct Item { float distanceSq; std::function<void()> draw; };
 std::vector<Item> gItems;
 int gLastCount = 0;
+bool gFrontPass = false;
 }
+
+bool Translucent_FrontPass() { return gFrontPass; }
 
 bool Translucent_Enabled() {
     static const bool on = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT"); }();
@@ -44,12 +47,15 @@ void Translucent_Flush() {
     rlEnableBackfaceCulling();
     for (int i : order) {
         rlSetCullFace(RL_CULL_FACE_FRONT); // the far side first
+        gFrontPass = false;
         gItems[i].draw();
         rlDrawRenderBatchActive();
         rlSetCullFace(RL_CULL_FACE_BACK);
+        gFrontPass = true;
         gItems[i].draw();
         rlDrawRenderBatchActive();
     }
+    gFrontPass = false;
     rlSetBlendMode(RL_BLEND_ALPHA);
     rlEnableDepthMask();
     gItems.clear();
