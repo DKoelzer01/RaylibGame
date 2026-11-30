@@ -1,6 +1,8 @@
 #include "projectiles.h"
 
 #include "animals.h"     // gAnimalTargets (remote players), gAnimalsReplicated, Animals_SegmentHit
+#include "artdraw.h"     // (#2620) the arrow model
+#include "artregistry.h"
 #include "fluid.h"       // Fluid::GravityScale: the body's pull over Terra's
 #include "instancebatch.h"
 #include "melee.h"       // Melee_SegmentDistance
@@ -111,6 +113,7 @@ bool Proj_ParseKind(const std::string& line, ProjKindSpec& out, std::string* err
     if (f[11] == "stone") k.look = ProjLook::Stone;
     else if (f[11] == "spear") k.look = ProjLook::Spear;
     else if (f[11] == "dart") k.look = ProjLook::Dart;
+    else if (f[11] == "arrow") k.look = ProjLook::Arrow;
     else return fail("unknown look '" + f[11] + "'");
     int r = 0, g = 0, b = 0;
     if (sscanf(f[12].c_str(), "%d,%d,%d", &r, &g, &b) != 3) return fail("colour is r,g,b");
@@ -244,19 +247,50 @@ void Projectiles_Step(Scene& world, float dt) {
     }
 }
 
-void Projectiles_Draw(Scene& world) {
+namespace {
+// A shot's frame under its body (localModel: double translation), or false past 120 m or within 1.5 m of the eye (the
+// player's own shot starts 0.5 m out and filled the view for a frame, #1221 captures; the hands show it leaving).
+bool ShotFrame(const Scene& world, const Proj& p, Matrix& m) {
+    Planetoid* body = Planetoid::findNet(p.s.body);
+    if (!body) return false;
+    // Under the body's localModel (double translation): a float toWorld 60 km out steps ~4 mm and jitters (#271/#284).
+    m = body->localModel(p.s.pos, world.renderOrigin);
+    const float dist = Vector3Distance({ m.m12, m.m13, m.m14 }, world.camera.position);
+    return dist <= 120.0f && dist >= 1.5f;
+}
+}
+
+static int gArrowArtDrawn = 0;
+int Projectiles_ArtDrawn() { return gArrowArtDrawn; }
+
+void Projectiles_SubmitArt(Scene& world) {
+    int& n = gArrowArtDrawn;
+    n = 0;
+    const art::ModelEntry* entry = nullptr;
+    const auto model = art::ArtModelFor("proj:arrow", &entry);
+    if (!model) return;
     for (const Proj& p : shots) {
-        Planetoid* body = Planetoid::findNet(p.s.body);
-        if (!body) continue;
-        // Under the body's localModel (double translation): a float toWorld 60 km out steps ~4 mm and jitters (#271/#284).
-        const Matrix m = body->localModel(p.s.pos, world.renderOrigin);
-        const Vector3 at{ m.m12, m.m13, m.m14 };
-        // Not past 120 m; nor within 1.5 m of the eye: the player's own shot starts 0.5 m out and filled the view for a frame
-        // (#1221 captures; the hands show it leaving).
-        const float dist = Vector3Distance(at, world.camera.position);
-        if (dist > 120.0f || dist < 1.5f) continue;
-        const Vector3 d = Vector3Normalize(p.s.vel); // body-local, as the model's axes are
+        if (Proj_Kind(p.s.kind).look != ProjLook::Arrow || Vector3LengthSqr(p.s.vel) < 1e-6f) continue;
+        Matrix m;
+        if (!ShotFrame(world, p, m)) continue;
+        // The model's +y along the flight (body-local, as the frame's axes are); x and z any pair square to it.
+        const Vector3 y = Vector3Normalize(p.s.vel);
+        const Vector3 x = Vector3Normalize(Vector3CrossProduct(y, fabsf(y.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 z = Vector3CrossProduct(x, y);
+        const Matrix turn = { x.x, y.x, z.x, 0, x.y, y.y, z.y, 0, x.z, y.z, z.z, 0, 0, 0, 0, 1 };
+        ArtDraw_Submit(model, MatrixMultiply(MatrixMultiply(entry->placement(), turn), m));
+        ++n;
+    }
+}
+
+void Projectiles_Draw(Scene& world) {
+    const bool arrowArt = art::ArtModelFor("proj:arrow") != nullptr; // (#2620) those drew in Projectiles_SubmitArt
+    for (const Proj& p : shots) {
         const ProjKindSpec& spec = Proj_Kind(p.s.kind);
+        if (spec.look == ProjLook::Arrow && arrowArt) continue;
+        Matrix m;
+        if (!ShotFrame(world, p, m)) continue;
+        const Vector3 d = Vector3Normalize(p.s.vel); // body-local, as the model's axes are
         rlPushMatrix();
         rlMultMatrixf(MatrixToFloat(m));
         switch (spec.look) {
@@ -267,6 +301,9 @@ void Projectiles_Draw(Scene& world) {
                 for (int s = -2; s <= 2; ++s) IB_Cube(Vector3Scale(d, 0.3f * s), { 0.05f, 0.05f, 0.05f }, s == 2 ? Color{ 90, 90, 95, 255 } : spec.color);
                 break;
             case ProjLook::Stone: IB_Cube({ 0, 0, 0 }, { 0.16f, 0.14f, 0.16f }, spec.color); break;
+            case ProjLook::Arrow: // (#2620) no model: a thin shaft along its flight, the grey point leading
+                for (int s = -3; s <= 3; ++s) IB_Cube(Vector3Scale(d, 0.1f * s), { 0.025f, 0.025f, 0.025f }, s == 3 ? Color{ 90, 92, 98, 255 } : spec.color);
+                break;
         }
         rlPopMatrix();
     }

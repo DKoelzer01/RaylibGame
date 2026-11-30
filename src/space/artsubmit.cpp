@@ -4,6 +4,7 @@
 #include "avatar.h"
 #include "machinemodels.h"
 #include "plots.h"
+#include "projectiles.h"
 #include "scene.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -48,6 +49,7 @@ void Submit(Scene& world, const std::vector<AvatarState>* players) {
     Machines_SubmitArt(world);
     Animals_SubmitArt(world); // (and the humanoid creatures through the avatar's model)
     if (players) Avatar_SubmitArt(world, *players);
+    Projectiles_SubmitArt(world); // (#2620) arrows in flight
 }
 } // namespace
 

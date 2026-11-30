@@ -17,6 +17,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue"; case NetMsg::BeltSnapshot: return "belt snapshot"; case NetMsg::BeltSteps: return "belt steps"; case NetMsg::BeltResync: return "belt resync"; // (#1735)
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
+        case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
         default: return "?";
     }
 }
@@ -625,6 +626,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
+        case NetMsg::Fire: { MsgFire m; return NetRead(r, m); }
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
@@ -817,6 +819,21 @@ bool NetProto_Test() {
             check(RoundTrip(fa, fb, &sf) && fb.shots.size() == 1 && fb.shots[0].id == 7u && fb.shots[0].kind == 2 && fb.shots[0].vel.y == 4.5f && fb.shots[0].owner == 99ull &&
                   fabs(fb.shots[0].pos.y - 60000.25) < 0.001 && fb.ended == fa.ended && fb.events.size() == 1 && fb.events[0].netId == 1234ull && fb.events[0].kind == 2 && fb.events[0].species == 9, "creature fx");
             samples.push_back(sf);
+            MsgCreatureFx pa, pb; // (#1222) a player's shot: any projectiles.txt row, but none past kNetShotKinds
+            pa.shots.push_back({ 8u, 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 60.0f }, 9, 3ull });
+            check(RoundTrip(pa, pb) && pb.shots.size() == 1 && pb.shots[0].kind == 9, "creature fx: a player's arrow");
+            pa.shots[0].kind = kNetShotKinds;
+            NetWriter bw; NetWrite(bw, pa);
+            MsgCreatureFx bad; NetReader br(bw.bytes.data() + 1, bw.bytes.size() - 1);
+            check(!NetRead(br, bad), "creature fx: a shot kind past the table is malformed");
+        }
+        { // (#1222) a throw or shot from a joined player
+            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f }, b; std::vector<uint8_t> s;
+            check(RoundTrip(a, b, &s) && b.body == 2ull && fabs(b.pos.y - 60001.5) < 0.001 && fabs(b.dir.x - 0.6f) < 1e-3f && fabs(b.dir.z - 0.8f) < 1e-3f &&
+                  fabs(b.draw - 0.75f) < 0.005f, "fire");
+            samples.push_back(s);
+            MsgFire z{ 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 0.0f }, 0.0f }, zb;
+            check(!RoundTrip(z, zb), "fire: no aim is malformed");
         }
         MsgVitals va{ 72.5f, 40.25f, 99.0f, 0.0f, -3.5f, 1 | 8, 3 }, vb; std::vector<uint8_t> s4;
         check(RoundTrip(va, vb, &s4) && fabs(vb.health - 72.5f) < 0.006f && fabs(vb.food - 40.25f) < 0.006f && vb.temperature == -3.5f && vb.flags == 9 && vb.deaths == 3, "vitals"); samples.push_back(s4);
@@ -1003,7 +1020,7 @@ bool NetRead(NetReader& r, MsgCreatureFx& m) {
     for (uint64_t i = 0; i < ns && r.ok; ++i) {
         MsgCreatureFx::Shot s;
         s.id = r.u32(); s.body = r.varu(); s.pos = r.pos(); s.vel.x = r.f32(); s.vel.y = r.f32(); s.vel.z = r.f32(); s.kind = r.u8(); s.owner = r.varu();
-        if (s.kind > 2 || !(std::fabs(s.vel.x) < 200.0f && std::fabs(s.vel.y) < 200.0f && std::fabs(s.vel.z) < 200.0f)) r.ok = false;
+        if (s.kind >= kNetShotKinds || !(std::fabs(s.vel.x) < 200.0f && std::fabs(s.vel.y) < 200.0f && std::fabs(s.vel.z) < 200.0f)) r.ok = false;
         m.shots.push_back(s);
     }
     const uint64_t ne = r.varu();
@@ -1392,6 +1409,18 @@ bool NetRead(NetReader& r, MsgTeamState& m) {
     if (a > 16) return false;
     m.allies.clear();
     for (int i = 0; i < a && r.ok; ++i) m.allies.push_back(r.str(40));
+    return Done(r);
+}
+
+// (#1222) A throw or shot: f32 aim (a unit int16 is fine too, but this is a few bytes a second), the draw in 1/255ths.
+void NetWrite(NetWriter& w, const MsgFire& m) {
+    Id(w, NetMsg::Fire); w.varu(m.body); w.pos(m.pos); w.f32(m.dir.x); w.f32(m.dir.y); w.f32(m.dir.z);
+    w.u8((uint8_t)std::lround(std::clamp(m.draw, 0.0f, 1.0f) * 255.0f));
+}
+bool NetRead(NetReader& r, MsgFire& m) {
+    m.body = r.varu(); m.pos = r.pos(); m.dir.x = r.f32(); m.dir.y = r.f32(); m.dir.z = r.f32(); m.draw = r.u8() / 255.0f;
+    const float len2 = m.dir.x * m.dir.x + m.dir.y * m.dir.y + m.dir.z * m.dir.z;
+    if (!(len2 > 0.81f && len2 < 1.21f)) r.ok = false; // (an aim is a unit vector; NaN fails too)
     return Done(r);
 }
 
