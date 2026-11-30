@@ -12,6 +12,7 @@
 #include "inventory.h"
 #include "melee.h"
 #include "net.h"
+#include "netproto.h"
 #include "player.h"
 #include "playerinput.h"
 #include "projectiles.h"
@@ -30,6 +31,7 @@
 
 namespace {
 constexpr uint8_t kListener = 2;        // the player's weapons (0: creature shots, 1: spells)
+constexpr uint8_t kRemoteListener = 3;  // (#1222) a host: its joined players' weapons
 constexpr float kMinAim = 0.1f;         // s of RMB before LMB throws (a tap of both is not a throw)
 constexpr double kCooldown = 0.6;       // s between throws (GUESS)
 constexpr float kStaminaCost = 8.0f;    // a throw (GUESS: a light swing's cost)
@@ -42,7 +44,7 @@ constexpr float kBowDraw = 0.8f, kBowFullSpeed = 60.0f, kBowQuickDamage = 0.5f, 
 bool gAiming = false;
 float gAimFor = 0.0f, gDraw = 0.0f, gFov = 1.0f;
 double gNextThrow = 0.0;
-int gThrows = 0, gHits = 0;
+int gThrows = 0, gHits = 0, gRemoteHits = 0;
 // The aimed arc, body-local, for the draw.
 uint64_t gArcBody = 0;
 std::vector<DVec3> gArc;
@@ -54,22 +56,41 @@ struct Shot {
     bool fromCell = false; // thrown: the selected cell itself (a composed spear keeps its record)
     bool bow = false;
 };
-bool ShotFor(const std::string& held, Shot& out) {
+// `inv`: whose ammo (the local player's, or a joined player's as the server keeps it, #1222).
+bool ShotFor(const std::string& held, const Inventory& inv, Shot& out) {
     out = Shot{};
     if (held == "throwing_stone" || held == "weapon_spear") {
         out.ammo = held; out.fromCell = true;
         return Proj_KindNamed(held == "throwing_stone" ? "thrown_stone" : "thrown_spear", out.kind);
     }
     if (held == "weapon_sling") { // (GUESS: throwing stones first, then plain stone, then gravel)
-        for (const char* a : { "throwing_stone", "stone", "gravel" }) if (inventory.count(a) >= 1) { out.ammo = a; break; }
+        for (const char* a : { "throwing_stone", "stone", "gravel" }) if (inv.count(a) >= 1) { out.ammo = a; break; }
         return Proj_KindNamed("sling_stone", out.kind);
     }
     if (held == "weapon_bow") { // the best arrow carried (GUESS); each arrow is its own kind (its row's id)
         out.bow = true;
-        for (const char* a : { "arrow_iron", "arrow_bronze", "arrow_flint" }) if (inventory.count(a) >= 1) { out.ammo = a; break; }
+        for (const char* a : { "arrow_iron", "arrow_bronze", "arrow_flint" }) if (inv.count(a) >= 1) { out.ammo = a; break; }
         return Proj_KindNamed(out.ammo.empty() ? "arrow_flint" : out.ammo, out.kind);
     }
     return false;
+}
+float ShotSpeed(const Shot& shot, float draw) {
+    const ProjKindSpec& spec = Proj_Kind(shot.kind);
+    return shot.bow ? spec.speed + (kBowFullSpeed - spec.speed) * draw : spec.speed;
+}
+const char* NoAmmoText(const Shot& shot) { return shot.bow ? "No arrows" : "Nothing to sling: carry stones or gravel"; }
+DamageEvent ShotDamage(const ProjHit& h, Planetoid* body) {
+    const ProjKindSpec& spec = Proj_Kind(h.kind);
+    DamageEvent e;
+    e.amount = h.damage;
+    e.kind = DamageKind::Projectile;
+    e.type = spec.type;
+    e.knockback = spec.knockback;
+    e.poise = h.damage; // (GUESS: a light swing's poise per damage)
+    e.hasSource = body != nullptr;
+    if (body) e.source = body->toWorldD(h.from);
+    e.sourceId = h.owner;
+    return e;
 }
 
 void Land(const ProjHit& h, Planetoid* body) {
@@ -89,23 +110,74 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
     if (!h.authoritative) return ProjNext::Stop;
     Planetoid* body = Planetoid::findNet(h.body);
     if (h.what == ProjEvent::Creature && h.creature >= 0 && h.creature < Animals_Count()) {
-        const ProjKindSpec& spec = Proj_Kind(h.kind);
-        DamageEvent e;
-        e.amount = h.damage;
-        e.kind = DamageKind::Projectile;
-        e.type = spec.type;
-        e.knockback = spec.knockback;
-        e.poise = h.damage; // (GUESS: a light swing's poise per damage)
-        e.hasSource = body != nullptr;
-        if (body) e.source = body->toWorldD(h.from);
-        e.sourceId = h.owner;
         survival.lastDealtAt = SimTime();
         ++gHits;
-        Animals_HitEvent(h.creature, e);
+        Animals_HitEvent(h.creature, ShotDamage(h, body));
     }
     Land(h, body);
+    Animals_FxEnded(h.id); // (a host's clients fly it too)
     return ProjNext::Stop;
 }
+
+// (#1222) Listener 3, on a host: a joined player's shots (owner: the session). A creature hit goes through the server's
+// kill credit (gRemoteShotHit: Host_HitCreature); what was shot lands the same way.
+ProjNext RemoteShotEvent(const ProjHit& h) {
+    if (!h.authoritative) return ProjNext::Stop;
+    Planetoid* body = Planetoid::findNet(h.body);
+    if (h.what == ProjEvent::Creature && h.creature >= 0 && h.creature < Animals_Count()) {
+        DamageEvent e = ShotDamage(h, body);
+        e.sourceId = 0; // (owner is a session here, not a percept id)
+        ++gRemoteHits;
+        if (gRemoteShotHit) gRemoteShotHit((uint32_t)h.owner, h.creature, e);
+    }
+    Land(h, body);
+    Animals_FxEnded(h.id);
+    return ProjNext::Stop;
+}
+void Listen() {
+    static bool listening = false;
+    if (listening) return;
+    listening = true;
+    Projectiles_SetListener(kListener, PlayerShotEvent);
+    Projectiles_SetListener(kRemoteListener, RemoteShotEvent);
+}
+}
+
+std::function<void(const MsgFire&)> gFireRequest;
+std::function<void(uint32_t, int, const DamageEvent&)> gRemoteShotHit;
+
+bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t body, const DVec3& from, Vector3 dir, float draw,
+                     uint64_t owner, ProjSpawn& out, std::string& why) {
+    Shot shot;
+    if (!ShotFor(held, inv, shot)) { why = "not a ranged weapon"; return false; }
+    if (shot.ammo.empty()) { why = NoAmmoText(shot); return false; }
+    draw = shot.bow ? std::clamp(draw, 0.0f, 1.0f) : 0.0f;
+    const ProjKindSpec& spec = Proj_Kind(shot.kind);
+    out = ProjSpawn{};
+    out.body = body; out.pos = from; out.vel = Vector3Scale(Vector3Normalize(dir), ShotSpeed(shot, draw)); out.kind = shot.kind;
+    out.owner = owner; out.listener = owner ? kRemoteListener : kListener;
+    out.targets = kProjHitsCreatures; // (no friendly fire: other players are never hit; PvP is a server setting, off by default)
+    out.item = shot.ammo;
+    if (shot.fromCell) { // thrown itself: that cell (a composed spear keeps its record)
+        if (cell < 0) for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == held) { cell = i; break; }
+        if (cell < 0 || cell >= (int)inv.grid().size() || inv.grid()[cell].id != held) { why = "not carried"; return false; }
+        if (inv.grid()[cell].hasData()) out.itemData = inv.takeInstance(cell).data;
+        else if (!inv.removeAmount(held, 1.0)) { why = "not carried"; return false; }
+    } else if (!inv.removeAmount(shot.ammo, 1.0)) { why = NoAmmoText(shot); return false; }
+    out.damage = spec.damage > 0.0f ? spec.damage : kSpearDamageScale * Weapon_BaseDamage(held, out.itemData);
+    if (shot.bow) out.damage *= kBowQuickDamage + (1.0f - kBowQuickDamage) * draw;
+    return true;
+}
+
+double Ranged_Cooldown() { return kCooldown; }
+float Ranged_StaminaCost() { return kStaminaCost; }
+int Ranged_RemoteHits() { return gRemoteHits; }
+
+uint32_t Ranged_Spawn(const ProjSpawn& s) {
+    Listen();
+    const uint32_t id = Projectiles_Spawn(s);
+    Animals_FxShot(id, s.body, s.pos, s.vel, s.kind, s.owner); // (a host's clients fly it too)
+    return id;
 }
 
 bool Combat7_On() {
@@ -121,8 +193,7 @@ int Ranged_Throws() { return gThrows; }
 int Ranged_Hits() { return gHits; }
 
 void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
-    static bool listening = false;
-    if (!listening) { listening = true; Projectiles_SetListener(kListener, PlayerShotEvent); }
+    Listen();
     static double clock = -1.0;
     const double now = SimTime();
     const float dt = clock < 0.0 ? 0.0f : (float)std::clamp(now - clock, 0.0, 0.1);
@@ -137,7 +208,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     const int cell = Inventory::kGrid + sel;
     const std::string held = sel >= 0 ? inventory.grid()[cell].id : std::string();
     const bool can =Combat7_On() && here && here->field && in.enabled && !player.flyMode && !buildTool.active && !survival.dead &&
-                     ShotFor(held, shot) && (Ranged_RmbAims(held) || !terrainTool.rmbBlocks);
+                     ShotFor(held, inventory, shot) && (Ranged_RmbAims(held) || !terrainTool.rmbBlocks);
     // The bow's zoom eases in and out (about 0.15 s).
     auto ease = [&](float target) { gFov += (target - gFov) * std::min(1.0f, dt * 12.0f); };
     if (!can || !in.down(Act::Secondary)) { gAimFor = 0.0f; gDraw = 0.0f; ease(1.0f); return; }
@@ -148,7 +219,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     ease(shot.bow ? 1.0f - (1.0f - kBowZoom) * gDraw : 1.0f);
 
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
-    const float speed = shot.bow ? spec.speed + (kBowFullSpeed - spec.speed) * gDraw : spec.speed;
+    const float speed = ShotSpeed(shot, gDraw);
     const DVec3 eye = here->toLocalRenderD(world.camera.position, world.renderOrigin);
     const Vector3 look = here->dirToLocal(Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)));
     const DVec3 from = eye + Vector3Scale(look, 0.5f);
@@ -170,30 +241,22 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
 
     if (!in.hit(Act::Primary) || gAimFor < kMinAim || SimTime() < gNextThrow) return;
     gPrimaryLatch.consume(); // (the press is the throw's: no dig or swing on the same hold)
-    if (gNetRole == NetRole::Client) { // (#1222 makes the server throw for a joined player)
-        GameUI_Toast("Throwing works in single player and on a host for now");
-        Audio_Play(Sfx::Error, 0.3f);
-        return;
-    }
-    if (shot.ammo.empty()) { GameUI_Toast(shot.bow ? "No arrows" : "Nothing to sling: carry stones or gravel"); Audio_Play(Sfx::Error, 0.3f); return; }
+    if (shot.ammo.empty()) { GameUI_Toast(NoAmmoText(shot)); Audio_Play(Sfx::Error, 0.3f); return; }
     if (survival.stamina < kStaminaCost) { GameUI_Toast("Too tired to throw"); return; }
 
-    ProjSpawn s;
-    s.body = here->netId; s.pos = from; s.vel = vel; s.kind = shot.kind;
-    s.owner = 0; s.listener = kListener; s.targets = kProjHitsCreatures; // (no friendly fire: other players are never hit, #1222 adds PvP's rule)
-    s.item = shot.ammo;
-    if (shot.fromCell) {
-        InvSlot& slot = inventory.grid()[cell];
-        if (slot.empty()) return;
-        if (slot.hasData()) { // a composed spear: that one, record and all
-            const InvSlot taken = inventory.takeInstance(cell);
-            s.itemData = taken.data;
-        } else if (!inventory.removeAmount(held, 1.0)) return;
-    } else if (!inventory.removeAmount(shot.ammo, 1.0)) return;
-    s.damage = spec.damage > 0.0f ? spec.damage : kSpearDamageScale * Weapon_BaseDamage(held, s.itemData);
-    if (shot.bow) s.damage *= kBowQuickDamage + (1.0f - kBowQuickDamage) * gDraw;
-
-    Projectiles_Spawn(s);
+    if (gNetRole == NetRole::Client) {
+        // (#1222) A joined player: the server throws (it pays the ammo from the inventory it keeps, which comes back as
+        // inventory deltas, and judges the hits); its flight comes back with the creature fx. The feel stays here.
+        if (!gFireRequest) return;
+        MsgFire f;
+        f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw;
+        gFireRequest(f);
+    } else {
+        ProjSpawn s;
+        std::string why;
+        if (!Ranged_MakeShot(held, inventory, cell, here->netId, from, look, gDraw, 0, s, why)) return;
+        Ranged_Spawn(s);
+    }
     survival.stamina = std::max(0.0f, survival.stamina - kStaminaCost);
     survival.staminaUsedAt = SimTime();
     gNextThrow = SimTime() + kCooldown;

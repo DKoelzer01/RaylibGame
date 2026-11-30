@@ -947,6 +947,11 @@ void Animals_TakeFx(MsgCreatureFx& out) {
     out.ended.swap(fxEnded); fxEnded.clear();
     out.events.swap(fxEvents); fxEvents.clear();
 }
+// (#1222) A player's shot on the host goes to the clients with the creatures' (one flight path), and its end.
+void Animals_FxShot(uint32_t id, uint64_t body, const DVec3& pos, Vector3 vel, ProjKind kind, uint64_t owner) {
+    if (gNetRole == NetRole::Host && fxShots.size() < 128) fxShots.push_back({ id, body, pos, vel, (uint8_t)kind, owner });
+}
+void Animals_FxEnded(uint32_t id) { if (gNetRole == NetRole::Host && fxEnded.size() < 128) fxEnded.push_back(id); }
 
 // (#1343, #1364) A client: the server's shots fly here too (a flight only: hits are the server's), ended ones go, and creature
 // events reach this machine's hook (the sounds and captions, #1363).
@@ -956,7 +961,8 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
         const Planetoid* b = Planetoid::findNet(s.body);
         if (!b) continue;
         ProjSpawn p;
-        p.body = s.body; p.pos = s.pos; p.vel = s.vel; p.kind = s.kind == 2 ? ProjKind::Dart : s.kind == 1 ? ProjKind::Spear : ProjKind::Stone;
+        p.body = s.body; p.pos = s.pos; p.vel = s.vel;
+        p.kind = s.kind < Proj_KindCount() ? (ProjKind)s.kind : ProjKind::Stone; // (#1222: a projectiles.txt row; players' shots too)
         p.owner = s.owner; p.id = s.id; p.listener = 0; p.authoritative = false; // (a flight only)
         Projectiles_Spawn(p);
     }
