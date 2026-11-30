@@ -1,0 +1,5 @@
+# cwd regex | area (stop-guard-queue.ps1, #2560); a session can also write its area to build/session-area.txt
+RaylibGame-lod | lighting
+RaylibGame-terrain | terrain
+RaylibGame-art | art
+nogl-ubend-off | tools-and-ci
