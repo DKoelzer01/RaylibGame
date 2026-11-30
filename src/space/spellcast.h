@@ -41,6 +41,12 @@ CastResult Cast_Attempt(MagicPlayerState& s, const Spell& sp, int kindUsed, floa
 // Void/Rot node), strain += 0.5 per unit spent on a big step, strain += 5 per dissonant pair at any size.
 CastResult Cast_AttemptStep(MagicPlayerState& s, const PlanStep& step, int priceTenths, float roll);
 
+// (#2596; user 2026-11-30, U15: a refund takes back strain too) Gives back `tenths` of a step's price: tenths / 10 x costFactor,
+// rounded to a tenth, added to the pool (never above poolMax). When the step was big (it added 0.5 strain a pool unit) the strain
+// that refund added comes off too (never below 0); the strain of dissonant pairs stays (GUESS: the weave was made). Returns the
+// refund before the pool's cap.
+float Cast_RefundStep(MagicPlayerState& s, int tenths, float costFactor, bool bigStep);
+
 // A spell from text, "shape:effect+effect:modifier+modifier" (the modifier part may be left out), e.g. "touch:burn+light:power".
 // False on an unknown id or no shape. Until foci (slice c) hold spells, the bound spell comes from RAYLIBGAME_MAGIC_SPELL.
 bool Spell_Parse(const std::string& text, Spell& out);
