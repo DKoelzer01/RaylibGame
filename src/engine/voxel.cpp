@@ -1778,13 +1778,18 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                 if (l >= topR || R + f.elevation(Vector3Scale(sg.b, 1.0f / l)) - l < topMin) continue;
                 topR = l; top = sg.b;                                    // the deepest (nearest the centre)
             }
-            Vector3 bot{}; float botH = 1e30f;
+            // The bottom: the nearest vertex far enough for a plain descending passage at the slope (with 10% to spare), else
+            // the nearest (a spiral ramp makes up the run).
+            Vector3 bot{}; float botH = 1e30f, botFar = 1e30f; Vector3 far{};
             if (topR < 1e29f)
                 for (const CaveSeg& sg : data->segs) {
                     if (sg.kind != 0 || sg.link || sg.rb < kLinkMinR || Vector3Length(sg.b) >= topR) continue;
                     const float h = across(sg.b, top);
-                    if (h < botH && h <= kLinkBottomReach) { botH = h; bot = sg.b; }
+                    if (h > kLinkBottomReach) continue;
+                    if (h < botH) { botH = h; bot = sg.b; }
+                    if (h >= 1.1f * (topR - Vector3Length(sg.b)) / kLinkSlope && h < botFar) { botFar = h; far = sg.b; }
                 }
+            if (botFar < 1e29f) { botH = botFar; bot = far; }
             if (botH < 1e29f) {
                 // The path in the tangent plane at the top: e1 toward the bottom, e2 level across it.
                 const Vector3 upv = Vector3Normalize(top);
@@ -1808,7 +1813,13 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
                 }
                 const int runSegs = std::max(1, (int)ceilf(runLen / 18.0f));
                 const Vector3 runStart = pts.back();
-                for (int k = 1; k <= runSegs; ++k) pts.push_back(Vector3Lerp(runStart, runEnd, (float)k / (float)runSegs));
+                // The run bends to one side and back (up to 15% of its length): not a ruled line.
+                const float bend = (Ug(g) - 0.5f) * 0.3f * runLen;
+                const Vector3 runSide = runLen > 1.0f ? Vector3Normalize(Vector3CrossProduct(upv, runEnd)) : e2;
+                for (int k = 1; k <= runSegs; ++k) {
+                    const float t = (float)k / (float)runSegs;
+                    pts.push_back(Vector3Add(Vector3Lerp(runStart, runEnd, t), Vector3Scale(runSide, bend * det::Sinf(PI * t))));
+                }
                 std::vector<float> len(pts.size(), 0.0f);
                 for (size_t k = 1; k < pts.size(); ++k) len[k] = len[k - 1] + Vector3Distance(pts[k - 1], pts[k]);
                 std::vector<Vector3> path(pts.size());
@@ -2477,6 +2488,32 @@ void PlanetField::caveMouthsList(Vector3 dir, float range, int kind, std::vector
         for (const CaveMouth& m : cell.mouths)
             if (m.kind == kind && Vector3Distance(Vector3Scale(Vector3Normalize(m.at), radius), s) <= range) { out.push_back(m.at); if (radii) radii->push_back(m.radius); }
     });
+}
+
+void PlanetField::caveLinksNear(Vector3 dir, float range, std::vector<CaveLinkPath>& out) const {
+    out.clear();
+    if (!CavesGraph() || moon || !CaveBandsOn()) return;
+    const Vector3 u = Vector3Normalize(dir);
+    const int Rc = (int)ceilf(range / kCaveCell) + 1;
+    for (int band = 1; band < kCaveBands; ++band) {
+        const float sphere = radius - kCaveBandSphere[band];
+        const Vector3 s = Vector3Scale(u, sphere);
+        const int c0[3] = { (int)floorf(s.x / kCaveCell), (int)floorf(s.y / kCaveCell), (int)floorf(s.z / kCaveCell) };
+        for (int z = -Rc; z <= Rc; ++z)
+            for (int y = -Rc; y <= Rc; ++y)
+                for (int x = -Rc; x <= Rc; ++x) {
+                    const Vector3 cc = { (c0[0] + x + 0.5f) * kCaveCell, (c0[1] + y + 0.5f) * kCaveCell, (c0[2] + z + 0.5f) * kCaveCell };
+                    if (fabsf(Vector3Length(cc) - sphere) > 2.0f * kCaveCell) continue; // only cells on the band's shell
+                    const auto cell = CaveCell(*this, fieldSeed, c0[0] + x, c0[1] + y, c0[2] + z, band);
+                    for (const CaveLink& lk : cell->links) {
+                        if (radius * Vector3Length(Vector3Subtract(Vector3Normalize(lk.top), u)) > range) continue;
+                        CaveLinkPath p; p.band = band; p.spiral = lk.spiral; p.radius = cell->segs[lk.first].ra;
+                        p.pts.push_back(lk.top);
+                        for (int k = lk.first; k < lk.first + lk.count; ++k) p.pts.push_back(cell->segs[k].b);
+                        out.push_back(std::move(p));
+                    }
+                }
+    }
 }
 
 void PlanetField::shaftsNear(Vector3 lo, Vector3 hi, std::vector<CaveShaft>& out) const {
