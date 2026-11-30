@@ -439,7 +439,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
 
 // Per plot, rebuilt when its version changes: each machine's floor centre (plot metres), size and facing.
 namespace {
-    struct MachineSpot { int part; PartType type; Vector3 floorPlot; Frame f; float buried = 0.0f; }; // buried: 1 - sky exposure (#284)
+    struct MachineSpot { int part; PartType type; Vector3 floorPlot; Frame f; float buried = 0.0f; bool artOnly = false; }; // buried: 1 - sky exposure (#284); artOnly: no machine, only its .glb (#2465)
     struct PlotCache { uint32_t version = 0xFFFFFFFFu; std::vector<MachineSpot> spots; };
     std::unordered_map<uint64_t, PlotCache> plotCache; // key: body id ^ plot id
 
@@ -502,9 +502,13 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
         pc.spots.clear();
         for (size_t i = 0; i < plot.parts.size(); ++i) {
             const Part& part = plot.parts[i];
-            if (part.type == PartType::Count || (!IsMachine(part.type) && part.type != PartType::HandPump && part.type != PartType::Torch && part.type != PartType::Snare)) continue;
+            // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
+            const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare;
+            const bool artOnly = !detailed && gPartArtModel && gPartArtModel(part.type);
+            if (part.type == PartType::Count || (!detailed && !artOnly)) continue;
             MachineSpot s;
             if (!SpotOf(plot, i, s)) continue;
+            s.artOnly = artOnly;
             if (body.field) { // sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284)
                 const Vector3 at = plot.toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
                 const float len = Vector3Length(at);
@@ -528,6 +532,10 @@ static Matrix SpotModel(const Planetoid& body, const Plot& pl, const MachineSpot
     return MatrixMultiply(axes, body.localModel(DVec3(pl.origin.x + off.x, pl.origin.y + off.y, pl.origin.z + off.z), renderOrigin));
 }
 
+void Machines_ArtChanged() { // (#2465) the spot lists depend on which parts a model draws
+    for (auto& kv : plotCache) kv.second.version = 0xFFFFFFFFu;
+}
+
 // (#2452) The art model drawing a spot's part type (models.txt "part:<item>"), with its entry; null: the code model.
 static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::ModelEntry** entry) {
     const char* item = PartCostItem(t);
@@ -548,10 +556,25 @@ void Machines_SubmitArt(Scene& world) {
                 const art::ModelEntry* entry = nullptr;
                 auto model = SpotArt(s.type, &entry);
                 if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
-                // The plot frame (east, up, north) is left-handed: a z mirror makes it right-handed for the .glb (its winding
-                // and handedness), and the yaw is taken in the mirrored frame so the model's +z still meets the part's front.
-                const float yaw = atan2f(s.f.front.x, -s.f.front.z);
-                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                Matrix local;
+                if (IsMachine(s.type)) {
+                    // The plot frame (east, up, north) is left-handed: a z mirror makes it right-handed for the .glb (its
+                    // winding and handedness), and the yaw is taken in the mirrored frame so the model's +z still meets the
+                    // part's front. Machines stand upright: their facing is a yaw.
+                    const float yaw = atan2f(s.f.front.x, -s.f.front.z);
+                    local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                } else {
+                    // (#2465) Other parts turn every way (a gearbox on an upright shaft): the part's whole orientation, about
+                    // its footprint's centre (cubic footprints: one cell or 2x2x2). An x mirror keeps the model's +z on the
+                    // part's +z, which the orientation then carries to the plot.
+                    const int* o = Orientation(plot->parts[s.part].orient);
+                    Matrix r = MatrixIdentity();
+                    r.m0 = (float)o[0]; r.m4 = (float)o[1]; r.m8 = (float)o[2];
+                    r.m1 = (float)o[3]; r.m5 = (float)o[4]; r.m9 = (float)o[5];
+                    r.m2 = (float)o[6]; r.m6 = (float)o[7]; r.m10 = (float)o[8];
+                    const float half = 0.5f * s.f.h;
+                    local = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixMultiply(entry->placement(), MatrixTranslate(0, -half, 0)), MatrixScale(-1, 1, 1)), r), MatrixTranslate(0, half, 0));
+                }
                 ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)));
             }
         }
@@ -584,6 +607,7 @@ void Machines_Draw3D(Scene& world) {
             Painter p;
             p.light = 0.45f + 0.55f * std::clamp(Vector3DotProduct(sun, u) * 2.0f + 0.5f, 0.0f, 1.0f);
             for (const MachineSpot& s : pc.spots) {
+                if (s.artOnly) continue; // (#2465) nothing to detail: Machines_SubmitArt draws it, out of the detail budget
                 const float d2 = Vector3DistanceSqr(s.floorPlot, camPlot);
                 if (d2 > 32.0f * 32.0f) continue; // the casings read on their own beyond this
                 {   // (#2140) Out of view (before the nearest-kMaxDetailed cut, so the budget goes to machines in view): the details
