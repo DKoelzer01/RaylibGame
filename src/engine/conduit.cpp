@@ -986,10 +986,10 @@ TEST(Conduit, BeltPorts) {
 
 TEST(Conduit, PipePorts) {
     Plot plot;
-    // a machine in cell (5, 0, 0): slots x 40..47; its E face item_in at the odd slot 7 along u (z = 3, #2051)
+    // a machine in cell (5, 0, 0): slots x 40..47; its E face fluid_in at the odd slot 7 along u (z = 3, #2051)
     const std::function<bool(CInt3)> solid = [](CInt3 c) { return c.y < 0 || c == CInt3{ 5, 0, 0 }; };
-    ConduitPortDef def; def.face = 1; def.kind = ConduitPortKind::ItemIn;
-    ConduitPortAt e; e.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); e.face = 1; e.kind = ConduitPortKind::ItemIn;
+    ConduitPortDef def; def.face = 1; def.kind = ConduitPortKind::FluidIn;
+    ConduitPortAt e; e.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); e.face = 1; e.kind = ConduitPortKind::FluidIn;
     EXPECT_EQ(e.slot, (CInt3{ 47, 4, 3 }));
     const std::vector<ConduitPortAt> ports = { e };
     ConduitPlaceResult r;
