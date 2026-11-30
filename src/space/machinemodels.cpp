@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include <unordered_map>
 
@@ -47,12 +48,15 @@ const Color kGlowOrange = { 255, 150, 50, 255 }, kGlass = { 120, 200, 230, 255 }
 // (#1613) The piece on an anvil: a bar on its face, in its metal's colour (from the item's name: no item has a colour of
 // its own). GUESS: 0.36 x 0.10 x 0.12 m, a little longer for a finished head (it reads as "done"). Full colour, not
 // darkened like the casing details: all instanced details render too dark today (#1962).
-void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
-    if (item.empty()) return;
+// (#2577) The piece's shape ("bloom", "head" or "bar", the models.txt "workpiece:<shape>" ids) and colour; null: none.
+// A bloom is tested before the metals: iron_bloom is a slaggy rust-brown lump, not an iron bar.
+const char* WorkpieceLook(const std::string& item, Color* colour) {
+    if (item.empty()) return nullptr;
     static const struct { const char* metal; Color c; } kMetals[] = {
+        { "bloom", { 120, 82, 62, 255 } }, // a bloom: slaggy, rust-brown
         { "copper", { 196, 112, 64, 255 } }, { "bronze", { 176, 130, 62, 255 } }, { "tin", { 190, 192, 196, 255 } },
         { "gold", { 222, 180, 60, 255 } }, { "tungsten", { 96, 98, 108, 255 } }, { "steel", { 150, 156, 166, 255 } },
-        { "iron", { 150, 146, 142, 255 } }, { "bloom", { 120, 82, 62, 255 } }, // a bloom: slaggy, rust-brown
+        { "iron", { 150, 146, 142, 255 } },
     };
     auto word = [&](const char* w) { // a whole _-separated word of the id ("tin" isn't in "casting")
         const std::string k = std::string("_") + w + "_", id = "_" + item + "_";
@@ -60,8 +64,15 @@ void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
     };
     Color c = kSteel;
     for (const auto& m : kMetals) if (word(m.metal)) { c = m.c; break; }
-    const bool head = word("head");
-    p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { head ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
+    if (colour) *colour = c;
+    return word("bloom") ? "bloom" : word("head") ? "head" : "bar";
+}
+
+void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
+    Color c;
+    const char* shape = WorkpieceLook(item, &c);
+    if (!shape) return;
+    p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { !strcmp(shape, "head") ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
 }
 
 void Chimney(const Painter& p, const Frame& f, float x, float z, float r, float h, Color c) {
@@ -596,8 +607,34 @@ static void SubmitAdapters(const Planetoid& body, const Plot& plot, const Machin
     }
 }
 
+static int workpiecesLastFrame = 0;
+int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
+
+// (#2577) The piece on an anvil drawn by models.txt "workpiece:<shape>" (bloom, bar, head): on the anvil model's top
+// face, along the anvil's front, its "metal" material tinted by the metal colour (as the pickaxe head). The code bar
+// (DrawWorkpiece) draws a shape with no model.
+static void SubmitWorkpiece(const Planetoid& body, const Plot& plot, const MachineSpot& s, const art::ArtModel& anvil,
+                            const art::ModelEntry& anvilEntry, const DVec3& renderOrigin) {
+    Color c;
+    const char* shape = WorkpieceLook(Factory::Workpiece(body.id, plot.id, s.part), &c);
+    if (!shape) return;
+    const art::ModelEntry* entry = nullptr;
+    auto piece = art::ArtModelFor(std::string("workpiece:") + shape, &entry);
+    if (!piece) return;
+    MachineSpot at = s;
+    at.floorPlot.y += anvil.bounds.max.y * anvilEntry.scale + anvilEntry.offset.y; // the anvil model's face
+    const float yaw = atan2f(s.f.front.x, -s.f.front.z); // as Machines_SubmitArt's machines
+    const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+    auto lin = [](unsigned char v) { return powf(v / 255.0f, 2.2f); }; // sRGB byte -> the linear factor ArtTint multiplies
+    ArtTint tint;
+    tint.add(piece->materialIndex("metal"), lin(c.r), lin(c.g), lin(c.b));
+    ArtDraw_Submit(piece, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)), tint);
+    ++workpiecesLastFrame;
+}
+
 void Machines_SubmitArt(Scene& world) {
     adaptersLastFrame = 0;
+    workpiecesLastFrame = 0;
     for (const auto& obj : world.objects) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->isActive || !body->plots) continue;
@@ -631,6 +668,7 @@ void Machines_SubmitArt(Scene& world) {
                 }
                 ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)));
                 SubmitAdapters(*body, *plot, s, world.renderOrigin);
+                if (s.type == PartType::Anvil) SubmitWorkpiece(*body, *plot, s, *model, *entry, world.renderOrigin);
             }
         }
     }
@@ -698,7 +736,9 @@ void Machines_Draw3D(Scene& world) {
         if (s.type == PartType::Anvil) { // (#1613) the piece on the face: the model's top when a .glb draws the anvil
             Frame f = s.f;
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
-            DrawWorkpiece(Factory::Workpiece(q.body->id, q.plot->id, s.part), f, pp);
+            const std::string item = Factory::Workpiece(q.body->id, q.plot->id, s.part);
+            const char* shape = WorkpieceLook(item, nullptr);
+            if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
         }
         IB_SetBuried(0.0f);
         ++drawnLastFrame;
