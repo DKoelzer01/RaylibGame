@@ -4317,9 +4317,10 @@ TEST(Factory, HostStonesGiveTheirGemsAsARareByproduct) {
 }
 
 
-// Four plots: (1) a steady chain, chest of stone -> macerator -> chest; (2) a power-limited line, one generator for six
+// Five plots: (1) a steady chain, chest of stone -> macerator -> chest; (2) a power-limited line, one generator for six
 // macerators wanting 48 EU/t of its 32, their ore in their own slots (which run dry: an event); (3) a chest with only 20
-// stone (it runs dry: an event); (4) a hand-fed furnace with no conveyor. Totals made per plot and item over `ticks`.
+// stone (it runs dry: an event); (4) a hand-fed furnace with no conveyor; (5) a maker with no drain: its output slots fill
+// and it stops. Totals made per plot and item over `ticks`.
 // far: the plots run near for 2 minutes, then leave "near", measure for 60 s, and advance by the summary every 10 s.
 // maceratorTicks > 0 (#1403): every macerator recipe takes that many ticks (long crafts against the measuring window)
 std::vector<std::map<std::string, long long>> OracleRun(bool far, long long ticks, int maceratorTicks = 0) {
@@ -4333,14 +4334,16 @@ std::vector<std::map<std::string, long long>> OracleRun(bool far, long long tick
                                   { PartType::Macerator, 12, 0 }, { PartType::Macerator, 15, 0 }, { PartType::Macerator, 18, 0 } }, {}, Row(0, 19, -1)));
     ApplyLayout(OracleLayout(3, { { PartType::Generator, 0, 0 }, { PartType::Chest, 3, 0 }, { PartType::Macerator, 6, 0 }, { PartType::Chest, 9, 0 } }, Row(3, 10, 2), Row(0, 7, -1)));
     ApplyLayout(OracleLayout(4, { { PartType::Generator, 0, 0 }, { PartType::Furnace, 3, 0 } }, {}, Row(0, 4, -1)));
+    ApplyLayout(OracleLayout(5, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 } }, {}, Row(0, 4, -1)));
     std::vector<PlotSim*> all;
-    for (uint32_t p = 1; p <= 4; ++p) all.push_back(FindPlot(9, p));
+    for (uint32_t p = 1; p <= 5; ++p) all.push_back(FindPlot(9, p));
     int b = 0;
     auto put = [&](PlotSim& ps, int part, const char* item, int n, bool fuel = false) { InsertInto(ps.machines[ps.byPart.at(part)], tables.item(item), n, fuel, b); };
     put(*all[0], 0, "coal", 64, true); put(*all[0], 1, "stone", 640);
     put(*all[1], 0, "coal", 64, true); for (int k = 1; k <= 6; ++k) put(*all[1], k, "iron_ore", 64);
     put(*all[2], 0, "coal", 64, true); put(*all[2], 1, "stone", 20);
     put(*all[3], 0, "coal", 64, true); put(*all[3], 1, "sand", 64);
+    put(*all[4], 0, "coal", 64, true); put(*all[4], 1, "stone", 640);
     long long madeAll = 0; int active = 0;
     constexpr long long kWarm = (2 * 60 + 7) * kTicksPerSecond; // B runs near for 2 min 7 s (not on a 30 s bucket boundary), then the player leaves
     for (long long t = 0; t < ticks; ++t)
@@ -4390,7 +4393,7 @@ TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimAndNotMuchLess) {
     constexpr long long kTicks = 10 * 60 * kTicksPerSecond; // 10 minutes (the doc's oracle)
     const auto full = OracleRun(false, kTicks), summary = OracleRun(true, kTicks);
     summaryOn = was;
-    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace" };
+    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace", "undrained maker" };
     for (size_t p = 0; p < full.size(); ++p) {
         EXPECT_FALSE(full[p].empty()) << names[p] << ": the full sim makes something";
         for (const auto& [item, a] : full[p]) {
