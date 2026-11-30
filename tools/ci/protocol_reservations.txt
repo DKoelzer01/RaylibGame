@@ -56,4 +56,5 @@ erosion 35 | staging         | #1989 | the bake fields for the biome: + the cut 
 erosion 36 | staging         | #1990 | strata climate (caprock, karst) + skewed beds, pinch-outs, fault throw (#2064)
 74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
 80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx
+82 | staging         | #1400 | MachineAction 17: a phial or full jar used on an alchemy vessel (the host pours, deltas back)
 81 | staging         | #2393 | the mana mixer and infusion coil part types in NetPart
