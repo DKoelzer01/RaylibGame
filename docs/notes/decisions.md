@@ -507,3 +507,6 @@ the earlier playtest batches is in git history and the closed issues.
 - Lakes (bake-native, #547; supersedes the "Lakes = whole filled basins ... held 3 m under the land ... capped (4 m) bank" lines above): a lake is a filled basin of the flood deeper than `lakeDepth`; its level is the basin's highest filled height; no held-under rule, no bank (`src/engine/rivers.cpp:643`, `:951`).
 
 - Below a fall the rock decides (user, 2026-11-29, #641, comment 7266080630): a plunge pool at the base, then banks that vary along the river (a cliff where a hard bed crops out, talus or a gentle bank in soft rock), with no fixed cross-section; width and wall angle change along the river. The even 1 m/m slopes of #2441's gorge head past each fall's lip read as a man-made V. Sets #2516 step 2 (#641) and ties it to step 6 (#2527, cliff-band field).
+
+## Translucent ground (user, 2026-11-30, #2581)
+- A mana field (translucent terrain) does not blend with the real terrain it meets: it only fills air, and the ground under and beside it keeps its shape and material. (The first version raised the ground a few cm and bared it to dirt, "the dirt looked like it came up to meet the sphere".)
