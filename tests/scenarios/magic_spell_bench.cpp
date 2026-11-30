@@ -18,6 +18,7 @@
 #include "spellhost.h"
 #include "spellrun.h"
 #include "spelltokens.h"
+#include "world.h"
 #include <chrono>
 #include <cmath>
 #include <memory>
