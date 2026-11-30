@@ -19,6 +19,10 @@ model port:tuyere machines/tuyere.glb
 attach part:bellows part:bloomery port:tuyere 0 0.19 0.25   # the nozzle tip, at the bellows' front face
 model part:blast_furnace machines/blast_furnace.glb
 attach part:bellows part:blast_furnace port:tuyere 0 0.19 0.25
+# (#2559) conduit mini-ports, drawn where a conduit joins a machine face: origin = the joint on the face, +z out of it.
+model port:belt ports/port_belt.glb
+model port:pipe ports/port_pipe.glb
+model port:cable ports/port_cable.glb
 model part:gearbox machines/gearbox.glb
 model part:stress_gauge machines/stress_gauge.glb
 model creature:woolback creatures/woolback.glb
@@ -28,3 +32,4 @@ model part:cutter machines/cutter.glb
 model item:pickaxe tools/pickaxe.glb
 model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
+model part:research_table machines/research_table.glb

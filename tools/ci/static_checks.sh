@@ -29,6 +29,8 @@
 #  12. Art assets (tools/ci/asset_budgets.sh, #2453): every .glb is an LFS pointer within its size budget
 #      (tools/ci/asset_budgets.txt), each model pack has a LICENSE.txt, no .blend in the repo; reports the assets/ size
 #      and its change against BASE. Reads git objects only: no LFS download. Errors fail the job.
+#  14. The engine/game boundary (tools/ci/engine_boundary.sh, #2457): no file under src/engine includes src/space, src/editor
+#      or src/fantasy (by path, or a bare name that exists only there); its planted-include tests run too. An error.
 #
 # Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8 and 12). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
@@ -411,6 +413,18 @@ if [ "$mf_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**mark_failures tests (check 13):** $(printf '%s\n' "$mf_out" | grep -c '^ok') ok, $(printf '%s\n' "$mf_out" | grep -c '^FAIL') failed"
+
+# ---- 14. (#2457) the engine/game boundary: nothing in src/engine includes src/space, src/editor or src/fantasy; its own tests ----
+eb_out=$("$BASH" tools/ci/engine_boundary.sh)
+eb_rc=$?
+printf '%s\n' "$eb_out" | grep '^::error'
+eb_t=$("$BASH" tools/ci/test_engine_boundary.sh 2>&1)
+if [ $? -ne 0 ]; then
+    printf '%s\n' "$eb_t" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/engine_boundary.sh::boundary test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**Engine/game boundary (check 14):** $(printf '%s\n' "$eb_out" | grep '^boundary:' | sed 's/^boundary: //')"
+[ "$eb_rc" -ne 0 ] && errors=$((errors + 1))
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

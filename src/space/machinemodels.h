@@ -15,6 +15,7 @@ void Machines_Draw3D(Scene& world);
 void Machines_SubmitArt(Scene& world); // (#2452) machines drawn by a .glb (models.txt "part:<item>"): from Scene::onSubmitModels
 int Machines_AdaptersDrawn(); // (#2558) adapters (models.txt "attach") submitted last frame, for tests
 int Machines_WorkpiecesDrawn(); // (#2577) anvil workpieces drawn by a .glb ("workpiece:<shape>") last frame, for tests
+int Machines_PortsDrawn();    // (#2559) conduit mini-ports (models.txt "port:belt") submitted last frame, for tests
 void Machines_ArtChanged();            // (#2465) a .glb loaded or went: rebuild the spot lists (other parts get one only while a model draws them)
 int Machines_DrawnCount(); // tests: machines given models last frame
 // Where a working machine's smoke comes out (#220): its chimney tops, or the middle of its top (campfire: over the

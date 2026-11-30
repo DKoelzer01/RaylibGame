@@ -419,4 +419,26 @@ TEST(ArtRegistry, LoadsOnTheJobSystem) {
     remove(fixture.c_str());
     fs::remove_all(dir);
 }
+
+// (#2454) The shipped table: every line parses, names a file that exists under assets/models/, and that file loads
+// (cgltf_validate included, LoadArtModel). A broken export would otherwise only show as the code model in game. A
+// checkout without the LFS bytes (hosted CI) has pointer files: those are checked for existence only.
+TEST(ArtRegistry, ShippedModelsLoad) {
+    std::string text;
+    if (!ReadText("resources/data/models.txt", text)) GTEST_SKIP() << "run from the repo root";
+    std::vector<art::ModelEntry> entries;
+    std::string err;
+    ASSERT_TRUE(art::ParseModelTable(text, entries, &err)) << err;
+    EXPECT_FALSE(entries.empty());
+    int loaded = 0, pointers = 0;
+    for (const art::ModelEntry& e : entries) {
+        const std::string path = "assets/models/" + e.file;
+        if (!std::filesystem::exists(path)) { ADD_FAILURE() << e.id << ": " << path << " is missing"; continue; }
+        std::string why;
+        if (art::LoadArtModel(path, &why)) { ++loaded; continue; }
+        if (why.find("LFS pointer") != std::string::npos) { ++pointers; continue; }
+        ADD_FAILURE() << e.id << ": " << path << ": " << why;
+    }
+    printf("[ ShippedModelsLoad ] %d loaded, %d LFS pointers (existence only)\n", loaded, pointers);
+}
 #endif // RAYLIBGAME_UNIT_TESTS
