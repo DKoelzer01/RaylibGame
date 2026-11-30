@@ -42,3 +42,4 @@ model part:cockpit rocketry/cockpit.glb
 model part:guidance_computer rocketry/guidance_computer.glb
 model part:landing_leg rocketry/landing_leg.glb
 model part:station_core rocketry/station_core.glb
+model part:cabin rocketry/cabin.glb
