@@ -105,7 +105,9 @@ SCENARIO("net/alchemy-phial") {
         UpdateAll();
         Factory::Sync(c.world); // once a frame, as the game does: it sends the changed plot's layout and takes the results
         Factory::WaitTicks(1);  // (granted ticks: the sim takes a layout only on a tick)
-        c.waitingFor("the factory to know the tank");
+        const Plot* tp = c.body->plots ? c.body->plots->byId(S.plotId) : nullptr;
+        c.waitingFor(TextFormat("the factory to know the tank (key %llu/%u/%d, plot %s with %d parts, part type %d, remote %d, bob %s)", (unsigned long long)c.body->id, S.plotId, S.tank,
+                                tp ? "found" : "missing", tp ? (int)tp->parts.size() : -1, tp && S.tank >= 0 && S.tank < (int)tp->parts.size() ? (int)tp->parts[S.tank].type : -1, (int)Factory::Remote(), NetClient_StateName(S.bob.state)));
         const std::vector<Factory::FluidSlots> known = Factory::ReadFluids({ TankKey(c) });
         if (known.empty() || !known[0].valid) return false;
         static bool poured = false;
