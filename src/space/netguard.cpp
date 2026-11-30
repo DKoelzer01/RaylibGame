@@ -31,13 +31,14 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::MapPin: return { 4, 12 };       // (#1886: clicks on the full map, right clicks removing pins)
         case NetMsg::ResearchQueue: return { 4, 12 }; // (#1886: research tab clicks, Up and Remove)
         case NetMsg::BakeWant: return { 0.2, 2 };    // (#998) once a join, when its erosion cache is not the server's
+        case NetMsg::TomeUnlock: return { 1, 3 };    // (#2592: a click on a tome page)
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }
 }
 }
 
-NetGuard::NetGuard() { for (int i = 0; i < 64; ++i) { tokens[i] = -1.0; tokenTime[i] = 0.0; } }
+NetGuard::NetGuard() { for (int i = 0; i < kGuardKinds; ++i) { tokens[i] = -1.0; tokenTime[i] = 0.0; } }
 
 GuardVerdict NetGuard_Violation(NetGuard& g, double now) {
     if (g.last >= 0.0) g.violations = std::max(0.0, g.violations - (now - g.last)); // (decay, also when no message)
@@ -51,7 +52,7 @@ GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFor
     g.violations = std::max(0.0, g.violations - dt);
     g.last = now;
     const int k = (int)kind;
-    const Limit lim = (k >= 0 && k < 64) ? LimitOf(kind) : Limit{ 0, 0 };
+    const Limit lim = (k >= 0 && k < kGuardKinds) ? LimitOf(kind) : Limit{ 0, 0 };
     auto bad = [&](const char* w) { why = w; g.violations += 1.0; ++g.dropped; return g.violations > kKickAt ? GuardVerdict::Kick : GuardVerdict::Drop; };
     if (bytes > kGuardMaxBytes) return bad("oversized message");
     if (lim.burst <= 0.0) return bad("a message kind clients don't send");

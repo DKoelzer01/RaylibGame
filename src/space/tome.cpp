@@ -177,7 +177,7 @@ std::string TomeState::Text() const {
     return s + "\n";
 }
 bool TomeState::FromText(const std::string& text) {
-    pages.clear();
+    pages.clear(); ++version;
     std::istringstream in(text);
     bool any = false;
     for (std::string line; std::getline(in, line);) {
@@ -220,7 +220,15 @@ bool Tome_Unlock(TomeState& team, MagicPlayerState& me, const ResearchState& res
         have = std::max(0.0f, have - (float)n);
         if (have <= 1e-4f) me.aspects.erase(id);
     }
-    team.pages.insert(p->id);
+    team.Grant(p->id);
+    return true;
+}
+
+bool Tome_ServerUnlock(int team, MagicPlayerState& me, const std::string& page) {
+    if (team <= 0 || page.empty() || page.size() > 32) return false;
+    TomeState& tome = Tome_Team(team);
+    if (!Tome_Unlock(tome, me, Research_Team(team), page)) return false;
+    Tome_ApplyEffects(tome, me);
     return true;
 }
 
@@ -375,5 +383,43 @@ TEST(Tome, ATeamsPagesRoundTrip) {
     Tome_SetTeamText(4, a.Text());
     EXPECT_EQ(Tome_TeamText(4), a.Text());
     EXPECT_EQ(Tome_TeamText(5), "");
+}
+
+// (#2592) The server's unlock: a page the player can buy bumps the team's version and spends the aspects; a page that costs
+// more than they hold, whose prerequisite page isn't written, that is unknown or already written changes nothing.
+TEST(Tome, TheServersUnlockBumpsTheVersionAndRefusesWhatCannotBeBought) {
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(Tome_Load());
+    Tome_Reset(); Research_Reset();
+    MagicPlayerState me;
+    const int team = 9;
+    TomeState& tome = Tome_Team(team);
+    EXPECT_EQ(tome.version, 0u);
+    // the cost of Wider Sight is on the table; it needs First Sight
+    const TomePage* wider = Tome_Find("wider_sight");
+    ASSERT_TRUE(wider);
+    for (const auto& [id, n] : wider->cost) me.aspects[id] = (float)n;
+    EXPECT_FALSE(Tome_ServerUnlock(team, me, "wider_sight")) << "its prerequisite page isn't written";
+    EXPECT_EQ(tome.version, 0u) << "a refusal doesn't bump the version";
+    EXPECT_FALSE(tome.Has("wider_sight"));
+    tome.Grant("first_sight");
+    const uint32_t v1 = tome.version;
+    EXPECT_GT(v1, 0u) << "a grant bumps the version";
+    EXPECT_FALSE(tome.Grant("first_sight")) << "an owned page isn't a change";
+    EXPECT_EQ(tome.version, v1);
+    MagicPlayerState poor;
+    EXPECT_FALSE(Tome_ServerUnlock(team, poor, "wider_sight")) << "the aspects are short";
+    EXPECT_EQ(tome.version, v1);
+    EXPECT_FALSE(Tome_ServerUnlock(team, me, "no_such_page"));
+    EXPECT_FALSE(Tome_ServerUnlock(team, me, std::string(40, 'a'))) << "an id over 32 characters";
+    EXPECT_FALSE(Tome_ServerUnlock(0, me, "wider_sight")) << "no team";
+    EXPECT_EQ(tome.version, v1);
+    EXPECT_TRUE(Tome_ServerUnlock(team, me, "wider_sight"));
+    EXPECT_TRUE(tome.Has("wider_sight"));
+    EXPECT_GT(tome.version, v1) << "an unlock bumps the version";
+    EXPECT_EQ(me.sightTier, 1) << "its effect applies to the unlocker";
+    EXPECT_FALSE(Tome_ServerUnlock(team, me, "wider_sight")) << "once per team";
+    EXPECT_EQ(Tome_Team(10).version, 0u) << "another team's version is its own";
+    Tome_Reset();
 }
 #endif

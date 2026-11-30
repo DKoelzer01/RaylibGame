@@ -35,6 +35,7 @@
 72 | staging+ladder | #2381 | the ladder merged into staging: ladder 71 plus staging's erosion bake download (BakeWant 54, BakeData 55; 70)
 70 | staging         | #998  | the erosion bake's hash and size in Welcome; BakeWant and BakeData ship the server's bake to a joining client (66 is #2169's; 67-69 the ladder's)
 75 | staging         | #2169 | a machine's alternate recipe in MachineView, MachineAction 14 chooses it (was 66, then 73: #2160, the ladder merge and #2400 took those)
+76 | staging         | #2592 | TomeUnlock and TomePages: the team's tome pages owned by the server (NetMsg 57, 58; spell grammar phase 1, PR T)
 
 # kSaveVersion reservations (#1881), the same way: reserve the next save version here, in your PR, BEFORE bumping
 # kSaveVersion (src/engine/saveversion.h) and adding its migration step; a static check fails a branch whose kSaveVersion

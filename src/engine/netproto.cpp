@@ -17,6 +17,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue"; case NetMsg::BeltSnapshot: return "belt snapshot"; case NetMsg::BeltSteps: return "belt steps"; case NetMsg::BeltResync: return "belt resync"; // (#1735)
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
+        case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         default: return "?";
     }
 }
@@ -625,6 +626,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
+        case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
+        case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
@@ -916,6 +919,17 @@ bool NetProto_Test() {
     { MsgRoster a, b; a.players = { { 1, "alice" }, { 7, "bob" } }; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.players.size() == 2 && b.players[1].session == 7 && b.players[1].name == "bob", "roster"); samples.push_back(s); }
     { MsgSkillState a{ "skill_xp mining 2478.5\nperk quick_pick 2\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "skill state (#920)"); samples.push_back(s); }
     { MsgMagicState a{ "magic_sight 1 0 0 0\nmagic_pool 62.5 100\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "magic state (#2400)"); samples.push_back(s); }
+    { // (#2592) tome pages: the round trip, and the malformed cases (an empty or over-long page id, too many pages)
+        MsgTomeUnlock a{ "first_sight" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.page == "first_sight", "tome unlock (#2592)"); samples.push_back(s);
+        MsgTomeUnlock e{ "" }, eo; check(!RoundTrip(e, eo), "tome unlock: an empty page id is malformed");
+        NetWriter lw; Id(lw, NetMsg::TomeUnlock); lw.str(std::string(kMaxTomePageId + 1, 'a'));
+        NetReader lr(lw.bytes.data() + 1, lw.bytes.size() - 1); MsgTomeUnlock lo; check(!NetRead(lr, lo), "tome unlock: a page id over 32 characters is malformed");
+        MsgTomePages pa{ 7, { "first_sight", "spellcraft", "bound_moments" } }, pb; std::vector<uint8_t> s2;
+        check(RoundTrip(pa, pb, &s2) && pb.version == 7 && pb.pages == pa.pages, "tome pages (#2592)"); samples.push_back(s2);
+        MsgTomePages ea{ 1, {} }, eb; check(RoundTrip(ea, eb) && eb.pages.empty() && eb.version == 1, "tome pages: an empty set");
+        NetWriter cw; Id(cw, NetMsg::TomePages); cw.u32(1); cw.varu(kMaxTomePages + 1);
+        NetReader cr(cw.bytes.data() + 1, cw.bytes.size() - 1); MsgTomePages co; check(!NetRead(cr, co), "tome pages: a count over the cap is malformed");
+    }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
@@ -1403,6 +1417,22 @@ bool NetRead(NetReader& r, MsgSkillState& m) { m.text = r.str(8192); return Done
 // (#2400) the player's magic state: the record's magic_ and potion lines (the studied map is the longest part)
 void NetWrite(NetWriter& w, const MsgMagicState& m) { Id(w, NetMsg::MagicState); w.str(m.text.substr(0, 16384)); }
 bool NetRead(NetReader& r, MsgMagicState& m) { m.text = r.str(16384); return Done(r); }
+// (#2592) a tome page written by the client (the server checks cost and prerequisites), and the team's whole set back
+void NetWrite(NetWriter& w, const MsgTomeUnlock& m) { Id(w, NetMsg::TomeUnlock); w.str(m.page.substr(0, kMaxTomePageId)); }
+bool NetRead(NetReader& r, MsgTomeUnlock& m) { m.page = r.str(kMaxTomePageId); return Done(r) && !m.page.empty(); }
+void NetWrite(NetWriter& w, const MsgTomePages& m) {
+    Id(w, NetMsg::TomePages); w.u32(m.version);
+    const size_t n = std::min(m.pages.size(), kMaxTomePages);
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) w.str(m.pages[i].substr(0, kMaxTomePageId));
+}
+bool NetRead(NetReader& r, MsgTomePages& m) {
+    m.version = r.u32(); m.pages.clear();
+    const uint64_t n = r.varu();
+    if (n > kMaxTomePages) r.ok = false;
+    for (uint64_t i = 0; i < n && r.ok; ++i) m.pages.push_back(r.str(kMaxTomePageId));
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 
