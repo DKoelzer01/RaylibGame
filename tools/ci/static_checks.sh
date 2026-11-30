@@ -208,10 +208,9 @@ if [ -z "$part1" ] || [ -z "$part2" ] || [ -z "$part3" ] || [ "$part4" != worldg
     errors=$((errors + 1))
 else
     unplaced=""
-    for f in tests/scenarios/*.cpp; do
-        name=$(grep -o 'SCENARIO("[^"]*")' "$f" | head -1 | sed 's/SCENARIO("\(.*\)")/\1/')
-        [ -n "$name" ] || continue
-        tags=$(grep -o 's.tags = {[^}]*}' "$f" | head -1 | grep -o '"[a-z0-9_-]*"' | tr -d '"' | tr '\n' ' ')
+    # One awk pass over all files (#2669: five processes a file took 6 minutes on Windows): "file|name|tags " per scenario file,
+    # the first SCENARIO("...") and the first `s.tags = {...}` of each.
+    while IFS='|' read -r f name tags; do
         in1=0; in2=0; in3=0; in4=0; local=0
         for t in $tags; do
             for x in $part1; do [ "$t" = "$x" ] && in1=1; done
@@ -227,7 +226,16 @@ else
             echo "::error file=$f::scenario $name matches neither runner scenario step (tags: $tags): add a tag to a list in $WF or a local-only tag ($LOCAL_ONLY_TAGS)"
             errors=$((errors + 1)); unplaced="$unplaced $name"
         fi
-    done
+    done < <(awk '
+        function flush() { if (name != "") print file "|" name "|" tags }
+        FNR == 1 { flush(); file = FILENAME; name = ""; tags = ""; gotn = 0; gott = 0 }
+        !gotn && match($0, /SCENARIO\("[^"]*"\)/) { name = substr($0, RSTART + 10, RLENGTH - 12); gotn = 1 }
+        !gott && match($0, /s.tags = \{[^}]*\}/) {
+            s = substr($0, RSTART, RLENGTH); t = ""
+            while (match(s, /"[a-z0-9_-]*"/)) { t = t substr(s, RSTART + 1, RLENGTH - 2) " "; s = substr(s, RSTART + RLENGTH) }
+            tags = t; gott = 1
+        }
+        END { flush() }' tests/scenarios/*.cpp)
     sum ""; sum "**Scenario steps (#1367):** part 1 \`$part1\`, part 2 \`$part2\`, pose twins (nightly) \`$part3\`, world generation (full tier, manual runs) \`$part4\`; local-only tags \`$LOCAL_ONLY_TAGS\`${unplaced:+; not placed:$unplaced}"
 fi
 
@@ -324,8 +332,8 @@ sum ""; sum "**Integer simulation files** ($(tr -d '\r' < "$SIMLIST" | grep -vc 
 # The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design). A line past its date is a
 # warning (its owner fixes it or renews it, at most 7 days ahead); a missing or malformed tag, or a date further out, is an
 # error. KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
-# The null-GL shards' list (#2123) follows the same rules.
-for KF in tools/ci/known_failures.txt tools/ci/known_failures_nogl.txt; do
+# (#2469) The null-GL shards' lines (#2123) are in the same file, tagged "(nogl only)".
+for KF in tools/ci/known_failures.txt; do
 if [ -f "$KF" ]; then
     today="${KNOWN_TODAY:-$(date -u +%F)}"
     latest=$(date -u -d "$today +7 days" +%F 2>/dev/null || echo 9999-12-31)
@@ -406,8 +414,12 @@ sum ""; sum "**Art assets (check 12):** $(printf '%s\n' "$as_out" | grep '^asset
 [ "$as_rc" -ne 0 ] && errors=$((errors + 1))
 
 # ---- 13. (#2468) the verdict script's own tests: a missing scenario log is judged by its part's results, never by the exit code alone ----
+# STATIC_SKIP_SELFTESTS=1 (prereview.sh, when the diff leaves tools/ci alone, #2669): these two self-tests take ~4 minutes on a
+# Windows PC (hundreds of process starts) and only change with the scripts they test; hosted CI always runs them.
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then mf_out="ok (skipped)"; mf_rc=0; else
 mf_out=$("$BASH" tools/ci/mark_failures.tests.sh 2>&1)
 mf_rc=$?
+fi
 if [ "$mf_rc" -ne 0 ]; then
     printf '%s\n' "$mf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/mark_failures.sh::mark_failures test /'
     errors=$((errors + 1))
@@ -418,8 +430,10 @@ sum ""; sum "**mark_failures tests (check 13):** $(printf '%s\n' "$mf_out" | gre
 eb_out=$("$BASH" tools/ci/engine_boundary.sh)
 eb_rc=$?
 printf '%s\n' "$eb_out" | grep '^::error'
-eb_t=$("$BASH" tools/ci/test_engine_boundary.sh 2>&1)
-if [ $? -ne 0 ]; then
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then eb_t=""; eb_trc=0; else
+eb_t=$("$BASH" tools/ci/test_engine_boundary.sh 2>&1); eb_trc=$?
+fi
+if [ "$eb_trc" -ne 0 ]; then
     printf '%s\n' "$eb_t" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/engine_boundary.sh::boundary test /'
     errors=$((errors + 1))
 fi

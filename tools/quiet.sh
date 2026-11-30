@@ -15,7 +15,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # and warnings (deduplicated, capped); every FAIL verdict (bench "-> FAIL", "FAILED", scenario FAIL, gtest [  FAILED  ]);
 # PASS verdicts as a count (all of them with --all, or when there are few); bench and scenario summary lines; and, when
 # the command failed without any of those, the last --tail lines. Exits with the command's exit code, so gating
-# (`tools/quiet.sh -- cmake --build ... && ...`) still works. Logs: build/logs/<label>-<time>.log, pruned after 7 days.
+# (`tools/quiet.sh -- cmake --build ... && ...`) still works. Logs: build/logs/<label>-<time>.log, pruned after a day.
 # --log FILE: the full log there instead (tools/testrun.sh reads it while the command runs, #2290).
 # Read the log (Read with an offset, or grep it) only when the summary isn't enough.
 set -u
@@ -37,7 +37,7 @@ done
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 logdir="$repo/build/logs"
 mkdir -p "$logdir"
-find "$logdir" -name '*.log' -mtime +7 -delete 2>/dev/null
+find "$logdir" -name '*.log' -mmin +1440 -delete 2>/dev/null # (#2669: C: hit 0 MB free; a day is enough to read a log back)
 if [ -z "$label" ]; then
     label=$(basename "$1"); label=${label%.exe}; label=${label%.sh}
     # a game run is named by its first --test-*/--scenario argument, a build by its target dir

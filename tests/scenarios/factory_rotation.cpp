@@ -79,11 +79,17 @@ SCENARIO("factory/rotation") {
         const RotationView v = Line();
         c.waitingFor(TextFormat("line %.1f RPM, stress %d%%", v.rpm, v.stressPercent));
         if (c.t < 3.0 || !v.valid) return false;
+        // (#2422) The crank turns only 6 ticks (0.3 s) after each Crank(): a frame that long on a loaded runner lets it lapse
+        // between reading the line and reading the cog or the millstone. Wait for the line to be turning (the step's deadline
+        // still fails a real stall) instead of judging one frame.
+        if (fabsf(v.rpm) < 1.0) return false;
+        if (fabsf(Factory::RotationAt(bodyId, plot->id, cogA).rpm) < 1.0) return false;
+        const MachineView m = Mill(0);
+        if (m.status != MachineStatus::Working) return false;
         c.grab("turning"); // (#1071) a slideshow picture, when asked for: the line at full speed
         c.near("the line turns at the crank's 32 RPM", fabsf(v.rpm), 32.0, 0.01);
         c.eq("stress 100% (2 x 128 SU on 256)", v.stressPercent, 100);
         c.eq("running at 100%", v.speedPercent, 100);
-        const MachineView m = Mill(0);
         c.check("the millstone works", m.status == MachineStatus::Working, MachineStatusName(m.status));
         c.near("the millstone turns at 32 RPM", m.rpm, 32.0, 0.01);
         // (#1270) the cogs: B turns against A at its speed; the large one against A at half its speed (cogs add no stress)
@@ -100,11 +106,17 @@ SCENARIO("factory/rotation") {
         const RotationView v = Line();
         c.waitingFor(TextFormat("line %.1f RPM, stress %d%%", v.rpm, v.stressPercent));
         if (c.t < 4.0 || !v.valid) return false;
+        // (#2422) as above: a millstone read in the instant the crank lapsed is Idle, not Slowed; wait until all four settle
+        // (and the line turns) before judging anything.
+        if (fabsf(v.rpm) < 1.0) return false;
+        MachineView mv[4];
+        for (int k = 0; k < 4; ++k) mv[k] = Mill(k);
+        for (int k = 0; k < 4; ++k) if (mv[k].status != MachineStatus::Working || std::string(mv[k].rotStatus) != "Slowed") return false;
         c.eq("stress 200% (4 x 128 SU on 256)", v.stressPercent, 200);
         c.eq("running at 50%", v.speedPercent, 50);
         c.near("the line turns at 16 RPM", fabsf(v.rpm), 16.0, 0.01);
         for (int k = 0; k < 4; ++k) {
-            const MachineView m = Mill(k);
+            const MachineView& m = mv[k];
             c.check(TextFormat("millstone %d slowed but working", k), m.status == MachineStatus::Working && std::string(m.rotStatus) == "Slowed", m.rotStatus);
         }
         progressA = Mill(3).progress;

@@ -6,7 +6,8 @@
 // the ground to the deepest node it reaches; then the capsule's clearance every 1 m along that path, sampled from the
 // generated ground (solid >= ISO_LEVEL); then looks along the way for a person to judge.
 // Seed 42 (2026-11-30): before the karst sinks' descents the walk stopped 37 m down; with them, 729 m (206 m above the
-// mantle). The check is the deep band; the gap to the mantle and the capsule's pinches are reported.
+// mantle); with the deep band's connectors on its deepest vertices and a last descent from the landing, 931 m (24 m above
+// it). The checks are the deep band and the gap to the mantle; the capsule's pinches are reported.
 #include "depthtable.h"
 #include "scenario.h"
 #include "voxel.h"
@@ -244,6 +245,8 @@ SCENARIO("caves/walk-to-mantle") {
         c.metric("blocked stretches (2 m+)", (float)blockedStretches);
         c.metric("steepest edge on the walk (rise/run)", steepest);
         c.check("the walk reaches the deep band", depth(bottom) >= kDepth.deep);
+        // The bottom of the caves: the mantle's clearance plus a passage's radius (24 m on seed 42) and room to spare.
+        c.check("the walk ends within 40 m of the mantle", gap <= 40.0f, std::to_string(gap));
 
         // Looks: the mouth, the first node in the middle band, the first in the deep band, the bottom.
         size_t mid1 = 0, deep1 = 0;
