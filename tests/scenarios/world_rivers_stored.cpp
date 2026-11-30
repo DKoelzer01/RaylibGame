@@ -29,18 +29,18 @@ SCENARIO("world/rivers-stored") {
         c.check("the world's network file exists", std::filesystem::exists(own, ec), own);
 
         using Clock = std::chrono::steady_clock;
-        const auto t0 = Clock::now();
+        const auto t0 = Clock::now(); // wall-clock: a timing metric
         const std::unique_ptr<RiverNetwork> fresh = pf->buildRivers();
-        const double buildS = std::chrono::duration<double>(Clock::now() - t0).count();
+        const double buildS = std::chrono::duration<double>(Clock::now() - t0).count(); // wall-clock: a timing metric
         const uint64_t hWorld = net->contentHash(), hFresh = fresh->contentHash();
         c.note(TextFormat("content: world %016llx, fresh build %016llx", (unsigned long long)hWorld, (unsigned long long)hFresh));
         c.check("the world's network equals a fresh build", hWorld == hFresh);
 
         const std::string tmp = ErosionCachePath() + ".rivers-test";
         c.check("a fresh build saves", fresh->save(tmp, key));
-        const auto t1 = Clock::now();
+        const auto t1 = Clock::now(); // wall-clock: a timing metric
         const std::unique_ptr<RiverNetwork> back = pf->loadRivers(tmp, key);
-        const double loadS = std::chrono::duration<double>(Clock::now() - t1).count();
+        const double loadS = std::chrono::duration<double>(Clock::now() - t1).count(); // wall-clock: a timing metric
         c.check("it loads back", back != nullptr);
         if (back) c.check("the loaded network equals the saved one", back->contentHash() == hFresh);
         c.check("another key is refused", pf->loadRivers(tmp, key ^ 1) == nullptr);
