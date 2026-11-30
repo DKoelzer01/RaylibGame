@@ -78,7 +78,10 @@ namespace std {
 // Ids 0-7 are the legacy weights (per-chunk draws); later ones ride the arena's per-chunk palette (#480: up to 256).
 enum class VoxelMaterial : uint8_t { Rock = 0, Regolith = 1, Ice = 2, Ore = 3, Sand = 4, Gravel = 5, Grass = 6, Snow = 7, Clay = 8,
                                     Granite = 9, Basalt = 10, Sandstone = 11, Limestone = 12, Marble = 13,
-                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591)
+                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent)
+// (#2581) Translucent ground: only ever placed through the delta channel (the generators never return it). The chunk
+// mesher leaves it out of the opaque mesh (the ground behind it is meshed) and meshes its shell with air separately.
+inline bool VoxelMaterialTranslucent(int m) { return m == (int)VoxelMaterial::ManaField; }
 enum class Biome : uint8_t { Ocean = 0, Jungle, Savanna, Desert, Badlands, Forest, Meadow, Swamp, Taiga, Tundra, Alpine, Polar, Count };
 // Bench override (--bench-biome): findSpawnDir returns the nearest deep patch of this biome (-1: off).
 inline int gSpawnBiome = -1;
@@ -565,7 +568,12 @@ struct ChunkMeshData {
     std::vector<float> waterDepth;         // per water vertex: (depth to the floor in m, fluid kind: fluids.txt)
     std::vector<unsigned char> waterFlow;  // per water vertex (#361): the current, body-local (rgb = dir * 0.5 + 0.5, a = speed / 4 m/s)
     std::vector<unsigned short> waterIndices;
-    std::vector<float> grass;              // grass tufts (foliage.h: kGrassFloats each), finest level only
+    // (#2581) Translucent ground (VoxelMaterialTranslucent): its shell with air, same frame as positions; near levels only
+    // (stride <= 2 m). Its faces against opaque ground are left out (they lie on the opaque mesh).
+    std::vector<float> transPositions;
+    std::vector<float> transNormals;
+    std::vector<unsigned short> transIndices;
+    std::vector<float> grass;             // grass tufts (foliage.h: kGrassFloats each), finest level only
     std::vector<unsigned short> indices;
     std::vector<unsigned char> matIds;     // #480: per vertex, its VoxelMaterial id (0-255; the arena packs a per-chunk palette of up to 16)
     ArenaPacked arena;                     // #302, #480: the terrain arena's packed vertices, filled on the worker

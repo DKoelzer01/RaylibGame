@@ -24,6 +24,7 @@
 #include "waterfield.h"
 #include "watersurface.h"
 #include "startphases.h"
+#include "translucent.h"
 
 // #1990: the biome shapes the bake (biomes.txt `bake`); RAYLIBGAME_BAKE_BIOME=0: the uncoupled bake (its own cache), A/B.
 static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BIOME", true); return on; }
@@ -58,6 +59,7 @@ const char* VoxelMaterialName(VoxelMaterial m) {
         case VoxelMaterial::Farmland: return "farmland";
         case VoxelMaterial::Ash: return "ash";   // #1591
         case VoxelMaterial::Lava: return "lava"; // #1591: the glowing crust on a crater floor
+        case VoxelMaterial::ManaField: return "mana_field"; // #2581: a spell's translucent field
         default: return "?";
     }
 }
@@ -4495,6 +4497,109 @@ static void AddLodSkirts(ChunkMeshData& out) {
     }
 }
 
+// (#2581) Translucent ground (a spell's mana field): marks the block's samples (E^3, `ext` with the edits in) that are solid
+// and whose edit-lattice point carries a translucent material (VoxelMaterialTranslucent). Placed materials live only in
+// the delta channel, so a block without delta materials costs one pass over `near`. False (and `mask` untouched) when
+// no sample is translucent.
+static bool TranslucentMask(const std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>>& near, const float* ext, int E, int st, Vector3 eo,
+                            std::vector<uint8_t>& mask) {
+    bool anyMats = false;
+    for (const auto& c : near) anyMats |= c.second->mats != nullptr;
+    if (!anyMats) return false;
+    auto fdiv = [](int a) { return a >= 0 ? a / kDeltaChunk : -((-a + kDeltaChunk - 1) / kDeltaChunk); };
+    auto chunkAt = [&](int cx, int cy, int cz) -> const DeltaChunk* {
+        const TerrainDeltas::Key key = TerrainDeltas::KeyOf(cx, cy, cz);
+        for (const auto& c : near) if (c.first == key) return c.second->mats ? c.second : nullptr;
+        return nullptr;
+    };
+    const int ox = (int)lroundf(eo.x / kVoxelSize), oy = (int)lroundf(eo.y / kVoxelSize), oz = (int)lroundf(eo.z / kVoxelSize);
+    bool any = false;
+    size_t k = 0;
+    for (int z = 0; z < E; ++z)
+        for (int y = 0; y < E; ++y) {
+            const int wy = oy + y * st, wz = oz + z * st, cy = fdiv(wy), cz = fdiv(wz);
+            int lastCx = INT32_MIN;
+            const DeltaChunk* c = nullptr;
+            for (int x = 0; x < E; ++x, ++k) {
+                const int wx = ox + x * st, cx = fdiv(wx);
+                if (cx != lastCx) { lastCx = cx; c = chunkAt(cx, cy, cz); }
+                if (!c || ext[k] < ISO_LEVEL) continue;
+                const int lx = wx - cx * kDeltaChunk, ly = wy - cy * kDeltaChunk, lz = wz - cz * kDeltaChunk;
+                if (!VoxelMaterialTranslucent(MatOf(c->mat((lz * kDeltaChunk + ly) * kDeltaChunk + lx)))) continue;
+                if (!any) { mask.assign((size_t)E * E * E, 0); any = true; }
+                mask[k] = 1;
+            }
+        }
+    return any;
+}
+
+// (#2581) The translucent ground's shell: marching cubes over `text` (E^3: the translucent samples' density, every other
+// sample as air) into out.trans*. `ext` is the opaque block (translucent samples already turned to air), `mask` the
+// translucent samples. A vertex on an edge from translucent to opaque ground lies where the opaque mesh has its surface
+// (both meshes mirror the other side's density about the iso level), so a triangle made only of such vertices is the
+// field's face against the ground: left out (it would z-fight the ground). Triangles reaching air keep their vertices on
+// the ground, so the shell meets it without a gap.
+static void MeshTranslucentGround(const std::vector<float>& text, const std::vector<uint8_t>& mask, const std::vector<float>& ext, int E, int S, int cells,
+                                  float stride, ChunkMeshData& out) {
+    auto ei = [E](int x, int y, int z) { return ((size_t)z * E + y) * E + x; }; // extended coords
+    std::vector<float> dens((size_t)S * S * S);
+    bool any = false;
+    size_t i = 0;
+    for (int z = 0; z < S; ++z)
+        for (int y = 0; y < S; ++y)
+            for (int x = 0; x < S; ++x, ++i) {
+                dens[i] = text[ei(x + 1, y + 1, z + 1)];
+                any |= mask[ei(x + 1, y + 1, z + 1)] != 0;
+            }
+    if (!any) return;
+    std::vector<Vector3> verts;
+    std::vector<int> idx;
+    std::vector<int> edgeCache((size_t)S * S * S * 3, -1);
+    for (int z = 0; z < cells; ++z)
+        for (int y = 0; y < cells; ++y)
+            for (int x = 0; x < cells; ++x)
+                marchCube(x, y, z, dens, S, verts, idx, edgeCache, ISO_LEVEL);
+    if (verts.empty() || verts.size() > 65535) return; // 16-bit indices, as the opaque mesh
+    std::vector<int> edgeOf(verts.size(), -1); // marchCube's edge key: (lower sample's index) * 3 + axis
+    for (size_t k = 0; k < edgeCache.size(); ++k) if (edgeCache[k] >= 0) edgeOf[edgeCache[k]] = (int)k;
+    auto ends = [&](int v, int lo[3], int& axis) {
+        const int key = edgeOf[v], s = key / 3;
+        axis = key % 3;
+        lo[0] = s % S; lo[1] = (s / S) % S; lo[2] = s / (S * S);
+    };
+    auto opaque = [&](size_t k) { return !mask[k] && ext[k] >= ISO_LEVEL; };
+    auto onGround = [&](int v) {
+        int lo[3], axis;
+        ends(v, lo, axis);
+        const size_t a = ei(lo[0] + 1, lo[1] + 1, lo[2] + 1), b = ei(lo[0] + 1 + (axis == 0), lo[1] + 1 + (axis == 1), lo[2] + 1 + (axis == 2));
+        return (mask[a] && opaque(b)) || (mask[b] && opaque(a));
+    };
+    auto gradient = [&](int x, int y, int z) { // inner coords, central differences on the extended block
+        return Vector3{ text[ei(x + 2, y + 1, z + 1)] - text[ei(x, y + 1, z + 1)], text[ei(x + 1, y + 2, z + 1)] - text[ei(x + 1, y, z + 1)],
+                        text[ei(x + 1, y + 1, z + 2)] - text[ei(x + 1, y + 1, z)] };
+    };
+    std::vector<int> remap(verts.size(), -1);
+    for (size_t t = 0; t + 2 < idx.size(); t += 3) {
+        if (onGround(idx[t]) && onGround(idx[t + 1]) && onGround(idx[t + 2])) continue;
+        for (int c = 0; c < 3; ++c) {
+            const int v = idx[t + c];
+            if (remap[v] < 0) {
+                remap[v] = (int)(out.transPositions.size() / 3);
+                int lo[3], axis;
+                ends(v, lo, axis);
+                const float f = (axis == 0 ? verts[v].x : axis == 1 ? verts[v].y : verts[v].z) - (float)lo[axis];
+                const Vector3 grad = Vector3Lerp(gradient(lo[0], lo[1], lo[2]), gradient(lo[0] + (axis == 0), lo[1] + (axis == 1), lo[2] + (axis == 2)), f);
+                const float gl = Vector3Length(grad);
+                const Vector3 n = gl > 1e-6f ? Vector3Scale(grad, -1.0f / gl) : Vector3{ 0, 1, 0 };
+                const Vector3 lp = Vector3Scale(verts[v], stride);
+                out.transPositions.insert(out.transPositions.end(), { lp.x, lp.y, lp.z });
+                out.transNormals.insert(out.transNormals.end(), { n.x, n.y, n.z });
+            }
+            out.transIndices.push_back((unsigned short)remap[v]);
+        }
+    }
+}
+
 void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& deltas, ChunkMeshData& out, const float* base, float sampledMs, const PlanetField::BlockGrid* grid,
                             std::shared_ptr<const PlanetField::BlockGrid> gridShared) {
     const auto t0 = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float, std::milli>(sampledMs));
@@ -4560,7 +4665,24 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                 }
             }
     }
-    auto at = [&](const float* g, int x, int y, int z) { return g[((size_t)z * E + y) * E + x]; }; // extended coords
+    // (#2581) Translucent ground (a mana field) is air to everything below (the opaque mesh, its normals, AO and sky probes),
+    // so the ground behind a field is meshed; near levels mesh its shell with air separately (`text`), and coarse levels
+    // leave it out (it fades out before them). Its density is mirrored about the iso level (air as far below as it was
+    // above), and the opaque ground's is in `text`, so both meshes put the surface between them in the same place.
+    // Collision, fluids and digging read the density, not the mesh: a field holds weight and dams water.
+    // RAYLIBGAME_TRANSLUCENT=0: drawn opaque, as placed ground.
+    std::vector<uint8_t> tmask;
+    std::vector<float> text, extSolid; // the translucent shell's density; the block as solid ground (the water mesh)
+    if (!near.empty() && Translucent_Enabled() && TranslucentMask(near, ext.data(), E, stEdit, eo, tmask)) {
+        extSolid = ext;
+        if (stride <= 2.0f) text = ext;
+        for (size_t k = 0; k < ext.size(); ++k) {
+            const float mirrored = std::min(2.0f * ISO_LEVEL - ext[k], ISO_LEVEL - 1e-4f);
+            if (tmask[k]) ext[k] = mirrored;
+            else if (!text.empty() && ext[k] >= ISO_LEVEL) text[k] = mirrored;
+        }
+    }
+    auto at =[&](const float* g, int x, int y, int z) { return g[((size_t)z * E + y) * E + x]; }; // extended coords
 
     std::vector<float> dens((size_t)S * S * S);
     bool anySolid = false, anyEmpty = false;
@@ -4636,7 +4758,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                                                               at(ext.data(), x1 + 1, y1 + 1, z1 + 1) - at(base, x1 + 1, y1 + 1, z1 + 1)) < -0.5f * DENSITY_GRADIENT;
                 const float matFp = dugHere ? std::min(stride, 1.0f) : stride;
                 VoxelMaterial m = hinted ? gridField->materialSkyHinted(p, b, matFp, n, sky, &gElev, &gCol) : field.materialSky(p, b, matFp, n, sky);
-                if (!near.empty()) { const int placed = deltas.materialAt(p); if (placed >= 0) m = (VoxelMaterial)placed; } // placed ground keeps its material
+                if (!near.empty()) { const int placed = deltas.materialAt(p, !tmask.empty()); if (placed >= 0) m = (VoxelMaterial)placed; } // placed ground keeps its material (#2581: not a field's beside it)
                 float roofOpen = 1.0f; // (#908) the built roofs' share of the sky here (ambient only: folded into the occlusion below)
                 if (gSkyProbes && stride <= 2.0f) {
                     const PlanetField::Column3D* pc = hinted ? &gCol : nullptr; const float* pe = hinted ? &gElev : nullptr;
@@ -4780,6 +4902,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                 const int mi = m == VoxelMaterial::Pebbles ? (int)VoxelMaterial::Gravel                                              // river stones as gravel (#595)
                              : (m == VoxelMaterial::Clay || m == VoxelMaterial::Silt || m == VoxelMaterial::Mud || m == VoxelMaterial::Farmland) ? (int)VoxelMaterial::Regolith
                              : m == VoxelMaterial::Ash ? (int)VoxelMaterial::Gravel : m == VoxelMaterial::Lava ? (int)VoxelMaterial::Rock    // (#1591) ash as gravel, lava crust as rock
+                             : m == VoxelMaterial::ManaField ? (int)VoxelMaterial::Ice                                                     // (#2581) opaque only with RAYLIBGAME_TRANSLUCENT=0
                              : (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) ? (int)VoxelMaterial::Rock : (int)m; // rock strata (#587): as rock
                 if (mi < 4) out.colors[v * 4 + mi] = 255;
                 else if (mi < 6) out.texcoords[v * 2 + (mi - 4)] = 1.0f;
@@ -4789,6 +4912,12 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
             out.indices.assign(idx.begin(), idx.end());
         }
     }
+    if (!text.empty()) MeshTranslucentGround(text, tmask, ext, E, S, cells, stride, out);
+    // The water meets a field as it meets solid ground (fields dam water: the fluids read the density).
+    if (!extSolid.empty())
+        for (int z = 0, k = 0; z < S; ++z)
+            for (int y = 0; y < S; ++y)
+                for (int x = 0; x < S; ++x, ++k) dens[k] = at(extSolid.data(), x + 1, y + 1, z + 1);
 
     // Water (#360): the generated water and the simulation's published cells, one surface. Runs even when the node
     // holds no terrain surface (open ocean). Chunks next to simulated water keep what a water-only rebuild needs.
@@ -5540,5 +5669,101 @@ TEST(Voxel, AVolcanoHasAshAndLavaNotSnow) {
     EXPECT_GT(flank, 0) << "basalt or ash on the upper flanks";
     EXPECT_EQ(std::string(VoxelMaterialName(VoxelMaterial::Lava)), "lava");
     EXPECT_EQ(std::string(VoxelMaterialName(VoxelMaterial::Ash)), "ash");
+}
+
+// (#2581) Translucent ground: a mana field painted by the delta channel leaves the opaque mesh (the ground behind it is
+// meshed, the field's colour stays off the ground beside it) and gets its own shell with air, without the face it shares
+// with the ground. Level 0 node over flat rock: one field floats, one sits half sunk in the ground.
+namespace {
+struct ManaFlatField : DensityField {
+    static constexpr float kGround = -5.0f; // m
+    float baseDensity(Vector3 p) const override { return ISO_LEVEL - DENSITY_GRADIENT * (p.y - kGround) / kVoxelSize; }
+    VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Rock; }
+    Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+    float maxRadius() const override { return 1e6f; }
+};
+}
+
+TEST(Voxel, ManaFieldMeshesTranslucentApartFromTheGround) {
+    if (!Translucent_Enabled()) GTEST_SKIP() << "RAYLIBGAME_TRANSLUCENT=0";
+    const ManaFlatField field;
+    TerrainDeltas empty;
+    TerrainDeltasBuilder b(empty);
+    const Vector3 floating = { 2.0f, -2.0f, 2.0f }, sunk = { 6.0f, ManaFlatField::kGround, 6.0f };
+    const float radius = 1.0f;
+    for (Vector3 c : { floating, sunk }) {
+        TerrainEdit e{}; e.fill = true; e.center = c; e.radius = radius; e.paint = (int)VoxelMaterial::ManaField;
+        b.apply(e, field);
+    }
+    const auto deltas = b.finish();
+    ChunkMeshData m;
+    m.key = { 0, 0, -1, 0 }; // x, z 0-8 m, y -8-0 m
+    BuildChunkMesh(field, *deltas, m);
+    const Vector3 o = m.key.origin();
+    auto at = [&](const std::vector<float>& pos, size_t v) { return Vector3Add(o, { pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2] }); };
+    auto flatDist = [](Vector3 a, Vector3 c) { return sqrtf((a.x - c.x) * (a.x - c.x) + (a.z - c.z) * (a.z - c.z)); };
+
+    // Opaque: nothing of either field; the flat ground runs on under the sunk one; no vertex takes the field's material.
+    int nearFloating = 0, groundUnderSunk = 0, manaOpaque = 0, aboveGroundAtSunk = 0;
+    for (size_t v = 0; v < m.positions.size() / 3; ++v) {
+        const Vector3 p = at(m.positions, v);
+        nearFloating += Vector3Distance(p, floating) < radius + 0.3f;
+        if (flatDist(p, sunk) < 0.5f) { groundUnderSunk += fabsf(p.y - ManaFlatField::kGround) < 0.05f; aboveGroundAtSunk += p.y > ManaFlatField::kGround + 0.1f; }
+        manaOpaque += m.matIds[v] == (unsigned char)VoxelMaterial::ManaField;
+    }
+    EXPECT_EQ(nearFloating, 0) << "the floating field is in the opaque mesh";
+    EXPECT_GT(groundUnderSunk, 0) << "the ground under the sunk field is not meshed";
+    EXPECT_EQ(aboveGroundAtSunk, 0) << "the sunk field's dome is in the opaque mesh";
+    EXPECT_EQ(manaOpaque, 0) << "opaque vertices took the field's material";
+
+    // Translucent: both fields' shells, nothing else, and no face lying on the ground.
+    ASSERT_FALSE(m.transIndices.empty());
+    ASSERT_EQ(m.transPositions.size(), m.transNormals.size());
+    int onFloating = 0, onSunk = 0, stray = 0, below = 0, outward = 0;
+    for (size_t v = 0; v < m.transPositions.size() / 3; ++v) {
+        const Vector3 p = at(m.transPositions, v);
+        const Vector3 n = { m.transNormals[v * 3], m.transNormals[v * 3 + 1], m.transNormals[v * 3 + 2] };
+        const float df = Vector3Distance(p, floating), ds = Vector3Distance(p, sunk);
+        if (df < radius + 0.35f) { ++onFloating; outward += Vector3DotProduct(n, Vector3Subtract(p, floating)) > 0.0f; }
+        else if (ds < radius + 0.35f) { ++onSunk; below += p.y < ManaFlatField::kGround - 0.05f; }
+        else ++stray;
+    }
+    EXPECT_GT(onFloating, 20);
+    EXPECT_GT(onSunk, 10);
+    EXPECT_EQ(stray, 0);
+    EXPECT_EQ(below, 0) << "the sunk field's shell goes into the ground";
+    EXPECT_GE(outward * 10, onFloating * 9) << "the shell's normals point out of the field";
+    int flatOnGround = 0;
+    for (size_t t = 0; t + 2 < m.transIndices.size(); t += 3) {
+        bool all = true;
+        for (int k = 0; k < 3; ++k) all &= fabsf(at(m.transPositions, m.transIndices[t + k]).y - ManaFlatField::kGround) < 0.02f;
+        flatOnGround += all;
+    }
+    EXPECT_EQ(flatOnGround, 0) << "the field's face against the ground was kept (it z-fights the ground)";
+    EXPECT_EQ(std::string(VoxelMaterialName(VoxelMaterial::ManaField)), "mana_field");
+}
+
+// (#2581) The material only arrives through the deltas: a block with no edits builds no translucent mesh, and a field far
+// out (stride > 2 m) is left out of both meshes.
+TEST(Voxel, ManaFieldStaysOutOfCoarseAndUneditedMeshes) {
+    if (!Translucent_Enabled()) GTEST_SKIP() << "RAYLIBGAME_TRANSLUCENT=0";
+    const ManaFlatField field;
+    TerrainDeltas empty;
+    ChunkMeshData plain;
+    plain.key = { 0, 0, -1, 0 };
+    BuildChunkMesh(field, empty, plain);
+    EXPECT_FALSE(plain.positions.empty());
+    EXPECT_TRUE(plain.transPositions.empty());
+
+    TerrainDeltasBuilder b(empty);
+    const Vector3 c = { 12.0f, 6.0f, 12.0f }; // in the air, 11 m over the ground
+    TerrainEdit e{}; e.fill = true; e.center = c; e.radius = 3.0f; e.paint = (int)VoxelMaterial::ManaField;
+    b.apply(e, field);
+    const auto deltas = b.finish();
+    ChunkMeshData coarse;
+    coarse.key = { 4, 0, 0, 0 }; // stride 4 m, 128 m across, y 0-128 m: only the field (the ground is below)
+    BuildChunkMesh(field, *deltas, coarse);
+    EXPECT_TRUE(coarse.positions.empty()) << "a far field drew as opaque ground";
+    EXPECT_TRUE(coarse.transPositions.empty()) << "a far field got a translucent shell (near levels only)";
 }
 #endif
