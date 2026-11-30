@@ -46,5 +46,6 @@ int Events_Streaks();                      // streaks drawn so far (tests)
 // (before a save) and count the ones still landing (tests).
 void Events_FinishLandings();
 int Events_PendingLandings();
+int Events_LandedLater();                  // landings that finished on a later frame (tests)
 
 #endif

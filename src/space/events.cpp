@@ -65,6 +65,7 @@ namespace {
         std::shared_ptr<TerrainFold> fold;
     };
     std::vector<Landing> landings;
+    int landedLater = 0; // landings finished over later frames, off the main thread (tests)
 
     void PlaceMeteorite(Planetoid& body, Vector3 bottom, uint8_t rot, std::vector<TerrainEdit>* foundation) {
         if (!body.plots) body.plots = std::make_unique<PlotSet>();
@@ -98,6 +99,7 @@ namespace {
                     else { it->fold = FoldTerrainEditsAsync(*body, std::move(foundation)); it->stage = Landing::Stage::Foundation; ++it; continue; }
                 }
             }
+            if (!now) ++landedLater;
             it = landings.erase(it);
         }
     }
@@ -151,6 +153,7 @@ namespace {
 
 void Events_FinishLandings() { AdvanceLandings(true); }
 int Events_PendingLandings() { return (int)landings.size(); }
+int Events_LandedLater() { return landedLater; }
 void Events_Reset() { landings.clear(); nextShower.clear(); showerFor = kAnyPlayer; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
 bool Events_ShowerOn() { return WorldTime() < showerEnd; }
 void Events_ForceShower() { force = true; }

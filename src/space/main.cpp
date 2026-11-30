@@ -12206,7 +12206,7 @@ int main(int argc, char** argv)
         //   6. a --host server's stand-in (Events_SetLocalPlayerTimer(false)) has no timer and gets no shower in 20 h.
         if (benchShower && gameState == 1 && !loading && WorldIdle()) {
             static int sf = 0, phase = 0;
-            static bool rolled = false, clientQuiet = false, clientApplied = false, started = false, landed = false, kept = false, sawLanding = false;
+            static bool rolled = false, clientQuiet = false, clientApplied = false, started = false, landed = false, kept = false;
             static uint32_t count0 = 0;
             static uint64_t rng0 = 0;
             static int timers = 0, gapsBad = 0, gaps = 0;
@@ -12262,11 +12262,10 @@ int main(int argc, char** argv)
                 const EventsShower s = Events_GetShower();
                 if (sf == 4) SetWorldTime(s.start + 0.40 * (s.end - s.start));
                 if (sf == 8) SetWorldTime(s.start + 0.80 * (s.end - s.start));
-                sawLanding = sawLanding || Events_PendingLandings() > 0; // (#2732) the crater folds on a worker: a frame or more
-                static float worstFrame = 0.0f; // (#2732) the impacts' frames: 130-170 ms each when the crater folded here (-O1)
-                if (sf > 4) worstFrame = std::max(worstFrame, GetFrameTime());
-                if (sf == 12) printf("bench: shower: worst frame around the impacts %.1f ms\n", worstFrame * 1e3f);
+                static int landedLater0 = 0;
+                if (sf == 1) landedLater0 = Events_LandedLater();
                 if (sf >= 12 && (Events_PendingLandings() == 0 || sf > 600)) {
+                    const int later = Events_LandedLater() - landedLater0; // (#2732) both craters folded on a worker, landing on later frames
                     int atPlayer = 0, atCentres = 0;
                     Events_ImpactTargets(atPlayer, atCentres);
                     int near = 0, inCrater = 0;
@@ -12277,9 +12276,9 @@ int main(int argc, char** argv)
                         ++near;
                         inCrater += p->densityAt(Vector3Add(at, Vector3Scale(Vector3Normalize(at), 2.5f))) < ISO_LEVEL; // the bowl over it is open
                     }
-                    landed = atCentres == 2 && atPlayer == 0 && near >= 1 && inCrater == near && sawLanding && Events_PendingLandings() == 0;
-                    printf("bench: shower: meteorites at the centre %d, at the local player %d, meteorite parts near the centre %d (%d in an open crater), landed over later frames %d, still landing %d (shower %.0f..%.0f s, now %.0f s, started %d, frame %d)\n",
-                           atCentres, atPlayer, near, inCrater, (int)sawLanding, Events_PendingLandings(), s.start, s.end, WorldTime(), (int)started, sf);
+                    landed = atCentres == 2 && atPlayer == 0 && near >= 1 && inCrater == near && later == 2 && Events_PendingLandings() == 0;
+                    printf("bench: shower: meteorites at the centre %d, at the local player %d, meteorite parts near the centre %d (%d in an open crater), landed on later frames %d of 2, still landing %d (shower %.0f..%.0f s, now %.0f s, started %d, frame %d)\n",
+                           atCentres, atPlayer, near, inCrater, later, Events_PendingLandings(), s.start, s.end, WorldTime(), (int)started, sf);
                     host = s;
                     const bool saved = SaveWorld(world);
                     Events_Reset(); // forget it: the load must bring it back
