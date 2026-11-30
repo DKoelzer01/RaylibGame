@@ -2231,6 +2231,10 @@ namespace {
                 if (const uint32_t c = ConnOf(session)) SendMsg(c, MsgChat{ 0, "Your team hasn't researched that machine yet (Research tab)" });
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
+            if (!rm.creative && Magic_Enabled()) if (const int team = TeamOfSession(session); team && !Tome_MachineAllowed(Tome_Team(team), item)) { // (#1348) the team's tome
+                if (const uint32_t c = ConnOf(session)) SendMsg(c, MsgChat{ 0, "Your team hasn't written that machine's page in the Tome yet" });
+                RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
+            }
             uint32_t bannerClaim = 0; // (#343) a claim banner claims the land around it for the placer's team (or is refused: budget, overlap)
             if (const int tier = ClaimBannerTier(part.type); tier >= 0) {
                 const int team = TeamOfSession(session);
