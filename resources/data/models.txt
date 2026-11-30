@@ -35,5 +35,11 @@ model part:lv_assembler machines/lv_assembler.glb
 model part:research_table machines/research_table.glb
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
 model part:ruin_cache ruins/ruin_cache.glb
+# (#2465) multiblock parts and tiered variants are drawn per item: part:<the part's item> (a variant falls back to its base)
+model part:bronze_casing machines/bronze_casing.glb
+model part:steel_casing machines/steel_casing.glb
 # (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
 model part:rocket_engine rocketry/rocket_engine.glb
+model part:fuel_tank rocketry/fuel_tank.glb
+model part:cockpit rocketry/cockpit.glb
+model part:guidance_computer rocketry/guidance_computer.glb
