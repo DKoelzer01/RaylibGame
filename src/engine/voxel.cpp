@@ -929,10 +929,14 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
         // in it take its level. Lakes are big: kept out to coarse levels of detail.
         float lake;
         int lid = -1; float lo = 0.0f;
-        if (fp < 1024.0f && net->lakeAt(dir, lake, lo, lid) && lo < RiverNetwork::kLakeMargin) w = lake;
-        else if (fp < 128.0f) {
+        const bool inLake = fp < 1024.0f && net->lakeAt(dir, lake, lo, lid) && lo < RiverNetwork::kLakeMargin;
+        if (inLake) w = lake;
+        if ((!inLake || lo > 0.0f) && fp < 128.0f) {
+            // (#2605) In the margin round a lake's cells, a river lower than the lake keeps its own level: the river's valley
+            // cut can take the ground there under the lake's level, and the lake's water then stood over the river as a step
+            // (0.7 m on seed 42's longest river, 58 m out from a lake).
             const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
-            if (rh.found && rh.dist < rh.halfWidth * 1.05f) w = rh.level;
+            if (rh.found && rh.dist < rh.halfWidth * 1.05f && (!inLake || rh.level < w)) w = rh.level;
         }
     }
     if (fp >= 96.0f) return w; // ponds are not resolved (their bowls fade out by here)
