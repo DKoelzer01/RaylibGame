@@ -122,6 +122,8 @@ weapon_sword      | Sword      | tool | 175,170,170 | A balanced blade (slash): 
 weapon_greatsword | Greatsword | tool | 165,160,165 | Two hands: slow, wide and heavy; its wind-ups shrug off blows.
 weapon_spear      | Spear      | tool | 170,150,120 | Thrusts (pierce) at the longest reach, in a narrow line.
 weapon_mace       | Mace       | tool | 150,145,140 | Crushes (blunt): breaks guards and poise.
+# (#1221) Thrown weapons (projectiles.txt): hold RMB to aim, LMB throws. A spear can be thrown the same way.
+throwing_stone    | Throwing stone | 64 | 125,120,112 | A round stone that fits the hand. Hold RMB to aim, LMB throws it (blunt); pick it up where it lands.
 # (#1219) Weapon heads, <material>_<part> (composed.h): stone ones knapped by hand, bronze cast in a mould and finished at an
 # anvil, iron and steel forged at an anvil.
 stone_blade           | Stone blade           | 64 | 140,135,130 | Knapped stone. Haft it (Tab) with planks: one makes a knife, two a sword, three a greatsword.

@@ -26,6 +26,7 @@ enum class Act : int {
     LockOn,                                           // middle mouse: the soft lock-on on a creature, toggled (#1216)
     Dodge,                                            // unbound by default (Alt is free look): dodge toward the held direction (#1218)
     MagicSight,                                       // Y: magic sight: a tap shows or hides it, a hold studies what you look at (#1249; RAYLIBGAME_MAGIC)
+    Cast,                                             // \: cast the bound spell (#1253; RAYLIBGAME_MAGIC; GUESS key, no conflicts)
     Count
 };
 
