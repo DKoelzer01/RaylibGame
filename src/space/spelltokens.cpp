@@ -78,6 +78,7 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
         else { error = at + "unknown class '" + cls + "'"; return false; }
         std::vector<std::string> carriers;
         bool hasFinds = false, hasKind = false, hasFactor = false, hasOuts = false;
+        bool hasFlies = false, hasSpeed = false, hasArea = false;
         for (size_t k = 4; k < fields.size(); ++k) {
             std::istringstream fs(fields[k]);
             std::string kw; fs >> kw;
@@ -86,7 +87,16 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
             if (kw == "cost" && (c == TokenClass::Carrier || c == TokenClass::Effect)) t.cost = atoi(r.c_str());
             else if (kw == "reach" && c == TokenClass::Carrier) t.reachDm = atoi(r.c_str());
             else if (kw == "reach" && c == TokenClass::Modifier) t.reachMul = atoi(r.c_str());
-            else if (kw == "finds" && c == TokenClass::Carrier) {
+            else if (kw == "flies" && c == TokenClass::Carrier) {
+                hasFlies = true;
+                t.flies = r;
+            } else if (kw == "speed" && c == TokenClass::Carrier) {
+                hasSpeed = true;
+                t.speedDm = atoi(r.c_str());
+            } else if (kw == "area" && c == TokenClass::Carrier) {
+                hasArea = true;
+                t.area = atoi(r.c_str());
+            } else if (kw == "finds" && c == TokenClass::Carrier) {
                 if (!ParseKinds(r, t.finds)) { error = at + "'finds' needs creature, player or point, got '" + r + "'"; return false; }
                 hasFinds = true;
             } else if (kw == "targets" && c == TokenClass::Effect) {
@@ -126,6 +136,15 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
         if (t.cls == TokenClass::Effect && !hasKind) { error = at + "an effect needs a mana kind"; return false; }
         if (t.cls == TokenClass::Modifier && (!hasFactor || t.factor <= 0)) { error = at + "a modifier needs a factor above 0"; return false; }
         if (t.cls == TokenClass::Multi && !hasOuts) { error = at + "a multi needs 'outs'"; return false; }
+        if (t.cls == TokenClass::Carrier) {
+            // Validate carrier keys
+            if (hasFlies && (t.reachDm <= 0 || !hasSpeed)) { error = at + "'flies' needs a reach and a speed"; return false; }
+            if (hasFlies && hasArea) { error = at + "a carrier flies or has an area, not both"; return false; }
+            if (hasArea && t.reachDm <= 0) { error = at + "'area' needs a reach"; return false; }
+            if (hasSpeed && (t.speedDm < 10 || t.speedDm > 1200)) { error = at + "speed is 10 to 1200"; return false; }
+            if (hasArea && (t.area < 1 || t.area > 16)) { error = at + "area is 1 to 16"; return false; }
+            if (hasFlies && t.flies.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) { error = at + "bad 'flies' row id"; return false; }
+        }
         tok.push_back(t); carrierNames.push_back(carriers); lineOf.push_back(lineNo);
     }
     if (tok.size() > 250) { error = "spelltokens.txt: more than 250 tokens"; return false; }
@@ -172,6 +191,13 @@ bool SpellToken::Is(const char* key) const {
     if (k == "light") return lightDm > 0;
     if (k == "status") return status != 0;
     return false;
+}
+
+CarrierShape SpellToken::Shape() const {
+    if (!flies.empty()) return CarrierShape::Bolt;
+    if (area > 0) return CarrierShape::Burst;
+    if (reachDm > 0) return CarrierShape::Touch;
+    return CarrierShape::Self;
 }
 
 std::string SpellTokens_Validate() {
@@ -312,5 +338,73 @@ TEST(SpellTokens, RejectsTwoRoots) {
     std::string err;
     EXPECT_FALSE(SpellTokens_LoadText("token a | aa | root | A\ntoken b | bb | root | B\n", err));
     EXPECT_NE(err.find("root"), std::string::npos) << err;
+}
+
+TEST(SpellTokens, CarrierKeysParse) {
+    ASSERT_TRUE(Mana_Load());
+    ASSERT_TRUE(SpellTokens_Load());
+    const std::string shipped = "token root | rt | root | Root\n";
+    std::string text = shipped +
+        "token bolt | bo | carrier | Bolt | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point\n"
+        "token burst | br | carrier | Burst | cost 50 | reach 40 | area 8 | finds creature player point\n"
+        "token touch | to | carrier | Touch | cost 20 | reach 30 | finds creature player point\n"
+        "token self | se | carrier | Self | cost 5 | finds point\n";
+    std::string err;
+    EXPECT_TRUE(SpellTokens_LoadText(text, err));
+    EXPECT_EQ(err, "");
+    const SpellToken& bolt = SpellTokens_All()[SpellTokens_Find("bolt")];
+    EXPECT_EQ(bolt.reachDm, 900);
+    EXPECT_EQ(bolt.speedDm, 300);
+    EXPECT_EQ(bolt.flies, "spell_bolt");
+    EXPECT_EQ(bolt.Shape(), CarrierShape::Bolt);
+    const SpellToken& burst = SpellTokens_All()[SpellTokens_Find("burst")];
+    EXPECT_EQ(burst.area, 8);
+    EXPECT_EQ(burst.Shape(), CarrierShape::Burst);
+    const SpellToken& touch = SpellTokens_All()[SpellTokens_Find("touch")];
+    EXPECT_EQ(touch.Shape(), CarrierShape::Touch);
+    const SpellToken& self = SpellTokens_All()[SpellTokens_Find("self")];
+    EXPECT_EQ(self.Shape(), CarrierShape::Self);
+}
+
+TEST(SpellTokens, CarrierKeysRejected) {
+    ASSERT_TRUE(Mana_Load());
+    ASSERT_TRUE(SpellTokens_Load());
+    const std::string shipped = "token root | rt | root | Root\n";
+    std::string text = shipped +
+        "token t | tt | carrier | T | cost 10 | reach 30 | finds creature | flies foo\n";
+    std::string err;
+    EXPECT_FALSE(SpellTokens_LoadText(text, err));
+    EXPECT_NE(err.find("'flies' needs a reach and a speed"), std::string::npos) << err;
+    EXPECT_NE(err.find("line 2"), std::string::npos) << err;
+    text = shipped +
+        "token t | tt | carrier | T | cost 10 | reach 30 | finds creature | flies foo | speed 5\n";
+    err.clear();
+    EXPECT_FALSE(SpellTokens_LoadText(text, err));
+    EXPECT_NE(err.find("speed is 10 to 1200"), std::string::npos) << err;
+    text = shipped +
+        "token t | tt | carrier | T | cost 10 | reach 30 | finds creature | flies foo | speed 1300\n";
+    err.clear();
+    EXPECT_FALSE(SpellTokens_LoadText(text, err));
+    EXPECT_NE(err.find("speed is 10 to 1200"), std::string::npos) << err;
+    text = shipped +
+        "token t | tt | carrier | T | cost 10 | reach 30 | finds creature | area 0\n";
+    err.clear();
+    EXPECT_FALSE(SpellTokens_LoadText(text, err));
+    EXPECT_NE(err.find("area is 1 to 16"), std::string::npos) << err;
+    text = shipped +
+        "token t | tt | carrier | T | cost 10 | reach 30 | finds creature | area 17\n";
+    err.clear();
+    EXPECT_FALSE(SpellTokens_LoadText(text, err));
+    EXPECT_NE(err.find("area is 1 to 16"), std::string::npos) << err;
+    text = shipped +
+        "token t | tt | carrier | T | cost 10 | reach 30 | finds creature | flies foo | speed 300 | area 8\n";
+    err.clear();
+    EXPECT_FALSE(SpellTokens_LoadText(text, err));
+    EXPECT_NE(err.find("a carrier flies or has an area, not both"), std::string::npos) << err;
+    text = shipped +
+        "token t | tt | carrier | T | cost 10 | finds creature | area 8\n";
+    err.clear();
+    EXPECT_FALSE(SpellTokens_LoadText(text, err));
+    EXPECT_NE(err.find("'area' needs a reach"), std::string::npos) << err;
 }
 #endif
