@@ -9,6 +9,8 @@
 model part:anvil machines/anvil.glb
 model part:bloomery machines/bloomery.glb
 model part:bellows machines/bellows.glb
+model part:gearbox machines/gearbox.glb
+model part:stress_gauge machines/stress_gauge.glb
 model creature:woolback creatures/woolback.glb
 model avatar:player creatures/avatar.glb
 model item:pickaxe tools/pickaxe.glb

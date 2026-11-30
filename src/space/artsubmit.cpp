@@ -29,6 +29,7 @@ bool PartHasArt(PartType t) {
 void Submit(Scene& world, const std::vector<AvatarState>* players) {
     if (art::ArtModels_Poll(GetTime()) > 0) { // a model loaded or reloaded: plots re-mesh without (or with) its cells
         gPartArt.fill(-1);
+        Machines_ArtChanged();
         for (const auto& obj : world.objects)
             if (Planetoid* b = dynamic_cast<Planetoid*>(obj.get()); b && b->plots)
                 for (auto& p : b->plots->plots) p->remeshAll();
