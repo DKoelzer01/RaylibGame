@@ -249,11 +249,15 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
     // The port's slot moved down to its cell's floor: belts enter a machine at floor level, under the face centre. Each
     // horizontal axis may be off by one slot (belt points are even): a face centre (u = 4) on N and E is the odd slot 3
     // (7 - u) across, and the E and S faces are the odd slot 7 along (#2051: the end is then slot 6, still in the cell).
+    // (#2559) Across, any end whose whole belt width fits in the face's cell connects, not only the face centre: the belt
+    // spans [c - 2, c + 1], so c is 2..6 within the cell.
     const int axis = AxisOf(end, next);
     const int cross = axis == 0 ? 2 : 0;
     const CInt3 cell = Conduit_CellOf(port.slot);
-    return port.face < 4 && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
-        && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && std::abs(Get(end, cross) - Get(port.slot, cross)) <= 1;
+    const int across = Get(end, cross) - Get(cell, cross) * 8;
+    return port.face < 4 && (port.face % 2 == 1) == (axis == 0) // (E and W faces take belts running along x, N and S along z)
+        && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
+        && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && across >= 2 && across <= 6;
 }
 
 ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupancy& occ, const std::map<int, ConduitRun>& runs,
@@ -927,6 +931,18 @@ TEST(Conduit, BeltPorts) {
     // into the machine past its face: blocked
     r = Conduit_CheckPlace(Belt(1, { {10, 0, 4}, {42, 0, 4} }), plot.occ, plot.runs, solid, ports);
     EXPECT_FALSE(r.ok);
+    // (#2559) anywhere across the face where the belt's width fits in the cell (z 2..6), not only the centre
+    for (int z : { 2, 6 }) {
+        r = Conduit_CheckPlace(Belt(1, { {10, 0, z}, {40, 0, z} }), plot.occ, plot.runs, solid, ports);
+        EXPECT_TRUE(r.ok) << "z " << z << ": " << r.why;
+        EXPECT_EQ(r.portIdx, std::vector<int>({ 1 })) << "z " << z;
+    }
+    // a belt half off the face (z 0 spans -2..1, z 8 spans 6..9) is no port: it runs into the machine
+    for (int z : { 0, 8 }) {
+        r = Conduit_CheckPlace(Belt(1, { {10, 0, z}, {40, 0, z} }), plot.occ, plot.runs, solid, ports);
+        EXPECT_FALSE(r.ok) << "z " << z;
+        EXPECT_TRUE(r.portIdx.empty()) << "z " << z;
+    }
     // a belt never connects to a power port
     const std::vector<ConduitPortAt> onlyPower = { power };
     r = Conduit_CheckPlace(Belt(1, { {10, 0, 4}, {40, 0, 4} }), plot.occ, plot.runs, solid, onlyPower);

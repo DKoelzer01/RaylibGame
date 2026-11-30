@@ -59,6 +59,10 @@ void Animals_AddLights(Scene& world);
 struct MsgCreatureFx;
 void Animals_TakeFx(MsgCreatureFx& out);
 void Animals_ApplyFx(const MsgCreatureFx& m);
+// (#1222) A host: a player's shot launched (its clients fly it too) and ended. Nothing elsewhere.
+enum class ProjKind : uint16_t;
+void Animals_FxShot(uint32_t id, uint64_t body, const DVec3& pos, Vector3 vel, ProjKind kind, uint64_t owner);
+void Animals_FxEnded(uint32_t id);
 int Animals_ProjectilesThrown();
 int Animals_ProjectileHits();
 int Animals_Thefts();
@@ -102,6 +106,9 @@ std::vector<std::pair<std::string, std::string>> Animals_SpeciesList();
 double Animals_BiteWindUp();            // s from a hostile's warning to its strike (#165)
 int Animals_Nearest(Vector3 bodyLocal, float range);          // index or -1
 Vector3 Animals_Position(int index);                           // body-local
+// (#1221) The creature on `body` whose capsule (widened by `radius`) the segment a..b (body-local) passes through first, or
+// -1; at: the point on the segment nearest it. A projectile's sub-step.
+int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radius, Vector3* at = nullptr);
 // (#1108, lag compensation, the combat design #1002) A server's hit check: the closest the animal came to `from` (body-local)
 // in the last `window` seconds of sim time, its current place included. A joined player swings at where they saw it
 // (a round trip and their interpolation behind); the rewind is capped (kHitRewind in the server: favour the attacker, a little).

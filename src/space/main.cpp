@@ -117,6 +117,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "suit.h"
 #include "toolwear.h"
 #include "recipebook.h"
+#include "ranged.h"
 #include "station.h"
 #include "weather.h"
 #include "magic.h"
@@ -1773,6 +1774,7 @@ int main(int argc, char** argv)
         // (#334) the server owns the animals: none decided here; a swing at one is a request to the server
         gAnimalsReplicated = true; Animals_Reset();
         gAnimalHitRequest = [](uint64_t netId, int flags) { NetClient_HitAnimal(gJoin, netId, flags); }; // (#1509) flags
+        gFireRequest = [](const MsgFire& f) { NetClient_Fire(gJoin, f); }; // (#1222) throws and shots: the server's
         gNavSharePin = [](bool add, const NavPin& p) { return NetClient_SendMapPin(gJoin, add, p.body, p.dir, p.name); }; // (#1886) the team's map pins
         gResearchQueueRequest = [](ResearchQueueOp op, const std::string& node) { NetClient_SendResearchQueue(gJoin, (uint8_t)op, node); }; // (#1886) and its research queue
         gAnimalUseRequest = [](uint64_t netId, int action) { NetClient_UseAnimal(gJoin, netId, action); };
@@ -10807,7 +10809,7 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open(); // (#823: typing a command)
-        if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov; // Settings (the telescope zooms from it)
+        if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov * Ranged_FovScale(); // Settings (the telescope zooms from it; a drawn bow narrows it, #1221)
         // Near plane: 0.5 m keeps depth precision out to the 2 km pass split, but the frustum corners
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
         // Close to terrain or a build it drops to 0.2 m (looking at a wall, far precision matters less).
@@ -14486,6 +14488,7 @@ int main(int argc, char** argv)
                 pendingNewWorld = NewWorld_Draw(); // the New World screen (#504)
             } else if (gameState == 1) {
                 gAvatars = gBenchAvatars; // (#328)
+                gAvatars.insert(gAvatars.end(), Avatar_TestAvatars().begin(), Avatar_TestAvatars().end()); // (#2646) scenarios
                 if (gNetClient) NetClient_FillAvatars(*gNetClient, world, gAvatars); // the other players on the server (#750)
                 // Joined to a server as a client (#329): the terrain tool asks it to dig and place; our inventory follows it.
                 if (gNetClient && gNetRole == NetRole::Client && gNetClient->state == NetClient::State::Joined) {

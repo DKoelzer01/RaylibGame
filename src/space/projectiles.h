@@ -10,32 +10,62 @@
 // looks and end when the server says (Projectiles_End). What a hit does is the listener's business: the core reports the
 // event and the listener answers whether the shot goes on.
 
+#include "damage.h"
 #include "dvec3.h"
 #include <raylib.h>
 #include <cstdint>
 #include <functional>
+#include <string>
 
 class Scene;
 
-enum class ProjKind : uint8_t { Stone, Spear, Dart };            // (the look and the damage type; data-driven kinds come with #1221 PR 2)
-enum class ProjEvent : uint8_t { Terrain, Player, Expire };      // (Part and Creature hits come with the player's weapons)
+// A kind is a row of resources/data/projectiles.txt (#1221 PR 2). The first three rows are the creature shots, in this order
+// (their net messages send 0, 1, 2); other rows are found by name (Proj_KindNamed).
+enum class ProjKind : uint16_t { Stone, Spear, Dart };
+enum class ProjEvent : uint8_t { Terrain, Part, Creature, Player, Expire };
 enum class ProjNext : uint8_t { Stop, Continue };
 
 constexpr float kProjSubstep = 0.25f;   // m: one terrain lattice cell (decisions.md)
 constexpr int kProjMaxSubsteps = 8;     // a tick (so 120 m/s at 60 Hz before steps grow past a cell)
 constexpr float kProjPlayerRadius = 0.45f, kProjPlayerHeight = 1.7f; // m: the capsule a shot hits a player in
-constexpr double kProjLife = 6.0;       // s
+constexpr uint8_t kProjHitsPlayers = 1, kProjHitsCreatures = 2; // ProjSpawn::targets
+
+enum class ProjLook : uint8_t { Stone, Spear, Dart, Arrow }; // Arrow (#2620): models.txt "proj:arrow", else a thin shaft
+struct ProjKindSpec {
+    std::string id;
+    float gravity = 1.0f;     // x the body's pull
+    float drag = 0.0f;        // 1/s: the speed lost per second, as a share (an arrow ~0.02)
+    float radius = 0.0f;      // m: added to a target's capsule (and the shot's own size against parts)
+    float life = 6.0f;        // s in flight before it expires
+    float speed = 16.0f;      // m/s off the hand (or the string) at full draw
+    DamageType type = DamageType::Blunt;
+    float damage = 0.0f;      // a hit's damage (0: the thrower says, e.g. a thrown weapon's own)
+    float knockback = 2.0f;   // m/s
+    std::string recover;      // what lands where it stops: an item id, "self" (the thrown item itself), "" none
+    float breakChance = 0.0f; // 0..1: the chance it breaks instead of landing
+    ProjLook look = ProjLook::Stone;
+    Color color{ 120, 115, 105, 255 };
+};
+const ProjKindSpec& Proj_Kind(ProjKind k);    // an unknown kind: the first row
+bool Proj_KindNamed(const std::string& id, ProjKind& out);
+int Proj_KindCount();
+// Whether shot `id` of `kind` breaks where it stops instead of landing (a roll from its id: the same on every run).
+bool Proj_Breaks(uint32_t id, ProjKind kind);
+// One projectiles.txt line (tests); false with a reason.
+bool Proj_ParseKind(const std::string& line, ProjKindSpec& out, std::string* error = nullptr);
 
 struct ProjSpawn {
     uint64_t body = 0;        // the body's NetId
     DVec3 pos;                // body-local
     Vector3 vel{};            // body-local m/s
     ProjKind kind = ProjKind::Stone;
-    uint64_t owner = 0;       // who shot it (an animal's net id): credit, and it never hits its own kind (creatures don't hit creatures)
+    uint64_t owner = 0;       // who shot it (an animal's net id, or the player's percept id): credit
     float damage = 0.0f;
     uint32_t id = 0;          // 0: a new id is given; a client passes the server's
-    uint8_t listener = 0;     // whose rules apply to its events (0: creature shots)
+    uint8_t listener = 0;     // whose rules apply to its events (0: creature shots, 2: the player's weapons)
+    uint8_t targets = kProjHitsPlayers; // what it can hit besides terrain and parts (creatures don't hit creatures; no friendly fire)
     bool authoritative = true; // false: a client's copy (no hit tests; it ends by Projectiles_End or its lifetime)
+    std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
 
 struct ProjHit {
@@ -43,12 +73,15 @@ struct ProjHit {
     ProjEvent what = ProjEvent::Expire;
     uint64_t body = 0;
     DVec3 pos, from;          // where it was when it hit, and a little back along its flight (where a hit "came from")
+    DVec3 rest;               // where a recoverable shot lies (the last free point before the hit)
     Vector3 vel{};
     ProjKind kind = ProjKind::Stone;
     uint64_t owner = 0;
     float damage = 0.0f;
     uint32_t session = 0;     // a player hit: 0 the local player, else a remote session
+    int creature = -1;        // a creature hit: its index (Animals_HitEvent)
     bool authoritative = true;
+    std::string item, itemData;
 };
 
 // Starts a shot; returns its id.
@@ -59,10 +92,16 @@ void Projectiles_End(uint32_t id);
 void Projectiles_SetListener(uint8_t listener, std::function<ProjNext(const ProjHit&)> fn);
 void Projectiles_Step(Scene& world, float dt); // the sim step (main thread)
 void Projectiles_Draw(Scene& world);
+// (#2620) From Scene::onSubmitModels (artsubmit.cpp), before Projectiles_Draw: arrow-look shots by the "proj:arrow" model,
+// turned along their flight. Projectiles_Draw draws them as code only while the model is missing.
+void Projectiles_SubmitArt(Scene& world);
+int Projectiles_ArtDrawn(); // (tests) arrows the model drew in the last submit
 void Projectiles_Reset();
 int Projectiles_Count();
+int Projectiles_Events(ProjEvent what); // authoritative events of that kind so far (tests)
 
 // The integration (pure, tests): advances pos and vel by dt under `g` along -up in sub-steps; `solid(a, b)` says whether
 // the sub-step from a to b ends in something solid. Returns true at the first solid sub-step (pos is where it stopped);
 // prev: the start of that sub-step.
-bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, const std::function<bool(const DVec3& a, const DVec3& b)>& solid, DVec3* prev = nullptr);
+// drag: 1/s (each sub-step keeps 1 - drag x h of its speed).
+bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, const std::function<bool(const DVec3& a, const DVec3& b)>& solid, DVec3* prev = nullptr, float drag = 0.0f);

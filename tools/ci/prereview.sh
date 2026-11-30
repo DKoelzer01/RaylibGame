@@ -79,7 +79,9 @@ fi
 # --- line endings (work-tree files: git stores LF and converts on checkout, so the diff can't show them)
 for p in "${changed[@]}" "${untracked[@]}"; do
     [ -f "$p" ] || continue
-    case "$p" in *.png|*.jpg|*.wav|*.ogg|*.ttf|*.bin|*.gz|*.zip|*.exe|*.dll|tests/saves/*) continue ;; esac
+    case "$p" in *.png|*.jpg|*.wav|*.ogg|*.ttf|*.bin|*.gz|*.zip|*.exe|*.dll|*.glb|*.ktx2|*.mp3|*.otf|tests/saves/*) continue ;; esac
+    # (#2545) any other binary: a NUL byte in the file (CR/LF bytes inside a model or texture are not line endings)
+    [ "$(tr -cd '\0' < "$p" | wc -c)" -gt 0 ] && continue
     # count CRs with tr: a native Windows awk reads in text mode and never sees them
     crlf=$(tr -cd '\r' < "$p" | wc -c); lf=$(( $(wc -l < "$p") - crlf ))
     case "$p" in

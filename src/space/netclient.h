@@ -69,6 +69,7 @@ struct NetClient {
     int snapshots = 0, snapUndecodable = 0;
     int animalMsgs = 0;                          // (#334) animal snapshots heard
     int creatureFxMsgs = 0;                      // (#1343, #1364) creature shot and event messages heard
+    int playerShotsHeard = 0;                    // (#1222) players' shots among them (kinds past the creature rows)
     int damageTaken = 0; float lastDamage = 0.0f; bool lastDamageBlocked = false; // (#334) hits on our player from the server
     MsgVitals vitals; int vitalsMsgs = 0;        // (#337) our player's survival as the server last said
     MsgTeamState team; int teamMsgs = 0;      // (#604) our team as the server last said (members, health, an invite waiting)
@@ -201,6 +202,7 @@ bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vecto
 bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& node);
 bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page); // (#2592) write a tome page for the team: the server decides, TomePages answers
 void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
+void NetClient_Fire(NetClient& c, const MsgFire& f); // (#1222) a throw or shot: the server makes it from what it keeps for us
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)
 void NetClient_UseItem(NetClient& c, const std::string& item);       // (#337) eat or use an item: the server applies it to its copy
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]); // (#800) make that bed my spawn

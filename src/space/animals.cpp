@@ -26,6 +26,7 @@
 #include "netproto.h" // (#1343, #1364) creature shots and events to clients
 #include "playersession.h"
 #include "projectiles.h" // (#1221) the flight of creature shots
+#include "ranged.h"      // (#1221) the player's throws
 #include "buildtool.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -946,6 +947,11 @@ void Animals_TakeFx(MsgCreatureFx& out) {
     out.ended.swap(fxEnded); fxEnded.clear();
     out.events.swap(fxEvents); fxEvents.clear();
 }
+// (#1222) A player's shot on the host goes to the clients with the creatures' (one flight path), and its end.
+void Animals_FxShot(uint32_t id, uint64_t body, const DVec3& pos, Vector3 vel, ProjKind kind, uint64_t owner) {
+    if (gNetRole == NetRole::Host && fxShots.size() < 128) fxShots.push_back({ id, body, pos, vel, (uint8_t)kind, owner });
+}
+void Animals_FxEnded(uint32_t id) { if (gNetRole == NetRole::Host && fxEnded.size() < 128) fxEnded.push_back(id); }
 
 // (#1343, #1364) A client: the server's shots fly here too (a flight only: hits are the server's), ended ones go, and creature
 // events reach this machine's hook (the sounds and captions, #1363).
@@ -955,7 +961,8 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
         const Planetoid* b = Planetoid::findNet(s.body);
         if (!b) continue;
         ProjSpawn p;
-        p.body = s.body; p.pos = s.pos; p.vel = s.vel; p.kind = s.kind == 2 ? ProjKind::Dart : s.kind == 1 ? ProjKind::Spear : ProjKind::Stone;
+        p.body = s.body; p.pos = s.pos; p.vel = s.vel;
+        p.kind = s.kind < Proj_KindCount() ? (ProjKind)s.kind : ProjKind::Stone; // (#1222: a projectiles.txt row; players' shots too)
         p.owner = s.owner; p.id = s.id; p.listener = 0; p.authoritative = false; // (a flight only)
         Projectiles_Spawn(p);
     }
@@ -2270,6 +2277,25 @@ Vector3 AnimalCentre(const Animal& a) {
     const Vector3 p = a.pos.toFloat();
     return Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.5f * s.size.y * (0.6f + 0.4f * a.age)));
 }
+} // namespace
+
+int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radius, Vector3* at) {
+    const float len = Vector3Distance(a, b);
+    int best = -1; float bestT = 1e30f;
+    for (size_t i = 0; i < animals.size(); ++i) {
+        const Animal& an = animals[i];
+        if (an.body != body) continue;
+        Vector3 q0, q1, on; float r;
+        AnimalCapsule(an, q0, q1, r);
+        if (Vector3Distance(a, q0) > len + r + radius + Vector3Distance(q0, q1)) continue; // (far: skip the segment test)
+        if (Melee_SegmentDistance(a, b, q0, q1, &on) >= r + radius) continue;
+        const float t = Vector3Distance(a, on);
+        if (t < bestT) { bestT = t; best = (int)i; if (at) *at = on; }
+    }
+    return best;
+}
+
+namespace {
 
 // Terrain or a part between the eye and a point (body-local) on `here`.
 bool Shielded(Scene& world, Planetoid& here, Vector3 eye, Vector3 at) {
@@ -2335,9 +2361,9 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     // hitboxes below, not the crosshair. Tools and axes still swing only at a creature (else LMB mines, digs or fells).
     const bool weaponInHand = terrainTool.heldTool.rfind("weapon_", 0) == 0 && gMeleeClass != WeaponClass::Axe; // (composed weapons; not parts or machines named like them)
     MeleeInput mi;
-    mi.pressed = live && in.hit(Act::Primary) && !gPrimaryLatch.latched &&
+    mi.pressed = live && in.hit(Act::Primary) && !gPrimaryLatch.latched && !Ranged_Aiming() &&
                  (weaponInHand || gMelee.phase != MeleePhase::Idle || aimed >= 0 || lockIdx >= 0 || inArc());
-    mi.held = live && in.down(Act::Primary) && survival.windedLeft <= 0.0f; // (#1218) winded: no heavies
+    mi.held = live && in.down(Act::Primary) && survival.windedLeft <= 0.0f && !Ranged_Aiming(); // (#1218) winded: no heavies
     mi.block = survival.blocking;
     mi.dodge = survival.dodges != gMeleeDodges; // (#1218) a dodge started
     gMeleeDodges = survival.dodges;
@@ -2493,6 +2519,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
         if (aimed >= 0 && RaycastTerrain(world, Ray{ world.camera.position, dirW }, best, th) && th.distance < best - 0.3f) aimed = -1;
     }
     // (#1216) Melee in phases: LMB at a creature goes to the swing (the old one-click hit below with RAYLIBGAME_COMBAT2=0).
+    Ranged_Frame(world, in, here); // (#1221) before the swing: an aimed throw takes LMB
     if (Combat2_On()) MeleeFrame(world, in, here, Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)));
     if (aimed >= 0 && in.enabled && !buildTool.active) {
         Animal& a = animals[aimed];
@@ -2776,6 +2803,7 @@ void Animals_SubmitArt(Scene& world) {
 
 void Animals_Draw3D(Scene& world) {
     DrawProjectiles(world); // (#1225) stones and spears in flight
+    Ranged_Draw3D(world);   // (#1221) the aimed throw's arc
     drawnLast = 0;
     if (animals.empty()) return;
     static std::vector<AvatarState> humanoids; humanoids.clear(); // (#1225) drawn after the loop, through the avatar rig

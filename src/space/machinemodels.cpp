@@ -148,6 +148,12 @@ float TopReach(PartType type) {
     }
 }
 
+// (#1254) An essence tank's essence: a pulsing block. (#2465) Code-drawn also when its .glb draws the frame round it.
+static void DrawEssence(const Frame& f, const Painter& p) {
+    const float pulse = 0.55f + 0.15f * sinf((float)GameClock() * 1.7f);
+    p.cube({ 0, f.h * 0.5f, 0 }, { f.w * 0.84f, f.h * 0.86f, f.d * 0.84f }, Color{ (unsigned char)(205 * pulse), (unsigned char)(190 * pulse), (unsigned char)(255 * pulse), 255 });
+}
+
 void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) {
     const float t = (float)GameClock();
     const float spin = working ? t : 0.0f;
@@ -360,8 +366,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         break;
     }
     case PartType::EssenceTank: { // (#1254) a glass tank on a steel band; its essence shimmers
-        const float pulse = 0.55f + 0.15f * sinf(t * 1.7f);
-        p.cube({ 0, top * 0.5f, 0 }, { f.w * 0.84f, f.h * 0.86f, f.d * 0.84f }, Color{ (unsigned char)(205 * pulse), (unsigned char)(190 * pulse), (unsigned char)(255 * pulse), 255 });
+        DrawEssence(f, p);
         p.cube({ 0, top + 0.03f, 0 }, { f.w * 1.01f, 0.06f, f.d * 1.01f }, kSteel);
         break;
     }
@@ -517,7 +522,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             const Part& part = plot.parts[i];
             // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
             const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare;
-            const bool artOnly = !detailed && gPartArtModel && gPartArtModel(part.type);
+            const bool artOnly = !detailed && (gPartArtModelOf ? gPartArtModelOf(part) : gPartArtModel && gPartArtModel(part.type));
             if (part.type == PartType::Count || (!detailed && !artOnly)) continue;
             MachineSpot s;
             if (!SpotOf(plot, i, s)) continue;
@@ -567,6 +572,23 @@ static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::Model
     return id.empty() ? nullptr : art::ArtModelFor(id, entry);
 }
 
+// (#2465) The art model drawing one part: a part whose item varies tries "part:<its item>" first (a multiblock casing's
+// material, a tiered machine's variant), then its type's model. A multiblock part has no shared fallback: each material
+// is its own look (user, 2026-11-29: colours = casing material). A tiered variant falls back to its family's base model.
+static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::ModelEntry** entry) {
+    if (IsShape(p.type)) return nullptr;
+    const bool multiblock = IsMultiblockPart(p.type);
+    if (multiblock || (p.material > 0 && IsMachine(p.type))) {
+        const char* item = PartItem(p);
+        if (item && *item)
+            if (auto m = art::ArtModelFor(std::string("part:") + item, entry)) return m;
+        if (multiblock) return nullptr;
+    }
+    return SpotArt(p.type, entry);
+}
+
+bool Machines_PartHasArt(const Part& p) { return PartArt(p, nullptr) != nullptr; }
+
 static int adaptersLastFrame = 0;
 int Machines_AdaptersDrawn() { return adaptersLastFrame; }
 
@@ -593,7 +615,7 @@ static void SubmitAdapters(const Planetoid& body, const Plot& plot, const Machin
             for (const auto& [c, shape] : fp) {
                 const int q = plot.partAt({ c.x + d.x, c.y, c.z + d.z });
                 if (q < 0 || q == s.part) continue;
-                if (rule.host != Machines_PartArtId(plot.parts[q].type) || !SpotArt(plot.parts[q].type, nullptr)) continue;
+                if (rule.host != Machines_PartArtId(plot.parts[q].type) || !PartArt(plot.parts[q], nullptr)) continue;
                 // The joint in plot metres, moved onto the shared face and kept inside this cell's face.
                 const Vector3 a = rule.anchor;
                 Vector3 p = { s.floorPlot.x + m[0] * a.x + m[1] * a.y + m[2] * a.z,
@@ -693,7 +715,7 @@ void Machines_SubmitArt(Scene& world) {
             SubmitBeltPorts(*body, *plot, world.renderOrigin);
             for (const MachineSpot& s : pc.spots) {
                 const art::ModelEntry* entry = nullptr;
-                auto model = SpotArt(s.type, &entry);
+                auto model = PartArt(plot->parts[s.part], &entry);
                 if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
                 Matrix local;
                 if (IsMachine(s.type)) {
@@ -779,8 +801,9 @@ void Machines_Draw3D(Scene& world) {
         rlMultMatrixf(MatrixToFloat(mm));
         IB_SetBuried(s.buried);
         const art::ModelEntry* entry = nullptr;
-        const auto art = SpotArt(s.type, &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
+        const auto art = PartArt(q.plot->parts[s.part], &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
         if (!art) DrawMachine(s.type, s.f, pp, working);
+        else if (s.type == PartType::EssenceTank) DrawEssence(s.f, pp); // (#2465) the .glb is the frame; the essence pulses in it
         if (s.type == PartType::Anvil) { // (#1613) the piece on the face: the model's top when a .glb draws the anvil
             Frame f = s.f;
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;

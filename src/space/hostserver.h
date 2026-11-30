@@ -45,6 +45,14 @@ int Host_CreativeGives();                             // (#866) creative gives d
 int Host_CreativeRefused();                           // (#866) refused: not creative
 int Host_LoadoutsRefused();                           // (#1868) loadouts relayed as bare hands: the item wasn't in the player's inventory
 std::string Host_HeldItem(uint32_t session);          // (#1868) the item the server lets a session use ("" bare hands)
+// (#2590) A joined player's typed hit on a creature, by any means (swing, shot, spell: #1221, #1222, #2578): through
+// Animals_HitNetEvent, and when it falls the kill is credited to that session (its team's count, the drops into its
+// inventory and to its client). True if it fell; dealtOut: the damage done.
+struct DamageEvent;
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+int Host_FiresMade();                                 // (#1222 tests) joined players' throws and shots made
+int Host_FiresRefused();                              // (#1222 tests) and refused (reach, cooldown, stamina, no weapon or ammo)
+std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason
 int Host_ConnectionsRefused();                        // (#1868) connections refused at admission (per-address or pending cap)
 int Host_SilentDropped();                             // (#1868) connections closed for never saying Hello
 void Host_Update(Scene& world);                       // per frame: autosave, poll, the handshake, pings, timeouts

@@ -321,6 +321,7 @@ namespace {
                 MsgCreatureFx fx;
                 if (c.state != NetClient::State::Joined || !NetRead(r, fx)) return;
                 ++c.creatureFxMsgs;
+                for (const MsgCreatureFx::Shot& s : fx.shots) if (s.kind > 2) ++c.playerShotsHeard; // (#1222: past the creature rows)
                 if (gAnimalsReplicated) Animals_ApplyFx(fx);
                 return;
             }
@@ -977,6 +978,10 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
 void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags) {
     if (c.state != NetClient::State::Joined || !netId) return;
     SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3) });
+}
+void NetClient_Fire(NetClient& c, const MsgFire& f) {
+    if (c.state != NetClient::State::Joined || !f.body) return;
+    SendMsg(c, f);
 }
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action) {
     if (c.state != NetClient::State::Joined || !netId || action < 1 || action > 2) return;
