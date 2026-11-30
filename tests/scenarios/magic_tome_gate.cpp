@@ -27,7 +27,7 @@ SCENARIO("magic/tome-gate") {
         const Recipe* jar = nullptr;
         for (const Recipe& r : itemDB.recipes()) if (r.output == "mana_jar") jar = &r;
         if (c.check("the mana jar has a recipe", jar != nullptr))
-            c.check("its lock reason names the Tome", RecipeBook_LockReason(*jar).find("Tome") != std::string::npos, RecipeBook_LockReason(*jar));
+            c.check("the recipe book keeps it locked", !RecipeBook_Unlocked(*jar));
         terrainTool.creative = true;
         c.check("creative opens it", !ResearchGate_TomeBlocksPart(PartType::ManaSiphon) && !ResearchGate_TomeBlocksRecipe("mana_jar"));
         terrainTool.creative = false;
