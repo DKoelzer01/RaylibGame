@@ -12274,11 +12274,15 @@ int main(int argc, char** argv)
                     const bool saved = SaveWorld(world);
                     Events_Reset(); // forget it: the load must bring it back
                     const bool loaded = saved && LoadWorldSave(world);
-                    kept = loaded && Events_PlayerTimers() == 1; // the local player's timer (a session's is not saved)
+                    kept = loaded;
+                    timers = Events_PlayerTimers(); // the local player's timer (a session's is not saved)
+                    printf("bench: shower: saved %d, loaded %d, timers after the load %d\n", (int)saved, (int)loaded, timers);
+                    kept = kept && timers == 1;
                     phase = 4; sf = 0;
                 }
             } else if (phase == 4 && sf == 3) {
                 const EventsShower s = Events_GetShower();
+                printf("bench: shower: after the load id %u (saved %u), %.1f..%.1f s (saved %.1f..%.1f)\n", s.id, host.id, s.start, s.end, host.start, host.end);
                 kept = kept && s.id == host.id && fabs(s.start - host.start) < 0.01 && fabs(s.end - host.end) < 0.01;
                 gInterestCentres.clear();
                 count0 = Events_ShowerCount();
