@@ -24,6 +24,7 @@ const char* BranchName(const std::string& b) {
     if (b == "artifice") return "Artifice";
     if (b == "wards") return "Wards and rituals";
     if (b == "attunement") return "Attunement";
+    if (b == "spellcraft") return "Spellcraft";
     return b.c_str();
 }
 // A name that is wider than `room` breaks at the last space that fits (the user's rule from #1192: whole names at a
@@ -73,11 +74,11 @@ void TomeTab_Draw() {
     }
     if (!any) { ImGui::SameLine(); ImGui::TextDisabled("none yet: study things with magic sight (hold Y on them)"); }
     ImGui::Separator();
-    // The pages in four branches.
-    static const char* kBranches[] = { "attunement", "alchemy", "artifice", "wards" };
-    const float colW = ImGui::GetContentRegionAvail().x / 4.0f;
+    // The pages in five branches (spellcraft #2595).
+    static const char* kBranches[] = { "attunement", "alchemy", "artifice", "wards", "spellcraft" };
+    const float colW = ImGui::GetContentRegionAvail().x / 5.0f;
     const float boxH = ImGui::GetTextLineHeightWithSpacing() * 3.4f; // room for a name on two lines and the state
-    ImGui::Columns(4, "tome", false);
+    ImGui::Columns(5, "tome", false);
     for (const char* branch : kBranches) {
         ImGui::TextUnformatted(BranchName(branch));
         for (const TomePage& p : Tome_Pages()) {

@@ -37,3 +37,12 @@ infusion_coil 1 = mv_hull 1, mv_motor 1, basic_circuit 2, quartz 6
 essence_tank 1 = glass 4, iron_plate 2
 cauldron 1 = iron_plate 6
 phial 4 = glass 1
+
+# Foci (#2595, the spell grammar #2578). Ids equal foci.txt's. A crafted copy is plain (no record): a wand casts the starter spell,
+# a staff or scepter is empty until inscribed (an inscribed copy carries a record "b=<book>", see focusbooks.h). Ingredients are a GUESS.
+wand    | Wand    | 1 | 190,150,230 | A focus for small spells. Hold it and cast.
+staff   | Staff   | 1 | 150,200,160 | A focus that holds four spells.
+scepter | Scepter | 1 | 230,200,120 | A focus for long workings.
+wand 1 = oak_planks 2, resonant_crystal 1
+staff 1 = oak_planks 4, resonant_crystal 2, quartz 2
+scepter 1 = bronze_ingot 2, resonant_crystal 4, quartz 4
