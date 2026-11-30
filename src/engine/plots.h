@@ -209,6 +209,7 @@ public:
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
+    int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
     ~Plot();
 
@@ -234,7 +235,7 @@ public:
     bool raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const; // (#1277) aim rays
 
 private:
-    struct Section { Mesh mesh{}; bool dirty = true; };
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
     std::unordered_map<Int3, Section> sections;
     int livePartCount = 0;
     void markDirty(Int3 cell);
