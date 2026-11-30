@@ -20,16 +20,16 @@ Vector3 Ground(ScenarioCtx& c, Vector3 near, Vector3 dirFlat, float d) { // d me
     const Vector3 dir = Vector3Normalize(Vector3Add(near, Vector3Scale(dirFlat, d)));
     return Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
 }
-void Look(ScenarioCtx& c) { // 4 m back from the row, at chest height
-    const Vector3 at = Vector3Add(mid, Vector3Scale(up, 1.1f));
-    c.camera(Vector3Add(Vector3Add(at, Vector3Scale(away, -4.0f)), Vector3Scale(up, 0.3f)), at, up);
+void Look(ScenarioCtx& c) { // 5 m back from the row, at chest height
+    const Vector3 at = Vector3Add(mid, Vector3Scale(up, 1.0f));
+    c.camera(Vector3Add(Vector3Add(at, Vector3Scale(away, -5.0f)), Vector3Scale(up, 0.3f)), at, up);
 }
 // Placed again each frame: the planet spins (as visual/art-avatar-poses).
 void Place(ScenarioCtx& c) {
     auto& list = Avatar_TestAvatars();
     list.clear();
     for (int k = 0; k < kCount; ++k) {
-        const Vector3 at = Ground(c, mid, side, -1.2f + 1.2f * k);
+        const Vector3 at = Ground(c, mid, side, 1.2f * k); // (from -1.2 the bow figure was cut off at the shot's left edge)
         AvatarState a;
         a.session = 2665 + k;
         a.position = c.world.renderOrigin + DVec3(c.body->toWorld(at));
