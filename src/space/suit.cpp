@@ -211,18 +211,22 @@ void Suit_ApplyStatsTo(Player& p, const SuitStats& st, float walkMul) {
 void Suit_Apply(Scene& world, float dt) {
     (void)dt;
     Load();
-    if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();
-    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
+    if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
     if (S().stats.scanner && SimTime() - S().lastScan > 1.0) { S().lastScan = SimTime(); Scan(world); }
     if (!S().stats.scanner) S().scanDist = -1.0f;
 }
 
 void Suit_DrawHUD() {
     if (!S().stats.scanner || survival.dead) return;
-    const int x = GetScreenWidth() - 300, y = 380;
+    const int x = GetScreenWidth() - 300, y = 456; // below the position readout under the minimap (it ends near y 440 at 1080p)
     if (S().scanDist < 0.0f) DrawText("ORE SCANNER: nothing within 64 m", x, y, 16, Fade(RAYWHITE, 0.6f));
     else DrawText(TextFormat("ORE SCANNER: %s %.0f m", S().scanKind.c_str(), S().scanDist), x, y, 16, Color{ 255, 200, 120, 255 });
-    DrawText(S().scanOdds.empty() ? "Odds: no veins around" : TextFormat("Odds: %s", S().scanOdds.c_str()), x, y + 20, 14, Fade(RAYWHITE, 0.75f)); // (#2063)
+    { // (#2063) the odds line: family ids read "copper_porphyry"; keep it on screen whatever its length
+        std::string odds = S().scanOdds.empty() ? "no veins around" : S().scanOdds;
+        std::replace(odds.begin(), odds.end(), '_', ' ');
+        const char* text = TextFormat("Odds: %s", odds.c_str());
+        DrawText(text, std::min(x, GetScreenWidth() - MeasureText(text, 14) - 10), y + 20, 14, Fade(RAYWHITE, 0.75f));
+    }
 }
 
 // (#822) A carried module into a given slot (a fitted one there goes back to the inventory first): true if fitted.
