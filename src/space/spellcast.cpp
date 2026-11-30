@@ -4,6 +4,7 @@
 #include "mana.h"
 
 #include <algorithm>
+#include <cmath>
 
 float Cast_PoolCost(const Spell& sp, int kindUsed, float burden) {
     const int tenths = Spell_CostTenths(sp, kindUsed);
@@ -39,6 +40,24 @@ CastResult Cast_Attempt(MagicPlayerState& s, const Spell& sp, int kindUsed, floa
 
     if (HasDirectBurden(sp)) Burden_Add(s, kCastDirectBurden);
     if (parts >= kBigSpellParts) r.backlash = Strain_Add(s, r.spent * kCastStrainPerUnit);
+    return r;
+}
+
+CastResult Cast_AttemptStep(MagicPlayerState& s, const PlanStep& step, int priceTenths, float roll) {
+    CastResult r;
+    if (priceTenths <= 0) return r;  // Refused
+    r.costFactor = Burden_CostFactor(s.burden);
+    const float cost = std::floor((float)priceTenths / 10.0f * r.costFactor * 10.0f + 0.5f) / 10.0f;
+    if (cost > MagicSight_Available(s)) { r.outcome = CastOutcome::NoMana; return r; }
+
+    const bool misfire = roll < Burden_MisfireChance(s.burden, step.casts);
+    r.outcome = misfire ? CastOutcome::Fizzled : CastOutcome::Cast;
+    r.spent = misfire ? 0.5f * cost : cost;
+    s.pool = std::max(0.0f, s.pool - r.spent);
+
+    if (step.burdenNodes > 0) Burden_Add(s, std::min(5.0f, kCastDirectBurden * (float)step.burdenNodes));
+    if (step.big) r.backlash = Strain_Add(s, r.spent * kCastStrainPerUnit) || r.backlash;
+    if (step.dissonancePairs > 0) r.backlash = Strain_Add(s, kCastDissonanceStrain * (float)step.dissonancePairs) || r.backlash;
     return r;
 }
 
@@ -211,6 +230,47 @@ TEST(SpellCast, VoidEffectsLeaveBurdenCastOrFizzled) {
     w.wardingCharm = true;
     Cast_Attempt(w, Make("touch", { "dig" }), Mana_Find("void"), 0.9f);
     EXPECT_FLOAT_EQ(w.burden, kCastDirectBurden * 0.75f) << "the charm cuts it by a quarter";
+}
+
+TEST(SpellCast, AStepCostsThePriceTimesTheBurdenFactorRoundedOnce) {
+    LoadShipped();
+    PlanStep step; step.casts = 2;
+    MagicPlayerState s;
+    CastResult r = Cast_AttemptStep(s, step, 316, 0.9f);
+    EXPECT_EQ(r.outcome, CastOutcome::Cast);
+    EXPECT_FLOAT_EQ(r.spent, 31.6f);
+    EXPECT_FLOAT_EQ(r.costFactor, 1.0f);
+    EXPECT_FLOAT_EQ(s.pool, 100.0f - 31.6f);
+
+    MagicPlayerState marked; marked.burden = 45.0f;   // Marked: +10%
+    r = Cast_AttemptStep(marked, step, 316, 0.9f);
+    EXPECT_FLOAT_EQ(r.spent, 34.8f) << "34.76 rounded to a tenth";
+    EXPECT_FLOAT_EQ(r.costFactor, 1.1f);
+
+    MagicPlayerState poor; poor.pool = 30.0f;
+    EXPECT_EQ(Cast_AttemptStep(poor, step, 316, 0.9f).outcome, CastOutcome::NoMana);
+    EXPECT_FLOAT_EQ(poor.pool, 30.0f) << "nothing changes";
+    EXPECT_EQ(Cast_AttemptStep(s, step, 0, 0.9f).outcome, CastOutcome::Refused);
+}
+
+TEST(SpellCast, AStepLeavesBurdenAndDissonanceStrain) {
+    LoadShipped();
+    PlanStep step; step.casts = 2; step.burdenNodes = 2; step.dissonancePairs = 1;
+    MagicPlayerState s;
+    const CastResult r = Cast_AttemptStep(s, step, 240, 0.9f);
+    EXPECT_EQ(r.outcome, CastOutcome::Cast);
+    EXPECT_FLOAT_EQ(s.burden, 4.0f) << "2 per Void or Rot node";
+    EXPECT_FLOAT_EQ(s.strain, 5.0f) << "5 per dissonant pair at any size";
+
+    PlanStep many = step; many.burdenNodes = 6; many.dissonancePairs = 0;
+    MagicPlayerState t;
+    Cast_AttemptStep(t, many, 240, 0.9f);
+    EXPECT_FLOAT_EQ(t.burden, 5.0f) << "at most 5 a cast";
+
+    PlanStep big; big.casts = 6; big.big = true;
+    MagicPlayerState u;
+    const CastResult b = Cast_AttemptStep(u, big, 765, 0.9f);
+    EXPECT_FLOAT_EQ(u.strain, b.spent * kCastStrainPerUnit) << "big steps strain 0.5 a unit";
 }
 
 TEST(SpellCast, ParseReadsShapeEffectsAndModifiers) {
