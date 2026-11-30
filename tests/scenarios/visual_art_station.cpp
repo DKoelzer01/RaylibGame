@@ -1,6 +1,6 @@
 // visual/art-station (#2465): station parts drawn by their .glb (models.txt "part:station_core"...). In the sandbox by
-// day: a station core on the ground, seen from the sun side (plot -x, -z). Checks: the part places, its model loads, the
-// plot mesh leaves its cells out, the art pass draws it. Shot: art_station.
+// day: a station core and a cabin beside it on the ground, seen from the sun side (plot -x, -z). Checks: the parts
+// place, their models load, the plot mesh leaves their cells out, the art pass draws them. Shot: art_station.
 #include "scenario.h"
 #include "artdraw.h"
 #include "artregistry.h"
@@ -11,7 +11,7 @@
 
 namespace {
 Plot* plot = nullptr;
-const Part core{ PartType::StationCore, { 0, 0, 0 }, 0, 0 };
+const Part core{ PartType::StationCore, { 0, 0, 0 }, 0, 0 }, cabin{ PartType::Cabin, { 2, 0, 0 }, 0, 0 }; // the cabin at the +x collar
 }
 
 SCENARIO("visual/art-station") {
@@ -31,13 +31,15 @@ SCENARIO("visual/art-station") {
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
         c.check("station core placed", plot->place(core) >= 0);
-        c.camera(plot->toBody({ -1.6f, 1.6f, -1.6f }), plot->toBody({ 0.6f, 0.5f, 0.6f }), plot->up);
+        c.check("cabin placed beside it", plot->place(cabin) >= 0);
+        c.camera(plot->toBody({ -1.4f, 1.8f, -2.4f }), plot->toBody({ 1.0f, 0.5f, 0.5f }), plot->up);
         return true;
     });
     s.step("the models load and swap in", 20.0, [](ScenarioCtx& c) {
         c.waitingFor("part:station_core loaded and drawn");
-        if (!art::ArtModelFor("part:station_core") || ArtDraw_LastCount() < 1 || c.t < 1.0) return false;
+        if (!art::ArtModelFor("part:station_core") || !art::ArtModelFor("part:cabin") || ArtDraw_LastCount() < 2 || c.t < 1.0) return false;
         c.check("the plot mesh skips the station core", gPartArtModel && gPartArtModel(PartType::StationCore));
+        c.check("the plot mesh skips the cabin", gPartArtModel && gPartArtModel(PartType::Cabin));
         c.shot("art_station", 100.0);
         return true;
     });
