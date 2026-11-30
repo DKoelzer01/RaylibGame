@@ -38,6 +38,12 @@ model item:pickaxe tools/pickaxe.glb
 model part:steam_assembler machines/steam_assembler.glb
 model part:lv_assembler machines/lv_assembler.glb
 model part:research_table machines/research_table.glb
+# (#2672 batch B) early-game parts: art-sources/machines/early_build.py (MODEL=campfire|furnace|kiln|chest). A working
+# door's glow and the campfire's embers stay code-drawn over them (machinemodels.cpp DrawLive).
+model part:campfire machines/campfire.glb
+model part:electric_furnace machines/furnace.glb   # the part's item (PartCostItem); "furnace" is its recipe map
+model part:kiln machines/kiln.glb
+model part:chest machines/chest.glb
 model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
 model part:ruin_cache ruins/ruin_cache.glb

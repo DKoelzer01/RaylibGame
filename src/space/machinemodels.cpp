@@ -154,6 +154,28 @@ static void DrawEssence(const Frame& f, const Painter& p) {
     p.cube({ 0, f.h * 0.5f, 0 }, { f.w * 0.84f, f.h * 0.86f, f.d * 0.84f }, Color{ (unsigned char)(205 * pulse), (unsigned char)(190 * pulse), (unsigned char)(255 * pulse), 255 });
 }
 
+// (#2672) What still draws in code over a part drawn by its .glb: the state the model can't show. The models leave room
+// for it (Z:\art-sources\machines\early_build.py): a working furnace's or kiln's door glows in the door's frame (as Door()
+// places it, 2 cm proud of the front so it covers the model's door face); a burning campfire's embers; a tank's essence.
+static void DrawLive(PartType type, const Frame& f, const Painter& p, bool working) {
+    switch (type) {
+    case PartType::EssenceTank: DrawEssence(f, p); break;
+    case PartType::Furnace: case PartType::Kiln:
+        if (working) {
+            rlPushMatrix();
+            rlRotatef(f.yawDeg, 0, 1, 0);
+            const float depth = (fabsf(f.front.x) > 0.5f ? f.w : f.d) * 0.5f;
+            p.glow({ 0, f.h * 0.35f, depth + 0.02f }, { f.w * 0.45f, f.h * 0.45f, 0.01f }, Color{ (unsigned char)(220 + 35 * sinf((float)GameClock() * 7.0f)), 120, 40, 255 });
+            rlPopMatrix();
+        }
+        break;
+    case PartType::Campfire:
+        if (working) p.glow({ 0, 0.165f, 0 }, { 0.22f, 0.06f, 0.22f }, Color{ 255, 120, 30, 255 }); // embers, as DrawMachine
+        break;
+    default: break;
+    }
+}
+
 void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) {
     const float t = (float)GameClock();
     const float spin = working ? t : 0.0f;
@@ -803,7 +825,7 @@ void Machines_Draw3D(Scene& world) {
         const art::ModelEntry* entry = nullptr;
         const auto art = PartArt(q.plot->parts[s.part], &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
         if (!art) DrawMachine(s.type, s.f, pp, working);
-        else if (s.type == PartType::EssenceTank) DrawEssence(s.f, pp); // (#2465) the .glb is the frame; the essence pulses in it
+        else DrawLive(s.type, s.f, pp, working); // (#2465, #2672) the .glb draws the part; its live state still draws here
         if (s.type == PartType::Anvil) { // (#1613) the piece on the face: the model's top when a .glb draws the anvil
             Frame f = s.f;
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
