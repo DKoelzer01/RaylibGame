@@ -538,11 +538,22 @@ void Machines_ArtChanged() { // (#2465) the spot lists depend on which parts a m
     for (auto& kv : plotCache) kv.second.version = 0xFFFFFFFFu;
 }
 
+std::string Machines_PartArtId(PartType t) {
+    switch (t) { // (#2465) placed by the world, their cost item is what they break into ("stone"): their own name
+    case PartType::Meteorite: return "part:meteorite";
+    case PartType::RuinCache: return "part:ruin_cache";
+    case PartType::PressurePlate: return "part:pressure_plate";
+    case PartType::GasVent: return "part:gas_vent";
+    default: break;
+    }
+    const char* item = PartCostItem(t);
+    return item && *item ? std::string("part:") + item : std::string();
+}
+
 // (#2452) The art model drawing a spot's part type (models.txt "part:<item>"), with its entry; null: the code model.
 static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::ModelEntry** entry) {
-    const char* item = PartCostItem(t);
-    if (!item || !*item) return nullptr;
-    return art::ArtModelFor(std::string("part:") + item, entry);
+    const std::string id = Machines_PartArtId(t);
+    return id.empty() ? nullptr : art::ArtModelFor(id, entry);
 }
 
 static int adaptersLastFrame = 0;
@@ -553,9 +564,8 @@ int Machines_AdaptersDrawn() { return adaptersLastFrame; }
 // out of the host. Touching is the sim's rule (factory.cpp: a neighbouring cell); a face the attached part's front meets
 // is taken first. Both parts must be drawn by their models: a code-model host has no room made for it.
 static void SubmitAdapters(const Planetoid& body, const Plot& plot, const MachineSpot& s, const DVec3& renderOrigin) {
-    const char* item = PartCostItem(s.type);
-    if (!item || !*item) return;
-    const std::string id = std::string("part:") + item;
+    const std::string id = Machines_PartArtId(s.type);
+    if (id.empty()) return;
     static std::vector<std::pair<Int3, CellShape>> fp; // main thread only (the art pass)
     const Part& part = plot.parts[s.part];
     for (const art::AttachRule& rule : art::ArtAttachRules()) {
@@ -572,8 +582,7 @@ static void SubmitAdapters(const Planetoid& body, const Plot& plot, const Machin
             for (const auto& [c, shape] : fp) {
                 const int q = plot.partAt({ c.x + d.x, c.y, c.z + d.z });
                 if (q < 0 || q == s.part) continue;
-                const char* hostItem = PartCostItem(plot.parts[q].type);
-                if (!hostItem || rule.host != std::string("part:") + hostItem || !SpotArt(plot.parts[q].type, nullptr)) continue;
+                if (rule.host != Machines_PartArtId(plot.parts[q].type) || !SpotArt(plot.parts[q].type, nullptr)) continue;
                 // The joint in plot metres, moved onto the shared face and kept inside this cell's face.
                 const Vector3 a = rule.anchor;
                 Vector3 p = { s.floorPlot.x + m[0] * a.x + m[1] * a.y + m[2] * a.z,
