@@ -1009,9 +1009,9 @@ TEST(Conduit, PipePorts) {
     EXPECT_TRUE(r.ok) << r.why;
     EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
 
-    // moved so its block leaves the cell (z = -1) is not ok
+    // moved so its block leaves the cell (z = -1): it runs beside the machine, no port
     r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, -1}, {47, 4, -1} }), plot.occ, plot.runs, solid, ports);
-    EXPECT_FALSE(r.ok) << r.why;
+    EXPECT_TRUE(r.ok) << r.why; // free space beside the machine: valid, but no port
     EXPECT_TRUE(r.portIdx.empty()) << "z = cell base - 1";
 
     // moved so its block leaves the cell (z = 8, past the cell top) is not ok
