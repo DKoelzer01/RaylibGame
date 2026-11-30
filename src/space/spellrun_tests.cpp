@@ -68,14 +68,14 @@ const char* kHit = "g1/rt,pw,to,bu,oh,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6"
 const char* kIfPayload = "g1/rt,to,bu,oh,ih,se,he,se,li/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-7,5.0-6,7.0-8";
 const char* kEcho3 = "g1/rt,to,bu,oh,ec:3/0.0-1,1.0-2,1.1-3,3.0-4";
 
-struct Run {
+struct Runner {
     SpellRun* r;
-    Run() : r(SpellRun_Create(42)) {}
-    ~Run() { SpellRun_Destroy(r); }
+    Runner() : r(SpellRun_Create(42)) {}
+    ~Runner() { SpellRun_Destroy(r); }
 };
 
 std::string TraceOf() {
-    Run run; Fake w; w.crs = { { 7, 1.0f } };
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
     SpellRun_SetTrace(*run.r, true);
     Cast(*run.r, w, PlanOf(kHit), Ctx(1, 7), 5);
     Cast(*run.r, w, PlanOf("g1/rt,to,bu,af:1,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), Ctx(2, 7), 8);
@@ -85,7 +85,7 @@ std::string TraceOf() {
 
 TEST(SpellRunTest, SelfHealApplies) {
     LoadAll();
-    Run run; Fake w;
+    Runner run; Fake w;
     Cast(*run.r, w, PlanOf("g1/rt,se,he/0.0-1,1.0-2"), Ctx());
     ASSERT_EQ(w.applies.size(), 1u);
     EXPECT_EQ(w.applies[0], "0 heal 2 1000");
@@ -95,7 +95,7 @@ TEST(SpellRunTest, SelfHealApplies) {
 
 TEST(SpellRunTest, TouchHitsTheHintedCreature) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 2.0f }, { 8, 1.0f } };
+    Runner run; Fake w; w.crs = { { 7, 2.0f }, { 8, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,to,bu/0.0-1,1.0-2"), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 1u);
     EXPECT_EQ(w.applies[0], "0 burn 1 1000");
@@ -103,7 +103,7 @@ TEST(SpellRunTest, TouchHitsTheHintedCreature) {
 
 TEST(SpellRunTest, TouchMissAppliesNothingButALightStillShines) {
     LoadAll();
-    Run run; Fake w;
+    Runner run; Fake w;
     Cast(*run.r, w, PlanOf("g1/rt,to,bu/0.0-1,1.0-2"), Ctx(1, 7));
     EXPECT_TRUE(w.applies.empty());
     Cast(*run.r, w, PlanOf("g1/rt,to,li/0.0-1,1.0-2"), Ctx(1, 7));
@@ -113,7 +113,7 @@ TEST(SpellRunTest, TouchMissAppliesNothingButALightStillShines) {
 
 TEST(SpellRunTest, OnHitFiresThePayloadOnTheSameTickInWireOrder) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 2.0f } };
+    Runner run; Fake w; w.crs = { { 7, 2.0f } };
     Cast(*run.r, w, PlanOf(kHit), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 2u);
     EXPECT_EQ(w.applies[0], "0 burn 1 1500");
@@ -123,7 +123,7 @@ TEST(SpellRunTest, OnHitFiresThePayloadOnTheSameTickInWireOrder) {
 
 TEST(SpellRunTest, OnHitMissRefundsThePayload) {
     LoadAll();
-    Run run; Fake w;
+    Runner run; Fake w;
     Cast(*run.r, w, PlanOf(kHit), Ctx(1, 7));
     EXPECT_TRUE(w.applies.empty());
     ASSERT_EQ(w.refunds.size(), 1u);
@@ -133,7 +133,7 @@ TEST(SpellRunTest, OnHitMissRefundsThePayload) {
 
 TEST(SpellRunTest, AfterFiresAtItsTick) {
     LoadAll();
-    Run run; Fake w;
+    Runner run; Fake w;
     Cast(*run.r, w, PlanOf("g1/rt,to,bu,af:10,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), Ctx(1, 7), 59);
     EXPECT_TRUE(w.applies.empty());
     EXPECT_EQ(SpellRun_Live(*run.r, 1), 1);
@@ -145,7 +145,7 @@ TEST(SpellRunTest, AfterFiresAtItsTick) {
 
 TEST(SpellRunTest, RepeatIsSpacedNineTicks) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 1.0f } };
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,rp:3,to,ch/0.0-1,1.0-2,2.0-3"), Ctx(1, 7), 20);
     ASSERT_EQ(w.applies.size(), 3u);
     EXPECT_EQ(w.applies[0], "0 chill 1 1000");
@@ -155,7 +155,7 @@ TEST(SpellRunTest, RepeatIsSpacedNineTicks) {
 
 TEST(SpellRunTest, AnIfIsDecidedOnceWhenAHealChangesIt) {
     LoadAll();
-    Run run; Fake w; w.health = 40; w.crs = { { 7, 1.0f } };
+    Runner run; Fake w; w.health = 40; w.crs = { { 7, 1.0f } };
     // Repeat 2 of: if hurt then Self Heal else Touch Burn. The first heal makes the caster whole; the second repeat still heals.
     Cast(*run.r, w, PlanOf("g1/rt,rp:2,ih,se,he,to,bu/0.0-1,1.0-2,2.0-3,2.1-5,3.0-4,5.0-6"), Ctx(1, 7), 20);
     ASSERT_EQ(w.applies.size(), 2u);
@@ -165,7 +165,7 @@ TEST(SpellRunTest, AnIfIsDecidedOnceWhenAHealChangesIt) {
 
 TEST(SpellRunTest, APayloadIfRefundsTheDifference) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 1.0f } };   // not hurt: the else side, Light, 66 instead of Heal's 148
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };   // not hurt: the else side, Light, 66 instead of Heal's 148
     Cast(*run.r, w, PlanOf(kIfPayload), Ctx(1, 7));
     ASSERT_EQ(w.refunds.size(), 1u);
     EXPECT_EQ(w.refunds[0].tenths, 82);
@@ -176,7 +176,7 @@ TEST(SpellRunTest, APayloadIfRefundsTheDifference) {
 
 TEST(SpellRunTest, EchoThreeOnAWandHitsFourTimesOnOneTick) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 1.0f } };
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
     Cast(*run.r, w, PlanOf(kEcho3, "wand"), Ctx(1, 7));
     EXPECT_EQ(w.applies.size(), 4u);
     EXPECT_TRUE(w.refunds.empty());
@@ -184,7 +184,7 @@ TEST(SpellRunTest, EchoThreeOnAWandHitsFourTimesOnOneTick) {
 
 TEST(SpellRunTest, AMissAtTheSecondEchoRefundsTheRest) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 1.0f } }; w.hitsLeft = 1;
+    Runner run; Fake w; w.crs = { { 7, 1.0f } }; w.hitsLeft = 1;
     Cast(*run.r, w, PlanOf(kEcho3, "wand"), Ctx(1, 7));
     EXPECT_EQ(w.applies.size(), 1u);
     ASSERT_EQ(w.refunds.size(), 1u);
@@ -194,7 +194,7 @@ TEST(SpellRunTest, AMissAtTheSecondEchoRefundsTheRest) {
 
 TEST(SpellRunTest, PowerScalesTheApply) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 1.0f } };
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,pw,pw,to,bu/0.0-1,1.0-2,2.0-3,3.0-4"), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 1u);
     EXPECT_EQ(w.applies[0], "0 burn 1 2250");
@@ -202,7 +202,7 @@ TEST(SpellRunTest, PowerScalesTheApply) {
 
 TEST(SpellRunTest, EffectsApplyInWireOrder) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 1.0f } };
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,to,li,bu/0.0-1,1.0-2,1.0-3"), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 2u);
     EXPECT_EQ(w.applies[0], "0 light 1 1000");
@@ -211,7 +211,7 @@ TEST(SpellRunTest, EffectsApplyInWireOrder) {
 
 TEST(SpellRunTest, TheCasterDyingEndsTheInstanceAndRefundsTheRest) {
     LoadAll();
-    Run run; Fake w; w.crs = { { 7, 1.0f } };
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
     const auto plan = PlanOf("g1/rt,rp:3,to,bu/0.0-1,1.0-2,2.0-3");
     const SpellCtx ctx = Ctx(1, 7);
     SpellRun_Start(*run.r, plan, 0, ctx, SpellRun_Decide(*plan, 0, -1, ctx, w), 1.0f, 0);
@@ -227,7 +227,7 @@ TEST(SpellRunTest, TheCasterDyingEndsTheInstanceAndRefundsTheRest) {
 
 TEST(SpellRunTest, TheNinthInstanceEndsTheOldest) {
     LoadAll();
-    Run run; Fake w;
+    Runner run; Fake w;
     const auto plan = PlanOf("g1/rt,to,bu,af:50,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");
     const SpellCtx ctx = Ctx(1, 7);
     for (int i = 0; i < 9; ++i) SpellRun_Start(*run.r, plan, 0, ctx, {}, 1.0f, 0);
@@ -240,7 +240,7 @@ TEST(SpellRunTest, TheNinthInstanceEndsTheOldest) {
 
 TEST(SpellRunTest, SixtyFourFiringsATickAndTheRestWait) {
     LoadAll();
-    Run run; Fake w;
+    Runner run; Fake w;
     const auto plan = PlanOf("g1/rt,se,he/0.0-1,1.0-2");
     for (uint64_t caster = 1; caster <= 70; ++caster) SpellRun_Start(*run.r, plan, 0, Ctx(caster), {}, 1.0f, 0);
     w.now = 0; SpellRun_Step(*run.r, 0, w);
