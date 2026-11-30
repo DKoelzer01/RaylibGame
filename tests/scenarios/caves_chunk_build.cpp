@@ -60,7 +60,7 @@ SCENARIO("caves/chunk-build") {
             }
             for (int level : kLevels)
                 for (int k = 0; k < 2; ++k) {
-                    double buildMs = 0.0, sampleMs = 0.0, verts = 0.0;
+                    double buildMs = 0.0, sampleMs = 0.0, verts = 0.0, sky = 0.0; // sky: the vertices' sky term summed (an A/B of a lighting term compares it)
                     int meshed = 0, overflow = 0;
                     for (const Vector3& p : set[k]) {
                         ChunkMeshData m;
@@ -70,6 +70,7 @@ SCENARIO("caves/chunk-build") {
                         BuildChunkMesh(pf, *c.body->edits, m);
                         buildMs += m.buildMs; sampleMs += m.sampleMs; verts += (double)(m.positions.size() / 3);
                         meshed += !m.positions.empty(); overflow += m.overflow;
+                        for (size_t v = 3; v < m.tangents.size(); v += 4) sky += m.tangents[v];
                     }
                     const int cnt = (int)set[k].size();
                     built += cnt;
@@ -79,6 +80,7 @@ SCENARIO("caves/chunk-build") {
                     c.metric(at + " sample ms", sampleMs / div, "ms");
                     c.metric(at + " vertices", verts / div, "");
                     c.metric(at + " chunks with a mesh", meshed, "");
+                    c.metric(at + " sky term summed over the vertices", sky, "");
                     c.note(TextFormat("%s: %d chunks, %d with a mesh (%d over 65535 vertices); build %.2f ms of which density %.2f ms; %.0f vertices a chunk",
                                       at.c_str(), cnt, meshed, overflow, buildMs / div, sampleMs / div, verts / div));
                 }

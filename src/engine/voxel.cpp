@@ -3723,6 +3723,23 @@ static float VertexDepth(const PlanetField* planet, bool hinted, float gridElev,
     return planet->radius + planet->elevation(Vector3Normalize(p), std::max(stride, 1.0f)) - Vector3Length(p);
 }
 
+// Solid at q, from a chunk build's own samples (`ext`: E per axis from `eo`, `stride` apart, edits included), trilinear.
+// inside: q lies in the block (else the answer is false and the caller asks the field).
+static bool BlockSolidAt(const float* ext, int E, Vector3 eo, float stride, Vector3 q, bool& inside) {
+    const float fx = (q.x - eo.x) / stride, fy = (q.y - eo.y) / stride, fz = (q.z - eo.z) / stride;
+    inside = fx >= 0.0f && fy >= 0.0f && fz >= 0.0f && fx <= E - 1.0f && fy <= E - 1.0f && fz <= E - 1.0f;
+    if (!inside) return false;
+    const int x0 = std::min((int)fx, E - 2), y0 = std::min((int)fy, E - 2), z0 = std::min((int)fz, E - 2);
+    const float tx = fx - x0, ty = fy - y0, tz = fz - z0;
+    auto A = [&](int x, int y, int z) { return ext[((size_t)z * E + y) * E + x]; };
+    const float c00 = A(x0, y0, z0) + (A(x0 + 1, y0, z0) - A(x0, y0, z0)) * tx;
+    const float c10 = A(x0, y0 + 1, z0) + (A(x0 + 1, y0 + 1, z0) - A(x0, y0 + 1, z0)) * tx;
+    const float c01 = A(x0, y0, z0 + 1) + (A(x0 + 1, y0, z0 + 1) - A(x0, y0, z0 + 1)) * tx;
+    const float c11 = A(x0, y0 + 1, z0 + 1) + (A(x0 + 1, y0 + 1, z0 + 1) - A(x0, y0 + 1, z0 + 1)) * tx;
+    const float c0 = c00 + (c10 - c00) * ty, c1 = c01 + (c11 - c01) * ty;
+    return c0 + (c1 - c0) * tz >= ISO_LEVEL;
+}
+
 static float OverheadOpenness(const DensityField& field, const TerrainDeltas& deltas, const float* ext, int E, Vector3 eo, float stride,
                               Vector3 p, Vector3 n, const PlanetField::Column3D* col, const float* elev, bool verifyOutside = false) {
     const float d = Vector3Length(p);
@@ -3737,20 +3754,7 @@ static float OverheadOpenness(const DensityField& field, const TerrainDeltas& de
     // Past the block only where something can stand over the ground there: the 3D band (no column info:
     // assume so). On plain height-map ground nothing natural is above a surface vertex beyond its own block.
     const bool mayRoof = !col || col->mask > 0.0f;
-    auto blockSolid = [&](Vector3 q, bool& inside) {
-        const float fx = (q.x - eo.x) / stride, fy = (q.y - eo.y) / stride, fz = (q.z - eo.z) / stride;
-        inside = fx >= 0.0f && fy >= 0.0f && fz >= 0.0f && fx <= E - 1.0f && fy <= E - 1.0f && fz <= E - 1.0f;
-        if (!inside) return false;
-        const int x0 = std::min((int)fx, E - 2), y0 = std::min((int)fy, E - 2), z0 = std::min((int)fz, E - 2);
-        const float tx = fx - x0, ty = fy - y0, tz = fz - z0;
-        auto A = [&](int x, int y, int z) { return ext[((size_t)z * E + y) * E + x]; };
-        const float c00 = A(x0, y0, z0) + (A(x0 + 1, y0, z0) - A(x0, y0, z0)) * tx;
-        const float c10 = A(x0, y0 + 1, z0) + (A(x0 + 1, y0 + 1, z0) - A(x0, y0 + 1, z0)) * tx;
-        const float c01 = A(x0, y0, z0 + 1) + (A(x0 + 1, y0, z0 + 1) - A(x0, y0, z0 + 1)) * tx;
-        const float c11 = A(x0, y0 + 1, z0 + 1) + (A(x0 + 1, y0 + 1, z0 + 1) - A(x0, y0 + 1, z0 + 1)) * tx;
-        const float c0 = c00 + (c10 - c00) * ty, c1 = c01 + (c11 - c01) * ty;
-        return c0 + (c1 - c0) * tz >= ISO_LEVEL;
-    };
+    auto blockSolid = [&](Vector3 q, bool& inside) { return BlockSolidAt(ext, E, eo, stride, q, inside); };
     float open = 0.0f;
     for (int r = 0; r < 5; ++r) {
         bool blocked = false, inside = true;
@@ -4683,8 +4687,19 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                             const Vector3 p0 = Vector3Add(p, Vector3Scale(n, 0.5f * stride));
                             const float fpc = std::max(stride, 1.0f);
                             bool open = true;
-                            for (float t = 1.0f; t < depthHere + 3.0f && open; t += 2.0f)
-                                open = field.density(Vector3Add(p0, Vector3Scale(upv, t)), &deltas, fpc) < ISO_LEVEL;
+                            // (#2744) Each step of the walk was a full density() call: 13 of the 20 ms a shallow cave chunk
+                            // spent after its density pass (a cave floor's walk ends at the roof, a few samples up). Inside the
+                            // block the build's own samples answer; past it, in a column the block's grid knows, densityInColumn
+                            // (no height map, as OverheadOpenness). RAYLIBGAME_SHAFT_WALK_BLOCK=0: as before (A/B).
+                            static const bool walkBlock = !(getenv("RAYLIBGAME_SHAFT_WALK_BLOCK") && getenv("RAYLIBGAME_SHAFT_WALK_BLOCK")[0] == '0');
+                            for (float t = 1.0f; t < depthHere + 3.0f && open; t += 2.0f) {
+                                const Vector3 q = Vector3Add(p0, Vector3Scale(upv, t));
+                                bool inside = false;
+                                if (walkBlock && BlockSolidAt(ext.data(), E, eo, stride, q, inside)) open = false;
+                                else if (walkBlock && inside) continue;
+                                else if (walkBlock && hinted) open = gridField->densityInColumn(q, Vector3Length(q), gElev, fpc, &gCol) + deltas.sample(q) < ISO_LEVEL;
+                                else open = field.density(q, &deltas, fpc) < ISO_LEVEL;
+                            }
                             if (open) sky = std::max(sky, 0.85f);
                         }
                         for (const PlanetField::CaveShaft& s : shafts) {
