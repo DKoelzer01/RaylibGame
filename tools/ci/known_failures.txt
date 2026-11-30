@@ -27,6 +27,6 @@ build/multiblock-lamps -> FAIL         | #2375 | [Tools, until 2026-12-05] run n
 build/multiblock-ghost -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render the craft queue (inside GameUI_Draw) never runs; fix: needsRender
 ui/map-live -> FAIL                     | #2423 | [UI/UX, until 2026-12-06] the furnace is not machine on the close-up map (since the #2103 sync); the pit depth is -3.3 m (since #2339, #2341 or #2376)
 factory/large-boiler -> FAIL              | #2508 | [Progression, until 2026-12-03] the firebox door light check passes its deadline in ~60% of runs (8/20 pass); fix open
-perf/creatures-crowd -> FAIL              | #2586 | [Lighting, until 2026-12-03] "loading screen ended on its timeout" on a loaded runner (17/20 pass)
-perf/creatures-crowd-200 -> FAIL          | #2586 | [Lighting, until 2026-12-03] same as perf/creatures-crowd: the loading screen times out on a loaded runner
-creatures/arena-scavenger -> FAIL         | #2601 | [Lighting, until 2026-12-03] the thief sometimes never takes the pile (about 18/20 pass)
+perf/creatures-crowd -> FAIL              | #2586 | [L&G, until 2026-12-03] "loading screen ended on its timeout" on a loaded runner (17/20 pass)
+perf/creatures-crowd-200 -> FAIL          | #2586 | [L&G, until 2026-12-03] same as perf/creatures-crowd: the loading screen times out on a loaded runner
+creatures/arena-scavenger -> FAIL         | #2601 | [L&G, until 2026-12-03] the thief sometimes never takes the pile (about 18/20 pass)
