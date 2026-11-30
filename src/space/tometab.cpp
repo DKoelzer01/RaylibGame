@@ -9,6 +9,7 @@
 #include "tome.h"
 #include "magicmachines.h" // (#1327) the research table's reach
 #include "imgui.h"
+#include "net.h"
 
 #include <algorithm>
 #include <map>
@@ -102,7 +103,10 @@ void TomeTab_Draw() {
                 if (!owned && !ready) ImGui::TextDisabled("Not yet: %s", why.c_str());
                 ImGui::EndTooltip();
             }
-            if (clicked && ready && Tome_Unlock(tome, me, research, p.id)) {
+            if (clicked && ready && gNetRole == NetRole::Client && gTomeUnlockRequest) {
+                gTomeUnlockRequest(p.id); // (#2592) the server's tome: the page shows as written when its TomePages arrives
+                GameUI_Toast(TextFormat("Writing: %s", p.name.c_str()));
+            } else if (clicked && ready && Tome_Unlock(tome, me, research, p.id)) {
                 Tome_ApplyEffects(tome, me);
                 GameUI_Toast(TextFormat("Written in the tome: %s", p.name.c_str()));
             }
@@ -173,6 +177,56 @@ TEST(TomeTab, AClickWritesAReadyPage) {
     EXPECT_EQ(me.sightTier, 1) << "its effect applies at once";
     LocalSession().magic = saved;
     Teams_Reset();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
+}
+
+// (#2592) On a joined client a click asks the server (TomeUnlock) and writes nothing here: the page shows as written when
+// the server's TomePages arrives (the tome would otherwise be the client's own copy, which the host never saw).
+TEST(TomeTab, AJoinedClientsClickAsksTheServerAndWritesNothingLocally) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(Tome_Load());
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1600.0f, 900.0f); io.DeltaTime = 1.0f / 60.0f; io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.Fonts->AddFontDefault();
+    Teams_Reset(); Tome_Reset();
+    MagicPlayerState saved = LocalSession().magic;
+    MagicPlayerState& me = LocalSession().magic;
+    me = MagicPlayerState{};
+    me.found = true;
+    TomeState& tome = Tome_Team(ResearchTab_Team());
+    tome.Grant("first_sight");
+    me.aspects = { { "air", 6.0f }, { "light", 4.0f }, { "order", 3.0f } };
+    std::vector<std::string> asked;
+    const NetRole role = gNetRole;
+    gNetRole = NetRole::Client;
+    gTomeUnlockRequest = [&](const std::string& page) { asked.push_back(page); };
+    auto frame = [&](Vector2 m, bool down) {
+        io.AddMousePosEvent(m.x, m.y); io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1600.0f, 900.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        TomeTab_Draw();
+        ImGui::End();
+        ImGui::Render();
+    };
+    frame({ 5, 5 }, false); frame({ 5, 5 }, false);
+    Vector2 wider{};
+    ASSERT_TRUE(TomeTab_TestPageCenter("wider_sight", wider));
+    frame(wider, false); frame(wider, true); frame(wider, false);
+    ASSERT_EQ(asked.size(), 1u) << "the click sends one request";
+    EXPECT_EQ(asked[0], "wider_sight");
+    EXPECT_FALSE(tome.Has("wider_sight")) << "nothing is written on the client until TomePages arrives";
+    EXPECT_FLOAT_EQ(me.aspects["air"], 6.0f) << "nothing is spent on the client";
+    gTomeUnlockRequest = nullptr;
+    gNetRole = role;
+    LocalSession().magic = saved;
+    Teams_Reset(); Tome_Reset();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
 }

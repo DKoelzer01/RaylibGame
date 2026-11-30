@@ -36,7 +36,7 @@ bool Holding(ScenarioCtx& c, int slot, const char* what) {
 }
 
 SCENARIO("visual/art-ranged") {
-    s.tags = { "visual", "art", "combat" };
+    s.tags = { "visual", "art" }; // (#2663) not "combat": the runner's headless batch runs tag:combat, and art models need GL
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 60.0;

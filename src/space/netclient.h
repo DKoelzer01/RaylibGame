@@ -88,6 +88,7 @@ struct NetClient {
     MagicPlayerState magic;                      // (#2400) this player's magic state as the server keeps it (main.cpp applies gJoin's)
     PotionState potions;                         // (#2400) and its potions
     int magicStates = 0;                         // (#2400) MagicState messages heard
+    int tomePageMsgs = 0; uint32_t tomeVersion = 0; std::vector<std::string> tomePages; // (#2592) TomePages heard, and the team's set as the server last sent it (an older version is ignored)
     double worstError = 0.0, lastError = 0.0;    // m: the prediction against the server at the acknowledged input
     double respawnGraceUntil = -1.0;             // (#828) dead, or just respawned: the server moved us (not a miss); errors are not counted
     std::map<uint32_t, std::deque<MsgPlayerState>> others; // other sessions' recent states (newest last)
@@ -199,6 +200,7 @@ void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name);
 // (#1886) a research queue change (op: ResearchQueueOp 1 add, 2 remove, 3 up); the host's next team store shows the result
 bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& node);
+bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page); // (#2592) write a tome page for the team: the server decides, TomePages answers
 void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
 void NetClient_Fire(NetClient& c, const MsgFire& f); // (#1222) a throw or shot: the server makes it from what it keeps for us
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)

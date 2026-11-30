@@ -6,6 +6,8 @@
 // per player (decided). Pages cross-link with the research tree both ways: a research node may need a page (research.txt
 // "tome"), a page may need a research node. Behind RAYLIBGAME_MAGIC like the rest of magic.
 
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -45,11 +47,16 @@ std::string Tome_Validate();
 // A team's tome.
 struct TomeState {
     std::set<std::string> pages;
+    uint32_t version = 0; // (#2592) bumped on every change (Grant, FromText); the server's TomePages carries it, a client ignores an older one
+    bool Grant(const std::string& page) { if (!pages.insert(page).second) return false; ++version; return true; } // false: already written
     std::string Text() const;
     bool FromText(const std::string& text);
     bool Has(const std::string& page) const { return pages.count(page) > 0; }
 };
 TomeState& Tome_Team(int team);
+// (#2592) On a joined client the pages are the server's: writing one sends this request (set by main.cpp's join; the page
+// shows as written when the server's TomePages arrives). Offline and on a host the tab calls Tome_Unlock directly.
+inline std::function<void(const std::string& page)> gTomeUnlockRequest;
 void Tome_Reset();
 std::string Tome_TeamText(int team);
 void Tome_SetTeamText(int team, const std::string& text);
@@ -60,6 +67,10 @@ void Tome_GrantStudy(MagicPlayerState& me, const std::string& type, float value)
 // Can the reader buy the page for the team? Not owned, its pages and research done, the aspects in hand; why not in `why`.
 bool Tome_CanUnlock(const TomeState& team, const MagicPlayerState& me, const ResearchState& research, const TomePage& p, std::string* why = nullptr);
 bool Tome_Unlock(TomeState& team, MagicPlayerState& me, const ResearchState& research, const std::string& page); // spends the aspects
+// (#2592) What the server does for a member's TomeUnlock: Tome_Unlock on the team's tome and research with the member's
+// server-side magic state, then its effects on that member. False (nothing changed, version too) when the page is unknown
+// or can't be bought (owned, burden, pages or research missing, aspects short).
+bool Tome_ServerUnlock(int team, MagicPlayerState& me, const std::string& page);
 // The team's pages' effects on a member's sight (range tier, through rock): never lowers what the member has.
 void Tome_ApplyEffects(const TomeState& team, MagicPlayerState& me);
 // (#2595) Is a spell token (by id) usable by the team? True when no page lists "spell:<token>" (root, touch, self, burn: a wand's
