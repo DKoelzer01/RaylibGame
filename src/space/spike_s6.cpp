@@ -170,31 +170,33 @@ TEST(SpikeS6, MouseCaptureOverAndOutsideTheCanvas) {
     r.Frame(300, 300, false); r.Frame(300, 300, false);
 }
 
-// The key table (report): printed lines start with "S6TABLE".
+// The key table (report): printed lines start with "S6TABLE". Each key gets a fresh rig in the same state.
 TEST(SpikeS6, KeyCaptureTable) {
     struct K { const char* name; ImGuiKey key; char ch; };
     const K keys[] = {{"Tab", ImGuiKey_Tab, 0}, {"E", ImGuiKey_E, 'e'}, {"Delete", ImGuiKey_Delete, 0}};
-    auto probe = [&](S6Rig& r, const char* state, float mx, float my, bool held) {
+    struct Pos { float x, y; bool held; };
+    auto probe = [&](const char* state, auto setup) {
         for (const K& k : keys) {
+            S6Rig r; r.Settle(10, 10);
+            const Pos p = setup(r);
             r.io->AddKeyEvent(k.key, true); if (k.ch) r.io->AddInputCharacter(k.ch);
-            r.Frame(mx, my, held);
+            r.Frame(p.x, p.y, p.held);
             const bool wk = r.io->WantCaptureKeyboard, wt = r.io->WantTextInput, pr = ImGui::IsKeyPressed(k.key, false);
-            r.io->AddKeyEvent(k.key, false);
-            r.Frame(mx, my, held);
-            std::printf("S6TABLE state=%-22s key=%-6s WantCaptureKeyboard=%d WantTextInput=%d IsKeyPressed=%d  game-gate(TextFocus)=%d\n", state, k.name, wk, wt, pr, (int)wt);
+            r.Frame(p.x, p.y, p.held); // next frame: does the key start something (Tab -> text field)?
+            const bool wt2 = r.io->WantTextInput;
+            std::printf("S6TABLE state=%-22s key=%-6s WantCaptureKeyboard=%d WantTextInput=%d IsKeyPressed=%d  WantTextInputNextFrame=%d\n", state, k.name, wk, wt, pr, wt2);
         }
     };
-    { S6Rig r; r.Settle(300, 300); probe(r, "hover canvas, idle", 300, 300, false); }
-    { S6Rig r; r.Settle(10, 10);
-      const ImVec2 m(r.c.nodeScreen[3].x + 40, r.c.nodeScreen[3].y + 60);
-      r.Settle(m.x, m.y); r.Frame(m.x, m.y, true); r.Frame(m.x + 5, m.y, true);
-      probe(r, "node drag in progress", m.x + 5, m.y, true);
-      r.Frame(m.x + 5, m.y, false); }
-    { S6Rig r; r.Settle(10, 10);
-      const ImVec2 c((r.c.dragMin.x + r.c.dragMax.x) * 0.5f, (r.c.dragMin.y + r.c.dragMax.y) * 0.5f);
-      r.Settle(c.x, c.y); r.Frame(c.x, c.y, true, false, true); r.Frame(c.x, c.y, false); r.Frame(c.x, c.y, false); // ctrl+click: the text field
-      EXPECT_TRUE(r.io->WantTextInput) << "ctrl+click opens the DragInt's text field";
-      probe(r, "DragInt text field", c.x, c.y, false); }
+    probe("hover canvas, idle", [](S6Rig& r) { r.Settle(300, 300); return Pos{300, 300, false}; });
+    probe("node drag in progress", [](S6Rig& r) {
+        const ImVec2 m(r.c.nodeScreen[3].x + 40, r.c.nodeScreen[3].y + 60);
+        r.Settle(m.x, m.y); r.Frame(m.x, m.y, true); r.Frame(m.x + 5, m.y, true); return Pos{m.x + 5, m.y, true}; });
+    probe("DragInt text field", [](S6Rig& r) {
+        const ImVec2 c((r.c.dragMin.x + r.c.dragMax.x) * 0.5f, (r.c.dragMin.y + r.c.dragMax.y) * 0.5f);
+        r.Settle(c.x, c.y); r.Frame(c.x, c.y, false, false, true); r.Frame(c.x, c.y, true, false, true);
+        r.Frame(c.x, c.y, false, false, true); r.Frame(c.x, c.y, false); r.Frame(c.x, c.y, false);
+        EXPECT_TRUE(r.io->WantTextInput) << "ctrl+click opens the DragInt's text field";
+        return Pos{c.x, c.y, false}; });
     { // right mouse
       S6Rig r; r.Settle(300, 300);
       r.Frame(300, 300, false, true);
