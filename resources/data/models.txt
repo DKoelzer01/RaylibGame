@@ -44,6 +44,9 @@ model part:campfire machines/campfire.glb
 model part:electric_furnace machines/furnace.glb   # the part's item (PartCostItem); "furnace" is its recipe map
 model part:kiln machines/kiln.glb
 model part:chest machines/chest.glb
+model part:bed machines/bed.glb   # MODEL=bed: 1 x 2 m, the pillow at the back (-z)
+model part:cauldron machines/cauldron.glb   # the brew and its fire glow in code (DrawLive)
+model part:distillery machines/distillery.glb   # the essence drip glows in code (DrawLive)
 model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
 model part:ruin_cache ruins/ruin_cache.glb

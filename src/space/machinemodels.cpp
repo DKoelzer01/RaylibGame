@@ -172,6 +172,15 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
     case PartType::Campfire:
         if (working) p.glow({ 0, 0.165f, 0 }, { 0.22f, 0.06f, 0.22f }, Color{ 255, 120, 30, 255 }); // embers, as DrawMachine
         break;
+    case PartType::Cauldron: { // the brew just over the model's rim top (1.12 m), inside its lip; the fire under the pot
+        const float bub = working ? 0.8f + 0.2f * sinf((float)GameClock() * 6.0f) : 0.25f;
+        p.glow({ 0, f.h + 0.125f, 0 }, { 0.56f, 0.01f, 0.56f }, Color{ (unsigned char)(150 * bub), (unsigned char)(230 * bub), (unsigned char)(160 * bub), 255 });
+        if (working) p.glow({ 0, 0.05f, 0 }, { 0.3f, 0.06f, 0.3f }, kGlowOrange);
+        break;
+    }
+    case PartType::Distillery: // essence dripping on the condenser's front, as DrawMachine
+        p.glow({ 0.26f, f.h + 0.15f, 0.101f }, { 0.08f, 0.12f, 0.01f }, working ? Color{ 205, 190, 255, 255 } : Color{ 45, 40, 60, 255 });
+        break;
     default: break;
     }
 }
