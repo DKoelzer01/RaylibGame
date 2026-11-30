@@ -236,6 +236,16 @@ void Alchemy_Recipes(std::vector<Factory::RecipeInfo>& out) {
             if (Mana_Kind(a).op == ManaOp::Base) add(Mana_FromAetherMeasures(a, kMix), aether, -1); // the input is Aether essence
         }
     }
+    // (#2393 P10) The infusion coil: a quartz and power into Aether essence (GUESS: 4 measures a 5 s, the plan's 30% read as an efficiency to tune).
+    if (Aspects_Find("aether")) {
+        Factory::RecipeInfo r;
+        r.machine = PartType::InfusionCoil;
+        r.in.push_back({ "quartz", 1 });
+        r.out.push_back({ Alchemy_EssenceItem("aether"), 4 });
+        r.ticks = settings.distillTicks;
+        r.eu = settings.distillEu * 4;
+        out.push_back(r);
+    }
 }
 
 RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySettings& s) {
@@ -647,6 +657,23 @@ TEST(Alchemy, ManaMixerRecipesFollowTheAlgebra) {
     EXPECT_GT(storm->out[0].second, 0);
     ASSERT_NE(cancel, nullptr) << "a kind and its inverse cancel into Aether";
     ASSERT_NE(fromAether, nullptr) << "Aether turns back into a base";
+}
+
+TEST(Alchemy, InfusionCoilMakesAetherFromQuartz) {
+    LoadShipped();
+    std::vector<Factory::RecipeInfo> rs;
+    Alchemy_Recipes(rs);
+    int coil = 0;
+    for (const auto& r : rs) {
+        if (r.machine != PartType::InfusionCoil) continue;
+        ++coil;
+        ASSERT_EQ(r.in.size(), 1u);
+        EXPECT_EQ(r.in[0], (std::pair<std::string, int>{ "quartz", 1 }));
+        ASSERT_EQ(r.out.size(), 1u);
+        EXPECT_EQ(r.out[0], (std::pair<std::string, int>{ "essence_aether", 4 }));
+        EXPECT_GT(r.eu, 0);
+    }
+    EXPECT_EQ(coil, 1);
 }
 
 TEST(Alchemy, ItemsLoadIntoTheItemTable) {
