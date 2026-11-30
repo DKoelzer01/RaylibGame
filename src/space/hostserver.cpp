@@ -8,6 +8,8 @@
 #include "joininfo.h"
 #include "net.h"
 #include "netproto.h"
+#include "projectiles.h"
+#include "ranged.h"
 #include "scene.h"
 #include "simclock.h"
 #include "survival.h"
@@ -313,6 +315,11 @@ namespace {
     std::unordered_map<uint32_t, std::unordered_set<uint64_t>> animalsSent; // by connection
     std::unordered_map<uint32_t, double> lastAnimalHit;                     // by session (the cooldown)
     int animalHits = 0, animalHitsRefused = 0, animalHitsRewound = 0; // (rewound: #1108, allowed only by the rewind)
+    // (#1222) Joined players' throws and shots: made here, by session (the cooldown); from within kFireReach of the eye the
+    // server has for them (their view runs a round trip ahead of it).
+    std::unordered_map<uint32_t, double> lastFire;
+    constexpr float kFireReach = 2.5f; // m (GUESS: a sprint's 0.15 s of lag, and the half metre out along the aim)
+    int firesMade = 0, firesRefused = 0;
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale) {
         Planetoid* b = r.player.nearest;
         if (!b) return false;
@@ -1256,6 +1263,37 @@ namespace {
         ++animalHits;
         if (Animals_HitNetEvent(netId, ev, drops)) CreditKill(session, netId, drops);
         (void)world;
+    }
+    // (#1222) A joined player's throw or shot: the server's copy of them must be on that body, alive, rested, past the
+    // cooldown and holding a ranged weapon with its ammo; the shot leaves from where their client said, if that is near the
+    // eye the server has. Paid from the inventory kept here (the change goes to them), flown here (hits judged here, kills
+    // credited to them: listener 3) and to every client near it with the creature fx.
+    void OnFire(uint32_t session, const MsgFire& f) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) { ++firesRefused; return; }
+        Remote& rm = rit->second;
+        Planetoid* b = rm.player.nearest;
+        if (!b || b->netId != f.body || rm.survival.dead) { ++firesRefused; return; }
+        const DVec3 feet = b->toLocalD(rm.player.position);
+        const DVec3 eye = feet + Vector3Scale(Vector3Normalize(feet.toFloat()), 1.6f);
+        if ((f.pos - eye).length() * b->scale > kFireReach) { ++firesRefused; return; }
+        double& last = lastFire[session];
+        if (GetTime() - last < Ranged_Cooldown() * 0.8) { ++firesRefused; return; } // (some slack: packets bunch up)
+        if (rm.survival.stamina < Ranged_StaminaCost()) { ++firesRefused; return; }
+        const std::string held = HeldItem(session); // (#1868) only if the player has it
+        ProjSpawn s; std::string why;
+        if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
+            ++firesRefused;
+            if (const uint32_t conn = ConnOf(session); conn && why != "not a ranged weapon") SendMsg(conn, MsgChat{ 0, why });
+            return;
+        }
+        last = GetTime();
+        if (s.itemData.empty()) // (a composed spear's record leaves through the instance journal instead)
+            if (const uint32_t conn = ConnOf(session)) SendInventoryDeltas(conn, rm.inventory, { { s.item, rm.inventory.amount(s.item) + 1.0 } });
+        rm.survival.stamina = std::max(0.0f, rm.survival.stamina - Ranged_StaminaCost());
+        rm.survival.staminaUsedAt = SimTime();
+        Ranged_Spawn(s);
+        ++firesMade;
     }
 
     // #769 delta snapshots, per client: what each snapshot carried (to turn acks into bases), and per player the newest
@@ -2735,6 +2773,12 @@ namespace {
                 OnAnimalHit(world, it->second.session, h.netId, h.action, h.flags);
                 return;
             }
+            case NetMsg::Fire: { // (#1222) a throw or shot: made, paid and flown here
+                MsgFire f;
+                if (!it->second.joined || !NetRead(r, f)) return;
+                OnFire(it->second.session, f);
+                return;
+            }
             case NetMsg::MapPin: { // (#1886) a player's map pin, for their team's shared pins
                 MsgMapPin p;
                 if (!it->second.joined || !NetRead(r, p)) return;
@@ -2837,6 +2881,8 @@ bool Host_Start(uint16_t port, std::string& status) {
     }
     // (#343) graves: the owner's team by name (#604's teams), and their team's claims keep a grave closed to others
     gSameTeam = [](const std::string& a, const std::string& b) { const int ta = TeamOfName(a); return ta != 0 && ta == TeamOfName(b); };
+    // (#1222) a joined player's shot on a creature: applied, and a kill credited to them
+    gRemoteShotHit = [](uint32_t session, int creature, const DamageEvent& e) { Host_HitCreature(session, Animals_NetId(creature), e); };
     gInOwnerTeamClaim = [](const std::string& owner, const std::string& body, const DVec3& local) {
         const int team = TeamOfName(owner);
         const Claim* c = team ? Claims_At(body, local.toFloat()) : nullptr;
@@ -2867,6 +2913,8 @@ bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, fl
     CreditKill(session, netId, drops);
     return true;
 }
+int Host_FiresMade() { return firesMade; }
+int Host_FiresRefused() { return firesRefused; }
 int Host_ConnectionsRefused() { return pendingRefused; }
 int Host_SilentDropped() { return silentDropped; }
 
