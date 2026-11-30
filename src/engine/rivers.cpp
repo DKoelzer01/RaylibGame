@@ -1258,24 +1258,47 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
 void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope) const {
     const auto& list = index[cellOf(dir)];
     const Vector3 p = Vector3Scale(dir, R);
+    // #2524 (corridor-first ground): a point belongs to the nearest link of a river's own line. Behind a link's start its
+    // valley went on round the end at its own gentler fall (level + behind x reachSlope), under the steeper link that
+    // feeds it: all 44 explained perched river points near seed 42's start (bed over 3 m above the ground) lay under the
+    // start of a link down their own river. Such a hit is dropped where a link draining into it is nearer: that link's own
+    // valley floors there. A source's link keeps its round head. RAYLIBGAME_RIVER_CORRIDOR=0: off (A/B).
+    const bool corridor = corridorOn();
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
         float d, t;
         const float lv = valleyLevel(pc, p, d, t, true, rockSlope);
         if (d >= reach) continue;
+        if (corridor && t <= 0.0f && fedNearer(i, p, d)) continue;
         fn(d, lv, pc.wa + (pc.wb - pc.wa) * t);
     }
 }
 
+bool RiverNetwork::corridorOn() const {
+    static const bool off = getenv("RAYLIBGAME_RIVER_CORRIDOR") && getenv("RAYLIBGAME_RIVER_CORRIDOR")[0] == '0';
+    return !off && bake != nullptr && nodeParent.size() == pieces.size(); // piece k = node k (bake-native)
+}
+
+bool RiverNetwork::fedNearer(int i, Vector3 p, float d) const {
+    for (int c : index[cellOf(Vector3Normalize(p))]) {
+        if (nodeParent[c] != i || pieces[c].inLake) continue;
+        float tc;
+        if (SegDist(p, pieces[c].a, pieces[c].b, tc) < d - 0.01f) return true; // (1 cm: beside a bend both ends are as near)
+    }
+    return false;
+}
+
 void RiverNetwork::forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int, float, float, float)>& fn) const {
     const Vector3 p = Vector3Scale(dir, R);
+    const bool corridor = corridorOn();
     for (int i : index[cellOf(dir)]) {
         const Piece& pc = pieces[i];
         if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
         float d, t;
         const float lv = valleyLevel(pc, p, d, t, true, nullptr);
-        if (d < reach) fn(i, d, lv, t);
+        if (d >= reach || (corridor && t <= 0.0f && fedNearer(i, p, d))) continue;
+        fn(i, d, lv, t);
     }
 }
 

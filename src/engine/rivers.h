@@ -194,6 +194,10 @@ private:
     mutable std::atomic<bool> flowAny{ false };         // some piece is off its natural flow (readers skip the lookup otherwise)
     mutable std::mutex flowMx;                     // writers (stepFlow, setReachFlow, setFlowState)
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
+    // #2524: the corridor rule is on (RAYLIBGAME_RIVER_CORRIDOR), and a link draining into piece i lies nearer to p
+    // (body-local m) than d m: behind i's start the ground is that link's, not i's valley going on round its end.
+    bool corridorOn() const;
+    bool fedNearer(int i, Vector3 p, float d) const;
     // The water level a piece's valley floors at for a point p (body-local m), with its distance and segment parameter (#631).
     // valley: for the valley cut (a gorge head behind a lip upstream), not the channel.
     float valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley = false, const RockSlope* rockSlope = nullptr) const;
