@@ -49,7 +49,7 @@ static bool RmbUsedByHand(const PlayerSession& s) {
     const std::string& held = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected].id;
     if (held.empty()) return false;
     if (Magic_Enabled() && Foci_Find(held) >= 0) return true; // (#2596) a focus: RMB casts, a shield in the off hand does not block
-    if (s.terrainTool.holdingItem || TerrainTool_IsFiller(held) || held == "bucket" || held == "water_bucket") return true;
+    if (s.terrainTool.holdingItem || TerrainTool_IsFiller(held) || held == "bucket" || Fluid::BucketKind(held) >= 0) return true;
     if (Hotbar_IsLight(held) || Hotbar_IsPlaceable(held)) return true;
     if (Ranged_RmbAims(held)) return true; // (#1221) a throwing stone: RMB aims it
     const ToolType t = ToolOf(held).type;
