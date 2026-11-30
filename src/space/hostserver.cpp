@@ -1206,6 +1206,20 @@ namespace {
         };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
+    // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
+    // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
+    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops) {
+        TeamEvent(session, "count", "slain");
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return;
+        Remote& rm = rit->second;
+        std::map<std::string, double> before;
+        for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
+        std::string got;
+        for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
+        for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
+        printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
+    }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
         uint64_t body = 0; Vector3 at{}; double scale = 1.0;
@@ -1242,20 +1256,6 @@ namespace {
         ++animalHits;
         if (Animals_HitNetEvent(netId, ev, drops)) CreditKill(session, netId, drops);
         (void)world;
-    }
-    // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
-    // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
-    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops) {
-        TeamEvent(session, "count", "slain");
-        auto rit = remotes.find(session);
-        if (rit == remotes.end()) return;
-        Remote& rm = rit->second;
-        std::map<std::string, double> before;
-        for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
-        std::string got;
-        for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
-        for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
-        printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
     }
 
     // #769 delta snapshots, per client: what each snapshot carried (to turn acks into bases), and per player the newest
