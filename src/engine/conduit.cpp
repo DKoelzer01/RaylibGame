@@ -995,27 +995,27 @@ TEST(Conduit, PipePorts) {
     ConduitPlaceResult r;
 
     // the old exact case: a size-2 pipe running along x ending at the port's slot is ok
-    r = Conduit_CheckPlace(Pipe(1, 2, { {10, 4, 3}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 3}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
     EXPECT_TRUE(r.ok) << r.why;
     EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
 
     // the same pipe with the end moved by +1 slot in z (still inside the cell) is ok
-    r = Conduit_CheckPlace(Pipe(1, 2, { {10, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
     EXPECT_TRUE(r.ok) << r.why;
     EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
 
     // the same pipe with the end moved by +1 slot in y (still inside the cell) is ok
-    r = Conduit_CheckPlace(Pipe(1, 2, { {10, 5, 3}, {47, 5, 3} }), plot.occ, plot.runs, solid, ports);
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 5, 3}, {47, 5, 3} }), plot.occ, plot.runs, solid, ports);
     EXPECT_TRUE(r.ok) << r.why;
     EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
 
     // moved so its block leaves the cell (z = -1) is not ok
-    r = Conduit_CheckPlace(Pipe(1, 2, { {10, 4, -1}, {47, 4, -1} }), plot.occ, plot.runs, solid, ports);
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, -1}, {47, 4, -1} }), plot.occ, plot.runs, solid, ports);
     EXPECT_FALSE(r.ok) << r.why;
     EXPECT_TRUE(r.portIdx.empty()) << "z = cell base - 1";
 
     // moved so its block leaves the cell (z = 8, past the cell top) is not ok
-    r = Conduit_CheckPlace(Pipe(1, 2, { {10, 4, 8}, {47, 4, 8} }), plot.occ, plot.runs, solid, ports);
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 8}, {47, 4, 8} }), plot.occ, plot.runs, solid, ports);
     EXPECT_FALSE(r.ok) << r.why;
     EXPECT_TRUE(r.portIdx.empty()) << "z = cell base + 8";
 
@@ -1025,12 +1025,12 @@ TEST(Conduit, PipePorts) {
     EXPECT_TRUE(r.portIdx.empty()) << "wrong axis";
 
     // size 5 with maxSize 4 is not ok
-    r = Conduit_CheckPlace(Pipe(1, 5, { {10, 4, 3}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
+    r = Conduit_CheckPlace(Pipe(1, 5, { {70, 4, 3}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
     EXPECT_FALSE(r.ok) << r.why;
     EXPECT_TRUE(r.portIdx.empty()) << "size 5 > maxSize 4";
 
     // assert Conduit_CheckPlace reports a portIdx for the off-centre pipe end (moved by +1 slot in z)
-    r = Conduit_CheckPlace(Pipe(1, 2, { {10, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
     EXPECT_TRUE(r.ok) << r.why;
     EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
 }
