@@ -14,6 +14,7 @@
 #include "world.h"
 #include "scenetarget.h"
 #include "skyphys.h"
+#include "starmath.h"
 #include "terraingpu.h"
 #include "trees.h"
 #include <raylib.h>
@@ -465,6 +466,21 @@ void Scene::drawScene(int gamestate) {
     // happens deep in twilight, where both lights are ~0, so it never pops; the moon's strength rises from there.
     lightDirection = Vector3Normalize(sunDirection);
     moonLight = 0.0f;
+    sunEclipse = 1.0f;
+    if (Star_Active()) { // (#1273) a moon between the camera and the star covers part of its disc; the home planet is the origin of the star's frame
+        const DVec3 eye = DVec3(camera.position) + renderOrigin;
+        const DVec3 starPos = Star_Position(WorldTime());
+        StarOccluder occ[8];
+        int n = 0;
+        for (auto& obj : objects) {
+            const auto* m = dynamic_cast<const Planetoid*>(obj.get());
+            if (!m || m->kind != BodyKind::Moon || n >= 8) continue;
+            const double R = (double)m->radius * m->scale;
+            if ((eye - m->worldPos).length() < 1.5 * R) continue; // standing on it: its own night is the terrain's shading
+            occ[n++] = { m->worldPos, R };
+        }
+        sunEclipse = (float)Star_VisibilityMany(eye, starPos, Star_Radius(), occ, n);
+    }
     if (atmosphere.enabled) {
         const Vector3 rel = Vector3Subtract(camera.position, atmosphere.centre);
         const float d = Vector3Length(rel);
@@ -573,6 +589,7 @@ void Scene::drawScene(int gamestate) {
             lights[0].color = { (unsigned char)std::lround(255.0f * tint.x), (unsigned char)std::lround(255.0f * tint.y), (unsigned char)std::lround(255.0f * tint.z), 255 };
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z };
         } else {
+            tint = Vector3Scale(tint, sunEclipse); // (#1273) an eclipse dims the direct light (the sky and ambient keep their own)
             lights[0].color = { (unsigned char)(k * tint.x), (unsigned char)(k * tint.y), (unsigned char)std::min(255.0f, (k + 6.0f) * tint.z), 255 };
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z }; // the same tint for grass, trees, parts and instances
         }
@@ -682,7 +699,8 @@ void Scene::drawScene(int gamestate) {
     {   // Distant forests: the canopy tint takes over where the real trees fade out.
         const float treeDist = kTreeDrawDistance;
         SetShaderValue(s, GetShaderLocation(s, "treeDistance"), &treeDist, SHADER_UNIFORM_FLOAT);
-        { static const float farCheap = getenv("RAYLIBGAME_FAR_CHEAP") ? (float)atof(getenv("RAYLIBGAME_FAR_CHEAP")) : 0.0f; // (#1610 item 4) m; 0 off
+        { static const float farCheapEnv = getenv("RAYLIBGAME_FAR_CHEAP") ? (float)atof(getenv("RAYLIBGAME_FAR_CHEAP")) : -1.0f; // (#1610 item 4) m; 0 off
+          const float farCheap = farCheapEnv >= 0.0f ? farCheapEnv : lodSettings.farCheapFrom; // (#1924) else the preset's
           SetShaderValue(s, GetShaderLocation(s, "farCheapFrom"), &farCheap, SHADER_UNIFORM_FLOAT); }
         const float farForest = FarForestOn();
         SetShaderValue(s, GetShaderLocation(s, "farForest"), &farForest, SHADER_UNIFORM_FLOAT);

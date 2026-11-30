@@ -79,9 +79,16 @@ int MultiblockModels_DrawnCount() { return drawn; }
 
 void MultiblockModels_FireDoors(uint64_t bodyId, uint32_t plotId, std::vector<MbFireDoor>& out) {
     out.clear();
-    const auto it = cache.find(PlotKey(bodyId, plotId));
-    if (it == cache.end()) return;
-    for (const MbLook& look : it->second.looks) {
+    Planetoid* body = Planetoid::find(bodyId);
+    Plot* plot = body && body->plots ? body->plots->byId(plotId) : nullptr;
+    if (!plot) return;
+    PlotLooks& pl = cache[PlotKey(bodyId, plotId)];
+    if (pl.version != plot->version || pl.formed != plot->formed) { // (the draw pass may not run, e.g. a fast-forwarded or off-screen frame: #2508)
+        pl.version = plot->version;
+        pl.formed = plot->formed;
+        Multiblock_Looks(*plot, pl.looks);
+    }
+    for (const MbLook& look : pl.looks) {
         if (!look.formed || look.fire.empty()) continue;
         for (size_t k = 1; k < look.lamps.size(); ++k) {
             const MbLamp& l = look.lamps[k];

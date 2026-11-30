@@ -1,0 +1,17 @@
+# Projectile kinds (#1221 Combat 7; the core: src/space/projectiles.h). Every number is a GUESS, tuned in play.
+# The first three rows are the creature shots, in this order (their net messages send 0, 1, 2): never move or rename them.
+#
+# id | gravity (x the body's) | drag (1/s) | radius (m) | life (s) | speed (m/s) | damage type | damage (0: the thrower's)
+#    | knockback (m/s) | recovered as (item, "self": the thrown item itself, "-" none) | break chance (0..1) | look | r,g,b
+stone        | 1 | 0    | 0    | 6 | 16 | blunt  | 0 | 2   | -              | 0    | stone | 120,115,105
+spear        | 1 | 0    | 0    | 6 | 16 | pierce | 0 | 2   | -              | 0    | spear | 120,90,60
+dart         | 1 | 0    | 0    | 6 | 22 | pierce | 0 | 2   | -              | 0    | dart  | 255,120,80
+# The player's (combat doc section 7): a thrown rock 15 m/s blunt, a thrown spear 20 m/s pierce.
+thrown_stone | 1 | 0.05 | 0.06 | 8 | 15 | blunt  | 6 | 1.5 | throwing_stone | 0.15 | stone | 125,120,112
+thrown_spear | 1 | 0.02 | 0.05 | 8 | 20 | pierce | 0 | 3   | self           | 0    | spear | 140,105,70
+# A sling: 30 m/s blunt, a stone or gravel as ammo (it lands as what was slung). A bow: the speed here is a quick shot's;
+# a full 0.8 s draw shoots at 60 m/s (ranged.cpp). Arrows land as themselves unless they break.
+sling_stone  | 1 | 0.04 | 0.05 | 8 | 30 | blunt  | 8 | 2   | self           | 0.3  | stone | 125,120,112
+arrow_flint  | 1 | 0.03 | 0.03 | 10 | 45 | pierce | 9 | 1.5 | self          | 0.35 | arrow | 150,140,120
+arrow_bronze | 1 | 0.03 | 0.03 | 10 | 45 | pierce | 12 | 1.5 | self         | 0.2  | arrow | 205,150,75
+arrow_iron   | 1 | 0.03 | 0.03 | 10 | 45 | pierce | 15 | 1.5 | self         | 0.1  | arrow | 175,170,175

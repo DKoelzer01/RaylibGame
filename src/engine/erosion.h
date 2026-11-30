@@ -171,6 +171,10 @@ float TerrainBDetail(Vector3 p, Vector3 dir, Vector3 grad, float footprint, unsi
 float ErosionBakeProgress(); // 0..1 while a bake runs (the loading screen, #362)
 bool ErosionBaking();        // a bake is running (not a cache read: #505)
 int ErosionBakeCount();      // bakes run so far (tests: a load must read the cache, #505)
+// Bytes deflated in pieces on threads (the bake file's format, #362/#1989; the stored river network uses it too, #2523).
+// ReadPieces fails on a damaged or short stream, or one whose pieces don't add up to total.
+void WritePieces(FILE* f, const std::vector<unsigned char>& raw);
+bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total);
 const char* ErosionCacheRejectReason(); // why this thread's last PlanetErosion::load failed ("" it didn't; #2300)
 
 #endif

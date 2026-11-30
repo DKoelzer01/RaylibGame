@@ -19,7 +19,26 @@ class Scene;
 void ArtDraw_BeginFrame();
 // A colour multiplied into one material's base colour for one instance: one .glb with a light-grey "head" material
 // covers stone, copper and iron tools (#1449 composed tools). material: an index into ArtModel::materials, -1 = none.
-struct ArtTint { int material = -1; float rgb[3] = { 1, 1, 1 }; };
+// Up to four materials an instance (#2454: the avatar's "suit" and "accent"): the first in material/rgb, more with add().
+struct ArtTint {
+    int material = -1; float rgb[3] = { 1, 1, 1 };
+    struct Slot { int material = -1; float rgb[3] = { 1, 1, 1 }; };
+    Slot more[3];
+    // Tints one more material (the first free slot; material/rgb first). False when all four are taken or material < 0.
+    bool add(int m, float r, float g, float b) {
+        if (m < 0) return false;
+        if (material < 0) { material = m; rgb[0] = r; rgb[1] = g; rgb[2] = b; return true; }
+        for (Slot& s : more) if (s.material < 0) { s.material = m; s.rgb[0] = r; s.rgb[1] = g; s.rgb[2] = b; return true; }
+        return false;
+    }
+    // The colour for material m; null: not tinted.
+    const float* rgbFor(int m) const {
+        if (m < 0) return nullptr;
+        if (m == material) return rgb;
+        for (const Slot& s : more) if (s.material == m) return s.rgb;
+        return nullptr;
+    }
+};
 // One instance this frame, from Scene::onSubmitModels. pose: its nodes (art::SampleClip / BlendPoses); null = the rest
 // pose. Skinned meshes are skinned on the GPU from the pose's joint matrices; other meshes follow their posed node.
 void ArtDraw_Submit(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint = {},

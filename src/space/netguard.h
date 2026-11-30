@@ -13,8 +13,11 @@
 #include <string>
 #include "netproto.h"
 
+constexpr int kGuardKinds = 72; // message kinds the table holds (#2592: grown from 64; the spell grammar adds kinds up to 63)
+static_assert((int)NetMsg::Count <= kGuardKinds - 8, "NetGuard's table needs head-room: grow kGuardKinds");
+
 struct NetGuard {
-    double tokens[64]; double tokenTime[64]; // per kind: tokens, and when they were last topped up
+    double tokens[kGuardKinds]; double tokenTime[kGuardKinds]; // per kind: tokens, and when they were last topped up
     double last = -1.0;
     double violations = 0.0;
     uint64_t dropped = 0;

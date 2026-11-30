@@ -225,6 +225,11 @@ namespace {
     }
 }
 
+std::vector<AvatarState>& Avatar_TestAvatars() {
+    static std::vector<AvatarState> list;
+    return list;
+}
+
 AvatarState Avatar_FromPlayer(const Player& p, uint32_t session) {
     AvatarState a;
     a.session = session;
@@ -246,24 +251,30 @@ AvatarState Avatar_FromPlayer(const Player& p, uint32_t session) {
 //   crouch and jump eased in over 0.15 s (jump from the moment it left the ground); a swing (action) on the right arm's
 //   chain only, so the legs keep walking; a held tool raises the right forearm (DrawBody's 35 and 55 degrees); the head
 //   pitches with the look. GUESS: the walk/run blend speeds (full walk at 1.5 m/s, full run at 6 m/s).
-// Prone, swimming and flying have no clips: those avatars keep the code body.
+// (#2646) Prone, swimming and flying: their own clip (limbs only, the figure upright), the still pose (time 0) with the
+// cycle blended in by speed (full at 1.5 m/s); the whole figure laid forward or leaned into the motion here, as DrawBody.
+// A model without that clip leaves those avatars to the code body.
 void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
     const art::ModelEntry* entry = nullptr;
     const auto model = avatars.empty() ? nullptr : art::ArtModelFor("avatar:player", &entry);
     if (!model) return;
     const art::ArtModel& m = *model;
-    struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, head, upperR, foreR, handR, suit; };
+    struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, prone, swim, fly, head, upperR, foreR, handR, suit, accent, trim; };
     static Rig rig;
     if (rig.gen != m.generation) {
         auto clip = [&](const char* s) { return art::ClipFor(m, entry, s); };
         rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
-                m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit") };
+                clip("prone"), clip("swim"), clip("fly"),
+                m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit"),
+                m.materialIndex("accent"), m.materialIndex("trim") };
     }
     const double now = GameClock();
     static art::Pose pose, other, mix;
     static std::vector<Matrix> globals;
     for (const AvatarState& a : avatars) {
-        if (a.posture == Player::Posture::Prone || a.swimming || a.flying) continue;
+        const bool lying = a.posture == Player::Posture::Prone || a.swimming; // DrawBody's "prone"
+        const int special = a.swimming ? rig.swim : lying ? rig.prone : a.flying ? rig.fly : -2; // -2: on foot
+        if (special == -1) continue; // no clip for this state: the code body
         const Vector3 base = (a.position - world.renderOrigin).toFloat();
         if (Vector3Distance(base, world.camera.position) > 160.0f) continue;
         const Anim& an = Animate(a, now);
@@ -277,11 +288,16 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             art::BlendPoses(pose, other, std::min(w, 1.0f), mix); pose.local.swap(mix.local);
         };
         auto phase = [&](int c) { return c >= 0 ? an.gait / (2.0f * PI) * m.clips[c].duration : 0.0f; };
-        sample(rig.idle, (float)now + (float)(a.session % 97) * 0.37f, true, pose);
-        blend(rig.walk, phase(rig.walk), true, an.speed / 1.5f);
-        blend(rig.run, phase(rig.run), true, (an.speed - 3.0f) / 3.0f);
-        blend(rig.crouch, (float)now, true, an.crouchW);
-        blend(rig.jump, an.airSince < 0.0 ? 0.0f : (float)(now - an.airSince), false, an.airW);
+        if (special >= 0) {
+            if (a.flying) sample(special, (float)now, true, pose); // a slow bob
+            else { sample(special, 0.0f, true, pose); blend(special, phase(special), true, an.speed / 1.5f); }
+        } else {
+            sample(rig.idle, (float)now + (float)(a.session % 97) * 0.37f, true, pose);
+            blend(rig.walk, phase(rig.walk), true, an.speed / 1.5f);
+            blend(rig.run, phase(rig.run), true, (an.speed - 3.0f) / 3.0f);
+            blend(rig.crouch, (float)now, true, an.crouchW);
+            blend(rig.jump, an.airSince < 0.0 ? 0.0f : (float)(now - an.airSince), false, an.airW);
+        }
         globals.resize(m.nodes.size());
         // A bone turned about the model's x (right), as DrawBody's rlRotatef(.., 1, 0, 0): - swings an arm forward, tips the
         // head back. In model axes, not the bone's (the export's bone frames differ from the code rig's):
@@ -298,17 +314,23 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
         if (a.action > 0 && rig.swing >= 0) { // the right arm only
             sample(rig.swing, std::clamp(a.actionPhase, 0.0f, 1.0f) * m.clips[rig.swing].duration, false, other);
             for (int n : { rig.upperR, rig.foreR, rig.handR }) if (n >= 0) pose.local[n] = other.local[n];
-        } else if (!a.held.empty()) {
+        } else if (!a.held.empty() && !lying) {
             turn(rig.upperR, -35.0f);
             turn(rig.foreR, -55.0f);
         }
         turn(rig.head, -std::clamp(a.lookPitch * RAD2DEG, -60.0f, 60.0f));
-        ArtTint tint;
-        const Color suit = SuitOf(a);
-        tint.material = rig.suit;
-        tint.rgb[0] = Linear(suit.r); tint.rgb[1] = Linear(suit.g); tint.rgb[2] = Linear(suit.b);
+        ArtTint tint; // the suit in the picked colour, the chest stripe and crest in the tier's accent (as DrawBody)
+        const Color suit = SuitOf(a), accent = TierAccent(a.suitTier);
+        tint.add(rig.suit, Linear(suit.r), Linear(suit.g), Linear(suit.b));
+        tint.add(rig.accent, Linear(accent.r), Linear(accent.g), Linear(accent.b));
+        tint.add(rig.trim, Linear(suit.r), Linear(suit.g), Linear(suit.b)); // (#2452) its own tile, a darker grey: SuitDarkOf
         const Matrix obj = { r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 };
-        const Matrix toRender = MatrixMultiply(entry->placement(), obj);
+        // DrawBody's whole-figure turn, in the avatar's frame (x right, y up, z forward): lying forward along the ground,
+        // the feet where they stood (rlTranslatef(0, 0.18, -0.75) then rlRotatef(90, 1, 0, 0)), or leaning into a flight.
+        Matrix figure = MatrixIdentity();
+        if (lying) figure = MatrixMultiply(MatrixRotateX(90.0f * DEG2RAD), MatrixTranslate(0.0f, 0.18f, -0.75f));
+        else if (a.flying) figure = MatrixRotateX(std::min(35.0f, std::clamp(an.speed / 6.0f, 0.0f, 1.0f) * 35.0f) * DEG2RAD);
+        const Matrix toRender = MatrixMultiply(MatrixMultiply(entry->placement(), figure), obj);
         ArtDraw_Submit(model, toRender, tint, &pose);
         if (rig.handR >= 0 && rig.foreR >= 0) {
             // The code's hand frame (HeldItem): y back up the forearm, x right, z = x cross y; its origin 5 cm past the
@@ -321,7 +343,18 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             const Vector3 z = Vector3Normalize(Vector3CrossProduct({ 1, 0, 0 }, y)), x = Vector3CrossProduct(y, z);
             const Vector3 o = Vector3Subtract(wrist, Vector3Scale(y, 0.05f));
             const Matrix hand = { x.x, y.x, z.x, o.x, x.y, y.y, z.y, o.y, x.z, y.z, z.z, o.z, 0, 0, 0, 1 };
-            artHands[a.session] = { MatrixMultiply(hand, toRender), true };
+            const Matrix handR = MatrixMultiply(hand, toRender);
+            // (#2665) A ranged weapon with its art model (models.txt "item:<id>", as the first-person view) drawn by it at
+            // the hand; the code item is then skipped. Grips (GUESS): the bow's stave and the sling's cords along the
+            // tools' upright (HeldItem's 80 degrees about x: the stave up, the cords hanging down); the stone in the palm.
+            const bool ranged = a.held == "weapon_bow" || a.held == "weapon_sling" || a.held == "throwing_stone";
+            const art::ModelEntry* he = nullptr;
+            const auto heldArt = ranged ? art::ArtModelFor("item:" + a.held, &he) : nullptr;
+            if (heldArt) {
+                const Matrix grip = a.held == "throwing_stone" ? MatrixTranslate(0.0f, -0.06f, 0.04f) : MatrixRotateX(80.0f * DEG2RAD);
+                ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR));
+            }
+            artHands[a.session] = { handR, !heldArt };
         } else {
             artHands[a.session] = { MatrixIdentity(), false }; // no hand joint: nothing held drawn
         }

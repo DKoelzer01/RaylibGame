@@ -2,6 +2,7 @@
 #include "artdraw.h"
 #include "artmodel.h"
 #include "frustum.h"
+#include "glcaps.h"
 #include "gpumem.h"
 #include "instancebatch.h"
 #include "scene.h"
@@ -76,9 +77,15 @@ void Upload(GpuModel& g, const art::ArtModel& m) {
         if (id) {
             rlGenTextureMipmaps(id, img.width, img.height, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, &mips);
             rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_MIP_LINEAR);
-            rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
-            rlTextureParameters(id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
-            rlTextureParameters(id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
+            // Pixel-art tiles (#2550) magnify nearest so texels stay square; minification keeps trilinear mips.
+            rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, img.nearest ? RL_TEXTURE_FILTER_NEAREST : RL_TEXTURE_FILTER_LINEAR);
+            // The sampler's wrap modes (#2550): glTF uses the GL enums; anything else repeats.
+            auto wrap = [](int w) { return w == RL_TEXTURE_WRAP_CLAMP || w == RL_TEXTURE_WRAP_MIRROR_REPEAT ? w : RL_TEXTURE_WRAP_REPEAT; };
+            rlTextureParameters(id, RL_TEXTURE_WRAP_S, wrap(img.wrapS));
+            rlTextureParameters(id, RL_TEXTURE_WRAP_T, wrap(img.wrapT));
+            // Anisotropic where supported, as the terrain's layers (#286): small pixel tiles seen at a grazing angle
+            // otherwise blur to their smallest mip.
+            if (GL_Caps().anisotropic) rlTextureParameters(id, RL_TEXTURE_FILTER_ANISOTROPIC, (int)std::min(8.0f, GL_Caps().maxAnisotropy));
         }
         g.textures.push_back(id);
     }
@@ -193,8 +200,8 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
                 const unsigned tb = tex(mat.baseColorImage), tn = tex(mat.normalImage), tm = tex(mat.metalRoughImage), te = tex(mat.emissiveImage);
                 const float cutoff = mat.alpha == art::Material::Alpha::Opaque ? -1.0f : mat.alphaCutoff; // Blend draws as Mask for now
                 glUniform1f(locCutoff, cutoff);
-                if (p.material >= 0 && p.material == in.tint.material)
-                    glUniform4f(locBase, mat.baseColor[0] * in.tint.rgb[0], mat.baseColor[1] * in.tint.rgb[1], mat.baseColor[2] * in.tint.rgb[2], mat.baseColor[3]);
+                if (const float* t = in.tint.rgbFor(p.material))
+                    glUniform4f(locBase, mat.baseColor[0] * t[0], mat.baseColor[1] * t[1], mat.baseColor[2] * t[2], mat.baseColor[3]);
                 else
                     glUniform4fv(locBase, 1, mat.baseColor);
                 if (tb) BindTexture(kUnitBase, tb);
@@ -303,3 +310,37 @@ void ArtDraw_Unload() {
     lit.unload(); depth.unload();
     shadersLoaded = false;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2454): several tinted materials an instance (the avatar's suit and accent) ----
+#include "unit_helpers.h"
+
+TEST(ArtTint, FourMaterialsAndTheRestUntinted) {
+    ArtTint t;
+    EXPECT_EQ(t.rgbFor(0), nullptr); // a default tint tints nothing
+    EXPECT_TRUE(t.add(2, 0.5f, 0.25f, 1.0f));
+    EXPECT_TRUE(t.add(5, 0.1f, 0.2f, 0.3f));
+    EXPECT_TRUE(t.add(0, 1.0f, 0.0f, 0.0f));
+    EXPECT_TRUE(t.add(7, 0.0f, 1.0f, 0.0f));
+    EXPECT_FALSE(t.add(9, 1.0f, 1.0f, 1.0f)); // a fifth: full
+    EXPECT_FALSE(t.add(-1, 1.0f, 1.0f, 1.0f));
+    ASSERT_NE(t.rgbFor(2), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(2)[1], 0.25f);
+    ASSERT_NE(t.rgbFor(5), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(5)[2], 0.3f);
+    ASSERT_NE(t.rgbFor(7), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(7)[1], 1.0f);
+    EXPECT_EQ(t.rgbFor(9), nullptr);
+    EXPECT_EQ(t.rgbFor(-1), nullptr);
+}
+
+TEST(ArtTint, TheFirstFieldsStillWorkAlone) {
+    ArtTint t; // as callers before add() set it
+    t.material = 1; t.rgb[0] = 0.2f;
+    ASSERT_NE(t.rgbFor(1), nullptr);
+    EXPECT_FLOAT_EQ(t.rgbFor(1)[0], 0.2f);
+    EXPECT_TRUE(t.add(3, 0.0f, 0.0f, 1.0f)); // goes to the next slot, the first stays
+    EXPECT_FLOAT_EQ(t.rgbFor(1)[0], 0.2f);
+    EXPECT_FLOAT_EQ(t.rgbFor(3)[2], 1.0f);
+}
+#endif

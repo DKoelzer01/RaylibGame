@@ -12,7 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdlib>
+#include <cstring>
 
 namespace {
     const Vector3 kN[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
@@ -449,6 +449,16 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
             Hit& best = t > 0.0f && t < 1.0f ? inside : insideCap;
             if (h.level < best.level) best = h;
         }
+        // (#641) A fall's plunge pool: the lower water out to the pool's rim, wider than the river (the half width reported is
+        // the distance at which the rim lies along this point's line out from the river).
+        float pdc;
+        if (const FallSite* s = poolAt(i, p, pdc)) {
+            Hit h;
+            fill(h, pc, d, t, i);
+            h.level = std::min(h.level, pc.lb);
+            h.halfWidth = std::max(h.halfWidth, d + (s->poolR - pdc));
+            if (h.level < inside.level) inside = h;
+        }
     }
     if (inside.level < 1e29f) hit = inside;
     else if (insideCap.level < 1e29f) hit = insideCap;
@@ -609,6 +619,7 @@ std::vector<RiverNetwork::Fall> RiverNetwork::waterfalls() const {
         f.halfWidth = pc.wa + (pc.wb - pc.wa) * pc.fallT;
         f.t = pc.fallT;
         f.linkLen = 2.0f * pc.halfLen;
+        if (pc.site >= 0) { f.poolRadius = sites[pc.site].poolR; f.poolDepth = sites[pc.site].poolD; }
         out.push_back(f);
     }
     return out;
@@ -851,10 +862,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     for (int k = 0; k < M; ++k) nodeDisc[k] = discWidthOf(k);
     for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) nodeChildQ[nodeParent[k]] += std::max(nodeQ[k], 1.0f);
     nodeTopo = topo;
-    flowCur.reset(new std::atomic<float>[pieces.size()]);
-    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1.0f, std::memory_order_relaxed);
-    flowSet.assign(pieces.size(), -1.0f);
-    flowSent.assign(pieces.size(), 1.0f);
+    initFlow();
     // Heads (#625): every source, and whether a waterfall comes within its first 3 links.
     for (int k = 0; k < M; ++k) {
         if (mainChildN[k] >= 0) continue;
@@ -952,9 +960,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             int stem[8];
             const int nStem = stemOf(k, stem);
             const float g = cutGround(pos[k], nodePiece[k], stem, nStem);
-            if (g < pc.la - kUnder) lv[k] = g - 0.3f;
+            // (#2605) Never under the next lake downstream (floorL): a river lowered onto a cut valley next to a lake reached it
+            // 0.7 m under its surface (seed 42's longest river), a wall of water at the shore.
+            if (g < pc.la - kUnder) lv[k] = std::max(g - 0.3f, floorL[k]);
         });
-        for (int k : topo) { const int p = nodeParent[k]; if (p >= 0) lv[p] = std::min(lv[p], lv[k]); } // sources first
+        for (int k : topo) { const int p = nodeParent[k]; if (p >= 0) lv[p] = std::max(floorL[p], std::min(lv[p], lv[k])); } // sources first
         std::vector<char> changed(pieces.size(), 0);
         for (int k = 0; k < M; ++k) {
             Piece& pc = pieces[nodePiece[k]];
@@ -1044,6 +1054,60 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         const float l = len[k] + 2.0f * pieces[nodePiece[k]].halfLen;
         if (p >= 0) len[p] = std::max(len[p], l); else st.longestKm = std::max(st.longestKm, l / 1000.0f);
     }
+    buildSites();
+}
+
+void RiverNetwork::buildSites() {
+    // #641 (user, 2026-11-29: the variation belongs to the bake): each fall's floor profile is made once with the network and
+    // kept with it. The floor beside the river: up to 0.2 x the drop (at most 12 m, GUESS), 0.4x-1.6x that along the river
+    // (value noise on 25 m), and the wall's foot wanders +-1.5 m on 15 m. Seeded by the lip's place (1 m), not the piece's
+    // number, so a fall keeps its shape when other rivers change.
+    sites.clear();
+    for (Piece& pc : pieces) {
+        pc.site = -1;
+        if (pc.fallT < 0.0f) continue;
+        const Vector3 lip = Vector3Lerp(pc.a, pc.b, pc.fallT);
+        const uint32_t place = Hash((uint32_t)(int32_t)lroundf(lip.x), Hash((uint32_t)(int32_t)lroundf(lip.y), (uint32_t)(int32_t)lroundf(lip.z)));
+        FallSite s;
+        for (int bank = 0; bank < 2; ++bank) {
+            const uint32_t key = place * 2u + (uint32_t)bank;
+            auto noise = [&](float u, uint32_t salt) {
+                const int u0 = (int)u;
+                const float fu = u - (float)u0, sm = fu * fu * (3.0f - 2.0f * fu);
+                auto n = [&](int k) { return (Hash((uint32_t)k, key ^ salt) & 0xffff) / 65535.0f; };
+                return n(u0) + (n(u0 + 1) - n(u0)) * sm;
+            };
+            for (int k = 0; k < kSiteKnots; ++k) {
+                const float a = kSiteStep * (float)k;
+                const float w = std::min(12.0f, 0.2f * (pc.la - pc.lb)) * (0.4f + 1.2f * noise(a / 25.0f, 0x641u));
+                s.floorW[bank][k] = std::max(0.0f, w + 3.0f * (noise(a / 15.0f, 0x6410u) - 0.5f));
+            }
+        }
+        // The plunge pool (#641 review step 3): radius half + 0.3 x the drop (at most 25 m), depth 0.25 x the drop (1-6 m),
+        // centred 0.6 x the radius past the lip so the headwall wraps the plunge (GUESSes). RAYLIBGAME_FALL_POOL=0: none.
+        static const bool noPool = getenv("RAYLIBGAME_FALL_POOL") && getenv("RAYLIBGAME_FALL_POOL")[0] == '0';
+        const float drop = pc.la - pc.lb, half = pc.wa + (pc.wb - pc.wa) * pc.fallT;
+        if (!noPool && drop > 0.0f) {
+            s.poolR = std::min(25.0f, half + 0.3f * drop);
+            s.poolD = std::clamp(0.25f * drop, 1.0f, 6.0f);
+            const Vector3 dirv = Vector3Normalize(Vector3Subtract(pc.b, pc.a));
+            s.poolC = Vector3Add(lip, Vector3Scale(dirv, 0.6f * s.poolR));
+        }
+        pc.site = (int)sites.size();
+        sites.push_back(s);
+    }
+}
+
+const RiverNetwork::FallSite* RiverNetwork::poolAt(int i, Vector3 p, float& dc) const {
+    const Piece& pc = pieces[i];
+    if (pc.site < 0) return nullptr;
+    const FallSite& s = sites[pc.site];
+    if (s.poolR <= 0.0f) return nullptr;
+    dc = Vector3Distance(p, s.poolC);
+    if (dc >= s.poolR) return nullptr;
+    // Only past the plane through the lip: the bowl never undercuts the cliff the river falls from.
+    const Vector3 lip = Vector3Lerp(pc.a, pc.b, pc.fallT);
+    return Vector3DotProduct(Vector3Subtract(p, lip), Vector3Subtract(pc.b, pc.a)) >= 0.0f ? &s : nullptr;
 }
 
 void RiverNetwork::forEachLink(const std::function<void(const Link&)>& fn) const {
@@ -1095,7 +1159,25 @@ bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vecto
     return true;
 }
 
-float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley) const {
+namespace {
+    // (#641) How high a wall rises `run` m out from its foot at `base` m (at most `cap` m over it): up the beds a bed at a
+    // time (at most 8 m a step), each as steep as its rock holds (m rise per m out). 1 m steps cost a quarter more chunk
+    // build time near falls (Water's review of #2563).
+    float RockRise(float run, float base, float cap, const RiverNetwork::RockSlope& slope) {
+        float z = 0.0f, used = 0.0f;
+        for (int s = 0; s < 48 && z < cap; ++s) {
+            float span = 1.0f;
+            const float k = std::max(0.2f, slope(base + z + 0.01f, span));
+            const float step = std::min({ std::clamp(span, 0.5f, 8.0f), cap - z });
+            if (used + step / k >= run) return z + (run - used) * k;
+            used += step / k;
+            z += step;
+        }
+        return std::min(z, cap);
+    }
+}
+
+float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, bool valley, const RockSlope* rockSlope) const {
     d = SegDist(p, pc.a, pc.b, t);
     const float level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb;
     static const bool old = getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'; // A/B (#631)
@@ -1132,6 +1214,13 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     static const bool noBowl = getenv("RAYLIBGAME_RIVER_FALL_BOWL") && getenv("RAYLIBGAME_RIVER_FALL_BOWL")[0] == '0';
     constexpr float kHeadFlat = 6.0f, kHeadSlope = 1.0f; // m, m/m (GUESS: a 45-degree gorge head)
     const float bank = std::max(0.0f, d - (pc.wa + (pc.wb - pc.wa) * std::clamp(t, 0.0f, 1.0f))); // m out from this link's bank
+    // #641 (user, 2026-11-29: "the rock decides"; the even 1 m/m walls read as a man-made V): with rockSlope the walls climb
+    // the beds at p, each as steep as its rock holds (cliffs in hard beds, laid-back banks in soft), and below a fall the
+    // river keeps a floor beside it whose width changes along the river and from bank to bank. RAYLIBGAME_FALL_ROCK=0: the
+    // fixed slope (A/B).
+    static const bool noRock = getenv("RAYLIBGAME_FALL_ROCK") && getenv("RAYLIBGAME_FALL_ROCK")[0] == '0';
+    const RockSlope* rock = noRock ? nullptr : rockSlope;
+    auto wall = [&](float run, float cap) { return rock ? RockRise(run, level, cap, *rock) : std::min(cap, kHeadSlope * run); };
     auto gorgeHead = [&](const Piece& f, bool past) {
         const Vector3 lip = Vector3Lerp(f.a, f.b, f.fallT);
         const Vector3 dir = Vector3Normalize(Vector3Subtract(f.b, f.a));
@@ -1139,11 +1228,23 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
         if ((along >= 0.0f) != past) return;
         if (!past) {
             const float head = f.la - kHeadSlope * std::max(0.0f, Vector3Distance(p, lip) - kHeadFlat);
-            lv = std::max(lv, std::min(head, level + kHeadSlope * d));
+            if (head > lv) lv = std::max(lv, level + wall(d, head - level));
             return;
         }
-        const float head = f.la - kHeadSlope * std::max(0.0f, along - kHeadFlat);
-        lv = std::max(lv, std::min(head, level + kHeadSlope * bank));
+        // With the rock, the gorge reaches twice as far downstream (its top falls 0.5 m per m past the lip, GUESS).
+        const float head = f.la - (rock ? 0.5f : kHeadSlope) * std::max(0.0f, along - kHeadFlat);
+        if (head <= lv) return; // (the floor already stands at this head or over: the wall changes nothing)
+        float floorW = 0.0f;
+        if (rock && f.site >= 0) {
+            // The floor beside the river below the lip, from the fall's stored site (buildSites; +-3 m on 9 m drew the low hard
+            // beds as wavy ribbons).
+            const bool left = Vector3DotProduct(Vector3Subtract(p, lip), Vector3CrossProduct(dir, lip)) > 0.0f;
+            const float* w = sites[f.site].floorW[left ? 1 : 0];
+            const float u = std::min(std::max(0.0f, along) / kSiteStep, (float)(kSiteKnots - 1));
+            const int k = std::min((int)u, kSiteKnots - 2);
+            floorW = w[k] + (w[k + 1] - w[k]) * (u - (float)k);
+        }
+        lv = std::max(lv, level + wall(std::max(0.0f, bank - floorW), head - level));
     };
     for (int bi : pc.backFalls) {
         if (bi < 0) break;
@@ -1154,14 +1255,14 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     return lv;
 }
 
-void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn) const {
+void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope) const {
     const auto& list = index[cellOf(dir)];
     const Vector3 p = Vector3Scale(dir, R);
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
         float d, t;
-        const float lv = valleyLevel(pc, p, d, t, true);
+        const float lv = valleyLevel(pc, p, d, t, true, rockSlope);
         if (d >= reach) continue;
         fn(d, lv, pc.wa + (pc.wb - pc.wa) * t);
     }
@@ -1176,6 +1277,19 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         const Piece& pc = pieces[i];
         if (pc.inLake) continue;
         if (Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kBankReach) continue;
+        // (#641) The plunge pool: a bowl poolD under the lower water inside 0.7 x its radius, a gravel bar 0.3 m under it
+        // out to 0.85, then up to the water at the rim and the bank beyond (the river's water reaches the rim: nearest()).
+        if (pc.site >= 0 && sites[pc.site].poolR > 0.0f) {
+            const FallSite& s = sites[pc.site];
+            const float dc = Vector3Distance(p, s.poolC);
+            const bool past = Vector3DotProduct(Vector3Subtract(p, Vector3Lerp(pc.a, pc.b, pc.fallT)), Vector3Subtract(pc.b, pc.a)) >= 0.0f;
+            if (past && dc < s.poolR + kBankReach) {
+                const float r = dc / s.poolR;
+                const float bowl = std::max(0.0f, 1.0f - (r / 0.7f) * (r / 0.7f));
+                h = std::min(h, r < 1.0f ? pc.lb - 0.3f * (1.0f - std::clamp((r - 0.85f) / 0.15f, 0.0f, 1.0f)) - (s.poolD - 0.3f) * bowl
+                                         : pc.lb + (dc - s.poolR) * kBank);
+            }
+        }
         float d, t;
         const float level = valleyLevel(pc, p, d, t); // (#631) behind its start, the water there: no notch under a lip upstream
         const float half = pc.wa + (pc.wb - pc.wa) * t;
@@ -1275,4 +1389,164 @@ int RiverNetwork::pieceBeyond(int piece, Vector3 centre, float dist) const {
     for (int k = nodeParent[piece], j = 0; k >= 0 && k < (int)pieces.size() && k < (int)nodeParent.size() && j < 64; k = nodeParent[k], ++j) // from the next link: this one starts upstream
         if (Vector3Distance(pieces[k].a, centre) > dist) return k;
     return -1;
+}
+
+void RiverNetwork::initFlow() {
+    flowCur.reset(new std::atomic<float>[pieces.size()]);
+    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1.0f, std::memory_order_relaxed);
+    flowSet.assign(pieces.size(), -1.0f);
+    flowSent.assign(pieces.size(), 1.0f);
+    flowAny.store(false, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stored network (#2523)
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+    constexpr char kRiverMagic[4] = { 'R', 'I', 'V', '2' }; // RIV2: + fall sites (#641)
+    // rivers.cpp's build: the build code lives here, so a rebuilt file never loads a network an older build made.
+    constexpr const char* kRiverBuildStamp = __DATE__ " " __TIME__;
+
+    uint64_t Fnv(const unsigned char* p, size_t n, uint64_t h = 1469598103934665603ull) {
+        for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+        return h;
+    }
+    uint64_t StampedKey(uint64_t key) { return Fnv((const unsigned char*)kRiverBuildStamp, strlen(kRiverBuildStamp), key); }
+
+    struct Out {
+        std::vector<unsigned char>& b;
+        template <class T> void pod(const T& v) { const auto* p = (const unsigned char*)&v; b.insert(b.end(), p, p + sizeof(T)); }
+        void v3(Vector3 v) { pod(v.x); pod(v.y); pod(v.z); }
+        template <class T> void vec(const std::vector<T>& v) { pod((uint32_t)v.size()); if (!v.empty()) { const auto* p = (const unsigned char*)v.data(); b.insert(b.end(), p, p + v.size() * sizeof(T)); } }
+    };
+    struct In {
+        const unsigned char* p; size_t n, at = 0; bool ok = true;
+        template <class T> void pod(T& v) { if (!ok || at + sizeof(T) > n) { ok = false; return; } memcpy(&v, p + at, sizeof(T)); at += sizeof(T); }
+        void v3(Vector3& v) { pod(v.x); pod(v.y); pod(v.z); }
+        template <class T> void vec(std::vector<T>& v, uint32_t maxCount = 1u << 28) {
+            uint32_t c = 0; pod(c);
+            if (!ok || c > maxCount || at + (size_t)c * sizeof(T) > n) { ok = false; return; }
+            v.resize(c);
+            if (c) memcpy(v.data(), p + at, (size_t)c * sizeof(T));
+            at += (size_t)c * sizeof(T);
+        }
+    };
+}
+
+void RiverNetwork::serialise(std::vector<unsigned char>& out) const {
+    Out o{ out };
+    o.pod(R); o.pod(cell); o.pod(reachM); o.pod(n);
+    o.pod(st); // ints and floats only (no padding)
+    o.vec(lakes); // a Vector3 and four 4-byte fields (no padding)
+    { // the lake cells, in cell order (the map's own order differs between runs)
+        std::vector<std::pair<int, int>> fl(fineLake.begin(), fineLake.end());
+        std::sort(fl.begin(), fl.end());
+        o.pod((uint32_t)fl.size());
+        for (const auto& [g, id] : fl) { o.pod(g); o.pod(id); }
+    }
+    o.vec(nodeCell); o.vec(nodeParent); o.vec(nodePiece); o.vec(nodeDisc); o.vec(nodeQ); o.vec(nodeChildQ); o.vec(nodeTopo);
+    o.pod((uint32_t)pieces.size());
+    for (const Piece& pc : pieces) { // field by field: the struct has padding
+        o.v3(pc.a); o.v3(pc.b); o.pod(pc.la); o.pod(pc.lb); o.pod(pc.wa); o.pod(pc.wb); o.pod(pc.da); o.pod(pc.db);
+        o.v3(pc.mid); o.pod(pc.halfLen); o.pod(pc.fallT); o.pod(pc.reachSlope); o.pod((uint8_t)pc.inLake);
+        o.pod(pc.backTop); o.pod(pc.backDist); o.v3(pc.backLip); o.v3(pc.backDir);
+        for (int b : pc.backFalls) o.pod(b);
+        o.pod(pc.site);
+    }
+    { // the index, flattened: per cell its count, then every list
+        std::vector<int> counts(index.size()), all;
+        for (size_t c = 0; c < index.size(); ++c) { counts[c] = (int)index[c].size(); all.insert(all.end(), index[c].begin(), index[c].end()); }
+        o.vec(counts); o.vec(all);
+    }
+    o.vec(lake); o.vec(lakeSteps);
+    o.vec(sites); // #641: floats and a Vector3 only (no padding)
+}
+
+bool RiverNetwork::deserialise(const unsigned char* p, size_t size) {
+    In in{ p, size };
+    in.pod(R); in.pod(cell); in.pod(reachM); in.pod(n);
+    in.pod(st);
+    in.vec(lakes);
+    uint32_t nl = 0; in.pod(nl);
+    for (uint32_t i = 0; i < nl && in.ok; ++i) { int g = 0, id = 0; in.pod(g); in.pod(id); fineLake[g] = id; }
+    in.vec(nodeCell); in.vec(nodeParent); in.vec(nodePiece); in.vec(nodeDisc); in.vec(nodeQ); in.vec(nodeChildQ); in.vec(nodeTopo);
+    uint32_t np = 0; in.pod(np);
+    if (!in.ok || np > (1u << 26)) return false;
+    pieces.resize(np);
+    for (Piece& pc : pieces) {
+        uint8_t inLake = 0;
+        in.v3(pc.a); in.v3(pc.b); in.pod(pc.la); in.pod(pc.lb); in.pod(pc.wa); in.pod(pc.wb); in.pod(pc.da); in.pod(pc.db);
+        in.v3(pc.mid); in.pod(pc.halfLen); in.pod(pc.fallT); in.pod(pc.reachSlope); in.pod(inLake); pc.inLake = inLake != 0;
+        in.pod(pc.backTop); in.pod(pc.backDist); in.v3(pc.backLip); in.v3(pc.backDir);
+        for (int& b : pc.backFalls) in.pod(b);
+        in.pod(pc.site);
+    }
+    std::vector<int> counts, all;
+    in.vec(counts); in.vec(all);
+    in.vec(lake); in.vec(lakeSteps);
+    in.vec(sites);
+    if (!in.ok || in.at != size || n < 1) return false;
+    // Every index the queries follow must be in range (a damaged file must not crash a chunk build).
+    const size_t N = (size_t)6 * n * n, M = nodeCell.size();
+    if (counts.size() != N || lake.size() != N || lakeSteps.size() != N) return false;
+    if (nodeParent.size() != M || nodePiece.size() != M || nodeDisc.size() != M || nodeQ.size() != M || nodeChildQ.size() != M || nodeTopo.size() != M || pieces.size() != M) return false;
+    for (size_t k = 0; k < M; ++k)
+        if (nodeParent[k] < -1 || nodeParent[k] >= (int)M || nodePiece[k] < 0 || nodePiece[k] >= (int)np || nodeTopo[k] < 0 || nodeTopo[k] >= (int)M) return false;
+    for (const Piece& pc : pieces) for (int b : pc.backFalls) if (b < -1 || b >= (int)np) return false;
+    for (const Piece& pc : pieces) if (pc.site < -1 || pc.site >= (int)sites.size()) return false;
+    for (const auto& fl : fineLake) if (fl.second < 0 || fl.second >= (int)lakes.size()) return false;
+    index.assign(N, {});
+    size_t at = 0;
+    for (size_t c = 0; c < N; ++c) {
+        if (counts[c] < 0 || at + (size_t)counts[c] > all.size()) return false;
+        index[c].assign(all.begin() + at, all.begin() + at + counts[c]);
+        at += counts[c];
+    }
+    if (at != all.size()) return false;
+    for (int i : all) if (i < 0 || i >= (int)np) return false;
+    return true;
+}
+
+uint64_t RiverNetwork::contentHash() const {
+    std::vector<unsigned char> b;
+    serialise(b);
+    return Fnv(b.data(), b.size());
+}
+
+bool RiverNetwork::save(const std::string& path, uint64_t key) const {
+    if (!bake || path.empty()) return false;
+    std::vector<unsigned char> body;
+    serialise(body);
+    const uint64_t k = StampedKey(key), sum = Fnv(body.data(), body.size()), len = body.size();
+    // Through a temporary file and a rename: a reader (another run sharing the save) never sees half a file.
+    const std::string tmp = path + ".tmp" + std::to_string((unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count() & 0xffffff);
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    // The body deflated in pieces on threads, as the bake's grids (73 MB raw on seed 42).
+    bool ok = fwrite(kRiverMagic, 1, 4, f) == 4 && fwrite(&k, sizeof k, 1, f) == 1 && fwrite(&len, sizeof len, 1, f) == 1 && fwrite(&sum, sizeof sum, 1, f) == 1;
+    if (ok) WritePieces(f, body);
+    ok = ok && !ferror(f);
+    ok = fclose(f) == 0 && ok;
+    if (ok) { std::remove(path.c_str()); ok = std::rename(tmp.c_str(), path.c_str()) == 0; }
+    if (!ok) std::remove(tmp.c_str());
+    return ok;
+}
+
+std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64_t key, const PlanetErosion& ero) {
+    FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
+    if (!f) return nullptr;
+    char magic[4] = {};
+    uint64_t k = 0, len = 0, sum = 0;
+    std::vector<unsigned char> body;
+    bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, kRiverMagic, 4) == 0 && fread(&k, sizeof k, 1, f) == 1 && k == StampedKey(key) &&
+              fread(&len, sizeof len, 1, f) == 1 && len < (1ull << 31) && fread(&sum, sizeof sum, 1, f) == 1;
+    if (ok) ok = ReadPieces(f, body, (size_t)len) && sum == Fnv(body.data(), body.size());
+    fclose(f);
+    if (!ok) return nullptr;
+    std::unique_ptr<RiverNetwork> net(new RiverNetwork());
+    net->bake = &ero;
+    if (!net->deserialise(body.data(), body.size())) return nullptr;
+    net->initFlow();
+    return net;
 }

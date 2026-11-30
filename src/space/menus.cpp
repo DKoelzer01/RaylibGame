@@ -309,8 +309,8 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static int waiting = -1;   // the action waiting for a key
             static int waitFrames = 0; // frames it has waited (the click that started it is no binding)
             static float scroll = 0.0f;
-            static_assert((int)Act::MagicSight == (int)Act::Count - 1, "magic sight is the last action (hidden while magic is off)");
-            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 1); // (#1249) no key for a feature that isn't there
+            static_assert((int)Act::MagicSight == (int)Act::Count - 2 && (int)Act::Cast == (int)Act::Count - 1, "the magic actions are the last two (hidden while magic is off)");
+            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 2); // (#1249, #1253) no keys for a feature that isn't there
             const float rowH = std::min(40.0f * s, h * 0.8f), colGap = 24 * s, colW = (std::min(sw - 64 * s, 1500.0f * s) - colGap) * 0.5f;
             const float x0 = (sw - (2 * colW + colGap)) * 0.5f, listTop = y, listBottom = backY - 70 * s;
             const int rowsPerCol = (n + 1) / 2;
@@ -513,6 +513,9 @@ void Settings_Apply() {
     foliageEnabled = settings.foliage;
     { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(settings.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
     lodSettings.preloadRadius = settings.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
+    // (#1924) Low and Medium shade terrain past 150 m the cheap way (#1610 item 4; detail maps are gone by 120 m). GUESS:
+    // the 2060-class laptop's terrain pass is pixel-bound at the horizon; Balanced and up keep the full shader.
+    lodSettings.farCheapFrom = settings.terrainDetail <= 1 ? 150.0f : 0.0f;
     if (Headless()) { FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz); } // #326: a server (hidden window) ticks at the sim rate: vsync never throttles a hidden window, so "uncapped" spun a core
     else {
     if (settings.vsync) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT);

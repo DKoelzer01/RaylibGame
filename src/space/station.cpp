@@ -2,10 +2,12 @@
 #include "netid.h"
 #include "factory.h"
 #include "plots.h"
+#include "player.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
 #include "frames.h"
+#include "stationvolumes.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -16,8 +18,17 @@
 #include <vector>
 
 namespace {
+    // (#1275) The rooms of one plot and their air (atm), rebuilt when the plot's version changes. Air is not saved: a loaded
+    // station's rooms start at 1 atm; a wall that is gone is the breach (stationvolumes.h).
+    struct PlotAir {
+        bool seen = false;
+        uint32_t version = 0;
+        std::vector<AirRoom> rooms;
+        std::vector<float> pressure;
+    };
     // A two-body orbit around the parent: elements from the state at founding (or at a load).
     struct Station {
+        std::unordered_map<uint32_t, PlotAir> air; // by plot id
         uint64_t body = 0, parent = 0;
         std::string parentName;
         double mu = 1.0, a = 1.0, e = 0.0, n = 0.0, M0 = 0.0, t0 = 0.0;
@@ -129,6 +140,29 @@ void Station_Update(Scene& world) {
     if (moved) world.syncRenderPositions();
 }
 
+bool Station_Pressurised(Planetoid& body, DVec3 worldPos) {
+    if (!body.plots) return false;
+    for (Station& s : stations) {
+        if (s.body != body.id) continue;
+        const DVec3 local = body.toLocalD(worldPos);
+        for (auto& plot : body.plots->plots) {
+            PlotAir& pa = s.air[plot->id];
+            if (!pa.seen || pa.version != plot->version) { // a plot built or changed since the last look: new rooms, air carried over
+                std::vector<AirRoom> rooms = Station_FindRooms(*plot);
+                pa.pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
+                pa.rooms = std::move(rooms);
+                pa.seen = true;
+                pa.version = plot->version;
+            }
+            const Int3 cell = plot->cellAt(plot->toPlot(local));
+            for (size_t i = 0; i < pa.rooms.size(); ++i)
+                for (const Int3& m : pa.rooms[i].members)
+                    if (m == cell) return pa.pressure[i] >= 0.5f; // below half an atmosphere is not breathable
+        }
+    }
+    return false;
+}
+
 bool Station_Is(const Planetoid& body) { for (const Station& s : stations) if (s.body == body.id) return true; return false; }
 int Station_Count() { return (int)stations.size(); }
 
@@ -159,7 +193,11 @@ void Station_Reset() {
     Scene& world = *gScene;
     for (const Station& s : stations)
         for (auto it = world.objects.begin(); it != world.objects.end(); ++it)
-            if (auto* p = dynamic_cast<Planetoid*>(it->get()); p && p->id == s.body) { world.objects.erase(it); break; }
+            if (auto* p = dynamic_cast<Planetoid*>(it->get()); p && p->id == s.body) {
+                if (player.nearest == p) player.nearest = nullptr; // (#1709) the player stood on it (docked, got out): no dangling body
+                world.objects.erase(it);
+                break;
+            }
     stations.clear();
 }
 
@@ -219,3 +257,109 @@ bool Station_LoadLine(const char* tok, FILE* f) {
 }
 
 void Station_Init(Scene* world) { gScene = world; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "stationair.h"
+#include "dockaid.h"
+
+namespace {
+StationAir TwoModules(bool doorOpen, float hole) {
+    StationAir a;
+    a.modules = { { 1, 30.0f, 1.0f }, { 2, 30.0f, 1.0f } };
+    a.doors = { { 1, 2, doorOpen } };
+    if (hole > 0.0f) a.breaches = { { 1, hole } };
+    return a;
+}
+}
+
+TEST(StationAir, BreachVentsOnlyItsGroupWhenDoorsClosed) {
+    StationAir a = TwoModules(false, 0.05f);
+    for (int i = 0; i < 200; ++i) a.step(0.1f); // 20 s: 1/e^1.33 of the air left
+    EXPECT_LT(a.pressureOf(1), 0.5f);
+    EXPECT_EQ(a.pressureOf(2), 1.0f);
+}
+
+TEST(StationAir, OpenDoorSharesTheLoss) {
+    StationAir a = TwoModules(true, 0.05f);
+    for (int i = 0; i < 200; ++i) a.step(0.1f);
+    EXPECT_NEAR(a.pressureOf(1), a.pressureOf(2), 1e-6f);
+    EXPECT_LT(a.pressureOf(1), 1.0f);
+    EXPECT_GT(a.pressureOf(1), 0.5f); // twice the volume: half the rate (the closed case is under 0.5 at the same time)
+}
+
+TEST(StationAir, NeverNegative) {
+    StationAir a = TwoModules(true, 100.0f);
+    for (int i = 0; i < 10; ++i) a.step(1.0f);
+    EXPECT_GE(a.pressureOf(1), 0.0f);
+    EXPECT_GE(a.pressureOf(2), 0.0f);
+}
+
+TEST(StationAir, RepairStopsTheLeak) {
+    StationAir a = TwoModules(false, 0.01f);
+    for (int i = 0; i < 50; ++i) a.step(0.1f);
+    const float p = a.pressureOf(1);
+    EXPECT_LT(p, 1.0f);
+    a.breaches.clear();
+    for (int i = 0; i < 50; ++i) a.step(0.1f);
+    EXPECT_NEAR(a.pressureOf(1), p, 1e-6f);
+}
+
+TEST(StationAir, UnknownModuleIsZeroAndUnknownDoorsAreIgnored) {
+    StationAir a = TwoModules(true, 0.0f);
+    a.doors.push_back({ 1, 99, true });
+    a.step(0.1f);
+    EXPECT_EQ(a.pressureOf(99), 0.0f);
+    EXPECT_EQ(a.pressureOf(1), 1.0f);
+}
+
+TEST(DockAid, HeadOnApproach) {
+    DockAid aid = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, -2.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.range, 100.0, 1e-9);
+    EXPECT_NEAR(aid.closingSpeed, 2.0, 1e-9);
+    EXPECT_NEAR(aid.lateralSpeed, 0.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 0.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 50.0, 1e-9);
+    EXPECT_NEAR(aid.alignmentDeg, 0.0, 1e-9);
+}
+
+TEST(DockAid, Miss) {
+    DockAid aid = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(-2.0, 1.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.closingSpeed, 2.0, 1e-9);
+    EXPECT_NEAR(aid.lateralSpeed, 1.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 40.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 44.72135954999579, 1e-9);
+}
+
+TEST(DockAid, MovingApart) {
+    DockAid aid = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, 3.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.closingSpeed, -3.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 0.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 100.0, 1e-9);
+}
+
+TEST(DockAid, NotMoving) {
+    DockAid aid = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_NEAR(aid.closingSpeed, 0.0, 1e-9);
+    EXPECT_NEAR(aid.lateralSpeed, 0.0, 1e-9);
+    EXPECT_NEAR(aid.timeToClosest, 0.0, 1e-9);
+    EXPECT_NEAR(aid.closestApproach, 100.0, 1e-9);
+}
+
+TEST(DockAid, Misaligned) {
+    DockAid aid1 = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 1.0, 0.0));
+    EXPECT_NEAR(aid1.alignmentDeg, 90.0, 1e-9);
+    DockAid aid2 = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, 1.0));
+    EXPECT_NEAR(aid2.alignmentDeg, 180.0, 1e-9);
+}
+
+TEST(DockAid, Tolerance) {
+    DockAid aid = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, -0.3), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_TRUE(DockWithinTolerance(aid, 100.0, 0.5, 0.1, 5.0));
+    EXPECT_FALSE(DockWithinTolerance(aid, 50.0, 0.5, 0.1, 5.0));
+    DockAid aid2 = ComputeDockAid(DVec3(0.0, 0.0, 100.0), DVec3(0.0, 0.0, 3.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, -1.0));
+    EXPECT_FALSE(DockWithinTolerance(aid2, 100.0, 0.5, 0.1, 5.0));
+    DockAid aid3 = ComputeDockAid(DVec3(100.0, 100.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 1.0, 0.0));
+    EXPECT_FALSE(DockWithinTolerance(aid3, 100.0, 0.5, 0.1, 5.0));
+}
+#endif

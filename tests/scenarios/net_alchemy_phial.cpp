@@ -56,6 +56,7 @@ SCENARIO("net/alchemy-phial") {
     s.tags = { "multiplayer", "net" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--host", "saves/scenario-net-alchemy-phial.sav", "--port", std::to_string(kPort) };
+    s.env = { { "RAYLIBGAME_MAGIC", "1" } }; // Alchemy_Install: the essences are fluids to the factory, phials and jars are items (as magic/alchemy)
     s.timeout = 120.0;
     s.realTime = true;
     s.step("bob joins; an essence tank by him on the host", 40.0, [](ScenarioCtx& c) {
@@ -94,21 +95,44 @@ SCENARIO("net/alchemy-phial") {
         S.plotId = plot->id;
         S.tank = plot->partAt({ 0, 0, 0 });
         Factory::Sync(c.world);
-        Factory::WaitTicks(3);
+        Factory::WaitTicks(3); // the sim takes the layout only on granted ticks (as magic/alchemy)
+        S.sent = false;
+        S.t0 = 0.0; // (the next step's c.t starts at 0)
+        return true;
+    });
+    // On the runner the factory thread had not taken the new tank yet when the pour ran in the step above: wait for it.
+    s.step("the factory knows the tank: fire in it, phials in his hands", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        Factory::FluidMove fm;
-        fm.hasTo = true;
-        fm.to = TankKey(c);
-        fm.toWhich = 0;
-        fm.item = "essence_fire";
-        fm.count = 20;
-        fm.cap = 256;
-        c.eq("fire poured into the tank", Factory::MoveFluids({ fm })[0], 20);
+        Factory::Sync(c.world); // once a frame, as the game does: it sends the changed plot's layout and takes the results
+        Factory::WaitTicks(1);  // (granted ticks: the sim takes a layout only on a tick)
+        const Plot* tp = c.body->plots ? c.body->plots->byId(S.plotId) : nullptr;
+        c.waitingFor(TextFormat("the factory to know the tank (key %llu/%u/%d, plot %s with %d parts, part type %d, remote %d, bob %s)", (unsigned long long)c.body->id, S.plotId, S.tank,
+                                tp ? "found" : "missing", tp ? (int)tp->parts.size() : -1, tp && S.tank >= 0 && S.tank < (int)tp->parts.size() ? (int)tp->parts[S.tank].type : -1, (int)Factory::Remote(), NetClient_StateName(S.bob.state)));
+        const std::vector<Factory::FluidSlots> known = Factory::ReadFluids({ TankKey(c) });
+        if (known.empty() || !known[0].valid) return false;
+        static bool poured = false;
+        if (!poured) {
+            Factory::FluidMove fm;
+            fm.hasTo = true;
+            fm.to = TankKey(c);
+            fm.toWhich = 0;
+            fm.item = "essence_fire";
+            fm.count = 20;
+            fm.cap = 256;
+            const int moved = Factory::MoveFluids({ fm })[0];
+            if (moved != 20) { // (retried next frame)
+                c.waitingFor(TextFormat("the tank is known (%zu in-slot fluids, %d free) but the pour moved %d of 20", known[0].in.size(), known[0].freeIn, moved));
+                return false;
+            }
+            poured = true;
+        }
+        c.waitingFor(TextFormat("tank fire %d", TankMeasures(c, "essence_fire")));
+        if (TankMeasures(c, "essence_fire") != 20) return false;
         c.eq("the tank holds 20 fire", TankMeasures(c, "essence_fire"), 20);
         c.check("bob is given 3 empty phials", Host_TestGive(S.bob.welcome.session, "phial", 3));
         S.sent = false;
-        S.t0 = 0.0; // (the next step's c.t starts at 0)
+        S.t0 = 0.0;
         return true;
     });
     s.step("the host fills his phials from the tank", 10.0, [](ScenarioCtx& c) {
@@ -121,7 +145,7 @@ SCENARIO("net/alchemy-phial") {
             S.t0 = c.t;
             return false;
         }
-        c.waitingFor(TextFormat("phial_fire %d", Have("phial")));
+        c.waitingFor(TextFormat("phial_fire %d (empty phials %d, tank fire %d)", Have("phial_fire"), Have("phial"), TankMeasures(c, "essence_fire")));
         if (Have("phial_fire") != 3) {
             if (c.t - S.t0 > 5.0) c.fail("bob's phials not filled 5 s after asking");
             return false;

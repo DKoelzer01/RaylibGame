@@ -160,5 +160,40 @@ class Train(unittest.TestCase):
         self.assertEqual(self.posted, [])
 
 
+class EvidenceGuard(unittest.TestCase):
+    """(#2542) auto-merge on a runner-evidence PR is turned off while its runner run is queued or running."""
+    def guard(self, runs, labels=("ready", "runner-evidence")):
+        mb.TRAIN, mb.DRY = False, False
+        f = Fake([(("GET", "/actions/workflows/selfhosted.yml/runs"), {"workflow_runs": runs}),
+                  (("GET", "/commits/"), {"parents": [{"sha": "p"}]})])
+        install(f)
+        pr = {"number": 7, "node_id": "N7", "base": {"ref": "staging"}, "head": {"sha": "h"}, "auto_merge": {"merge_method": "SQUASH"}}
+        mb.guard_evidence(pr, set(labels))
+        return f, pr
+
+    def test_a_queued_run_turns_auto_merge_off(self):
+        f, pr = self.guard([run(1, "h", status="queued", conclusion=None)])
+        self.assertEqual([c for c in f.calls if c[0] == "GQL"][0][2], {"id": "N7"})
+        self.assertIsNone(pr["auto_merge"])
+
+    def test_a_running_run_turns_auto_merge_off(self):
+        f, _ = self.guard([run(1, "h", status="in_progress", conclusion=None)])
+        self.assertEqual(len([c for c in f.calls if c[0] == "GQL"]), 1)
+
+    def test_a_passing_run_leaves_it_on(self):
+        f, pr = self.guard([run(1, "h")])
+        self.assertEqual([c for c in f.calls if c[0] == "GQL"], [])
+        self.assertIsNotNone(pr["auto_merge"])
+
+    def test_no_run_at_all_turns_it_off(self):
+        f, _ = self.guard([])
+        self.assertEqual(len([c for c in f.calls if c[0] == "GQL"]), 1)
+
+    def test_a_pr_without_the_label_is_left_alone(self):
+        f, pr = self.guard([run(1, "h", status="queued", conclusion=None)], labels=("ready",))
+        self.assertEqual(f.calls, [])
+        self.assertIsNotNone(pr["auto_merge"])
+
+
 if __name__ == "__main__":
     unittest.main()

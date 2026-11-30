@@ -45,6 +45,14 @@ int Host_CreativeGives();                             // (#866) creative gives d
 int Host_CreativeRefused();                           // (#866) refused: not creative
 int Host_LoadoutsRefused();                           // (#1868) loadouts relayed as bare hands: the item wasn't in the player's inventory
 std::string Host_HeldItem(uint32_t session);          // (#1868) the item the server lets a session use ("" bare hands)
+// (#2590) A joined player's typed hit on a creature, by any means (swing, shot, spell: #1221, #1222, #2578): through
+// Animals_HitNetEvent, and when it falls the kill is credited to that session (its team's count, the drops into its
+// inventory and to its client). True if it fell; dealtOut: the damage done.
+struct DamageEvent;
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+int Host_FiresMade();                                 // (#1222 tests) joined players' throws and shots made
+int Host_FiresRefused();                              // (#1222 tests) and refused (reach, cooldown, stamina, no weapon or ammo)
+std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason
 int Host_ConnectionsRefused();                        // (#1868) connections refused at admission (per-address or pending cap)
 int Host_SilentDropped();                             // (#1868) connections closed for never saying Hello
 void Host_Update(Scene& world);                       // per frame: autosave, poll, the handshake, pings, timeouts
@@ -77,6 +85,10 @@ bool Host_TestSetFood(uint32_t session, float food);                          //
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a pool and a study of "node:storm", sent at once
 std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
 int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent
+bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount); // (#2592 tests) a player's server-side aspects
+int Host_TomePagesSent();                                                      // (#2592 tests) TomePages messages sent
+int Host_TomeUnlocks();                                                        // (#2592 tests) TomeUnlock requests applied
+int Host_TomeUnlocksRefused();                                                 // (#2592 tests) TomeUnlock requests refused
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out

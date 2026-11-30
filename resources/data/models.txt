@@ -3,9 +3,96 @@
 # model as it lands. Edits here and re-exported files reload while the game runs.
 #   model <kind>:<name> <file under assets/models/> [scale <s>] [yaw <degrees>] [offset <x> <y> <z>]
 #   clip <game state> <clip name>     for the model line above; a state with no line plays the clip of its own name
+#   attach <attached id> <host id> <adapter id> <x> <y> <z>   (#2558) draw the adapter where the attached part touches
+#       the host (both drawn by models), on the shared face in line with the joint x y z (metres in the attached part's
+#       frame: from its floor centre, y up, z to its front). Host models carry no baked stubs.
 # Example (the style-test slice, #2452):
 #   model creature:woolback creatures/woolback.glb
 #   clip walk walk
 model part:anvil machines/anvil.glb
+model workpiece:bloom workpieces/bloom.glb   # (#2577) the piece on an anvil face; its "metal" material takes the metal's colour
+model workpiece:bar workpieces/bar.glb
+model workpiece:head workpieces/head.glb
+model part:bloomery machines/bloomery.glb
+model part:bellows machines/bellows.glb
+model port:tuyere machines/tuyere.glb
+attach part:bellows part:bloomery port:tuyere 0 0.19 0.25   # the nozzle tip, at the bellows' front face
+model part:blast_furnace machines/blast_furnace.glb
+attach part:bellows part:blast_furnace port:tuyere 0 0.19 0.25
+# (#2559) conduit mini-ports, drawn where a conduit joins a machine face: origin = the joint on the face, +z out of it.
+model port:belt ports/port_belt.glb
+model port:pipe ports/port_pipe.glb
+model port:cable ports/port_cable.glb
+model part:gearbox machines/gearbox.glb
+model part:stress_gauge machines/stress_gauge.glb
 model creature:woolback creatures/woolback.glb
+# (#2625) the other quadrupeds: Z:\art-sources\creatures\quadruped_build.py (SPECIES=<id>), the woolback's rig and clips
+model creature:plains_runner creatures/plains_runner.glb
+model creature:hornhide creatures/hornhide.glb
+model creature:thornback creatures/thornback.glb
+model creature:dusk_stalker creatures/dusk_stalker.glb
 model avatar:player creatures/avatar.glb
+model part:compressor machines/compressor.glb
+model part:cutter machines/cutter.glb
+model item:pickaxe tools/pickaxe.glb
+model part:steam_assembler machines/steam_assembler.glb
+model part:lv_assembler machines/lv_assembler.glb
+model part:research_table machines/research_table.glb
+# (#2672 batch B) early-game parts: art-sources/machines/early_build.py (MODEL=campfire|furnace|kiln|chest). A working
+# door's glow and the campfire's embers stay code-drawn over them (machinemodels.cpp DrawLive).
+model part:campfire machines/campfire.glb
+model part:electric_furnace machines/furnace.glb   # the part's item (PartCostItem); "furnace" is its recipe map
+model part:kiln machines/kiln.glb
+model part:chest machines/chest.glb
+model part:bed machines/bed.glb   # MODEL=bed: 1 x 2 m, the pillow at the back (-z)
+model part:cauldron machines/cauldron.glb   # the brew and its fire glow in code (DrawLive)
+model part:distillery machines/distillery.glb   # the essence drip glows in code (DrawLive)
+model part:fence machines/fence.glb
+model part:ladder machines/ladder.glb   # against the cell's -x face, as its 15% frame
+model part:snare machines/snare.glb   # a catch is code-drawn (DrawLive)
+model part:millstone machines/millstone.glb   # the base: the runner stone turns over it in code (rotationmodels.cpp)
+model part:torch machines/torch.glb   # at its cell's low x/z corner; the core glows in code, the flame is particles
+model part:claim_banner machines/banner.glb   # MODEL=banner..banner4: the pole and flag by tier
+model part:bronze_claim_banner machines/banner2.glb
+model part:steel_claim_banner machines/banner3.glb
+model part:titanium_claim_banner machines/banner4.glb
+model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
+model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
+model part:ruin_cache ruins/ruin_cache.glb
+# (#2465) multiblock parts and tiered variants are drawn per item: part:<the part's item> (a variant falls back to its base)
+model part:bronze_casing machines/bronze_casing.glb
+model part:steel_casing machines/steel_casing.glb
+# multiblock hatches: their casing with the fitting on the front (+z); green lamp = in, red = out
+model part:fluid_in_hatch machines/fluid_in_hatch.glb
+model part:fluid_out_hatch machines/fluid_out_hatch.glb
+model part:item_in_hatch machines/item_in_hatch.glb
+model part:item_out_hatch machines/item_out_hatch.glb
+model part:lv_energy_hatch machines/lv_energy_hatch.glb
+# multiblock controllers: their casing with a readout on the front (+z) and a mark of what each runs below it
+model part:large_tank_controller machines/large_tank_controller.glb
+model part:coke_oven_battery_controller machines/coke_oven_battery_controller.glb
+model part:large_macerator_controller machines/large_macerator_controller.glb
+model part:large_boiler_controller machines/large_boiler_controller.glb
+# (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
+model part:rocket_engine rocketry/rocket_engine.glb
+model part:fuel_tank rocketry/fuel_tank.glb
+model part:cockpit rocketry/cockpit.glb
+model part:guidance_computer rocketry/guidance_computer.glb
+model part:landing_leg rocketry/landing_leg.glb
+model part:station_core rocketry/station_core.glb
+model part:cabin rocketry/cabin.glb
+# (#2640) the clucker (biped) and the tunnel lurker (six legs): art-sources/creatures/clucker_build.py, lurker_build.py
+model creature:clucker creatures/clucker.glb
+model creature:tunnel_lurker creatures/tunnel_lurker.glb
+# (#2672 batch A) static creatures: art-sources/creatures/static_build.py (MODEL=ooze|sentinel|nest). The ooze's wobble,
+# size and colours and the sentinel's eye stay in code (animals.cpp). The humanoids (lost miner, cave scavenger) draw as
+# the avatar's model.
+model creature:mineral_ooze creatures/mineral_ooze.glb
+model creature:ruin_sentinel creatures/ruin_sentinel.glb
+model creature:creature_nest creatures/creature_nest.glb
+# (#2620) ranged weapons: art-sources/tools/ranged_build.py (MODEL=bow|sling|stone|arrow). The bow's string and the sling's
+# swing are drawn by the game (viewmodel.cpp); proj:arrow flies along its +y (projectiles.cpp).
+model item:weapon_bow tools/bow.glb
+model item:weapon_sling tools/sling.glb
+model item:throwing_stone tools/stone.glb
+model proj:arrow tools/arrow.glb

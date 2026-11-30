@@ -103,13 +103,21 @@ check)
     read -r ctx _ _ <<< "$(profile "$sid")"
     echo "$name ($id): $ctx tokens of context (threshold $threshold), $status/$state"
     [ "$ctx" != "?" ] && [ "$ctx" -ge "$threshold" ] ;;
+request)
+    # (#2560) Tell the session's Stop guard that a restart is pending, so it may end its turn with queue items open.
+    line=$(find_one "${2:?usage: request <name>}") || exit 2
+    IFS=$'\t' read -r id sid name status state cwd <<< "$line"
+    fwd=${cwd//\\//}; [ -d "$fwd/build" ] || { echo "cycle: no build folder in $cwd"; exit 2; }
+    echo "restart requested for $name $(date -u +%FT%TZ)" > "$fwd/build/restart-requested"
+    echo "cycle: $name ($id): marker written at $fwd/build/restart-requested; the session may now stop, then: restart $name" ;;
 restart)
-    usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>]"
+    usage="usage: restart <id|name> [--dry] [--cwd <dir>] [--handoff <file>] [--model <model>] [--when-idle <minutes>]"
     who=${2:?$usage}; shift 2
-    dry=0; newcwd=""; handoff=""; newmodel=""
+    dry=0; newcwd=""; handoff=""; newmodel=""; whenidle=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --dry) dry=1 ;;
+            --when-idle) whenidle=${2:?$usage}; shift ;;
             --cwd) newcwd=${2:?$usage}; shift ;;
             --handoff) handoff=${2:?$usage}; shift ;;
             --model) newmodel=${2:?$usage}; shift ;;
@@ -121,7 +129,24 @@ restart)
     IFS=$'\t' read -r id sid name status state cwd <<< "$line"
     read -r ctx mode model <<< "$(profile "$sid")"
     oldmodel=$model; [ -n "$newmodel" ] && model=$newmodel # (#2296) a restart onto another model
-    [ "$status" = busy ] && { echo "cycle: '$name' is busy: wait for its idle notice first"; exit 3; }
+    if [ "$status" = busy ] && [ -n "$whenidle" ]; then
+        # (#2469) --when-idle: write the restart marker (the Stop guard then lets the session end its turn), then poll until the
+        # session has read idle twice in a row (a single read can be a stale notice from before its next turn started).
+        fwd0=${cwd//\\//}
+        [ -d "$fwd0/build" ] && echo "restart requested for $name $(date -u +%FT%TZ)" > "$fwd0/build/restart-requested"
+        echo "cycle: '$name' is busy: waiting up to $whenidle min for it to go idle (marker written)"
+        t0=$SECONDS; idle=0
+        while [ $((SECONDS - t0)) -lt $((whenidle * 60)) ]; do
+            sleep "${CYCLE_IDLE_POLL:-20}"
+            line=$(find_one "$who") || exit 2
+            IFS=$'\t' read -r id sid name status state cwd <<< "$line"
+            if [ "$status" = busy ]; then idle=0; else idle=$((idle + 1)); [ $idle -ge 2 ] && break; fi
+        done
+        [ $idle -ge 2 ] || { echo "cycle: '$name' did not go idle within $whenidle min: not restarted"; exit 3; }
+        read -r ctx mode model <<< "$(profile "$sid")"
+        oldmodel=$model; [ -n "$newmodel" ] && model=$newmodel
+    fi
+    [ "$status" = busy ] && { echo "cycle: '$name' is busy: wait for its idle notice first, or use --when-idle <minutes>"; exit 3; }
     oldcwd=$cwd
     if [ -n "$newcwd" ]; then
         [ -d "$newcwd" ] || { echo "cycle: --cwd '$newcwd' is not a folder"; exit 2; }
@@ -154,6 +179,7 @@ restart)
         exit 0
     fi
     claude stop "$id" || { echo "cycle: stop failed"; exit 1; }
+    rm -f "${oldcwd//\\//}/build/restart-requested" "$fwd/build/restart-requested" # (#2560) the new session is guarded again
     if [ $canrm = 1 ]; then claude rm "$id" || echo "cycle: rm $id failed: the stopped copy stays listed as '$name'"
     else echo "cycle: kept the stopped entry $id (its cwd is a Claude worktree, which rm could delete): 'claude agents' lists '$name' twice; the new one is the running one"; fi
     (cd "$cwd" && claude "${args[@]}" "$prompt")

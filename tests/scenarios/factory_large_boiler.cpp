@@ -17,6 +17,7 @@
 #include "world.h"
 #include "locallights.h"
 #include "ambience.h"
+#include "multiblockmodels.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -151,7 +152,8 @@ SCENARIO("factory/large-boiler") {
         const Vector3 door = c.body->toWorld(At(ih.x + 0.5f, ih.y + 0.5f, ih.z + 0.5f));
         bool lit = false;
         for (const LocalLight& L : c.world.localLights) if (Vector3Distance(L.position, door) < 1.5f * kCellSize + 0.5f) lit = true;
-        const int puffs = Ambience_FireboxSmokes() - smokes0; c.waitingFor(TextFormat("door light %d, smoke puffs %d", (int)lit, puffs)); if (!lit || puffs <= 0) return false;
+        std::vector<MbFireDoor> doors; MultiblockModels_FireDoors(c.body->id, plot->id, doors);
+        const int puffs = Ambience_FireboxSmokes() - smokes0; c.waitingFor(TextFormat("door light %d, smoke puffs %d, formed %d, door cache %d, mb drawn %d", (int)lit, puffs, (int)plot->formed.size(), (int)doors.size(), MultiblockModels_DrawnCount())); if (!lit || puffs <= 0) return false;
         c.check("a firebox light at the door", lit);
         c.gt("firebox smoke puffs over the roof during the step", (double)puffs, 0.0);
         return true;

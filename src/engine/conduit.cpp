@@ -249,11 +249,30 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
     // The port's slot moved down to its cell's floor: belts enter a machine at floor level, under the face centre. Each
     // horizontal axis may be off by one slot (belt points are even): a face centre (u = 4) on N and E is the odd slot 3
     // (7 - u) across, and the E and S faces are the odd slot 7 along (#2051: the end is then slot 6, still in the cell).
+    // (#2559) Across, any end whose whole belt width fits in the face's cell connects, not only the face centre: the belt
+    // spans [c - 2, c + 1], so c is 2..6 within the cell.
     const int axis = AxisOf(end, next);
     const int cross = axis == 0 ? 2 : 0;
     const CInt3 cell = Conduit_CellOf(port.slot);
-    return port.face < 4 && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
-        && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && std::abs(Get(end, cross) - Get(port.slot, cross)) <= 1;
+    const int across = Get(end, cross) - Get(cell, cross) * 8;
+    return port.face < 4 && (port.face % 2 == 1) == (axis == 0) // (E and W faces take belts running along x, N and S along z)
+        && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
+        && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && across >= 2 && across <= 6;
+}
+
+bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt& port) {
+    // The face's normal axis: E and W faces (odd, below 4) take runs along x, N and S along z, U and D along y.
+    const int normal = port.face >= 4 ? 1 : (port.face % 2 == 1 ? 0 : 2);
+    if (port.face > 5 || size > port.maxSize || AxisOf(end, next) != normal) return false;
+    if (Get(end, normal) != Get(port.slot, normal)) return false; // along the run: the port's own slot, as before
+    const CInt3 cell = Conduit_CellOf(port.slot);
+    const int lo = -(size / 2), hi = lo + size - 1; // the block AddBlock builds around the centreline slot
+    for (int a = 0; a < 3; ++a) {
+        if (a == normal) continue;
+        const int base = Get(cell, a) * 8;
+        if (Get(end, a) + lo < base || Get(end, a) + hi > base + 7) return false;
+    }
+    return true;
 }
 
 ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupancy& occ, const std::map<int, ConduitRun>& runs,
@@ -297,7 +316,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
             if (!PortKindFits(run.kind, p.kind)) continue;
             if (belt) {
                 if (!Conduit_BeltEndAtPort(pt, other, p)) continue;
-            } else if (!(p.slot == pt) || run.size > p.maxSize) {
+            } else if (!Conduit_PipeEndAtPort(pt, other, run.size, p)) {
                 continue;
             }
             ends[e].portOk = true;
@@ -927,6 +946,18 @@ TEST(Conduit, BeltPorts) {
     // into the machine past its face: blocked
     r = Conduit_CheckPlace(Belt(1, { {10, 0, 4}, {42, 0, 4} }), plot.occ, plot.runs, solid, ports);
     EXPECT_FALSE(r.ok);
+    // (#2559) anywhere across the face where the belt's width fits in the cell (z 2..6), not only the centre
+    for (int z : { 2, 6 }) {
+        r = Conduit_CheckPlace(Belt(1, { {10, 0, z}, {40, 0, z} }), plot.occ, plot.runs, solid, ports);
+        EXPECT_TRUE(r.ok) << "z " << z << ": " << r.why;
+        EXPECT_EQ(r.portIdx, std::vector<int>({ 1 })) << "z " << z;
+    }
+    // a belt half off the face (z 0 spans -2..1, z 8 spans 6..9) is no port: it runs into the machine
+    for (int z : { 0, 8 }) {
+        r = Conduit_CheckPlace(Belt(1, { {10, 0, z}, {40, 0, z} }), plot.occ, plot.runs, solid, ports);
+        EXPECT_FALSE(r.ok) << "z " << z;
+        EXPECT_TRUE(r.portIdx.empty()) << "z " << z;
+    }
     // a belt never connects to a power port
     const std::vector<ConduitPortAt> onlyPower = { power };
     r = Conduit_CheckPlace(Belt(1, { {10, 0, 4}, {40, 0, 4} }), plot.occ, plot.runs, solid, onlyPower);
@@ -951,6 +982,57 @@ TEST(Conduit, BeltPorts) {
     EXPECT_TRUE(r.portIdx.empty()) << "slot 8 is the next cell: no port";
     r = Conduit_CheckPlace(Belt(1, { {70, 0, 4}, {44, 0, 4} }), plot.occ, plot.runs, solid, es);
     EXPECT_FALSE(r.ok) << "past the face, into the machine";
+}
+
+TEST(Conduit, PipePorts) {
+    Plot plot;
+    // a machine in cell (5, 0, 0): slots x 40..47; its E face fluid_in at the odd slot 7 along u (z = 3, #2051)
+    const std::function<bool(CInt3)> solid = [](CInt3 c) { return c.y < 0 || c == CInt3{ 5, 0, 0 }; };
+    ConduitPortDef def; def.face = 1; def.kind = ConduitPortKind::FluidIn;
+    ConduitPortAt e; e.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); e.face = 1; e.kind = ConduitPortKind::FluidIn;
+    EXPECT_EQ(e.slot, (CInt3{ 47, 4, 3 }));
+    const std::vector<ConduitPortAt> ports = { e };
+    ConduitPlaceResult r;
+
+    // the old exact case: a size-2 pipe running along x ending at the port's slot is ok
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 3}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
+
+    // the same pipe with the end moved by +1 slot in z (still inside the cell) is ok
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
+
+    // the same pipe with the end moved by +1 slot in y (still inside the cell) is ok
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 5, 3}, {47, 5, 3} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
+
+    // moved so its block leaves the cell (z = -1): it runs beside the machine, no port
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, -1}, {47, 4, -1} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why; // free space beside the machine: valid, but no port
+    EXPECT_TRUE(r.portIdx.empty()) << "z = cell base - 1";
+
+    // moved so its block leaves the cell (z = 8, past the cell top) is not ok
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 8}, {47, 4, 8} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_FALSE(r.ok) << r.why;
+    EXPECT_TRUE(r.portIdx.empty()) << "z = cell base + 8";
+
+    // a pipe running along z (wrong axis for face 1) is not ok
+    r = Conduit_CheckPlace(Pipe(1, 2, { {47, 4, 12}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_FALSE(r.ok) << r.why;
+    EXPECT_TRUE(r.portIdx.empty()) << "wrong axis";
+
+    // size 5 with maxSize 4 is not ok
+    r = Conduit_CheckPlace(Pipe(1, 5, { {70, 4, 3}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_FALSE(r.ok) << r.why;
+    EXPECT_TRUE(r.portIdx.empty()) << "size 5 > maxSize 4";
+
+    // assert Conduit_CheckPlace reports a portIdx for the off-centre pipe end (moved by +1 slot in z)
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
 }
 
 TEST(Conduit, BeltSaveLoad) {

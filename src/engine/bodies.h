@@ -28,7 +28,8 @@
 #include <string>
 #include <vector>
 
-enum class BodyKind { Asteroid, Planet, Moon, Ring };
+// Star (#1273, Plan 13 step 1): the light source; no terrain, appended last so saved kind numbers stay valid.
+enum class BodyKind { Asteroid, Planet, Moon, Ring, Star };
 
 struct BodyDef {
     BodyKind kind = BodyKind::Asteroid;
@@ -52,6 +53,12 @@ struct BodyDef {
     float extent = 1500.0f, maxSpinDegPerSec = 3.0f;
     double flatten = 0.2;             // double: the y scatter reproduces the old generator exactly
     float thickness = 0.0f;           // orbiting ring: vertical spread (m) about the parent's equator
+    // star
+    float luminosity = 1.0f;          // light strength relative to Terra's sun (1 = today's)
+    bool hasLuminosity = false;       // luminosity= was on the line
+    // The star's apparent orbit (stage 1, before bodies move on real orbits around it): it circles the home planet at
+    // `distance` m once per `year` s, so the sun direction turns through the seasons. 0 = a fixed sun.
+    float distance = 0.0f, yearSeconds = 0.0f;
 };
 
 struct SystemDef {
