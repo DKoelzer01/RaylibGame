@@ -68,7 +68,7 @@ int Host_Connections();                               // (#2691) connections, jo
 // connection (before its Hello, so the Welcome carries the caught-up clock) ends the pause, and the world clock and the
 // factory then jump by the paused time (a persistent world keeps real time; far factory plots catch up by rates).
 struct ServerIdle {
-    double idleAfter = 60.0; // s (GUESS, #2479)
+    double idleAfter = 60.0; // s (GUESS, #2479; server.cfg idle_pause_seconds); 0: never pause
     double emptySince = -1.0, pausedAt = -1.0;
     bool Paused() const { return pausedAt >= 0.0; }
     // Each frame: the connections now and the wall clock (s). Returns the seconds the pause lasted on the frame it ends, else 0.
@@ -81,7 +81,7 @@ struct ServerIdle {
             return paused > 0.0 ? paused : 0.0;
         }
         if (emptySince < 0.0) emptySince = now;
-        if (!Paused() && now - emptySince >= idleAfter) pausedAt = now;
+        if (!Paused() && idleAfter > 0.0 && now - emptySince >= idleAfter) pausedAt = now;
         return 0.0;
     }
 };

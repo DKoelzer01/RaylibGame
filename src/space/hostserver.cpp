@@ -3283,6 +3283,11 @@ TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
     EXPECT_DOUBLE_EQ(idle.Update(1, 7530.0), 0.0) << "a short gap between players: no pause";
     idle.Update(0, 7600.0);
     EXPECT_FALSE(idle.Paused()) << "the empty time starts again from the last leave";
+    ServerIdle never;
+    never.idleAfter = 0.0;
+    never.Update(0, 0.0);
+    never.Update(0, 1e6);
+    EXPECT_FALSE(never.Paused()) << "idle_pause_seconds = 0: never";
 }
 
 TEST(HostTimeout, ALoadingClientGetsLongerThanOneInTheGame) { // (#1033)

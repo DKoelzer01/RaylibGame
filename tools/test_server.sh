@@ -17,11 +17,12 @@ autosave_minutes = 0
 motd = hello from test_server
 seed = 42
 log = $win/logs/server.log
+idle_pause_seconds = 3
 EOF
 cd "$here"
 ( until grep -q "server: ready" "$tmp/out.txt" 2>/dev/null || [ $SECONDS -gt 150 ]; do sleep 1; done
   sleep 2; echo help; echo status; echo list; echo "say hello there"; echo nonsense
-  echo "op Alice"; echo "op Bob 0123456789abcdef"; echo "ban mallory griefing"; echo "whitelist on"; echo ops; echo save; sleep 2; echo stop ) \
+  echo "op Alice"; echo "op Bob 0123456789abcdef"; echo "ban mallory griefing"; echo "whitelist on"; echo ops; echo save; sleep 6; echo status; sleep 1; echo stop ) \
     | timeout 180 "$exe" --server "$win/server.cfg" --sandbox > "$tmp/out.txt" 2>&1
 rc=$?
 ok=1
@@ -35,6 +36,8 @@ need "unknown command 'nonsense'" "$tmp/out.txt" "unknown command"
 need "server: saved to .* done" "$tmp/out.txt" "save command"
 need "host: saved on shutdown to .* done" "$tmp/out.txt" "final save on stop"
 need "server: stopped" "$tmp/out.txt" "clean stop"
+need "server: nobody connected for 3 s: the world pauses" "$tmp/out.txt" "an empty server pauses its world (#2691)"
+need "world time [0-9]* s (paused: nobody connected)" "$tmp/out.txt" "status shows the pause (#2691)"
 need "^\[20[0-9-]* [0-9:]*\] server: ready" "$tmp/logs/server.log" "log file, time-stamped"
 need "alice hasn't played on this server" "$tmp/out.txt" "op refuses a name with no player id (#1868)"
 need "server: bob is now an op" "$tmp/out.txt" "op NAME UUID from the console (#345, #1868)"

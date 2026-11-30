@@ -10842,6 +10842,7 @@ int main(int argc, char** argv)
         // factory jump by the paused time (far plots catch up by rates), so the Welcome carries the caught-up clock.
         static ServerIdle serverIdle;
         if (serverMode && gameState == 1 && !bench) {
+            serverIdle.idleAfter = serverCfg.idlePauseSeconds;
             const bool wasIdle = serverIdle.Paused();
             const double pausedFor = serverIdle.Update(Host_Connections(), GetTime());
             if (!wasIdle && serverIdle.Paused()) {
