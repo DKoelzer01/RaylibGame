@@ -9,6 +9,9 @@
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
+#include <algorithm>
+#include <chrono>
+#include <vector>
 
 namespace {
 Vector3 feet{}, up{}, fwd{}, right{}; // body-local
@@ -71,5 +74,64 @@ SCENARIO("visual/mana-field") {
     s.step("from inside the big field", 5.0, [](ScenarioCtx& c) {
         c.camera(Vector3Add(big, Vector3Scale(fwd, -1.0f)), Vector3Add(big, Vector3Scale(fwd, -10.0f)), up);
         return c.t > 2.5;
+    });
+}
+
+// perf/mana-field (#2581 PR 4): what translucent ground costs. Twelve fields (r 1.5-3 m) in a ring 8-20 m around the
+// player, the camera over them for 5 s, frame times timed by the scenario (wall clock). A/B: RAYLIBGAME_TRANSLUCENT=0
+// meshes the same fields as opaque ground. Reports the shells' nodes and triangles and the translucent queue's items.
+namespace {
+std::vector<double> perfMs;
+std::chrono::steady_clock::time_point perfLast{};
+}
+
+SCENARIO("perf/mana-field") {
+    s.tags = { "world", "terrain", "perf", "magic" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day" };
+    s.timeout = 60.0;
+    s.step("twelve mana fields around the player", 20.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play and an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        feet = c.body->toLocalD(player.position).toFloat();
+        up = c.body->dirToLocal(Vector3Normalize(player.up));
+        fwd = Vector3Normalize(Vector3CrossProduct(up, { 0, 0, 1 }));
+        right = Vector3Normalize(Vector3CrossProduct(fwd, up));
+        for (int i = 0; i < 12; ++i) {
+            const float a = i * (2.0f * PI / 12.0f), r = 8.0f + 12.0f * (i % 3) / 2.0f;
+            const Vector3 p = Vector3Add(feet, Vector3Add(Vector3Scale(fwd, r * cosf(a)), Vector3Add(Vector3Scale(right, r * sinf(a)), Vector3Scale(up, (i % 2) ? 1.5f : 0.0f))));
+            Field(c, p, 1.5f + 0.75f * (i % 3));
+        }
+        return true;
+    });
+    s.step("settle", 20.0, [](ScenarioCtx& c) {
+        c.camera(Vector3Add(feet, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(fwd, -22.0f))), feet, up);
+        c.waitingFor("the edited nodes rebuilt");
+        return c.t > 1.0 && WorldIdle();
+    });
+    s.step("hold the view 5 s, timing frames", 15.0, [](ScenarioCtx& c) {
+        c.camera(Vector3Add(feet, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(fwd, -22.0f))), feet, up);
+        const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
+        if (c.t > 0.0) perfMs.push_back(std::chrono::duration<double, std::milli>(now - perfLast).count());
+        perfLast = now;
+        if (c.t < 5.0) return false;
+        std::vector<double> f = perfMs;
+        std::sort(f.begin(), f.end());
+        double sum = 0.0; for (double v : f) sum += v;
+        auto pct = [&](double q) { return f[std::min(f.size() - 1, (size_t)(q * f.size()))]; };
+        c.gt("frames timed", (double)f.size(), 60.0);
+        if (f.empty()) return true;
+        c.metric("frame mean", sum / f.size(), "ms");
+        c.metric("frame p50", pct(0.5), "ms");
+        c.metric("frame p95", pct(0.95), "ms");
+        c.metric("frame p99", pct(0.99), "ms");
+        c.metric("frame max", f.back(), "ms");
+        int nodes = 0, tris = 0;
+        for (const auto& kv : c.body->nodes) if (kv.second->transMesh.vaoId > 0) { ++nodes; tris += kv.second->transMesh.triangleCount; }
+        c.metric("nodes with a field shell", nodes, "");
+        c.metric("field shell triangles", tris, "");
+        c.metric("translucent queue items", Translucent_LastCount(), "");
+        if (Translucent_Enabled()) c.check("field shells built", nodes > 0);
+        return true;
     });
 }
