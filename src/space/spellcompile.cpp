@@ -434,7 +434,7 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     const PlanNode& n = p.nodes[i];
     const auto& toks = SpellTokens_All();
     std::string s;
-    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + (p.ifs[n.conds.back().ifId].cond == SpellCond::Hurt ? "hurt" : "?") + ": ";
+    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + (p.ifs[n.conds.back().ifId].cond == SpellCond::Hurt ? "hurt" : p.ifs[n.conds.back().ifId].cond == SpellCond::Creature ? "creature" : "?") + ": ";
     for (int m : n.mods) s += toks[m].name + " ";
     s += toks[n.carrier].name + ": ";
     for (size_t e = 0; e < n.effects.size(); ++e) s += (e ? " + " : "") + toks[n.effects[e]].name;
@@ -573,10 +573,11 @@ TEST(SpellCompile, IfCreaturePrices) {
     ASSERT_EQ(r.plan.ifs.size(), 1u);
     EXPECT_EQ(r.plan.ifs[0].cond, SpellCond::Creature);
     EXPECT_EQ(r.plan.steps[0].costTenths, 135) << "the dearer side: touch burn";
-    EXPECT_EQ(r.plan.ifs[0].thenTenths, 135);
-    EXPECT_EQ(r.plan.ifs[0].elseTenths, 120);
-    EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { 1 }), 135);
-    EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { 0 }), 120) << "decided then";
+    EXPECT_EQ(r.plan.ifs[0].thenTenths, 120) << "spec 3: then 120, else 135";
+    EXPECT_EQ(r.plan.ifs[0].elseTenths, 135);
+    EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { 1 }), 120) << "decided creature";
+    EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { 0 }), 135);
+    EXPECT_EQ(SpellPlan_Price(r.plan, 0, -1, { -1 }), 135);
 }
 
 TEST(SpellCompile, PayloadIfPricesTheDearerSideAtTheRelease) {
