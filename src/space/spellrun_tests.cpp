@@ -272,6 +272,21 @@ TEST(SpellRunTest, TheSameRunGivesTheSameTraceWithoutFloats) {
 
 TEST(SpellRunTest, GoldenTrace) {
     LoadAll();
-    EXPECT_EQ(TraceOf(), "GOLDEN");
+    // Windows and Linux must both produce exactly this: integers and the queue order only.
+    EXPECT_EQ(TraceOf(),
+        "t=0 c=1 start step=0\n"
+        "t=0 c=1 fire n=0 hit=1 tk=1 tid=7\n"
+        "t=0 c=1 apply n=0 e=3 pw=1500\n"
+        "t=0 c=1 release n=0 trig=0 paid=148 actual=148\n"
+        "t=0 c=1 fire n=1 hit=0 tk=2 tid=1\n"
+        "t=0 c=1 apply n=1 e=5 pw=1000\n"
+        "t=0 c=1 end miss=0 other=0\n"
+        "t=0 c=2 start step=0\n"
+        "t=0 c=2 fire n=0 hit=1 tk=1 tid=7\n"
+        "t=0 c=2 apply n=0 e=3 pw=1000\n"
+        "t=6 c=2 release n=0 trig=0 paid=148 actual=148\n"
+        "t=6 c=2 fire n=1 hit=0 tk=2 tid=2\n"
+        "t=6 c=2 apply n=1 e=5 pw=1000\n"
+        "t=6 c=2 end miss=0 other=0\n");
 }
 #endif
