@@ -56,6 +56,14 @@ model part:claim_banner machines/banner.glb   # MODEL=banner..banner4: the pole 
 model part:bronze_claim_banner machines/banner2.glb
 model part:steel_claim_banner machines/banner3.glb
 model part:titanium_claim_banner machines/banner4.glb
+# (#2672 batch D) the steam tier: art-sources/machines/steam_build.py (MODEL=<the file's name>). What moves or glows is drawn
+# in code over them (machinemodels.cpp DrawLive): door and crucible glow, the hammer head, the grinder wheel, the lab's dish.
+model part:coke_oven machines/coke_oven.glb
+model part:boiler machines/boiler.glb
+model part:forge_hammer machines/forge_hammer.glb
+model part:alloy_smelter machines/alloy_smelter.glb
+model part:steam_macerator machines/steam_macerator.glb
+model part:steam_lab machines/steam_lab.glb
 model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
 model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
 model part:ruin_cache ruins/ruin_cache.glb
