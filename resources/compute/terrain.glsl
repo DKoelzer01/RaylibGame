@@ -517,7 +517,8 @@ float caveGraphDistance(vec3 q, out float solid) {
                 precise float p1x = px * f1 + 7.0;
                 precise float r1 = fractal(N_CAVES_B, o1, p1x, py * f1, pz * f1);
                 precise float cr = 0.3 - abs(r1);
-                precise float wn0 = 0.35 + g3 * r3 + g1 * cr;
+                precise float g1k = g1 * kCK_crease[ki];                       // (#2431: chambers 0.5, as voxel.cpp)
+                precise float wn0 = 0.35 + g3 * r3 + g1k * cr;
                 precise float wn = max(0.0, wn0);
                 precise float fnum = len - 0.5 * rw;
                 precise float fden = 0.4 * rw;

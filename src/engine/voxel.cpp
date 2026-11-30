@@ -2522,9 +2522,7 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
             const float hl2 = hx * hx + hy * hy + hz * hz;
             const float hl = sqrtf(hl2);
             if (hl > 1e-3f) {
-                static const float sqA = getenv("RAYLIBGAME_CAVE_SQUEEZE") ? (float)atof(getenv("RAYLIBGAME_CAVE_SQUEEZE")) : 0.1f; // TEMP A/B (#2431), CPU only
-                const float sq = ki == (int)CaveKind::Chamber ? sqA : 0.1f;
-                const float sc = sq + (1.0f - sq) * rw / hl;
+                const float sc = 0.1f + 0.9f * rw / hl;
                 const float px = s[0] + abx * t + hx * sc, py = s[1] + aby * t + hy * sc, pz = s[2] + abz * t + hz * sc;
                 // (#1022, user 2026-11-20) Large irregular outcrops: rock forms ~9 m (2 octaves) and creases ~3.2 m (|n|: hard
                 // edges), weights 2.9 / 0.8. RAYLIBGAME_CAVE_WALLS=0: the walls as first merged (v22: ~3 m forms in 3 octaves,
@@ -2535,8 +2533,7 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
                 const float g3 = v22 ? 2.6f : 2.9f, g1 = v22 ? 1.4f : 0.8f;
                 const float r3 = N.det.fractal(o3, px * f3 + 101.0f, py * f3, pz * f3);
                 const float r1 = N.b.fractal(o1, px * f1 + 7.0f, py * f1, pz * f1);
-                static const float creaseK = getenv("RAYLIBGAME_CAVE_CREASE") ? (float)atof(getenv("RAYLIBGAME_CAVE_CREASE")) : 1.0f; // TEMP A/B (#2431), CPU only
-                const float g1k = ki == (int)CaveKind::Chamber ? g1 * creaseK : g1;
+                const float g1k = g1 * K.crease;                               // (#2431: chambers 0.5, the kind table)
                 const float wn = std::max(0.0f, 0.35f + g3 * r3 + g1k * (0.3f - fabsf(r1)));
                 const float fa = (len - 0.5f * rw) / (0.4f * rw);
                 const float fc = std::clamp(fa, 0.0f, 1.0f);
