@@ -321,8 +321,14 @@ namespace {
     constexpr float kFireReach = 2.5f; // m (GUESS: a sprint's 0.15 s of lag, and the half metre out along the aim)
     int firesMade = 0, firesRefused = 0;
     std::string fireRefusal; // the last refusal's reason (tests)
+    Scene* hostWorld = nullptr; // (#920) the world Host_Update runs, for body-local positions where no world is passed in
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale) {
-        Planetoid* b = r.player.nearest;
+        // (#2643) The anchored state the snapshots send (body-local feet): the world position of a player not stepped since a
+        // spawn lags the turning planet (~100 m in seconds, #856).
+        Player::NetState s;
+        Planetoid* b = hostWorld && r.player.netState(*hostWorld, s) ? Planetoid::findNet(s.body) : nullptr;
+        if (b) { body = b->netId; local = s.local.toFloat(); scale = b->scale; return true; }
+        b = r.player.nearest;
         if (!b) return false;
         body = b->netId; local = b->toLocalD(r.player.position).toFloat(); scale = b->scale;
         return true;
@@ -1116,7 +1122,6 @@ namespace {
     // (#920, the user's answer on #167) Teammates near the earner get a share of the XP (Skills_TeamShare: 10%, within
     // teamXpRange). n: the earner's event count after the anti-farming share.
     int teamXpGiven = 0; // tests: shares handed out
-    Scene* hostWorld = nullptr; // (#920) the world Host_Update runs, for body-local positions where no world is passed in
     void TeamXp(uint32_t session, const char* event, double n) {
         const auto me = remotes.find(session);
         const int team = TeamOfSession(session);
