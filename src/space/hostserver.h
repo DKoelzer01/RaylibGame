@@ -52,6 +52,7 @@ struct DamageEvent;
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
 int Host_FiresMade();                                 // (#1222 tests) joined players' throws and shots made
 int Host_FiresRefused();                              // (#1222 tests) and refused (reach, cooldown, stamina, no weapon or ammo)
+std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason
 int Host_ConnectionsRefused();                        // (#1868) connections refused at admission (per-address or pending cap)
 int Host_SilentDropped();                             // (#1868) connections closed for never saying Hello
 void Host_Update(Scene& world);                       // per frame: autosave, poll, the handshake, pings, timeouts

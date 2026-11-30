@@ -320,6 +320,7 @@ namespace {
     std::unordered_map<uint32_t, double> lastFire;
     constexpr float kFireReach = 2.5f; // m (GUESS: a sprint's 0.15 s of lag, and the half metre out along the aim)
     int firesMade = 0, firesRefused = 0;
+    std::string fireRefusal; // the last refusal's reason (tests)
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale) {
         Planetoid* b = r.player.nearest;
         if (!b) return false;
@@ -1269,21 +1270,23 @@ namespace {
     // eye the server has. Paid from the inventory kept here (the change goes to them), flown here (hits judged here, kills
     // credited to them: listener 3) and to every client near it with the creature fx.
     void OnFire(uint32_t session, const MsgFire& f) {
+        auto refuse = [&](const std::string& why) { ++firesRefused; fireRefusal = why; };
         auto rit = remotes.find(session);
-        if (rit == remotes.end()) { ++firesRefused; return; }
+        if (rit == remotes.end()) { refuse("no such player"); return; }
         Remote& rm = rit->second;
         Planetoid* b = rm.player.nearest;
-        if (!b || b->netId != f.body || rm.survival.dead) { ++firesRefused; return; }
+        if (!b || b->netId != f.body) { refuse("not on that body"); return; }
+        if (rm.survival.dead) { refuse("dead"); return; }
         const DVec3 feet = b->toLocalD(rm.player.position);
         const DVec3 eye = feet + Vector3Scale(Vector3Normalize(feet.toFloat()), 1.6f);
-        if ((f.pos - eye).length() * b->scale > kFireReach) { ++firesRefused; return; }
+        if ((f.pos - eye).length() * b->scale > kFireReach) { refuse(TextFormat("%.1f m from the eye", (f.pos - eye).length() * b->scale)); return; }
         double& last = lastFire[session];
-        if (GetTime() - last < Ranged_Cooldown() * 0.8) { ++firesRefused; return; } // (some slack: packets bunch up)
-        if (rm.survival.stamina < Ranged_StaminaCost()) { ++firesRefused; return; }
+        if (GetTime() - last < Ranged_Cooldown() * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
+        if (rm.survival.stamina < Ranged_StaminaCost()) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         const std::string held = HeldItem(session); // (#1868) only if the player has it
         ProjSpawn s; std::string why;
         if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
-            ++firesRefused;
+            refuse(why + " (holds '" + held + "')");
             if (const uint32_t conn = ConnOf(session); conn && why != "not a ranged weapon") SendMsg(conn, MsgChat{ 0, why });
             return;
         }
@@ -2915,6 +2918,7 @@ bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, fl
 }
 int Host_FiresMade() { return firesMade; }
 int Host_FiresRefused() { return firesRefused; }
+std::string Host_FireRefusal() { return fireRefusal; }
 int Host_ConnectionsRefused() { return pendingRefused; }
 int Host_SilentDropped() { return silentDropped; }
 

@@ -125,7 +125,7 @@ SCENARIO("net/remote-shot") {
         if (S.skip) return true;
         Update(); Pin();
         c.waitingFor(TextFormat("fires made %d, refused %d", Host_FiresMade() - S.made0, Host_FiresRefused() - S.refused0));
-        if (Host_FiresRefused() > S.refused0) { c.fail("the server refused bob's shot"); return true; }
+        if (Host_FiresRefused() > S.refused0) { c.fail("the server refused bob's shot: " + Host_FireRefusal()); return true; }
         if (Host_FiresMade() == S.made0) return false;
         c.eq("one arrow paid (2 left)", Host_ItemCount(Bob(), "arrow_flint"), 2);
         return true;
