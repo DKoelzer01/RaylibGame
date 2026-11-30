@@ -56,6 +56,9 @@ struct BodyDef {
     // star
     float luminosity = 1.0f;          // light strength relative to Terra's sun (1 = today's)
     bool hasLuminosity = false;       // luminosity= was on the line
+    // The star's apparent orbit (stage 1, before bodies move on real orbits around it): it circles the home planet at
+    // `distance` m once per `year` s, so the sun direction turns through the seasons. 0 = a fixed sun.
+    float distance = 0.0f, yearSeconds = 0.0f;
 };
 
 struct SystemDef {

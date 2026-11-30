@@ -101,6 +101,8 @@ bool ParseBodyDef(const std::string& line, BodyDef& out, std::string& error) {
             d.hasSeed = ok;
         }
         else if (key == "luminosity") { ok = d.kind == BodyKind::Star && ParseFloat(val, d.luminosity) && d.luminosity > 0.0f; d.hasLuminosity = ok; }
+        else if (key == "distance") ok = d.kind == BodyKind::Star && ParseFloat(val, d.distance) && d.distance > 0.0f;
+        else if (key == "year") ok = d.kind == BodyKind::Star && ParseFloat(val, d.yearSeconds) && d.yearSeconds > 0.0f;
         else if (key == "count") { float c; ok = ParseFloat(val, c) && c >= 0.0f; d.count = (int)c; }
         else if (key == "size") { float s[2]; ok = ParseFloats(val, s, 2) && s[0] > 0.0f && s[0] <= s[1]; if (ok) { d.sizeMin = s[0]; d.sizeMax = s[1]; } }
         else if (key == "extent") ok = ParseFloat(val, d.extent) && d.extent >= 0.0f;
@@ -136,6 +138,8 @@ std::string FormatBodyDef(const BodyDef& d) {
     }
     // round trip, #1857 M15
     if (d.hasLuminosity) s += " luminosity=" + Num(d.luminosity);
+    if (d.distance > 0.0f) s += " distance=" + Num(d.distance);
+    if (d.yearSeconds > 0.0f) s += " year=" + Num(d.yearSeconds);
     if (d.gravity >= 0.0f) s += " gravity=" + Num(d.gravity); else if (d.hasGravity) s += " gravity=auto";
     if (d.hasSeed) s += " seed=" + std::to_string(d.seed);
     return s;
