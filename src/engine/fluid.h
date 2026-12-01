@@ -103,6 +103,10 @@ namespace Fluid {
     int KindCount();
     const Kind& KindInfo(int kind);
     int KindByName(const std::string& id);   // -1 if unknown
+    // A filled bucket item (#1469, user 2026-11-30: fluids are only held in a bucket, which has a state tied to its contents):
+    // the kind it holds ("water_bucket" -> 0, a kind whose fluids.txt bucket item ends in "_bucket" -> that kind), -1 for any
+    // other item. One bucket = 1 m^3.
+    int BucketKind(const std::string& item);
 
     // Moving fluid by hand or machine (applied at the next step). Generated water counts too: taking from
     // the sea or a river is free (they are infinite); taking from a pond brings it into the simulation (finite).

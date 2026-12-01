@@ -16,6 +16,7 @@ void ItemIcons_Unload();
 bool ItemIcons_Has(const std::string& id);
 // (#1449) The icon key for one copy: a composed item's class with its head material ("tool_pickaxe@bronze", the head in
 // that material's colour), else the id. Pass it wherever an id goes below.
+// (#2779) A focus with a book (record "b=<id>") gives "<id>#inscribed": the focus with a rune band and a page tab.
 std::string ItemIcons_Key(const std::string& id, const std::string& data);
 Texture2D ItemIcons_Texture();
 Rectangle ItemIcons_Source(const std::string& id);        // the icon's cell in the atlas (pixels)

@@ -1055,6 +1055,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         if (p >= 0) len[p] = std::max(len[p], l); else st.longestKm = std::max(st.longestKm, l / 1000.0f);
     }
     buildSites();
+    initBackSlopes();
 }
 
 void RiverNetwork::buildSites() {
@@ -1196,7 +1197,7 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
         // of the plane through it across the fall, not this link's axis: down a bending cascade of 30-45 m links the axis put
         // the lip nearer than it is, and the ground 4-12 m above six lips was still cut under them.
         const bool aboveLip = pc.backTop > -1e29f && Vector3DotProduct(Vector3Subtract(p, pc.backLip), pc.backDir) < 0.0f;
-        lv = std::max(level + std::max(0.0f, behind) * pc.reachSlope, aboveLip ? pc.backTop : -1e30f);
+        lv = std::max(level + std::max(0.0f, behind) * std::max(pc.reachSlope, pc.backSlope), aboveLip ? pc.backTop : -1e30f); // backSlope: initBackSlopes (#2524)
     }
     static const bool noHead = getenv("RAYLIBGAME_RIVER_GORGE_HEAD") && getenv("RAYLIBGAME_RIVER_GORGE_HEAD")[0] == '0'; // A/B
     if (!valley || noHead) return lv; // the channel stays on its own water
@@ -1266,6 +1267,59 @@ void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::functio
         if (d >= reach) continue;
         fn(d, lv, pc.wa + (pc.wb - pc.wa) * t);
     }
+}
+
+void RiverNetwork::initBackSlopes() {
+    // #2524 (corridor-first ground): behind a link's start its valley went on round the end rising at the link's OWN fall
+    // per metre, under the steeper links that feed it: all 44 explained perched river points near seed 42's start (bed over
+    // 3 m above the ground) lay behind the start of a link down their own river. The floor behind the start now rises at
+    // the steepest line from the start to the water of any node up its rivers within the valleys' reach, so it passes
+    // over every link feeding it (and meets its own level at the start: no step). A node off to the side of the link's
+    // axis counts at 0.3 of its distance at least (a bend).
+    for (Piece& pc : pieces) pc.backSlope = 0.0f;
+    static const bool off = getenv("RAYLIBGAME_RIVER_CORRIDOR") && getenv("RAYLIBGAME_RIVER_CORRIDOR")[0] == '0'; // A/B
+    if (off || !bake || nodeParent.size() != pieces.size()) return; // piece k = node k (bake-native)
+    constexpr float kUp = 175.0f; // m up the rivers: as far as a valley reaches (forEachPieceNear)
+    const int M = (int)pieces.size();
+    std::vector<int> first(M + 1, 0), kids(M);
+    for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) ++first[nodeParent[k] + 1];
+    for (int k = 0; k < M; ++k) first[k + 1] += first[k];
+    { std::vector<int> at(first.begin(), first.end() - 1); for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) kids[at[nodeParent[k]]++] = k; }
+    std::vector<std::pair<int, float>> stack; // node, metres up the river from the link's start
+    for (int j = 0; j < M; ++j) {
+        Piece& pc = pieces[j];
+        if (pc.inLake || pc.halfLen <= 0.0f) continue;
+        const Vector3 axis = Vector3Scale(Vector3Subtract(pc.b, pc.a), 0.5f / pc.halfLen);
+        stack.assign(1, { j, 0.0f });
+        while (!stack.empty()) {
+            const auto [x, up] = stack.back();
+            stack.pop_back();
+            for (int e = first[x]; e < first[x + 1]; ++e) {
+                const Piece& c = pieces[kids[e]];
+                if (c.inLake) continue;
+                const Vector3 back = Vector3Subtract(pc.a, c.a);
+                const float behind = std::max(Vector3DotProduct(back, axis), 0.3f * Vector3Length(back));
+                if (behind > 1.0f) pc.backSlope = std::max(pc.backSlope, (c.la - pc.la) / behind);
+                if (up + 2.0f * c.halfLen < kUp) stack.push_back({ kids[e], up + 2.0f * c.halfLen });
+            }
+        }
+    }
+}
+
+void RiverNetwork::forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int, float, float, float)>& fn) const {
+    const Vector3 p = Vector3Scale(dir, R);
+    for (int i : index[cellOf(dir)]) {
+        const Piece& pc = pieces[i];
+        if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
+        float d, t;
+        const float lv = valleyLevel(pc, p, d, t, true, nullptr);
+        if (d < reach) fn(i, d, lv, t);
+    }
+}
+
+int RiverNetwork::downstreamPiece(int piece) const {
+    // Nodes and pieces share the index (bake-native); legacy networks never fill nodeParent.
+    return bake && piece >= 0 && piece < (int)nodeParent.size() ? nodeParent[piece] : -1;
 }
 
 float RiverNetwork::carve(Vector3 dir, float h) const {
@@ -1548,5 +1602,6 @@ std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64
     net->bake = &ero;
     if (!net->deserialise(body.data(), body.size())) return nullptr;
     net->initFlow();
+    net->initBackSlopes();
     return net;
 }

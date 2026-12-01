@@ -79,6 +79,7 @@
 #include "seedsurvey.h"
 #include "hotbar.h"
 #include "itemicons.h"
+#include "spellicons.h"
 #include "particles.h"
 #include "projectiles.h"
 #include "spellfx.h"
@@ -1508,6 +1509,7 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
     Fluid::LoadKinds("resources/data/fluids.txt"); // water, crude oil, ... (fluid.h)
     ItemIcons_Init(); // one painted icon per item (itemicons.h)
+    if (Magic_Enabled()) SpellIcons_Init(); // (#2779) the spell UI's ink icons (spellicons.h)
     GameUI_InitPickupFeed(); // "+N item" in the bottom right (#208)
     SkillPlay_Init(); // (#883) skills: the terrain tool's XP events and the perks' multipliers
     GameUI_InstallKeyHints(); // (#827)
