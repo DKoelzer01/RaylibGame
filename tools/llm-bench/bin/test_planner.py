@@ -1,6 +1,10 @@
 import json
 import os
 import sys
+import tempfile
+import types
+import io
+import contextlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import unittest
 import planner
@@ -98,6 +102,25 @@ class Run(unittest.TestCase):
         r = planner.plan_request("Do it.", self.files, "$GAME --scenario x", lambda s: None, chat_fn)
         self.assertEqual(messages[0]["content"], planner.PLAN_PROMPT)
         self.assertIn("Files: src/a.cpp, src/a.h", messages[1]["content"])
+
+    def test_main_reads_job(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "job.json")
+        with open(path, "w") as f:
+            json.dump({"spec": "Fix it now.", "files": ["src/b.cpp"], "test_cmd": "$GAME --scenario y"}, f)
+        sys.modules["rglib"] = types.SimpleNamespace(code_find=lambda *a: {"matches": []})
+        sent = []
+        old = planner.chat
+        planner.chat = lambda api, key, m: (sent.append(m), '{"split": false}')[1]
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                planner.main(["planner.py", path, d])
+        finally:
+            planner.chat = old
+            del sys.modules["rglib"]
+        assert json.loads(buf.getvalue()) == {"split": False, "spec": "Fix it now."}
+        assert "Files: src/b.cpp" in sent[0][1]["content"] and "$GAME --scenario y" in sent[0][1]["content"]
 
 
 if __name__ == "__main__":

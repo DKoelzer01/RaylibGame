@@ -131,7 +131,7 @@ def attach_decls(spec, lookup, cap_chars=1500):
 
 def main(argv):
     """Run the planner on a job.json file."""
-    job_path = argv[1]
+    with open(argv[1]) as f: job = json.load(f)
     ctags_folder = argv[2]
     os.environ["RG_CODE_ROOT"] = ctags_folder
     sys.path.insert(0, os.environ.get("RGLIB_DIR", "/rg"))
@@ -139,7 +139,7 @@ def main(argv):
     def lookup(s):
         rows = rglib.code_find(s, "job", "", 3).get("matches") or []
         return "\n".join(rows[:3]) or None
-    result = plan_request("Do it.", ["src/a.cpp", "src/a.h"], "$GAME --scenario x", lookup, lambda m: chat(os.environ.get("API", "http://localhost:8095/v1"), os.environ.get("LLM_API_KEY", "x"), m))
+    result = plan_request(job["spec"], job["files"], job["test_cmd"], lookup, lambda m: chat(os.environ.get("API", "http://localhost:8095/v1"), os.environ.get("LLM_API_KEY", "x"), m))
     print(json.dumps(result, indent=1))
 
 
