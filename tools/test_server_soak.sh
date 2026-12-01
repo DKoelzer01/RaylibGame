@@ -1,6 +1,8 @@
 #!/bin/bash
-# Server soak over sim hours (#2735): a dedicated --server on seed 42 (the planet, not --sandbox) runs one sim step a frame,
-# uncapped (--soak-steps), with a forced meteor shower every 150 sim s, and must not get slower or grow. One bot process
+# Server soak over sim hours (#2735): a dedicated --server on seed 42 (the planet, not --sandbox) runs one sim step a frame
+# at SOAK_SPEED x real time (--soak-steps 8: clients predicting at real time can't follow an uncapped server; 0 = uncapped),
+# with a forced meteor shower every 150 sim s, and must not get slower or grow. A step's cost is its frame's work, before
+# the frame cap's wait. At 8x, 12 minutes of wall time are 96 sim minutes, not 4 sim hours. One bot process
 # (keeper: --join --bots 1, two connections) stays for the whole run, so the showers have someone to land by and the
 # server never pauses; a second (visitor) joins at sim minute 60 (or a third of the wall budget), walks for VISIT_SECONDS and leaves (the join and leave
 # path). The client bots only walk: none places parts (the bot code has no build action; --test-net-build is in-process).
@@ -18,6 +20,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 exe="${EXE:-$here/build/gns/bin/game.exe}"
 port="${PORT:-27991}"
 wall="${SOAK_WALL:-720}"
+speed="${SOAK_SPEED:-8}"
 visit="${VISIT_SECONDS:-90}"
 tmp="$(mktemp -d)"
 win="$(cygpath -m "$tmp" 2>/dev/null || echo "$tmp")"
@@ -39,7 +42,7 @@ if [ -f "$cache" ]; then cp "$cache" "$tmp/world/world.sav.erosion"; echo "test_
 else echo "test_server_soak: no erosion bake at $cache: the server bakes from cold"; fi
 log="$tmp/server.out"
 # The console's stdin: "stop" (a clean shutdown) once $tmp/stop exists.
-( until [ -f "$tmp/stop" ]; do sleep 1; done; echo stop ) | "$exe" --server "$win/server.cfg" --soak-steps --force-showers 150 > "$log" 2>&1 &
+( until [ -f "$tmp/stop" ]; do sleep 1; done; echo stop ) | "$exe" --server "$win/server.cfg" --soak-steps "$speed" --force-showers 150 > "$log" 2>&1 &
 sp=$!
 pids=()
 cleanup() { touch "$tmp/stop"; for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; }
@@ -79,6 +82,7 @@ for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
 wait 2>/dev/null
 grep -h "^soak: " "$log"
 echo "test_server_soak: meteors down $(grep -c "^events: meteor [0-9]* came down" "$log"), burnt up $(grep -c "^events: meteor [0-9]* burns up" "$log"), into water $(grep -c "^events: meteor [0-9]* fell into water" "$log")"
+grep -h "^events: meteor [0-9]* burns up" "$log" | head -3
 grep -h "joined as session\|left" "$log" | sed 's/^/server: /' | head -10
 grep -h "^bench: mp-soak: [0-9]" "$tmp/keeper.log" "$tmp/visitor.log" 2>/dev/null
 for c in keeper visitor; do # what each bot process said (joins, the bots' start, failures)

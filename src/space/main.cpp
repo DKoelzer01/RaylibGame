@@ -723,9 +723,9 @@ int main(int argc, char** argv)
     bool seedGiven = false;        // --seed N was passed (a --host new world: else a random seed)
     double autosaveMinutes = kDefaultAutosaveMinutes; // --autosave-minutes N (--host; 0 = off)
     bool serverMode = false; ServerConfig serverCfg; // --server [server.cfg] (#326): --host from a config file, with a console and a log
-    // (#2735) The server soak: --soak-steps runs a --server one sim step a frame, uncapped (sim time runs as fast as the
-    // machine steps), and prints the step cost every 5 sim minutes; --force-showers S forces a meteor shower every S sim s.
-    bool soakSteps = false; double forceShowersEvery = 0.0;
+    // (#2735) The server soak: --soak-steps [M] runs a --server one sim step a frame at M x real time (M x 60 frames a second;
+    // no M or 0: uncapped) and prints the step cost every 5 sim minutes; --force-showers S forces a meteor shower every S sim s.
+    bool soakSteps = false; int soakSpeed = 0; double forceShowersEvery = 0.0;
     unsigned hostSaveSeed = 0;     // the seed an existing --host save holds
     bool hostNewWorld = false;     // --host: the save did not exist yet
     bool benchHeadless = false;    // --test-headless (#311): the sim runs with --headless, nothing drawn
@@ -1032,7 +1032,7 @@ int main(int argc, char** argv)
                    serverCfg.maxPlayers, serverCfg.password.empty() ? "none" : "set", serverCfg.autosaveMinutes, serverCfg.motd.empty() ? "" : ", motd: ", serverCfg.motd.c_str());
         }
         if (std::string(argv[i]) == "--autosave-minutes" && i + 1 < argc) autosaveMinutes = atof(argv[i + 1]);
-        if (std::string(argv[i]) == "--soak-steps") soakSteps = true; // (#2735) with --server
+        if (std::string(argv[i]) == "--soak-steps") { soakSteps = true; if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) soakSpeed = atoi(argv[i + 1]); } // (#2735) with --server
         if (std::string(argv[i]) == "--force-showers" && i + 1 < argc) forceShowersEvery = std::max(1.0, atof(argv[i + 1])); // (#2735)
         if (std::string(argv[i]) == "--nocull") frustumCullingEnabled = false;
         if (std::string(argv[i]) == "--overlay") startWithOverlay = true;
@@ -10886,26 +10886,28 @@ int main(int argc, char** argv)
         const bool alive = !survival.dead;
         // One clamped frame time for everything that moves (bodies, ship, player): clamping only the
         // player let the ground spin away under it during a slow frame.
-        // (#2735) --soak-steps on a --server in play: exactly one sim step a frame, uncapped, so step cost against steps run
-        // shows in wall time (4 sim hours in minutes). It starts at the first connection, so every window has the same
-        // players (an empty server's steps are cheaper, and its showers have nobody to land by).
+        // (#2735) --soak-steps [M] on a --server in play: exactly one sim step a frame at M x real time (uncapped without M),
+        // so sim hours pass in minutes. The cost is each frame's work (gFrameBusyMs: before the frame cap's wait), so a capped
+        // run measures the same as an uncapped one. Uncapped, clients that predict at real time can't follow (#2735 run 1:
+        // the keeper's bot never joined). It starts at the first connection, so every window has the same players (an empty
+        // server's steps are cheaper, and its showers have nobody to land by).
         static bool soakStarted = false;
         soakStarted = soakStarted || (soakSteps && serverMode && gameState == 1 && !loading && Host_Connections() > 0);
         const bool soaking = soakStarted && gameState == 1 && !loading;
         const float frameDt = soaking ? 1.0f / (float)kSimHz : std::min(GameFrameTime(), 0.1f); // fixed while recording (#375)
         if (soaking) {
             static bool started = false;
-            static double windowStart = 0.0, lastFrame = 0.0, windowMax = 0.0;
+            static double windowWorkMs = 0.0, windowMax = 0.0;
             static long long tick0 = 0, windowTick = 0;
-            const double now = GetTime();
             if (!started) {
                 started = true;
-                FramePacer_SetTarget(0); SetFrameTarget(0);
-                windowStart = lastFrame = now; tick0 = windowTick = SimTick();
-                printf("soak: one sim step a frame, uncapped, from tick %lld (%d connected)\n", tick0, Host_Connections());
-            } else {
-                windowMax = std::max(windowMax, now - lastFrame); // the last frame: one step and the frame around it
-                lastFrame = now;
+                FramePacer_SetTarget(soakSpeed * kSimHz); SetFrameTarget(soakSpeed * kSimHz);
+                tick0 = windowTick = SimTick();
+                if (soakSpeed > 0) printf("soak: one sim step a frame at %dx real time, from tick %lld (%d connected)\n", soakSpeed, tick0, Host_Connections());
+                else printf("soak: one sim step a frame, uncapped, from tick %lld (%d connected)\n", tick0, Host_Connections());
+            } else { // the last frame's work: one step and the frame around it
+                windowWorkMs += gFrameBusyMs;
+                windowMax = std::max(windowMax, (double)gFrameBusyMs);
             }
             constexpr long long kWindowTicks = 5LL * 60 * kSimHz; // 5 sim minutes
             if (SimTick() - windowTick >= kWindowTicks) {
@@ -10913,10 +10915,9 @@ int main(int argc, char** argv)
                 for (auto& obj : world.objects)
                     if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->plots) plots += (int)p->plots->plots.size();
                 printf("soak: sim minute %lld: %.3f ms a step (mean over the last 5 sim minutes), max %.1f ms, RSS %.0f MB, %d plots\n",
-                       (SimTick() - tick0) / (60LL * kSimHz), 1000.0 * (now - windowStart) / (double)(SimTick() - windowTick),
-                       1000.0 * windowMax, Profiler_RssMB(), plots);
+                       (SimTick() - tick0) / (60LL * kSimHz), windowWorkMs / (double)(SimTick() - windowTick), windowMax, Profiler_RssMB(), plots);
                 fflush(stdout);
-                windowStart = now; windowTick = SimTick(); windowMax = 0.0;
+                windowWorkMs = 0.0; windowTick = SimTick(); windowMax = 0.0;
             }
         }
         // (#2735) --force-showers S: a forced meteor shower every S sim seconds once play has started (the first after S).

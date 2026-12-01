@@ -213,7 +213,13 @@ static void SimulateShowers(Scene& world) {
     // Where it comes down: by the player it is for (a forced one: any player on the ground, picked by the same RNG).
     std::vector<const Target*> targets;
     for (const Target& t : here) if (t.ground && (showerFor == kAnyPlayer || t.key == showerFor)) targets.push_back(&t);
-    if (targets.empty()) { printf("events: meteor %d burns up: its player isn't on the ground\n", impactsDone); return; } // unseen
+    if (targets.empty()) { // unseen; (#2735) how far up the nearest candidate was, to tell "nobody here" from "all airborne"
+        float lowest = INFINITY;
+        for (const Target& t : here)
+            if (const auto* pf = t.body ? dynamic_cast<const PlanetField*>(t.body->field.get()) : nullptr) lowest = std::min(lowest, AboveGround(*pf, t.local));
+        printf("events: meteor %d burns up: its player isn't on the ground (%zu players here, the lowest %.0f m up)\n", impactsDone, here.size(), lowest);
+        return;
+    }
     const Target& t = *targets[GameRng_Int(0, (int)targets.size() - 1)];
     const char* who = t.centre ? "an interest centre" : "the local player";
     for (int tries = 0; tries < 6; ++tries) { // where it lands changes the world: the authority rolls it (#316)
