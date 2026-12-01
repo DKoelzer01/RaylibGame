@@ -82,10 +82,10 @@ SCENARIO("perf/teleport-refine") {
             c.waitingFor("the finest node at the eye drawn");
             const int lv = DrawnLevelAt(*c.body, J.eye);
             if (J.drawn0 < 0.0) J.coarsest = std::max(J.coarsest, lv);
-            for (int L = std::max(lv, 0); L < 10; ++L) if (lv >= 0 && J.reached[L] < 0.0) J.reached[L] = c.wall;
-            if (lv == 0 && J.drawn0 < 0.0) J.drawn0 = c.wall;
+            for (int L = std::max(lv, 0); L < 10; ++L) if (lv >= 0 && J.reached[L] < 0.0) J.reached[L] = c.wall; // wall-clock: the metric is what a player waits
+            if (lv == 0 && J.drawn0 < 0.0) J.drawn0 = c.wall; // wall-clock: the metric
             const NodeTrace tr = World_NodeTrace();
-            const bool gaveUp = c.wall > kGiveUp;
+            const bool gaveUp = c.wall > kGiveUp; // wall-clock: a give-up bound on that metric
             if (!(gaveUp || (J.drawn0 >= 0.0 && tr.uploaded >= 0.0))) return false;
             const double drawn = J.drawn0 >= 0.0 ? J.drawn0 : kGiveUp;
             S.drawn.push_back(drawn);
