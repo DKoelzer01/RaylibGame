@@ -14,8 +14,8 @@
 #include <cmath>
 
 namespace {
-struct State { Vector3 centre{}, spot{}; Vector3 up{ 0, 1, 0 }; int lava = -1; float pit0 = 0.0f, side0 = 0.0f; } S;
-const Vector3 kPitEye{ 0.0f, 1.2f, -1.4f }; // the eye over the pit's mouth, looking at its floor
+struct State { Vector3 centre{}, spot{}, up{ 0, 1, 0 }, ax{ 1, 0, 0 }, ay{ 0, 0, 1 }; int lava = -1; float pit0 = 0.0f, side0 = 0.0f; } S;
+Vector3 At(Vector3 p, float a, float u, float b) { return Vector3Add(p, Vector3Add(Vector3Scale(S.ax, a), Vector3Add(Vector3Scale(S.up, u), Vector3Scale(S.ay, b)))); } // p + a along the ground, u up, b along the ground (the sandbox is on a planet: up is not +y)
 }
 
 SCENARIO("fluid/lava-bucket") {
@@ -30,33 +30,34 @@ SCENARIO("fluid/lava-bucket") {
         S.lava = Fluid::KindByName("lava");
         if (S.lava < 0) { c.fail("no lava fluid"); return true; }
         const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-        S.centre = Vector3Add(feet, { 0.0f, 0.0f, 6.0f });
-        TerrainEdit cut{ Vector3Add(S.centre, { 0.0f, -1.6f, 0.0f }), 2.2f, -1.0f, true };
+        S.up = Vector3Normalize(feet); S.ax = Vector3Normalize(Vector3CrossProduct(S.up, { 0, 1, 0 })); S.ay = Vector3CrossProduct(S.ax, S.up);
+        S.centre = At(feet, 0.0f, 0.0f, 6.0f);
+        TerrainEdit cut{ At(S.centre, 0.0f, -1.6f, 0.0f), 2.2f, -1.0f, true };
         ApplyTerrainEdits(*c.body, &cut, 1);
         c.cue();
         return true;
     });
     s.step("pour lava into the pit and let it pool", 40.0, [](ScenarioCtx& c) {
-        c.camera(Vector3Add(S.centre, { 0.0f, 5.0f, -4.0f }), S.centre, S.up);
+        c.camera(At(S.centre, 0.0f, 5.0f, -4.0f), S.centre, S.up);
         c.waitingFor("the pit built, 8 s of lava");
         if (c.t < 1.0 || !WorldIdle()) return false;
         static bool poured = false;
         if (c.t < 1.5) poured = false;
-        if (!poured) { Fluid::Pour(*c.body, Vector3Add(S.centre, { 0.0f, -1.5f, 0.0f }), 3.0f, S.lava); poured = true; }
+        if (!poured) { Fluid::Pour(*c.body, At(S.centre, 0.0f, -1.5f, 0.0f), 3.0f, S.lava); poured = true; }
         return c.t > 9.0;
     });
     s.step("scoop it with a bucket", 20.0, [](ScenarioCtx& c) {
-        const Vector3 eye = Vector3Add(S.centre, kPitEye), floor = Vector3Add(S.centre, { 0.0f, -2.2f, 0.0f });
+        const Vector3 eye = At(S.centre, 0.0f, 1.2f, -1.4f), floor = At(S.centre, 0.0f, -2.2f, 0.0f);
         c.camera(eye, floor, S.up);
         c.waitingFor("the aim on the pit floor");
         Planetoid* hb = nullptr; Vector3 hl{}, hn{};
         if (c.t < 0.5 || !TerrainTool_LastHit(hb, hl, hn)) return false;
         auto& inv = LocalSession().inventory;
-        S.pit0 = Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 0.0f, -2.2f, 0.0f }), 2.5f, S.lava);
+        S.pit0 = Fluid::FluidAt(*c.body, At(S.centre, 0.0f, -2.2f, 0.0f), 2.5f, S.lava);
         inv.add("bucket", 1);
         terrainTool.heldTool = "bucket";
         TerrainTool_Bucket(c.world);
-        c.note(TextFormat("lava in the pit %.2f m^3 before the scoop", S.pit0));
+        c.note(TextFormat("lava in the pit %.2f m^3 before the scoop, %.2f m^3 within 12 m, eye %.2f %.2f %.2f", S.pit0, Fluid::FluidAt(*c.body, S.centre, 12.0f, S.lava), eye.x, eye.y, eye.z));
         c.gt("there was lava to scoop (m^3)", S.pit0, 1.5);
         c.check("one lava_bucket in the inventory", inv.count("lava_bucket") == 1);
         c.check("the empty bucket was used up", inv.count("bucket") == 0);
@@ -64,8 +65,8 @@ SCENARIO("fluid/lava-bucket") {
         return true;
     });
     s.step("pour it beside the pit", 30.0, [](ScenarioCtx& c) {
-        S.spot = Vector3Add(S.centre, { 4.0f, 0.0f, 0.0f });
-        const Vector3 eye = Vector3Add(S.spot, { 0.0f, 1.6f, -1.2f });
+        S.spot = At(S.centre, 9.0f, 0.0f, 0.0f);
+        const Vector3 eye = At(S.spot, 0.0f, 3.0f, -2.0f);
         c.camera(eye, S.spot, S.up);
         c.waitingFor("the aim on the ground beside the pit");
         Planetoid* hb = nullptr; Vector3 hl{}, hn{};
@@ -80,7 +81,7 @@ SCENARIO("fluid/lava-bucket") {
         return true;
     });
     s.step("the lava lands, no water", 20.0, [](ScenarioCtx& c) {
-        c.camera(Vector3Add(S.spot, { 0.0f, 1.6f, -1.2f }), S.spot, S.up);
+        c.camera(At(S.spot, 0.0f, 3.0f, -2.0f), S.spot, S.up);
         c.waitingFor("3 s of lava");
         if (c.t < 3.0) return false;
         const float side = Fluid::FluidAt(*c.body, S.spot, 4.0f, S.lava), water = Fluid::FluidAt(*c.body, S.spot, 4.0f, 0);
