@@ -11,6 +11,7 @@
 #include "burden.h"
 #include "envflag.h"
 #include "spellcast.h"
+#include "spellcarriers.h"
 #include "spelleffects.h"
 #include "spellplans.h"
 #include "spellworld.h"
@@ -293,6 +294,15 @@ void SpellHost_StepAt(Scene* world, long long tick, std::vector<SpellCastEvent>*
         void Apply(const SpellCtx& ctx, const SpellTarget& target, const DVec3& at, int effectToken, int powerPermille, uint32_t castId) override {
             inner->Apply(ctx, target, at, effectToken, powerPermille, castId);
         }
+        // (#2767) Carriers that fly or burst are the world's too.
+        uint32_t Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) override {
+            return inner->Launch(from, carrierToken, manaKind, finds, castId);
+        }
+        DVec3 EndCarrier(uint32_t carrier) override { return inner->EndCarrier(carrier); }
+        int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) override {
+            return inner->Burst(from, radiusM, max, hits, at);
+        }
+        bool Hostile(uint64_t caster, uint64_t player) override { return inner->Hostile(caster, player); }
         void Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) override {
             SpellCaster c; std::string item, data;
             if (!Resolve(caster, c, item, data) || !c.magic) return;
@@ -352,11 +362,14 @@ int SpellHost_CastsRefused() { return H().core ? H().core->Refused() : 0; }
 const std::vector<SpellHostEvent>& SpellHost_Events() { return H().events; }
 
 void SpellHost_OnCarrier(uint32_t carrier, CarrierEnd what, const SpellTarget& target, const DVec3& at, long long tick) {
-    (void)carrier; (void)what; (void)target; (void)at; (void)tick;   // STUB
+    HostState& h = H();
+    if (!h.core) return;
+    SpellRun_OnCarrier(h.core->Run(), carrier, what, target, at, tick);
 }
 
 void SpellHost_Reset() {
     HostState& h = H();
+    SpellCarriers_Reset();   // (#2767) what still flies belongs to casts that are dropped here
     h.core.reset();
     h.events.clear();
     h.seq = 0;

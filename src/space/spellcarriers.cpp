@@ -8,15 +8,107 @@
 
 #include <map>
 
-// STUB-BEGIN
-void SpellCarriers_Init(SpellCarrierSink) {}
-ProjKind SpellCarriers_Row(const std::string&, int) { return ProjKind::Stone; }
-bool SpellCarriers_MapEvent(const ProjHit&, const std::function<uint64_t(int)>&, SpellCarrierEnd&) { return false; }
-uint32_t SpellCarriers_Launch(const SpellCtx&, const SpellToken&, int, uint8_t, bool, uint32_t) { return 0; }
-DVec3 SpellCarriers_End(uint32_t) { return {}; }
-int SpellCarriers_Live() { return 0; }
-void SpellCarriers_Reset() {}
-// STUB-END
+namespace {
+constexpr uint8_t kSpellListener = 1;   // projectiles.h: 0 creature shots, 1 spells, 2 and 3 the players' weapons (ranged.cpp)
+
+std::map<uint32_t, DVec3> live;         // carriers in flight -> where each was launched (what End answers when the shot is gone)
+SpellCarrierSink sink;
+bool listening = false;
+
+// Listener 1. Whatever a bolt meets ends it: a creature or a player it cannot hurt still stops it ("your friend blocked it");
+// passing through is phase 3's `pierce`.
+ProjNext OnShotEvent(const ProjHit& h) {
+    SpellCarrierEnd e;
+    if (!SpellCarriers_MapEvent(h, Animals_NetId, e)) return ProjNext::Stop;
+    const bool ours = live.erase(h.id) > 0;
+    Animals_FxEnded(h.id);                // a host's clients end their copy
+    if (ours && sink) sink(e);
+    return ProjNext::Stop;
+}
+}
+
+void SpellCarriers_Init(SpellCarrierSink s) {
+    sink = std::move(s);
+    if (listening) return;
+    listening = true;
+    Projectiles_SetListener(kSpellListener, OnShotEvent);
+}
+
+ProjKind SpellCarriers_Row(const std::string& flies, int manaKind) {
+    ProjKind k = ProjKind::Stone;
+    if (manaKind >= 0 && manaKind < Mana_Count() && Proj_KindNamed(flies + "_" + Mana_Kind(manaKind).id, k)) return k;
+    if (Proj_KindNamed(flies, k)) return k;
+    return ProjKind::Stone;
+}
+
+bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>& netOf, SpellCarrierEnd& out) {
+    if (!h.authoritative) return false;
+    out = SpellCarrierEnd();
+    out.carrier = h.id;
+    out.at = h.pos;
+    switch (h.what) {
+        case ProjEvent::Terrain:
+        case ProjEvent::Part:
+            out.what = CarrierEnd::Solid;
+            out.at = h.rest;              // a payload starts from the last free point, not from inside the rock
+            break;
+        case ProjEvent::Creature:
+            out.what = CarrierEnd::Creature;
+            out.target = SpellTarget{ SpellTarget::Creature, netOf ? netOf(h.creature) : 0 };
+            break;
+        case ProjEvent::Player:
+            out.what = CarrierEnd::Player;
+            out.target = SpellTarget{ SpellTarget::Player, h.session == 0 ? kSpellLocalCaster : (uint64_t)h.session };
+            break;
+        case ProjEvent::Expire:
+            out.what = CarrierEnd::Expire;
+            break;
+    }
+    return true;
+}
+
+uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
+    (void)finds; (void)pvp;               // P6: with a player effect or pvp the mask gains kProjHitsPlayers
+    if (from.body == 0 || carrier.flies.empty() || carrier.speedDm <= 0) return 0;
+    const Vector3 dir = Vector3Normalize(from.dir);
+    if (Vector3LengthSqr(dir) < 0.5f) return 0;
+    ProjSpawn s;
+    s.body = from.body;
+    s.pos = from.origin;
+    if (from.target.kind == SpellTarget::None) s.pos = s.pos + Vector3Scale(dir, kSpellBoltStartM);   // the cast press: out of the hand
+    s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f);
+    s.kind = SpellCarriers_Row(carrier.flies, manaKind);
+    s.owner = from.caster;
+    s.damage = 0.0f;                      // the effects do the damage
+    s.listener = kSpellListener;
+    s.targets = kProjHitsCreatures;
+    s.skipSession = skipSession;
+    s.authoritative = true;
+    const uint32_t id = Projectiles_Spawn(s);
+    if (id == 0) return 0;
+    live[id] = s.pos;
+    // A host's clients fly it too. Owner 0: a client must not take it for its own predicted shot (Animals_ApplyFx).
+    Animals_FxShot(id, s.body, s.pos, s.vel, s.kind, 0);
+    return id;
+}
+
+DVec3 SpellCarriers_End(uint32_t carrier) {
+    const auto it = live.find(carrier);
+    if (it == live.end()) return {};
+    DVec3 at = it->second;
+    Projectiles_Where(carrier, at);       // (gone with its body: the launch point stays)
+    live.erase(it);
+    Projectiles_End(carrier);
+    Animals_FxEnded(carrier);
+    return at;
+}
+
+int SpellCarriers_Live() { return (int)live.size(); }
+
+void SpellCarriers_Reset() {
+    for (const auto& kv : live) { Projectiles_End(kv.first); Animals_FxEnded(kv.first); }
+    live.clear();
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2767; spec build/spec-spell-phase2.md 8.1, suite SpellCarriers) ----

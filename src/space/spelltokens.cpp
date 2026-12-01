@@ -225,11 +225,13 @@ const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Fin
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 19u);
+    EXPECT_EQ(SpellTokens_All().size(), 20u);
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
-    EXPECT_EQ(Tok("on_hit").carriers.size(), 1u);
+    ASSERT_EQ(Tok("on_hit").carriers.size(), 2u);
     EXPECT_EQ(Tok("on_hit").carriers[0], SpellTokens_Find("touch"));
+    EXPECT_EQ(Tok("on_hit").carriers[1], SpellTokens_Find("bolt")) << "(#2767) a bolt's hit releases a payload too";
+    EXPECT_EQ(SpellTokens_Find("bolt"), 19) << "appended: the tokens before it keep their indices";
 }
 
 TEST(SpellTokens, FindAndFindCodeAgree) {
