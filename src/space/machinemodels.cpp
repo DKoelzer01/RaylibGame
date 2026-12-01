@@ -216,13 +216,13 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
         rlPopMatrix();
         break;
     }
-    case PartType::SteamMacerator: { // the grinder wheel on the front, over the hopper's foot
+    case PartType::SteamMacerator: case PartType::Macerator: { // the grinder wheel on the front, over the hopper's foot
         rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.12f, f.d * 0.5f + 0.02f); rlRotatef((working ? (float)GameClock() : 0.0f) * 400.0f, 0, 0, 1);
         p.cube({ 0, 0, 0 }, { 0.3f, 0.05f, 0.04f }, kDarkSteel); p.cube({ 0, 0, 0 }, { 0.05f, 0.3f, 0.04f }, kDarkSteel);
         rlPopMatrix();
         break;
     }
-    case PartType::SteamLab: { // the dish on its mast, turning while it works, and the screen in the model's bezel
+    case PartType::SteamLab: case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: { // the dish on its mast, turning while it works, and the screen in the model's bezel
         rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
         p.glow({ 0, f.h * 0.3f, f.d * 0.5f + 0.02f }, { f.w * 0.5f, f.h * 0.18f, 0.01f }, working ? Color{ 120, 200, 255, 255 } : Color{ 20, 40, 60, 255 });
         rlTranslatef(-0.25f, f.h, -0.2f); rlRotatef(working ? (float)GameClock() * 45.0f : 0.0f, 0, 1, 0);
@@ -231,6 +231,92 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
         rlPopMatrix();
         break;
     }
+    // (#2672 batch E) The electric tiers (Z:\art-sources\machines\electric_build.py), turned with their models like the steam tier.
+    case PartType::Generator: case PartType::MvGenerator: case PartType::HvGenerator: { // the fan over the model's shroud; each coil drum's end glows
+        const float spin = working ? (float)GameClock() : 0.0f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        if (working) {
+            p.glow({ -f.w * 0.5f - 0.005f, f.h * 0.5f, 0 }, { 0.02f, 0.26f, 0.26f }, { 120, 200, 255, 255 }); // over the drum's end cap
+            if (type != PartType::Generator) p.glow({ f.w * 0.5f + 0.005f, f.h * 0.5f, 0 }, { 0.02f, 0.26f, 0.26f }, { 120, 200, 255, 255 }); // MV and HV: a drum each side
+        }
+        rlTranslatef(0, f.h + 0.05f, 0); rlRotatef(spin * 720.0f, 0, 1, 0);
+        p.cube({ 0, 0, 0 }, { 0.6f, 0.03f, 0.1f }, kDarkSteel); p.cube({ 0, 0, 0 }, { 0.1f, 0.03f, 0.6f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::OreWasher: { // the washing drum between the model's stands, over its trough; slats to see it turn
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.25f, 0); rlRotatef(90, 0, 0, 1);
+        rlRotatef((working ? (float)GameClock() : 0.0f) * 180.0f, 0, 1, 0);
+        p.cyl({ 0, -f.w * 0.4f, 0 }, 0.22f, 0.22f, f.w * 0.8f, kSteel);
+        p.cube({ 0.22f, 0, 0 }, { 0.03f, f.w * 0.78f, 0.06f }, kDarkSteel); p.cube({ -0.22f, 0, 0 }, { 0.03f, f.w * 0.78f, 0.06f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::Centrifuge: // the drum on the model's bearing ring, a marker to see it spin
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.02f, 0); rlRotatef((working ? (float)GameClock() : 0.0f) * 900.0f, 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.4f, 0.4f, 0.3f, kSteel);
+        p.cube({ 0.3f, 0.15f, 0 }, { 0.14f, 0.12f, 0.14f }, kPaint);
+        rlPopMatrix();
+        break;
+    case PartType::WaterPump: { // the intake pipe through the model's flange, cut at a block below or above (#221), as DrawMachine
+        const float lo = -std::min(0.6f, f.roomBelow), hi = f.h + std::min(0.3f, f.roomAbove);
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.cyl({ -f.w * 0.5f + 0.2f, lo, -f.d * 0.5f + 0.2f }, 0.08f, 0.08f, hi - lo, kSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::Electrolyzer: // the cell between the model's electrodes
+        if (working) p.glow({ 0, f.h + 0.05f, 0 }, { 0.1f, 0.1f, 0.1f }, { 150, 220, 255, 255 });
+        break;
+    case PartType::ArcFurnace: // the arcs where the electrodes enter the model's roof, and the door
+        if (working) {
+            rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+            for (int k = 0; k < 3; ++k) p.glow({ 0.18f * cosf(k * 2.094f), f.h + 0.11f, 0.18f * sinf(k * 2.094f) }, { 0.1f, 0.03f, 0.1f }, { 200, 230, 255, 255 });
+            const float depth = (fabsf(f.front.x) > 0.5f ? f.w : f.d) * 0.5f;
+            p.glow({ 0, f.h * 0.35f, depth + 0.02f }, { f.w * 0.4f, f.h * 0.3f, 0.01f }, Color{ (unsigned char)(220 + 35 * sinf((float)GameClock() * 7.0f)), 120, 40, 255 });
+            rlPopMatrix();
+        }
+        break;
+    case PartType::Miner: // the drill bit under the model's chuck, turning while it works
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.1f, 0); rlRotatef((working ? (float)GameClock() : 0.0f) * 300.0f, 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.12f, 0.02f, 0.7f, kDarkSteel);
+        rlPopMatrix();
+        break;
+    case PartType::BoreholeRig: case PartType::LvBoreholeRig: { // the drill string down the model's derrick, as DrawMachine
+        const bool lv = type == PartType::LvBoreholeRig;
+        const float t = (float)GameClock(), stroke = working ? 0.08f * sinf(t * (lv ? 6.0f : 3.0f)) : 0.0f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + stroke, 0); rlRotatef((working ? t : 0.0f) * (lv ? 360.0f : 180.0f), 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.04f, 0.04f, 1.15f, kSteel);
+        p.cube({ 0, 0.3f, 0 }, { 0.24f, 0.06f, 0.06f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::PrecisionAssembler: { // the arm on the model's turret and the screen in its bezel, as DrawMachine
+        const float t = (float)GameClock(), a = working ? 40.0f * sinf(t * 1.6f) : 0.0f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.glow({ 0, f.h * 0.6f, f.d * 0.5f + 0.02f }, { f.w * 0.4f, f.h * 0.25f, 0.01f }, working ? Color{ 80, 230, 140, 255 } : Color{ 20, 50, 40, 255 });
+        rlTranslatef(-f.w * 0.5f + 0.2f, f.h + 0.1f, 0); rlRotatef(a, 0, 1, 0);
+        p.cube({ 0, 0.2f, 0 }, { 0.08f, 0.4f, 0.08f }, kPaint);
+        rlTranslatef(0, 0.4f, 0); rlRotatef(-60.0f + (working ? 20.0f * sinf(t * 2.3f) : 0.0f), 0, 0, 1);
+        p.cube({ 0.22f, 0, 0 }, { 0.44f, 0.06f, 0.06f }, kPaint);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::FusionReactor: { // the plasma inside the model's ring of magnets, pulsing while it works, as DrawMachine
+        const float pulse = working ? 0.6f + 0.4f * sinf((float)GameClock() * 3.0f) : 0.25f;
+        for (int k = 0; k < 16; ++k) {
+            const float a = k * 0.3927f;
+            p.glow({ 0.31f * cosf(a), f.h + 0.18f, 0.31f * sinf(a) }, { 0.08f, 0.08f, 0.08f }, Color{ (unsigned char)(200 * pulse), (unsigned char)(120 * pulse), (unsigned char)(255 * pulse), 255 });
+        }
+        break;
+    }
+    case PartType::MassDriver: // a working driver's coils light over the model's copper ones, as DrawMachine
+        if (working) {
+            rlPushMatrix(); rlTranslatef(0, f.h + 0.1f, 0); rlRotatef(f.yawDeg, 0, 1, 0); rlRotatef(-35.0f, 1, 0, 0);
+            for (int k = 0; k < 5; ++k) p.cube({ 0, 0, 0.1f + 0.35f * k }, { 0.31f, 0.31f, 0.07f }, kGlass);
+            rlPopMatrix();
+        }
+        break;
     default: break;
     }
 }
