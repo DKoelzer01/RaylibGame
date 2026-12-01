@@ -1067,7 +1067,8 @@ static std::unordered_map<uint64_t, int> gCachedCount; // per body, from its las
 static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: desired nodes neither ready nor covered by a kept node (gaps)
 
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
-// overlaps them is ready, so LOD changes never open holes. Returns how many builds it requested.
+// overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
+// bridge nodes (#2723). Returns how many builds it requested.
 static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
@@ -1141,6 +1142,54 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k))
             if (!pendingWithin.insert(k)) break; // its ancestors are in already
     }
+    // (#2723) Refining near the camera a level at a time. A kept coarse node hides every ready desired node inside it, so
+    // after a jump the level-7 node (~2 km) over the camera stayed until the whole near field was built: 2.5-4.6 s
+    // (perf/teleport-refine), though the node under the eye was uploaded after 0.1 s. Now a kept node near the camera is
+    // drawn as the finest ready nodes that tile it, and the children of each node on the way down to the camera are built
+    // as bridges (at most 8 a level, kept from the frees by keepSet), so each level takes over once its 8 are in.
+    // RAYLIBGAME_LOD_BRIDGE=0: off (A/B).
+    static const bool bridgeOn = !gStreamOld && !(getenv("RAYLIBGAME_LOD_BRIDGE") && getenv("RAYLIBGAME_LOD_BRIDGE")[0] == '0');
+    static FlatKeySet desiredWithin; // desired nodes and every node containing one (built on first use)
+    bool withinBuilt = false;
+    auto childOf = [](const NodeKey& k, int i) { return NodeKey{ k.level - 1, k.x * 2 + (i & 1), k.y * 2 + ((i >> 1) & 1), k.z * 2 + ((i >> 2) & 1) }; };
+    auto readyNode = [&](const NodeKey& k) -> Chunk* { auto n = p.nodes.find(k); return n != p.nodes.end() && n->second->ready ? n->second.get() : nullptr; };
+    std::vector<std::pair<float, NodeKey>> bridges;
+    // The ready nodes tiling k, finest where every piece is in. Desired ones are left to the draw loop below (it skips
+    // those under a kept node); the others (bridges, cached nodes) go to `out`. False: no tiling yet.
+    std::function<bool(const NodeKey&, std::vector<Chunk*>&)> cover = [&](const NodeKey& k, std::vector<Chunk*>& out) -> bool {
+        if (desiredSet.count(k)) return readyNode(k) != nullptr;
+        if (!desiredWithin.count(k)) return true; // nothing desired in it: nothing drawn there
+        const size_t mark = out.size();
+        bool all = true;
+        for (int i = 0; i < 8 && all; ++i) all = cover(childOf(k, i), out);
+        if (all) return true;
+        out.resize(mark);
+        if (Chunk* c = readyNode(k)) { out.push_back(c); return true; }
+        return false;
+    };
+    // The bridges under k: each level's 8 children (those with desired nodes inside, not desired themselves), going down
+    // through the child nearest the camera until a desired node.
+    auto requestBridges = [&](NodeKey k) {
+        while (k.level > 0 && !desiredSet.count(k)) {
+            NodeKey next{}; float best = 1e30f;
+            for (int i = 0; i < 8; ++i) {
+                const NodeKey ch = childOf(k, i);
+                if (!desiredWithin.count(ch)) continue;
+                const Vector3 lo = ch.origin();
+                const float d = DistanceToBox(camLocal, lo, Vector3AddValue(lo, ch.size()));
+                if (d < best) { best = d; next = ch; }
+                if (desiredSet.count(ch)) continue; // requested as a desired node
+                if (!keepSet.insert(ch)) continue;  // seen already this selection (a fading copy of the same kept node)
+                if (auto n = p.nodes.find(ch); n != p.nodes.end()) {
+                    n->second->lastWanted = now;
+                    if (n->second->ready || !n->second->background) continue; // built or building for the view
+                }
+                bridges.push_back({ 0.0f, ch }); // first: a level takes over only once all 8 are in
+            }
+            if (best >= 1e30f) break;
+            k = next;
+        }
+    };
     std::vector<Chunk*> retained;
     static FlatKeySet retainedSet;
     retainedSet.reset(256);
@@ -1149,8 +1198,28 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         bool keep = pendingWithin.count(c->key) > 0;                // a pending desired node lies inside it
         for (NodeKey k = parentOf(c->key); !keep && k.level <= p.rootLevel; k = parentOf(k))
             keep = pendingDesired.count(k) > 0;                      // inside a pending desired node
-        if (keep) { retained.push_back(c); retainedSet.insert(c->key); }
+        if (!keep) continue;
+        const Vector3 lo = c->key.origin();
+        // (#2723) near the camera: within a quarter of its own size (GUESS)
+        if (bridgeOn && c->key.level > 0 && pendingWithin.count(c->key) && DistanceToBox(camLocal, lo, Vector3AddValue(lo, c->key.size())) <= 0.25f * c->key.size()) {
+            if (!withinBuilt) {
+                desiredWithin.reset(desired.size() * 2);
+                for (const NodeKey& d : desired)
+                    for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k)) if (!desiredWithin.insert(k)) break;
+                withinBuilt = true;
+            }
+            requestBridges(c->key);
+            std::vector<Chunk*> tiles;
+            bool ok = true;
+            for (int i = 0; i < 8 && ok; ++i) ok = cover(childOf(c->key, i), tiles);
+            if (ok) {
+                for (Chunk* t : tiles) if (retainedSet.insert(t->key)) retained.push_back(t);
+                continue;
+            }
+        }
+        if (retainedSet.insert(c->key)) retained.push_back(c);
     }
+    for (const auto& b : bridges) { RequestNode(p, b.second, b.first); toRequest.push_back(b); }
     std::vector<Chunk*> draw = retained;
     for (const NodeKey& d : desired) {
         auto n = p.nodes.find(d);
