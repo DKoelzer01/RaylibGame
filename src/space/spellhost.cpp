@@ -990,9 +990,10 @@ TEST(SpellHost, RefundLowersStrainOnABigStep) {
     HostRig rig;
     TomeGuard tome;
     Pages({ "spellcraft", "bound_moments", "weaving" });
-    Hold(rig, "scepter", kBigOnHit);
-    const auto plan = PlanOf("scepter", kBigOnHit);
-    ASSERT_TRUE(plan != nullptr);
+    Hold(rig, "staff", kBigOnHit);
+    std::vector<SpellIssue> issues;
+    const auto plan = SpellPlans_Get(Foci_Find("staff"), kBigOnHit, Tome_Team(0), false, &issues);
+    ASSERT_TRUE(plan != nullptr) << (issues.empty() ? "no issue named" : issues[0].text);
     ASSERT_TRUE(plan->steps[0].big);
     rig.magic.poolMax = 1000.0f; rig.magic.pool = 1000.0f;
     rig.api.hits = false;   // every touch misses: each on-hit payload comes back

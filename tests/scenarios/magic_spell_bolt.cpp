@@ -150,7 +150,7 @@ SCENARIO("magic/spell-bolt") {
             c.near("hit: spent is the plan's price", cast.spent, S.full, 0.05);
         }
         const int i = Idx();
-        if (!c.check("hit: the hornhide is still there", i >= 0)) return true;
+        if (i < 0) { c.fail("hit: the hornhide is gone"); return true; }
         const float lost = S.hp0 - Animals_HealthOf(i);
         c.waitingFor("the hornhide to lose health (lost " + std::to_string(lost) + ", shots " + std::to_string(Projectiles_Count()) + ")");
         if (lost < 1.0f) {
@@ -175,7 +175,7 @@ SCENARIO("magic/spell-bolt") {
         Hold(); Aim(c);
         if (S.phase == 0) {
             const int i = Idx();
-            if (!c.check("kill: the hornhide is there", i >= 0)) return true;
+            if (i < 0) { c.fail("kill: the hornhide is gone"); return true; }
             // Down to a few health by hand (a hit may be reduced: again until it is low enough; never a killing blow).
             const float hp = Animals_HealthOf(i);
             if (hp > 6.0f) {
