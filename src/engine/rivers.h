@@ -65,12 +65,14 @@ public:
     // up to 5 m in the ground before the carve (uncarved) are closed. Nothing is raised inside any link's water or plunge
     // pool, in lakes, or past a link's lower end.
     float freeboard(Vector3 dir, float h, float uncarved) const;
-    // #1988: fn(dist m, water level m, half width m) for each river piece indexed near dir within reach m (lake pieces skipped).
+    // #1988: fn(dist m, water level m, half width m, wet m) for each river piece indexed near dir within reach m (lake pieces
+    // skipped). wet: how far from the piece's line its water reaches along the point's line out (the half width, or a plunge
+    // pool's rim).
     // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
     // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.
     // It also reports span: how many metres up from h the same rock goes on (the walls climb a bed per step, not a metre).
     using RockSlope = std::function<float(float h, float& span)>;
-    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
+    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
     // Tests (#2524): the same pieces with their index and the point's fraction along each (0: behind its start, 1: past its
     // end), and the link a piece drains into (-1: the sea, or a legacy network).
     void forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int piece, float dist, float level, float t)>& fn) const;

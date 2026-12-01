@@ -1,5 +1,6 @@
 // world/surface-views (#2522, step 0 of #2516's surface model plan): the fixed capture set every surface step is judged on:
-// three falls, two confluences, a lake shore, three ponds, a cliff and a valley wall near the start (seed 42), each from a
+// three falls, two confluences, two steep joints, two gullied streams, a lake shore, three ponds, a cliff and a valley wall
+// near the start (seed 42), each from a
 // fixed camera rule. No checks beyond "the sites exist"; the pictures are for a person (run with
 // RAYLIBGAME_SLIDE_SHOTS=<folder> for one PNG a view). Full tier only on the runner (slow without a GPU).
 #include "scenario.h"
@@ -142,6 +143,37 @@ SCENARIO("world/surface-views") {
             add("steep-joint-" + std::to_string(i), at(d, dn, -15.0, sd, 40.0), l.lb + 20.0, d, l.lb);
         }
 
+        // GULLY STREAMS (#2524): the two small streams (under 3 m) with the most slope-drawn detail (gullies, cliff faces)
+        // 30-70 m beside them, 300 m or more apart, from 70 m down the stream and 25 m up. The detail is read off the ground
+        // without rivers (elevationBase less riverBankHeight), so the same streams are picked whatever the rivers do to it.
+        {
+            struct Gully { float score; RiverNetwork::Link l; };
+            std::vector<Gully> gullies;
+            for (const RiverNetwork::Link& l : links) {
+                if (l.wb >= 3.0f || l.lb < 5.0f) continue;
+                const Vector3 m = Vector3Normalize(Vector3Add(l.a, l.b)), sd = Vector3Normalize(Vector3CrossProduct(m, Vector3Subtract(l.b, l.a)));
+                float sum = 0.0f;
+                for (float o : { -70.0f, -50.0f, -30.0f, 30.0f, 50.0f, 70.0f }) {
+                    const Vector3 d = at(m, sd, o, sd, 0.0);
+                    sum += fabsf(c.field->elevationBase(d, 2.0f) - c.field->riverBankHeight(d));
+                }
+                gullies.push_back({ sum / 6.0f, l });
+            }
+            std::stable_sort(gullies.begin(), gullies.end(), [](const Gully& a, const Gully& b) { return a.score > b.score; });
+            std::vector<Vector3> taken;
+            for (const Gully& g : gullies) {
+                const RiverNetwork::Link& l = g.l;
+                if (std::any_of(taken.begin(), taken.end(), [&](Vector3 p) { return Vector3Distance(p, l.b) < 300.0f; })) continue;
+                const Vector3 m = Vector3Normalize(Vector3Add(l.a, l.b)), dn = Vector3Normalize(Vector3Subtract(l.b, l.a));
+                const Vector3 sd = Vector3Normalize(Vector3CrossProduct(m, dn));
+                const float lv = 0.5f * (l.la + l.lb);
+                add("gully-stream-" + std::to_string(taken.size()), at(m, dn, 70.0, sd, 0.0), lv + 25.0, m, lv);
+                c.note(TextFormat("gully-stream-%d: %.1f m of detail (mean, 30-70 m beside) by a %.1f m stream, lat %.4f lon %.4f", (int)taken.size(), g.score, l.wb, asinf(m.y) * RAD2DEG, atan2f(m.z, m.x) * RAD2DEG));
+                taken.push_back(l.b);
+                if (taken.size() == 2) break;
+            }
+        }
+
         // LOW BANK (#2524): the river side where the ground before any water shaping lies furthest under the level 1 m past
         // the water's edge (at most 3 m: deeper ones are other faults), from 25 m out on the other side and 8 m up.
         {
@@ -227,7 +259,7 @@ SCENARIO("world/surface-views") {
         c.check("three falls near the start", (int)std::count_if(S.views.begin(), S.views.end(), [](const View& v) { return v.name.find("fall-") == 0; }) == 3);
         return true;
     });
-    for (int k = 0; k < 14; ++k) {
+    for (int k = 0; k < 16; ++k) {
         s.step("look " + std::to_string(k), 60.0, [k](ScenarioCtx& c) {
             if ((size_t)k >= S.views.size()) return true;
             const View& v = S.views[k];

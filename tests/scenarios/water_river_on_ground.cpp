@@ -72,7 +72,7 @@ SCENARIO("water/river-on-ground") {
                 const Vector3 up4 = Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, -4.0f / R)));
                 std::string near;
                 const float base = c.field->elevationBase(up4, 0.0f);
-                net->forEachPieceNear(up4, 175.0f, [&](float dist, float plv, float hw) {
+                net->forEachPieceNear(up4, 175.0f, [&](float dist, float plv, float hw, float) {
                     if (plv < f.top - 3.0f) near += TextFormat(" [%.0f m off, water %.1f, half %.1f]", dist, plv, hw);
                 });
                 c.note(TextFormat("  4 m upstream: before water %.1f, river ground %.1f; links within 175 m with water under the top - 3:%s", base,
