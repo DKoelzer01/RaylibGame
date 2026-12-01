@@ -165,6 +165,7 @@ struct MachineDef {
     int euOut = 0;
     std::vector<int> fuels;  // item ids it burns
     int waterPerTick = 0;    // litres of water per tick of burning (boilers, #229); 0: no water tank
+    std::vector<ConduitPortDef> ports; // (#2559) machines.txt's 7th column: "N:item_in E:item_out"; empty = item_in on the side faces
 };
 constexpr int kWaterTank = 4000;   // litres a boiler holds (four buckets)
 constexpr int kBucketLitres = 1000;
@@ -203,6 +204,10 @@ void LoadMachineDefs() {
         d.euOut = atoi(cols[3].c_str());
         if (cols.size() > 4) { std::stringstream fs(cols[4]); std::string fuel; while (fs >> fuel) d.fuels.push_back(tables.item(fuel)); }
         if (cols.size() > 5) d.waterPerTick = std::max(0, atoi(cols[5].c_str()));
+        if (cols.size() > 6 && !cols[6].empty()) {
+            std::string why;
+            if (!Conduit_ParsePorts(cols[6], d.ports, &why)) { d.ports.clear(); fprintf(stderr, "machines.txt %s: ports: %s\n", cols[0].c_str(), why.c_str()); }
+        }
     }
 }
 
@@ -1132,17 +1137,10 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     for (const auto& [id, gone] : old) refund(gone.second);
     // The machines' item ports, in machine, cell and face order (N E S W).
     std::vector<std::pair<ConduitPortAt, int>> ports;
-    const Int3 side[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } };
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
-        const std::vector<Int3>& cells = ps.machines[mi].cells;
-        for (const Int3& c : cells)
-            for (int f = 0; f < 4; ++f) {
-                const Int3 n = { c.x + side[f].x, c.y, c.z + side[f].z };
-                if (std::find(cells.begin(), cells.end(), n) != cells.end()) continue; // an inner face
-                ConduitPortDef def; def.face = f; def.kind = ConduitPortKind::ItemIn;
-                ConduitPortAt p; p.slot = Conduit_PortSlot({ c.x, c.y, c.z }, 0, def); p.face = f; p.kind = def.kind;
-                ports.push_back({ p, (int)mi });
-            }
+        std::vector<CInt3> cells;
+        for (const Int3& c : ps.machines[mi].cells) cells.push_back({ c.x, c.y, c.z });
+        for (const ConduitPortAt& p : Conduit_CellPorts(cells, Def(ps.machines[mi].type).ports)) ports.push_back({ p, (int)mi });
     }
     auto machineAt = [&](CInt3 end, CInt3 next) {
         for (const auto& [p, mi] : ports) if (Conduit_BeltEndAtPort(end, next, p)) return mi;
@@ -3382,6 +3380,7 @@ std::vector<std::pair<std::string, int>> Factory::DrainOutputs(uint64_t body, ui
 }
 // (#1254) Fluid items in machine slots (alchemy's essences).
 void Factory::AddFluidPrefix(const std::string& prefix) { tables.addFluidPrefix(prefix); }
+std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t) { LoadRecipes(); return Def(t).ports; }
 bool Factory::IsFluidItem(const std::string& item) { return tables.fluid(tables.item(item)); }
 std::vector<Factory::FluidSlots> Factory::ReadFluids(const std::vector<MachineKey>& keys) {
     std::vector<FluidSlots> out(keys.size());
