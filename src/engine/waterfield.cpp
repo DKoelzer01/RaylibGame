@@ -169,9 +169,10 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
     const int f = CellKind(flags) == kind ? fill : 0;
     if (f > 0) {
         const Brick* own = brickPtr(si, ci >> 4, cj >> 4, ck >> 4);
-        if (f < kShallow && own && own->moving) {
+        if (f < kShallow && own && own->moving && FilmOnGround(si, ci, cj, ck, sh, kind)) {
             // A moving film (#649): drawn wherever it is, at least kFilmLift over its ground share - a film running down a
             // trench or across dry ground showed nothing until it pooled (the water seemed to skip to where it settled).
+            // Only a film that rests on ground (#2760): a thin layer over water is part of that water's surface, not a 5 cm column.
             // Resting films keep the sheet rule below (a drained pond's films read as a grid of spikes, #360).
             return ck + (sh + std::max(f, kFilmLift)) / 255.0f;
         }
@@ -200,8 +201,21 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
     }
     // Empty: over fluid, the surface below (so the interpolated surface runs level across the cell border).
     uint8_t fb, flb, shb;
-    if (cellAt(si, ci, cj, ck - 1, fb, flb, shb) && !(flb & kSolid) && fb > 0 && CellKind(flb) == kind) return (ck - 1) + (shb + fb) / 255.0f;
+    if (cellAt(si, ci, cj, ck - 1, fb, flb, shb) && !(flb & kSolid) && fb > 0 && CellKind(flb) == kind) {
+        // The film below is drawn lifted (above): the row over it agrees, or the surface steps 5 cm at the row border (#2760).
+        const Brick* below = brickPtr(si, ci >> 4, cj >> 4, (ck - 1) >> 4);
+        const int lifted = fb < kShallow && below && below->moving && FilmOnGround(si, ci, cj, ck - 1, shb, kind) ? std::max<int>(fb, kFilmLift) : fb;
+        return (ck - 1) + (shb + lifted) / 255.0f;
+    }
     return kNone;
+}
+
+// Whether a wet cell's water rests on ground: the ground is in the cell (share > 0) or the cell below is solid. A cell over
+// water or air is a thin layer on a surface, never a film (#2760).
+bool ChunkSampler::FilmOnGround(int si, int ci, int cj, int ck, int sh, int kind) const {
+    if (sh > 0) return true;
+    uint8_t fb, flb;
+    return cellAt(si, ci, cj, ck - 1, fb, flb) && (flb & kSolid);
 }
 
 float ChunkSampler::surface(int si, int ci, int cj, int ck, int kind) {
@@ -537,6 +551,38 @@ TEST(WaterField, SurfaceStopsAtADiagonalCorner) {
     EXPECT_GT(w, ISO_LEVEL) << "the pen's own corner cell is still water";
     ASSERT_TRUE(sampler.density(cell(3.5f, 3.5f, 6.9f), 0, w));
     EXPECT_LT(w, ISO_LEVEL) << "over the pen's surface";
+}
+
+// #2760: in a moving brick a thin layer over water is part of that water (2/255 of a cell above a full cell), not a 5 cm
+// column; a film resting on the ground keeps its lift (#649).
+TEST(WaterField, MovingFilmLiftOnlyOnGround) {
+    auto b = std::make_shared<Brick>();
+    for (int cj = 0; cj < kBrick; ++cj)
+        for (int ci = 0; ci < kBrick; ++ci)
+            for (int ck = 0; ck < 8; ++ck) {
+                const int i = CellIdx(ci, cj, ck);
+                if (ck < 4) { b->flags[i] = kSolid; continue; } // the ground
+                if (ci == 2 && ck == 4) b->fill[i] = b->drawn[i] = 255; // a full cell under a 2-unit layer (below)
+                if (ci == 2 && ck == 5) b->fill[i] = b->drawn[i] = 2;
+                if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 255; // a full cell, nothing over it
+                if (ci == 6 && ck == 4) b->fill[i] = b->drawn[i] = 2; // a film on the ground
+            }
+    b->kinds = 1;
+    b->moving = true;
+    Snapshot snap;
+    Site s;
+    s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
+    const float cs = CellSize(), side = kBrick * cs;
+    s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
+    s.bricks[BrickKey(0, 0, 0)] = b;
+    snap.sites.push_back(s);
+    ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+    auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 2.5f * cs }; };
+    float w = 0.0f;
+    ASSERT_TRUE(sampler.density(cell(2.5f, 5.1f), 0, w));
+    EXPECT_LT(w, ISO_LEVEL) << "a 2-unit layer over a full cell is drawn at 2/255 of a cell, not lifted by 5 cm";
+    ASSERT_TRUE(sampler.density(cell(6.5f, 4.1f), 0, w));
+    EXPECT_GT(w, ISO_LEVEL) << "a 2-unit film on the ground keeps its lift (#649)";
 }
 
 // #1773: the same pen with walls two cells thick (0.5 m tiles), its open corner at cell (c, c) in a 2 x 2 brick site, at and

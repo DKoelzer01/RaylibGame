@@ -6,6 +6,7 @@
 #include "gpumem.h"
 #include "headless.h"
 #include "ores.h"
+#include "terrainmaterial.h"
 #include "gputimer.h"
 #include "gpucompute.h"
 #include "utils/logger.h"
@@ -367,6 +368,15 @@ void Scene::applyLightingShader() {
         if (const int loc = GetShaderLocation(s, "oreColour"); loc >= 0) SetShaderValueV(s, loc, colours, SHADER_UNIFORM_VEC3, kOresMax);
         if (const int loc = GetShaderLocation(s, "orePattern"); loc >= 0) SetShaderValueV(s, loc, patterns, SHADER_UNIFORM_INT, kOresMax);
         if (const int loc = GetShaderLocation(s, "oreCount"); loc >= 0) SetShaderValue(s, loc, &count, SHADER_UNIFORM_INT);
+    }
+    { // (#2785) the terrain materials' looks (terrain_materials.txt `look` rows)
+        float surface[4 * kTerrainMaterialsMax] = {}, mul[3 * kTerrainMaterialsMax] = {}, over[4 * kTerrainMaterialsMax] = {}, glow[4 * kTerrainMaterialsMax] = {};
+        const int count = TerrainMaterial_ShaderTable(surface, mul, over, glow);
+        if (const int loc = GetShaderLocation(s, "matSurface"); loc >= 0) SetShaderValueV(s, loc, surface, SHADER_UNIFORM_VEC4, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matMul"); loc >= 0) SetShaderValueV(s, loc, mul, SHADER_UNIFORM_VEC3, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matOver"); loc >= 0) SetShaderValueV(s, loc, over, SHADER_UNIFORM_VEC4, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matGlow"); loc >= 0) SetShaderValueV(s, loc, glow, SHADER_UNIFORM_VEC4, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matCount"); loc >= 0) SetShaderValue(s, loc, &count, SHADER_UNIFORM_INT);
     }
 
     const int res = SHADOW_MAP_SIZE;

@@ -154,6 +154,7 @@ private:
     bool cellAt(int si, int ci, int cj, int ck, uint8_t& fill, uint8_t& flags, uint8_t& shut) const; // with the ground share (#454)
     float surface(int si, int ci, int cj, int ck, int kind);
     float openSurface(int si, int ci, int cj, int ck, int kind, int depth);
+    bool FilmOnGround(int si, int ci, int cj, int ck, int sh, int kind) const; // (#2760) a wet cell resting on ground, not on water
 };
 
 } // namespace WaterField
