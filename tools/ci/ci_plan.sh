@@ -106,13 +106,22 @@ if [ "$tier" = affected ]; then
                     *) want["$t"]=1 ;;
                 esac; done; }
         mapText=$(tr -d '\015' < "$map") # a Windows checkout has CRLF
+        # (#2859) the nightly list's timing lines (its names minus the quarantined ones)
+        nightlySlow=$(tr -d '\015' < "$(dirname "$0")/nightly_scenarios.txt" | sed -e '/^[[:space:]]*#/d' -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' |
+                      grep -vxFf <(bash "$(dirname "$0")/quarantine_list.sh" --names) 2> /dev/null || true)
         default=$(grep -E '^DEFAULT \| ' <<< "$mapText" | head -1); default="${default##* | }"
         while read -r f; do
             [ -z "$f" ] && continue
             hit=0
             # the scenarios in a changed scenario file, unless they are local-only (static check 5's list: they need the PC)
             if [[ "$f" == tests/scenarios/*.cpp ]] && [ -f "$f" ] && ! grep -o 's.tags = {[^}]*}' "$f" | grep -qE '"(perf|visual|fx|light|local)"'; then
-                for n in $(grep -o 'SCENARIO("[^"]*")' "$f" | sed 's/SCENARIO("\(.*\)")/\1/'); do add "$n"; hit=1; done
+                for n in $(grep -o 'SCENARIO("[^"]*")' "$f" | sed 's/SCENARIO("\(.*\)")/\1/'); do
+                    # (#2859) A slow nightly-listed scenario (world/surface-views, ~1,400 s) is not run by name for a change to its
+                    # file: it timed out the step and reddened every PR touching it. The full tier still runs it; a scenario_map.txt
+                    # line that names it does too. A quarantined one stays: its fix PR needs the evidence.
+                    if grep -qxF "$n" <<< "$nightlySlow"; then why="$why; $n is nightly-only"; hit=1; continue; fi
+                    add "$n"; hit=1
+                done
             fi
             while IFS= read -r line; do
                 case "$line" in ""|"#"*|"DEFAULT | "*) continue ;; esac
