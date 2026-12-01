@@ -441,8 +441,15 @@ int SpellFx_GlyphsDrawn() { return glyphsDrawn; }
 int SpellFx_FlashesMade() { return flashesMade; }
 bool SpellFx_Flashing() { return flashAge >= 0.0f; }
 
-// The ring hangs in front of the camera (render space near the origin, so floats are exact enough): 0.7 m ahead, low and
-// to the right where the focus is held. GUESS sizes: glyph circle 0.16 m, glyphs 0.075 m, rim 0.21 m.
+// The ring hangs in front of the camera (render space near the origin, so floats are exact enough): 0.7 m ahead, round the
+// tip of the focus in the viewmodel (low right). GUESS sizes: rim kSpellWindUpRim, glyph circle 0.085 m, glyphs 0.04 m.
+Vector3 SpellFx_WindUpCentre(const Camera3D& cam) {
+    const Vector3 f = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    const Vector3 r = Vector3Normalize(Vector3CrossProduct(f, cam.up));
+    const Vector3 u = Vector3CrossProduct(r, f);
+    return Vector3Add(cam.position, Vector3Add(Vector3Scale(f, 0.7f), Vector3Add(Vector3Scale(r, 0.25f), Vector3Scale(u, -0.09f))));
+}
+
 static void DrawWindUp(Scene& world) {
     glyphsDrawn = 0;
     const bool winding = windSet;
@@ -456,7 +463,7 @@ static void DrawWindUp(Scene& world) {
     const Vector3 f = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
     const Vector3 r = Vector3Normalize(Vector3CrossProduct(f, cam.up));
     const Vector3 u = Vector3CrossProduct(r, f);
-    const Vector3 c = Vector3Add(cam.position, Vector3Add(Vector3Scale(f, 0.7f), Vector3Add(Vector3Scale(r, 0.24f), Vector3Scale(u, -0.2f))));
+    const Vector3 c = SpellFx_WindUpCentre(cam);
     const Color tint = { 200, 170, 255, 255 }; // GUESS: the pool bar's violet
     auto onRing = [&](float ang, float rad) {   // angle 0 at the top, clockwise as seen
         return Vector3Add(c, Vector3Add(Vector3Scale(u, cosf(ang) * rad), Vector3Scale(r, sinf(ang) * rad)));
@@ -468,7 +475,7 @@ static void DrawWindUp(Scene& world) {
     BeginBlendMode(BLEND_ADDITIVE);
     // The rim, drawn round from the top as the wind-up fills.
     constexpr int kSegments = 48;
-    const float rimIn = 0.205f * swell, rimOut = 0.215f * swell;
+    const float rimIn = (kSpellWindUpRim - 0.005f) * swell, rimOut = kSpellWindUpRim * swell;
     const int segs = (int)std::ceil(kSegments * fill);
     rlBegin(RL_TRIANGLES);
     rlColor4ub(tint.r, tint.g, tint.b, (unsigned char)(180.0f * fade));
@@ -483,7 +490,7 @@ static void DrawWindUp(Scene& world) {
     const Texture2D atlas = SpellIcons_Texture();
     if (atlas.id != 0) {
         constexpr int kGlyphs = 8;
-        const float half = 0.0375f * swell, rad = 0.16f * swell;
+        const float half = 0.02f * swell, rad = 0.085f * swell;
         rlSetTexture(atlas.id);
         rlBegin(RL_QUADS);
         for (int i = 0; i < kGlyphs; ++i) {

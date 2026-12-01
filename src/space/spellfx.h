@@ -57,6 +57,8 @@ int SpellFx_RingsMade();                 // (tests) rings started since the prog
 void SpellFx_WindUp(float fraction, const std::vector<std::string>& glyphs);
 void SpellFx_CastFlash();
 constexpr float kSpellFlashS = 0.25f;                      // GUESS
+constexpr float kSpellWindUpRim = 0.11f;                   // m: the rim's radius (GUESS; 0.7 m from the eye)
+Vector3 SpellFx_WindUpCentre(const Camera3D& cam);        // render space: around the held focus's tip
 float SpellFx_GlyphAlpha(int i, int n, float fraction);   // glyph i of n: 0 until fraction i/n, 1 from (i+1)/n
 int SpellFx_GlyphsDrawn();               // tests: wind-up glyphs drawn in the last SpellFx_Draw3D
 int SpellFx_FlashesMade();               // tests: cast flashes started since the program began

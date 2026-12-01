@@ -37,17 +37,16 @@ bool CastSince(uint32_t after) {
         if (e.seq > after && e.caster == kSpellLocalCaster && !e.refund && e.outcome == SpellCastOutcome::Cast) return true;
     return false;
 }
-// Mean luminance over the screen box of the wind-up ring (spellfx.cpp DrawWindUp: 0.7 m ahead, 0.24 right, 0.2 down,
-// rim 0.215 m).
+// Mean luminance over the screen box of the wind-up ring (SpellFx_WindUpCentre, rim kSpellWindUpRim).
 double LumRingBox(ScenarioCtx& c) {
     const Camera3D& cam = c.world.camera;
     const Vector3 f = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
     const Vector3 r = Vector3Normalize(Vector3CrossProduct(f, cam.up)), u = Vector3CrossProduct(r, f);
-    const Vector3 ctr = Vector3Add(cam.position, Vector3Add(Vector3Scale(f, 0.7f), Vector3Add(Vector3Scale(r, 0.24f), Vector3Scale(u, -0.2f))));
+    const Vector3 ctr = SpellFx_WindUpCentre(cam);
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     for (int k = 0; k < 8; ++k) {
         const float t = 2.0f * PI * k / 8.0f;
-        const Vector3 p = Vector3Add(ctr, Vector3Add(Vector3Scale(u, cosf(t) * 0.215f), Vector3Scale(r, sinf(t) * 0.215f)));
+        const Vector3 p = Vector3Add(ctr, Vector3Add(Vector3Scale(u, cosf(t) * kSpellWindUpRim), Vector3Scale(r, sinf(t) * kSpellWindUpRim)));
         const Vector2 s = GetWorldToScreen(p, cam);
         x0 = std::min(x0, s.x); y0 = std::min(y0, s.y); x1 = std::max(x1, s.x); y1 = std::max(y1, s.y);
     }
