@@ -3630,10 +3630,15 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     // most of the floor, about a quarter of the walls, almost none of the roof; ragged at the region's edge as the ice is.
     // RAYLIBGAME_FUNGAL_CAVES=0: none (A/B). GUESSES.
     static const bool fungalCavesOn = !(getenv("RAYLIBGAME_FUNGAL_CAVES") && getenv("RAYLIBGAME_FUNGAL_CAVES")[0] == '0');
-    constexpr float kIceMinDepth = 10.0f, kIceEdge = 20.0f;
+    // (#1471) Geothermal vent fields: in the Volcanic region, from kVentMinDepth down, fields ~40 m across where the cave's
+    // floor and lower walls are crusted with yellow sulfur (SulfurCrust); rare in the shallow caves, a quarter of the
+    // ground or so from the middle band down, where the heat with depth starts (#1472). RAYLIBGAME_VENT_FIELDS=0: none. GUESSES.
+    static const bool ventFieldsOn = !(getenv("RAYLIBGAME_VENT_FIELDS") && getenv("RAYLIBGAME_VENT_FIELDS")[0] == '0');
+    constexpr float kIceMinDepth = 10.0f, kIceEdge = 20.0f, kVentMinDepth = 40.0f;
     const bool iceBand = iceCavesOn && depth > kIceMinDepth && depth < kDepth.frozenMax + kIceEdge;
     const bool fungalBand = fungalCavesOn && depth > kDepth.fungalMin - kIceEdge && depth < kDepth.fungalMax + kIceEdge;
-    if ((iceBand || fungalBand) && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
+    const bool ventBand = ventFieldsOn && depth > kVentMinDepth;
+    if ((iceBand || fungalBand || ventBand) && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
         const Vector3 q = { p.x + kIceEdge * rocks.fractal(1, p.x * 0.5f + 419.0f, p.y * 0.5f, p.z * 0.5f),
                             p.y + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f + 419.0f, p.z * 0.5f),
                             p.z + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f, p.z * 0.5f + 419.0f) };
@@ -3645,6 +3650,15 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
         if (fungalBand && region == UndergroundRegion::Fungal) {
             const float mat = rocks.fractal(2, p.x * 3.0f + 611.0f, p.y * 3.0f, p.z * 3.0f) + 0.5f * rocks.fractal(2, p.x * 14.0f, p.y * 14.0f + 611.0f, p.z * 14.0f);
             if (mat > 0.3f - 0.55f * Vector3DotProduct(normal, up)) return VoxelMaterial::Mycelium;
+        }
+        if (ventBand && region == UndergroundRegion::Volcanic) {
+            // The field: a ~40 m noise over a bar that falls from the shallow caves to the middle band.
+            const float field = rocks.fractal(2, p.x * 0.6f + 907.0f, p.y * 0.6f, p.z * 0.6f);
+            const float bar = 0.42f - 0.22f * Smoothstep(kVentMinDepth, kDepth.middle, depth);
+            if (field > bar) {
+                const float crust = rocks.fractal(2, p.x * 5.0f, p.y * 5.0f + 907.0f, p.z * 5.0f) - 2.0f * (field - bar);
+                if (crust < 0.1f + 0.5f * Vector3DotProduct(normal, up)) return VoxelMaterial::SulfurCrust;
+            }
         }
     }
     return rockHere();
