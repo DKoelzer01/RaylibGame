@@ -16,7 +16,10 @@
 #include "terraintool.h"
 #include "tools.h"
 #include "composed.h"
+#include "foci.h"
+#include "focusbooks.h"
 #include "itemdata.h"
+#include "magic.h"
 #include "melee.h"
 #include "toolwear.h"
 #include "world.h"
@@ -46,6 +49,10 @@ namespace {
     bool meleeOn = false; float mPitch = 0.0f, mYaw = 0.0f, mSide = 0.0f; bool mBack = false; // (#1216) the melee swing's pose (degrees, m)
     std::string held;           // what the hand holds: "" hands, a tool id, or an item id (a cube)
     bool visible = false;
+    bool focusArtDrawn = false; // (#2780) the last frame drew a focus by its art model
+
+    // The foci table is never asked while magic is off (as Focus_CastsRmb).
+    bool IsFocus(const std::string& id) { return !id.empty() && Magic_Enabled() && Foci_Find(id) >= 0; }
 
     std::string Held() {
         if (buildTool.active) {
@@ -56,6 +63,7 @@ namespace {
             const std::string& s = Hotbar_Slot(Hotbar_Selected());
             if (Hotbar_IsLight(s) && inventory.held(s) > 0) return s;
             if (Ranged_RmbAims(s) && inventory.held(s) > 0) return s; // (#2656) a bow, sling, throwing stone: an empty glove before
+            if (IsFocus(s) && inventory.held(s) > 0) return s;        // (#2780) a wand, staff or scepter: the hotbar cell casts
         }
         return inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(); // (#1503) count() ignores a composed copy: it drew an empty glove
     }
@@ -106,6 +114,21 @@ namespace {
 
 Vector3 Viewmodel_BobOffset() { return bob; }
 bool Viewmodel_Visible() { return visible; }
+bool Viewmodel_FocusArtDrawn() { return focusArtDrawn; }
+
+ArtTint FocusRunesTint(const art::ArtModel& model, const std::string& focusId, bool inscribed, float light) {
+    ArtTint tint;
+    const int runes = model.materialIndex("runes");
+    if (runes < 0) return tint;
+    if (!inscribed) { tint.add(runes, 0.06f, 0.05f, 0.045f); return tint; } // carved grooves, near black (linear)
+    // Lit in the item's colour (magic_items.txt: the wand violet, the staff green, the scepter gold). The draw multiplies
+    // the base colour by the light, so dividing by it keeps the runes as bright at night as by day (capped: 4x at a 0.25 light).
+    const ItemDef* def = itemDB.find(focusId);
+    const Color c = def ? def->color : Color{ 200, 200, 255, 255 };
+    const float k = 1.0f / std::max(light, 0.25f);
+    tint.add(runes, powf(c.r / 255.0f, 2.2f) * k, powf(c.g / 255.0f, 2.2f) * k, powf(c.b / 255.0f, 2.2f) * k); // linear, as the pickaxe head
+    return tint;
+}
 
 void Viewmodel_Update(Scene& world, float dt) {
     (void)world;
@@ -229,7 +252,21 @@ void Viewmodel_Draw(Scene& world) {
     const ToolSpec tool = ToolOf(held);
     // (#2620) A bow, a sling or a throwing stone with its art model (models.txt "item:<id>", tools/ranged_build.py).
     const bool rangedArt = (held == "weapon_bow" || held == "weapon_sling" || held == "throwing_stone") && art::ArtModelFor("item:" + held);
-    if (rangedArt) {
+    const art::ModelEntry* focusEntry = nullptr;
+    const auto focusArt = !rangedArt && IsFocus(held) ? art::ArtModelFor("item:" + held, &focusEntry) : nullptr;
+    focusArtDrawn = false;
+    if (focusArt) {
+        // (#2780) A wand, staff or scepter in the tool's handle frame (the .glb is built in it, the grip wrap at the fist), its
+        // runes lit when the copy is inscribed. The staff's 1.5 m runs off the top and bottom of the view, as a held staff would.
+        const Matrix handle = MatrixMultiply(MatrixScale(0.65f, 0.65f, 0.65f), local({ 0, 0.09f, -0.07f }, { -14, 0, 10 }));
+        // The selected hotbar cell is the copy that casts (Focus_CastsRmb); ToolWear_HeldData would take any copy with a record.
+        const int sel = Hotbar_Selected();
+        const InvSlot* cell = sel >= 0 ? &inventory.grid()[Inventory::kGrid + sel] : nullptr;
+        const bool inscribed = cell && cell->id == held && Focus_BookId(cell->data) != 0;
+        rlDrawRenderBatchActive(); // the hand's boxes first
+        focusArtDrawn = ArtDraw_DrawNow(focusArt, MatrixMultiply(focusEntry->placement(), handle), light,
+                                        FocusRunesTint(*focusArt, held, inscribed, light)) > 0;
+    } else if (rangedArt) {
         // Ranged_Draw (0..1): the bow's string pulled back toward the eye with an arrow on it; the sling whirled up to
         // speed beside the fist. GUESS: the poses and sizes (the bow at 0.55 scale canted 15 degrees, 2.5 sling turns a
         // second at a full wind-up).
