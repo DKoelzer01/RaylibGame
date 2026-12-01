@@ -3395,6 +3395,13 @@ int Host_TomeUnlocksRefused() { return tomeUnlocksRefused; }
 int Host_FocusEdits() { return focusEdits; }
 int Host_FocusEditsRefused() { return focusEditsRefused; }
 int Host_FocusSlotsSent() { return focusSlotsSent; }
+bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as its next input would set it
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.forwardLocal = Vector3Normalize(forwardLocal);
+    if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
+    return true;
+}
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
