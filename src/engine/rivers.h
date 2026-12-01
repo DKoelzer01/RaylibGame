@@ -18,6 +18,7 @@
 #include <string>
 #include <cstdint>
 #include <raylib.h>
+#include "erosion.h"
 
 class PlanetErosion;
 
@@ -65,14 +66,15 @@ public:
     // up to 5 m in the ground before the carve (uncarved) are closed. Nothing is raised inside any link's water or plunge
     // pool, in lakes, or past a link's lower end.
     float freeboard(Vector3 dir, float h, float uncarved) const;
-    // #1988: fn(dist m, water level m, half width m, wet m) for each river piece indexed near dir within reach m (lake pieces
-    // skipped). wet: how far from the piece's line its water reaches along the point's line out (the half width, or a plunge
-    // pool's rim).
+    // #1988: fn for each river piece indexed near dir within reach m (lake pieces skipped): the distance from its line, its
+    // water level and half width there, wet (how far from the line its water reaches along the point's line out: the half
+    // width, or a plunge pool's rim) and its valley's shape there (#2524: the stored one, between its two nodes).
+    struct Near { float dist, level, halfWidth, wet; PlanetErosion::ValleyShape shape; };
     // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
     // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.
     // It also reports span: how many metres up from h the same rock goes on (the walls climb a bed per step, not a metre).
     using RockSlope = std::function<float(float h, float& span)>;
-    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
+    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(const Near&)>& fn, const RockSlope* rockSlope = nullptr) const;
     // Tests (#2524): the same pieces with their index and the point's fraction along each (0: behind its start, 1: past its
     // end), and the link a piece drains into (-1: the sea, or a legacy network).
     void forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int piece, float dist, float level, float t)>& fn) const;
@@ -179,7 +181,9 @@ private:
     const FallSite* poolAt(int i, Vector3 p, float& dc) const;
     std::vector<FallSite> sites;
     void buildSites();
-    struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f, backSlope = 0.0f; bool inLake = false; int site = -1; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
+    // ca/cb (#2524): the valley's shape at the piece's two nodes (stored; PlanetErosion::valleyShape from the node's half width
+    // and the valley noise there).
+    struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; PlanetErosion::ValleyShape ca{}, cb{}; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f, backSlope = 0.0f; bool inLake = false; int site = -1; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
     std::vector<Piece> pieces;
     std::vector<std::vector<int>> index; // cell -> pieces within reach
     Stats st;

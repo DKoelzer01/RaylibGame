@@ -220,6 +220,9 @@ vec2 climateAt(vec3 dir, float elev) {
 }
 
 // PlanetField::biomeShape: dunes, mesas, swamp floors.
+// The form without a bake (#2524: with one, the swamp's floor is in the bake's input and the CPU skips it here). Only the
+// point kernel (terrain_test.comp, compared with the bake ignored) reaches this: chunk blocks take their heights from the
+// CPU's grid (terrain_density.comp). A kernel that calls it on baked ground needs the CPU's gate as a uniform.
 float biomeShape(vec3 dir, float h, float fp) {
     if (planetMoon != 0 || h < 2.0) return 0.0;
     vec2 cl = climateAt(dir, h);

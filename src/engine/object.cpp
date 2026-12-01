@@ -158,6 +158,13 @@ void Chunk::uploadTranslucent(const ChunkMeshData& data) {
     std::vector<unsigned char> colors((size_t)transMesh.vertexCount * 4);
     for (size_t v = 0; v < colors.size(); v += 4) { colors[v] = 150; colors[v + 1] = 175; colors[v + 2] = 255; colors[v + 3] = kPatManaField; }
     transMesh.colors = CopyToRaylib(colors);
+    // (#2775) texcoord y = 1 on the ground (parts.vs: fragSun 0): parts.fs mode 2 fades the shell out towards the ground, so
+    // its rim (where the mirrored density bends its normals into grazing, fresnel-bright fins) ends softly.
+    if (data.transGround.size() == (size_t)transMesh.vertexCount) {
+        std::vector<float> uv((size_t)transMesh.vertexCount * 2, 0.0f);
+        for (int v = 0; v < transMesh.vertexCount; ++v) uv[(size_t)v * 2 + 1] = data.transGround[v];
+        transMesh.texcoords = CopyToRaylib(uv);
+    }
     transMesh.indices = CopyToRaylib(data.transIndices);
     GpuMemTag gmTrans_("translucent ground"); // VRAM accounting (#302)
     UploadMesh(&transMesh, false);
