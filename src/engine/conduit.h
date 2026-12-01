@@ -149,6 +149,10 @@ bool Conduit_ParsePorts(const std::string& spec, std::vector<ConduitPortDef>& ou
 std::vector<ConduitPortDef> Conduit_DefaultPorts(bool eu, bool generator, bool fluid);
 // partFacing 0..3 rotates the faces N E S W around +y (1 = 90 degrees clockwise seen from above: N becomes E).
 CInt3 Conduit_PortSlot(CInt3 partCell, int partFacing, const ConduitPortDef& port);
+// (#2559) A part's ports from its cells: each declared port on every cell whose outward neighbour on that face is not in
+// the part (cell and face order N E S W U D). `declared` empty: an item_in on each of the four side faces (the default
+// until a machine declares its own). The one place the game, the belt tool and the factory take their ports from.
+std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared);
 
 // "run <id> <cable|pipe|belt> <material> <size> <n> x y z x y z ..." one run per line.
 std::string Conduit_SaveRuns(const std::vector<ConduitRun>& runs);

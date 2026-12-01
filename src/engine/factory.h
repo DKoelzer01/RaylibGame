@@ -28,6 +28,8 @@
 #include <string>
 #include <vector>
 
+struct ConduitPortDef; // conduit.h (#2559)
+
 class Scene;
 class Plot;
 enum class PartType : uint8_t;
@@ -210,6 +212,7 @@ namespace Factory {
     struct RecipeInfo { PartType machine; std::vector<std::pair<std::string, int>> in, out; std::vector<std::pair<std::string, float>> chance; int ticks = 0, eu = 0, tier = -1; }; // tier (#1427): its voltage tier (machine_tiers.txt); chance (#1734): outputs by chance, in percent a craft (#2211: fractions too)
     std::vector<RecipeInfo> RecipeList();
     std::vector<std::string> FuelsOf(PartType type); // item ids a machine burns (machines.txt)
+    std::vector<ConduitPortDef> DeclaredPorts(PartType type); // (#2559) its machines.txt ports (7th column); empty: the default side-face item ports
     void Extract(uint64_t bodyId, uint32_t plotId, int part, uint32_t to = 0); // to (#332): the outputs to that player (0: this game)
     // Container screen: one slot's whole stack back to the inventory (next tick).
     // which: 0 inputs, 1 outputs, 2 the fuel slot.

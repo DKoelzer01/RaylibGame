@@ -130,20 +130,15 @@ std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst
 
 std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
     std::vector<ConduitPortAt> ports;
-    const Int3 side[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } };
     std::vector<std::pair<Int3, CellShape>> fp;
     for (size_t i = 0; i < plot.parts.size(); ++i) {
         const Part& part = plot.parts[i];
         if (part.type == PartType::Count || !MachineType(part.type)) continue;
         Plot::Footprint(part, fp);
-        for (const auto& [c, shape] : fp)
-            for (int f = 0; f < 4; ++f) {
-                const Int3 n{ c.x + side[f].x, c.y, c.z + side[f].z };
-                if (plot.partAt(n) == (int)i) continue; // an inner face
-                ConduitPortDef def; def.face = f; def.kind = ConduitPortKind::ItemIn;
-                ConduitPortAt p; p.slot = Conduit_PortSlot({ c.x, c.y, c.z }, 0, def); p.face = f; p.kind = def.kind;
-                ports.push_back(p);
-            }
+        std::vector<CInt3> cells;
+        for (const auto& [c, shape] : fp) cells.push_back({ c.x, c.y, c.z });
+        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type));
+        ports.insert(ports.end(), mine.begin(), mine.end());
     }
     return ports;
 }
