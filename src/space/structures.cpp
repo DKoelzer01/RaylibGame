@@ -1160,6 +1160,7 @@ uint64_t UnderKey(int cx, int cy, int cz) {
     return kUnderTile | ((uint64_t)(cx + (1 << 19)) << 40) | ((uint64_t)(cy + (1 << 19)) << 20) | (uint64_t)(cz + (1 << 19));
 }
 struct MinePlan {                 // tests: the last mineshaft planned (body-local)
+    uint64_t key = 0;             // its cell (UnderKey)
     uint32_t plot = 0;
     Vector3 stope{};              // the stope's middle, 1.5 m over its floor
     std::vector<Vector3> open;    // 1 m over the floor along the entrance, the drift, each cross-cut and the stope: must be open
@@ -1167,10 +1168,11 @@ struct MinePlan {                 // tests: the last mineshaft planned (body-loc
     float floorDrop = 0.0f;       // m: the floor under the passage's axis
 };
 MinePlan lastMine;
-// Builds the mineshaft of a colony site: the parts planned (placed, when forced), or -1.
-int BuildMineshaft(Planetoid& body, const PlanetField& pf, const UndergroundSite& site, bool force) {
+// Plans the mineshaft of a colony site and queues its build job: the parts planned, or -1.
+int BuildMineshaft(Planetoid& body, const PlanetField& pf, const UndergroundSite& site) {
     constexpr float kHalfW = 1.0f, kDriftH = 2.4f, kCutHalfW = 0.8f, kCutH = 2.2f;
     lastMine = MinePlan{};
+    lastMine.key = UnderKey(site.cx, site.cy, site.cz);
     uint32_t h = Hash((uint64_t)site.seed ^ 0x319e5ull);
     // The floor: the passage's under the anchor (0.25 m steps down its axis), kept inside the room box.
     float drop = 1.5f;
@@ -1229,8 +1231,7 @@ int BuildMineshaft(Planetoid& body, const PlanetField& pf, const UndergroundSite
     for (const Vector3& t : torchAt) { job.parts.push_back({ Part{ PartType::Torch, cellOf(t), 0, 0 }, "" }); ++lastMine.torches; }
     const int planned = (int)job.parts.size();
     jobs.push_back(std::move(job));
-    if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); }
-    return force ? lastPlaced : planned;
+    return planned;
 }
 // The colony sites round one interest centre, each built once when its room box comes within build range.
 void BuildUnderground(Planetoid& body, Vector3 me) {
@@ -1238,7 +1239,8 @@ void BuildUnderground(Planetoid& body, Vector3 me) {
     if (!pf || pf->moon || !MinesOn()) return;
     auto& done = builtTiles[body.name];
     auto& seen = underSites[body.name];
-    int lo[3], hi[3];
+    constexpr int kFreshCells = 4; // cells looked at for the first time per call (once a second)
+    int lo[3], hi[3], fresh = 0;
     const float m[3] = { me.x, me.y, me.z };
     for (int a = 0; a < 3; ++a) { lo[a] = (int)floorf((m[a] - kBuildRange) / kUndergroundSiteCell); hi[a] = (int)floorf((m[a] + kBuildRange) / kUndergroundSiteCell); }
     for (int x = lo[0]; x <= hi[0]; ++x)
@@ -1247,13 +1249,17 @@ void BuildUnderground(Planetoid& body, Vector3 me) {
                 const uint64_t key = UnderKey(x, y, z);
                 if (done.count(key)) continue;
                 auto it = seen.find(key);
-                if (it == seen.end()) { PROFILE_SCOPE("st: UndergroundSite"); it = seen.emplace(key, UndergroundSites_Of(*pf, x, y, z)).first; }
+                if (it == seen.end()) {
+                    if (fresh++ >= kFreshCells) continue; // the rest next second (a cell's site reads the cave graph)
+                    PROFILE_SCOPE("st: UndergroundSite");
+                    it = seen.emplace(key, UndergroundSites_Of(*pf, x, y, z)).first;
+                }
                 const UndergroundSite& s = it->second;
                 if (!s.exists) { done.insert(key); continue; }
                 if (s.era != UndergroundEra::Colony || Vector3Distance(s.centre, me) > kBuildRange) continue; // native: a later step; far: not yet
                 done.insert(key);
                 PROFILE_SCOPE("st: BuildMineshaft");
-                BuildMineshaft(body, *pf, s, false);
+                BuildMineshaft(body, *pf, s);
             }
 }
 
@@ -1815,10 +1821,19 @@ bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, M
         if (s.era == UndergroundEra::Colony && (!best || Vector3Distance(s.centre, nearLocal) < Vector3Distance(best->centre, nearLocal))) best = &s;
     }
     if (!best) return false;
-    const size_t pending0 = pending.size();
-    out.parts = BuildMineshaft(body, *pf, *best, true);
-    builtTiles[body.name].insert(UnderKey(best->cx, best->cy, best->cz)); // the world's own pass leaves it alone
-    out.built = out.parts >= 0;
+    // Built as the world builds it: the underground pass from the site's middle (a few new cells a call), then its job at once.
+    const size_t pending0 = pending.size(), jobs0 = jobs.size();
+    const uint64_t key = UnderKey(best->cx, best->cy, best->cz);
+    auto& done = builtTiles[body.name];
+    for (int k = 0; k < 64 && !done.count(key); ++k) BuildUnderground(body, best->centre);
+    if (!done.count(key) || lastMine.key != key) return false; // off (RAYLIBGAME_MINESHAFTS=0), or another site was built after it
+    while (jobs.size() > jobs0) {
+        const bool mine = jobs.back().plot == lastMine.plot;
+        RunJob(body, jobs.back(), 1e9);
+        if (mine) out.parts = lastPlaced;
+        jobs.pop_back();
+    }
+    out.built = out.parts > 0;
     out.anchor = best->anchor; out.dir = best->dir; out.up = best->up; out.side = best->side; out.stope = lastMine.stope;
     out.depth = best->depth; out.distance = Vector3Distance(best->centre, nearLocal); out.floorDrop = lastMine.floorDrop;
     out.crossCuts = lastMine.crossCuts; out.torches = lastMine.torches;
