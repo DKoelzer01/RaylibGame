@@ -103,8 +103,15 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
         if (o->kind == OpenerKind::Power) CacheOpener_Spend(body, plot, part); // the lock's charge, emptied
         else if (o->kind == OpenerKind::Part) inv.remove(o->item, 1);
     }
-    const int band = 0; // surface ruins only so far: the depth bands come with the underground templates (#1468)
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    // (#1468) The band is the cache's depth under the ground over it: a mineshaft's or a vault's cache in the middle or
+    // the deep band rolls that band's rewards; surface ruins and shallow sites roll as before.
+    int band = 0;
+    if (pf) {
+        const Vector3 at = plot.toBody({ (p.origin.x + 0.5f) * kCellSize, (p.origin.y + 0.5f) * kCellSize, (p.origin.z + 0.5f) * kCellSize });
+        const float r = Vector3Length(at);
+        if (r > 1.0f) band = Caches_BandAtDepth(pf->radius + pf->elevation(Vector3Scale(at, 1.0f / r)) - r);
+    }
     rolls = Caches_Roll(pf ? (uint64_t)pf->foliageSeed : 0, CacheId(body, plot, p), kind, band, CacheTeamOf(team));
     for (const CacheRoll& r : rolls) {
         if (r.kind != CacheReward::Parts) continue; // blueprints: with the team-library slice; alts and boosts: ApplyTeam
