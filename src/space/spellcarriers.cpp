@@ -81,7 +81,7 @@ ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, i
     s.body = from.body;
     s.pos = from.origin;
     if (from.target.kind == SpellTarget::None) s.pos = s.pos + Vector3Scale(dir, kSpellBoltStartM);   // the cast press: out of the hand
-    s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f);
+    s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f * (float)from.speedPermille / 1000.0f);   // (#2899) the speed modifier
     s.kind = SpellCarriers_Row(carrier.flies, manaKind);
     s.owner = from.caster;
     s.damage = 0.0f;                      // the effects do the damage
@@ -222,6 +222,15 @@ TEST(SpellCarriers, ShippedFliesRowsExist) {
     EXPECT_EQ(SpellTokens_All()[bolt].flies, "spell_bolt");
     EXPECT_EQ(SpellTokens_All()[bolt].reachDm, 900);
     EXPECT_EQ(SpellTokens_All()[bolt].speedDm, 300);
+}
+
+TEST(SpellCarriers, SpeedModifierScalesTheLaunchVelocity) {   // (#2899)
+    Tables();
+    const int bolt = SpellTokens_Find("bolt"); ASSERT_GE(bolt, 0);
+    SpellCtx ctx; ctx.body = 1; ctx.dir = Vector3{ 0.0f, 0.0f, 1.0f };
+    EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 30.0f, 0.01f) << "300 dm/s";
+    ctx.speedPermille = 1500;
+    EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 45.0f, 0.01f) << "x 1.5";
 }
 
 TEST(SpellCarriers, ShippedOrbRows) {

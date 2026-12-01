@@ -271,6 +271,7 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
 
     if (shape == CarrierShape::Bolt) {
         // Nothing applies and no trigger is scheduled at launch: the bolt's end does both (Arrive).
+        ctx.speedPermille = n.speedPermille;   // (#2899) after `scope` was copied: a payload's own node sets its own
         const uint32_t cid = r.CarriersOf(in.caster) >= kSpellCarriersPerCaster ? 0 : api.Launch(ctx, n.carrier, KindOf(n), FindsOf(n), in.id);
         if (cid == 0) {   // too many in the air, or the world has no room: it ends where it stands
             r.Log("t=%lld c=%u nocarrier n=%d", tick, in.id, e.node);
@@ -297,7 +298,7 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
     if (shape == CarrierShape::Burst) {
         std::vector<SpellTarget> hits;
         std::vector<DVec3> ats;
-        api.Burst(ctx, (float)n.reachDm / 10.0f, tok.area, hits, ats);
+        api.Burst(ctx, (float)n.reachDm / 10.0f, tok.area + n.areaAdd, hits, ats);
         hit = !hits.empty();
         target = hit ? hits[0] : SpellTarget{ SpellTarget::Point, 0 };
         r.Log("t=%lld c=%u burst n=%d hits=%d", tick, in.id, e.node, (int)hits.size());
