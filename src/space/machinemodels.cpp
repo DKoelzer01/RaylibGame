@@ -846,35 +846,55 @@ static void SubmitWorkpiece(const Planetoid& body, const Plot& plot, const Machi
 static int portsLastFrame = 0;
 int Machines_PortsDrawn() { return portsLastFrame; }
 
-// (#2559) Conduit mini-ports (models.txt "port:belt"): where a belt run ends at a machine's side port (the sim's rule,
-// Conduit_BeltEndAtPort), a chute on the machine face, centred on the belt's centreline and sitting on the cell floor,
-// its +z out of the face. Drawn on code-model machines too: it marks the join either way.
-static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
-    if (plot.belts.empty()) return;
-    const art::ModelEntry* entry = nullptr;
-    auto chute = art::ArtModelFor("port:belt", &entry);
-    if (!chute) return;
+// (#2559) Conduit mini-ports (models.txt "port:belt", "port:pipe", "port:cable"): one at each joint the sim lists
+// (BeltTool_Joints: a run end that meets a machine port, off-centre ends included), on the machine face and centred on
+// the run's centreline, its +z out of the face. A belt chute sits on the cell floor, a pipe flange or cable socket is
+// centred on the end's block. Drawn on code-model machines too: it marks the join either way.
+struct PortJoin { Vector3 at; int face; ConduitKind kind; }; // plot metres; face N E S W (conduit.h)
+struct PortJoins { uint32_t version = 0xFFFFFFFFu; std::vector<PortJoin> joins; };
+static std::unordered_map<uint64_t, PortJoins> portJoinCache; // by body id ^ plot id
+
+static const std::vector<PortJoin>& PortJoinsOf(const Planetoid& body, const Plot& plot) {
+    PortJoins& pj = portJoinCache[(body.id * 1315423911ull) ^ plot.id];
+    if (pj.version == plot.version) return pj.joins;
+    pj.version = plot.version;
+    pj.joins.clear();
     const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
-    const Int3 out[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } }; // faces N E S W (conduit.h)
-    constexpr float kSlotM = kCellSize / 8.0f, kSillY = 0.15f; // m: a slot; the model's origin over its sill
-    for (const ConduitRun& r : plot.belts) {
-        if (r.points.size() < 2) continue;
-        const std::pair<CInt3, CInt3> ends[2] = { { r.points.front(), r.points[1] }, { r.points.back(), r.points[r.points.size() - 2] } };
-        for (const auto& [end, next] : ends)
-            for (const ConduitPortAt& p : ports) {
-                if (p.face < 0 || p.face > 3 || !Conduit_BeltEndAtPort(end, next, p)) continue;
-                const CInt3 cell = Conduit_CellOf(p.slot);
-                const Int3 n = out[p.face];
-                MachineSpot at{};
-                at.floorPlot = { n.x ? (cell.x + 0.5f + 0.5f * n.x) * kCellSize : (end.x + 0.5f) * kSlotM,
-                                 cell.y * kCellSize + kSillY,
-                                 n.z ? (cell.z + 0.5f + 0.5f * n.z) * kCellSize : (end.z + 0.5f) * kSlotM };
-                const float yaw = atan2f((float)n.x, (float)n.z); // as Machines_SubmitArt's, front = n
-                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
-                ArtDraw_Submit(chute, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
-                ++portsLastFrame;
-                break;
-            }
+    constexpr float kSlotM = kCellSize / 8.0f, kSillY = 0.15f; // m: a slot; the chute's origin over its sill
+    const Int3 out[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } };
+    for (const ConduitJoint& j : Conduit_Joints(plot.belts, ports)) {
+        const ConduitPortAt& p = ports[j.portIdx];
+        // Up and down faces take only pipes and cables, which plots don't hold yet: no turned model until they do.
+        if (p.face < 0 || p.face > 3) continue;
+        const auto run = std::find_if(plot.belts.begin(), plot.belts.end(), [&](const ConduitRun& r) { return r.id == j.runId; });
+        if (run == plot.belts.end()) continue;
+        // The run's size x size block spans slots [end - size/2, end - size/2 + size - 1] across (AddBlock): its centreline.
+        const float lo = (float)-(run->size / 2), mid = lo + 0.5f * run->size;
+        const CInt3 cell = Conduit_CellOf(p.slot);
+        const Int3 n = out[p.face];
+        const bool belt = run->kind == ConduitKind::Belt;
+        pj.joins.push_back({ { n.x ? (cell.x + 0.5f + 0.5f * n.x) * kCellSize : (j.at.x + mid) * kSlotM,
+                               belt ? cell.y * kCellSize + kSillY : (j.at.y + mid) * kSlotM,
+                               n.z ? (cell.z + 0.5f + 0.5f * n.z) * kCellSize : (j.at.z + mid) * kSlotM },
+                             p.face, run->kind });
+    }
+    return pj.joins;
+}
+
+static void SubmitConduitPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
+    if (plot.belts.empty()) return;
+    const Int3 out[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } };
+    for (const PortJoin& j : PortJoinsOf(body, plot)) {
+        const art::ModelEntry* entry = nullptr;
+        auto model = art::ArtModelFor(j.kind == ConduitKind::Belt ? "port:belt" : j.kind == ConduitKind::Pipe ? "port:pipe" : "port:cable", &entry);
+        if (!model) continue;
+        MachineSpot at{};
+        at.floorPlot = j.at;
+        const Int3 n = out[j.face];
+        const float yaw = atan2f((float)n.x, (float)n.z); // as Machines_SubmitArt's, front = n
+        const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+        ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+        ++portsLastFrame;
     }
 }
 
@@ -1010,7 +1030,7 @@ void Machines_SubmitArt(Scene& world) {
             if (Vector3Distance(plot->toBody({ 0, 0, 0 }), camBody) > 500.0f) continue;
             const PlotCache& pc = SpotsOf(*body, *plot);
             const Vector3 camPlot = plot->toPlot(camBody);
-            SubmitBeltPorts(*body, *plot, world.renderOrigin);
+            SubmitConduitPorts(*body, *plot, world.renderOrigin);
             SubmitShaftPorts(*body, *plot, world.renderOrigin);
             bool stallsRead = false; // (#2773) the plot's stalled machines, read once when a machine model needs them
             std::vector<int> stalled, unpowered;
