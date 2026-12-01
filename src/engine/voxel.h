@@ -270,6 +270,9 @@ public:
     VeinDeposit gemFormationOf(int cx, int cy, int cz) const;
     // The nearest gem formation whose envelope comes within `reach` m of p: its centre and main gem's ore kind. False: none.
     bool gemFormationNear(Vector3 p, float reach, Vector3& centre, int& kind) const;
+    // (#2276) The nearest crystal cave's lining within `reach` m of p (the suit's gem_eye scan): the point of its wall
+    // nearest p, and quartz as its kind (the lining is quartz with amethyst patches). False: none.
+    bool crystalCaveNear(Vector3 p, float reach, Vector3& wall, int& kind) const;
 private:
     VeinDeposit cachedDeposit(int cx, int cy, int cz, bool gem) const; // depositOf / gemFormationOf
 public:
