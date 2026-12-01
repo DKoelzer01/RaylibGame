@@ -1,0 +1,2 @@
+Test models for engine features. Made for RaylibGame by the project (Blender scripts, no third-party assets).
+machine_states.glb: #2773 machine visual states test model; source Z:\art-sources\test\machine_states_build.py
