@@ -577,6 +577,7 @@ struct ChunkMeshData {
     // (stride <= 2 m). Its faces against opaque ground are left out (they lie on the opaque mesh).
     std::vector<float> transPositions;
     std::vector<float> transNormals;
+    std::vector<float> transGround;       // (#2775) per vertex: 1 on the opaque ground (the shell's rim), else 0
     std::vector<unsigned short> transIndices;
     std::vector<float> grass;             // grass tufts (foliage.h: kGrassFloats each), finest level only
     std::vector<unsigned short> indices;
