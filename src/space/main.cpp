@@ -11377,9 +11377,11 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Waterfalls_Update"); Waterfalls_Update(world, frameDt); } // falls near the camera: sheets, mist and spray (#540)
             { MAIN_BUDGET("particles", 1.0); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
             SpellFx_Update(frameDt); // (#2703) spell lights age out
-            // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
+            // Autosave every 5 minutes of play (incremental: only regions changed since the last save). Not a --host or --server:
+            // the host autosaves on its own timer (autosave_minutes; 0 = off). (#2735: this one ran there too, against
+            // autosave_minutes = 0, and its save finished a structure site on the main thread: a 49-55 s server frame.)
             static double lastAutosave = GetTime();
-            if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
+            if (!bench && alive && gNetRole != NetRole::Client && hostSave.empty() && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
                 lastAutosave = GetTime();
                 PROFILE_SCOPE("gu: autosave"); if (SaveWorld(world)) GameUI_Toast("Autosaved");
             }
