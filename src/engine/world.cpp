@@ -3160,6 +3160,16 @@ bool LoadWorldSave(Scene& world) {
             body->dirtyRegions.clear();
             body->allRegionsDirty = false;
             body->regionsSavedTo = dir;
+            // (#2789) Conjured mana fields were saved while they stood; their timers are not, so they expire on load (the
+            // ground as it was before them; no save format change). The regions they were in save again without them.
+            if (body->field) {
+                TerrainDeltasBuilder b(*body->edits);
+                std::unordered_set<TerrainDeltas::Key> touched;
+                if (b.unfillAll(*body->field, &touched) > 0) {
+                    body->edits = b.finish();
+                    for (TerrainDeltas::Key k : touched) body->dirtyRegions.insert(TerrainDeltas::RegionOf(k));
+                }
+            }
             if (body->trees) body->trees->setRemovals(plants);
         }
     }

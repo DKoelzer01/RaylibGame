@@ -5817,5 +5817,16 @@ TEST(Voxel, ManaFieldLeavesTheGroundAsItWasWhileThereAndAfterItExpires) {
     int left = 0;
     for (int z = 0; z < 32; ++z) for (int y = -32; y < 0; ++y) for (int x = 0; x < 32; ++x) left += gone->at(x, y, z) != 0;
     EXPECT_EQ(left, 0) << "delta left on the lattice after the expiry";
+
+    // (#2789) A loaded save's fields have no timers: unfillAll expires every one, the same as their own unfills.
+    TerrainDeltasBuilder all(*cast);
+    std::unordered_set<TerrainDeltas::Key> touched;
+    EXPECT_GT(all.unfillAll(field, &touched), 0);
+    EXPECT_FALSE(touched.empty());
+    const auto swept = all.finish();
+    int differ = 0;
+    for (int z = -8; z < 40; ++z) for (int y = -40; y < 8; ++y) for (int x = -8; x < 40; ++x) differ += swept->at(x, y, z) != gone->at(x, y, z);
+    EXPECT_EQ(differ, 0) << "the load sweep left the lattice unlike the fields' own expiry";
+    EXPECT_EQ(TerrainDeltasBuilder(*swept).unfillAll(field), 0) << "a field point left after the sweep";
 }
 #endif
