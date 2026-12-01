@@ -14,11 +14,13 @@ import argparse, json, os, re, subprocess, time, urllib.request
 SYSTEM = """You are a careful C++ engineer implementing one small, fully specified change in the RaylibGame repository
 (a C++17 raylib planet game). Claude designed the change; you implement exactly the spec, nothing more.
 
-Tools: grep (search), read (a range of lines; files are big, read only what you need), edit (replace an exact unique
-snippet), write (create a new file, in parts for a long one), test (builds and runs the task's test; a limited number
-of runs), done (finish with a one-line summary).
-Workflow: find the code the spec names with grep, read around it, make the smallest edits that satisfy the spec, call
-test, fix what fails, call done when the test passes (or when you can't make progress).
+Tools: find (where a symbol is defined), body (one definition's full text: a struct's fields, a function's signature),
+outline (a file's symbols with line numbers), grep (search), read (a range of lines; files are big, read only what you
+need), edit (replace an exact unique snippet), write (create a new file, in parts for a long one), test (builds and runs
+the task's test; a limited number of runs), done (finish with a one-line summary).
+Workflow: look up every type, field and function you use with find/body (never guess a name or a field: guessed names
+are the most common build failure), outline + read only the part of a file you will edit, make the smallest edits that
+satisfy the spec, call test, fix what fails, call done when the test passes (or when you can't make progress).
 Rules:
 - Edit only the files the task allows. Keep the existing style: comments say why, numbers carry units.
 - No debug prints, no commented-out code, no unrelated changes. Don't change the test.
@@ -34,6 +36,12 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["path", "old", "new"]}}},
     {"type": "function", "function": {"name": "write", "description": "Create a NEW file the task allows with `content`. For a file over ~60 lines, write it in parts of at most ~60 lines: the first call creates it, then call again with append=true for each next part, in order.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}}, "required": ["path", "content"]}}},
+    {"type": "function", "function": {"name": "find", "description": "Where a symbol (function, type, field, enum value, macro; a name or Scope::name) is defined or declared: one line each, path:line kind and signature. Much cheaper than reading a header.",
+        "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}, "required": ["symbol"]}}},
+    {"type": "function", "function": {"name": "body", "description": "The full text of ONE definition by name (a function, struct/class with its fields, enum, macro), with the comment above it. Use it to see a type's exact fields or a function's exact signature.",
+        "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}, "path": {"type": "string", "description": "optional: narrows same-named definitions to one file"}}, "required": ["symbol"]}}},
+    {"type": "function", "function": {"name": "outline", "description": "A file's symbols in order (line, kind, name and signature): find where to look before reading.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {"name": "test", "description": "Build the game and run the task's test. Returns build errors or the test output. Limited runs.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "done", "description": "Finish. Give a one-line summary of the change.",
@@ -50,6 +58,7 @@ class Agent:
                       "prompt_tokens": 0, "completion_tokens": 0, "model_s": 0.0, "test_s": 0.0, "finished": False,
                       "summary": "", "stop": ""}
         self.log = open(f"{a.run}/transcript.jsonl", "a")
+        self.reads = {}  # (#2777) path -> [(step, start, end)] of every read
 
     # ---------------------------------------------------------------- tools
     def t_grep(self, pattern, path="src"):
@@ -58,9 +67,65 @@ class Agent:
         lines = [l[:220] for l in p.stdout.splitlines()]
         return "\n".join(lines[:60]) + (f"\n[{len(lines)} matches, first 60 shown]" if len(lines) > 60 else "") or "no matches"
 
+    # (#2777) Symbol lookups: the MCP code index Claude sessions use (rglib.py, mounted at /rg), over a ctags index of this
+    # job's own checkout made before the run (run.sh: RG_CODE_ROOT=/run/rgidx, branch "job"). Line numbers are the base's:
+    # after an edit to the same file they can be a few lines off.
+    def _rg(self):
+        if not hasattr(self, "_rglib"):
+            self._rglib = None
+            try:
+                import sys
+                sys.path.insert(0, "/rg")
+                import rglib
+                if os.path.exists(os.path.join(rglib.CODE_ROOT, "job.tags.json")):
+                    self._rglib = rglib
+            except Exception:
+                pass
+        return self._rglib
+
+    @staticmethod
+    def _fmt(d):
+        if d.get("body") is not None:
+            out = f"{d.get('at', '')} {d.get('kind', '')}\n{d['body']}"
+            if d.get("note"): out += f"\n[{d['note']}]"
+            if d.get("others"): out += "\nother definitions: " + "; ".join(d["others"])
+            return out
+        rows = d.get("matches") or d.get("symbols") or []
+        out = "\n".join(rows) if rows else "not found"
+        if d.get("did_you_mean"): out += "\ndid you mean: " + ", ".join(d["did_you_mean"])
+        if d.get("note"): out += f"\n[{d['note']}]"
+        return out
+
+    def t_find(self, symbol):
+        rg = self._rg()
+        if not rg: return "find is unavailable in this run: use grep"
+        return self._fmt(rg.code_find(symbol, "job", "", 15))
+
+    def t_body(self, symbol, path=""):
+        rg = self._rg()
+        if not rg: return "body is unavailable in this run: use grep and read"
+        return self._fmt(rg.code_body(symbol, "job", path or "", 150))
+
+    def t_outline(self, path):
+        rg = self._rg()
+        if not rg: return "outline is unavailable in this run: use grep"
+        return self._fmt(rg.code_outline(path, "job", "", 200))
+
     def t_read(self, path, start, end):
         start, end = max(1, int(start)), int(end)
         end = min(end, start + 249)
+        # (#2777) Reading in circles: trim() shortens old reads, the model reads them again, and that pushes out the next
+        # ones (one job read the same 5 headers 4-5 times each and spent its 60 steps without an edit). The third read of
+        # a range already read is refused: what it needs is in the spec, or it should edit with what it has.
+        key = os.path.normpath(path)
+        seen = self.reads.setdefault(key, [])
+        again = [s for (s, a, b) in seen if a <= start and end <= b]
+        if len(again) >= 2:
+            self.stats["reads_refused"] = self.stats.get("reads_refused", 0) + 1
+            return (f"refused: you already read lines {start}-{end} of {path} {len(again)} times (steps "
+                    f"{', '.join(map(str, again))}). Reading it again pushes other context out. Use the declarations "
+                    f"the spec gives, and make the edit now (or read a different part).")
+        seen.append((self.stats["steps"], start, end))
         with open(path, errors="replace", newline="") as f:
             lines = f.read().split("\n")
         part = lines[start - 1:end]
@@ -159,7 +224,8 @@ class Agent:
         while size() > 0.6 * budget_chars and i < len(messages) - 4:
             m = messages[i]
             if m["role"] == "tool" and len(m["content"]) > 200:
-                m["content"] = m["content"][:120] + "\n[older output trimmed]"
+                # (#2777) say what was dropped, so the model knows it read this and doesn't take the stub for the file
+                m["content"] = m["content"][:120] + "\n[older output trimmed to save context: rely on the spec and your notes, don't re-read it all]"
             i += 1
 
     def run(self):
@@ -167,9 +233,14 @@ class Agent:
         user = (f"{self.spec}\n\nFiles you may edit: {files}\nThe test: {self.task['test_cmd']} "
                 f"(already in the tree; the `test` tool builds and runs it).")
         messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
-        tools = {"grep": self.t_grep, "read": self.t_read, "edit": self.t_edit, "write": self.t_write, "test": self.t_test}
+        tools = {"find": self.t_find, "body": self.t_body, "outline": self.t_outline, "grep": self.t_grep, "read": self.t_read, "edit": self.t_edit, "write": self.t_write, "test": self.t_test}
         while self.stats["steps"] < self.a.max_steps:
             self.stats["steps"] += 1
+            if self.stats["steps"] == 21 and self.stats["edits"] == 0:
+                # (#2777) the no_change jobs of 2026-11-30 were still reading at step 60; most passing jobs edit by step 15
+                messages.append({"role": "user", "content": (
+                    f"20 steps and no change yet ({self.a.max_steps - 20} left). Stop exploring: the spec gives the "
+                    "declarations you need. Make the edit now (a new file: write, in parts of ~60 lines), then call test.")})
             if self.a.max_steps - self.stats["steps"] == 15 and self.stats["tests"] == 0:
                 # (#2214) a nudge before the step cap: make the change and test it, rather than keep reading
                 messages.append({"role": "user", "content": (
@@ -203,6 +274,15 @@ class Agent:
                     args = json.loads(c["function"].get("arguments") or "{}")
                 except json.JSONDecodeError:
                     args = None
+                if name in ("read", "grep", "outline") and self.stats["steps"] > 30 and self.stats["edits"] == 0:
+                    # (#2777) the step-21 nudge alone did not stop the f1-world retest: it re-read the same headers
+                    # until step 60. Past step 30 with no edit, only the short lookups and the edit tools answer.
+                    self.stats["reads_refused"] = self.stats.get("reads_refused", 0) + 1
+                    messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": (
+                        "refused: 30 steps without an edit. No more reading until you change something: make the edit "
+                        "the spec asks for now (edit, or write for a new file). For one exact declaration use "
+                        "body(name) or find(name).")})
+                    continue
                 if name == "done":
                     # (#2214) a change is not done before its test ran: the pilot's worst job edited for 60 steps and
                     # never tested, so it had nothing to fix from
