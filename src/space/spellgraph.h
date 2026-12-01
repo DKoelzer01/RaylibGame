@@ -38,9 +38,6 @@ struct SpellGraph {
 // Errors (short identifiers written to *error): TooLong, UnknownVersion, BadFormat, UnknownToken. `out` is left unchanged on failure.
 bool SpellGraph_Parse(const std::string& text, SpellGraph& out, std::string* error = nullptr);
 std::string SpellGraph_Text(const SpellGraph& g);        // canonical: nodes as stored, wires stably sorted by (from, pin)
-// The v1 text "shape:effect+effect:modifier+modifier" (spellcast.h) as a graph: the root, the modifiers in order, the shape,
-// its effects on the carrier's Deliver pin. False on an unknown id or a shape the grammar does not have yet (projectile).
-bool SpellGraph_FromLegacy(const std::string& text, SpellGraph& out);
 SpellGraph SpellGraph_Starter();                         // g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2
 
 #endif

@@ -149,15 +149,13 @@ SpellCastCore& Core() {
     return *h.core;
 }
 
-// A program text as a graph text: "g1/..." as it is, the v1 text "shape:effect" converted ("" when it does not convert).
+// An override's program: a "g1/..." text as it is, anything else "" (the v1 text "shape:effect" went with #2887).
 std::string AsGraphText(const std::string& text) {
-    if (text.compare(0, 3, "g1/") == 0) return text;
-    SpellGraph g;
-    return SpellGraph_FromLegacy(text, g) ? SpellGraph_Text(g) : std::string();
+    return text.compare(0, 3, "g1/") == 0 ? text : std::string();
 }
 
 // RAYLIBGAME_MAGIC_SPELL (spec section 9): "s0=<program>;s1=<program>" (an entry without "s<N>" is slot 0's), or one program,
-// which is slot 0's. A program is a "g1/" text or the v1 text.
+// which is slot 0's. A program is a "g1/" text.
 std::string OverrideProgram(const std::string& env, int slot) {
     if (env.empty()) return "";
     const bool digit0 = env[0] >= '0' && env[0] <= '9';
