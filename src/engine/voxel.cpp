@@ -308,6 +308,14 @@ const PlanetErosion* PlanetField::erosion() const {
     return erosionState && erosionState->active.load(std::memory_order_acquire) ? &erosionState->bake : nullptr;
 }
 
+// (#2524) The swamps' low floor is part of the bake's input ground: the bake routes its water over the ground the swamp
+// really has, and nothing moves the baked ground afterwards (the rivers' levels were shifted to follow it, #903).
+// RAYLIBGAME_SWAMP_BAKE=0: pulled down after the bake, as before (A/B; bakes its own cache).
+static bool SwampInBake() {
+    static const bool on = !(getenv("RAYLIBGAME_SWAMP_BAKE") && getenv("RAYLIBGAME_SWAMP_BAKE")[0] == '0');
+    return on;
+}
+
 void PlanetField::bakeErosion(const std::string& cachePath) {
     if (moon || !erosionState) return;
     // The whole planet (Plan 7 step 1, #355), on the raw land; then switched on. Loaded from cachePath when a bake of
@@ -489,6 +497,8 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
                 h += (hg - h) * cov * landMask;
             }
         }
+        // (#2524) The swamps' floor (biomeShape's regional part: no dunes at this footprint).
+        if (SwampInBake()) h += biomeShape(dir, h, 1.0e9f);
         // Keep the formations inside the field's elevation bound (maxElevation less its 65 m for detail and landforms):
         // a volcano or a fault on high ground compresses smoothly into the top 200 m instead of poking above the band
         // the chunk selection trusts (#593: seed 42 reached 1759 m against 1755).
@@ -931,7 +941,7 @@ float PlanetField::biomeShape(Vector3 dir, float h, float fp) const {
         dh += desert * crest * 9.0f * swell * smooth(4.0f, 20.0f, h) * std::clamp(2.0f - fp / 24.0f, 0.0f, 1.0f);
     }
     // (The badlands' 14 m mesa steps went with the cliff terraces, #543: mesas come from caprock strata in the bake, #587.)
-    if (swamp > 0.0f) {
+    if (swamp > 0.0f && (tBakeInput || !SwampInBake() || !erosion())) { // (with a bake the floor is in its input, #2524)
         // Swamps: pulled down toward a low, gently rolling floor 2-5 m above the sea.
         const float floorH = 3.5f + 1.5f * biomeJitter.fractal(1, x, y, z);
         if (h > floorH) dh += (floorH - h) * 0.85f * swamp;
@@ -1101,7 +1111,8 @@ RiverNetwork::Params PlanetField::riverParams() const {
             if (rp.bankHeight) rp.bankHeight = [this](Vector3 d) { return riverBakeGround(d); };
             if (rp.fineHeight) rp.fineHeight = [this](Vector3 d) { return riverBakeGround(d); };
         }
-        if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD")) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
+        // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
+        if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
     }
     return rp;
 }
