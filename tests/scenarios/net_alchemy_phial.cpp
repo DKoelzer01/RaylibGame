@@ -147,7 +147,9 @@ SCENARIO("net/alchemy-phial") {
         }
         c.waitingFor(TextFormat("phial_fire %d (empty phials %d, tank fire %d)", Have("phial_fire"), Have("phial"), TankMeasures(c, "essence_fire")));
         if (Have("phial_fire") != 3) {
-            if (c.t - S.t0 > 5.0) c.fail("bob's phials not filled 5 s after asking");
+            // (#2807) say why: the host answers a refused request with a chat line (out of reach, not there, not a phial use)
+            if (c.t - S.t0 > 5.0) c.fail(TextFormat("bob's phials not filled 5 s after asking (empty %d, full %d, tank fire %d, bob %s, chat: %s)",
+                                                    Have("phial"), Have("phial_fire"), TankMeasures(c, "essence_fire"), NetClient_StateName(S.bob.state), ChatTail(S.bob).c_str()));
             return false;
         }
         c.eq("the tank gave 3", TankMeasures(c, "essence_fire"), 17);
