@@ -3703,7 +3703,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
             const float fine = rocks.fractal(2, p.x * 9.0f + 283.0f, p.y * 9.0f, p.z * 9.0f);
             if (seam + 0.15f * fine > 0.12f) return VoxelMaterial::SaltCrust;
             if (facing > 0.55f && rocks.fractal(2, p.x * 2.5f, p.y * 2.5f + 283.0f, p.z * 2.5f) + 0.4f * fine > -0.1f) return VoxelMaterial::SaltCrust; // the floor's crust
-            if (fabsf(facing) < 0.5f && rocks.fractal(2, p.x * 3.5f, p.y * 3.5f, p.z * 3.5f + 283.0f) + 0.5f * fine > 0.28f) return VoxelMaterial::NitreCrust; // walls
+            if (fabsf(facing) < 0.5f && rocks.fractal(2, p.x * 3.5f, p.y * 3.5f, p.z * 3.5f + 283.0f) + 0.5f * fine > 0.4f) return VoxelMaterial::NitreCrust; // walls
         }
     }
     return rockHere();
