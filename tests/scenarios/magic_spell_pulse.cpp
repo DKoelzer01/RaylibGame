@@ -1,7 +1,12 @@
-// magic/spell-pulse (#2898, #2901): an orb whose pulse bursts four times beside a held hornhide.
-// Modelled on magic/spell-burst: the orb's pulse (Burst Chill) fires four times, each 15 ticks apart,
-// chilling A four times (4 x 8 = 32 health) while D (12 m to the side) loses nothing.
-// The orb fades after 6 s and nothing is refunded.
+// magic/spell-pulse (#2898, #2901; the spell grammar #2578, phase 3 PR 3A): a pulse in the game. RAYLIBGAME_MAGIC=1 and
+// RAYLIBGAME_MAGIC_ALL=1. The local player holds an inscribed scepter whose slot 0 is
+//     Cast -> Orb -> Light; pulse -> Burst -> Chill       g1/rt,ob,li,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5
+// Two hornhides are held in place: A 2 m ahead and 2.5 m to the right (beside the orb's path, inside every burst's 4 m),
+// D 12 m to the left (outside them). The player looks level, a little up, so the orb (2 m/s, 6 s) clears the ground.
+//   pulse: the cast costs the plan's price (85.9); A is chilled four times (8 each), the hits 13 to 17 ticks apart and
+//          the first 13 to 20 ticks after the Cast event; D loses nothing; four rings; the orb still flies at tick 100.
+//   fade:  400 ticks after the cast no carrier is left and nothing was refunded (every pulse happened).
+// Not checked here: how the orb and the rings look, a joined client, and a pulse cut short (unit tests cover the refund).
 #include "scenario.h"
 #include "animals.h"
 #include "focusbooks.h"
@@ -111,6 +116,7 @@ SCENARIO("magic/spell-pulse") {
         FocusBooks_Clear();
         S.book = FocusBooks_New();
         S.full = Inscribe(c, kOrbPulse, 0, "Orb Light, pulse Burst Chill");
+        if (S.full < 0.0) { c.fail("no plan"); return true; }
         c.near("the plan's price (135 + 4 x 181 tenths)", S.full, 85.9, 0.05);
         PlayerSession& ses = LocalSession();
         ses.inventory.grid()[Inventory::kGrid + ses.hotbar.selected] = InvSlot{ "scepter", 100, 0.0f, Focus_Record(S.book) };
@@ -174,9 +180,9 @@ SCENARIO("magic/spell-pulse") {
         c.lt("pulse: D, 12 m to the side, lost nothing", Lost(1), 0.01);
         c.eq("pulse: four rings were started", SpellFx_RingsMade() - S.rings0, 4);
         c.eq("pulse: the orb still flies", SpellCarriers_Live(), 1);
-        c.note("pulse: four bursts at ticks " + std::to_string(S.hitTicks[0] - S.castTick) + ", " +
-               std::to_string(S.hitTicks[1] - S.castTick) + ", " + std::to_string(S.hitTicks[2] - S.castTick) + ", " +
-               std::to_string(S.hitTicks[3] - S.castTick) + "; A lost " + std::to_string(Lost(0)) + ", D lost " + std::to_string(Lost(1)));
+        std::string ticks;
+        for (long long t : S.hitTicks) ticks += (ticks.empty() ? "" : ", ") + std::to_string(t - S.castTick);
+        c.note("pulse: bursts at ticks " + ticks + " after the Cast event; A lost " + std::to_string(Lost(0)) + ", D lost " + std::to_string(Lost(1)));
         S.phase = 0;
         return true;
     });
