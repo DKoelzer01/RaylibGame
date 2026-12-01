@@ -14,7 +14,7 @@
 #include <vector>
 
 SCENARIO("world/swamp-rivers") {
-    s.tags = { "terrain", "water" };
+    s.tags = { "world", "water", "terrain" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 300.0;
     s.record = false;
@@ -80,7 +80,7 @@ std::vector<SwampView> gSwampViews;
 }
 
 SCENARIO("world/swamp-views") {
-    s.tags = { "terrain", "water" };
+    s.tags = { "world", "water", "terrain" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" } }; // clear: rain and fog hide the subject
