@@ -16,13 +16,14 @@
 
 namespace {
 Vector3 lineAt{}; // body-local, on the ground on the line
-double lumOff = 0.0, lumRibbon = 0.0;
+double lumOff = 0.0, lumRibbon = 0.0, lumRibbonOff = 0.0;
+// The ribbon over the line: magic sight draws it 0.8 m over the height field (about 100 px above the ground there from 4 m).
+Vector3 RibbonAt() { return Vector3Add(lineAt, Vector3Scale(Vector3Normalize(lineAt), 0.8f)); }
 
 Vector3 Ground(ScenarioCtx& c, Vector3 dir) { dir = Vector3Normalize(dir); return Vector3Scale(dir, c.field->radius + c.field->elevation(dir)); }
-// Look at body-local `at` from the eye.
+// Look at body-local `at` from the camera (at eye height: from the player's feet the point sat at the screen's bottom edge).
 void LookAt(ScenarioCtx& c, Vector3 at) {
-    const Vector3 eye = (player.position - c.world.renderOrigin).toFloat();
-    player.forward = Vector3Normalize(Vector3Subtract(c.body->toWorld(at), eye));
+    player.forward = Vector3Normalize(Vector3Subtract(c.body->toWorld(at), c.world.camera.position));
 }
 // Body-local `at` in front of the camera and inside the screen with a margin (else a box round it measures nothing).
 bool OnScreen(ScenarioCtx& c, Vector3 at) {
@@ -81,6 +82,7 @@ SCENARIO("visual/ley-glow") {
         c.waitingFor("the world idle and the line on screen");
         if (c.t < 1.0 || !WorldIdle() || !OnScreen(c, lineAt)) return false;
         lumOff = LumAround(c, lineAt, 60);
+        lumRibbonOff = LumAround(c, RibbonAt(), 40);
         c.metric("luminance on the line, sight off", lumOff, "/255", false);
         return true;
     });
@@ -93,8 +95,10 @@ SCENARIO("visual/ley-glow") {
         Magic_SetLeyGroundGlowScale(0.0f);
         if (c.t < 0.6) return false;
         lumRibbon = LumAround(c, lineAt, 60);
+        const double onRibbon = LumAround(c, RibbonAt(), 40);
         c.metric("luminance on the line, ribbon only", lumRibbon, "/255", false);
-        c.gt("sight lights the line", lumRibbon - lumOff, 3.0);
+        c.metric("luminance on the ribbon", onRibbon, "/255", false);
+        c.gt("sight shows the ribbon", onRibbon - lumRibbonOff, 3.0);
         return true;
     });
     s.step("and its ground glow", 5.0, [](ScenarioCtx& c) {
