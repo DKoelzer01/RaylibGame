@@ -1,4 +1,4 @@
-// suit/gem-eye-crystal-cave (#2276): the ore scanner with the Gem Eye perk reads a crystal cave's lining. The scan looks
+// caves/gem-eye-scan (#2276): the ore scanner with the Gem Eye perk reads a crystal cave's lining. The scan looks
 // from a spot 8 m inside the wall of the crystal cave nearest the start (the one caves/crystal-view looks at; the player
 // is not moved there: Suit_ScanAt). Without the perk the scan does not name the cave; with one rank (32 m) it reads
 // quartz or amethyst, marked a crystal cave, at the wall's distance.
@@ -17,7 +17,7 @@ namespace {
 bool NamesTheCave() { return LocalSession().suit.scanKind.find("(crystal cave)") != std::string::npos; }
 }
 
-SCENARIO("suit/gem-eye-crystal-cave") {
+SCENARIO("caves/gem-eye-scan") {
     s.tags = { "caves", "gems", "suit" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 120.0;
