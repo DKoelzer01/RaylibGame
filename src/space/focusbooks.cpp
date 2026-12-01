@@ -147,6 +147,7 @@ std::string Focus_Program(const FocusType& f, uint32_t book, int slot) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 #include "mana.h"
 #include "spelltokens.h"
@@ -250,7 +251,7 @@ TEST(FocusBooks, TheFileBlockReadsLongLinesAndLeavesTheNextTokenAlone) {
     const std::string longProgram(kFocusBookProgramChars, 'z');
     FocusBooks_Set(b, 2, longProgram);
     FocusBooks_Set(b, 0, kProgram);
-    FILE* f = tmpfile();
+    FILE* f = UnitTest::ScratchFile();
     ASSERT_TRUE(f);
     fputs("before 1\n", f);
     FocusBooks_Save(f);
