@@ -362,7 +362,7 @@ static void DrawRings(Scene& world) {
 int SpellFx_RingCount() { return (int)rings.size(); }
 int SpellFx_RingsMade() { return ringsMade; }
 
-// Called once from onDraw3DLate: a depth-less draw late in onDraw3D (after Waterfalls_Draw3D) never reached the screen (#2822).
+// Called once from onDraw3DLate (main.cpp): after the glass, before the particles over the marks.
 void SpellFx_Draw3D(Scene& world) {
     DrawMarks(world);
     DrawRings(world);
