@@ -54,6 +54,22 @@ SCENARIO("water/river-on-ground") {
             if (over > 3.0f) ++over3;
             worst = std::max(worst, over);
         });
+        // (#2847) A lip's upstream samples that lie in water are not air under a sheet: a lake's (a fall at a lake's outlet:
+        // the lake floor lay 12 m under one's top) or another fall's plunge pool (a staircase of falls, each lip at the rim
+        // of the pool above: 54 of seed 2554's 71).
+        struct Pool { Vector3 c, lip; float r; };
+        std::vector<Pool> allPools;
+        const std::vector<RiverNetwork::Fall> all = net->waterfalls();
+        for (const RiverNetwork::Fall& f : all)
+            if (f.poolRadius > 0.0f) allPools.push_back({ Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, 0.6f * f.poolRadius / R))), f.lip, f.poolRadius });
+        auto waterAt = [&](const RiverNetwork::Fall& f, float m) {
+            const Vector3 d = Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R)));
+            float lv, lo;
+            if (net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin) return true;
+            for (const Pool& p : allPools)
+                if (Vector3Distance(d, p.c) * R < p.r && Vector3Distance(p.lip, f.lip) * R > 0.5f) return true;
+            return false;
+        };
         int falls = 0, hanging = 0, ledges = 0, sides = 0, boxSides = 0;
         float worstLip = 0.0f;
         for (const RiverNetwork::Fall& f : net->waterfalls()) {
@@ -66,8 +82,8 @@ SCENARIO("water/river-on-ground") {
             // (#2847) Measured from the bed (the top less the water's depth at the lip), as the river points above: from the
             // surface, every fall on a river over 3 m deep counted as hanging (7 of 23 on seed 2554, their beds on the ground).
             const float hang = f.top - f.depth - at(-4.0f);
-            if (hang > 3.0f) {
-                const bool ledge = f.top - f.depth - at(-12.0f) <= 3.0f;
+            if (hang > 3.0f && !waterAt(f, -4.0f)) {
+                const bool ledge = f.top - f.depth - at(-12.0f) <= 3.0f || waterAt(f, -12.0f);
                 ++(ledge ? ledges : hanging);
                 // What cut the ground 4 m upstream: the ground before the rivers' valleys and the links lower than the fall
                 // whose valleys reach there (how far off, their water and half width).
@@ -95,8 +111,7 @@ SCENARIO("water/river-on-ground") {
             }
         }
         // (#2525) Every fall on the planet, the same two samples (a levels change is judged planet-wide; no budget yet).
-        long allFalls = 0, allHanging = 0, allLedges = 0, badSteep = 0, badInPool = 0, steepFalls = 0;
-        const std::vector<RiverNetwork::Fall> all = net->waterfalls();
+        long allFalls = 0, allHanging = 0, allLedges = 0, badSteep = 0, inWater = 0, steepFalls = 0;
         for (const RiverNetwork::Fall& f : all) {
             auto dirAt = [&](float m) { return Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R))); };
             auto at = [&](float m) { return c.field->elevation(dirAt(m), 0.0f); };
@@ -104,26 +119,23 @@ SCENARIO("water/river-on-ground") {
             const bool steep = f.drop > std::max(2.0f, 0.4f * f.linkLen); // the slope rule's falls; the rest are rock steps (#2525)
             steepFalls += steep;
             if (f.top - f.depth - at(-4.0f) <= 3.0f) continue;
-            const bool ledge = f.top - f.depth - at(-12.0f) <= 3.0f;
+            if (waterAt(f, -4.0f)) { ++inWater; continue; }
+            const bool ledge = f.top - f.depth - at(-12.0f) <= 3.0f || waterAt(f, -12.0f);
             ++(ledge ? allLedges : allHanging);
             badSteep += steep;
-            bool inPool = false; // the sample 4 m upstream lies in another fall's plunge pool (a staircase: water, not air)
-            for (const RiverNetwork::Fall& o : all)
-                if (o.poolRadius > 0.0f && Vector3Distance(dirAt(-4.0f), Vector3Normalize(Vector3Add(o.lip, Vector3Scale(o.down, 0.6f * o.poolRadius / R)))) * R < o.poolRadius && Vector3Distance(o.lip, f.lip) * R > 0.5f) { inPool = true; break; }
-            badInPool += inPool;
-            if (allHanging + allLedges <= 10 || (!steep && !inPool && allHanging + allLedges <= 60)) {
+            if (allHanging + allLedges <= 12) {
                 std::string near;
                 const Vector3 up4 = dirAt(-4.0f);
                 net->forEachPieceNear(up4, 175.0f, [&](const RiverNetwork::Near& nr) {
                     if (nr.level < f.top - 3.0f) near += TextFormat(" [%.0f m, water %.1f, half %.1f]", nr.dist, nr.level, nr.halfWidth);
                 });
-                c.note(TextFormat("  planet %s%s%s: top %.1f, depth %.1f, drop %.1f, at %.2f of %.0f m; ground -20/-12/-4/0/+4: %.1f %.1f %.1f %.1f %.1f; before water %.1f, river ground %.1f; lower links:%s",
-                                  ledge ? "ledge" : "hanging", steep ? " steep" : " rockstep", inPool ? " in-pool" : "", f.top, f.depth, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
+                c.note(TextFormat("  planet %s%s: top %.1f, depth %.1f, drop %.1f, at %.2f of %.0f m; ground -20/-12/-4/0/+4: %.1f %.1f %.1f %.1f %.1f; before water %.1f, river ground %.1f; lower links:%s",
+                                  ledge ? "ledge" : "hanging", steep ? " steep" : " rockstep", f.top, f.depth, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
                                   c.field->elevationBase(up4, 0.0f), c.field->riverBankHeight(up4), near.c_str()));
             }
         }
-        c.note(TextFormat("planet-wide: %ld falls (%ld on steep ground), %ld hanging, %ld ledges; of those %ld on steep ground, %ld with the sample in another fall's pool",
-                          allFalls, steepFalls, allHanging, allLedges, badSteep, badInPool));
+        c.note(TextFormat("planet-wide: %ld falls (%ld on steep ground), %ld hanging, %ld ledges (%ld of them on steep ground); %ld more with the ground low 4 m upstream in a lake's or a pool's water",
+                          allFalls, steepFalls, allHanging, allLedges, badSteep, inWater));
         c.metric("falls on the planet", (double)allFalls, "falls", false);
         c.metric("falls hanging over 3 m, planet-wide", (double)allHanging, "falls");
         c.metric("falls with a ledge over 3 m, planet-wide", (double)allLedges, "falls");
