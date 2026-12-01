@@ -231,13 +231,56 @@ const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Fin
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 21u);   // (#2808) with the burst
+    EXPECT_EQ(SpellTokens_All().size(), 25u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
-    ASSERT_EQ(Tok("on_hit").carriers.size(), 2u);
+    ASSERT_EQ(Tok("on_hit").carriers.size(), 3u);
     EXPECT_EQ(Tok("on_hit").carriers[0], SpellTokens_Find("touch"));
     EXPECT_EQ(Tok("on_hit").carriers[1], SpellTokens_Find("bolt")) << "(#2767) a bolt's hit releases a payload too";
+    EXPECT_EQ(Tok("on_hit").carriers[2], SpellTokens_Find("orb"));
     EXPECT_EQ(SpellTokens_Find("bolt"), 19) << "appended: the tokens before it keep their indices";
+}
+
+TEST(SpellTokens, PhaseThreeRows) {
+    LoadShipped();
+    EXPECT_EQ(SpellTokens_Find("orb"), 21);
+    EXPECT_EQ(SpellTokens_Find("on_end"), 22);
+    EXPECT_EQ(SpellTokens_Find("pulse"), 23);
+    EXPECT_EQ(SpellTokens_Find("split"), 24);
+    EXPECT_EQ(Tok("orb").code, "ob");
+    EXPECT_EQ(Tok("on_end").code, "oe");
+    EXPECT_EQ(Tok("pulse").code, "pu");
+    EXPECT_EQ(Tok("split").code, "sp");
+    EXPECT_EQ(Tok("orb").cls, TokenClass::Carrier);
+    EXPECT_EQ(Tok("orb").cost, 60);
+    EXPECT_EQ(Tok("orb").reachDm, 120);
+    EXPECT_EQ(Tok("orb").speedDm, 20);
+    EXPECT_EQ(Tok("orb").flies, "spell_orb");
+    EXPECT_EQ(Tok("orb").Shape(), CarrierShape::Bolt);
+    EXPECT_EQ(Tok("on_end").cls, TokenClass::Trigger);
+    EXPECT_EQ(Tok("on_end").carriers.size(), 2u);
+    EXPECT_EQ(Tok("on_end").carriers[0], SpellTokens_Find("bolt"));
+    EXPECT_EQ(Tok("on_end").carriers[1], SpellTokens_Find("orb"));
+    EXPECT_EQ(Tok("on_end").pulses, 0);
+    EXPECT_EQ(Tok("on_end").hasParam, false);
+    EXPECT_EQ(Tok("pulse").cls, TokenClass::Trigger);
+    EXPECT_EQ(Tok("pulse").pulses, 4);
+    EXPECT_EQ(Tok("pulse").pulseTicks, 15);
+    EXPECT_EQ(Tok("pulse").carriers.size(), 2u);
+    EXPECT_EQ(Tok("split").cls, TokenClass::Modifier);
+    EXPECT_EQ(Tok("split").split, 3);
+    EXPECT_EQ(Tok("split").fanTenths, 100);
+    EXPECT_EQ(Tok("split").factor, 1000);
+    EXPECT_EQ(Tok("split").powerMul, 1000);
+    EXPECT_EQ(Tok("split").reachMul, 1000);
+    EXPECT_EQ(Tok("power").split, 0);
+    std::string err;
+    EXPECT_FALSE(SpellTokens_LoadText("token p | pp | trigger | P | pulse 1 15\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token p | pp | trigger | P | pulse 4 0\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token s | ss | modifier | S | factor 1000 | fan 1 100\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token s | ss | modifier | S | factor 1000 | fan 3 5\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token s | ss | carrier | S | cost 10 | finds point | fan 3 100\n", err));
+    LoadShipped();
 }
 
 TEST(SpellTokens, FindAndFindCodeAgree) {

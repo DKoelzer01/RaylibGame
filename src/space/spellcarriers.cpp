@@ -224,6 +224,21 @@ TEST(SpellCarriers, ShippedFliesRowsExist) {
     EXPECT_EQ(SpellTokens_All()[bolt].speedDm, 300);
 }
 
+TEST(SpellCarriers, ShippedOrbRows) {
+  Tables();   // existing helper: loads mana and spell tokens
+  const int orb = SpellTokens_Find("orb"); ASSERT_GE(orb, 0);
+  EXPECT_EQ(SpellTokens_All()[orb].flies, "spell_orb") << "the orb flies as spell_orb";
+  EXPECT_EQ(SpellTokens_All()[orb].speedDm, 20) << "the orb's speedDm is 20";
+  EXPECT_EQ(SpellTokens_All()[orb].reachDm, 120) << "the orb's reachDm is 120";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("fire")), "spell_orb_fire") << "fire row";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("frost")), "spell_orb_frost") << "frost row";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("rot")), "spell_orb_rot") << "rot row";
+  EXPECT_EQ(RowId("spell_orb", -1), "spell_orb") << "no mana: the plain one";
+  EXPECT_EQ(RowId("spell_orb", Mana_Aether()), "spell_orb") << "Aether: the plain one";
+  ProjKind k; ASSERT_TRUE(Proj_KindNamed("spell_orb", k));
+  EXPECT_GE(Proj_Kind(k).life * 60.0f, 900.0f) << "the row's life is a backstop above the interpreter's";
+}
+
 TEST(SpellCarriers, ListenerMapsEvents) {
     const auto netOf = [](int index) { return (uint64_t)(1000 + index); };
     ProjHit h;
