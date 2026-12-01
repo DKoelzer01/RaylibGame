@@ -17,7 +17,7 @@ uint32_t CellHash(int x, int y, int z, uint32_t seed) {
 } // namespace
 
 const char* UndergroundRegion_Name(UndergroundRegion r) {
-    static const char* names[] = { "none", "karst", "volcanic", "frozen", "crystal", "flooded", "fungal" };
+    static const char* names[] = { "none", "karst", "volcanic", "frozen", "crystal", "flooded", "fungal", "salt" };
     const int i = (int)r;
     return i >= 0 && i < (int)UndergroundRegion::Count ? names[i] : "?";
 }
@@ -35,6 +35,9 @@ UndergroundRegion UndergroundRegion_Classify(const UndergroundInputs& in) {
     const Biome b = (Biome)in.biome;
     if (b == Biome::Swamp || (in.moist > 0.8f && in.depth < kDepth.floodedWetMax)) return UndergroundRegion::Flooded;
     if ((b == Biome::Jungle || b == Biome::Forest) && in.moist > 0.55f && in.depth > kDepth.fungalMin && in.depth < kDepth.fungalMax && in.roll < 0.45f) return UndergroundRegion::Fungal;
+    // (#1471) Salt caverns: old evaporite beds, in sedimentary rock under dry ground (deserts, badlands), in patches.
+    if ((b == Biome::Desert || b == Biome::Badlands || in.moist < 0.25f) && in.province == 0 && in.depth > kDepth.saltMin && in.depth < kDepth.saltMax && in.roll < 0.5f)
+        return UndergroundRegion::Salt;
     return UndergroundRegion::None;
 }
 
@@ -88,7 +91,11 @@ TEST(Underground, ClassifyFollowsTheRules) {
     { auto k = in; k.biome = (int)Biome::Swamp; EXPECT_EQ(UndergroundRegion_Classify(k), UndergroundRegion::Flooded); }
     { auto k = in; k.biome = (int)Biome::Jungle; k.moist = 0.7f; k.roll = 0.2f; EXPECT_EQ(UndergroundRegion_Classify(k), UndergroundRegion::Fungal); }
     { auto k = in; k.biome = (int)Biome::Jungle; k.moist = 0.7f; k.roll = 0.6f; EXPECT_EQ(UndergroundRegion_Classify(k), UndergroundRegion::None) << "fungal in patches"; }
+    { auto k = in; k.biome = (int)Biome::Desert; k.moist = 0.1f; k.roll = 0.3f; EXPECT_EQ(UndergroundRegion_Classify(k), UndergroundRegion::Salt); }
+    { auto k = in; k.biome = (int)Biome::Desert; k.moist = 0.1f; k.roll = 0.3f; k.province = 1; EXPECT_EQ(UndergroundRegion_Classify(k), UndergroundRegion::None) << "granite holds no salt beds"; }
+    { auto k = in; k.biome = (int)Biome::Desert; k.moist = 0.1f; k.roll = 0.3f; k.depth = 400.0f; EXPECT_EQ(UndergroundRegion_Classify(k), UndergroundRegion::None) << "under the salt's depth"; }
     EXPECT_STREQ(UndergroundRegion_Name(UndergroundRegion::Fungal), "fungal");
+    EXPECT_STREQ(UndergroundRegion_Name(UndergroundRegion::Salt), "salt");
 }
 
 // #1952: the depth table's bands, and the orders its readers rely on.

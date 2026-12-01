@@ -39,6 +39,7 @@ struct DepthTable {
     float crystalMin = 150.0f;       // rare crystal pockets below this
     float floodedWetMax = 100.0f;    // very wet ground floods its caves above this
     float fungalMin = 30.0f, fungalMax = 250.0f;
+    float saltMin = 30.0f, saltMax = 300.0f;   // dry ground: salt caverns between these (#1471)
 
     // Ore (#504, #598). Each ore's and vein family's own depth range stays in its data (ores.txt minDepth, the families'
     // min/max depth, #1466, #1467).

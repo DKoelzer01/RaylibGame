@@ -11,7 +11,7 @@
 
 class PlanetField;
 
-enum class UndergroundRegion : uint8_t { None = 0, Karst, Volcanic, Frozen, Crystal, Flooded, Fungal, Count };
+enum class UndergroundRegion : uint8_t { None = 0, Karst, Volcanic, Frozen, Crystal, Flooded, Fungal, Salt, Count };
 const char* UndergroundRegion_Name(UndergroundRegion r);
 
 // What the classification reads (the cell centre's): depth under the surface above it (m), the rock province (strata.h:

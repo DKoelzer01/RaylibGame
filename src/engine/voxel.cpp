@@ -3660,11 +3660,17 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     // floor and lower walls are crusted with yellow sulfur (SulfurCrust); rare in the shallow caves, a quarter of the
     // ground or so from the middle band down, where the heat with depth starts (#1472). RAYLIBGAME_VENT_FIELDS=0: none. GUESSES.
     static const bool ventFieldsOn = !(getenv("RAYLIBGAME_VENT_FIELDS") && getenv("RAYLIBGAME_VENT_FIELDS")[0] == '0');
+    // (#1471) Salt caverns: in the Salt region (old evaporite beds under dry ground) the cave cuts through level seams of
+    // rock salt a metre or two thick (SaltCrust: about a third of the heights, the seams' levels drifting over ~60 m), and
+    // salt crusts much of the floor; on the dry walls between the seams nitre grows in powdery patches (NitreCrust).
+    // RAYLIBGAME_SALT_CAVES=0: none. GUESSES.
+    static const bool saltCavesOn = !(getenv("RAYLIBGAME_SALT_CAVES") && getenv("RAYLIBGAME_SALT_CAVES")[0] == '0');
     constexpr float kIceMinDepth = 10.0f, kIceEdge = 20.0f, kVentMinDepth = 40.0f;
     const bool iceBand = iceCavesOn && depth > kIceMinDepth && depth < kDepth.frozenMax + kIceEdge;
     const bool fungalBand = fungalCavesOn && depth > kDepth.fungalMin - kIceEdge && depth < kDepth.fungalMax + kIceEdge;
     const bool ventBand = ventFieldsOn && depth > kVentMinDepth;
-    if ((iceBand || fungalBand || ventBand) && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
+    const bool saltBand = saltCavesOn && depth > kDepth.saltMin - kIceEdge && depth < kDepth.saltMax + kIceEdge;
+    if ((iceBand || fungalBand || ventBand || saltBand) && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
         const Vector3 q = { p.x + kIceEdge * rocks.fractal(1, p.x * 0.5f + 419.0f, p.y * 0.5f, p.z * 0.5f),
                             p.y + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f + 419.0f, p.z * 0.5f),
                             p.z + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f, p.z * 0.5f + 419.0f) };
@@ -3687,6 +3693,16 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
                                     - 2.0f * (field - bar);
                 if (crust < 0.1f + 0.5f * Vector3DotProduct(normal, up)) return VoxelMaterial::SulfurCrust;
             }
+        }
+        if (saltBand && region == UndergroundRegion::Salt) {
+            const float facing = Vector3DotProduct(normal, up);
+            // The seams: a noise of the height (0.8 m a unit) whose levels a ~60 m noise shifts by up to 6 m.
+            const float level = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z) + 6.0f * rocks.fractal(1, p.x * 0.4f + 283.0f, p.y * 0.4f, p.z * 0.4f);
+            const float seam = rocks.fractal(2, level * 1.25f, 283.0f, 0.0f);
+            const float fine = rocks.fractal(2, p.x * 9.0f + 283.0f, p.y * 9.0f, p.z * 9.0f);
+            if (seam + 0.15f * fine > 0.12f) return VoxelMaterial::SaltCrust;
+            if (facing > 0.55f && rocks.fractal(2, p.x * 2.5f, p.y * 2.5f + 283.0f, p.z * 2.5f) + 0.4f * fine > -0.1f) return VoxelMaterial::SaltCrust; // the floor's crust
+            if (fabsf(facing) < 0.5f && rocks.fractal(2, p.x * 3.5f, p.y * 3.5f, p.z * 3.5f + 283.0f) + 0.5f * fine > 0.28f) return VoxelMaterial::NitreCrust; // walls
         }
     }
     return rockHere();
