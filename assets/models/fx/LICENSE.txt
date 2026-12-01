@@ -1,0 +1,1 @@
+in-house: Art session (Claude), spell fx meshes #2782; source Z:\art-sources\fx\fx_build.py (also writes resources/textures/fx/spell_sprites.png, spell_mark.png)
