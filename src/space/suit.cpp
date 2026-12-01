@@ -104,12 +104,9 @@ void Resize(int slots) {
     for (const std::string& id : Suit_PackSlots(S().fitted, slots)) inventory.add(id, 1);
 }
 
-void Scan(Scene& world) {
+// The scan from a body-local point of a planet (the player's, or a test's).
+void ScanFrom(const PlanetField* pf, Vector3 me) {
     S().scanDist = -1.0f; S().scanKind.clear(); S().scanOdds.clear();
-    Planetoid* body = player.nearest;
-    const PlanetField* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
-    if (!pf) return;
-    const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
     // (#2063) Density mode: the families' rough odds over the 3x3x3 deposit cells (96 m each) around you.
     {
         const int cx = (int)floorf(me.x / kVeinCell), cy = (int)floorf(me.y / kVeinCell), cz = (int)floorf(me.z / kVeinCell);
@@ -151,7 +148,16 @@ void Scan(Scene& world) {
     }
 }
 
+void Scan(Scene& world) {
+    Planetoid* body = player.nearest;
+    const PlanetField* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
+    if (pf) ScanFrom(pf, body->toLocalOf(player.position, world.renderOrigin));
+    else { S().scanDist = -1.0f; S().scanKind.clear(); S().scanOdds.clear(); }
+}
+
 } // namespace
+
+void Suit_ScanAt(const PlanetField& pf, Vector3 local) { ScanFrom(&pf, local); }
 
 const SuitStats& Suit_Stats() { return S().stats; }
 const std::string& Suit_Worn() { return S().worn; }
