@@ -3696,9 +3696,10 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
         }
         if (saltBand && region == UndergroundRegion::Salt) {
             const float facing = Vector3DotProduct(normal, up);
-            // The seams: a noise of the height (0.8 m a unit) whose levels a ~60 m noise shifts by up to 6 m.
+            // The seams: a noise of the height (`rocks` is a 1/22 m noise: x 4.4 is a seam every ~5 m) whose levels a
+            // ~55 m noise shifts by up to 6 m.
             const float level = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z) + 6.0f * rocks.fractal(1, p.x * 0.4f + 283.0f, p.y * 0.4f, p.z * 0.4f);
-            const float seam = rocks.fractal(2, level * 1.25f, 283.0f, 0.0f);
+            const float seam = rocks.fractal(2, level * 4.4f, 283.0f, 0.0f);
             const float fine = rocks.fractal(2, p.x * 9.0f + 283.0f, p.y * 9.0f, p.z * 9.0f);
             if (seam + 0.15f * fine > 0.12f) return VoxelMaterial::SaltCrust;
             if (facing > 0.55f && rocks.fractal(2, p.x * 2.5f, p.y * 2.5f + 283.0f, p.z * 2.5f) + 0.4f * fine > -0.1f) return VoxelMaterial::SaltCrust; // the floor's crust

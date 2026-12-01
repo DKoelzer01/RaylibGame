@@ -36,7 +36,7 @@ UndergroundRegion UndergroundRegion_Classify(const UndergroundInputs& in) {
     if (b == Biome::Swamp || (in.moist > 0.8f && in.depth < kDepth.floodedWetMax)) return UndergroundRegion::Flooded;
     if ((b == Biome::Jungle || b == Biome::Forest) && in.moist > 0.55f && in.depth > kDepth.fungalMin && in.depth < kDepth.fungalMax && in.roll < 0.45f) return UndergroundRegion::Fungal;
     // (#1471) Salt caverns: old evaporite beds, in sedimentary rock under dry ground (deserts, badlands), in patches.
-    if ((b == Biome::Desert || b == Biome::Badlands || in.moist < 0.25f) && in.province == 0 && in.depth > kDepth.saltMin && in.depth < kDepth.saltMax && in.roll < 0.5f)
+    if ((b == Biome::Desert || b == Biome::Badlands || in.moist < 0.25f) && in.province == 0 && in.depth > kDepth.saltMin && in.depth < kDepth.saltMax && in.roll < 0.75f)
         return UndergroundRegion::Salt;
     return UndergroundRegion::None;
 }
