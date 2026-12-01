@@ -49,13 +49,26 @@ float SpellFx_RingAlpha(float age);                   // 1 while it grows, then 
 int SpellFx_RingCount();
 int SpellFx_RingsMade();                 // (tests) rings started since the program began
 
+// (#2770) The local caster's wind-up: a ring of the spell's glyphs (spellicons.txt keys: the next step's carrier and effect
+// tokens) before the casting hand, facing the view, its glyphs lighting one by one and its rim drawing round as `fraction`
+// 0..1 fills. Call every frame of the wind-up; a drawn frame without the call has no ring. SpellFx_CastFlash when the cast
+// fires: the ring, all lit, swells and fades over kSpellFlashS. Only the local caster's (other casters' wind-ups are not
+// sent to clients yet).
+void SpellFx_WindUp(float fraction, const std::vector<std::string>& glyphs);
+void SpellFx_CastFlash();
+constexpr float kSpellFlashS = 0.25f;                      // GUESS
+float SpellFx_GlyphAlpha(int i, int n, float fraction);   // glyph i of n: 0 until fraction i/n, 1 from (i+1)/n
+int SpellFx_GlyphsDrawn();               // tests: wind-up glyphs drawn in the last SpellFx_Draw3D
+int SpellFx_FlashesMade();               // tests: cast flashes started since the program began
+bool SpellFx_Flashing();                 // a cast flash is showing
+
 void SpellFx_Update(float dt);           // ages the lights, marks and rings (game time); a new frame's particle budget
 void SpellFx_AddLights(Scene& world);    // the live lights into world.localLights (after it is refilled)
 int SpellFx_LightCount();
 // (#2770) Ground marks (scorch, frost, crystal...): a soft disc on the ground below the effect, in the row's colour, lit
 // by the day like the ground (its `glow` part added unlit), fading out over its last third. At most kMaxMarks, the oldest
 // dropped. Drawn in the 3D pass (depth-tested, no depth write).
-// The marks, then the burst rings; once, from onDraw3DLate (after the glass, before the particles over them).
+// The marks, the burst rings, then the wind-up ring; once, from onDraw3DLate (after the glass, before the particles over them).
 void SpellFx_Draw3D(Scene& world);
 int SpellFx_MarkCount();
 int SpellFx_MarksDrawn(); // tests: mark quads (lit and glow passes) past the view cull in the last SpellFx_Draw3D

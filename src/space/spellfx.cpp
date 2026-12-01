@@ -3,6 +3,7 @@
 #include "locallights.h"
 #include "particles.h"
 #include "scene.h"
+#include "spellicons.h"
 #include "voxel.h"
 #include "worldtypes.h"
 
@@ -49,6 +50,14 @@ struct FxRing { const Planetoid* body; Vector3 local; float radius, age; uint32_
 std::vector<FxRing> rings;
 constexpr size_t kMaxRings = 64;        // the oldest goes first (a ring lives under half a second)
 int ringsMade = 0;
+
+// (#2770) The local caster's wind-up ring: set each frame by SpellFx_WindUp, taken by the next draw.
+bool windSet = false;
+float windFraction = 0.0f;
+std::vector<std::string> windGlyphs;
+float windSpin = 0.0f;   // rad: the ring turns slowly (game time)
+float flashAge = -1.0f;  // s since the cast flash started; < 0: none
+int glyphsDrawn = 0, flashesMade = 0;
 
 std::string Trim(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
@@ -254,6 +263,8 @@ void SpellFx_Update(float dt) {
     particlesThisFrame = 0;
     for (FxRing& g : rings) g.age += dt;
     rings.erase(std::remove_if(rings.begin(), rings.end(), [](const FxRing& g) { return g.age >= kSpellRingLifeS; }), rings.end());
+    windSpin = fmodf(windSpin + 0.6f * dt, 2.0f * PI); // GUESS: 0.6 rad/s
+    if (flashAge >= 0.0f && (flashAge += dt) >= kSpellFlashS) flashAge = -1.0f;
 }
 
 int marksDrawn = 0;
@@ -334,7 +345,7 @@ void SpellFx_AddLights(Scene& world) {
 }
 
 int SpellFx_LightCount() { return (int)lights.size(); }
-void SpellFx_Clear() { lights.clear(); marks.clear(); rings.clear(); particlesThisFrame = 0; } // (marks and rings hold their body too)
+void SpellFx_Clear() { lights.clear(); marks.clear(); rings.clear(); particlesThisFrame = 0; windSet = false; flashAge = -1.0f; } // (marks and rings hold their body too)
 
 // ---- (#2808) The ring of a burst (SpellFx kind 2) ----
 
@@ -417,10 +428,98 @@ static void DrawRings(Scene& world) {
 int SpellFx_RingCount() { return (int)rings.size(); }
 int SpellFx_RingsMade() { return ringsMade; }
 
+// ---- (#2770) The wind-up ring and the cast flash ----
+
+void SpellFx_WindUp(float fraction, const std::vector<std::string>& glyphs) {
+    windSet = true;
+    windFraction = std::clamp(fraction, 0.0f, 1.0f);
+    windGlyphs = glyphs;
+}
+void SpellFx_CastFlash() { flashAge = 0.0f; ++flashesMade; }
+float SpellFx_GlyphAlpha(int i, int n, float fraction) { return n <= 0 ? 0.0f : std::clamp(fraction * n - i, 0.0f, 1.0f); }
+int SpellFx_GlyphsDrawn() { return glyphsDrawn; }
+int SpellFx_FlashesMade() { return flashesMade; }
+bool SpellFx_Flashing() { return flashAge >= 0.0f; }
+
+// The ring hangs in front of the camera (render space near the origin, so floats are exact enough): 0.7 m ahead, low and
+// to the right where the focus is held. GUESS sizes: glyph circle 0.16 m, glyphs 0.075 m, rim 0.21 m.
+static void DrawWindUp(Scene& world) {
+    glyphsDrawn = 0;
+    const bool winding = windSet;
+    windSet = false;
+    const bool flash = flashAge >= 0.0f;
+    if (!winding && !flash) return;
+    const float t = flash ? flashAge / kSpellFlashS : 0.0f;
+    const float fill = flash ? 1.0f : windFraction;
+    const float swell = 1.0f + 0.8f * t, fade = 1.0f - t;
+    const Camera3D& cam = world.camera;
+    const Vector3 f = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    const Vector3 r = Vector3Normalize(Vector3CrossProduct(f, cam.up));
+    const Vector3 u = Vector3CrossProduct(r, f);
+    const Vector3 c = Vector3Add(cam.position, Vector3Add(Vector3Scale(f, 0.7f), Vector3Add(Vector3Scale(r, 0.24f), Vector3Scale(u, -0.2f))));
+    const Color tint = { 200, 170, 255, 255 }; // GUESS: the pool bar's violet
+    auto onRing = [&](float ang, float rad) {   // angle 0 at the top, clockwise as seen
+        return Vector3Add(c, Vector3Add(Vector3Scale(u, cosf(ang) * rad), Vector3Scale(r, sinf(ang) * rad)));
+    };
+    rlDrawRenderBatchActive();
+    rlDisableDepthTest(); // (held before the eye: a wall closer than 0.7 m must not cut it)
+    rlDisableDepthMask();
+    rlDisableBackfaceCulling();
+    BeginBlendMode(BLEND_ADDITIVE);
+    // The rim, drawn round from the top as the wind-up fills.
+    constexpr int kSegments = 48;
+    const float rimIn = 0.205f * swell, rimOut = 0.215f * swell;
+    const int segs = (int)std::ceil(kSegments * fill);
+    rlBegin(RL_TRIANGLES);
+    rlColor4ub(tint.r, tint.g, tint.b, (unsigned char)(180.0f * fade));
+    for (int s = 0; s < segs; ++s) {
+        const float a0 = 2.0f * PI * fill * s / segs, a1 = 2.0f * PI * fill * (s + 1) / segs;
+        const Vector3 p0 = onRing(a0, rimIn), p1 = onRing(a0, rimOut), p2 = onRing(a1, rimOut), p3 = onRing(a1, rimIn);
+        rlVertex3f(p0.x, p0.y, p0.z); rlVertex3f(p1.x, p1.y, p1.z); rlVertex3f(p2.x, p2.y, p2.z);
+        rlVertex3f(p0.x, p0.y, p0.z); rlVertex3f(p2.x, p2.y, p2.z); rlVertex3f(p3.x, p3.y, p3.z);
+    }
+    rlEnd();
+    // The glyphs: 8 round the ring, the spell's tokens in turn, each lit as the fill passes it, upright along the radius.
+    const Texture2D atlas = SpellIcons_Texture();
+    if (atlas.id != 0) {
+        constexpr int kGlyphs = 8;
+        const float half = 0.0375f * swell, rad = 0.16f * swell;
+        rlSetTexture(atlas.id);
+        rlBegin(RL_QUADS);
+        for (int i = 0; i < kGlyphs; ++i) {
+            const float a = flash ? fade : SpellFx_GlyphAlpha(i, kGlyphs, fill) * fade;
+            if (a <= 0.0f) continue;
+            const std::string& key = windGlyphs.empty() ? std::string("fallback") : windGlyphs[i % windGlyphs.size()];
+            float uv0[2], uv1[2];
+            SpellIcons_UV(key, uv0, uv1);
+            const float ang = 2.0f * PI * (i + 0.5f) / kGlyphs + windSpin;
+            const Vector3 at = onRing(ang, rad);
+            const Vector3 up = Vector3Scale(Vector3Normalize(Vector3Subtract(at, c)), half); // the glyph's top points out
+            const Vector3 side = Vector3Scale(Vector3Normalize(Vector3CrossProduct(f, up)), half);
+            rlColor4ub(tint.r, tint.g, tint.b, (unsigned char)(230.0f * a));
+            const Vector3 q0 = Vector3Subtract(Vector3Add(at, up), side), q1 = Vector3Subtract(Vector3Subtract(at, up), side);
+            const Vector3 q2 = Vector3Add(Vector3Subtract(at, up), side), q3 = Vector3Add(Vector3Add(at, up), side);
+            rlTexCoord2f(uv0[0], uv0[1]); rlVertex3f(q0.x, q0.y, q0.z);
+            rlTexCoord2f(uv0[0], uv1[1]); rlVertex3f(q1.x, q1.y, q1.z);
+            rlTexCoord2f(uv1[0], uv1[1]); rlVertex3f(q2.x, q2.y, q2.z);
+            rlTexCoord2f(uv1[0], uv0[1]); rlVertex3f(q3.x, q3.y, q3.z);
+            ++glyphsDrawn;
+        }
+        rlEnd();
+        rlSetTexture(0);
+    }
+    rlDrawRenderBatchActive();
+    EndBlendMode();
+    rlEnableBackfaceCulling();
+    rlEnableDepthMask();
+    rlEnableDepthTest();
+}
+
 // Called once from onDraw3DLate (main.cpp): after the glass, before the particles over the marks.
 void SpellFx_Draw3D(Scene& world) {
     DrawMarks(world);
     DrawRings(world);
+    DrawWindUp(world);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -510,5 +609,27 @@ TEST(SpellFx, BurstRingsGrowFadeAndEnd) { // (#2808)
     EXPECT_EQ(SpellFx_RingCount(), 64) << "capped, the oldest dropped";
     SpellFx_Clear();
     EXPECT_EQ(SpellFx_RingCount(), 0);
+}
+TEST(SpellFx, WindUpGlyphsLightInTurnAndTheFlashEnds) { // (#2770)
+    EXPECT_FLOAT_EQ(SpellFx_GlyphAlpha(0, 8, 0.0f), 0.0f);
+    EXPECT_NEAR(SpellFx_GlyphAlpha(0, 8, 1.0f / 16.0f), 0.5f, 1e-5f) << "the first glyph half lit half way through its eighth";
+    EXPECT_FLOAT_EQ(SpellFx_GlyphAlpha(0, 8, 0.125f), 1.0f);
+    EXPECT_FLOAT_EQ(SpellFx_GlyphAlpha(1, 8, 0.125f), 0.0f) << "the next one starts where the first is full";
+    EXPECT_NEAR(SpellFx_GlyphAlpha(7, 8, 0.99f), 0.92f, 1e-4f);
+    EXPECT_FLOAT_EQ(SpellFx_GlyphAlpha(7, 8, 1.0f), 1.0f) << "all lit when the wind-up is full";
+    EXPECT_FLOAT_EQ(SpellFx_GlyphAlpha(0, 0, 1.0f), 0.0f);
+
+    SpellFx_Clear();
+    const int made = SpellFx_FlashesMade();
+    SpellFx_CastFlash();
+    EXPECT_EQ(SpellFx_FlashesMade() - made, 1);
+    EXPECT_TRUE(SpellFx_Flashing());
+    SpellFx_Update(kSpellFlashS - 0.05f);
+    EXPECT_TRUE(SpellFx_Flashing());
+    SpellFx_Update(0.1f);
+    EXPECT_FALSE(SpellFx_Flashing()) << "over after kSpellFlashS";
+    SpellFx_CastFlash();
+    SpellFx_Clear();
+    EXPECT_FALSE(SpellFx_Flashing()) << "a world change ends it";
 }
 #endif
