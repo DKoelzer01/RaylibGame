@@ -320,6 +320,62 @@ SCENARIO("world/surface-consistency") {
         c.metric("perched river points: under another link's lower valley", (double)perchedOther, "points");
         c.metric("perched river points: unexplained", (double)(perched - perchedBase - perchedOther), "points");
         c.metric("perched river points within 40 m of a fall's lip", (double)perchedNearFall, "points");
+        // Open river edges (#2524): the river's water is drawn to 1.05 half widths from its line; where the ground just
+        // past that (1 m) lies under the level, the water ends in the air as a wall. Each side of every centre point; also
+        // the ground 6 m past the edge (the valley floor: how far over the water it stands, and how rough it is).
+        long edges = 0, openEdges = 0, openDeep = 0, openBase = 0, openDown = 0, openOther = 0, edgeWet = 0, openStep = 0, openShallow = 0;
+        double floorSum = 0.0, floorSq = 0.0;
+        net->forEachCentrePoint(10.0f, [&](Vector3 d, float, float) {
+            if (Vector3DotProduct(d, home) < cosReach) return;
+            float lv, lo;
+            if (net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin) return;
+            const RiverNetwork::Hit rh = net->nearest(d, 20.0f);
+            if (!rh.found || rh.dist > 1.0f) return;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, rh.down));
+            for (float sgn : { -1.0f, 1.0f }) {
+                const float edge = 1.05f * rh.halfWidth;
+                const Vector3 e = Vector3Normalize(Vector3Add(d, Vector3Scale(side, sgn * (edge + 1.0f) / R)));
+                const float under = rh.level - ground(e);
+                ++edges;
+                // Water of another link (a bend's inside, a joint, a confluence) at that point: at the level or over it the
+                // edge is not open (water meets water); lower, the water steps down there (counted on its own).
+                const RiverNetwork::Hit eh = net->nearest(e, 20.0f);
+                const bool wet = eh.found && eh.dist < 1.05f * eh.halfWidth;
+                if (under > 0.2f && wet) { ++(eh.level > rh.level - 0.2f ? edgeWet : openStep); }
+                else if (under > 0.2f) {
+                    ++openEdges;
+                    if (under <= 3.0f) ++openShallow; // the gaps a low bank closes (RiverNetwork::freeboard); deeper: the level's fault
+                    // Why: the ground before any water shaping is already that low; else a lower link's valley or channel
+                    // reaches there (the lowest one: down the same river, or not); else unexplained.
+                    int low = -1; float lowLv = rh.level - 0.2f;
+                    net->forEachPieceNearId(e, 175.0f, [&](int i, float, float plv, float) { if (plv < lowLv) { lowLv = plv; low = i; } });
+                    bool down = false;
+                    for (int k = net->downstreamPiece(rh.piece), j = 0; k >= 0 && j < 64 && !down; k = net->downstreamPiece(k), ++j) down = k == low;
+                    if (rh.level - c.field->riverBankHeight(e) > 0.2f) ++openBase;
+                    else if (low >= 0) ++(down ? openDown : openOther);
+                }
+                if (under > 1.0f && !wet) ++openDeep;
+                const float over = ground(Vector3Normalize(Vector3Add(d, Vector3Scale(side, sgn * (edge + 6.0f) / R)))) - rh.level;
+                floorSum += over; floorSq += (double)over * over;
+            }
+        });
+        const double floorMean = edges ? floorSum / edges : 0.0;
+        c.note(TextFormat("river edges: %ld sides, %ld open (ground 1 m past the water over 0.2 m under the level), %ld over 1 m under; the ground 6 m past the edge stands %.2f m over the level on average (spread %.2f m)",
+                          edges, openEdges, openDeep, floorMean, edges ? sqrt(std::max(0.0, floorSq / edges - floorMean * floorMean)) : 0.0));
+        c.metric("open river edges (ground past the water over 0.2 m under the level)", (double)openEdges, "sides");
+        c.metric("open river edges over 1 m under the level", (double)openDeep, "sides");
+        c.metric("open river edges at most 3 m under the level", (double)openShallow, "sides");
+        // Near seed 42's start: 4.9% of the sides without the bank (RAYLIBGAME_RIVER_FREEBOARD=0), 0.71% with it (what is left
+        // lay deeper before the bank, which fades out from 3 to 5 m). GUESS: 2%.
+        c.check("under 2% of river sides open with the ground at most 3 m under the level", edges > 0 && openShallow * 50 < edges);
+        c.note(TextFormat("open river edges by cause: %ld on ground that low before the water, %ld under a link down the same river, %ld under another link, %ld unexplained",
+                          openBase, openDown, openOther, openEdges - openBase - openDown - openOther));
+        c.metric("open river edges: ground low before the water", (double)openBase, "sides");
+        c.metric("open river edges: under a link down the same river", (double)openDown, "sides");
+        c.metric("open river edges: under another link", (double)openOther, "sides");
+        c.note(TextFormat("river edges in another link's water: %ld at the level or over it (not open), %ld in lower water (a step in the water)", edgeWet, openStep));
+        c.metric("river edges where the water steps down into a lower link's", (double)openStep, "sides");
+        c.metric("river sides sampled", (double)edges, "sides", false);
 
         const PlanetField::PondCensus pc = c.field->pondCensus(home, kReach);
         c.note(TextFormat("ponds: %d in the bake, %d kept (%d within %.0f m); rejected: %d shadowed (same 260 m cell), %d in a lake's water, %d on a lake's bank, %d by a river, %d level too low, %d bowl depth; %d hollows show water",

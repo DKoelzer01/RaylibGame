@@ -1,7 +1,7 @@
 // combat/spell-bolt (#2711, spell phase 2 C0): the projectile core's caster skip and the bolt look. Seed 42 starts at night;
 // the player stands on foot at the start. A spell bolt shot straight down from the eye hits its caster unless it carries
 // skipSession 0 (the local player): then it flies through to the ground. Then fire and frost bolts cross the view (glowing,
-// each with a local light).
+// each with a local light and, #2770, a trail).
 #include "scenario.h"
 #include "locallights.h"
 #include "player.h"
@@ -74,8 +74,11 @@ SCENARIO("combat/spell-bolt") {
         }
         static int mostLights = 0; // (the light count the frame after a bolt is in view; the night start has no other lights)
         mostLights = std::max(mostLights, LocalLights_Count());
+        static int mostTrails = 0; // (#2770) spellfx.txt `trail` rows: a ribbon behind each bolt in view
+        mostTrails = std::max(mostTrails, Projectiles_TrailsDrawn());
         if (fired < 6 || c.t < 4.0) return false;
         c.gt("bolt lights uploaded while they flew", mostLights, 0.5);
+        c.gt("bolt trails drawn while they flew", mostTrails, 0.5);
         return true;
     });
 }

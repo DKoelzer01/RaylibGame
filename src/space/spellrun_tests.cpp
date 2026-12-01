@@ -283,6 +283,28 @@ TEST(SpellRunTest, IfCreatureAtCastScopeUsesTheHint) {
     }
 }
 
+TEST(SpellRunTest, TheThenSideIsPricedAndRunBothWays) {   // (#2719) the price the cast press takes is the side the runtime runs
+    LoadAll();
+    const auto plan = PlanOf(kIfCreature);
+    const auto burnOnly = PlanOf("g1/rt,to,bu/0.0-1,1.0-2");   // pin 0 (then) alone
+    const auto healOnly = PlanOf("g1/rt,se,he/0.0-1,1.0-2");   // pin 1 (else) alone
+    const int thenPrice = SpellPlan_Price(*plan, 0, -1, std::vector<int8_t>{ 1 });
+    const int elsePrice = SpellPlan_Price(*plan, 0, -1, std::vector<int8_t>{ 0 });
+    EXPECT_EQ(thenPrice, SpellPlan_Price(*burnOnly, 0, -1, {})) << "decided 1 (true) prices pin 0: Touch Burn";
+    EXPECT_EQ(elsePrice, SpellPlan_Price(*healOnly, 0, -1, {})) << "decided 0 (false) prices pin 1: Self Heal";
+    EXPECT_NE(thenPrice, elsePrice) << "the two sides must differ for this test to tell them apart";
+    for (const bool creature : { true, false }) {
+        Runner run; Fake w; w.crs = { { 7, 1.0f } };
+        const SpellCtx ctx = Ctx(1, creature ? 7 : 0);
+        const auto decided = SpellRun_Decide(*plan, 0, -1, ctx, w);
+        ASSERT_EQ(decided.size(), 1u);
+        EXPECT_EQ(SpellPlan_Price(*plan, 0, -1, decided), creature ? thenPrice : elsePrice) << "the price at the press follows the decision";
+        Cast(*run.r, w, plan, ctx);
+        ASSERT_EQ(w.applies.size(), 1u);
+        EXPECT_EQ(w.applies[0], creature ? "0 burn 1 7 1000" : "0 heal 2 1 1000") << "and the side that runs is the side priced";
+    }
+}
+
 TEST(SpellRunTest, IfCreatureInAPayloadUsesItsTarget) {
     LoadAll();
     const char* afterIf = "g1/rt,to,li,af:1,ic,se,he,se,li/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-7,5.0-6,7.0-8";   // after a touch: if creature Heal else Light

@@ -420,6 +420,25 @@ std::vector<ConduitPortDef> Conduit_DefaultPorts(bool eu, bool generator, bool f
     return out;
 }
 
+std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared) {
+    static const CInt3 kOut[6] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 } }; // N E S W U D
+    std::vector<ConduitPortDef> defs = declared;
+    if (defs.empty()) // the default until a machine declares its own: an item port on each side face
+        for (int f = 0; f < 4; ++f) { ConduitPortDef d; d.face = f; d.kind = ConduitPortKind::ItemIn; defs.push_back(d); }
+    std::set<CInt3> inPart(cells.begin(), cells.end());
+    std::vector<ConduitPortAt> out;
+    for (const CInt3& c : cells)
+        for (int f = 0; f < 6; ++f) {
+            if (inPart.count({ c.x + kOut[f].x, c.y + kOut[f].y, c.z + kOut[f].z })) continue; // an inner face
+            for (const ConduitPortDef& d : defs) {
+                if (d.face != f) continue;
+                ConduitPortAt p; p.slot = Conduit_PortSlot(c, 0, d); p.face = f; p.kind = d.kind; p.maxSize = d.maxSize;
+                out.push_back(p);
+            }
+        }
+    return out;
+}
+
 CInt3 Conduit_PortSlot(CInt3 partCell, int partFacing, const ConduitPortDef& port) {
     // Local slot (0..7 per axis) in the part's own frame, written out per face. u runs left to right and v bottom to top
     // seen from outside the face: N looks toward +z (its right is -x), S toward -z (right +x), E toward -x (right -z),
@@ -1068,6 +1087,27 @@ TEST(Conduit, Joints) {
     EXPECT_TRUE(Conduit_Joints({ Pipe(3, 2, { {70, 4, -1}, {47, 4, -1} }) }, ports).empty());
     EXPECT_TRUE(Conduit_Joints({ Cable(4, 1, { {70, 4, 3}, {47, 4, 3} }) }, ports).empty());
     EXPECT_TRUE(Conduit_Joints({ Belt(5, { {70, 0, 4}, {46, 0, 4} }) }, ports).empty());
+}
+
+// (#2559) Conduit_CellPorts: the default is an item_in on each outer side face; declared ports replace it, on outer faces only.
+TEST(Conduit, CellPorts) {
+    const std::vector<CInt3> two = { { 0, 0, 0 }, { 1, 0, 0 } }; // a 2x1 machine along x
+    std::vector<ConduitPortAt> p = Conduit_CellPorts(two, {});
+    EXPECT_EQ(p.size(), 6u) << "2 cells x 4 side faces - the 2 inner ones";
+    for (const ConduitPortAt& a : p) { EXPECT_EQ(a.kind, ConduitPortKind::ItemIn); EXPECT_LT(a.face, 4); }
+    std::vector<ConduitPortDef> decl;
+    std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("E:item_out U:fluid_in:max2", decl, &why)) << why;
+    p = Conduit_CellPorts(two, decl);
+    ASSERT_EQ(p.size(), 3u) << "U on both cells; E only on the cell at x = 1 (the other's E is inner)";
+    EXPECT_EQ(p[0].face, 4); EXPECT_EQ(p[0].kind, ConduitPortKind::FluidIn); EXPECT_EQ(p[0].maxSize, 2);
+    EXPECT_EQ(p[1].face, 1); EXPECT_EQ(p[1].kind, ConduitPortKind::ItemOut); EXPECT_EQ(Conduit_CellOf(p[1].slot), (CInt3{ 1, 0, 0 }));
+    EXPECT_EQ(p[2].face, 4); EXPECT_EQ(Conduit_CellOf(p[2].slot), (CInt3{ 1, 0, 0 }));
+    // the default slots equal what the belt rule used before: the E face of cell (5, 0, 0) is slot (47, 4, 3)
+    const std::vector<ConduitPortAt> one = Conduit_CellPorts({ { 5, 0, 0 } }, {});
+    ASSERT_EQ(one.size(), 4u);
+    EXPECT_EQ(one[1].face, 1);
+    EXPECT_EQ(one[1].slot, (CInt3{ 47, 4, 3 }));
 }
 
 TEST(Conduit, BeltSaveLoad) {
