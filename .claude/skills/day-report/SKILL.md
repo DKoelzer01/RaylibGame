@@ -16,7 +16,14 @@ Runs in four steps. Only the summaries cost real tokens (one Sonnet subagent per
    `~/.claude/projects` (sessions and `subagents/`, subagents counted to their parent; one turn per API message id).
    Then fetch PR data once: for every PR number in tokens.json, `gh pr view <n> --json number,title,state,mergedAt,additions,deletions,changedFiles`,
    `jq -s` into `<run>/prs.json` (strip `\r` from the number list: Windows jq output has CRLF).
-3. **Summaries**: one `Agent` call per agent in `tokens.json`, `model: sonnet`, all in one message. Prompt: "Read
+3. **Summaries, cheap default (no Anthropic usage, ~45 s each, #2834):** only agents with real activity (several PRs or
+   a long digest; one line from the digest for the tiny ones). Run, one after another (the local model has 2 slots shared with code_worker):
+   `bash tools/coord/local_summarize.sh <run> <slug> "<Agent name>"` (llm-small on deweyserver; trims the digest to ~55K chars;
+   `images` is always []). Then read each result: the 9B confuses issue numbers with PRs (calls a still-open issue "fixed"),
+   pads with filler work items, and misses incidents. Fix wrong or filler lines in the JSON with jq. Add 1-3 images yourself
+   from the capture paths in the digest (rule 6 of the brief) for the visual agents.
+   **Fallback / better prose:** one `Agent` call per agent, `model: haiku` (about 120K tokens each in practice), all in one message.
+   Sonnet only when the user asks for it. Prompt for the Agent calls: "Read
    .claude/skills/day-report/summarize-brief.md and follow it. Substitutions: AGENT=..., SLUG=..., RUN=..., SINCE=..., UNTIL=...".
    The brief makes each agent write `<run>/summary/<slug>.json` and downscaled images under `<run>/out/img/<slug>/`.
    Do not start game windows for screenshots: use existing captures only (home-PC rule, CLAUDE.md).
