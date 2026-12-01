@@ -242,6 +242,9 @@ public:
     // The ground beside a river before the river shapes it (#640): elevation() without the channel and with the gullies
     // and cliff faces faded out, as elevation() does near a river. The bake-native network holds its levels under it.
     float riverBankHeight(Vector3 dir) const;
+    // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
+    // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
+    float riverBakeGround(Vector3 dir) const;
     // The generated water's level for the chunk water lattice (#609): waterElevation, plus a narrow stream's level out to
     // about half a lattice step beside it where the ground stands over the water (the terrain hides it there), so a
     // lattice of nodes 4 samples apart does not miss a stream narrower than its spacing.
