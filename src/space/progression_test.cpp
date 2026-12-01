@@ -96,10 +96,16 @@ namespace {
 
     // Like a player putting building stone, logs and gems in a chest: digging and chopping now give
     // those too (M21, M22), and a full grid refuses a craft's output.
+    // The five building stones count as any_stone, which the campfire (8) and kiln (16) take, so they are kept up to
+    // kKeepStone each; stashing them all at every craft left the kiln 3 of 16 (#2869).
     void Stash() {
         static const char* kStash[] = { "granite", "basalt", "sandstone", "limestone", "marble",
                                         "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond", "grain_seeds", "root_seeds", "flax_seeds", "berries" };
-        for (const char* id : kStash) { const int n = inventory.count(id); if (n > 0) inventory.remove(id, n); }
+        constexpr int kKeepStone = 100, kStones = 5;
+        for (int i = 0; i < int(sizeof(kStash) / sizeof(kStash[0])); ++i) {
+            const int n = inventory.count(kStash[i]) - (i < kStones ? kKeepStone : 0);
+            if (n > 0) inventory.remove(kStash[i], n);
+        }
     }
     // Saw one log (of whatever wood is carried) into planks; false with no logs.
     bool SawLog() {
