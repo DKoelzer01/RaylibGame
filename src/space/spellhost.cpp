@@ -1184,13 +1184,16 @@ TEST(SpellHost, OverrideProgramForms) {
     EXPECT_EQ(OverrideProgram(both, 0), kBurn);
     EXPECT_EQ(OverrideProgram(both, 1), kHeal);
     EXPECT_EQ(OverrideProgram(both, 2), "");
-    SpellGraph g;
-    ASSERT_TRUE(SpellGraph_FromLegacy("touch:burn", g));
-    const std::string legacy = OverrideProgram("touch:burn", 0);
-    EXPECT_EQ(legacy, SpellGraph_Text(g));
-    EXPECT_EQ(legacy.compare(0, 3, "g1/"), 0);
-    EXPECT_EQ(OverrideProgram("touch:burn", 1), "");
-    EXPECT_EQ(OverrideProgram("nonsense:zzz", 0), "") << "a text that does not convert is no program";
+    EXPECT_EQ(OverrideProgram(std::string("s1=") + kHeal, 0), "");
+    EXPECT_EQ(OverrideProgram(std::string("s1=") + kHeal, 1), kHeal);
+}
+
+TEST(SpellHost, OverrideProgramTakesGraphTextOnly) {
+    Fresh();
+    EXPECT_EQ(OverrideProgram("touch:burn", 0), "") << "the v1 text went with SpellGraph_FromLegacy (#2887)";
+    EXPECT_EQ(OverrideProgram("s0=touch:burn", 0), "");
+    EXPECT_EQ(OverrideProgram(std::string("s0=touch:burn;s1=") + kHeal, 1), kHeal) << "a bad entry does not hide the next one";
+    EXPECT_EQ(OverrideProgram("nonsense:zzz", 0), "");
 }
 
 TEST(SpellHost, EditOfForeignBookRefused) {
