@@ -29,6 +29,16 @@ namespace {
         return h;
     }
 
+    // (#2524) Valleys from the shapes stored at each piece's nodes. RAYLIBGAME_RIVER_CORRIDOR_STORED=0: from the noise at
+    // the sample, as before (A/B; the node pass reads it too, so it is part of the river cache key).
+    bool StoredCorridors() {
+        static const bool on = !(getenv("RAYLIBGAME_RIVER_CORRIDOR_STORED") && getenv("RAYLIBGAME_RIVER_CORRIDOR_STORED")[0] == '0');
+        return on;
+    }
+    PlanetErosion::ValleyShape ShapeAt(const PlanetErosion::ValleyShape& a, const PlanetErosion::ValleyShape& b, float t) {
+        return { a.rim + (b.rim - a.rim) * t, a.depth + (b.depth - a.depth) * t, a.floorShare + (b.floorShare - a.floorShare) * t, a.wallExp + (b.wallExp - a.wallExp) * t };
+    }
+
     float SegDist(Vector3 p, Vector3 a, Vector3 b, float& t) {
         const Vector3 ab = Vector3Subtract(b, a);
         const float l2 = Vector3DotProduct(ab, ab);
@@ -837,6 +847,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         Piece pc{ A, B, la, lb, wa, wb, da, db };
         pc.mid = Vector3Scale(Vector3Add(A, B), 0.5f); pc.halfLen = 0.5f * Vector3Distance(A, B);
         pc.reachSlope = std::max(0.0f, la - lb) / std::max(1.0f, 2.0f * pc.halfLen);
+        // (#2524) The valley at both nodes, kept with the link: a link and the next one down share the node, so the valley
+        // runs on unbroken across it.
+        pc.ca = PlanetErosion::valleyShape(wa, ero.valleyNoise(Vector3Normalize(A)));
+        pc.cb = PlanetErosion::valleyShape(wb, ero.valleyNoise(Vector3Normalize(B)));
         pc.inLake = fineLake.count(nodeCell[k]) && (p < 0 || fineLake.count(nodeCell[p]));
         // A waterfall only where the worn ground itself drops steeply (#540; more than 0.4 m per m over the link): there the level
         // holds to where the ground first falls under it. A gentler drop is a rapid, its level along the link: stepping
@@ -948,7 +962,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
                 float dist, s;
                 const float lv = valleyLevel(q, p, dist, s);
                 if (dist >= kValleyReach) continue;
-                cut = std::max(cut, ero.valleyCut(d, base, dist, lv, q.wa + (q.wb - q.wa) * s));
+                cut = std::max(cut, StoredCorridors() ? ero.valleyCut(d, base, dist, lv, ShapeAt(q.ca, q.cb, s)) : ero.valleyCut(d, base, dist, lv, q.wa + (q.wb - q.wa) * s));
             }
             return base - cut;
         };
@@ -1256,9 +1270,11 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     return lv;
 }
 
-void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float, float)>& fn, const RockSlope* rockSlope) const {
+void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(const Near&)>& fn, const RockSlope* rockSlope) const {
     const auto& list = index[cellOf(dir)];
     const Vector3 p = Vector3Scale(dir, R);
+    PlanetErosion::ValleyNoise noise{};
+    bool haveNoise = false;
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
@@ -1268,7 +1284,13 @@ void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::functio
         const float hw = pc.wa + (pc.wb - pc.wa) * t;
         float pdc;
         const FallSite* pool = poolAt(i, p, pdc);
-        fn(d, lv, hw, pool ? std::max(hw, d + (pool->poolR - pdc)) : hw); // (the pool's rim as nearest() reports it)
+        Near nr{ d, lv, hw, pool ? std::max(hw, d + (pool->poolR - pdc)) : hw, {} }; // (the pool's rim as nearest() reports it)
+        if (StoredCorridors()) nr.shape = ShapeAt(pc.ca, pc.cb, t);
+        else if (bake) { // A/B: the valley's shape from the noise at the sample
+            if (!haveNoise) { noise = bake->valleyNoise(dir); haveNoise = true; }
+            nr.shape = PlanetErosion::valleyShape(hw, noise);
+        }
+        fn(nr);
     }
 }
 
@@ -1461,7 +1483,7 @@ void RiverNetwork::initFlow() {
 // ---------------------------------------------------------------------------------------------
 
 namespace {
-    constexpr char kRiverMagic[4] = { 'R', 'I', 'V', '2' }; // RIV2: + fall sites (#641)
+    constexpr char kRiverMagic[4] = { 'R', 'I', 'V', '3' }; // RIV2: + fall sites (#641); RIV3: + each piece's valley shapes (#2524)
     // rivers.cpp's build: the build code lives here, so a rebuilt file never loads a network an older build made.
     constexpr const char* kRiverBuildStamp = __DATE__ " " __TIME__;
 
@@ -1506,6 +1528,7 @@ void RiverNetwork::serialise(std::vector<unsigned char>& out) const {
     o.pod((uint32_t)pieces.size());
     for (const Piece& pc : pieces) { // field by field: the struct has padding
         o.v3(pc.a); o.v3(pc.b); o.pod(pc.la); o.pod(pc.lb); o.pod(pc.wa); o.pod(pc.wb); o.pod(pc.da); o.pod(pc.db);
+        o.pod(pc.ca); o.pod(pc.cb); // four floats each (no padding)
         o.v3(pc.mid); o.pod(pc.halfLen); o.pod(pc.fallT); o.pod(pc.reachSlope); o.pod((uint8_t)pc.inLake);
         o.pod(pc.backTop); o.pod(pc.backDist); o.v3(pc.backLip); o.v3(pc.backDir);
         for (int b : pc.backFalls) o.pod(b);
@@ -1534,6 +1557,7 @@ bool RiverNetwork::deserialise(const unsigned char* p, size_t size) {
     for (Piece& pc : pieces) {
         uint8_t inLake = 0;
         in.v3(pc.a); in.v3(pc.b); in.pod(pc.la); in.pod(pc.lb); in.pod(pc.wa); in.pod(pc.wb); in.pod(pc.da); in.pod(pc.db);
+        in.pod(pc.ca); in.pod(pc.cb);
         in.v3(pc.mid); in.pod(pc.halfLen); in.pod(pc.fallT); in.pod(pc.reachSlope); in.pod(inLake); pc.inLake = inLake != 0;
         in.pod(pc.backTop); in.pod(pc.backDist); in.v3(pc.backLip); in.v3(pc.backDir);
         for (int& b : pc.backFalls) in.pod(b);

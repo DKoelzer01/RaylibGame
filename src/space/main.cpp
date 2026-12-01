@@ -2812,7 +2812,7 @@ int main(int argc, char** argv)
                         // The ground the rivers run on (relief out, before their valleys and channels), and the lowest water
                         // level of the river links within the valleys' reach (the deepest valley floor that may cut here).
                         float lowLevel = 1e30f, lowDist = 0.0f;
-                        net->forEachPieceNear(d, 175.0f, [&](float dist, float plv, float, float) { if (plv < lowLevel) { lowLevel = plv; lowDist = dist; } });
+                        net->forEachPieceNear(d, 175.0f, [&](const RiverNetwork::Near& nr) { if (nr.level < lowLevel) { lowLevel = nr.level; lowDist = nr.dist; } });
                         printf("bench: probe river: %+5.0f E %+5.0f N  level %6.1f bed %6.1f ground %6.1f base %6.1f  half %4.1f banks %6.1f %6.1f  river ground %6.1f, lowest water near %6.1f %3.0f m off%s\n",
                                e, nn, level, level - depth, wf->elevation(d, 0.0f), wf->elevationBase(d, 0.0f), h.halfWidth, bankL, bankR,
                                wf->riverBankHeight(d), lowLevel, lowDist, inLake ? " (lake)" : "");

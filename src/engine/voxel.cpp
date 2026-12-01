@@ -787,7 +787,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         if (valleys || mask) {
             // The pieces near, gathered once for the mask and the valleys (the valleys cut the masked ground). Over the cap
             // the farthest gives way, whatever the cell's order (a confluence of cascades has about two dozen within reach).
-            struct Near { float d, lv, hw, wet; };
+            using Near = RiverNetwork::Near;
             struct NearList { Near v[48]; int n = 0; } nl;
             // #641: the gorge walls round and below the falls climb the beds here, each as steep as its rock holds (Strata_Hardness
             // 0 soft .. 1 hardest -> 0.5 .. 6 m/m, GUESS).
@@ -802,21 +802,20 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 const float k = Strata_Hardness(Strata_RockAt(c->col, hh / scl, c->f->fieldSeed));
                 return 0.5f + 5.5f * k * k;
             };
-            netAll->forEachPieceNear(dir, 175.0f, [l = &nl](float d, float lv, float hw, float wet) {
+            netAll->forEachPieceNear(dir, 175.0f, [l = &nl](const Near& nr) {
                 Near* slot = l->n < 48 ? &l->v[l->n++] : nullptr;
-                if (!slot) { slot = &l->v[0]; for (Near& o : l->v) if (o.d > slot->d) slot = &o; if (slot->d <= d) return; }
-                *slot = { d, lv, hw, wet };
+                if (!slot) { slot = &l->v[0]; for (Near& o : l->v) if (o.dist > slot->dist) slot = &o; if (slot->dist <= nr.dist) return; }
+                *slot = nr;
             }, valleys ? &rockSlope : nullptr); // (the rock only shapes the valleys' levels)
             if (nl.n > 0) {
-                const PlanetErosion::ValleyNoise vn = erosion()->valleyNoise(dir);
                 if (mask) {
                     float keep = 1.0f;
-                    for (int i = 0; i < nl.n; i++) keep = std::min(keep, erosion()->valleyDetail(nl.v[i].d, nl.v[i].hw, nl.v[i].wet, vn));
+                    for (int i = 0; i < nl.n; i++) keep = std::min(keep, PlanetErosion::valleyDetail(nl.v[i].dist, nl.v[i].wet, nl.v[i].shape));
                     h -= l.relief * (1.0f - keep);
                 }
                 if (valleys) {
                     float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
-                    for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].d, nl.v[i].lv, nl.v[i].hw, &vn));
+                    for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
                     h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
                 }
             }
@@ -1034,7 +1033,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
