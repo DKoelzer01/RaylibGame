@@ -252,25 +252,33 @@ void Alchemy_Recipes(std::vector<Factory::RecipeInfo>& out) {
     // paid in Aether essence. A craft takes the fewest inputs that give a whole output at the circle's rate (Transmute_OutPer1000In,
     // integer permille): 5 stone for 1 dirt, or 1 input for several outputs when the input is worth more.
     if (Transmute_Set("circle") == 0) Transmute_Load();
-    const int circle = Transmute_Set("circle");
-    if (circle > 0 && Aspects_Find("aether")) {
-        std::vector<std::string> items;
-        for (const auto& [type, aspects] : Aspects_Sources()) if (StartsWith(type, "item:") && !aspects.empty()) items.push_back(type.substr(5));
+    // (#2392 P9) The chambers do the same on power at a better rate: LV (chamber_lv) and MV (chamber_mv), no burden.
+    struct TransmuteMachine { PartType machine; const char* set; int eu; };
+    const TransmuteMachine machines[] = {
+        { PartType::TransmutationCircle, "circle", 0 },
+        { PartType::TransmutationChamberLv, "chamber_lv", settings.distillEu },
+        { PartType::TransmutationChamberMv, "chamber_mv", settings.distillEu * 2 }, // GUESS: the MV chamber draws twice the LV one
+    };
+    std::vector<std::string> items;
+    for (const auto& [type, aspects] : Aspects_Sources()) if (StartsWith(type, "item:") && !aspects.empty()) items.push_back(type.substr(5));
+    for (const TransmuteMachine& m : machines) {
+        const int rate = Transmute_Set(m.set);
+        if (rate <= 0 || !Aspects_Find("aether")) continue;
         for (const std::string& from : items)
             for (const std::string& to : items) {
                 if (!Transmute_Allowed(from, to)) continue;
-                const int per1000 = Transmute_OutPer1000In(from, to, circle); // outputs for 1000 inputs
+                const int per1000 = Transmute_OutPer1000In(from, to, rate); // outputs for 1000 inputs
                 if (per1000 <= 0) continue;
                 const int nIn = per1000 >= 1000 ? 1 : (1000 + per1000 - 1) / per1000;
                 const int nOut = (int)((long long)nIn * per1000 / 1000);
                 if (nOut <= 0) continue;
                 Factory::RecipeInfo r;
-                r.machine = PartType::TransmutationCircle;
+                r.machine = m.machine;
                 r.in.push_back({ from, nIn });
                 r.in.push_back({ Alchemy_EssenceItem("aether"), Transmute_AetherCost(to, nOut) });
                 r.out.push_back({ to, nOut });
                 r.ticks = settings.brewTicks;
-                r.eu = 0;
+                r.eu = m.eu;
                 out.push_back(r);
             }
     }
