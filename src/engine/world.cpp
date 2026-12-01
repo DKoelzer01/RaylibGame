@@ -191,15 +191,19 @@ uint64_t WorldFingerprint(const Scene& world) {
         // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
         // different points before the terrain was even asked.
         auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
+        const double tBody = GetTime(); double worst = 0.0; int worstH = -1; // (#2735 diagnostic: a 29 s fingerprint on a server)
         for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
             if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
             const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
-            for (float hgt : heights) {
-                const float r = p->flat ? 0.0f : hgt;
+            for (int hi = 0; hi < 3; ++hi) {
+                const float r = p->flat ? 0.0f : heights[hi];
+                const double t0 = GetTime();
                 const float d = p->field->baseDensity(Vector3Scale(dir, r));
+                if (GetTime() - t0 > worst) { worst = GetTime() - t0; worstH = hi; }
                 mix(&d, sizeof(d));
             }
         }
+        if (GetTime() - tBody > 0.5) printf("fingerprint: body %s took %.0f ms (slowest sample %.0f ms at height %d)\n", p->name.c_str(), 1000.0 * (GetTime() - tBody), 1000.0 * worst, worstH);
     }
     return h;
 }
