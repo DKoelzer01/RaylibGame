@@ -25,5 +25,10 @@ void Magic_DrawDebugHUD(Scene& world);
 
 // Magic sight's look (#1249): ribbons within `range` m of the camera, nodes within 1.5 x range.
 void Magic_DrawSight3D(Scene& world, float range, bool throughRock);
+// (#2772) The ground glow under the ribbons: its alpha at full flow for the sun's height (dot of the sun direction with the
+// ground's up): faint by day (0.08), rising through dusk to 0.3 at night. Bands drawn by the last Magic_DrawSight3D.
+float Magic_LeyGroundGlow(float sunUp);
+int Magic_LeyGlowDrawn();
+void Magic_SetLeyGroundGlowScale(float s); // 1 normally; 0 hides it (visual/ley-glow measures what it adds)
 // The node whose glow is under the crosshair within `range` m (of those magic sight last drew): false if none.
 bool Magic_SightNodeAhead(Scene& world, float range, ManaNode& out, float& dist);

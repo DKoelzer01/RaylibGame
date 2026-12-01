@@ -169,3 +169,6 @@ model item:hoe tools/hoe.glb
 model part:gate machines/gate.glb
 model part:gate_vault machines/gate_vault.glb
 model part:gate_portcullis machines/gate_portcullis.glb
+# (#2863) the shade: art-sources/creatures/shade_build.py, on the avatar's rig and clips (a humanoid species: avatar.cpp poses it,
+# AvatarState::model). Its robe "ghost" is alpha-blended and its eyes and core "glow" emissive (#2774's contract).
+model creature:shade creatures/shade.glb

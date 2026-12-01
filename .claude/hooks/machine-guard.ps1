@@ -65,8 +65,7 @@ try {
             # holder, and two runs at once spoil timing and captures (user, 2026-11-23). A run that needs two processes
             # (a host and a client) opts out with SLOT_PARALLEL=1 in the command.
             if ($cmd -notmatch 'SLOT_PARALLEL=1') {
-                $busy = Get-Process -Name 'game', 'game_tests' -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Path -and $_.Path -notmatch '(?i)\\RaylibGame\\game\.exe$' } # the user's root game.exe aside
+                $busy = Select-MgBusyRuns (Get-Process -Name 'game', 'game_tests' -ErrorAction SilentlyContinue) # (#2862: exited ones don't count)
                 if ($busy) {
                     $list = ($busy | ForEach-Object { "$($_.Id) $($_.Path)" }) -join "`n  "
                     [Console]::Error.WriteLine("machine-guard: a game/test run is already going (one run at a time, subagents included):`n  $list`nWait for it to finish (or stop your own stale one). A run that needs a host and a client together: put SLOT_PARALLEL=1 in the command.")
