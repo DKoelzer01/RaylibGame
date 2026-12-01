@@ -19,7 +19,7 @@ namespace {
     std::vector<Rune> runes;
     std::unordered_map<uint32_t, std::vector<Hit>> hits;      // dome id -> live ripples (oldest first)
     std::unordered_map<uint32_t, float> pulses;               // rune id -> seconds since its trigger
-    float clock = 0.0f;                                       // game seconds, for the runes' breath and the shimmer
+    float fxClock = 0.0f;                                       // game seconds, for the runes' breath and the shimmer
     int domesDrawn = 0, runesDrawn = 0;
 
     HotShader shader{ "resources/ward.vs", "resources/ward.fs" };
@@ -51,7 +51,7 @@ namespace {
     void DrawDomes(Scene& world) {
         if (domes.empty() || !EnsureGpu()) return;
         SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
-        SetShaderValue(shader.shader, locTime, &clock, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(shader.shader, locTime, &fxClock, SHADER_UNIFORM_FLOAT);
         rlDrawRenderBatchActive();
         rlDisableDepthMask();          // translucent: tested against the ground, writes no depth
         rlDisableBackfaceCulling();    // the far side shows through the near one (a bubble, not a ball)
@@ -103,7 +103,7 @@ namespace {
             const Vector3 centre = Vector3Transform({ 0, 0, 0 }, r.model);
             if (!world.inView(centre, r.size)) continue;
             const auto p = pulses.find(r.id);
-            const float glow = WardFx_RuneGlow(clock, p == pulses.end() ? -1.0f : p->second);
+            const float glow = WardFx_RuneGlow(fxClock, p == pulses.end() ? -1.0f : p->second);
             const Vector3 n = Vector3Normalize(r.normal);
             const Vector3 ref = fabsf(n.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 ax = Vector3Scale(Vector3Normalize(Vector3CrossProduct(n, ref)), 0.5f * r.size);
@@ -163,7 +163,7 @@ float WardFx_RuneGlow(float t, float sinceTrigger) {
 }
 
 void WardFx_Update(float dt) {
-    clock = fmodf(clock + dt, 3600.0f);
+    fxClock = fmodf(fxClock + dt, 3600.0f);
     for (auto it = hits.begin(); it != hits.end();) {
         for (Hit& h : it->second) h.age += dt;
         auto& v = it->second;
