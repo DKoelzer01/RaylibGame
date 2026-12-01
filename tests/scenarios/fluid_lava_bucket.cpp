@@ -1,0 +1,92 @@
+// fluid/lava-bucket (#1469): a bucket scooped from lava is a lava bucket (the filled-bucket state), and pouring it pours lava.
+// A 2.2 m ball is carved into the sandbox's flat ground, 3 m^3 of lava poured into it and left to pool. An empty bucket in
+// hand, aimed at the pit's floor: TerrainTool_Bucket turns it into one "lava_bucket" (no empty bucket left, the held tool
+// follows) and the lava in the pit falls by about 1 m^3. Then aimed at the ground beside the pit, the same call pours it:
+// the bucket is empty again and 1 m^3 of lava is on the ground (no water appears).
+#include "scenario.h"
+#include "fluid.h"
+#include "player.h"
+#include "playersession.h"
+#include "terraintool.h"
+#include "voxel.h"
+#include "world.h"
+#include <raymath.h>
+#include <cmath>
+
+namespace {
+struct State { Vector3 centre{}, spot{}; Vector3 up{ 0, 1, 0 }; int lava = -1; float pit0 = 0.0f, side0 = 0.0f; } S;
+const Vector3 kPitEye{ 0.0f, 1.2f, -1.4f }; // the eye over the pit's mouth, looking at its floor
+}
+
+SCENARIO("fluid/lava-bucket") {
+    s.tags = { "fluid", "lava" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day" };
+    s.timeout = 150.0;
+    s.step("carve a pit and fill it with lava", 40.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        S = State{};
+        S.lava = Fluid::KindByName("lava");
+        if (S.lava < 0) { c.fail("no lava fluid"); return true; }
+        const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+        S.centre = Vector3Add(feet, { 0.0f, 0.0f, 6.0f });
+        TerrainEdit cut{ Vector3Add(S.centre, { 0.0f, -1.6f, 0.0f }), 2.2f, -1.0f, true };
+        ApplyTerrainEdits(*c.body, &cut, 1);
+        c.cue();
+        return true;
+    });
+    s.step("pour lava into the pit and let it pool", 40.0, [](ScenarioCtx& c) {
+        c.camera(Vector3Add(S.centre, { 0.0f, 5.0f, -4.0f }), S.centre, S.up);
+        c.waitingFor("the pit built, 8 s of lava");
+        if (c.t < 1.0 || !WorldIdle()) return false;
+        static bool poured = false;
+        if (c.t < 1.5) poured = false;
+        if (!poured) { Fluid::Pour(*c.body, Vector3Add(S.centre, { 0.0f, -1.5f, 0.0f }), 3.0f, S.lava); poured = true; }
+        return c.t > 9.0;
+    });
+    s.step("scoop it with a bucket", 20.0, [](ScenarioCtx& c) {
+        const Vector3 eye = Vector3Add(S.centre, kPitEye), floor = Vector3Add(S.centre, { 0.0f, -2.2f, 0.0f });
+        c.camera(eye, floor, S.up);
+        c.waitingFor("the aim on the pit floor");
+        Planetoid* hb = nullptr; Vector3 hl{}, hn{};
+        if (c.t < 0.5 || !TerrainTool_LastHit(hb, hl, hn)) return false;
+        auto& inv = LocalSession().inventory;
+        S.pit0 = Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 0.0f, -2.2f, 0.0f }), 2.5f, S.lava);
+        inv.add("bucket", 1);
+        terrainTool.heldTool = "bucket";
+        TerrainTool_Bucket(c.world);
+        c.note(TextFormat("lava in the pit %.2f m^3 before the scoop", S.pit0));
+        c.gt("there was lava to scoop (m^3)", S.pit0, 1.5);
+        c.check("one lava_bucket in the inventory", inv.count("lava_bucket") == 1);
+        c.check("the empty bucket was used up", inv.count("bucket") == 0);
+        c.check("the held tool follows to the lava bucket", terrainTool.heldTool == "lava_bucket");
+        return true;
+    });
+    s.step("pour it beside the pit", 30.0, [](ScenarioCtx& c) {
+        S.spot = Vector3Add(S.centre, { 4.0f, 0.0f, 0.0f });
+        const Vector3 eye = Vector3Add(S.spot, { 0.0f, 1.6f, -1.2f });
+        c.camera(eye, S.spot, S.up);
+        c.waitingFor("the aim on the ground beside the pit");
+        Planetoid* hb = nullptr; Vector3 hl{}, hn{};
+        if (c.t < 0.5 || !TerrainTool_LastHit(hb, hl, hn)) return false;
+        auto& inv = LocalSession().inventory;
+        S.side0 = Fluid::FluidAt(*c.body, hl, 3.0f, S.lava);
+        const float water0 = Fluid::FluidAt(*c.body, hl, 3.0f, 0);
+        TerrainTool_Bucket(c.world);
+        c.check("the bucket is empty again", inv.count("bucket") == 1 && inv.count("lava_bucket") == 0);
+        c.check("the held tool is the empty bucket", terrainTool.heldTool == "bucket");
+        c.lt("no water in the poured spot yet (m^3)", water0, 0.01);
+        return true;
+    });
+    s.step("the lava lands, no water", 20.0, [](ScenarioCtx& c) {
+        c.camera(Vector3Add(S.spot, { 0.0f, 1.6f, -1.2f }), S.spot, S.up);
+        c.waitingFor("3 s of lava");
+        if (c.t < 3.0) return false;
+        const float side = Fluid::FluidAt(*c.body, S.spot, 4.0f, S.lava), water = Fluid::FluidAt(*c.body, S.spot, 4.0f, 0);
+        c.note(TextFormat("lava beside the pit %.2f -> %.2f m^3, water %.3f m^3", S.side0, side, water));
+        c.gt("the poured bucket added about 1 m^3 of lava (m^3)", side - S.side0, 0.7);
+        c.lt("no water appeared (m^3)", water, 0.01);
+        return true;
+    });
+}
