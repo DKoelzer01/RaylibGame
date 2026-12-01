@@ -81,7 +81,7 @@ enum class VoxelMaterial : uint8_t { Rock = 0, Regolith = 1, Ice = 2, Ore = 3, S
                                     Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent)
 // (#2581) Translucent ground: only ever placed through the delta channel (the generators never return it). The chunk
 // mesher leaves it out of the opaque mesh (the ground behind it is meshed) and meshes its shell with air separately.
-inline bool VoxelMaterialTranslucent(int m) { return m == (int)VoxelMaterial::ManaField; }
+bool VoxelMaterialTranslucent(int m); // terrain_materials.txt `translucent` (terrainmaterial.cpp, #2785)
 enum class Biome : uint8_t { Ocean = 0, Jungle, Savanna, Desert, Badlands, Forest, Meadow, Swamp, Taiga, Tundra, Alpine, Polar, Count };
 // Bench override (--bench-biome): findSpawnDir returns the nearest deep patch of this biome (-1: off).
 inline int gSpawnBiome = -1;
