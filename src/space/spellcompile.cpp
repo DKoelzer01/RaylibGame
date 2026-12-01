@@ -76,7 +76,7 @@ struct Compiler {
     int tokEcho = -1, tokRepeat = -1, tokAfter = -1;
     bool abort = false;
     int step = 0;
-    std::map<std::tuple<int, int, int, int>, int> ifIds;
+    std::map<std::tuple<int, int, int, int, int>, int> ifIds;   // (step, node, scope, parent if, parent want)
     std::vector<Ctx> frames;
     std::set<std::pair<int, int>> noUseSeen;
     std::set<int> tooDeepSeen;
@@ -170,7 +170,9 @@ struct Compiler {
     int IfId(int node, const Ctx& c) {
         const int parentIf = c.conds.empty() ? -1 : c.conds.back().ifId;
         const int parentWant = c.conds.empty() ? 0 : (c.conds.back().want ? 1 : 0);
-        const auto key = std::make_tuple(node, c.scope, parentIf, parentWant);
+        // (#2816) The step is part of the key: an if wired from two root pins is one PlanIf a step (the cast scope is -1 in
+        // every step, and an if that belonged to another step was not priced: the second step cost nothing).
+        const auto key = std::make_tuple(step, node, c.scope, parentIf, parentWant);
         auto it = ifIds.find(key);
         if (it != ifIds.end()) return it->second;
         PlanIf pi; pi.cond = Tok(g.nodes[node].token).cond; pi.step = step; pi.scope = c.scope; pi.parentIf = parentIf; pi.parentWant = parentWant;
@@ -873,6 +875,18 @@ TEST(SpellCompile, DumpShowsLifeAndDescribeNamesTheShape) {
     const Result t = Compile("g1/rt,to,bu/0.0-1,1.0-2");
     EXPECT_EQ(SpellPlan_Dump(t.plan).find("life="), std::string::npos) << "the phase 1 golden strings stay";
     EXPECT_EQ(SpellPlan_Describe(t.plan, 0).find("Touch 3.0 m: Burn"), 0u) << SpellPlan_Describe(t.plan, 0);
+}
+
+TEST(SpellCompile, AnIfSharedByTwoStepsIsPricedInEach) {   // (#2816; found by the fuzz below)
+    LoadAll();
+    const Result r = Compile("g1/rt,ic,to,ch/0.0-1,0.4-1,1.0-2,2.0-3");   // root pins 0 and 4 -> If creature -> Touch Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.steps.size(), 2u);
+    EXPECT_EQ(r.plan.ifs.size(), 2u) << "one if a step";
+    for (const PlanStep& st : r.plan.steps) {
+        EXPECT_EQ(st.costTenths, 120) << "(20 + 60) x 1.5 in each step";
+        EXPECT_EQ(st.casts, 1);
+    }
 }
 
 // Random graphs: the compiler never crashes, and a plan it accepts keeps every promise the caps make.
