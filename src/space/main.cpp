@@ -2150,6 +2150,52 @@ int main(int argc, char** argv)
             for (const auto& [fam, n] : perFamily) printf("bench: ore stats: family %-20s %4d deposits\n", fam.c_str(), n);
             return 0;
         }
+    // (#1951) Water over caves at generation, within R m of the start: columns every `step` m that stand under 0.25 m of
+    // water or more (the sea, a lake, a river), and under each the first open cave sample within D m of the bed (0.5 m
+    // samples) with the rock above it: its roof. A roof under 0.5 m is a breach (the water lies on the cave); under 2 m, thin.
+    auto caveWetStats = [](const PlanetField* pf, Vector3 home, float R, float D, float step) {
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
+        long long wet = 0, over = 0, thin = 0, breached = 0;
+        float minRoof = 1e9f;
+        Vector3 worst{};
+        for (float a = -R; a <= R; a += step)
+            for (float b = -R; b <= R; b += step) {
+                if (a * a + b * b > R * R) continue;
+                const Vector3 dir = Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
+                const float e = pf->elevation(dir);
+                const float w = e < 0.0f ? 0.0f : pf->waterElevation(dir);
+                if (w == PlanetField::kNoWater || w < e + 0.25f) continue;
+                ++wet;
+                const float surface = pf->radius + e;
+                float roof = 0.0f;
+                bool cave = false;
+                for (float h = -0.5f; h >= -D && !cave; h -= 0.5f) {
+                    const Vector3 q = Vector3Scale(dir, surface + h);
+                    if (pf->baseDensity(q) >= ISO_LEVEL) { roof += 0.5f; continue; }
+                    PlanetField::CaveHit hit;
+                    cave = pf->caveDistance(q, surface + h, -h, surface, 0.0f, nullptr, &hit) < 0.0f;
+                }
+                if (!cave) continue;
+                ++over; thin += roof < 2.0f; breached += roof < 0.5f;
+                if (roof < minRoof) { minRoof = roof; worst = Vector3Scale(dir, surface); }
+            }
+        printf("bench: cave stats: wet columns (%.0f m apart, R %.0f m, water 0.25 m+ deep) %lld; a cave within %.0f m under the bed %lld; roof under 2 m %lld; breached (roof under 0.5 m) %lld",
+               step, R, wet, D, over, thin, breached);
+        if (over > 0) printf("; thinnest roof %.1f m at %.0f %.0f %.0f", minRoof, worst.x, worst.y, worst.z);
+        printf("\n");
+    };
+    // --cave-wet-stats R [D] [step]: that count alone, for wide areas (--cave-stats's column scan takes minutes at R 1000).
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--cave-wet-stats" && i + 1 < argc) {
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (!pf) { printf("bench: cave stats: no planet\n"); return 1; }
+            const float R = (float)atof(argv[i + 1]);
+            const float D = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 80.0f;
+            const float step = i + 3 < argc && argv[i + 2][0] != '-' && argv[i + 3][0] != '-' ? std::max(1.0f, (float)atof(argv[i + 3])) : 4.0f;
+            caveWetStats(pf, pf->findSpawnDir(p->seed), R, D, step);
+            return 0;
+        }
     for (int i = 1; i < argc; ++i) // (the loop's body is the one if below: --ore-stats has its own loop above)
         if (std::string(argv[i]) == "--cave-stats" && i + 1 < argc) {
             // (#615 step 1) The caves within R m of the start: columns every 2 m, samples every 0.5 m from 14 m over the
@@ -2210,6 +2256,7 @@ int main(int argc, char** argv)
                 printf("bench: cave stats: %d entrances within %.0f m of the start (%.2f per km^2); nearest %.0f m\n",
                        mouths, R, mouths / (3.14159265f * R * R * 1e-6f), nearM);
             }
+            caveWetStats(pf, home, R, D, 2.0f); // (#1951)
             printf("bench: cave stats: density hash %016llx\n", (unsigned long long)hash);
             return 0;
         }
