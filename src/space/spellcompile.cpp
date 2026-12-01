@@ -245,7 +245,7 @@ struct Compiler {
         pn.carrier = g.nodes[node].token; pn.mods = ctx.mods; pn.delayTicks = ctx.delay; pn.conds = ctx.conds;
         pn.parent = ctx.scope; pn.depth = ctx.depth; pn.level = ctx.level; pn.graphNode = node;
         pn.reachDm = t.reachDm; pn.yawTenths = ctx.yaw;
-        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; pn.pierce += Tok(m).pierceAdd; pn.flat = pn.flat || Tok(m).flat; }
+        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; pn.durationPermille = pn.durationPermille * Tok(m).durationMul / 1000; pn.pierce += Tok(m).pierceAdd; pn.flat = pn.flat || Tok(m).flat; }
         // A bolt lives for its range over its speed (integer ticks, floored); its triggers start when it ends.
         if (t.Shape() == CarrierShape::Bolt) pn.lifeTicks = std::max(1, pn.reachDm * 60 / std::max(1, t.speedDm * pn.speedPermille / 1000));
 
@@ -444,6 +444,7 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
             if (n.yawTenths != 0) s += Fmt(" yaw=%d", n.yawTenths);
             if (n.speedPermille != 1000) s += Fmt(" speed=%d", n.speedPermille);
             if (n.areaAdd != 0) s += Fmt(" area=%d", n.areaAdd);
+            if (n.durationPermille != 1000) s += Fmt(" duration=%d", n.durationPermille);
             if (n.pierce != 0) s += Fmt(" pierce=%d", n.pierce);
             if (n.flat) s += " flat";
             s += "\n";
@@ -860,6 +861,11 @@ TEST(SpellCompile, SpeedShortensTheBoltsLifeAndAreaAddsBurstTargets) {   // (#28
     EXPECT_TRUE(c.plan.nodes[0].flat);
     EXPECT_EQ(c.plan.steps[0].costTenths, 231) << "100 x 1.4 x 1.1 = 154, x 1.5";
     EXPECT_FALSE(Compile("g1/rt,bo,bu/0.0-1,1.0-2").plan.nodes[0].flat);
+    const Result d = Compile("g1/rt,du,to,li/0.0-1,1.0-2,2.0-3");   // (#2899) duration
+    ASSERT_TRUE(d.ok) << Codes(d);
+    EXPECT_EQ(d.plan.nodes[0].durationPermille, 1500);
+    EXPECT_EQ(d.plan.steps[0].costTenths, 90) << "(20 + 30) x 1.2 = 60, x 1.5";
+    EXPECT_EQ(Compile("g1/rt,to,li/0.0-1,1.0-2").plan.nodes[0].durationPermille, 1000);
 }
 
 TEST(SpellCompile, BurstAndTouchHaveNoLife) {
