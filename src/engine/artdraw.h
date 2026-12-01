@@ -31,6 +31,11 @@ struct ArtTint {
         for (Slot& s : more) if (s.material < 0) { s.material = m; s.rgb[0] = r; s.rgb[1] = g; s.rgb[2] = b; return true; }
         return false;
     }
+    // (#2773) Every material's emissive times this (a machine's look: working 1, unpowered 0).
+    float emissive = 1.0f;
+    // (#2773) The emissive colour of material glowMaterial (a machine's "mana_glow": its mana kind), instead of the
+    // exported one (its strength kept); -1: none.
+    int glowMaterial = -1; float glowRgb[3] = { 1, 1, 1 };
     // The colour for material m; null: not tinted.
     const float* rgbFor(int m) const {
         if (m < 0) return nullptr;
