@@ -60,6 +60,10 @@ public:
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
     float carve(Vector3 dir, float h) const;
+    // #2524 (the freeboard rule): the ground h (after carve) raised to a low bank where it lies under a river's level just
+    // past the water's edge: the water ended in the air there (345 of 4,940 river sides near seed 42's start). Nothing is
+    // raised inside any link's water or plunge pool, nor in lakes.
+    float freeboard(Vector3 dir, float h) const;
     // #1988: fn(dist m, water level m, half width m) for each river piece indexed near dir within reach m (lake pieces skipped).
     // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
     // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.

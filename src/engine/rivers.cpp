@@ -1359,6 +1359,34 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
     return h;
 }
 
+float RiverNetwork::freeboard(Vector3 dir, float h) const {
+    const auto& list = index[cellOf(dir)];
+    if (list.empty()) return h;
+    const Vector3 p = Vector3Scale(dir, R);
+    // The bank stands kOver m over the water for kTop m past its edge (drawn to 1.05 half widths, waterElevation), then
+    // falls away kFall m per m (GUESS: a low natural levee).
+    constexpr float kOver = 0.3f, kTop = 3.0f, kFall = 0.5f, kReach = 16.0f; // kReach: m past the edge a bank may reach
+    float up = h;
+    for (int i : list) {
+        const Piece& pc = pieces[i];
+        if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kReach) continue;
+        if (pc.site >= 0 && sites[pc.site].poolR > 0.0f) { // in its plunge pool (carve): water
+            const bool past = Vector3DotProduct(Vector3Subtract(p, Vector3Lerp(pc.a, pc.b, pc.fallT)), Vector3Subtract(pc.b, pc.a)) >= 0.0f;
+            if (past && Vector3Distance(p, sites[pc.site].poolC) < sites[pc.site].poolR) return h;
+        }
+        float t;
+        const float d = SegDist(p, pc.a, pc.b, t);
+        const float edge = 1.05f * (pc.wa + (pc.wb - pc.wa) * t);
+        if (d < edge) return h; // in a link's water: its bed is the carve's
+        if (d >= edge + kReach) continue;
+        // Round a link's ends the water is the link's own at that end (not valleyLevel's rise behind the start: the links
+        // feeding it bank their own water there).
+        const float level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb;
+        up = std::max(up, level + kOver - std::max(0.0f, d - edge - kTop) * kFall);
+    }
+    return up;
+}
+
 // ---------------------------------------------------------------------------------------------
 // River flow (#656)
 // ---------------------------------------------------------------------------------------------

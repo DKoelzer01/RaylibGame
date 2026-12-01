@@ -823,6 +823,10 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
         }
         if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }
+        // #2524: the one place water raises ground with the bake (#359 kept banks out: pedestals and levees under levels
+        // metres over the ground; the levels now lie within the ground, #2524's first part). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
+        static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
+        if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h); h += (b - h) * cw; }
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the
