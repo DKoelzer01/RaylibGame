@@ -144,6 +144,11 @@ void Scan(Scene& world) {
         S().scanDist = Vector3Distance(at, me); S().scanKind = PlanetField::OreKindName(gk); S().scanLocal = at;
         S().scanKind += " (gem formation)";
     }
+    // (#2276) A crystal cave's lining too (quartz with amethyst patches), where its wall is nearer than what the scan shows.
+    if (gemReach > 0.0f && pf->crystalCaveNear(me, std::min(gemReach, S().scanDist >= 0.0f ? S().scanDist : best), at, gk)) {
+        S().scanDist = Vector3Distance(at, me); S().scanKind = PlanetField::OreKindName(gk); S().scanLocal = at;
+        S().scanKind += " (crystal cave)";
+    }
 }
 
 } // namespace

@@ -5148,6 +5148,25 @@ bool PlanetField::gemFormationNear(Vector3 p, float reach, Vector3& centre, int&
     return found;
 }
 
+bool PlanetField::crystalCaveNear(Vector3 p, float reach, Vector3& wall, int& kind) const {
+    if (moon || !CavesGraph()) return false;
+    int quartz = -1;
+    for (int i = 0; i < Ores_Count(); ++i) if (Ores_Get(i)->item == "quartz") quartz = i;
+    if (quartz < 0) return false;
+    float bestD = reach;
+    bool found = false;
+    for (const CrystalCave& cv : CrystalCavesNear(*this, fieldSeed, p)) {
+        const Vector3 ab = Vector3Subtract(cv.b, cv.a);
+        const float t = std::clamp(Vector3DotProduct(Vector3Subtract(p, cv.a), ab) / std::max(Vector3DotProduct(ab, ab), 1e-6f), 0.0f, 1.0f);
+        const Vector3 c = Vector3Add(cv.a, Vector3Scale(ab, t)), q = Vector3Subtract(p, c);
+        const float len = Vector3Length(q), dist = fabsf(len - cv.r); // (the bore's nominal wall; inside the cave, the wall around you)
+        if (dist >= bestD) continue;
+        bestD = dist; found = true; kind = quartz;
+        wall = Vector3Add(c, Vector3Scale(len > 1e-3f ? Vector3Scale(q, 1.0f / len) : Vector3Negate(cv.up), cv.r));
+    }
+    return found;
+}
+
 bool PlanetField::depositBelow(Vector3 base, float reach, VeinDeposit& out, int& ocx, int& ocy, int& ocz) const {
     if (moon) return false;
     const Vector3 down = Vector3Scale(Vector3Normalize(base), -1.0f), end = Vector3Add(base, Vector3Scale(down, reach));
