@@ -1,4 +1,5 @@
 #include "hotbar.h"
+#include "fluid.h" // Fluid::BucketKind
 #include "melee.h"
 #include "machinetiers.h"
 #include "multiblock.h"

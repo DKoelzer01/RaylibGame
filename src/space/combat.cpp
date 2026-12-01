@@ -1,4 +1,5 @@
 #include "combat.h"
+#include "fluid.h" // Fluid::BucketKind
 #include "playersession.h"
 #include "simclock.h"
 #include "worldtypes.h"
