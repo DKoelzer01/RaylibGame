@@ -1514,7 +1514,7 @@ static void DrawTeamProgress() {
 }
 
 // The game window's large tab across the top: true when clicked. The selected one is lit, with an accent underline.
-// (#1206) the screen tabs' font: one size for the row, the largest at which every name fits (down to 70%; ScreenTabFont)
+// (#1206) the screen tabs' font: one size for the row, the largest at which every name fits (down to 55%; ScreenTabFont)
 static float screenTabFont = 1.0f;
 static int screenTabsTruncated = 0; // (#2841) tabs whose name was shortened with ".." this frame
 static void ScreenTabFont(const char* const* labels, int n, float w) {
