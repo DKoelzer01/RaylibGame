@@ -105,6 +105,19 @@ model item:weapon_bow tools/bow.glb
 model item:weapon_sling tools/sling.glb
 model item:throwing_stone tools/stone.glb
 model proj:arrow tools/arrow.glb
+# (#2672 batch C) the rotation machines: art-sources/machines/rotation_build.py (MODEL=<the file's name>). The bodies carry the
+# bearing stands; what turns (flywheel, blade, camshaft, paddles, trommel, wheel, drum) is drawn by rotationmodels.cpp on top.
+model part:mechanical_saw machines/mechanical_saw.glb
+model part:mechanical_press machines/press.glb
+model part:lathe machines/lathe.glb
+model part:wiremill machines/wiremill.glb
+model part:trip_hammer machines/trip_hammer.glb
+model part:mixer machines/mixer.glb
+model part:rotary_sieve machines/rotary_sieve.glb
+model part:rotary_pump machines/rotary_pump.glb
+model part:steam_engine machines/steam_engine.glb
+model part:dynamo machines/dynamo.glb
+model part:electric_motor machines/electric_motor.glb
 # (#2780) spell foci: art-sources/tools/focus_build.py (MODEL=wand|staff|scepter), in the pickaxe's handle frame. The "runes"
 # material is tinted by the game: dark (carved) on a plain copy, lit on an inscribed one (viewmodel.cpp FocusRunesTint).
 model item:wand tools/wand.glb
