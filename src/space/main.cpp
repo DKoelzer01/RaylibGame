@@ -1886,7 +1886,8 @@ int main(int argc, char** argv)
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
-    world.onDraw3DLate = [&world] { if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
+    // (#2770) Spell ground marks write no depth either: after the glass, before the particles over them.
+    world.onDraw3DLate = [&world] { SpellFx_Draw3D(world); if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
     ArtGame_Install(world, &gAvatars); // (#2452) .glb models from resources/data/models.txt, where present
     terrainTool.till = [&world](Planetoid& body, Vector3 ground, float radius) { return Farm_Till(world, body, ground, radius); }; // a hoe's RMB (#1085)
     terrainTool.swapHeld = [](const std::string& from, const std::string& to, const char* ev) { // a bucket filled or emptied

@@ -3,7 +3,11 @@
 #include "locallights.h"
 #include "particles.h"
 #include "scene.h"
+#include "voxel.h"
 #include "worldtypes.h"
+
+#include <raymath.h>
+#include <rlgl.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -14,8 +18,24 @@
 #include <vector>
 
 namespace {
-std::map<std::string, std::vector<ParticleBurst>> bursts;
+// (#2770) A ground mark row: a soft disc of `radius` m in `colour`, lasting `life` s (fading over its last third); `alpha`
+// its strength at the centre, `glow` 0..1 the share drawn unlit (frost and crystal catch the eye at night, a scorch not).
+struct MarkDef { Color colour = { 40, 34, 30, 255 }; float radius = 1.0f, life = 20.0f, alpha = 0.8f, glow = 0.0f; };
+struct Table {
+    std::map<std::string, std::vector<ParticleBurst>> bursts;
+    std::map<std::string, MarkDef> marks;
+};
+Table table;
 bool loaded = false; // (tried: the first Deliver loads the file, once)
+
+// (#2770) GUESS budgets: a volley of casts stays under the particle pool and the decal list.
+constexpr int kSpellParticlesPerFrame = 300; // spell particles emitted per frame, all codes together
+constexpr size_t kMaxMarks = 32;             // marks alive; the oldest goes first
+int particlesThisFrame = 0;
+
+struct Mark { const Planetoid* body; Vector3 local, up; MarkDef def; float age; };
+std::vector<Mark> marks;
+Texture2D markSprite = {};
 
 struct FxLight { const Planetoid* body; Vector3 local; float range, life, age; Vector3 color; };
 std::vector<FxLight> lights;
@@ -40,30 +60,49 @@ Vector3 Linear(uint32_t rgb) { // 0xRRGGBB (display) -> linear 0..1, as LocalLig
 }
 
 bool SpellFx_LoadText(const std::string& text, std::string& error) {
-    std::map<std::string, std::vector<ParticleBurst>> out;
+    Table out;
     std::istringstream in(text);
     int lineNo = 0;
     auto fail = [&](const std::string& why) { error = "spellfx.txt line " + std::to_string(lineNo) + ": " + why; return false; };
+    auto hexColour = [](std::istringstream& fs) {
+        std::string hex; fs >> hex;
+        const uint32_t v = (uint32_t)strtoul(hex.c_str(), nullptr, 16);
+        return Color{ (unsigned char)(v >> 16), (unsigned char)(v >> 8), (unsigned char)v, 255 };
+    };
     for (std::string line; std::getline(in, line);) {
         ++lineNo;
         line = Trim(line);
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> f;
         { std::istringstream fs(line); for (std::string s; std::getline(fs, s, '|');) f.push_back(Trim(s)); }
-        if (f.size() < 2 || f[0].rfind("burst ", 0) != 0) return fail("not a burst line");
-        const std::string code = Trim(f[0].substr(6));
+        const bool isMark = f[0].rfind("mark ", 0) == 0;
+        if (!isMark && (f.size() < 2 || f[0].rfind("burst ", 0) != 0)) return fail("not a burst or mark line");
+        const std::string code = Trim(f[0].substr(isMark ? 5 : 6));
         if (code.size() != 2 || code[0] < 'a' || code[0] > 'z' || code[1] < 'a' || code[1] > 'z') return fail("a code is 2 lower-case letters");
+        if (isMark) {
+            if (out.marks.count(code)) return fail("a second mark for '" + code + "'");
+            MarkDef m;
+            for (size_t i = 1; i < f.size(); ++i) {
+                std::istringstream fs(f[i]);
+                std::string key; fs >> key;
+                if (key == "colour") { m.colour = hexColour(fs); continue; }
+                float v = 0.0f;
+                if (!(fs >> v) || v < 0.0f) return fail("'" + key + "' needs a number >= 0");
+                if (key == "radius") m.radius = std::clamp(v, 0.05f, 8.0f);
+                else if (key == "life") m.life = std::clamp(v, 0.1f, 600.0f);
+                else if (key == "alpha") m.alpha = std::min(v, 1.0f);
+                else if (key == "glow") m.glow = std::min(v, 1.0f);
+                else return fail("unknown mark field '" + key + "'");
+            }
+            out.marks[code] = m;
+            continue;
+        }
         ParticleBurst b;
         if (!KindOf(f[1], b.kind)) return fail("unknown particle kind '" + f[1] + "'");
         for (size_t i = 2; i < f.size(); ++i) {
             std::istringstream fs(f[i]);
             std::string key; fs >> key;
-            if (key == "colour") {
-                std::string hex; fs >> hex;
-                const uint32_t v = (uint32_t)strtoul(hex.c_str(), nullptr, 16);
-                b.color = { (unsigned char)(v >> 16), (unsigned char)(v >> 8), (unsigned char)v, 255 };
-                continue;
-            }
+            if (key == "colour") { b.color = hexColour(fs); continue; }
             float v = 0.0f;
             if (!(fs >> v) || v < 0.0f) return fail("'" + key + "' needs a number >= 0");
             if (key == "count") b.count = std::clamp((int)v, 1, 200);
@@ -73,9 +112,10 @@ bool SpellFx_LoadText(const std::string& text, std::string& error) {
             else if (key == "spread") b.spread = std::min(v, 1.0f);
             else return fail("unknown field '" + key + "'");
         }
-        out[code].push_back(b);
+        out.bursts[code].push_back(b);
     }
-    bursts = std::move(out);
+    table = std::move(out);
+    loaded = true; // (a table given in text is not replaced by the file on the first Deliver)
     return true;
 }
 
@@ -90,15 +130,82 @@ bool SpellFx_Load(const char* path) {
 }
 
 int SpellFx_BurstCount(const std::string& code) {
-    const auto it = bursts.find(code);
-    return it == bursts.end() ? 0 : (int)it->second.size();
+    const auto it = table.bursts.find(code);
+    return it == table.bursts.end() ? 0 : (int)it->second.size();
+}
+bool SpellFx_HasMark(const std::string& code) { return table.marks.count(code) > 0; }
+std::vector<std::string> SpellFx_Codes() {
+    if (!loaded) SpellFx_Load();
+    std::vector<std::string> codes;
+    for (const auto& [code, b] : table.bursts) codes.push_back(code);
+    for (const auto& [code, m] : table.marks) if (!table.bursts.count(code)) codes.push_back(code);
+    std::sort(codes.begin(), codes.end());
+    return codes;
+}
+
+namespace {
+// The ground on the body's radius through `dir` near radius `r`: the first solid sample walking down from 1.5 m above to
+// 2.5 m below, 5 cm apart, then bisected to ~1 mm (false: none, or it starts in rock). Main thread (densityAt).
+bool SurfaceAt(const Planetoid& body, Vector3 dir, float r, Vector3& ground) {
+    auto solid = [&](float h) { return body.densityAt(Vector3Scale(dir, r + h)) >= ISO_LEVEL; };
+    if (solid(1.5f)) return false;
+    for (float h = 1.45f; h >= -2.5f; h -= 0.05f) {
+        if (!solid(h)) continue;
+        float lo = h, hi = h + 0.05f; // solid, air
+        for (int i = 0; i < 6; ++i) { const float m = 0.5f * (lo + hi); (solid(m) ? lo : hi) = m; }
+        ground = Vector3Scale(dir, r + hi);
+        return true;
+    }
+    return false;
+}
+// A mark's place: the ground below `local` and its slope there (the normal across four probes half a radius out), so the
+// disc lies on a hillside instead of cutting into it. Lifted 6 cm off the ground along that normal (it writes no depth;
+// the lift keeps the ground's bumps from poking through).
+bool PlaceMark(const Planetoid& body, Vector3 local, float radius, Vector3& at, Vector3& normal) {
+    const float r = Vector3Length(local);
+    if (r < 1.0f) return false;
+    const Vector3 up = Vector3Scale(local, 1.0f / r);
+    Vector3 g;
+    if (!SurfaceAt(body, up, r, g)) return false;
+    const Vector3 ref = fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+    const Vector3 t = Vector3Normalize(Vector3CrossProduct(up, ref)), b = Vector3CrossProduct(up, t);
+    const float h = 0.5f * radius;
+    Vector3 p[4];
+    const Vector3 off[4] = { Vector3Scale(t, h), Vector3Scale(t, -h), Vector3Scale(b, h), Vector3Scale(b, -h) };
+    normal = up;
+    bool all = true;
+    for (int i = 0; i < 4 && all; ++i) {
+        const Vector3 q = Vector3Add(g, off[i]);
+        const float qr = Vector3Length(q);
+        all = SurfaceAt(body, Vector3Scale(q, 1.0f / qr), qr, p[i]);
+    }
+    if (all) {
+        Vector3 n = Vector3CrossProduct(Vector3Subtract(p[0], p[1]), Vector3Subtract(p[2], p[3]));
+        if (Vector3DotProduct(n, up) < 0.0f) n = Vector3Negate(n);
+        if (Vector3Length(n) > 1e-6f) normal = Vector3Normalize(n);
+    }
+    at = Vector3Add(g, Vector3Scale(normal, 0.06f));
+    return true;
+}
 }
 
 bool SpellFx_Deliver(const std::string& code, const Planetoid& body, Vector3 local) {
     if (!loaded) SpellFx_Load();
-    const auto it = bursts.find(code);
-    if (it == bursts.end()) return false;
-    for (const ParticleBurst& b : it->second) Particles_Emit(body, local, b);
+    const auto it = table.bursts.find(code);
+    const auto mk = table.marks.find(code);
+    if (it == table.bursts.end() && mk == table.marks.end()) return false;
+    if (it != table.bursts.end())
+        for (ParticleBurst b : it->second) {
+            b.count = std::min(b.count, kSpellParticlesPerFrame - particlesThisFrame);
+            if (b.count <= 0) break;
+            particlesThisFrame += b.count;
+            Particles_Emit(body, local, b);
+        }
+    Vector3 ground, up;
+    if (mk != table.marks.end() && PlaceMark(body, local, mk->second.radius, ground, up)) {
+        if (marks.size() >= kMaxMarks) marks.erase(marks.begin());
+        marks.push_back({ &body, ground, up, mk->second, 0.0f });
+    }
     return true;
 }
 
@@ -111,7 +218,66 @@ void SpellFx_Light(const Planetoid* body, Vector3 local, int radiusDm, int tenth
 void SpellFx_Update(float dt) {
     for (FxLight& l : lights) l.age += dt;
     lights.erase(std::remove_if(lights.begin(), lights.end(), [](const FxLight& l) { return l.age >= l.life; }), lights.end());
+    for (Mark& m : marks) m.age += dt;
+    marks.erase(std::remove_if(marks.begin(), marks.end(), [](const Mark& m) { return m.age >= m.def.life; }), marks.end());
+    particlesThisFrame = 0;
 }
+
+int marksDrawn = 0;
+int SpellFx_MarksDrawn() { return marksDrawn; }
+
+void SpellFx_Draw3D(Scene& world) {
+    marksDrawn = 0;
+    if (marks.empty()) return;
+    if (markSprite.id == 0) {
+        // A soft disc: full in the middle half, falling off to the rim (a gradient from the centre would read as a spot).
+        Image img = GenImageGradientRadial(64, 64, 0.5f, WHITE, BLANK);
+        markSprite = LoadTextureFromImage(img);
+        UnloadImage(img);
+        SetTextureFilter(markSprite, TEXTURE_FILTER_BILINEAR);
+    }
+    const Vector3 sun = Vector3Normalize(world.sunDirection);
+    // Two passes: the lit share alpha-blended (darkens a scorch), then the glow share added.
+    for (int pass = 0; pass < 2; ++pass) {
+        rlDrawRenderBatchActive();
+        rlDisableDepthMask();
+        rlDisableBackfaceCulling();
+        if (pass == 1) BeginBlendMode(BLEND_ADDITIVE);
+        rlSetTexture(markSprite.id);
+        rlBegin(RL_QUADS);
+        for (const Mark& m : marks) {
+            if (!m.body) continue;
+            const float share = pass == 0 ? 1.0f - m.def.glow : m.def.glow;
+            if (share <= 0.0f) continue;
+            const float fade = std::clamp((m.def.life - m.age) / (m.def.life / 3.0f), 0.0f, 1.0f);
+            const float a = m.def.alpha * fade * share;
+            // The centre in render space through double (exact at 60 km), the corners as small float offsets on it.
+            const Vector3 at = (m.body->toWorldD(DVec3(m.local)) - world.renderOrigin).toFloat();
+            const Vector3 upW = m.body->dirToWorld(m.up);
+            if (!world.inView(at, m.def.radius * 2.0f)) continue;
+            const Vector3 ref = fabsf(upW.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+            const Vector3 t = Vector3Scale(Vector3Normalize(Vector3CrossProduct(upW, ref)), m.def.radius);
+            const Vector3 b = Vector3Scale(Vector3Normalize(Vector3CrossProduct(upW, t)), m.def.radius);
+            const float light = pass == 1 ? 1.0f : std::clamp(Vector3DotProduct(upW, sun) * 2.5f + 0.35f, 0.12f, 1.0f);
+            const Color c = m.def.colour;
+            rlColor4ub((unsigned char)(c.r * light), (unsigned char)(c.g * light), (unsigned char)(c.b * light), (unsigned char)std::clamp(a * 255.0f, 0.0f, 255.0f));
+            const Vector3 q = at;
+            ++marksDrawn;
+            rlTexCoord2f(0, 0); rlVertex3f(q.x - t.x - b.x, q.y - t.y - b.y, q.z - t.z - b.z);
+            rlTexCoord2f(0, 1); rlVertex3f(q.x - t.x + b.x, q.y - t.y + b.y, q.z - t.z + b.z);
+            rlTexCoord2f(1, 1); rlVertex3f(q.x + t.x + b.x, q.y + t.y + b.y, q.z + t.z + b.z);
+            rlTexCoord2f(1, 0); rlVertex3f(q.x + t.x - b.x, q.y + t.y - b.y, q.z + t.z - b.z);
+        }
+        rlEnd();
+        rlSetTexture(0);
+        rlDrawRenderBatchActive();
+        if (pass == 1) EndBlendMode();
+        rlEnableBackfaceCulling();
+        rlEnableDepthMask();
+    }
+}
+
+int SpellFx_MarkCount() { return (int)marks.size(); }
 
 void SpellFx_AddLights(Scene& world) {
     for (const FxLight& l : lights) {
@@ -126,7 +292,7 @@ void SpellFx_AddLights(Scene& world) {
 }
 
 int SpellFx_LightCount() { return (int)lights.size(); }
-void SpellFx_Clear() { lights.clear(); }
+void SpellFx_Clear() { lights.clear(); marks.clear(); particlesThisFrame = 0; } // (marks hold their body too)
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -142,6 +308,21 @@ TEST(SpellFx, LoadsTheBurstTableAndRejectsBadLines) {
     EXPECT_EQ(SpellFx_BurstCount("bu"), 2) << "a failed load keeps the table";
     EXPECT_TRUE(SpellFx_Load()) << "resources/data/spellfx.txt (tests run from the repo root)";
     for (const char* c : { "bu", "ch", "he", "li" }) EXPECT_GT(SpellFx_BurstCount(c), 0) << c;
+}
+TEST(SpellFx, LoadsMarksAndListsEveryCode) {
+    std::string err;
+    ASSERT_TRUE(SpellFx_LoadText("burst bu | fire\nmark bu | colour 201810 | radius 1.2 | life 30 | glow 0\nmark fr | colour cfe8ff | alpha 0.6\n", err)) << err;
+    EXPECT_TRUE(SpellFx_HasMark("bu"));
+    EXPECT_TRUE(SpellFx_HasMark("fr"));
+    EXPECT_EQ(SpellFx_BurstCount("fr"), 0) << "a mark alone is a row";
+    EXPECT_EQ(SpellFx_Codes(), (std::vector<std::string>{ "bu", "fr" }));
+    EXPECT_FALSE(SpellFx_LoadText("mark bu | radius 1\nmark bu | radius 2\n", err)) << "one mark per code";
+    EXPECT_FALSE(SpellFx_LoadText("mark bu | size 1\n", err));
+    EXPECT_FALSE(SpellFx_LoadText("mark bu | life -1\n", err));
+    EXPECT_FALSE(SpellFx_LoadText("decal bu | radius 1\n", err));
+    EXPECT_TRUE(SpellFx_HasMark("fr")) << "a failed load keeps the table";
+    EXPECT_TRUE(SpellFx_Load());
+    for (const char* c : { "bu", "ch" }) EXPECT_TRUE(SpellFx_HasMark(c)) << c;
 }
 TEST(SpellFx, LightsLastTheirTimeAndFade) {
     SpellFx_Clear();

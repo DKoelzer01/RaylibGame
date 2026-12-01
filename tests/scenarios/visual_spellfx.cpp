@@ -10,6 +10,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -35,6 +36,108 @@ Vector3 Ahead(ScenarioCtx& c) {
     return Vector3Scale(d, c.field->radius + c.field->elevation(d) + 1.0f);
 }
 double lumOff = 0.0, lumOn = 0.0;
+// Mean luminance in a `half`-pixel square around where the ground under body-local `local` shows on screen.
+double LumAround(ScenarioCtx& c, Vector3 local, int half) {
+    const float r = Vector3Length(local);
+    const Vector3 ground = Vector3Scale(local, (r - 1.0f) / r); // (Ahead is 1 m up)
+    const Vector2 px = GetWorldToScreen(c.body->toWorld(ground), c.world.camera);
+    Image im = LoadImageFromScreen();
+    ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    const Color* p = (const Color*)im.data;
+    double sum = 0.0; int n = 0;
+    for (int y = std::max(0, (int)px.y - half); y < std::min(im.height, (int)px.y + half); ++y)
+        for (int x = std::max(0, (int)px.x - half); x < std::min(im.width, (int)px.x + half); ++x) { const Color k = p[y * im.width + x]; sum += 0.2126 * k.r + 0.7152 * k.g + 0.0722 * k.b; ++n; }
+    UnloadImage(im);
+    return n ? sum / n : 0.0;
+}
+Vector3 scorchAt{};
+// 1 m above the ground `dist` m ahead and `side` m to the player's right (the table's row of effects), body-local.
+Vector3 AheadSide(ScenarioCtx& c, float side, float dist = 4.0f) {
+    const Vector3 eye = (player.position - c.world.renderOrigin).toFloat();
+    const Vector3 ahead = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
+    const Vector3 right = Vector3Normalize(Vector3CrossProduct(ahead, player.up));
+    const Vector3 d = Vector3Normalize(c.body->toLocal(Vector3Add(eye, Vector3Add(Vector3Scale(ahead, dist), Vector3Scale(right, side)))));
+    return Vector3Scale(d, c.field->radius + c.field->elevation(d) + 1.0f);
+}
+}
+
+// visual/spellfx-table (#2770): every row of resources/data/spellfx.txt, by day. A burn's scorch mark darkens the ground
+// ahead; then each code bursts in a row across the view (a mark under those that have one); a volley of 40 burns in one
+// frame stays within the spell particle budget; the marks are gone once their life has run out.
+SCENARIO("visual/spellfx-table") {
+    s.tags = { "visual", "magic", "planet" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.timeout = 120.0;
+    s.step("stand at the start", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        player.flyMode = false;
+        player.spawnOn(c.world, *c.body, c.spawnDirWorld());
+        SpellFx_Clear();
+        Particles_Clear();
+        return true;
+    });
+    s.step("look down, unmarked", 10.0, [](ScenarioCtx& c) {
+        LookDown();
+        c.waitingFor("the world idle and the ground ahead on screen");
+        if (c.t < 0.6 || !WorldIdle()) return false;
+        // (the camera has turned by now: measured where the scorch will be) 1.8 m ahead, low on the screen, where the ground
+        // shows between the grass blades; further off the blades hide it.
+        scorchAt = AheadSide(c, 0.0f, 1.8f);
+        lumOff = LumAround(c, scorchAt, 50);
+        if (lumOff < 1.0) return false; // (a loading screen: black)
+        c.metric("ground luminance unmarked", lumOff, "/255", false);
+        return true;
+    });
+    s.step("a burn's scorch", 5.0, [](ScenarioCtx& c) {
+        LookDown();
+        c.check("burn delivered", SpellFx_Deliver("bu", *c.body, scorchAt));
+        c.eq("one mark", SpellFx_MarkCount(), 1);
+        return true;
+    });
+    s.step("the ground scorched", 5.0, [](ScenarioCtx& c) {
+        LookDown();
+        if (c.t < 2.0) return false; // the flames and smoke gone
+        lumOn = LumAround(c, scorchAt, 50);
+        c.metric("ground luminance scorched", lumOn, "/255", false);
+        c.gt("the scorch is drawn", SpellFx_MarksDrawn(), 0.5);
+        c.gt("the scorch darkens the ground", lumOff - lumOn, 3.0);
+        return true;
+    });
+    s.step("every row", 15.0, [](ScenarioCtx& c) {
+        LookDown();
+        static std::vector<std::string> codes;
+        static size_t next = 0;
+        static int marksWant = 1;
+        if (codes.empty()) { codes = SpellFx_Codes(); c.gt("codes in the table", (double)codes.size(), 3.5); }
+        if (next < codes.size() && c.t > 0.5 * next) {
+            const float side = -3.0f + 6.0f * (codes.size() > 1 ? (float)next / (codes.size() - 1) : 0.5f);
+            const std::string& code = codes[next];
+            c.check(TextFormat("%s delivered", code.c_str()), SpellFx_Deliver(code, *c.body, AheadSide(c, side)));
+            if (SpellFx_HasMark(code)) ++marksWant;
+            c.eq(TextFormat("marks after %s", code.c_str()), SpellFx_MarkCount(), marksWant);
+            ++next;
+        }
+        return next == codes.size() && c.t > 0.5 * next + 1.5;
+    });
+    s.step("a volley within the budget", 5.0, [](ScenarioCtx& c) {
+        LookDown();
+        Particles_Clear();
+        for (int i = 0; i < 40; ++i) SpellFx_Deliver("bu", *c.body, Ahead(c));
+        c.metric("particles from 40 burns in a frame", Particles_Count(), "", false);
+        c.check("the volley is capped", Particles_Count() <= 300, TextFormat("%d particles", Particles_Count()));
+        c.gt("the volley shows", Particles_Count(), 100.0);
+        return true;
+    });
+    s.step("marks run out", 5.0, [](ScenarioCtx& c) {
+        LookDown();
+        if (c.t < 0.5) return false;
+        c.gt("marks before", SpellFx_MarkCount(), 0.5);
+        SpellFx_Update(601.0f); // past any mark's life (600 s at most)
+        c.eq("marks after their life", SpellFx_MarkCount(), 0);
+        return true;
+    });
 }
 
 SCENARIO("visual/spellfx") {
