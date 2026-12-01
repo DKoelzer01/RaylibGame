@@ -916,7 +916,7 @@ TEST(SpellCompileFuzz, RandomGraphsNeverCrashAndAcceptedPlansHoldTheirCaps) {
         for (const PlanStep& st : r.plan.steps) {
             ASSERT_LE(st.count, f.maxExpanded);
             ASSERT_LE(st.lastTick, kSpellMaxTicks);
-            ASSERT_GE(st.costTenths, 1);
+            ASSERT_GE(st.costTenths, 1) << SpellGraph_Text(g) << " on " << f.id << "\n" << SpellPlan_Dump(r.plan);
             ASSERT_LE(st.costTenths, 1000);
             std::vector<int8_t> d(r.plan.ifs.size());
             for (auto& v : d) v = (int8_t)(rnd(3) - 1);
