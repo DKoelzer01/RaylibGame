@@ -18,6 +18,15 @@ const int kOres = 64;   // ores.h kOresMax
 uniform vec3 oreColour[kOres];
 uniform int orePattern[kOres];
 uniform int oreCount;
+// (#2785) The terrain materials' looks (terrain_materials.txt `look` rows, TerrainMaterial_ShaderTable), by material id:
+// surface (texture layer, roughness, detail-normal strength, extra specular), the layer's colour times mul, then over.rgb
+// mixed in by over.a, glow.rgb emitted, glow.w = 1 for buried rock's tone patches.
+const int kMatMax = 32; // terrainmaterial.h kTerrainMaterialsMax
+uniform vec4 matSurface[kMatMax];
+uniform vec3 matMul[kMatMax];
+uniform vec4 matOver[kMatMax];
+uniform vec4 matGlow[kMatMax];
+uniform int matCount;
 in float fragMacro;     // planets: slow brightness / warmth variation (70-250 m), per vertex (lighting.vs)
 
 // Material maps: bound by DrawMesh to the units of the matching raylib material slots.
@@ -294,18 +303,9 @@ void main()
         // Only materials with weight are sampled (usually one or two).
         float ctemp, cmoist;
         bool hasClimate = decodeClimate(ctemp, cmoist);
-        // material id -> texture layer: stone, dirt, ice, ore (stone, rusted), sand, gravel, grass, snow, clay (#206),
-        // then the rock strata (#587): granite, basalt, sandstone, limestone, marble, then pebbles, silt, mud (#595), then
-        // farmland (#1085: tilled dirt, the dirt layer with furrows below), then a volcano's ash (#1591: the gravel layer,
-        // darkened) and its crater's lava crust (#1591: the basalt layer, dark, with glowing cracks below), then a spell's mana
-        // field (#2581: the ice layer, tinted; drawn here only with RAYLIBGAME_TRANSLUCENT=0, else by its own translucent pass)
-        const int kMaterials = 21;
-        const float layerOf[kMaterials] = float[kMaterials](6.0, 0.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 0.0, 2.0, 10.0, 5.0);
-        const float roughOf[kMaterials] = float[kMaterials](0.75, 0.95, 0.15, 0.35, 0.9, 0.85, 0.95, 0.7, 0.6, 0.65, 0.75, 0.85, 0.75, 0.45, 0.7, 0.9, 0.45, 0.95, 0.95, 0.6, 0.15);
-        // Strength of the (asteroid rock) normal map per material: rocky ones only; on grass, dirt and
-        // sand its craters read as the asteroid texture showing through.
-        const float bumpOf[kMaterials] = float[kMaterials](1.0, 0.8, 0.6, 1.0, 0.7, 1.0, 0.7, 0.5, 0.6, 1.0, 1.0, 0.8, 0.8, 0.5, 1.0, 0.5, 0.4, 0.5, 0.6, 1.0, 0.3); // detail normal strength
-        const float shinyOf[kMaterials] = float[kMaterials](0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.3, 0.25, 0.15, 0.1, 0.0, 0.05, 0.4, 0.2, 0.0, 0.45, 0.0, 0.0, 0.15, 1.0); // ice, ore, a little snow, wet clay, polished-ish marble, wet stones and mud, a mana field
+        // Each material's texture layer, roughness, detail-normal strength (rocky ones only: on grass, dirt and sand the
+        // asteroid normal map's craters read as that texture showing through), shine and flat tints: matSurface and
+        // friends (#2785, terrain_materials.txt `look` rows). The patterned looks (ore, farmland, lava) are below.
         vec3 a = vec3(0.0);
         float r = 0.0, aoSum = 0.0, shiny = 0.0;
         // Detail maps fade out by ~120 m (mips flatten them before that; #183: sampling them out to 280 m cost 0.2 ms)
@@ -347,10 +347,11 @@ void main()
             cs[k] = vec3(0.0); hw[k] = -1.0;
             float wi = aw[k] / max(total, 0.001);
             if (wi < 0.01) continue;
-            int i = min(aid[k], kMaterials - 1);
-            vec3 c = cheapFar ? sampleLayerDominant(tp, layerOf[i]) : sampleLayer(tp, layerOf[i]);
+            int i = min(aid[k], matCount - 1);
+            float layer = matSurface[i].x;
+            vec3 c = cheapFar ? sampleLayerDominant(tp, layer) : sampleLayer(tp, layer);
             // Far away the repeat of one scale shows: blend in the same layer ~5x larger.
-            if (farMix > 0.01) c = mix(c, sampleLayerDominant(tpFar, layerOf[i]), 0.55 * farMix); // one fetch: the dominant axis (#183)
+            if (farMix > 0.01) c = mix(c, sampleLayerDominant(tpFar, layer), 0.55 * farMix); // one fetch: the dominant axis (#183)
             cs[k] = c;
             hw[k] = wi + 0.25 * (dot(sqrt(c), vec3(0.333)) - 0.5) + 0.5 * sin(6.2832 * (2.0 * blendNoise + float(i) * 0.37));
             hmax = max(hmax, hw[k]);
@@ -360,8 +361,9 @@ void main()
         for (int k = 0; k < n; k++) {
             float wi = hw[k] / max(hsum, 1e-4);
             if (wi < 0.01) continue;
-            int i = min(aid[k], kMaterials - 1);
-            shiny += shinyOf[i] * wi;
+            int i = min(aid[k], matCount - 1);
+            vec4 surf = matSurface[i]; // layer, rough, bump, shiny
+            shiny += surf.w * wi;
             vec3 c = cs[k];
             if (hasClimate) c *= i == 6 ? mix(vec3(1.0), biomeTint(i, ctemp, cmoist), biomeClimateWeight) * biomeGrass(biomeIdOf(fragClimate)) : biomeTint(i, ctemp, cmoist); // #2032: grass by biome
             if (i == 3) {
@@ -409,7 +411,6 @@ void main()
                 float f = abs(fract(along / 0.25) - 0.5) * 2.0;
                 c *= vec3(0.78, 0.72, 0.68) * (0.65 + 0.45 * f);
             }
-            if (i == 18) c *= vec3(0.40, 0.38, 0.37); // (#1591) volcanic ash: the gravel darkened to grey-black
             if (i == 19) {
                 // (#1591) Lava crust: dark cooled basalt plates with glowing seams where two noise cells meet (~1 m plates,
                 // finer cracks), pulsing slowly. The glow is emitted: it lights the crater at night and shows in fog.
@@ -422,10 +423,13 @@ void main()
                 float glow = mix(0.55, 2.5 * clamp(seam, 0.0, 1.0) + 0.15, lavaNear);
                 emissive += vec3(1.0, 0.33, 0.07) * glow * pulse * wi;
             }
-            if (i == 20) { c = mix(c, vec3(0.55, 0.65, 1.0), 0.6); emissive += vec3(0.25, 0.3, 0.6) * wi; } // (#2581) mana field, opaque fallback
+            // The flat tints (#2785 `look` mul, over, glow): ash darkened to grey-black (#1591), the mana field's opaque
+            // fallback tinted and glowing (#2581); 1, 0 and 0 for the rest.
+            c = mix(c * matMul[i], matOver[i].rgb, matOver[i].a);
+            emissive += matGlow[i].rgb * wi;
             a += c * wi;
-            vec2 ra = vec2(roughOf[i], 1.0);
-            if (near > 0.01) ra = mix(ra, sampleDetail(tp, layerOf[i], wi * bumpOf[i] * near, dX, dY, dZ), near);
+            vec2 ra = vec2(surf.y, 1.0);
+            if (near > 0.01) ra = mix(ra, sampleDetail(tp, surf.x, wi * surf.z * near, dX, dY, dZ), near);
             r += ra.x * wi;
             aoSum += ra.y * wi;
         }
@@ -438,7 +442,7 @@ void main()
         // that were here read as flat 2 m sheets on every wall. Real bedding comes from the strata's materials.
         if (fogShell.w > 0.0 && fragSky < 0.95) {
             float rockW = 0.0;
-            for (int i = 0; i < n; ++i) { int m = aid[i]; if (m == 0 || m == 3 || (m >= 9 && m <= 13)) rockW += aw[i]; }
+            for (int i = 0; i < n; ++i) rockW += aw[i] * matGlow[min(aid[i], matCount - 1)].w; // `look` flag rock
             rockW = clamp(rockW / max(total, 1e-4), 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.95, fragSky));
             if (rockW > 0.01) {
                 float n1 = periodicNoise(fragTexPos, 0.15), n2 = periodicNoise(fragTexPos + vec3(5.7, 2.3, 8.1), 0.45); // ~7 m and ~2 m

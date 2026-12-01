@@ -21,6 +21,8 @@
 #include "gputimer.h"
 #include "scenetarget.h"
 #include "waterfield.h"
+#include "translucent.h"
+#include <array>
 #include <chrono>
 #include <filesystem>
 
@@ -83,6 +85,19 @@ namespace {
     constexpr size_t kUploadBacklogCap = 4096; // results waiting for upload past which no new GPU batches go out (#387)
     double gUploadMaxMs = 0.0, gUploadLoopMs = 0.0, gWaterUpdMs = 0.0; // the [jobs] line: the slowest upload, the loop total, the slowest UpdateWater (#509)
     std::vector<ChunkMeshData> waterResults;   // water-only rebuilds (#360), filled by workers (resultsMutex)
+    // (#2723) The traced node (World_TraceNode): one atomic test on the hot path while no trace runs.
+    std::atomic<bool> gTraceOn{ false };
+    std::mutex gTraceM;
+    uint64_t gTraceBody = 0;
+    NodeKey gTraceKey{};
+    std::chrono::steady_clock::time_point gTraceT0;
+    NodeTrace gTrace;
+    void TraceMark(uint64_t body, const NodeKey& key, double NodeTrace::*at) {
+        if (!gTraceOn.load(std::memory_order_relaxed)) return;
+        std::lock_guard<std::mutex> lock(gTraceM);
+        if (body != gTraceBody || !(key == gTraceKey) || gTrace.*at >= 0.0) return;
+        gTrace.*at = std::chrono::duration<double>(std::chrono::steady_clock::now() - gTraceT0).count();
+    }
     std::atomic<long long> gWaterBuilds{ 0 };  // water-only rebuilds done, and their worker time (ms x 1000)
     std::atomic<long long> gWaterUs{ 0 };
     std::atomic<int> gWaterInFlight{ 0 };      // water-only rebuilds queued or running (capped: they go ahead of view builds)
@@ -572,6 +587,51 @@ static void SyncGrassBlockers(Planetoid& p) {
     }
 }
 
+// (#2581) Translucent ground (a spell's mana field, ChunkMeshData::trans*): one translucent-queue item per node that has
+// some, drawn with the parts shader in its field mode (parts.fs `translucent` 2: fresnel rim, glow, a slow pattern, fading
+// out 100-150 m off). Not a node fading out (#243): its replacement draws the field. Casts no shadow (not in the depth pass).
+static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx, const ChunkPlacer& placer) {
+    const Vector3 c = (p.worldPos - ctx.renderOrigin).toFloat();
+    const float scale = p.scale;
+    const std::array<float, 4> occluder = { c.x, c.y, c.z, (p.kind == BodyKind::Planet || p.kind == BodyKind::Moon) ? std::max(0.0f, p.radius - 60.0f) * scale : 0.0f };
+    const double now = GetTime();
+    // fade: 1 for a standing field, falling to 0 while an expired one dissolves (#2775, parts.fs fieldFade).
+    auto submit = [&](const Mesh& mesh, const Matrix& model, Vector3 centre, float fade) {
+        const Shader shader = *ctx.partShader;
+        const int occluderLoc = ctx.partOccluderLoc;
+        const std::function<void(Shader&)> bind = ctx.bindSunLighting;
+        int* calls = ctx.drawCalls;
+        Translucent_Submit(Vector3DistanceSqr(centre, ctx.cameraPos), [mesh, shader, occluderLoc, occluder, bind, model, calls, fade] {
+            static Material material = LoadMaterialDefault();
+            Shader sh = shader;
+            material.shader = sh;
+            rlEnableShader(sh.id);
+            if (bind) bind(sh);
+            SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
+            const int field = 2, off = 0;
+            const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
+            const int loc = GetShaderLocation(sh, "translucent"), fadeLoc = GetShaderLocation(sh, "fieldFade");
+            SetShaderValue(sh, GetShaderLocation(sh, "time"), &t, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sh, fadeLoc, &fade, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sh, loc, &field, SHADER_UNIFORM_INT);
+            DrawMesh(mesh, material, model);
+            SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
+            SetShaderValue(sh, fadeLoc, &whole, SHADER_UNIFORM_FLOAT);
+            if (calls) ++*calls;
+        });
+    };
+    for (Chunk* ch : p.drawList) {
+        if (ch->transFading.vaoId > 0 && now - ch->transFadeT0 >= Chunk::kFieldFadeSeconds) { UnloadMesh(ch->transFading); ch->transFading = Mesh{}; }
+        if ((ch->transMesh.vaoId == 0 && ch->transFading.vaoId == 0) || ch->fadeOut || !ch->isActive) continue;
+        const Matrix model = placer.model(ch->key);
+        const float h = ch->key.size() * 0.5f;
+        const Vector3 centre = Vector3Transform({ h, h, h }, model);
+        if (ctx.frustum && !ctx.frustum->sphereVisible(centre, h * 1.7320508f * scale)) continue;
+        if (ch->transMesh.vaoId > 0) submit(ch->transMesh, model, centre, 1.0f);
+        if (ch->transFading.vaoId > 0) submit(ch->transFading, model, centre, 1.0f - (float)((now - ch->transFadeT0) / Chunk::kFieldFadeSeconds));
+    }
+}
+
 void Planetoid::draw(const RenderContext& ctx) {
     if (!isActive) return;
     if (plots && field && profile && profile->foliage) SyncGrassBlockers(*this); // (#830) grass only grows on worlds with foliage (#1274)
@@ -593,6 +653,7 @@ void Planetoid::draw(const RenderContext& ctx) {
     }
     if (drawList.empty() || !ctx.terrainMaterial) return;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
+    if (ctx.partShader) SubmitTranslucentGround(*this, ctx, placer);
     ChunkBatch batch(*ctx.terrainMaterial, ctx.terrainLayers, ctx.terrainLayersLoc); // bound once for all chunks
     // Earthlike worlds use the texture-layer palette (dirt, sand, grass, ...); other bodies the scene's (world file `palette`, #1274).
     const int palette = profile && profile->planetPalette ? 2 : ctx.scenePalette;
@@ -719,6 +780,13 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
 
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     ++gRequests;
+    if (gTraceOn.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(gTraceM);
+        if (p.id == gTraceBody && key == gTraceKey) {
+            if (gTrace.request < 0.0) { gTrace.request = std::chrono::duration<double>(std::chrono::steady_clock::now() - gTraceT0).count(); gTrace.priority = priority; }
+            ++gTrace.requests;
+        }
+    }
     const uint32_t version = ++p.requestedVersion[key];
     if (p.nodes.find(key) == p.nodes.end()) {
         auto chunk = std::make_unique<Chunk>();
@@ -744,6 +812,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     Jobs().submit(priority, [field, edits, id, key, version, wanted, gpu, priority, token] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
+        TraceMark(id, key, &NodeTrace::prep);
         ChunkMeshData data;
         data.planetoidId = id;
         data.key = key;
@@ -771,20 +840,28 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 auto shared = std::make_shared<ChunkMeshData>(std::move(data));
                 auto grid = std::make_shared<const PlanetField::BlockGrid>(job.grid); // the materials read the surface from it (#148)
                 job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid](std::shared_ptr<const float> batch, size_t offset) {
+                    TraceMark(shared->planetoidId, shared->key, &NodeTrace::gpuDone);
                     JobSystem::tagNext(JobTag::ChunkMesh);
                     Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid] {
                         if (wanted->load() != version) { ++gSkipped; return; }
                         BuildChunkMeshFromBase(*field, *edits, *shared, batch.get() + offset, prepMs, grid.get(), grid);
+                        TraceMark(shared->planetoidId, shared->key, &NodeTrace::meshed);
                         std::lock_guard<std::mutex> lock(resultsMutex);
                         results.push_back(std::move(*shared));
                         ++gBuilt;
                     });
                 };
+                TraceMark(id, key, &NodeTrace::gpuQueued);
                 TerrainGpu_Submit(std::move(job));
                 return;
             }
         }
         BuildChunkMesh(*field, *edits, data);
+        if (gTraceOn.load(std::memory_order_relaxed)) {
+            TraceMark(id, key, &NodeTrace::meshed);
+            std::lock_guard<std::mutex> lock(gTraceM);
+            if (id == gTraceBody && key == gTraceKey) gTrace.cpuPath = true;
+        }
         std::lock_guard<std::mutex> lock(resultsMutex);
         results.push_back(std::move(data));
         ++gBuilt;
@@ -1038,7 +1115,8 @@ static std::unordered_map<uint64_t, int> gCachedCount; // per body, from its las
 static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: desired nodes neither ready nor covered by a kept node (gaps)
 
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
-// overlaps them is ready, so LOD changes never open holes. Returns how many builds it requested.
+// overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
+// bridge nodes (#2723). Returns how many builds it requested.
 static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
@@ -1112,6 +1190,54 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k))
             if (!pendingWithin.insert(k)) break; // its ancestors are in already
     }
+    // (#2723) Refining near the camera a level at a time. A kept coarse node hides every ready desired node inside it, so
+    // after a jump the level-7 node (~2 km) over the camera stayed until the whole near field was built: 2.5-4.6 s
+    // (perf/teleport-refine), though the node under the eye was uploaded after 0.1 s. Now a kept node near the camera is
+    // drawn as the finest ready nodes that tile it, and the children of each node on the way down to the camera are built
+    // as bridges (at most 8 a level, kept from the frees by keepSet), so each level takes over once its 8 are in.
+    // RAYLIBGAME_LOD_BRIDGE=0: off (A/B).
+    static const bool bridgeOn = !gStreamOld && !(getenv("RAYLIBGAME_LOD_BRIDGE") && getenv("RAYLIBGAME_LOD_BRIDGE")[0] == '0');
+    static FlatKeySet desiredWithin; // desired nodes and every node containing one (built on first use)
+    bool withinBuilt = false;
+    auto childOf = [](const NodeKey& k, int i) { return NodeKey{ k.level - 1, k.x * 2 + (i & 1), k.y * 2 + ((i >> 1) & 1), k.z * 2 + ((i >> 2) & 1) }; };
+    auto readyNode = [&](const NodeKey& k) -> Chunk* { auto n = p.nodes.find(k); return n != p.nodes.end() && n->second->ready ? n->second.get() : nullptr; };
+    std::vector<std::pair<float, NodeKey>> bridges;
+    // The ready nodes tiling k, finest where every piece is in. Desired ones are left to the draw loop below (it skips
+    // those under a kept node); the others (bridges, cached nodes) go to `out`. False: no tiling yet.
+    std::function<bool(const NodeKey&, std::vector<Chunk*>&)> cover = [&](const NodeKey& k, std::vector<Chunk*>& out) -> bool {
+        if (desiredSet.count(k)) return readyNode(k) != nullptr;
+        if (!desiredWithin.count(k)) return true; // nothing desired in it: nothing drawn there
+        const size_t mark = out.size();
+        bool all = true;
+        for (int i = 0; i < 8 && all; ++i) all = cover(childOf(k, i), out);
+        if (all) return true;
+        out.resize(mark);
+        if (Chunk* c = readyNode(k)) { out.push_back(c); return true; }
+        return false;
+    };
+    // The bridges under k: each level's 8 children (those with desired nodes inside, not desired themselves), going down
+    // through the child nearest the camera until a desired node.
+    auto requestBridges = [&](NodeKey k) {
+        while (k.level > 0 && !desiredSet.count(k)) {
+            NodeKey next{}; float best = 1e30f;
+            for (int i = 0; i < 8; ++i) {
+                const NodeKey ch = childOf(k, i);
+                if (!desiredWithin.count(ch)) continue;
+                const Vector3 lo = ch.origin();
+                const float d = DistanceToBox(camLocal, lo, Vector3AddValue(lo, ch.size()));
+                if (d < best) { best = d; next = ch; }
+                if (desiredSet.count(ch)) continue; // requested as a desired node
+                if (!keepSet.insert(ch)) continue;  // seen already this selection (a fading copy of the same kept node)
+                if (auto n = p.nodes.find(ch); n != p.nodes.end()) {
+                    n->second->lastWanted = now;
+                    if (n->second->ready || !n->second->background) continue; // built or building for the view
+                }
+                bridges.push_back({ 0.0f, ch }); // first: a level takes over only once all 8 are in
+            }
+            if (best >= 1e30f) break;
+            k = next;
+        }
+    };
     std::vector<Chunk*> retained;
     static FlatKeySet retainedSet;
     retainedSet.reset(256);
@@ -1120,8 +1246,28 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         bool keep = pendingWithin.count(c->key) > 0;                // a pending desired node lies inside it
         for (NodeKey k = parentOf(c->key); !keep && k.level <= p.rootLevel; k = parentOf(k))
             keep = pendingDesired.count(k) > 0;                      // inside a pending desired node
-        if (keep) { retained.push_back(c); retainedSet.insert(c->key); }
+        if (!keep) continue;
+        const Vector3 lo = c->key.origin();
+        // (#2723) near the camera: within a quarter of its own size (GUESS)
+        if (bridgeOn && c->key.level > 0 && pendingWithin.count(c->key) && DistanceToBox(camLocal, lo, Vector3AddValue(lo, c->key.size())) <= 0.25f * c->key.size()) {
+            if (!withinBuilt) {
+                desiredWithin.reset(desired.size() * 2);
+                for (const NodeKey& d : desired)
+                    for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k)) if (!desiredWithin.insert(k)) break;
+                withinBuilt = true;
+            }
+            requestBridges(c->key);
+            std::vector<Chunk*> tiles;
+            bool ok = true;
+            for (int i = 0; i < 8 && ok; ++i) ok = cover(childOf(c->key, i), tiles);
+            if (ok) {
+                for (Chunk* t : tiles) if (retainedSet.insert(t->key)) retained.push_back(t);
+                continue;
+            }
+        }
+        if (retainedSet.insert(c->key)) retained.push_back(c);
     }
+    for (const auto& b : bridges) { RequestNode(p, b.second, b.first); toRequest.push_back(b); }
     std::vector<Chunk*> draw = retained;
     for (const NodeKey& d : desired) {
         auto n = p.nodes.find(d);
@@ -1418,6 +1564,7 @@ static void IntegrateResult(const ChunkMeshData& r) {
     if (r.overflow) LOG_ERROR("World", "Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
     const bool wasReady = it->second->ready;
     it->second->setMesh(r);
+    TraceMark(r.planetoidId, r.key, &NodeTrace::uploaded);
     if (!wasReady && it->second->inRing)
         if (auto ring = gPreload.find(p->id); ring != gPreload.end()) ++ring->second.ready; // (#294 progress)
     // Readiness changed: the draw list may change. Not for a preload-ring build (#296): the view did not ask for
@@ -1752,6 +1899,15 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Back-pressure (#387): while the upload backlog is long, no new GPU density batches (finished ones are still
     // collected), so results can't pile up faster than frames take them.
     TerrainGpu_SetHold(pendingUploads.size() > kUploadBacklogCap);
+    if (gTraceOn.load(std::memory_order_relaxed)) { // (#2723) the pipeline's state while the traced node is on its way
+        const int gpuQueue = TerrainGpu_Pending();
+        std::lock_guard<std::mutex> lock(gTraceM);
+        if (gTrace.uploaded < 0.0) {
+            gTrace.holdFrames += pendingUploads.size() > kUploadBacklogCap ? 1 : 0;
+            gTrace.gpuQueuePeak = std::max(gTrace.gpuQueuePeak, gpuQueue);
+            gTrace.uploadBacklogPeak = std::max(gTrace.uploadBacklogPeak, (int)pendingUploads.size());
+        }
+    }
     // (#2437) Its own budget row, so streaming at speed is named, not "unattributed" (#2412 round 2): the frame's upload
     // budget plus one upload's overshoot (the loop stops after the one that crossed it).
     MainBudget_Record("terrain uploads", uploadBudgetMs + 3.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tUploads).count());
@@ -1917,6 +2073,20 @@ bool SpawnPreloadPending(float* progress) {
 }
 
 const WorldStats& GetWorldStats() { return stats; }
+
+void World_TraceNode(uint64_t body, const NodeKey& key) {
+    std::lock_guard<std::mutex> lock(gTraceM);
+    gTraceBody = body;
+    gTraceKey = key;
+    gTrace = NodeTrace{};
+    gTraceT0 = std::chrono::steady_clock::now();
+    gTraceOn.store(true);
+}
+
+NodeTrace World_NodeTrace() {
+    std::lock_guard<std::mutex> lock(gTraceM);
+    return gTrace;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Raycast + edits
@@ -2990,6 +3160,16 @@ bool LoadWorldSave(Scene& world) {
             body->dirtyRegions.clear();
             body->allRegionsDirty = false;
             body->regionsSavedTo = dir;
+            // (#2789) Conjured mana fields were saved while they stood; their timers are not, so they expire on load (the
+            // ground as it was before them; no save format change). The regions they were in save again without them.
+            if (body->field) {
+                TerrainDeltasBuilder b(*body->edits);
+                std::unordered_set<TerrainDeltas::Key> touched;
+                if (b.unfillAll(*body->field, &touched) > 0) {
+                    body->edits = b.finish();
+                    for (TerrainDeltas::Key k : touched) body->dirtyRegions.insert(TerrainDeltas::RegionOf(k));
+                }
+            }
             if (body->trees) body->trees->setRemovals(plants);
         }
     }

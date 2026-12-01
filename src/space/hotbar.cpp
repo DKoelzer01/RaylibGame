@@ -1,4 +1,5 @@
 #include "hotbar.h"
+#include "fluid.h" // Fluid::BucketKind
 #include "melee.h"
 #include "machinetiers.h"
 #include "multiblock.h"
@@ -108,7 +109,7 @@ namespace {
         // hand and build mode as they were.
         auto take = [&]() { H().selected = slot; terrainTool.holdingItem = false; };
         if (id == kHotbarTerrainTool) { take(); buildTool.active = false; terrainTool.heldTool.clear(); return; }
-        if (id == "bucket" || id == "water_bucket" || id == "fishing_rod") { // in hand: RMB scoops / pours water (terraintool), or casts (fishing.cpp, #176)
+        if (id == "bucket" || Fluid::BucketKind(id) >= 0 || id == "fishing_rod") { // in hand: RMB scoops / pours water (terraintool), or casts (fishing.cpp, #176)
             if (inventory.held(id) <= 0) { GameUI_Toast(TextFormat("No %s", ShortName(id))); Audio_Play(Sfx::Error, 0.3f); return; }
             take();
             buildTool.active = false;
@@ -207,7 +208,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     // slot - what is there now if it is held that way, else bare hands. (A tool a test put in hand with no slot is left be.)
     if (lastSlot == H().selected && cur != lastId && !lastId.empty() && terrainTool.heldTool == lastId) {
         const bool heldLikeThat = !cur.empty() && inventory.held(cur) > 0 &&
-            ((KindOf(cur) == ItemKind::Tool && ToolOf(cur).type != ToolType::Hands) || cur == "bucket" || cur == "water_bucket" ||
+            ((KindOf(cur) == ItemKind::Tool && ToolOf(cur).type != ToolType::Hands) || cur == "bucket" || Fluid::BucketKind(cur) >= 0 ||
              cur == "fishing_rod" || (TerrainTool_IsFiller(cur) && BuildMaterialForItem(cur.c_str()) < 0));
         terrainTool.heldTool = heldLikeThat ? cur : std::string();
     }
@@ -215,7 +216,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     // (#534) An item with no use from the hand (not a tool, filler, block or part) stays in hand too: just held.
     auto plainHeldId = [](const std::string& id) {
         return !id.empty() && ToolOf(id).type == ToolType::Hands && !TerrainTool_IsFiller(id) && BuildMaterialForItem(id.c_str()) < 0 && PartForItem(id) == PartType::Count &&
-               id != "bucket" && id != "water_bucket" && id != "fishing_rod" && !Survival_IsUsable(id);
+               id != "bucket" && Fluid::BucketKind(id) < 0 && id != "fishing_rod" && !Survival_IsUsable(id);
     };
     const bool inHand = cur.empty() || cur == terrainTool.heldTool || Survival_IsFood(cur) || Animals_IsFeed(cur) || Hotbar_IsLight(cur) || Hotbar_IsPlaceable(cur) || plainHeldId(cur);
     if (!buildTool.active && !inHand) {

@@ -20,6 +20,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
+        case NetMsg::CastRequest: return "cast request"; case NetMsg::CastResult: return "cast result"; case NetMsg::SpellFx: return "spell fx"; // (#2597)
         default: return "?";
     }
 }
@@ -633,6 +634,9 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::FocusEdit: { MsgFocusEdit m; return NetRead(r, m); }
         case NetMsg::FocusSlot: { MsgFocusSlot m; return NetRead(r, m); }
         case NetMsg::Fire: { MsgFire m; return NetRead(r, m); }
+        case NetMsg::CastRequest: { MsgCastRequest m; return NetRead(r, m); }
+        case NetMsg::CastResult: { MsgCastResult m; return NetRead(r, m); }
+        case NetMsg::SpellFx: { MsgSpellFx m; return NetRead(r, m); }
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
@@ -973,6 +977,25 @@ bool NetProto_Test() {
         MsgFocusSlot sa{ 7, 6, "g1/rt/" }, sb; check(!RoundTrip(sa, sb), "focus slot: slot 6 is malformed");
         NetWriter cw; Id(cw, NetMsg::FocusSlot); cw.u32(7); cw.u8(5); cw.str(std::string(401, 'a'));
         NetReader cr(cw.bytes.data() + 1, cw.bytes.size() - 1); MsgFocusSlot co; check(!NetRead(cr, co), "focus slot: a program over 400 characters is malformed");
+    }
+    { // (#2597) the cast messages: the round trips, their fixed sizes (spec 5.1: 17, 15 and 51 bytes after the id) and the malformed cases
+        MsgCastRequest a{ 9, 7, 5, 0x1122334455667788ull }, b; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.seq == 9 && b.book == 7 && b.slot == 5 && b.hint == 0x1122334455667788ull && s.size() == 1 + 17, "cast request (#2597)");
+        samples.push_back(s);
+        MsgCastRequest bad{ 9, 7, 6, 0 }, bo; check(!RoundTrip(bad, bo), "cast request: slot 6 is malformed");
+        MsgCastResult ra{ 9, (uint8_t)NetCastOutcome::Cast, 0, 120, 0, 1, 2, 500, kNetCastBacklash }, rb; std::vector<uint8_t> rs;
+        check(RoundTrip(ra, rb, &rs) && rb.seq == 9 && rb.outcome == 1 && rb.reason == 0 && rb.spentTenths == 120 && rb.refundTenths == 0 && rb.pos == 1 &&
+              rb.steps == 2 && rb.waitMs == 500 && rb.flags == kNetCastBacklash && rs.size() == 1 + 15, "cast result (#2597)");
+        samples.push_back(rs);
+        MsgCastResult ro{ 9, (uint8_t)NetCastOutcome::Count, 0, 0, 0, 0, 0, 0, 0 }, rob; check(!RoundTrip(ro, rob), "cast result: an unknown outcome is malformed");
+        MsgCastResult rr{ 9, (uint8_t)NetCastOutcome::Refused, kNetCastReasons, 0, 0, 0, 0, 0, 0 }, rrb; check(!RoundTrip(rr, rrb), "cast result: an unknown reason is malformed");
+        MsgCastResult rf{ 9, (uint8_t)NetCastOutcome::Cast, 0, 0, 0, 0, 0, 0, 4 }, rfb; check(!RoundTrip(rf, rfb), "cast result: an unknown flag is malformed");
+        MsgSpellFx fa{ 77, kNetSpellFxLight, { 'l', 'i' }, 2ull, 1.25, 60001.5, -4.0, 0xABCDEFull, 60, 200 }, fb; std::vector<uint8_t> fs;
+        check(RoundTrip(fa, fb, &fs) && fb.castId == 77 && fb.kind == kNetSpellFxLight && fb.code[0] == 'l' && fb.code[1] == 'i' && fb.body == 2ull && fb.x == 1.25 &&
+              fb.y == 60001.5 && fb.z == -4.0 && fb.target == 0xABCDEFull && fb.a == 60 && fb.b == 200 && fs.size() == 1 + 51, "spell fx (#2597)");
+        samples.push_back(fs);
+        MsgSpellFx fn = fa, fnb; fn.x = std::nan(""); check(!RoundTrip(fn, fnb), "spell fx: a position that is not a number is malformed");
+        MsgSpellFx ff = fa, ffb; ff.y = 1e12; check(!RoundTrip(ff, ffb), "spell fx: a position far outside any body is malformed");
     }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
@@ -1527,6 +1550,31 @@ bool NetRead(NetReader& r, MsgFocusSlot& m) {
     }
     return Done(r);
 }
+// (#2597; spec 5.1) The cast messages: fixed-width fields, 17, 15 and 51 bytes after the id.
+void NetWrite(NetWriter& w, const MsgCastRequest& m) { Id(w, NetMsg::CastRequest); w.u32(m.seq); w.u32(m.book); w.u8(m.slot); w.u64(m.hint); }
+bool NetRead(NetReader& r, MsgCastRequest& m) {
+    m.seq = r.u32(); m.book = r.u32(); m.slot = r.u8(); m.hint = r.u64();
+    return Done(r) && m.slot < kFocusSlots;
+}
+void NetWrite(NetWriter& w, const MsgCastResult& m) {
+    Id(w, NetMsg::CastResult); w.u32(m.seq); w.u8(m.outcome); w.u8(m.reason); w.u16(m.spentTenths); w.u16(m.refundTenths);
+    w.u8(m.pos); w.u8(m.steps); w.u16(m.waitMs); w.u8(m.flags);
+}
+bool NetRead(NetReader& r, MsgCastResult& m) {
+    m.seq = r.u32(); m.outcome = r.u8(); m.reason = r.u8(); m.spentTenths = r.u16(); m.refundTenths = r.u16();
+    m.pos = r.u8(); m.steps = r.u8(); m.waitMs = r.u16(); m.flags = r.u8();
+    return Done(r) && m.outcome < (uint8_t)NetCastOutcome::Count && m.reason < kNetCastReasons && m.flags <= (kNetCastBacklash | kNetCastBurden);
+}
+void NetWrite(NetWriter& w, const MsgSpellFx& m) {
+    Id(w, NetMsg::SpellFx); w.u32(m.castId); w.u8(m.kind); w.u8((uint8_t)m.code[0]); w.u8((uint8_t)m.code[1]); w.u64(m.body);
+    w.f64(m.x); w.f64(m.y); w.f64(m.z); w.u64(m.target); w.u16(m.a); w.u16(m.b);
+}
+bool NetRead(NetReader& r, MsgSpellFx& m) {
+    m.castId = r.u32(); m.kind = r.u8(); m.code[0] = (char)r.u8(); m.code[1] = (char)r.u8(); m.body = r.u64();
+    m.x = r.f64(); m.y = r.f64(); m.z = r.f64(); m.target = r.u64(); m.a = r.u16(); m.b = r.u16();
+    auto sane = [](double v) { return v == v && v > -1e9 && v < 1e9; }; // (a number, within any body)
+    return Done(r) && sane(m.x) && sane(m.y) && sane(m.z);
+}
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 
@@ -1665,10 +1713,13 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgMachineAction pick = fire; pick.action = 16; pick.item = "basic_circuit"; pick.count = 0; // a recipe pick (16, #2326)
     EXPECT_TRUE(RoundTrip(pick, fireBack)) << "a recipe pick (action 16) reaches the server";
     EXPECT_EQ(fireBack.action, 16);
-    MsgMachineAction phial = fire; phial.action = kNetMachineActionMax; phial.item = "phial_fire"; phial.count = 0; // the largest: a phial on a vessel (17, #1400)
+    MsgMachineAction phial = fire; phial.action = 17; phial.item = "phial_fire"; phial.count = 0; // a phial on a vessel (17, #1400)
     EXPECT_TRUE(RoundTrip(phial, fireBack)) << "a phial use (action 17) reaches the server";
     EXPECT_EQ(fireBack.action, 17);
     EXPECT_EQ(fireBack.item, "phial_fire");
+    MsgMachineAction hatch = fire; hatch.action = kNetMachineActionMax; hatch.item.clear(); hatch.count = 0; // the largest: a station hatch swung (18, #1275)
+    EXPECT_TRUE(RoundTrip(hatch, fireBack)) << "a hatch toggle (action 18) reaches the server";
+    EXPECT_EQ(fireBack.action, 18);
     MsgMachineAction cache = fire; cache.action = 13; cache.count = 0;
     EXPECT_TRUE(RoundTrip(cache, fireBack)) << "a cache's open (13, #2150) reaches the server";
     MsgMachineAction alt = fire; alt.action = 14; alt.item = "packed_coke"; alt.count = 0;

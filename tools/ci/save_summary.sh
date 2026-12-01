@@ -44,6 +44,16 @@ if [ -n "$run" ] && [ -d "$run" ]; then
     # RUNNING. One FAIL line each, so ci_summary lists (and tags) it.
     awk -F'\t' '$2 == "RUNNING" { print "scenario: " $1 " -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)" }' \
         "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
+    # (#2724) A step its timeout ended: the scenarios after the last one it started never ran, and continue-on-error shows
+    # the step as a success. Its rc file still says "started" ("<log> started [planned]"): one FAIL line each.
+    while IFS= read -r r; do
+        read -r logName rc planned < "$r"
+        [ "$rc" = started ] || continue
+        part=${logName#scenarios-}; part=${part%.log}
+        ran=$(find "$run/scenarios/part$part" "$run/scenarios/$part" -name results.json "${fresh[@]}" 2> /dev/null | grep -vc '/scenarios/[^/]*/results.json$')
+        detail=""; [ -n "${planned:-}" ] && detail=" (ran $ran of $planned planned; the rest never ran)"
+        echo "step: $logName -> FAIL: did not finish, its step's timeout ended it$detail"
+    done < <(find "$run" -maxdepth 1 -name 'rc-*.txt' "${fresh[@]}" 2> /dev/null | sort) >> "$dest/fail_lines.txt"
     find "$run" -maxdepth 1 -name 'regression-summary-*.md' "${fresh[@]}" -exec cp {} "$dest/" \; 2> /dev/null
 fi
 # Retention: 30 days

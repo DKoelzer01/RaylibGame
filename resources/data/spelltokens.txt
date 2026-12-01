@@ -10,7 +10,7 @@ token heal    | he | effect   | Heal    | kind life  | cost 80 | heal 25 | targe
 token light   | li | effect   | Light   | kind fire  | cost 30 | light 80 200 | targets creature player point
 token power   | pw | modifier | Power   | factor 1400 | power 1500
 token range   | rg | modifier | Range   | factor 1300 | reach 1500
-token on_hit  | oh | trigger  | On hit  | carriers touch
+token on_hit  | oh | trigger  | On hit  | carriers touch bolt
 token after   | af | trigger  | After   | param 1 50 10
 token twin    | tw | multi    | Twin    | outs 2
 token repeat  | rp | control  | Repeat  | param 2 4 3
@@ -20,3 +20,4 @@ token shock       | sk | effect  | Shock       | kind storm | cost 70 | damage e
 token bleed       | bl | effect  | Bleed       | kind shard | cost 60 | damage slash 6   | status bleed  | targets creature
 token poison      | po | effect  | Poison      | kind rot   | cost 50 | damage pierce 4  | status poison | targets creature
 token if_creature | ic | control | If creature | cond creature
+token bolt        | bo | carrier | Bolt        | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point

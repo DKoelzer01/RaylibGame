@@ -76,13 +76,17 @@ enum class PartType : uint8_t {
     BoreholeRig, LvBoreholeRig,                                      // (#2071) drills on a deposit's finite pool (deposits.txt): on a shaft (32 m reach); on LV (64 m)
     ManaMixer, InfusionCoil,                                         // (#2393 P10) magic machines on LV: the algebra on essences (combine, invert, cancel, from-Aether); EU into Aether essence
     Shrine,                                                          // (#2402) a ward against burden: ~16 m around it symptoms pause, and a night spent there removes burden (shrine.h)
+    TransmutationCircle,                                             // (#2391 P8) by hand, no power: one material into another that shares an aspect, paid in Aether essence (transmute.h)
+    TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
+    Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
+    Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil); }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
 inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
@@ -139,6 +143,9 @@ bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: 
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
 inline bool GateSolid(const Part& p) { return GateLocked(p) || GatePortcullis(p); }                   // a gate people cannot walk through
+inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartType::Airlock; } // (#1275) an airlock door is a hatch that will not open while its pair is open
+inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
+inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
@@ -233,8 +240,17 @@ public:
     // Ray (body-local) against part cells: the nearest hit cell, its face normal (plot space), distance.
     bool raycast(Vector3 o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const;
     bool raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const; // (#1277) aim rays
+    // (#2733) The occupied cells' bounding box (inclusive cell indices; min > max when there are none), kept by place and
+    // remove. The queries above return early when they can't reach it: they walked the cell hash for every plot on the
+    // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
+    Int3 cellMin() const { return boxMin; }
+    Int3 cellMax() const { return boxMax; }
 
 private:
+    Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
+    void growBox(Int3 c);
+    void rebuildBox();
+    bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
     struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
     std::unordered_map<Int3, Section> sections;
     int livePartCount = 0;

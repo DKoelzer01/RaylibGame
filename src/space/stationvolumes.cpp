@@ -110,6 +110,17 @@ TEST(StationRooms, ASolidGateHoldsAirAPlainOneLeaks) {
     EXPECT_EQ(Station_FindRooms(p).size(), 1u);
 }
 
+TEST(StationRooms, AShutHatchHoldsAirAnOpenOneLeaks) {
+    Plot p;
+    BuildShell(p, 9, 9, 9);
+    for (int z = 2; z <= 3; ++z) for (int y = 2; y <= 3; ++y) ASSERT_TRUE(p.remove(p.partAt({ 0, y, z }))); // a 1 m doorway in the x = 0 wall
+    const int hatch = p.place(Part{ PartType::Hatch, { 0, 2, 2 }, 0, 1 }); // material bit 0 = open
+    ASSERT_GE(hatch, 0);
+    EXPECT_TRUE(Station_FindRooms(p).empty()); // open: the room is vented
+    p.parts[hatch].material = 0; // shut
+    EXPECT_EQ(Station_FindRooms(p).size(), 1u);
+}
+
 TEST(StationRooms, AWireThroughAWallLeaks) {
     Plot p;
     BuildShell(p, 5, 5, 5);

@@ -1,4 +1,5 @@
 #include "terraintool.h"
+#include "terrainmaterial.h"
 #include "biomevariants.h"
 #include "gamerng.h"
 #include "world.h"
@@ -151,7 +152,7 @@ static bool PartInFront(Scene& world, Vector3 dir, const TerrainHit& h) {
 bool TerrainTool_BucketFromOffHand(Scene& world) {
     auto& g = inventory.grid();
     const std::string off = g[Inventory::kOffHand].id;
-    if (off != "bucket" && off != "water_bucket") return false;
+    if (off != "bucket" && Fluid::BucketKind(off) < 0) return false;
     std::vector<std::pair<int, InvSlot>> aside;
     for (int i = 0; i < Inventory::kCells; ++i) if (i != Inventory::kOffHand && g[i].id == off) { aside.push_back({ i, g[i] }); g[i] = InvSlot{}; }
     const auto before = inventory.all();
@@ -171,7 +172,7 @@ bool TerrainTool_BucketFromOffHand(Scene& world) {
 
 bool TerrainTool_Bucket(Scene& world) {
     Planetoid* bodyP = player.nearest ? player.nearest : (hasHit ? hit.planetoid : nullptr); // nearest is set by the next update after a teleport
-    if (!bodyP || (terrainTool.heldTool != "bucket" && terrainTool.heldTool != "water_bucket")) return false;
+    if (!bodyP || (terrainTool.heldTool != "bucket" && Fluid::BucketKind(terrainTool.heldTool) < 0)) return false;
     const Vector3 dir = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
     {
     Planetoid& body = *bodyP;
@@ -181,9 +182,19 @@ bool TerrainTool_Bucket(Scene& world) {
         // Another fluid (fluids.txt): a bucketful yields the kind's bucket item; the bucket comes back empty.
         const Fluid::Kind& fk = Fluid::KindInfo(kindHere);
         if (!fk.bucketItem.empty() && itemDB.find(fk.bucketItem) && Fluid::Take(body, hit.local, 1.0f, 1.5f, kindHere) >= 0.5f) {
-            inventory.add(fk.bucketItem, fk.bucketCount);
-            Audio_Play(Sfx::Pickup, 0.6f, 0.5f);
-            Toast(TextFormat("+%d %s", fk.bucketCount, fk.name.c_str()));
+            if (Fluid::BucketKind(fk.bucketItem) == kindHere && inventory.remove("bucket", 1)) {
+                // A filled-bucket kind (lava_bucket, #1469): the empty bucket becomes the full one, and RMB pours it.
+                inventory.add(fk.bucketItem, 1);
+                terrainTool.heldTool = fk.bucketItem;
+                Audio_Play(Sfx::Pickup, 0.6f, 0.5f);
+                Toast(TextFormat("Bucket filled with %s (1 m^3): RMB pours it", fk.name.c_str()));
+                if (terrainTool.swapHeld) terrainTool.swapHeld(from, fk.bucketItem, "scoop");
+            } else {
+                // A raw-item kind (crude oil): the bucket stays and the item is added.
+                inventory.add(fk.bucketItem, fk.bucketCount);
+                Audio_Play(Sfx::Pickup, 0.6f, 0.5f);
+                Toast(TextFormat("+%d %s", fk.bucketCount, fk.name.c_str()));
+            }
         } else Toast("Not enough to scoop here");
         return true;
     }
@@ -207,12 +218,13 @@ bool TerrainTool_Bucket(Scene& world) {
         Toast("Look at the ground to pour");
     } else {
         const Vector3 up = Vector3Normalize(hit.local);
-        Fluid::Pour(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.6f)), 1.0f);
+        const int poured = Fluid::BucketKind(from); // the kind the bucket holds
+        Fluid::Pour(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.6f)), 1.0f, poured);
         ParticleBurst splash;
-        splash.kind = ParticleKind::Splash; splash.color = { 150, 190, 235, 220 };
+        splash.kind = ParticleKind::Splash; splash.color = poured > 0 ? Color{ 255, 140, 40, 230 } : Color{ 150, 190, 235, 220 };
         splash.count = 18; splash.size = 0.08f; splash.life = 0.9f; splash.speed = 2.5f; splash.spread = 0.7f;
         Particles_Emit(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.3f)), splash);
-        if (inventory.remove("water_bucket", 1)) inventory.add("bucket", 1);
+        if (inventory.remove(from, 1)) inventory.add("bucket", 1);
         terrainTool.heldTool = "bucket";
         Audio_Play(Sfx::Dig, 0.5f, 1.6f);
         if (terrainTool.swapHeld) terrainTool.swapHeld(from, "bucket", "pour");
@@ -612,33 +624,8 @@ DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hit
 
 // Particles for a stroke (particles.h): a puff of dust in the ground's colour and a few clods thrown
 // out of the hole, toward the camera side.
-static Color DustColor(VoxelMaterial m) {
-    switch (m) {
-        case VoxelMaterial::Regolith: return { 122, 92, 62, 255 };   // dirt on planets
-        case VoxelMaterial::Ice: return { 200, 225, 245, 255 };
-        case VoxelMaterial::Ore: return { 120, 96, 80, 255 };
-        case VoxelMaterial::Sand: return { 214, 192, 146, 255 };
-        case VoxelMaterial::Gravel: return { 128, 124, 118, 255 };
-        case VoxelMaterial::Grass: return { 96, 84, 52, 255 };
-        case VoxelMaterial::Snow: return { 240, 244, 250, 255 };
-        case VoxelMaterial::Clay: return { 170, 120, 95, 255 };
-        case VoxelMaterial::Pebbles: return { 136, 126, 112, 255 };
-        case VoxelMaterial::Silt: return { 150, 132, 104, 255 };
-        case VoxelMaterial::Mud: return { 84, 64, 44, 255 };
-        case VoxelMaterial::Farmland: return { 96, 70, 46, 255 };   // tilled dirt (#1085)
-        case VoxelMaterial::Granite: return { 168, 146, 140, 255 };
-        case VoxelMaterial::Basalt: return { 62, 62, 68, 255 };
-        case VoxelMaterial::Sandstone: return { 212, 182, 132, 255 };
-        case VoxelMaterial::Limestone: return { 206, 202, 186, 255 };
-        case VoxelMaterial::Marble: return { 236, 234, 230, 255 };
-        case VoxelMaterial::Ash: return { 70, 66, 64, 255 };    // (#1591) volcanic ash
-        case VoxelMaterial::Lava: return { 150, 52, 20, 255 };  // (#1591) a crater's glowing crust
-        case VoxelMaterial::ManaField: return { 150, 170, 255, 255 }; // (#2581) a spell's mana field (GUESS: its kind tint comes in PR 9)
-        default: return { 128, 126, 124, 255 };
-    }
-}
 static void StrokeParticles(const Planetoid& p, Vector3 local, VoxelMaterial m, bool dig) {
-    const Color c = DustColor(m);
+    const Color c = TerrainMaterial_Get(m).dust; // (#2785) terrain_materials.txt `dust`
     ParticleBurst dust;
     dust.kind = ParticleKind::Dust; dust.color = { c.r, c.g, c.b, 200 }; dust.count = dig ? 10 : 7;
     dust.size = 0.35f; dust.life = 1.1f; dust.speed = 1.2f; dust.spread = 0.9f;

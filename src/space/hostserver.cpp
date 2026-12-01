@@ -1,5 +1,6 @@
 #include "hostserver.h"
 #include "headless.h"
+#include "conjurefield.h"
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
@@ -766,14 +767,16 @@ namespace {
     void OnDungeonAction(uint32_t conn, Remote& rm, Planetoid& b, Plot& plot, const MsgMachineAction& a) {
         auto refuse = [&](const char* why) { ++machineActionsRefused; SendMsg(conn, MsgChat{ 0, why }); };
         const Part& pt = plot.parts[a.part];
-        const bool vault = a.action == kMachineActUnlockVault;
-        if (vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
+        const bool vault = a.action == kMachineActUnlockVault, hatch = a.action == kMachineActToggleHatch;
+        if (hatch ? !IsHatchType(pt.type) : vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
         const Int3 c = pt.origin;
         const Vector3 at = plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
         if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kMachineReach) { refuse("That is out of reach"); return; }
         std::vector<PartEdit> edits;
         const auto before = AllAmounts(rm.inventory);
-        if (vault) {
+        if (hatch) {
+            if (Station_ToggleHatch(plot, a.part, &edits) == -2) { refuse("Interlocked: the other door of the lock is open"); return; }
+        } else if (vault) {
             if (!rm.inventory.remove("dungeon_key", 1)) { refuse("Locked: it needs a dungeon key"); return; }
             Dungeon_UnlockVault(plot, a.part, &edits);
             SendMsg(conn, MsgChat{ 0, "The vault door unlocks" });
@@ -813,7 +816,7 @@ namespace {
         Plot* plot = b && b->plots ? b->plots->byId(a.plot) : nullptr;
         auto refuse = [&](const char* why) { ++machineActionsRefused; SendMsg(conn, MsgChat{ 0, why }); };
         if (rit == remotes.end() || rit->second.survival.dead) return;
-        if (a.action == kMachineActUnlockVault || a.action == kMachineActPullLever) { // (#1684) a dungeon's door or lever: not a machine
+        if (a.action == kMachineActUnlockVault || a.action == kMachineActPullLever || a.action == kMachineActToggleHatch) { // (#1684) a dungeon's door or lever, (#1275) a station hatch: not a machine
             if (!plot || a.part < 0 || a.part >= (int)plot->parts.size()) { refuse("That isn't there any more"); return; }
             const Vector3 at = plot->toBody({ (plot->parts[a.part].origin.x + 0.5f) * kCellSize, (plot->parts[a.part].origin.y + 0.5f) * kCellSize, (plot->parts[a.part].origin.z + 0.5f) * kCellSize });
             if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343)
@@ -1483,6 +1486,7 @@ namespace {
             if (auto rit = remotes.find(session); rit != remotes.end() && !rit->second.tilesAlone.empty())
                 printf("host: session %u revealed %zu map tiles itself; its team explored %.0f\n", session, rit->second.tilesAlone.size(), TeamQuests_Explored(TeamOfSession(session)));
             SaveRecord(session); remotes.erase(session);
+            SpellHost_Drop(session); // (#2597) its deck and wind-up; its live casts run out, a refund to it is dropped
         }
         if (wasJoined) SendRoster(); // the others see them go
     }
@@ -1517,6 +1521,7 @@ namespace {
         rm.record = PlayerRecordMeta{};
         rm.skills = SkillState{}; rm.skillsDirty = true; rm.skillsSentAt = -1e9; // (#920) (sent with the next update)
         rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSent.clear(); rm.magicSentAt = -1e9; // (#2400)
+        SpellHost_Drop(s.id); // (#2597) a join starts with a fresh deck
         const std::string path = PlayerRecord_Path(s.uuid);
         bool loaded = false;
         if (FileExists(path.c_str()) && PlayerRecord_Read(path, rm.player, rm.inventory, rm.survival, rm.record, &rm.skills, &rm.magic, &rm.potions)) {
@@ -1972,6 +1977,80 @@ namespace {
         for (const InvSlot& c : inv.grid())
             if (!c.empty() && c.hasData() && Foci_Find(c.id) >= 0)
                 if (const uint32_t book = Focus_BookId(c.data); book && sent.insert(book).second) SendFocusBook(conn, book);
+    }
+    // (#2597, spec 5.1) A joined player's cast. A CastRequest starts a wind-up on the spell host (SpellHost_RequestBook) and is
+    // answered at once (WindupStarted, or Refused with the reason); what the wind-up leads to (the cast, a fizzle, no mana, an
+    // interrupt, the focus gone, later refunds) comes from the spell host's events, read here once a frame and sent to the caster
+    // with the seq of the request that began it.
+    int castRequests = 0, castsRefused = 0, castResultsSent = 0, spellFxSent = 0;
+    std::unordered_map<uint32_t, uint32_t> castSeq;              // session -> the seq of its last accepted request
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> castOwner; // castId -> (session, seq), for refunds; the last 256
+    uint32_t castEventSeq = 0;                                    // the last SpellHost event handled
+    uint16_t CastMs(int ms) { return (uint16_t)std::min(65535, std::max(0, ms)); }
+    void OnCastRequest(uint32_t session, uint32_t conn, const MsgCastRequest& q) {
+        ++castRequests;
+        const long long tick = SimTick();
+        const SpellCastAnswer a = SpellHost_RequestBook(hostWorld, tick, session, q.book, q.slot, q.hint);
+        MsgCastResult m;
+        m.seq = q.seq;
+        if (const FocusDeck* d = SpellHost_Deck(session)) m.pos = (uint8_t)std::min(255, std::max(0, d->pos));
+        if (a.reason == DeckReason::None) {
+            castSeq[session] = q.seq;
+            m.outcome = (uint8_t)NetCastOutcome::WindupStarted;
+            m.waitMs = CastMs(a.windupMs);
+        } else {
+            ++castsRefused;
+            m.outcome = (uint8_t)NetCastOutcome::Refused;
+            m.reason = (uint8_t)a.reason;
+            m.waitMs = CastMs(SpellHost_WaitMs(session, tick));
+        }
+        SendMsg(conn, m);
+        ++castResultsSent;
+    }
+    void SendCastResults() {
+        const std::vector<SpellHostEvent>& evs = SpellHost_Events();
+        if (evs.empty() || evs.back().seq < castEventSeq) castEventSeq = 0; // (SpellHost_Reset: the seq starts again)
+        for (const SpellHostEvent& e : evs) {
+            if (e.seq <= castEventSeq) continue;
+            castEventSeq = e.seq;
+            if (e.caster >= kSpellLocalCaster) continue; // (the host's own player: its HUD reads the events)
+            const uint32_t session = (uint32_t)e.caster;
+            MsgCastResult m;
+            if (e.refund) {
+                const auto own = castOwner.find(e.castId);
+                if (own == castOwner.end() || own->second.first != session) continue;
+                m.seq = own->second.second;
+                m.outcome = (uint8_t)NetCastOutcome::Refunded;
+                m.reason = e.reason == kRefundMiss ? kNetRefundMiss : e.reason == kRefundEnded ? kNetRefundEnded : kNetRefundBranch;
+                m.refundTenths = (uint16_t)std::min(65535L, std::max(0L, lroundf(e.refunded * 10.0f)));
+            } else {
+                const auto sq = castSeq.find(session);
+                m.seq = sq == castSeq.end() ? 0 : sq->second;
+                switch (e.outcome) {
+                    case SpellCastOutcome::Cast: m.outcome = (uint8_t)NetCastOutcome::Cast; break;
+                    case SpellCastOutcome::Fizzled: m.outcome = (uint8_t)NetCastOutcome::Fizzled; break;
+                    case SpellCastOutcome::NoMana: m.outcome = (uint8_t)NetCastOutcome::NoMana; break;
+                    case SpellCastOutcome::Interrupted: m.outcome = (uint8_t)NetCastOutcome::Interrupted; break;
+                    case SpellCastOutcome::NoFocus: m.outcome = (uint8_t)NetCastOutcome::Refused; m.reason = (uint8_t)DeckReason::NoFocus; break;
+                }
+                m.spentTenths = (uint16_t)std::min(65535L, std::max(0L, lroundf(e.spent * 10.0f)));
+                m.pos = (uint8_t)std::min(255, std::max(0, e.step));
+                m.steps = (uint8_t)std::min(255, std::max(0, e.steps));
+                m.waitMs = CastMs(e.waitMs);
+                m.flags = (uint8_t)((e.backlash ? kNetCastBacklash : 0) | (e.burdenOnly ? kNetCastBurden : 0));
+                if (e.outcome == SpellCastOutcome::Cast && e.castId) {
+                    if (castOwner.size() >= 256) castOwner.erase(castOwner.begin());
+                    castOwner[e.castId] = { session, m.seq };
+                }
+            }
+            auto rit = remotes.find(session);
+            const uint32_t conn = ConnOf(session);
+            if (rit == remotes.end() || !conn) continue; // (gone: a refund to a player who left is dropped)
+            SendMsg(conn, m);
+            ++castResultsSent;
+            // The pool, the strain and the burden changed: the player's MagicState goes out now, not on its one-second timer.
+            if (e.refund || e.backlash || e.outcome == SpellCastOutcome::Cast || e.outcome == SpellCastOutcome::Fizzled) rit->second.magicSentAt = -1e9;
+        }
     }
     void FlushInstanceDeltas() {
         SpellHost_EnsureTables(); // (a focus entering an inventory sends its book)
@@ -2889,9 +2968,10 @@ namespace {
                 const uint32_t conn = ConnOf(it->second.session);
                 if (rit == remotes.end() || !conn) return;
                 if (Tome_Pages().empty()) Tome_Load();
-                // (no cast deck yet: nothing is winding up; the deck of the cast PR passes its state here)
+                float windFill = 0.0f; // (#2597) no inscribing while this player's cast winds up
+                const bool winding = SpellHost_Winding(it->second.session, SimTick(), windFill);
                 const SpellEditResult res = SpellHost_ApplyEdit(rit->second.inventory, e.item, e.book, e.slot, e.program,
-                                                                Tome_Team(team), EnvFlag("RAYLIBGAME_MAGIC_ALL"), false);
+                                                                Tome_Team(team), EnvFlag("RAYLIBGAME_MAGIC_ALL"), winding);
                 if (!res.ok) {
                     ++focusEditsRefused;
                     SendMsg(conn, MsgChat{ 0, "Inscribing failed: " + res.error });
@@ -2901,6 +2981,14 @@ namespace {
                 FlushInstanceDeltas(); // (a converted copy: the client learns the new record first; FocusSlot is the acknowledgement)
                 SendMsg(conn, MsgFocusSlot{ res.book, e.slot, FocusBooks_Get(res.book, e.slot) });
                 ++focusSlotsSent;
+                return;
+            }
+            case NetMsg::CastRequest: { // (#2597) a press of the cast key (a slot of 6 or more never parses: NetGuard dropped it)
+                MsgCastRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                const uint32_t conn = ConnOf(it->second.session);
+                if (!remotes.count(it->second.session) || !conn || !hostWorld) return;
+                OnCastRequest(it->second.session, conn, q);
                 return;
             }
             case NetMsg::ResearchQueue: { // (#1886) the research tab's queue changes: the team's research is kept here
@@ -2965,6 +3053,7 @@ namespace {
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     lastSave = GetTime();
+    ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
         auto rit = remotes.find(to);
@@ -3059,6 +3148,28 @@ bool Host_SpellTouch(uint32_t session, uint64_t netId, Vector3 fromLocal, float 
     atLocal = Animals_Position(i);
     return true;
 }
+// (#2597) A spell's effect to the clients that should see it: joined players on that body within 150 m of it, and the caster.
+void Host_SpellFx(uint64_t caster, const MsgSpellFx& m) {
+    constexpr float kRange = 150.0f;
+    const Vector3 at{ (float)m.x, (float)m.y, (float)m.z };
+    for (const auto& [conn, p] : peers) {
+        if (!p.joined) continue;
+        bool send = caster < kSpellLocalCaster && p.session == (uint32_t)caster;
+        if (!send) {
+            auto rit = remotes.find(p.session);
+            uint64_t body = 0; Vector3 feet{}; double scale = 1.0;
+            send = rit != remotes.end() && RemoteLocal(rit->second, body, feet, scale) && body == m.body &&
+                   Vector3Distance(feet, at) * (float)scale <= kRange;
+        }
+        if (!send) continue;
+        SendMsg(conn, m);
+        ++spellFxSent;
+    }
+}
+int Host_CastRequests() { return castRequests; }
+int Host_CastsRefused() { return castsRefused; }
+int Host_CastResultsSent() { return castResultsSent; }
+int Host_SpellFxSent() { return spellFxSent; }
 int Host_FiresMade() { return firesMade; }
 int Host_FiresRefused() { return firesRefused; }
 std::string Host_FireRefusal() { return fireRefusal; }
@@ -3111,6 +3222,7 @@ void Host_Update(Scene& world) {
     SendCreatureFx(world); // (#1343, #1364) their shots and calls
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
+    SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
@@ -3158,6 +3270,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    ConjuredField_SetSink(nullptr);
     gNetRole = NetRole::Offline;
 }
 
@@ -3198,6 +3311,13 @@ double Host_InventoryAmount(uint32_t session, const std::string& item) {
 }
 int Host_PartsApplied() { return partsApplied; }
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits) { SendPartEdits(body.netId, plot.id, edits); } // (#1684)
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
+    if (!listening || e.box) return; // (spheres only: a conjured field's fill and unfill)
+    MsgTerrainEdit out;
+    out.body = body.netId; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength;
+    out.flags = (e.carve ? 1 : 0) | (e.fill ? 2 : 0) | (e.softOnly ? 8 : 0) | (e.till ? 16 : 0) | (e.unfill ? 32 : 0);
+    SendToJoined(out);
+}
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed) { // (#1429 PR 3) a host's own wrench or break: the clients hear it
     MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = NetPartOp::Form; out.body = body.netId; out.plot = plot.id; out.partIndex = (uint32_t)part; out.formed = formed ? 1 : 0;
     SendToJoined(out);
@@ -3287,6 +3407,13 @@ int Host_TomeUnlocksRefused() { return tomeUnlocksRefused; }
 int Host_FocusEdits() { return focusEdits; }
 int Host_FocusEditsRefused() { return focusEditsRefused; }
 int Host_FocusSlotsSent() { return focusSlotsSent; }
+bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as its next input would set it
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.forwardLocal = Vector3Normalize(forwardLocal);
+    if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
+    return true;
+}
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
@@ -3380,6 +3507,36 @@ TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
     never.Update(0, 0.0);
     never.Update(0, 1e6);
     EXPECT_FALSE(never.Paused()) << "idle_pause_seconds = 0: never";
+}
+
+// (#2734) Frames that drop sim time for 5 s in a row warn once; a second without a drop ends the run (Recovered).
+// Percentiles and steps cover the last 60 s.
+TEST(ServerPerf, WarnsAfterFiveSecondsOfDropsAndReportsTheRecovery) {
+    ServerPerf perf;
+    double t = 0.0;
+    for (; t < 10.0; t += 1.0 / 60.0) EXPECT_EQ(perf.Update(t, 2.0f, 1, 0.0), ServerPerf::None) << "a healthy minute";
+    int warns = 0;
+    const double slowFrom = t;
+    for (; t < slowFrom + 8.0; t += 0.15) { // 150 ms frames: each drops 0.05 s
+        const ServerPerf::Event e = perf.Update(t, 150.0f, 6, 0.05);
+        EXPECT_NE(e, ServerPerf::Recovered);
+        if (e == ServerPerf::Warn) { ++warns; EXPECT_GE(t - slowFrom, ServerPerf::kWarnAfter); EXPECT_LT(t - slowFrom, ServerPerf::kWarnAfter + 0.2); }
+    }
+    EXPECT_EQ(warns, 1) << "one warning a run";
+    EXPECT_NEAR(perf.droppedTotal, 0.05 * 54, 0.06);
+    EXPECT_EQ(perf.Update(t + 0.5, 2.0f, 1, 0.0), ServerPerf::None) << "0.5 s without a drop: the run goes on";
+    EXPECT_EQ(perf.Update(t + 1.2, 2.0f, 1, 0.0), ServerPerf::Recovered) << "over 1 s without a drop: recovered";
+    EXPECT_NEAR(perf.lastRunDropped, perf.droppedTotal, 1e-9);
+    EXPECT_NEAR(perf.lastRunSeconds, 7.95, 0.2);
+    EXPECT_FLOAT_EQ(perf.WorkPercentile(1.0), 150.0f);
+    EXPECT_FLOAT_EQ(perf.WorkPercentile(0.0), 2.0f);
+    ServerPerf brief;
+    for (double u = 0.0; u < 3.0; u += 0.15) EXPECT_EQ(brief.Update(u, 150.0f, 6, 0.05), ServerPerf::None) << "a 3 s hitch: no warning";
+    EXPECT_EQ(brief.Update(10.0, 2.0f, 1, 0.0), ServerPerf::None) << "and no recovery line for a run that never warned";
+    for (double u = 10.0; u < 80.0; u += 1.0 / 60.0) brief.Update(u, 4.0f, 1, 0.0);
+    EXPECT_FLOAT_EQ(brief.WorkPercentile(0.95), 4.0f) << "the slow frames left the 60 s window";
+    EXPECT_NEAR(brief.StepsPerFrame(), 1.0, 1e-9);
+    EXPECT_NEAR(brief.FramesPerSecond(), 60.0, 0.5);
 }
 
 TEST(HostTimeout, ALoadingClientGetsLongerThanOneInTheGame) { // (#1033)

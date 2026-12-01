@@ -2,6 +2,8 @@
 
 #include "foci.h"
 
+#include <algorithm>
+
 SpellCastCore::SpellCastCore(uint64_t worldSeed, Lookup lookup) : run_(SpellRun_Create(worldSeed)), lookup_(std::move(lookup)) {}
 SpellCastCore::~SpellCastCore() { SpellRun_Destroy(run_); }
 
@@ -54,14 +56,17 @@ void SpellCastCore::Step(long long tick, SpellWorldApi& api, std::vector<SpellCa
         const DeckEvent ev = Deck_Tick(e.deck, tick, known && v.alive, known ? v.staggers : e.deck.staggers);
         SpellCastEvent ce;
         ce.caster = caster; ce.step = e.deck.pos;
+        ce.steps = e.plan ? (int)e.plan->steps.size() : 0;
         if (ev == DeckEvent::None) continue;
-        if (ev == DeckEvent::Interrupted) { ce.outcome = SpellCastOutcome::Interrupted; out.push_back(ce); continue; }
+        auto wait = [&] { return (int)(std::max(0LL, e.deck.readyTick - tick) * 1000 / 60); };
+        if (ev == DeckEvent::Interrupted) { ce.outcome = SpellCastOutcome::Interrupted; ce.waitMs = wait(); out.push_back(ce); continue; }
 
         // Fire: the held item must still be this focus.
         if (!v.holdsFocus || v.item != e.deck.item || v.book != e.deck.book || !v.magic) {
             e.deck.winding = false;
             e.deck.readyTick = tick + kDeckRetryTicks;
             ce.outcome = SpellCastOutcome::NoFocus;
+            ce.waitMs = wait();
             out.push_back(ce);
             continue;
         }
@@ -84,8 +89,13 @@ void SpellCastCore::Step(long long tick, SpellWorldApi& api, std::vector<SpellCa
             big_[ce.castId] = step.big;
             ++casts_;
         } else if (res.outcome == CastOutcome::Fizzled) ce.outcome = SpellCastOutcome::Fizzled;
-        else ce.outcome = SpellCastOutcome::NoMana;
+        else {
+            ce.outcome = SpellCastOutcome::NoMana;
+            const float plain = (float)price / 10.0f;
+            ce.burdenOnly = plain <= v.magic->poolMax && plain * res.costFactor > v.magic->poolMax;
+        }
         Deck_Finish(e.deck, tick, noMana, (int)plan.steps.size(), ft.delayMs, ft.rechargeMs);
+        ce.waitMs = wait();
         out.push_back(ce);
     }
     SpellRun_Step(*run_, tick, api);

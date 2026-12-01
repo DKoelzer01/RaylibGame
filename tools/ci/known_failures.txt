@@ -11,6 +11,9 @@
 join: creature \(                      | #1421 | [UI/UX, until 2026-12-05] clients spend the join sync while the creature lives (fix in review)
 test_join: the creature bit nobody     | #1421 | [UI/UX, until 2026-12-05] the host's own count of the creature's bites: the clients are still in the join sync when it fell (run 46247343754: bites on players 0)
 bench: join \([a-z]+, session          | #1421 | [UI/UX, until 2026-12-05] each session's verdict includes the creature check above
+bench: join: could not join            | #2720 | [Tools, until 2026-12-07] the host stalls 15 s in its handshake step on a loaded runner (load1 17-49 on 12 CPUs); the clients give up
+test_join: bake download \(#998\)       | #2720 | [Tools, until 2026-12-07] follows the failed join above: alice and bob never get the bake offer
+test_join: rejoin cache \(#2261\): carol 'no verdict' | #2720 | [Tools, until 2026-12-07] carol's join ran out of time on the same loaded runner
 join: team \(                          | #1421 | [UI/UX, until 2026-12-05] the creature killed a player, who respawned far from the other (the fix keeps them alive)
 parity fluid/                          | #968  | [Water, until never] CPU vs GPU fluid paths part by a unit (diagnostic, informational)
 bench: half:                           | #968  | [Water, until never] the exact-halfway rounding check (diagnostic)
@@ -23,7 +26,6 @@ frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-05] 1 
 factory/rotation -> FAIL                | #2422 | [Progression, until 2026-12-06] 1-3 of 27 checks fail in ~15% of runs (17/20 recent runs pass): cog RPM, millstone slowed, stress 200%
 factory/summary-ingame -> FAIL         | #2497 | [Tools, until 2026-12-06] "away / near rate" fails in ~10% of runs (18/20 recent pass): sim-thread sampling skew on a loaded runner
 net/late-join-lag -> FAIL               | #1972 | [Tools, until 2026-12-05] the sim runs ahead of the wall-clock join (step deadline, or bob not in yet) (14/20 recent runs pass); PR #2132 (#2119) is the fix to try
-caves/islands -> FAIL                    | #2025 | [L&G, until 2026-12-05] floating rock over budget (825 > 760 m^3) since staging's terrain work reached ladder: a real change, not a flake
 passed its deadline of [0-9]+ s sim \(waiting for (2 s of play and )?an idle world\) | #2119 | [UI/UX, until 2026-12-05] a step's sim deadline runs out while it waits for streaming on a busy runner (sinkhole, ponds, rocket/frame-save, soi-trip: 2026-11-28); drop this line when #2119's fix merges
 build/multiblock-lamps -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render (#2130) it draws nothing, so the drawn check reads 0; fix: needsRender
 build/multiblock-ghost -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render the craft queue (inside GameUI_Draw) never runs; fix: needsRender

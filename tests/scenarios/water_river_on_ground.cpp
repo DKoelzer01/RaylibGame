@@ -105,7 +105,8 @@ SCENARIO("water/river-on-ground") {
         c.check("sampled river points near the start", n > 0);
         c.lt("share of fall sides cut like a box notch (%, GUESS budget; 44% before the gorge heads past the lip, 8% after)",
              sides ? 100.0 * boxSides / sides : 0.0, 20.0);
-        c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 3.0);
+        // #2524: 1.6% on seed 42 while a link's valley went on round its start under the steeper links feeding it; 0 after.
+        c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 0.5);
         c.lt("share of falls hanging or on a ledge over 3 m (GUESS budget)", falls ? (double)(hanging + ledges) / falls : 0.0, 0.1);
         return true;
     });

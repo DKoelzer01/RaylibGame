@@ -333,26 +333,28 @@ jobs:
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # Part 1: fluid, frames, factory.
-          echo "scenarios-1.log started" > rc-part1.txt # (#2120) still "started" if the step's timeout kills it
-          echo "scenarios-2.log started" > rc-part2.txt
           # (#2468) how many scenarios each part is to run: a part whose log is gone later is judged by its results, which must be all of them
           plan1=$("$OUT/bin/game" --scenario-list tag:fluid,tag:frames,tag:factory 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
           plan2=$("$OUT/bin/game" --scenario-list tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
-            > scenarios-1.log 2>&1 &
+          # (#2120) still "started" if the step's timeout kills it; (#2724) each part writes its own code the moment it ends,
+          # so a kill marks only the part that was still running, and save_summary.sh lists it (ran N of the planned M)
+          echo "scenarios-1.log started $plan1" > rc-part1.txt
+          echo "scenarios-2.log started $plan2" > rc-part2.txt
+          ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+              --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
+              > scenarios-1.log 2>&1
+            rc=$?; echo "scenarios-1.log $rc $plan1" > rc-part1.txt; exit $rc ) &
           pid1=$!
           # Part 2: craft, skills, world, caves, combat, creatures.
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net --scenario-no-record --scenario-out "$RUN/scenarios/part2" \
-            > scenarios-2.log 2>&1 &
+          ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+              --scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net --scenario-no-record --scenario-out "$RUN/scenarios/part2" \
+              > scenarios-2.log 2>&1
+            rc=$?; echo "scenarios-2.log $rc $plan2" > rc-part2.txt; exit $rc ) &
           pid2=$!
           set +e
           wait $pid1; rc1=$?
           wait $pid2; rc2=$?
           set -e
-          echo "scenarios-1.log $rc1 $plan1" > rc-part1.txt
-          echo "scenarios-2.log $rc2 $plan2" > rc-part2.txt
           for n in 1 2; do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
@@ -460,7 +462,7 @@ jobs:
             bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
-        timeout-minutes: 20
+        timeout-minutes: 30 # (#2720) up to 8 min waiting for a quieter machine before test_join
         continue-on-error: true # (#2468) reports; the "Failures, known or NEW" step decides the job (known #1421 lines no longer turn it red)
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
@@ -477,7 +479,10 @@ jobs:
             EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
             rc=${PIPESTATUS[0]}
           fi
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          # (#2720) the host and three clients run at once: under a load1 of 17-49 on 12 CPUs the host stalled 15 s in its
+          # handshake step and the clients gave up joining. Start when under 8 of the 12 cores are busy (the runner's 4-CPU
+          # quota free; GUESS), or after 8 min anyway.
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
           rcj=${PIPESTATUS[0]}
           [ "$rc" = 0 ] && rc=$rcj
           echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"

@@ -9,6 +9,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <string>
@@ -72,6 +73,9 @@ constexpr const char* kPartSaveNames[] = {
     "BoreholeRig", "LvBoreholeRig",
     "ManaMixer", "InfusionCoil",
     "Shrine", // (#2402)
+    "TransmutationCircle", // (#2391)
+    "TransmutationChamberLv", "TransmutationChamberMv", // (#2392)
+    "Hatch", "Airlock", // (#1275)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -170,6 +174,10 @@ const char* PartName(PartType t) {
         case PartType::Ladder: return "ladder"; // (#1105)
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
         case PartType::Shrine: return "shrine"; // (#2402)
+        case PartType::TransmutationCircle: return "transmutation circle"; // (#2391)
+        case PartType::TransmutationChamberLv: return "LV transmutation chamber"; // (#2392)
+        case PartType::TransmutationChamberMv: return "MV transmutation chamber";
+        case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -270,6 +278,9 @@ const char* PartMachineName(PartType t) {
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric_motor";
         case PartType::ManaMixer: return "mana_mixer"; case PartType::InfusionCoil: return "infusion_coil"; // (#2393)
+        case PartType::TransmutationCircle: return "transmutation_circle"; // (#2391)
+        case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
+        case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
         default: return nullptr;
     }
 }
@@ -296,6 +307,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Snare: return "snare"; // placed from the hand (#176)
         case PartType::Bed: return "bed"; // (#800)
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
+        case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
         case PartType::Meteorite: return "nickel_iron_ore"; // what it is made of (breaking it gives more: buildtool.cpp, #177)
@@ -436,6 +448,7 @@ static Color PartColor(PartType t) {
         case PartType::Ladder: return { 160, 115, 70, 255 }; // (#1105) planks
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
+        case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -447,6 +460,9 @@ static Color PartColor(PartType t) {
         case PartType::ClaimBanner3: return { 150, 160, 175, 255 }; case PartType::ClaimBanner4: return { 205, 180, 215, 255 };
         case PartType::Meteorite: return { 70, 62, 58, 255 };
         case PartType::ManaMixer: return { 110, 90, 170, 255 }; case PartType::InfusionCoil: return { 150, 120, 200, 255 }; // (#2393) violet: the magic machines
+        case PartType::TransmutationCircle: return { 130, 100, 180, 255 }; // (#2391)
+        case PartType::TransmutationChamberLv: return { 150, 110, 200, 255 }; // (#2392)
+        case PartType::TransmutationChamberMv: return { 170, 120, 220, 255 };
         case PartType::PressurePlate: return { 122, 116, 106, 255 }; // a shade off the floor's stone: a careful eye sees it
         case PartType::GasVent: return { 96, 110, 70, 255 };         // a mossy grate
         case PartType::Farmland: return { 86, 60, 38, 255 };
@@ -507,6 +523,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
+        case PartType::Hatch: case PartType::Airlock: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -553,6 +570,8 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::ResearchTable: case PartType::ManaSiphon: case PartType::ManaDynamo: // (#1252)
         case PartType::Distillery: case PartType::EssenceTank: case PartType::Cauldron: // (#1254)
         case PartType::ManaMixer: case PartType::InfusionCoil: // (#2393)
+        case PartType::TransmutationCircle: // (#2391)
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: // (#2392)
         case PartType::Millstone: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: // (#1269, #1614, #1734)
         case PartType::Bloomery: // (#1271 L2)
         case PartType::SteamAssembler: // (#1271 L6b-2)
@@ -573,7 +592,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Shrine: // (#2402) a 1 m square, 1.5 m high stone pillar (2 x 3 x 2 cells)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 3; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
-        case PartType::Fence: case PartType::Gate: { // a 10 cm board across the middle, 1 m long and 1 m high
+        case PartType::Fence: case PartType::Gate: case PartType::Hatch: case PartType::Airlock: { // a 10 cm board across the middle, 1 m long and 1 m high
             CellShape s; s.full = false; s.planes = 2; s.n[0] = { 1, 0, 0 }; s.d[0] = 0.6f; s.n[1] = { -1, 0, 0 }; s.d[1] = -0.4f;
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) out.push_back({ { 0, y, z }, s });
             break;
@@ -768,7 +787,7 @@ int Plot::place(const Part& p) {
     Footprint(p, fp);
     const int idx = (int)parts.size();
     parts.push_back(p);
-    for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); }
+    for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
     ++version;
     return idx;
@@ -779,6 +798,7 @@ bool Plot::remove(int idx) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(parts[idx], fp);
     for (const auto& c : fp) { cells.erase(c.first); markDirty(c.first); changedCells.push_back(c.first); }
+    rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
     parts[idx].type = PartType::Count;
     damage.erase(idx);
     --livePartCount;
@@ -799,6 +819,22 @@ bool Plot::retype(int idx, PartType t) {
     for (const auto& c : b) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); }
     ++version;
     return true;
+}
+
+void Plot::growBox(Int3 c) {
+    if (boxMin.x > boxMax.x) { boxMin = boxMax = c; return; }
+    boxMin = { std::min(boxMin.x, c.x), std::min(boxMin.y, c.y), std::min(boxMin.z, c.z) };
+    boxMax = { std::max(boxMax.x, c.x), std::max(boxMax.y, c.y), std::max(boxMax.z, c.z) };
+}
+void Plot::rebuildBox() {
+    boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
+    for (const auto& kv : cells) growBox(kv.first);
+}
+bool Plot::boxOverlaps(Vector3 p, float rc) const {
+    // Exactly the cell range collideCells and touchesPart loop over, so skipping on false changes no result.
+    return (int)floorf(p.x + rc) >= boxMin.x && (int)floorf(p.x - rc) <= boxMax.x &&
+           (int)floorf(p.y + rc) >= boxMin.y && (int)floorf(p.y - rc) <= boxMax.y &&
+           (int)floorf(p.z + rc) >= boxMin.z && (int)floorf(p.z - rc) <= boxMax.z;
 }
 
 int Plot::partAt(Int3 c) const {
@@ -1258,6 +1294,7 @@ bool Plot::touchesPart(Vector3 bodyCentre, float r, PartType type) const { // (#
     if (cells.empty()) return false;
     const Vector3 p = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units
     const float rc = r / kCellSize;
+    if (!boxOverlaps(p, rc)) return false; // (#2733)
     for (int z = (int)floorf(p.z - rc); z <= (int)floorf(p.z + rc); ++z)
         for (int y = (int)floorf(p.y - rc); y <= (int)floorf(p.y + rc); ++y)
             for (int x = (int)floorf(p.x - rc); x <= (int)floorf(p.x + rc); ++x) {
@@ -1274,6 +1311,7 @@ bool Plot::collideSphere(Vector3& bodyCentre, float r, Vector3& normalOut, Conta
     if (contacts) contacts->count = 0;
     if (cells.empty()) return false;
     Vector3 p = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units
+    if (!boxOverlaps(p, r / kCellSize)) return false; // (#2733) its first pass would meet no cell
     if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos)) return false;
     bodyCentre = toBody(Vector3Scale(p, kCellSize));
     return true;
@@ -1284,6 +1322,7 @@ bool Plot::collideSphereD(const DVec3& bodyCentre, float r, Vector3& pushOut, Ve
     if (cells.empty()) return false;
     const Vector3 p0 = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units: plot-relative, small, exact enough
     Vector3 p = p0;
+    if (!boxOverlaps(p, r / kCellSize)) return false; // (#2733)
     if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos, solidLadders)) return false;
     const Vector3 d = Vector3Scale(Vector3Subtract(p, p0), kCellSize);
     pushOut = Vector3Add(Vector3Add(Vector3Scale(east, d.x), Vector3Scale(up, d.y)), Vector3Scale(north, d.z));
@@ -1303,7 +1342,7 @@ bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* cont
             for (int y = (int)floorf(p.y - rc); y <= (int)floorf(p.y + rc); ++y)
                 for (int x = (int)floorf(p.x - rc); x <= (int)floorf(p.x + rc); ++x) {
                     auto it = cells.find({ x, y, z });
-                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || (parts[it->second.part].type == PartType::Ladder && !solidLadders)) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it; #1731: the player meets its frame)
+                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || HatchOpen(parts[it->second.part]) || (parts[it->second.part].type == PartType::Ladder && !solidLadders)) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it; #1731: the player meets its frame)
                     const CellShape& s = it->second.shape;
                     if (parts[it->second.part].type == PartType::Ladder) {
                         // (#1731) A ladder's frame as a one-way face: straight out along its facing, and only while the centre
@@ -1360,6 +1399,19 @@ bool Plot::raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& f
     float ty = (bd.y > 0 ? (c.y + 1 - p.y) : (p.y - c.y)) * tdy;
     float tz = (bd.z > 0 ? (c.z + 1 - p.z) : (p.z - c.z)) * tdz;
     const float maxT = maxDist / kCellSize;
+    { // (#2733) Slab test against the cells' box (a cell of margin for the DDA's float steps): a ray that misses it walks
+      // maxDist of cells for nothing, on every plot of the body.
+        float t0 = 0.0f, t1 = maxT + 1.0f;
+        const float o3[3] = { p.x, p.y, p.z }, d3[3] = { bd.x, bd.y, bd.z };
+        const float lo3[3] = { boxMin.x - 1.0f, boxMin.y - 1.0f, boxMin.z - 1.0f }, hi3[3] = { boxMax.x + 2.0f, boxMax.y + 2.0f, boxMax.z + 2.0f };
+        for (int a = 0; a < 3; ++a) {
+            if (fabsf(d3[a]) < 1e-9f) { if (o3[a] < lo3[a] || o3[a] > hi3[a]) return false; continue; }
+            float ta = (lo3[a] - o3[a]) / d3[a], tb = (hi3[a] - o3[a]) / d3[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta); t1 = std::min(t1, tb);
+            if (t0 > t1) return false;
+        }
+    }
     Int3 face = { 0, 0, 0 };
     float t = 0.0f;
     while (t <= maxT) {
@@ -1614,6 +1666,73 @@ TEST(PlotPlacement, SingleCellPartsTakeTheAimedCellInAnyOrientation) {
                 Plot::Footprint(g, fp);
                 EXPECT_TRUE(fp[0].first == want) << "on the ground: part " << (int)t << ", orientation " << o;
             }
+}
+
+// (#2733) The cells' box lets far queries skip a plot without changing a near one's result: spheres just touching the outer
+// faces still collide, ones a hair further don't, rays that pass by miss and rays at it hit; a removal shrinks the box.
+TEST(PlotBounds, FarQueriesSkipNearOnesStillHit) {
+    Plot pl;
+    pl.origin = DVec3(1000.0, 60000.0, -500.0); // planet scale: the queries are body-local doubles
+    pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, 1 };
+    EXPECT_GT(pl.cellMin().x, pl.cellMax().x) << "empty: no box";
+    ASSERT_GE(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const int far = pl.place({ PartType::Cube, { 3, 1, 0 }, 0, 0 });
+    ASSERT_GE(far, 0);
+    EXPECT_TRUE(pl.cellMin() == (Int3{ 0, 0, 0 }));
+    EXPECT_TRUE(pl.cellMax() == (Int3{ 3, 1, 0 }));
+    const float r = 0.45f, s = kCellSize;
+    auto at = [&](double x, double y, double z) { return DVec3(pl.origin.x + x * s, pl.origin.y + y * s, pl.origin.z + z * s); };
+    Vector3 push, n;
+    // Beside the -x face of cell (0,0,0): just inside the radius collides, just outside doesn't.
+    EXPECT_TRUE(pl.collideSphereD(at(-(r / s) + 0.01, 0.5, 0.5), r, push, n));
+    EXPECT_FALSE(pl.collideSphereD(at(-(r / s) - 0.01, 0.5, 0.5), r, push, n));
+    // Above the top cell (3,1,0): touching its top face from outside the box.
+    EXPECT_TRUE(pl.collideSphereD(at(3.5, 2.0 + r / s - 0.01, 0.5), r, push, n));
+    EXPECT_FALSE(pl.collideSphereD(at(3.5, 2.0 + r / s + 0.01, 0.5), r, push, n));
+    EXPECT_FALSE(pl.collideSphereD(at(2000.0, 0.5, 0.5), r, push, n)) << "1 km away";
+    Vector3 c = { (float)at(-0.5, 0.5, 0.5).x, (float)at(-0.5, 0.5, 0.5).y, (float)at(-0.5, 0.5, 0.5).z };
+    EXPECT_TRUE(pl.collideSphere(c, r, n)) << "the float overload too";
+    // Rays: from 10 cells out at the cube hits it; the same ray offset past the box misses; a ray that ends short misses.
+    Int3 cell, face; float dist = 0.0f;
+    EXPECT_TRUE(pl.raycast(at(-10.0, 0.5, 0.5), { 1, 0, 0 }, 20.0f * s, cell, face, dist));
+    EXPECT_TRUE(cell == (Int3{ 0, 0, 0 }));
+    EXPECT_NEAR(dist, 10.0f * s, 1e-3f);
+    EXPECT_FALSE(pl.raycast(at(-10.0, 0.5, 5.5), { 1, 0, 0 }, 20.0f * s, cell, face, dist)) << "passes beside the box";
+    EXPECT_FALSE(pl.raycast(at(-10.0, 0.5, 0.5), { 1, 0, 0 }, 5.0f * s, cell, face, dist)) << "ends before it";
+    EXPECT_TRUE(pl.raycast(at(0.5, 0.5, 0.5), { 0, 0, 1 }, 1.0f * s, cell, face, dist)) << "starting inside a cell";
+    EXPECT_TRUE(pl.raycast(at(3.5, 50.0, 0.5), { 0, -1, 0 }, 100.0f * s, cell, face, dist)) << "down onto the top cell";
+    EXPECT_TRUE(cell == (Int3{ 3, 1, 0 }));
+    // Removing the far cube shrinks the box: the spot above it no longer collides and the box is cell (0,0,0) alone.
+    ASSERT_TRUE(pl.remove(far));
+    EXPECT_TRUE(pl.cellMax() == (Int3{ 0, 0, 0 }));
+    EXPECT_FALSE(pl.collideSphereD(at(3.5, 2.0 + r / s - 0.01, 0.5), r, push, n));
+    EXPECT_TRUE(pl.touchesPart({ (float)at(-0.2, 0.5, 0.5).x, (float)at(-0.2, 0.5, 0.5).y, (float)at(-0.2, 0.5, 0.5).z }, r, PartType::Cube));
+    EXPECT_FALSE(pl.touchesPart({ (float)at(-5.0, 0.5, 0.5).x, (float)at(-5.0, 0.5, 0.5).y, (float)at(-5.0, 0.5, 0.5).z }, r, PartType::Cube));
+}
+
+// (#2733) The cost the box saves: sphere and ray queries against 200 plots 1-5 km away cost about what they cost against none.
+TEST(PlotBounds, FarPlotsCostNextToNothing) {
+    std::vector<std::unique_ptr<Plot>> plots;
+    for (int i = 0; i < 200; ++i) {
+        auto pl = std::make_unique<Plot>();
+        pl->origin = DVec3(1000.0 + 20.0 * i, 60000.0, 0.0);
+        pl->east = { 1, 0, 0 }; pl->up = { 0, 1, 0 }; pl->north = { 0, 0, 1 };
+        for (int k = 0; k < 8; ++k) pl->place({ PartType::Cube, { k, 0, k % 3 }, 0, 0 });
+        plots.push_back(std::move(pl));
+    }
+    const DVec3 player(0.0, 60001.0, 0.0);
+    Vector3 push, n; Int3 cell, face; float dist;
+    int hits = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int rep = 0; rep < 200; ++rep)
+        for (const auto& pl : plots) {
+            hits += pl->collideSphereD(player, 0.45f, push, n) ? 1 : 0;
+            hits += pl->raycast(player, { 0, -1, 0 }, 8.0f, cell, face, dist) ? 1 : 0;
+        }
+    const double perQuery = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / (200.0 * 200.0 * 2.0);
+    EXPECT_EQ(hits, 0);
+    // Printed, not asserted (timing on shared CI machines): the number for the PR, against the base's walk of the cells.
+    printf("plot bounds (#2733): %.1f ns per far-plot query (a sphere or an 8 m ray)\n", perQuery);
 }
 
 TEST(BuildMaterials, LooseGroundAndRawStoneAreNotPartMaterials) {

@@ -102,6 +102,54 @@ void TerrainDeltas::chunksIn(Vector3 loPos, Vector3 hiPos, std::vector<std::pair
     }
 }
 
+// (#2581) A field's expiry at one lattice point `p` (index i of its chunk): a translucent point goes back to the air the
+// opaque mesh drew while it was there (the unedited density where that was air, else the field's density mirrored about
+// iso), so the ground seen through the field is the ground left behind. Other points are left alone (false).
+static bool UnfillPoint(DeltaChunk& chunk, int i, const DensityField& field, Vector3 p) {
+    const uint8_t cur = chunk.mat(i);
+    if (!cur || !VoxelMaterialTranslucent(MatOf(cur))) return false;
+    const int16_t v = chunk.get(i);
+    const float base = field.baseDensity(p), d = base + v * kDeltaStep;
+    const float target = base < ISO_LEVEL ? base : std::min(2.0f * ISO_LEVEL - d, ISO_LEVEL - 1e-4f);
+    int q = std::clamp((int)floorf((target - base) / kDeltaStep), -32767, 32767);
+    if (base < ISO_LEVEL) q = 0;
+    else if (d < ISO_LEVEL) q = v; // field air over a dug floor: drawn as it is
+    else if (base + q * kDeltaStep >= ISO_LEVEL) --q;
+    chunk.set(i, (int16_t)q);
+    chunk.setMat(i, 0);
+    return true;
+}
+
+int TerrainDeltasBuilder::unfillAll(const DensityField& field, std::unordered_set<TerrainDeltas::Key>* touched) {
+    std::vector<TerrainDeltas::Key> keys;
+    for (const auto& kv : next->chunks) {
+        const DeltaChunk& c = *kv.second;
+        for (int i = 0; i < DeltaChunk::kN; ++i)
+            if (c.mat(i) && VoxelMaterialTranslucent(MatOf(c.mat(i)))) { keys.push_back(kv.first); break; }
+    }
+    int points = 0;
+    for (TerrainDeltas::Key k : keys) {
+        auto own = owned.find(k);
+        DeltaChunk* chunk = own != owned.end() ? own->second : nullptr;
+        if (!chunk) {
+            auto copy = std::make_shared<DeltaChunk>(*next->chunks[k]);
+            chunk = copy.get();
+            next->chunks[k] = copy;
+            owned[k] = chunk;
+        }
+        int cx, cy, cz;
+        TerrainDeltas::Unpack(k, cx, cy, cz);
+        for (int lz = 0; lz < kDeltaChunk; ++lz)
+            for (int ly = 0; ly < kDeltaChunk; ++ly)
+                for (int lx = 0; lx < kDeltaChunk; ++lx) {
+                    const Vector3 p = { (cx * kDeltaChunk + lx) * kVoxelSize, (cy * kDeltaChunk + ly) * kVoxelSize, (cz * kDeltaChunk + lz) * kVoxelSize };
+                    points += UnfillPoint(*chunk, Idx(lx, ly, lz), field, p);
+                }
+        if (touched) touched->insert(k);
+    }
+    return points;
+}
+
 // #693 A/B: RAYLIBGAME_CARVE_ROUND_OLD=1 = carved points round to the nearest step even when that lands on iso.
 static const bool gCarveRoundOld = [] { const char* s = getenv("RAYLIBGAME_CARVE_ROUND_OLD"); return s && s[0] == '1'; }();
 
@@ -109,7 +157,7 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
     next->strokes++;
     // A carve also lowers solid points just outside the sphere, so the meshed surface sits on it.
     const float reach = e.box ? sqrtf(e.half.x * e.half.x + e.half.y * e.half.y + e.half.z * e.half.z) : e.radius;
-    const bool csg = e.carve || e.fill; // exact shapes (carve, #228 fill) also move points just outside them
+    const bool csg = e.carve || e.fill || e.unfill; // exact shapes (carve, #228 fill) also move points just outside them
     const float r = csg ? reach + 1.0f : reach; // 1 m: enough on the 0.25 m lattice (2 m touched 8 delta chunks a stroke)
     // Signed distance to the carved shape (the sphere, or the oriented box, #210): < 0 inside.
     auto shapeDist = [&](float dx, float dy, float dz, float dist) {
@@ -203,6 +251,10 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                     const float d = base + chunk->get(i) * kDeltaStep;
                     return d >= ISO_LEVEL && d < ISO_LEVEL + 2.0f * DENSITY_GRADIENT * kVoxelSize;
                 };
+                if (e.unfill) {
+                    UnfillPoint(*chunk, i, field, p);
+                    continue;
+                }
                 if (e.till) {
                     // The surface band of soil: a lattice point at most one step over the ground (the mesh's vertices take
                     // the nearest point's material) down to half a metre under it. Grass goes: one channel, one state.
@@ -236,6 +288,18 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                 } else if (e.fill) {
                     const float base = field.baseDensity(p);
                     const float fillTo = ISO_LEVEL - DENSITY_GRADIENT * sd;
+                    // (#2581) A translucent fill (a mana field) only fills air: the ground it overlaps keeps its density and its
+                    // material (no bare dirt under it, no pinned foot), so the ground seen through the field is the ground as it was.
+                    // The air just outside it is raised too (a smooth shell) and carries the field's material as well, so the
+                    // mesher can tell the field's air from the ground's: the opaque mesh takes the unedited ground at every
+                    // field point (voxel.cpp TranslucentMask), and its expiry (`unfill`) turns exactly these points back.
+                    if (e.paint >= 0 && VoxelMaterialTranslucent(e.paint)) {
+                        if (base + v * kDeltaStep >= ISO_LEVEL || base + v * kDeltaStep >= fillTo) continue;
+                        const int q = std::clamp((int)ceilf((fillTo - base) / kDeltaStep), -32767, 32767);
+                        chunk->set(i, (int16_t)q);
+                        chunk->setMat(i, (uint8_t)(e.paint + 1));
+                        continue;
+                    }
                     if (base + v * kDeltaStep < fillTo) {
                         // Placed ground is what was air before (#1097: it is what the fill paid for, 2 items a m^3); ground
                         // that was there already keeps its own material and digs as itself.

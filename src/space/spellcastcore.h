@@ -47,6 +47,11 @@ struct SpellCastEvent {
     float spent = 0.0f;
     bool backlash = false;       // the strain reached its backlash point: the caller applies Burden_BacklashHealth, empties the pool
     uint32_t castId = 0;         // when Cast
+    // (#2597, for CastResult) the plan's step count, the time until the deck accepts the next request, and (NoMana) whether the
+    // step fits a full pool only without the burden surcharge.
+    int steps = 0;
+    int waitMs = 0;
+    bool burdenOnly = false;
 };
 
 class SpellCastCore {
@@ -63,6 +68,8 @@ public:
 
     bool Winding(uint64_t caster) const;
     const FocusDeck* Deck(uint64_t caster) const;
+    // (#2597) The caster left (a disconnect) or starts again (a join): its deck is gone. Its live casts end by themselves (Alive).
+    void Drop(uint64_t caster) { decks_.erase(caster); }
     SpellRun& Run() { return *run_; }
     int Refused() const { return refused_; }
     int Casts() const { return casts_; }

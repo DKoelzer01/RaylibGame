@@ -269,6 +269,7 @@ SCENARIO("world/surface-consistency") {
         // link's valley or channel floor reaches there from lower water; else unexplained. Also how many lie within 40 m of
         // a fall's lip.
         long riverPts = 0, perched = 0, perchedBase = 0, perchedOther = 0, perchedNearFall = 0;
+        long perchedDownCap = 0, perchedDownSide = 0, perchedUp = 0, perchedRiverCap = 0, perchedRiverSide = 0;
         std::vector<Vector3> lips;
         for (const RiverNetwork::Fall& f : net->waterfalls())
             if (Vector3DotProduct(f.lip, home) >= cosReach) lips.push_back(f.lip);
@@ -283,10 +284,36 @@ SCENARIO("world/surface-consistency") {
             for (const Vector3& lip : lips)
                 if (Vector3Distance(d, lip) * R < 40.0f) { ++perchedNearFall; break; }
             if (bed - c.field->riverBankHeight(d) > 3.0f) { ++perchedBase; return; }
-            bool lower = false;
-            net->forEachPieceNear(d, 175.0f, [&](float, float plv, float) { lower = lower || plv < bed - 3.0f; });
-            if (lower) ++perchedOther;
+            // The lowest valley floor reaching here, and whose it is (#2524): the point's own link is the nearest one it
+            // lies along; a link down its own river (64 links at most), up it, or another river's; reaching round its end
+            // (a cap) or from its side.
+            struct Near { int piece; float dist, level, t; };
+            std::vector<Near> near;
+            net->forEachPieceNearId(d, 175.0f, [&](int i, float dist, float plv, float t) { near.push_back({ i, dist, plv, t }); });
+            int own = -1, low = -1;
+            for (int i = 0; i < (int)near.size(); ++i) {
+                if (near[i].t > 0.0f && near[i].t < 1.0f && (own < 0 || near[i].dist < near[own].dist)) own = i;
+                if (near[i].level < bed - 3.0f && (low < 0 || near[i].level < near[low].level)) low = i;
+            }
+            if (low < 0 || own < 0) return;
+            ++perchedOther;
+            auto drainsTo = [&](int from, int to) {
+                for (int k = net->downstreamPiece(from), j = 0; k >= 0 && j < 64; k = net->downstreamPiece(k), ++j)
+                    if (k == to) return true;
+                return false;
+            };
+            const bool cap = near[low].t <= 0.0f || near[low].t >= 1.0f;
+            if (drainsTo(near[own].piece, near[low].piece)) ++(cap ? perchedDownCap : perchedDownSide);
+            else if (drainsTo(near[low].piece, near[own].piece)) ++perchedUp;
+            else ++(cap ? perchedRiverCap : perchedRiverSide);
         });
+        c.note(TextFormat("perched points under a lower valley, by the lowest link reaching them: %ld a link down the same river round its start, %ld one from its side; %ld a link upstream; %ld another river round an end, %ld from its side",
+                          perchedDownCap, perchedDownSide, perchedUp, perchedRiverCap, perchedRiverSide));
+        c.metric("perched under a link down the same river, round its start", (double)perchedDownCap, "points");
+        c.metric("perched under a link down the same river, from its side", (double)perchedDownSide, "points");
+        c.metric("perched under a link upstream", (double)perchedUp, "points");
+        c.metric("perched under another river, round an end", (double)perchedRiverCap, "points");
+        c.metric("perched under another river, from its side", (double)perchedRiverSide, "points");
         c.note(TextFormat("perched river points: %ld of %ld (bed over 3 m above the ground): %ld on ground already that low before the water, %ld under another link's lower valley, %ld unexplained; %ld within 40 m of a fall's lip",
                           perched, riverPts, perchedBase, perchedOther, perched - perchedBase - perchedOther, perchedNearFall));
         c.metric("perched river points: ground low before the water", (double)perchedBase, "points");

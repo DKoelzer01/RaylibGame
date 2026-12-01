@@ -9,13 +9,19 @@
 #include "playerrecord.h"
 #include "playersession.h"
 #include "scene.h"
+#include "simclock.h"
+#include "spellcarriers.h"
 #include "spelleffects.h"
 #include "spellfx.h"
 #include "spelltokens.h"
 #include "survival.h"
 #include "worldtypes.h"
 
+#include "netproto.h"
+
 #include <raymath.h>
+
+#include <algorithm>
 
 bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string& heldItem, std::string& heldData) {
     (void)world;
@@ -124,8 +130,13 @@ bool SpellWorld::Test(const SpellCtx& ctx, SpellCond cond) {
         // GUESS: "hurt" is the caster's own health below full.
         return c.survival != nullptr && c.survival->health < 100.0f;
     }
-    case SpellCond::Creature:
-        return ctx.target.kind == SpellTarget::Creature;
+    case SpellCond::Creature: {
+        if (ctx.target.kind != SpellTarget::None) return ctx.target.kind == SpellTarget::Creature;   // a payload: what its trigger met
+        // (#2767) At the cast press: the creature the caster aims at (the hint), alive on its body and near enough.
+        SpellTarget hit;
+        DVec3 at;
+        return Touch(ctx, kIfCreatureRangeM - kSpellTouchSlackM, hit, at);
+    }
     case SpellCond::None:
     default:
         return true;
@@ -148,7 +159,48 @@ void SpellWorld::Apply(const SpellCtx& ctx, const SpellTarget& target, const DVe
     a.world = &world_;
     SpellEffects_Run(a);
     if (c.player && c.player->nearest) SpellFx_Deliver(a.token->code, *c.player->nearest, at.toFloat());
+    SpellWorld_SendFx(ctx.caster, castId, kNetSpellFxDeliver, a.token->code, at, target.id, 0, 0);   // (#2597) and on the clients near it
 }
+
+void SpellWorld_SendFx(uint64_t caster, uint32_t castId, int kind, const std::string& code, const DVec3& at, uint64_t target, int a, int b) {
+    MsgSpellFx m;
+    if (caster == kSpellLocalCaster) {
+        const Planetoid* body = LocalSession().player.nearest;
+        m.body = body ? body->netId : 0;
+    } else if (caster < kSpellLocalCaster) {
+        HostSpellCaster h;
+        if (Host_SpellCaster((uint32_t)caster, h)) m.body = h.body;
+    }
+    if (m.body == 0) return;
+    m.castId = castId; m.kind = (uint8_t)kind;
+    m.code[0] = code.size() > 0 ? code[0] : 0; m.code[1] = code.size() > 1 ? code[1] : 0;
+    m.x = at.x; m.y = at.y; m.z = at.z; m.target = target;
+    m.a = (uint16_t)std::min(65535, std::max(0, a)); m.b = (uint16_t)std::min(65535, std::max(0, b));
+    Host_SpellFx(caster, m);
+}
+
+uint32_t SpellWorld::Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) {
+    (void)castId;
+    if (carrierToken < 0 || carrierToken >= (int)SpellTokens_All().size()) return 0;
+    // The interpreter's context names no body: a bolt flies on the body its caster stands on now.
+    SpellCtx ctx = from;
+    uint32_t session = 0;                // ProjHit numbering: 0 the local player, else a remote's session
+    if (from.caster == kSpellLocalCaster) {
+        const Planetoid* body = LocalSession().player.nearest;
+        ctx.body = body ? body->netId : 0;
+    } else if (from.caster < kSpellLocalCaster) {
+        HostSpellCaster h;
+        ctx.body = Host_SpellCaster((uint32_t)from.caster, h) ? h.body : 0;
+        session = (uint32_t)from.caster;
+    }
+    if (ctx.body == 0) return 0;
+    // The ends of bolts go to the cast host, queued for its next step: the sim tick steps the shots (Animals_Update) before
+    // SpellHost_Step, so an arrival is applied on the tick of the hit.
+    SpellCarriers_Init([](const SpellCarrierEnd& e) { SpellHost_OnCarrier(e.carrier, e.what, e.target, e.at, SimTick()); });
+    return SpellCarriers_Launch(ctx, SpellTokens_All()[carrierToken], manaKind, finds, false, session);
+}
+
+DVec3 SpellWorld::EndCarrier(uint32_t carrier) { return SpellCarriers_End(carrier); }
 
 void SpellWorld::Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) {
     (void)caster; (void)tenths; (void)costFactor; (void)castId; (void)reason;   // the host pays refunds itself
