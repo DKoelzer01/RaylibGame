@@ -1,4 +1,5 @@
 #include "gamesave.h"
+#include "spellhost.h"
 #include "laddermigrate.h"
 #include "blueprint.h"
 #include "fishing.h"
@@ -477,6 +478,7 @@ void GameSave_Register() {
         Fishing_Reset(); // (#902) a line cast in the old world held its body
         Particles_Clear();
         SpellFx_Clear(); // (#2703) spell lights held the old world's bodies
+        SpellHost_Reset(); // (#2596) decks and spells in flight too
         Ambience_Reset();
         Station_Reset();
         Suit_Reset();

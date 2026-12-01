@@ -29,5 +29,12 @@ void SpellEffects_Register(const char* key, SpellEffectFn fn);
 // Runs the handlers whose key the token has, in registration order.
 void SpellEffects_Run(SpellEffectArgs& a);
 void SpellEffects_Clear();   // for tests
+// (#2596) The three handlers of phase 1 (spec 4.3): "damage", "heal", "light", registered in that order. Called by the cast
+// host before its first cast; calling it again changes nothing.
+void SpellEffects_RegisterBuiltins();
+// (#2596) The pure parts of the builtin handlers (tests).
+struct DamageEvent;
+DamageEvent SpellEffects_DamageOf(const SpellToken& t, int powerPermille);
+float SpellEffects_Healed(float health, const SpellToken& t, int powerPermille);   // never above 100
 
 #endif

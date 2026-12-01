@@ -9,17 +9,19 @@ t0=$(date +%s.%N)
 # /work belongs to another uid than the container's: without this git refuses it, the build gets no commit hash, and
 # the game's "segv: the build" check fails (#2214, Tools and CI's b2264)
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+# (#2706) builds hold one of deweyserver's machine-wide compile slots (/compile-slots, tools/ci/compile_slot.sh) when mounted
+CSLOT=""; [ -f /compile-slots/compile_slot.sh ] && CSLOT="bash /compile-slots/compile_slot.sh --"
 # KIND plain (scripts, static checks: no $GAME/$TESTS in the command) needs no game build
 if [ "$KIND" = plain ]; then : > /run/build-last.log; rc=0
 elif { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; } && [ -f "$OUT/build/CMakeCache.txt" ]; then
   # unit tests need only game_tests (the game's libraries, not the game program); cmake re-configures by itself
   : > /run/build-last.log; rc=0
-else bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1; rc=$?; fi
+else $CSLOT bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1; rc=$?; fi
 if [ $rc = 0 ] && { [ "$KIND" = unit ] || [ "$KIND" = testwrite ] || [ "$KIND" = mixed ] || [ "$KIND" = warm ]; }; then
   # re-run configure first: game_tests' sources are the .cpp files holding a RAYLIBGAME_UNIT_TESTS block, found at
   # configure time, so a file's first test block otherwise builds but runs 0 tests (#2214)
   cmake "$OUT/build" >> /run/build-last.log 2>&1 &&
-    cmake --build "$OUT/build" -j "$JOBS" --target game_tests >> /run/build-last.log 2>&1; rc=$?
+    $CSLOT cmake --build "$OUT/build" -j "$JOBS" --target game_tests >> /run/build-last.log 2>&1; rc=$?
 fi
 t1=$(date +%s.%N)
 if [ $rc != 0 ]; then

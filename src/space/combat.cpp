@@ -13,6 +13,8 @@
 #include "net.h"
 #include "itemdata.h"
 #include "ranged.h"
+#include "foci.h"
+#include "magic.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -42,10 +44,11 @@ static const ShieldSpec& ShieldFor(const std::string& id) { static const ShieldS
 
 // Does RMB already do something with what is in the main hand? Then it keeps doing that, and a shield in the off
 // hand does not block: food and feed (eat, #201), fillers (place), buckets, shovels and hoes (till), torches and
-// snares (set down).
+// snares (set down), a focus (it casts, #2596).
 static bool RmbUsedByHand(const PlayerSession& s) {
     const std::string& held = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected].id;
     if (held.empty()) return false;
+    if (Magic_Enabled() && Foci_Find(held) >= 0) return true; // (#2596) a focus: RMB casts, a shield in the off hand does not block
     if (s.terrainTool.holdingItem || TerrainTool_IsFiller(held) || held == "bucket" || held == "water_bucket") return true;
     if (Hotbar_IsLight(held) || Hotbar_IsPlaceable(held)) return true;
     if (Ranged_RmbAims(held)) return true; // (#1221) a throwing stone: RMB aims it

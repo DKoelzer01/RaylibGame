@@ -8,6 +8,22 @@
 #include "spellgraph.h"
 #include "spelltokens.h"
 
+#include "burden.h"
+#include "envflag.h"
+#include "spellcast.h"
+#include "spelleffects.h"
+#include "spellplans.h"
+#include "spellworld.h"
+#include "survival.h"
+
+#include <raylib.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <memory>
+
 namespace {
 SpellEditResult Refuse(const char* why) { SpellEditResult r; r.error = why; return r; }
 
@@ -68,6 +84,288 @@ SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uin
     if (!FocusBooks_Set(r.book, slot, canonical)) return Refuse("the spell cannot be stored");
     r.ok = true;
     return r;
+}
+
+// ---- The cast (F1, #2596) ----
+
+namespace {
+struct HostState {
+    SpellHostCasterFn rigCasters;
+    SpellWorldApi* rigApi = nullptr;
+    std::unique_ptr<SpellCastCore> core;
+    Scene* world = nullptr;
+    std::vector<SpellHostEvent> events;
+    uint32_t seq = 0;
+    std::map<uint64_t, long long> windStart;   // the tick a caster's wind-up was accepted at
+    std::map<uint64_t, uint32_t> picked;       // (#2597) a remote caster's copy, from its last CastRequest: the book (0: a plain copy)
+};
+HostState& H() { static HostState h; return h; }
+
+// The caster `id` now and the focus it holds (item id and record). The local caster with RAYLIBGAME_MAGIC_SPELL set and no focus in
+// hand counts as holding a wand.
+bool Resolve(uint64_t id, SpellCaster& c, std::string& item, std::string& data) {
+    HostState& h = H();
+    c = SpellCaster();
+    item.clear(); data.clear();
+    const bool ok = h.rigCasters ? h.rigCasters(id, c, item, data) : (h.world && SpellWorld_Caster(*h.world, id, c, item, data));
+    if (!ok) return false;
+    c.id = id;
+    if (id == kSpellLocalCaster && Foci_Find(item) < 0) {
+        const char* env = std::getenv("RAYLIBGAME_MAGIC_SPELL");
+        if (env && env[0]) { item = "wand"; data.clear(); }
+    }
+    // (#2597) A remote caster named its copy: the inventory must hold it, else it holds no focus.
+    const auto pick = id < kSpellLocalCaster ? h.picked.find(id) : h.picked.end();
+    if (pick != h.picked.end() && Foci_Find(item) >= 0) {
+        bool found = false;
+        if (c.inventory)
+            for (const InvSlot& cell : c.inventory->grid()) {
+                if (cell.id != item || cell.empty()) continue;
+                if (pick->second == 0 ? !cell.hasData() : Focus_BookId(cell.data) == pick->second) { found = true; break; }
+            }
+        if (found) data = pick->second ? Focus_Record(pick->second) : std::string();
+        else { item.clear(); data.clear(); }
+    }
+    return true;
+}
+
+bool View(uint64_t id, SpellCasterView& v) {
+    v = SpellCasterView();
+    SpellCaster c; std::string item, data;
+    if (!Resolve(id, c, item, data)) return false;
+    v.alive = c.survival && !c.survival->dead;
+    v.item = item;
+    v.holdsFocus = Foci_Find(item) >= 0;
+    v.book = Focus_BookId(data);
+    v.staggers = c.survival ? c.survival->staggers : 0;
+    v.magic = c.magic;
+    return true;
+}
+
+SpellCastCore& Core() {
+    HostState& h = H();
+    if (!h.core) h.core = std::make_unique<SpellCastCore>(0, View);   // the world seed comes with F2
+    return *h.core;
+}
+
+// A program text as a graph text: "g1/..." as it is, the v1 text "shape:effect" converted ("" when it does not convert).
+std::string AsGraphText(const std::string& text) {
+    if (text.compare(0, 3, "g1/") == 0) return text;
+    SpellGraph g;
+    return SpellGraph_FromLegacy(text, g) ? SpellGraph_Text(g) : std::string();
+}
+
+// RAYLIBGAME_MAGIC_SPELL (spec section 9): "s0=<program>;s1=<program>" (an entry without "s<N>" is slot 0's), or one program,
+// which is slot 0's. A program is a "g1/" text or the v1 text.
+std::string OverrideProgram(const std::string& env, int slot) {
+    if (env.empty()) return "";
+    const bool digit0 = env[0] >= '0' && env[0] <= '9';
+    const bool sDigit = env[0] == 's' && env.size() > 1 && env[1] >= '0' && env[1] <= '9';
+    if (!(digit0 || sDigit || env[0] == '=')) return slot == 0 ? AsGraphText(env) : std::string();
+    size_t pos = 0;
+    while (pos <= env.size()) {
+        size_t end = env.find(';', pos);
+        if (end == std::string::npos) end = env.size();
+        const std::string entry = env.substr(pos, end - pos);
+        pos = end + 1;
+        size_t i = 0;
+        if (i < entry.size() && entry[i] == 's') ++i;
+        int n = 0;
+        while (i < entry.size() && entry[i] >= '0' && entry[i] <= '9' && n < 1000) n = n * 10 + (entry[i++] - '0');
+        if (i >= entry.size() || entry[i] != '=') continue;
+        if (n == slot) return AsGraphText(entry.substr(i + 1));
+    }
+    return "";
+}
+
+bool AllTokens() { return EnvFlag("RAYLIBGAME_MAGIC_ALL"); }
+
+void PushEvent(SpellHostEvent e) {
+    HostState& h = H();
+    e.seq = ++h.seq;
+    h.events.push_back(e);
+    if (h.events.size() > 64) h.events.erase(h.events.begin(), h.events.begin() + (h.events.size() - 64));
+}
+
+const char* OutcomeName(SpellCastOutcome o) {
+    switch (o) {
+        case SpellCastOutcome::Cast: return "cast";
+        case SpellCastOutcome::Fizzled: return "fizzled";
+        case SpellCastOutcome::NoMana: return "no_mana";
+        case SpellCastOutcome::Interrupted: return "interrupted";
+        case SpellCastOutcome::NoFocus: return "no_focus";
+    }
+    return "?";
+}
+}
+
+std::string SpellHost_ProgramOf(Scene* world, uint64_t caster, int slot) {
+    HostState& h = H();
+    h.world = world;
+    SpellCaster c; std::string item, data;
+    if (!Resolve(caster, c, item, data)) return "";
+    const int type = Foci_Find(item);
+    if (type < 0) return "";
+    const FocusType& ft = Foci_Types()[type];
+    if (slot < 0 || slot >= ft.slots) return "";
+    if (caster == kSpellLocalCaster) {
+        const char* env = std::getenv("RAYLIBGAME_MAGIC_SPELL");
+        if (env && env[0]) {
+            const std::string over = OverrideProgram(env, slot);
+            if (!over.empty()) return over;
+        }
+    }
+    return Focus_Program(ft, Focus_BookId(data), slot);
+}
+
+SpellCastAnswer SpellHost_RequestAt(Scene* world, long long tick, uint64_t caster, int slot, uint64_t hint) {
+    if (!SpellHost_EnsureTables()) { SpellCastAnswer a; a.reason = DeckReason::NoFocus; return a; }
+    HostState& h = H();
+    h.world = world;
+    SpellCastRequest r;
+    r.caster = caster; r.slot = slot; r.hint = hint;
+    SpellCaster c; std::string item, data;
+    if (Resolve(caster, c, item, data)) {
+        const int type = Foci_Find(item);
+        if (type >= 0) {
+            r.focusType = type;
+            const std::string prog = SpellHost_ProgramOf(world, caster, slot);
+            r.slotFilled = !prog.empty();
+            if (r.slotFilled) r.plan = SpellPlans_Get(type, prog, Tome_Team(c.team), AllTokens());
+        }
+    }
+    const SpellCastAnswer a = Core().Request(tick, r);
+    if (a.reason == DeckReason::None) h.windStart[caster] = tick;
+    return a;
+}
+
+SpellCastAnswer SpellHost_Request(Scene& world, long long tick, uint64_t caster, int slot, uint64_t hint) {
+    return SpellHost_RequestAt(&world, tick, caster, slot, hint);
+}
+
+SpellCastAnswer SpellHost_RequestBook(Scene* world, long long tick, uint64_t caster, uint32_t book, int slot, uint64_t hint) {
+    HostState& h = H();
+    if (caster < kSpellLocalCaster && !(h.core && h.core->Winding(caster))) h.picked[caster] = book;   // (a wind-up keeps its copy: Busy)
+    return SpellHost_RequestAt(world, tick, caster, slot, hint);
+}
+
+void SpellHost_Drop(uint64_t caster) {
+    HostState& h = H();
+    if (h.core) h.core->Drop(caster);
+    h.windStart.erase(caster);
+    h.picked.erase(caster);
+}
+
+int SpellHost_WaitMs(uint64_t caster, long long tick) {
+    const FocusDeck* d = SpellHost_Deck(caster);
+    if (!d) return 0;
+    const long long until = d->winding ? std::max(d->fireTick, d->readyTick) : d->readyTick;
+    return (int)(std::max(0LL, until - tick) * 1000 / 60);
+}
+
+void SpellHost_Step(Scene& world, long long tick, std::vector<SpellCastEvent>* out) { SpellHost_StepAt(&world, tick, out); }
+
+bool SpellHost_Caster(Scene& world, uint64_t id, SpellCaster& out) {
+    H().world = &world;
+    std::string item, data;
+    return Resolve(id, out, item, data);
+}
+
+void SpellHost_StepAt(Scene* world, long long tick, std::vector<SpellCastEvent>* out) {
+    HostState& h = H();
+    h.world = world;
+    if (!h.core || (!h.rigApi && !world)) return;
+    SpellEffects_RegisterBuiltins();
+
+    std::unique_ptr<SpellWorld> real;
+    SpellWorldApi* inner = h.rigApi;
+    if (!inner) { real = std::make_unique<SpellWorld>(*world); inner = real.get(); }
+
+    // The world side, with the refunds paid here: the pool is the host's to give back to (SpellWorld::Refund does nothing).
+    struct Paying : SpellWorldApi {
+        SpellWorldApi* inner = nullptr;
+        long long tick = 0;
+        std::vector<SpellHostEvent>* pending = nullptr;
+        bool Alive(uint64_t caster) override { return inner->Alive(caster); }
+        void Aim(uint64_t caster, DVec3& eye, Vector3& dir) override { inner->Aim(caster, eye, dir); }
+        bool Touch(const SpellCtx& from, float reachM, SpellTarget& hit, DVec3& at) override { return inner->Touch(from, reachM, hit, at); }
+        bool Test(const SpellCtx& ctx, SpellCond cond) override { return inner->Test(ctx, cond); }
+        void Apply(const SpellCtx& ctx, const SpellTarget& target, const DVec3& at, int effectToken, int powerPermille, uint32_t castId) override {
+            inner->Apply(ctx, target, at, effectToken, powerPermille, castId);
+        }
+        void Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) override {
+            SpellCaster c; std::string item, data;
+            if (!Resolve(caster, c, item, data) || !c.magic) return;
+            SpellHostEvent e;
+            e.refund = true; e.tick = tick; e.caster = caster; e.castId = castId; e.reason = reason;
+            e.refunded = Cast_RefundStep(*c.magic, tenths, costFactor, H().core->Big(castId));
+            pending->push_back(e);
+        }
+    };
+    std::vector<SpellHostEvent> pending;
+    Paying paying;
+    paying.inner = inner; paying.tick = tick; paying.pending = &pending;
+
+    std::vector<SpellCastEvent> evs;
+    h.core->Step(tick, paying, evs);
+    for (const SpellCastEvent& ev : evs) {
+        SpellCaster c; std::string item, data;
+        const bool known = Resolve(ev.caster, c, item, data);
+        if (ev.backlash && known && c.survival && c.magic) {
+            c.survival->health = Burden_BacklashHealth(c.survival->health, 100.0f);
+            c.magic->pool = 0.0f;
+        }
+        SpellHostEvent he;
+        he.refund = false; he.tick = tick; he.caster = ev.caster; he.outcome = ev.outcome; he.step = ev.step;
+        he.spent = ev.spent; he.backlash = ev.backlash; he.castId = ev.castId;
+        he.steps = ev.steps; he.waitMs = ev.waitMs; he.burdenOnly = ev.burdenOnly;
+        PushEvent(he);
+        const FocusDeck* d = SpellHost_Deck(ev.caster);
+        TraceLog(LOG_INFO, "host: cast %llu %s s%d step %d %s spent %d", (unsigned long long)ev.caster, item.empty() ? "-" : item.c_str(),
+                 d ? d->slot : -1, ev.step, OutcomeName(ev.outcome), (int)lroundf(ev.spent * 10.0f));
+        if (out) out->push_back(ev);
+    }
+    for (const SpellHostEvent& e : pending) PushEvent(e);
+}
+
+float SpellHost_WindupFill(long long startTick, long long fireTick, long long tick) {
+    if (fireTick <= startTick) return 1.0f;
+    return std::min(1.0f, std::max(0.0f, (float)(tick - startTick) / (float)(fireTick - startTick)));
+}
+
+bool SpellHost_Winding(uint64_t caster, long long tick, float& fraction) {
+    fraction = 0.0f;
+    const FocusDeck* d = SpellHost_Deck(caster);
+    if (!d || !d->winding) return false;
+    const auto it = H().windStart.find(caster);
+    const long long start = it == H().windStart.end() ? d->fireTick : it->second;
+    fraction = SpellHost_WindupFill(start, d->fireTick, tick);
+    return true;
+}
+
+const FocusDeck* SpellHost_Deck(uint64_t caster) {
+    const HostState& h = H();
+    return h.core ? h.core->Deck(caster) : nullptr;
+}
+int SpellHost_CastsRun() { return H().core ? H().core->Casts() : 0; }
+int SpellHost_CastsRefused() { return H().core ? H().core->Refused() : 0; }
+const std::vector<SpellHostEvent>& SpellHost_Events() { return H().events; }
+
+void SpellHost_Reset() {
+    HostState& h = H();
+    h.core.reset();
+    h.events.clear();
+    h.seq = 0;
+    h.windStart.clear();
+    h.picked.clear();
+    h.world = nullptr;   // the rig stays
+}
+
+void SpellHost_TestRig(SpellHostCasterFn casters, SpellWorldApi* api) {
+    HostState& h = H();
+    h.rigCasters = std::move(casters);
+    h.rigApi = api;
+    SpellHost_Reset();
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -141,6 +439,534 @@ TEST(SpellHost, EditRefusedWhileWinding) {
     Inventory inv; inv.add("wand", 1);
     EXPECT_FALSE(SpellHost_ApplyEdit(inv, "wand", 0, 1, kHeal, Spellcraft(), false, true).ok);
     EXPECT_EQ(inv.count("wand"), 1);
+}
+
+// ---- The cast host (F1, #2596): a rigged caster 7 and a fake world; every call passes world = nullptr ----
+
+namespace {
+struct FakeApi : SpellWorldApi {
+    bool hits = false;
+    uint64_t creature = 55;
+    int applied = 0, aims = 0;
+    Vector3 dir{ 0.0f, 0.0f, 1.0f };
+    bool Alive(uint64_t) override { return true; }
+    void Aim(uint64_t, DVec3& eye, Vector3& d) override { ++aims; eye = DVec3{}; d = dir; }
+    bool Touch(const SpellCtx&, float, SpellTarget& hit, DVec3&) override {
+        if (!hits) return false;
+        hit = SpellTarget{ SpellTarget::Creature, creature };
+        return true;
+    }
+    bool Test(const SpellCtx&, SpellCond) override { return false; }
+    void Apply(const SpellCtx&, const SpellTarget&, const DVec3&, int, int, uint32_t) override { ++applied; }
+    void Refund(uint64_t, int, float, uint32_t, int) override { ADD_FAILURE() << "the host pays refunds itself"; }
+};
+
+struct HostRig {
+    MagicPlayerState magic;
+    SurvivalState sv;
+    Inventory inv;
+    std::string item = "wand", data;
+    FakeApi api;
+    HostRig() {
+        Fresh();
+        SpellPlans_Clear();
+        SpellHost_TestRig([this](uint64_t id, SpellCaster& c, std::string& i, std::string& d) {
+            if (id != 7) return false;
+            c.magic = &magic; c.survival = &sv; c.inventory = &inv;
+            i = item; d = data;
+            return true;
+        }, &api);
+    }
+    ~HostRig() { SpellHost_TestRig(nullptr, nullptr); }
+};
+
+// Team 0's tome as it was, put back at the end of the test.
+struct TomeGuard {
+    TomeState saved;
+    TomeGuard() : saved(Tome_Team(0)) {}
+    ~TomeGuard() { Tome_Team(0) = saved; }
+};
+
+// Steps the host once a tick, in increasing order.
+struct Clock {
+    long long next;
+    explicit Clock(long long start) : next(start) {}
+    void To(long long t, std::vector<SpellCastEvent>* out = nullptr) { for (; next <= t; ++next) SpellHost_StepAt(nullptr, next, out); }
+};
+
+SpellCastAnswer Req(long long tick, int slot = 0) { return SpellHost_RequestAt(nullptr, tick, 7, slot, 0); }
+
+// The rig holds a book of `item` with `p0` in slot 0 (and `p1` in slot 1 when given).
+void Hold(HostRig& r, const char* item, const std::string& p0, const std::string& p1 = "") {
+    const uint32_t b = FocusBooks_New();
+    EXPECT_TRUE(FocusBooks_Set(b, 0, p0));
+    if (!p1.empty()) EXPECT_TRUE(FocusBooks_Set(b, 1, p1));
+    r.item = item;
+    r.data = Focus_Record(b);
+}
+
+std::shared_ptr<const SpellPlan> PlanOf(const char* item, const std::string& program) {
+    return SpellPlans_Get(Foci_Find(item), program, Tome_Team(0), false);
+}
+
+const FocusType& Type(const char* id) { return Foci_Types()[Foci_Find(id)]; }
+
+const char* kTwoStep = "g1/rt,to,bu,to,bu/0.0-1,0.1-3,1.0-2,3.0-4";                     // Touch Burn twice: two steps
+const char* kOnHit = "g1/rt,to,bu,oh,to,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";               // Touch Burn; on hit Touch Burn
+const char* kBig = "g1/rt,rp:4,tw,to,bu,to,bu/0.0-1,1.0-2,2.0-3,2.1-5,3.0-4,5.0-6";      // 4 x twin Touch Burn: 8 casts, a big step
+}
+
+TEST(SpellHost, RefusalOrder) {
+    HostRig rig;
+    rig.sv.dead = true;
+    EXPECT_EQ(Req(100).reason, DeckReason::Dead);
+    rig.sv.dead = false;
+    rig.item = "stick";
+    EXPECT_EQ(Req(100).reason, DeckReason::NoFocus);
+    rig.item = "wand";
+    EXPECT_EQ(Req(100, 1).reason, DeckReason::EmptySlot) << "a plain wand has only the starter, in slot 0";
+    const SpellCastAnswer a = Req(100, 0);
+    EXPECT_EQ(a.reason, DeckReason::None);
+    EXPECT_GT(a.windupMs, 0);
+    EXPECT_EQ(Req(101, 0).reason, DeckReason::Busy);
+    EXPECT_EQ(SpellHost_CastsRefused(), 4);
+
+    SpellHost_Reset();
+    EXPECT_EQ(SpellHost_CastsRefused(), 0);
+    const uint32_t b = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(b, 0, kChill));
+    rig.item = "staff"; rig.data = Focus_Record(b);
+    EXPECT_EQ(Req(100).reason, DeckReason::Invalid) << "Chill is locked for team 0";
+    EXPECT_EQ(SpellHost_CastsRefused(), 1);
+}
+
+TEST(SpellHost, MalformedRequestsRejected) {
+    HostRig rig;
+    EXPECT_EQ(Req(100, -1).reason, DeckReason::EmptySlot);
+    EXPECT_EQ(Req(100, 99).reason, DeckReason::EmptySlot);
+    EXPECT_EQ(SpellHost_RequestAt(nullptr, 100, 8, 0, 0).reason, DeckReason::Dead) << "no such caster";
+    float f = 5.0f;
+    EXPECT_FALSE(SpellHost_Winding(7, 100, f));
+    EXPECT_EQ(f, 0.0f);
+}
+
+TEST(SpellHost, WindupThenCast) {
+    HostRig rig;
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    ASSERT_GT(a.windupMs, 0);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    const long long mid = 100 + (fire - 100) / 2;
+    ASSERT_GT(mid, 100);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    for (long long t = 100; t < fire; ++t) {
+        clock.To(t, &out);
+        if (t != mid) continue;
+        float f = 0.0f;
+        EXPECT_TRUE(SpellHost_Winding(7, t, f));
+        EXPECT_GT(f, 0.0f);
+        EXPECT_LT(f, 1.0f);
+    }
+    EXPECT_TRUE(out.empty()) << "nothing before the fire tick";
+    EXPECT_TRUE(SpellHost_Events().empty());
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::Cast);
+    EXPECT_GT(out[0].spent, 0.0f);
+    ASSERT_EQ(SpellHost_Events().size(), 1u);
+    const SpellHostEvent& e = SpellHost_Events()[0];
+    EXPECT_EQ(e.seq, 1u);
+    EXPECT_FALSE(e.refund);
+    EXPECT_EQ(e.outcome, SpellCastOutcome::Cast);
+    EXPECT_EQ(e.tick, fire);
+    EXPECT_EQ(e.caster, 7u);
+    EXPECT_EQ(e.castId, out[0].castId);
+    EXPECT_NE(e.castId, 0u);
+    EXPECT_FLOAT_EQ(e.spent, out[0].spent);
+    EXPECT_NEAR(rig.magic.pool, 100.0f - out[0].spent, 1e-3f);
+    EXPECT_EQ(SpellHost_CastsRun(), 1);
+    float f = 0.0f;
+    EXPECT_FALSE(SpellHost_Winding(7, fire, f)) << "the wind-up is over";
+}
+
+TEST(SpellHost, WindupFloorsToTicks) {
+    EXPECT_EQ(Deck_Ticks(494), 29);
+    EXPECT_FLOAT_EQ(SpellHost_WindupFill(100, 129, 100), 0.0f);
+    EXPECT_FLOAT_EQ(SpellHost_WindupFill(100, 129, 129), 1.0f);
+    EXPECT_FLOAT_EQ(SpellHost_WindupFill(100, 129, 500), 1.0f);
+    EXPECT_FLOAT_EQ(SpellHost_WindupFill(100, 100, 100), 1.0f);
+    EXPECT_FLOAT_EQ(SpellHost_WindupFill(100, 120, 110), 0.5f);
+    EXPECT_FLOAT_EQ(SpellHost_WindupFill(100, 129, 50), 0.0f);
+}
+
+TEST(SpellHost, DeckAdvancesAndRecharges) {
+    HostRig rig;
+    std::vector<SpellCastEvent> out;
+    {   // a wand: one step, the recharge follows the cast
+        const SpellCastAnswer a = Req(100);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 100 + Deck_Ticks(a.windupMs);
+        Clock clock(100);
+        clock.To(fire, &out);
+        ASSERT_EQ(out.size(), 1u);
+        const FocusDeck* d = SpellHost_Deck(7);
+        ASSERT_NE(d, nullptr);
+        const long long ready = fire + Deck_Ticks(Type("wand").rechargeMs);
+        EXPECT_EQ(d->readyTick, ready);
+        EXPECT_EQ(d->pos, 0);
+        EXPECT_EQ(Req(ready - 1).reason, DeckReason::Busy);
+        EXPECT_EQ(Req(ready).reason, DeckReason::None);
+    }
+    {   // a staff, two steps: the delay between them, the recharge after the last
+        SpellHost_Reset();
+        rig.magic = MagicPlayerState();
+        Hold(rig, "staff", kTwoStep);
+        const auto plan = PlanOf("staff", kTwoStep);
+        ASSERT_TRUE(plan != nullptr);
+        ASSERT_EQ(plan->steps.size(), 2u);
+        out.clear();
+        const SpellCastAnswer a0 = Req(200);
+        ASSERT_EQ(a0.reason, DeckReason::None);
+        EXPECT_EQ(a0.windupMs, plan->steps[0].windupMs);
+        const long long fire0 = 200 + Deck_Ticks(a0.windupMs);
+        Clock clock(200);
+        clock.To(fire0, &out);
+        ASSERT_EQ(out.size(), 1u);
+        EXPECT_EQ(out[0].step, 0);
+        const FocusDeck* d = SpellHost_Deck(7);
+        ASSERT_NE(d, nullptr);
+        EXPECT_EQ(d->pos, 1);
+        const long long ready0 = fire0 + Deck_Ticks(Type("staff").delayMs);
+        EXPECT_EQ(d->readyTick, ready0);
+        EXPECT_EQ(Req(ready0 - 1).reason, DeckReason::Busy);
+        const SpellCastAnswer a1 = Req(ready0);
+        ASSERT_EQ(a1.reason, DeckReason::None);
+        EXPECT_EQ(a1.windupMs, plan->steps[1].windupMs) << "the second step winds up next";
+        const long long fire1 = ready0 + Deck_Ticks(a1.windupMs);
+        clock.To(fire1, &out);
+        ASSERT_EQ(out.size(), 2u);
+        EXPECT_EQ(out[1].step, 1);
+        EXPECT_EQ(d->pos, 0);
+        const long long ready1 = fire1 + Deck_Ticks(Type("staff").rechargeMs);
+        EXPECT_EQ(d->readyTick, ready1);
+        EXPECT_EQ(Req(ready1 - 1).reason, DeckReason::Busy);
+        EXPECT_EQ(Req(ready1).reason, DeckReason::None);
+    }
+}
+
+TEST(SpellHost, SlotSwitchResetsPositionNotReadyTick) {
+    HostRig rig;
+    Hold(rig, "staff", kTwoStep, kBurn);
+    ASSERT_EQ(Req(100, 0).reason, DeckReason::None);
+    const FocusDeck* d = SpellHost_Deck(7);
+    ASSERT_NE(d, nullptr);
+    const long long fire = d->fireTick;
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    ASSERT_EQ(d->pos, 1);
+    const long long ready = fire + Deck_Ticks(Type("staff").delayMs);
+    EXPECT_EQ(Req(ready - 1, 1).reason, DeckReason::Busy) << "the ready tick belongs to the player, not the slot";
+    EXPECT_EQ(Req(ready, 1).reason, DeckReason::None);
+    EXPECT_EQ(d->pos, 0);
+    EXPECT_EQ(d->slot, 1);
+}
+
+// ---- F2 (#2597): the copy a remote caster names, the drop, and what a CastResult needs of an event ----
+
+TEST(SpellHostNet, RequestBookNeedsThatCopyInTheInventory) {
+    HostRig rig;
+    const uint32_t b = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(b, 0, kBurn));
+    ASSERT_TRUE(FocusBooks_Set(b, 1, kBurn));
+    rig.inv.grid()[0] = InvSlot{ "wand", 100, 0.0f };                  // a plain copy
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 100, 7, b, 1, 0).reason, DeckReason::NoFocus) << "no copy with that book";
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 100, 7, 0, 1, 0).reason, DeckReason::EmptySlot) << "the plain copy has only the starter";
+    rig.inv.grid()[1] = InvSlot{ "wand", 100, 0.0f, Focus_Record(b) }; // and the inscribed one
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 100, 7, b + 1, 0, 0).reason, DeckReason::NoFocus) << "another book";
+    const SpellCastAnswer a = SpellHost_RequestBook(nullptr, 100, 7, b, 1, 0);
+    ASSERT_EQ(a.reason, DeckReason::None) << "slot 1 of the named book";
+    const FocusDeck* d = SpellHost_Deck(7);
+    ASSERT_NE(d, nullptr);
+    EXPECT_EQ(d->book, b);
+    EXPECT_EQ(d->slot, 1);
+    // A second request with another copy during the wind-up is Busy and does not change the copy the wind-up fires from.
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 101, 7, 0, 0, 0).reason, DeckReason::Busy);
+    EXPECT_GT(SpellHost_WaitMs(7, 101), 0);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(100 + Deck_Ticks(a.windupMs), &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::Cast);
+}
+
+TEST(SpellHostNet, TheCopyLeavingTheInventoryCancelsAtTheFireTick) {
+    HostRig rig;
+    const uint32_t b = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(b, 0, kBurn));
+    rig.inv.grid()[0] = InvSlot{ "wand", 100, 0.0f, Focus_Record(b) };
+    const SpellCastAnswer a = SpellHost_RequestBook(nullptr, 100, 7, b, 0, 0);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    rig.inv.grid()[0] = InvSlot{};
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(100 + Deck_Ticks(a.windupMs), &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::NoFocus);
+    EXPECT_FLOAT_EQ(rig.magic.pool, 100.0f);
+}
+
+TEST(SpellHostNet, DropStartsAFreshDeck) {
+    HostRig rig;
+    Hold(rig, "staff", kTwoStep);
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    ASSERT_NE(SpellHost_Deck(7), nullptr);
+    EXPECT_EQ(SpellHost_Deck(7)->pos, 1);
+    EXPECT_EQ(Req(fire + 1).reason, DeckReason::Busy);
+    SpellHost_Drop(7);
+    EXPECT_EQ(SpellHost_Deck(7), nullptr) << "the deck is gone";
+    EXPECT_EQ(SpellHost_WaitMs(7, fire + 1), 0);
+    EXPECT_EQ(Req(fire + 1).reason, DeckReason::None) << "a late join casts at once";
+    EXPECT_EQ(SpellHost_Deck(7)->pos, 0) << "from the first step";
+    SpellHost_Drop(7);
+    float f = 1.0f;
+    EXPECT_FALSE(SpellHost_Winding(7, fire + 2, f)) << "a dropped caster's wind-up is gone";
+    clock.To(fire + 200, &out);
+    EXPECT_EQ(out.size(), 1u) << "and never fires";
+}
+
+TEST(SpellHostNet, EventsCarryStepsWaitAndTheBurdenFlag) {
+    HostRig rig;
+    Hold(rig, "staff", kTwoStep);
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    Clock clock(100);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    clock.To(fire);
+    ASSERT_EQ(SpellHost_Events().size(), 1u);
+    const SpellHostEvent e = SpellHost_Events()[0];
+    EXPECT_EQ(e.outcome, SpellCastOutcome::Cast);
+    EXPECT_EQ(e.step, 0);
+    EXPECT_EQ(e.steps, 2);
+    EXPECT_EQ(e.waitMs, (int)(Deck_Ticks(Type("staff").delayMs) * 1000 / 60)) << "the cast delay, in whole ticks";
+    EXPECT_FALSE(e.burdenOnly);
+    EXPECT_EQ(SpellHost_WaitMs(7, fire), e.waitMs);
+
+    // A pool too small for the step: NoMana, the retry wait, no burden flag (the step fits a full pool either way).
+    rig.magic.pool = 1.0f;
+    const long long t2 = fire + Deck_Ticks(Type("staff").delayMs);
+    const SpellCastAnswer a2 = Req(t2);
+    ASSERT_EQ(a2.reason, DeckReason::None);
+    clock.To(t2 + Deck_Ticks(a2.windupMs));
+    ASSERT_EQ(SpellHost_Events().size(), 2u);
+    const SpellHostEvent n = SpellHost_Events()[1];
+    EXPECT_EQ(n.outcome, SpellCastOutcome::NoMana);
+    EXPECT_EQ(n.waitMs, kDeckRetryTicks * 1000 / 60);
+    EXPECT_FALSE(n.burdenOnly);
+
+    // A full pool the step fits only without the surcharge: poolMax just at the plain price, with burden.
+    const std::shared_ptr<const SpellPlan> plan = PlanOf("staff", kTwoStep);
+    ASSERT_NE(plan, nullptr);
+    rig.magic.burden = 60.0f;
+    if (Burden_CostFactor(rig.magic.burden) > 1.0f) {
+        rig.magic.poolMax = e.spent; rig.magic.pool = e.spent;   // (what the same step cost without burden)
+        const long long t3 = t2 + Deck_Ticks(a2.windupMs) + kDeckRetryTicks;
+        const SpellCastAnswer a3 = Req(t3);
+        ASSERT_EQ(a3.reason, DeckReason::None);
+        clock.To(t3 + Deck_Ticks(a3.windupMs));
+        ASSERT_EQ(SpellHost_Events().size(), 3u);
+        EXPECT_EQ(SpellHost_Events()[2].outcome, SpellCastOutcome::NoMana);
+        EXPECT_TRUE(SpellHost_Events()[2].burdenOnly);
+    }
+}
+
+TEST(SpellHost, NoManaDoesNotAdvance) {
+    HostRig rig;
+    Hold(rig, "staff", kTwoStep);
+    rig.magic.pool = 1.0f;
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::NoMana);
+    EXPECT_FLOAT_EQ(rig.magic.pool, 1.0f);
+    EXPECT_EQ(SpellHost_CastsRun(), 0);
+    const FocusDeck* d = SpellHost_Deck(7);
+    ASSERT_NE(d, nullptr);
+    EXPECT_EQ(d->pos, 0) << "a cast that could not be paid for does not move on";
+    EXPECT_EQ(d->readyTick, fire + kDeckRetryTicks);
+    EXPECT_EQ(Req(fire + kDeckRetryTicks - 1).reason, DeckReason::Busy);
+    EXPECT_EQ(Req(fire + kDeckRetryTicks).reason, DeckReason::None);
+}
+
+TEST(SpellHost, StaggerInterruptsAndSpendsNothing) {
+    HostRig rig;
+    ASSERT_EQ(Req(100).reason, DeckReason::None);
+    ++rig.sv.staggers;
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(101, &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::Interrupted);
+    ASSERT_EQ(SpellHost_Events().size(), 1u);
+    EXPECT_EQ(SpellHost_Events()[0].outcome, SpellCastOutcome::Interrupted);
+    EXPECT_FLOAT_EQ(rig.magic.pool, 100.0f);
+    EXPECT_EQ(SpellHost_CastsRun(), 0);
+}
+
+TEST(SpellHost, ItemGoneAtFireTime) {
+    HostRig rig;
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    rig.item = "stick";
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::NoFocus);
+    EXPECT_FLOAT_EQ(rig.magic.pool, 100.0f);
+    EXPECT_EQ(SpellHost_CastsRun(), 0);
+}
+
+TEST(SpellHost, AimTakenAtFireTick) {
+    HostRig rig;
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    EXPECT_EQ(rig.api.aims, 0) << "the request does not aim";
+    Clock clock(100);
+    clock.To(fire - 1);
+    EXPECT_EQ(rig.api.aims, 0) << "nor does the wind-up";
+    clock.To(fire);
+    EXPECT_EQ(rig.api.aims, 1);
+}
+
+TEST(SpellHost, MissRefundsThroughTheHost) {
+    HostRig rig;
+    TomeGuard tome;
+    Tome_Team(0).pages.insert("bound_moments");   // On hit
+    ++Tome_Team(0).version;
+    Hold(rig, "wand", kOnHit);
+    ASSERT_TRUE(PlanOf("wand", kOnHit) != nullptr) << "the program compiles for a wand";
+
+    {   // the first touch finds nothing: the payload that never came is given back
+        rig.api.hits = false;
+        const SpellCastAnswer a = Req(100);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 100 + Deck_Ticks(a.windupMs);
+        std::vector<SpellCastEvent> out;
+        Clock clock(100);
+        clock.To(fire + 10, &out);
+        ASSERT_EQ(out.size(), 1u);
+        ASSERT_EQ(SpellHost_Events().size(), 2u);
+        const SpellHostEvent& cast = SpellHost_Events()[0];
+        const SpellHostEvent& refund = SpellHost_Events()[1];
+        EXPECT_FALSE(cast.refund);
+        EXPECT_EQ(cast.outcome, SpellCastOutcome::Cast);
+        EXPECT_TRUE(refund.refund);
+        EXPECT_EQ(refund.reason, (int)kRefundMiss);
+        EXPECT_EQ(refund.caster, 7u);
+        EXPECT_EQ(refund.castId, cast.castId);
+        EXPECT_GT(refund.refunded, 0.0f);
+        EXPECT_EQ(refund.seq, 2u);
+        EXPECT_NEAR(rig.magic.pool, 100.0f - cast.spent + refund.refunded, 0.01f);
+        EXPECT_EQ(rig.api.applied, 0);
+    }
+    {   // both touches hit: nothing to give back
+        SpellHost_Reset();
+        rig.magic = MagicPlayerState();
+        rig.api.hits = true;
+        rig.api.applied = 0;
+        const SpellCastAnswer a = Req(1000);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 1000 + Deck_Ticks(a.windupMs);
+        std::vector<SpellCastEvent> out;
+        Clock clock(1000);
+        clock.To(fire + 10, &out);
+        ASSERT_EQ(out.size(), 1u);
+        ASSERT_EQ(SpellHost_Events().size(), 1u) << "no refund event";
+        EXPECT_EQ(rig.api.applied, 2) << "the carrier and its payload each burned";
+        EXPECT_NEAR(rig.magic.pool, 100.0f - out[0].spent, 0.01f);
+    }
+}
+
+TEST(SpellHost, BacklashHurtsAndEmptiesThePool) {
+    HostRig rig;
+    TomeGuard tome;
+    Tome_Team(0).pages.insert("weaving");   // Twin, Repeat
+    ++Tome_Team(0).version;
+    Hold(rig, "staff", kBig);
+    const auto plan = PlanOf("staff", kBig);
+    ASSERT_TRUE(plan != nullptr);
+    ASSERT_EQ(plan->steps.size(), 1u);
+    ASSERT_TRUE(plan->steps[0].big);
+    rig.magic.strain = 60.0f;   // the step adds 0.5 a pool unit spent
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_TRUE(out[0].backlash);
+    ASSERT_FALSE(SpellHost_Events().empty());
+    EXPECT_TRUE(SpellHost_Events()[0].backlash);
+    EXPECT_LT(rig.sv.health, 100.0f);
+    EXPECT_GE(rig.sv.health, 25.0f) << "a backlash never kills";
+    EXPECT_FLOAT_EQ(rig.magic.pool, 0.0f);
+}
+
+TEST(SpellHost, PlanCacheKeyedByFocusAndTomeVersion) {
+    HostRig rig;
+    TomeGuard tome;
+    Clock clock(100);
+    std::vector<SpellCastEvent> out;
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    EXPECT_EQ(SpellPlans_Size(), 1);
+    clock.To(100 + Deck_Ticks(a.windupMs), &out);
+    const FocusDeck* d = SpellHost_Deck(7);
+    ASSERT_NE(d, nullptr);
+    const long long ready = d->readyTick;
+    const SpellCastAnswer b = Req(ready);
+    ASSERT_EQ(b.reason, DeckReason::None);
+    EXPECT_EQ(SpellPlans_Size(), 1) << "the same program compiles once";
+    clock.To(ready + Deck_Ticks(b.windupMs), &out);
+    ASSERT_EQ(out.size(), 2u);
+    const long long ready2 = d->readyTick;
+    ++Tome_Team(0).version;   // a page was written: restored by the guard
+    EXPECT_EQ(Req(ready2).reason, DeckReason::None);
+    EXPECT_EQ(SpellPlans_Size(), 2) << "a new tome version compiles afresh";
+}
+
+TEST(SpellHost, OverrideProgramForms) {
+    Fresh();
+    EXPECT_EQ(OverrideProgram("", 0), "");
+    EXPECT_EQ(OverrideProgram(kBurn, 0), kBurn);
+    EXPECT_EQ(OverrideProgram(kBurn, 1), "");
+    const std::string both = std::string("s0=") + kBurn + ";s1=" + kHeal;
+    EXPECT_EQ(OverrideProgram(both, 0), kBurn);
+    EXPECT_EQ(OverrideProgram(both, 1), kHeal);
+    EXPECT_EQ(OverrideProgram(both, 2), "");
+    SpellGraph g;
+    ASSERT_TRUE(SpellGraph_FromLegacy("touch:burn", g));
+    const std::string legacy = OverrideProgram("touch:burn", 0);
+    EXPECT_EQ(legacy, SpellGraph_Text(g));
+    EXPECT_EQ(legacy.compare(0, 3, "g1/"), 0);
+    EXPECT_EQ(OverrideProgram("touch:burn", 1), "");
+    EXPECT_EQ(OverrideProgram("nonsense:zzz", 0), "") << "a text that does not convert is no program";
 }
 
 TEST(SpellHost, EditOfForeignBookRefused) {

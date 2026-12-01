@@ -50,6 +50,11 @@ on:
         required: false
         default: ""
         type: string
+      force:
+        description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -97,6 +102,7 @@ jobs:
       skip: ${{ steps.plan.outputs.skip }}
       scenarios: ${{ steps.plan.outputs.scenarios }}
       server: ${{ steps.plan.outputs.server }}
+      gpu: ${{ steps.plan.outputs.gpu }}
       regression: ${{ steps.plan.outputs.regression }}
       base: ${{ steps.plan.outputs.base }}
       sha: ${{ steps.plan.outputs.sha }}
@@ -113,6 +119,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           TIER_INPUT: ${{ inputs.tier || 'auto' }}
           REGRESSION_INPUT: ${{ inputs.regression || 'none' }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/ci_plan.sh
 
@@ -121,7 +128,9 @@ jobs:
   package:
     name: Linux server build, unit tests, package
     needs: plan
-    if: ${{ needs.plan.outputs.skip != 'true' }}
+    # (#2706) Not on a PR's run (affected): hosted CI already builds Linux and runs game_tests on every PR, and the package
+    # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
+    if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 75
     steps:
@@ -135,8 +144,8 @@ jobs:
         timeout-minutes: 60
         run: |
           start=$SECONDS
-          bash tools/build_linux.sh --inside --out "$OUT" --jobs "$(nproc)"
-          cmake --build "$OUT/build" -j "$(nproc)" --target game_tests
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
+          bash tools/ci/compile_slot.sh -- cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests
           echo "build: $((SECONDS - start)) s ($RAYLIBGAME_VERSION)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Unit tests (game_tests)
         timeout-minutes: 10
@@ -154,6 +163,11 @@ jobs:
   linux-gpu:
     name: GPU check, headless scenarios, server and join tests
     needs: [plan, package]
+    # (#2706) A PR's run with no GPU-path change, no affected scenario and no server test has nothing for the runner.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
+      && (needs.package.result == 'success' || needs.package.result == 'skipped')
+      && !(needs.plan.outputs.tier == 'affected' && needs.plan.outputs.gpu == 'false' && needs.plan.outputs.scenarios == '' && needs.plan.outputs.server != 'true') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
     timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 210 || 120 }}
@@ -193,7 +207,7 @@ jobs:
         id: build
         timeout-minutes: 60
         run: |
-          bash tools/build_linux.sh --inside --out "$OUT" --jobs "$(nproc)"
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
       - name: Run folder
         run: |
           # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
@@ -202,6 +216,9 @@ jobs:
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
           rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
+          # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
+          # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
+          rm -f "$RUN"/rc-*.txt
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
@@ -289,10 +306,16 @@ jobs:
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure || '0' }}
         run: |
           if [ -z "$AFFECTED" ]; then echo "scenarios: none for these changes (tools/ci/scenario_map.txt)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # (#2706) Hosted CI's null-GL shards (pr-checks.yml, tools/ci/nogl_scenarios.sh) run the sandbox scenarios on every
+          # PR: the runner runs only the rest of the selection (tags expanded by the game, the nightly skip list applied).
+          nogl=$(bash "$GITHUB_WORKSPACE/tools/ci/nogl_scenarios.sh" "$OUT/bin/game" list 2>/dev/null || true)
+          sel=$("$OUT/bin/game" --scenario-list "$AFFECTED" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' |
+            grep -vxF -f <(echo "${nogl:-#none}") | paste -sd, - || true)
+          if [ -z "$sel" ]; then echo "scenarios ($AFFECTED): all run on hosted CI's null-GL shards" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           echo "scenarios-affected.log started" > rc-affected.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario "$AFFECTED" --scenario-no-record --scenario-out "$RUN/scenarios/affected" > scenarios-affected.log 2>&1
+            --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/affected" > scenarios-affected.log 2>&1
           rc=$?
           set -e
           echo "scenarios-affected.log $rc" > rc-affected.txt
@@ -310,26 +333,28 @@ jobs:
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # Part 1: fluid, frames, factory.
-          echo "scenarios-1.log started" > rc-part1.txt # (#2120) still "started" if the step's timeout kills it
-          echo "scenarios-2.log started" > rc-part2.txt
           # (#2468) how many scenarios each part is to run: a part whose log is gone later is judged by its results, which must be all of them
           plan1=$("$OUT/bin/game" --scenario-list tag:fluid,tag:frames,tag:factory 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
           plan2=$("$OUT/bin/game" --scenario-list tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
-            > scenarios-1.log 2>&1 &
+          # (#2120) still "started" if the step's timeout kills it; (#2724) each part writes its own code the moment it ends,
+          # so a kill marks only the part that was still running, and save_summary.sh lists it (ran N of the planned M)
+          echo "scenarios-1.log started $plan1" > rc-part1.txt
+          echo "scenarios-2.log started $plan2" > rc-part2.txt
+          ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+              --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
+              > scenarios-1.log 2>&1
+            rc=$?; echo "scenarios-1.log $rc $plan1" > rc-part1.txt; exit $rc ) &
           pid1=$!
           # Part 2: craft, skills, world, caves, combat, creatures.
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net --scenario-no-record --scenario-out "$RUN/scenarios/part2" \
-            > scenarios-2.log 2>&1 &
+          ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+              --scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net --scenario-no-record --scenario-out "$RUN/scenarios/part2" \
+              > scenarios-2.log 2>&1
+            rc=$?; echo "scenarios-2.log $rc $plan2" > rc-part2.txt; exit $rc ) &
           pid2=$!
           set +e
           wait $pid1; rc1=$?
           wait $pid2; rc2=$?
           set -e
-          echo "scenarios-1.log $rc1 $plan1" > rc-part1.txt
-          echo "scenarios-2.log $rc2 $plan2" > rc-part2.txt
           for n in 1 2; do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
@@ -437,7 +462,7 @@ jobs:
             bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
-        timeout-minutes: 20
+        timeout-minutes: 30 # (#2720) up to 8 min waiting for a quieter machine before test_join
         continue-on-error: true # (#2468) reports; the "Failures, known or NEW" step decides the job (known #1421 lines no longer turn it red)
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
@@ -448,9 +473,16 @@ jobs:
           set -o pipefail
           echo "join-logs/join.log started" > "$RUN/rc-join.txt" # (#2468) still "started" if the step's timeout kills it
           set +e
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
-          rc=${PIPESTATUS[0]}
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          rc=0
+          # (#2706) a PR's run: hosted CI runs test_server.sh (and a sandbox test_join) on every PR; the runner keeps the planet join
+          if [ "$TIER" != affected ]; then
+            EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_server.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+            rc=${PIPESTATUS[0]}
+          fi
+          # (#2720) the host and three clients run at once: under a load1 of 17-49 on 12 CPUs the host stalled 15 s in its
+          # handshake step and the clients gave up joining. Start when under 8 of the 12 cores are busy (the runner's 4-CPU
+          # quota free; GUESS), or after 8 min anyway.
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
           rcj=${PIPESTATUS[0]}
           [ "$rc" = 0 ] && rc=$rcj
           echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
@@ -540,7 +572,7 @@ jobs:
         if: ${{ env.LATE != '1' }}
         timeout-minutes: 30
         run: |
-          bash tools/build_linux.sh --inside --out "$OUT" --jobs "$(nproc)"
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
       - name: Run folder
         if: ${{ env.LATE != '1' }}
         run: |

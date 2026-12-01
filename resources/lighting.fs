@@ -297,14 +297,15 @@ void main()
         // material id -> texture layer: stone, dirt, ice, ore (stone, rusted), sand, gravel, grass, snow, clay (#206),
         // then the rock strata (#587): granite, basalt, sandstone, limestone, marble, then pebbles, silt, mud (#595), then
         // farmland (#1085: tilled dirt, the dirt layer with furrows below), then a volcano's ash (#1591: the gravel layer,
-        // darkened) and its crater's lava crust (#1591: the basalt layer, dark, with glowing cracks below)
-        const int kMaterials = 20;
-        const float layerOf[kMaterials] = float[kMaterials](6.0, 0.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 0.0, 2.0, 10.0);
-        const float roughOf[kMaterials] = float[kMaterials](0.75, 0.95, 0.15, 0.35, 0.9, 0.85, 0.95, 0.7, 0.6, 0.65, 0.75, 0.85, 0.75, 0.45, 0.7, 0.9, 0.45, 0.95, 0.95, 0.6);
+        // darkened) and its crater's lava crust (#1591: the basalt layer, dark, with glowing cracks below), then a spell's mana
+        // field (#2581: the ice layer, tinted; drawn here only with RAYLIBGAME_TRANSLUCENT=0, else by its own translucent pass)
+        const int kMaterials = 21;
+        const float layerOf[kMaterials] = float[kMaterials](6.0, 0.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 0.0, 2.0, 10.0, 5.0);
+        const float roughOf[kMaterials] = float[kMaterials](0.75, 0.95, 0.15, 0.35, 0.9, 0.85, 0.95, 0.7, 0.6, 0.65, 0.75, 0.85, 0.75, 0.45, 0.7, 0.9, 0.45, 0.95, 0.95, 0.6, 0.15);
         // Strength of the (asteroid rock) normal map per material: rocky ones only; on grass, dirt and
         // sand its craters read as the asteroid texture showing through.
-        const float bumpOf[kMaterials] = float[kMaterials](1.0, 0.8, 0.6, 1.0, 0.7, 1.0, 0.7, 0.5, 0.6, 1.0, 1.0, 0.8, 0.8, 0.5, 1.0, 0.5, 0.4, 0.5, 0.6, 1.0); // detail normal strength
-        const float shinyOf[kMaterials] = float[kMaterials](0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.3, 0.25, 0.15, 0.1, 0.0, 0.05, 0.4, 0.2, 0.0, 0.45, 0.0, 0.0, 0.15); // ice, ore, a little snow, wet clay, polished-ish marble, wet stones and mud
+        const float bumpOf[kMaterials] = float[kMaterials](1.0, 0.8, 0.6, 1.0, 0.7, 1.0, 0.7, 0.5, 0.6, 1.0, 1.0, 0.8, 0.8, 0.5, 1.0, 0.5, 0.4, 0.5, 0.6, 1.0, 0.3); // detail normal strength
+        const float shinyOf[kMaterials] = float[kMaterials](0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.3, 0.25, 0.15, 0.1, 0.0, 0.05, 0.4, 0.2, 0.0, 0.45, 0.0, 0.0, 0.15, 1.0); // ice, ore, a little snow, wet clay, polished-ish marble, wet stones and mud, a mana field
         vec3 a = vec3(0.0);
         float r = 0.0, aoSum = 0.0, shiny = 0.0;
         // Detail maps fade out by ~120 m (mips flatten them before that; #183: sampling them out to 280 m cost 0.2 ms)
@@ -421,6 +422,7 @@ void main()
                 float glow = mix(0.55, 2.5 * clamp(seam, 0.0, 1.0) + 0.15, lavaNear);
                 emissive += vec3(1.0, 0.33, 0.07) * glow * pulse * wi;
             }
+            if (i == 20) { c = mix(c, vec3(0.55, 0.65, 1.0), 0.6); emissive += vec3(0.25, 0.3, 0.6) * wi; } // (#2581) mana field, opaque fallback
             a += c * wi;
             vec2 ra = vec2(roughOf[i], 1.0);
             if (near > 0.01) ra = mix(ra, sampleDetail(tp, layerOf[i], wi * bumpOf[i] * near, dX, dY, dZ), near);

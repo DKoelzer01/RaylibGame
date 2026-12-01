@@ -1,20 +1,24 @@
 #ifndef EVENTS_H
 #define EVENTS_H
 
-// World events (#177), first: meteor showers. Each 10 minutes of world time the authority (single-player or the host)
-// rolls kMeteorShowerOdds on the gameplay RNG for ONE world-wide shower (#316, user 2026-11-15): two minutes of streaks
-// across the sky for every player whose sky is dark (cosmetic, per viewer), and two meteors that come down 80-180 m from
-// a player or an interest centre (picked by the same RNG) on dry land. Each impact flashes, throws up dust, carves a
-// crater and leaves a hot, glowing meteorite (PartType::Meteorite) at its bottom: broken apart it gives nickel-iron
-// and now and then platinum or iridium ore, otherwise found only in space. A client never rolls: it applies the host's
-// shower (Events_ApplyShower) and receives the impacts as world edits.
+// World events (#177), first: meteor showers. (#2716, user 2026-11-30) Each player has a timer: a shower comes a random
+// 1-2 hours of world time after their last one (the first 1-2 h after they appear), rolled by the authority (single-player
+// or the host) on the gameplay RNG. One shower at a time: two minutes of streaks across the sky for every player whose sky
+// is dark (cosmetic, per viewer), and two meteors that come down 80-180 m from the player it was for, on dry land (none
+// when that player is off the ground: they burn up). A player whose timer comes due during another's shower waits for it
+// to end; one who isn't there when due waits 1-2 h afresh from their return, and a world-time jump (an idle server catching up, #2691)
+// brings at most one shower each. A --host process's own player is a stand-in at the spawn: it has no timer (on the
+// 47-h idle playtest server every shower landed there, #2691). Each impact flashes, throws up dust, carves a crater and
+// leaves a hot, glowing meteorite (PartType::Meteorite) at its bottom: broken apart it gives nickel-iron and now and then
+// platinum or iridium ore, otherwise found only in space. A client never rolls: it applies the host's shower
+// (Events_ApplyShower) and receives the impacts as world edits.
 
 #include <cstdint>
 #include <cstdio>
 
-// Tuning (user, 2026-11-15: 5% for now, to be retuned): the chance of a shower per bucket of world time.
-constexpr float kMeteorShowerOdds = 0.05f;
-constexpr double kMeteorShowerBucketSeconds = 600.0; // 10 game minutes
+// Tuning (user, 2026-11-30, #2716): a player's next shower comes this long (world time, uniform) after their last.
+// (Was 5% world-wide per 10 game minutes, user 2026-11-15: a mean of 3.3 h, but every player's sky.)
+constexpr double kMeteorShowerMinGapSeconds = 3600.0, kMeteorShowerMaxGapSeconds = 7200.0;
 
 class Scene;
 class Planetoid;
@@ -28,7 +32,9 @@ void Events_Reset();
 void Events_Save(FILE* f);
 bool Events_LoadLine(const char* tok, FILE* f);
 bool Events_ShowerOn();
-void Events_ForceShower();                 // tests and debugging: a shower now
+void Events_ForceShower();                 // tests and debugging: a shower now (its meteors near any player on the ground)
+void Events_SetLocalPlayerTimer(bool on);  // false: the local player gets no showers (a --host server's stand-in; #2716)
+int Events_PlayerTimers();                 // players with a shower timer (tests)
 EventsShower Events_GetShower();
 void Events_ApplyShower(const EventsShower& s); // a client: the host's shower
 uint32_t Events_ShowerCount();             // showers so far in this world
@@ -36,5 +42,10 @@ void Events_ImpactTargets(int& atPlayer, int& atCentres); // where meteorites la
 // Tests: a meteor comes down `dist` metres from the player on a bearing (radians): true if it landed (dry ground).
 bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing);
 int Events_Streaks();                      // streaks drawn so far (tests)
+// (#2732) A meteor's crater and meteorite land over a few frames (the terrain folds on a worker): these finish them now
+// (before a save) and count the ones still landing (tests).
+void Events_FinishLandings();
+int Events_PendingLandings();
+int Events_LandedLater();                  // landings that finished on a later frame (tests)
 
 #endif

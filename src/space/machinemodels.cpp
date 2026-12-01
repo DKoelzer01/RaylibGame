@@ -5,6 +5,7 @@
 #include "conduit.h"
 #include "multiblockmodels.h"
 #include "rotationmodels.h"
+#include "rotationplot.h"
 #include "factory.h"
 #include "trapping.h"
 #include "instancebatch.h"
@@ -781,10 +782,63 @@ static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3
     }
 }
 
+// (#2749) Shaft bearings (models.txt "port:shaft"): where a rotation part's shaft port meets a rotation machine's port face
+// (both ports present, so the solver joins them: rotationparts.h), a flange and bearing collar on the machine's face round
+// the shaft. The model is symmetric through the face, so only the axis matters. Drawn on code-model machines too.
+struct ShaftJoin { Vector3 at; int axis; }; // plot metres: the face centre of the machine's port cell; plot axis 0 x, 1 y, 2 z
+struct ShaftJoins { uint32_t version = 0xFFFFFFFFu; std::vector<ShaftJoin> joins; };
+static std::unordered_map<uint64_t, ShaftJoins> shaftJoinCache; // by body id ^ plot id
+static int shaftPortsLastFrame = 0;
+int Machines_ShaftPortsDrawn() { return shaftPortsLastFrame; }
+
+static const std::vector<ShaftJoin>& ShaftJoinsOf(const Planetoid& body, const Plot& plot) {
+    ShaftJoins& sj = shaftJoinCache[(body.id * 1315423911ull) ^ plot.id];
+    if (sj.version == plot.version) return sj.joins;
+    sj.version = plot.version;
+    sj.joins.clear();
+    for (size_t i = 0; i < plot.parts.size(); ++i) {
+        const Part& m = plot.parts[i];
+        if (!IsRotationPart(m.type) || !IsMachine(m.type)) continue;
+        RotationPartMsg rm;
+        if (!RotationPlot_Describe(m, (int)i, rm)) continue;
+        for (const Rotation::Port& p : rm.geom.ports) {
+            const Rotation::Cell n = Rotation::Neighbour(p.cell, p.face);
+            const int j = plot.partAt({ n.x, n.y, n.z });
+            if (j < 0 || j == (int)i || !IsRotationPart(plot.parts[j].type)) continue;
+            RotationPartMsg other;
+            if (!RotationPlot_Describe(plot.parts[j], j, other)) continue;
+            bool joins = false;
+            for (const Rotation::Port& q : other.geom.ports)
+                if (q.cell == n && q.face == Rotation::Opposite(p.face)) { joins = true; break; }
+            if (!joins) continue;
+            const int ax = Rotation::FaceAxis(p.face), sg = Rotation::FaceSign(p.face);
+            Vector3 at = { (p.cell.x + 0.5f) * kCellSize, (p.cell.y + 0.5f) * kCellSize, (p.cell.z + 0.5f) * kCellSize };
+            (ax == 0 ? at.x : ax == 1 ? at.y : at.z) += 0.5f * kCellSize * sg;
+            sj.joins.push_back({ at, ax });
+        }
+    }
+    return sj.joins;
+}
+
+static void SubmitShaftPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
+    const art::ModelEntry* entry = nullptr;
+    auto bearing = art::ArtModelFor("port:shaft", &entry);
+    if (!bearing) return;
+    for (const ShaftJoin& j : ShaftJoinsOf(body, plot)) {
+        MachineSpot at{};
+        at.floorPlot = j.at;
+        const Matrix turn = j.axis == 0 ? MatrixRotateY(PI / 2) : j.axis == 1 ? MatrixRotateX(PI / 2) : MatrixIdentity(); // its shaft (model z) onto the axis
+        const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), turn), MatrixScale(1, 1, -1));
+        ArtDraw_Submit(bearing, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+        ++shaftPortsLastFrame;
+    }
+}
+
 void Machines_SubmitArt(Scene& world) {
     adaptersLastFrame = 0;
     workpiecesLastFrame = 0;
     portsLastFrame = 0;
+    shaftPortsLastFrame = 0;
     for (const auto& obj : world.objects) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->isActive || !body->plots) continue;
@@ -794,6 +848,7 @@ void Machines_SubmitArt(Scene& world) {
             const PlotCache& pc = SpotsOf(*body, *plot);
             const Vector3 camPlot = plot->toPlot(camBody);
             SubmitBeltPorts(*body, *plot, world.renderOrigin);
+            SubmitShaftPorts(*body, *plot, world.renderOrigin);
             for (const MachineSpot& s : pc.spots) {
                 const art::ModelEntry* entry = nullptr;
                 auto model = PartArt(plot->parts[s.part], &entry);

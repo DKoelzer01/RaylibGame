@@ -14,6 +14,7 @@ float MagicSight_Range(const MagicPlayerState& s) {
     return kRange[std::clamp(s.sightTier, 0, 2)];
 }
 
+float MagicSight_ShownPool(float pool, int pendingSpentTenths) { return std::max(0.0f, pool - (float)std::max(0, pendingSpentTenths) / 10.0f); }
 float MagicSight_Reserved(const MagicPlayerState& s) { return s.sight && s.shown ? kSightReserve * s.poolMax : 0.0f; }
 float MagicSight_Available(const MagicPlayerState& s) { return std::max(0.0f, s.pool - MagicSight_Reserved(s)); }
 
@@ -112,17 +113,25 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "burden.h"         // (#1255) strain and burden
 #include "shrine.h"         // (#2402) the ward
 #include "burdensymptoms.h" // (#2403) shimmer and wisp
-#include "spellcast.h"      // (#1253) casting
+#include "spellhost.h"      // (#2596) the cast host
+#include "buildtool.h"      // Focus_CastsRmb
+#include "foci.h"
+#include "net.h"            // gNetRole
+#include "simclock.h"       // SimTick
 #include "mana.h"
 #include "combat.h"         // DamageEvent
 #include "playerrecord.h"   // Teams_Of, PlayerId_Local: the local team
 #include "worldtypes.h"
+#include "focusbooks.h"     // (#2597) a client's mirrored programs
+#include "hotbar.h"
+#include "inventory.h"
+#include "netclient.h"      // (#2597) a joined client's cast
 
 #include <raylib.h>
 #include <raymath.h>
 
 namespace {
-    float held = 0.0f;         // s the key has been down
+    float held = 0.0f;        // s the key has been down
     bool wasDown = false;
     std::string target, targetName; // what is being studied
     float progress = 0.0f;
@@ -130,45 +139,69 @@ namespace {
 
     Planetoid* StartPlanet(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
-    // Casting v1 (#1253, slice b): the bound spell comes from RAYLIBGAME_MAGIC_SPELL until foci hold spells (slice c).
-    CastWindup windup;
-    const Spell* BoundSpell() {
-        static Spell spell;
-        static int state = 0; // 0 not tried, 1 ready, -1 bad
-        if (state == 0) {
-            if (!Mana_Loaded()) Mana_Load();
-            const char* e = getenv("RAYLIBGAME_MAGIC_SPELL");
-            state = Spells_Load() && Spell_Parse(e && *e ? e : "touch:burn", spell) ? 1 : -1;
-        }
-        return state > 0 ? &spell : nullptr;
-    }
+    // The cast (#2596): the slot of the held focus the cast key uses, and the last host event the HUD handled.
+    int castSlot = 0;
+    uint32_t lastEventSeq = 0;
 
-    // The effects of a spell that went off. Light and Dig come with the terrain tool's hook (a later slice).
-    void RunEffects(Scene& world, const Spell& sp) {
-        SurvivalState& sv = LocalSession().survival;
-        const float power = Cast_PowerFactor(sp), reach = Cast_ReachMetres(sp);
-        const auto& table = Spells_Effects();
-        for (int e : sp.effects) {
-            const SpellEffect& fx = table[e];
-            if (fx.id == "heal") sv.health = std::min(100.0f, sv.health + kCastHealAmount * power);
-            else if (fx.damage > 0 && reach > 0.0f) {
-                const int i = Animals_AimedIndex();
-                Planetoid* p = StartPlanet(world);
-                if (i < 0 || !p || player.nearest != p) continue;
-                if (Vector3Distance(Animals_Position(i), p->toLocalOf(player.position, world.renderOrigin)) > reach) continue;
-                DamageEvent ev;
-                ev.amount = fx.damage * power;
-                ev.kind = DamageKind::Other;
-                ev.type = fx.damageType == "heat" ? DamageType::Heat : DamageType::Energy;
-                ev.status = fx.status == "burn" ? StatusKind::Burn : StatusKind::None;
-                Animals_HitEvent(i, ev);
+    // (#2597, spec 5.2) A joined client's cast: nothing is predicted. The press sends a CastRequest through the client's gate
+    // (NetClient_Cast: one request a cast, however long the key is held) and starts the wind-up bar; the server's CastResults
+    // drive the bar and the same toasts the offline game shows. The held focus and its programs come from the client's copy of
+    // its inventory and the mirrored focus books.
+    void ClientCastUpdate(const PlayerInput& in) {
+        if (!gNetClient || gNetClient->state != NetClient::State::Joined || !SpellHost_EnsureTables()) return;
+        NetClient& c = *gNetClient;
+        PlayerSession& ses = LocalSession();
+        std::string item, data;
+        const int cell = Inventory::kGrid + ses.hotbar.selected;
+        const std::vector<InvSlot>& grid = ses.inventory.grid();
+        if (cell >= 0 && cell < (int)grid.size() && !grid[cell].empty()) { item = grid[cell].id; data = grid[cell].data; }
+        const int type = Foci_Find(item);
+        const uint32_t book = Focus_BookId(data);
+        auto program = [&](int slot) {
+            return type >= 0 && slot >= 0 && slot < Foci_Types()[type].slots ? Focus_Program(Foci_Types()[type], book, slot) : std::string();
+        };
+        if (in.hit(Act::SpellPrev) || in.hit(Act::SpellNext)) {
+            bool filled[6];
+            for (int i = 0; i < 6; ++i) filled[i] = !program(i).empty();
+            castSlot = MagicSight_CycleSlot(castSlot, in.hit(Act::SpellNext) ? 1 : -1, 6, filled);
+        }
+        const bool press = in.hit(Act::Cast) || (in.hit(Act::Secondary) && Focus_CastsRmb());
+        if (press && type >= 0) {
+            if (program(castSlot).empty()) GameUI_Toast("That slot is empty.");
+            else {
+                const int aimed = Animals_AimedIndex();
+                NetClient_Cast(c, book, castSlot, aimed >= 0 ? Animals_NetId(aimed) : 0);
             }
+        }
+        while (!c.castResults.empty()) {
+            const MsgCastResult m = c.castResults.front();
+            c.castResults.pop_front();
+            switch ((NetCastOutcome)m.outcome) {
+                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); break;
+                case NetCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
+                case NetCastOutcome::NoMana:
+                    // GUESS (text): the burden flag says the spell fits a full pool only without the burden surcharge.
+                    GameUI_Toast((m.flags & kNetCastBurden) ? "Not enough mana: your burden makes this spell cost more than your pool holds." : "Not enough mana.");
+                    break;
+                case NetCastOutcome::Refused:
+                    if (m.reason == (uint8_t)DeckReason::EmptySlot) GameUI_Toast("That slot is empty.");
+                    else if (m.reason == (uint8_t)DeckReason::Invalid) GameUI_Toast("This spell no longer works with your tome.");
+                    else if (m.reason == (uint8_t)DeckReason::NoFocus) GameUI_Toast("The cast failed: no focus in hand."); // GUESS (text)
+                    break; // (Dead, Busy: nothing to say)
+                case NetCastOutcome::Interrupted: GameUI_Toast("The cast was interrupted."); break; // GUESS (text)
+                case NetCastOutcome::Refunded:
+                    if (m.reason == kNetRefundMiss) GameUI_Toast(TextFormat("Nothing in reach: %.1f mana returned.", m.refundTenths / 10.0f));
+                    else if (m.reason == kNetRefundEnded) GameUI_Toast(TextFormat("The spell ended early: %.1f mana returned.", m.refundTenths / 10.0f));
+                    break;
+                default: break;
+            }
+            if (m.flags & kNetCastBacklash) GameUI_Toast("The spell backlashes!");
         }
     }
 
     void CastUpdate(Scene& world, float dt, const PlayerInput& in) {
-        MagicPlayerState& s = LocalSession().magic;
-        const Spell* sp = BoundSpell();
+        if (gNetRole == NetRole::Client) { ClientCastUpdate(in); return; } // a joined client casts through the server (#2597)
+        if (!SpellHost_EnsureTables()) return;
         // Captures: RAYLIBGAME_MAGIC_CAST=<s> casts by itself every s seconds (health starts at 40 so a Heal shows).
         static const float autoEvery = getenv("RAYLIBGAME_MAGIC_CAST") ? (float)atof(getenv("RAYLIBGAME_MAGIC_CAST")) : 0.0f;
         static float autoLeft = autoEvery;
@@ -179,25 +212,40 @@ namespace {
             autoLeft -= dt;
             if (autoLeft <= 0.0f) { autoLeft = autoEvery; autoPress = true; }
         }
-        if (sp && (in.hit(Act::Cast) || autoPress) && !windup.active) Windup_Start(windup, *sp);
-        const WindupStep step = Windup_Step(windup, dt, false); // a stagger interrupts it (the combat poise hook comes with slice c)
-        if (step != WindupStep::Ready || !sp) return;
-        const int kind = sp->effects.empty() ? -1 : Spells_Effects()[sp->effects[0]].kind;
-        static unsigned rng = 0x2545F491u; // the local roll; the server's seeded stream takes over with slice c
-        rng = rng * 1664525u + 1013904223u;
-        const CastResult r = Cast_Attempt(s, *sp, kind, (float)(rng >> 8) / 16777216.0f);
-        switch (r.outcome) {
-            case CastOutcome::Cast: RunEffects(world, *sp); BurdenSymptoms_Shoo(); break;
-            case CastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
-            case CastOutcome::NoMana: GameUI_Toast("Not enough mana."); break;
-            case CastOutcome::Refused: GameUI_Toast("Nothing answers: that spell can't be cast on this mana."); break;
+        // The spell keys: the next or previous filled slot of the held focus (ProgramOf is "" beyond its slots).
+        if (in.hit(Act::SpellPrev) || in.hit(Act::SpellNext)) {
+            bool filled[6];
+            for (int i = 0; i < 6; ++i) filled[i] = !SpellHost_ProgramOf(&world, kSpellLocalCaster, i).empty();
+            castSlot = MagicSight_CycleSlot(castSlot, in.hit(Act::SpellNext) ? 1 : -1, 6, filled);
         }
-        if (r.backlash) {
-            SurvivalState& sv = LocalSession().survival;
-            sv.health = Burden_BacklashHealth(sv.health, 100.0f);
-            s.pool = 0.0f;
-            GameUI_Toast("The spell backlashes!");
+        const bool press = in.hit(Act::Cast) || autoPress || (in.hit(Act::Secondary) && Focus_CastsRmb());
+        if (press) {
+            const int aimed = Animals_AimedIndex();
+            const uint64_t hint = aimed >= 0 ? Animals_NetId(aimed) : 0;
+            const SpellCastAnswer a = SpellHost_Request(world, SimTick(), kSpellLocalCaster, castSlot, hint);
+            if (a.reason == DeckReason::EmptySlot) GameUI_Toast("That slot is empty.");
+            else if (a.reason == DeckReason::Invalid) GameUI_Toast("This spell no longer works with your tome.");
         }
+        // What the host reports: a reset starts the count again, so a lower last seq means start over.
+        const std::vector<SpellHostEvent>& events = SpellHost_Events();
+        if (events.empty() || events.back().seq < lastEventSeq) lastEventSeq = 0;
+        for (const SpellHostEvent& e : events) {
+            if (e.seq <= lastEventSeq || e.caster != kSpellLocalCaster) continue;
+            if (e.refund) {
+                if (e.reason == kRefundMiss) GameUI_Toast(TextFormat("Nothing in reach: %.1f mana returned.", e.refunded));
+                else if (e.reason == kRefundEnded) GameUI_Toast(TextFormat("The spell ended early: %.1f mana returned.", e.refunded));
+                continue;
+            }
+            switch (e.outcome) {
+                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); break;
+                case SpellCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
+                case SpellCastOutcome::NoMana: GameUI_Toast("Not enough mana."); break;
+                case SpellCastOutcome::Interrupted:
+                case SpellCastOutcome::NoFocus: break;
+            }
+            if (e.backlash) GameUI_Toast("The spell backlashes!");
+        }
+        if (!events.empty()) lastEventSeq = events.back().seq;
     }
 
     // What the crosshair is on, within the sight's range: an animal, a node's glow, or rock.
@@ -231,6 +279,19 @@ namespace {
         }
         return false;
     }
+}
+
+int MagicSight_CastSlot() { return castSlot; }
+void MagicSight_SetCastSlot(int slot) { castSlot = std::clamp(slot, 0, 5); }
+
+int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled) {
+    if (slots <= 0 || dir == 0 || !filled) return slot;
+    const int step = dir > 0 ? 1 : -1;
+    for (int k = 1; k <= slots; ++k) {
+        const int i = ((slot + step * k) % slots + slots) % slots;
+        if (filled[i]) return i;
+    }
+    return slot;
 }
 
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
@@ -302,16 +363,42 @@ void MagicSight_DrawHUD(Scene& world) {
     if (!Magic_Enabled()) return;
     const MagicPlayerState& s = LocalSession().magic;
     BurdenSymptoms_DrawHUD(); // (#2403) the edge shimmer, with or without the sight
-    if (!s.sight) return;
     const float sc = GameUI_HudScale();
     const int W = GetScreenWidth(), H = GetScreenHeight();
+    // The cast (#2596), with or without the sight: the wind-up fills under the crosshair, then the wait drains.
+    {
+        const int cw = (int)(140 * sc), cx = W / 2 - cw / 2, cy = H / 2 + (int)(24 * sc), ch = (int)(5 * sc);
+        float f = 0.0f;
+        const bool client = gNetRole == NetRole::Client && gNetClient; // (#2597) the bar is the gate's, the wait the server's word
+        if (client ? CastGate_Winding(gNetClient->cast, GetTime(), f) : SpellHost_Winding(kSpellLocalCaster, SimTick(), f)) {
+            DrawRectangle(cx, cy, cw, ch, Fade(BLACK, 0.5f));
+            DrawRectangle(cx, cy, (int)(cw * std::clamp(f, 0.0f, 1.0f)), ch, Fade(RAYWHITE, 0.9f));
+        } else if (client) {
+            const double left = gNetClient->cast.readyAt - GetTime(); // wall-clock: the gate's time base
+            if (left > 0.0) {
+                const Color col = left <= 0.5 ? Color{ 170, 170, 170, 200 } : Color{ 110, 160, 255, 220 };
+                DrawRectangle(cx, cy, cw, ch, Fade(BLACK, 0.5f));
+                DrawRectangle(cx, cy, (int)(cw * std::clamp((float)left, 0.0f, 1.0f)), ch, col);
+            }
+        } else if (const FocusDeck* d = SpellHost_Deck(kSpellLocalCaster); d && d->readyTick > SimTick()) {
+            // GUESS: the deck does not say which wait it is (a cast delay or a recharge); G (#2598) draws the real pips.
+            const long long left = d->readyTick - SimTick();
+            const float frac = std::clamp((float)left / 60.0f, 0.0f, 1.0f);
+            const Color col = left <= 30 ? Color{ 170, 170, 170, 200 } : Color{ 110, 160, 255, 220 };
+            DrawRectangle(cx, cy, cw, ch, Fade(BLACK, 0.5f));
+            DrawRectangle(cx, cy, (int)(cw * frac), ch, col);
+        }
+    }
+    if (!s.sight) return;
     // The pool, with the part the sight holds back, above the hotbar.
     const int bw = (int)(220 * sc), bh = (int)(8 * sc), bx = W / 2 - bw / 2, by = H - (int)(132 * sc);
     DrawRectangle(bx, by, bw, bh, Fade(BLACK, 0.45f));
-    DrawRectangle(bx, by, (int)(bw * std::clamp(s.pool / s.poolMax, 0.0f, 1.0f)), bh, Color{ 200, 170, 255, 200 });
+    // (#2597) On a joined client: less what its casts spent since the server's last MagicState (the state brings the real pool).
+    const float pool = MagicSight_ShownPool(s.pool, gNetRole == NetRole::Client && gNetClient ? gNetClient->cast.pendingSpentTenths : 0);
+    DrawRectangle(bx, by, (int)(bw * std::clamp(pool / s.poolMax, 0.0f, 1.0f)), bh, Color{ 200, 170, 255, 200 });
     const float reserved = MagicSight_Reserved(s) / s.poolMax;
     if (reserved > 0.0f) DrawRectangle(bx + (int)(bw * (1.0f - reserved)), by, (int)(bw * reserved), bh, Color{ 120, 90, 200, 220 });
-    const char* label = TextFormat("Aether %.0f / %.0f%s%s", s.pool, s.poolMax, s.shown ? TextFormat("  (sight holds %.0f)", MagicSight_Reserved(s)) : "", s.burden >= 20.0f ? TextFormat("   %s", Burden_BandName(Burden_Band(s.burden))) : ""); // (#1255) the burden band beside the pool
+    const char* label = TextFormat("Aether %.0f / %.0f%s%s", pool, s.poolMax, s.shown ? TextFormat("  (sight holds %.0f)", MagicSight_Reserved(s)) : "", s.burden >= 20.0f ? TextFormat("   %s", Burden_BandName(Burden_Band(s.burden))) : ""); // (#1255) the burden band beside the pool
     DrawText(label, bx, by - (int)(16 * sc), (int)(14 * sc), Fade(RAYWHITE, 0.85f));
     // Studying: a bar under the crosshair with what it is.
     if (!target.empty() && progress > 0.0f) {
@@ -389,5 +476,23 @@ TEST(MagicSight, TheRecordKeepsItThroughSaveAndLoad) {
     MagicPlayerState c;
     EXPECT_TRUE(MagicSight_LoadLine(c, "magic_sight 0 1 0 0"));
     EXPECT_FALSE(c.shown) << "never shown without the sight";
+}
+
+TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
+    const bool filled[6] = { true, false, false, true, false, true };
+    EXPECT_EQ(MagicSight_CycleSlot(3, 1, 6, filled), 5);
+    EXPECT_EQ(MagicSight_CycleSlot(5, 1, 6, filled), 0);
+    EXPECT_EQ(MagicSight_CycleSlot(0, -1, 6, filled), 5);
+    EXPECT_EQ(MagicSight_CycleSlot(4, 1, 6, filled), 5);
+    const bool none[6] = { false, false, false, false, false, false };
+    EXPECT_EQ(MagicSight_CycleSlot(2, 1, 6, none), 2);
+    EXPECT_EQ(MagicSight_CycleSlot(2, 1, 0, filled), 2) << "no slots";
+    EXPECT_EQ(MagicSight_CycleSlot(2, 0, 6, filled), 2) << "no direction";
+    const bool only3[6] = { false, false, false, true, false, false };
+    EXPECT_EQ(MagicSight_CycleSlot(3, 1, 6, only3), 3);
+    MagicSight_SetCastSlot(9);
+    EXPECT_EQ(MagicSight_CastSlot(), 5);
+    MagicSight_SetCastSlot(-2);
+    EXPECT_EQ(MagicSight_CastSlot(), 0);
 }
 #endif

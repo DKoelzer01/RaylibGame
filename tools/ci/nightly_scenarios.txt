@@ -38,6 +38,13 @@ caves/chamber-view         # 125
 audio/directions           # 119
 world/locate               # 112
 world/surface-views        # ~600 (13 camera sites; a capture set for this PC, #2522)
+# (#2724, #2725) staging run 46467943109: the batch step hit its 60 min cap; these six took 1,601 s of it
+caves/connector-view       # 432
+caves/walk-to-mantle       # 397
+caves/geode-view           # 271
+caves/crystal-view         # 229
+perf/creatures-crowd       # 162 (a timing bench; timing gates are off on the runner, #1034)
+perf/creatures-crowd-200   # 110 (the same, 200 creatures)
 fluid/u-bend-pressure      # 112
 light/pit-sun              # 111
 factory/rotation-sources   # 104

@@ -35,7 +35,20 @@ struct SpellWorldApi {
     virtual bool Test(const SpellCtx& ctx, SpellCond cond) = 0;
     virtual void Apply(const SpellCtx& ctx, const SpellTarget& target, const DVec3& at, int effectToken, int powerPermille, uint32_t castId) = 0;
     virtual void Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) = 0;
+    // Carriers that fly (bolt) or burst (spec build/spec-spell-phase2.md 4.1). Each has a default body so an adapter written
+    // before them still compiles.
+    // Starts a flying carrier from `from` (origin, dir). `finds` = the OR of its effects' kFind* bits. Returns its id, 0: none.
+    virtual uint32_t Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) { (void)from; (void)carrierToken; (void)manaKind; (void)finds; (void)castId; return 0; }
+    // Ends a carrier now, without an event; returns where it was.
+    virtual DVec3 EndCarrier(uint32_t carrier) { (void)carrier; return {}; }
+    // The creatures and players within radiusM of from.origin, nearest first (ties: lower id), at most `max`; returns the count.
+    virtual int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) { (void)from; (void)radiusM; (void)max; hits.clear(); at.clear(); return 0; }
+    // May the caster's damage reach that player (pvp on and another team).
+    virtual bool Hostile(uint64_t caster, uint64_t player) { (void)caster; (void)player; return false; }
 };
+
+constexpr int kSpellCarriersPerCaster = 16;   // live flying carriers a caster; one more is not launched
+enum class CarrierEnd : uint8_t { Creature, Player, Solid, Expire };   // Solid: ground or a part
 
 constexpr int kSpellFiringsPerTick = 64;    // node firings a tick over all casters; the rest wait their turn in order
 constexpr int kSpellInstancesPerCaster = 8; // a ninth ends the oldest early
@@ -52,6 +65,9 @@ uint32_t SpellRun_Start(SpellRun& r, std::shared_ptr<const SpellPlan> plan, int 
 // Runs everything due at `tick`. Call once a sim tick, in increasing tick order.
 void SpellRun_Step(SpellRun& r, long long tick, SpellWorldApi& api);
 int SpellRun_Live(const SpellRun& r, uint64_t caster);
+// The world reports the end of a carrier it launched (from the projectile listener). Queued, applied by the next SpellRun_Step.
+void SpellRun_OnCarrier(SpellRun& r, uint32_t carrier, CarrierEnd what, const SpellTarget& target, const DVec3& at, long long tick);
+bool SpellRun_IsBig(const SpellRun& r, uint32_t castId);   // the instance's step is big (for the strain refund); false if unknown
 // The cast's first random draw, in [0, 1): the misfire roll. A pure function of (world seed, caster, the cast's tick, the caster's cast counter).
 float SpellRun_Roll(const SpellRun& r, uint64_t caster, long long tick, uint32_t castCounter);
 // One line an event, integers only; for the golden test and for the runner's greps.
