@@ -14,7 +14,7 @@
 
 namespace {
 Vector3 domeAt{}, runeAt{};
-double lumBare = 0.0, lumDome = 0.0, lumHit = 0.0, lumRuneBare = 0.0, lumRune = 0.0, lumFlash = 0.0;
+double lumBare = 0.0, lumDome = 0.0, lumDomeWide = 0.0, lumHit = 0.0, lumRuneBare = 0.0, lumRune = 0.0, lumFlash = 0.0;
 
 void LookAhead(float down = 0.25f) {
     const Vector3 ahead = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
@@ -55,6 +55,12 @@ Vector3 TerrainBelow(ScenarioCtx& c, Vector3 local) {
     TerrainHit hit;
     return RaycastTerrain(c.world, ray, 6.0f, hit) && hit.planetoid == c.body ? hit.local : local;
 }
+// Where the 3 m dome's light is. Its fresnel shell is nearly clear face-on and bright at the silhouette: the top, seen from
+// the side (a box on its middle saw +1 against the bare ground, 2026-12-01). The ripple's ring runs over the whole dome: a
+// box over all of it (about 300 px across at 7 m).
+Vector3 DomeTop() { return Vector3Add(domeAt, Vector3Scale(Vector3Normalize(domeAt), 2.85f)); }
+Vector3 DomeMiddle() { return Vector3Add(domeAt, Vector3Scale(Vector3Normalize(domeAt), 1.5f)); }
+constexpr int kDomeBox = 150;
 // Body-anchored: the steps run before the world's update, so a render-space matrix built here is a frame stale by the
 // draw (the rune landed 2 m off at orbital speed: 2026-12-01).
 void SubmitDome(ScenarioCtx& c) { WardFx_Dome(1, WardFxAt(*c.body, DVec3(domeAt)), Vector3Normalize(domeAt), 3.0f, 0x9AD8FF); }
@@ -80,8 +86,8 @@ SCENARIO("visual/ward-dome") {
         c.waitingFor("the world idle and the ground ahead on screen");
         if (c.t < 0.6 || !WorldIdle()) return false;
         domeAt = GroundAhead(c, 7.0f);
-        lumBare = LumAround(c, Vector3Add(domeAt, Vector3Scale(Vector3Normalize(domeAt), 1.5f)), 40);
-        if (lumBare < 1.0) return false; // (a loading screen: black)
+        lumBare = LumAround(c, DomeTop(), 30);
+        if (lumBare < 30.0) return false; // (a loading screen or a frame still fading in: the daylit ground is ~90)
         c.metric("luminance without the dome", lumBare, "/255", false);
         return true;
     });
@@ -89,7 +95,8 @@ SCENARIO("visual/ward-dome") {
         LookAhead();
         SubmitDome(c);
         if (c.t < 0.5) return false;
-        lumDome = LumAround(c, Vector3Add(domeAt, Vector3Scale(Vector3Normalize(domeAt), 1.5f)), 40);
+        lumDome = LumAround(c, DomeTop(), 30);
+        lumDomeWide = LumAround(c, DomeMiddle(), kDomeBox);
         c.metric("luminance with the dome", lumDome, "/255", false);
         c.gt("the dome is drawn", WardFx_DomesDrawn(), 0.5);
         c.gt("the dome brightens what is behind it", lumDome - lumBare, 2.0);
@@ -109,9 +116,10 @@ SCENARIO("visual/ward-dome") {
             c.eq("one ripple", WardFx_HitCount(1), 1);
         }
         if (c.t < 0.25) return false; // the ring a little way out from the hit
-        lumHit = LumAround(c, Vector3Add(domeAt, Vector3Scale(Vector3Normalize(domeAt), 1.5f)), 40);
-        c.metric("luminance with a ripple", lumHit, "/255", false);
-        c.gt("the ripple brightens the dome", lumHit - lumDome, 1.0);
+        lumHit = LumAround(c, DomeMiddle(), kDomeBox);
+        c.metric("luminance over the dome", lumDomeWide, "/255", false);
+        c.metric("luminance over the dome, a ripple", lumHit, "/255", false);
+        c.gt("the ripple brightens the dome", lumHit - lumDomeWide, 1.0);
         return true;
     });
     s.step("the ripple runs out", 5.0, [](ScenarioCtx& c) {
