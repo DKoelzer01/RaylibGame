@@ -1127,10 +1127,12 @@ RiverNetwork::Params PlanetField::riverParams() const {
         // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
         if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
         // (#2525) The rock under a river's bed, for the long profile: the strata column's bed at that height (as the gorge
-        // walls' rockSlope reads it, #641).
+        // walls' rockSlope reads it, #641). Not through CachedColumn: its 16 m cells keep the column of whichever point
+        // filled them first, which depends on how the network's nodes split over threads (the core count), and the
+        // network must come out the same on every machine (its content hash, test_join).
         if (ero->bFace >= 0)
             rp.bedRock = [this, ero](Vector3 d, float h) {
-                const StrataColumn col = CachedColumn(*this, Vector3Scale(d, radius), radius);
+                const StrataColumn col = strataColumn(d);
                 const RockType r = Strata_RockAt(col, h / (ero->heightScale > 0.0f ? ero->heightScale : 1.0f), fieldSeed);
                 return RiverNetwork::BedRock{ Strata_Erodibility(r), Strata_Hardness(r) };
             };

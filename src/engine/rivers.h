@@ -29,7 +29,7 @@ public:
     // link's level is also held under the fine ground sampled along its curve (no bank fill holds it up any more).
     struct BedRock { float erodibility = 1.0f, hardness = 0.0f; }; // (#2525) the stream-power multiplier (soft ~1.5, granite 0.15); 0 soft .. 1 hardest
     struct Params {
-        float cell = 420.0f;           // m, target cell size
+        float cell = 420.0f;            // m, target cell size
         float riverArea = 7.06e6f;      // m^2 drained before a river starts
         float meander = 0.18f;          // sideways swing, fraction of a link's length (at most 70 m)
         std::function<float(Vector3)> fineHeight; // optional: the full ground height (m), sampled along the links
