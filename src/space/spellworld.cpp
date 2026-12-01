@@ -202,6 +202,121 @@ uint32_t SpellWorld::Launch(const SpellCtx& from, int carrierToken, int manaKind
 
 DVec3 SpellWorld::EndCarrier(uint32_t carrier) { return SpellCarriers_End(carrier); }
 
+// ---- P6 (#2820): other players ----
+
+// STUBS (#2820): the tests come first.
+bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claimProtects) {
+    (void)pvp; (void)casterTeam; (void)targetTeam; (void)claimProtects;
+    return false;
+}
+
+bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam) {
+    (void)body; (void)local; (void)casterTeam; (void)targetTeam;
+    return false;
+}
+
+bool SpellWorld_Hostile(Scene& world, uint64_t caster, uint64_t player) {
+    (void)world; (void)caster; (void)player;
+    return false;
+}
+
+void SpellWorld_Players(Scene& world, uint64_t body, std::vector<SpellPlayerAt>& out) {
+    (void)world; (void)body;
+    out.clear();
+}
+
+bool SpellWorld_PickPlayer(const std::vector<SpellPlayerAt>& players, uint64_t caster, uint64_t body, Vector3 origin, Vector3 dir,
+                           float reachM, uint64_t& id, Vector3& at) {
+    (void)players; (void)caster; (void)body; (void)origin; (void)dir; (void)reachM; (void)id; (void)at;
+    return false;
+}
+
+bool SpellWorld::Hostile(uint64_t caster, uint64_t player) { return SpellWorld_Hostile(world_, caster, player); }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2820; spec build/spec-spell-phase2.md 8.1, suite SpellHost: the rules of spells on other players) ----
+#include <gtest/gtest.h>
+
+#include "claims.h"
+
+TEST(SpellHost, HostileNeedsPvpAndAnotherTeam) {
+    // The four combinations of pvp and team.
+    EXPECT_FALSE(SpellWorld_HostileRule(false, 1, 1, false)) << "pvp off, a teammate";
+    EXPECT_FALSE(SpellWorld_HostileRule(false, 1, 2, false)) << "pvp off, another team";
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 1, 1, false)) << "pvp on, a teammate";
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 1, 2, false)) << "pvp on, another team";
+    // Team 0 is no team: nobody's teammate.
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 0, 0, false));
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 0, 2, false));
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 1, 0, false));
+    EXPECT_FALSE(SpellWorld_HostileRule(false, 0, 0, false));
+    // A claim that protects the target ends it, whatever else holds.
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 1, 2, true));
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 0, 0, true));
+
+    // Which claims protect. Team 2 holds a claim 100 m across at A, team 3 one at B (far from A), on "terra".
+    Claims_Reset();
+    const Vector3 a{ 1000.0f, 0.0f, 0.0f }, b{ 0.0f, 1000.0f, 0.0f }, open{ 0.0f, 0.0f, 1000.0f };
+    std::string why;
+    ASSERT_NE(Claims_Make(2, 99, "terra", a, 50.0f, 1000, why), 0u) << why;
+    ASSERT_NE(Claims_Make(3, 99, "terra", b, 50.0f, 1000, why), 0u) << why;
+    const Vector3 inA{ 1000.0f, 10.0f, 0.0f }, inB{ 10.0f, 1000.0f, 0.0f };
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inA, 1, 2)) << "the target stands in its own team's claim";
+    EXPECT_FALSE(SpellWorld_ClaimProtects("terra", open, 1, 2)) << "open land protects nobody";
+    EXPECT_FALSE(SpellWorld_ClaimProtects("luna", inA, 1, 2)) << "another body";
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inB, 1, 2)) << "a third team's claim the caster may not act in";
+    EXPECT_FALSE(SpellWorld_ClaimProtects("terra", inB, 3, 2)) << "an intruder in the caster's own claim is not protected";
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inA, 3, 2)) << "the claim's own team is protected in it";
+    Claims_SetAlly(2, 1, true);   // team 2 lets team 1 build on its claims
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inA, 1, 2)) << "an ally may build there, not hurt its owners";
+    Claims_SetAlly(3, 1, true);
+    EXPECT_FALSE(SpellWorld_ClaimProtects("terra", inB, 1, 2)) << "where the caster's team may act, a stranger is not protected";
+    // The whole rule with a claim: pvp on, other teams, the target at home.
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 1, 2, SpellWorld_ClaimProtects("terra", inA, 1, 2)));
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 1, 2, SpellWorld_ClaimProtects("terra", open, 1, 2)));
+    Claims_Reset();
+}
+
+TEST(SpellHost, TouchFindsAPlayerWhenNoCreatureIsHinted) {
+    // A body whose up is +x here. The caster (1) stands at 1000 m; its aim leaves from the eye, level, along +z.
+    const uint64_t body = 77;
+    const Vector3 eye{ 1000.0f + kSpellEyeHeightM, 0.0f, 0.0f }, dir{ 0.0f, 0.0f, 1.0f };
+    std::vector<SpellPlayerAt> players;
+    players.push_back({ 1, body, Vector3{ 1000.0f, 0.0f, 0.0f } });    // the caster: the aim starts inside its own capsule
+    uint64_t id = 0;
+    Vector3 at{};
+    EXPECT_FALSE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at)) << "a touch never finds its caster";
+
+    players.push_back({ 9, body, Vector3{ 1000.0f, 0.0f, 2.0f } });    // a player 2 m ahead
+    ASSERT_TRUE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_EQ(id, 9u);
+    EXPECT_NEAR(at.z, 2.0f, 0.01f) << "the point of the aim nearest to it";
+    EXPECT_NEAR(at.x, eye.x, 0.01f);
+
+    players.push_back({ 8, body, Vector3{ 1000.0f, 0.0f, 2.8f } });    // another behind it, a lower id: the nearer one still
+    ASSERT_TRUE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_EQ(id, 9u) << "the nearest along the aim";
+    players.push_back({ 4, body, Vector3{ 1000.0f, 0.0f, 2.0f } });    // two at the same place: the lower id
+    ASSERT_TRUE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_EQ(id, 4u);
+
+    // Out of reach, off the line, on another body, above the head: nothing.
+    std::vector<SpellPlayerAt> one{ { 9, body, Vector3{ 1000.0f, 0.0f, 5.0f } } };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "5 m away, a 3 m touch";
+    EXPECT_TRUE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 4.6f, id, at)) << "the capsule's near side is within 4.6 m";
+    one[0].feet = Vector3{ 1000.0f, 1.0f, 2.0f };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "1 m beside the aim";
+    one[0].feet = Vector3{ 1000.0f, 0.3f, 2.0f };
+    EXPECT_TRUE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "within the capsule's radius";
+    one[0].feet = Vector3{ 1000.0f, 0.0f, 2.0f };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body + 1, eye, dir, 3.0f, id, at)) << "the caster's body is another one";
+    one[0].feet = Vector3{ 997.0f, 0.0f, 2.0f };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "3 m below: the aim passes over its head";
+    EXPECT_FALSE(SpellWorld_PickPlayer({}, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, Vector3{ 0.0f, 0.0f, 0.0f }, 3.0f, id, at)) << "no aim";
+}
+#endif
+
 void SpellWorld::Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) {
     (void)caster; (void)tenths; (void)costFactor; (void)castId; (void)reason;   // the host pays refunds itself
 }

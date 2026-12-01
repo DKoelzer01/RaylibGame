@@ -67,11 +67,14 @@ bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>
     return true;
 }
 
-uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
-    (void)finds; (void)pvp;               // P6: with a player effect or pvp the mask gains kProjHitsPlayers
-    if (from.body == 0 || carrier.flies.empty() || carrier.speedDm <= 0) return 0;
+uint32_t SpellCarriers_SkipOf(uint64_t caster) {
+    (void)caster;
+    return 0xFFFFFFFFu;                   // STUB (#2820): the tests come first
+}
+
+ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
+    (void)finds; (void)pvp;               // STUB (#2820): creatures only
     const Vector3 dir = Vector3Normalize(from.dir);
-    if (Vector3LengthSqr(dir) < 0.5f) return 0;
     ProjSpawn s;
     s.body = from.body;
     s.pos = from.origin;
@@ -84,6 +87,13 @@ uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, i
     s.targets = kProjHitsCreatures;
     s.skipSession = skipSession;
     s.authoritative = true;
+    return s;
+}
+
+uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
+    if (from.body == 0 || carrier.flies.empty() || carrier.speedDm <= 0) return 0;
+    if (Vector3LengthSqr(Vector3Normalize(from.dir)) < 0.5f) return 0;
+    const ProjSpawn s = SpellCarriers_Spawn(from, carrier, manaKind, finds, pvp, skipSession);
     const uint32_t id = Projectiles_Spawn(s);
     if (id == 0) return 0;
     live[id] = s.pos;
@@ -235,5 +245,43 @@ TEST(SpellCarriers, LaunchFliesAShotAndEndStopsIt) {
     SpellCarriers_Reset();
     EXPECT_EQ(Projectiles_Count(), 0) << "a reset ends what flies";
     EXPECT_EQ(SpellCarriers_Live(), 0);
+}
+
+// (#2820; spec 8.1, suite SpellHost) A bolt meets players only when it carries something for them or the server plays pvp, and
+// never the caster it leaves from.
+TEST(SpellHost, BoltSkipsItsCaster) {
+    Tables();
+    const int bolt = SpellTokens_Find("bolt");
+    ASSERT_GE(bolt, 0);
+    const SpellToken& tok = SpellTokens_All()[bolt];
+    SpellCtx from;
+    from.caster = kSpellLocalCaster; from.body = 77;
+    from.origin = DVec3{ 100.0, 0.0, 0.0 };
+    from.dir = Vector3{ 0.0f, 1.0f, 0.0f };
+
+    EXPECT_EQ(SpellCarriers_SkipOf(kSpellLocalCaster), 0u) << "the local caster is player 0 to the projectile core";
+    EXPECT_EQ(SpellCarriers_SkipOf(5), 5u) << "a remote caster is its session";
+    EXPECT_EQ(SpellCarriers_SkipOf(kSpellLocalCaster + 1), 0xFFFFFFFFu) << "nobody";
+
+    // Bolt -> Burn, pvp off: as P4, creatures only.
+    ProjSpawn s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature, false, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures);
+    EXPECT_EQ(s.listener, 1);
+    EXPECT_TRUE(s.authoritative);
+    EXPECT_FLOAT_EQ(s.damage, 0.0f);
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature | kFindPoint, false, 0);
+    EXPECT_EQ(s.targets, kProjHitsCreatures) << "a light is nothing a player stops";
+
+    // Bolt -> Heal: players are in the mask, the caster is skipped.
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("life"), kFindPlayer, false, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures | kProjHitsPlayers);
+    EXPECT_EQ(s.skipSession, 0u) << "the local caster's bolt never hits the local player";
+
+    // Bolt -> Burn with pvp on, from a remote caster: players in the mask, its own session skipped.
+    from.caster = 5;
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature, true, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures | kProjHitsPlayers);
+    EXPECT_EQ(s.skipSession, 5u);
+    EXPECT_NE(s.skipSession, 0xFFFFFFFFu) << "a bolt that can meet players always skips someone";
 }
 #endif

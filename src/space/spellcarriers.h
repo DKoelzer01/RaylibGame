@@ -6,7 +6,8 @@
 // colour of its first effect's mana kind. The core reports where it ends; this module turns that into a carrier end for the
 // spell interpreter (SpellRun_OnCarrier, through the sink). A host's clients fly a copy (Animals_FxShot / Animals_FxEnded: the
 // CreatureFx message every shot rides), so a bolt needs no message of its own.
-// P4: a bolt meets creatures, the ground and parts. Players come with P6 (the mask and the caster skip are passed already).
+// A bolt meets creatures, the ground and parts, and (P6, #2820) players when it carries something for them or the server plays
+// pvp; never its own caster.
 
 #include "projectiles.h"
 #include "spellrun.h"
@@ -34,8 +35,13 @@ ProjKind SpellCarriers_Row(const std::string& flies, int manaKind);
 bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>& netOf, SpellCarrierEnd& out);
 // Starts a bolt of `carrier` (a token with `flies`) from `from` (body, origin, dir; body-local): 0.6 m along dir when the scope
 // is the cast press (from.target.kind == None), at dir x the token's speed. Returns the carrier id (the shot's), 0: none.
-// finds, pvp and skipSession decide whether it can meet players (P6; until then creatures only).
+// (#2820) It meets creatures always, and players too when one of its effects does something to a player (finds & kFindPlayer:
+// a heal) or the server plays pvp; never the player `skipSession` (its caster: the bolt leaves from inside the caster's capsule).
 uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession);
+// The shot Launch spawns (pure given the tables): its place, speed, row, mask (kProjHits*) and the session it skips.
+ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession);
+// A caster in the projectile core's player numbering (ProjSpawn::skipSession): the local caster is 0, a remote one its session.
+uint32_t SpellCarriers_SkipOf(uint64_t caster);
 // Ends a carrier now, with no event (its clients' copies too); returns where it was (its launch point when the shot is gone).
 DVec3 SpellCarriers_End(uint32_t carrier);
 int SpellCarriers_Live();    // carriers launched here and not ended yet

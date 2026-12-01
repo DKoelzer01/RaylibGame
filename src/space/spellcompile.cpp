@@ -863,6 +863,16 @@ TEST(SpellCompile, BurstTakesNoOnHitAndABoltMayHeal) {
     EXPECT_EQ(r.plan.steps[0].costTenths, 180);
 }
 
+// (#2820; decisions.md 2026-11-30, question 6) The shipped touch finds players, so Touch -> Heal on a friend is legal.
+TEST(SpellCompile, ATouchMayHeal) {
+    LoadAll();
+    const Result r = Compile("g1/rt,to,he/0.0-1,1.0-2");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    EXPECT_FALSE(Has(r, SpellError::NoTarget));
+    EXPECT_EQ(r.plan.steps[0].costTenths, 150) << "(20 + 80) x 1.5";
+    EXPECT_TRUE(Has(Compile("g1/rt,se,bu/0.0-1,1.0-2"), SpellError::NoTarget)) << "Self -> Burn is still the example of no target";
+}
+
 TEST(SpellCompile, DumpShowsLifeAndDescribeNamesTheShape) {
     LoadAll();
     BoltAndBurstRows rows;

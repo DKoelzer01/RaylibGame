@@ -252,10 +252,10 @@ TEST(SpellTokens, RootIsUnique) {
     EXPECT_EQ(SpellTokens_All()[SpellTokens_Root()].code, "rt");
 }
 
-TEST(SpellTokens, TouchHasReach30DmAndFindsCreatureAndPoint) {
+TEST(SpellTokens, TouchHasReach30DmAndFindsCreaturePlayerAndPoint) {
     LoadShipped();
     EXPECT_EQ(Tok("touch").reachDm, 30) << "3 m";
-    EXPECT_EQ(Tok("touch").finds, kFindCreature | kFindPoint);
+    EXPECT_EQ(Tok("touch").finds, kFindCreature | kFindPlayer | kFindPoint) << "(#2820) a touch finds players too";
     EXPECT_EQ(Tok("self").finds, kFindPlayer);
 }
 
