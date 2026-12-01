@@ -13,7 +13,6 @@
 #include "terraintool.h"
 #include <raymath.h>
 #include <string>
-#include <map>
 #include <thread>
 
 namespace {
@@ -33,7 +32,7 @@ struct State {
     double t0 = 0.0;
     bool skip = false;
     bool sent = false;
-    std::map<std::string, int> base; // (#2807) bob's counts when he joined: a saved record may hold old phials and jars
+
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
@@ -51,10 +50,7 @@ void Use(ScenarioCtx& c, const std::string& item) {
     Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
     NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, S.tank, kMachineActPhial, item, 0, 0, 0);
 }
-int Have(const char* item) { // relative to the baseline taken after the join (#2807)
-    const auto it = S.base.find(item);
-    return Host_ItemCount(S.bob.welcome.session, item) - (it == S.base.end() ? 0 : it->second);
-}
+int Have(const char* item) { return Host_ItemCount(S.bob.welcome.session, item); }
 }
 
 SCENARIO("net/alchemy-phial") {
@@ -135,7 +131,11 @@ SCENARIO("net/alchemy-phial") {
         c.waitingFor(TextFormat("tank fire %d", TankMeasures(c, "essence_fire")));
         if (TankMeasures(c, "essence_fire") != 20) return false;
         c.eq("the tank holds 20 fire", TankMeasures(c, "essence_fire"), 20);
-        for (const char* item : { "phial", "phial_fire", "jar_fire", "jar_water", "mana_jar" }) S.base[item] = Host_ItemCount(S.bob.welcome.session, item);
+        // (#2807) a saved record from an earlier run may hold old phials and jars: take them all, so every count below starts at 0
+        for (const char* item : { "phial", "phial_fire", "jar_fire", "jar_water", "mana_jar" }) {
+            const int old = Host_ItemCount(S.bob.welcome.session, item);
+            if (old > 0) c.check(TextFormat("old %s cleared", item), Host_TestGive(S.bob.welcome.session, item, -old));
+        }
         c.check("bob is given 3 empty phials", Host_TestGive(S.bob.welcome.session, "phial", 3));
         S.sent = false;
         S.t0 = 0.0;
