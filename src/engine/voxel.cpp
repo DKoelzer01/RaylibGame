@@ -5846,19 +5846,23 @@ TEST(Voxel, ManaFieldMeshesTranslucentApartFromTheGround) {
     ASSERT_EQ(m.transPositions.size(), m.transNormals.size());
     ASSERT_EQ(m.transGround.size() * 3, m.transPositions.size());
     int onFloating = 0, onSunk = 0, stray = 0, below = 0, outward = 0, rimFloating = 0, rimSunk = 0, rimOff = 0;
+    float rimHighest = 0.0f; // m above the ground: the highest flagged vertex
     for (size_t v = 0; v < m.transPositions.size() / 3; ++v) {
         const Vector3 p = at(m.transPositions, v);
         const Vector3 n = { m.transNormals[v * 3], m.transNormals[v * 3 + 1], m.transNormals[v * 3 + 2] };
         const float df = Vector3Distance(p, floating), ds = Vector3Distance(p, sunk);
         const bool rim = m.transGround[v] > 0.5f;
         if (df < radius + 0.35f) { ++onFloating; outward += Vector3DotProduct(n, Vector3Subtract(p, floating)) > 0.0f; rimFloating += rim; }
-        else if (ds < radius + 0.35f) { ++onSunk; below += p.y < ManaFlatField::kGround - 0.05f; rimSunk += rim; rimOff += rim && fabsf(p.y - ManaFlatField::kGround) > 0.05f; }
+        else if (ds < radius + 0.35f) { ++onSunk; below += p.y < ManaFlatField::kGround - 0.05f; rimSunk += rim;
+            // On an edge from a field sample to a ground one, where the field's own density crosses: on the ground or up to a
+            // cell above it (marching cubes puts it along the edge), never under it and never higher.
+            if (rim) { rimHighest = std::max(rimHighest, p.y - ManaFlatField::kGround); rimOff += p.y < ManaFlatField::kGround - 0.05f || p.y > ManaFlatField::kGround + 1.0f; } }
         else ++stray;
     }
     // (#2775) The rim flags (the shader fades the shell out there): the sunk field's ring on the ground, none in the air.
     EXPECT_EQ(rimFloating, 0) << "a floating field's shell is flagged as meeting the ground";
     EXPECT_GT(rimSunk, 4) << "the sunk field's rim on the ground is not flagged";
-    EXPECT_EQ(rimOff, 0) << "a flagged rim vertex is off the ground";
+    EXPECT_EQ(rimOff, 0) << "a flagged rim vertex is under the ground or over a cell above it (highest " << rimHighest << " m)";
     EXPECT_GT(onFloating, 20);
     EXPECT_GT(onSunk, 10);
     EXPECT_EQ(stray, 0);
