@@ -462,7 +462,7 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     const PlanNode& n = p.nodes[i];
     const auto& toks = SpellTokens_All();
     std::string s;
-    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + (p.ifs[n.conds.back().ifId].cond == SpellCond::Hurt ? "hurt" : p.ifs[n.conds.back().ifId].cond == SpellCond::Creature ? "creature" : "?") + ": ";
+    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + SpellCond_Word(p.ifs[n.conds.back().ifId].cond) + ": ";
     for (int m : n.mods) s += toks[m].name + " ";
     s += toks[n.carrier].name;
     switch (toks[n.carrier].Shape()) {   // the carrier's reach, by shape (dm -> m)
@@ -602,6 +602,22 @@ TEST(SpellCompile, AfflictionCosts) {
     EXPECT_EQ(po.plan.steps[0].burdenNodes, 1) << "poison is Rot";
     EXPECT_EQ(sk.plan.steps[0].burdenNodes, 0);
     EXPECT_EQ(bl.plan.steps[0].burdenNodes, 0);
+}
+
+TEST(SpellCompile, TripleAndTheStateConditions) {   // (#2902)
+    LoadAll();
+    const Result t = Compile("g1/rt,tp,to,bu,to,bu,to,bu/0.0-1,1.0-2,1.1-4,1.2-6,2.0-3,4.0-5,6.0-7", "scepter");
+    ASSERT_TRUE(t.ok) << Codes(t);
+    EXPECT_EQ(t.plan.nodes.size(), 3u) << "three outputs, three touches";
+    const char* ids[] = { "ig", "iw", "id", "il" };
+    const SpellCond conds[] = { SpellCond::Ground, SpellCond::Wet, SpellCond::Dark, SpellCond::Ley };
+    for (int i = 0; i < 4; ++i) {
+        const std::string g = std::string("g1/rt,") + ids[i] + ",to,bu,se,he/0.0-1,1.0-2,2.0-3,1.1-4,4.0-5";
+        const Result r = Compile(g.c_str());
+        ASSERT_TRUE(r.ok) << ids[i] << ": " << Codes(r);
+        ASSERT_EQ(r.plan.ifs.size(), 1u) << ids[i];
+        EXPECT_EQ(r.plan.ifs[0].cond, conds[i]) << ids[i];
+    }
 }
 
 TEST(SpellCompile, IfCreaturePrices) {
