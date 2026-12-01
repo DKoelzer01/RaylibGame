@@ -130,3 +130,6 @@ jq -nc --arg task "$tid" --arg label "$label" --arg run "$(basename "$RUN")" --a
     gen_tok_s: (if ($gs|tonumber) > 0 then (($gt|tonumber)/($gs|tonumber)*10|round/10) else null end),
     prompt_tok_s: (if ($ps|tonumber) > 0 then (($pt|tonumber)/($ps|tonumber)|round) else null end)}' |
   if [ "$label" = check ]; then cat; else tee -a "$B/results.jsonl"; fi   # batch checks and pre-warms aren't results
+# (#2810) the run to Langfuse (per-session traces), in the background: never delays or fails a run. code_worker
+# jobs upload from worker.sh instead, once their result.json is written.
+case "$label" in check|job|validate) ;; *) ( timeout 120 python3 "$B/bin/lf_upload.py" "$RUN" >> "$B/lf_upload.log" 2>&1 & ) ;; esac
