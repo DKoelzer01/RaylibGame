@@ -61,6 +61,11 @@ public:
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
     float carve(Vector3 dir, float h) const;
+    // #2524 (the freeboard rule): the ground h (after carve) raised to a low bank where it lies under a river's level just
+    // past the water's edge: the water ended in the air there (277 of 4,940 river sides near seed 42's start). Only gaps of
+    // up to 5 m in the ground before the carve (uncarved) are closed. Nothing is raised inside any link's water or plunge
+    // pool, in lakes, or past a link's lower end.
+    float freeboard(Vector3 dir, float h, float uncarved) const;
     // #1988: fn for each river piece indexed near dir within reach m (lake pieces skipped): the distance from its line, its
     // water level and half width there, wet (how far from the line its water reaches along the point's line out: the half
     // width, or a plunge pool's rim) and its valley's shape there (#2524: the stored one, between its two nodes).

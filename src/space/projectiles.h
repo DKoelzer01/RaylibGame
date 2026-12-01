@@ -100,6 +100,7 @@ void Projectiles_Draw(Scene& world);
 // (#2711) A point light at each bolt-look shot near the camera, in its row's colour, into world.localLights (each frame,
 // after the list is refilled).
 void Projectiles_AddLights(Scene& world);
+int Projectiles_TrailsDrawn(); // (#2770, tests) bolt trails drawn in the last Projectiles_Draw (spellfx.txt `trail` rows)
 // (#2620) From Scene::onSubmitModels (artsubmit.cpp), before Projectiles_Draw: arrow-look shots by the "proj:arrow" model,
 // turned along their flight. Projectiles_Draw draws them as code only while the model is missing.
 void Projectiles_SubmitArt(Scene& world);

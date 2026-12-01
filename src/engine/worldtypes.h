@@ -26,8 +26,8 @@ public:
     ArenaAlloc arena{};   // terrain arena ranges (terrainarena.h), when the arena is available
     Mesh waterMesh{};     // sea surface in this node (empty if none)
     Mesh transMesh{};     // (#2581) translucent ground's shell (a mana field; ChunkMeshData::trans*), drawn by the translucent queue
-    // (#2775) The shell a rebuild took away (the field expired): it dissolves over kFieldFadeSeconds from transFadeT0, then
-    // is freed (world.cpp SubmitTranslucentGround).
+    // (#2775) The shell a rebuild took away (the field expired): it dissolves over kFieldFadeSeconds of game time (SimTime,
+    // #2840) from transFadeT0, then is freed (world.cpp SubmitTranslucentGround).
     Mesh transFading{};
     double transFadeT0 = -1.0;
     static constexpr double kFieldFadeSeconds = 0.5;
