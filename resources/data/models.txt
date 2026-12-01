@@ -159,3 +159,8 @@ model part:lever machines/lever.glb
 model part:lever_pulled machines/lever_pulled.glb
 model part:pressure_plate machines/pressure_plate.glb
 model part:gas_vent machines/gas_vent.glb
+# (#2672 batch G) held tools: art-sources/tools/handtools_build.py (MODEL=axe|shovel|hoe), in the pickaxe's handle frame; the
+# "head" material takes the tier's or the composed head's colour (viewmodel.cpp; avatar.cpp: the tier's). One model a tool type.
+model item:axe tools/axe.glb
+model item:shovel tools/shovel.glb
+model item:hoe tools/hoe.glb
