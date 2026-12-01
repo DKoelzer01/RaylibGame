@@ -928,7 +928,7 @@ TEST(SpellHost, MissRefundsThroughTheHost) {
 
 namespace {
 const char* kBoltHit = "g1/rt,bo,bu,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";          // Bolt Burn; on hit Self Heal
-const char* kBigOnHit = "g1/rt,rp:4,to,bu,oh,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6";   // 4 x (Touch Burn; on hit Self Heal): a big step
+const char* kBigOnHit = "g1/rt,rp:3,to,bu,oh,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6";   // 3 x (Touch Burn; on hit Self Heal): a big step that fits a staff's pool
 void Pages(std::initializer_list<const char*> pages) {
     for (const char* p : pages) Tome_Team(0).pages.insert(p);
     ++Tome_Team(0).version;
