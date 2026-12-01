@@ -20,6 +20,7 @@ void Machines_SubmitArt(Scene& world); // (#2452) machines drawn by a .glb (mode
 int Machines_AdaptersDrawn(); // (#2558) adapters (models.txt "attach") submitted last frame, for tests
 int Machines_WorkpiecesDrawn(); // (#2577) anvil workpieces drawn by a .glb ("workpiece:<shape>") last frame, for tests
 int Machines_PortsDrawn();    // (#2559) conduit mini-ports (models.txt "port:belt") submitted last frame, for tests
+int Machines_ShaftPortsDrawn(); // (#2749) shaft bearings (models.txt "port:shaft") submitted last frame, for tests
 void Machines_ArtChanged();            // (#2465) a .glb loaded or went: rebuild the spot lists (other parts get one only while a model draws them)
 int Machines_DrawnCount(); // tests: machines given models last frame
 // (#2465) A part type's models.txt id: "part:<cost item>", or "part:<name>" for a part the world places whose cost item

@@ -136,4 +136,5 @@ done
   else echo "**Verdict (#2120): red** - $bad NEW:"; printf '%s' "$why"; fi
 } >> "$out"
 echo "mark_failures verdict: $bad NEW"
+printf '%s' "$why" # (#2724) the reasons in the log too, not only in the job summary
 [ $bad -eq 0 ]

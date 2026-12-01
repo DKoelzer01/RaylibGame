@@ -207,4 +207,19 @@ TEST(Transmute, RatesAndCosts) {
     EXPECT_EQ(Transmute_OutPer1000In("no_such_item", "ruby", 700), 0);
     EXPECT_EQ(Transmute_AetherCost("sapphire", 3), 12);
 }
+
+// (#2392 P9) The yield order: circle < LV chamber < MV chamber, never above the 850 cap, and a better machine never returns fewer.
+TEST(Transmute, ChamberYieldOrder) {
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt";
+    ASSERT_TRUE(Transmute_Load()) << "resources/data/transmute.txt";
+    const int circle = Transmute_Set("circle"), lv = Transmute_Set("chamber_lv"), mv = Transmute_Set("chamber_mv");
+    EXPECT_EQ(lv, 750);
+    EXPECT_EQ(mv, 850);
+    EXPECT_LT(circle, lv);
+    EXPECT_LT(lv, mv);
+    EXPECT_LE(mv, 850);
+    EXPECT_LE(Transmute_OutPer1000In("stone", "dirt", circle), Transmute_OutPer1000In("stone", "dirt", lv));
+    EXPECT_LE(Transmute_OutPer1000In("stone", "dirt", lv), Transmute_OutPer1000In("stone", "dirt", mv));
+    EXPECT_LT(Transmute_OutPer1000In("ruby", "sapphire", circle), Transmute_OutPer1000In("ruby", "sapphire", mv));
+}
 #endif

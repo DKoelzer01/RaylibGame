@@ -28,6 +28,7 @@ void SpellEffects_Clear() { Registry().clear(); }
 #include "combat.h"
 #include "hostserver.h"
 #include "mana.h"
+#include "netproto.h"
 #include "player.h"
 #include "spellfx.h"
 #include "spellhost.h"
@@ -75,6 +76,8 @@ void Light(SpellEffectArgs& a) {
     if (!a.token || !a.caster) return;
     SpellFx_Light(a.caster->player ? a.caster->player->nearest : nullptr, a.at.toFloat(), a.token->lightDm, a.token->lightTenths,
                   a.token->kind >= 0 ? Mana_Kind(a.token->kind).colour : 0xFFFFFFu);
+    // (#2597) and on the clients near it (the colour comes from the token's mana kind there)
+    if (a.world) SpellWorld_SendFx(a.caster->id, a.castId, kNetSpellFxLight, a.token->code, a.at, a.target.id, a.token->lightDm, a.token->lightTenths);
 }
 }
 

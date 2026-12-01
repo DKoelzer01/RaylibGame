@@ -2370,6 +2370,12 @@ void Fluid::LoadKinds(const char* path) {
 }
 int Fluid::KindCount() { return (int)kinds.size(); }
 const Fluid::Kind& Fluid::KindInfo(int kind) { return kinds[std::clamp(kind, 0, (int)kinds.size() - 1)]; }
+int Fluid::BucketKind(const std::string& item) {
+    if (item == "water_bucket") return 0;
+    if (item.size() < 8 || item.compare(item.size() - 7, 7, "_bucket") != 0) return -1;
+    for (size_t i = 1; i < kinds.size(); ++i) if (kinds[i].bucketItem == item) return (int)i;
+    return -1;
+}
 int Fluid::KindByName(const std::string& id) {
     for (size_t i = 0; i < kinds.size(); ++i) if (kinds[i].id == id) return (int)i;
     return -1;
