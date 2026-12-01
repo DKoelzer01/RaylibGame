@@ -42,6 +42,9 @@ CInt3 BeltTool_SnapEnd(const Plot& plot, CInt3 p, int axis, int sign, bool start
 std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst);
 // Every outer side-face centre of every machine cell, as the factory wires them (factory.cpp BuildBelts, GUESS in #2052).
 std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot);
+// (#2559) Where the plot's conduit ends meet machine ports (BeltTool_Ports), for drawing the mini-port models. Indices in
+// each joint refer to the BeltTool_Ports(plot) list.
+std::vector<ConduitJoint> BeltTool_Joints(const Plot& plot);
 // The placement check against the plot's belts, parts and the terrain (`ground(cell)`: solid terrain at the cell's centre).
 ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const std::function<bool(CInt3 cell)>& ground);
 std::function<bool(CInt3 cell)> BeltTool_Ground(const Planetoid& body, const Plot& plot);

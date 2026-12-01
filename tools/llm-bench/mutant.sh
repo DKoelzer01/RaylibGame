@@ -8,7 +8,7 @@ git -C "$WORK" fetch -q "$B/repo" "$base"
 (cd "$WORK" && git checkout -q -f --detach "$base" && git clean -qfdx && git apply --whitespace=nowarn "$T/test.patch" "$diff") || { echo "setup failed"; exit 1; }
 RUN=$(mktemp -d); : > $RUN/rounds.tsv
 docker run --rm --cpus 4 --cpu-shares 512 --memory 12g --security-opt no-new-privileges --cap-drop ALL \
-  --gpus device=GPU-26c7bdf7-5620-6610-af3f-b4b131814584 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
+  --gpus device=GPU-fd58255f-cf94-483c-86e5-9904a8228155 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$RUN:/run" -v "$B/bin:/bench:ro" \
   -v "$HOME/runner-stack/cache-1:/gpulock" -e CCACHE_DIR=/cache/ccache -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -e RAYLIBGAME_FAST_BUILD=1 -e JOBS=4 -e KIND="$(jq -r .kind $T/task.json)" -e TEST_CMD="$(jq -r .test_cmd $T/task.json)" \

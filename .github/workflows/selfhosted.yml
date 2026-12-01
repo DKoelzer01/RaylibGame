@@ -191,6 +191,10 @@ jobs:
           ref: ${{ env.REF }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Art models from the runner's LFS cache (#2882)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/lfs_models.sh
       - name: Paths and version
         run: bash tools/ci/selfhosted_env.sh
       - name: Which GPU steps this push needs (#1392)
@@ -576,6 +580,11 @@ jobs:
         with:
           ref: ${{ env.REF }}
           persist-credentials: false
+      - name: Art models from the runner's LFS cache (#2882)
+        if: ${{ env.LATE != '1' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/lfs_models.sh
       - name: Paths and version
         if: ${{ env.LATE != '1' }}
         run: bash tools/ci/selfhosted_env.sh

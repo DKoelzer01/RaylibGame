@@ -24,3 +24,11 @@ spell_bolt_life  | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 88,
 spell_bolt_storm | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 160,128,255
 spell_bolt_shard | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 96,224,208
 spell_bolt_rot   | 0.3 | 0 | 0.1 | 15 | 30 | energy | 0 | 0 | - | 0 | bolt | 112,128,48
+# Spell orbs (#2901, spell phase 3): slow and weightless, one row a mana kind like the bolts. Radius and gravity are a GUESS.
+spell_orb        | 0 | 0 | 0.25 | 15 | 2 | energy | 0 | 0 | - | 0 | bolt | 240,232,255
+spell_orb_fire   | 0 | 0 | 0.25 | 15 | 2 | energy | 0 | 0 | - | 0 | bolt | 232,100,44
+spell_orb_frost  | 0 | 0 | 0.25 | 15 | 2 | energy | 0 | 0 | - | 0 | bolt | 154,216,255
+spell_orb_life   | 0 | 0 | 0.25 | 15 | 2 | energy | 0 | 0 | - | 0 | bolt | 88,192,80
+spell_orb_storm  | 0 | 0 | 0.25 | 15 | 2 | energy | 0 | 0 | - | 0 | bolt | 160,128,255
+spell_orb_shard  | 0 | 0 | 0.25 | 15 | 2 | energy | 0 | 0 | - | 0 | bolt | 96,224,208
+spell_orb_rot    | 0 | 0 | 0.25 | 15 | 2 | energy | 0 | 0 | - | 0 | bolt | 112,128,48

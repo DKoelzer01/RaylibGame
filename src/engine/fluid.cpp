@@ -94,7 +94,7 @@ inline int SubstepScale() {
     // 0.25 m one scale ran a quarter of the work and a dam break's front came closer to Ritter: 0.86x to 10 m (4x the
     // substeps: 1.50x), conservation exact (#747). RAYLIBGAME_FLUID_SUBSTEP_SCALE=N forces N (A/B).
     static const int forced = getenv("RAYLIBGAME_FLUID_SUBSTEP_SCALE") ? atoi(getenv("RAYLIBGAME_FLUID_SUBSTEP_SCALE")) : 0;
-    static const bool columns = EnvFlag("FLUID_COLUMNS");
+    static const bool columns = EnvFlagOr("FLUID_COLUMNS", true); // on by default (#2291), as fluidkernel.h's Params
     if (forced > 0) return forced;
     return columns ? 1 : std::max(1, (int)lroundf(1.0f / WaterField::CellSize()));
 }
@@ -1537,7 +1537,7 @@ bool GpuInit() {
         const std::vector<unsigned> zeros(64, 0u);
         G.flags.upload(zeros.data(), 64 * 4);
         G.sinkOut.create(64 * 4, zeros.data());
-        G.colOn = EnvFlag("FLUID_COLUMNS");
+        G.colOn = EnvFlagOr("FLUID_COLUMNS", true); // on by default (#2291)
         if (G.colOn) { const std::vector<unsigned> zc((size_t)64 * kCellsPerBrick * kColBytes / 4, 0u); G.col.create(64 * kCellsPerBrick * kColBytes, zc.data()); }
         // Async readback (#669): buffer storage for the persistent mapping, the pack pass; else the old downloads.
         // Lockstep (tests) reads each dispatch back as it ends (GpuTick, #680): synchronously.
@@ -2598,7 +2598,7 @@ static void CrustLava() {
                         bool touchesWater = false;
                         for (const auto& d : kN) {
                             uint8_t f = 0, fl = 0;
-                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f > 0 && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true;
+                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f >= kindMinSpread[0] && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true; // a film or speck is no water to cool it
                         }
                         if (!touchesWater || hits.size() >= kCrustPerPass) continue;
                         const Vector3 at = Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (ci + 0.5f) * cell),

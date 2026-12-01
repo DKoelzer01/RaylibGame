@@ -7,6 +7,9 @@
 #include "rotationmodels.h"
 #include "rotationplot.h"
 #include "factory.h"
+#include "magic.h"          // (#2773) the mana field: a siphon's glow
+#include "magicmachines.h"
+#include "mana.h"
 #include "trapping.h"
 #include "instancebatch.h"
 #include "plots.h"
@@ -259,10 +262,11 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
         p.cube({ 0.3f, 0.15f, 0 }, { 0.14f, 0.12f, 0.14f }, kPaint);
         rlPopMatrix();
         break;
-    case PartType::WaterPump: { // the intake pipe through the model's flange, cut at a block below or above (#221), as DrawMachine
+    case PartType::WaterPump: case PartType::HandPump: { // the intake pipe through the model's flange, cut at a block below or above (#221), as DrawMachine
         const float lo = -std::min(0.6f, f.roomBelow), hi = f.h + std::min(0.3f, f.roomAbove);
+        const float r = type == PartType::HandPump ? 0.07f : 0.08f;
         rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
-        p.cyl({ -f.w * 0.5f + 0.2f, lo, -f.d * 0.5f + 0.2f }, 0.08f, 0.08f, hi - lo, kSteel);
+        p.cyl({ -f.w * 0.5f + 0.2f, lo, -f.d * 0.5f + 0.2f }, r, r, hi - lo, kSteel);
         rlPopMatrix();
         break;
     }
@@ -728,6 +732,7 @@ std::string Machines_PartArtId(PartType t) {
     case PartType::RuinCache: return "part:ruin_cache";
     case PartType::PressurePlate: return "part:pressure_plate";
     case PartType::GasVent: return "part:gas_vent";
+    case PartType::Lever: return "part:lever"; // (#2672 batch F) pulled: "part:lever_pulled"; a gate's states likewise (PartArt)
     default: break;
     }
     const char* item = PartCostItem(t);
@@ -752,6 +757,11 @@ static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::Mo
             if (auto m = art::ArtModelFor(std::string("part:") + item, entry)) return m;
         if (multiblock) return nullptr;
     }
+    // (#2672 batch F) A part whose state is its material has a model per state; a missing one draws the code model, not
+    // the base state's (a vault door must not look like a fence gate).
+    const char* state = p.type == PartType::Lever && p.material == 1 ? "part:lever_pulled" // pulled (Dungeon_PullLever)
+                      : GateLocked(p) ? "part:gate_vault" : GatePortcullis(p) ? "part:gate_portcullis" : nullptr;
+    if (state) return art::ArtModelFor(state, entry);
     return SpotArt(p.type, entry);
 }
 
@@ -920,11 +930,78 @@ static void SubmitShaftPorts(const Planetoid& body, const Plot& plot, const DVec
     }
 }
 
+// ---- (#2773) Machine looks: the factory's status on a machine's .glb (the contract on #2773) ----
+
+const char* MachineLook_Name(MachineLook l) {
+    switch (l) {
+    case MachineLook::Working: return "working";
+    case MachineLook::Blocked: return "blocked";
+    case MachineLook::Unpowered: return "unpowered";
+    default: return "idle";
+    }
+}
+MachineLook MachineLook_Of(bool working, bool stalled, bool unpowered) {
+    return working ? MachineLook::Working : unpowered ? MachineLook::Unpowered : stalled ? MachineLook::Blocked : MachineLook::Idle;
+}
+float MachineLook_Emissive(MachineLook l, double t) { // GUESS values (#2479)
+    switch (l) {
+    case MachineLook::Working: return 1.0f;
+    case MachineLook::Blocked: return 0.65f + 0.35f * sinf((float)fmod(t * 1.5, 1.0) * 2.0f * PI); // 0.3..1 at 1.5 Hz
+    case MachineLook::Unpowered: return 0.0f;
+    default: return 0.3f;
+    }
+}
+
+static int testLook = -1;
+void Machines_TestLook(int look) { testLook = look >= 0 && look <= (int)MachineLook::Unpowered ? look : -1; }
+static int looksLastFrame[4] = {}, posedLastFrame = 0;
+int Machines_LookCount(MachineLook l) { return looksLastFrame[(int)l]; }
+int Machines_PosedCount() { return posedLastFrame; }
+
+namespace {
+// Per machine drawn by a .glb: its look, the one before it, when it changed (the crossfade), its mana glow (cached).
+struct LookState { MachineLook look = MachineLook::Idle, prev = MachineLook::Idle; double since = -1e9; uint32_t seen = 0; int glowKind = -2; };
+std::unordered_map<uint64_t, LookState> lookStates;
+uint32_t lookFrame = 0;
+uint64_t LookKey(uint64_t body, uint32_t plot, int part) { return (body * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)plot << 20) ^ (uint64_t)(uint32_t)part; }
+
+// The mana kind a siphon's glow shows: its jar's (the node it draws from); -1 none. Other machines: none for now.
+int GlowKind(Scene& world, const Planetoid& body, const Plot& plot, const MachineSpot& s) {
+    if (s.type != PartType::ManaSiphon) return -1;
+    const ManaField* f = Magic_Field(world);
+    if (!f || world.objects.empty() || world.objects[0].get() != &body) return -1; // (the field is the start planet's)
+    const std::string jar = MagicMachines_SiphonJar(*f, plot.toBody(s.floorPlot));
+    return jar.size() > 4 ? Mana_Find(jar.substr(4)) : -1;
+}
+
+// The pose of a machine's model in look `ls` at time t; false: the rest pose (no clip for its looks).
+bool LookPose(const art::ArtModel& m, const art::ModelEntry* entry, const LookState& ls, double t, float phase, art::Pose& out) {
+    static art::Pose a, b;
+    auto sample = [&](MachineLook l, art::Pose& p) {
+        const int c = art::ClipFor(m, entry, MachineLook_Name(l));
+        art::RestPose(m, p);
+        if (c >= 0 && m.clips[c].duration > 0.0f) art::SampleClip(m, c, (float)fmod(t + phase, (double)m.clips[c].duration), true, p);
+        return c >= 0;
+    };
+    const bool now = sample(ls.look, a);
+    const float w = std::clamp((float)((t - ls.since) / kMachineLookBlendS), 0.0f, 1.0f);
+    if (w >= 1.0f) { if (!now) return false; out.local.swap(a.local); return true; }
+    const bool before = sample(ls.prev, b);
+    if (!now && !before) return false;
+    art::BlendPoses(b, a, w, out);
+    return true;
+}
+} // namespace
+
 void Machines_SubmitArt(Scene& world) {
     adaptersLastFrame = 0;
     workpiecesLastFrame = 0;
     portsLastFrame = 0;
     shaftPortsLastFrame = 0;
+    for (int& n : looksLastFrame) n = 0;
+    posedLastFrame = 0;
+    ++lookFrame;
+    const double now = GameClock();
     for (const auto& obj : world.objects) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->isActive || !body->plots) continue;
@@ -935,11 +1012,43 @@ void Machines_SubmitArt(Scene& world) {
             const Vector3 camPlot = plot->toPlot(camBody);
             SubmitBeltPorts(*body, *plot, world.renderOrigin);
             SubmitShaftPorts(*body, *plot, world.renderOrigin);
+            bool stallsRead = false; // (#2773) the plot's stalled machines, read once when a machine model needs them
+            std::vector<int> stalled, unpowered;
             for (const MachineSpot& s : pc.spots) {
                 const art::ModelEntry* entry = nullptr;
                 auto model = PartArt(plot->parts[s.part], &entry);
                 if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
                 if (HatchOpen(plot->parts[s.part])) continue; // (#1275) a swung-open hatch or airlock door leaves its doorway empty (the plot mesh skips it too)
+                ArtTint tint;
+                art::Pose pose;
+                bool posed = false;
+                if (IsMachine(s.type)) { // (#2773) its look: clip, emissive, mana glow
+                    MachineLook look;
+                    if (testLook >= 0) look = (MachineLook)testLook;
+                    else {
+                        if (!stallsRead) { stalled = Factory::StalledParts(body->id, plot->id); unpowered = Factory::UnpoweredParts(body->id, plot->id); stallsRead = true; }
+                        const bool working = Factory::Working(body->id, plot->id, s.part);
+                        auto has = [&](const std::vector<int>& v) { return std::find(v.begin(), v.end(), s.part) != v.end(); };
+                        look = MachineLook_Of(working, has(stalled), has(unpowered));
+                    }
+                    LookState& ls = lookStates[LookKey(body->id, plot->id, s.part)];
+                    if (ls.seen == 0) { ls.look = ls.prev = look; ls.since = -1e9; } // (first seen: no fade in)
+                    else if (look != ls.look) { ls.prev = ls.look; ls.look = look; ls.since = now; }
+                    ls.seen = lookFrame;
+                    ++looksLastFrame[(int)look];
+                    tint.emissive = MachineLook_Emissive(look, now);
+                    const int glowMat = model->materialIndex("mana_glow");
+                    if (glowMat >= 0) {
+                        if (ls.glowKind == -2) ls.glowKind = GlowKind(world, *body, *plot, s);
+                        if (ls.glowKind >= 0) {
+                            const uint32_t c = Mana_Kind(ls.glowKind).colour;
+                            tint.glowMaterial = glowMat;
+                            tint.glowRgb[0] = (float)((c >> 16) & 255) / 255.0f; tint.glowRgb[1] = (float)((c >> 8) & 255) / 255.0f; tint.glowRgb[2] = (float)(c & 255) / 255.0f;
+                        }
+                    }
+                    posed = LookPose(*model, entry, ls, now, (float)(s.part % 17) * 0.53f, pose); // (machines side by side out of step)
+                    if (posed) ++posedLastFrame;
+                }
                 Matrix local;
                 if (IsMachine(s.type)) {
                     // The plot frame (east, up, north) is left-handed: a z mirror makes it right-handed for the .glb (its
@@ -959,7 +1068,7 @@ void Machines_SubmitArt(Scene& world) {
                     const float half = 0.5f * s.f.h;
                     local = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixMultiply(entry->placement(), MatrixTranslate(0, -half, 0)), MatrixScale(-1, 1, 1)), r), MatrixTranslate(0, half, 0));
                 }
-                ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)));
+                ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)), tint, posed ? &pose : nullptr);
                 SubmitAdapters(*body, *plot, s, world.renderOrigin);
                 if (s.type == PartType::Anvil) SubmitWorkpiece(*body, *plot, s, *model, *entry, world.renderOrigin);
             }
@@ -1102,3 +1211,22 @@ bool Machines_TestStack() {
         free0, capped, freed, (int)hit0, (int)hit1, pump.f.roomBelow, k2.f.roomAbove, ok ? "PASS" : "FAIL");
     return ok;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
+    EXPECT_EQ(MachineLook_Of(true, false, false), MachineLook::Working);
+    EXPECT_EQ(MachineLook_Of(false, false, false), MachineLook::Idle);
+    EXPECT_EQ(MachineLook_Of(false, true, false), MachineLook::Blocked);
+    EXPECT_EQ(MachineLook_Of(false, true, true), MachineLook::Unpowered) << "no power is the unpowered look, not blocked";
+    EXPECT_STREQ(MachineLook_Name(MachineLook::Working), "working");
+    EXPECT_STREQ(MachineLook_Name(MachineLook::Unpowered), "unpowered");
+    EXPECT_FLOAT_EQ(MachineLook_Emissive(MachineLook::Working, 3.0), 1.0f);
+    EXPECT_FLOAT_EQ(MachineLook_Emissive(MachineLook::Unpowered, 3.0), 0.0f);
+    EXPECT_FLOAT_EQ(MachineLook_Emissive(MachineLook::Idle, 3.0), 0.3f);
+    float lo = 2.0f, hi = -1.0f;
+    for (int i = 0; i < 200; ++i) { const float e = MachineLook_Emissive(MachineLook::Blocked, i * 0.01); lo = std::min(lo, e); hi = std::max(hi, e); }
+    EXPECT_NEAR(lo, 0.3f, 0.01f) << "a blocked machine's glow pulses down to idle's";
+    EXPECT_NEAR(hi, 1.0f, 0.01f) << "and up to working's";
+}
+#endif

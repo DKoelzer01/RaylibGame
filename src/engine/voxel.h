@@ -78,7 +78,7 @@ namespace std {
 // Ids 0-7 are the legacy weights (per-chunk draws); later ones ride the arena's per-chunk palette (#480: up to 256).
 enum class VoxelMaterial : uint8_t { Rock = 0, Regolith = 1, Ice = 2, Ore = 3, Sand = 4, Gravel = 5, Grass = 6, Snow = 7, Clay = 8,
                                     Granite = 9, Basalt = 10, Sandstone = 11, Limestone = 12, Marble = 13,
-                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent)
+                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Mycelium = 21, SulfurCrust = 22, SaltCrust = 23, NitreCrust = 24, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent); 21: the glowing fungal mat of fungal caves (#1471); 22: the sulfur crust of geothermal vent fields in volcanic caves (#1471)
 // (#2581) Translucent ground: only ever placed through the delta channel (the generators never return it). The chunk
 // mesher leaves it out of the opaque mesh (the ground behind it is meshed) and meshes its shell with air separately.
 bool VoxelMaterialTranslucent(int m); // terrain_materials.txt `translucent` (terrainmaterial.cpp, #2785)
@@ -242,6 +242,9 @@ public:
     // The ground beside a river before the river shapes it (#640): elevation() without the channel and with the gullies
     // and cliff faces faded out, as elevation() does near a river. The bake-native network holds its levels under it.
     float riverBankHeight(Vector3 dir) const;
+    // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
+    // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
+    float riverBakeGround(Vector3 dir) const;
     // The generated water's level for the chunk water lattice (#609): waterElevation, plus a narrow stream's level out to
     // about half a lattice step beside it where the ground stands over the water (the terrain hides it there), so a
     // lattice of nodes 4 samples apart does not miss a stream narrower than its spacing.
@@ -270,6 +273,9 @@ public:
     VeinDeposit gemFormationOf(int cx, int cy, int cz) const;
     // The nearest gem formation whose envelope comes within `reach` m of p: its centre and main gem's ore kind. False: none.
     bool gemFormationNear(Vector3 p, float reach, Vector3& centre, int& kind) const;
+    // (#2276) The nearest crystal cave's lining within `reach` m of p (the suit's gem_eye scan): the point of its wall
+    // nearest p, and quartz as its kind (the lining is quartz with amethyst patches). False: none.
+    bool crystalCaveNear(Vector3 p, float reach, Vector3& wall, int& kind) const;
 private:
     VeinDeposit cachedDeposit(int cx, int cy, int cz, bool gem) const; // depositOf / gemFormationOf
 public:
@@ -330,6 +336,8 @@ public:
     // scale so borders interleave instead of running as hard lines; tints use the smooth climate.
     struct Climate { float temp = 15.0f, moist = 0.5f; }; // temp in C (annual mean at the surface), moist 0..1
     Climate climateAt(Vector3 dir, float elev) const;
+    // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape lowers the ground by; #2524).
+    static float swampWeight(float temp, float moist, float h);
     Biome biomeAt(Vector3 dir, float elev) const;
     Biome biomeOf(const Climate& c, float elev) const;
     // Biome variants (#1977, biomevariants.h): a ~2.5 km variant noise, mapped to an even 0..1 over the planet
@@ -406,6 +414,9 @@ public:
     // outward (downhill) direction, body-local. Tests and captures.
     bool nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector3& outward, int kind = -1) const; // kind: -1 any entrance, 0 hillside, 1 karst sink, 2 resurgence (#1052), 3 a chamber centre (#1058)
     void caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out, std::vector<float>* radii = nullptr) const; // #1116: the entries of one kind within range (tests)
+    // (#1076) The fault fissures nearest dir, nearest first: each one's middle (on its axis) and half-length (m), up to `most`.
+    // It looks along the planet's fault lines (200,000 directions, then the cells at the nearest line points). Tests, captures.
+    void faultFissuresNear(Vector3 dir, int most, std::vector<Vector3>& out, std::vector<float>* halfLengths = nullptr) const;
     // (#2070 step 4) The connectors between cave bands whose top lies within range (m along the ground) of dir: each one's
     // points, top (a vertex of the band above) to bottom; band: the band it leads down into (1 middle, 2 deep). Tests, captures.
     struct CaveLinkPath { std::vector<Vector3> pts; float radius = 0.0f; int band = 0; bool spiral = false; };
@@ -574,6 +585,7 @@ struct ChunkMeshData {
     // (stride <= 2 m). Its faces against opaque ground are left out (they lie on the opaque mesh).
     std::vector<float> transPositions;
     std::vector<float> transNormals;
+    std::vector<float> transGround;       // (#2775) per vertex: 1 on the opaque ground (the shell's rim), else 0
     std::vector<unsigned short> transIndices;
     std::vector<float> grass;             // grass tufts (foliage.h: kGrassFloats each), finest level only
     std::vector<unsigned short> indices;

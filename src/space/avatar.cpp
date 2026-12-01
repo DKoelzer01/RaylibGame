@@ -1,9 +1,12 @@
 #include "avatar.h"
 #include "artdraw.h"
 #include "artregistry.h"
+#include "foci.h"
 #include "instancebatch.h"
 #include "inventory.h"
+#include "magic.h"
 #include "tools.h"
+#include "viewmodel.h"
 #include "world.h"
 
 #include <raymath.h>
@@ -254,24 +257,30 @@ AvatarState Avatar_FromPlayer(const Player& p, uint32_t session) {
 // (#2646) Prone, swimming and flying: their own clip (limbs only, the figure upright), the still pose (time 0) with the
 // cycle blended in by speed (full at 1.5 m/s); the whole figure laid forward or leaned into the motion here, as DrawBody.
 // A model without that clip leaves those avatars to the code body.
+// (#2863) A humanoid creature with its own model on the same rig (AvatarState::model, e.g. "creature:shade") is posed by
+// the same rules; one without it wears the player's. Its materials need not be the suit's: an absent one is not tinted.
 void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
-    const art::ModelEntry* entry = nullptr;
-    const auto model = avatars.empty() ? nullptr : art::ArtModelFor("avatar:player", &entry);
-    if (!model) return;
-    const art::ArtModel& m = *model;
+    if (avatars.empty()) return;
     struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, prone, swim, fly, head, upperR, foreR, handR, suit, accent, trim; };
-    static Rig rig;
-    if (rig.gen != m.generation) {
-        auto clip = [&](const char* s) { return art::ClipFor(m, entry, s); };
-        rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
-                clip("prone"), clip("swim"), clip("fly"),
-                m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit"),
-                m.materialIndex("accent"), m.materialIndex("trim") };
-    }
+    static std::unordered_map<std::string, Rig> rigs; // by models.txt id
     const double now = GameClock();
     static art::Pose pose, other, mix;
     static std::vector<Matrix> globals;
     for (const AvatarState& a : avatars) {
+        const art::ModelEntry* entry = nullptr;
+        std::string id = a.model;
+        auto model = id.empty() ? nullptr : art::ArtModelFor(id, &entry);
+        if (!model) model = art::ArtModelFor(id = "avatar:player", &entry);
+        if (!model) continue;
+        const art::ArtModel& m = *model;
+        Rig& rig = rigs[id];
+        if (rig.gen != m.generation) {
+            auto clip = [&](const char* s) { return art::ClipFor(m, entry, s); };
+            rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
+                    clip("prone"), clip("swim"), clip("fly"),
+                    m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit"),
+                    m.materialIndex("accent"), m.materialIndex("trim") };
+        }
         const bool lying = a.posture == Player::Posture::Prone || a.swimming; // DrawBody's "prone"
         const int special = a.swimming ? rig.swim : lying ? rig.prone : a.flying ? rig.fly : -2; // -2: on foot
         if (special == -1) continue; // no clip for this state: the code body
@@ -348,9 +357,26 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             // the hand; the code item is then skipped. Grips (GUESS): the bow's stave and the sling's cords along the
             // tools' upright (HeldItem's 80 degrees about x: the stave up, the cords hanging down); the stone in the palm.
             const bool ranged = a.held == "weapon_bow" || a.held == "weapon_sling" || a.held == "throwing_stone";
+            // (#2780) A spell focus too: upright as a tool, its grip wrap (0.14 m below the model's origin) in the fist. Its
+            // runes are drawn carved: the avatar state names the item, not the copy, so an inscribed one is not known here.
+            const bool focus = !ranged && !a.held.empty() && Magic_Enabled() && Foci_Find(a.held) >= 0;
+            // (#2672 batch G) A tool (pickaxe, axe, shovel, hoe) by its type's model, as the first-person view, its "head"
+            // tinted the tier's colour. The code tool's 0.56 m handle centred 0.2 m up the grip; the model's is 0.42 m.
+            const ToolSpec tool = ranged || focus ? ToolSpec{} : ToolOf(a.held);
             const art::ModelEntry* he = nullptr;
-            const auto heldArt = ranged ? art::ArtModelFor("item:" + a.held, &he) : nullptr;
-            if (heldArt) {
+            const auto heldArt = ranged || focus ? art::ArtModelFor("item:" + a.held, &he)
+                               : tool.type != ToolType::Hands ? art::ArtModelFor(std::string("item:") + ToolTypeName(tool.type), &he) : nullptr;
+            if (heldArt && tool.type != ToolType::Hands) {
+                constexpr float k = 0.56f / 0.42f;
+                const Matrix grip = MatrixMultiply(MatrixMultiply(MatrixScale(k, k, k), MatrixTranslate(0.0f, 0.2f, 0.0f)), MatrixRotateX(80.0f * DEG2RAD));
+                ArtTint tint;
+                const Color head = ToolTier(tool.tier);
+                tint.add(heldArt->materialIndex("head"), powf(head.r / 255.0f, 2.2f), powf(head.g / 255.0f, 2.2f), powf(head.b / 255.0f, 2.2f));
+                ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR), tint);
+            } else if (heldArt && focus) {
+                const Matrix grip = MatrixMultiply(MatrixTranslate(0.0f, 0.14f, 0.0f), MatrixRotateX(80.0f * DEG2RAD));
+                ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR), FocusRunesTint(*heldArt, a.held, false, 1.0f));
+            } else if (heldArt) {
                 const Matrix grip = a.held == "throwing_stone" ? MatrixTranslate(0.0f, -0.06f, 0.04f) : MatrixRotateX(80.0f * DEG2RAD);
                 ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR));
             }

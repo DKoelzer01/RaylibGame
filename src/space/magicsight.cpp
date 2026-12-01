@@ -108,6 +108,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "voxel.h"
 #include "world.h"
 #include "magicdiscovery.h" // (#1250) the Arcane line's study steps
+#include "magicmachines.h"  // (#2772) the siphon streams
 #include "survival.h"       // QuestBook_Count
 #include "tome.h"           // (#1251) aspects from studies, the team's pages
 #include "burden.h"         // (#1255) strain and burden
@@ -126,6 +127,12 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "hotbar.h"
 #include "inventory.h"
 #include "netclient.h"      // (#2597) a joined client's cast
+#include "researchtab.h"    // (#2598) the HUD's spell plate: the team whose tome compiles it
+#include "spelleditor.h"    // SpellEditor_HudLine
+#include "spellfx.h"        // (#2770) the wind-up ring and the cast flash
+#include "spellicons.h"
+#include "spellplans.h"
+#include "spellstyle.h"
 
 #include <raylib.h>
 #include <raymath.h>
@@ -142,6 +149,38 @@ namespace {
     // The cast (#2596): the slot of the held focus the cast key uses, and the last host event the HUD handled.
     int castSlot = 0;
     uint32_t lastEventSeq = 0;
+
+    // (#2598) The held focus's spell in the cast slot as the HUD plate shows it; false: no focus held. `known`: its program
+    // compiles with the team's tome (or the slot is empty).
+    bool HeldSpellLine(SpellHudLine& line, bool& known) {
+        if (!SpellHost_EnsureTables()) return false;
+        const PlayerSession& ses = LocalSession();
+        const InvSlot& heldItem = ses.inventory.grid()[Inventory::kGrid + ses.hotbar.selected];
+        const int type = heldItem.empty() ? -1 : Foci_Find(heldItem.id);
+        if (type < 0) return false;
+        const FocusType& ft = Foci_Types()[type];
+        const uint32_t book = Focus_BookId(heldItem.data);
+        const std::string program = castSlot < ft.slots ? Focus_Program(ft, book, castSlot) : std::string();
+        const auto plan = program.empty() ? nullptr : SpellPlans_Get(type, program, Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
+        // The step the next cast runs: the host's deck knows it (a joined client is not told: it shows the first).
+        const FocusDeck* deck = gNetRole == NetRole::Client ? nullptr : SpellHost_Deck(kSpellLocalCaster);
+        const int pos = deck && deck->slot == castSlot && deck->book == book && deck->item == heldItem.id ? deck->pos : 0;
+        line = SpellEditor_HudLine(castSlot, plan.get(), pos);
+        known = plan || program.empty();
+        return true;
+    }
+
+    // (#2770) The wind-up ring's glyphs: the carrier and effect tokens of the step being wound up.
+    std::vector<std::string> WindGlyphs() {
+        std::vector<std::string> keys;
+        SpellHudLine line;
+        bool known = false;
+        if (!HeldSpellLine(line, known)) return keys;
+        const auto& tokens = SpellTokens_All();
+        for (const int tok : { line.carrier, line.effect })
+            if (tok >= 0 && tok < (int)tokens.size()) keys.push_back(tokens[tok].id);
+        return keys;
+    }
 
     // (#2597, spec 5.2) A joined client's cast: nothing is predicted. The press sends a CastRequest through the client's gate
     // (NetClient_Cast: one request a cast, however long the key is held) and starts the wind-up bar; the server's CastResults
@@ -177,7 +216,7 @@ namespace {
             const MsgCastResult m = c.castResults.front();
             c.castResults.pop_front();
             switch ((NetCastOutcome)m.outcome) {
-                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); break;
+                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); break;
                 case NetCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
                 case NetCastOutcome::NoMana:
                     // GUESS (text): the burden flag says the spell fits a full pool only without the burden surcharge.
@@ -237,7 +276,7 @@ namespace {
                 continue;
             }
             switch (e.outcome) {
-                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); break;
+                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); break;
                 case SpellCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
                 case SpellCastOutcome::NoMana: GameUI_Toast("Not enough mana."); break;
                 case SpellCastOutcome::Interrupted:
@@ -349,12 +388,21 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     }
     wasDown = down;
     CastUpdate(world, dt, in);
+    // (#2770) The wind-up ring before the hand, from the same wind-up the HUD bar shows.
+    float wind = 0.0f;
+    const bool client = gNetRole == NetRole::Client && gNetClient;
+    if (client ? CastGate_Winding(gNetClient->cast, GetTime(), wind) : SpellHost_Winding(kSpellLocalCaster, SimTick(), wind))
+        SpellFx_WindUp(wind, WindGlyphs());
 }
 
 void MagicSight_Draw3D(Scene& world) {
     if (!Magic_Enabled()) return;
     const MagicPlayerState& s = LocalSession().magic;
-    if (s.sight && s.shown) Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
+    if (s.sight && s.shown) {
+        Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
+        MagicMachines_DrawStreams(world); // (#2772) mana flowing from a node into its siphons
+        Shrine_DrawWards(world); // (#2776) wards show to magic sight only (GUESS, #2479)
+    }
     BurdenSymptoms_Draw3D(world); // (#2403) the wisp
 }
 
@@ -387,6 +435,46 @@ void MagicSight_DrawHUD(Scene& world) {
             const Color col = left <= 30 ? Color{ 170, 170, 170, 200 } : Color{ 110, 160, 255, 220 };
             DrawRectangle(cx, cy, cw, ch, Fade(BLACK, 0.5f));
             DrawRectangle(cx, cy, (int)(cw * frac), ch, col);
+        }
+    }
+    // (#2598, spec 6.2) The held focus's spell on a parchment plate right of the pool bar: the slot's number, the icons of the
+    // next step's carrier and effect, its name, and a pip per step (the next one filled). Drawn with or without the sight.
+    {
+        SpellHudLine line;
+        bool known = false;
+        if (HeldSpellLine(line, known)) {
+            namespace S = SpellStyle;
+            auto Col = [](uint32_t c, float a = 1.0f) { return Color{ (unsigned char)(c & 255), (unsigned char)((c >> 8) & 255), (unsigned char)((c >> 16) & 255), (unsigned char)((c >> 24) * a) }; };
+            const float em = 14.0f * sc, pad = 0.5f * em, icon = S::kHudIcon * em;
+            const size_t space = line.text.find(' ');
+            const std::string num = line.text.substr(0, space), name = space == std::string::npos ? std::string() : line.text.substr(space + 1);
+            const int fs = (int)em, numW = MeasureText(num.c_str(), fs), nameW = MeasureText(name.c_str(), fs);
+            const int icons = (line.carrier >= 0) + (line.effect >= 0);
+            const bool pips = line.steps > 1;
+            const float pw = pad + numW + 0.4f * em + icons * (icon + 0.2f * em) + nameW + pad, ph = (pips ? 2.3f : 1.6f) * em;
+            const float px = (float)(W / 2 + (int)(110 * sc)) + 8.0f * sc, py = (float)(H - (int)(132 * sc)) + 8.0f * sc - ph;
+            const Rectangle plate{ px, py, pw, ph };
+            DrawRectangleRounded(plate, 0.25f, 6, Col(S::kParch));
+            DrawRectangleRoundedLinesEx(plate, 0.25f, 6, std::max(1.0f, sc), Col(S::kInkEdge));
+            float x = px + pad;
+            const float rowY = py + 0.3f * em;
+            DrawText(num.c_str(), (int)x, (int)rowY, fs, Col(S::kInk));
+            x += numW + 0.4f * em;
+            const auto& tokens = SpellTokens_All();
+            for (const int tok : { line.carrier, line.effect }) {
+                if (tok < 0 || tok >= (int)tokens.size()) continue;
+                SpellIcons_Draw(tokens[tok].id, Rectangle{ x, rowY, icon, icon }, Col(S::kInk));
+                x += icon + 0.2f * em;
+            }
+            DrawText(name.c_str(), (int)x, (int)rowY, fs, Col(S::kInk, known ? 1.0f : S::kDimAlpha));
+            if (pips) {
+                const float r = S::kPipSize * em * 0.5f, step = (S::kPipSize + S::kPipGap) * em, pipY = py + ph - 0.45f * em;
+                for (int i = 0; i < line.steps; ++i) {
+                    const Vector2 c{ px + pad + r + step * i, pipY };
+                    if (i == line.next) DrawCircleV(c, r, Col(S::kInk));
+                    else DrawRing(c, std::max(0.5f, r - 1.5f), r, 0.0f, 360.0f, 16, Col(S::kInk));
+                }
+            }
         }
     }
     if (!s.sight) return;

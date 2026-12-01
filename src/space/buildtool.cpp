@@ -1466,7 +1466,7 @@ void Machine_DrawHUD() {
     // counted (#567: a full chest ran off the screen).
     const std::vector<std::string> in = WrapItemList(chest ? "holds: " : "in: ", v.input, w - 16, 16, 4);
     const std::vector<std::string> out = chest ? std::vector<std::string>{} : WrapItemList("out: ", v.output, w - 16, 16, 2);
-    const std::string runLine = !Alchemy_IsVessel(machineAim.type) ? std::string() : !v.runLine.empty() ? v.runLine : Alchemy_PanelLine(machineAim.body, machineAim.plot, machineAim.part); // (#1254; a client has the host's, #1401)
+    const std::string runLine = !Alchemy_IsRunPart(machineAim.type) ? std::string() : !v.runLine.empty() ? v.runLine : Alchemy_PanelLine(machineAim.body, machineAim.plot, machineAim.part); // (#1254; a client has the host's, #1401)
     // (#2072) its alternate recipe, when the team has any for it (E cycles them)
     std::string altLine;
     if (!v.alt.empty() || !TeamAltsFor(machineAim.type).empty()) {

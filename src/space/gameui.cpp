@@ -17,6 +17,7 @@
 #include "questtree.h"
 #include "researchtab.h"
 #include "tometab.h" // (#1251)
+#include "spelltab.h" // (#2598)
 #include "statstab.h"
 #include "navigation.h"
 #include "claims.h"
@@ -46,6 +47,9 @@
 #include "combat.h"
 #include "statusbar.h"
 #include "playersession.h"
+#include "burden.h"    // (#2391) strain of a by-hand circle craft
+#include "magic.h"
+#include "transmute.h"
 #include "avatar.h"
 #include "netclient.h"
 #include "gamesave.h"
@@ -190,6 +194,7 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Quest tree" || t == "Quests") GameUI_ShowScreen(GameScreen::Quests); // (#890: one view)
     else if (t == "Research") GameUI_ShowScreen(GameScreen::Research); // (#1192)
     else if (t == "Tome") GameUI_ShowScreen(TomeTab_Shown() ? GameScreen::Tome : GameScreen::Inventory); // (#1251)
+    else if (t == "Spells") GameUI_ShowScreen(SpellTab_Shown() ? GameScreen::Spells : GameScreen::Inventory); // (#2598)
     else if (t == "Statistics") GameUI_ShowScreen(GameScreen::Statistics); // (#1199)
     else if (t == "Team") GameUI_ShowScreen(GameScreen::Team);     // (#828)
     else if (t == "Skills") GameUI_ShowScreen(GameScreen::Skills); // (#828)
@@ -455,6 +460,21 @@ struct ContainerGrid : SlotGrid {
     // (#1102) A chest here keeps fractions (0.4 dirt); machines hold whole units, and a joined client's moves are whole too
     // (the fraction stays in its inventory) until the container messages carry fractions.
     bool keepsFractions() const { return container.type == PartType::Chest && which == 0 && !MachineAct_Remote(); }
+    // (#2391) Taking a transmutation circle's output by hand strains whoever takes it (the output's aspect points; burden follows
+    // from the strain), and a backlash does what a spell's does. `n` is the count taken, 0 = the whole slot. The chambers cost none.
+    void chargeCircleStrain(int i, int n) const {
+        if (container.type != PartType::TransmutationCircle || which != 1 || !Magic_Enabled()) return;
+        const InvSlot s = at(i);
+        if (s.empty()) return;
+        const int have = (int)(s.centi / 100);
+        const float strain = Transmute_HandStrain(s.id, n > 0 ? std::min(n, have) : have);
+        if (strain <= 0.0f) return;
+        MagicPlayerState& me = LocalSession().magic;
+        if (!Strain_Add(me, strain)) return;
+        LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
+        me.pool = 0.0f;
+        GameUI_Toast("The circle's strain breaks over you");
+    }
     int64_t room(int i, const std::string& id) const override {
         if (which == 1 || id.empty()) return 0; // outputs only give
         const InvSlot s = emptying ? InvSlot{} : at(i);
@@ -498,8 +518,9 @@ struct ContainerGrid : SlotGrid {
             Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
             return 0; // (next tick, onto the hand with its record)
         }
-        if (s.centi < 100) { MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); return 0; } // (#1102) only a fraction: to the inventory (the hand holds whole items here)
+        if (s.centi < 100) { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); return 0; } // (#1102) only a fraction: to the inventory (the hand holds whole items here)
         const int n = (int)std::clamp<int64_t>(centi / 100, 1, s.centi / 100);
+        chargeCircleStrain(i, n);
         MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, n);
         Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
         return 0; // (next tick, onto the hand)
@@ -508,7 +529,7 @@ struct ContainerGrid : SlotGrid {
         const InvSlot s = at(i);
         if (s.empty()) return;
         if (centi < s.centi && container.type == PartType::Chest && which == 0) MachineAct_Take(container.body, container.plot, container.part, s.id, (int)std::max<int64_t>(1, centi / 100));
-        else MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); // (a machine's slot: all of it)
+        else { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); } // (a machine's slot: all of it)
         Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
     }
     void pullIn(int i, int64_t centi) override { // that item from the inventory into this slot
@@ -526,7 +547,7 @@ struct ContainerGrid : SlotGrid {
         const InvSlot s = at(i);
         if (!c.empty() && room(i, c.id) <= 0 && s.empty()) return;
         if (c.hasData() && !s.empty()) return; // (#1730) a record can only go into an empty slot, and the slot's answer comes a tick later
-        if (!s.empty()) MachineAct_TakeSlot(container.body, container.plot, container.part, i, which);
+        if (!s.empty()) { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); }
         if (!c.empty() && which != 1) {
             const InvSlot moving = c;
             c = InvSlot{};
@@ -2125,8 +2146,8 @@ void GameUI_Draw(Scene& world) {
         struct Tab { GameScreen s; const char* name; Act key; };
         static const Tab tabs[] = { { GameScreen::Inventory, "Inventory", Act::Inventory }, { GameScreen::Catalog, "Catalog", Act::Count }, { GameScreen::Crafting, "Crafting", Act::Crafting },
                                     { GameScreen::Quests, "Quests", Act::Count }, { GameScreen::Skills, "Skills", Act::Skills },
-                                    { GameScreen::Research, "Research", Act::Count }, { GameScreen::Tome, "Tome", Act::Count }, { GameScreen::Team, "Team", Act::Count }, { GameScreen::Statistics, "Statistics", Act::Count } }; // (#1192: Research beside Skills; #1199 Statistics last, beside the Database; #1251 the Tome beside Research, once magic is found)
-        auto tabShown = [](GameScreen s) { return (s != GameScreen::Catalog || terrainTool.creative) && (s != GameScreen::Tome || TomeTab_Shown()); };
+                                    { GameScreen::Research, "Research", Act::Count }, { GameScreen::Tome, "Tome", Act::Count }, { GameScreen::Spells, "Spells", Act::Count }, { GameScreen::Team, "Team", Act::Count }, { GameScreen::Statistics, "Statistics", Act::Count } }; // (#1192: Research beside Skills; #1199 Statistics last, beside the Database; #1251 the Tome beside Research, once magic is found)
+        auto tabShown = [](GameScreen s) { return (s != GameScreen::Catalog || terrainTool.creative) && (s != GameScreen::Tome || TomeTab_Shown()) && (s != GameScreen::Spells || SpellTab_Shown()); };
         // (#891) tabs as large as the row allows at the doubled scale (6 at 190 x s overflowed 1080 p): the row less Database and Close
         const float smallW = 92.0f * s, tabH = 34.0f * s; // (#913 review: "Close [Esc]" keeps its key; #1206: 102 -> 92, room for 8 tabs)
         int nTabs = 0;
@@ -2180,6 +2201,7 @@ void GameUI_Draw(Scene& world) {
             case GameScreen::Skills: DrawSkills(); break; // (#883)
             case GameScreen::Research: ResearchTab_Draw(); break; // (#1192)
             case GameScreen::Tome: TomeTab_Draw(); break; // (#1251) magic, once found
+            case GameScreen::Spells: SpellTab_Draw(); break; // (#2598) the spell editor, with magic
             case GameScreen::Statistics: StatsTab_Draw(); break; // (#1199)
             case GameScreen::Team: DrawTeam(); break;
             case GameScreen::Count: break;

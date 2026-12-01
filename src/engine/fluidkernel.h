@@ -37,7 +37,9 @@ struct Params {
     // substep at every face, with no carry, and a low weir passed too little water (the pool stood ~2.5x the physical head).
     // RAYLIBGAME_FLUID_SHARE_INT=1: the old integer share, for A/B. The shader gets the same as the uniform shareFloat.
     bool shareFloat = !EnvFlag("RAYLIBGAME_FLUID_SHARE_INT");
-    bool columns = EnvFlag("FLUID_COLUMNS"); // #680 prototype: lateral flow per pair of water columns
+    // Lateral flow per pair of water columns (#680), the default since #2291 (user 2026-11-28: the per-face flow moved deep
+    // water through one layer, a river heaped behind a dam). FLUID_COLUMNS=0: the face flow, the escape for a playtest cycle.
+    bool columns = EnvFlagOr("FLUID_COLUMNS", true);
     bool advect = !EnvFlag("FLUID_NOADVECT"); // #680: column flows carry their momentum downstream
     // The pressure pass (#1168): full cells carry the head of the free surface they connect to, so water climbs the far leg
     // of a U-bend. CPU and GPU (fluid_step.comp) run the same pass; on by default since #1898, RAYLIBGAME_FLUID_PRESSURE=0

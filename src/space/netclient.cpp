@@ -440,6 +440,10 @@ namespace {
                     const int t = SpellTokens_FindCode(code);
                     const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
                     SpellFx_Light(b, at, f.a, f.b, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
+                } else if (f.kind == kNetSpellFxBurst) { // (#2808) a burst's ring, radius `a` dm, in its first effect's colour
+                    const int t = SpellTokens_FindCode(code);
+                    const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
+                    SpellFx_Ring(b, at, f.a, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
                 }
                 return;
             }

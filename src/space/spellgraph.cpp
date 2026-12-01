@@ -104,41 +104,10 @@ std::string SpellGraph_Text(const SpellGraph& g) {
     return s;
 }
 
-bool SpellGraph_FromLegacy(const std::string& text, SpellGraph& out) {
-    const std::vector<std::string> parts = Split(text, ':');
-    if (parts.empty() || parts.size() > 3) return false;
-    const int root = SpellTokens_Root();
-    const int shape = SpellTokens_Find(parts[0]);
-    if (root < 0 || shape < 0 || SpellTokens_All()[shape].cls != TokenClass::Carrier) return false;
-    std::vector<int> effects, mods;
-    for (size_t p = 1; p < parts.size(); ++p) {
-        for (const std::string& id : Split(parts[p], '+')) {
-            const int t = SpellTokens_Find(id);
-            if (t < 0) return false;
-            const TokenClass c = SpellTokens_All()[t].cls;
-            if (p == 1 && c == TokenClass::Effect) effects.push_back(t);
-            else if (p == 2 && c == TokenClass::Modifier) mods.push_back(t);
-            else return false;
-        }
-    }
-    SpellGraph g;
-    int x = 1;
-    auto add = [&](int token, int y) { GraphNode n; n.token = token; n.x = x; n.y = y; g.nodes.push_back(n); return (int)g.nodes.size() - 1; };
-    int prev = add(root, 4);
-    for (int m : mods) { x += 7; const int n = add(m, 4); g.wires.push_back({ prev, 0, n }); prev = n; }
-    x += 7;
-    const int carrier = add(shape, 4);
-    g.wires.push_back({ prev, 0, carrier });
-    x += 7;
-    int y = 4;
-    for (int e : effects) { const int n = add(e, y); g.wires.push_back({ carrier, 0, n }); y += 4; }
-    out = std::move(g);
-    return true;
-}
-
+// Root -> Touch -> Burn, laid out for the editor. Empty when the token table is not loaded (as any parse is).
 SpellGraph SpellGraph_Starter() {
     SpellGraph g;
-    SpellGraph_FromLegacy("touch:burn", g);
+    SpellGraph_Parse("g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2", g);
     return g;
 }
 
@@ -238,41 +207,21 @@ TEST(SpellGraph, RejectsAFirstNodeThatIsNotTheRoot) {
     EXPECT_EQ(ErrorOf("g1/to,bu/0.0-1"), "BadFormat");
 }
 
-TEST(SpellGraph, FromLegacyMakesTheSameGraphAsTheStarter) {
+TEST(SpellGraph, StarterIsRootTouchBurn) {
     Load();
-    SpellGraph g;
-    ASSERT_TRUE(SpellGraph_FromLegacy("touch:burn", g));
-    EXPECT_TRUE(g == SpellGraph_Starter());
+    const SpellGraph g = SpellGraph_Starter();
     ASSERT_EQ(g.nodes.size(), 3u);
-    EXPECT_EQ(g.wires.size(), 2u);
+    EXPECT_EQ(g.nodes[0].token, SpellTokens_Root());
+    EXPECT_EQ(g.nodes[1].token, SpellTokens_Find("touch"));
+    EXPECT_EQ(g.nodes[2].token, SpellTokens_Find("burn"));
+    ASSERT_EQ(g.wires.size(), 2u);
+    EXPECT_TRUE(g.wires[0] == (GraphWire{ 0, 0, 1 }));
+    EXPECT_TRUE(g.wires[1] == (GraphWire{ 1, 0, 2 }));
 }
 
-TEST(SpellGraph, FromLegacyKeepsModifiersInOrderAndEffectsInWireOrder) {
+TEST(SpellGraph, TheV1TextIsNotAProgram) {
     Load();
-    SpellGraph g;
-    ASSERT_TRUE(SpellGraph_FromLegacy("touch:burn+light:power+range", g));
-    // root, power, range, touch, burn, light
-    ASSERT_EQ(g.nodes.size(), 6u);
-    EXPECT_EQ(g.nodes[1].token, SpellTokens_Find("power"));
-    EXPECT_EQ(g.nodes[2].token, SpellTokens_Find("range"));
-    EXPECT_EQ(g.nodes[3].token, SpellTokens_Find("touch"));
-    EXPECT_EQ(g.nodes[4].token, SpellTokens_Find("burn"));
-    EXPECT_EQ(g.nodes[5].token, SpellTokens_Find("light"));
-    EXPECT_EQ(SpellGraph_Text(g), "g1/rt@1_4,pw@8_4,rg@15_4,to@22_4,bu@29_4,li@29_8/0.0-1,1.0-2,2.0-3,3.0-4,3.0-5");
-    SpellGraph back;
-    ASSERT_TRUE(SpellGraph_Parse(SpellGraph_Text(g), back));
-    EXPECT_TRUE(g == back);
-}
-
-TEST(SpellGraph, FromLegacyRefusesWhatTheGrammarDoesNotHaveYet) {
-    Load();
-    SpellGraph g = SpellGraph_Starter();
-    const SpellGraph before = g;
-    EXPECT_FALSE(SpellGraph_FromLegacy("projectile:burn", g)) << "no projectile carrier in phase 1";
-    EXPECT_FALSE(SpellGraph_FromLegacy("touch:nonsense", g));
-    EXPECT_FALSE(SpellGraph_FromLegacy("touch:burn:burn", g)) << "an effect where a modifier belongs";
-    EXPECT_FALSE(SpellGraph_FromLegacy("burn:burn", g)) << "an effect is not a shape";
-    EXPECT_TRUE(g == before) << "a failed conversion leaves out alone";
+    EXPECT_EQ(ErrorOf("touch:burn"), "BadFormat") << "the v1 form went with SpellGraph_FromLegacy (#2887)";
 }
 
 TEST(SpellGraph, FailedParseLeavesOutUnchanged) {

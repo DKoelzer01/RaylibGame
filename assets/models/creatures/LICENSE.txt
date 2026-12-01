@@ -1,1 +1,2 @@
-in-house: Art session (Claude), style-test slice #2452; sources Z:rt-sources\creatures\woolback_build.py, avatar_build.py
+in-house: Art session (Claude), style-test slice #2452; sources Z:\art-sources\creatures\woolback_build.py, avatar_build.py
+in-house: Art session (Claude), the shade #2863; source Z:\art-sources\creatures\shade_build.py

@@ -40,6 +40,10 @@ void Build(ScenarioDef& s, bool withWater) {
         const float water = Fluid::FluidAt(*c.body, S.spot, 30.0f, 0);
         c.note(TextFormat("after 12 s: lava %.3f of 0.3 m^3, water %.3f of 0.6 m^3", lava, water));
         c.metric("lava left", lava, "m^3", false);
+        const Fluid::Stats st = Fluid::GetStats();
+        const Fluid::Ledger lg = Fluid::GetLedger();
+        c.note(TextFormat("fluid held %.3f m^3 in %d bricks (%d awake); lava within 300 m %.3f; ledger poured %.3f dried %.3f", st.volume, st.bricks,
+                          st.activeBricks, Fluid::FluidAt(*c.body, S.spot, 300.0f, S.lava), lg.poured, lg.dried));
         if (withWater) {
             c.lt("some lava cooled to rock (lava left, m^3)", lava, 0.24);
             c.gt("the water is not eaten (m^3)", water, 0.4);

@@ -107,3 +107,10 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   `$GAME --seed 42 --scenario saves/golden-write --scenario-out <dir>` and commit `<dir>/saves/golden-write/golden-vN/` as
   `tests/saves/vN/`. `saves/golden-load` (scenario, runner or local) loads every `tests/saves/v*/` through the chain and checks the
   facts in each `facts.txt`; keep the old directories, they are the test that old saves still open.
+
+## Spell editor and HUD plate (#2598)
+- `spelleditor.h/.cpp` is the pure model (no ImGui, unit tests `SpellEditor.*`): pin kinds, node and pin geometry in cells, hit-testing, wire rules (a Flow output holds one wire and a new one replaces it; Deliver and Event any number), delete rules, loop marking, the compile check after every change, the texts (auto name, step line, budgets, HUD line) and the drafts per (item, book, slot).
+- `spelltab.cpp` draws it (`GameScreen::Spells`, shown with magic): ONE InvisibleButton under the whole canvas takes the mouse and the model hit-tests it (not a button per node); parameter fields are DragInt with `NoInput`, so the tab has no text field and Tab/E keep closing the window (spike S6). Delete is guarded by `WantTextInput`. Colours and sizes only from `spellstyle.h`, icons from `spellicons.h`.
+- Inscribe and Clear slot call `SpellHost_ApplyEdit` offline and on a host, `NetClient_SendFocusEdit` on a joined client (the FocusSlot answer rekeys a plain copy's drafts to its new book). Drafts of a copy that left the inventory are dropped while the tab is drawn.
+- The HUD plate (`MagicSight_DrawHUD`): slot number, the next step's carrier and effect icons, the auto name, a pip per step when the spell has several. A joined client is not told the deck position: it shows step 1.
+- Scenario `ui/spell-editor` opens the tab, builds a spell with the model calls, inscribes and casts it; the mouse on the canvas is not driven by any test.

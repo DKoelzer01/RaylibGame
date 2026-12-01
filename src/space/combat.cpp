@@ -953,7 +953,8 @@ bool Combat_TestFrame(Scene& world) {
 namespace {
 std::vector<GraveInfo> Piles() { std::vector<GraveInfo> o; for (const GraveInfo& g : Combat_GraveList()) if (g.dropped) o.push_back(g); return o; }
 std::vector<GraveInfo> SaveAndLoad(const std::string& extra = "") { // the save's grave lines (plus extra), read back after a reset
-    FILE* f = tmpfile();
+    FILE* f = UnitTest::ScratchFile();
+    if (!f) { ADD_FAILURE() << "no scratch file (the temp dir is unwritable)"; return {}; }
     Combat_Save(f);
     fputs(extra.c_str(), f);
     rewind(f);

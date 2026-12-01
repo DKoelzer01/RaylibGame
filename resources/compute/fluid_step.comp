@@ -761,7 +761,9 @@ void main() {
         faceP[g] = uvec2(faceN[g].x, faceN[g].y);
         uint inKind = kind;
         int nf = colApply(g, c, inKind);
-        if (f == 0 && nf > 0) kind = inKind;
+        // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
+        // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
+        if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindFor(slot, x, y, z);
         if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) atomicAdd(sinkOut[slot], uint(nf - int(TG(c)))); // a sink's net intake (#656, #875: the columns counted none)
         if ((fl & SOURCE) != 0u) nf = int(TG(c));
         else if (evaporate != 0 && nf > 0 && nf < minSpread[kind] && col[g].delta == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)

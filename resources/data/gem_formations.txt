@@ -14,7 +14,7 @@ basalt_sapphire    | sapphire 2, quartz 1      | basalt                         
 # Volcanic glass flows and peridot (olivine) from the mantle, in basalt; far commoner in the volcanic regions.
 volcanic_glass     | obsidian 3, peridot 1     | basalt                         | 4 150  | any    | volcanic 4            | 0.20   | seam  | 1 2
 # Kimberlite pipes: diamonds with peridot, deep only, in any rock.
-kimberlite         | diamond 1, peridot 4      | any                            | 150 -  | any    | any                   | 0.05   | pipe  | 2 4
+kimberlite         | diamond 1, peridot 4      | any                            | 500 -  | any    | any                   | 0.05   | pipe  | 2 4
 # Quartz and amethyst vugs (crystal-lined pockets in solid rock).
 quartz_vug         | quartz 3, amethyst 1      | rock limestone sandstone basalt | 8 -   | any    | karst 2, crystal 3    | 0.30   | blob  | 1.5 3
 # Geodes (#1474 step 2): a round hollow of radius 1-2.5 m (a cave segment of kind geode carves it, on the CPU and

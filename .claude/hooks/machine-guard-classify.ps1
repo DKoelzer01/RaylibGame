@@ -61,6 +61,12 @@ function Test-MgInertSegment([string]$core) {
     return ($base -match "(?i)$script:MgInert")
 }
 
+# (#2862) The game/test processes that count as a run in progress. An exited process whose handle someone still holds stays
+# listed (HasExited = $true, CPU stopped) and cannot be killed: it is not a run. The user's root game.exe is aside.
+function Select-MgBusyRuns($procs) {
+    @($procs | Where-Object { $_.Path -and -not $_.HasExited -and $_.Path -notmatch '(?i)\\RaylibGame\\game\.exe$' })
+}
+
 function Get-MachineGuardKind([string]$cmd) {
     if (-not $cmd) { return '' }
     $text = Remove-MgMessageText $cmd

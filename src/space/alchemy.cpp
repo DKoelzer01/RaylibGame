@@ -304,7 +304,7 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
     if (!tankAspects.empty()) plan.aspect = tankAspects[0];
     else
         for (const RunMember& m : members)
-            if (m.role == RunRole::Distillery && plan.aspect.empty())
+            if ((m.role == RunRole::Distillery || m.role == RunRole::Mixer || m.role == RunRole::Coil) && plan.aspect.empty())
                 for (const auto& [item, n] : m.essence) if (n > 0) { plan.aspect = aspectOf(item); break; }
     if (plan.aspect.empty()) return plan; // nothing to carry
     const std::string item = "essence_" + plan.aspect;
@@ -315,6 +315,11 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
         const RunMember& m = members[i];
         if (m.role == RunRole::Tank) room[i] = std::max(0, s.tankMeasures - have[i]);
         else if (m.role == RunRole::Cauldron && std::find(m.wants.begin(), m.wants.end(), item) != m.wants.end()) room[i] = std::max(0, s.feedMeasures - have[i]);
+        else if (m.role == RunRole::Mixer) { // (#2393) its inputs hold up to a feed of each aspect; what it made waits in its outputs
+            int waiting = 0;
+            for (const auto& [it, n] : m.inEssence) if (it == item) waiting += n;
+            room[i] = std::max(0, s.feedMeasures - waiting);
+        }
         else if (m.role == RunRole::Outlet) room[i] = 1 << 30;
     }
     int budget = s.pipeMeasures;
@@ -329,10 +334,15 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
             }
         }
     };
-    send(RunRole::Distillery, RunRole::Cauldron);
-    send(RunRole::Distillery, RunRole::Tank);
-    send(RunRole::Distillery, RunRole::Outlet);
+    // (#2393) a mixer is a producer (its result) and a taker (its inputs); a coil only produces.
+    for (const RunRole from : { RunRole::Distillery, RunRole::Mixer, RunRole::Coil }) {
+        send(from, RunRole::Cauldron);
+        send(from, RunRole::Mixer);
+        send(from, RunRole::Tank);
+        send(from, RunRole::Outlet);
+    }
     send(RunRole::Tank, RunRole::Cauldron);
+    send(RunRole::Tank, RunRole::Mixer);
     send(RunRole::Tank, RunRole::Outlet);
     return plan;
 }
@@ -362,11 +372,12 @@ int essenceKind = -1;
 std::map<Factory::MachineKey, std::string> panel; // the last pass's run state per vessel
 inline int64_t CellKey(Int3 c) { return ((int64_t)(c.x + 100000) << 40) | ((int64_t)(c.y + 100000) << 20) | (int64_t)(c.z + 100000); }
 // Where a vessel keeps its essence: a distillery in its outputs, a tank and a cauldron in their inputs.
-int WhichOf(PartType t) { return t == PartType::Distillery ? 1 : 0; }
+int WhichOf(PartType t) { return t == PartType::Distillery || t == PartType::ManaMixer || t == PartType::InfusionCoil ? 1 : 0; }
 std::string AspectName(const std::string& aspect) { const AspectDef* a = Aspects_Find(aspect); return a ? a->name : aspect; }
 }
 
 bool Alchemy_IsVessel(PartType t) { return t == PartType::Distillery || t == PartType::EssenceTank || t == PartType::Cauldron; }
+bool Alchemy_IsRunPart(PartType t) { return Alchemy_IsVessel(t) || t == PartType::ManaMixer || t == PartType::InfusionCoil; }
 int Alchemy_EssenceKind() { return essenceKind; }
 AlchemyStats Alchemy_Stats() { return stats; }
 
@@ -404,7 +415,7 @@ void Alchemy_Update(Scene& world, double now) {
             bool anyVessel = false;
             for (int i = 0; i < (int)pl->parts.size(); ++i) {
                 const PartType t = pl->parts[i].type;
-                const bool vessel = Alchemy_IsVessel(t);
+                const bool vessel = Alchemy_IsRunPart(t);
                 anyVessel = anyVessel || vessel;
                 if (t != PartType::Pipe && !vessel && t != PartType::Outlet && t != PartType::WaterPump && t != PartType::HandPump) continue;
                 Plot::Footprint(pl->parts[i], fp);
@@ -435,8 +446,9 @@ void Alchemy_Update(Scene& world, double now) {
                     const PartType t = pl->parts[m].type;
                     run.parts.push_back(m);
                     run.roles.push_back(t == PartType::Distillery ? RunRole::Distillery : t == PartType::EssenceTank ? RunRole::Tank : t == PartType::Cauldron ? RunRole::Cauldron
+                                      : t == PartType::ManaMixer ? RunRole::Mixer : t == PartType::InfusionCoil ? RunRole::Coil
                                       : t == PartType::Outlet ? RunRole::Outlet : RunRole::WaterPump);
-                    hasVessel = hasVessel || Alchemy_IsVessel(t);
+                    hasVessel = hasVessel || Alchemy_IsRunPart(t);
                 }
                 if (hasVessel) runs.push_back(std::move(run));
             }
@@ -466,7 +478,10 @@ void Alchemy_Update(Scene& world, double now) {
         for (size_t m = 0; m < run.parts.size(); ++m) {
             members[m].role = run.roles[m];
             const int k = keyOf[r][m];
-            if (k >= 0 && slots[k].valid) members[m].essence = WhichOf(run.plot->parts[run.parts[m]].type) ? slots[k].out : slots[k].in;
+            if (k >= 0 && slots[k].valid) {
+                members[m].essence = WhichOf(run.plot->parts[run.parts[m]].type) ? slots[k].out : slots[k].in;
+                if (run.roles[m] == RunRole::Mixer) members[m].inEssence = slots[k].in;
+            }
             if (run.roles[m] == RunRole::Cauldron) members[m].wants = cauldronWants;
         }
         const RunPlan plan = Alchemy_PlanRun(members, s);
@@ -798,6 +813,30 @@ TEST(Alchemy, ARunCarriesOneAspect) {
     // Nothing on it: idle.
     p = Alchemy_PlanRun({ Member(RunRole::Tank), Member(RunRole::Outlet) }, s);
     EXPECT_TRUE(p.aspect.empty());
+    EXPECT_TRUE(p.moves.empty());
+}
+
+// (#2393) A mana mixer is a taker (its inputs, up to a feed of the run's aspect) and a producer (its result goes on to a tank); a coil only produces.
+TEST(Alchemy, MixerAndCoilJoinARun) {
+    AlchemySettings s; s.pipeMeasures = 8; s.tankMeasures = 20; s.feedMeasures = 4;
+    // A tank of Fire feeds the mixer up to its feed, less what already waits in its inputs.
+    RunMember mixer = Member(RunRole::Mixer);
+    mixer.inEssence = { { "essence_fire", 1 } };
+    RunPlan p = Alchemy_PlanRun({ Member(RunRole::Tank, { { "essence_fire", 10 } }), mixer }, s);
+    EXPECT_EQ(p.aspect, "fire");
+    ASSERT_EQ(p.moves.size(), 1u);
+    EXPECT_EQ(p.moves[0].from, 0); EXPECT_EQ(p.moves[0].to, 1); EXPECT_EQ(p.moves[0].count, 3);
+    // The mixer's result (Aether) goes to a tank on its own run, and never back into the mixer.
+    RunMember made = Member(RunRole::Mixer, { { "essence_aether", 6 } });
+    p = Alchemy_PlanRun({ made, Member(RunRole::Tank) }, s);
+    EXPECT_EQ(p.aspect, "aether");
+    ASSERT_EQ(p.moves.size(), 1u);
+    EXPECT_EQ(p.moves[0].from, 0); EXPECT_EQ(p.moves[0].to, 1); EXPECT_EQ(p.moves[0].count, 6);
+    // A coil makes Aether into a tank; an empty coil on a run with an empty tank is idle.
+    p = Alchemy_PlanRun({ Member(RunRole::Coil, { { "essence_aether", 4 } }), Member(RunRole::Tank) }, s);
+    ASSERT_EQ(p.moves.size(), 1u);
+    EXPECT_EQ(p.moves[0].count, 4);
+    p = Alchemy_PlanRun({ Member(RunRole::Coil), Member(RunRole::Tank) }, s);
     EXPECT_TRUE(p.moves.empty());
 }
 

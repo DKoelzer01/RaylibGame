@@ -28,7 +28,7 @@ using StrataFn = std::function<StrataColumn(Vector3, float)>; // #587: the rock 
 
 // Bump with any change to the bake's code (Simulate, SetRock, the refinement, the pond extraction): a cache from
 // another version or other parameters is baked again rather than loaded (#355 review).
-constexpr uint32_t kErosionBakeVersion = 36; // 36: the climate shapes the strata (caprock where dry, karst where humid; #1990 step 4) and skewed, lenticular beds with fault throw (#2064); 35: + the cut grid (ERO9) and the bake fields for the biome (#1989); 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
+constexpr uint32_t kErosionBakeVersion = 37; // 37: the swamps' low floor is in the bake's input ground (#2524); 36: the climate shapes the strata (caprock where dry, karst where humid; #1990 step 4) and skewed, lenticular beds with fault throw (#2064); 35: + the cut grid (ERO9) and the bake fields for the biome (#1989); 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
 struct ErosionParams {
     float cell = 100.0f;      // m (#1988: 200 -> 100, option B), coarse cell at a face centre (gnomonic cells shrink toward the face edges)
     int steps = 400;
@@ -87,7 +87,19 @@ public:
     // #1988 (option B): a river node's direction moved along a smooth noise field (the meander; dir unchanged off B), and
     // the m to lower the ground at dist m from a river whose water is at level (its valley; 0 off B and past the rim).
     Vector3 meanderShift(Vector3 dir, float area) const;
+    struct ValleyNoise { float w, d, p; }; // the valley's width, depth cap and cross-profile along it, each -1..1
+    ValleyNoise valleyNoise(Vector3 dir) const;
+    // #2524: a valley's cross-section: its rim's distance from the river's centreline (m), the most it cuts (m), the flat
+    // floor's share of the rim distance and the wall's exponent (1.0: a V .. 2.2: a U). From a river's half width and the
+    // noise at a place. A river network stores one per node (RiverNetwork::Piece), so a valley is a record of its river;
+    // valleyCut with a half width takes the shape at dir itself (the rule before, and the river cache key's fingerprint).
+    struct ValleyShape { float rim, depth, floorShare, wallExp; };
+    static ValleyShape valleyShape(float halfWidth, const ValleyNoise& vn);
+    float valleyCut(Vector3 dir, float h, float dist, float level, const ValleyShape& s) const;
     float valleyCut(Vector3 dir, float h, float dist, float level, float halfWidth) const;
+    // #2524: the share (0..1) of the slope-drawn detail (gullies, B detail, cliff faces) the ground keeps at dist m from a
+    // river's centreline: none on its valley floor and out to wet m (where its water ends), all of it from the valley's rim.
+    static float valleyDetail(float dist, float wet, const ValleyShape& s);
     int fineCells() const { return 6 * fe * fe; }
     float fineCell() const { return fe > 0 ? fineMetres : 0.0f; }
     // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the

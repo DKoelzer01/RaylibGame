@@ -3,9 +3,12 @@
 #include "animals.h"
 #include "mana.h"
 #include "spellhost.h"
+#include "spellworld.h"
+#include "worldtypes.h"
 
 #include <raymath.h>
 
+#include <algorithm>
 #include <map>
 
 namespace {
@@ -20,8 +23,16 @@ bool listening = false;
 ProjNext OnShotEvent(const ProjHit& h) {
     SpellCarrierEnd e;
     if (!SpellCarriers_MapEvent(h, Animals_NetId, e)) return ProjNext::Stop;
+    if (h.what == ProjEvent::Creature && h.pierceLeft > 0) {   // (#2899) `pierce`: it strikes this one and flies on
+        if (live.count(h.id) > 0 && sink) { e.what = CarrierEnd::Pass; sink(e); }
+        return ProjNext::Continue;
+    }
+    if ((h.what == ProjEvent::Terrain || h.what == ProjEvent::Part) && h.bouncesLeft > 0) {   // (#2786, #2899) `bounce`: off the surface, on
+        if (live.count(h.id) > 0 && sink) { e.what = CarrierEnd::Bounce; sink(e); }
+        return ProjNext::Bounce;
+    }
     const bool ours = live.erase(h.id) > 0;
-    Animals_FxEnded(h.id);                // a host's clients end their copy
+    Animals_FxEnded(h.id);          // a host's clients end their copy
     if (ours && sink) sink(e);
     return ProjNext::Stop;
 }
@@ -67,23 +78,38 @@ bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>
     return true;
 }
 
-uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
-    (void)finds; (void)pvp;               // P6: with a player effect or pvp the mask gains kProjHitsPlayers
-    if (from.body == 0 || carrier.flies.empty() || carrier.speedDm <= 0) return 0;
+uint32_t SpellCarriers_SkipOf(uint64_t caster) {
+    if (caster == kSpellLocalCaster) return 0;
+    return caster < kSpellLocalCaster ? (uint32_t)caster : 0xFFFFFFFFu;
+}
+
+ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
     const Vector3 dir = Vector3Normalize(from.dir);
-    if (Vector3LengthSqr(dir) < 0.5f) return 0;
     ProjSpawn s;
     s.body = from.body;
     s.pos = from.origin;
     if (from.target.kind == SpellTarget::None) s.pos = s.pos + Vector3Scale(dir, kSpellBoltStartM);   // the cast press: out of the hand
-    s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f);
+    s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f * (float)from.speedPermille / 1000.0f);   // (#2899) the speed modifier
+    s.pierce = (uint8_t)std::clamp(from.pierce, 0, 8);   // (#2899)
+    s.gravityScale = from.flat ? 0.0f : 1.0f;
+    s.bounces = (uint8_t)std::clamp(from.bounces, 0, 8);   // (#2786, #2899)
     s.kind = SpellCarriers_Row(carrier.flies, manaKind);
     s.owner = from.caster;
     s.damage = 0.0f;                      // the effects do the damage
     s.listener = kSpellListener;
+    // (#2820) Players stop a bolt only when it has something for them: an effect that does something to a player (a heal), or
+    // damage on a pvp server (whether that player may be hurt is decided at the hit: SpellWorldApi::Hostile). Its caster never.
     s.targets = kProjHitsCreatures;
+    if ((finds & kFindPlayer) != 0 || pvp) s.targets |= kProjHitsPlayers;
     s.skipSession = skipSession;
     s.authoritative = true;
+    return s;
+}
+
+uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
+    if (from.body == 0 || carrier.flies.empty() || carrier.speedDm <= 0) return 0;
+    if (Vector3LengthSqr(Vector3Normalize(from.dir)) < 0.5f) return 0;
+    const ProjSpawn s = SpellCarriers_Spawn(from, carrier, manaKind, finds, pvp, skipSession);
     const uint32_t id = Projectiles_Spawn(s);
     if (id == 0) return 0;
     live[id] = s.pos;
@@ -101,6 +127,63 @@ DVec3 SpellCarriers_End(uint32_t carrier) {
     Projectiles_End(carrier);
     Animals_FxEnded(carrier);
     return at;
+}
+
+int SpellCarriers_BurstPick(std::vector<SpellBurstCand> cands, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
+    hits.clear();
+    at.clear();
+    cands.erase(std::remove_if(cands.begin(), cands.end(), [radiusM](const SpellBurstCand& c) { return !(c.distM <= radiusM); }), cands.end());
+    // The interpreter's order (spellrun.h, Burst): nearest first, ties to the lower id. Stable, so equal ones keep their order.
+    std::stable_sort(cands.begin(), cands.end(), [](const SpellBurstCand& a, const SpellBurstCand& b) {
+        return a.distM != b.distM ? a.distM < b.distM : a.target.id < b.target.id;
+    });
+    for (const SpellBurstCand& c : cands) {
+        if ((int)hits.size() >= max) break;
+        hits.push_back(c.target);
+        at.push_back(c.at);
+    }
+    return (int)hits.size();
+}
+
+SpellBurstCand SpellCarriers_BurstPlayer(uint64_t id, Vector3 feet, Vector3 centre, float scale) {
+    // The nearest point of the player's capsule axis (feet .. head) to the centre.
+    const Vector3 axis = Vector3Scale(Vector3Normalize(feet), kProjPlayerHeight);
+    const float t = std::min(1.0f, std::max(0.0f, Vector3DotProduct(Vector3Subtract(centre, feet), axis) / (kProjPlayerHeight * kProjPlayerHeight)));
+    const Vector3 on = Vector3Add(feet, Vector3Scale(axis, t));
+    SpellBurstCand c;
+    c.target = SpellTarget{ SpellTarget::Player, id };
+    c.at = DVec3(on);
+    c.distM = Vector3Distance(on, centre) * scale;
+    return c;
+}
+
+int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
+    (void)caster;                         // the caster is one of the players it reaches: what an effect does to it is the interpreter's rule
+    hits.clear();
+    at.clear();
+    const Planetoid* body = from.body ? Planetoid::findNet(from.body) : nullptr;
+    if (!body || radiusM <= 0.0f || max <= 0) return 0;
+    const Vector3 centre = from.origin.toFloat();
+    std::vector<SpellBurstCand> cands;
+    for (int i = 0, n = Animals_Count(); i < n; ++i) {
+        if (Animals_Body(i) != body->name) continue;
+        const Vector3 pos = Animals_Position(i);
+        SpellBurstCand c;
+        c.distM = Vector3Distance(pos, centre) * (float)body->scale;   // body-local units x the body's scale: metres
+        if (c.distM > radiusM) continue;
+        c.target = SpellTarget{ SpellTarget::Creature, Animals_NetId(i) };
+        c.at = DVec3(pos);
+        cands.push_back(c);
+    }
+    // (#2820) And the players on that body, the caster included (a heal nova heals its caster; damage never reaches the caster
+    // and reaches another player only where SpellWorldApi::Hostile says so).
+    std::vector<SpellPlayerAt> players;
+    SpellWorld_Players(world, from.body, players);
+    for (const SpellPlayerAt& p : players) {
+        const SpellBurstCand c = SpellCarriers_BurstPlayer(p.id, p.feet, centre, (float)body->scale);
+        if (c.distM <= radiusM) cands.push_back(c);
+    }
+    return SpellCarriers_BurstPick(std::move(cands), radiusM, max, hits, at);
 }
 
 int SpellCarriers_Live() { return (int)live.size(); }
@@ -150,6 +233,36 @@ TEST(SpellCarriers, ShippedFliesRowsExist) {
     EXPECT_EQ(SpellTokens_All()[bolt].flies, "spell_bolt");
     EXPECT_EQ(SpellTokens_All()[bolt].reachDm, 900);
     EXPECT_EQ(SpellTokens_All()[bolt].speedDm, 300);
+}
+
+TEST(SpellCarriers, SpeedModifierScalesTheLaunchVelocity) {   // (#2899)
+    Tables();
+    const int bolt = SpellTokens_Find("bolt"); ASSERT_GE(bolt, 0);
+    SpellCtx ctx; ctx.body = 1; ctx.dir = Vector3{ 0.0f, 0.0f, 1.0f };
+    EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 30.0f, 0.01f) << "300 dm/s";
+    ctx.speedPermille = 1500;
+    EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 45.0f, 0.01f) << "x 1.5";
+    EXPECT_EQ(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).pierce, 0);
+    EXPECT_EQ(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).gravityScale, 1.0f);
+    ctx.pierce = 2; ctx.flat = true;   // (#2899)
+    const ProjSpawn s = SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0);
+    EXPECT_EQ(s.pierce, 2);
+    EXPECT_EQ(s.gravityScale, 0.0f) << "flat: no gravity";
+}
+
+TEST(SpellCarriers, ShippedOrbRows) {
+  Tables();   // existing helper: loads mana and spell tokens
+  const int orb = SpellTokens_Find("orb"); ASSERT_GE(orb, 0);
+  EXPECT_EQ(SpellTokens_All()[orb].flies, "spell_orb") << "the orb flies as spell_orb";
+  EXPECT_EQ(SpellTokens_All()[orb].speedDm, 20) << "the orb's speedDm is 20";
+  EXPECT_EQ(SpellTokens_All()[orb].reachDm, 120) << "the orb's reachDm is 120";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("fire")), "spell_orb_fire") << "fire row";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("frost")), "spell_orb_frost") << "frost row";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("rot")), "spell_orb_rot") << "rot row";
+  EXPECT_EQ(RowId("spell_orb", -1), "spell_orb") << "no mana: the plain one";
+  EXPECT_EQ(RowId("spell_orb", Mana_Aether()), "spell_orb") << "Aether: the plain one";
+  ProjKind k; ASSERT_TRUE(Proj_KindNamed("spell_orb", k));
+  EXPECT_GE(Proj_Kind(k).life * 60.0f, 900.0f) << "the row's life is a backstop above the interpreter's";
 }
 
 TEST(SpellCarriers, ListenerMapsEvents) {
@@ -235,5 +348,138 @@ TEST(SpellCarriers, LaunchFliesAShotAndEndStopsIt) {
     SpellCarriers_Reset();
     EXPECT_EQ(Projectiles_Count(), 0) << "a reset ends what flies";
     EXPECT_EQ(SpellCarriers_Live(), 0);
+}
+
+// (#2820; spec 8.1, suite SpellHost) A bolt meets players only when it carries something for them or the server plays pvp, and
+// never the caster it leaves from.
+TEST(SpellHost, BoltSkipsItsCaster) {
+    Tables();
+    const int bolt = SpellTokens_Find("bolt");
+    ASSERT_GE(bolt, 0);
+    const SpellToken& tok = SpellTokens_All()[bolt];
+    SpellCtx from;
+    from.caster = kSpellLocalCaster; from.body = 77;
+    from.origin = DVec3{ 100.0, 0.0, 0.0 };
+    from.dir = Vector3{ 0.0f, 1.0f, 0.0f };
+
+    EXPECT_EQ(SpellCarriers_SkipOf(kSpellLocalCaster), 0u) << "the local caster is player 0 to the projectile core";
+    EXPECT_EQ(SpellCarriers_SkipOf(5), 5u) << "a remote caster is its session";
+    EXPECT_EQ(SpellCarriers_SkipOf(kSpellLocalCaster + 1), 0xFFFFFFFFu) << "nobody";
+
+    // Bolt -> Burn, pvp off: as P4, creatures only.
+    ProjSpawn s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature, false, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures);
+    EXPECT_EQ(s.listener, 1);
+    EXPECT_TRUE(s.authoritative);
+    EXPECT_FLOAT_EQ(s.damage, 0.0f);
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature | kFindPoint, false, 0);
+    EXPECT_EQ(s.targets, kProjHitsCreatures) << "a light is nothing a player stops";
+
+    // Bolt -> Heal: players are in the mask, the caster is skipped.
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("life"), kFindPlayer, false, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures | kProjHitsPlayers);
+    EXPECT_EQ(s.skipSession, 0u) << "the local caster's bolt never hits the local player";
+
+    // Bolt -> Burn with pvp on, from a remote caster: players in the mask, its own session skipped.
+    from.caster = 5;
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature, true, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures | kProjHitsPlayers);
+    EXPECT_EQ(s.skipSession, 5u);
+    EXPECT_NE(s.skipSession, 0xFFFFFFFFu) << "a bolt that can meet players always skips someone";
+}
+
+// (#2820) A burst measures a player from the nearest point of its capsule axis (feet to head). A body whose up is +x here.
+TEST(SpellCarriers, BurstMeasuresAPlayerFromItsAxis) {
+    const Vector3 feet{ 1000.0f, 0.0f, 0.0f };
+    SpellBurstCand c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1001.6f, 0.0f, 0.0f }, 1.0f);   // a nova at the caster's own eye
+    EXPECT_EQ(c.target.kind, SpellTarget::Player);
+    EXPECT_EQ(c.target.id, 9u);
+    EXPECT_NEAR(c.distM, 0.0f, 1e-3f);
+    EXPECT_NEAR(c.at.x, 1001.6, 1e-3);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1000.85f, 0.0f, 3.0f }, 1.0f);                 // 3 m beside its middle
+    EXPECT_NEAR(c.distM, 3.0f, 1e-3f);
+    EXPECT_NEAR(c.at.x, 1000.85, 1e-3);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1003.7f, 0.0f, 0.0f }, 1.0f);                  // 2 m above its head
+    EXPECT_NEAR(c.distM, 2.0f, 1e-3f);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 998.0f, 0.0f, 0.0f }, 1.0f);                   // 2 m under its feet
+    EXPECT_NEAR(c.distM, 2.0f, 1e-3f);
+    EXPECT_NEAR(c.at.x, 1000.0, 1e-3);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1000.0f, 0.0f, 3.0f }, 2.0f);                  // a body at scale 2
+    EXPECT_NEAR(c.distM, 6.0f, 1e-3f);
+}
+
+// ---- P5 (#2808): the burst ----
+
+namespace {
+SpellBurstCand Cand(uint64_t id, float distM) {
+    SpellBurstCand c;
+    c.target = SpellTarget{ SpellTarget::Creature, id };
+    c.at = DVec3{ (double)id, 0.0, 0.0 };   // told apart by its id
+    c.distM = distM;
+    return c;
+}
+}
+
+TEST(SpellCarriers, BurstReachesTheNearestFirst) {
+    std::vector<SpellTarget> hits{ SpellTarget{ SpellTarget::Point, 99 } };   // what was there is replaced
+    std::vector<DVec3> at{ DVec3{} };
+    const int n = SpellCarriers_BurstPick({ Cand(5, 3.0f), Cand(2, 1.0f), Cand(4, 5.0f), Cand(9, 2.0f) }, 4.0f, 8, hits, at);
+    ASSERT_EQ(n, 3) << "the one 5 m away is outside a 4 m burst";
+    ASSERT_EQ(hits.size(), 3u);
+    ASSERT_EQ(at.size(), 3u);
+    EXPECT_EQ(hits[0].id, 2u);
+    EXPECT_EQ(hits[1].id, 9u);
+    EXPECT_EQ(hits[2].id, 5u);
+    for (size_t i = 0; i < hits.size(); ++i) {
+        EXPECT_EQ(hits[i].kind, SpellTarget::Creature);
+        EXPECT_DOUBLE_EQ(at[i].x, (double)hits[i].id) << "each hit keeps its own place";
+    }
+}
+
+TEST(SpellCarriers, BurstTiesGoToTheLowerId) {
+    std::vector<SpellTarget> hits;
+    std::vector<DVec3> at;
+    ASSERT_EQ(SpellCarriers_BurstPick({ Cand(8, 1.0f), Cand(3, 1.0f), Cand(6, 1.0f), Cand(7, 0.5f) }, 4.0f, 8, hits, at), 4);
+    EXPECT_EQ(hits[0].id, 7u);
+    EXPECT_EQ(hits[1].id, 3u);
+    EXPECT_EQ(hits[2].id, 6u);
+    EXPECT_EQ(hits[3].id, 8u);
+}
+
+TEST(SpellCarriers, BurstCapsAtItsArea) {
+    std::vector<SpellBurstCand> ten;
+    for (uint64_t id = 20; id > 10; --id) ten.push_back(Cand(id, 1.0f));
+    std::vector<SpellTarget> hits;
+    std::vector<DVec3> at;
+    ASSERT_EQ(SpellCarriers_BurstPick(ten, 4.0f, 8, hits, at), 8);
+    ASSERT_EQ(hits.size(), 8u);
+    EXPECT_EQ(hits.front().id, 11u);
+    EXPECT_EQ(hits.back().id, 18u) << "the two highest ids are the ones left out";
+    EXPECT_EQ(SpellCarriers_BurstPick(ten, 4.0f, 0, hits, at), 0);
+    EXPECT_TRUE(hits.empty());
+    EXPECT_TRUE(at.empty());
+}
+
+TEST(SpellCarriers, BurstEdgeIsInsideAndNothingIsNothing) {
+    std::vector<SpellTarget> hits;
+    std::vector<DVec3> at;
+    EXPECT_EQ(SpellCarriers_BurstPick({ Cand(1, 4.0f), Cand(2, 4.01f) }, 4.0f, 8, hits, at), 1) << "at the radius: reached";
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0].id, 1u);
+    EXPECT_EQ(SpellCarriers_BurstPick({}, 4.0f, 8, hits, at), 0);
+    EXPECT_TRUE(hits.empty());
+}
+
+TEST(SpellCarriers, ShippedBurstRow) {
+    Tables();
+    const int burst = SpellTokens_Find("burst");
+    ASSERT_GE(burst, 0) << "the burst ships";
+    const SpellToken& t = SpellTokens_All()[burst];
+    EXPECT_EQ(t.code, "br");
+    EXPECT_EQ(t.Shape(), CarrierShape::Burst);
+    EXPECT_EQ(t.reachDm, 40) << "its radius: 4 m";
+    EXPECT_EQ(t.area, 8) << "at most eight targets";
+    EXPECT_TRUE(t.flies.empty());
+    EXPECT_EQ(t.finds, (uint8_t)(kFindCreature | kFindPlayer | kFindPoint));
 }
 #endif
