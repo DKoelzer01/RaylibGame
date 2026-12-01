@@ -585,8 +585,52 @@ void Repair(Canvas& cv) {
     Symbol(cv, Sym::Plus, 32, 38, 11, kWhite);
 }
 
-// One item -> its painter.
-void PaintItem(Canvas& cv, const ItemDef& d) {
+// (#2779) Foci: wand, staff, scepter (magic_items.txt), plain or inscribed. An inscribed copy (record "b=<book>") draws as
+// "<id>#inscribed": the same focus with a band of ink runes round the shaft and a page tab tied below it, a shape cue as
+// well as the tip's glow (#1432).
+enum class FocusKind { Wand, Staff, Scepter };
+void Focus(Canvas& cv, FocusKind k, C3 c, bool inscribed) {
+    const C3 oak{ 0.56f, 0.38f, 0.2f }, bronze{ 0.78f, 0.55f, 0.26f }, crystal = Mix(c, kWhite, 0.25f);
+    // the shaft: from the grip (bottom left) to the tip (top right)
+    const V2 a = k == FocusKind::Staff ? V2{ 10, 58 } : k == FocusKind::Wand ? V2{ 16, 52 } : V2{ 18, 52 };
+    const V2 b = k == FocusKind::Staff ? V2{ 46, 14 } : k == FocusKind::Wand ? V2{ 44, 22 } : V2{ 40, 26 };
+    const float r = k == FocusKind::Staff ? 2.8f : k == FocusKind::Wand ? 2.3f : 3.6f;
+    const C3 shaft = k == FocusKind::Scepter ? bronze : oak;
+    if (inscribed) cv.paint(Circle(b.x + 4, b.y - 4, 13), Flat(c), 0, 0.28f); // the tip's glow, under everything
+    cv.paint(Capsule(a.x, a.y, b.x, b.y, r), Round(shaft, 28, 36, 30));
+    if (k == FocusKind::Scepter) { // a pommel and a collar
+        cv.paint(Circle(a.x, a.y, 5), Round(bronze, a.x - 1, a.y - 1, 5));
+        cv.paint(Circle(b.x, b.y, 5.5f), Round(bronze, b.x - 1, b.y - 1, 5.5f));
+    } else {
+        cv.paint(Capsule(a.x + 2, a.y - 2.5f, a.x + 7, a.y - 8.5f, r + 0.8f), Round(Mix(shaft, kDark, 0.45f), a.x + 4, a.y - 6, 6)); // the grip wrap
+    }
+    // the head: a crystal on the wand, a crystal in a cage of three prongs on the staff, a crowned crystal on the scepter
+    const float gx = b.x + 5, gy = b.y - 5;
+    if (k == FocusKind::Staff)
+        for (int i = 0; i < 3; ++i) {
+            const float ang = -0.6f + i * 0.6f + 0.785f;
+            cv.line(b.x, b.y, gx + cosf(ang + 1.57f) * 7.5f, gy - sinf(ang + 1.57f) * 7.5f, 1.3f, Mix(oak, kDark, 0.3f));
+        }
+    if (k == FocusKind::Scepter)
+        for (int i = -1; i <= 1; ++i) cv.paint(Poly({ { gx + i * 6.0f - 2.5f, gy + 4 }, { gx + i * 6.0f + 2.5f, gy + 4 }, { gx + i * 6.5f, gy - 6 } }), Lin(bronze), 0.8f);
+    const float gs = k == FocusKind::Wand ? 6.0f : 7.5f;
+    cv.paint(Poly({ { gx, gy - gs * 1.3f }, { gx + gs * 0.75f, gy }, { gx, gy + gs * 0.9f }, { gx - gs * 0.75f, gy } }), Lin(crystal));
+    cv.shine(gx - gs * 0.25f, gy - gs * 0.45f, gs * 0.18f, gs * 0.35f, 0.6f);
+    if (!inscribed) return;
+    // runes: three short ink strokes across the shaft below the head, and a page tab tied under them
+    const float dx = (b.x - a.x), dy = (b.y - a.y), len = hypotf(dx, dy), ux = dx / len, uy = dy / len, nx = -uy, ny = ux;
+    for (int i = 0; i < 3; ++i) {
+        const float t = 0.55f + i * 0.09f, mx = a.x + dx * t, my = a.y + dy * t;
+        cv.line(mx - nx * (r + 1.2f), my - ny * (r + 1.2f), mx + nx * (r + 1.2f) + ux * 1.5f, my + ny * (r + 1.2f) + uy * 1.5f, 0.9f, C3{ 0.16f, 0.11f, 0.08f });
+    }
+    const float tx = a.x + dx * 0.5f + nx * 4, ty = a.y + dy * 0.5f + ny * 4; // the tab hangs on the lower side
+    cv.paint(Box(tx + 4, ty + 6, 5, 6.5f, 0.8f, 0.2f), Lin(C3{ 0.94f, 0.89f, 0.78f }), 1.0f);
+    cv.line(tx + 1.5f, ty + 4, tx + 6.5f, ty + 5, 0.6f, C3{ 0.16f, 0.11f, 0.08f });
+    cv.line(tx + 1.2f, ty + 7, tx + 6.2f, ty + 8, 0.6f, C3{ 0.16f, 0.11f, 0.08f });
+}
+
+// One item -> its painter (inscribed: a focus with a book, #2779).
+void PaintItem(Canvas& cv, const ItemDef& d, bool inscribed = false) {
     const std::string& id = d.id;
     const C3 c = FromColor(d.color);
     auto ends = [&](const char* s) { const size_t n = strlen(s); return id.size() >= n && id.compare(id.size() - n, n, s) == 0; };
@@ -614,6 +658,7 @@ void PaintItem(Canvas& cv, const ItemDef& d) {
         WeaponHeadIcon(cv, ends("_spearhead") ? WeaponKind::Spear : ends("_mace_head") ? WeaponKind::Mace : WeaponKind::Sword, c, starts("rough_"));
         return;
     }
+    if (is({ "wand", "staff", "scepter" })) { Focus(cv, id == "wand" ? FocusKind::Wand : id == "staff" ? FocusKind::Staff : FocusKind::Scepter, c, inscribed); return; }
     if (id == "campfire") { Campfire(cv); return; }
     if (id == "chest") { Chest(cv, c); return; }
     if (IsMachineItem(id)) {
@@ -746,6 +791,13 @@ void ItemIcons_Init() {
             keys.push_back(items[i].id + "@" + m);
         }
     }
+    // (#2779) An inscribed focus (record "b=<book>") draws as "<id>#inscribed" (ItemIcons_Key)
+    const size_t plain = items.size();
+    for (size_t i = 0; i < base; ++i)
+        if (items[i].id == "wand" || items[i].id == "staff" || items[i].id == "scepter") {
+            items.push_back(items[i]);
+            keys.push_back(items[i].id + "#inscribed");
+        }
     const int n = (int)items.size();
     if (n == 0) return;
     const int rows = (n + kCols - 1) / kCols;
@@ -759,7 +811,7 @@ void ItemIcons_Init() {
             for (int i = t; i < n; i += threads) {
                 Canvas cv;
                 cv.seed = (int)std::hash<std::string>{}(keys[i]) & 0x7FFF;
-                PaintItem(cv, items[i]);
+                PaintItem(cv, items[i], (size_t)i >= plain);
                 const int ox = (i % kCols) * kPx, oy = (i / kCols) * kPx;
                 for (int y = 0; y < kPx; ++y)
                     for (int x = 0; x < kPx; ++x) {
@@ -788,6 +840,7 @@ void ItemIcons_Unload() {
 
 bool ItemIcons_Has(const std::string& id) { return atlas.id > 0 && cellOf.count(id) > 0; }
 std::string ItemIcons_Key(const std::string& id, const std::string& data) {
+    if (data.rfind("b=", 0) == 0 && cellOf.count(id + "#inscribed")) return id + "#inscribed"; // (#2779) a focus with a book
     const std::string head = Composed_HeadOf(id, data);
     if (head.empty()) return id;
     std::string key = id + "@" + head;
