@@ -3643,8 +3643,8 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
             if (patch > -0.45f * Vector3DotProduct(normal, up)) return VoxelMaterial::Ice;
         }
         if (fungalBand && region == UndergroundRegion::Fungal) {
-            const float mat = rocks.fractal(2, p.x * 3.0f + 611.0f, p.y * 3.0f, p.z * 3.0f);
-            if (mat > 0.15f - 0.5f * Vector3DotProduct(normal, up)) return VoxelMaterial::Mycelium;
+            const float mat = rocks.fractal(2, p.x * 3.0f + 611.0f, p.y * 3.0f, p.z * 3.0f) + 0.5f * rocks.fractal(2, p.x * 14.0f, p.y * 14.0f + 611.0f, p.z * 14.0f);
+            if (mat > 0.3f - 0.55f * Vector3DotProduct(normal, up)) return VoxelMaterial::Mycelium;
         }
     }
     return rockHere();
