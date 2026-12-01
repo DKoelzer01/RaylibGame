@@ -478,8 +478,8 @@ struct FakeApi : SpellWorldApi {
     // Carriers that fly (#2767): a launch is counted and given an id; nothing lands unless the test reports it (SpellHost_OnCarrier).
     int launches = 0, ended = 0;
     uint32_t lastCarrier = 0;
-    int lastPierce = 0;   // (#2899) what the last launch's ctx asked for
-    uint32_t Launch(const SpellCtx& c, int, int, uint8_t, uint32_t) override { ++launches; lastPierce = c.pierce; return ++lastCarrier; }
+    int lastPierce = 0, lastBounces = 0;   // (#2899) what the last launch's ctx asked for
+    uint32_t Launch(const SpellCtx& c, int, int, uint8_t, uint32_t) override { ++launches; lastPierce = c.pierce; lastBounces = c.bounces; return ++lastCarrier; }
     DVec3 EndCarrier(uint32_t) override { ++ended; return {}; }
     // A burst (#2808): the creatures in `near` are all within it; what it was asked is kept.
     std::vector<uint64_t> near;
@@ -969,6 +969,53 @@ TEST(SpellHost, PierceStrikesAndFliesOn) {   // (#2899)
     clock.To(fire + 41);
     EXPECT_EQ(rig.api.applied, 3) << "Burn on the second creature, then the on-hit Self Heal";
     EXPECT_EQ(rig.api.ended, 0);
+}
+
+TEST(SpellHost, EachBounceReleasesOncePerBounceAndRefundsTheRest) {   // (#2786, #2899)
+    HostRig rig;
+    TomeGuard tome;
+    Pages({ "spellcraft", "bound_moments", "flung_spells", "swift_and_wide", "lingering_spells" });
+    const char* g = "g1/rt,bn,bo,bu,eb,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6";   // Bounce Bolt Burn; each bounce Self Heal
+    Hold(rig, "staff", g);
+    const auto plan = PlanOf("staff", g);
+    ASSERT_TRUE(plan != nullptr) << "Bounce Bolt Burn; each bounce Self Heal compiles for a staff";
+    const PlanNode& bolt = plan->nodes[plan->steps[0].first];
+    ASSERT_EQ(bolt.bounces, 2);
+    ASSERT_EQ(bolt.triggers.size(), 2u) << "one payload a bounce it may make";
+    const int life = bolt.lifeTicks;
+    {   // both bounces come
+        const SpellCastAnswer a = Req(100);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 100 + Deck_Ticks(a.windupMs);
+        Clock clock(100);
+        clock.To(fire);
+        ASSERT_EQ(rig.api.launches, 1);
+        EXPECT_EQ(rig.api.lastBounces, 2) << "the world lets it bounce twice";
+        SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Bounce, SpellTarget{}, DVec3{}, fire + 20);
+        clock.To(fire + 21);
+        EXPECT_EQ(rig.api.applied, 1) << "the first bounce's Self Heal";
+        SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Bounce, SpellTarget{}, DVec3{}, fire + 40);
+        clock.To(fire + 41);
+        EXPECT_EQ(rig.api.applied, 2) << "the second bounce's Self Heal";
+        clock.To(fire + life + 5);
+        for (const SpellHostEvent& e : SpellHost_Events()) EXPECT_FALSE(e.refund) << "every payload came";
+    }
+    {   // one bounce, then the bolt's life ends: the second payload goes back
+        SpellHost_Reset();
+        rig.magic = MagicPlayerState();
+        rig.api.launches = rig.api.ended = rig.api.applied = 0;
+        const SpellCastAnswer a = Req(2000);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 2000 + Deck_Ticks(a.windupMs);
+        Clock clock(2000);
+        clock.To(fire);
+        SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Bounce, SpellTarget{}, DVec3{}, fire + 20);
+        clock.To(fire + life + 5);
+        EXPECT_EQ(rig.api.applied, 1) << "only the first bounce's Self Heal";
+        bool refunded = false;
+        for (const SpellHostEvent& e : SpellHost_Events()) refunded = refunded || e.refund;
+        EXPECT_TRUE(refunded) << "the bounce that never came is given back";
+    }
 }
 
 TEST(SpellHost, BoltFliesThroughTheHost) {

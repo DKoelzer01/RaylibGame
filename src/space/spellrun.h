@@ -24,6 +24,7 @@ struct SpellCtx {
     SpellTarget target;     // a payload's: what the trigger's carrier hit (or the point it reached)
     uint64_t hint = 0;      // the creature id the caster's client aimed at; a payload sets it to its target
     int speedPermille = 1000;   // (#2899) a bolt's flight speed as a share of its carrier's; set by the interpreter at launch
+    int bounces = 0;            // (#2786, #2899) surfaces a bolt may bounce off; set at launch
     int pierce = 0;             // (#2899) creatures a bolt flies through, and whether it flies straight (no gravity); set at launch
     bool flat = false;
     int durationPermille = 1000;   // (#2899) how long the effects last (a Light's glow); set where the effects apply
@@ -54,7 +55,7 @@ struct SpellWorldApi {
 };
 
 constexpr int kSpellCarriersPerCaster = 16;   // live flying carriers a caster; one more is not launched
-enum class CarrierEnd : uint8_t { Creature, Player, Solid, Expire, Pass };   // Solid: ground or a part; Pass (#2899): a `pierce` bolt struck a creature and flies on
+enum class CarrierEnd : uint8_t { Creature, Player, Solid, Expire, Pass, Bounce };   // Solid: ground or a part; Pass (#2899): a `pierce` bolt struck a creature and flies on
 
 constexpr int kSpellFiringsPerTick = 64;    // node firings a tick over all casters; the rest wait their turn in order
 constexpr int kSpellInstancesPerCaster = 8; // a ninth ends the oldest early

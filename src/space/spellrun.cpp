@@ -31,6 +31,7 @@ struct Carrier {
     SpellCtx ctx;
     long long timeoutTick = 0;
     uint64_t timeoutSeq = 0;
+    int bounced = 0;   // (#2899) surfaces it has bounced off: the next each-bounce payload is bounceIdx bounced + 1
 };
 
 struct Inst {
@@ -187,9 +188,9 @@ void End(SpellRun& r, Inst& in, SpellWorldApi& api, long long tick) {
             if (in.released[i][t]) continue;
             const PlanTrigger& tr = p.nodes[i].triggers[t];
             const int price = KidsPrice{ p, in.step, i, tr.children, {} }.Total();
-            if (tr.pulseTick > 0) {   // (#2898) pulses that never came: silent (Branch) once one of them fired
+            if (tr.pulseTick > 0 || tr.bounceIdx > 0) {   // (#2898, #2899) pulses and bounces that never came: silent (Branch) once one of them fired
                 bool any = false;
-                for (int u = 0; u < (int)p.nodes[i].triggers.size(); ++u) any = any || (p.nodes[i].triggers[u].pulseTick > 0 && p.nodes[i].triggers[u].token == tr.token && in.released[i][u]);
+                for (int u = 0; u < (int)p.nodes[i].triggers.size(); ++u) any = any || ((p.nodes[i].triggers[u].pulseTick > 0 || p.nodes[i].triggers[u].bounceIdx > 0) && p.nodes[i].triggers[u].token == tr.token && in.released[i][u]);
                 (any ? quiet : other) += price;
             } else if (in.fired[i] && tr.token == r.tokOnHit) miss += price; else other += price;
         }
@@ -239,7 +240,7 @@ void ScheduleTriggers(SpellRun& r, Inst& in, int node, const SpellCtx& scope, co
     const PlanNode& n = in.plan->nodes[node];
     for (int t = 0; t < (int)n.triggers.size(); ++t) {
         const PlanTrigger& tr = n.triggers[t];
-        if (tr.pulseTick > 0) continue;   // (#2898) a pulse belongs to the flight, not to its end
+        if (tr.pulseTick > 0 || tr.bounceIdx > 0) continue;   // (#2898, #2899) a pulse or a bounce belongs to the flight, not to its end
         Event rel; rel.kind = Event::Release; rel.node = node; rel.trig = t;
         rel.ctx = scope; rel.ctx.origin = at; rel.ctx.target = target; rel.ctx.hint = 0;
         if (tr.token == r.tokOnHit) { if (!hit) continue; rel.tick = tick; }
@@ -273,7 +274,7 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
 
     if (shape == CarrierShape::Bolt) {
         // Nothing applies and no trigger is scheduled at launch: the bolt's end does both (Arrive).
-        ctx.pierce = n.pierce; ctx.flat = n.flat;
+        ctx.pierce = n.pierce; ctx.flat = n.flat; ctx.bounces = n.bounces;
         ctx.speedPermille = n.speedPermille;   // (#2899) after `scope` was copied: a payload's own node sets its own
         const uint32_t cid = r.CarriersOf(in.caster) >= kSpellCarriersPerCaster ? 0 : api.Launch(ctx, n.carrier, KindOf(n), FindsOf(n), in.id);
         if (cid == 0) {   // too many in the air, or the world has no room: it ends where it stands
@@ -329,6 +330,19 @@ void Settle(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long
     CarrierEnd what = e.what;
     SpellTarget met = e.ctx.target;
     DVec3 at = e.ctx.origin;
+    if (e.kind == Event::Arrive && what == CarrierEnd::Bounce) {   // (#2899) it bounced: this bounce's payload is released from here; it flies on
+        Carrier& live = it->second;
+        ++live.bounced;
+        r.Log("t=%lld c=%u bounce n=%d k=%d", tick, in.id, c.node, live.bounced);
+        const PlanNode& bn = in.plan->nodes[c.node];
+        for (int t = 0; t < (int)bn.triggers.size(); ++t) {
+            if (bn.triggers[t].bounceIdx != live.bounced) continue;
+            Event rel; rel.kind = Event::Release; rel.node = c.node; rel.trig = t; rel.tick = tick;
+            rel.ctx = c.ctx; rel.ctx.origin = at; rel.ctx.target = SpellTarget{ SpellTarget::Point, 0 }; rel.ctx.hint = 0;
+            r.Push(in, rel);
+        }
+        return;
+    }
     if (e.kind == Event::Arrive && what == CarrierEnd::Pass) {   // (#2899) `pierce`: the effects strike what it met; it flies on, and its triggers wait for its end
         SpellCtx ctx = c.ctx;
         ctx.origin = at; ctx.target = met;

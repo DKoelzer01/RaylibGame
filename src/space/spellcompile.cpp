@@ -245,7 +245,7 @@ struct Compiler {
         pn.carrier = g.nodes[node].token; pn.mods = ctx.mods; pn.delayTicks = ctx.delay; pn.conds = ctx.conds;
         pn.parent = ctx.scope; pn.depth = ctx.depth; pn.level = ctx.level; pn.graphNode = node;
         pn.reachDm = t.reachDm; pn.yawTenths = ctx.yaw;
-        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; pn.durationPermille = pn.durationPermille * Tok(m).durationMul / 1000; pn.pierce += Tok(m).pierceAdd; pn.flat = pn.flat || Tok(m).flat; }
+        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; pn.durationPermille = pn.durationPermille * Tok(m).durationMul / 1000; pn.bounces += Tok(m).bounceAdd; pn.pierce += Tok(m).pierceAdd; pn.flat = pn.flat || Tok(m).flat; }
         // A bolt lives for its range over its speed (integer ticks, floored); its triggers start when it ends.
         if (t.Shape() == CarrierShape::Bolt) pn.lifeTicks = std::max(1, pn.reachDm * 60 / std::max(1, t.speedDm * pn.speedPermille / 1000));
 
@@ -280,19 +280,22 @@ struct Compiler {
             const int trig = g.wires[w].to;
             const SpellToken& tt = Tok(g.nodes[trig].token);
             if ((!tt.carriers.empty() && std::find(tt.carriers.begin(), tt.carriers.end(), pn.carrier) == tt.carriers.end())
-                || (tt.pulses > 0 && t.Shape() != CarrierShape::Bolt)) {   // a pulse needs a flight, whatever the table lists
+                || (tt.pulses > 0 && t.Shape() != CarrierShape::Bolt)   // a pulse needs a flight, whatever the table lists
+                || (tt.eachBounce && pn.bounces <= 0)) {                // (#2899) and each bounce needs a Bounce on the carrier
                 Issue(SpellError::TriggerCarrier, trig, w, Fmt("%s never happens on %s.", tt.name.c_str(), t.name.c_str())); continue;
             }
             const int payload = WiredTo(trig, 0);
             if (payload < 0) { Issue(SpellError::EmptyTrigger, trig, -1, Fmt("%s has nothing to release.", tt.name.c_str())); continue; }
             // (#2898) A pulse holds its payload once a pulse, each expanded fresh: a static multiplier, counted by the focus.
-            for (int k = 0, rounds = std::max(1, tt.pulses); k < rounds && !abort; ++k) {
+            // (#2899) An each-bounce trigger the same, once per bounce the carrier may make.
+            for (int k = 0, rounds = tt.eachBounce ? pn.bounces : std::max(1, tt.pulses); k < rounds && !abort; ++k) {
                 Ctx c;
                 c.depth = ctx.depth + 1; c.level = ctx.level + 1; c.scope = idx; c.frameNode = node; c.frame = frame; c.echoUse = ctx.echoUse;
                 const int before = (int)plan.nodes.size();
                 Expand(payload, c);
                 PlanTrigger pt; pt.token = g.nodes[trig].token; pt.param = tt.hasParam ? ParamOf(trig) : 0;
                 if (tt.pulses > 0) pt.pulseTick = tt.pulseTicks * (k + 1);
+                if (tt.eachBounce) pt.bounceIdx = k + 1;
                 for (int i = before; i < (int)plan.nodes.size(); ++i) if (plan.nodes[i].parent == idx) pt.children.push_back(i);
                 if (!pt.children.empty()) plan.nodes[idx].triggers.push_back(pt);   // a payload that came to nothing drops its trigger
             }
@@ -445,6 +448,7 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
             if (n.speedPermille != 1000) s += Fmt(" speed=%d", n.speedPermille);
             if (n.areaAdd != 0) s += Fmt(" area=%d", n.areaAdd);
             if (n.durationPermille != 1000) s += Fmt(" duration=%d", n.durationPermille);
+            if (n.bounces != 0) s += Fmt(" bounce=%d", n.bounces);
             if (n.pierce != 0) s += Fmt(" pierce=%d", n.pierce);
             if (n.flat) s += " flat";
             s += "\n";
@@ -471,9 +475,10 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     for (size_t e = 0; e < n.effects.size(); ++e) s += (e ? " + " : "") + toks[n.effects[e]].name;
     if (n.delayTicks > 0) s += Fmt(" (+%.2f s)", n.delayTicks / 60.0);
     for (const PlanTrigger& t : n.triggers) {
-        if (t.pulseTick > toks[t.token].pulseTicks) continue;   // (#2898) the later pulses repeat the first: said once
+        if (t.pulseTick > toks[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
         s += ". " + toks[t.token].name;
         if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
+        if (t.bounceIdx > 0) s += Fmt(" x%d", n.bounces);
         if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
         s += ": ";
         for (size_t c = 0; c < t.children.size(); ++c) s += (c ? "; " : "") + DescribeNode(p, t.children[c]);
@@ -861,6 +866,14 @@ TEST(SpellCompile, SpeedShortensTheBoltsLifeAndAreaAddsBurstTargets) {   // (#28
     EXPECT_TRUE(c.plan.nodes[0].flat);
     EXPECT_EQ(c.plan.steps[0].costTenths, 231) << "100 x 1.4 x 1.1 = 154, x 1.5";
     EXPECT_FALSE(Compile("g1/rt,bo,bu/0.0-1,1.0-2").plan.nodes[0].flat);
+    const Result e = Compile("g1/rt,bn,bo,bu,eb,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6");   // (#2786, #2899) bounce and each_bounce
+    ASSERT_TRUE(e.ok) << Codes(e);
+    EXPECT_EQ(e.plan.nodes[0].bounces, 2);
+    ASSERT_EQ(e.plan.nodes[0].triggers.size(), 2u);
+    EXPECT_EQ(e.plan.nodes[0].triggers[0].bounceIdx, 1);
+    EXPECT_EQ(e.plan.nodes[0].triggers[1].bounceIdx, 2);
+    EXPECT_EQ(e.plan.nodes.size(), 3u) << "the bolt and one payload a bounce";
+    EXPECT_FALSE(Compile("g1/rt,bo,bu,eb,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5").ok) << "each bounce needs a Bounce on the bolt";
     const Result d = Compile("g1/rt,du,to,li/0.0-1,1.0-2,2.0-3");   // (#2899) duration
     ASSERT_TRUE(d.ok) << Codes(d);
     EXPECT_EQ(d.plan.nodes[0].durationPermille, 1500);

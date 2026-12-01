@@ -16,7 +16,8 @@
 
 // children: plan node indices. pulseTick (#2898): above 0 the trigger is one pulse of a flying carrier, released that many
 // ticks after the launch from where the carrier is then (never, if the flight ended first); 0: released at the carrier's end.
-struct PlanTrigger { int token = -1; int param = 0; std::vector<int> children; int pulseTick = 0; };
+// bounceIdx (#2899): above 0 the trigger is the payload of that bounce (1 the first) of a bouncing carrier.
+struct PlanTrigger { int token = -1; int param = 0; std::vector<int> children; int pulseTick = 0; int bounceIdx = 0; };
 struct PlanCond { int ifId = 0; bool want = true; };   // index into SpellPlan::ifs; `want`: the then side (true) or the else side
 
 // A decision node of the plan: sampled once per scope (the cast press or the release of a trigger), never again inside it.
@@ -44,6 +45,7 @@ struct PlanNode {
     int speedPermille = 1000;          // (#2899) the speed modifiers' product: the carrier flies this much of its own speed
     int areaAdd = 0;                   // (#2899) the area modifiers' sum: extra targets for a burst
     int durationPermille = 1000;       // (#2899) the duration modifiers' product: how long its effects last
+    int bounces = 0;                   // (#2786, #2899) the bounce modifiers' sum: surfaces a bolt bounces off
     int pierce = 0;                    // (#2899) the pierce modifiers' sum: creatures a bolt flies through
     bool flat = false;                 // (#2899) a flat modifier: a bolt without gravity
     int yawTenths = 0;                // (#2899) a split's fan: its direction is the scope's turned by this about the local up, tenths of a degree
