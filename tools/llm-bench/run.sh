@@ -77,7 +77,7 @@ else
          fi'
 fi
 docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$KEYENV" ) \
-  --gpus device=GPU-26c7bdf7-5620-6610-af3f-b4b131814584 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
+  --gpus device=GPU-fd58255f-cf94-483c-86e5-9904a8228155 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
   --cpus 4 --cpu-shares "${CPU_SHARES:-512}" --memory 12g --pids-limit 4096 --security-opt no-new-privileges --cap-drop ALL \
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$T:/task:ro" -v "$RUN:/run" \
   -v "$B/bin:/bench:ro" $( [ -f "$RGLIB" ] && echo -v "$RGLIB:/rg/rglib.py:ro" ) -e RG_CODE_ROOT=/run/rgidx -e RG_BRANCHES=job \
