@@ -308,6 +308,20 @@ const PlanetErosion* PlanetField::erosion() const {
     return erosionState && erosionState->active.load(std::memory_order_acquire) ? &erosionState->bake : nullptr;
 }
 
+// (#2524) The swamps' low floor is part of the bake's input ground: the bake routes its water over the ground the swamp
+// really has, and nothing moves the baked ground afterwards (the rivers' levels were shifted to follow it, #903).
+// RAYLIBGAME_SWAMP_BAKE=0: pulled down after the bake, as before (A/B; bakes its own cache).
+static bool SwampInBake() {
+    static const bool on = !(getenv("RAYLIBGAME_SWAMP_BAKE") && getenv("RAYLIBGAME_SWAMP_BAKE")[0] == '0');
+    return on;
+}
+
+// How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape pulls the ground down by).
+float PlanetField::swampWeight(float temp, float moist, float h) {
+    auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
+    return smooth(0.7f, 0.82f, moist) * smooth(9.0f, 15.0f, temp) * (1.0f - smooth(60.0f, 110.0f, h));
+}
+
 void PlanetField::bakeErosion(const std::string& cachePath) {
     if (moon || !erosionState) return;
     // The whole planet (Plan 7 step 1, #355), on the raw land; then switched on. Loaded from cachePath when a bake of
@@ -489,6 +503,8 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
                 h += (hg - h) * cov * landMask;
             }
         }
+        // (#2524) The swamps' floor (biomeShape's regional part: no dunes at this footprint).
+        if (SwampInBake()) h += biomeShape(dir, h, 1.0e9f);
         // Keep the formations inside the field's elevation bound (maxElevation less its 65 m for detail and landforms):
         // a volcano or a fault on high ground compresses smoothly into the top 200 m instead of poking above the band
         // the chunk selection trusts (#593: seed 42 reached 1759 m against 1755).
@@ -920,7 +936,7 @@ float PlanetField::biomeShape(Vector3 dir, float h, float fp) const {
     const float hot = smooth(16.0f, 20.0f, c.temp);
     const float desert = hot * smooth(0.27f, 0.2f, c.moist);
     const float badlands = hot * smooth(0.2f, 0.27f, c.moist) * (1.0f - smooth(0.36f, 0.42f, c.moist));
-    const float swamp = smooth(0.7f, 0.82f, c.moist) * smooth(9.0f, 15.0f, c.temp) * (1.0f - smooth(60.0f, 110.0f, h));
+    const float swamp = swampWeight(c.temp, c.moist, h);
     if (desert + badlands + swamp < 1e-3f) return 0.0f;
     const float x = dir.x * radius, y = dir.y * radius, z = dir.z * radius;
     float dh = 0.0f;
@@ -937,7 +953,7 @@ float PlanetField::biomeShape(Vector3 dir, float h, float fp) const {
         dh += desert * crest * 9.0f * swell * smooth(4.0f, 20.0f, h) * std::clamp(2.0f - fp / 24.0f, 0.0f, 1.0f);
     }
     // (The badlands' 14 m mesa steps went with the cliff terraces, #543: mesas come from caprock strata in the bake, #587.)
-    if (swamp > 0.0f) {
+    if (swamp > 0.0f && (tBakeInput || !SwampInBake() || !erosion())) { // (with a bake the floor is in its input, #2524)
         // Swamps: pulled down toward a low, gently rolling floor 2-5 m above the sea.
         const float floorH = 3.5f + 1.5f * biomeJitter.fractal(1, x, y, z);
         if (h > floorH) dh += (floorH - h) * 0.85f * swamp;
@@ -1107,7 +1123,8 @@ RiverNetwork::Params PlanetField::riverParams() const {
             if (rp.bankHeight) rp.bankHeight = [this](Vector3 d) { return riverBakeGround(d); };
             if (rp.fineHeight) rp.fineHeight = [this](Vector3 d) { return riverBakeGround(d); };
         }
-        if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD")) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
+        // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
+        if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
     }
     return rp;
 }
@@ -5294,11 +5311,13 @@ int PlanetField::depositNear(Vector3 p, float reach) const {
 
 StrataColumn PlanetField::bakeStrataColumn(Vector3 dir, float h0) const {
     StrataColumn col = strataColumn(dir);
-    if (!BakeBiomeOn()) return col;
+    if (!SwampInBake() && !BakeBiomeOn()) return col;
     // One sample per cell: at 100 m a step in rock across a biome border is what a real contact does, and the borders
     // follow the climate noise (no straight lines). Lighting keeps biomeOf/variantAt bake-free (#1989), so the bake never
     // reads itself.
     const Climate c = climateAt(dir, h0);
+    if (SwampInBake()) col.upliftMul = 1.0f - swampWeight(c.temp, c.moist, h0); // (#2524; h0 has the swamp's floor)
+    if (!BakeBiomeOn()) return col;
     const BiomeVariantTable& t = BiomeVariants();
     const int v = variantAt(dir, h0, dir, c);
     if (v >= 0 && v < (int)t.bake.size()) {
@@ -5606,7 +5625,7 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     }
     PlanetField::tIgnoreBake = false;
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
-    constexpr uint64_t kGolden = 0xe837bf22e557764dull; // the land hash, Linux GCC (sandbox)
+    constexpr uint64_t kGolden = 0x273659eee8d9496aull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
 }
 
