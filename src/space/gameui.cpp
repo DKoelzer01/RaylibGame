@@ -1520,8 +1520,9 @@ static int screenTabsTruncated = 0; // (#2841) tabs whose name was shortened wit
 static void ScreenTabFont(const char* const* labels, int n, float w) {
     const float pad = 4.0f; // (#2841) the row's tabs use 2 px of horizontal padding (ScreenTab)
     screenTabFont = 1.0f;
-    for (int i = 0; i < n; ++i) screenTabFont = std::min(screenTabFont, (w - pad) / std::max(1.0f, ImGui::CalcTextSize(labels[i]).x));
-    screenTabFont = std::max(0.55f, screenTabFont);
+    const float snap = 2.0f; // (#2841) a font scaled down to an exact fit measures a pixel or two wider once its glyphs snap to the pixel grid
+    for (int i = 0; i < n; ++i) screenTabFont = std::min(screenTabFont, (w - pad - snap) / std::max(1.0f, ImGui::CalcTextSize(labels[i]).x));
+    screenTabFont = std::max(0.45f, screenTabFont);
 }
 static bool ScreenTab(const char* label, const char* key, bool on, float w, float h, bool rowFont = false) {
     const ImVec4 bg = on ? ImVec4(0.20f, 0.27f, 0.37f, 1.0f) : ImVec4(0.13f, 0.17f, 0.24f, 1.0f);
@@ -2141,7 +2142,7 @@ void GameUI_Draw(Scene& world) {
         ImGui::SetNextWindowPos(ImVec2(f[0] * D.x, f[1] * D.y), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(f[2] * D.x, f[3] * D.y), ImGuiCond_Always);
     }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(D.x, 0.45f * D.x + 120.0f * s), std::min(D.y, 0.45f * D.y + 80.0f * s)), D); // (the panels need room)
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(D.x, std::max(0.45f * D.x + 120.0f * s, 46.0f * ImGui::GetFontSize())), std::min(D.y, 0.45f * D.y + 80.0f * s)), D); // (the panels need room; the Spells tab needs 46 em, #2841)
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.10f, 0.14f, 0.7f)); // (#1079) the world shows through at 30%; what's in it stays opaque
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
     if (ImGui::Begin("Game window", nullptr, flags)) {
