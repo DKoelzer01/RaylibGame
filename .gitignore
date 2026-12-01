@@ -32,3 +32,6 @@ phonon.dll
 .machine-queue
 .machine-queue.tmp
 cache/
+# Python bytecode from tools/ test runs (code_worker flagged it out_of_scope, #2913)
+__pycache__/
+*.pyc

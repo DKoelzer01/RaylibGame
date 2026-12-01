@@ -23,8 +23,16 @@ bool listening = false;
 ProjNext OnShotEvent(const ProjHit& h) {
     SpellCarrierEnd e;
     if (!SpellCarriers_MapEvent(h, Animals_NetId, e)) return ProjNext::Stop;
+    if (h.what == ProjEvent::Creature && h.pierceLeft > 0) {   // (#2899) `pierce`: it strikes this one and flies on
+        if (live.count(h.id) > 0 && sink) { e.what = CarrierEnd::Pass; sink(e); }
+        return ProjNext::Continue;
+    }
+    if ((h.what == ProjEvent::Terrain || h.what == ProjEvent::Part) && h.bouncesLeft > 0) {   // (#2786, #2899) `bounce`: off the surface, on
+        if (live.count(h.id) > 0 && sink) { e.what = CarrierEnd::Bounce; sink(e); }
+        return ProjNext::Bounce;
+    }
     const bool ours = live.erase(h.id) > 0;
-    Animals_FxEnded(h.id);                // a host's clients end their copy
+    Animals_FxEnded(h.id);          // a host's clients end their copy
     if (ours && sink) sink(e);
     return ProjNext::Stop;
 }
@@ -81,7 +89,10 @@ ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, i
     s.body = from.body;
     s.pos = from.origin;
     if (from.target.kind == SpellTarget::None) s.pos = s.pos + Vector3Scale(dir, kSpellBoltStartM);   // the cast press: out of the hand
-    s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f);
+    s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f * (float)from.speedPermille / 1000.0f);   // (#2899) the speed modifier
+    s.pierce = (uint8_t)std::clamp(from.pierce, 0, 8);   // (#2899)
+    s.gravityScale = from.flat ? 0.0f : 1.0f;
+    s.bounces = (uint8_t)std::clamp(from.bounces, 0, 8);   // (#2786, #2899)
     s.kind = SpellCarriers_Row(carrier.flies, manaKind);
     s.owner = from.caster;
     s.damage = 0.0f;                      // the effects do the damage
@@ -175,6 +186,55 @@ int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int m
     return SpellCarriers_BurstPick(std::move(cands), radiusM, max, hits, at);
 }
 
+bool SpellCarriers_SeekPick(const std::vector<SpellBurstCand>& cands, uint64_t hint, float rangeM, SpellBurstCand& out) {
+    if (hint != 0)
+        for (const SpellBurstCand& c : cands)
+            if (c.target.kind == SpellTarget::Creature && c.target.id == hint) { out = c; return true; }
+    bool found = false;
+    for (const SpellBurstCand& c : cands) {
+        if (c.target.kind != SpellTarget::Creature || !(c.distM <= rangeM)) continue;
+        if (!found || c.distM < out.distM || (c.distM == out.distM && c.target.id < out.target.id)) { out = c; found = true; }
+    }
+    return found;
+}
+
+Vector3 SpellCarriers_Turn(Vector3 vel, Vector3 toward, float maxRad) {
+    const float speed = Vector3Length(vel), tl = Vector3Length(toward);
+    if (speed < 1e-4f || tl < 1e-4f) return vel;
+    const Vector3 a = Vector3Scale(vel, 1.0f / speed), b = Vector3Scale(toward, 1.0f / tl);
+    const float cosA = std::clamp(Vector3DotProduct(a, b), -1.0f, 1.0f);
+    const float ang = acosf(cosA);
+    if (ang <= maxRad) return Vector3Scale(b, speed);
+    // Rotate a toward b by maxRad: the part of b square to a gives the turn's plane (a straight-back target turns about up).
+    Vector3 perp = Vector3Subtract(b, Vector3Scale(a, cosA));
+    if (Vector3Length(perp) < 1e-4f) perp = Vector3CrossProduct(a, Vector3{ 0.0f, 1.0f, 0.0f });
+    if (Vector3Length(perp) < 1e-4f) perp = Vector3CrossProduct(a, Vector3{ 1.0f, 0.0f, 0.0f });
+    perp = Vector3Normalize(perp);
+    return Vector3Scale(Vector3Add(Vector3Scale(a, cosf(maxRad)), Vector3Scale(perp, sinf(maxRad))), speed);
+}
+
+bool SpellCarriers_Seek(uint32_t carrier, uint64_t hint, float rangeM) {
+    if (live.count(carrier) == 0) return false;
+    Vector3 vel{};
+    const uint64_t bodyId = Projectiles_BodyOf(carrier, &vel);
+    DVec3 pos;
+    const Planetoid* body = bodyId ? Planetoid::findNet(bodyId) : nullptr;
+    if (!body || !Projectiles_Where(carrier, pos)) return false;
+    std::vector<SpellBurstCand> cands;
+    for (int i = 0, n = Animals_Count(); i < n; ++i) {
+        if (Animals_Body(i) != body->name || !Animals_Hostile(i)) continue;
+        SpellBurstCand c;
+        c.target = SpellTarget{ SpellTarget::Creature, Animals_NetId(i) };
+        c.at = DVec3(Animals_Position(i));
+        c.distM = Vector3Distance(Animals_Position(i), pos.toFloat()) * (float)body->scale;
+        cands.push_back(c);
+    }
+    SpellBurstCand pick;
+    if (!SpellCarriers_SeekPick(cands, hint, rangeM, pick)) return false;
+    const Vector3 turned = SpellCarriers_Turn(vel, Vector3Subtract(pick.at.toFloat(), pos.toFloat()), kSpellSeekTurnRad);
+    return Projectiles_Steer(carrier, turned);
+}
+
 int SpellCarriers_Live() { return (int)live.size(); }
 
 void SpellCarriers_Reset() {
@@ -222,6 +282,36 @@ TEST(SpellCarriers, ShippedFliesRowsExist) {
     EXPECT_EQ(SpellTokens_All()[bolt].flies, "spell_bolt");
     EXPECT_EQ(SpellTokens_All()[bolt].reachDm, 900);
     EXPECT_EQ(SpellTokens_All()[bolt].speedDm, 300);
+}
+
+TEST(SpellCarriers, SpeedModifierScalesTheLaunchVelocity) {   // (#2899)
+    Tables();
+    const int bolt = SpellTokens_Find("bolt"); ASSERT_GE(bolt, 0);
+    SpellCtx ctx; ctx.body = 1; ctx.dir = Vector3{ 0.0f, 0.0f, 1.0f };
+    EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 30.0f, 0.01f) << "300 dm/s";
+    ctx.speedPermille = 1500;
+    EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 45.0f, 0.01f) << "x 1.5";
+    EXPECT_EQ(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).pierce, 0);
+    EXPECT_EQ(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).gravityScale, 1.0f);
+    ctx.pierce = 2; ctx.flat = true;   // (#2899)
+    const ProjSpawn s = SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0);
+    EXPECT_EQ(s.pierce, 2);
+    EXPECT_EQ(s.gravityScale, 0.0f) << "flat: no gravity";
+}
+
+TEST(SpellCarriers, ShippedOrbRows) {
+  Tables();   // existing helper: loads mana and spell tokens
+  const int orb = SpellTokens_Find("orb"); ASSERT_GE(orb, 0);
+  EXPECT_EQ(SpellTokens_All()[orb].flies, "spell_orb") << "the orb flies as spell_orb";
+  EXPECT_EQ(SpellTokens_All()[orb].speedDm, 20) << "the orb's speedDm is 20";
+  EXPECT_EQ(SpellTokens_All()[orb].reachDm, 120) << "the orb's reachDm is 120";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("fire")), "spell_orb_fire") << "fire row";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("frost")), "spell_orb_frost") << "frost row";
+  EXPECT_EQ(RowId("spell_orb", Mana_Find("rot")), "spell_orb_rot") << "rot row";
+  EXPECT_EQ(RowId("spell_orb", -1), "spell_orb") << "no mana: the plain one";
+  EXPECT_EQ(RowId("spell_orb", Mana_Aether()), "spell_orb") << "Aether: the plain one";
+  ProjKind k; ASSERT_TRUE(Proj_KindNamed("spell_orb", k));
+  EXPECT_GE(Proj_Kind(k).life * 60.0f, 900.0f) << "the row's life is a backstop above the interpreter's";
 }
 
 TEST(SpellCarriers, ListenerMapsEvents) {
@@ -427,6 +517,34 @@ TEST(SpellCarriers, BurstEdgeIsInsideAndNothingIsNothing) {
     EXPECT_EQ(hits[0].id, 1u);
     EXPECT_EQ(SpellCarriers_BurstPick({}, 4.0f, 8, hits, at), 0);
     EXPECT_TRUE(hits.empty());
+}
+
+TEST(SpellCarriers, SeekPrefersTheHintThenTheNearestInRange) {   // (#2900)
+    SpellBurstCand out;
+    const std::vector<SpellBurstCand> cands = { Cand(5, 4.0f), Cand(3, 4.0f), Cand(9, 20.0f), Cand(2, 11.0f) };
+    ASSERT_TRUE(SpellCarriers_SeekPick(cands, 0, 12.0f, out));
+    EXPECT_EQ(out.target.id, 3u) << "nearest within 12 m, the tie to the lower id";
+    ASSERT_TRUE(SpellCarriers_SeekPick(cands, 9, 12.0f, out));
+    EXPECT_EQ(out.target.id, 9u) << "the caster aimed at it: any distance";
+    ASSERT_TRUE(SpellCarriers_SeekPick(cands, 77, 12.0f, out));
+    EXPECT_EQ(out.target.id, 3u) << "a hint that is not there is no hint";
+    EXPECT_FALSE(SpellCarriers_SeekPick({ Cand(9, 20.0f) }, 0, 12.0f, out)) << "nothing within range";
+    EXPECT_FALSE(SpellCarriers_SeekPick({}, 5, 12.0f, out));
+}
+
+TEST(SpellCarriers, TurnKeepsTheSpeedAndLimitsTheAngle) {   // (#2900)
+    const Vector3 vel{ 0.0f, 0.0f, 30.0f };
+    Vector3 r = SpellCarriers_Turn(vel, Vector3{ 0.0f, 0.1f, 5.0f }, 1.05f);   // 1.1 degrees off: straight at it
+    EXPECT_NEAR(Vector3Length(r), 30.0f, 1e-3f);
+    EXPECT_NEAR(Vector3DotProduct(Vector3Normalize(r), Vector3Normalize(Vector3{ 0.0f, 0.1f, 5.0f })), 1.0f, 1e-4f);
+    r = SpellCarriers_Turn(vel, Vector3{ 10.0f, 0.0f, 0.0f }, 0.5f);           // 90 degrees off: only 0.5 rad
+    EXPECT_NEAR(Vector3Length(r), 30.0f, 1e-3f);
+    EXPECT_NEAR(acosf(Vector3DotProduct(Vector3Normalize(r), Vector3Normalize(vel))), 0.5f, 1e-3f);
+    EXPECT_GT(r.x, 0.0f) << "toward it";
+    r = SpellCarriers_Turn(vel, Vector3{ 0.0f, 0.0f, -4.0f }, 0.5f);           // straight back: it still turns
+    EXPECT_NEAR(acosf(Vector3DotProduct(Vector3Normalize(r), Vector3Normalize(vel))), 0.5f, 1e-3f);
+    r = SpellCarriers_Turn(vel, Vector3{}, 0.5f);
+    EXPECT_NEAR(r.z, 30.0f, 1e-4f) << "no target: no turn";
 }
 
 TEST(SpellCarriers, ShippedBurstRow) {

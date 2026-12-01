@@ -82,6 +82,35 @@ class Culprit(unittest.TestCase):
         self.assertIn("flake", why)
 
 
+class BatchPrs(unittest.TestCase):
+    def cm(self, sha, parents, msg):
+        return {"sha": sha, "parents": [{"sha": p} for p in parents], "commit": {"message": msg}}
+
+    def test_first_parent_only_and_dedupe(self):
+        # f1: Fix a (#10)
+        # m1: Merge pull request #11 from x/a\n\nbody (parents: h, f1)
+        # f2: Fix b (#10)
+        # m2: Merge pull request #12 from x/b (parents: m1, f2)
+        # s3: Squash thing (#13) (parents: m2)
+        # m4: Merge pull request #12 from x/b (parents: s3, f2)
+        commits = [
+            self.cm("f1", ["h"], "Fix a (#10)"),
+            self.cm("m1", ["h", "f1"], "Merge pull request #11 from x/a\n\nbody"),
+            self.cm("f2", ["m1"], "Fix b (#10)"),
+            self.cm("m2", ["m1", "f2"], "Merge pull request #12 from x/b"),
+            self.cm("s3", ["m2"], "Squash thing (#13)"),
+            self.cm("m4", ["s3", "f2"], "Merge pull request #12 from x/b"),
+        ]
+        f = Fake([(("GET", "/compare/"), {"commits": commits})])
+        install(f)
+        self.assertEqual(mb.batch_prs("h", "m4"), [11, 12, 13])
+
+    def test_red_not_in_compare(self):
+        f = Fake([(("GET", "/compare/"), {"commits": []})])
+        install(f)
+        self.assertEqual(mb.batch_prs("h", "m4"), [])
+
+
 class Train(unittest.TestCase):
     def setUp(self):
         mb.DRY = False
@@ -130,7 +159,7 @@ class Train(unittest.TestCase):
         mb.summary_saved = lambda rid: True
         mb.pr_touches_code = lambda n: n in prs_touching_code
         f = self.fake([run(2, "tip", conclusion="failure")], [
-            (("GET", "/compare/green...tip"), {"commits": [{"commit": {"message": "Merge pull request #11 from a/b\n\nx"}}]}),
+            (("GET", "/compare/green...tip"), {"commits": [{"sha": "tip", "commit": {"message": "Merge pull request #11 from a/b\n\nx"}}]}),
             (("GET", "/pulls/11"), {"node_id": "N11", "title": "Thing"}),
             (("POST", "/labels"), None), (("POST", "/comments"), None)])
         install(f)

@@ -724,6 +724,9 @@ int main(int argc, char** argv)
     bool seedGiven = false;        // --seed N was passed (a --host new world: else a random seed)
     double autosaveMinutes = kDefaultAutosaveMinutes; // --autosave-minutes N (--host; 0 = off)
     bool serverMode = false; ServerConfig serverCfg; // --server [server.cfg] (#326): --host from a config file, with a console and a log
+    // (#2735) The server soak: --soak-steps [M] runs a --server one sim step a frame at M x real time (M x 60 frames a second;
+    // no M or 0: uncapped) and prints the step cost every 5 sim minutes; --force-showers S forces a meteor shower every S sim s.
+    bool soakSteps = false; int soakSpeed = 0; double forceShowersEvery = 0.0;
     unsigned hostSaveSeed = 0;     // the seed an existing --host save holds
     bool hostNewWorld = false;     // --host: the save did not exist yet
     bool benchHeadless = false;    // --test-headless (#311): the sim runs with --headless, nothing drawn
@@ -1031,6 +1034,8 @@ int main(int argc, char** argv)
                    serverCfg.maxPlayers, serverCfg.password.empty() ? "none" : "set", serverCfg.autosaveMinutes, serverCfg.motd.empty() ? "" : ", motd: ", serverCfg.motd.c_str());
         }
         if (std::string(argv[i]) == "--autosave-minutes" && i + 1 < argc) autosaveMinutes = atof(argv[i + 1]);
+        if (std::string(argv[i]) == "--soak-steps") { soakSteps = true; if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) soakSpeed = atoi(argv[i + 1]); } // (#2735) with --server
+        if (std::string(argv[i]) == "--force-showers" && i + 1 < argc) forceShowersEvery = std::max(1.0, atof(argv[i + 1])); // (#2735)
         if (std::string(argv[i]) == "--nocull") frustumCullingEnabled = false;
         if (std::string(argv[i]) == "--overlay") startWithOverlay = true;
         if (std::string(argv[i]) == "--cam" && i + 3 < argc) { benchCamGiven = true; benchCamOffset = { (float)atof(argv[i+1]), (float)atof(argv[i+2]), (float)atof(argv[i+3]) }; }
@@ -11055,7 +11060,64 @@ int main(int argc, char** argv)
         const bool alive = !survival.dead;
         // One clamped frame time for everything that moves (bodies, ship, player): clamping only the
         // player let the ground spin away under it during a slow frame.
-        const float frameDt = std::min(GameFrameTime(), 0.1f); // fixed while recording (#375)
+        // (#2735) --soak-steps [M] on a --server in play: exactly one sim step a frame at M x real time (uncapped without M),
+        // so sim hours pass in minutes. The cost is each frame's work (gFrameBusyMs: before the frame cap's wait), so a capped
+        // run measures the same as an uncapped one. Uncapped, clients that predict at real time can't follow (#2735 run 1:
+        // the keeper's bot never joined). It starts at the first connection, so every window has the same players (an empty
+        // server's steps are cheaper, and its showers have nobody to land by).
+        // (#2735) A server takes the world fingerprint's samples on a worker once the world is built, not in the first join.
+        static bool fingerprintWarm = false;
+        if (serverMode && !fingerprintWarm && gameState == 1 && !loading) { fingerprintWarm = true; WorldFingerprint_Warm(world); }
+        static bool soakStarted = false;
+        soakStarted = soakStarted || (soakSteps && serverMode && gameState == 1 && !loading && Host_Connections() > 0);
+        const bool soaking = soakStarted && gameState == 1 && !loading;
+        const float frameDt = soaking ? 1.0f / (float)kSimHz : std::min(GameFrameTime(), 0.1f); // fixed while recording (#375)
+        if (soaking) {
+            static bool started = false;
+            static double windowWorkMs = 0.0, windowMax = 0.0;
+            static long long tick0 = 0, windowTick = 0;
+            // A slow frame's main-thread CPU and the process's page faults over it: computing, blocked (a lock, the
+            // disk, a starved container) or paging (#2735 run 8: a 51 s frame that no subsystem's budget saw).
+            static double cpuLast = 0.0; static unsigned long long faultsLast = 0;
+            const double cpuNow = Profiler_ThreadCpuSeconds(); double freeMB = 0.0; unsigned long long faultsNow = 0;
+            Profiler_MemoryHealth(freeMB, faultsNow);
+            const double frameCpuMs = 1000.0 * (cpuNow - cpuLast); const unsigned long long frameFaults = faultsNow - faultsLast;
+            cpuLast = cpuNow; faultsLast = faultsNow;
+            if (!started) {
+                started = true;
+                FramePacer_SetTarget(soakSpeed * kSimHz); SetFrameTarget(soakSpeed * kSimHz);
+                tick0 = windowTick = SimTick();
+                if (soakSpeed > 0) printf("soak: one sim step a frame at %dx real time, from tick %lld (%d connected)\n", soakSpeed, tick0, Host_Connections());
+                else printf("soak: one sim step a frame, uncapped, from tick %lld (%d connected)\n", tick0, Host_Connections());
+            } else { // the last frame's work: one step and the frame around it
+                windowWorkMs += gFrameBusyMs;
+                windowMax = std::max(windowMax, (double)gFrameBusyMs);
+                // Every frame over 100 ms, with how long after the last meteor impact (the soak test excuses only frames
+                // within a sim second of one, and none over 2 s).
+                if (gFrameBusyMs > 100.0f) {
+                    const long long impact = Events_LastImpactTick();
+                    printf("soak: a %.0f ms frame at tick %lld (wall %.1f s, %d connected; main thread CPU %.0f ms, %llu page faults, %.0f MB free; impact %lld ticks before)\n",
+                           gFrameBusyMs, SimTick(), GetTime(), Host_Connections(), frameCpuMs, frameFaults, freeMB, impact < 0 ? -1LL : SimTick() - impact);
+                    fflush(stdout);
+                }
+            }
+            constexpr long long kWindowTicks = 5LL * 60 * kSimHz; // 5 sim minutes
+            if (SimTick() - windowTick >= kWindowTicks) {
+                int plots = 0;
+                for (auto& obj : world.objects)
+                    if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->plots) plots += (int)p->plots->plots.size();
+                printf("soak: sim minute %lld: %.3f ms a step (mean over the last 5 sim minutes), max %.1f ms, RSS %.0f MB, %d plots\n",
+                       (SimTick() - tick0) / (60LL * kSimHz), windowWorkMs / (double)(SimTick() - windowTick), windowMax, Profiler_RssMB(), plots);
+                fflush(stdout);
+                windowWorkMs = 0.0; windowTick = SimTick(); windowMax = 0.0;
+            }
+        }
+        // (#2735) --force-showers S: a forced meteor shower every S sim seconds once play has started (the first after S).
+        if (forceShowersEvery > 0.0 && gameState == 1 && !loading) {
+            static double nextShower = -1.0;
+            if (nextShower < 0.0) nextShower = SimTime() + forceShowersEvery;
+            else if (SimTime() >= nextShower) { Events_ForceShower(); nextShower = SimTime() + forceShowersEvery; }
+        }
         // The animation clock (GameClock) and the simulation steps stop behind the single-player pause menu (#511: the world,
         // the factory, fluids and time of day all wait); a host keeps running for its clients, and so does an unfocused window (#525).
         // (#2691) A dedicated server with nobody connected for a minute pauses its world (no sim steps; the loop only
@@ -11453,9 +11515,11 @@ int main(int argc, char** argv)
             { MAIN_BUDGET("particles", 1.0); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
             SpellFx_Update(frameDt); // (#2703) spell lights age out
             WardFx_Update(frameDt);  // (#2776) ward ripples and rune pulses
-            // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
+            // Autosave every 5 minutes of play (incremental: only regions changed since the last save). Not a --host or --server:
+            // the host autosaves on its own timer (autosave_minutes; 0 = off). (#2735: this one ran there too, against
+            // autosave_minutes = 0, and its save finished a structure site on the main thread: a 49-55 s server frame.)
             static double lastAutosave = GetTime();
-            if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
+            if (!bench && alive && gNetRole != NetRole::Client && hostSave.empty() && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
                 lastAutosave = GetTime();
                 PROFILE_SCOPE("gu: autosave"); if (SaveWorld(world)) GameUI_Toast("Autosaved");
             }

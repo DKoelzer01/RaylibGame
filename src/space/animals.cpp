@@ -966,6 +966,7 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
         p.body = s.body; p.pos = s.pos; p.vel = s.vel;
         p.kind = s.kind < Proj_KindCount() ? (ProjKind)s.kind : ProjKind::Stone; // (#1222: a projectiles.txt row; players' shots too)
         p.owner = s.owner; p.id = s.id; p.listener = 0; p.authoritative = false; // (a flight only)
+        Projectiles_End(s.id); // (#2786) a resent shot (a bounce) replaces the copy flying here
         Projectiles_Spawn(p);
     }
     for (uint32_t id : m.ended) {

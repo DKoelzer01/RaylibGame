@@ -23,7 +23,7 @@ class Scene;
 // (their net messages send 0, 1, 2); other rows are found by name (Proj_KindNamed).
 enum class ProjKind : uint16_t { Stone, Spear, Dart };
 enum class ProjEvent : uint8_t { Terrain, Part, Creature, Player, Expire };
-enum class ProjNext : uint8_t { Stop, Continue };
+enum class ProjNext : uint8_t { Stop, Continue, Bounce }; // Bounce: a Terrain or Part hit reflects the shot off the surface while ProjSpawn::bounces > 0 (else it stops)
 
 constexpr float kProjSubstep = 0.25f;   // m: one terrain lattice cell (decisions.md)
 constexpr int kProjMaxSubsteps = 8;     // a tick (so 120 m/s at 60 Hz before steps grow past a cell)
@@ -70,6 +70,14 @@ struct ProjSpawn {
     // (#2711) A player it never hits: its caster (ProjHit::session numbering: 0 the local player, else a remote session;
     // 0xFFFFFFFF: none). A spell bolt leaves from the eye, inside its caster's capsule.
     uint32_t skipSession = 0xFFFFFFFFu;
+    // (#2899) A spell's `pierce` and `flat`: creatures it may fly through (a listener answers Continue to a creature hit, and
+    // each one used up counts one off), and the share of the row's gravity it feels (0: it flies straight).
+    uint8_t pierce = 0;
+    float gravityScale = 1.0f;
+    // (#2786) surface hits it may bounce off (a listener answers Bounce; each one counts one off)
+    uint8_t bounces = 0;
+    // (#2786) the caller's own tag (a spell's plan node), returned in ProjHit::tag
+    uint32_t tag = 0;
     std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
 
@@ -85,6 +93,13 @@ struct ProjHit {
     float damage = 0.0f;
     uint32_t session = 0;     // a player hit: 0 the local player, else a remote session
     int creature = -1;        // a creature hit: its index (Animals_HitEvent)
+    uint8_t pierceLeft = 0;   // (#2899) creatures it may still pass through, this one not counted
+    // (#2786) bounces it still has, this one not counted
+    uint8_t bouncesLeft = 0;
+    // (#2786) body-local unit surface normal of a Terrain or Part hit (zero otherwise)
+    Vector3 normal{};
+    // (#2786) ProjSpawn::tag
+    uint32_t tag = 0;
     bool authoritative = true;
     std::string item, itemData;
 };
@@ -93,7 +108,7 @@ struct ProjHit {
 uint32_t Projectiles_Spawn(const ProjSpawn& s);
 // Ends a shot at once (a client told by the server). No event.
 void Projectiles_End(uint32_t id);
-// A listener's rules: called for each event of its shots (main thread). Expire and Terrain always end the shot.
+// A listener's rules: called for each event of its shots (main thread). Expire ends the shot; Terrain and Part end it unless it bounces.
 void Projectiles_SetListener(uint8_t listener, std::function<ProjNext(const ProjHit&)> fn);
 void Projectiles_Step(Scene& world, float dt); // the sim step (main thread)
 void Projectiles_Draw(Scene& world);
@@ -109,6 +124,10 @@ void Projectiles_Reset();
 int Projectiles_Count();
 // (#2767, spell carriers) Where shot `id` is now (body-local); false: no such shot (it ended, or its body unloaded).
 bool Projectiles_Where(uint32_t id, DVec3& pos);
+// (#2900, `seek`) The body shot `id` flies on (its net id, 0: no such shot) and its velocity; and a new velocity for it (its
+// clients' copies fly on from here, as after a bounce).
+uint64_t Projectiles_BodyOf(uint32_t id, Vector3* vel = nullptr);
+bool Projectiles_Steer(uint32_t id, Vector3 vel);
 int Projectiles_Events(ProjEvent what); // authoritative events of that kind so far (tests)
 
 // The integration (pure, tests): advances pos and vel by dt under `g` along -up in sub-steps; `solid(a, b)` says whether
@@ -116,3 +135,8 @@ int Projectiles_Events(ProjEvent what); // authoritative events of that kind so 
 // prev: the start of that sub-step.
 // drag: 1/s (each sub-step keeps 1 - drag x h of its speed).
 bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, const std::function<bool(const DVec3& a, const DVec3& b)>& solid, DVec3* prev = nullptr, float drag = 0.0f);
+// (#2786) The velocity reflected off a surface with unit normal n (unchanged when it already moves away from it).
+Vector3 Proj_Reflect(Vector3 vel, Vector3 n);
+// (#2786) A density field's outward unit normal at `at` (central differences, step h m; density >= the iso level is solid,
+// so the normal is minus the gradient); `fallback` when the gradient is under 1e-6.
+Vector3 Proj_DensityNormal(const std::function<float(Vector3)>& density, Vector3 at, float h, Vector3 fallback);
