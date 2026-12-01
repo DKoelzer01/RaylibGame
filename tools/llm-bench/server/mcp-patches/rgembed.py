@@ -7,7 +7,7 @@ llama.cpp on the 5060 Ti, ~/llm llm-embed) turns each chunk into a vector; CODE_
 of its text (CACHE, sqlite), so a new commit only embeds the functions it changed. code_search() embeds the question
 with Qwen3-Embedding's query instruction and returns the closest chunks.
 Copied into the MCP image next to rglib.py (deweyserver ~/mcp-stack, Dockerfile COPY)."""
-import fnmatch, hashlib, json, os, sqlite3, time, urllib.request
+import fnmatch, hashlib, json, os, re, sqlite3, time, urllib.request
 
 import numpy as np
 
@@ -74,7 +74,8 @@ def _chunks(branch: str) -> list[tuple[str, str]]:
             c = a
             while c > 0 and a - c < 8 and lines[c - 1].lstrip().startswith(("//", "/*", "*")):
                 c -= 1
-            name = (t["scope"] + "::" if t.get("scope") else "") + t["name"]
+            # ctags names anonymous namespaces __anon<hash>; drop them from what the reader sees
+            name = re.sub(r"__anon\w+::", "", (t["scope"] + "::" if t.get("scope") else "") + t["name"])
             head = f"{p}:{t['line']} {t['kind']} {name}{t.get('signature', '')}"
             out.append((head, (head + "\n" + "\n".join(lines[c:b]))[:MAX_CHARS]))
     return out
