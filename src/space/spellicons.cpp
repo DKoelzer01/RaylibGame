@@ -153,13 +153,16 @@ Sub CirclePoly(float cx, float cy, float r) {
     return s;
 }
 
-// A stroke's subpaths cut into dashes (on/off lengths along the path).
-std::vector<Sub> Dashed(const std::vector<Sub>& subs, float on, float off) {
+// A stroke's subpaths cut into dashes (on/off lengths along the path). SVG dashes have butt ends, but strokes here paint
+// round ends of radius half: each dash is trimmed by half at both ends so its caps stop where the SVG dash does (or the
+// gaps of a thick stroke close up).
+std::vector<Sub> Dashed(const std::vector<Sub>& subs, float svgOn, float svgOff, float half) {
+    const float on = std::max(svgOn - 2 * half, 0.02f), off = svgOn + svgOff - on, lead = (svgOn - on) * 0.5f;
     std::vector<Sub> out;
     for (const Sub& s : subs) {
         std::vector<V2> pts = s.pts;
         if (s.closed && !pts.empty()) pts.push_back(pts.front());
-        float phase = 0; bool drawing = true;
+        float phase = off - lead; bool drawing = false; // the path starts in the lead-in gap
         Sub cur; cur.pts.push_back(pts[0]);
         for (size_t i = 1; i < pts.size(); ++i) {
             V2 a = pts[i - 1];
@@ -221,7 +224,7 @@ bool ParseIcons(const std::string& text, std::vector<Icon>& icons, std::string& 
                 std::getline(ps, path);
                 if (!ParsePath(path.c_str(), sh.subs, err)) return fail(err);
                 if (sh.subs.empty()) return fail("an empty path");
-                if (sh.dashOn > 0) sh.subs = Dashed(sh.subs, sh.dashOn, sh.dashOff);
+                if (sh.dashOn > 0) sh.subs = Dashed(sh.subs, sh.dashOn, sh.dashOff, sh.w * 0.5f);
             } else if (kind == "circle") {
                 float cx, cy, r;
                 if (!(ps >> cx >> cy >> r)) return fail("circle needs cx cy r");
@@ -395,7 +398,8 @@ TEST(SpellIcons, PaintsFillsStrokesArcsAndFallsBack) {
     EXPECT_GT(CellAlpha("arc", 8, 2), 0.95f);        // the arc's top: y down, so a sweep-1 arc from the left passes over
     EXPECT_LT(CellAlpha("arc", 8, 14), 0.05f);
     EXPECT_GT(CellAlpha("dash", 1, 8), 0.95f);       // the first dash, 0-2
-    EXPECT_LT(CellAlpha("dash", 3, 8), 0.05f);       // the first gap, 2-4
+    EXPECT_LT(CellAlpha("dash", 3, 8), 0.05f);       // the first gap, 2-4: SVG's butt ends (the caps must not close it)
+    EXPECT_GT(CellAlpha("dash", 5, 8), 0.95f);       // the second dash, 4-6
     EXPECT_GT(CellAlpha("nothing", 8, 8), 0.95f);    // an unknown key: the fallback (a full square)
     EXPECT_FALSE(SpellIcons_Has("nothing"));
     EXPECT_FALSE(SpellIcons_LoadText("icon a | fill M0 0H4V4z\n", err)); // no fallback
