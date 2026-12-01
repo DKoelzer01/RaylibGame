@@ -140,6 +140,9 @@ void regenerateWorld(Scene& world);
 // A hash of what every machine regenerates from the seed (#316): the seed, each generated body's id, kind and size, and its
 // CPU density field sampled at fixed points (no edits). Client and server compare it at join to catch mismatched builds.
 uint64_t WorldFingerprint(const Scene& world);
+// Takes the fingerprint's density samples on a worker and keeps them per field, so a join's WorldFingerprint is a hash of
+// kept numbers (#2735: the planet's 294 samples took 28-46 s on a server and held the main thread through the join).
+void WorldFingerprint_Warm(const Scene& world);
 // Drops the whole world (jobs, machines, water, rings, bodies and their GPU meshes): quitting to the main menu (#270).
 void unloadWorld(Scene& world);
 void BeginWorldStreaming();            // for games that add bodies themselves: WorldIdle() waits for them
