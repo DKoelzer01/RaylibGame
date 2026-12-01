@@ -38,3 +38,9 @@ token duration | du | modifier | Duration | factor 1200 | duration 1500
 # bounce: the bolt bounces off up to N surfaces; each_bounce releases its payload once per bounce (a bounce that never came is refunded). GUESS values.
 token bounce      | bn | modifier | Bounce      | factor 1300 | bounce 2
 token each_bounce | eb | trigger  | Each bounce | carriers bolt orb | eachbounce
+# (#2902) triple: three outputs, like twin. if_ground, if_wet, if_dark (night), if_ley (within 40 m of a ley line): the caster's state when the scope starts.
+token triple    | tp | multi   | Triple    | outs 3
+token if_ground | ig | control | If ground | cond ground
+token if_wet    | iw | control | If wet    | cond wet
+token if_dark   | id | control | If dark   | cond dark
+token if_ley    | il | control | If ley    | cond ley
