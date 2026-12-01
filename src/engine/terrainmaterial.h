@@ -17,7 +17,20 @@ struct TerrainMaterialDef {
     std::string step = "stone";            // StepSurface by name
     int lodAs = 0;                         // the legacy weight (0-7) it draws as
     bool tillable = false, translucent = false;
+    // Its look on the planet palette (`look` rows; lighting.fs): texture layer, roughness, detail-normal strength, extra
+    // specular; the layer's colour times `mul`, then `over` (rgb, amount) mixed over it; `glow` emitted; `rock`: buried
+    // rock's tone patches apply.
+    int layer = 6;
+    float rough = 0.75f, bump = 1.0f, shiny = 0.0f;
+    Vector3 mul = { 1, 1, 1 }, glow = { 0, 0, 0 };
+    Vector4 over = { 0, 0, 0, 0 };
+    bool rock = false;
 };
+
+// The looks for lighting.fs, VoxelMaterial::Count entries each: surface (layer, rough, bump, shiny), mul (rgb), over
+// (rgba), glow (rgb, w = rock flag). Arrays of kTerrainMaterialsMax entries; returns the count filled.
+constexpr int kTerrainMaterialsMax = 32; // lighting.fs kMatMax
+int TerrainMaterial_ShaderTable(float* surface4, float* mul3, float* over4, float* glow4);
 
 // The row of material `m` (an id out of range: rock's).
 const TerrainMaterialDef& TerrainMaterial_Get(int m);
