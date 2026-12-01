@@ -1,4 +1,5 @@
 #include "caches.h"
+#include "depthtable.h"
 #include "inventory.h"
 
 #include <algorithm>
@@ -176,6 +177,14 @@ std::vector<std::string> Caches_PartItems() {
     std::vector<std::string> out;
     for (const auto& [key, entries] : pool.parts) for (const PartEntry& e : entries) out.push_back(e.item);
     return out;
+}
+
+int Caches_BandAtDepth(float depth) {
+    switch (kDepth.bandAt(depth)) {
+    case DepthBand::Middle: return 1;
+    case DepthBand::Deep: return 2;
+    default: return 0; // the surface and the shallow band roll alike
+    }
 }
 
 std::vector<CacheRoll> Caches_Roll(uint64_t worldSeed, uint64_t cacheId, CacheKind kind, int band, const CacheTeam& team) {
@@ -415,5 +424,16 @@ TEST(Caches, TeamAltsRoundTrip) {
     EXPECT_TRUE(Caches_TeamHasAlt(3, "dust_steel") && Caches_TeamHasAlt(3, "packed_coke"));
     EXPECT_EQ(Caches_TeamAltsText(4), "");
     Caches_ResetTeams();
+}
+
+// (#1468) The roll's band from a cache's depth under the ground, by the depth table.
+TEST(Caches, BandAtDepth) {
+    EXPECT_EQ(Caches_BandAtDepth(-30.0f), 0) << "above the ground (a tower's cache)";
+    EXPECT_EQ(Caches_BandAtDepth(0.0f), 0);
+    EXPECT_EQ(Caches_BandAtDepth(kDepth.middle - 0.5f), 0) << "the shallow band rolls as the surface";
+    EXPECT_EQ(Caches_BandAtDepth(kDepth.middle), 1);
+    EXPECT_EQ(Caches_BandAtDepth(kDepth.deep - 0.5f), 1);
+    EXPECT_EQ(Caches_BandAtDepth(kDepth.deep), 2);
+    EXPECT_EQ(Caches_BandAtDepth(5000.0f), 2);
 }
 #endif
