@@ -14,6 +14,9 @@ constexpr float kMinDepth = 30.0f;      // m of rock over the room box's top
 constexpr float kMinPassage = 2.0f;     // m: the anchor passage's radius, at least
 constexpr float kClear = 3.0f;          // m of rock between the room box and any cave's nominal wall
 constexpr int kTries = 12;              // passages tried per cell
+// m round the cell whose caves are checked against the room box. caveSpansNear returns a span whose own bounds (its
+// radius included) reach the query box, so this only has to cover kClear; the rest is slack (it was 8 m).
+constexpr float kCaveReach = 16.0f;
 
 uint32_t Hash(int x, int y, int z, uint32_t seed) {
     uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u ^ seed * 2654435761u;
@@ -22,13 +25,16 @@ uint32_t Hash(int x, int y, int z, uint32_t seed) {
 }
 float Unit(uint32_t& h) { h = h * 1664525u + 1013904223u; return (h >> 8) * (1.0f / 16777216.0f); }
 
-// The least distance from the segment a-b to the site's box (sampled every 2 m along it).
+// The least distance from the segment a-b to the site's box. The distance to a box is convex along a line, so a ternary
+// search finds the least (to a few mm; sampling every 2 m undercut the margin by up to a metre).
 float SegmentToBox(const UndergroundSite& s, Vector3 a, Vector3 b) {
-    const float len = Vector3Distance(a, b);
-    const int n = std::max(1, (int)ceilf(len / 2.0f));
-    float best = 1e30f;
-    for (int i = 0; i <= n; ++i) best = std::min(best, UndergroundSites_BoxDistance(s, Vector3Lerp(a, b, (float)i / n)));
-    return best;
+    float lo = 0.0f, hi = 1.0f;
+    for (int i = 0; i < 28; ++i) {
+        const float m1 = lo + (hi - lo) / 3.0f, m2 = hi - (hi - lo) / 3.0f;
+        if (UndergroundSites_BoxDistance(s, Vector3Lerp(a, b, m1)) <= UndergroundSites_BoxDistance(s, Vector3Lerp(a, b, m2))) hi = m2;
+        else lo = m1;
+    }
+    return UndergroundSites_BoxDistance(s, Vector3Lerp(a, b, 0.5f * (lo + hi)));
 }
 }
 
@@ -73,7 +79,7 @@ UndergroundSite UndergroundSites_Of(const PlanetField& pf, int cx, int cy, int c
 
     // The cell's passages, and every cave near enough to matter to a box inside the cell.
     std::vector<PlanetField::CaveSpan> spans;
-    pf.caveSpansNear(Vector3SubtractValue(lo, 8.0f), Vector3AddValue(hi, 8.0f), spans);
+    pf.caveSpansNear(Vector3SubtractValue(lo, kCaveReach), Vector3AddValue(hi, kCaveReach), spans);
     std::vector<int> cand;
     for (int i = 0; i < (int)spans.size(); ++i) {
         const PlanetField::CaveSpan& sp = spans[i];
