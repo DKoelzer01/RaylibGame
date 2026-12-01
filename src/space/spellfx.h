@@ -48,7 +48,7 @@ int SpellFx_LightCount();
 // (#2770) Ground marks (scorch, frost, crystal...): a soft disc on the ground below the effect, in the row's colour, lit
 // by the day like the ground (its `glow` part added unlit), fading out over its last third. At most kMaxMarks, the oldest
 // dropped. Drawn in the 3D pass (depth-tested, no depth write).
-// The marks, then the burst rings; from onDraw3DLate (depth-less draws in onDraw3D never reach the screen, #2822).
+// The marks, then the burst rings; from onDraw3DLate (a depth-less draw late in onDraw3D never showed, #2822).
 void SpellFx_Draw3D(Scene& world);
 int SpellFx_MarkCount();
 int SpellFx_MarksDrawn(); // tests: mark quads (lit and glow passes) past the view cull in the last SpellFx_Draw3D
