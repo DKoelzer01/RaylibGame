@@ -323,7 +323,7 @@ SCENARIO("world/surface-consistency") {
         // Open river edges (#2524): the river's water is drawn to 1.05 half widths from its line; where the ground just
         // past that (1 m) lies under the level, the water ends in the air as a wall. Each side of every centre point; also
         // the ground 6 m past the edge (the valley floor: how far over the water it stands, and how rough it is).
-        long edges = 0, openEdges = 0, openDeep = 0, openBase = 0, openDown = 0, openOther = 0;
+        long edges = 0, openEdges = 0, openDeep = 0, openBase = 0, openDown = 0, openOther = 0, edgeWet = 0, openStep = 0, openShallow = 0;
         double floorSum = 0.0, floorSq = 0.0;
         net->forEachCentrePoint(10.0f, [&](Vector3 d, float, float) {
             if (Vector3DotProduct(d, home) < cosReach) return;
@@ -337,8 +337,14 @@ SCENARIO("world/surface-consistency") {
                 const Vector3 e = Vector3Normalize(Vector3Add(d, Vector3Scale(side, sgn * (edge + 1.0f) / R)));
                 const float under = rh.level - ground(e);
                 ++edges;
-                if (under > 0.2f) {
+                // Water of another link (a bend's inside, a joint, a confluence) at that point: at the level or over it the
+                // edge is not open (water meets water); lower, the water steps down there (counted on its own).
+                const RiverNetwork::Hit eh = net->nearest(e, 20.0f);
+                const bool wet = eh.found && eh.dist < 1.05f * eh.halfWidth;
+                if (under > 0.2f && wet) { ++(eh.level > rh.level - 0.2f ? edgeWet : openStep); }
+                else if (under > 0.2f) {
                     ++openEdges;
+                    if (under <= 3.0f) ++openShallow; // the gaps a low bank closes (RiverNetwork::freeboard); deeper: the level's fault
                     // Why: the ground before any water shaping is already that low; else a lower link's valley or channel
                     // reaches there (the lowest one: down the same river, or not); else unexplained.
                     int low = -1; float lowLv = rh.level - 0.2f;
@@ -348,7 +354,7 @@ SCENARIO("world/surface-consistency") {
                     if (rh.level - c.field->riverBankHeight(e) > 0.2f) ++openBase;
                     else if (low >= 0) ++(down ? openDown : openOther);
                 }
-                if (under > 1.0f) ++openDeep;
+                if (under > 1.0f && !wet) ++openDeep;
                 const float over = ground(Vector3Normalize(Vector3Add(d, Vector3Scale(side, sgn * (edge + 6.0f) / R)))) - rh.level;
                 floorSum += over; floorSq += (double)over * over;
             }
@@ -358,11 +364,17 @@ SCENARIO("world/surface-consistency") {
                           edges, openEdges, openDeep, floorMean, edges ? sqrt(std::max(0.0, floorSq / edges - floorMean * floorMean)) : 0.0));
         c.metric("open river edges (ground past the water over 0.2 m under the level)", (double)openEdges, "sides");
         c.metric("open river edges over 1 m under the level", (double)openDeep, "sides");
+        c.metric("open river edges at most 3 m under the level", (double)openShallow, "sides");
+        // Near seed 42's start: 4.9% of the sides without the bank (RAYLIBGAME_RIVER_FREEBOARD=0), 0.71% with it (what is left
+        // lay deeper before the bank, which fades out from 3 to 5 m). GUESS: 2%.
+        c.check("under 2% of river sides open with the ground at most 3 m under the level", edges > 0 && openShallow * 50 < edges);
         c.note(TextFormat("open river edges by cause: %ld on ground that low before the water, %ld under a link down the same river, %ld under another link, %ld unexplained",
                           openBase, openDown, openOther, openEdges - openBase - openDown - openOther));
         c.metric("open river edges: ground low before the water", (double)openBase, "sides");
         c.metric("open river edges: under a link down the same river", (double)openDown, "sides");
         c.metric("open river edges: under another link", (double)openOther, "sides");
+        c.note(TextFormat("river edges in another link's water: %ld at the level or over it (not open), %ld in lower water (a step in the water)", edgeWet, openStep));
+        c.metric("river edges where the water steps down into a lower link's", (double)openStep, "sides");
         c.metric("river sides sampled", (double)edges, "sides", false);
 
         const PlanetField::PondCensus pc = c.field->pondCensus(home, kReach);
