@@ -199,6 +199,33 @@ static double ThreadCpuSeconds() { unsigned long long c, e, k, u; GetThreadTimes
 #else
 static double ThreadCpuSeconds() { return 0.0; }
 #endif
+// (#2734) The process's resident memory in MB for the server's perf line; 0 when unknown.
+#ifdef _WIN32
+struct ProcessMemoryCounters { unsigned long cb, pageFaults; size_t peakWorkingSet, workingSet, quota[4], pagefile, peakPagefile; };
+extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess();
+extern "C" __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo(void*, ProcessMemoryCounters*, unsigned long);
+static double ProcessRssMB() { ProcessMemoryCounters m{}; m.cb = sizeof(m); return K32GetProcessMemoryInfo(GetCurrentProcess(), &m, m.cb) ? m.workingSet / 1048576.0 : 0.0; }
+#else
+#include <unistd.h>
+static double ProcessRssMB() {
+    long pages = 0, rss = 0;
+    if (FILE* f = fopen("/proc/self/statm", "r")) { if (fscanf(f, "%ld %ld", &pages, &rss) != 2) rss = 0; fclose(f); }
+    return rss * (double)sysconf(_SC_PAGESIZE) / 1048576.0;
+}
+#endif
+// (#2734) The dedicated server's frame costs (status, the falling-behind warning, the perf line); the main loop's sim
+// steps and dropped sim seconds this frame (steps -1: the world is paused, the frame is not counted).
+static ServerPerf gServerPerf;
+static int gFrameSimSteps = -1;
+static double gFrameDroppedSim = 0.0;
+// One line for the server log with each autosave and `save`: a slow drift over days shows up in it.
+static void ServerPerf_PrintLine(Scene& world) {
+    size_t plots = 0;
+    for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->plots) plots += p->plots->plots.size();
+    printf("server: perf: frame work p50 %.1f ms, p95 %.1f ms, max %.1f ms over the last %.0f s; %.2f sim steps a frame; %.1f s of sim time dropped since start; "
+           "RSS %.0f MB; %d player(s); %zu plots\n", gServerPerf.WorkPercentile(0.5), gServerPerf.WorkPercentile(0.95), gServerPerf.WorkPercentile(1.0),
+           ServerPerf::kWindow, gServerPerf.StepsPerFrame(), gServerPerf.droppedTotal, ProcessRssMB(), Host_OnlinePlayers(), plots);
+}
 static std::vector<float> gSoakWorkMs;
 static bool gSoakOn = false;
 #include "mpbots.h"
@@ -10891,7 +10918,11 @@ int main(int argc, char** argv)
         // time owes (none on most frames above 60 FPS, two at 30 FPS). Key and button edges are latched for them in
         // PlayerInput_Step() (playerinput.h); the mouse look turns the view once per frame, the camera interpolates.
         PlayerInput_BeginFrame();
+        const double simDroppedBefore = gSimDropped;
         const int simSteps = SimClock_BeginFrame(paused ? 0.0f : frameDt); // unfocused too (#525): the world keeps running behind another window
+        // (#2734) What this frame dropped: frame time over the 0.1 s clamp, and what the step cap cut.
+        gFrameSimSteps = paused ? -1 : simSteps;
+        gFrameDroppedSim = paused ? 0.0 : std::max(0.0, (double)GameFrameTime() - frameDt) + (gSimDropped - simDroppedBefore);
         if (gameState == 1 && gameInput && alive && !loading && !ship.piloted && !Rocket_Boarded() && !player.flyMode) player.look(PlayerInput_Frame().look);
         if (gameState == 1 && !paused && alive && !loading && !ship.piloted && !Rocket_Boarded()) Animals_LockOnView(world, frameDt); // (#1216) the soft lock-on eases the view
         for (int simStep = 0; simStep < simSteps; ++simStep) {
@@ -11157,14 +11188,18 @@ int main(int argc, char** argv)
                     else if (cmd == "help") printf("server: commands: help, status, list, save, say <text>, kick <name> [reason], stop; "
                                                    "admin (#345): owner NAME, op NAME, deop NAME, ops, ban NAME [reason], unban NAME, banip IP [reason], unbanip IP, bans, "
                                                    "whitelist on|off|add NAME|remove NAME|list\n");
-                    else if (cmd == "status") printf("server: %d player(s) online of %d, %d joins; world time %.0f s%s; %d FPS; save %s; %d autosaves\n", Host_OnlinePlayers(),
-                                                     serverCfg.maxPlayers, Host_Joins(), WorldTime(), serverIdle.Paused() ? " (paused: nobody connected)" : "", GetFPS(), hostSave.c_str(), Host_Autosaves());
+                    else if (cmd == "status") // (#2734) frame work in ms over the last minute, not GetFPS (it averages only between calls)
+                        printf("server: %d player(s) online of %d, %d joins; world time %.0f s%s; %.0f frames/s, frame work p50 %.1f ms, p95 %.1f ms (last %.0f s), "
+                               "%.2f sim steps a frame, %.1f s of sim time dropped since start; save %s; %d autosaves\n", Host_OnlinePlayers(),
+                               serverCfg.maxPlayers, Host_Joins(), WorldTime(), serverIdle.Paused() ? " (paused: nobody connected)" : "", gServerPerf.FramesPerSecond(),
+                               gServerPerf.WorkPercentile(0.5), gServerPerf.WorkPercentile(0.95), ServerPerf::kWindow, gServerPerf.StepsPerFrame(), gServerPerf.droppedTotal,
+                               hostSave.c_str(), Host_Autosaves());
                     else if (cmd == "list") {
                         int n = 0;
                         for (const HostPlayer& p : Host_ListPlayers()) if (p.online) { ++n; printf("server:   %s (session %u, %s, %s)\n", p.name.c_str(), p.session, Admin_RoleName(Admin_RoleOf(p.name, p.uuid)), p.address.c_str()); }
                         printf("server: %d player(s) online\n", n);
                     }
-                    else if (cmd == "save") { const bool ok = SaveWorld(world); printf("server: saved to %s %s\n", WorldSavePath(), ok ? "done" : "FAILED"); }
+                    else if (cmd == "save") { const bool ok = SaveWorld(world); printf("server: saved to %s %s\n", WorldSavePath(), ok ? "done" : "FAILED"); ServerPerf_PrintLine(world); }
                     else if (cmd == "say") { printf("server: [server] %s\n", rest.c_str()); Host_Say("[server] " + rest); }
                     else if (cmd == "kick") {
                         std::istringstream kin(rest); std::string who, why; kin >> who; std::getline(kin, why); if (!why.empty() && why[0] == ' ') why.erase(0, 1);
@@ -14749,6 +14784,16 @@ int main(int argc, char** argv)
             if (workMs > 50.0) printf("bench: soak: long frame %.1f ms wall, %.1f ms main-thread CPU (%.0f%%) at %.1f s\n", workMs, cpuMs, 100.0 * cpuMs / workMs, GetTime());
         }
         gFrameBusyMs = (float)((GetTime() - gFrameWorkStart) * 1000.0); // (#545) the frame's work, before EndDrawing's wait
+        if (serverMode && gameState == 1 && gFrameSimSteps >= 0) { // (#2734)
+            const ServerPerf::Event e = gServerPerf.Update(GetTime(), gFrameBusyMs, gFrameSimSteps, gFrameDroppedSim);
+            if (e == ServerPerf::Warn)
+                printf("server: WARNING: the simulation is falling behind: %.1f s of sim time dropped in the last %.0f s (frame work p95 %.1f ms, budget %.1f ms)\n",
+                       gServerPerf.runDropped, GetTime() - gServerPerf.runStart, gServerPerf.WorkPercentile(0.95), 1000.0 / kSimHz);
+            else if (e == ServerPerf::Recovered)
+                printf("server: the simulation keeps up again: %.1f s of sim time dropped over %.0f s\n", gServerPerf.lastRunDropped, gServerPerf.lastRunSeconds);
+            static int perfSaves = 0;
+            if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
+        }
         EndDrawing();
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
