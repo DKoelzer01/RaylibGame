@@ -11,7 +11,7 @@
 
 #include <string>
 
-enum class CaveKind : int { Passage = 0, Mouth = 1, Solid = 2, Chamber = 3, Cavern = 4, Sheet = 5, Geode = 6 };
+enum class CaveKind : int { Passage = 0, Mouth = 1, Solid = 2, Chamber = 3, Cavern = 4, Sheet = 5, Geode = 6, Fissure = 7 };
 
 struct CaveKindDef {
     const char* name;
@@ -51,6 +51,14 @@ constexpr CaveKindDef kCaveKinds[] = {
     // (the ore layer's material). Round: no outline term, the "floor" a full radius down (none), no tilt; swell, pockets and
     // wander at a passage's size; wall outcrops capped at 0.5 m (crystal knobs, not boulders). Never connected to a passage.
     { "geode",     0,    0.0f,   0,  0.0f,  -1.0f, 1.0f,  0,   1,    0.55f,  0.5f, 1,     1.0f },
+    // (#1076) a fault fissure: a tall narrow slot along a fault line. The segment's `up` lies ACROSS the slot (level, at right
+    // angles to the strike) and its radius is the slot's half-height, so `flat` (0.05-0.2) is width over height: the distance
+    // stays true along the height and the strike and only grows faster across the width, and the gather box and the
+    // single-sample bound are a hall's (a tall `flat` on a level radius would read 10 m over the slot as under 1 m from it,
+    // and every block for hundreds of metres above would have to list it). No floor cut (the "floor" would be one wall: a
+    // full radius away), no tilt, swell, outline, pockets and wander at a passage's size; the wall noise uncapped, so it is
+    // a passage's share of the width (a clear core half the width, as every passage).
+    { "fissure",   0,    0.2f,   0,  0.0f,  -1.0f, 1.0f,  0,   1,    0.55f,  0.0f, 1,     1.0f },
 };
 constexpr int kCaveKindCount = (int)(sizeof(kCaveKinds) / sizeof(kCaveKinds[0]));
 
