@@ -1,7 +1,7 @@
 // visual/ward-dome (#2776): ward domes and rune marks (src/space/wardfx.h), by day. The player stands at the start looking
 // ahead and a little down. A 3 m dome on the ground 7 m ahead brightens the screen where it stands; a hit on its near side
-// sends a ripple over it (brighter still while it runs, gone after kWardRippleS); a rune mark on the ground 2.5 m ahead is
-// drawn, and flashes brighter when triggered.
+// sends a ripple over it (brighter still while it runs, gone after kWardRippleS). Then, looking down, a rune mark on the
+// ground 1.8 m ahead brightens it, and flashes brighter when triggered.
 #include "scenario.h"
 #include "player.h"
 #include "wardfx.h"
@@ -13,12 +13,14 @@
 
 namespace {
 Vector3 domeAt{}, runeAt{};
-double lumBare = 0.0, lumDome = 0.0, lumHit = 0.0, lumRune = 0.0, lumFlash = 0.0;
+double lumBare = 0.0, lumDome = 0.0, lumHit = 0.0, lumRuneBare = 0.0, lumRune = 0.0, lumFlash = 0.0;
 
-void LookAhead() {
+void LookAhead(float down = 0.25f) {
     const Vector3 ahead = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
-    player.forward = Vector3Normalize(Vector3Subtract(ahead, Vector3Scale(player.up, 0.25f)));
+    player.forward = Vector3Normalize(Vector3Subtract(ahead, Vector3Scale(player.up, down)));
 }
+// The rune: looking down at it close by, where the ground shows between the grass blades (as visual/spellfx-table's scorch).
+void LookAtRune() { LookAhead(0.75f); }
 // On the ground `dist` m ahead of the player, body-local.
 Vector3 GroundAhead(ScenarioCtx& c, float dist) {
     const Vector3 eye = (player.position - c.world.renderOrigin).toFloat();
@@ -47,6 +49,7 @@ SCENARIO("visual/ward-dome") {
     s.tags = { "visual", "magic", "planet" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_MAGIC", "1" } }; // the rune glyphs are the spell icon atlas, made only with magic on
     s.timeout = 90.0;
     s.step("stand at the start", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -61,7 +64,6 @@ SCENARIO("visual/ward-dome") {
         c.waitingFor("the world idle and the ground ahead on screen");
         if (c.t < 0.6 || !WorldIdle()) return false;
         domeAt = GroundAhead(c, 7.0f);
-        runeAt = GroundAhead(c, 2.5f);
         lumBare = LumAround(c, Vector3Add(domeAt, Vector3Scale(Vector3Normalize(domeAt), 1.5f)), 40);
         if (lumBare < 1.0) return false; // (a loading screen: black)
         c.metric("luminance without the dome", lumBare, "/255", false);
@@ -103,17 +105,26 @@ SCENARIO("visual/ward-dome") {
         c.eq("no ripples left", WardFx_HitCount(1), 0);
         return true;
     });
+    s.step("look down, no rune", 5.0, [](ScenarioCtx& c) {
+        LookAtRune();
+        if (c.t < 0.6) return false; // (the camera has turned by now: the rune goes where it looks)
+        runeAt = GroundAhead(c, 1.8f);
+        lumRuneBare = LumAround(c, runeAt, 25);
+        c.metric("luminance without the rune", lumRuneBare, "/255", false);
+        return true;
+    });
     s.step("a rune", 5.0, [](ScenarioCtx& c) {
-        LookAhead();
+        LookAtRune();
         SubmitRune(c);
         if (c.t < 0.5) return false;
         lumRune = LumAround(c, runeAt, 25);
         c.metric("luminance on the rune", lumRune, "/255", false);
         c.gt("the rune is drawn", WardFx_RunesDrawn(), 0.5);
+        c.gt("the rune brightens the ground", lumRune - lumRuneBare, 2.0);
         return true;
     });
     s.step("a triggered rune flashes", 5.0, [](ScenarioCtx& c) {
-        LookAhead();
+        LookAtRune();
         static bool fired = false;
         if (!fired) { WardFx_RuneTrigger(2); fired = true; }
         SubmitRune(c);
