@@ -113,6 +113,7 @@ bool TeamStore_LoadLine(const char* tok, FILE* f) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1886): the store's text round trip, team separation and the save block ----
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 #include "playerrecord.h"
 
@@ -162,7 +163,7 @@ TEST_F(TeamStoreTest, SaveBlockLoadsBack) {
     a.done = {"smelting", "basic_tools"};
     a.insight = 2.5;
     const std::string want = Research_TeamText(5);
-    FILE* f = tmpfile();
+    FILE* f = UnitTest::ScratchFile();
     ASSERT_NE(f, nullptr);
     TeamStore_SaveTeam(f, 5);
     fprintf(f, "after 1\n");
@@ -212,7 +213,7 @@ TEST_F(TeamMapTest, AMoverCarriesTheGroundTheyExplored) {
     const int mine = TeamQuests_Explore(oldTeam, "terra", kSpotA, kR, uuid);
     ASSERT_GT(mine, 0);
 
-    FILE* f = tmpfile(); // the player's tiles survive a world save (a reset forgets the teams' unstored tiles too)
+    FILE* f = UnitTest::ScratchFile(); // the player's tiles survive a world save (a reset forgets the teams' unstored tiles too)
     ASSERT_NE(f, nullptr);
     TeamQuests_SavePlayers(f);
     rewind(f);
@@ -260,7 +261,7 @@ TEST_F(TeamStoreTest, BlueprintLibraryRoundTripsAndSaves) {
     const std::string text = TeamStore_Text(team);
     EXPECT_NE(text.find("section blueprints\n"), std::string::npos) << text;
 
-    FILE* f = tmpfile(); // the world save's block
+    FILE* f = UnitTest::ScratchFile(); // the world save's block
     ASSERT_NE(f, nullptr);
     TeamStore_SaveTeam(f, team);
     rewind(f);
@@ -323,7 +324,7 @@ TEST_F(TeamMapTest, PinsAreTheTeamsAndReachItsMembers) {
 TEST_F(TeamMapTest, PinsSaveWithTheTeamAndComeWithAJoiner) {
     const int team = 9301;
     ASSERT_TRUE(TeamQuests_SetPin(team, true, "luna", kSpotB, "Crater"));
-    FILE* f = tmpfile();
+    FILE* f = UnitTest::ScratchFile();
     ASSERT_NE(f, nullptr);
     TeamStore_SaveTeam(f, team);
     rewind(f);
