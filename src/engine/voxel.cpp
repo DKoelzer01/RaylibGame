@@ -1434,7 +1434,10 @@ struct CrystalCave { Vector3 a, b, up; float r = 0.0f, flat = 1.0f; std::vector<
 // (#2070 step 4) A connector: a walkable passage from a vertex of the band above (top) down to one of its own band (bottom);
 // its segments are segs[first, first + count).
 struct CaveLink { Vector3 top, bottom; int first = 0, count = 0; bool spiral = false; };
-struct CaveCellData { std::vector<CaveSeg> segs; std::vector<CaveMouth> mouths; std::vector<CrystalCave> crystals; std::vector<CaveLink> links; };
+// (#1471) An ice formation of a frozen passage (an icicle or an ice column; also a solid segment in segs): from its root
+// in the rock over the roof (a, radius ra) to its tip (b, radius rb).
+struct IceForm { Vector3 a, b; float ra, rb; };
+struct CaveCellData { std::vector<CaveSeg> segs; std::vector<CaveMouth> mouths; std::vector<CrystalCave> crystals; std::vector<CaveLink> links; std::vector<IceForm> ice; };
 // (#1055) A cell depends on more than (seed, cell): on the field's land (its gen params: caveEpoch, renewed by setGenParams /
 // setSandbox and unique per field) and on whether the erosion bake was visible when it was built. Both are in the key
 // (equality only: the hash and so the cell's random numbers stay (seed, cell)), so a read before the bake is attached, or
@@ -1684,6 +1687,36 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         CaveMouth cm; cm.at = mid; cm.out = sg.up; cm.kind = 5; cm.radius = 0.5f * L + r; cm.depth = depth; // (kind 5: a sheet cave's middle; radius: its half-extent, for the islands gate)
         data->mouths.push_back(cm);
     };
+    // (#1471) Ice formations: in the Frozen region (underground.h) half of a shallow passage's vertices carry one to three
+    // icicles hanging from the roof or ice columns from roof to floor (solid segments, as a crystal cave's spikes: the CPU
+    // and the GPU carve them alike), each rooted in the rock over the roof (a column under the floor too), so nothing
+    // floats. Their own numbers (a hash of the vertex): the cell's walk and every other cave come out as before. Listed in
+    // data->ice, so their material is ice (IceFormAt). RAYLIBGAME_ICE_FORMS=0: none (A/B). GUESSES.
+    static const bool iceFormsOn = !(getenv("RAYLIBGAME_ICE_FORMS") && getenv("RAYLIBGAME_ICE_FORMS")[0] == '0');
+    auto iceForms = [&](Vector3 v, Vector3 head, float r, float flat) {
+        const uint32_t h = OreVeins_Hash((int)floorf(v.x), (int)floorf(v.y), (int)floorf(v.z), 0x1ce1c1e5u);
+        if ((h & 0xffu) >= 128u || Underground_RegionAt(f, v) != UndergroundRegion::Frozen) return;
+        std::mt19937 g(h);
+        std::uniform_real_distribution<float> Ug(0.0f, 1.0f);
+        const Vector3 up = Vector3Normalize(v);
+        const Vector3 hd = Vector3Normalize(Vector3Subtract(head, Vector3Scale(up, Vector3DotProduct(head, up))));
+        const Vector3 sd = Vector3CrossProduct(up, hd);
+        const int count = 1 + (int)(3.0f * Ug(g));
+        for (int i = 0; i < count; ++i) {
+            const float along = (Ug(g) - 0.5f) * 10.0f, across = (Ug(g) - 0.5f) * 1.2f * r; // m off the vertex
+            const Vector3 c = Vector3Add(v, Vector3Add(Vector3Scale(hd, along), Vector3Scale(sd, across)));
+            const float roof = flat * sqrtf(std::max(0.0f, r * r - across * across));     // the bore's roof over c (m above the axis)
+            const Vector3 root = Vector3Add(c, Vector3Scale(up, 2.0f * roof + 1.0f));     // (over any swell or roof pocket)
+            const float ra = 0.5f + 0.5f * Ug(g), u = Ug(g);
+            const bool column = Ug(g) < 0.3f;
+            // A column ends under the floor (at its lowest ~0.9 r x flat under the axis); an icicle 35-75% of the way down the bore.
+            const float tipH = column ? -(0.9f * r * flat + 1.0f) : roof - (0.35f + 0.4f * u) * (roof + 0.45f * r * flat);
+            CaveSeg sg; sg.a = root; sg.b = Vector3Add(c, Vector3Scale(up, tipH)); sg.ra = ra; sg.rb = (column ? 0.8f : 0.2f) * ra;
+            sg.flat = 1.0f; sg.up = up; sg.kind = (int)CaveKind::Solid;
+            segs->push_back(sg);
+            data->ice.push_back({ sg.a, sg.b, sg.ra, sg.rb });
+        }
+    };
     std::function<void(Vector3, Vector3, float, float, float, int, int)> walk = [&](Vector3 pos, Vector3 head, float depth, float r, float flat, int n, int level) {
         Vector3 dir = Vector3Normalize(pos);
         const float rmin = bw.rmin[level], rmax = bw.rmax[level];
@@ -1713,6 +1746,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             sg.up = Vector3Normalize(Vector3Add(pos, pos2));
             segs->push_back(sg);
             pos = pos2; dir = dir2; r = r2; depth = depth2;
+            if (iceFormsOn && band == 0 && depth2 < kDepth.frozenMax) iceForms(pos2, head, r2, flat); // (#1471)
             if (level == 0 && depth2 >= kDepth.chamberMin && U(rng) < bw.chamber && CaveChambersOn()) chamber(pos2, head, depth2, rng); // (#1058) a chamber at a deep vertex
             if (level == 0) { // (#1465) large caverns and sheet caves: their own numbers (no draw from rng: the rest stays as before)
                 uint32_t h = cellBits ^ (uint32_t)(++vertexNo) * 0x9E3779B1u;
