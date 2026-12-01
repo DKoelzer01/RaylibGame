@@ -80,7 +80,7 @@ for i in $(seq 60); do kill -0 "$sp" 2>/dev/null || break; sleep 1; done
 kill "$sp" 2>/dev/null
 for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
 wait 2>/dev/null
-grep -h "^soak: |^server: WARNING|^server: the simulation" "$log"
+grep -hE "^soak: |^server: WARNING|^server: the simulation" "$log"
 echo "test_server_soak: meteors down $(grep -c "^events: meteor [0-9]* came down" "$log"), burnt up $(grep -c "^events: meteor [0-9]* burns up" "$log"), into water $(grep -c "^events: meteor [0-9]* fell into water" "$log")"
 grep -h "^events: meteor [0-9]* burns up" "$log" | head -3
 grep -h "joined as session\|left" "$log" | sed 's/^/server: /' | head -10
