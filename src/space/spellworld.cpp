@@ -5,8 +5,11 @@
 #include "spellworld.h"
 
 #include "animals.h"
+#include "claims.h"
 #include "hostserver.h"
 #include "mana.h"
+#include "melee.h"
+#include "player.h"
 #include "playerrecord.h"
 #include "playersession.h"
 #include "scene.h"
@@ -68,8 +71,8 @@ bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string&
 static bool FeetAndDir(Scene& world, uint64_t caster, Vector3& feet, Vector3& dir) {
     if (caster == kSpellLocalCaster) {
         Player& p = LocalSession().player;
-        if (!p.nearest) return false;
-        feet = p.nearest->toLocalOf(p.position, world.renderOrigin);
+        uint64_t body = 0;
+        if (!SpellWorld_Feet(world, caster, body, feet)) return false;
         dir = Vector3Normalize(p.nearest->dirToLocal(p.forward));
         return true;
     }
@@ -103,23 +106,38 @@ bool SpellWorld::Touch(const SpellCtx& from, float reachM, SpellTarget& hit, DVe
                from.origin.y + (double)from.dir.y * (double)reachM,
                from.origin.z + (double)from.dir.z * (double)reachM);
     hit = SpellTarget{};
-    if (from.hint == 0) return false;
-    if (from.caster < kSpellLocalCaster) {
-        Vector3 a{};
-        if (!Host_SpellTouch((uint32_t)from.caster, from.hint, from.origin.toFloat(), reachM + kSpellTouchSlackM, a)) return false;
-        at = DVec3(a);
-    } else {
-        const int i = Animals_FindNet(from.hint);
-        if (i < 0) return false;
-        const Planetoid* nearest = LocalSession().player.nearest;
-        if (!nearest) return false;
-        if (Animals_Body(i) != nearest->name) return false;
-        const Vector3 pos = Animals_Position(i);
-        if (Vector3Distance(pos, from.origin.toFloat()) > reachM + kSpellTouchSlackM) return false;
-        at = DVec3(pos);
+    // The creature the caster's client aimed at (the hint), when the server agrees it is in reach.
+    bool creature = false;
+    Vector3 a{};
+    if (from.hint != 0) {
+        if (from.caster < kSpellLocalCaster) {
+            creature = Host_SpellTouch((uint32_t)from.caster, from.hint, from.origin.toFloat(), reachM + kSpellTouchSlackM, a);
+        } else {
+            const int i = Animals_FindNet(from.hint);
+            const Planetoid* nearest = LocalSession().player.nearest;
+            if (i >= 0 && nearest && Animals_Body(i) == nearest->name) {
+                a = Animals_Position(i);
+                creature = Vector3Distance(a, from.origin.toFloat()) <= reachM + kSpellTouchSlackM;
+            }
+        }
     }
-    hit.kind = SpellTarget::Creature;
-    hit.id = from.hint;
+    if (creature) {
+        at = DVec3(a);
+        hit.kind = SpellTarget::Creature;
+        hit.id = from.hint;
+        return true;
+    }
+    // (#2820) No creature hint holds: the nearest other player the aim crosses within the reach, from the server's own positions
+    // (no hint from the client is taken for a player).
+    uint64_t body = 0, id = 0;
+    Vector3 feet{};
+    if (!SpellWorld_Feet(world_, from.caster, body, feet)) return false;
+    std::vector<SpellPlayerAt> players;
+    SpellWorld_Players(world_, body, players);
+    if (!SpellWorld_PickPlayer(players, from.caster, body, from.origin.toFloat(), from.dir, reachM, id, a)) return false;
+    at = DVec3(a);
+    hit.kind = SpellTarget::Player;
+    hit.id = id;
     return true;
 }
 
@@ -137,7 +155,7 @@ bool SpellWorld::Test(const SpellCtx& ctx, SpellCond cond) {
         // (#2767) At the cast press: the creature the caster aims at (the hint), alive on its body and near enough.
         SpellTarget hit;
         DVec3 at;
-        return Touch(ctx, kIfCreatureRangeM - kSpellTouchSlackM, hit, at);
+        return Touch(ctx, kIfCreatureRangeM - kSpellTouchSlackM, hit, at) && hit.kind == SpellTarget::Creature;   // (#2820: a touch finds players too)
     }
     case SpellCond::None:
     default:
@@ -188,20 +206,20 @@ uint32_t SpellWorld::Launch(const SpellCtx& from, int carrierToken, int manaKind
     if (carrierToken < 0 || carrierToken >= (int)SpellTokens_All().size()) return 0;
     // The interpreter's context names no body: a bolt flies on the body its caster stands on now.
     SpellCtx ctx = from;
-    uint32_t session = 0;                // ProjHit numbering: 0 the local player, else a remote's session
     if (from.caster == kSpellLocalCaster) {
         const Planetoid* body = LocalSession().player.nearest;
         ctx.body = body ? body->netId : 0;
     } else if (from.caster < kSpellLocalCaster) {
         HostSpellCaster h;
         ctx.body = Host_SpellCaster((uint32_t)from.caster, h) ? h.body : 0;
-        session = (uint32_t)from.caster;
     }
     if (ctx.body == 0) return 0;
     // The ends of bolts go to the cast host, queued for its next step: the sim tick steps the shots (Animals_Update) before
     // SpellHost_Step, so an arrival is applied on the tick of the hit.
     SpellCarriers_Init([](const SpellCarrierEnd& e) { SpellHost_OnCarrier(e.carrier, e.what, e.target, e.at, SimTick()); });
-    return SpellCarriers_Launch(ctx, SpellTokens_All()[carrierToken], manaKind, finds, false, session);
+    // (#2820) It meets players when it carries something for them or the server plays pvp; its caster never (the bolt leaves
+    // from the eye, inside the caster's capsule). A payload's bolt skips the caster too, not the player its trigger met.
+    return SpellCarriers_Launch(ctx, SpellTokens_All()[carrierToken], manaKind, finds, Host_Pvp(), SpellCarriers_SkipOf(from.caster));
 }
 
 DVec3 SpellWorld::EndCarrier(uint32_t carrier) { return SpellCarriers_End(carrier); }
@@ -229,7 +247,7 @@ int SpellWorld::Burst(const SpellCtx& from, float radiusM, int max, std::vector<
     if (from.caster < kSpellLocalCaster) {
         size_t keep = 0;
         for (size_t i = 0; i < hits.size(); ++i) {
-            if (Host_SpellClaimBlocks((uint32_t)from.caster, ctx.body, at[i].toFloat())) continue;
+            if (hits[i].kind == SpellTarget::Creature && Host_SpellClaimBlocks((uint32_t)from.caster, ctx.body, at[i].toFloat())) continue;   // (#2820: a player is not dropped here; SpellWorld_Hostile decides its damage)
             hits[keep] = hits[i]; at[keep] = at[i]; ++keep;
         }
         hits.resize(keep); at.resize(keep);
@@ -255,3 +273,180 @@ SpellWorld::~SpellWorld() { FlushRing("", 0); }
 void SpellWorld::Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) {
     (void)caster; (void)tenths; (void)costFactor; (void)castId; (void)reason;   // the host pays refunds itself
 }
+
+// ---- P6 (#2820): other players ----
+
+bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claimProtects) {
+    if (!pvp || claimProtects) return false;
+    return casterTeam == 0 || casterTeam != targetTeam;
+}
+
+bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam) {
+    const Claim* c = Claims_At(body, local);
+    if (!c) return false;
+    if (targetTeam != 0 && c->team == targetTeam) return true;   // at home: nobody's spell hurts it there, an ally's neither
+    return !Claims_Allows(c->team, casterTeam);                  // a claim the caster's team may not act in
+}
+
+// A player's body (NetId) and feet (body-local) as the server has them. False: no such player, or on no body.
+bool SpellWorld_Feet(Scene& world, uint64_t id, uint64_t& body, Vector3& feet) {
+    if (id == kSpellLocalCaster) {
+        const Player& p = LocalSession().player;
+        if (!p.nearest) return false;
+        body = p.nearest->netId;
+        feet = p.nearest->toLocalOf(p.position, world.renderOrigin);
+        return true;
+    }
+    if (id < kSpellLocalCaster) {
+        HostSpellCaster h;
+        if (!Host_SpellCaster((uint32_t)id, h) || h.body == 0) return false;
+        body = h.body;
+        feet = h.feet;
+        return true;
+    }
+    return false;
+}
+
+bool SpellWorld_Hostile(Scene& world, uint64_t caster, uint64_t player) {
+    if (caster == player) return false;
+    SpellCaster c, t;
+    std::string item, data;
+    if (!SpellWorld_Caster(world, caster, c, item, data) || !SpellWorld_Caster(world, player, t, item, data)) return false;
+    if (!t.survival || t.survival->dead || (t.player && t.player->flyMode)) return false;   // (a flying player is in creative)
+    uint64_t body = 0;
+    Vector3 feet{};
+    if (!SpellWorld_Feet(world, player, body, feet)) return false;
+    const Planetoid* b = Planetoid::findNet(body);
+    if (!b) return false;
+    return SpellWorld_HostileRule(Host_Pvp(), c.team, t.team, SpellWorld_ClaimProtects(b->name, feet, c.team, t.team));
+}
+
+void SpellWorld_Players(Scene& world, uint64_t body, std::vector<SpellPlayerAt>& out) {
+    out.clear();
+    if (body == 0) return;
+    if (!gAnimalsReplicated) {   // (the rule of the projectile core, projectiles.cpp: the local player, unless this is a client)
+        PlayerSession& s = LocalSession();
+        uint64_t on = 0;
+        Vector3 feet{};
+        if (SpellWorld_Feet(world, kSpellLocalCaster, on, feet) && on == body && !s.survival.dead && !s.player.flyMode)
+            out.push_back({ kSpellLocalCaster, body, feet });
+    }
+    // A host's remote players, the list the creatures and the projectile core use (hostserver.cpp SetAnimalTargets), each at the
+    // feet the server's anchored state has (a remote not stepped lately has a stale world position, #2643).
+    for (const AnimalTarget& t : gAnimalTargets) {
+        if (!t.vulnerable) continue;
+        uint64_t on = t.body;
+        Vector3 feet = t.local;
+        HostSpellCaster h;
+        if (Host_SpellCaster(t.session, h) && h.body != 0) { on = h.body; feet = h.feet; }
+        if (on == body) out.push_back({ (uint64_t)t.session, body, feet });
+    }
+}
+
+bool SpellWorld_PickPlayer(const std::vector<SpellPlayerAt>& players, uint64_t caster, uint64_t body, Vector3 origin, Vector3 dir,
+                           float reachM, uint64_t& id, Vector3& at) {
+    const float len = Vector3Length(dir);
+    if (len < 1e-4f || reachM <= 0.0f) return false;
+    const Vector3 d = Vector3Scale(dir, 1.0f / len);
+    const Vector3 end = Vector3Add(origin, Vector3Scale(d, reachM));
+    bool found = false;
+    float best = 0.0f;
+    for (const SpellPlayerAt& p : players) {
+        if (p.id == caster || p.body != body) continue;
+        const Vector3 head = Vector3Add(p.feet, Vector3Scale(Vector3Normalize(p.feet), kProjPlayerHeight));
+        Vector3 on{};
+        if (Melee_SegmentDistance(origin, end, p.feet, head, &on) >= kProjPlayerRadius) continue;
+        const float along = Vector3DotProduct(Vector3Subtract(on, origin), d);
+        const bool same = found && fabsf(along - best) <= 1e-3f;
+        if (found && !same && along > best) continue;
+        if (same && p.id > id) continue;
+        found = true; best = same ? best : along; id = p.id; at = on;
+    }
+    return found;
+}
+
+bool SpellWorld::Hostile(uint64_t caster, uint64_t player) { return SpellWorld_Hostile(world_, caster, player); }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2820; spec build/spec-spell-phase2.md 8.1, suite SpellHost: the rules of spells on other players) ----
+#include <gtest/gtest.h>
+
+#include "claims.h"
+
+TEST(SpellHost, HostileNeedsPvpAndAnotherTeam) {
+    // The four combinations of pvp and team.
+    EXPECT_FALSE(SpellWorld_HostileRule(false, 1, 1, false)) << "pvp off, a teammate";
+    EXPECT_FALSE(SpellWorld_HostileRule(false, 1, 2, false)) << "pvp off, another team";
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 1, 1, false)) << "pvp on, a teammate";
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 1, 2, false)) << "pvp on, another team";
+    // Team 0 is no team: nobody's teammate.
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 0, 0, false));
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 0, 2, false));
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 1, 0, false));
+    EXPECT_FALSE(SpellWorld_HostileRule(false, 0, 0, false));
+    // A claim that protects the target ends it, whatever else holds.
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 1, 2, true));
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 0, 0, true));
+
+    // Which claims protect. Team 2 holds a claim 100 m across at A, team 3 one at B (far from A), on "terra".
+    Claims_Reset();
+    const Vector3 a{ 1000.0f, 0.0f, 0.0f }, b{ 0.0f, 1000.0f, 0.0f }, open{ 0.0f, 0.0f, 1000.0f };
+    std::string why;
+    ASSERT_NE(Claims_Make(2, 99, "terra", a, 50.0f, 1000, why), 0u) << why;
+    ASSERT_NE(Claims_Make(3, 99, "terra", b, 50.0f, 1000, why), 0u) << why;
+    const Vector3 inA{ 1000.0f, 10.0f, 0.0f }, inB{ 10.0f, 1000.0f, 0.0f };
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inA, 1, 2)) << "the target stands in its own team's claim";
+    EXPECT_FALSE(SpellWorld_ClaimProtects("terra", open, 1, 2)) << "open land protects nobody";
+    EXPECT_FALSE(SpellWorld_ClaimProtects("luna", inA, 1, 2)) << "another body";
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inB, 1, 2)) << "a third team's claim the caster may not act in";
+    EXPECT_FALSE(SpellWorld_ClaimProtects("terra", inB, 3, 2)) << "an intruder in the caster's own claim is not protected";
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inA, 3, 2)) << "the claim's own team is protected in it";
+    Claims_SetAlly(2, 1, true);   // team 2 lets team 1 build on its claims
+    EXPECT_TRUE(SpellWorld_ClaimProtects("terra", inA, 1, 2)) << "an ally may build there, not hurt its owners";
+    Claims_SetAlly(3, 1, true);
+    EXPECT_FALSE(SpellWorld_ClaimProtects("terra", inB, 1, 2)) << "where the caster's team may act, a stranger is not protected";
+    // The whole rule with a claim: pvp on, other teams, the target at home.
+    EXPECT_FALSE(SpellWorld_HostileRule(true, 1, 2, SpellWorld_ClaimProtects("terra", inA, 1, 2)));
+    EXPECT_TRUE(SpellWorld_HostileRule(true, 1, 2, SpellWorld_ClaimProtects("terra", open, 1, 2)));
+    Claims_Reset();
+}
+
+TEST(SpellHost, TouchFindsAPlayerWhenNoCreatureIsHinted) {
+    // A body whose up is +x here. The caster (1) stands at 1000 m; its aim leaves from the eye, level, along +z.
+    const uint64_t body = 77;
+    const Vector3 eye{ 1000.0f + kSpellEyeHeightM, 0.0f, 0.0f }, dir{ 0.0f, 0.0f, 1.0f };
+    std::vector<SpellPlayerAt> players;
+    players.push_back({ 1, body, Vector3{ 1000.0f, 0.0f, 0.0f } });    // the caster: the aim starts inside its own capsule
+    uint64_t id = 0;
+    Vector3 at{};
+    EXPECT_FALSE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at)) << "a touch never finds its caster";
+
+    players.push_back({ 9, body, Vector3{ 1000.0f, 0.0f, 2.0f } });    // a player 2 m ahead
+    ASSERT_TRUE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_EQ(id, 9u);
+    EXPECT_NEAR(at.z, 2.0f, 0.01f) << "the point of the aim nearest to it";
+    EXPECT_NEAR(at.x, eye.x, 0.01f);
+
+    players.push_back({ 8, body, Vector3{ 1000.0f, 0.0f, 2.8f } });    // another behind it, a lower id: the nearer one still
+    ASSERT_TRUE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_EQ(id, 9u) << "the nearest along the aim";
+    players.push_back({ 4, body, Vector3{ 1000.0f, 0.0f, 2.0f } });    // two at the same place: the lower id
+    ASSERT_TRUE(SpellWorld_PickPlayer(players, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_EQ(id, 4u);
+
+    // Out of reach, off the line, on another body, above the head: nothing.
+    std::vector<SpellPlayerAt> one{ { 9, body, Vector3{ 1000.0f, 0.0f, 5.0f } } };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "5 m away, a 3 m touch";
+    EXPECT_TRUE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 4.6f, id, at)) << "the capsule's near side is within 4.6 m";
+    one[0].feet = Vector3{ 1000.0f, 1.0f, 2.0f };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "1 m beside the aim";
+    one[0].feet = Vector3{ 1000.0f, 0.3f, 2.0f };
+    EXPECT_TRUE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "within the capsule's radius";
+    one[0].feet = Vector3{ 1000.0f, 0.0f, 2.0f };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body + 1, eye, dir, 3.0f, id, at)) << "the caster's body is another one";
+    one[0].feet = Vector3{ 997.0f, 0.0f, 2.0f };
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "3 m below: the aim passes over its head";
+    EXPECT_FALSE(SpellWorld_PickPlayer({}, 1, body, eye, dir, 3.0f, id, at));
+    EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, Vector3{ 0.0f, 0.0f, 0.0f }, 3.0f, id, at)) << "no aim";
+}
+#endif

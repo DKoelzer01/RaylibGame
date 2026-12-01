@@ -1003,6 +1003,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--host-password" && i + 1 < argc) Host_SetPassword(argv[i + 1]); // (#321)
         if (std::string(argv[i]) == "--host-edits" && i + 1 < argc) hostEdits = atoi(argv[i + 1]); // (#776 tests) a world with many edits to join
         if (std::string(argv[i]) == "--max-players" && i + 1 < argc) Host_SetMaxPlayers(atoi(argv[i + 1]));
+        if (std::string(argv[i]) == "--pvp") Host_SetPvp(true); // (#2820) spells hurt players of other teams
         if (std::string(argv[i]) == "--death-drops" && i + 1 < argc) { const std::string d = argv[i + 1]; Host_SetDeathDrops(d == "keep" ? DeathDrops::Keep : d == "grave" ? DeathDrops::Grave : DeathDrops::Difficulty); } // (#804)
         if (std::string(argv[i]) == "--test-host") benchHost = true;
         if (std::string(argv[i]) == "--test-time-follow") benchTimeFollow = true;
@@ -2316,8 +2317,7 @@ int main(int argc, char** argv)
                             const Vector3 dd = Vector3Normalize(dep.centre);
                             if (pf->radius + pf->elevation(dd) - Vector3Length(dep.centre) < 6.0f) continue; // (under the ground)
                             ++geodes;
-                            // Hollow: the CPU density at the exact centre (a block's middle sample sits half a stride off it, and
-                            // deep geodes lie below the surface band, where chunks take the per-sample path and no block exists).
+                            // Hollow: the CPU density at the exact centre (a block's middle sample sits half a stride off it).
                             const float dc = pf->baseDensityLod(dep.centre, 0.25f);
                             hollow += dc < ISO_LEVEL;
                             if (dc >= ISO_LEVEL)
@@ -2339,7 +2339,35 @@ int main(int argc, char** argv)
             const bool gPass = geodes > 0 && hollow == geodes && gBlocks > 0 && gOver == 0;
             printf("bench: terrain gpu: geodes: %d within 1.5 km, %d hollow at the centre; %d blocks in the surface band, %lld samples over 1e-4 -> %s\n",
                    geodes, hollow, gBlocks, gOver, gPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass ? 0 : 1;
+            // (#2744) Blocks wholly under the surface band's floor (the lowest ground) that reach over the mantle, at the deep
+            // cave passages under the start: they have a height grid and take the block path too. CPU against the GPU.
+            int dBlocks = 0, dCaves = 0; long long dOver = 0, dCarved = 0;
+            {
+                const float inner = pf->radius + pf->minElevationValue(), mantle = pf->mantleRadiusValue();
+                const Vector3 mid = Vector3Scale(home, 0.5f * (inner + mantle));
+                std::vector<PlanetField::CaveSpan> spans;
+                pf->caveSpansNear(Vector3AddValue(mid, -600.0f), Vector3AddValue(mid, 600.0f), spans);
+                for (const auto& sp : spans) {
+                    if (dBlocks >= 24) break;
+                    const Vector3 m = Vector3Scale(Vector3Add(sp.a, sp.b), 0.5f);
+                    const float stride = 0.25f * (float)(1 << (dBlocks % 4)); // 0.25 .. 2 m
+                    const float halfDiag = 0.875f * stride * (E - 1);
+                    if (sp.kind != 0 || Vector3Length(m) + halfDiag >= inner - 4.0f || Vector3Length(m) - halfDiag < mantle) continue;
+                    const Vector3 o = Vector3AddValue(m, -0.5f * stride * (E - 1));
+                    const float fp = std::max(stride, 1.0f);
+                    PlanetField::BlockGrid g;
+                    if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                    pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                    if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: deep block dispatch failed -> FAIL\n"); return 1; }
+                    ++dBlocks; dCaves += !cav.empty();
+                    for (size_t k = 0; k < cpuB.size(); ++k) { dOver += fabs((double)gpuB[k] - cpuB[k]) > 1e-4; dCarved += cpuB[k] < ISO_LEVEL; }
+                }
+            }
+            const bool deepGridOff = getenv("RAYLIBGAME_DEEP_GRID") && getenv("RAYLIBGAME_DEEP_GRID")[0] == '0'; // (A/B: no such blocks)
+            const bool dPass = deepGridOff || (dBlocks > 0 && dCaves > 0 && dCarved > 0 && dOver == 0);
+            printf("bench: terrain gpu: under the band's floor: %d blocks at deep passages (%d with cave segments, %lld samples carved), %lld samples over 1e-4 -> %s\n",
+                   dBlocks, dCaves, dCarved, dOver, dPass ? "PASS" : "FAIL");
+            return over == 0 && bOver == 0 && gPass && dPass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {

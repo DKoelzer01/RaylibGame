@@ -30,10 +30,12 @@ void SpellEffects_Clear() { Registry().clear(); }
 #include "mana.h"
 #include "netproto.h"
 #include "player.h"
+#include "playersession.h"
 #include "spellfx.h"
 #include "spellhost.h"
 #include "spellworld.h"
 #include "survival.h"
+#include "worldtypes.h"
 
 #include <algorithm>
 
@@ -52,9 +54,27 @@ float SpellEffects_Healed(float health, const SpellToken& t, int powerPermille) 
 }
 
 namespace {
-// Damage reaches creatures only (GUESS, phase 1: a spell does nothing to a player's health but heal it; phase 2 decides PvP).
+// (#2820) Damage on another player: only where the server's rule lets it (SpellWorld_Hostile: pvp on, another team, no claim
+// protecting the target; the interpreter asked already, the server's copy is asked again here), never on the caster. The
+// target's own shield and resistances apply as for any hit; a parry does not turn a spell.
+void DamagePlayer(SpellEffectArgs& a) {
+    if (!a.world || a.target.id == a.caster->id || !SpellWorld_Hostile(*a.world, a.caster->id, a.target.id)) return;
+    DamageEvent ev = SpellEffects_DamageOf(*a.token, a.powerPermille);
+    ev.sourceId = (NetId)a.caster->id;
+    uint64_t body = 0;
+    Vector3 feet{};
+    if (SpellWorld_Feet(*a.world, a.caster->id, body, feet)) {
+        if (const Planetoid* b = Planetoid::findNet(body)) { ev.hasSource = true; ev.source = b->toWorldD(DVec3(feet)); }
+    }
+    if (a.target.id == kSpellLocalCaster) Combat_Damage(LocalSession(), ev);                          // the host's own player
+    else if (gAnimalDamageRemote) gAnimalDamageRemote((uint32_t)a.target.id, ev);                    // a joined one: the server's copy, and the hit to its client
+}
+
+// Damage reaches creatures, and players the caster may hurt (above).
 void Damage(SpellEffectArgs& a) {
-    if (!a.token || !a.caster || a.target.kind != SpellTarget::Creature) return;
+    if (!a.token || !a.caster) return;
+    if (a.target.kind == SpellTarget::Player) { DamagePlayer(a); return; }
+    if (a.target.kind != SpellTarget::Creature) return;
     const DamageEvent ev = SpellEffects_DamageOf(*a.token, a.powerPermille);
     if (a.caster->conn != 0) { Host_HitCreature((uint32_t)a.caster->id, a.target.id, ev); return; }   // a joined player's: the host's checks, credit and drops
     const int i = Animals_FindNet(a.target.id);

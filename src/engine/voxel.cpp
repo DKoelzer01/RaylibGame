@@ -796,7 +796,13 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); }, &rockSlope);
             h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
         }
+        const float uncarved = h;
         if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }
+        // #2524: the one place water raises ground with the bake (#359 kept banks out: pedestals and levees under levels
+        // metres over the ground; the levels now lie within the ground, #2524's first part, and the bank only closes gaps
+        // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
+        static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
+        if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved); h += (b - h) * cw; }
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the
@@ -1118,6 +1124,12 @@ bool PlanetField::wetBed(Vector3 local) const {
     return e < w + 0.6f && d > radius + e - 4.0f;
 }
 
+// (#2744) RAYLIBGAME_DEEP_GRID=0: blocks wholly under the lowest ground take the per-sample CPU path, as before (A/B).
+static bool DeepGridOn() {
+    static const bool on = !(getenv("RAYLIBGAME_DEEP_GRID") && getenv("RAYLIBGAME_DEEP_GRID")[0] == '0');
+    return on;
+}
+
 float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
     if (sandbox) return ISO_LEVEL + DENSITY_GRADIENT * (radius + kSandboxHeight - d); // #662: a flat plane, nothing in it
@@ -1125,8 +1137,13 @@ float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     // the height map: most samples of a chunk that does not touch the surface take these paths.
     const float outer = radius + maxElevation, inner = radius + minElevation;
     if (d > outer + 4.0f) return ISO_LEVEL + DENSITY_GRADIENT * (outer - d);
-    const float surface = (d < inner - 4.0f || d < 1e-3f) ? inner : radius + elevation({ p.x / d, p.y / d, p.z / d }, fp);
-    return densityNear(p, d, surface, fp);
+    const bool under = d < inner - 4.0f || d < 1e-3f;
+    const float surface = under ? inner : radius + elevation({ p.x / d, p.y / d, p.z / d }, fp);
+    // (#2744) Under the band the column is none, as a block's samples there have it (sampleBlock, terrain_density.comp): a
+    // single sample looked its own up (a river channel, the 3D band's strength at the band's floor) and so differed from
+    // the meshed block in the few metres under the band's floor (always solid: values only).
+    static const Column3D kNoColumn{};
+    return densityNear(p, d, surface, fp, under && DeepGridOn() ? &kNoColumn : nullptr);
 }
 
 namespace {
@@ -3094,7 +3111,14 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
     const float outer = radius + maxElevation, inner = radius + minElevation;
     // Blocks wholly outside the surface band take the cheap per-sample paths anyway; blocks too large
     // for a tangent-plane grid (near the centre) fall back to the per-sample loop too.
-    if (dc - halfDiag > outer + 4.0f || dc + halfDiag < inner - 4.0f || halfDiag > 0.5f * dc) return false;
+    // (#2744) Not the blocks under the lowest ground that still reach over the mantle: since #2070 caves run there (the
+    // bottom ~160 m), and without a grid such a block took the whole CPU path, its samples each looking up their own cave
+    // cell (a 36 m block across a cell border regathered the cell's list on every row: ~10x a gridded cave block) and its
+    // vertices each asking the height map for their depth. With a grid it is sampled like any other block (its samples
+    // under the band never read the grid, on the CPU and in terrain_density.comp alike) and its vertices read the grid.
+    // RAYLIBGAME_DEEP_GRID=0: as before (A/B).
+    const bool underBand = dc + halfDiag < inner - 4.0f;
+    if (dc - halfDiag > outer + 4.0f || (underBand && (!DeepGridOn() || dc + halfDiag < mantleRadius)) || halfDiag > 0.5f * dc) return false;
     // Height map on a gnomonic grid tangent at the block centre's direction: every sample along the
     // same line of sight from the planet centre shares one height, so a 35^3 block needs ~35^2
     // height evaluations instead of 35^3. Bilinear interpolation at one stride spacing is accurate
@@ -3162,7 +3186,9 @@ bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGr
 
 bool PlanetField::gridSurface(const BlockGrid& g, Vector3 p, float& elev, Column3D& col) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
-    if (g.nu < 2 || g.nv < 2 || d < radius + minElevation - 4.0f || d > radius + maxElevation + 4.0f) return false;
+    // (#2744) Under the band too: the density there doesn't read the grid, but a vertex's depth (ore, strata) is the same
+    // interpolation; without it every vertex under the lowest ground asked the height map.
+    if (g.nu < 2 || g.nv < 2 || (d < radius + minElevation - 4.0f && !DeepGridOn()) || d > radius + maxElevation + 4.0f) return false;
     const float s = Vector3DotProduct(p, g.n);
     if (s <= 0.0f) return false;
     const float fu = std::clamp(Vector3DotProduct(p, g.t1) / s / g.su - g.i0, 0.0f, (float)(g.nu - 1) - 1e-3f);
@@ -3626,14 +3652,25 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     // point moved up to kIceEdge m by a ~45 m noise, so the ice ends in a ragged edge and not on a cell's face.
     // Materials only: the density, and so every cave's shape, stays as it was. RAYLIBGAME_ICE_CAVES=0: none (A/B). GUESSES.
     static const bool iceCavesOn = !(getenv("RAYLIBGAME_ICE_CAVES") && getenv("RAYLIBGAME_ICE_CAVES")[0] == '0');
+    // (#1471) Fungal caves: in the Fungal region the same surfaces carry a glowing fungal mat (Mycelium) in ragged patches:
+    // most of the floor, about a quarter of the walls, almost none of the roof; ragged at the region's edge as the ice is.
+    // RAYLIBGAME_FUNGAL_CAVES=0: none (A/B). GUESSES.
+    static const bool fungalCavesOn = !(getenv("RAYLIBGAME_FUNGAL_CAVES") && getenv("RAYLIBGAME_FUNGAL_CAVES")[0] == '0');
     constexpr float kIceMinDepth = 10.0f, kIceEdge = 20.0f;
-    if (iceCavesOn && depth > kIceMinDepth && depth < kDepth.frozenMax + kIceEdge && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
+    const bool iceBand = iceCavesOn && depth > kIceMinDepth && depth < kDepth.frozenMax + kIceEdge;
+    const bool fungalBand = fungalCavesOn && depth > kDepth.fungalMin - kIceEdge && depth < kDepth.fungalMax + kIceEdge;
+    if ((iceBand || fungalBand) && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
         const Vector3 q = { p.x + kIceEdge * rocks.fractal(1, p.x * 0.5f + 419.0f, p.y * 0.5f, p.z * 0.5f),
                             p.y + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f + 419.0f, p.z * 0.5f),
                             p.z + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f, p.z * 0.5f + 419.0f) };
-        if (Underground_RegionAt(*this, q) == UndergroundRegion::Frozen) {
+        const UndergroundRegion region = Underground_RegionAt(*this, q);
+        if (iceBand && region == UndergroundRegion::Frozen) {
             const float patch = rocks.fractal(2, p.x * 3.0f + 173.0f, p.y * 3.0f, p.z * 3.0f);
             if (patch > -0.45f * Vector3DotProduct(normal, up)) return VoxelMaterial::Ice;
+        }
+        if (fungalBand && region == UndergroundRegion::Fungal) {
+            const float mat = rocks.fractal(2, p.x * 3.0f + 611.0f, p.y * 3.0f, p.z * 3.0f) + 0.5f * rocks.fractal(2, p.x * 14.0f, p.y * 14.0f + 611.0f, p.z * 14.0f);
+            if (mat > 0.3f - 0.55f * Vector3DotProduct(normal, up)) return VoxelMaterial::Mycelium;
         }
     }
     return rockHere();
@@ -5628,6 +5665,51 @@ TEST(Voxel, UnhintedVertexDepthMatchesTheHintedNeighbour) {
         EXPECT_NEAR(unhinted, hinted, 0.05f) << "an unhinted block's vertex depth must match its hinted neighbour's";
         EXPECT_GT(VertexDepth(&f, false, 0.0f, p, 1.0f, false), 1e8f); // the A/B switch keeps the old 1e9
     }
+}
+
+// (#2744) A block wholly under the lowest ground (the band's floor, 740 m under the datum) that still reaches over the
+// mantle gets a height grid, so it is sampled like any other block (on the GPU in the game) and its vertices read their
+// depth from the grid; and its samples are bit for bit the single samples there (what collision reads), at deep caves too.
+// Without the grid such a block took the per-sample CPU path: ~190 ms for a 36 m cave block against 45 ms.
+TEST(Voxel, BlocksUnderTheLowestGroundGetAGridAndTheSingleSamplesDensity) {
+    if (!PlanetField::CavesGraph() || !CaveBandsOn()) GTEST_SKIP() << "no graph caves or RAYLIBGAME_CAVE_BANDS=0";
+    if (!DeepGridOn()) GTEST_SKIP() << "RAYLIBGAME_DEEP_GRID=0";
+    PlanetField f(42u, 60000.0f, false);
+    const float inner = f.radius + f.minElevationValue(), mantle = f.mantleRadiusValue();
+    ASSERT_GT(inner - mantle, 100.0f); // there is rock between the band's floor and the mantle
+    constexpr int S = 17;              // samples a side (16 cells)
+    constexpr float stride = 1.0f, cell = stride * (S - 1);
+    std::vector<float> a((size_t)S * S * S), b((size_t)S * S * S);
+    std::vector<PlanetField::CaveSpan> spans;
+    int blocks = 0;
+    long long differ = 0, carved = 0, hintOff = 0;
+    for (const Vector3 raw : { Vector3{ 0.3f, 0.8f, 0.5f }, Vector3{ -0.6f, 0.2f, 0.77f }, Vector3{ 0.1f, -0.9f, 0.4f } }) {
+        const Vector3 mid = Vector3Scale(Vector3Normalize(raw), 0.5f * (inner + mantle));
+        spans.clear();
+        f.caveSpansNear(Vector3AddValue(mid, -400.0f), Vector3AddValue(mid, 400.0f), spans);
+        int here = 0;
+        for (const auto& sp : spans) {
+            if (here >= 8) break;
+            const Vector3 m = Vector3Scale(Vector3Add(sp.a, sp.b), 0.5f);
+            const Vector3 o = { floorf(m.x / cell) * cell, floorf(m.y / cell) * cell, floorf(m.z / cell) * cell };
+            const Vector3 c = Vector3AddValue(o, 0.5f * cell);
+            if (sp.kind != 0 || Vector3Length(c) + 0.8661f * cell >= inner - 4.0f || Vector3Length(c) - 0.8661f * cell < mantle + 25.0f) continue; // wholly under the band, over the mantle
+            PlanetField::BlockGrid g;
+            ASSERT_TRUE(f.prepareBlock(o, stride, S, 1.0f, g)) << "no height grid for a block " << inner - Vector3Length(c) << " m under the band's floor";
+            f.sampleBlock(o, stride, S, 1.0f, g, a.data());
+            f.DensityField::baseDensityBlock(o, stride, S, 1.0f, b.data()); // the single samples
+            for (size_t i = 0; i < a.size(); ++i) { differ += memcmp(&a[i], &b[i], sizeof(float)) != 0; carved += a[i] < ISO_LEVEL; }
+            // A vertex there reads its depth from the grid, as the height map gives it.
+            float e = 0.0f; PlanetField::Column3D col;
+            ASSERT_TRUE(f.gridSurface(g, c, e, col));
+            hintOff += fabsf(e - f.elevation(Vector3Normalize(c), 1.0f)) > 0.05f;
+            ++here; ++blocks;
+        }
+    }
+    EXPECT_GE(blocks, 6);
+    EXPECT_GT(carved, 1000) << "the blocks should hold cave";
+    EXPECT_EQ(differ, 0) << differ << " samples differ between the block and the single samples in " << blocks << " blocks";
+    EXPECT_EQ(hintOff, 0);
 }
 
 // (#1591) A volcano's surface is its own, not the climate's snow: lava crust or ash at the vent, ash round it, basalt (or

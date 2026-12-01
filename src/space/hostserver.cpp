@@ -108,6 +108,7 @@ namespace {
     int autosaves = 0;
     std::string password;
     int maxPlayers = 8;
+    bool pvp = false; // (#2820) --pvp: players of other teams may hurt each other with spells; off by default
 
     // The connection lifecycle (#321). A peer is a connection; a session is a player, kept by name for the server's
     // run, so a reconnect under the same name gets its session (and later its PlayerSession) back.
@@ -1201,8 +1202,11 @@ namespace {
             if (!s.online) continue;
             auto rit = remotes.find(s.id);
             if (rit == remotes.end() || !rit->second.player.nearest) continue;
-            const Planetoid* b = rit->second.player.nearest;
-            gAnimalTargets.push_back({ b->netId, b->toLocalD(rit->second.player.position).toFloat(), s.id, !rit->second.player.flyMode && !rit->second.survival.dead, HeldItem(s.id) }); // (#337: the dead aren't prey; #1868 held: only if had)
+            // (#2820, as #2643) At the anchored feet the snapshots send: the world position of a player not stepped lately lags
+            // the turning planet, and a creature or a bolt aimed there misses the player everyone sees.
+            uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+            if (!RemoteLocal(rit->second, body, at, scale)) continue;
+            gAnimalTargets.push_back({ body, at, s.id,!rit->second.player.flyMode && !rit->second.survival.dead, HeldItem(s.id) }); // (#337: the dead aren't prey; #1868 held: only if had)
         }
         // (#1223/#1224, Plan 12 testing) RAYLIBGAME_JOIN_CREATURE=1 (tools/test_join.sh): once two players have been playing for
         // 3 s, a thornback (a creature on the brain) by the first; it hunts and bites them; from 6 s on the server hits it for 10
@@ -1881,7 +1885,7 @@ namespace {
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
-        w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers;
+        w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
         BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
         SendMsg(conn, w);
@@ -3102,6 +3106,8 @@ bool Host_Start(uint16_t port, std::string& status) {
 void Host_SetAutosaveMinutes(double minutes) { autosaveSeconds = minutes > 0.0 ? minutes * 60.0 : 0.0; }
 void Host_SetPassword(const std::string& p) { password = p; }
 void Host_SetMaxPlayers(int n) { maxPlayers = std::clamp(n, 1, 64); }
+void Host_SetPvp(bool on) { pvp = on; }
+bool Host_Pvp() { return pvp; }
 void Host_SetDeathDrops(DeathDrops d) { deathDrops = d; } // (#804)
 int Host_GravesMade() { return gravesMade; }
 int Host_DropsMade() { return dropsMade; }

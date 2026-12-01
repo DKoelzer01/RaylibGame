@@ -142,6 +142,26 @@ SCENARIO("world/surface-views") {
             add("steep-joint-" + std::to_string(i), at(d, dn, -15.0, sd, 40.0), l.lb + 20.0, d, l.lb);
         }
 
+        // LOW BANK (#2524): the river side where the ground before any water shaping lies furthest under the level 1 m past
+        // the water's edge (at most 3 m: deeper ones are other faults), from 25 m out on the other side and 8 m up.
+        {
+            float worst = 0.2f, lowLevel = 0.0f;
+            Vector3 lowAt{}, lowSide{};
+            net->forEachCentrePoint(10.0f, [&](Vector3 d, float, float) {
+                if (Vector3DotProduct(d, home) < cosReach) return;
+                float lv, lo;
+                if (net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin) return;
+                const RiverNetwork::Hit rh = net->nearest(d, 20.0f);
+                if (!rh.found || rh.dist > 1.0f) return;
+                const Vector3 sd = Vector3Normalize(Vector3CrossProduct(d, rh.down));
+                for (float sgn : { -1.0f, 1.0f }) {
+                    const float under = rh.level - c.field->riverBankHeight(at(d, sd, sgn * (1.05 * rh.halfWidth + 1.0), sd, 0.0));
+                    if (under > worst && under <= 3.0f) { worst = under; lowAt = d; lowSide = Vector3Scale(sd, sgn); lowLevel = rh.level; }
+                }
+            });
+            if (worst > 0.2f) add("low-bank", at(lowAt, lowSide, -25.0, lowSide, 0.0), lowLevel + 8.0, at(lowAt, lowSide, 4.0, lowSide, 0.0), lowLevel);
+        }
+
         // LAKE SHORE: the lake nearest the start, from 40 m outside its shore and 25 m up (over the trees), looking 30 m in.
         const Vector3 e1 = Vector3Normalize(Vector3CrossProduct(home, fabsf(home.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
         const Vector3 e2 = Vector3CrossProduct(home, e1);
@@ -207,7 +227,7 @@ SCENARIO("world/surface-views") {
         c.check("three falls near the start", (int)std::count_if(S.views.begin(), S.views.end(), [](const View& v) { return v.name.find("fall-") == 0; }) == 3);
         return true;
     });
-    for (int k = 0; k < 13; ++k) {
+    for (int k = 0; k < 14; ++k) {
         s.step("look " + std::to_string(k), 60.0, [k](ScenarioCtx& c) {
             if ((size_t)k >= S.views.size()) return true;
             const View& v = S.views[k];
