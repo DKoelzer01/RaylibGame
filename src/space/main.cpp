@@ -2155,7 +2155,7 @@ int main(int argc, char** argv)
     // samples) with the rock above it: its roof. A roof under 0.5 m is a breach (the water lies on the cave); under 2 m, thin.
     auto caveWetStats = [](const PlanetField* pf, Vector3 home, float R, float D, float step) {
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
-        long long wet = 0, over = 0, thin = 0, breached = 0;
+        long long wet = 0, over = 0, thin = 0, breached = 0, open = 0;
         float minRoof = 1e9f;
         Vector3 worst{};
         for (float a = -R; a <= R; a += step)
@@ -2169,18 +2169,22 @@ int main(int argc, char** argv)
                 const float surface = pf->radius + e;
                 float roof = 0.0f;
                 bool cave = false;
-                for (float h = -0.5f; h >= -D && !cave; h -= 0.5f) {
+                bool openTop = false; // open ground of any cause in the first 2 m under the bed
+                for (float h = -0.5f, dh = 0.5f; h >= -D && !cave; h -= dh) {
+                    dh = h > -8.0f ? 0.5f : 2.0f; // (a passage is 4 m across or more: 2 m steps find it)
                     const Vector3 q = Vector3Scale(dir, surface + h);
-                    if (pf->baseDensity(q) >= ISO_LEVEL) { roof += 0.5f; continue; }
+                    if (pf->baseDensity(q) >= ISO_LEVEL) { roof += dh; continue; }
+                    openTop = openTop || h >= -2.0f;
                     PlanetField::CaveHit hit;
                     cave = pf->caveDistance(q, surface + h, -h, surface, 0.0f, nullptr, &hit) < 0.0f;
                 }
+                open += openTop;
                 if (!cave) continue;
                 ++over; thin += roof < 2.0f; breached += roof < 0.5f;
                 if (roof < minRoof) { minRoof = roof; worst = Vector3Scale(dir, surface); }
             }
-        printf("bench: cave stats: wet columns (%.0f m apart, R %.0f m, water 0.25 m+ deep) %lld; a cave within %.0f m under the bed %lld; roof under 2 m %lld; breached (roof under 0.5 m) %lld",
-               step, R, wet, D, over, thin, breached);
+        printf("bench: cave stats: wet columns (%.0f m apart, R %.0f m, water 0.25 m+ deep) %lld; a cave within %.0f m under the bed %lld; roof under 2 m %lld; breached (roof under 0.5 m) %lld; open ground of any cause within 2 m under the bed %lld",
+               step, R, wet, D, over, thin, breached, open);
         if (over > 0) printf("; thinnest roof %.1f m at %.0f %.0f %.0f", minRoof, worst.x, worst.y, worst.z);
         printf("\n");
     };
