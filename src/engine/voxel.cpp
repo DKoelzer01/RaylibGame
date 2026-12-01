@@ -3627,7 +3627,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     // Materials only: the density, and so every cave's shape, stays as it was. RAYLIBGAME_ICE_CAVES=0: none (A/B). GUESSES.
     static const bool iceCavesOn = !(getenv("RAYLIBGAME_ICE_CAVES") && getenv("RAYLIBGAME_ICE_CAVES")[0] == '0');
     // (#1471) Fungal caves: in the Fungal region the same surfaces carry a glowing fungal mat (Mycelium) in ragged patches:
-    // most of the floor, about a third of the walls, a little of the roof; ragged at the region's edge as the ice is.
+    // most of the floor, about a quarter of the walls, almost none of the roof; ragged at the region's edge as the ice is.
     // RAYLIBGAME_FUNGAL_CAVES=0: none (A/B). GUESSES.
     static const bool fungalCavesOn = !(getenv("RAYLIBGAME_FUNGAL_CAVES") && getenv("RAYLIBGAME_FUNGAL_CAVES")[0] == '0');
     constexpr float kIceMinDepth = 10.0f, kIceEdge = 20.0f;
