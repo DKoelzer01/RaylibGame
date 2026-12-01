@@ -1,0 +1,28 @@
+#pragma once
+// (#2789) Conjured mana fields: a spell's timed field (spell phase 5b). ConjuredField_Conjure fills a sphere of air with
+// ManaField (TerrainEdit fill, translucent ground: the ground it overlaps is untouched, #2581) and remembers when it is
+// due; ConjuredField_Update unfills it then (TerrainEdit::unfill), and its shell dissolves (#2775). Server-authoritative: only
+// the host or a single-player game conjures and runs the timers; the edits reach clients through the sink (the host
+// sends them as its own terrain edits). Timers are not saved: a loaded save expires every field (world.cpp load).
+#include <raylib.h>
+#include <cstdint>
+#include <functional>
+
+class Planetoid;
+struct TerrainEdit;
+
+// Called with every edit a field applies (its fill and its unfill), after it is applied here.
+using ConjuredFieldSink = std::function<void(const Planetoid& body, const TerrainEdit& edit)>;
+void ConjuredField_SetSink(ConjuredFieldSink sink);
+
+// A field of `radius` (body-local metres) at `centre` (body-local), standing `seconds` from sim time `now`. Returns its
+// id (0: refused, radius or seconds out of range, or the body has no NetId).
+uint32_t ConjuredField_Conjure(Planetoid& body, Vector3 centre, float radius, double seconds, double now);
+// Expires the fields due at sim time `now`; returns how many went. A field whose body is gone is dropped.
+int ConjuredField_Update(double now);
+int ConjuredField_Count();                       // fields standing
+double ConjuredField_ExpiresAt(uint32_t id);     // its sim time, -1 if no such field
+void ConjuredField_Clear();                      // a world change: forget the timers (the world's own fields go with it)
+
+constexpr float kConjuredFieldMaxRadius = 6.0f;      // m, a conjure's largest field (GUESS, the spell plan's 10 s field is ~2 m)
+constexpr double kConjuredFieldMaxSeconds = 600.0;   // s

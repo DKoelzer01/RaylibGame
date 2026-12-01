@@ -1,0 +1,37 @@
+# Terrain materials (#2785): one row per VoxelMaterial, keyed by its name (src/engine/terrainmaterial.cpp kKeys binds
+# the keys to the enum ids; every key needs exactly one row). Not materials.txt: that one is the metal families.
+#   key        the material's name (VoxelMaterialName)
+#   dig item   the item a stroke yields: "soil other" = soil on a planet with soil, else other; one word = both
+#   tier       the pickaxe tier it needs: 0 = soft (a shovel digs it), 1 = any pickaxe (an ore's own tier comes from its item)
+#   dust       r,g,b of a stroke's dust puff
+#   audio      what a sound reflecting off it hears (audioscene.h AudioMat: rock, soil, gravel, snow)
+#   step       footstep surface (footsteps.h: stone, dirt, grass, sand, gravel, snow)
+#   lod as     the legacy 8-weight material it draws as (rock regolith ice ore sand gravel grass snow; per-chunk draws, grass)
+#   flags      till: a hoe turns it to farmland; translucent: a field drawn apart from the ground (#2581)
+# key      | dig item       | tier | dust        | audio  | step   | lod as   | flags
+rock       | stone          | 1    | 128,126,124 | rock   | stone  | rock     |
+regolith   | dirt regolith  | 0    | 122,92,62   | gravel | gravel | regolith | till
+ice        | ice            | 1    | 200,225,245 | rock   | stone  | ice      |
+ore        | iron_ore       | 1    | 120,96,80   | rock   | stone  | ore      |
+sand       | sand           | 0    | 214,192,146 | soil   | sand   | sand     |
+gravel     | gravel         | 0    | 128,124,118 | gravel | gravel | gravel   |
+grass      | dirt regolith  | 0    | 96,84,52    | soil   | grass  | grass    | till
+snow       | ice            | 0    | 240,244,250 | snow   | snow   | snow     |
+clay       | clay           | 0    | 170,120,95  | soil   | dirt   | regolith | till
+# Rock strata (#587): each gives its own rock, draws as rock far off.
+granite    | granite        | 1    | 168,146,140 | rock   | stone  | rock     |
+basalt     | basalt         | 1    | 62,62,68    | rock   | stone  | rock     |
+sandstone  | sandstone      | 1    | 212,182,132 | rock   | stone  | rock     |
+limestone  | limestone      | 1    | 206,202,186 | rock   | stone  | rock     |
+marble     | marble         | 1    | 236,234,230 | rock   | stone  | rock     |
+# River beds, floodplains, wet shores (#595); tilled dirt (#1085).
+pebbles    | gravel         | 0    | 136,126,112 | gravel | gravel | gravel   |
+silt       | dirt regolith  | 0    | 150,132,104 | soil   | dirt   | regolith | till
+mud        | dirt regolith  | 0    | 84,64,44    | soil   | dirt   | regolith | till
+farmland   | dirt regolith  | 0    | 96,70,46    | soil   | dirt   | regolith | till
+# A volcano's ash (GUESS: its own item, and sulfur, later) and its crater's glowing crust, cooled to basalt (#1591).
+ash        | gravel         | 0    | 70,66,64    | gravel | gravel | gravel   |
+lava       | basalt         | 1    | 150,52,20   | rock   | stone  | rock     |
+# A spell's mana field (#2581): translucent, drawn opaque (as ice) only with RAYLIBGAME_TRANSLUCENT=0. Dust GUESS (its
+# kind tint comes in #2581 PR 9).
+mana_field | stone          | 1    | 150,170,255 | rock   | stone  | ice      | translucent

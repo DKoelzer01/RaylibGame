@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <cstring>
 #include "voxel.h"
+#include "terrainmaterial.h"
 #include "depthtable.h"
 #include "ores.h"
 #include "oreveins.h"
@@ -36,33 +37,6 @@ static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BI
 #include <cmath>
 #include <random>
 #include <cstdlib>
-
-const char* VoxelMaterialName(VoxelMaterial m) {
-    switch (m) {
-        case VoxelMaterial::Rock: return "rock";
-        case VoxelMaterial::Regolith: return "regolith";
-        case VoxelMaterial::Ice: return "ice";
-        case VoxelMaterial::Ore: return "ore";
-        case VoxelMaterial::Sand: return "sand";
-        case VoxelMaterial::Gravel: return "gravel";
-        case VoxelMaterial::Grass: return "grass";
-        case VoxelMaterial::Snow: return "snow";
-        case VoxelMaterial::Clay: return "clay";
-        case VoxelMaterial::Granite: return "granite";
-        case VoxelMaterial::Basalt: return "basalt";
-        case VoxelMaterial::Sandstone: return "sandstone";
-        case VoxelMaterial::Limestone: return "limestone";
-        case VoxelMaterial::Marble: return "marble";
-        case VoxelMaterial::Pebbles: return "pebbles";
-        case VoxelMaterial::Silt: return "silt";
-        case VoxelMaterial::Mud: return "mud";
-        case VoxelMaterial::Farmland: return "farmland";
-        case VoxelMaterial::Ash: return "ash";   // #1591
-        case VoxelMaterial::Lava: return "lava"; // #1591: the glowing crust on a crater floor
-        case VoxelMaterial::ManaField: return "mana_field"; // #2581: a spell's translucent field
-        default: return "?";
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // PlanetoidField
@@ -4521,10 +4495,10 @@ static void AddLodSkirts(ChunkMeshData& out) {
     }
 }
 
-// (#2581) Translucent ground (a spell's mana field): marks the block's samples (E^3, `ext` with the edits in) that are solid
-// and whose edit-lattice point carries a translucent material (VoxelMaterialTranslucent). Placed materials live only in
-// the delta channel, so a block without delta materials costs one pass over `near`. False (and `mask` untouched) when
-// no sample is translucent.
+// (#2581) Translucent ground (a spell's mana field): marks the block's samples (E^3, `ext` with the edits in) whose
+// edit-lattice point carries a translucent material (VoxelMaterialTranslucent): 1 where solid (the field), 2 where air (the
+// air a field's fill raised round it). Placed materials live only in the delta channel, so a block without delta
+// materials costs one pass over `near`. False (and `mask` untouched) when no sample is marked.
 static bool TranslucentMask(const std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>>& near, const float* ext, int E, int st, Vector3 eo,
                             std::vector<uint8_t>& mask) {
     bool anyMats = false;
@@ -4547,11 +4521,11 @@ static bool TranslucentMask(const std::vector<std::pair<TerrainDeltas::Key, cons
             for (int x = 0; x < E; ++x, ++k) {
                 const int wx = ox + x * st, cx = fdiv(wx);
                 if (cx != lastCx) { lastCx = cx; c = chunkAt(cx, cy, cz); }
-                if (!c || ext[k] < ISO_LEVEL) continue;
+                if (!c) continue;
                 const int lx = wx - cx * kDeltaChunk, ly = wy - cy * kDeltaChunk, lz = wz - cz * kDeltaChunk;
                 if (!VoxelMaterialTranslucent(MatOf(c->mat((lz * kDeltaChunk + ly) * kDeltaChunk + lx)))) continue;
                 if (!any) { mask.assign((size_t)E * E * E, 0); any = true; }
-                mask[k] = 1;
+                mask[k] = ext[k] >= ISO_LEVEL ? 1 : 2;
             }
         }
     return any;
@@ -4573,15 +4547,17 @@ static void MeshTranslucentGround(const std::vector<float>& text, const std::vec
         for (int y = 0; y < S; ++y)
             for (int x = 0; x < S; ++x, ++i) {
                 dens[i] = text[ei(x + 1, y + 1, z + 1)];
-                any |= mask[ei(x + 1, y + 1, z + 1)] != 0;
+                any |= mask[ei(x + 1, y + 1, z + 1)] == 1;
             }
     if (!any) return;
     std::vector<Vector3> verts;
     std::vector<int> idx;
     std::vector<int> edgeCache((size_t)S * S * S * 3, -1);
-    for (int z = 0; z < cells; ++z)
-        for (int y = 0; y < cells; ++y)
-            for (int x = 0; x < cells; ++x)
+    // The node's own cells, not the overlap cell the opaque mesh shares with its +x/+y/+z neighbours: a blended surface
+    // drawn twice there would show as a brighter band (the overlap only covers LOD cracks, and fields fade before those).
+    for (int z = 0; z < cells - 1; ++z)
+        for (int y = 0; y < cells - 1; ++y)
+            for (int x = 0; x < cells - 1; ++x)
                 marchCube(x, y, z, dens, S, verts, idx, edgeCache, ISO_LEVEL);
     if (verts.empty() || verts.size() > 65535) return; // 16-bit indices, as the opaque mesh
     std::vector<int> edgeOf(verts.size(), -1); // marchCube's edge key: (lower sample's index) * 3 + axis
@@ -4591,12 +4567,12 @@ static void MeshTranslucentGround(const std::vector<float>& text, const std::vec
         axis = key % 3;
         lo[0] = s % S; lo[1] = (s / S) % S; lo[2] = s / (S * S);
     };
-    auto opaque = [&](size_t k) { return !mask[k] && ext[k] >= ISO_LEVEL; };
+    auto opaque = [&](size_t k) { return mask[k] != 1 && ext[k] >= ISO_LEVEL; };
     auto onGround = [&](int v) {
         int lo[3], axis;
         ends(v, lo, axis);
         const size_t a = ei(lo[0] + 1, lo[1] + 1, lo[2] + 1), b = ei(lo[0] + 1 + (axis == 0), lo[1] + 1 + (axis == 1), lo[2] + 1 + (axis == 2));
-        return (mask[a] && opaque(b)) || (mask[b] && opaque(a));
+        return (mask[a] == 1 && opaque(b)) || (mask[b] == 1 && opaque(a));
     };
     auto gradient = [&](int x, int y, int z) { // inner coords, central differences on the extended block
         return Vector3{ text[ei(x + 2, y + 1, z + 1)] - text[ei(x, y + 1, z + 1)], text[ei(x + 1, y + 2, z + 1)] - text[ei(x + 1, y, z + 1)],
@@ -4691,8 +4667,10 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
     }
     // (#2581) Translucent ground (a mana field) is air to everything below (the opaque mesh, its normals, AO and sky probes),
     // so the ground behind a field is meshed; near levels mesh its shell with air separately (`text`), and coarse levels
-    // leave it out (it fades out before them). Its density is mirrored about the iso level (air as far below as it was
-    // above), and the opaque ground's is in `text`, so both meshes put the surface between them in the same place.
+    // leave it out (it fades out before them). For the opaque mesh a field point takes the unedited ground's density there
+    // (the field only filled air, so the ground under it meshes exactly as before it was cast, no step up to meet it);
+    // where that was solid (the field fills a hole dug earlier) its density mirrored about the iso level. The shell's
+    // `text` mirrors the opaque ground the same way.
     // Collision, fluids and digging read the density, not the mesh: a field holds weight and dams water.
     // RAYLIBGAME_TRANSLUCENT=0: drawn opaque, as placed ground.
     std::vector<uint8_t> tmask;
@@ -4702,7 +4680,8 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
         if (stride <= 2.0f) text = ext;
         for (size_t k = 0; k < ext.size(); ++k) {
             const float mirrored = std::min(2.0f * ISO_LEVEL - ext[k], ISO_LEVEL - 1e-4f);
-            if (tmask[k]) ext[k] = mirrored;
+            if (tmask[k] == 1) ext[k] = base[k] < ISO_LEVEL ? base[k] : mirrored;
+            else if (tmask[k] == 2) { if (base[k] < ISO_LEVEL) ext[k] = base[k]; } // the field's raised air: the ground's own air
             else if (!text.empty() && ext[k] >= ISO_LEVEL) text[k] = mirrored;
         }
     }
@@ -4933,16 +4912,11 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                 out.normals[v * 3 + 2] = n.z;
                 out.matIds[v] = (unsigned char)m; // #480: the arena's per-chunk palette
                 // The legacy one-hot weight (per-chunk draws, grass scattering): materials past the 8 channels show as
-                // their nearest (clay as dirt).
-                const int mi = m == VoxelMaterial::Pebbles ? (int)VoxelMaterial::Gravel                                              // river stones as gravel (#595)
-                             : (m == VoxelMaterial::Clay || m == VoxelMaterial::Silt || m == VoxelMaterial::Mud || m == VoxelMaterial::Farmland) ? (int)VoxelMaterial::Regolith
-                             : m == VoxelMaterial::Ash ? (int)VoxelMaterial::Gravel : m == VoxelMaterial::Lava ? (int)VoxelMaterial::Rock    // (#1591) ash as gravel, lava crust as rock
-                             : m == VoxelMaterial::ManaField ? (int)VoxelMaterial::Ice                                                     // (#2581) opaque only with RAYLIBGAME_TRANSLUCENT=0
-                             : (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) ? (int)VoxelMaterial::Rock : (int)m; // rock strata (#587): as rock
+                // their table row's `lod as` (clay as dirt; #2785: always one of the 8, the table's loader checks it).
+                const int mi = TerrainMaterial_Get(m).lodAs;
                 if (mi < 4) out.colors[v * 4 + mi] = 255;
                 else if (mi < 6) out.texcoords[v * 2 + (mi - 4)] = 1.0f;
-                else if (mi < 8) out.texcoords2[v * 2 + (mi - 6)] = 1.0f;
-                else out.colors[v * 4 + (int)VoxelMaterial::Rock] = 255; // (#1591) a material not mapped above: as rock, never past the 8 channels (it overran the buffer)
+                else out.texcoords2[v * 2 + (mi - 6)] = 1.0f;
             }
             out.indices.assign(idx.begin(), idx.end());
         }
@@ -5739,17 +5713,18 @@ TEST(Voxel, ManaFieldMeshesTranslucentApartFromTheGround) {
     auto flatDist = [](Vector3 a, Vector3 c) { return sqrtf((a.x - c.x) * (a.x - c.x) + (a.z - c.z) * (a.z - c.z)); };
 
     // Opaque: nothing of either field; the flat ground runs on under the sunk one; no vertex takes the field's material.
-    int nearFloating = 0, groundUnderSunk = 0, manaOpaque = 0, aboveGroundAtSunk = 0;
+    int nearFloating = 0, groundUnderSunk = 0, manaOpaque = 0, groundMoved = 0;
     for (size_t v = 0; v < m.positions.size() / 3; ++v) {
         const Vector3 p = at(m.positions, v);
         nearFloating += Vector3Distance(p, floating) < radius + 0.3f;
-        // (the fill raised the ground's top samples a little: the surface under the field sits up to a lattice step higher)
-        if (flatDist(p, sunk) < 0.5f) { groundUnderSunk += fabsf(p.y - ManaFlatField::kGround) < 0.15f; aboveGroundAtSunk += p.y > ManaFlatField::kGround + kVoxelSize; }
+        // The field only fills air: the ground under it and around its foot is exactly where it was (user, 2026-11-30: the
+        // ground must not rise to meet the field).
+        if (flatDist(p, sunk) < radius + 0.5f) { groundUnderSunk += flatDist(p, sunk) < 0.5f; groundMoved += fabsf(p.y - ManaFlatField::kGround) > 0.01f; }
         manaOpaque += m.matIds[v] == (unsigned char)VoxelMaterial::ManaField;
     }
     EXPECT_EQ(nearFloating, 0) << "the floating field is in the opaque mesh";
     EXPECT_GT(groundUnderSunk, 0) << "the ground under the sunk field is not meshed";
-    EXPECT_EQ(aboveGroundAtSunk, 0) << "the sunk field's dome is in the opaque mesh";
+    EXPECT_EQ(groundMoved, 0) << "the ground under or beside the sunk field moved (or its dome is in the opaque mesh)";
     EXPECT_EQ(manaOpaque, 0) << "opaque vertices took the field's material";
 
     // Translucent: both fields' shells, nothing else, and no face lying on the ground.
@@ -5805,5 +5780,57 @@ TEST(Voxel, ManaFieldStaysOutOfCoarseAndUneditedMeshes) {
     BuildChunkMesh(field, *deltas, coarse);
     EXPECT_TRUE(coarse.positions.empty()) << "a far field drew as opaque ground";
     EXPECT_TRUE(coarse.transPositions.empty()) << "a far field got a translucent shell (near levels only)";
+}
+
+// (#2581, user 2026-11-30) A field doesn't blend with the ground: the opaque ground is the same mesh before the field is
+// cast, while it stands and after it expires (TerrainEdit::unfill), and after the expiry no delta or shell is left.
+TEST(Voxel, ManaFieldLeavesTheGroundAsItWasWhileThereAndAfterItExpires) {
+    const ManaFlatField field;
+    TerrainDeltas empty;
+    ChunkMeshData before;
+    before.key = { 0, 0, -1, 0 };
+    BuildChunkMesh(field, empty, before);
+
+    const Vector3 sunk = { 4.0f, ManaFlatField::kGround + 0.3f, 4.0f }, floating = { 2.0f, -2.0f, 2.0f };
+    TerrainDeltasBuilder b(empty);
+    for (Vector3 c : { sunk, floating }) {
+        TerrainEdit e{}; e.fill = true; e.center = c; e.radius = 1.6f; e.paint = (int)VoxelMaterial::ManaField;
+        b.apply(e, field);
+    }
+    const auto cast = b.finish();
+    if (Translucent_Enabled()) {
+        ChunkMeshData during;
+        during.key = before.key;
+        BuildChunkMesh(field, *cast, during);
+        EXPECT_EQ(during.positions, before.positions) << "the ground moved under the field";
+        EXPECT_FALSE(during.transPositions.empty());
+    }
+
+    TerrainDeltasBuilder u(*cast);
+    for (Vector3 c : { sunk, floating }) {
+        TerrainEdit e{}; e.unfill = true; e.center = c; e.radius = 1.6f;
+        u.apply(e, field);
+    }
+    const auto gone = u.finish();
+    ChunkMeshData after;
+    after.key = before.key;
+    BuildChunkMesh(field, *gone, after);
+    EXPECT_EQ(after.positions, before.positions) << "the ground changed when the field expired";
+    EXPECT_EQ(after.matIds, before.matIds) << "the ground's material changed when the field expired";
+    EXPECT_TRUE(after.transPositions.empty()) << "a shell is left after the expiry";
+    int left = 0;
+    for (int z = 0; z < 32; ++z) for (int y = -32; y < 0; ++y) for (int x = 0; x < 32; ++x) left += gone->at(x, y, z) != 0;
+    EXPECT_EQ(left, 0) << "delta left on the lattice after the expiry";
+
+    // (#2789) A loaded save's fields have no timers: unfillAll expires every one, the same as their own unfills.
+    TerrainDeltasBuilder all(*cast);
+    std::unordered_set<TerrainDeltas::Key> touched;
+    EXPECT_GT(all.unfillAll(field, &touched), 0);
+    EXPECT_FALSE(touched.empty());
+    const auto swept = all.finish();
+    int differ = 0;
+    for (int z = -8; z < 40; ++z) for (int y = -40; y < 8; ++y) for (int x = -8; x < 40; ++x) differ += swept->at(x, y, z) != gone->at(x, y, z);
+    EXPECT_EQ(differ, 0) << "the load sweep left the lattice unlike the fields' own expiry";
+    EXPECT_EQ(TerrainDeltasBuilder(*swept).unfillAll(field), 0) << "a field point left after the sweep";
 }
 #endif

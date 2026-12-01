@@ -351,7 +351,7 @@ struct MsgTerrainEdit {
     uint64_t body = 0;               // NetId
     DVec3 center{};                  // body-local
     float radius = 0.0f;
-    uint8_t flags = 0;               // bit 0 carve, 1 fill, 2 box, 3 soft only, 4 till (#1085)
+    uint8_t flags = 0;               // bit 0 carve, 1 fill, 2 box, 3 soft only, 4 till (#1085), 5 unfill (#2789)
     float hx = 0, hy = 0, hz = 0;    // box half extents (box only), along the body axes of ax/ay/az
     float ax[3] = { 1, 0, 0 }, ay[3] = { 0, 1, 0 };
     int8_t paint = -1;
