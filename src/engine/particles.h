@@ -36,7 +36,11 @@ struct ParticleBurst {
     float spread = 0.6f;           // 0 = straight along dir, 1 = any direction
     Vector3 dir = { 0, 0, 0 };     // body-local; zero (the default, #1859 L8) = away from the body centre ("up")
     Vector3 baseVel = { 0, 0, 0 }; // body-local velocity added to every particle (a moving emitter)
+    // (#2770) A cell of Art's spell atlas (resources/textures/fx/spell_sprites.png, #2814: four 32 px cells in a row,
+    // white, tinted by `color`) instead of the soft round sprite; -1 the round one (also while the atlas is missing).
+    int sprite = -1;
 };
+enum ParticleSprite { kSpriteSpark = 0, kSpritePuff, kSpriteRing, kSpriteRune, kSpriteCells };
 
 void Particles_Emit(const Planetoid& body, Vector3 local, const ParticleBurst& b);
 // The same from a world-space point (absolute, double) and a world-space direction / velocity.
@@ -60,5 +64,6 @@ bool Particles_DrawLate();
 float Particles_SkyAt(const Planetoid& body, Vector3 local);
 bool Particles_LastDrawLit();
 int Particles_DrawnCount(); // tests (#2140): particles past the distance and view culls in the last Particles_Draw
+int Particles_SpritesDrawn(); // tests (#2770): of those, the ones drawn with an atlas cell
 
 #endif

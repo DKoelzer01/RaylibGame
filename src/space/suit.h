@@ -60,6 +60,10 @@ bool Suit_Fit(const std::string& moduleId);           // into the first free slo
 bool Suit_Unfit(int slot);                            // back to the inventory
 
 void Suit_Apply(Scene& world, float dt);              // stats into player/survival; the ore scanner
+// (#2276) The ore scanner's look from a body-local point of a planet, into the local suit's scan fields (tests: the scan
+// without moving the player there; Suit_Apply's next scan replaces it).
+class PlanetField;
+void Suit_ScanAt(const PlanetField& pf, Vector3 local);
 // (#1087) A suit's stats into any player's movement: walk speed (x walkMul: Athletics), the jetpack (none without a
 // thruster pack and power, #217: no thrust, an empty tank), hover, grip. Suit_Apply for the local player; a server for
 // each remote player before its step (it had left them the Player defaults: a full, working jetpack).

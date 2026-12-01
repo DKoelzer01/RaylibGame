@@ -22,8 +22,16 @@ class Scene;
 bool SpellFx_LoadText(const std::string& text, std::string& error);
 bool SpellFx_Load(const char* path = "resources/data/spellfx.txt");
 int SpellFx_BurstCount(const std::string& code); // lines for a code (0: unknown, shows nothing)
+int SpellFx_BurstSprite(const std::string& code, int line); // (#2770) its `sprite` atlas cell (particles.h), -1 none
 bool SpellFx_HasMark(const std::string& code);
 std::vector<std::string> SpellFx_Codes();        // every code with a row, sorted (visual/spellfx shows each)
+
+// (#2770) A bolt's trail: a ribbon through where the shot was over the last `life` s, `width` m wide at the shot and
+// narrowing to nothing at the tail, in the projectile row's colour, added (unlit) at `alpha` fading toward the tail.
+struct SpellTrail { float life = 0.15f, width = 0.12f, alpha = 0.5f; };
+constexpr float kSpellTrailMaxLife = 0.25f; // s: the history a shot keeps (15 samples at 60 Hz)
+// The trail of projectile row `projId` (projectiles.txt): its own `trail` row, else `trail default`; nullptr: none.
+const SpellTrail* SpellFx_TrailFor(const std::string& projId);
 
 // The particles and ground mark of effect `code` at `local` (false: no row for that code; ignored, as the message's
 // unknown codes are). (#2770) Spell particles share a budget per frame (kSpellParticlesPerFrame): past it a burst shrinks,
@@ -48,7 +56,7 @@ int SpellFx_LightCount();
 // (#2770) Ground marks (scorch, frost, crystal...): a soft disc on the ground below the effect, in the row's colour, lit
 // by the day like the ground (its `glow` part added unlit), fading out over its last third. At most kMaxMarks, the oldest
 // dropped. Drawn in the 3D pass (depth-tested, no depth write).
-// The marks, then the burst rings; from onDraw3DLate (depth-less draws in onDraw3D never reach the screen, #2822).
+// The marks, then the burst rings; once, from onDraw3DLate (after the glass, before the particles over them).
 void SpellFx_Draw3D(Scene& world);
 int SpellFx_MarkCount();
 int SpellFx_MarksDrawn(); // tests: mark quads (lit and glow passes) past the view cull in the last SpellFx_Draw3D

@@ -10,6 +10,7 @@
 #include "player.h"
 #include "plots.h"
 #include "scene.h"
+#include "spellfx.h"     // (#2770) bolt trails
 #include "survival.h"
 #include "voxel.h"
 #include "world.h"
@@ -26,9 +27,14 @@
 #include <vector>
 
 namespace {
+// (#2770) A bolt's recent positions (body-local) and their clock times, newest first: its trail (spellfx.txt).
+constexpr int kTrailSamples = 16;
 struct Proj {
     ProjSpawn s;
     double born = 0.0;
+    DVec3 trail[kTrailSamples];
+    double trailT[kTrailSamples] = {};
+    int trailN = 0;
 };
 std::vector<Proj> shots;
 std::map<uint8_t, std::function<ProjNext(const ProjHit&)>> listeners;
@@ -161,6 +167,7 @@ uint32_t Projectiles_Spawn(const ProjSpawn& s) {
     p.s = s;
     if (!p.s.id) p.s.id = nextId++;
     p.born = gClock;
+    if (Proj_Kind(p.s.kind).look == ProjLook::Bolt) { p.trail[0] = p.s.pos; p.trailT[0] = gClock; p.trailN = 1; } // (#2770)
     shots.push_back(p);
     return p.s.id;
 }
@@ -247,6 +254,12 @@ void Projectiles_Step(Scene& world, float dt) {
                 const ProjNext next = Tell(p, what, hitPos, from, prev, session, creature);
                 if (hard || next == ProjNext::Stop) gone = true;
             }
+            if (!gone && spec.look == ProjLook::Bolt) { // (#2770) the trail's history: shift in the newest
+                for (int i = std::min(p.trailN, kTrailSamples - 1); i > 0; --i) { p.trail[i] = p.trail[i - 1]; p.trailT[i] = p.trailT[i - 1]; }
+                p.trail[0] = p.s.pos;
+                p.trailT[0] = gClock;
+                p.trailN = std::min(p.trailN + 1, kTrailSamples);
+            }
         }
         if (gone) { shots[k] = shots.back(); shots.pop_back(); }
         else ++k;
@@ -289,7 +302,69 @@ void Projectiles_SubmitArt(Scene& world) {
     }
 }
 
+// (#2770) Art's bolt core (assets/models/fx/bolt_core.glb, #2814): loaded on the first bolt drawn (GL: main thread);
+// nullptr while missing (the core is then a sphere). Kept for the program's life.
+static const Model* BoltCore() {
+    static Model core{};
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        const char* path = "assets/models/fx/bolt_core.glb";
+        if (FileExists(path)) core = LoadModel(path);
+    }
+    return core.meshCount > 0 && core.materialCount > 0 ? &core : nullptr;
+}
+
+static int gTrailsDrawn = 0;
+int Projectiles_TrailsDrawn() { return gTrailsDrawn; }
+
+// (#2770) A bolt's trail: a ribbon through its recent positions, facing the camera, `width` at the shot narrowing to
+// nothing `life` s back, the row's colour added at `alpha` fading the same way (spellfx.txt). Under the shot's frame `m`
+// (localModel: the offsets from the shot are small floats), inside the additive pass.
+static void DrawTrail(const Scene& world, const Proj& p, const ProjKindSpec& spec, const Matrix& m) {
+    const SpellTrail* t = SpellFx_TrailFor(spec.id);
+    if (!t || p.trailN < 2) return;
+    const Vector3 cam = Vector3Transform(world.camera.position, MatrixInvert(m)); // the eye in the shot's frame
+    Vector3 pt[kTrailSamples];
+    float u[kTrailSamples];
+    int n = 0;
+    for (int i = 0; i < p.trailN; ++i) {
+        const float age = (float)(gClock - p.trailT[i]);
+        pt[n] = (p.trail[i] - p.s.pos).toFloat();
+        u[n] = std::min(age / t->life, 1.0f);
+        ++n;
+        if (age >= t->life) break; // the tail: past its life it has narrowed to nothing
+    }
+    if (n < 2) return;
+    rlPushMatrix();
+    rlMultMatrixf(MatrixToFloat(m));
+    rlDisableBackfaceCulling();
+    rlBegin(RL_TRIANGLES);
+    Vector3 side[kTrailSamples];
+    for (int i = 0; i < n; ++i) {
+        const Vector3 along = Vector3Subtract(pt[i == 0 ? 0 : i - 1], pt[i == 0 ? 1 : i]); // toward the shot
+        Vector3 s = Vector3CrossProduct(along, Vector3Subtract(cam, pt[i]));
+        const float len = Vector3Length(s);
+        s = len > 1e-6f ? Vector3Scale(s, 0.5f * t->width * (1.0f - u[i]) / len) : Vector3{ 0, 0, 0 };
+        side[i] = s;
+    }
+    for (int i = 0; i + 1 < n; ++i) {
+        const unsigned char a0 = (unsigned char)(255.0f * t->alpha * (1.0f - u[i])), a1 = (unsigned char)(255.0f * t->alpha * (1.0f - u[i + 1]));
+        const Vector3 l0 = Vector3Add(pt[i], side[i]), r0 = Vector3Subtract(pt[i], side[i]);
+        const Vector3 l1 = Vector3Add(pt[i + 1], side[i + 1]), r1 = Vector3Subtract(pt[i + 1], side[i + 1]);
+        auto v = [&](Vector3 q, unsigned char a) { rlColor4ub(spec.color.r, spec.color.g, spec.color.b, a); rlVertex3f(q.x, q.y, q.z); };
+        v(l0, a0); v(r0, a0); v(r1, a1);
+        v(l0, a0); v(r1, a1); v(l1, a1);
+    }
+    rlEnd();
+    rlDrawRenderBatchActive(); // (before culling is back on: the batch draws at the flush)
+    rlEnableBackfaceCulling();
+    rlPopMatrix();
+    ++gTrailsDrawn;
+}
+
 void Projectiles_Draw(Scene& world) {
+    gTrailsDrawn = 0;
     const bool arrowArt = art::ArtModelFor("proj:arrow") != nullptr; // (#2620) those drew in Projectiles_SubmitArt
     bool bolts = false;
     for (const Proj& p : shots) {
@@ -328,9 +403,18 @@ void Projectiles_Draw(Scene& world) {
             Matrix m;
             if (!ShotFrame(world, p, m)) continue;
             const Vector3 d = Vector3LengthSqr(p.s.vel) > 1e-6f ? Vector3Normalize(p.s.vel) : Vector3{ 0, 0, 0 };
+            if (pass == 1) DrawTrail(world, p, spec, m);
             rlPushMatrix();
             rlMultMatrixf(MatrixToFloat(m));
-            if (pass == 0) DrawSphereEx({ 0, 0, 0 }, 0.07f, 6, 8, ColorLerp(spec.color, WHITE, 0.6f));
+            if (pass == 0 && BoltCore() && Vector3LengthSqr(d) > 0.0f) {
+                // (#2770) Art's spindle (+Y, 1 m long, 0.25 m wide), 0.36 m x 0.14 m along the flight, unlit in the row's colour.
+                const Vector3 x = Vector3Normalize(Vector3CrossProduct(d, fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 z = Vector3CrossProduct(x, d);
+                const Matrix turn = { x.x, d.x, z.x, 0, x.y, d.y, z.y, 0, x.z, d.z, z.z, 0, 0, 0, 0, 1 };
+                const Model& core = *BoltCore();
+                core.materials[0].maps[MATERIAL_MAP_DIFFUSE].color = ColorLerp(spec.color, WHITE, 0.6f);
+                DrawMesh(core.meshes[0], core.materials[0], MatrixMultiply(MatrixScale(0.56f, 0.36f, 0.56f), turn));
+            } else if (pass == 0) DrawSphereEx({ 0, 0, 0 }, 0.07f, 6, 8, ColorLerp(spec.color, WHITE, 0.6f));
             else for (int s = 0; s < 4; ++s) DrawSphereEx(Vector3Scale(d, -0.14f * s), 0.16f - 0.03f * s, 6, 8, ColorAlpha(spec.color, 0.35f - 0.07f * s));
             rlPopMatrix();
         }
