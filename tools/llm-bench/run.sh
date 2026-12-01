@@ -77,7 +77,7 @@ else
          fi'
 fi
 docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$KEYENV" ) \
-  --gpus device=GPU-26c7bdf7-5620-6610-af3f-b4b131814584 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
+  --gpus device=GPU-fd58255f-cf94-483c-86e5-9904a8228155 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
   --cpus 4 --cpu-shares "${CPU_SHARES:-512}" --memory 12g --pids-limit 4096 --security-opt no-new-privileges --cap-drop ALL \
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$T:/task:ro" -v "$RUN:/run" \
   -v "$B/bin:/bench:ro" $( [ -f "$RGLIB" ] && echo -v "$RGLIB:/rg/rglib.py:ro" ) -e RG_CODE_ROOT=/run/rgidx -e RG_BRANCHES=job \
@@ -130,3 +130,6 @@ jq -nc --arg task "$tid" --arg label "$label" --arg run "$(basename "$RUN")" --a
     gen_tok_s: (if ($gs|tonumber) > 0 then (($gt|tonumber)/($gs|tonumber)*10|round/10) else null end),
     prompt_tok_s: (if ($ps|tonumber) > 0 then (($pt|tonumber)/($ps|tonumber)|round) else null end)}' |
   if [ "$label" = check ]; then cat; else tee -a "$B/results.jsonl"; fi   # batch checks and pre-warms aren't results
+# (#2810) the run to Langfuse (per-session traces), in the background: never delays or fails a run. code_worker
+# jobs upload from worker.sh instead, once their result.json is written.
+case "$label" in check|job|validate) ;; *) ( timeout 120 python3 "$B/bin/lf_upload.py" "$RUN" >> "$B/lf_upload.log" 2>&1 & ) ;; esac
