@@ -13,3 +13,6 @@ int Transmute_Points(const std::string& item);
 bool Transmute_Allowed(const std::string& from, const std::string& to, std::string* why = nullptr);
 int Transmute_OutPer1000In(const std::string& from, const std::string& to, int ratePermille);
 int Transmute_AetherCost(const std::string& to, int count);
+// (#2391) The strain of taking `count` of `to` out of a transmutation circle by hand (the chambers cost none): the output's
+// aspect points times strain_tenths_per_point / 10 (GUESS 1 a point). Burden follows from Strain_Add's own rule.
+float Transmute_HandStrain(const std::string& to, int count);
