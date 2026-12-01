@@ -52,8 +52,10 @@ if ! grep -q "server: ready" "$log"; then
     echo "test_server_soak: the server never got ready ($(tail -1 "$log")) -> FAIL"; echo "=== test_server_soak: FAIL ($tmp)"; exit 1
 fi
 # "server: ready" comes before the world is built; a Hello while it builds waits past the client's 10 s connect timeout
-# (run 4: the keeper gave up with "no answer"). The world is up when its loading screen ends.
+# (run 4: the keeper gave up with "no answer"). The world is up when its loading screen ends, and a join is answered at
+# once after the fingerprint's samples are taken (on a worker; #2735 runs 6-7: 28-46 s in the -O1 sandbox).
 until grep -q "World ready in\|the loading screen ended" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null || [ $SECONDS -gt 400 ]; do sleep 2; done
+until grep -q "the world fingerprint's samples took" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null || [ $SECONDS -gt 400 ]; do sleep 2; done
 echo "test_server_soak: server ready after ${SECONDS} s"
 mkdir -p saves/mp_cache
 # Each bot process its own player id (one install's id is shared: the visitor came back as the keeper's "reconnect")
@@ -88,7 +90,7 @@ wait 2>/dev/null
 grep -hE "^soak: |^server: WARNING|^server: the simulation" "$log"
 echo "test_server_soak: meteors down $(grep -c "^events: meteor [0-9]* came down" "$log"), burnt up $(grep -c "^events: meteor [0-9]* burns up" "$log"), into water $(grep -c "^events: meteor [0-9]* fell into water" "$log")"
 grep -h "^events: meteor [0-9]* burns up" "$log" | head -3
-grep -h "joined as session\|left\|^host: hello from\|^host: join of\|budget: host" "$log" | sed 's/^/server: /' | head -10
+grep -h "joined as session\|left\|fingerprint's samples\|budget: host" "$log" | sed 's/^/server: /' | head -10
 grep -h "^bench: mp-soak: [0-9]" "$tmp/keeper.log" "$tmp/visitor.log" 2>/dev/null
 for c in keeper visitor; do # what each bot process said (joins, the bots' start, failures)
     [ -f "$tmp/$c.log" ] && grep -h "^join:\|^bench: mp\|timed out\|rejected\|FAIL" "$tmp/$c.log" | grep -v "^join: synced" | tail -6 | sed "s/^/$c: /"

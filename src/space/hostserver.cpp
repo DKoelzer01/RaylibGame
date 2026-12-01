@@ -1876,16 +1876,7 @@ namespace {
         s->conn = conn; s->online = true;
         Peer& p = peers[conn];
         p.session = s->id; p.joined = true; p.lastHeard = GetTime();
-        // (#2735) a join that holds the server's frame: which step (the soak saw a 28.7 s "host" frame at a join)
-        double stepT = GetTime();
-        printf("host: hello from %s at wall %.1f s\n", h.name.c_str(), stepT);
-        auto slowStep = [&](const char* what) {
-            const double now = GetTime();
-            if (now - stepT > 0.1) printf("host: join of %s: %s took %.0f ms\n", h.name.c_str(), what, 1000.0 * (now - stepT));
-            stepT = now;
-        };
         const JoinInfo info = JoinInfo_FromWorld(world);
-        slowStep("the world's fingerprint");
         MsgWelcome w;
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
@@ -1893,16 +1884,13 @@ namespace {
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers;
         w.motd = motd; // (#326)
         BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
-        slowStep("the bake offer");
         SendMsg(conn, w);
         const EventsShower sh = Events_GetShower();
         SendMsg(conn, MsgShower{ sh.start, sh.end, sh.id });
         bool hadRecord = true; // (a reconnect within the run keeps its player: not a new one)
         if (!remotes.count(s->id)) { // (#346) at the world's start, or where their record left them, with what they carried
             SpawnRemote(world, s->id);
-            slowStep("the spawn");
             hadRecord = LoadRecord(world, conn, *s);
-            slowStep("the record");
         } else { // (#780) a reconnect keeps the player but its client counts ticks from 1 again: a fresh input stream
             Remote& rm = remotes[s->id];
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
@@ -1911,12 +1899,9 @@ namespace {
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
-        slowStep("the roster");
         StartSync(world, conn, s->id); // the world's edits so far (#776); later ones follow as live edits
-        slowStep("the sync start");
         SendGraves(conn); // (#804) the graves so far
         SendAllPlants(world, conn); // (#335) the plants felled so far
-        slowStep("graves and plants");
         claimsSent.erase(conn); // (#343) the claims list goes with the next claims step
         ++joins;
         HostLog("%s joined as session %u%s (connection %u, %d joins so far)", h.name.c_str(), s->id, reconnected ? " (reconnected)" : "", conn, joins);

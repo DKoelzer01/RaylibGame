@@ -39,6 +39,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <future>
 #include <random>
 #include <unordered_set>
 #include <atomic>
@@ -170,9 +171,62 @@ Planetoid* Planetoid::find(uint64_t id) {
     return it == planetoidRegistry.end() ? nullptr : it->second;
 }
 
+// A body's fingerprint samples: the CPU density field at fixed directions and heights. (#2735) On a server the 294 samples
+// of the planet took 28-46 s (up to 2.4 s one sample; -O1 sandbox), held the main thread in every join's Hello and outlasted
+// the client's 10 s connect timeout. The field never changes (edits are apart), so they are taken once per field and kept;
+// WorldFingerprint_Warm takes them on a worker before anyone joins.
+namespace {
+using FieldPtr = decltype(Planetoid::field);
+struct FingerprintSamples { std::weak_ptr<const FieldPtr::element_type> field; bool flat = false; std::vector<float> d; };
+std::mutex gFingerprintMutex;
+std::vector<FingerprintSamples> gFingerprintCache;
+std::future<void> gFingerprintWarm;
+
+std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
+    // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
+    const float sea = field->seaLevelRadius(), top = field->maxRadius();
+    const float heights[3] = { sea > 0.0f ? sea - 40.0f : top * 0.5f, sea > 0.0f ? sea + 15.0f : top * 0.75f, sea > 0.0f ? sea + 150.0f : top * 0.95f };
+    // (#1905) Directions from integer lattice points (every primitive one in [-2, 2]^3: 98), normalised with sqrtf, which
+    // IEEE rounds exactly: the same bits on every platform. The old Fibonacci sphere took them from cosf/sinf, whose
+    // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
+    // different points before the terrain was even asked.
+    auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
+    std::vector<float> out;
+    for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
+        if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
+        const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
+        for (float hgt : heights) out.push_back(field->baseDensity(Vector3Scale(dir, flat ? 0.0f : hgt)));
+    }
+    return out;
+}
+std::vector<float> FingerprintSamplesOf(const FieldPtr& field, bool flat) {
+    {
+        std::lock_guard<std::mutex> lock(gFingerprintMutex);
+        for (const FingerprintSamples& c : gFingerprintCache) if (c.flat == flat && c.field.lock() == field) return c.d;
+    }
+    std::vector<float> d = TakeFingerprintSamples(field, flat);
+    std::lock_guard<std::mutex> lock(gFingerprintMutex);
+    gFingerprintCache.erase(std::remove_if(gFingerprintCache.begin(), gFingerprintCache.end(), [](const FingerprintSamples& c) { return c.field.expired(); }), gFingerprintCache.end());
+    gFingerprintCache.push_back({ field, flat, d });
+    return d;
+}
+}
+
+void WorldFingerprint_Warm(const Scene& world) {
+    std::vector<std::pair<FieldPtr, bool>> fields;
+    for (const auto& obj : world.objects)
+        if (const auto* p = dynamic_cast<const Planetoid*>(obj.get()); p && NetId_Kind(p->netId) == NetKind::Body && p->field) fields.push_back({ p->field, p->flat });
+    gFingerprintWarm = std::async(std::launch::async, [fields]() {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (const auto& [f, flat] : fields) FingerprintSamplesOf(f, flat);
+        printf("server: the world fingerprint's samples took %.1f s (on a worker)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    });
+}
+
 uint64_t WorldFingerprint(const Scene& world) {
     // FNV-1a over the seed and, per generated body, its id, kind and size plus the CPU density field sampled at fixed
     // directions and heights (no edits: that is what every machine regenerates from the seed). Float bits are hashed as is.
+    if (gFingerprintWarm.valid()) gFingerprintWarm.wait(); // (a join before the warm-up is done: its samples, not a second take)
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](const void* data, size_t n) { const uint8_t* b = (const uint8_t*)data; for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; } };
     mix(&worldGen.lastSeed, sizeof(worldGen.lastSeed));
@@ -183,27 +237,7 @@ uint64_t WorldFingerprint(const Scene& world) {
         const int kind = (int)p->kind;
         mix(&kind, sizeof(kind));
         mix(&p->radius, sizeof(p->radius));
-        // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
-        const float sea = p->field->seaLevelRadius(), top = p->field->maxRadius();
-        const float heights[3] = { sea > 0.0f ? sea - 40.0f : top * 0.5f, sea > 0.0f ? sea + 15.0f : top * 0.75f, sea > 0.0f ? sea + 150.0f : top * 0.95f };
-        // (#1905) Directions from integer lattice points (every primitive one in [-2, 2]^3: 98), normalised with sqrtf, which
-        // IEEE rounds exactly: the same bits on every platform. The old Fibonacci sphere took them from cosf/sinf, whose
-        // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
-        // different points before the terrain was even asked.
-        auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
-        const double tBody = GetTime(); double worst = 0.0; int worstH = -1; // (#2735 diagnostic: a 29 s fingerprint on a server)
-        for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
-            if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
-            const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
-            for (int hi = 0; hi < 3; ++hi) {
-                const float r = p->flat ? 0.0f : heights[hi];
-                const double t0 = GetTime();
-                const float d = p->field->baseDensity(Vector3Scale(dir, r));
-                if (GetTime() - t0 > worst) { worst = GetTime() - t0; worstH = hi; }
-                mix(&d, sizeof(d));
-            }
-        }
-        if (GetTime() - tBody > 0.5) printf("fingerprint: body %s took %.0f ms (slowest sample %.0f ms at height %d)\n", p->name.c_str(), 1000.0 * (GetTime() - tBody), 1000.0 * worst, worstH);
+        for (const float d : FingerprintSamplesOf(p->field, p->flat)) mix(&d, sizeof(d));
     }
     return h;
 }

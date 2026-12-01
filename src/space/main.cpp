@@ -10891,6 +10891,9 @@ int main(int argc, char** argv)
         // run measures the same as an uncapped one. Uncapped, clients that predict at real time can't follow (#2735 run 1:
         // the keeper's bot never joined). It starts at the first connection, so every window has the same players (an empty
         // server's steps are cheaper, and its showers have nobody to land by).
+        // (#2735) A server takes the world fingerprint's samples on a worker once the world is built, not in the first join.
+        static bool fingerprintWarm = false;
+        if (serverMode && !fingerprintWarm && gameState == 1 && !loading) { fingerprintWarm = true; WorldFingerprint_Warm(world); }
         static bool soakStarted = false;
         soakStarted = soakStarted || (soakSteps && serverMode && gameState == 1 && !loading && Host_Connections() > 0);
         const bool soaking = soakStarted && gameState == 1 && !loading;
