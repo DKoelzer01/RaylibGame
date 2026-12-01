@@ -1,0 +1,1 @@
+in-house: Art session (Claude), station hatch and airlock doors #1275; source Z:\art-sources\stations\hatch_build.py
