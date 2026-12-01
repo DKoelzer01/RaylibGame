@@ -25,6 +25,7 @@ struct MarkDef { Color colour = { 40, 34, 30, 255 }; float radius = 1.0f, life =
 struct Table {
     std::map<std::string, std::vector<ParticleBurst>> bursts;
     std::map<std::string, MarkDef> marks;
+    std::map<std::string, SpellTrail> trails; // by projectiles.txt row id, or "default"
 };
 Table table;
 bool loaded = false; // (tried: the first Deliver loads the file, once)
@@ -81,8 +82,26 @@ bool SpellFx_LoadText(const std::string& text, std::string& error) {
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> f;
         { std::istringstream fs(line); for (std::string s; std::getline(fs, s, '|');) f.push_back(Trim(s)); }
+        if (f[0].rfind("trail ", 0) == 0) {
+            const std::string id = Trim(f[0].substr(6));
+            if (id.empty() || id.find_first_of(" \t") != std::string::npos) return fail("a trail names one projectile row (or default)");
+            if (out.trails.count(id)) return fail("a second trail for '" + id + "'");
+            SpellTrail t;
+            for (size_t i = 1; i < f.size(); ++i) {
+                std::istringstream fs(f[i]);
+                std::string key; fs >> key;
+                float v = 0.0f;
+                if (!(fs >> v) || v < 0.0f) return fail("'" + key + "' needs a number >= 0");
+                if (key == "life") t.life = std::clamp(v, 0.02f, kSpellTrailMaxLife);
+                else if (key == "width") t.width = std::clamp(v, 0.01f, 1.0f);
+                else if (key == "alpha") t.alpha = std::min(v, 1.0f);
+                else return fail("unknown trail field '" + key + "'");
+            }
+            out.trails[id] = t;
+            continue;
+        }
         const bool isMark = f[0].rfind("mark ", 0) == 0;
-        if (!isMark && (f.size() < 2 || f[0].rfind("burst ", 0) != 0)) return fail("not a burst or mark line");
+        if (!isMark && (f.size() < 2 || f[0].rfind("burst ", 0) != 0)) return fail("not a burst, mark or trail line");
         const std::string code = Trim(f[0].substr(isMark ? 5 : 6));
         if (code.size() != 2 || code[0] < 'a' || code[0] > 'z' || code[1] < 'a' || code[1] > 'z') return fail("a code is 2 lower-case letters");
         if (isMark) {
@@ -140,6 +159,12 @@ int SpellFx_BurstCount(const std::string& code) {
     return it == table.bursts.end() ? 0 : (int)it->second.size();
 }
 bool SpellFx_HasMark(const std::string& code) { return table.marks.count(code) > 0; }
+const SpellTrail* SpellFx_TrailFor(const std::string& projId) {
+    if (!loaded) SpellFx_Load();
+    auto it = table.trails.find(projId);
+    if (it == table.trails.end()) it = table.trails.find("default");
+    return it == table.trails.end() ? nullptr : &it->second;
+}
 std::vector<std::string> SpellFx_Codes() {
     if (!loaded) SpellFx_Load();
     std::vector<std::string> codes;
@@ -397,6 +422,25 @@ TEST(SpellFx, LoadsMarksAndListsEveryCode) {
     EXPECT_TRUE(SpellFx_HasMark("fr")) << "a failed load keeps the table";
     EXPECT_TRUE(SpellFx_Load());
     for (const char* c : { "bu", "ch" }) EXPECT_TRUE(SpellFx_HasMark(c)) << c;
+}
+TEST(SpellFx, TrailsByRowElseTheDefault) { // (#2770)
+    std::string err;
+    ASSERT_TRUE(SpellFx_LoadText("trail default | life 0.1 | width 0.2 | alpha 0.4\ntrail spell_bolt_fire | life 9 | width 0.3\n", err)) << err;
+    const SpellTrail* d = SpellFx_TrailFor("spell_bolt");
+    ASSERT_NE(d, nullptr);
+    EXPECT_FLOAT_EQ(d->width, 0.2f);
+    const SpellTrail* f = SpellFx_TrailFor("spell_bolt_fire");
+    ASSERT_NE(f, nullptr);
+    EXPECT_FLOAT_EQ(f->width, 0.3f);
+    EXPECT_FLOAT_EQ(f->life, kSpellTrailMaxLife) << "a trail cannot outlast the history a shot keeps";
+    EXPECT_FLOAT_EQ(f->alpha, SpellTrail{}.alpha) << "unset fields keep their defaults";
+    EXPECT_FALSE(SpellFx_LoadText("trail default | glow 1\n", err));
+    EXPECT_FALSE(SpellFx_LoadText("trail a b | life 1\n", err));
+    EXPECT_FALSE(SpellFx_LoadText("trail x\ntrail x\n", err));
+    ASSERT_TRUE(SpellFx_LoadText("burst bu | fire\n", err)) << err;
+    EXPECT_EQ(SpellFx_TrailFor("spell_bolt"), nullptr) << "no default row: no trail";
+    EXPECT_TRUE(SpellFx_Load());
+    for (const char* id : { "spell_bolt", "spell_bolt_fire", "spell_bolt_rot" }) EXPECT_NE(SpellFx_TrailFor(id), nullptr) << id;
 }
 TEST(SpellFx, LightsLastTheirTimeAndFade) {
     SpellFx_Clear();

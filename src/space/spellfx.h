@@ -25,6 +25,13 @@ int SpellFx_BurstCount(const std::string& code); // lines for a code (0: unknown
 bool SpellFx_HasMark(const std::string& code);
 std::vector<std::string> SpellFx_Codes();        // every code with a row, sorted (visual/spellfx shows each)
 
+// (#2770) A bolt's trail: a ribbon through where the shot was over the last `life` s, `width` m wide at the shot and
+// narrowing to nothing at the tail, in the projectile row's colour, added (unlit) at `alpha` fading toward the tail.
+struct SpellTrail { float life = 0.15f, width = 0.12f, alpha = 0.5f; };
+constexpr float kSpellTrailMaxLife = 0.25f; // s: the history a shot keeps (15 samples at 60 Hz)
+// The trail of projectile row `projId` (projectiles.txt): its own `trail` row, else `trail default`; nullptr: none.
+const SpellTrail* SpellFx_TrailFor(const std::string& projId);
+
 // The particles and ground mark of effect `code` at `local` (false: no row for that code; ignored, as the message's
 // unknown codes are). (#2770) Spell particles share a budget per frame (kSpellParticlesPerFrame): past it a burst shrinks,
 // so a volley of casts cannot flood the particle pool.
