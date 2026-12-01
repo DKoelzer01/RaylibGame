@@ -225,10 +225,12 @@ bool Reaches(const SpellToken& ef, const SpellTarget& t, uint64_t caster, SpellW
 
 void ApplyEffects(SpellRun& r, Inst& in, int node, const SpellCtx& ctx, const SpellTarget& target, const DVec3& at, SpellWorldApi& api, long long tick) {
     const PlanNode& n = in.plan->nodes[node];
+    SpellCtx applyCtx = ctx;
+    applyCtx.durationPermille = n.durationPermille;   // (#2899)
     for (int ef : n.effects) {
         if (!Reaches(Tok(ef), target, in.caster, api)) continue;
         r.Log("t=%lld c=%u apply n=%d e=%d pw=%d", tick, in.id, node, ef, n.powerPermille);
-        api.Apply(ctx, target, at, ef, n.powerPermille, in.id);
+        api.Apply(applyCtx, target, at, ef, n.powerPermille, in.id);
     }
 }
 

@@ -33,3 +33,5 @@ token area    | ar | modifier | Area    | factor 1300 | area 4
 # pierce: the bolt strikes up to N creatures on its way and flies on (its triggers wait for its end); flat: it flies straight. GUESS values.
 token pierce  | pi | modifier | Pierce  | factor 1400 | pierce 1
 token flat    | fl | modifier | Flat    | factor 1100 | flat
+# duration: an effect lasts longer (a Light's glow, permille of its seconds). GUESS values.
+token duration | du | modifier | Duration | factor 1200 | duration 1500
