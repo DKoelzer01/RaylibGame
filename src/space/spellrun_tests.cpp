@@ -715,17 +715,30 @@ TEST(SpellRunTest, PulseReleasesFourTimesWhileItsCarrierFlies) {
 
 TEST(SpellRunTest, PulsesCutShortRefundSilentlyOnceTheFirstFired) {
     LoadAll();
-    Runner run; Fake w; w.crs = { { 7, 1.0f } };   // the bolt lands on creature 7 at tick 30
-    Cast(*run.r, w, PlanOf(kBoltPulse), Ctx(), 30);
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
+    w.land = { 40, CarrierEnd::Creature, { SpellTarget::Creature, 7 } };   // the bolt lands on creature 7 at tick 40
+    Cast(*run.r, w, PlanOf(kBoltPulse), Ctx(), 40);
     ASSERT_EQ(w.applies.size(), 3u);
     EXPECT_EQ(w.applies[0], "15 chill 1 7 1000");
-    EXPECT_EQ(w.applies[1], "30 chill 1 7 1000") << "the pulse of tick 30 was queued before the arrival";
-    EXPECT_EQ(w.applies[2], "30 burn 1 7 1000");
+    EXPECT_EQ(w.applies[1], "30 chill 1 7 1000");
+    EXPECT_EQ(w.applies[2], "40 burn 1 7 1000");
     ASSERT_EQ(w.refunds.size(), 1u);
     EXPECT_EQ(w.refunds[0].tenths, 362) << "two bursts at 181";
     EXPECT_EQ(w.refunds[0].reason, kRefundBranch) << "silent: the pulse did happen";
-    EXPECT_EQ(w.refunds[0].tick, 30) << "the instance does not wait for pulses that cannot come";
+    EXPECT_EQ(w.refunds[0].tick, 40) << "the instance does not wait for pulses that cannot come";
     EXPECT_EQ(SpellRun_Live(*run.r, 1), 0);
+}
+
+TEST(SpellRunTest, NoPulseOnTheTickTheCarrierEnds) {
+    LoadAll();
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };   // the default landing: creature 7 at tick 30, the tick of the second pulse
+    Cast(*run.r, w, PlanOf(kBoltPulse), Ctx(), 30);
+    ASSERT_EQ(w.applies.size(), 2u);
+    EXPECT_EQ(w.applies[0], "15 chill 1 7 1000");
+    EXPECT_EQ(w.applies[1], "30 burn 1 7 1000") << "the world reported the arrival first: the carrier is gone";
+    ASSERT_EQ(w.refunds.size(), 1u);
+    EXPECT_EQ(w.refunds[0].tenths, 543) << "three bursts at 181";
+    EXPECT_EQ(w.refunds[0].reason, kRefundBranch);
 }
 
 TEST(SpellRunTest, APulseThatNeverFiredRefundsAsEnded) {
