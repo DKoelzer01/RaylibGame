@@ -59,7 +59,12 @@ SCENARIO("caves/salt-view") {
                     const float base = f.baseDensity(p);
                     if (base < ISO_LEVEL) continue;
                     ++hit;
-                    const VoxelMaterial m = f.material(p, base);
+                    // (the surface's normal, out of the rock: the rules tell floor, wall and roof by it)
+                    const float h = 0.3f;
+                    const Vector3 g = { f.baseDensity({ p.x + h, p.y, p.z }) - f.baseDensity({ p.x - h, p.y, p.z }),
+                                        f.baseDensity({ p.x, p.y + h, p.z }) - f.baseDensity({ p.x, p.y - h, p.z }),
+                                        f.baseDensity({ p.x, p.y, p.z + h }) - f.baseDensity({ p.x, p.y, p.z - h }) };
+                    const VoxelMaterial m = f.materialLod(p, base, 0.0f, Vector3Normalize(Vector3Negate(g)));
                     crust += m == VoxelMaterial::SaltCrust;
                     nitre += m == VoxelMaterial::NitreCrust;
                     break;
@@ -68,7 +73,7 @@ SCENARIO("caves/salt-view") {
             return crust;
         };
         std::vector<PlanetField::CaveSpan> spans;
-        int sampled = 0, withNitre = 0, bestScore = -1, bestSalt = 0, bestNitre = 0, bestHit = 0;
+        int sampled = 0, withNitre = 0, bestScore = -1, bestSalt = 0, bestNitre = 0, bestHit = 0, allHit = 0, allSalt = 0;
         for (size_t k = 0; k < salt.size() && k < 12 && sampled < kPassages; ++k) {
             const Vector3 p = salt[k].second;
             f.caveSpansNear(Vector3SubtractValue(p, 250.0f), Vector3AddValue(p, 250.0f), spans);
@@ -85,9 +90,11 @@ SCENARIO("caves/salt-view") {
                 const int crust = lookAt(m, e1, e2, up, hit, nitre);
                 ++sampled;
                 withNitre += nitre > 0;
-                // The one to look at: salt and nitre both in view (nitre counts double: it is the rarer).
-                if (hit >= kRays / 2 && crust + 2 * nitre > bestScore && crust < hit) {
-                    bestScore = crust + 2 * nitre; bestSalt = crust; bestNitre = nitre; bestHit = hit;
+                allHit += hit; allSalt += crust;
+                // The one to look at: salt, rock and nitre all in view (nitre counts double: it is the rarer).
+                const int score = std::min(crust, hit - crust) + 2 * nitre;
+                if (hit >= kRays / 2 && score > bestScore) {
+                    bestScore = score; bestSalt = crust; bestNitre = nitre; bestHit = hit;
                     S.found = true; S.at = m; S.up = up; S.ax = ax; S.e1 = e1; S.e2 = e2;
                     c.metric("salt cavern distance from the start (m)", salt[k].first, "m");
                 }
@@ -100,8 +107,9 @@ SCENARIO("caves/salt-view") {
         c.metric("rays meeting ground", (float)bestHit, "");
         c.metric("rays meeting salt", (float)bestSalt, "");
         c.metric("rays meeting nitre", (float)bestNitre, "");
-        c.check("salt on a quarter or more of the ground the rays meet", 4 * bestSalt >= bestHit, std::to_string(bestSalt) + " of " + std::to_string(bestHit));
-        c.check("rock or nitre shows between the seams (salt on four fifths or less)", 5 * bestSalt <= 4 * bestHit, std::to_string(bestSalt) + " of " + std::to_string(bestHit));
+        // (over all the passages sampled: the one looked at is picked for showing the most)
+        c.check("salt on a quarter or more of the ground the rays meet", 4 * allSalt >= allHit, std::to_string(allSalt) + " of " + std::to_string(allHit));
+        c.check("rock or nitre shows between the seams (salt on four fifths or less)", 5 * allSalt <= 4 * allHit, std::to_string(allSalt) + " of " + std::to_string(allHit));
         c.check("nitre in view in a third or more of the passages", 3 * withNitre >= sampled, std::to_string(withNitre) + " of " + std::to_string(sampled));
         return true;
     });
