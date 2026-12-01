@@ -4,12 +4,13 @@
 #
 # burst <code> | <kind: smoke fire dust debris spark splash firefly> | colour <RRGGBB> | count <n> | size <m> | life <s>
 #              | speed <m/s> | spread <0 along the surface normal .. 1 any direction>
+#              | sprite <spark puff ring rune: a cell of Art's spell atlas (#2770, GUESS picks); none: the soft round sprite>
 burst bu | fire    | colour ffb040 | count 24 | size 0.25 | life 0.6 | speed 2.5 | spread 0.8
 burst bu | smoke   | colour 3a3532 | count 8  | size 0.35 | life 1.4 | speed 0.8 | spread 0.5
-burst ch | spark   | colour a8e0ff | count 30 | size 0.06 | life 0.7 | speed 3.0 | spread 1.0
-burst ch | dust    | colour e4f2ff | count 12 | size 0.30 | life 1.2 | speed 0.6 | spread 1.0
-burst he | firefly | colour 90ffa8 | count 16 | size 0.08 | life 1.5 | speed 0.9 | spread 0.4
-burst li | spark   | colour ffe8a0 | count 18 | size 0.05 | life 0.5 | speed 2.0 | spread 1.0
+burst ch | spark   | colour a8e0ff | count 30 | size 0.06 | life 0.7 | speed 3.0 | spread 1.0 | sprite spark
+burst ch | dust    | colour e4f2ff | count 12 | size 0.30 | life 1.2 | speed 0.6 | spread 1.0 | sprite puff
+burst he | firefly | colour 90ffa8 | count 16 | size 0.12 | life 1.5 | speed 0.9 | spread 0.4 | sprite rune
+burst li | spark   | colour ffe8a0 | count 18 | size 0.05 | life 0.5 | speed 2.0 | spread 1.0 | sprite spark
 #
 # (#2770) A ground mark left under the effect: a soft disc on the ground below it (none in the air or inside rock), in the
 # day's light, its `glow` share added unlit; it fades over its last third. One per code. Values GUESS (Art fills these).

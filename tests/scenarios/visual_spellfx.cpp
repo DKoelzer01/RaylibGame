@@ -135,7 +135,11 @@ SCENARIO("visual/spellfx-table") {
             c.eq(TextFormat("marks after %s", code.c_str()), SpellFx_MarkCount(), marksWant);
             ++next;
         }
-        return next == codes.size() && c.t > 0.5 * next + 1.5;
+        static int mostSprites = 0; // (#2770) bursts with a `sprite` draw cells of Art's atlas
+        mostSprites = std::max(mostSprites, Particles_SpritesDrawn());
+        if (!(next == codes.size() && c.t > 0.5 * next + 1.5)) return false;
+        c.gt("atlas sprites drawn", mostSprites, 0.5);
+        return true;
     });
     s.step("a volley within the budget", 5.0, [](ScenarioCtx& c) {
         LookDown();
