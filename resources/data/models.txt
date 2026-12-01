@@ -118,3 +118,33 @@ model part:rotary_pump machines/rotary_pump.glb
 model part:steam_engine machines/steam_engine.glb
 model part:dynamo machines/dynamo.glb
 model part:electric_motor machines/electric_motor.glb
+# (#2780) spell foci: art-sources/tools/focus_build.py (MODEL=wand|staff|scepter), in the pickaxe's handle frame. The "runes"
+# material is tinted by the game: dark (carved) on a plain copy, lit on an inscribed one (viewmodel.cpp FocusRunesTint).
+model item:wand tools/wand.glb
+model item:staff tools/staff.glb
+model item:scepter tools/scepter.glb
+# (#2672 batch E) the electric tiers: art-sources/machines/electric_build.py (MODEL=<the file's name>). A steel case in a dark
+# iron frame, a junction box on the back, tier studs on the front. What turns or glows is drawn in code over them
+# (machinemodels.cpp DrawLive): the generators' fans and coil glow, the grinder, the washer's and centrifuge's drums, the
+# water pump's intake pipe, the electrolyzer's cell, the arc furnace's arcs and door.
+model part:generator machines/generator.glb
+model part:mv_generator machines/mv_generator.glb
+model part:hv_generator machines/hv_generator.glb
+model part:macerator machines/macerator.glb
+model part:battery machines/battery.glb
+model part:ore_washer machines/ore_washer.glb
+model part:centrifuge machines/centrifuge.glb
+model part:water_pump machines/water_pump.glb
+model part:electrolyzer machines/electrolyzer.glb
+model part:chemical_reactor machines/chemical_reactor.glb
+model part:arc_furnace machines/arc_furnace.glb
+model part:refinery machines/refinery.glb
+model part:miner machines/miner.glb   # the drill bit turns in code under its chuck
+model part:precision_assembler machines/precision_assembler.glb   # the arm and screen in code
+model part:lv_lab machines/lv_lab.glb   # the steam lab's bench: the dish and screen in code; MV adds a tube rack, HV a bell jar
+model part:mv_lab machines/mv_lab.glb
+model part:hv_lab machines/hv_lab.glb
+model part:fusion_reactor machines/fusion_reactor.glb   # the plasma glows in code inside the magnet ring
+model part:mass_driver machines/mass_driver.glb   # a working driver's coils light in code
+model part:borehole_rig machines/borehole_rig.glb   # the shaft-driven rig (timber); its drill string turns in code
+model part:lv_borehole_rig machines/lv_borehole_rig.glb

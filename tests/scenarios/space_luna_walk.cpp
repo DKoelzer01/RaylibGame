@@ -51,6 +51,13 @@ void TrackLanding(ScenarioCtx& c) {
     if (player.grounded && !S.wasGrounded && S.touchAt < 0.0) { S.touchAt = c.t; S.touchRel = rel; }
     S.wasGrounded = player.grounded;
 }
+// Luna has no air and the basic suit holds 60 s of vacuum: the runner's slow landing wait ran past it and the player died of
+// it (87 s, 0/20 since 2026-11-28). This scenario tests the pull and the water, not the suit: keep the vacuum clock and the
+// oxygen topped up.
+void KeepAlive() {
+    survival.vacuumTime = 0.0f;
+    survival.oxygen = 100.0f;
+}
 }
 
 SCENARIO("space/luna-walk") {
@@ -76,6 +83,7 @@ SCENARIO("space/luna-walk") {
     // feet hold still on the ground for 1 s.
     s.step("land", 90.0, [](ScenarioCtx& c) {
         player.flyMode = false;
+        KeepAlive();
         TrackLanding(c);
         if (Respawned(c)) return true;
         const double r = FeetRadius();
@@ -87,6 +95,7 @@ SCENARIO("space/luna-walk") {
         return true;
     });
     s.step("jump (5 m/s up)", 30.0, [](ScenarioCtx& c) {
+        KeepAlive();
         if (Respawned(c)) return true;
         if (!S.jumped) {
             S.jumped = true;
@@ -102,6 +111,7 @@ SCENARIO("space/luna-walk") {
         return S.airborne && player.grounded && c.t > 1.0;
     });
     s.step("pour 0.5 m^3 beside the player", 20.0, [](ScenarioCtx& c) {
+        KeepAlive();
         if (S.pourAt < 0.0) {
             S.pourAt = c.t;
             S.vol0 = (float)Fluid::GetStats().volume;

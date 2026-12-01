@@ -115,6 +115,14 @@ void SpellHost_Drop(uint64_t caster);
 // Milliseconds until `caster`'s deck accepts a request (0: now, or no deck): the waitMs of a Busy answer.
 int SpellHost_WaitMs(uint64_t caster, long long tick);
 
+// ---- P4 (#2767, spec build/spec-spell-phase2.md 4.4): carriers that fly ----
+
+// The world reports the end of a flying carrier the host's interpreter launched (SpellWorldApi::Launch): what it met and where
+// (body-local). Queued; the next SpellHost_Step applies its effects and releases its triggers. An unknown carrier is ignored.
+// In the game the caller is the projectile listener (spellcarriers.h), from Projectiles_Step, which the sim tick runs before
+// SpellHost_Step: an arrival is applied on the tick of the hit.
+void SpellHost_OnCarrier(uint32_t carrier, CarrierEnd what, const SpellTarget& target, const DVec3& at, long long tick);
+
 // Tests: casters come from `casters` (it fills the caster and the item it holds: id and record) and the world side is `api`,
 // instead of the real world (spellworld.h). Setting or clearing a rig also does SpellHost_Reset(). (nullptr, nullptr): the real world.
 using SpellHostCasterFn = std::function<bool(uint64_t id, SpellCaster& out, std::string& heldItem, std::string& heldData)>;

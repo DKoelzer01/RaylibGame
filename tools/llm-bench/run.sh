@@ -33,6 +33,16 @@ cd "$WORK" && git checkout -q -f --detach "$base" && git clean -qfdx && apply_te
   && git add -A && git -c user.name=bench -c user.email=bench@local commit -q --allow-empty -m "bench: task tests" || { echo "setup failed"; exit 1; }
 start=$(git rev-parse HEAD)
 RUN=$B/runs/$(date +%Y%m%d-%H%M%S)-$tid-$label; mkdir -p "$RUN"; : > "$RUN/rounds.tsv"
+# (#2777) The agent's find/body/outline tools: the MCP's code index (rglib.py, mounted read-only) over a ctags index of
+# this checkout (any base, where the MCP only indexes the shared branches), made with the MCP image's ctags (~2 s).
+# No index (no MCP container): the agent reports the tools unavailable and uses grep/read.
+RGLIB=$HOME/mcp-stack/rglib.py
+mkdir -p "$RUN/rgidx" && ln -sfn /work "$RUN/rgidx/job"
+mcpimg=$(docker inspect -f '{{.Config.Image}}' mcp 2>/dev/null)
+if [ -n "$mcpimg" ] && [ -f "$RGLIB" ] && docker run --rm --user "$(id -u)" -v "$WORK:/w:ro" -v "$RUN/rgidx:/o" -w /w --entrypoint ctags "$mcpimg" \
+     -R --languages=C,C++ --langmap=C++:+.h --kinds-C++=+p --fields=+nKSse --extras=-q --output-format=json -f /o/job.tags.json src tests > "$RUN/ctags.log" 2>&1; then
+  echo "{\"sha\": \"$start\", \"indexed\": \"this job's base\"}" > "$RUN/rgidx/job.meta.json"
+else rm -f "$RUN/rgidx/job.tags.json"; fi
 metric() { curl -s -H "Authorization: Bearer $(cat "$KEYFILE" 2>/dev/null)" "$LLM_HOST/metrics" | awk -v k="llamacpp:$1" '$1==k{print $2}'; }
 m0p=$(metric prompt_tokens_total); m0g=$(metric tokens_predicted_total); m0ps=$(metric prompt_seconds_total); m0gs=$(metric tokens_predicted_seconds_total)
 t0=$(date +%s)
@@ -70,7 +80,8 @@ docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$K
   --gpus device=GPU-26c7bdf7-5620-6610-af3f-b4b131814584 -e NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility \
   --cpus 4 --cpu-shares "${CPU_SHARES:-512}" --memory 12g --pids-limit 4096 --security-opt no-new-privileges --cap-drop ALL \
   -v "$WORK:/work" -v "$OUT:/cache/out" -v "$HOME/rg-sandbox/cache/ccache:/cache/ccache" -v "$T:/task:ro" -v "$RUN:/run" \
-  -v "$B/bin:/bench:ro" -v "$HOME/runner-stack/cache-1:/gpulock" -v "$HOME/compile-slots:/compile-slots" \
+  -v "$B/bin:/bench:ro" $( [ -f "$RGLIB" ] && echo -v "$RGLIB:/rg/rglib.py:ro" ) -e RG_CODE_ROOT=/run/rgidx -e RG_BRANCHES=job \
+  -v "$HOME/runner-stack/cache-1:/gpulock" -v "$HOME/compile-slots:/compile-slots" \
   -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=3G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -e RAYLIBGAME_FAST_BUILD=1 -e JOBS=4 -e KIND="$kind" -e TEST_CMD="$test_cmd" -e API="$API" -e LABEL="$label" -e MUST_FAIL="${MUST_FAIL:-0}" -e CTX_CHARS="${CTX_CHARS:-80000}" -e AIDER_EDIT_FORMAT="${AIDER_EDIT_FORMAT:-diff}" \
   -w /work llm-bench:1 bash -c "$inner" > "$RUN/inner.log" 2>&1

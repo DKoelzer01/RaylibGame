@@ -47,9 +47,11 @@ constexpr int kMachineActAssemblerMode = 15, kMachineActPickRecipe = 16;
 // (#1400) A phial or a full jar used on an alchemy vessel (item: what the requester holds): the host fills, pours and sends
 // the inventory deltas; its refusal comes back as a chat line.
 constexpr int kMachineActPhial = 17;
+// (#1275) A station hatch opened or shut: the host flips its open bit (the requester must be within reach) and sends the part edits.
+constexpr int kMachineActToggleHatch = 18;
 // MsgMachineAction's reader refuses an action above kNetMachineActionMax (netproto.h): widen it with a new action.
-static_assert(kMachineActPhial <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
-static_assert(kMachineActPhial == kMachineActPickRecipe + 1, "machine action codes must not overlap");
+static_assert(kMachineActToggleHatch <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
+static_assert(kMachineActPhial == kMachineActPickRecipe + 1 && kMachineActToggleHatch == kMachineActPhial + 1, "machine action codes must not overlap");
 static_assert(kMachineActChooseAlt == kMachineActOpenCache + 1 && kMachineActAssemblerMode == kMachineActChooseAlt + 1, "machine action codes must not overlap");
 
 // Set while joined (main.cpp): body is the local Planetoid id; action as MsgMachineAction.

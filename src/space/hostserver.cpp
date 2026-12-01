@@ -1,5 +1,6 @@
 #include "hostserver.h"
 #include "headless.h"
+#include "conjurefield.h"
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
@@ -766,14 +767,16 @@ namespace {
     void OnDungeonAction(uint32_t conn, Remote& rm, Planetoid& b, Plot& plot, const MsgMachineAction& a) {
         auto refuse = [&](const char* why) { ++machineActionsRefused; SendMsg(conn, MsgChat{ 0, why }); };
         const Part& pt = plot.parts[a.part];
-        const bool vault = a.action == kMachineActUnlockVault;
-        if (vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
+        const bool vault = a.action == kMachineActUnlockVault, hatch = a.action == kMachineActToggleHatch;
+        if (hatch ? !IsHatchType(pt.type) : vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
         const Int3 c = pt.origin;
         const Vector3 at = plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
         if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kMachineReach) { refuse("That is out of reach"); return; }
         std::vector<PartEdit> edits;
         const auto before = AllAmounts(rm.inventory);
-        if (vault) {
+        if (hatch) {
+            if (Station_ToggleHatch(plot, a.part, &edits) == -2) { refuse("Interlocked: the other door of the lock is open"); return; }
+        } else if (vault) {
             if (!rm.inventory.remove("dungeon_key", 1)) { refuse("Locked: it needs a dungeon key"); return; }
             Dungeon_UnlockVault(plot, a.part, &edits);
             SendMsg(conn, MsgChat{ 0, "The vault door unlocks" });
@@ -813,7 +816,7 @@ namespace {
         Plot* plot = b && b->plots ? b->plots->byId(a.plot) : nullptr;
         auto refuse = [&](const char* why) { ++machineActionsRefused; SendMsg(conn, MsgChat{ 0, why }); };
         if (rit == remotes.end() || rit->second.survival.dead) return;
-        if (a.action == kMachineActUnlockVault || a.action == kMachineActPullLever) { // (#1684) a dungeon's door or lever: not a machine
+        if (a.action == kMachineActUnlockVault || a.action == kMachineActPullLever || a.action == kMachineActToggleHatch) { // (#1684) a dungeon's door or lever, (#1275) a station hatch: not a machine
             if (!plot || a.part < 0 || a.part >= (int)plot->parts.size()) { refuse("That isn't there any more"); return; }
             const Vector3 at = plot->toBody({ (plot->parts[a.part].origin.x + 0.5f) * kCellSize, (plot->parts[a.part].origin.y + 0.5f) * kCellSize, (plot->parts[a.part].origin.z + 0.5f) * kCellSize });
             if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343)
@@ -3050,6 +3053,7 @@ namespace {
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     lastSave = GetTime();
+    ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
         auto rit = remotes.find(to);
@@ -3266,6 +3270,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    ConjuredField_SetSink(nullptr);
     gNetRole = NetRole::Offline;
 }
 
@@ -3306,6 +3311,13 @@ double Host_InventoryAmount(uint32_t session, const std::string& item) {
 }
 int Host_PartsApplied() { return partsApplied; }
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits) { SendPartEdits(body.netId, plot.id, edits); } // (#1684)
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
+    if (!listening || e.box) return; // (spheres only: a conjured field's fill and unfill)
+    MsgTerrainEdit out;
+    out.body = body.netId; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength;
+    out.flags = (e.carve ? 1 : 0) | (e.fill ? 2 : 0) | (e.softOnly ? 8 : 0) | (e.till ? 16 : 0) | (e.unfill ? 32 : 0);
+    SendToJoined(out);
+}
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed) { // (#1429 PR 3) a host's own wrench or break: the clients hear it
     MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = NetPartOp::Form; out.body = body.netId; out.plot = plot.id; out.partIndex = (uint32_t)part; out.formed = formed ? 1 : 0;
     SendToJoined(out);
@@ -3395,6 +3407,13 @@ int Host_TomeUnlocksRefused() { return tomeUnlocksRefused; }
 int Host_FocusEdits() { return focusEdits; }
 int Host_FocusEditsRefused() { return focusEditsRefused; }
 int Host_FocusSlotsSent() { return focusSlotsSent; }
+bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as its next input would set it
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.forwardLocal = Vector3Normalize(forwardLocal);
+    if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
+    return true;
+}
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);

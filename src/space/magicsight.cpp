@@ -190,7 +190,7 @@ namespace {
                     break; // (Dead, Busy: nothing to say)
                 case NetCastOutcome::Interrupted: GameUI_Toast("The cast was interrupted."); break; // GUESS (text)
                 case NetCastOutcome::Refunded:
-                    if (m.reason == kNetRefundMiss) GameUI_Toast(TextFormat("Nothing in reach: %.1f mana returned.", m.refundTenths / 10.0f));
+                    if (m.reason == kNetRefundMiss) GameUI_Toast(TextFormat("Nothing was hit: %.1f mana returned.", m.refundTenths / 10.0f));
                     else if (m.reason == kNetRefundEnded) GameUI_Toast(TextFormat("The spell ended early: %.1f mana returned.", m.refundTenths / 10.0f));
                     break;
                 default: break;
@@ -232,7 +232,7 @@ namespace {
         for (const SpellHostEvent& e : events) {
             if (e.seq <= lastEventSeq || e.caster != kSpellLocalCaster) continue;
             if (e.refund) {
-                if (e.reason == kRefundMiss) GameUI_Toast(TextFormat("Nothing in reach: %.1f mana returned.", e.refunded));
+                if (e.reason == kRefundMiss) GameUI_Toast(TextFormat("Nothing was hit: %.1f mana returned.", e.refunded));
                 else if (e.reason == kRefundEnded) GameUI_Toast(TextFormat("The spell ended early: %.1f mana returned.", e.refunded));
                 continue;
             }
