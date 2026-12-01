@@ -37,7 +37,7 @@ fluid/leak                 # 139
 caves/chamber-view         # 125
 audio/directions           # 119
 world/locate               # 112
-world/surface-views        # ~600 (13 camera sites; a capture set for this PC, #2522)
+world/surface-views        # ~600 (15 camera sites; a capture set for this PC, #2522)
 # (#2724, #2725) staging run 46467943109: the batch step hit its 60 min cap; these six took 1,601 s of it
 caves/connector-view       # 432
 caves/walk-to-mantle       # 397
