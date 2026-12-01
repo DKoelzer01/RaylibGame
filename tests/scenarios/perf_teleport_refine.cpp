@@ -11,6 +11,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -75,8 +76,11 @@ SCENARIO("perf/teleport-refine") {
             Jump& J = S.jumps[j];
             if (!J.started) {
                 J.started = true;
-                const NodeKey leaf{ 0, (int)floorf(J.eye.x / NodeKey{ 0, 0, 0, 0 }.size()), (int)floorf(J.eye.y / NodeKey{ 0, 0, 0, 0 }.size()), (int)floorf(J.eye.z / NodeKey{ 0, 0, 0, 0 }.size()) };
-                World_TraceNode(c.body->id, leaf);
+                // RAYLIBGAME_TRACE_LEVEL=L traces the level-L node holding the eye instead of the leaf (#2802: which level waits).
+                const char* tl = getenv("RAYLIBGAME_TRACE_LEVEL");
+                const int L = tl ? std::clamp(atoi(tl), 0, 9) : 0;
+                const float sz = NodeKey{ L, 0, 0, 0 }.size();
+                World_TraceNode(c.body->id, NodeKey{ L, (int)floorf(J.eye.x / sz), (int)floorf(J.eye.y / sz), (int)floorf(J.eye.z / sz) });
             }
             c.camera(J.eye, J.target, J.up);
             c.waitingFor("the finest node at the eye drawn");
