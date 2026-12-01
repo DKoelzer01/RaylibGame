@@ -32,6 +32,7 @@ struct State {
     double t0 = 0.0;
     bool skip = false;
     bool sent = false;
+
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
@@ -130,6 +131,11 @@ SCENARIO("net/alchemy-phial") {
         c.waitingFor(TextFormat("tank fire %d", TankMeasures(c, "essence_fire")));
         if (TankMeasures(c, "essence_fire") != 20) return false;
         c.eq("the tank holds 20 fire", TankMeasures(c, "essence_fire"), 20);
+        // (#2807) a saved record from an earlier run may hold old phials and jars: take them all, so every count below starts at 0
+        for (const char* item : { "phial", "phial_fire", "jar_fire", "jar_water", "mana_jar" }) {
+            const int old = Host_ItemCount(S.bob.welcome.session, item);
+            if (old > 0) c.check(TextFormat("old %s cleared", item), Host_TestGive(S.bob.welcome.session, item, -old));
+        }
         c.check("bob is given 3 empty phials", Host_TestGive(S.bob.welcome.session, "phial", 3));
         S.sent = false;
         S.t0 = 0.0;
@@ -147,7 +153,9 @@ SCENARIO("net/alchemy-phial") {
         }
         c.waitingFor(TextFormat("phial_fire %d (empty phials %d, tank fire %d)", Have("phial_fire"), Have("phial"), TankMeasures(c, "essence_fire")));
         if (Have("phial_fire") != 3) {
-            if (c.t - S.t0 > 5.0) c.fail("bob's phials not filled 5 s after asking");
+            // (#2807) say why: the host answers a refused request with a chat line (out of reach, not there, not a phial use)
+            if (c.t - S.t0 > 5.0) c.fail(TextFormat("bob's phials not filled 5 s after asking (empty %d, full %d, tank fire %d, bob %s, chat: %s)",
+                                                    Have("phial"), Have("phial_fire"), TankMeasures(c, "essence_fire"), NetClient_StateName(S.bob.state), ChatTail(S.bob).c_str()));
             return false;
         }
         c.eq("the tank gave 3", TankMeasures(c, "essence_fire"), 17);
