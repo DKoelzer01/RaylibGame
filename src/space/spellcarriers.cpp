@@ -27,8 +27,12 @@ ProjNext OnShotEvent(const ProjHit& h) {
         if (live.count(h.id) > 0 && sink) { e.what = CarrierEnd::Pass; sink(e); }
         return ProjNext::Continue;
     }
+    if ((h.what == ProjEvent::Terrain || h.what == ProjEvent::Part) && h.bouncesLeft > 0) {   // (#2786, #2899) `bounce`: off the surface, on
+        if (live.count(h.id) > 0 && sink) { e.what = CarrierEnd::Bounce; sink(e); }
+        return ProjNext::Bounce;
+    }
     const bool ours = live.erase(h.id) > 0;
-    Animals_FxEnded(h.id);             // a host's clients end their copy
+    Animals_FxEnded(h.id);          // a host's clients end their copy
     if (ours && sink) sink(e);
     return ProjNext::Stop;
 }
@@ -88,6 +92,7 @@ ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, i
     s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f * (float)from.speedPermille / 1000.0f);   // (#2899) the speed modifier
     s.pierce = (uint8_t)std::clamp(from.pierce, 0, 8);   // (#2899)
     s.gravityScale = from.flat ? 0.0f : 1.0f;
+    s.bounces = (uint8_t)std::clamp(from.bounces, 0, 8);   // (#2786, #2899)
     s.kind = SpellCarriers_Row(carrier.flies, manaKind);
     s.owner = from.caster;
     s.damage = 0.0f;                      // the effects do the damage

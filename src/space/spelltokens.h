@@ -40,6 +40,9 @@ struct SpellToken {
     // (#2899; phase 3B) Flight modifiers: `speed` scales the carrier's flight speed (permille), `area` adds targets to a burst.
     int speedMul = 1000, areaAdd = 0;
     int pierceAdd = 0; bool flat = false;   // `pierce` (creatures a bolt flies through), `flat` (no gravity)
+    // (#2899; #2786) `bounce n`: surfaces a bolt bounces off. `eachbounce`: a trigger that releases its payload once per bounce the
+    // bolt is allowed (a static multiplier like pulse).
+    int bounceAdd = 0; bool eachBounce = false;
     CarrierShape Shape() const;   // carrier: Self, Touch, Bolt, or Burst
     bool Is(const char* key) const;   // has an effect key ("damage", "heal", "light", "status"): how effect handlers pick tokens
 };
