@@ -11,18 +11,23 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 #include <raylib.h>
 
 class Planetoid;
 class Scene;
 
-// The burst table. Load replaces the table only on success; the game loads it at start (and a missing file just means
-// no particles).
+// The table (#2703 bursts, #2770 marks). Load replaces it only on success; the game loads it at start (and a missing file
+// just means no effects).
 bool SpellFx_LoadText(const std::string& text, std::string& error);
 bool SpellFx_Load(const char* path = "resources/data/spellfx.txt");
 int SpellFx_BurstCount(const std::string& code); // lines for a code (0: unknown, shows nothing)
+bool SpellFx_HasMark(const std::string& code);
+std::vector<std::string> SpellFx_Codes();        // every code with a row, sorted (visual/spellfx shows each)
 
-// The particles of effect `code` at `local` (false: no bursts for that code; ignored, as the message's unknown codes are).
+// The particles and ground mark of effect `code` at `local` (false: no row for that code; ignored, as the message's
+// unknown codes are). (#2770) Spell particles share a budget per frame (kSpellParticlesPerFrame): past it a burst shrinks,
+// so a volley of casts cannot flood the particle pool.
 bool SpellFx_Deliver(const std::string& code, const Planetoid& body, Vector3 local);
 // A light of radius `radiusDm` decimetres for `tenths` x 0.1 s in colour 0xRRGGBB (the mana kind's).
 void SpellFx_Light(const Planetoid* body, Vector3 local, int radiusDm, int tenths, uint32_t colour);
@@ -34,11 +39,17 @@ constexpr float kSpellRingGrowS = 0.3f;   // spec 6: the ring reaches the burst'
 constexpr float kSpellRingLifeS = 0.45f;  // GUESS: then it fades for 0.15 s
 float SpellFx_RingRadius(float age, float radiusM);   // the rule: 0 at age 0, radiusM from kSpellRingGrowS on
 float SpellFx_RingAlpha(float age);                   // 1 while it grows, then down to 0 at kSpellRingLifeS
-void SpellFx_Draw3D(Scene& world);       // the live rings (inside the 3D pass, with the creatures' shots)
 int SpellFx_RingCount();
 int SpellFx_RingsMade();                 // (tests) rings started since the program began
 
-void SpellFx_Update(float dt);           // ages the lights and the rings (game time)
+void SpellFx_Update(float dt);           // ages the lights, marks and rings (game time); a new frame's particle budget
 void SpellFx_AddLights(Scene& world);    // the live lights into world.localLights (after it is refilled)
 int SpellFx_LightCount();
+// (#2770) Ground marks (scorch, frost, crystal...): a soft disc on the ground below the effect, in the row's colour, lit
+// by the day like the ground (its `glow` part added unlit), fading out over its last third. At most kMaxMarks, the oldest
+// dropped. Drawn in the 3D pass (depth-tested, no depth write).
+// The marks, then the burst rings; from onDraw3DLate (depth-less draws in onDraw3D never reach the screen, #2822).
+void SpellFx_Draw3D(Scene& world);
+int SpellFx_MarkCount();
+int SpellFx_MarksDrawn(); // tests: mark quads (lit and glow passes) past the view cull in the last SpellFx_Draw3D
 void SpellFx_Clear();

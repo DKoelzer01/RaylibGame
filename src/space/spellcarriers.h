@@ -6,7 +6,8 @@
 // colour of its first effect's mana kind. The core reports where it ends; this module turns that into a carrier end for the
 // spell interpreter (SpellRun_OnCarrier, through the sink). A host's clients fly a copy (Animals_FxShot / Animals_FxEnded: the
 // CreatureFx message every shot rides), so a bolt needs no message of its own.
-// P4: a bolt meets creatures, the ground and parts. Players come with P6 (the mask and the caster skip are passed already).
+// A bolt meets creatures, the ground and parts, and (P6, #2820) players when it carries something for them or the server plays
+// pvp; never its own caster.
 // P5 (#2808): a burst, the carrier that does not fly: everything within its radius of a point, nearest first.
 
 #include "projectiles.h"
@@ -36,8 +37,13 @@ ProjKind SpellCarriers_Row(const std::string& flies, int manaKind);
 bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>& netOf, SpellCarrierEnd& out);
 // Starts a bolt of `carrier` (a token with `flies`) from `from` (body, origin, dir; body-local): 0.6 m along dir when the scope
 // is the cast press (from.target.kind == None), at dir x the token's speed. Returns the carrier id (the shot's), 0: none.
-// finds, pvp and skipSession decide whether it can meet players (P6; until then creatures only).
+// (#2820) It meets creatures always, and players too when one of its effects does something to a player (finds & kFindPlayer:
+// a heal) or the server plays pvp; never the player `skipSession` (its caster: the bolt leaves from inside the caster's capsule).
 uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession);
+// The shot Launch spawns (pure given the tables): its place, speed, row, mask (kProjHits*) and the session it skips.
+ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession);
+// A caster in the projectile core's player numbering (ProjSpawn::skipSession): the local caster is 0, a remote one its session.
+uint32_t SpellCarriers_SkipOf(uint64_t caster);
 // Ends a carrier now, with no event (its clients' copies too); returns where it was (its launch point when the shot is gone).
 DVec3 SpellCarriers_End(uint32_t carrier);
 int SpellCarriers_Live();    // carriers launched here and not ended yet
@@ -52,7 +58,9 @@ struct SpellBurstCand {
 // The rule (pure): those within radiusM, nearest first (ties: the lower id), at most `max`. Fills hits and at; returns the count.
 int SpellCarriers_BurstPick(std::vector<SpellBurstCand> cands, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at);
 // What a burst of radiusM at from.origin (body-local on from.body, a NetId) reaches: the creatures on that body, by the rule
-// above. Terrain does not block it (phase 2). Creatures only until P6 (`caster` is for its players). 0: no such body.
+// above, and (#2820) the players on it (SpellWorld_Players), the caster included. Terrain does not block it (phase 2). 0: no such body.
+// BurstPlayer (pure): a player as a burst sees it, measured from the nearest point of its capsule axis (feet to head), x the body's scale.
+SpellBurstCand SpellCarriers_BurstPlayer(uint64_t id, Vector3 feet, Vector3 centre, float scale);
 class Scene;
 int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at);
 

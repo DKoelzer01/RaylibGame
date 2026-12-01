@@ -39,7 +39,7 @@ SCENARIO("caves/chunk-build") {
         std::vector<PlanetField::CaveSpan> spans;
         pf.caveSpansNear(Vector3SubtractValue(mid, half), Vector3AddValue(mid, half), spans);
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
-        int built = 0;
+        int built = 0, ungridded = 0;
         for (int b = 0; b < 3; ++b) {
             // At caves: the middles of the band's passages, evenly picked. In rock: the same places at every band, halfway down it.
             std::vector<Vector3> all, set[2];
@@ -62,11 +62,30 @@ SCENARIO("caves/chunk-build") {
                 for (int k = 0; k < 2; ++k) {
                     double buildMs = 0.0, sampleMs = 0.0, verts = 0.0, sky = 0.0; // sky: the vertices' sky term summed (an A/B of a lighting term compares it)
                     int meshed = 0, overflow = 0;
+                    // (#2744) What the game's GPU path still does on a worker: the height grid (prepareBlock, timed cold here, so
+                    // the build's own density time below finds its nodes cached) and the cave segment list; and the chunks that
+                    // take the whole CPU path (no height grid: under the lowest ground, or over the GPU's segment cap).
+                    double prepMs = 0.0, segMs = 0.0, segs = 0.0;
+                    int cpuPath = 0;
                     for (const Vector3& p : set[k]) {
                         ChunkMeshData m;
                         m.key = { level, 0, 0, 0 };
                         const float size = m.key.size();
                         m.key.x = (int)floorf(p.x / size); m.key.y = (int)floorf(p.y / size); m.key.z = (int)floorf(p.z / size);
+                        {
+                            const ChunkBlock blk = ChunkBlockOf(m.key);
+                            PlanetField::BlockGrid g;
+                            std::vector<float> cav;
+                            const double p0 = GetTime(); // wall-clock: a metric (the height grid's cost)
+                            const bool gridded = pf.prepareBlock(blk.origin, blk.stride, blk.E, blk.footprint, g);
+                            const double p1 = GetTime(); // wall-clock: a metric (the segment list's cost)
+                            const bool underCap = pf.blockCaveSegs(blk.origin, blk.stride, blk.E, blk.footprint, cav, PlanetField::kGpuCaveSegsMax);
+                            segMs += (GetTime() - p1) * 1000.0; // wall-clock: a metric
+                            prepMs += (p1 - p0) * 1000.0;
+                            segs += (double)(cav.size() / 24);
+                            cpuPath += !gridded || !underCap;
+                            ungridded += !gridded;
+                        }
                         BuildChunkMesh(pf, *c.body->edits, m);
                         buildMs += m.buildMs; sampleMs += m.sampleMs; verts += (double)(m.positions.size() / 3);
                         meshed += !m.positions.empty(); overflow += m.overflow;
@@ -83,8 +102,17 @@ SCENARIO("caves/chunk-build") {
                     c.metric(at + " sky term summed over the vertices", sky, "");
                     c.note(TextFormat("%s: %d chunks, %d with a mesh (%d over 65535 vertices); build %.2f ms of which density %.2f ms; %.0f vertices a chunk",
                                       at.c_str(), cnt, meshed, overflow, buildMs / div, sampleMs / div, verts / div));
+                    c.metric(at + " mesh ms (after the density)", (buildMs - sampleMs) / div, "ms");
+                    c.metric(at + " height grid ms (cold)", prepMs / div, "ms");
+                    c.metric(at + " cave segment list ms", segMs / div, "ms");
+                    c.metric(at + " cave segments", segs / div, "");
+                    c.metric(at + " chunks on the CPU path", cpuPath, "");
+                    c.note(TextFormat("%s: mesh %.2f ms after the density; height grid %.2f ms (cold), segment list %.2f ms, %.1f segments a chunk; %d of %d on the CPU path",
+                                      at.c_str(), (buildMs - sampleMs) / div, prepMs / div, segMs / div, segs / div, cpuPath, cnt));
                 }
         }
+        // (#2744) Every chunk here lies between the ground and the mantle: none may miss the height grid (the whole CPU path).
+        c.check("chunks without a height grid (0)", ungridded == 0, std::to_string(ungridded));
         c.check("chunks built (>= half)", built * 2 >= 3 * 2 * 2 * kChunksPer, std::to_string(built));
         return true;
     });

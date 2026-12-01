@@ -440,9 +440,10 @@ void Viewmodel_Draw(Scene& world) {
         const Matrix handle = MatrixMultiply(MatrixScale(0.65f, 0.65f, 0.65f), local({ 0, 0.09f, -0.07f }, { -14, 0, 10 }));
         // (#2452) A tool with an art model (models.txt "item:<tool>") draws it in the handle's frame (the .glb is built
         // in it: origin at the handle's centre, the handle along +y), its "head" material tinted the head's colour.
-        if (tool.type == ToolType::Pickaxe) {
+        // (#2672 batch G) Every tool type: "item:pickaxe", "item:axe", "item:shovel", "item:hoe" (tools/handtools_build.py).
+        {
             const art::ModelEntry* entry = nullptr;
-            if (const auto m = art::ArtModelFor("item:pickaxe", &entry)) {
+            if (const auto m = art::ArtModelFor(std::string("item:") + ToolTypeName(tool.type), &entry)) {
                 ArtTint tint;
                 tint.material = m->materialIndex("head");
                 const unsigned char c[3] = { head.r, head.g, head.b };
