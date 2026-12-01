@@ -1,4 +1,5 @@
 #include "orefamilies.h"
+#include "depthtable.h"
 #include "ores.h"
 #include "utils/logger.h"
 
@@ -225,6 +226,37 @@ TEST(OreFamilies, TheGamesFamiliesAreValidAndPlaceEveryNewOre) {
         bool found = false;
         for (const OreFamily& fam : f) for (const OreFamilyMember& m : fam.members) found = found || m.kind == k;
         EXPECT_TRUE(found) << o->id << ": in no family";
+    }
+}
+
+// (#1467) Going down pays: the middle and the deep cave band each have a family and a main ore that starts there and that
+// no shallower family holds as its main ore; the deep band has a gem formation of its own; and the shallow band keeps
+// the six base ores (their families start above it).
+TEST(OreFamilies, TheMiddleAndDeepBandsHaveOresOfTheirOwn) {
+    const auto& f = OreFamilies_All();
+    auto startsIn = [&](float lo, float hi) {
+        std::vector<std::string> mains;
+        for (const OreFamily& fam : f) if (fam.minDepth >= lo && fam.minDepth < hi && !fam.members.empty()) mains.push_back(fam.members[0].ore);
+        return mains;
+    };
+    auto mainAbove = [&](const std::string& ore, float depth) {
+        for (const OreFamily& fam : f) if (fam.minDepth < depth && !fam.members.empty() && fam.members[0].ore == ore) return true;
+        return false;
+    };
+    const auto middle = startsIn(kDepth.middle, kDepth.deep), deep = startsIn(kDepth.deep, 1e9f);
+    ASSERT_FALSE(middle.empty()) << "no family starts in the middle band";
+    ASSERT_FALSE(deep.empty()) << "no family starts in the deep band";
+    for (const std::string& ore : middle) EXPECT_FALSE(mainAbove(ore, kDepth.middle)) << ore << " is a main ore above the middle band too";
+    for (const std::string& ore : deep) EXPECT_FALSE(mainAbove(ore, kDepth.deep)) << ore << " is a main ore above the deep band too";
+    bool deepGem = false;
+    for (const OreFamily& g : GemFormations_All()) deepGem = deepGem || g.minDepth >= kDepth.deep;
+    EXPECT_TRUE(deepGem) << "no gem formation starts in the deep band";
+    for (const char* base : { "iron", "copper", "tin", "coal", "bauxite", "ilmenite" }) EXPECT_TRUE(mainAbove(base, kDepth.middle)) << base;
+    // Every depth from the first family's start to the mantle has a family that fits it in plain rock.
+    for (float d = 4.0f; d < 900.0f; d += 4.0f) {
+        bool any = false;
+        for (const OreFamily& fam : f) any = any || (d >= fam.minDepth && d <= fam.maxDepth && OreFamilies_Hosts(fam, "rock"));
+        EXPECT_TRUE(any) << "no family at " << d << " m";
     }
 }
 
