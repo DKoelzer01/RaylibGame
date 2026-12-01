@@ -1843,35 +1843,42 @@ PlanetErosion::ValleyNoise PlanetErosion::valleyNoise(Vector3 dir) const {
     return vn;
 }
 
-float PlanetErosion::valleyCut(Vector3 dir, float h, float dist, float level, float halfWidth, const ValleyNoise* vn) const {
+PlanetErosion::ValleyShape PlanetErosion::valleyShape(float halfWidth, const ValleyNoise& n) {
+    static const float kD = EnvTune("RAYLIBGAME_B_VALLEY_D", 1.0f); // x the depth cap (GUESS 25 m + 1.5 x the river's half width)
+    ValleyShape s;
+    s.rim = std::min(170.0f, (40.0f + 4.0f * halfWidth) * ValleyWidthTune() * (1.0f + 0.3f * n.w)); // the index reaches 180 m
+    s.depth = (25.0f + 1.5f * halfWidth) * kD * (1.0f + 0.35f * n.d);
+    s.floorShare = 0.2f + 0.12f * n.p;
+    s.wallExp = 1.6f + 0.6f * n.p;
+    return s;
+}
+
+float PlanetErosion::valleyCut(Vector3 dir, float h, float dist, float level, const ValleyShape& v) const {
     // #1988: the valley around a river (dist m from its centreline, its water at level): the ground is lowered toward a floor
     // just above the water, across a half width that grows with the river; width, depth cap and cross-profile (a narrow
     // V-floor to a wide U-floor, the rim always smooth) vary along the valley on 400-500 m. The bake's 100-200 m grid
     // resolves only the larger valleys; these are the ones under that.
     const float wb = bWeight(dir);
     const float floorY = level + 0.6f;
-    if (wb <= 0.0f || h <= floorY) return 0.0f;
-    const float kW = ValleyWidthTune();
-    static const float kD = EnvTune("RAYLIBGAME_B_VALLEY_D", 1.0f); // x the depth cap (GUESS 25 m + 1.5 x the river's half width)
-    if (dist >= std::min(170.0f, (40.0f + 4.0f * halfWidth) * kW * 1.3f)) return 0.0f; // past the widest the noise allows: skip it
-    const ValleyNoise n = vn ? *vn : valleyNoise(dir);
-    const float W = std::min(170.0f, (40.0f + 4.0f * halfWidth) * kW * (1.0f + 0.3f * n.w)); // the index reaches 180 m
-    if (dist >= W) return 0.0f;
-    const float D = (25.0f + 1.5f * halfWidth) * kD * (1.0f + 0.35f * n.d);
-    const float floorShare = 0.2f + 0.12f * n.p, wallExp = 1.6f + 0.6f * n.p;
-    const float u = std::max(0.0f, (dist - floorShare * W) / ((1.0f - floorShare) * W)); // 0 on the floor, 1 at the rim
-    const float s = 1.0f - det::Powf(u, wallExp);
-    return std::min(h - floorY, D) * s * s * wb;
+    if (wb <= 0.0f || h <= floorY || dist >= v.rim) return 0.0f;
+    const float u = std::max(0.0f, (dist - v.floorShare * v.rim) / ((1.0f - v.floorShare) * v.rim)); // 0 on the floor, 1 at the rim
+    const float s = 1.0f - det::Powf(u, v.wallExp);
+    return std::min(h - floorY, v.depth) * s * s * wb;
 }
 
-float PlanetErosion::valleyDetail(float dist, float halfWidth, float wet, const ValleyNoise& vn) const {
+float PlanetErosion::valleyCut(Vector3 dir, float h, float dist, float level, float halfWidth) const {
+    if (bWeight(dir) <= 0.0f || h <= level + 0.6f) return 0.0f; // (before the noise is fetched)
+    if (dist >= std::min(170.0f, (40.0f + 4.0f * halfWidth) * ValleyWidthTune() * 1.3f)) return 0.0f; // past the widest the noise allows
+    return valleyCut(dir, h, dist, level, valleyShape(halfWidth, valleyNoise(dir)));
+}
+
+float PlanetErosion::valleyDetail(float dist, float wet, const ValleyShape& v) {
     // The corridor valleyCut shapes, read as a position: its floor (and the water with the low bank's 3 m beside it, where a
     // big river or a plunge pool is wider than the floor) keeps none of the detail, its rim all of it. The ramp is at least
     // 40 m long (GUESS): a shorter one stands the gullies up as a wall beside a wide river.
     constexpr float kBank = 3.0f, kRampMin = 40.0f; // m
-    const float W = std::min(170.0f, (40.0f + 4.0f * halfWidth) * ValleyWidthTune() * (1.0f + 0.3f * vn.w));
-    const float floor = std::max((0.2f + 0.12f * vn.p) * W, 1.05f * wet + kBank);
-    const float t = std::clamp((dist - floor) / (std::max(W, floor + kRampMin) - floor), 0.0f, 1.0f);
+    const float floor = std::max(v.floorShare * v.rim, 1.05f * wet + kBank);
+    const float t = std::clamp((dist - floor) / (std::max(v.rim, floor + kRampMin) - floor), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
 
@@ -2007,22 +2014,22 @@ TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
 
 // #2524: the detail a river's corridor keeps - none on the valley floor or in the water and its bank, all from the rim.
 TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
-    const PlanetErosion e;
     for (float n : { -1.0f, 0.0f, 1.0f }) {
         const PlanetErosion::ValleyNoise vn{ n, 0.0f, n };
+        const PlanetErosion::ValleyShape s1 = PlanetErosion::valleyShape(1.0f, vn), s40 = PlanetErosion::valleyShape(40.0f, vn);
         // A 1 m stream: a 44 m valley (x 0.7 .. 1.3), its floor 8-32% of that and no less than the water and its bank.
         const float W = 44.0f * (1.0f + 0.3f * n), floor = std::max((0.2f + 0.12f * n) * W, 1.05f + 3.0f);
-        EXPECT_EQ(e.valleyDetail(0.0f, 1.0f, 1.0f, vn), 0.0f);
-        EXPECT_EQ(e.valleyDetail(floor - 0.1f, 1.0f, 1.0f, vn), 0.0f);
-        EXPECT_GT(e.valleyDetail(floor + 2.0f, 1.0f, 1.0f, vn), 0.0f);
-        EXPECT_EQ(e.valleyDetail(std::max(W, floor + 40.0f), 1.0f, 1.0f, vn), 1.0f);
+        EXPECT_EQ(PlanetErosion::valleyDetail(0.0f, 1.0f, s1), 0.0f);
+        EXPECT_EQ(PlanetErosion::valleyDetail(floor - 0.1f, 1.0f, s1), 0.0f);
+        EXPECT_GT(PlanetErosion::valleyDetail(floor + 2.0f, 1.0f, s1), 0.0f);
+        EXPECT_EQ(PlanetErosion::valleyDetail(std::max(W, floor + 40.0f), 1.0f, s1), 1.0f);
         float last = 0.0f;
-        for (float d = 0.0f; d < 180.0f; d += 1.0f) { const float k = e.valleyDetail(d, 1.0f, 1.0f, vn); EXPECT_GE(k, last); EXPECT_LE(k - last, 0.05f) << "a step in the detail at " << d << " m"; last = k; }
+        for (float d = 0.0f; d < 180.0f; d += 1.0f) { const float k = PlanetErosion::valleyDetail(d, 1.0f, s1); EXPECT_GE(k, last); EXPECT_LE(k - last, 0.05f) << "a step in the detail at " << d << " m"; last = k; }
         // A 40 m river and a 60 m plunge pool: nothing out to the water's edge and the 3 m of bank, then a ramp of 40 m or more.
-        EXPECT_EQ(e.valleyDetail(1.05f * 40.0f + 3.0f, 40.0f, 40.0f, vn), 0.0f);
-        EXPECT_EQ(e.valleyDetail(1.05f * 60.0f + 3.0f, 40.0f, 60.0f, vn), 0.0f);
-        EXPECT_LT(e.valleyDetail(1.05f * 60.0f + 23.0f, 40.0f, 60.0f, vn), 0.6f);
-        EXPECT_EQ(e.valleyDetail(175.0f, 40.0f, 60.0f, vn), 1.0f);
+        EXPECT_EQ(PlanetErosion::valleyDetail(1.05f * 40.0f + 3.0f, 40.0f, s40), 0.0f);
+        EXPECT_EQ(PlanetErosion::valleyDetail(1.05f * 60.0f + 3.0f, 60.0f, s40), 0.0f);
+        EXPECT_LT(PlanetErosion::valleyDetail(1.05f * 60.0f + 23.0f, 60.0f, s40), 0.6f);
+        EXPECT_EQ(PlanetErosion::valleyDetail(175.0f, 60.0f, s40), 1.0f);
     }
 }
 #endif

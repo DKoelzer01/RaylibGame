@@ -87,13 +87,19 @@ public:
     // #1988 (option B): a river node's direction moved along a smooth noise field (the meander; dir unchanged off B), and
     // the m to lower the ground at dist m from a river whose water is at level (its valley; 0 off B and past the rim).
     Vector3 meanderShift(Vector3 dir, float area) const;
-    // vn: valleyNoise(dir) fetched once by a caller that asks about several rivers at one point (none: fetched here).
     struct ValleyNoise { float w, d, p; }; // the valley's width, depth cap and cross-profile along it, each -1..1
     ValleyNoise valleyNoise(Vector3 dir) const;
-    float valleyCut(Vector3 dir, float h, float dist, float level, float halfWidth, const ValleyNoise* vn = nullptr) const;
+    // #2524: a valley's cross-section: its rim's distance from the river's centreline (m), the most it cuts (m), the flat
+    // floor's share of the rim distance and the wall's exponent (1.0: a V .. 2.2: a U). From a river's half width and the
+    // noise at a place. A river network stores one per node (RiverNetwork::Piece), so a valley is a record of its river;
+    // valleyCut with a half width takes the shape at dir itself (the rule before, and the river cache key's fingerprint).
+    struct ValleyShape { float rim, depth, floorShare, wallExp; };
+    static ValleyShape valleyShape(float halfWidth, const ValleyNoise& vn);
+    float valleyCut(Vector3 dir, float h, float dist, float level, const ValleyShape& s) const;
+    float valleyCut(Vector3 dir, float h, float dist, float level, float halfWidth) const;
     // #2524: the share (0..1) of the slope-drawn detail (gullies, B detail, cliff faces) the ground keeps at dist m from a
     // river's centreline: none on its valley floor and out to wet m (where its water ends), all of it from the valley's rim.
-    float valleyDetail(float dist, float halfWidth, float wet, const ValleyNoise& vn) const;
+    static float valleyDetail(float dist, float wet, const ValleyShape& s);
     int fineCells() const { return 6 * fe * fe; }
     float fineCell() const { return fe > 0 ? fineMetres : 0.0f; }
     // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the
