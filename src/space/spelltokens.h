@@ -32,6 +32,11 @@ struct SpellToken {
     std::string flies;            // carrier: flies row id (1-31 chars of [a-z0-9_])
     int speedDm = 0;              // carrier: speed in decimetres per second
     int area = 0;                 // carrier: area in decimetres
+    // (#2898, #2899; phase 3) The static multipliers. A `pulse n ticks` trigger releases its payload n times while its carrier
+    // flies, `ticks` apart (the first one `ticks` after the launch); a `fan n tenths` modifier casts the carrier after it n
+    // times, `tenths` of a degree between neighbours. 0: the token is neither.
+    int pulses = 0, pulseTicks = 0;
+    int split = 0, fanTenths = 0;
     CarrierShape Shape() const;   // carrier: Self, Touch, Bolt, or Burst
     bool Is(const char* key) const;   // has an effect key ("damage", "heal", "light", "status"): how effect handlers pick tokens
 };

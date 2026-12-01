@@ -10,7 +10,7 @@ token heal    | he | effect   | Heal    | kind life  | cost 80 | heal 25 | targe
 token light   | li | effect   | Light   | kind fire  | cost 30 | light 80 200 | targets creature player point
 token power   | pw | modifier | Power   | factor 1400 | power 1500
 token range   | rg | modifier | Range   | factor 1300 | reach 1500
-token on_hit  | oh | trigger  | On hit  | carriers touch bolt
+token on_hit  | oh | trigger  | On hit  | carriers touch bolt orb
 token after   | af | trigger  | After   | param 1 50 10
 token twin    | tw | multi    | Twin    | outs 2
 token repeat  | rp | control  | Repeat  | param 2 4 3
@@ -22,3 +22,8 @@ token poison      | po | effect  | Poison      | kind rot   | cost 50 | damage p
 token if_creature | ic | control | If creature | cond creature
 token bolt        | bo | carrier | Bolt        | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point
 token burst       | br | carrier | Burst       | cost 50 | reach 40  | area 8 | finds creature player point
+# Phase 3 (#2898, #2899, #2901): pulse <times> <ticks apart>; fan <carriers> <tenths of a degree between neighbours>. The orb's numbers, the fan and the costs are a GUESS.
+token orb     | ob | carrier  | Orb     | cost 60 | reach 120 | speed 20 | flies spell_orb | finds creature player point
+token on_end  | oe | trigger  | On end  | carriers bolt orb
+token pulse   | pu | trigger  | Pulse   | carriers bolt orb | pulse 4 15
+token split   | sp | modifier | Split   | factor 1000 | fan 3 100

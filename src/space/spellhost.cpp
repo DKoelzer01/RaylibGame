@@ -297,6 +297,7 @@ void SpellHost_StepAt(Scene* world, long long tick, std::vector<SpellCastEvent>*
             return inner->Launch(from, carrierToken, manaKind, finds, castId);
         }
         DVec3 EndCarrier(uint32_t carrier) override { return inner->EndCarrier(carrier); }
+        bool Where(uint32_t carrier, DVec3& at) override { return inner->Where(carrier, at); }
         int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) override {
             return inner->Burst(from, radiusM, max, hits, at);
         }

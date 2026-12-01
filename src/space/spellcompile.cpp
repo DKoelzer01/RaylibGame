@@ -64,6 +64,7 @@ struct Ctx {
     int scope = -1;                              // the plan node whose trigger releases what is being expanded; -1: the cast press
     int frameNode = -1, frame = -1;              // the carrier (graph node, and its saved ctx) owning the innermost trigger
     std::vector<std::pair<int, int>> echoUse;    // echo graph node -> times used on this path
+    int yaw = 0;                                 // (#2899) the splits above, summed: tenths of a degree off the scope's direction
 };
 
 struct Compiler {
@@ -188,7 +189,9 @@ struct Compiler {
                 Ctx c = ctx; c.mods.push_back(g.nodes[node].token);
                 const int to = WiredTo(node, 0);
                 if (to < 0) Issue(SpellError::DanglingModifier, node, -1, Fmt("%s changes nothing: wire a carrier after it.", t.name.c_str()));
-                else Expand(to, c);
+                else if (t.split > 1) {   // (#2899) a fan: the carrier after it once a direction, each a plan node of its own
+                    for (int k = 0; k < t.split && !abort; ++k) { Ctx s = c; s.yaw += (2 * k - (t.split - 1)) * t.fanTenths / 2; Expand(to, s); }
+                } else Expand(to, c);
                 return;
             }
             case TokenClass::Multi: {
@@ -241,7 +244,7 @@ struct Compiler {
         PlanNode pn;
         pn.carrier = g.nodes[node].token; pn.mods = ctx.mods; pn.delayTicks = ctx.delay; pn.conds = ctx.conds;
         pn.parent = ctx.scope; pn.depth = ctx.depth; pn.level = ctx.level; pn.graphNode = node;
-        pn.reachDm = t.reachDm;
+        pn.reachDm = t.reachDm; pn.yawTenths = ctx.yaw;
         for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; }
         // A bolt lives for its range over its speed (integer ticks, floored); its triggers start when it ends.
         if (t.Shape() == CarrierShape::Bolt) pn.lifeTicks = std::max(1, pn.reachDm * 60 / t.speedDm);
@@ -260,6 +263,7 @@ struct Compiler {
             const SpellToken& mt = Tok(m);
             bool useless = false;
             if (mt.reachMul > 1000 && pn.reachDm == 0) useless = true;
+            if (mt.split > 1 && (t.Shape() == CarrierShape::Self || t.Shape() == CarrierShape::Burst)) useless = true;   // no direction to fan
             if (mt.powerMul > 1000) { bool any = false; for (int e : pn.effects) any = any || Tok(e).damage > 0 || Tok(e).heal > 0; useless = useless || !any; }
             if (useless && noUseSeen.insert({ node, m }).second) Issue(SpellError::NoUse, node, -1, Fmt("%s has no effect on %s.", mt.name.c_str(), t.name.c_str()), true);
         }
@@ -275,18 +279,23 @@ struct Compiler {
         for (int w : out[node][1]) {
             const int trig = g.wires[w].to;
             const SpellToken& tt = Tok(g.nodes[trig].token);
-            if (!tt.carriers.empty() && std::find(tt.carriers.begin(), tt.carriers.end(), pn.carrier) == tt.carriers.end()) {
+            if ((!tt.carriers.empty() && std::find(tt.carriers.begin(), tt.carriers.end(), pn.carrier) == tt.carriers.end())
+                || (tt.pulses > 0 && t.Shape() != CarrierShape::Bolt)) {   // a pulse needs a flight, whatever the table lists
                 Issue(SpellError::TriggerCarrier, trig, w, Fmt("%s never happens on %s.", tt.name.c_str(), t.name.c_str())); continue;
             }
             const int payload = WiredTo(trig, 0);
             if (payload < 0) { Issue(SpellError::EmptyTrigger, trig, -1, Fmt("%s has nothing to release.", tt.name.c_str())); continue; }
-            Ctx c;
-            c.depth = ctx.depth + 1; c.level = ctx.level + 1; c.scope = idx; c.frameNode = node; c.frame = frame; c.echoUse = ctx.echoUse;
-            const int before = (int)plan.nodes.size();
-            Expand(payload, c);
-            PlanTrigger pt; pt.token = g.nodes[trig].token; pt.param = tt.hasParam ? ParamOf(trig) : 0;
-            for (int i = before; i < (int)plan.nodes.size(); ++i) if (plan.nodes[i].parent == idx) pt.children.push_back(i);
-            if (!pt.children.empty()) plan.nodes[idx].triggers.push_back(pt);   // a payload that came to nothing drops its trigger
+            // (#2898) A pulse holds its payload once a pulse, each expanded fresh: a static multiplier, counted by the focus.
+            for (int k = 0, rounds = std::max(1, tt.pulses); k < rounds && !abort; ++k) {
+                Ctx c;
+                c.depth = ctx.depth + 1; c.level = ctx.level + 1; c.scope = idx; c.frameNode = node; c.frame = frame; c.echoUse = ctx.echoUse;
+                const int before = (int)plan.nodes.size();
+                Expand(payload, c);
+                PlanTrigger pt; pt.token = g.nodes[trig].token; pt.param = tt.hasParam ? ParamOf(trig) : 0;
+                if (tt.pulses > 0) pt.pulseTick = tt.pulseTicks * (k + 1);
+                for (int i = before; i < (int)plan.nodes.size(); ++i) if (plan.nodes[i].parent == idx) pt.children.push_back(i);
+                if (!pt.children.empty()) plan.nodes[idx].triggers.push_back(pt);   // a payload that came to nothing drops its trigger
+            }
         }
     }
 
@@ -328,9 +337,13 @@ struct Compiler {
             const PlanNode& pn = plan.nodes[i];
             int base = 0;
             if (pn.parent >= 0) {
-                base = tick[pn.parent] + plan.nodes[pn.parent].lifeTicks;
-                for (const PlanTrigger& tr : plan.nodes[pn.parent].triggers)
-                    if (std::find(tr.children.begin(), tr.children.end(), i) != tr.children.end() && tr.token == tokAfter) base += tr.param * kSpellTenthTicks;
+                const int life = plan.nodes[pn.parent].lifeTicks;
+                base = tick[pn.parent] + life;
+                for (const PlanTrigger& tr : plan.nodes[pn.parent].triggers) {
+                    if (std::find(tr.children.begin(), tr.children.end(), i) == tr.children.end()) continue;
+                    if (tr.pulseTick > 0) base = tick[pn.parent] + std::min(tr.pulseTick, life);   // (#2898) in flight, from the launch
+                    else if (tr.token == tokAfter) base += tr.param * kSpellTenthTicks;
+                }
             }
             tick[i] = base + pn.delayTicks;
             st.lastTick = std::max(st.lastTick, tick[i] + pn.lifeTicks);
@@ -428,6 +441,7 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
             for (size_t m = 0; m < n.mods.size(); ++m) s += (m ? "," : "") + SpellTokens_All()[n.mods[m]].id;
             for (const PlanCond& c : n.conds) s += Fmt(" if%d%s", c.ifId, c.want ? "+" : "-");
             if (n.lifeTicks > 0) s += Fmt(" life=%d", n.lifeTicks);
+            if (n.yawTenths != 0) s += Fmt(" yaw=%d", n.yawTenths);
             s += "\n";
         }
     }
@@ -452,7 +466,9 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     for (size_t e = 0; e < n.effects.size(); ++e) s += (e ? " + " : "") + toks[n.effects[e]].name;
     if (n.delayTicks > 0) s += Fmt(" (+%.2f s)", n.delayTicks / 60.0);
     for (const PlanTrigger& t : n.triggers) {
+        if (t.pulseTick > toks[t.token].pulseTicks) continue;   // (#2898) the later pulses repeat the first: said once
         s += ". " + toks[t.token].name;
+        if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
         if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
         s += ": ";
         for (size_t c = 0; c < t.children.size(); ++c) s += (c ? "; " : "") + DescribeNode(p, t.children[c]);
@@ -897,6 +913,113 @@ TEST(SpellCompile, AnIfSharedByTwoStepsIsPricedInEach) {   // (#2816; found by t
         EXPECT_EQ(st.costTenths, 120) << "(20 + 60) x 1.5 in each step";
         EXPECT_EQ(st.casts, 1);
     }
+}
+
+// ---- (#2898, #2899, #2901; phase 3, PR 3A) pulse, on_end, split and the orb ----
+TEST(SpellCompile, PulseExpandsItsPayloadFourTimesFifteenTicksApart) {
+    LoadAll();
+    const Result r = Compile("g1/rt,bo,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");   // Bolt Burn; pulse: Burst Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 5u) << "the bolt and four bursts";
+    ASSERT_EQ(r.plan.nodes[0].triggers.size(), 4u);
+    for (int k = 0; k < 4; ++k) {
+        const PlanTrigger& t = r.plan.nodes[0].triggers[k];
+        EXPECT_EQ(t.pulseTick, 15 * (k + 1));
+        ASSERT_EQ(t.children.size(), 1u);
+        EXPECT_EQ(t.children[0], k + 1);
+        EXPECT_EQ(r.plan.nodes[k + 1].parent, 0);
+        EXPECT_EQ(r.plan.nodes[k + 1].costTenths, 181) << "(50 + 60) x 1.1 = 121, x 1.5 = 181 (181.5 floored)";
+    }
+    EXPECT_EQ(r.plan.steps[0].costTenths, 874) << "150 + 4 x 181";
+    EXPECT_EQ(r.plan.steps[0].casts, 5);
+    EXPECT_EQ(r.plan.steps[0].lastTick, 180) << "the bursts are over before the bolt is";
+    EXPECT_EQ(SpellPlan_Price(r.plan, 0, 0, {}), 724);
+    const std::string d = SpellPlan_Describe(r.plan, 0);
+    EXPECT_NE(d.find("Pulse x4: Burst 4.0 m: Chill"), std::string::npos) << d;
+    EXPECT_EQ(d.find("Burst"), d.rfind("Burst")) << "said once, not four times: " << d;
+}
+
+TEST(SpellCompile, APulsedPayloadIsTimedFromTheLaunch) {
+    LoadAll();
+    const Result r = Compile("g1/rt,bo,bu,pu,bo,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");   // Bolt Burn; pulse: Bolt Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 810) << "150 + 4 x 165";
+    EXPECT_EQ(r.plan.steps[0].lastTick, 240) << "the last pulse at 60, and its bolt flies 180";
+}
+
+TEST(SpellCompile, PulseCountsAgainstTheFocusAndNeedsAFlight) {
+    LoadAll();
+    const Result wand = Compile("g1/rt,bo,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5", "wand");
+    EXPECT_FALSE(wand.ok);
+    EXPECT_TRUE(Has(wand, SpellError::TooManyCasts)) << "five on a wand that holds four: " << Codes(wand);
+    EXPECT_TRUE(Has(Compile("g1/rt,to,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier)) << "a touch does not fly";
+    EXPECT_TRUE(Has(Compile("g1/rt,bo,bu,pu/0.0-1,1.0-2,1.1-3"), SpellError::EmptyTrigger));
+}
+
+TEST(SpellCompile, OnEndHoldsOnePayloadOnAFlight) {
+    LoadAll();
+    const Result r = Compile("g1/rt,bo,bu,oe,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");   // Bolt Burn; on end: Burst Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 2u);
+    ASSERT_EQ(r.plan.nodes[0].triggers.size(), 1u);
+    EXPECT_EQ(r.plan.nodes[0].triggers[0].token, SpellTokens_Find("on_end"));
+    EXPECT_EQ(r.plan.nodes[0].triggers[0].pulseTick, 0);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 331) << "150 + 181";
+    EXPECT_EQ(r.plan.steps[0].lastTick, 180);
+    EXPECT_TRUE(Has(Compile("g1/rt,br,bu,oe,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier)) << "a burst has no flight to end";
+    EXPECT_TRUE(Has(Compile("g1/rt,to,bu,oe,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier));
+}
+
+TEST(SpellCompile, SplitCastsThreeInAFan) {
+    LoadAll();
+    const Result r = Compile("g1/rt,sp,bo,bu/0.0-1,1.0-2,2.0-3");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 3u);
+    EXPECT_EQ(r.plan.nodes[0].yawTenths, -100);
+    EXPECT_EQ(r.plan.nodes[1].yawTenths, 0);
+    EXPECT_EQ(r.plan.nodes[2].yawTenths, 100);
+    EXPECT_EQ(r.plan.steps[0].fire.size(), 3u);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 450) << "three bolts at 150";
+    EXPECT_EQ(r.plan.steps[0].casts, 3);
+    EXPECT_NE(SpellPlan_Dump(r.plan).find(" yaw=-100"), std::string::npos) << SpellPlan_Dump(r.plan);
+    EXPECT_EQ(SpellPlan_Dump(Compile("g1/rt,bo,bu/0.0-1,1.0-2").plan).find("yaw="), std::string::npos) << "the older golden strings stay";
+
+    const Result nine = Compile("g1/rt,sp,sp,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4", "staff", 5000);   // (a pool that holds 9 x 150)
+    ASSERT_TRUE(nine.ok) << Codes(nine);
+    ASSERT_EQ(nine.plan.nodes.size(), 9u) << "a split of a split";
+    EXPECT_EQ(nine.plan.nodes[0].yawTenths, -200);
+    EXPECT_EQ(nine.plan.nodes[8].yawTenths, 200);
+    const Result wand = Compile("g1/rt,sp,sp,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4", "wand");
+    EXPECT_TRUE(Has(wand, SpellError::TooManyCasts)) << "nine on a wand: " << Codes(wand);
+    EXPECT_TRUE(Has(Compile("g1/rt,sp/0.0-1"), SpellError::DanglingModifier));
+    const Result self = Compile("g1/rt,sp,se,he/0.0-1,1.0-2,2.0-3");
+    ASSERT_TRUE(self.ok) << Codes(self);
+    const SpellIssue* w = Find(self, SpellError::NoUse);
+    ASSERT_NE(w, nullptr) << "a fan of selves is one self three times";
+    EXPECT_TRUE(w->warning);
+}
+
+TEST(SpellCompile, ASplitInAPayloadFansFromItsOwnScope) {
+    LoadAll();
+    const Result r = Compile("g1/rt,sp,bo,bu,oe,sp,bo,ch/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6,6.0-7", "scepter", 5000);
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 12u) << "three bolts, each ending in three";
+    EXPECT_EQ(r.plan.nodes[0].yawTenths, -100);
+    EXPECT_EQ(r.plan.nodes[1].yawTenths, -100) << "the payload's fan does not inherit its carrier's turn";
+    EXPECT_EQ(r.plan.nodes[3].yawTenths, 100);
+}
+
+TEST(SpellCompile, OrbIsSlowAndLivesSixSeconds) {
+    LoadAll();
+    const Result r = Compile("g1/rt,ob,bu/0.0-1,1.0-2");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 180) << "(60 + 60) x 1.5";
+    EXPECT_EQ(r.plan.nodes[0].reachDm, 120);
+    EXPECT_EQ(r.plan.nodes[0].lifeTicks, 360) << "12 m at 2 m/s";
+    EXPECT_EQ(SpellPlan_Describe(r.plan, 0).find("Orb 12 m: Burn"), 0u) << SpellPlan_Describe(r.plan, 0);
+    const Result p = Compile("g1/rt,ob,bu,pu,br,ch,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,1.1-6,6.0-7,7.0-8", "scepter", 5000);
+    ASSERT_TRUE(p.ok) << "an orb takes a pulse and an on hit: " << Codes(p);
+    EXPECT_EQ(p.plan.nodes[0].triggers.size(), 5u);
 }
 
 // Random graphs: the compiler never crashes, and a plan it accepts keeps every promise the caps make.

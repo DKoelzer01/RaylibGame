@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <cmath>
 
 namespace {
 const SpellToken& Tok(int t) { return SpellTokens_All()[t]; }
@@ -16,7 +17,7 @@ struct Event {
     long long tick = 0;
     uint32_t cast = 0;
     uint64_t seq = 0;                 // handed out in queueing order: with (tick, cast) it is the whole ordering rule
-    enum Kind : uint8_t { Fire, Release, Timeout, Arrive } kind = Fire;
+    enum Kind : uint8_t { Fire, Release, Timeout, Arrive, Pulse } kind = Fire;
     int node = 0, trig = 0;           // Fire: the plan node; Release: the node and the index of its trigger
     uint32_t carrier = 0;             // Timeout, Arrive: the flying carrier
     CarrierEnd what = CarrierEnd::Expire;   // Arrive: how it ended
@@ -82,6 +83,21 @@ uint64_t Mix(uint64_t z) {   // the SplitMix64 finaliser
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
     return z ^ (z >> 31);
+}
+
+// (#2899) A split's fan: `dir` turned by yawTenths (tenths of a degree) about the local up. Positions are body-local, so up is
+// the direction of `origin` from the body's centre; at the centre +y stands in.
+Vector3 Fan(Vector3 dir, const DVec3& origin, int yawTenths) {
+    if (yawTenths == 0) return dir;
+    const double len = origin.length();
+    const bool has = len > 1e-6;
+    const double ux = has ? origin.x / len : 0.0, uy = has ? origin.y / len : 1.0, uz = has ? origin.z / len : 0.0;
+    const double a = yawTenths * 3.14159265358979323846 / 1800.0, c = std::cos(a), s = std::sin(a);
+    const double dx = dir.x, dy = dir.y, dz = dir.z, dot = ux * dx + uy * dy + uz * dz;
+    // Rodrigues: d cos + (up x d) sin + up (up . d)(1 - cos)
+    return Vector3{ (float)(dx * c + (uy * dz - uz * dy) * s + ux * dot * (1.0 - c)),
+                    (float)(dy * c + (uz * dx - ux * dz) * s + uy * dot * (1.0 - c)),
+                    (float)(dz * c + (ux * dy - uy * dx) * s + uz * dot * (1.0 - c)) };
 }
 }
 
@@ -163,7 +179,7 @@ namespace {
 void End(SpellRun& r, Inst& in, SpellWorldApi& api, long long tick) {
     const SpellPlan& p = *in.plan;
     const PlanStep& st = p.steps[in.step];
-    int miss = 0, other = 0;
+    int miss = 0, other = 0, quiet = 0;
     for (int i = st.first; i < st.first + st.count; ++i) {
         if (!in.paid[i]) continue;
         if (!in.fired[i]) other += p.nodes[i].costTenths;
@@ -171,13 +187,18 @@ void End(SpellRun& r, Inst& in, SpellWorldApi& api, long long tick) {
             if (in.released[i][t]) continue;
             const PlanTrigger& tr = p.nodes[i].triggers[t];
             const int price = KidsPrice{ p, in.step, i, tr.children, {} }.Total();
-            if (in.fired[i] && tr.token == r.tokOnHit) miss += price; else other += price;
+            if (tr.pulseTick > 0) {   // (#2898) pulses that never came: silent (Branch) once one of them fired
+                bool any = false;
+                for (int u = 0; u < (int)p.nodes[i].triggers.size(); ++u) any = any || (p.nodes[i].triggers[u].pulseTick > 0 && p.nodes[i].triggers[u].token == tr.token && in.released[i][u]);
+                (any ? quiet : other) += price;
+            } else if (in.fired[i] && tr.token == r.tokOnHit) miss += price; else other += price;
         }
     }
     r.Log("t=%lld c=%u end miss=%d other=%d", tick, in.id, miss, other);
     for (const auto& kv : in.carriers) { api.EndCarrier(kv.first); r.carrierCast.erase(kv.first); }   // no effects: it never arrived
     if (miss > 0) api.Refund(in.caster, miss, in.costFactor, in.id, kRefundMiss);
     if (other > 0) api.Refund(in.caster, other, in.costFactor, in.id, kRefundEnded);
+    if (quiet > 0) api.Refund(in.caster, quiet, in.costFactor, in.id, kRefundBranch);
     for (auto it = r.queue.begin(); it != r.queue.end();) it = it->cast == in.id ? r.queue.erase(it) : std::next(it);
     r.inst.erase(in.id);
 }
@@ -216,6 +237,7 @@ void ScheduleTriggers(SpellRun& r, Inst& in, int node, const SpellCtx& scope, co
     const PlanNode& n = in.plan->nodes[node];
     for (int t = 0; t < (int)n.triggers.size(); ++t) {
         const PlanTrigger& tr = n.triggers[t];
+        if (tr.pulseTick > 0) continue;   // (#2898) a pulse belongs to the flight, not to its end
         Event rel; rel.kind = Event::Release; rel.node = node; rel.trig = t;
         rel.ctx = scope; rel.ctx.origin = at; rel.ctx.target = target; rel.ctx.hint = 0;
         if (tr.token == r.tokOnHit) { if (!hit) continue; rel.tick = tick; }
@@ -242,6 +264,8 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
     in.fired[e.node] = 1;
 
     SpellCtx ctx = e.ctx;
+    ctx.dir = Fan(ctx.dir, ctx.origin, n.yawTenths);   // (#2899) a split's carrier: its own direction, and its payload's
+    const SpellCtx scope = ctx;                        // what a trigger of this node starts from (before a touch sets its hint)
     const SpellToken& tok = Tok(n.carrier);
     const CarrierShape shape = tok.Shape();
 
@@ -259,6 +283,11 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
         in.carriers[cid] = Carrier{ e.node, ctx, to.tick, toSeq };
         r.carrierCast[cid] = in.id;
         r.Log("t=%lld c=%u launch n=%d cid=%u life=%d", tick, in.id, e.node, cid, n.lifeTicks);
+        for (int t = 0; t < (int)n.triggers.size(); ++t) {   // (#2898) its pulses, while it flies
+            if (n.triggers[t].pulseTick <= 0) continue;
+            Event pe; pe.tick = tick + n.triggers[t].pulseTick; pe.kind = Event::Pulse; pe.node = e.node; pe.trig = t; pe.carrier = cid;
+            r.Push(in, pe);
+        }
         return;
     }
 
@@ -285,7 +314,7 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
         r.Log("t=%lld c=%u fire n=%d hit=%d tk=%d tid=%llu", tick, in.id, e.node, hit ? 1 : 0, (int)target.kind, (unsigned long long)target.id);
         ApplyEffects(r, in, e.node, ctx, target, at, api, tick);
     }
-    ScheduleTriggers(r, in, e.node, e.ctx, at, target, hit, tick);
+    ScheduleTriggers(r, in, e.node, scope, at, target, hit, tick);
 }
 
 // A Timeout or an Arrive event of a flying carrier. Whichever comes first ends it; the other finds it gone and does nothing.
@@ -305,6 +334,9 @@ void Settle(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long
     }
     in.carriers.erase(it);
     r.carrierCast.erase(e.carrier);
+    for (auto q = r.queue.begin(); q != r.queue.end();) {   // (#2898) pulses it can no longer give: the instance does not wait for them
+        if (q->cast == in.id && q->kind == Event::Pulse && q->carrier == e.carrier) { q = r.queue.erase(q); --in.pending; } else ++q;
+    }
     Land(r, in, c.node, c.ctx, what, met, at, api, tick);
 }
 
@@ -326,6 +358,20 @@ void Release(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long lon
         r.Push(in, f);
     }
 }
+
+// (#2898) A pulse of a flying carrier: its payload is released from where the carrier is now, at a point. A carrier that is
+// gone releases nothing (End gives the payload back).
+void Pulse(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long tick) {
+    const auto it = in.carriers.find(e.carrier);
+    if (it == in.carriers.end()) return;
+    DVec3 at;
+    if (!api.Where(e.carrier, at)) return;
+    r.Log("t=%lld c=%u pulse n=%d trig=%d cid=%u", tick, in.id, e.node, e.trig, e.carrier);
+    Event rel; rel.kind = Event::Release; rel.node = e.node; rel.trig = e.trig; rel.tick = tick;
+    rel.ctx = it->second.ctx; rel.ctx.origin = at; rel.ctx.target = SpellTarget{ SpellTarget::Point, 0 }; rel.ctx.hint = 0;
+    Release(r, in, rel, api, tick);
+}
+
 }
 
 void SpellRun_Step(SpellRun& r, long long tick, SpellWorldApi& api) {
@@ -350,6 +396,7 @@ void SpellRun_Step(SpellRun& r, long long tick, SpellWorldApi& api) {
         if (in.kill) continue;
         if (e.kind == Event::Fire) { --budget; Fire(r, in, e, api, tick); }
         else if (e.kind == Event::Release) Release(r, in, e, api, tick);
+        else if (e.kind == Event::Pulse) Pulse(r, in, e, api, tick);
         else Settle(r, in, e, api, tick);
     }
     endMarked();

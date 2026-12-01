@@ -14,7 +14,9 @@
 #include <string>
 #include <vector>
 
-struct PlanTrigger { int token = -1; int param = 0; std::vector<int> children; };   // children: plan node indices
+// children: plan node indices. pulseTick (#2898): above 0 the trigger is one pulse of a flying carrier, released that many
+// ticks after the launch from where the carrier is then (never, if the flight ended first); 0: released at the carrier's end.
+struct PlanTrigger { int token = -1; int param = 0; std::vector<int> children; int pulseTick = 0; };
 struct PlanCond { int ifId = 0; bool want = true; };   // index into SpellPlan::ifs; `want`: the then side (true) or the else side
 
 // A decision node of the plan: sampled once per scope (the cast press or the release of a trigger), never again inside it.
@@ -39,6 +41,7 @@ struct PlanNode {
     int depth = 0;                     // trigger nesting in the graph (the focus cap); echo unrolling adds none
     int level = 0;                     // trigger edges above it, echo unrolling included (the cost: +10% a level)
     int costTenths = 0, graphNode = -1;
+    int yawTenths = 0;                 // (#2899) a split's fan: its direction is the scope's turned by this about the local up, tenths of a degree
 };
 
 struct PlanStep {
