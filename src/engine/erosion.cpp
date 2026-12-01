@@ -92,6 +92,7 @@ namespace {
             // A floor of 5% for all land: uplift only in proportion to the input left wide low plains dead flat, with
             // straight 8-direction river traces across them (#355, seed 7).
             d.U[c] = h0[c] > 0.0f ? p.uplift * (0.05f + 0.95f * h0[c] / maxH0) : 0.0f;
+            if (!d.col.empty()) d.U[c] *= d.col[c].upliftMul; // (#2524) a swamp is not lifted: it stays a low floor
             // Ice-age glaciers (#358): above a snowline of p.glacialLine m at the equator, falling to sea level by
             // |latitude| ~0.8; full strength 300 m above it.
             {
