@@ -228,7 +228,18 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
        apply_http: (if $bundle == "" then "" else "curl -s -o build/\($id).bundle \($bundle) && git fetch -q build/\($id).bundle job-\($id) && git cherry-pick -n FETCH_HEAD" end),
        batch: (if $batch == "" then null else {name: $batch, in_batch_result: ($s == "tests_pass"),
          status_tool: "code_worker_batch(\"\($batch)\")"} end),
-       note: "Review the diff against the spec before applying (passing tests do not prove the change correct)."}' > "$jd/result.json"
+       note: "Review the diff against the spec before applying (passing tests do not prove the change correct).",
+       # (#2777) one concrete next step per outcome: callers gave up on the tool after a bare `no_change` or `build_fail`
+       next: ({
+         tests_pass: "Review the diff; apply it (apply) or the whole batch (code_worker_batch).",
+         tests_fail: "Read test_output_tail. Usually the spec left a behaviour open: pin it (exact values, the assert it must meet) and resubmit; or apply the diff and fix the rest yourself.",
+         build_fail: "Read test_output_tail: most build failures are a guessed name, field or type. Paste the exact declarations it needs into the spec (code_body(name) gives one) and resubmit.",
+         no_change: "The worker made no edit (it ran out of steps exploring). Cut the spec to one function or file, under ~4,000 characters, with the declarations pasted in; resubmit.",
+         too_large: "Over the size limit, nothing applied: split it into chunks of 50-150 lines in one batch and resubmit.",
+         out_of_scope: "It edited files outside `files`: add the file if it really needs it, or say in the spec what not to touch; resubmit.",
+         test_passes_on_base: "The change works, but its test also passes without it: tighten the test (assert what the fix changes) or resubmit without must_fail_on_base.",
+         no_test_found: "The change passed test_cmd, but the diff adds no test, so must_fail_on_base could not check it. Review and apply it if right, or resubmit without must_fail_on_base."
+       }[$s] // "")}' > "$jd/result.json"
   status "$id" done "$s"
   # the batch's queue is empty: check every passed chunk's test on the combined result
   if [ -n "$BD" ] && [ -s "$BD/chunks" ] && ! pending_in_batch "$batch"; then batch_check "$batch"; fi
