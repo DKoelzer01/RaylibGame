@@ -55,9 +55,10 @@ Vector3 TerrainBelow(ScenarioCtx& c, Vector3 local) {
     TerrainHit hit;
     return RaycastTerrain(c.world, ray, 6.0f, hit) && hit.planetoid == c.body ? hit.local : local;
 }
-Matrix ModelAt(ScenarioCtx& c, Vector3 local) { return c.body->localModel(DVec3(local), c.world.renderOrigin); }
-void SubmitDome(ScenarioCtx& c) { WardFx_Dome(1, ModelAt(c, domeAt), Vector3Normalize(domeAt), 3.0f, 0x9AD8FF); }
-void SubmitRune(ScenarioCtx& c) { WardFx_Rune(2, ModelAt(c, runeAt), Vector3Normalize(runeAt), "class:E", 1.0f, 0xC8A0FF); }
+// Body-anchored: the steps run before the world's update, so a render-space matrix built here is a frame stale by the
+// draw (the rune landed 2 m off at orbital speed: 2026-12-01).
+void SubmitDome(ScenarioCtx& c) { WardFx_Dome(1, WardFxAt(*c.body, DVec3(domeAt)), Vector3Normalize(domeAt), 3.0f, 0x9AD8FF); }
+void SubmitRune(ScenarioCtx& c) { WardFx_Rune(2, WardFxAt(*c.body, DVec3(runeAt)), Vector3Normalize(runeAt), "class:E", 1.0f, 0xC8A0FF); }
 }
 
 SCENARIO("visual/ward-dome") {

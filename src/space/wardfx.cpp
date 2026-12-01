@@ -2,6 +2,7 @@
 
 #include "scene.h"
 #include "spellicons.h"
+#include "worldtypes.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -12,8 +13,10 @@
 #include <vector>
 
 namespace {
-    struct Dome { uint32_t id; Matrix model; Vector3 up; float radius; uint32_t colour; };
-    struct Rune { uint32_t id; Matrix model; Vector3 normal; std::string glyph; float size; uint32_t colour; };
+    struct Dome { uint32_t id; WardFxAt at; Vector3 up; float radius; uint32_t colour; };
+    struct Rune { uint32_t id; WardFxAt at; Vector3 normal; std::string glyph; float size; uint32_t colour; };
+    // The render-space model for this draw (the body form built now, against this frame's render origin).
+    Matrix ModelOf(const WardFxAt& at, const Scene& world) { return at.body ? at.body->localModel(at.local, world.renderOrigin) : at.model; }
     struct Hit { Vector3 dir; float age; };
     std::vector<Dome> domes;                                  // this frame's, forgotten after the draw
     std::vector<Rune> runes;
@@ -58,7 +61,8 @@ namespace {
         BeginBlendMode(BLEND_ADDITIVE);
         for (const Dome& d : domes) {
             if (d.radius <= 0.0f) continue;
-            const Vector3 centre = Vector3Transform({ 0, 0, 0 }, d.model);
+            const Matrix model = ModelOf(d.at, world);
+            const Vector3 centre = Vector3Transform({ 0, 0, 0 }, model);
             if (!world.inView(centre, d.radius)) continue;
             // The ripples: xyz the hit direction scaled by the ripple's strength, w the angle its ring has run to.
             float h[kWardMaxHits * 4] = {};
@@ -79,7 +83,7 @@ namespace {
             const Vector3 up = Vector3Normalize(d.up);
             SetShaderValue(shader.shader, locUp, &up, SHADER_UNIFORM_VEC3);
             rlPushMatrix();
-            rlMultMatrixf(MatrixToFloat(d.model));
+            rlMultMatrixf(MatrixToFloat(model));
             DrawMesh(sphere, material, MatrixScale(d.radius, d.radius, d.radius));
             rlPopMatrix();
             ++domesDrawn;
@@ -94,13 +98,16 @@ namespace {
         if (runes.empty()) return;
         const Texture2D atlas = SpellIcons_Texture();
         if (atlas.id == 0) return;
-        constexpr float kLift = 0.03f; // m off the surface it lies on (clear of its depth)
+        // m off the surface it lies on, clear of its depth: the drawn mesh differs from the sampled surface by cm (a rune at 3 cm
+        // was hidden by the ground: visual/ward-dome, 2026-12-01). As SpellFx's ground marks.
+        constexpr float kLift = 0.15f;
         rlDrawRenderBatchActive();
         rlDisableDepthMask();
         rlDisableBackfaceCulling();
         BeginBlendMode(BLEND_ADDITIVE);
         for (const Rune& r : runes) {
-            const Vector3 centre = Vector3Transform({ 0, 0, 0 }, r.model);
+            const Matrix model = ModelOf(r.at, world);
+            const Vector3 centre = Vector3Transform({ 0, 0, 0 }, model);
             if (!world.inView(centre, r.size)) continue;
             const auto p = pulses.find(r.id);
             const float glow = WardFx_RuneGlow(fxClock, p == pulses.end() ? -1.0f : p->second);
@@ -111,9 +118,8 @@ namespace {
             const Vector3 o = Vector3Scale(n, kLift);
             float uv0[2], uv1[2];
             SpellIcons_UV(r.glyph, uv0, uv1);
-            // The corners through the model on the CPU, drawn in render space (as SpellFx's marks): under rlMultMatrixf the
-            // quad landed away from its place, under the ground (visual/ward-dome, 2026-12-01).
-            const auto at = [&r](Vector3 v) { return Vector3Transform(v, r.model); };
+            // The corners through the model on the CPU, drawn in render space (as SpellFx's marks): one batch for every rune.
+            const auto at = [&model](Vector3 v) { return Vector3Transform(v, model); };
             rlSetTexture(atlas.id);
             rlBegin(RL_QUADS);
             // Layers: a wide soft halo (the glyph at 1.8x, faint), the glyph itself, and while a trigger flashes (glow over 1)
@@ -143,8 +149,8 @@ namespace {
     }
 }
 
-void WardFx_Dome(uint32_t id, const Matrix& model, Vector3 up, float radiusM, uint32_t colour) {
-    if (domes.size() < kMaxDomes) domes.push_back({ id, model, up, radiusM, colour });
+void WardFx_Dome(uint32_t id, const WardFxAt& at, Vector3 up, float radiusM, uint32_t colour) {
+    if (domes.size() < kMaxDomes) domes.push_back({ id, at, up, radiusM, colour });
 }
 void WardFx_Hit(uint32_t id, Vector3 dir) {
     if (Vector3Length(dir) < 1e-6f) return;
@@ -152,8 +158,8 @@ void WardFx_Hit(uint32_t id, Vector3 dir) {
     if ((int)v.size() == kWardMaxHits) v.erase(v.begin()); // the oldest gives way
     v.push_back({ Vector3Normalize(dir), 0.0f });
 }
-void WardFx_Rune(uint32_t id, const Matrix& model, Vector3 normal, const std::string& glyph, float sizeM, uint32_t colour) {
-    if (runes.size() < kMaxRunes && sizeM > 0.0f) runes.push_back({ id, model, normal, glyph, sizeM, colour });
+void WardFx_Rune(uint32_t id, const WardFxAt& at, Vector3 normal, const std::string& glyph, float sizeM, uint32_t colour) {
+    if (runes.size() < kMaxRunes && sizeM > 0.0f) runes.push_back({ id, at, normal, glyph, sizeM, colour });
 }
 void WardFx_RuneTrigger(uint32_t id) { pulses[id] = 0.0f; }
 
