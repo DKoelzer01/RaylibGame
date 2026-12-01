@@ -39,6 +39,7 @@ struct SpellToken {
     int split = 0, fanTenths = 0;
     // (#2899; phase 3B) Flight modifiers: `speed` scales the carrier's flight speed (permille), `area` adds targets to a burst.
     int speedMul = 1000, areaAdd = 0;
+    int durationMul = 1000;                 // `duration`: how long an effect lasts, permille
     int pierceAdd = 0; bool flat = false;   // `pierce` (creatures a bolt flies through), `flat` (no gravity)
     // (#2899; #2786) `bounce n`: surfaces a bolt bounces off. `eachbounce`: a trigger that releases its payload once per bounce the
     // bolt is allowed (a static multiplier like pulse).

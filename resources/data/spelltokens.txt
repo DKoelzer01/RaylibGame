@@ -33,6 +33,8 @@ token area    | ar | modifier | Area    | factor 1300 | area 4
 # pierce: the bolt strikes up to N creatures on its way and flies on (its triggers wait for its end); flat: it flies straight. GUESS values.
 token pierce  | pi | modifier | Pierce  | factor 1400 | pierce 1
 token flat    | fl | modifier | Flat    | factor 1100 | flat
+# duration: an effect lasts longer (a Light's glow, permille of its seconds). GUESS values.
+token duration | du | modifier | Duration | factor 1200 | duration 1500
 # bounce: the bolt bounces off up to N surfaces; each_bounce releases its payload once per bounce (a bounce that never came is refunded). GUESS values.
 token bounce      | bn | modifier | Bounce      | factor 1300 | bounce 2
 token each_bounce | eb | trigger  | Each bounce | carriers bolt orb | eachbounce

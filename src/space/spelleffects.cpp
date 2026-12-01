@@ -94,10 +94,11 @@ void Heal(SpellEffectArgs& a) {
 
 void Light(SpellEffectArgs& a) {
     if (!a.token || !a.caster) return;
-    SpellFx_Light(a.caster->player ? a.caster->player->nearest : nullptr, a.at.toFloat(), a.token->lightDm, a.token->lightTenths,
+    const int tenths = a.token->lightTenths * a.ctx.durationPermille / 1000;   // (#2899) the duration modifier
+    SpellFx_Light(a.caster->player ? a.caster->player->nearest : nullptr, a.at.toFloat(), a.token->lightDm, tenths,
                   a.token->kind >= 0 ? Mana_Kind(a.token->kind).colour : 0xFFFFFFu);
     // (#2597) and on the clients near it (the colour comes from the token's mana kind there)
-    if (a.world) SpellWorld_SendFx(a.caster->id, a.castId, kNetSpellFxLight, a.token->code, a.at, a.target.id, a.token->lightDm, a.token->lightTenths);
+    if (a.world) SpellWorld_SendFx(a.caster->id, a.castId, kNetSpellFxLight, a.token->code, a.at, a.target.id, a.token->lightDm, tenths);
 }
 }
 

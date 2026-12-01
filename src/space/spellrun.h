@@ -27,6 +27,7 @@ struct SpellCtx {
     int bounces = 0;            // (#2786, #2899) surfaces a bolt may bounce off; set at launch
     int pierce = 0;             // (#2899) creatures a bolt flies through, and whether it flies straight (no gravity); set at launch
     bool flat = false;
+    int durationPermille = 1000;   // (#2899) how long the effects last (a Light's glow); set where the effects apply
 };
 
 enum SpellRefundReason : int { kRefundBranch = 1, kRefundMiss = 2, kRefundEnded = 3 };
