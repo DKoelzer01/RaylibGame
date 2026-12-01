@@ -325,7 +325,7 @@ public:
     // nearWater = inLake (in a lake's water; lakeIsPond of those at the pond's own level) + lakeBank + river.
     struct PondCensus { int bake = 0, kept = 0, shadowed = 0, nearWater = 0, inLake = 0, lakeIsPond = 0, lakeCellsMax = 0, lakeBank = 0, river = 0,
                         low = 0, depth = 0, within = 0, wet = 0; float nearest = -1.0f, smallest = -1.0f;
-                        // (#2526) The first 40 kept ponds within `within`, on a 2 m grid: samples inside the water (dist < r) whose ground
+                        // (#2526) The first 40 kept ponds within `within`, on a 2 m grid: samples in the middle 0.8 of the shore whose ground
                         // stands over the level + 0.2 m (a dry floor), and samples 1-6 m past the water's edge (1.05 r) whose ground lies
                         // 0.2 m or more under the level with no water drawn there (the water ends on a wall: a drowned shore).
                         long shoreSamples = 0, dryFloor = 0, drowned = 0; int sampledPonds = 0;
@@ -487,8 +487,11 @@ private:
     float densityNear(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr) const; // after the height map
     struct Land { float h, c, mountain, valley, valleyWeight, detail, stream, ridge; float relief = 0.0f; }; // relief: what the gullies and cliff faces added to the bake (#547: rivers keep to the bake's own floor)
     Land land(Vector3 dir, float footprint) const;     // the height map before rivers and ponds
-    struct Pond { bool exists; Vector3 dir; float r, level, depth; };
+    // shore (#2526, still water as one rule): 16 distances (m) from dir to the water's edge, evenly round from PondFrame's
+    // first axis; null: a circle of radius r. With a shore, r is its largest distance.
+    struct Pond { bool exists; Vector3 dir; float r, level, depth; const float* shore = nullptr; };
     Pond pondOfCell(int cx, int cy, int cz) const;       // deterministic per cell (cached per thread)
+    void ensurePondIndex() const;                        // the 260 m cell index and the stored shores (once)
     // A bake pond through the terrain's rules (#360): reason 0 kept, 1 by a lake or river, 2 level too low, 3 bowl depth.
     Pond bakePond(int index, int& reason) const;
     float riverWeight(const Land& l) const;
