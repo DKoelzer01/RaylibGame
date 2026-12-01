@@ -36,6 +36,7 @@ namespace {
     int impactsDone = 0;
     uint32_t showerId = 0, seenShower = 0;   // showers so far (the host's count on a client); the last one this viewer saw
     int impactsAtPlayer = 0, impactsAtCentres = 0; // where the meteorites came down (tests)
+    long long lastImpactTick = -1; // the sim tick of the last meteorite that came down (the server soak, #2735)
     bool force = false;
     int streaksDrawn = 0;
 
@@ -156,6 +157,7 @@ int Events_PendingLandings() { return (int)landings.size(); }
 int Events_LandedLater() { return landedLater; }
 void Events_Reset() { landings.clear(); nextShower.clear(); showerFor = kAnyPlayer; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
 bool Events_ShowerOn() { return WorldTime() < showerEnd; }
+long long Events_LastImpactTick() { return lastImpactTick; }
 void Events_ForceShower() { force = true; }
 void Events_SetLocalPlayerTimer(bool on) { localTimer = on; if (!on) nextShower.erase(kLocalPlayer); }
 int Events_PlayerTimers() { return (int)nextShower.size(); }
@@ -226,7 +228,8 @@ static void SimulateShowers(Scene& world) {
         const float dist = 80.0f + 100.0f * GameRng_Unit(), bearing = GameRng_Unit() * 2.0f * PI;
         if (Impact(world, *t.body, t.local, dist, bearing)) {
             ++(t.centre ? impactsAtCentres : impactsAtPlayer);
-            printf("events: meteor %d came down %.0f m from %s\n", impactsDone, dist, who);
+            lastImpactTick = SimTick();
+            printf("events: meteor %d came down %.0f m from %s (tick %lld)\n", impactsDone, dist, who, lastImpactTick);
             return;
         }
     }

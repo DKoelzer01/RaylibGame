@@ -45,6 +45,18 @@ log="$tmp/server.out"
 ( until [ -f "$tmp/stop" ]; do sleep 1; done; echo stop ) | "$exe" --server "$win/server.cfg" --soak-steps "$speed" --force-showers 150 > "$log" 2>&1 &
 sp=$!
 pids=()
+# Every 5 s: seconds since the start, the load, the container's memory (cgroup v2: used MB / limit) and CPU throttling, and
+# each game process's RSS (MB). (#2735 run 8: a 51 s server frame while the visitor's client loaded, which no budget saw:
+# memory pressure or a starved container?)
+comm=$(basename "$exe" | cut -c1-15)
+( cg=/sys/fs/cgroup
+  until [ -f "$tmp/stop" ]; do
+      line="t $SECONDS load $(cut -d' ' -f1 /proc/loadavg)"
+      [ -f $cg/memory.current ] && line="$line mem $(( $(cat $cg/memory.current) / 1048576 ))/$(awk '{ print ($1 == "max") ? "max" : int($1 / 1048576) }' $cg/memory.max) MB $(awk '$1 == "high" || $1 == "max" || $1 == "oom_kill" { printf "%s=%s ", $1, $2 }' $cg/memory.events 2>/dev/null)"
+      [ -f $cg/cpu.stat ] && line="$line $(awk '$1 == "nr_throttled" || $1 == "throttled_usec" { printf "%s=%s ", $1, $2 }' $cg/cpu.stat)"
+      for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = "$comm" ] && line="$line rss$(basename $d)=$(awk '/^VmRSS/ { print int($2 / 1024) }' $d/status 2>/dev/null)"; done
+      echo "$line" >> "$tmp/mem.txt"; sleep 5
+  done ) &
 cleanup() { touch "$tmp/stop"; for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; }
 trap cleanup EXIT
 until grep -q "server: ready" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null || [ $SECONDS -gt 400 ]; do sleep 2; done
@@ -91,6 +103,11 @@ grep -hE "^soak: |^server: WARNING|^server: the simulation" "$log"
 echo "test_server_soak: meteors down $(grep -c "^events: meteor [0-9]* came down" "$log"), burnt up $(grep -c "^events: meteor [0-9]* burns up" "$log"), into water $(grep -c "^events: meteor [0-9]* fell into water" "$log")"
 grep -h "^events: meteor [0-9]* burns up" "$log" | head -3
 grep -h "joined as session\|left\|fingerprint's samples\|budget: host" "$log" | sed 's/^/server: /' | head -10
+# The container around each frame over 2 s (the server's wall clock starts with this script, near enough), and its peak.
+for w in $(awk '/^soak: a [0-9]+ ms frame/ && $3 > 2000 { for (i = 1; i <= NF; i++) if ($i == "(wall") print int($(i+1)) }' "$log"); do
+    awk -v w="$w" '$2 >= w - 75 && $2 <= w + 15' "$tmp/mem.txt" 2>/dev/null | sed "s/^/container near wall $w s: /"
+done
+[ -f "$tmp/mem.txt" ] && awk '{ for (i = 1; i <= NF; i++) if ($i == "mem") { split($(i+1), a, "/"); if (a[1] + 0 > peak) { peak = a[1] + 0; at = $0 } } } END { if (peak) print "container: peak memory at: " at }' "$tmp/mem.txt"
 grep -h "^bench: mp-soak: [0-9]" "$tmp/keeper.log" "$tmp/visitor.log" 2>/dev/null
 for c in keeper visitor; do # what each bot process said (joins, the bots' start, failures)
     [ -f "$tmp/$c.log" ] && grep -h "^join:\|^bench: mp\|timed out\|rejected\|FAIL" "$tmp/$c.log" | grep -v "^join: synced" | tail -6 | sed "s/^/$c: /"
@@ -120,10 +137,19 @@ else
     rss0=$(head -1 "$tmp/judged.txt" | cut -d' ' -f4); rss1=$(tail -1 "$tmp/judged.txt" | cut -d' ' -f4)
     if [ $((rss1 - rss0)) -lt 100 ]; then r=PASS; else r=FAIL; ok=0; fi
     echo "test_server_soak: RSS $rss0 MB -> $rss1 MB ($((rss1 - rss0)) MB, limit 100) -> $r"
-    slow=$(awk '$3 > 100 && $5 == 0 { printf "%s minute %s: %s ms", (c++ ? "," : ""), $1, $3 }' "$tmp/judged.txt")
-    exempt=$(awk '$3 > 100 && $5 == 1 { c++ } END { print c + 0 }' "$tmp/judged.txt")
+    # Each frame over 100 ms is its own line (main.cpp). Over 2 s fails anywhere, the warm-up included; over 100 ms fails after
+    # the warm-up unless a meteorite came down within a sim second (60 ticks) before it. (An impact elsewhere in the same
+    # 5-minute window excused a 51 s frame in run 8: a false pass.)
+    slow=$(awk '/^soak: sim minute/ { judged = 1 }
+        /^soak: a [0-9]+ ms frame/ { ms = $3 + 0; tick = $8 + 0; imp = -1
+            for (i = 1; i <= NF; i++) if ($i == "impact") imp = $(i+1) + 0
+            near = imp >= 0 && imp <= 60
+            if (ms > 2000 || (judged && !near)) printf "%s%d ms at tick %d%s", (c++ ? ", " : ""), ms, tick, (near ? " (an impact " imp " ticks before)" : "")
+            else if (near) e++ }
+        END { if (e) printf "|%d", e }' "$log")
+    exempt=${slow##*|}; [ "$exempt" = "$slow" ] && exempt=0; slow=${slow%|*}
     if [ -z "$slow" ]; then r=PASS; else r=FAIL; ok=0; fi
-    echo "test_server_soak: frames over 100 ms outside a meteor's window: ${slow:-none} ($exempt windows over 100 ms with an impact) -> $r"
+    echo "test_server_soak: frames over 100 ms (over 2 s anywhere; after the warm-up, not within 60 ticks of an impact): ${slow:-none} ($exempt excused by an impact) -> $r"
 fi
 # SOAK_KEEP=<dir>: a copy of the logs where they outlive this run's folder (the sandbox cleans its work tree).
 if [ -n "${SOAK_KEEP:-}" ]; then rm -rf "$SOAK_KEEP"; mkdir -p "$SOAK_KEEP" && cp "$tmp"/*.log "$tmp"/*.out "$tmp"/*.txt "$SOAK_KEEP"/ 2>/dev/null; tmp="$SOAK_KEEP"; fi

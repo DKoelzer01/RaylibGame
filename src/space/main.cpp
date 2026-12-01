@@ -10902,6 +10902,13 @@ int main(int argc, char** argv)
             static bool started = false;
             static double windowWorkMs = 0.0, windowMax = 0.0;
             static long long tick0 = 0, windowTick = 0;
+            // A slow frame's main-thread CPU and the process's page faults over it: computing, blocked (a lock, the
+            // disk, a starved container) or paging (#2735 run 8: a 51 s frame that no subsystem's budget saw).
+            static double cpuLast = 0.0; static unsigned long long faultsLast = 0;
+            const double cpuNow = Profiler_ThreadCpuSeconds(); double freeMB = 0.0; unsigned long long faultsNow = 0;
+            Profiler_MemoryHealth(freeMB, faultsNow);
+            const double frameCpuMs = 1000.0 * (cpuNow - cpuLast); const unsigned long long frameFaults = faultsNow - faultsLast;
+            cpuLast = cpuNow; faultsLast = faultsNow;
             if (!started) {
                 started = true;
                 FramePacer_SetTarget(soakSpeed * kSimHz); SetFrameTarget(soakSpeed * kSimHz);
@@ -10911,7 +10918,14 @@ int main(int argc, char** argv)
             } else { // the last frame's work: one step and the frame around it
                 windowWorkMs += gFrameBusyMs;
                 windowMax = std::max(windowMax, (double)gFrameBusyMs);
-                if (gFrameBusyMs > 1000.0f) { printf("soak: a %.0f ms frame at tick %lld (wall %.1f s, %d connected)\n", gFrameBusyMs, SimTick(), GetTime(), Host_Connections()); fflush(stdout); }
+                // Every frame over 100 ms, with how long after the last meteor impact (the soak test excuses only frames
+                // within a sim second of one, and none over 2 s).
+                if (gFrameBusyMs > 100.0f) {
+                    const long long impact = Events_LastImpactTick();
+                    printf("soak: a %.0f ms frame at tick %lld (wall %.1f s, %d connected; main thread CPU %.0f ms, %llu page faults, %.0f MB free; impact %lld ticks before)\n",
+                           gFrameBusyMs, SimTick(), GetTime(), Host_Connections(), frameCpuMs, frameFaults, freeMB, impact < 0 ? -1LL : SimTick() - impact);
+                    fflush(stdout);
+                }
             }
             constexpr long long kWindowTicks = 5LL * 60 * kSimHz; // 5 sim minutes
             if (SimTick() - windowTick >= kWindowTicks) {
