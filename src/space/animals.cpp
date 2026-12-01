@@ -2735,6 +2735,7 @@ static AvatarState HumanoidOf(const Animal& a, const Species& s, const Planetoid
     av.action = winding ? 1 : 0;
     av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
     av.suitColor = s.body;
+    av.model = "creature:" + s.id; // (#2863) its own model on the avatar's rig if models.txt has one (the shade), else the suit
     return av;
 }
 
