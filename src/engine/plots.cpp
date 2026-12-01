@@ -74,6 +74,7 @@ constexpr const char* kPartSaveNames[] = {
     "ManaMixer", "InfusionCoil",
     "Shrine", // (#2402)
     "TransmutationCircle", // (#2391)
+    "TransmutationChamberLv", "TransmutationChamberMv", // (#2392)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -173,6 +174,8 @@ const char* PartName(PartType t) {
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
         case PartType::Shrine: return "shrine"; // (#2402)
         case PartType::TransmutationCircle: return "transmutation circle"; // (#2391)
+        case PartType::TransmutationChamberLv: return "LV transmutation chamber"; // (#2392)
+        case PartType::TransmutationChamberMv: return "MV transmutation chamber";
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -274,6 +277,8 @@ const char* PartMachineName(PartType t) {
         case PartType::Motor: return "electric_motor";
         case PartType::ManaMixer: return "mana_mixer"; case PartType::InfusionCoil: return "infusion_coil"; // (#2393)
         case PartType::TransmutationCircle: return "transmutation_circle"; // (#2391)
+        case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
+        case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
         default: return nullptr;
     }
 }
@@ -452,6 +457,8 @@ static Color PartColor(PartType t) {
         case PartType::Meteorite: return { 70, 62, 58, 255 };
         case PartType::ManaMixer: return { 110, 90, 170, 255 }; case PartType::InfusionCoil: return { 150, 120, 200, 255 }; // (#2393) violet: the magic machines
         case PartType::TransmutationCircle: return { 130, 100, 180, 255 }; // (#2391)
+        case PartType::TransmutationChamberLv: return { 150, 110, 200, 255 }; // (#2392)
+        case PartType::TransmutationChamberMv: return { 170, 120, 220, 255 };
         case PartType::PressurePlate: return { 122, 116, 106, 255 }; // a shade off the floor's stone: a careful eye sees it
         case PartType::GasVent: return { 96, 110, 70, 255 };         // a mossy grate
         case PartType::Farmland: return { 86, 60, 38, 255 };
@@ -559,6 +566,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Distillery: case PartType::EssenceTank: case PartType::Cauldron: // (#1254)
         case PartType::ManaMixer: case PartType::InfusionCoil: // (#2393)
         case PartType::TransmutationCircle: // (#2391)
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: // (#2392)
         case PartType::Millstone: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: // (#1269, #1614, #1734)
         case PartType::Bloomery: // (#1271 L2)
         case PartType::SteamAssembler: // (#1271 L6b-2)

@@ -47,6 +47,7 @@ node energy_shield    | Energy shield module        | tier 5 | branch combat   |
 node tnt_charge       | TNT quarry charge and detonator | tier 5 | branch mining | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs dynamite | unlocks recipe:tnt_charge recipe:detonator
 node drones           | Drones                      | tier 5 | branch logistics | units 50 | time 20 | packs steam_pack lv_pack mv_pack | needs filters | unlocks machine:drone_port
 node alchemy          | Alchemy and insight runes   | tier 5 | branch magic    | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs mana_dynamo | unlocks machine:mana_mixer machine:infusion_coil
+node transmutation_chamber | Transmutation chambers (LV and MV) | tier 5 | branch magic | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs alchemy | unlocks machine:transmutation_chamber_lv machine:transmutation_chamber_mv
 node lab_speed_1      | Lab speed I (a faster lab)  | tier 5 | branch efficiency | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs overclocking_1 | unlocks machine:mv_lab
 
 # --- Tier 6: HV (HV packs) ---
