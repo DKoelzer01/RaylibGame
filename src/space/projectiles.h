@@ -70,6 +70,10 @@ struct ProjSpawn {
     // (#2711) A player it never hits: its caster (ProjHit::session numbering: 0 the local player, else a remote session;
     // 0xFFFFFFFF: none). A spell bolt leaves from the eye, inside its caster's capsule.
     uint32_t skipSession = 0xFFFFFFFFu;
+    // (#2899) A spell's `pierce` and `flat`: creatures it may fly through (a listener answers Continue to a creature hit, and
+    // each one used up counts one off), and the share of the row's gravity it feels (0: it flies straight).
+    uint8_t pierce = 0;
+    float gravityScale = 1.0f;
     std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
 
@@ -85,6 +89,7 @@ struct ProjHit {
     float damage = 0.0f;
     uint32_t session = 0;     // a player hit: 0 the local player, else a remote session
     int creature = -1;        // a creature hit: its index (Animals_HitEvent)
+    uint8_t pierceLeft = 0;   // (#2899) creatures it may still pass through, this one not counted
     bool authoritative = true;
     std::string item, itemData;
 };

@@ -24,6 +24,8 @@ struct SpellCtx {
     SpellTarget target;     // a payload's: what the trigger's carrier hit (or the point it reached)
     uint64_t hint = 0;      // the creature id the caster's client aimed at; a payload sets it to its target
     int speedPermille = 1000;   // (#2899) a bolt's flight speed as a share of its carrier's; set by the interpreter at launch
+    int pierce = 0;             // (#2899) creatures a bolt flies through, and whether it flies straight (no gravity); set at launch
+    bool flat = false;
 };
 
 enum SpellRefundReason : int { kRefundBranch = 1, kRefundMiss = 2, kRefundEnded = 3 };
@@ -51,7 +53,7 @@ struct SpellWorldApi {
 };
 
 constexpr int kSpellCarriersPerCaster = 16;   // live flying carriers a caster; one more is not launched
-enum class CarrierEnd : uint8_t { Creature, Player, Solid, Expire };   // Solid: ground or a part
+enum class CarrierEnd : uint8_t { Creature, Player, Solid, Expire, Pass };   // Solid: ground or a part; Pass (#2899): a `pierce` bolt struck a creature and flies on
 
 constexpr int kSpellFiringsPerTick = 64;    // node firings a tick over all casters; the rest wait their turn in order
 constexpr int kSpellInstancesPerCaster = 8; // a ninth ends the oldest early

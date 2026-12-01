@@ -30,3 +30,6 @@ token split   | sp | modifier | Split   | factor 1000 | fan 3 100
 # Phase 3B (#2899): speed multiplies a carrier's flight speed (permille); area adds targets to a burst. The numbers are a GUESS.
 token speed   | sd | modifier | Speed   | factor 1300 | speed 1500
 token area    | ar | modifier | Area    | factor 1300 | area 4
+# pierce: the bolt strikes up to N creatures on its way and flies on (its triggers wait for its end); flat: it flies straight. GUESS values.
+token pierce  | pi | modifier | Pierce  | factor 1400 | pierce 1
+token flat    | fl | modifier | Flat    | factor 1100 | flat
