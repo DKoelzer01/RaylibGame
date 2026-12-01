@@ -1256,7 +1256,7 @@ float RiverNetwork::valleyLevel(const Piece& pc, Vector3 p, float& d, float& t, 
     return lv;
 }
 
-void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope) const {
+void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float, float)>& fn, const RockSlope* rockSlope) const {
     const auto& list = index[cellOf(dir)];
     const Vector3 p = Vector3Scale(dir, R);
     for (int i : list) {
@@ -1265,7 +1265,10 @@ void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::functio
         float d, t;
         const float lv = valleyLevel(pc, p, d, t, true, rockSlope);
         if (d >= reach) continue;
-        fn(d, lv, pc.wa + (pc.wb - pc.wa) * t);
+        const float hw = pc.wa + (pc.wb - pc.wa) * t;
+        float pdc;
+        const FallSite* pool = poolAt(i, p, pdc);
+        fn(d, lv, hw, pool ? std::max(hw, d + (pool->poolR - pdc)) : hw); // (the pool's rim as nearest() reports it)
     }
 }
 

@@ -772,14 +772,23 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // apart to resolve it). No valley carve, no banks, nothing raised.
         // The gullies and cliff faces are detail drawn from the bake's slope, not its drainage: by a river they fade out,
         // so the valley floor it runs on is the bake's own (they stood the water as walls over their troughs).
-        if (l.relief != 0.0f) {
+        // #2524: the fade follows each river's own corridor (valleyDetail: none on its valley floor, all from its rim), so a
+        // small stream keeps the gullied slopes 45 m off that the fixed 20-140 m fade beside the nearest river flattened.
+        // RAYLIBGAME_RIVER_DETAIL_MASK=0: that fixed fade (A/B; also what an A-only bake keeps).
+        static const bool fixedFade = getenv("RAYLIBGAME_RIVER_DETAIL_MASK") && getenv("RAYLIBGAME_RIVER_DETAIL_MASK")[0] == '0';
+        const bool valleys = fp < 512.0f && erosion()->bFace >= 0;
+        const bool mask = l.relief != 0.0f && erosion()->bFace >= 0 && !fixedFade;
+        if (l.relief != 0.0f && !mask) {
             const RiverNetwork::Hit rh = netAll->nearest(dir, 160.0f);
             if (rh.found) h -= l.relief * (1.0f - Smoothstep(rh.halfWidth + 20.0f, rh.halfWidth + 140.0f, rh.dist));
         }
         const float cw = std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f) * Smoothstep(-2.0f, 0.5f, l.h);
         // #1988 (option B): each river's valley along its (meandering) line, down to just above the water.
-        if (fp < 512.0f && erosion()->bFace >= 0) {
-            float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
+        if (valleys || mask) {
+            // The pieces near, gathered once for the mask and the valleys (the valleys cut the masked ground). Over the cap
+            // the farthest gives way, whatever the cell's order (a confluence of cascades has about two dozen within reach).
+            struct Near { float d, lv, hw, wet; };
+            struct NearList { Near v[48]; int n = 0; } nl;
             // #641: the gorge walls round and below the falls climb the beds here, each as steep as its rock holds (Strata_Hardness
             // 0 soft .. 1 hardest -> 0.5 .. 6 m/m, GUESS).
             // The strata column is fetched once per sample, only when a wall is climbed. The callback captures one pointer (it
@@ -793,8 +802,24 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 const float k = Strata_Hardness(Strata_RockAt(c->col, hh / scl, c->f->fieldSeed));
                 return 0.5f + 5.5f * k * k;
             };
-            netAll->forEachPieceNear(dir, 175.0f, [&](float d, float lv, float hw) { cut = std::max(cut, erosion()->valleyCut(dir, h, d, lv, hw)); }, &rockSlope);
-            h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
+            netAll->forEachPieceNear(dir, 175.0f, [l = &nl](float d, float lv, float hw, float wet) {
+                Near* slot = l->n < 48 ? &l->v[l->n++] : nullptr;
+                if (!slot) { slot = &l->v[0]; for (Near& o : l->v) if (o.d > slot->d) slot = &o; if (slot->d <= d) return; }
+                *slot = { d, lv, hw, wet };
+            }, valleys ? &rockSlope : nullptr); // (the rock only shapes the valleys' levels)
+            if (nl.n > 0) {
+                const PlanetErosion::ValleyNoise vn = erosion()->valleyNoise(dir);
+                if (mask) {
+                    float keep = 1.0f;
+                    for (int i = 0; i < nl.n; i++) keep = std::min(keep, erosion()->valleyDetail(nl.v[i].d, nl.v[i].hw, nl.v[i].wet, vn));
+                    h -= l.relief * (1.0f - keep);
+                }
+                if (valleys) {
+                    float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
+                    for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].d, nl.v[i].lv, nl.v[i].hw, &vn));
+                    h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
+                }
+            }
         }
         if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }
     }

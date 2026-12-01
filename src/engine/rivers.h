@@ -60,12 +60,14 @@ public:
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
     float carve(Vector3 dir, float h) const;
-    // #1988: fn(dist m, water level m, half width m) for each river piece indexed near dir within reach m (lake pieces skipped).
+    // #1988: fn(dist m, water level m, half width m, wet m) for each river piece indexed near dir within reach m (lake pieces
+    // skipped). wet: how far from the piece's line its water reaches along the point's line out (the half width, or a plunge
+    // pool's rim).
     // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
     // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.
     // It also reports span: how many metres up from h the same rock goes on (the walls climb a bed per step, not a metre).
     using RockSlope = std::function<float(float h, float& span)>;
-    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
+    void forEachPieceNear(Vector3 dir, float reach, const std::function<void(float, float, float, float)>& fn, const RockSlope* rockSlope = nullptr) const;
     // Tests (#2524): the same pieces with their index and the point's fraction along each (0: behind its start, 1: past its
     // end), and the link a piece drains into (-1: the sea, or a legacy network).
     void forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int piece, float dist, float level, float t)>& fn) const;
