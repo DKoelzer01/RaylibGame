@@ -23,12 +23,6 @@ token if_creature | ic | control | If creature | cond creature
 token bolt        | bo | carrier | Bolt        | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point
 token burst       | br | carrier | Burst       | cost 50 | reach 40  | area 8 | finds creature player point
 # Phase 3 (#2898, #2899, #2901): pulse <times> <ticks apart>; fan <carriers> <tenths of a degree between neighbours>. The orb's numbers, the fan and the costs are a GUESS.
-# (#2902) triple: three outputs, like twin. if_ground, if_wet, if_dark (night), if_ley (within 40 m of a ley line): the caster's state when the scope starts.
-token triple    | tp | multi   | Triple    | outs 3
-token if_ground | ig | control | If ground | cond ground
-token if_wet    | iw | control | If wet    | cond wet
-token if_dark   | id | control | If dark   | cond dark
-token if_ley    | il | control | If ley    | cond ley
 token orb     | ob | carrier  | Orb     | cost 60 | reach 120 | speed 20 | flies spell_orb | finds creature player point
 token on_end  | oe | trigger  | On end  | carriers bolt orb
 token pulse   | pu | trigger  | Pulse   | carriers bolt orb | pulse 4 15
@@ -44,3 +38,9 @@ token duration | du | modifier | Duration | factor 1200 | duration 1500
 # bounce: the bolt bounces off up to N surfaces; each_bounce releases its payload once per bounce (a bounce that never came is refunded). GUESS values.
 token bounce      | bn | modifier | Bounce      | factor 1300 | bounce 2
 token each_bounce | eb | trigger  | Each bounce | carriers bolt orb | eachbounce
+# (#2902) triple: three outputs, like twin. if_ground, if_wet, if_dark (night), if_ley (within 40 m of a ley line): the caster's state when the scope starts.
+token triple    | tp | multi   | Triple    | outs 3
+token if_ground | ig | control | If ground | cond ground
+token if_wet    | iw | control | If wet    | cond wet
+token if_dark   | id | control | If dark   | cond dark
+token if_ley    | il | control | If ley    | cond ley
