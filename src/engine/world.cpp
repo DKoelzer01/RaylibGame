@@ -1113,6 +1113,7 @@ static size_t Residency_RingCap() { return (size_t)(kRingCapMedium * DetailScale
 static std::unordered_map<uint64_t, std::pair<long long, size_t>> gCacheUse; // per body: cached vertices, nodes (its last sweep)
 static std::unordered_map<uint64_t, int> gCachedCount; // per body, from its last LOD update (#295)
 static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: desired nodes neither ready nor covered by a kept node (gaps)
+static double gCamJumpAt = -1e9; // (#2802) GetTime() of the last camera jump (over 50 m in one frame: teleport, respawn)
 
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
 // overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
@@ -1286,7 +1287,13 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     // Not while the camera moves fast (lodSettings.fast, > 15 m/s): flying swaps ~20 nodes a frame, and keeping each for the
     // fade cost ~0.5 ms of CPU a frame (quiet-window A/B) for pops nobody sees at that speed. Nodes dropped then lose any
     // fade-out mark, so one coming back later isn't drawn half faded.
-    if (lodFadeOn && lodSettings.fast) {
+    // (#2802) Nor for 1 s after a camera jump (GUESS): the whole view changed, so there is no pop to hide, and each level
+    // arriving at the eye (7 -> 6 -> ... -> 0 within ~0.3 s, perf/teleport-refine) kept the coarse one dissolving for
+    // another 0.35 s: level 0 settled at the eye after a median 0.38 s, but the last coarse node went only at 0.74 s.
+    // RAYLIBGAME_LOD_JUMP_FADE=1: fade after jumps too (A/B).
+    static const bool jumpFade = getenv("RAYLIBGAME_LOD_JUMP_FADE") && getenv("RAYLIBGAME_LOD_JUMP_FADE")[0] == '1';
+    const bool afterJump = !jumpFade && GetTime() - gCamJumpAt < 1.0;
+    if (lodFadeOn && (lodSettings.fast || afterJump)) {
         for (Chunk* c : p.drawList) if (c->fadeOut) { c->fadeOut = false; c->fadeT0 = -1.0; }
     } else if (lodFadeOn && !p.drawList.empty()) {
         const double now = GetTime();
@@ -1932,6 +1939,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             const double dt = now - lastT;
             if (nb->id == lastBody && dt > 0.0 && dt < 1.0 && Vector3DistanceSqr(l, lastLocal) < 50.0f * 50.0f) // a bigger step is a teleport
                 speed += (Vector3Distance(l, lastLocal) / (float)dt - speed) * (float)std::min(1.0, dt * 4.0);
+            else if (nb->id == lastBody && dt > 0.0) gCamJumpAt = now; // (#2802) no LOD cross-fade just after it
             lastLocal = l; lastBody = nb->id;
         }
         lastT = now;

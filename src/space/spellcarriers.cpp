@@ -3,9 +3,11 @@
 #include "animals.h"
 #include "mana.h"
 #include "spellhost.h"
+#include "worldtypes.h"
 
 #include <raymath.h>
 
+#include <algorithm>
 #include <map>
 
 namespace {
@@ -101,6 +103,43 @@ DVec3 SpellCarriers_End(uint32_t carrier) {
     Projectiles_End(carrier);
     Animals_FxEnded(carrier);
     return at;
+}
+
+int SpellCarriers_BurstPick(std::vector<SpellBurstCand> cands, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
+    hits.clear();
+    at.clear();
+    cands.erase(std::remove_if(cands.begin(), cands.end(), [radiusM](const SpellBurstCand& c) { return !(c.distM <= radiusM); }), cands.end());
+    // The interpreter's order (spellrun.h, Burst): nearest first, ties to the lower id. Stable, so equal ones keep their order.
+    std::stable_sort(cands.begin(), cands.end(), [](const SpellBurstCand& a, const SpellBurstCand& b) {
+        return a.distM != b.distM ? a.distM < b.distM : a.target.id < b.target.id;
+    });
+    for (const SpellBurstCand& c : cands) {
+        if ((int)hits.size() >= max) break;
+        hits.push_back(c.target);
+        at.push_back(c.at);
+    }
+    return (int)hits.size();
+}
+
+int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
+    (void)world; (void)caster;            // P6: the players within it, the caster included
+    hits.clear();
+    at.clear();
+    const Planetoid* body = from.body ? Planetoid::findNet(from.body) : nullptr;
+    if (!body || radiusM <= 0.0f || max <= 0) return 0;
+    const Vector3 centre = from.origin.toFloat();
+    std::vector<SpellBurstCand> cands;
+    for (int i = 0, n = Animals_Count(); i < n; ++i) {
+        if (Animals_Body(i) != body->name) continue;
+        const Vector3 pos = Animals_Position(i);
+        SpellBurstCand c;
+        c.distM = Vector3Distance(pos, centre) * (float)body->scale;   // body-local units x the body's scale: metres
+        if (c.distM > radiusM) continue;
+        c.target = SpellTarget{ SpellTarget::Creature, Animals_NetId(i) };
+        c.at = DVec3(pos);
+        cands.push_back(c);
+    }
+    return SpellCarriers_BurstPick(std::move(cands), radiusM, max, hits, at);
 }
 
 int SpellCarriers_Live() { return (int)live.size(); }
@@ -235,5 +274,80 @@ TEST(SpellCarriers, LaunchFliesAShotAndEndStopsIt) {
     SpellCarriers_Reset();
     EXPECT_EQ(Projectiles_Count(), 0) << "a reset ends what flies";
     EXPECT_EQ(SpellCarriers_Live(), 0);
+}
+
+// ---- P5 (#2808): the burst ----
+
+namespace {
+SpellBurstCand Cand(uint64_t id, float distM) {
+    SpellBurstCand c;
+    c.target = SpellTarget{ SpellTarget::Creature, id };
+    c.at = DVec3{ (double)id, 0.0, 0.0 };   // told apart by its id
+    c.distM = distM;
+    return c;
+}
+}
+
+TEST(SpellCarriers, BurstReachesTheNearestFirst) {
+    std::vector<SpellTarget> hits{ SpellTarget{ SpellTarget::Point, 99 } };   // what was there is replaced
+    std::vector<DVec3> at{ DVec3{} };
+    const int n = SpellCarriers_BurstPick({ Cand(5, 3.0f), Cand(2, 1.0f), Cand(4, 5.0f), Cand(9, 2.0f) }, 4.0f, 8, hits, at);
+    ASSERT_EQ(n, 3) << "the one 5 m away is outside a 4 m burst";
+    ASSERT_EQ(hits.size(), 3u);
+    ASSERT_EQ(at.size(), 3u);
+    EXPECT_EQ(hits[0].id, 2u);
+    EXPECT_EQ(hits[1].id, 9u);
+    EXPECT_EQ(hits[2].id, 5u);
+    for (size_t i = 0; i < hits.size(); ++i) {
+        EXPECT_EQ(hits[i].kind, SpellTarget::Creature);
+        EXPECT_DOUBLE_EQ(at[i].x, (double)hits[i].id) << "each hit keeps its own place";
+    }
+}
+
+TEST(SpellCarriers, BurstTiesGoToTheLowerId) {
+    std::vector<SpellTarget> hits;
+    std::vector<DVec3> at;
+    ASSERT_EQ(SpellCarriers_BurstPick({ Cand(8, 1.0f), Cand(3, 1.0f), Cand(6, 1.0f), Cand(7, 0.5f) }, 4.0f, 8, hits, at), 4);
+    EXPECT_EQ(hits[0].id, 7u);
+    EXPECT_EQ(hits[1].id, 3u);
+    EXPECT_EQ(hits[2].id, 6u);
+    EXPECT_EQ(hits[3].id, 8u);
+}
+
+TEST(SpellCarriers, BurstCapsAtItsArea) {
+    std::vector<SpellBurstCand> ten;
+    for (uint64_t id = 20; id > 10; --id) ten.push_back(Cand(id, 1.0f));
+    std::vector<SpellTarget> hits;
+    std::vector<DVec3> at;
+    ASSERT_EQ(SpellCarriers_BurstPick(ten, 4.0f, 8, hits, at), 8);
+    ASSERT_EQ(hits.size(), 8u);
+    EXPECT_EQ(hits.front().id, 11u);
+    EXPECT_EQ(hits.back().id, 18u) << "the two highest ids are the ones left out";
+    EXPECT_EQ(SpellCarriers_BurstPick(ten, 4.0f, 0, hits, at), 0);
+    EXPECT_TRUE(hits.empty());
+    EXPECT_TRUE(at.empty());
+}
+
+TEST(SpellCarriers, BurstEdgeIsInsideAndNothingIsNothing) {
+    std::vector<SpellTarget> hits;
+    std::vector<DVec3> at;
+    EXPECT_EQ(SpellCarriers_BurstPick({ Cand(1, 4.0f), Cand(2, 4.01f) }, 4.0f, 8, hits, at), 1) << "at the radius: reached";
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0].id, 1u);
+    EXPECT_EQ(SpellCarriers_BurstPick({}, 4.0f, 8, hits, at), 0);
+    EXPECT_TRUE(hits.empty());
+}
+
+TEST(SpellCarriers, ShippedBurstRow) {
+    Tables();
+    const int burst = SpellTokens_Find("burst");
+    ASSERT_GE(burst, 0) << "the burst ships";
+    const SpellToken& t = SpellTokens_All()[burst];
+    EXPECT_EQ(t.code, "br");
+    EXPECT_EQ(t.Shape(), CarrierShape::Burst);
+    EXPECT_EQ(t.reachDm, 40) << "its radius: 4 m";
+    EXPECT_EQ(t.area, 8) << "at most eight targets";
+    EXPECT_TRUE(t.flies.empty());
+    EXPECT_EQ(t.finds, (uint8_t)(kFindCreature | kFindPlayer | kFindPoint));
 }
 #endif

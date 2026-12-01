@@ -312,8 +312,10 @@ struct MsgCastResult {
 };
 // kind 0 Deliver: the particles of effect `code` (a spell token's 2-letter code) at x, y, z (body-local on `body`), on `target`
 // (a creature NetId or a session, 0 none). kind 1 Light: a light there of radius `a` decimetres for `b` tenths of a second, in
-// the colour of the token `code`'s mana kind. An unknown kind or code is ignored by the client.
-enum : uint8_t { kNetSpellFxDeliver = 0, kNetSpellFxLight = 1 };
+// the colour of the token `code`'s mana kind. kind 2 Burst (#2808): a ring there growing to radius `a` decimetres, in the colour
+// of `code`'s mana kind (code: the burst's first effect; none: white); `b` and `target` unused. An unknown kind or code is
+// ignored by the client, so a new kind in these fields needs no protocol number (a peer without it shows nothing).
+enum : uint8_t { kNetSpellFxDeliver = 0, kNetSpellFxLight = 1, kNetSpellFxBurst = 2 };
 struct MsgSpellFx {
     uint32_t castId = 0; uint8_t kind = 0; char code[2] = { 0, 0 }; uint64_t body = 0;
     double x = 0.0, y = 0.0, z = 0.0; uint64_t target = 0; uint16_t a = 0, b = 0;
