@@ -3,9 +3,11 @@
 #include "animals.h"
 #include "mana.h"
 #include "spellhost.h"
+#include "worldtypes.h"
 
 #include <raymath.h>
 
+#include <algorithm>
 #include <map>
 
 namespace {
@@ -104,17 +106,40 @@ DVec3 SpellCarriers_End(uint32_t carrier) {
 }
 
 int SpellCarriers_BurstPick(std::vector<SpellBurstCand> cands, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
-    (void)cands; (void)radiusM; (void)max;
     hits.clear();
     at.clear();
-    return 0;
+    cands.erase(std::remove_if(cands.begin(), cands.end(), [radiusM](const SpellBurstCand& c) { return !(c.distM <= radiusM); }), cands.end());
+    // The interpreter's order (spellrun.h, Burst): nearest first, ties to the lower id. Stable, so equal ones keep their order.
+    std::stable_sort(cands.begin(), cands.end(), [](const SpellBurstCand& a, const SpellBurstCand& b) {
+        return a.distM != b.distM ? a.distM < b.distM : a.target.id < b.target.id;
+    });
+    for (const SpellBurstCand& c : cands) {
+        if ((int)hits.size() >= max) break;
+        hits.push_back(c.target);
+        at.push_back(c.at);
+    }
+    return (int)hits.size();
 }
 
 int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
-    (void)world; (void)from; (void)radiusM; (void)max; (void)caster;
+    (void)world; (void)caster;            // P6: the players within it, the caster included
     hits.clear();
     at.clear();
-    return 0;
+    const Planetoid* body = from.body ? Planetoid::findNet(from.body) : nullptr;
+    if (!body || radiusM <= 0.0f || max <= 0) return 0;
+    const Vector3 centre = from.origin.toFloat();
+    std::vector<SpellBurstCand> cands;
+    for (int i = 0, n = Animals_Count(); i < n; ++i) {
+        if (Animals_Body(i) != body->name) continue;
+        const Vector3 pos = Animals_Position(i);
+        SpellBurstCand c;
+        c.distM = Vector3Distance(pos, centre) * (float)body->scale;   // body-local units x the body's scale: metres
+        if (c.distM > radiusM) continue;
+        c.target = SpellTarget{ SpellTarget::Creature, Animals_NetId(i) };
+        c.at = DVec3(pos);
+        cands.push_back(c);
+    }
+    return SpellCarriers_BurstPick(std::move(cands), radiusM, max, hits, at);
 }
 
 int SpellCarriers_Live() { return (int)live.size(); }

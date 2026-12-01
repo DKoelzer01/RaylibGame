@@ -5,7 +5,11 @@
 #include "scene.h"
 #include "worldtypes.h"
 
+#include <raymath.h>
+#include <rlgl.h>
+
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -22,6 +26,11 @@ std::vector<FxLight> lights;
 constexpr float kLightIntensity = 1.5f; // a campfire is 1.3 at 10 m (ambience.cpp)
 constexpr float kLightFade = 1.0f;      // s: the last second fades out
 constexpr size_t kMaxLights = 48;       // the oldest goes first (the light tiles keep the nearest 128 of all lights)
+
+struct FxRing { const Planetoid* body; Vector3 local; float radius, age; uint32_t colour; }; // (#2808) radius in m
+std::vector<FxRing> rings;
+constexpr size_t kMaxRings = 64;        // the oldest goes first (a ring lives under half a second)
+int ringsMade = 0;
 
 std::string Trim(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
@@ -111,6 +120,8 @@ void SpellFx_Light(const Planetoid* body, Vector3 local, int radiusDm, int tenth
 void SpellFx_Update(float dt) {
     for (FxLight& l : lights) l.age += dt;
     lights.erase(std::remove_if(lights.begin(), lights.end(), [](const FxLight& l) { return l.age >= l.life; }), lights.end());
+    for (FxRing& g : rings) g.age += dt;
+    rings.erase(std::remove_if(rings.begin(), rings.end(), [](const FxRing& g) { return g.age >= kSpellRingLifeS; }), rings.end());
 }
 
 void SpellFx_AddLights(Scene& world) {
@@ -126,14 +137,67 @@ void SpellFx_AddLights(Scene& world) {
 }
 
 int SpellFx_LightCount() { return (int)lights.size(); }
-void SpellFx_Clear() { lights.clear(); }
+void SpellFx_Clear() { lights.clear(); rings.clear(); }
 
-void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t colour) { (void)body; (void)local; (void)radiusDm; (void)colour; }
-float SpellFx_RingRadius(float age, float radiusM) { (void)age; (void)radiusM; return 0.0f; }
-float SpellFx_RingAlpha(float age) { (void)age; return 0.0f; }
-void SpellFx_Draw3D(Scene& world) { (void)world; }
-int SpellFx_RingCount() { return 0; }
-int SpellFx_RingsMade() { return 0; }
+// ---- (#2808) The ring of a burst (SpellFx kind 2) ----
+
+void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t colour) {
+    if (radiusDm <= 0) return;
+    if (rings.size() >= kMaxRings) rings.erase(rings.begin());
+    rings.push_back({ body, local, radiusDm * 0.1f, 0.0f, colour });
+    ++ringsMade;
+}
+
+float SpellFx_RingRadius(float age, float radiusM) { return radiusM * std::clamp(age / kSpellRingGrowS, 0.0f, 1.0f); }
+float SpellFx_RingAlpha(float age) { return std::clamp((kSpellRingLifeS - age) / (kSpellRingLifeS - kSpellRingGrowS), 0.0f, 1.0f); }
+
+void SpellFx_Draw3D(Scene& world) {
+    if (rings.empty()) return;
+    constexpr int kSegments = 48;
+    constexpr float kBand = 0.18f;        // m: the ring's width
+    constexpr float kLift = 0.15f;        // m above its point, clear of the ground it lies on
+    rlDrawRenderBatchActive();
+    rlDisableDepthMask();
+    rlDisableBackfaceCulling();
+    BeginBlendMode(BLEND_ADDITIVE);
+    for (const FxRing& g : rings) {
+        if (!g.body) continue;
+        const float len = Vector3Length(g.local);
+        if (len < 1e-3f) continue;
+        // Sizes in metres under the body's localModel, as the shots are drawn (projectiles.cpp, ShotFrame). The ground plane at the point, body-local: up is away from the body's centre.
+        const Vector3 up = Vector3Scale(g.local, 1.0f / len);
+        const Vector3 ref = fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+        const Vector3 ax = Vector3Normalize(Vector3CrossProduct(up, ref));
+        const Vector3 az = Vector3CrossProduct(up, ax);
+        const float outer = SpellFx_RingRadius(g.age, g.radius);
+        const float inner = std::max(0.0f, outer - kBand);
+        const float lift = kLift;
+        const unsigned char a = (unsigned char)(200.0f * SpellFx_RingAlpha(g.age));
+        const unsigned char cr = (unsigned char)(g.colour >> 16), cg = (unsigned char)(g.colour >> 8), cb = (unsigned char)g.colour;
+        rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(g.body->localModel(DVec3(g.local), world.renderOrigin)));   // the point is the origin
+        rlBegin(RL_TRIANGLES);
+        rlColor4ub(cr, cg, cb, a);
+        auto at = [&](float r, int s) {
+            const float t = 2.0f * PI * (float)s / (float)kSegments;
+            const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(ax, cosf(t) * r), Vector3Scale(az, sinf(t) * r)), Vector3Scale(up, lift));
+            rlVertex3f(p.x, p.y, p.z);
+        };
+        for (int s = 0; s < kSegments; ++s) {
+            at(inner, s); at(outer, s); at(outer, s + 1);
+            at(inner, s); at(outer, s + 1); at(inner, s + 1);
+        }
+        rlEnd();
+        rlPopMatrix();
+    }
+    rlDrawRenderBatchActive();
+    EndBlendMode();
+    rlEnableBackfaceCulling();
+    rlEnableDepthMask();
+}
+
+int SpellFx_RingCount() { return (int)rings.size(); }
+int SpellFx_RingsMade() { return ringsMade; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>

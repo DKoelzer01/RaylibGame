@@ -788,15 +788,15 @@ TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {
 }
 
 namespace {
-// P1b: the shipped tokens plus the two carrier rows of spec 2.1 (the real rows land with their world side, P4/P5), and
-// On hit open to a bolt. Reloads the shipped tokens when it goes out of scope.
+// P1b: the two carrier rows of spec 2.1 and On hit open to a bolt. All shipped now (the bolt #2767, the burst #2808), so this
+// only loads the shipped table and checks both are in it. Reloads the shipped tokens when it goes out of scope.
 struct BoltAndBurstRows {
     BoltAndBurstRows() {
         std::ifstream f("resources/data/spelltokens.txt");
         std::stringstream ss; ss << f.rdbuf();
         std::string text = ss.str(), err;
-        EXPECT_NE(text.find("token bolt"), std::string::npos) << "the bolt ships (#2767); the burst row lands with P5";
-        text += "\ntoken burst | br | carrier | Burst | cost 50 | reach 40  | area 8 | finds creature player point\n";
+        EXPECT_NE(text.find("token bolt"), std::string::npos) << "the bolt ships (#2767)";
+        EXPECT_NE(text.find("token burst"), std::string::npos) << "the burst ships (#2808)";
         EXPECT_TRUE(SpellTokens_LoadText(text, err)) << err;
     }
     ~BoltAndBurstRows() { SpellTokens_Load(); }
