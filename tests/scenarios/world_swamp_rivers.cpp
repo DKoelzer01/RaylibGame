@@ -44,6 +44,25 @@ SCENARIO("world/swamp-rivers") {
         c.metric("swamp river points", (double)n, "points");
         c.metric("swamp river bed over 3 m above the ground", share, "%");
         c.metric("swamp river mean water level", n ? levelSum / (double)n : 0.0, "m");
+        // The swamps' own ground (reported): 400,000 directions over the planet, those on land in a full swamp. A swamp is a
+        // low floor, a few metres over the sea.
+        long sw = 0, high = 0;
+        double groundSum = 0.0;
+        for (uint32_t i = 0; i < 400000u; ++i) {
+            uint32_t a = i * 2654435761u + 0x2524u; a ^= a >> 15; a *= 0x2c1b3c6du; a ^= a >> 12;
+            const Vector3 d = Vector3Normalize({ (float)(int)(a & 1023) - 511.5f, (float)(int)((a >> 10) & 1023) - 511.5f, (float)(int)((a >> 20) & 1023) - 511.5f });
+            const float g = pf.elevation(d, 8.0f);
+            if (g < 2.0f) continue;
+            const PlanetField::Climate cl = pf.climateAt(d, g);
+            if (smooth(0.7f, 0.82f, cl.moist) * smooth(9.0f, 15.0f, cl.temp) * (1.0f - smooth(60.0f, 110.0f, g)) < 0.9f) continue;
+            ++sw;
+            groundSum += g;
+            if (g > 12.0f) ++high;
+        }
+        c.note(TextFormat("%ld of 400000 directions on land in a full swamp: mean ground %.1f m, %.1f%% over 12 m", sw, sw ? groundSum / (double)sw : 0.0, sw ? 100.0 * (double)high / (double)sw : 0.0));
+        c.metric("swamp land samples", (double)sw, "points");
+        c.metric("swamp mean ground", sw ? groundSum / (double)sw : 0.0, "m");
+        c.metric("swamp ground over 12 m", sw ? 100.0 * (double)high / (double)sw : 0.0, "%");
         c.check("river points in swamps", n >= 100, TextFormat("%ld", n));
         c.lt("swamp river bed over 3 m above the ground (%, GUESS budget)", share, 0.5);
         return true;
