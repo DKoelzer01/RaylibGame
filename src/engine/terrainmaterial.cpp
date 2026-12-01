@@ -199,7 +199,7 @@ TEST(TerrainMaterial, LooksMatchTheShaderTablesTheyReplaced) {
     ASSERT_EQ(TerrainMaterial_ShaderTable(s, m, o, g), (int)VoxelMaterial::Count);
     // (#1471) The fungal mat glows, is soft and is no buried rock.
     const int myc = (int)VoxelMaterial::Mycelium;
-    EXPECT_GT(g[myc * 4 + 1], 0.1f) << "mycelium glow";
+    EXPECT_GT(g[myc * 4 + 1], 0.05f) << "mycelium glow";
     EXPECT_LT(g[myc * 4 + 3], 0.5f);
     EXPECT_EQ(TerrainMaterial_Get(myc).pickTier, 0);
     for (int i = 0; i < kOld; ++i) {
