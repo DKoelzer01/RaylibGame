@@ -333,6 +333,8 @@ public:
     // scale so borders interleave instead of running as hard lines; tints use the smooth climate.
     struct Climate { float temp = 15.0f, moist = 0.5f; }; // temp in C (annual mean at the surface), moist 0..1
     Climate climateAt(Vector3 dir, float elev) const;
+    // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape lowers the ground by; #2524).
+    static float swampWeight(float temp, float moist, float h);
     Biome biomeAt(Vector3 dir, float elev) const;
     Biome biomeOf(const Climate& c, float elev) const;
     // Biome variants (#1977, biomevariants.h): a ~2.5 km variant noise, mapped to an even 0..1 over the planet

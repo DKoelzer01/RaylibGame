@@ -317,7 +317,7 @@ static bool SwampInBake() {
 }
 
 // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape pulls the ground down by).
-static float SwampWeight(float temp, float moist, float h) {
+float PlanetField::swampWeight(float temp, float moist, float h) {
     auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
     return smooth(0.7f, 0.82f, moist) * smooth(9.0f, 15.0f, temp) * (1.0f - smooth(60.0f, 110.0f, h));
 }
@@ -930,7 +930,7 @@ float PlanetField::biomeShape(Vector3 dir, float h, float fp) const {
     const float hot = smooth(16.0f, 20.0f, c.temp);
     const float desert = hot * smooth(0.27f, 0.2f, c.moist);
     const float badlands = hot * smooth(0.2f, 0.27f, c.moist) * (1.0f - smooth(0.36f, 0.42f, c.moist));
-    const float swamp = SwampWeight(c.temp, c.moist, h);
+    const float swamp = swampWeight(c.temp, c.moist, h);
     if (desert + badlands + swamp < 1e-3f) return 0.0f;
     const float x = dir.x * radius, y = dir.y * radius, z = dir.z * radius;
     float dh = 0.0f;
@@ -5155,7 +5155,7 @@ int PlanetField::depositNear(Vector3 p, float reach) const {
 
 StrataColumn PlanetField::bakeStrataColumn(Vector3 dir, float h0) const {
     StrataColumn col = strataColumn(dir);
-    if (SwampInBake()) { const Climate sc = climateAt(dir, h0); col.upliftMul = 1.0f - SwampWeight(sc.temp, sc.moist, h0); } // (#2524; h0 has the swamp's floor)
+    if (SwampInBake()) { const Climate sc = climateAt(dir, h0); col.upliftMul = 1.0f - swampWeight(sc.temp, sc.moist, h0); } // (#2524; h0 has the swamp's floor)
     if (!BakeBiomeOn()) return col;
     // One sample per cell: at 100 m a step in rock across a biome border is what a real contact does, and the borders
     // follow the climate noise (no straight lines). Lighting keeps biomeOf/variantAt bake-free (#1989), so the bake never
