@@ -1,4 +1,5 @@
 #include "tools.h"
+#include "terrainmaterial.h"
 #include "composed.h"
 
 #include <cstring>
@@ -45,18 +46,9 @@ ToolSpec ToolOf(const std::string& id) {
     return s;
 }
 
-bool IsSoft(VoxelMaterial m) {
-    switch (m) {
-        case VoxelMaterial::Regolith: case VoxelMaterial::Sand: case VoxelMaterial::Gravel:
-        case VoxelMaterial::Grass: case VoxelMaterial::Snow: case VoxelMaterial::Clay: case VoxelMaterial::Pebbles: case VoxelMaterial::Silt: case VoxelMaterial::Mud: case VoxelMaterial::Farmland: case VoxelMaterial::Ash: return true;
-        default: return false;
-    }
-}
+bool IsSoft(VoxelMaterial m) { return TerrainMaterial_Get(m).pickTier == 0; } // (#2785) terrain_materials.txt `tier`
 
-bool IsTillable(VoxelMaterial m) {
-    return m == VoxelMaterial::Grass || m == VoxelMaterial::Regolith || m == VoxelMaterial::Clay || m == VoxelMaterial::Silt ||
-           m == VoxelMaterial::Mud || m == VoxelMaterial::Farmland;
-}
+bool IsTillable(VoxelMaterial m) { return TerrainMaterial_Get(m).tillable; }
 
 // A hoe turns a patch, an iron or better hoe a patch about as wide as the 3x3 metres it
 // tilled when farmland was 1 m squares.
@@ -67,12 +59,11 @@ float TillRadius(ToolSpec tool) {
 }
 
 int PickTierFor(VoxelMaterial m, const char* item) {
-    if (IsSoft(m)) return 0;
-    if (m == VoxelMaterial::Ore && item) {
+    if (m == VoxelMaterial::Ore && item) { // an ore's own tier comes from its item
         if (strcmp(item, "bauxite_ore") == 0) return 2;  // an iron pickaxe
         if (strcmp(item, "ilmenite_ore") == 0) return 3; // steel
     }
-    return 1; // stone, ice, the common ores: any pickaxe
+    return TerrainMaterial_Get(m).pickTier; // soft 0; stone, ice, the common ores 1: any pickaxe
 }
 
 DigRule DigRuleFor(ToolSpec tool, VoxelMaterial m, const char* item) {

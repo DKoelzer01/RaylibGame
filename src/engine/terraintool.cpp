@@ -1,4 +1,5 @@
 #include "terraintool.h"
+#include "terrainmaterial.h"
 #include "biomevariants.h"
 #include "gamerng.h"
 #include "world.h"
@@ -612,33 +613,8 @@ DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hit
 
 // Particles for a stroke (particles.h): a puff of dust in the ground's colour and a few clods thrown
 // out of the hole, toward the camera side.
-static Color DustColor(VoxelMaterial m) {
-    switch (m) {
-        case VoxelMaterial::Regolith: return { 122, 92, 62, 255 };   // dirt on planets
-        case VoxelMaterial::Ice: return { 200, 225, 245, 255 };
-        case VoxelMaterial::Ore: return { 120, 96, 80, 255 };
-        case VoxelMaterial::Sand: return { 214, 192, 146, 255 };
-        case VoxelMaterial::Gravel: return { 128, 124, 118, 255 };
-        case VoxelMaterial::Grass: return { 96, 84, 52, 255 };
-        case VoxelMaterial::Snow: return { 240, 244, 250, 255 };
-        case VoxelMaterial::Clay: return { 170, 120, 95, 255 };
-        case VoxelMaterial::Pebbles: return { 136, 126, 112, 255 };
-        case VoxelMaterial::Silt: return { 150, 132, 104, 255 };
-        case VoxelMaterial::Mud: return { 84, 64, 44, 255 };
-        case VoxelMaterial::Farmland: return { 96, 70, 46, 255 };   // tilled dirt (#1085)
-        case VoxelMaterial::Granite: return { 168, 146, 140, 255 };
-        case VoxelMaterial::Basalt: return { 62, 62, 68, 255 };
-        case VoxelMaterial::Sandstone: return { 212, 182, 132, 255 };
-        case VoxelMaterial::Limestone: return { 206, 202, 186, 255 };
-        case VoxelMaterial::Marble: return { 236, 234, 230, 255 };
-        case VoxelMaterial::Ash: return { 70, 66, 64, 255 };    // (#1591) volcanic ash
-        case VoxelMaterial::Lava: return { 150, 52, 20, 255 };  // (#1591) a crater's glowing crust
-        case VoxelMaterial::ManaField: return { 150, 170, 255, 255 }; // (#2581) a spell's mana field (GUESS: its kind tint comes in PR 9)
-        default: return { 128, 126, 124, 255 };
-    }
-}
 static void StrokeParticles(const Planetoid& p, Vector3 local, VoxelMaterial m, bool dig) {
-    const Color c = DustColor(m);
+    const Color c = TerrainMaterial_Get(m).dust; // (#2785) terrain_materials.txt `dust`
     ParticleBurst dust;
     dust.kind = ParticleKind::Dust; dust.color = { c.r, c.g, c.b, 200 }; dust.count = dig ? 10 : 7;
     dust.size = 0.35f; dust.life = 1.1f; dust.speed = 1.2f; dust.spread = 0.9f;

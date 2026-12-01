@@ -1,4 +1,5 @@
 #include "footsteps.h"
+#include "terrainmaterial.h"
 
 #include "audio.h"
 #include "avatar.h"
@@ -21,14 +22,15 @@ const char* StepSurface_Sound(StepSurface s) {
 }
 
 StepSurface StepSurfaceOfVoxel(VoxelMaterial m) {
-    switch (m) {
-        case VoxelMaterial::Grass: return StepSurface::Grass;
-        case VoxelMaterial::Sand: return StepSurface::Sand;
-        case VoxelMaterial::Gravel: case VoxelMaterial::Pebbles: case VoxelMaterial::Regolith: case VoxelMaterial::Ash: return StepSurface::Gravel;
-        case VoxelMaterial::Snow: return StepSurface::Snow;
-        case VoxelMaterial::Clay: case VoxelMaterial::Silt: case VoxelMaterial::Mud: case VoxelMaterial::Farmland: return StepSurface::Dirt;
-        default: return StepSurface::Stone; // rock and its strata, ore, ice
-    }
+    // (#2785) terrain_materials.txt `step`, by name ("stone" = step_stone), resolved once per material (unknown: stone)
+    static const std::vector<StepSurface> of = [] {
+        std::vector<StepSurface> v((size_t)VoxelMaterial::Count, StepSurface::Stone);
+        for (size_t i = 0; i < v.size(); ++i)
+            for (int k = 0; k < (int)StepSurface::Count; ++k)
+                if (std::string("step_") + TerrainMaterial_Get((int)i).step == StepSurface_Sound((StepSurface)k)) v[i] = (StepSurface)k;
+        return v;
+    }();
+    return (size_t)m < of.size() ? of[(size_t)m] : StepSurface::Stone;
 }
 
 StepSurface StepSurfaceOfPart(const Part& p) {
