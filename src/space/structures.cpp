@@ -71,6 +71,9 @@ constexpr float kWaterMargin = 8.0f, kMaxRise = 2.5f; // m: clear of water this 
 constexpr uint64_t kRingTile = 7ull << 48;             // past the six cube faces
 constexpr int kSpotTries = 4;                          // spots tried in a tile before it is left empty
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
+// (#1468) The underground sites of the cells looked at this session, by body (a cell's site is a pure function of the
+// seed; finding it reads the cave graph, and a cell whose site is out of range or native is looked at again every second).
+std::unordered_map<std::string, std::unordered_map<uint64_t, UndergroundSite>> underSites;
 // Built sites (#164 discovery): where they are and whether the player has found them (a waypoint then).
 struct BuiltSite { std::string body; uint64_t tile = 0; Vector3 dir{}; std::string name, kind; bool found = false; };
 std::vector<BuiltSite> builtSites;
@@ -1156,9 +1159,6 @@ constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground ce
 uint64_t UnderKey(int cx, int cy, int cz) {
     return kUnderTile | ((uint64_t)(cx + (1 << 19)) << 40) | ((uint64_t)(cy + (1 << 19)) << 20) | (uint64_t)(cz + (1 << 19));
 }
-// The sites of the cells looked at this session, by body (a cell's site is a pure function of the seed; finding it reads
-// the cave graph, and a cell whose site is out of range or native is looked at again every second).
-std::unordered_map<std::string, std::unordered_map<uint64_t, UndergroundSite>> underSites;
 struct MinePlan {                 // tests: the last mineshaft planned (body-local)
     uint32_t plot = 0;
     Vector3 stope{};              // the stope's middle, 1.5 m over its floor
