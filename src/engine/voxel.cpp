@@ -4709,6 +4709,7 @@ static void MeshTranslucentGround(const std::vector<float>& text, const std::vec
                 const Vector3 lp = Vector3Scale(verts[v], stride);
                 out.transPositions.insert(out.transPositions.end(), { lp.x, lp.y, lp.z });
                 out.transNormals.insert(out.transNormals.end(), { n.x, n.y, n.z });
+                out.transGround.push_back(onGround(v) ? 1.0f : 0.0f);
             }
             out.transIndices.push_back((unsigned short)remap[v]);
         }
@@ -5909,15 +5910,25 @@ TEST(Voxel, ManaFieldMeshesTranslucentApartFromTheGround) {
     // Translucent: both fields' shells, nothing else, and no face lying on the ground.
     ASSERT_FALSE(m.transIndices.empty());
     ASSERT_EQ(m.transPositions.size(), m.transNormals.size());
-    int onFloating = 0, onSunk = 0, stray = 0, below = 0, outward = 0;
+    ASSERT_EQ(m.transGround.size() * 3, m.transPositions.size());
+    int onFloating = 0, onSunk = 0, stray = 0, below = 0, outward = 0, rimFloating = 0, rimSunk = 0, rimOff = 0;
+    float rimHighest = 0.0f; // m above the ground: the highest flagged vertex
     for (size_t v = 0; v < m.transPositions.size() / 3; ++v) {
         const Vector3 p = at(m.transPositions, v);
         const Vector3 n = { m.transNormals[v * 3], m.transNormals[v * 3 + 1], m.transNormals[v * 3 + 2] };
         const float df = Vector3Distance(p, floating), ds = Vector3Distance(p, sunk);
-        if (df < radius + 0.35f) { ++onFloating; outward += Vector3DotProduct(n, Vector3Subtract(p, floating)) > 0.0f; }
-        else if (ds < radius + 0.35f) { ++onSunk; below += p.y < ManaFlatField::kGround - 0.05f; }
+        const bool rim = m.transGround[v] > 0.5f;
+        if (df < radius + 0.35f) { ++onFloating; outward += Vector3DotProduct(n, Vector3Subtract(p, floating)) > 0.0f; rimFloating += rim; }
+        else if (ds < radius + 0.35f) { ++onSunk; below += p.y < ManaFlatField::kGround - 0.05f; rimSunk += rim;
+            // On an edge from a field sample to a ground one, where the field's own density crosses: on the ground or up to a
+            // cell above it (marching cubes puts it along the edge), never under it and never higher.
+            if (rim) { rimHighest = std::max(rimHighest, p.y - ManaFlatField::kGround); rimOff += p.y < ManaFlatField::kGround - 0.05f || p.y > ManaFlatField::kGround + 1.0f; } }
         else ++stray;
     }
+    // (#2775) The rim flags (the shader fades the shell out there): the sunk field's ring on the ground, none in the air.
+    EXPECT_EQ(rimFloating, 0) << "a floating field's shell is flagged as meeting the ground";
+    EXPECT_GT(rimSunk, 4) << "the sunk field's rim on the ground is not flagged";
+    EXPECT_EQ(rimOff, 0) << "a flagged rim vertex is under the ground or over a cell above it (highest " << rimHighest << " m)";
     EXPECT_GT(onFloating, 20);
     EXPECT_GT(onSunk, 10);
     EXPECT_EQ(stray, 0);
