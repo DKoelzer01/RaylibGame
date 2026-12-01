@@ -512,10 +512,10 @@ void Shears(Canvas& cv) {
     cv.paint(Rot(Poly({ { 30, 32 }, { 34, 32 }, { 18, 6 }, { 14, 6 } }), 32, 32, -0.25f), Lin(kSteel * 0.9f));
     cv.paint(Ring(22, 46, 7, 2.2f), Flat({ 0.75f, 0.2f, 0.2f })); cv.paint(Ring(42, 46, 7, 2.2f), Flat({ 0.75f, 0.2f, 0.2f }));
 }
-void Bucket(Canvas& cv, C3 c, bool water) {
+void Bucket(Canvas& cv, C3 c, bool water, C3 fill = kWater) { // fill: the contents' colour (a filled bucket)
     cv.paint(Cut(Ring(32, 24, 16, 1.5f), Box(32, 34, 20, 10)), Flat(kSteel * 0.8f), 0.6f);
     cv.paint(Poly({ { 15, 24 }, { 49, 24 }, { 45, 56 }, { 19, 56 } }), Lin(c));
-    cv.paint(Ellipse(32, 24, 17, 4.5f), Flat(water ? kWater : c * 0.45f), 1.0f);
+    cv.paint(Ellipse(32, 24, 17, 4.5f), Flat(water ? fill : c * 0.45f), 1.0f);
     if (water) cv.shine(27, 23, 5, 1.2f, 0.6f);
 }
 void Telescope(Canvas& cv, C3 c) {
@@ -744,6 +744,7 @@ void PaintItem(Canvas& cv, const ItemDef& d, bool inscribed = false) {
     if (is({ "cabin", "station_core", "cargo_capsule", "launched_capsule" })) { Capsule3(cv, c); return; }
     if (id == "shears") { Shears(cv); return; }
     if (id == "bucket" || id == "water_bucket") { Bucket(cv, kSteel, id == "water_bucket"); return; }
+    if (id == "lava_bucket") { Bucket(cv, kSteel, true, { 1.0f, 0.36f, 0.08f }); return; } // (#1469) a filled bucket shows its contents' colour
     if (id == "telescope") { Telescope(cv, c); return; }
     if (id == "map") { MapIcon(cv); return; }
     if (id == "repair_kit") { Repair(cv); return; }
