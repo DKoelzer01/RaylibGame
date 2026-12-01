@@ -62,5 +62,8 @@ int ClipFor(const ArtModel& model, const ModelEntry* entry, const std::string& s
 // Main thread, once a frame: swaps in finished loads, and every 0.5 s (nowSeconds, any monotonic clock) re-reads
 // models.txt and the loaded files when their modification time changed. Returns the number of models swapped in.
 int ArtModels_Poll(double nowSeconds);
+// Tests (#2773): an entry as if models.txt ended with `model <id> <file>` (it wins over the table's; kept across
+// table reloads until ArtModels_Init or ArtModels_Shutdown). file is under the models root ("test/machine_states.glb").
+void ArtModels_TestEntry(const std::string& id, const std::string& file);
 
 } // namespace art

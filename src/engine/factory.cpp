@@ -165,6 +165,7 @@ struct MachineDef {
     int euOut = 0;
     std::vector<int> fuels;  // item ids it burns
     int waterPerTick = 0;    // litres of water per tick of burning (boilers, #229); 0: no water tank
+    std::vector<ConduitPortDef> ports; // (#2559) machines.txt's 7th column: "N:item_in E:item_out"; empty = item_in on the side faces
 };
 constexpr int kWaterTank = 4000;   // litres a boiler holds (four buckets)
 constexpr int kBucketLitres = 1000;
@@ -203,6 +204,10 @@ void LoadMachineDefs() {
         d.euOut = atoi(cols[3].c_str());
         if (cols.size() > 4) { std::stringstream fs(cols[4]); std::string fuel; while (fs >> fuel) d.fuels.push_back(tables.item(fuel)); }
         if (cols.size() > 5) d.waterPerTick = std::max(0, atoi(cols[5].c_str()));
+        if (cols.size() > 6 && !cols[6].empty()) {
+            std::string why;
+            if (!Conduit_ParsePorts(cols[6], d.ports, &why)) { d.ports.clear(); fprintf(stderr, "machines.txt %s: ports: %s\n", cols[0].c_str(), why.c_str()); }
+        }
     }
 }
 
@@ -466,7 +471,7 @@ struct PlotSim {
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
-    struct Published { bool near = false; std::vector<int> working, chests, stalled; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
+    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
     // (#1261) the summary sim's state (doc 2.1): Near ticks every tick; Measuring takes today's 20-tick step for 60 s and
     // counts each machine's crafts; Summary is advanced by rates (S2) until the plot comes near again.
     enum class Mode : uint8_t { Near, Measuring, Summary } mode = Mode::Near;
@@ -695,6 +700,7 @@ std::unordered_set<uint64_t> workingView;                          // machines w
 std::map<std::tuple<uint64_t, uint32_t, int>, int> anvilView;     // (#1613) the workpiece on each anvil of a near plot (item; viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> workingByPlot; // (#332) the same, by plot
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> stalledByPlot; // (#1243) machines stopped for a reason (no power, output full, no fuel, no water) on near plots (viewMutex)
+std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> unpoweredByPlot; // (#2773) those of them stopped for no power (viewMutex)
 // (#1269) every rotation part of the plots near the player, as of the last tick (viewMutex): models, gauges, tooltips
 struct RotPub { int part = -1; int64_t milli = 0; Rotation::Status status = Rotation::Status::Stopped; Rotation::NetResult net; };
 std::map<std::pair<uint64_t, uint32_t>, std::vector<RotPub>> rotView;
@@ -1131,17 +1137,10 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     for (const auto& [id, gone] : old) refund(gone.second);
     // The machines' item ports, in machine, cell and face order (N E S W).
     std::vector<std::pair<ConduitPortAt, int>> ports;
-    const Int3 side[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } };
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
-        const std::vector<Int3>& cells = ps.machines[mi].cells;
-        for (const Int3& c : cells)
-            for (int f = 0; f < 4; ++f) {
-                const Int3 n = { c.x + side[f].x, c.y, c.z + side[f].z };
-                if (std::find(cells.begin(), cells.end(), n) != cells.end()) continue; // an inner face
-                ConduitPortDef def; def.face = f; def.kind = ConduitPortKind::ItemIn;
-                ConduitPortAt p; p.slot = Conduit_PortSlot({ c.x, c.y, c.z }, 0, def); p.face = f; p.kind = def.kind;
-                ports.push_back({ p, (int)mi });
-            }
+        std::vector<CInt3> cells;
+        for (const Int3& c : ps.machines[mi].cells) cells.push_back({ c.x, c.y, c.z });
+        for (const ConduitPortAt& p : Conduit_CellPorts(cells, Def(ps.machines[mi].type).ports)) ports.push_back({ p, (int)mi });
     }
     auto machineAt = [&](CInt3 end, CInt3 next) {
         for (const auto& [p, mi] : ports) if (Conduit_BeltEndAtPort(end, next, p)) return mi;
@@ -2903,28 +2902,32 @@ void SimLoop() {
                 // plot republishes only what changed since it last did (they were rebuilt for every machine every tick: ~60%
                 // of a 5000-machine tick). A plot leaving "near" takes its entries away; a reset or a moved plot rebuilds all.
                 if (reset || viewsRebuild) {
-                    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); anvilView.clear();
+                    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear();
                     for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
                     viewsRebuild = false;
                 }
-                static std::vector<int> working, chests, stalled;
+                static std::vector<int> working, chests, stalled, unpowered;
                 static std::vector<std::pair<int, int>> anvils;
                 for (PlotSim& ps : plots) {
                     PlotSim::Published& pub = ps.pub;
                     auto unpublishWorking = [&] { for (int part : pub.working) workingView.erase(WorkingKey(ps.body, ps.plot, part)); workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
-                                                  stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear(); };
+                                                  stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
+                                                  unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
                     auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
                     auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
                     if (!ps.nearPlayer) {
                         if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
                         continue;
                     }
-                    working.clear(); chests.clear(); stalled.clear(); anvils.clear();
+                    working.clear(); chests.clear(); stalled.clear(); unpowered.clear(); anvils.clear();
                     uint64_t h = 1469598103934665603ull; // FNV-1a over the chests' parts and slots
                     auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
                     for (const Machine& m : ps.machines) {
                         if (m.status == MachineStatus::Working) working.push_back(m.part);
-                        else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) stalled.push_back(m.part); // (#1243)
+                        else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { // (#1243)
+                            stalled.push_back(m.part);
+                            if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); // (#2773) the unpowered look
+                        }
                         if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it: the finished piece first, else the last put on
                             int item = -1;
                             for (int i = 0; i < kSlots && item < 0; ++i) if (!Empty(m.out[i])) item = m.out[i].item;
@@ -2945,6 +2948,10 @@ void SimLoop() {
                     if (!pub.near || stalled != pub.stalled) { // (#1243) machine sounds' stall cues
                         if (stalled.empty()) stalledByPlot.erase({ ps.body, ps.plot }); else stalledByPlot[{ ps.body, ps.plot }] = stalled;
                         pub.stalled = stalled;
+                    }
+                    if (!pub.near || unpowered != pub.unpowered) {
+                        if (unpowered.empty()) unpoweredByPlot.erase({ ps.body, ps.plot }); else unpoweredByPlot[{ ps.body, ps.plot }] = unpowered;
+                        pub.unpowered = unpowered;
                     }
                     if (!pub.near || h != pub.chestHash || chests != pub.chests) {
                         unpublishChests();
@@ -3373,6 +3380,7 @@ std::vector<std::pair<std::string, int>> Factory::DrainOutputs(uint64_t body, ui
 }
 // (#1254) Fluid items in machine slots (alchemy's essences).
 void Factory::AddFluidPrefix(const std::string& prefix) { tables.addFluidPrefix(prefix); }
+std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t) { LoadRecipes(); return Def(t).ports; }
 bool Factory::IsFluidItem(const std::string& item) { return tables.fluid(tables.item(item)); }
 std::vector<Factory::FluidSlots> Factory::ReadFluids(const std::vector<MachineKey>& keys) {
     std::vector<FluidSlots> out(keys.size());
@@ -3848,6 +3856,12 @@ std::vector<int> Factory::StalledParts(uint64_t body, uint32_t plot) {
     if (remoteMode) return {}; // (not replicated yet: a joined client hears only working and idle)
     auto it = stalledByPlot.find({ body, plot });
     return it == stalledByPlot.end() ? std::vector<int>{} : it->second;
+}
+std::vector<int> Factory::UnpoweredParts(uint64_t body, uint32_t plot) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    if (remoteMode) return {}; // (not replicated yet, as StalledParts)
+    auto it = unpoweredByPlot.find({ body, plot });
+    return it == unpoweredByPlot.end() ? std::vector<int>{} : it->second;
 }
 void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);

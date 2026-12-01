@@ -3,6 +3,7 @@
 #include "animals.h"
 #include "mana.h"
 #include "spellhost.h"
+#include "spellworld.h"
 #include "worldtypes.h"
 
 #include <raymath.h>
@@ -69,11 +70,13 @@ bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>
     return true;
 }
 
-uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
-    (void)finds; (void)pvp;               // P6: with a player effect or pvp the mask gains kProjHitsPlayers
-    if (from.body == 0 || carrier.flies.empty() || carrier.speedDm <= 0) return 0;
+uint32_t SpellCarriers_SkipOf(uint64_t caster) {
+    if (caster == kSpellLocalCaster) return 0;
+    return caster < kSpellLocalCaster ? (uint32_t)caster : 0xFFFFFFFFu;
+}
+
+ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
     const Vector3 dir = Vector3Normalize(from.dir);
-    if (Vector3LengthSqr(dir) < 0.5f) return 0;
     ProjSpawn s;
     s.body = from.body;
     s.pos = from.origin;
@@ -83,9 +86,19 @@ uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, i
     s.owner = from.caster;
     s.damage = 0.0f;                      // the effects do the damage
     s.listener = kSpellListener;
+    // (#2820) Players stop a bolt only when it has something for them: an effect that does something to a player (a heal), or
+    // damage on a pvp server (whether that player may be hurt is decided at the hit: SpellWorldApi::Hostile). Its caster never.
     s.targets = kProjHitsCreatures;
+    if ((finds & kFindPlayer) != 0 || pvp) s.targets |= kProjHitsPlayers;
     s.skipSession = skipSession;
     s.authoritative = true;
+    return s;
+}
+
+uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
+    if (from.body == 0 || carrier.flies.empty() || carrier.speedDm <= 0) return 0;
+    if (Vector3LengthSqr(Vector3Normalize(from.dir)) < 0.5f) return 0;
+    const ProjSpawn s = SpellCarriers_Spawn(from, carrier, manaKind, finds, pvp, skipSession);
     const uint32_t id = Projectiles_Spawn(s);
     if (id == 0) return 0;
     live[id] = s.pos;
@@ -121,8 +134,20 @@ int SpellCarriers_BurstPick(std::vector<SpellBurstCand> cands, float radiusM, in
     return (int)hits.size();
 }
 
+SpellBurstCand SpellCarriers_BurstPlayer(uint64_t id, Vector3 feet, Vector3 centre, float scale) {
+    // The nearest point of the player's capsule axis (feet .. head) to the centre.
+    const Vector3 axis = Vector3Scale(Vector3Normalize(feet), kProjPlayerHeight);
+    const float t = std::min(1.0f, std::max(0.0f, Vector3DotProduct(Vector3Subtract(centre, feet), axis) / (kProjPlayerHeight * kProjPlayerHeight)));
+    const Vector3 on = Vector3Add(feet, Vector3Scale(axis, t));
+    SpellBurstCand c;
+    c.target = SpellTarget{ SpellTarget::Player, id };
+    c.at = DVec3(on);
+    c.distM = Vector3Distance(on, centre) * scale;
+    return c;
+}
+
 int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
-    (void)world; (void)caster;            // P6: the players within it, the caster included
+    (void)caster;                         // the caster is one of the players it reaches: what an effect does to it is the interpreter's rule
     hits.clear();
     at.clear();
     const Planetoid* body = from.body ? Planetoid::findNet(from.body) : nullptr;
@@ -138,6 +163,14 @@ int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int m
         c.target = SpellTarget{ SpellTarget::Creature, Animals_NetId(i) };
         c.at = DVec3(pos);
         cands.push_back(c);
+    }
+    // (#2820) And the players on that body, the caster included (a heal nova heals its caster; damage never reaches the caster
+    // and reaches another player only where SpellWorldApi::Hostile says so).
+    std::vector<SpellPlayerAt> players;
+    SpellWorld_Players(world, from.body, players);
+    for (const SpellPlayerAt& p : players) {
+        const SpellBurstCand c = SpellCarriers_BurstPlayer(p.id, p.feet, centre, (float)body->scale);
+        if (c.distM <= radiusM) cands.push_back(c);
     }
     return SpellCarriers_BurstPick(std::move(cands), radiusM, max, hits, at);
 }
@@ -274,6 +307,64 @@ TEST(SpellCarriers, LaunchFliesAShotAndEndStopsIt) {
     SpellCarriers_Reset();
     EXPECT_EQ(Projectiles_Count(), 0) << "a reset ends what flies";
     EXPECT_EQ(SpellCarriers_Live(), 0);
+}
+
+// (#2820; spec 8.1, suite SpellHost) A bolt meets players only when it carries something for them or the server plays pvp, and
+// never the caster it leaves from.
+TEST(SpellHost, BoltSkipsItsCaster) {
+    Tables();
+    const int bolt = SpellTokens_Find("bolt");
+    ASSERT_GE(bolt, 0);
+    const SpellToken& tok = SpellTokens_All()[bolt];
+    SpellCtx from;
+    from.caster = kSpellLocalCaster; from.body = 77;
+    from.origin = DVec3{ 100.0, 0.0, 0.0 };
+    from.dir = Vector3{ 0.0f, 1.0f, 0.0f };
+
+    EXPECT_EQ(SpellCarriers_SkipOf(kSpellLocalCaster), 0u) << "the local caster is player 0 to the projectile core";
+    EXPECT_EQ(SpellCarriers_SkipOf(5), 5u) << "a remote caster is its session";
+    EXPECT_EQ(SpellCarriers_SkipOf(kSpellLocalCaster + 1), 0xFFFFFFFFu) << "nobody";
+
+    // Bolt -> Burn, pvp off: as P4, creatures only.
+    ProjSpawn s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature, false, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures);
+    EXPECT_EQ(s.listener, 1);
+    EXPECT_TRUE(s.authoritative);
+    EXPECT_FLOAT_EQ(s.damage, 0.0f);
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature | kFindPoint, false, 0);
+    EXPECT_EQ(s.targets, kProjHitsCreatures) << "a light is nothing a player stops";
+
+    // Bolt -> Heal: players are in the mask, the caster is skipped.
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("life"), kFindPlayer, false, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures | kProjHitsPlayers);
+    EXPECT_EQ(s.skipSession, 0u) << "the local caster's bolt never hits the local player";
+
+    // Bolt -> Burn with pvp on, from a remote caster: players in the mask, its own session skipped.
+    from.caster = 5;
+    s = SpellCarriers_Spawn(from, tok, Mana_Find("fire"), kFindCreature, true, SpellCarriers_SkipOf(from.caster));
+    EXPECT_EQ(s.targets, kProjHitsCreatures | kProjHitsPlayers);
+    EXPECT_EQ(s.skipSession, 5u);
+    EXPECT_NE(s.skipSession, 0xFFFFFFFFu) << "a bolt that can meet players always skips someone";
+}
+
+// (#2820) A burst measures a player from the nearest point of its capsule axis (feet to head). A body whose up is +x here.
+TEST(SpellCarriers, BurstMeasuresAPlayerFromItsAxis) {
+    const Vector3 feet{ 1000.0f, 0.0f, 0.0f };
+    SpellBurstCand c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1001.6f, 0.0f, 0.0f }, 1.0f);   // a nova at the caster's own eye
+    EXPECT_EQ(c.target.kind, SpellTarget::Player);
+    EXPECT_EQ(c.target.id, 9u);
+    EXPECT_NEAR(c.distM, 0.0f, 1e-3f);
+    EXPECT_NEAR(c.at.x, 1001.6, 1e-3);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1000.85f, 0.0f, 3.0f }, 1.0f);                 // 3 m beside its middle
+    EXPECT_NEAR(c.distM, 3.0f, 1e-3f);
+    EXPECT_NEAR(c.at.x, 1000.85, 1e-3);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1003.7f, 0.0f, 0.0f }, 1.0f);                  // 2 m above its head
+    EXPECT_NEAR(c.distM, 2.0f, 1e-3f);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 998.0f, 0.0f, 0.0f }, 1.0f);                   // 2 m under its feet
+    EXPECT_NEAR(c.distM, 2.0f, 1e-3f);
+    EXPECT_NEAR(c.at.x, 1000.0, 1e-3);
+    c = SpellCarriers_BurstPlayer(9, feet, Vector3{ 1000.0f, 0.0f, 3.0f }, 2.0f);                  // a body at scale 2
+    EXPECT_NEAR(c.distM, 6.0f, 1e-3f);
 }
 
 // ---- P5 (#2808): the burst ----

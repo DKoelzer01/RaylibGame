@@ -1,1 +1,4 @@
-in-house: Art session (Claude), style-test slice #2452; source Z:rt-sources	ools\pickaxe_build.py
+in-house: Art session (Claude), style-test slice #2452; source Z:\art-sources\tools\pickaxe_build.py
+in-house: Art session (Claude), ranged weapons #2620; source Z:\art-sources\tools\ranged_build.py
+in-house: Art session (Claude), spell foci #2780; source Z:\art-sources\tools\focus_build.py
+in-house: Art session (Claude), held axe, shovel and hoe #2672; source Z:\art-sources\tools\handtools_build.py

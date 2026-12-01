@@ -354,9 +354,20 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             // (#2780) A spell focus too: upright as a tool, its grip wrap (0.14 m below the model's origin) in the fist. Its
             // runes are drawn carved: the avatar state names the item, not the copy, so an inscribed one is not known here.
             const bool focus = !ranged && !a.held.empty() && Magic_Enabled() && Foci_Find(a.held) >= 0;
+            // (#2672 batch G) A tool (pickaxe, axe, shovel, hoe) by its type's model, as the first-person view, its "head"
+            // tinted the tier's colour. The code tool's 0.56 m handle centred 0.2 m up the grip; the model's is 0.42 m.
+            const ToolSpec tool = ranged || focus ? ToolSpec{} : ToolOf(a.held);
             const art::ModelEntry* he = nullptr;
-            const auto heldArt = ranged || focus ? art::ArtModelFor("item:" + a.held, &he) : nullptr;
-            if (heldArt && focus) {
+            const auto heldArt = ranged || focus ? art::ArtModelFor("item:" + a.held, &he)
+                               : tool.type != ToolType::Hands ? art::ArtModelFor(std::string("item:") + ToolTypeName(tool.type), &he) : nullptr;
+            if (heldArt && tool.type != ToolType::Hands) {
+                constexpr float k = 0.56f / 0.42f;
+                const Matrix grip = MatrixMultiply(MatrixMultiply(MatrixScale(k, k, k), MatrixTranslate(0.0f, 0.2f, 0.0f)), MatrixRotateX(80.0f * DEG2RAD));
+                ArtTint tint;
+                const Color head = ToolTier(tool.tier);
+                tint.add(heldArt->materialIndex("head"), powf(head.r / 255.0f, 2.2f), powf(head.g / 255.0f, 2.2f), powf(head.b / 255.0f, 2.2f));
+                ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR), tint);
+            } else if (heldArt && focus) {
                 const Matrix grip = MatrixMultiply(MatrixTranslate(0.0f, 0.14f, 0.0f), MatrixRotateX(80.0f * DEG2RAD));
                 ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR), FocusRunesTint(*heldArt, a.held, false, 1.0f));
             } else if (heldArt) {

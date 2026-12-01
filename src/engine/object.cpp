@@ -2,6 +2,7 @@
 #include "gpumem.h"
 #include "textobject.h"
 #include "gameobject.h"
+#include "simclock.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include "terrainlayers.h"
@@ -173,7 +174,7 @@ void Chunk::setMesh(const ChunkMeshData& data) {
     if (transMesh.vaoId > 0 && data.transIndices.empty()) {
         if (transFading.vaoId > 0) UnloadMesh(transFading);
         transFading = transMesh;
-        transFadeT0 = GetTime();
+        transFadeT0 = SimTime(); // (#2840) game time: a headless run steps faster than the wall clock
         transMesh = Mesh{};
     }
     releaseMesh(keepWater);
