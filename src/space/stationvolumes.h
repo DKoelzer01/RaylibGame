@@ -17,7 +17,7 @@
 inline bool PartPassesAir(const Part& p) {
     const PartType t = p.type;
     return t == PartType::Cable || t == PartType::Conveyor || t == PartType::Pipe || t == PartType::Outlet || t == PartType::Torch ||
-           t == PartType::Ladder || t == PartType::Fence || (t == PartType::Gate && !GateSolid(p)) || t == PartType::Shaft || t == PartType::Lever;
+           t == PartType::Ladder || t == PartType::Fence || (t == PartType::Gate && !GateSolid(p)) || HatchOpen(p) || t == PartType::Shaft || t == PartType::Lever;
 }
 
 struct AirRoom {
@@ -45,7 +45,7 @@ inline std::vector<AirRoom> Station_FindRooms(const Plot& plot) {
         const auto it = plot.cells.find(c);
         if (it == plot.cells.end()) return false;
         const Part& p = plot.parts[it->second.part];
-        const bool door = p.type == PartType::Gate && GateSolid(p); // a shut door is a thin board that fills its opening
+        const bool door = (p.type == PartType::Gate && GateSolid(p)) || HatchShut(p); // a shut door is a thin board that fills its opening
         if ((!it->second.shape.full && !door) || PartPassesAir(p)) return false;
         const auto d = plot.damage.find(it->second.part);
         return d == plot.damage.end() || d->second < 1.0f;

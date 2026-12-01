@@ -939,6 +939,7 @@ void Machines_SubmitArt(Scene& world) {
                 const art::ModelEntry* entry = nullptr;
                 auto model = PartArt(plot->parts[s.part], &entry);
                 if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
+                if (HatchOpen(plot->parts[s.part])) continue; // (#1275) a swung-open hatch or airlock door leaves its doorway empty (the plot mesh skips it too)
                 Matrix local;
                 if (IsMachine(s.type)) {
                     // The plot frame (east, up, north) is left-handed: a z mirror makes it right-handed for the .glb (its

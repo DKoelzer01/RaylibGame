@@ -795,12 +795,8 @@ struct BoltAndBurstRows {
         std::ifstream f("resources/data/spelltokens.txt");
         std::stringstream ss; ss << f.rdbuf();
         std::string text = ss.str(), err;
-        const size_t row = text.find("token on_hit");
-        const size_t at = row == std::string::npos ? row : text.find("carriers touch", row);
-        EXPECT_NE(at, std::string::npos);
-        if (at != std::string::npos) text.insert(at + 14, " bolt");   // 14 = strlen("carriers touch")
-        text += "\ntoken bolt  | bo | carrier | Bolt  | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point\n"
-                "token burst | br | carrier | Burst | cost 50 | reach 40  | area 8 | finds creature player point\n";
+        EXPECT_NE(text.find("token bolt"), std::string::npos) << "the bolt ships (#2767); the burst row lands with P5";
+        text += "\ntoken burst | br | carrier | Burst | cost 50 | reach 40  | area 8 | finds creature player point\n";
         EXPECT_TRUE(SpellTokens_LoadText(text, err)) << err;
     }
     ~BoltAndBurstRows() { SpellTokens_Load(); }

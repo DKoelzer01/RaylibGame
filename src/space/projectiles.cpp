@@ -173,6 +173,10 @@ void Projectiles_End(uint32_t id) {
 void Projectiles_SetListener(uint8_t listener, std::function<ProjNext(const ProjHit&)> fn) { listeners[listener] = std::move(fn); }
 void Projectiles_Reset() { shots.clear(); }
 int Projectiles_Count() { return (int)shots.size(); }
+bool Projectiles_Where(uint32_t id, DVec3& pos) {
+    for (const Proj& p : shots) if (p.s.id == id) { pos = p.s.pos; return true; }
+    return false;
+}
 int Projectiles_Events(ProjEvent what) { return gEvents[(int)what]; }
 
 bool Proj_Breaks(uint32_t id, ProjKind kind) { return Roll(id) < Proj_Kind(kind).breakChance; }
