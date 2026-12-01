@@ -15,8 +15,6 @@
 #include "claims.h"
 #include "playerrecord.h"
 
-#include <ctime>
-
 using namespace spellplayers;
 
 namespace {
@@ -96,7 +94,7 @@ SCENARIO("magic/spell-pvp") {
         if (R.phase == 0 && !P.claim) {
             P.bobTeam = Teams_CreateSolo(Host_SessionUuid(Bob()), "bob");
             std::string why;
-            P.claim = Claims_Make(P.bobTeam, 99, c.body->name, R.bobAt, kClaimRadius, (int64_t)time(nullptr), why);
+            P.claim = Claims_Make(P.bobTeam, 99, c.body->name, R.bobAt, kClaimRadius, 1, why);   // (made at second 1: no rule here reads a claim's age)
             if (!c.check("claim: bob's team claims the land he stands on", P.claim != 0, why)) { c.fail("no claim"); return true; }
         }
         const int cast = Cast(c, "claim", P.book, P.price);

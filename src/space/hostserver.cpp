@@ -1202,8 +1202,11 @@ namespace {
             if (!s.online) continue;
             auto rit = remotes.find(s.id);
             if (rit == remotes.end() || !rit->second.player.nearest) continue;
-            const Planetoid* b = rit->second.player.nearest;
-            gAnimalTargets.push_back({ b->netId, b->toLocalD(rit->second.player.position).toFloat(), s.id, !rit->second.player.flyMode && !rit->second.survival.dead, HeldItem(s.id) }); // (#337: the dead aren't prey; #1868 held: only if had)
+            // (#2820, as #2643) At the anchored feet the snapshots send: the world position of a player not stepped lately lags
+            // the turning planet, and a creature or a bolt aimed there misses the player everyone sees.
+            uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+            if (!RemoteLocal(rit->second, body, at, scale)) continue;
+            gAnimalTargets.push_back({ body, at, s.id,!rit->second.player.flyMode && !rit->second.survival.dead, HeldItem(s.id) }); // (#337: the dead aren't prey; #1868 held: only if had)
         }
         // (#1223/#1224, Plan 12 testing) RAYLIBGAME_JOIN_CREATURE=1 (tools/test_join.sh): once two players have been playing for
         // 3 s, a thornback (a creature on the brain) by the first; it hunts and bites them; from 6 s on the server hits it for 10

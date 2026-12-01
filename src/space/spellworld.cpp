@@ -71,8 +71,8 @@ bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string&
 static bool FeetAndDir(Scene& world, uint64_t caster, Vector3& feet, Vector3& dir) {
     if (caster == kSpellLocalCaster) {
         Player& p = LocalSession().player;
-        if (!p.nearest) return false;
-        feet = p.nearest->toLocalOf(p.position, world.renderOrigin);
+        uint64_t body = 0;
+        if (!SpellWorld_Feet(world, caster, body, feet)) return false;
         dir = Vector3Normalize(p.nearest->dirToLocal(p.forward));
         return true;
     }
@@ -326,8 +326,10 @@ void SpellWorld_Players(Scene& world, uint64_t body, std::vector<SpellPlayerAt>&
     if (body == 0) return;
     if (!gAnimalsReplicated) {   // (the rule of the projectile core, projectiles.cpp: the local player, unless this is a client)
         PlayerSession& s = LocalSession();
-        if (s.player.nearest && s.player.nearest->netId == body && !s.survival.dead && !s.player.flyMode)
-            out.push_back({ kSpellLocalCaster, body, s.player.nearest->toLocalOf(s.player.position, world.renderOrigin) });
+        uint64_t on = 0;
+        Vector3 feet{};
+        if (SpellWorld_Feet(world, kSpellLocalCaster, on, feet) && on == body && !s.survival.dead && !s.player.flyMode)
+            out.push_back({ kSpellLocalCaster, body, feet });
     }
     // A host's remote players, the list the creatures and the projectile core use (hostserver.cpp SetAnimalTargets), each at the
     // feet the server's anchored state has (a remote not stepped lately has a stale world position, #2643).
