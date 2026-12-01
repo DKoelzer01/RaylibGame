@@ -38,6 +38,8 @@ struct CacheRoll {
 
 // band: 0 surface or shallow, 1 middle (250-500 m), 2 deep (500 m+), from the cache cell's depth.
 std::vector<CacheRoll> Caches_Roll(uint64_t worldSeed, uint64_t cacheId, CacheKind kind, int band, const CacheTeam& team);
+// The band of a cache `depth` m under the ground (the depth table's bands, depthtable.h; above the ground counts as 0).
+int Caches_BandAtDepth(float depth);
 // Host, after the roll: the team-side rewards (alternate recipes into the team's list, research units). The open flow
 // applies parts (inventory, overflow dropped) and blueprints (the team library) itself. (Defined in src/space: research.)
 void Caches_ApplyTeam(int teamId, const std::vector<CacheRoll>& rolls);
