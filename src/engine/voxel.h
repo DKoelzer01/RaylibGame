@@ -242,6 +242,9 @@ public:
     // The ground beside a river before the river shapes it (#640): elevation() without the channel and with the gullies
     // and cliff faces faded out, as elevation() does near a river. The bake-native network holds its levels under it.
     float riverBankHeight(Vector3 dir) const;
+    // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
+    // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
+    float riverBakeGround(Vector3 dir) const;
     // The generated water's level for the chunk water lattice (#609): waterElevation, plus a narrow stream's level out to
     // about half a lattice step beside it where the ground stands over the water (the terrain hides it there), so a
     // lattice of nodes 4 samples apart does not miss a stream narrower than its spacing.
@@ -333,6 +336,8 @@ public:
     // scale so borders interleave instead of running as hard lines; tints use the smooth climate.
     struct Climate { float temp = 15.0f, moist = 0.5f; }; // temp in C (annual mean at the surface), moist 0..1
     Climate climateAt(Vector3 dir, float elev) const;
+    // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape lowers the ground by; #2524).
+    static float swampWeight(float temp, float moist, float h);
     Biome biomeAt(Vector3 dir, float elev) const;
     Biome biomeOf(const Climate& c, float elev) const;
     // Biome variants (#1977, biomevariants.h): a ~2.5 km variant noise, mapped to an even 0..1 over the planet
@@ -577,6 +582,7 @@ struct ChunkMeshData {
     // (stride <= 2 m). Its faces against opaque ground are left out (they lie on the opaque mesh).
     std::vector<float> transPositions;
     std::vector<float> transNormals;
+    std::vector<float> transGround;       // (#2775) per vertex: 1 on the opaque ground (the shell's rim), else 0
     std::vector<unsigned short> transIndices;
     std::vector<float> grass;             // grass tufts (foliage.h: kGrassFloats each), finest level only
     std::vector<unsigned short> indices;

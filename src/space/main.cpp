@@ -2305,6 +2305,30 @@ int main(int argc, char** argv)
                 in[k * 4] = d.x; in[k * 4 + 1] = d.y; in[k * 4 + 2] = d.z;
                 in[k * 4 + 3] = fps[(rng() >> 4) % (sizeof(fps) / sizeof(fps[0]))];
             }
+            // (#2524) Swamps: up to 8 sites anywhere on the planet (seed 42 has none within 5 km of the start); the last
+            // 32,768 points lie within 400 m of them, and blocks are compared on them below. The points check the shader's
+            // swamp floor against the CPU's without a bake (applied once, in biomeShape); the blocks check chunk builds on
+            // the baked ground, where the floor is in the bake's input and nothing pulls it down again.
+            std::vector<Vector3> swampSites;
+            {
+                std::mt19937 srng(29);
+                for (int t = 0; t < 400000 && swampSites.size() < 8; ++t) {
+                    Vector3 d;
+                    do d = { u(srng), u(srng), u(srng) }; while (Vector3LengthSqr(d) < 0.01f || Vector3LengthSqr(d) > 1.0f);
+                    d = Vector3Normalize(d);
+                    const float g = pf->elevation(d, 8.0f);
+                    if (g < 2.5f) continue;
+                    const PlanetField::Climate cl = pf->climateAt(d, g);
+                    if (PlanetField::swampWeight(cl.temp, cl.moist, g) >= 0.9f) swampSites.push_back(d);
+                }
+                const int swampN = swampSites.empty() ? 0 : 1 << 15;
+                for (int k = N - swampN; k < N; ++k) {
+                    const Vector3 s = swampSites[k % swampSites.size()];
+                    const Vector3 a = Vector3Normalize(Vector3CrossProduct(s, fabsf(s.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })), b2 = Vector3CrossProduct(a, s);
+                    const Vector3 d = Vector3Normalize(Vector3Add(s, Vector3Add(Vector3Scale(a, 400.0f * u(srng) / pf->radius), Vector3Scale(b2, 400.0f * u(srng) / pf->radius))));
+                    in[k * 4] = d.x; in[k * 4 + 1] = d.y; in[k * 4 + 2] = d.z;
+                }
+            }
             std::vector<float> params;
             pf->gpuNoiseParams(params);
             ComputeBuffer bin, bout;
@@ -2338,6 +2362,15 @@ int main(int argc, char** argv)
             }
             printf("bench: terrain gpu: %d points, %d exact, %d over 1e-4 m, worst %.3g m (cpu %.4f gpu %.4f at fp %.2f); cpu %.0f ms (1 thread), gpu %.1f ms (incl. readback) -> %s\n",
                    N, exact, over, worst, cpu[worstK], gpu[worstK], in[worstK * 4 + 3], cpuMs, gpuMs, over == 0 ? "PASS" : "FAIL");
+            // (#2524) Of the points by the swamp sites: those the swamp pulls down (its weight at the pulled-down height), and
+            // how many of them differ.
+            int swampPts = 0, swampOver = 0;
+            for (int k = swampSites.empty() ? N : N - (1 << 15); k < N; ++k) {
+                if (cpu[k] < 2.0f) continue;
+                const PlanetField::Climate cl = pf->climateAt({ in[k * 4], in[k * 4 + 1], in[k * 4 + 2] }, cpu[k]);
+                if (PlanetField::swampWeight(cl.temp, cl.moist, cpu[k]) <= 0.0f) continue;
+                ++swampPts; swampOver += fabs((double)gpu[k] - cpu[k]) > 1e-4;
+            }
             bin.destroy(); bout.destroy(); prog.unload();
             // Step 4 (#147): whole density blocks (as chunk builds sample them: CHUNK_SIZE + 4 per axis), CPU
             // PlanetField::sampleBlock vs the GPU, at every level of detail, around the start and anywhere.
@@ -2436,7 +2469,25 @@ int main(int argc, char** argv)
             const bool dPass = deepGridOff || (dBlocks > 0 && dCaves > 0 && dCarved > 0 && dOver == 0);
             printf("bench: terrain gpu: under the band's floor: %d blocks at deep passages (%d with cave segments, %lld samples carved), %lld samples over 1e-4 -> %s\n",
                    dBlocks, dCaves, dCarved, dOver, dPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass && dPass ? 0 : 1;
+            // (#2524) Swamps: blocks on the swamp sites at 0.25-64 m strides, on the baked ground as chunk builds sample them.
+            int sBlocks = 0; long long sbOver = 0; double sbWorst = 0.0;
+            for (size_t s = 0; s < swampSites.size(); ++s)
+                for (float stride : { 0.25f, 1.0f, 4.0f, 16.0f, 64.0f }) {
+                    const Vector3 d = swampSites[s];
+                    const Vector3 o = Vector3AddValue(Vector3Scale(d, pf->radius + pf->elevation(d) + 0.2f * stride * E), -0.5f * stride * (E - 1));
+                    const float fp = std::max(stride, 1.0f);
+                    PlanetField::BlockGrid g;
+                    if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                    pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                    if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: swamp block dispatch failed -> FAIL\n"); return 1; }
+                    ++sBlocks;
+                    for (size_t k = 0; k < cpuB.size(); ++k) { const double e = fabs((double)gpuB[k] - cpuB[k]); sbWorst = std::max(sbWorst, e); sbOver += e > 1e-4; }
+                }
+            // (A planet without a swamp passes: nothing to compare.)
+            const bool sPass = swampSites.empty() || (swampPts > 0 && swampOver == 0 && sBlocks > 0 && sbOver == 0);
+            printf("bench: terrain gpu: swamps: %d sites; %d points pulled down, %d over 1e-4 m; %d blocks, %lld samples over 1e-4, worst %.3g -> %s\n",
+                   (int)swampSites.size(), swampPts, swampOver, sBlocks, sbOver, sbWorst, sPass ? "PASS" : "FAIL");
+            return over == 0 && bOver == 0 && gPass && dPass && sPass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {
@@ -2910,7 +2961,7 @@ int main(int argc, char** argv)
                         // The ground the rivers run on (relief out, before their valleys and channels), and the lowest water
                         // level of the river links within the valleys' reach (the deepest valley floor that may cut here).
                         float lowLevel = 1e30f, lowDist = 0.0f;
-                        net->forEachPieceNear(d, 175.0f, [&](float dist, float plv, float, float) { if (plv < lowLevel) { lowLevel = plv; lowDist = dist; } });
+                        net->forEachPieceNear(d, 175.0f, [&](const RiverNetwork::Near& nr) { if (nr.level < lowLevel) { lowLevel = nr.level; lowDist = nr.dist; } });
                         printf("bench: probe river: %+5.0f E %+5.0f N  level %6.1f bed %6.1f ground %6.1f base %6.1f  half %4.1f banks %6.1f %6.1f  river ground %6.1f, lowest water near %6.1f %3.0f m off%s\n",
                                e, nn, level, level - depth, wf->elevation(d, 0.0f), wf->elevationBase(d, 0.0f), h.halfWidth, bankL, bankR,
                                wf->riverBankHeight(d), lowLevel, lowDist, inLake ? " (lake)" : "");

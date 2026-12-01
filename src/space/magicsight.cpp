@@ -108,6 +108,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "voxel.h"
 #include "world.h"
 #include "magicdiscovery.h" // (#1250) the Arcane line's study steps
+#include "magicmachines.h"  // (#2772) the siphon streams
 #include "survival.h"       // QuestBook_Count
 #include "tome.h"           // (#1251) aspects from studies, the team's pages
 #include "burden.h"         // (#1255) strain and burden
@@ -397,7 +398,10 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
 void MagicSight_Draw3D(Scene& world) {
     if (!Magic_Enabled()) return;
     const MagicPlayerState& s = LocalSession().magic;
-    if (s.sight && s.shown) Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
+    if (s.sight && s.shown) {
+        Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
+        MagicMachines_DrawStreams(world); // (#2772) mana flowing from a node into its siphons
+    }
     BurdenSymptoms_Draw3D(world); // (#2403) the wisp
 }
 

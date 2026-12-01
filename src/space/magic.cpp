@@ -189,19 +189,31 @@ void Magic_DrawDebugHUD(Scene& world) {
     }
 }
 
+namespace { int leyGlowDrawn = 0; float leyGlowScale = 1.0f; constexpr float kGlowUnder = 0.4f; }
+// GUESS values (#2479): 0.08 by day, 0.3 at night, the change from the sun 10 degrees up to 6 under the horizon.
+float Magic_LeyGroundGlow(float sunUp) {
+    const float night = 1.0f - std::clamp((sunUp + 0.1f) / 0.27f, 0.0f, 1.0f);
+    return 0.08f + 0.22f * night * night * (3.0f - 2.0f * night);
+}
+int Magic_LeyGlowDrawn() { return leyGlowDrawn; }
+void Magic_SetLeyGroundGlowScale(float s) { leyGlowScale = s; }
+
 // ---- Magic sight's look (#1249; the magic doc section 2): faint ribbons coloured by kind, glowing with the line's flow and
 // pulsing along it; nodes as pulsing glows. Additive, never writing depth; hidden by rock unless the sight sees through it.
 void Magic_DrawSight3D(Scene& world, float range, bool throughRock) {
     const ManaField* f = Magic_Field(world);
     Planetoid* body = nullptr; const PlanetField* pf = nullptr; Vector3 local, dir;
     if (!f || !CameraLocal(world, body, pf, local, dir)) return;
+    leyGlowDrawn = 0;
     const float step = std::clamp(range / 25.0f, 2.0f, 16.0f);
     // 0.8 m over the height field: the meshed ground and the grass stand above it in places, and a flat ribbon under them is lost.
     Refresh(sight, *f, *pf, dir, range, step, 0.2f * range, 0.8f, range * 1.5f, true);
-    const float t = (float)GetTime();
+    // (#2772) Game time, not wall time: the pulse keeps step with the world (pauses, fixed-step captures, a fast runner).
+    const float t = (float)SimTime();
     const Vector3 anchor = Vector3Scale(dir, pf->radius);
     const Vector3 eye = Vector3Subtract(local, anchor);
     const Matrix m = body->localModel(DVec3{ anchor.x, anchor.y, anchor.z }, world.renderOrigin);
+    const float groundGlow = leyGlowScale * Magic_LeyGroundGlow(Vector3DotProduct(Vector3Normalize(world.sunDirection), body->dirToWorld(dir)));
     rlDrawRenderBatchActive();
     rlPushMatrix();
     rlMultMatrixf(MatrixToFloat(m));
@@ -209,6 +221,38 @@ void Magic_DrawSight3D(Scene& world, float range, bool throughRock) {
     rlDisableDepthMask();
     rlDisableBackfaceCulling();
     if (throughRock) rlDisableDepthTest();
+    // (#2772) The ground glow: a wide faint band on the ground under each ribbon, brighter at night, so a line reads as
+    // lighting the land it runs through and not only as a strip floating over it. kGlowUnder (0.4 m) under the
+    // ribbon, which rides 0.8 m over the height field: 0.05 m over it was under the meshed ground and grass (capture
+    // ley-glow2772-051101 showed no glow). Up to 3x the ribbon's width.
+    rlBegin(RL_QUADS);
+    for (size_t i = 0; i < sight.segs.size(); ++i) {
+        const ManaSegment& s = sight.segs[i];
+        const Vector3 a = Vector3Subtract(Vector3Subtract(sight.segPos[2 * i], anchor), Vector3Scale(dir, kGlowUnder));
+        const Vector3 b = Vector3Subtract(Vector3Subtract(sight.segPos[2 * i + 1], anchor), Vector3Scale(dir, kGlowUnder));
+        const Vector3 mid = Vector3Scale(Vector3Add(a, b), 0.5f);
+        const Vector3 flat = Vector3Subtract(Vector3Subtract(mid, eye), Vector3Scale(dir, Vector3DotProduct(Vector3Subtract(mid, eye), dir)));
+        const float d = Vector3Length(flat);
+        if (d > range) continue;
+        const float fade = 1.0f - std::clamp((d - 0.6f * range) / (0.4f * range), 0.0f, 1.0f);
+        const float alpha = std::clamp(groundGlow * std::clamp(0.35f + sight.segFlow[i], 0.0f, 1.2f) * fade, 0.0f, 1.0f);
+        if (alpha < 0.01f) continue;
+        Vector3 side = Vector3CrossProduct(Vector3Subtract(b, a), dir);
+        const float sl = Vector3Length(side);
+        if (sl < 1e-4f) continue;
+        side = Vector3Scale(side, 3.0f * (0.3f + 0.6f * s.strength) / sl);
+        const Color c = KindColour(BaseKind(s.base), (unsigned char)(255 * alpha));
+        // Bright on the line, nothing at the band's edges (two quads, each fading outward).
+        const Vector3 e0 = Vector3Subtract(a, side), e1 = Vector3Add(a, side), e2 = Vector3Add(b, side), e3 = Vector3Subtract(b, side);
+        rlColor4ub(c.r, c.g, c.b, 0); rlVertex3f(e0.x, e0.y, e0.z);
+        rlColor4ub(c.r, c.g, c.b, c.a); rlVertex3f(a.x, a.y, a.z); rlVertex3f(b.x, b.y, b.z);
+        rlColor4ub(c.r, c.g, c.b, 0); rlVertex3f(e3.x, e3.y, e3.z);
+        rlColor4ub(c.r, c.g, c.b, c.a); rlVertex3f(a.x, a.y, a.z);
+        rlColor4ub(c.r, c.g, c.b, 0); rlVertex3f(e1.x, e1.y, e1.z); rlVertex3f(e2.x, e2.y, e2.z);
+        rlColor4ub(c.r, c.g, c.b, c.a); rlVertex3f(b.x, b.y, b.z);
+        ++leyGlowDrawn;
+    }
+    rlEnd();
     rlBegin(RL_QUADS);
     for (size_t i = 0; i < sight.segs.size(); ++i) {
         const ManaSegment& s = sight.segs[i];
@@ -270,3 +314,13 @@ bool Magic_SightNodeAhead(Scene& world, float range, ManaNode& out, float& dist)
     }
     return found;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(Magic, LeyGroundGlowIsFaintByDayAndBrightAtNight) {
+    EXPECT_NEAR(Magic_LeyGroundGlow(0.8f), 0.08f, 1e-4f) << "by day";
+    EXPECT_NEAR(Magic_LeyGroundGlow(-0.8f), 0.30f, 1e-4f) << "at night";
+    float last = Magic_LeyGroundGlow(1.0f);
+    for (float up = 1.0f; up >= -1.0f; up -= 0.01f) { const float g = Magic_LeyGroundGlow(up); EXPECT_GE(g, last - 1e-6f) << up; last = g; }
+}
+#endif

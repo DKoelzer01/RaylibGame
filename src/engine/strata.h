@@ -22,6 +22,7 @@ struct StrataColumn {
     // (#1990) The biome's bake multipliers here (BiomeVariantTable::BakeMul; 1 = as before): only the erosion bake reads
     // them, from its own strata callback (PlanetField::bakeStrataColumn).
     float kMul = 1.0f, talusMul = 1.0f, creepMul = 1.0f, glacialMul = 1.0f;
+    float upliftMul = 1.0f; // (#2524) 0 in a swamp: its floor stays where the bake's input put it
     float pinch = 0.5f;     // (#2064) 0..1 a lateral value (~3.5 km): lenticular beds pinch out where it is under their own threshold
     float caprock = 0.0f;   // (#1990 step 4) 0..1 aridity: resistant beds thicken over the soft ones (mesas and buttes)
 };

@@ -275,6 +275,11 @@ void main()
         float swirl = smoothstep(0.5, 0.72, band);
         color = color * 0.35 + tint * (0.5 + 2.2 * fres + 1.1 * swirl);
         fieldAlpha = clamp(0.1 + 0.6 * fres + 0.22 * swirl, 0.0, 0.85) * (1.0 - smoothstep(100.0, 150.0, dist));
+        // (#2775) Where it meets the ground (fragSun 0 at the rim's vertices, 1 a triangle up: object.cpp) it fades out: the
+        // rim's normals bend into grazing angles there and the fresnel made jagged bright fins.
+        float rim = smoothstep(0.0, 0.85, fragSun);
+        fieldAlpha *= rim;
+        color *= mix(0.4, 1.0, rim);
         if (fieldFade < 1.0) {
             // (#2775) Expiring: it dissolves along its own bands (the thin parts first), a bright edge running ahead of the
             // holes, and dims as it goes.
