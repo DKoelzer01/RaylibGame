@@ -90,9 +90,17 @@ SCENARIO("visual/mana-field") {
                 ApplyTerrainEdit(*c.body, e);
             }
         }
+        static int peakFading = 0;
+        int fading = 0;
+        for (const auto& kv : c.body->nodes) fading += kv.second->transFading.vaoId > 0;
+        peakFading = std::max(peakFading, fading);
         c.waitingFor("the nodes rebuilt without the fields");
         if (c.t < 2.0 || !WorldIdle()) return false;
         c.eq("no field shells left", ShellNodes(*c.body), 0);
+        if (c.t > 3.4) { // (#2775) the expired shells dissolved (0.5 s) and were freed
+            c.check("the expired shells dissolved rather than vanishing", peakFading > 0);
+            c.eq("dissolved shells freed", fading, 0);
+        }
         c.check("no field material left in the ground", c.body->materialAt(sunk) != VoxelMaterial::ManaField && c.body->materialAt(big) != VoxelMaterial::ManaField);
         c.check("the field's space is air again", c.body->densityAt(floating) < ISO_LEVEL && c.body->densityAt(big) < ISO_LEVEL);
         return c.t > 3.5;

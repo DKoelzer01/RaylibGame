@@ -581,18 +581,14 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
     const Vector3 c = (p.worldPos - ctx.renderOrigin).toFloat();
     const float scale = p.scale;
     const std::array<float, 4> occluder = { c.x, c.y, c.z, (p.kind == BodyKind::Planet || p.kind == BodyKind::Moon) ? std::max(0.0f, p.radius - 60.0f) * scale : 0.0f };
-    for (Chunk* ch : p.drawList) {
-        if (ch->transMesh.vaoId == 0 || ch->fadeOut || !ch->isActive) continue;
-        const Matrix model = placer.model(ch->key);
-        const float h = ch->key.size() * 0.5f;
-        const Vector3 centre = Vector3Transform({ h, h, h }, model);
-        if (ctx.frustum && !ctx.frustum->sphereVisible(centre, h * 1.7320508f * scale)) continue;
-        const Mesh mesh = ch->transMesh;
+    const double now = GetTime();
+    // fade: 1 for a standing field, falling to 0 while an expired one dissolves (#2775, parts.fs fieldFade).
+    auto submit = [&](const Mesh& mesh, const Matrix& model, Vector3 centre, float fade) {
         const Shader shader = *ctx.partShader;
         const int occluderLoc = ctx.partOccluderLoc;
         const std::function<void(Shader&)> bind = ctx.bindSunLighting;
         int* calls = ctx.drawCalls;
-        Translucent_Submit(Vector3DistanceSqr(centre, ctx.cameraPos), [mesh, shader, occluderLoc, occluder, bind, model, calls] {
+        Translucent_Submit(Vector3DistanceSqr(centre, ctx.cameraPos), [mesh, shader, occluderLoc, occluder, bind, model, calls, fade] {
             static Material material = LoadMaterialDefault();
             Shader sh = shader;
             material.shader = sh;
@@ -600,14 +596,26 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             if (bind) bind(sh);
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
-            const float t = (float)fmod(GetTime(), 3600.0);
-            const int loc = GetShaderLocation(sh, "translucent");
+            const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
+            const int loc = GetShaderLocation(sh, "translucent"), fadeLoc = GetShaderLocation(sh, "fieldFade");
             SetShaderValue(sh, GetShaderLocation(sh, "time"), &t, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sh, fadeLoc, &fade, SHADER_UNIFORM_FLOAT);
             SetShaderValue(sh, loc, &field, SHADER_UNIFORM_INT);
             DrawMesh(mesh, material, model);
             SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
+            SetShaderValue(sh, fadeLoc, &whole, SHADER_UNIFORM_FLOAT);
             if (calls) ++*calls;
         });
+    };
+    for (Chunk* ch : p.drawList) {
+        if (ch->transFading.vaoId > 0 && now - ch->transFadeT0 >= Chunk::kFieldFadeSeconds) { UnloadMesh(ch->transFading); ch->transFading = Mesh{}; }
+        if ((ch->transMesh.vaoId == 0 && ch->transFading.vaoId == 0) || ch->fadeOut || !ch->isActive) continue;
+        const Matrix model = placer.model(ch->key);
+        const float h = ch->key.size() * 0.5f;
+        const Vector3 centre = Vector3Transform({ h, h, h }, model);
+        if (ctx.frustum && !ctx.frustum->sphereVisible(centre, h * 1.7320508f * scale)) continue;
+        if (ch->transMesh.vaoId > 0) submit(ch->transMesh, model, centre, 1.0f);
+        if (ch->transFading.vaoId > 0) submit(ch->transFading, model, centre, 1.0f - (float)((now - ch->transFadeT0) / Chunk::kFieldFadeSeconds));
     }
 }
 

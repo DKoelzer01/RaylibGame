@@ -26,6 +26,7 @@ uniform vec4 fogShell;
 // from their own side. 2: a mana field's shell (translucent ground, world.cpp SubmitTranslucentGround). 0 for the opaque pass.
 uniform int translucent;
 uniform float time; // s (the game clock mod 3600): a mana field's drift
+uniform float fieldFade = 1.0; // (#2775) 1 for a standing mana field, falling to 0 while an expired one dissolves
 
 #include "shadow.glsl"
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
@@ -236,6 +237,14 @@ void main()
         float swirl = smoothstep(0.5, 0.72, band);
         color = color * 0.35 + tint * (0.5 + 2.2 * fres + 1.1 * swirl);
         fieldAlpha = clamp(0.1 + 0.6 * fres + 0.22 * swirl, 0.0, 0.85) * (1.0 - smoothstep(100.0, 150.0, dist));
+        if (fieldFade < 1.0) {
+            // (#2775) Expiring: it dissolves along its own bands (the thin parts first), a bright edge running ahead of the
+            // holes, and dims as it goes.
+            float cut = 1.0 - fieldFade;
+            float keep = smoothstep(cut - 0.06, cut + 0.06, band);
+            color += tint * 2.0 * (1.0 - keep) * smoothstep(cut - 0.2, cut, band);
+            fieldAlpha = max(fieldAlpha * keep, 0.6 * (1.0 - keep) * smoothstep(cut - 0.2, cut, band)) * (0.4 + 0.6 * fieldFade);
+        }
     }
     if (fogShell.w > 0.0) {
         vec3 rd = (fragPosition - viewPos) / max(dist, 1e-3);

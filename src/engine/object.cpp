@@ -82,7 +82,11 @@ void GameObject::drawDepthOnly(const RenderContext& ctx) {
 // Chunk
 // ---------------------------------------------------------------------------------------------
 
-Chunk::~Chunk() { wanted->store(0); releaseMesh(); }
+Chunk::~Chunk() {
+    wanted->store(0);
+    releaseMesh();
+    if (transFading.vaoId > 0) UnloadMesh(transFading);
+}
 
 void Chunk::releaseMesh(bool keepWater) {
     TerrainArena_Free(arena);
@@ -164,6 +168,14 @@ void Chunk::setMesh(const ChunkMeshData& data) {
     // Water a water-only rebuild meshed from a newer snapshot stays (this build saw older water); it is redrawn
     // against the new terrain soon (waterDirty).
     const bool keepWater = data.waterSeq < waterSeq;
+    // (#2775) A field gone from this node (expired): its shell dissolves instead of vanishing in one frame. (A node keeping
+    // some field swaps shells at once: two shells blended over each other would flash brighter.)
+    if (transMesh.vaoId > 0 && data.transIndices.empty()) {
+        if (transFading.vaoId > 0) UnloadMesh(transFading);
+        transFading = transMesh;
+        transFadeT0 = GetTime();
+        transMesh = Mesh{};
+    }
     releaseMesh(keepWater);
     waterCache = data.waterCache;
     // A change it must show (the kept water is cut by the old terrain): not held back by the coarse nodes' gate (#381 review).
