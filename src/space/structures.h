@@ -56,5 +56,16 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out);
+// Tests (#1468 step 2): the colony underground site nearest a body-local point (within range) built at once as a
+// mineshaft. The site's frame and passage anchor, the stope's middle (body-local), and what was checked: the points
+// along the entrance, drift, cross-cuts and stope that are open, the parts placed, the chests waiting for mine_cache,
+// and how many of 5 points 1.5 m outside the room box are still rock. false: no colony site there.
+struct MineshaftInfo {
+    bool built = false;
+    Vector3 anchor{}, dir{}, up{}, side{}, stope{};
+    float depth = 0.0f, distance = 0.0f, floorDrop = 0.0f;
+    int colony = 0, native = 0, parts = 0, openPoints = 0, openAir = 0, crossCuts = 0, torches = 0, chests = 0, rockRound = 0;
+};
+bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, MineshaftInfo& out);
 
 #endif

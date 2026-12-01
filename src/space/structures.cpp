@@ -10,6 +10,7 @@
 #include "plots.h"
 #include "scene.h"
 #include "trees.h"
+#include "undergroundsites.h"
 #include "animals.h"
 #include "navigation.h"
 #include "net.h"
@@ -1109,7 +1110,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); jobs.clear(); lastCheck = -10.0; }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); jobs.clear(); lastCheck = -10.0; }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1141,6 +1142,119 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     }
     if (GroundDistance(up, start, pf->radius) < kRingFar + kBuildRange)
         for (int k = 0; k < 2; ++k) consider(kRingTile + (uint64_t)k, start);
+}
+
+// Underground sites (#1468 step 2): the lost colony's mineshafts. The site layer (undergroundsites.h) gives a room box in
+// solid rock beside a cave passage; the mine is cut inside it, in the box's own frame (x along the entrance direction,
+// y up, z to the side; the origin is the box's centre): a drift from the passage's wall, level with the passage's
+// floor, two or three cross-cuts off it, and a stope at its end with a chest (loot table mine_cache) and torches.
+// Terrain cuts and parts on a plot of its own, as a dungeon is: saved as edits and parts. The plot's grid keeps the
+// ground's axes (a client derives them from the plot's origin), so the chest and torches stand turned to the walls.
+// Native sites are a later step: they are left unbuilt. All sizes are GUESSES. RAYLIBGAME_MINESHAFTS=0 turns them off.
+bool MinesOn() { static const bool on = !(getenv("RAYLIBGAME_MINESHAFTS") && atoi(getenv("RAYLIBGAME_MINESHAFTS")) == 0); return on; }
+constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay under 8 << 48)
+uint64_t UnderKey(int cx, int cy, int cz) {
+    return kUnderTile | ((uint64_t)(cx + (1 << 19)) << 40) | ((uint64_t)(cy + (1 << 19)) << 20) | (uint64_t)(cz + (1 << 19));
+}
+// The sites of the cells looked at this session, by body (a cell's site is a pure function of the seed; finding it reads
+// the cave graph, and a cell whose site is out of range or native is looked at again every second).
+std::unordered_map<std::string, std::unordered_map<uint64_t, UndergroundSite>> underSites;
+struct MinePlan {                 // tests: the last mineshaft planned (body-local)
+    uint32_t plot = 0;
+    Vector3 stope{};              // the stope's middle, 1.5 m over its floor
+    std::vector<Vector3> open;    // 1 m over the floor along the entrance, the drift, each cross-cut and the stope: must be open
+    int crossCuts = 0, torches = 0, chests = 0;
+    float floorDrop = 0.0f;       // m: the floor under the passage's axis
+};
+MinePlan lastMine;
+// Builds the mineshaft of a colony site: the parts planned (placed, when forced), or -1.
+int BuildMineshaft(Planetoid& body, const PlanetField& pf, const UndergroundSite& site, bool force) {
+    constexpr float kHalfW = 1.0f, kDriftH = 2.4f, kCutHalfW = 0.8f, kCutH = 2.2f;
+    lastMine = MinePlan{};
+    uint32_t h = Hash((uint64_t)site.seed ^ 0x319e5ull);
+    // The floor: the passage's under the anchor (0.25 m steps down its axis), kept inside the room box.
+    float drop = 1.5f;
+    while (drop < kUndergroundSiteHalfUp - 0.5f && pf.baseDensity(Vector3Subtract(site.anchor, Vector3Scale(site.up, drop + 0.25f))) < ISO_LEVEL) drop += 0.25f;
+    const float fy = -drop;
+    lastMine.floorDrop = drop;
+    auto at = [&](float x, float y, float z) {
+        return Vector3Add(site.centre, Vector3Add(Vector3Scale(site.dir, x), Vector3Add(Vector3Scale(site.up, y), Vector3Scale(site.side, z))));
+    };
+    std::vector<TerrainEdit> cuts;
+    auto box = [&](float x0, float x1, float y0, float y1, float z0, float z1) {
+        TerrainEdit e{};
+        e.carve = true; e.box = true;
+        e.center = at(0.5f * (x0 + x1), 0.5f * (y0 + y1), 0.5f * (z0 + z1));
+        e.half = { 0.5f * (x1 - x0), 0.5f * (y1 - y0), 0.5f * (z1 - z0) };
+        e.ax = site.dir; e.ay = site.up; e.az = site.side;
+        e.radius = Vector3Length(e.half);
+        cuts.push_back(e);
+    };
+    const float xIn = -kUndergroundSiteHalfLong;                                        // the box's face toward the passage
+    const float xAnchor = xIn - kUndergroundSiteEntry - site.anchorRadius;              // the passage's axis
+    const float xEnd = xIn + 17.0f + 3.0f * Unit(h);                                    // the drift's end: the stope's mouth
+    const float stopeLong = 3.5f, stopeSide = 3.0f + 1.5f * Unit(h), stopeH = 3.5f + Unit(h);
+    box(xAnchor, xIn + 1.0f, fy, fy + kDriftH, -kHalfW, kHalfW);                        // the entrance, from the passage's axis
+    box(xIn, xEnd, fy, fy + kDriftH, -kHalfW, kHalfW);                                  // the drift
+    box(xEnd, xEnd + 2.0f * stopeLong, fy, fy + stopeH, -stopeSide, stopeSide);         // the stope
+    for (float x = xAnchor + site.anchorRadius + 1.0f; x < xEnd; x += 4.0f) lastMine.open.push_back(at(x, fy + 1.0f, 0.0f));
+    lastMine.stope = at(xEnd + stopeLong, fy + 1.5f, 0.0f);
+    lastMine.open.push_back(at(xEnd + stopeLong, fy + 1.0f, 0.0f));
+    const int nCuts = 2 + (Unit(h) < 0.5f ? 1 : 0);
+    float sign = Unit(h) < 0.5f ? 1.0f : -1.0f;
+    std::vector<Vector3> torchAt; // on the floor
+    torchAt.push_back(at(xIn + 1.0f, fy, 0.6f));
+    for (int i = 0; i < nCuts; ++i, sign = -sign) {
+        const float x = xIn + 4.0f + (xEnd - xIn - 7.0f) * i / std::max(1, nCuts - 1) + Unit(h);
+        const float len = 4.0f + 4.0f * Unit(h);
+        box(x - kCutHalfW, x + kCutHalfW, fy, fy + kCutH, sign > 0.0f ? kHalfW - 0.2f : -kHalfW - len, sign > 0.0f ? kHalfW + len : -kHalfW + 0.2f);
+        lastMine.open.push_back(at(x, fy + 1.0f, sign * (kHalfW + len - 1.0f)));
+        if (i == 1) torchAt.push_back(at(x, fy, sign * (kHalfW + 1.0f)));
+        ++lastMine.crossCuts;
+    }
+    torchAt.push_back(at(xEnd + 1.0f, fy, stopeSide - 0.8f));
+    torchAt.push_back(at(xEnd + 2.0f * stopeLong - 1.0f, fy, -stopeSide + 0.8f));
+
+    if (!body.plots) body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->plotFor(at(xEnd + stopeLong, fy, 0.0f), 0.0f, true);
+    if (!plot) return -1;
+    lastMine.plot = plot->id;
+    BuildJob job;
+    job.body = body.id; job.plot = plot->id; job.seed = site.seed;
+    job.edits = std::move(cuts);
+    // The parts, in the cells their spots fall in (0.1 m over the floor: the plot's up is the stope's, not the anchor's).
+    auto cellOf = [&](Vector3 bodyLocal) { return plot->cellAt(plot->toPlot(Vector3Add(bodyLocal, Vector3Scale(site.up, 0.1f)))); };
+    job.parts.push_back({ Part{ PartType::Chest, cellOf(at(xEnd + stopeLong + 1.0f, fy, 0.0f)), 0, 0 }, "mine_cache" });
+    ++lastMine.chests;
+    for (const Vector3& t : torchAt) { job.parts.push_back({ Part{ PartType::Torch, cellOf(t), 0, 0 }, "" }); ++lastMine.torches; }
+    const int planned = (int)job.parts.size();
+    jobs.push_back(std::move(job));
+    if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); }
+    return force ? lastPlaced : planned;
+}
+// The colony sites round one interest centre, each built once when its room box comes within build range.
+void BuildUnderground(Planetoid& body, Vector3 me) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || pf->moon || !MinesOn()) return;
+    auto& done = builtTiles[body.name];
+    auto& seen = underSites[body.name];
+    int lo[3], hi[3];
+    const float m[3] = { me.x, me.y, me.z };
+    for (int a = 0; a < 3; ++a) { lo[a] = (int)floorf((m[a] - kBuildRange) / kUndergroundSiteCell); hi[a] = (int)floorf((m[a] + kBuildRange) / kUndergroundSiteCell); }
+    for (int x = lo[0]; x <= hi[0]; ++x)
+        for (int y = lo[1]; y <= hi[1]; ++y)
+            for (int z = lo[2]; z <= hi[2]; ++z) {
+                const uint64_t key = UnderKey(x, y, z);
+                if (done.count(key)) continue;
+                auto it = seen.find(key);
+                if (it == seen.end()) { PROFILE_SCOPE("st: UndergroundSite"); it = seen.emplace(key, UndergroundSites_Of(*pf, x, y, z)).first; }
+                const UndergroundSite& s = it->second;
+                if (!s.exists) { done.insert(key); continue; }
+                if (s.era != UndergroundEra::Colony || Vector3Distance(s.centre, me) > kBuildRange) continue; // native: a later step; far: not yet
+                done.insert(key);
+                PROFILE_SCOPE("st: BuildMineshaft");
+                BuildMineshaft(body, *pf, s, false);
+            }
 }
 
 // Discovery (#164): a site is found by coming within kFoundRange of it, or by centring it in the telescope (the ground
@@ -1194,9 +1308,9 @@ void Structures_Update(Scene& world) {
     // Only the authority generates (#164 design, MP): a client gets the structures as plot and terrain edits. It builds
     // round the local player and every interest centre (#318: a server's players).
     if (Net_IsAuthority()) {
-        if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); }
+        if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
         for (const InterestCentre& ic : gInterestCentres)
-            if (Planetoid* b = Planetoid::find(ic.body)) BuildAround(world, *b, ic.local);
+            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); }
     }
     if (!onFoot) return;
     { PROFILE_SCOPE("st: DiscoverNear"); DiscoverNear(world, *body, me); }
@@ -1688,6 +1802,36 @@ bool Structures_TestPlacement(const Planetoid& body, float range, uint64_t& hash
            (int)found.size(), range, wet, steep, close, kSpawnKeepOut, camp.any ? sets[camp.set].name.c_str() : "(no camp)", dc,
            ruin.any ? sets[ruin.set].name.c_str() : "(no ruin)", dr, (unsigned long long)hash, ok && ring ? "ok" : "WRONG");
     return ok && ring;
+}
+bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, MineshaftInfo& out) {
+    out = MineshaftInfo{};
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return false;
+    std::vector<UndergroundSite> sites;
+    UndergroundSites_Near(*pf, nearLocal, range, sites);
+    const UndergroundSite* best = nullptr;
+    for (const UndergroundSite& s : sites) {
+        out.colony += s.era == UndergroundEra::Colony; out.native += s.era == UndergroundEra::Native;
+        if (s.era == UndergroundEra::Colony && (!best || Vector3Distance(s.centre, nearLocal) < Vector3Distance(best->centre, nearLocal))) best = &s;
+    }
+    if (!best) return false;
+    const size_t pending0 = pending.size();
+    out.parts = BuildMineshaft(body, *pf, *best, true);
+    builtTiles[body.name].insert(UnderKey(best->cx, best->cy, best->cz)); // the world's own pass leaves it alone
+    out.built = out.parts >= 0;
+    out.anchor = best->anchor; out.dir = best->dir; out.up = best->up; out.side = best->side; out.stope = lastMine.stope;
+    out.depth = best->depth; out.distance = Vector3Distance(best->centre, nearLocal); out.floorDrop = lastMine.floorDrop;
+    out.crossCuts = lastMine.crossCuts; out.torches = lastMine.torches;
+    out.openPoints = (int)lastMine.open.size();
+    for (const Vector3& p : lastMine.open) out.openAir += body.densityAt(p) < ISO_LEVEL;
+    for (size_t k = pending0; k < pending.size(); ++k) out.chests += pending[k].table == "mine_cache";
+    // Rock round the mine still: 1.5 m past the room box's far face, sides, top and bottom.
+    for (int k = 0; k < 5; ++k) {
+        const Vector3 axis = k < 1 ? best->dir : k < 3 ? best->side : best->up;
+        const float half = (k < 1 ? kUndergroundSiteHalfLong : k < 3 ? kUndergroundSiteHalfSide : kUndergroundSiteHalfUp) + 1.5f;
+        out.rockRound += body.densityAt(Vector3Add(best->centre, Vector3Scale(axis, (k == 0 || (k & 1)) ? half : -half))) >= ISO_LEVEL;
+    }
+    return out.built;
 }
 int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }
