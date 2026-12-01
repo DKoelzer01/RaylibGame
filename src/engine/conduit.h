@@ -129,6 +129,19 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port);
 // (#2559) a pipe or cable end whose size x size block fits in the face's cell, running along the face's normal.
 bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt& port);
 
+// (#2559) An end of `run` (the point `end`, the next point along it `next`) meets `port`: its kind fits the port's and the
+// belt or pipe end rule above holds.
+bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port);
+// Where the runs' ends meet ports: for the renderer's mini-port models (belt chute, pipe flange, cable socket).
+struct ConduitJoint {
+    int runId = 0;
+    int end = 0;       // 0: the run's first point, 1: its last
+    int portIdx = 0;   // index into the ports argument
+    CInt3 at;          // the end point
+};
+// One joint per run end that meets a port (the first fitting one, as Conduit_CheckPlace picks). Pure.
+std::vector<ConduitJoint> Conduit_Joints(const std::vector<ConduitRun>& runs, const std::vector<ConduitPortAt>& ports);
+
 // "N:power_in E:power_in S:fluid_out@2,6:max2": whitespace-separated <face letter>:<kind>[@u,v][:max<n>].
 bool Conduit_ParsePorts(const std::string& spec, std::vector<ConduitPortDef>& out, std::string* why);
 // Face-centre ports. EU consumers: PowerIn on all 6 faces. Generators: PowerOut on all 6. Fluid machines: FluidIn on
