@@ -6,9 +6,12 @@
 
 #include "animals.h"
 #include "hostserver.h"
+#include "mana.h"
 #include "playerrecord.h"
 #include "playersession.h"
 #include "scene.h"
+#include "simclock.h"
+#include "spellcarriers.h"
 #include "spelleffects.h"
 #include "spellfx.h"
 #include "spelltokens.h"
@@ -20,6 +23,7 @@
 #include <raymath.h>
 
 #include <algorithm>
+#include <cmath>
 
 bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string& heldItem, std::string& heldData) {
     (void)world;
@@ -128,8 +132,13 @@ bool SpellWorld::Test(const SpellCtx& ctx, SpellCond cond) {
         // GUESS: "hurt" is the caster's own health below full.
         return c.survival != nullptr && c.survival->health < 100.0f;
     }
-    case SpellCond::Creature:
-        return ctx.target.kind == SpellTarget::Creature;
+    case SpellCond::Creature: {
+        if (ctx.target.kind != SpellTarget::None) return ctx.target.kind == SpellTarget::Creature;   // a payload: what its trigger met
+        // (#2767) At the cast press: the creature the caster aims at (the hint), alive on its body and near enough.
+        SpellTarget hit;
+        DVec3 at;
+        return Touch(ctx, kIfCreatureRangeM - kSpellTouchSlackM, hit, at);
+    }
     case SpellCond::None:
     default:
         return true;
@@ -137,7 +146,9 @@ bool SpellWorld::Test(const SpellCtx& ctx, SpellCond cond) {
 }
 
 void SpellWorld::Apply(const SpellCtx& ctx, const SpellTarget& target, const DVec3& at, int effectToken, int powerPermille, uint32_t castId) {
-    if (effectToken < 0 || effectToken >= (int)SpellTokens_All().size()) return;
+    if (effectToken < 0 || effectToken >= (int)SpellTokens_All().size()) { FlushRing("", 0); return; }
+    // (#2808) A burst's ring takes the colour of the first effect the burst applies (another caster's effect: it goes plain).
+    FlushRing(ring_.on && ring_.caster == ctx.caster ? SpellTokens_All()[effectToken].code : std::string(), castId);
     SpellCaster c;
     std::string item, data;
     if (!SpellWorld_Caster(world_, ctx.caster, c, item, data)) return;
@@ -171,6 +182,75 @@ void SpellWorld_SendFx(uint64_t caster, uint32_t castId, int kind, const std::st
     m.a = (uint16_t)std::min(65535, std::max(0, a)); m.b = (uint16_t)std::min(65535, std::max(0, b));
     Host_SpellFx(caster, m);
 }
+
+uint32_t SpellWorld::Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) {
+    (void)castId;
+    if (carrierToken < 0 || carrierToken >= (int)SpellTokens_All().size()) return 0;
+    // The interpreter's context names no body: a bolt flies on the body its caster stands on now.
+    SpellCtx ctx = from;
+    uint32_t session = 0;                // ProjHit numbering: 0 the local player, else a remote's session
+    if (from.caster == kSpellLocalCaster) {
+        const Planetoid* body = LocalSession().player.nearest;
+        ctx.body = body ? body->netId : 0;
+    } else if (from.caster < kSpellLocalCaster) {
+        HostSpellCaster h;
+        ctx.body = Host_SpellCaster((uint32_t)from.caster, h) ? h.body : 0;
+        session = (uint32_t)from.caster;
+    }
+    if (ctx.body == 0) return 0;
+    // The ends of bolts go to the cast host, queued for its next step: the sim tick steps the shots (Animals_Update) before
+    // SpellHost_Step, so an arrival is applied on the tick of the hit.
+    SpellCarriers_Init([](const SpellCarrierEnd& e) { SpellHost_OnCarrier(e.carrier, e.what, e.target, e.at, SimTick()); });
+    return SpellCarriers_Launch(ctx, SpellTokens_All()[carrierToken], manaKind, finds, false, session);
+}
+
+DVec3 SpellWorld::EndCarrier(uint32_t carrier) { return SpellCarriers_End(carrier); }
+
+// The NetId of the body `caster` stands on now (0: none).
+static uint64_t BodyOf(uint64_t caster) {
+    if (caster == kSpellLocalCaster) {
+        const Planetoid* body = LocalSession().player.nearest;
+        return body ? body->netId : 0;
+    }
+    HostSpellCaster h;
+    return caster < kSpellLocalCaster && Host_SpellCaster((uint32_t)caster, h) ? h.body : 0;
+}
+
+int SpellWorld::Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) {
+    FlushRing("", 0);                    // an earlier burst that applied nothing
+    hits.clear();
+    at.clear();
+    // The interpreter's context names no body: a burst is on the body its caster stands on now (as a bolt, Launch).
+    SpellCtx ctx = from;
+    ctx.body = BodyOf(from.caster);
+    if (ctx.body == 0) return 0;
+    SpellCarriers_Burst(world_, ctx, radiusM, max, from.caster, hits, at);
+    // (#2596, as Host_SpellTouch) A joined player's spell does not reach a creature inside a claim that is not theirs to use.
+    if (from.caster < kSpellLocalCaster) {
+        size_t keep = 0;
+        for (size_t i = 0; i < hits.size(); ++i) {
+            if (Host_SpellClaimBlocks((uint32_t)from.caster, ctx.body, at[i].toFloat())) continue;
+            hits[keep] = hits[i]; at[keep] = at[i]; ++keep;
+        }
+        hits.resize(keep); at.resize(keep);
+    }
+    ring_.on = true; ring_.caster = from.caster; ring_.at = from.origin;
+    ring_.radiusDm = (int)lroundf(radiusM * 10.0f);
+    return (int)hits.size();
+}
+
+void SpellWorld::FlushRing(const std::string& code, uint32_t castId) {
+    if (!ring_.on) return;
+    ring_.on = false;
+    const int t = code.empty() ? -1 : SpellTokens_FindCode(code);
+    const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
+    const uint64_t body = BodyOf(ring_.caster);
+    // Here (a host shows its own; a server with no window just ages it), and on the clients near it.
+    if (body != 0) SpellFx_Ring(Planetoid::findNet(body), ring_.at.toFloat(), ring_.radiusDm, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
+    SpellWorld_SendFx(ring_.caster, castId, kNetSpellFxBurst, code, ring_.at, 0, ring_.radiusDm, 0);
+}
+
+SpellWorld::~SpellWorld() { FlushRing("", 0); }
 
 void SpellWorld::Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) {
     (void)caster; (void)tenths; (void)costFactor; (void)castId; (void)reason;   // the host pays refunds itself

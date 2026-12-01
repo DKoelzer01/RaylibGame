@@ -259,10 +259,11 @@ static void DrawLive(PartType type, const Frame& f, const Painter& p, bool worki
         p.cube({ 0.3f, 0.15f, 0 }, { 0.14f, 0.12f, 0.14f }, kPaint);
         rlPopMatrix();
         break;
-    case PartType::WaterPump: { // the intake pipe through the model's flange, cut at a block below or above (#221), as DrawMachine
+    case PartType::WaterPump: case PartType::HandPump: { // the intake pipe through the model's flange, cut at a block below or above (#221), as DrawMachine
         const float lo = -std::min(0.6f, f.roomBelow), hi = f.h + std::min(0.3f, f.roomAbove);
+        const float r = type == PartType::HandPump ? 0.07f : 0.08f;
         rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
-        p.cyl({ -f.w * 0.5f + 0.2f, lo, -f.d * 0.5f + 0.2f }, 0.08f, 0.08f, hi - lo, kSteel);
+        p.cyl({ -f.w * 0.5f + 0.2f, lo, -f.d * 0.5f + 0.2f }, r, r, hi - lo, kSteel);
         rlPopMatrix();
         break;
     }
@@ -728,6 +729,7 @@ std::string Machines_PartArtId(PartType t) {
     case PartType::RuinCache: return "part:ruin_cache";
     case PartType::PressurePlate: return "part:pressure_plate";
     case PartType::GasVent: return "part:gas_vent";
+    case PartType::Lever: return "part:lever"; // (#2672 batch F) pulled: "part:lever_pulled" (PartArt)
     default: break;
     }
     const char* item = PartCostItem(t);
@@ -752,6 +754,8 @@ static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::Mo
             if (auto m = art::ArtModelFor(std::string("part:") + item, entry)) return m;
         if (multiblock) return nullptr;
     }
+    if (p.type == PartType::Lever && p.material == 1) // (#2672 batch F) a pulled lever (Dungeon_PullLever): its handle thrown back
+        if (auto m = art::ArtModelFor("part:lever_pulled", entry)) return m;
     return SpotArt(p.type, entry);
 }
 
@@ -939,6 +943,7 @@ void Machines_SubmitArt(Scene& world) {
                 const art::ModelEntry* entry = nullptr;
                 auto model = PartArt(plot->parts[s.part], &entry);
                 if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
+                if (HatchOpen(plot->parts[s.part])) continue; // (#1275) a swung-open hatch or airlock door leaves its doorway empty (the plot mesh skips it too)
                 Matrix local;
                 if (IsMachine(s.type)) {
                     // The plot frame (east, up, north) is left-handed: a z mirror makes it right-handed for the .glb (its

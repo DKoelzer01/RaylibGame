@@ -32,12 +32,23 @@ bool SpellFx_Deliver(const std::string& code, const Planetoid& body, Vector3 loc
 // A light of radius `radiusDm` decimetres for `tenths` x 0.1 s in colour 0xRRGGBB (the mana kind's).
 void SpellFx_Light(const Planetoid* body, Vector3 local, int radiusDm, int tenths, uint32_t colour);
 
-void SpellFx_Update(float dt);           // ages the lights and marks (game time); a new frame's particle budget
+// (#2808, SpellFx kind 2) A burst's ring: flat on the ground plane at `local` (its normal is the body's up there), growing to
+// `radiusDm` decimetres in kSpellRingGrowS and gone at kSpellRingLifeS, in colour 0xRRGGBB (the mana kind's). Plain until P7.
+void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t colour);
+constexpr float kSpellRingGrowS = 0.3f;   // spec 6: the ring reaches the burst's radius in 0.3 s
+constexpr float kSpellRingLifeS = 0.45f;  // GUESS: then it fades for 0.15 s
+float SpellFx_RingRadius(float age, float radiusM);   // the rule: 0 at age 0, radiusM from kSpellRingGrowS on
+float SpellFx_RingAlpha(float age);                   // 1 while it grows, then down to 0 at kSpellRingLifeS
+int SpellFx_RingCount();
+int SpellFx_RingsMade();                 // (tests) rings started since the program began
+
+void SpellFx_Update(float dt);           // ages the lights, marks and rings (game time); a new frame's particle budget
 void SpellFx_AddLights(Scene& world);    // the live lights into world.localLights (after it is refilled)
 int SpellFx_LightCount();
 // (#2770) Ground marks (scorch, frost, crystal...): a soft disc on the ground below the effect, in the row's colour, lit
 // by the day like the ground (its `glow` part added unlit), fading out over its last third. At most kMaxMarks, the oldest
 // dropped. Drawn in the 3D pass (depth-tested, no depth write).
+// The marks, then the burst rings; from onDraw3DLate (depth-less draws in onDraw3D never reach the screen, #2822).
 void SpellFx_Draw3D(Scene& world);
 int SpellFx_MarkCount();
 int SpellFx_MarksDrawn(); // tests: mark quads (lit and glow passes) past the view cull in the last SpellFx_Draw3D

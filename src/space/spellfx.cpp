@@ -10,6 +10,7 @@
 #include <rlgl.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -42,6 +43,11 @@ std::vector<FxLight> lights;
 constexpr float kLightIntensity = 1.5f; // a campfire is 1.3 at 10 m (ambience.cpp)
 constexpr float kLightFade = 1.0f;      // s: the last second fades out
 constexpr size_t kMaxLights = 48;       // the oldest goes first (the light tiles keep the nearest 128 of all lights)
+
+struct FxRing { const Planetoid* body; Vector3 local; float radius, age; uint32_t colour; }; // (#2808) radius in m
+std::vector<FxRing> rings;
+constexpr size_t kMaxRings = 64;        // the oldest goes first (a ring lives under half a second)
+int ringsMade = 0;
 
 std::string Trim(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
@@ -221,12 +227,14 @@ void SpellFx_Update(float dt) {
     for (Mark& m : marks) m.age += dt;
     marks.erase(std::remove_if(marks.begin(), marks.end(), [](const Mark& m) { return m.age >= m.def.life; }), marks.end());
     particlesThisFrame = 0;
+    for (FxRing& g : rings) g.age += dt;
+    rings.erase(std::remove_if(rings.begin(), rings.end(), [](const FxRing& g) { return g.age >= kSpellRingLifeS; }), rings.end());
 }
 
 int marksDrawn = 0;
 int SpellFx_MarksDrawn() { return marksDrawn; }
 
-void SpellFx_Draw3D(Scene& world) {
+static void DrawMarks(Scene& world) {
     marksDrawn = 0;
     if (marks.empty()) return;
     if (markSprite.id == 0) {
@@ -292,7 +300,73 @@ void SpellFx_AddLights(Scene& world) {
 }
 
 int SpellFx_LightCount() { return (int)lights.size(); }
-void SpellFx_Clear() { lights.clear(); marks.clear(); particlesThisFrame = 0; } // (marks hold their body too)
+void SpellFx_Clear() { lights.clear(); marks.clear(); rings.clear(); particlesThisFrame = 0; } // (marks and rings hold their body too)
+
+// ---- (#2808) The ring of a burst (SpellFx kind 2) ----
+
+void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t colour) {
+    if (radiusDm <= 0) return;
+    if (rings.size() >= kMaxRings) rings.erase(rings.begin());
+    rings.push_back({ body, local, radiusDm * 0.1f, 0.0f, colour });
+    ++ringsMade;
+}
+
+float SpellFx_RingRadius(float age, float radiusM) { return radiusM * std::clamp(age / kSpellRingGrowS, 0.0f, 1.0f); }
+float SpellFx_RingAlpha(float age) { return std::clamp((kSpellRingLifeS - age) / (kSpellRingLifeS - kSpellRingGrowS), 0.0f, 1.0f); }
+
+static void DrawRings(Scene& world) {
+    if (rings.empty()) return;
+    constexpr int kSegments = 48;
+    constexpr float kBand = 0.18f;        // m: the ring's width
+    constexpr float kLift = 0.15f;        // m above its point, clear of the ground it lies on
+    rlDrawRenderBatchActive();
+    rlDisableDepthMask();
+    rlDisableBackfaceCulling();
+    BeginBlendMode(BLEND_ADDITIVE);
+    for (const FxRing& g : rings) {
+        if (!g.body) continue;
+        const float len = Vector3Length(g.local);
+        if (len < 1e-3f) continue;
+        // Sizes in metres under the body's localModel, as the shots are drawn (projectiles.cpp, ShotFrame). The ground plane at the point, body-local: up is away from the body's centre.
+        const Vector3 up = Vector3Scale(g.local, 1.0f / len);
+        const Vector3 ref = fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+        const Vector3 ax = Vector3Normalize(Vector3CrossProduct(up, ref));
+        const Vector3 az = Vector3CrossProduct(up, ax);
+        const float outer = SpellFx_RingRadius(g.age, g.radius);
+        const float inner = std::max(0.0f, outer - kBand);
+        const float lift = kLift;
+        const unsigned char a = (unsigned char)(200.0f * SpellFx_RingAlpha(g.age));
+        const unsigned char cr = (unsigned char)(g.colour >> 16), cg = (unsigned char)(g.colour >> 8), cb = (unsigned char)g.colour;
+        rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(g.body->localModel(DVec3(g.local), world.renderOrigin)));   // the point is the origin
+        rlBegin(RL_TRIANGLES);
+        rlColor4ub(cr, cg, cb, a);
+        auto at = [&](float r, int s) {
+            const float t = 2.0f * PI * (float)s / (float)kSegments;
+            const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(ax, cosf(t) * r), Vector3Scale(az, sinf(t) * r)), Vector3Scale(up, lift));
+            rlVertex3f(p.x, p.y, p.z);
+        };
+        for (int s = 0; s < kSegments; ++s) {
+            at(inner, s); at(outer, s); at(outer, s + 1);
+            at(inner, s); at(outer, s + 1); at(inner, s + 1);
+        }
+        rlEnd();
+        rlPopMatrix();
+    }
+    rlDrawRenderBatchActive();
+    EndBlendMode();
+    rlEnableBackfaceCulling();
+    rlEnableDepthMask();
+}
+
+int SpellFx_RingCount() { return (int)rings.size(); }
+int SpellFx_RingsMade() { return ringsMade; }
+
+// Called from onDraw3DLate: depth-less draws in onDraw3D never reach the screen (#2822).
+void SpellFx_Draw3D(Scene& world) {
+    DrawMarks(world);
+    DrawRings(world);
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -337,5 +411,30 @@ TEST(SpellFx, LightsLastTheirTimeAndFade) {
     for (int i = 0; i < 60; ++i) SpellFx_Light(none, { 0, 0, 0 }, 10, 10, 0xFFFFFF);
     EXPECT_EQ(SpellFx_LightCount(), 48) << "capped, the oldest dropped";
     SpellFx_Clear();
+}
+TEST(SpellFx, BurstRingsGrowFadeAndEnd) { // (#2808)
+    EXPECT_FLOAT_EQ(SpellFx_RingRadius(0.0f, 4.0f), 0.0f);
+    EXPECT_NEAR(SpellFx_RingRadius(0.15f, 4.0f), 2.0f, 1e-4f) << "half way at half the growing time";
+    EXPECT_FLOAT_EQ(SpellFx_RingRadius(kSpellRingGrowS, 4.0f), 4.0f);
+    EXPECT_FLOAT_EQ(SpellFx_RingRadius(1.0f, 4.0f), 4.0f) << "never past the burst's radius";
+    EXPECT_FLOAT_EQ(SpellFx_RingAlpha(0.1f), 1.0f);
+    EXPECT_NEAR(SpellFx_RingAlpha((kSpellRingGrowS + kSpellRingLifeS) * 0.5f), 0.5f, 1e-4f);
+    EXPECT_FLOAT_EQ(SpellFx_RingAlpha(kSpellRingLifeS), 0.0f);
+
+    SpellFx_Clear();
+    const Planetoid* none = nullptr; // (no body: kept and aged, never drawn)
+    const int made = SpellFx_RingsMade();
+    SpellFx_Ring(none, { 0, 0, 0 }, 40, 0x9AD8FF);
+    SpellFx_Ring(none, { 0, 0, 0 }, 0, 0xFFFFFF); // no radius: none
+    EXPECT_EQ(SpellFx_RingCount(), 1);
+    EXPECT_EQ(SpellFx_RingsMade() - made, 1);
+    SpellFx_Update(kSpellRingLifeS - 0.05f);
+    EXPECT_EQ(SpellFx_RingCount(), 1);
+    SpellFx_Update(0.1f);
+    EXPECT_EQ(SpellFx_RingCount(), 0) << "gone at the end of its life";
+    for (int i = 0; i < 80; ++i) SpellFx_Ring(none, { 0, 0, 0 }, 40, 0xFFFFFF);
+    EXPECT_EQ(SpellFx_RingCount(), 64) << "capped, the oldest dropped";
+    SpellFx_Clear();
+    EXPECT_EQ(SpellFx_RingCount(), 0);
 }
 #endif

@@ -126,6 +126,11 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "hotbar.h"
 #include "inventory.h"
 #include "netclient.h"      // (#2597) a joined client's cast
+#include "researchtab.h"    // (#2598) the HUD's spell plate: the team whose tome compiles it
+#include "spelleditor.h"    // SpellEditor_HudLine
+#include "spellicons.h"
+#include "spellplans.h"
+#include "spellstyle.h"
 
 #include <raylib.h>
 #include <raymath.h>
@@ -190,7 +195,7 @@ namespace {
                     break; // (Dead, Busy: nothing to say)
                 case NetCastOutcome::Interrupted: GameUI_Toast("The cast was interrupted."); break; // GUESS (text)
                 case NetCastOutcome::Refunded:
-                    if (m.reason == kNetRefundMiss) GameUI_Toast(TextFormat("Nothing in reach: %.1f mana returned.", m.refundTenths / 10.0f));
+                    if (m.reason == kNetRefundMiss) GameUI_Toast(TextFormat("Nothing was hit: %.1f mana returned.", m.refundTenths / 10.0f));
                     else if (m.reason == kNetRefundEnded) GameUI_Toast(TextFormat("The spell ended early: %.1f mana returned.", m.refundTenths / 10.0f));
                     break;
                 default: break;
@@ -232,7 +237,7 @@ namespace {
         for (const SpellHostEvent& e : events) {
             if (e.seq <= lastEventSeq || e.caster != kSpellLocalCaster) continue;
             if (e.refund) {
-                if (e.reason == kRefundMiss) GameUI_Toast(TextFormat("Nothing in reach: %.1f mana returned.", e.refunded));
+                if (e.reason == kRefundMiss) GameUI_Toast(TextFormat("Nothing was hit: %.1f mana returned.", e.refunded));
                 else if (e.reason == kRefundEnded) GameUI_Toast(TextFormat("The spell ended early: %.1f mana returned.", e.refunded));
                 continue;
             }
@@ -387,6 +392,55 @@ void MagicSight_DrawHUD(Scene& world) {
             const Color col = left <= 30 ? Color{ 170, 170, 170, 200 } : Color{ 110, 160, 255, 220 };
             DrawRectangle(cx, cy, cw, ch, Fade(BLACK, 0.5f));
             DrawRectangle(cx, cy, (int)(cw * frac), ch, col);
+        }
+    }
+    // (#2598, spec 6.2) The held focus's spell on a parchment plate right of the pool bar: the slot's number, the icons of the
+    // next step's carrier and effect, its name, and a pip per step (the next one filled). Drawn with or without the sight.
+    if (SpellHost_EnsureTables()) {
+        const PlayerSession& ses = LocalSession();
+        const InvSlot& heldItem = ses.inventory.grid()[Inventory::kGrid + ses.hotbar.selected];
+        const int type = heldItem.empty() ? -1 : Foci_Find(heldItem.id);
+        if (type >= 0) {
+            namespace S = SpellStyle;
+            auto Col = [](uint32_t c, float a = 1.0f) { return Color{ (unsigned char)(c & 255), (unsigned char)((c >> 8) & 255), (unsigned char)((c >> 16) & 255), (unsigned char)((c >> 24) * a) }; };
+            const FocusType& ft = Foci_Types()[type];
+            const uint32_t book = Focus_BookId(heldItem.data);
+            const std::string program = castSlot < ft.slots ? Focus_Program(ft, book, castSlot) : std::string();
+            const auto plan = program.empty() ? nullptr : SpellPlans_Get(type, program, Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
+            // The step the next cast runs: the host's deck knows it (a joined client is not told: it shows the first).
+            const FocusDeck* deck = gNetRole == NetRole::Client ? nullptr : SpellHost_Deck(kSpellLocalCaster);
+            const int pos = deck && deck->slot == castSlot && deck->book == book && deck->item == heldItem.id ? deck->pos : 0;
+            const SpellHudLine line = SpellEditor_HudLine(castSlot, plan.get(), pos);
+            const float em = 14.0f * sc, pad = 0.5f * em, icon = S::kHudIcon * em;
+            const size_t space = line.text.find(' ');
+            const std::string num = line.text.substr(0, space), name = space == std::string::npos ? std::string() : line.text.substr(space + 1);
+            const int fs = (int)em, numW = MeasureText(num.c_str(), fs), nameW = MeasureText(name.c_str(), fs);
+            const int icons = (line.carrier >= 0) + (line.effect >= 0);
+            const bool pips = line.steps > 1;
+            const float pw = pad + numW + 0.4f * em + icons * (icon + 0.2f * em) + nameW + pad, ph = (pips ? 2.3f : 1.6f) * em;
+            const float px = (float)(W / 2 + (int)(110 * sc)) + 8.0f * sc, py = (float)(H - (int)(132 * sc)) + 8.0f * sc - ph;
+            const Rectangle plate{ px, py, pw, ph };
+            DrawRectangleRounded(plate, 0.25f, 6, Col(S::kParch));
+            DrawRectangleRoundedLinesEx(plate, 0.25f, 6, std::max(1.0f, sc), Col(S::kInkEdge));
+            float x = px + pad;
+            const float rowY = py + 0.3f * em;
+            DrawText(num.c_str(), (int)x, (int)rowY, fs, Col(S::kInk));
+            x += numW + 0.4f * em;
+            const auto& tokens = SpellTokens_All();
+            for (const int tok : { line.carrier, line.effect }) {
+                if (tok < 0 || tok >= (int)tokens.size()) continue;
+                SpellIcons_Draw(tokens[tok].id, Rectangle{ x, rowY, icon, icon }, Col(S::kInk));
+                x += icon + 0.2f * em;
+            }
+            DrawText(name.c_str(), (int)x, (int)rowY, fs, Col(S::kInk, plan || program.empty() ? 1.0f : S::kDimAlpha));
+            if (pips) {
+                const float r = S::kPipSize * em * 0.5f, step = (S::kPipSize + S::kPipGap) * em, pipY = py + ph - 0.45f * em;
+                for (int i = 0; i < line.steps; ++i) {
+                    const Vector2 c{ px + pad + r + step * i, pipY };
+                    if (i == line.next) DrawCircleV(c, r, Col(S::kInk));
+                    else DrawRing(c, std::max(0.5f, r - 1.5f), r, 0.0f, 360.0f, 16, Col(S::kInk));
+                }
+            }
         }
     }
     if (!s.sight) return;
