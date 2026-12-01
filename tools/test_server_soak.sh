@@ -149,20 +149,28 @@ else
     rss0=$(head -1 "$tmp/judged.txt" | cut -d' ' -f4); rss1=$(tail -1 "$tmp/judged.txt" | cut -d' ' -f4)
     if [ $((rss1 - rss0)) -lt 100 ]; then r=PASS; else r=FAIL; ok=0; fi
     echo "test_server_soak: RSS $rss0 MB -> $rss1 MB ($((rss1 - rss0)) MB, limit 100) -> $r"
-    # Each frame over 100 ms is its own line (main.cpp). Over 2 s fails anywhere, the warm-up included; over 100 ms fails after
-    # the warm-up unless a meteorite came down within a sim second (60 ticks) before it. (An impact elsewhere in the same
-    # 5-minute window excused a 51 s frame in run 8: a false pass.)
+    # Each frame over 100 ms is its own line (main.cpp). Over 2 s fails anywhere, the warm-up included (clients time out); after
+    # the warm-up, one with over 100 ms of main-thread CPU fails unless a meteorite came down within a sim second (60 ticks)
+    # before it. (An impact elsewhere in the same 5-minute window excused a 51 s frame in run 8: a false pass.) CPU, not wall
+    # time, for the 100 ms rule: on a loaded machine (deweyserver at load 37, run 11) frames of 100-220 ms spent 5-30 ms of
+    # CPU: waiting for a core, not the server's work.
     slow=$(awk '/^soak: sim minute/ { judged = 1 }
-        /^soak: a [0-9]+ ms frame/ { ms = $3 + 0; tick = $8 + 0; imp = -1
-            for (i = 1; i <= NF; i++) if ($i == "impact") imp = $(i+1) + 0
+        /^soak: a [0-9]+ ms frame/ { ms = $3 + 0; tick = $8 + 0; imp = -1; cpu = ms
+            for (i = 1; i <= NF; i++) { if ($i == "impact") imp = $(i+1) + 0; if ($i == "CPU") cpu = $(i+1) + 0 }
             near = imp >= 0 && imp <= 60
-            if (ms > 2000 || (judged && !near)) printf "%s%d ms at tick %d%s", (c++ ? ", " : ""), ms, tick, (near ? " (an impact " imp " ticks before)" : "")
+            if (ms > 2000 || (judged && cpu > 100 && !near)) printf "%s%d ms (%d ms CPU) at tick %d%s", (c++ ? ", " : ""), ms, cpu, tick, (near ? " (an impact " imp " ticks before)" : "")
             else if (near) e++ }
         END { if (e) printf "|%d", e }' "$log")
     exempt=${slow##*|}; [ "$exempt" = "$slow" ] && exempt=0; slow=${slow%|*}
     if [ -z "$slow" ]; then r=PASS; else r=FAIL; ok=0; fi
-    echo "test_server_soak: frames over 100 ms (over 2 s anywhere; after the warm-up, not within 60 ticks of an impact): ${slow:-none} ($exempt excused by an impact) -> $r"
+    echo "test_server_soak: frames over 100 ms (over 2 s anywhere; after the warm-up, over 100 ms of CPU not within 60 ticks of an impact): ${slow:-none} ($exempt excused by an impact) -> $r"
 fi
+# The players: the keeper joined and stayed (no timeout), the visitor joined. A server nobody could stay on proves nothing.
+for c in keeper visitor; do
+    if ! grep -q "^join: joined" "$tmp/$c.log" 2>/dev/null; then echo "test_server_soak: the $c never joined -> FAIL"; ok=0
+    elif grep -q "^join: disconnected (timed out)\|^join: could not join" "$tmp/$c.log"; then echo "test_server_soak: the $c timed out -> FAIL"; ok=0
+    else echo "test_server_soak: the $c joined and stayed -> PASS"; fi
+done
 # SOAK_KEEP=<dir>: a copy of the logs where they outlive this run's folder (the sandbox cleans its work tree).
 if [ -n "${SOAK_KEEP:-}" ]; then rm -rf "$SOAK_KEEP"; mkdir -p "$SOAK_KEEP" && cp "$tmp"/*.log "$tmp"/*.out "$tmp"/*.txt "$SOAK_KEEP"/ 2>/dev/null; tmp="$SOAK_KEEP"; fi
 echo "=== test_server_soak: $([ $ok -eq 1 ] && echo PASS || echo FAIL) (logs in $tmp)"
