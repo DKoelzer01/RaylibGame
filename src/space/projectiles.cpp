@@ -302,6 +302,19 @@ void Projectiles_SubmitArt(Scene& world) {
     }
 }
 
+// (#2770) Art's bolt core (assets/models/fx/bolt_core.glb, #2814): loaded on the first bolt drawn (GL: main thread);
+// nullptr while missing (the core is then a sphere). Kept for the program's life.
+static const Model* BoltCore() {
+    static Model core{};
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        const char* path = "assets/models/fx/bolt_core.glb";
+        if (FileExists(path)) core = LoadModel(path);
+    }
+    return core.meshCount > 0 && core.materialCount > 0 ? &core : nullptr;
+}
+
 static int gTrailsDrawn = 0;
 int Projectiles_TrailsDrawn() { return gTrailsDrawn; }
 
@@ -393,7 +406,15 @@ void Projectiles_Draw(Scene& world) {
             if (pass == 1) DrawTrail(world, p, spec, m);
             rlPushMatrix();
             rlMultMatrixf(MatrixToFloat(m));
-            if (pass == 0) DrawSphereEx({ 0, 0, 0 }, 0.07f, 6, 8, ColorLerp(spec.color, WHITE, 0.6f));
+            if (pass == 0 && BoltCore() && Vector3LengthSqr(d) > 0.0f) {
+                // (#2770) Art's spindle (+Y, 1 m long, 0.25 m wide), 0.36 m x 0.14 m along the flight, unlit in the row's colour.
+                const Vector3 x = Vector3Normalize(Vector3CrossProduct(d, fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 z = Vector3CrossProduct(x, d);
+                const Matrix turn = { x.x, d.x, z.x, 0, x.y, d.y, z.y, 0, x.z, d.z, z.z, 0, 0, 0, 0, 1 };
+                const Model& core = *BoltCore();
+                core.materials[0].maps[MATERIAL_MAP_DIFFUSE].color = ColorLerp(spec.color, WHITE, 0.6f);
+                DrawMesh(core.meshes[0], core.materials[0], MatrixMultiply(MatrixScale(0.56f, 0.36f, 0.56f), turn));
+            } else if (pass == 0) DrawSphereEx({ 0, 0, 0 }, 0.07f, 6, 8, ColorLerp(spec.color, WHITE, 0.6f));
             else for (int s = 0; s < 4; ++s) DrawSphereEx(Vector3Scale(d, -0.14f * s), 0.16f - 0.03f * s, 6, 8, ColorAlpha(spec.color, 0.35f - 0.07f * s));
             rlPopMatrix();
         }

@@ -263,11 +263,14 @@ static void DrawMarks(Scene& world) {
     marksDrawn = 0;
     if (marks.empty()) return;
     if (markSprite.id == 0) {
-        // A soft disc: full in the middle half, falling off to the rim (a gradient from the centre would read as a spot).
-        Image img = GenImageGradientRadial(64, 64, 0.5f, WHITE, BLANK);
+        // Art's blot (resources/textures/fx/spell_mark.png, #2814: white, straight alpha); while it is missing, a soft disc
+        // full in the middle half, falling off to the rim.
+        const char* art = "resources/textures/fx/spell_mark.png";
+        const bool fromArt = FileExists(art);
+        Image img = fromArt ? LoadImage(art) : GenImageGradientRadial(64, 64, 0.5f, WHITE, BLANK);
         markSprite = LoadTextureFromImage(img);
         UnloadImage(img);
-        SetTextureFilter(markSprite, TEXTURE_FILTER_BILINEAR);
+        SetTextureFilter(markSprite, fromArt ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR); // (Art's crisp steps, #2550)
     }
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     // Two passes: the lit share alpha-blended (darkens a scorch), then the glow share added.
@@ -288,9 +291,15 @@ static void DrawMarks(Scene& world) {
             const Vector3 at = (m.body->toWorldD(DVec3(m.local)) - world.renderOrigin).toFloat();
             const Vector3 upW = m.body->dirToWorld(m.up);
             if (!world.inView(at, m.def.radius * 2.0f)) continue;
-            const Vector3 ref = fabsf(upW.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
-            const Vector3 t = Vector3Scale(Vector3Normalize(Vector3CrossProduct(upW, ref)), m.def.radius);
-            const Vector3 b = Vector3Scale(Vector3Normalize(Vector3CrossProduct(upW, t)), m.def.radius);
+            // The disc's axes body-local (so a mark keeps its turn as the body spins), turned by an angle from its place (Art's
+            // blot is not round: marks side by side should not all face one way), then into world space.
+            const Vector3 ref = fabsf(m.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+            const Vector3 t0 = Vector3Normalize(Vector3CrossProduct(m.up, ref)), b0 = Vector3CrossProduct(m.up, t0);
+            const float turn = fmodf(fabsf(m.local.x * 12.9898f + m.local.y * 4.1414f + m.local.z * 78.233f), 2.0f * PI);
+            const Vector3 tL = Vector3Add(Vector3Scale(t0, cosf(turn)), Vector3Scale(b0, sinf(turn)));
+            const Vector3 bL = Vector3CrossProduct(m.up, tL);
+            const Vector3 t = Vector3Scale(m.body->dirToWorld(tL), m.def.radius);
+            const Vector3 b = Vector3Scale(m.body->dirToWorld(bL), m.def.radius);
             const float light = pass == 1 ? 1.0f : std::clamp(Vector3DotProduct(upW, sun) * 2.5f + 0.35f, 0.12f, 1.0f);
             const Color c = m.def.colour;
             rlColor4ub((unsigned char)(c.r * light), (unsigned char)(c.g * light), (unsigned char)(c.b * light), (unsigned char)std::clamp(a * 255.0f, 0.0f, 255.0f));
@@ -339,6 +348,19 @@ void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t c
 float SpellFx_RingRadius(float age, float radiusM) { return radiusM * std::clamp(age / kSpellRingGrowS, 0.0f, 1.0f); }
 float SpellFx_RingAlpha(float age) { return std::clamp((kSpellRingLifeS - age) / (kSpellRingLifeS - kSpellRingGrowS), 0.0f, 1.0f); }
 
+// (#2770) Art's burst shell (assets/models/fx/burst_shell.glb, #2814): loaded on the first ring drawn (GL: main thread);
+// nullptr while missing (the ring alone). Kept for the program's life.
+static const Model* BurstShell() {
+    static Model shell{};
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        const char* path = "assets/models/fx/burst_shell.glb";
+        if (FileExists(path)) shell = LoadModel(path);
+    }
+    return shell.meshCount > 0 && shell.materialCount > 0 ? &shell : nullptr;
+}
+
 static void DrawRings(Scene& world) {
     if (rings.empty()) return;
     constexpr int kSegments = 48;
@@ -376,6 +398,14 @@ static void DrawRings(Scene& world) {
             at(inner, s); at(outer, s + 1); at(inner, s + 1);
         }
         rlEnd();
+        if (const Model* shell = BurstShell()) {
+            // (#2770) Art's shell (#2814, an icosahedron of radius 1 m): a faint dome swelling with the ring (its lower half
+            // is under the ground). GUESS: 0.7 of the ring's radius, a tenth of its strength.
+            rlDrawRenderBatchActive();
+            shell->materials[0].maps[MATERIAL_MAP_DIFFUSE].color = { cr, cg, cb, (unsigned char)(a * 0.1f) };
+            const float r = 0.7f * outer;
+            DrawMesh(shell->meshes[0], shell->materials[0], MatrixMultiply(MatrixScale(r, r, r), MatrixTranslate(up.x * lift, up.y * lift, up.z * lift)));
+        }
         rlPopMatrix();
     }
     rlDrawRenderBatchActive();
