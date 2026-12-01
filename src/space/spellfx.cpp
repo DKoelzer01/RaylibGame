@@ -25,6 +25,7 @@ struct MarkDef { Color colour = { 40, 34, 30, 255 }; float radius = 1.0f, life =
 struct Table {
     std::map<std::string, std::vector<ParticleBurst>> bursts;
     std::map<std::string, MarkDef> marks;
+    std::map<std::string, SpellTrail> trails; // by projectiles.txt row id, or "default"
 };
 Table table;
 bool loaded = false; // (tried: the first Deliver loads the file, once)
@@ -81,8 +82,26 @@ bool SpellFx_LoadText(const std::string& text, std::string& error) {
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> f;
         { std::istringstream fs(line); for (std::string s; std::getline(fs, s, '|');) f.push_back(Trim(s)); }
+        if (f[0].rfind("trail ", 0) == 0) {
+            const std::string id = Trim(f[0].substr(6));
+            if (id.empty() || id.find_first_of(" \t") != std::string::npos) return fail("a trail names one projectile row (or default)");
+            if (out.trails.count(id)) return fail("a second trail for '" + id + "'");
+            SpellTrail t;
+            for (size_t i = 1; i < f.size(); ++i) {
+                std::istringstream fs(f[i]);
+                std::string key; fs >> key;
+                float v = 0.0f;
+                if (!(fs >> v) || v < 0.0f) return fail("'" + key + "' needs a number >= 0");
+                if (key == "life") t.life = std::clamp(v, 0.02f, kSpellTrailMaxLife);
+                else if (key == "width") t.width = std::clamp(v, 0.01f, 1.0f);
+                else if (key == "alpha") t.alpha = std::min(v, 1.0f);
+                else return fail("unknown trail field '" + key + "'");
+            }
+            out.trails[id] = t;
+            continue;
+        }
         const bool isMark = f[0].rfind("mark ", 0) == 0;
-        if (!isMark && (f.size() < 2 || f[0].rfind("burst ", 0) != 0)) return fail("not a burst or mark line");
+        if (!isMark && (f.size() < 2 || f[0].rfind("burst ", 0) != 0)) return fail("not a burst, mark or trail line");
         const std::string code = Trim(f[0].substr(isMark ? 5 : 6));
         if (code.size() != 2 || code[0] < 'a' || code[0] > 'z' || code[1] < 'a' || code[1] > 'z') return fail("a code is 2 lower-case letters");
         if (isMark) {
@@ -140,6 +159,12 @@ int SpellFx_BurstCount(const std::string& code) {
     return it == table.bursts.end() ? 0 : (int)it->second.size();
 }
 bool SpellFx_HasMark(const std::string& code) { return table.marks.count(code) > 0; }
+const SpellTrail* SpellFx_TrailFor(const std::string& projId) {
+    if (!loaded) SpellFx_Load();
+    auto it = table.trails.find(projId);
+    if (it == table.trails.end()) it = table.trails.find("default");
+    return it == table.trails.end() ? nullptr : &it->second;
+}
 std::vector<std::string> SpellFx_Codes() {
     if (!loaded) SpellFx_Load();
     std::vector<std::string> codes;
@@ -238,11 +263,14 @@ static void DrawMarks(Scene& world) {
     marksDrawn = 0;
     if (marks.empty()) return;
     if (markSprite.id == 0) {
-        // A soft disc: full in the middle half, falling off to the rim (a gradient from the centre would read as a spot).
-        Image img = GenImageGradientRadial(64, 64, 0.5f, WHITE, BLANK);
+        // Art's blot (resources/textures/fx/spell_mark.png, #2814: white, straight alpha); while it is missing, a soft disc
+        // full in the middle half, falling off to the rim.
+        const char* art = "resources/textures/fx/spell_mark.png";
+        const bool fromArt = FileExists(art);
+        Image img = fromArt ? LoadImage(art) : GenImageGradientRadial(64, 64, 0.5f, WHITE, BLANK);
         markSprite = LoadTextureFromImage(img);
         UnloadImage(img);
-        SetTextureFilter(markSprite, TEXTURE_FILTER_BILINEAR);
+        SetTextureFilter(markSprite, fromArt ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR); // (Art's crisp steps, #2550)
     }
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     // Two passes: the lit share alpha-blended (darkens a scorch), then the glow share added.
@@ -263,9 +291,15 @@ static void DrawMarks(Scene& world) {
             const Vector3 at = (m.body->toWorldD(DVec3(m.local)) - world.renderOrigin).toFloat();
             const Vector3 upW = m.body->dirToWorld(m.up);
             if (!world.inView(at, m.def.radius * 2.0f)) continue;
-            const Vector3 ref = fabsf(upW.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
-            const Vector3 t = Vector3Scale(Vector3Normalize(Vector3CrossProduct(upW, ref)), m.def.radius);
-            const Vector3 b = Vector3Scale(Vector3Normalize(Vector3CrossProduct(upW, t)), m.def.radius);
+            // The disc's axes body-local (so a mark keeps its turn as the body spins), turned by an angle from its place (Art's
+            // blot is not round: marks side by side should not all face one way), then into world space.
+            const Vector3 ref = fabsf(m.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+            const Vector3 t0 = Vector3Normalize(Vector3CrossProduct(m.up, ref)), b0 = Vector3CrossProduct(m.up, t0);
+            const float turn = fmodf(fabsf(m.local.x * 12.9898f + m.local.y * 4.1414f + m.local.z * 78.233f), 2.0f * PI);
+            const Vector3 tL = Vector3Add(Vector3Scale(t0, cosf(turn)), Vector3Scale(b0, sinf(turn)));
+            const Vector3 bL = Vector3CrossProduct(m.up, tL);
+            const Vector3 t = Vector3Scale(m.body->dirToWorld(tL), m.def.radius);
+            const Vector3 b = Vector3Scale(m.body->dirToWorld(bL), m.def.radius);
             const float light = pass == 1 ? 1.0f : std::clamp(Vector3DotProduct(upW, sun) * 2.5f + 0.35f, 0.12f, 1.0f);
             const Color c = m.def.colour;
             rlColor4ub((unsigned char)(c.r * light), (unsigned char)(c.g * light), (unsigned char)(c.b * light), (unsigned char)std::clamp(a * 255.0f, 0.0f, 255.0f));
@@ -314,6 +348,19 @@ void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t c
 float SpellFx_RingRadius(float age, float radiusM) { return radiusM * std::clamp(age / kSpellRingGrowS, 0.0f, 1.0f); }
 float SpellFx_RingAlpha(float age) { return std::clamp((kSpellRingLifeS - age) / (kSpellRingLifeS - kSpellRingGrowS), 0.0f, 1.0f); }
 
+// (#2770) Art's burst shell (assets/models/fx/burst_shell.glb, #2814): loaded on the first ring drawn (GL: main thread);
+// nullptr while missing (the ring alone). Kept for the program's life.
+static const Model* BurstShell() {
+    static Model shell{};
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        const char* path = "assets/models/fx/burst_shell.glb";
+        if (FileExists(path)) shell = LoadModel(path);
+    }
+    return shell.meshCount > 0 && shell.materialCount > 0 ? &shell : nullptr;
+}
+
 static void DrawRings(Scene& world) {
     if (rings.empty()) return;
     constexpr int kSegments = 48;
@@ -351,6 +398,14 @@ static void DrawRings(Scene& world) {
             at(inner, s); at(outer, s + 1); at(inner, s + 1);
         }
         rlEnd();
+        if (const Model* shell = BurstShell()) {
+            // (#2770) Art's shell (#2814, an icosahedron of radius 1 m): a faint dome swelling with the ring (its lower half
+            // is under the ground). GUESS: 0.7 of the ring's radius, 0.3 of its strength (a tenth did not show by day).
+            rlDrawRenderBatchActive();
+            shell->materials[0].maps[MATERIAL_MAP_DIFFUSE].color = { cr, cg, cb, (unsigned char)(a * 0.3f) };
+            const float r = 0.7f * outer;
+            DrawMesh(shell->meshes[0], shell->materials[0], MatrixMultiply(MatrixScale(r, r, r), MatrixTranslate(up.x * lift, up.y * lift, up.z * lift)));
+        }
         rlPopMatrix();
     }
     rlDrawRenderBatchActive();
@@ -362,7 +417,7 @@ static void DrawRings(Scene& world) {
 int SpellFx_RingCount() { return (int)rings.size(); }
 int SpellFx_RingsMade() { return ringsMade; }
 
-// Called from onDraw3DLate: depth-less draws in onDraw3D never reach the screen (#2822).
+// Called once from onDraw3DLate (main.cpp): after the glass, before the particles over the marks.
 void SpellFx_Draw3D(Scene& world) {
     DrawMarks(world);
     DrawRings(world);
@@ -397,6 +452,25 @@ TEST(SpellFx, LoadsMarksAndListsEveryCode) {
     EXPECT_TRUE(SpellFx_HasMark("fr")) << "a failed load keeps the table";
     EXPECT_TRUE(SpellFx_Load());
     for (const char* c : { "bu", "ch" }) EXPECT_TRUE(SpellFx_HasMark(c)) << c;
+}
+TEST(SpellFx, TrailsByRowElseTheDefault) { // (#2770)
+    std::string err;
+    ASSERT_TRUE(SpellFx_LoadText("trail default | life 0.1 | width 0.2 | alpha 0.4\ntrail spell_bolt_fire | life 9 | width 0.3\n", err)) << err;
+    const SpellTrail* d = SpellFx_TrailFor("spell_bolt");
+    ASSERT_NE(d, nullptr);
+    EXPECT_FLOAT_EQ(d->width, 0.2f);
+    const SpellTrail* f = SpellFx_TrailFor("spell_bolt_fire");
+    ASSERT_NE(f, nullptr);
+    EXPECT_FLOAT_EQ(f->width, 0.3f);
+    EXPECT_FLOAT_EQ(f->life, kSpellTrailMaxLife) << "a trail cannot outlast the history a shot keeps";
+    EXPECT_FLOAT_EQ(f->alpha, SpellTrail{}.alpha) << "unset fields keep their defaults";
+    EXPECT_FALSE(SpellFx_LoadText("trail default | glow 1\n", err));
+    EXPECT_FALSE(SpellFx_LoadText("trail a b | life 1\n", err));
+    EXPECT_FALSE(SpellFx_LoadText("trail x\ntrail x\n", err));
+    ASSERT_TRUE(SpellFx_LoadText("burst bu | fire\n", err)) << err;
+    EXPECT_EQ(SpellFx_TrailFor("spell_bolt"), nullptr) << "no default row: no trail";
+    EXPECT_TRUE(SpellFx_Load());
+    for (const char* id : { "spell_bolt", "spell_bolt_fire", "spell_bolt_rot" }) EXPECT_NE(SpellFx_TrailFor(id), nullptr) << id;
 }
 TEST(SpellFx, LightsLastTheirTimeAndFade) {
     SpellFx_Clear();

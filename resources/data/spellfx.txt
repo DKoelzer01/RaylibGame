@@ -16,3 +16,11 @@ burst li | spark   | colour ffe8a0 | count 18 | size 0.05 | life 0.5 | speed 2.0
 # mark <code> | colour <RRGGBB> | radius <m> | life <s> | alpha <0..1 at the centre> | glow <0..1 drawn unlit>
 mark bu | colour 1e1814 | radius 1.1 | life 30 | alpha 0.85 | glow 0
 mark ch | colour cfe8ff | radius 1.3 | life 20 | alpha 0.7  | glow 0.25
+#
+# (#2770) A bolt's trail (projectiles.txt rows with the bolt look): a ribbon through where the shot was over the last
+# `life` s (at most 0.25), `width` m at the shot narrowing to nothing at the tail, the row's colour added at `alpha`. By row
+# id, else `default`; no row at all: no trails. Values GUESS (Art tunes these).
+# trail <projectile row id | default> | life <s> | width <m> | alpha <0..1 at the shot>
+trail default          | life 0.15 | width 0.12 | alpha 0.5
+trail spell_bolt_fire  | life 0.20 | width 0.16 | alpha 0.6
+trail spell_bolt_storm | life 0.08 | width 0.08 | alpha 0.7
