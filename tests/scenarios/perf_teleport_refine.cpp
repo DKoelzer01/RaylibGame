@@ -116,9 +116,9 @@ SCENARIO("perf/teleport-refine") {
         c.metric("eye's level 0 drawn after a jump (worst)", S.drawn.empty() ? 0.0 : *std::max_element(S.drawn.begin(), S.drawn.end()), "s");
         c.metric("eye's level 0 drawn after a jump, fading nodes not counted (median)", Median(S.settled), "s");
         c.metric("eye's level-0 node uploaded after a jump (median)", Median(S.uploaded), "s");
-        // GUESS (#2723, #2802): 2.5-6.3 s worst before the bridges, 1.2 s with them, 0.9 s while the last coarse node still
-        // cross-faded after a jump (this PC, -O1); a regression past 1 s fails.
-        c.timingLt("eye's level 0 drawn after a jump, worst (s)", S.drawn.empty() ? kGiveUp : *std::max_element(S.drawn.begin(), S.drawn.end()), 1.0);
+        // GUESS (#2723): 2.5-6.3 s worst before the bridges, 1.2 s with them (this PC, -O1); a regression past 2 s fails.
+        // (#2802: medians 0.4-0.9 s with no cross-fade after a jump, but the worst jump reached 1.7-4 s while another build ran.)
+        c.timingLt("eye's level 0 drawn after a jump, worst (s)", S.drawn.empty() ? kGiveUp : *std::max_element(S.drawn.begin(), S.drawn.end()), 2.0);
         return true;
     });
 }
