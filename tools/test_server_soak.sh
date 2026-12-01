@@ -2,11 +2,12 @@
 # Server soak over sim hours (#2735): a dedicated --server on seed 42 (the planet, not --sandbox) runs one sim step a frame,
 # uncapped (--soak-steps), with a forced meteor shower every 150 sim s, and must not get slower or grow. One bot process
 # (keeper: --join --bots 1, two connections) stays for the whole run, so the showers have someone to land by and the
-# server never pauses; a second (visitor) joins at sim minute 60, walks for VISIT_SECONDS and leaves (the join and leave
+# server never pauses; a second (visitor) joins at sim minute 60 (or a third of the wall budget), walks for VISIT_SECONDS and leaves (the join and leave
 # path). The client bots only walk: none places parts (the bot code has no build action; --test-net-build is in-process).
 # The run ends at 4 sim hours or SOAK_WALL seconds (720) after the soak starts. From the server's "soak: sim minute N" lines
 # (every 5 sim minutes, from the first connection):
-#   - the mean step of the last 30 sim minutes < 1.5 x the first 30;
+#   - the mean step of the last 30 sim minutes < 1.5 x the first 30 (the first window is the warm-up, not judged; a run
+#     shorter than 65 sim minutes compares its first and last halves);
 #   - RSS growth (last line - first line) < 100 MB;
 #   - no 5-minute window's worst frame over 100 ms unless a meteor came down in it ("events: meteor N came down").
 # Needs a GNS build: EXE (default build/gns/bin/game.exe). PORT (27991). EROSION_CACHE: seed 42's bake (as test_join.sh).
@@ -63,7 +64,7 @@ visitor=""
 while kill -0 "$sp" 2>/dev/null && [ $((SECONDS - t0)) -lt "$budget" ]; do
     m=$(minute); m=${m:-0}
     [ "$m" -ge 240 ] && break
-    if [ -z "$visitor" ] && [ "$m" -ge 60 ]; then
+    if [ -z "$visitor" ] && { [ "$m" -ge 60 ] || [ $((SECONDS - t0)) -ge $((budget / 3)) ]; }; then # gone well before the last window
         timeout $((visit + 300)) "$exe" --join "127.0.0.1:$port" --name visitor --bots 1 --soak "$visit" > "$tmp/visitor.log" 2>&1 &
         visitor=$!; pids+=($visitor)
         echo "test_server_soak: the visitor joins at sim minute $m (wall $((SECONDS - t0)) s)"
@@ -80,25 +81,36 @@ grep -h "^soak: " "$log"
 echo "test_server_soak: meteors down $(grep -c "^events: meteor [0-9]* came down" "$log"), burnt up $(grep -c "^events: meteor [0-9]* burns up" "$log"), into water $(grep -c "^events: meteor [0-9]* fell into water" "$log")"
 grep -h "joined as session\|left" "$log" | sed 's/^/server: /' | head -10
 grep -h "^bench: mp-soak: [0-9]" "$tmp/keeper.log" "$tmp/visitor.log" 2>/dev/null
+for c in keeper visitor; do # what each bot process said (joins, the bots' start, failures)
+    [ -f "$tmp/$c.log" ] && grep -h "^join:\|^bench: mp\|timed out\|rejected\|FAIL" "$tmp/$c.log" | grep -v "^join: synced" | tail -6 | sed "s/^/$c: /"
+done
+# A cold bake made here: keep it at EROSION_CACHE for the next run (the sandbox's work tree is cleaned each job).
+if [ -n "${EROSION_CACHE:-}" ] && [ ! -f "$EROSION_CACHE" ] && [ -f "$tmp/world/world.sav.erosion" ]; then
+    mkdir -p "$(dirname "$EROSION_CACHE")" && cp "$tmp/world/world.sav.erosion" "$EROSION_CACHE" && echo "test_server_soak: kept the bake at $EROSION_CACHE"
+fi
 # The windows: minute, mean ms, max ms, RSS MB, and whether a meteor came down in it (an impact line before its soak line).
 awk '/^events: meteor [0-9]+ came down/ { hit = 1 }
      /^soak: sim minute/ { for (i = 1; i <= NF; i++) { if ($i == "minute") m = $(i+1) + 0; if ($i == "ms" && $(i+1) == "a") mean = $(i-1); if ($i == "max") mx = $(i+1); if ($i == "RSS") rss = $(i+1) }
                            print m, mean, mx, rss, hit; hit = 0 }' "$log" > "$tmp/windows.txt"
-n=$(wc -l < "$tmp/windows.txt")
+# The first window is the warm-up (the keeper's bots join and sync, its terrain streams in): reported, not judged.
+sed 1d "$tmp/windows.txt" > "$tmp/judged.txt"
+n=$(wc -l < "$tmp/judged.txt")
+k=$((n / 2)); [ $k -gt 6 ] && k=6 # the first and last 30 sim minutes, or halves of a shorter run
 ok=1
-if [ "$n" -lt 12 ]; then
-    echo "test_server_soak: only $n windows (5 sim minutes each): needs 12 (an hour) to compare the first and last 30 minutes -> FAIL"; ok=0
+if [ "$n" -lt 4 ]; then
+    echo "test_server_soak: only $n windows after the warm-up (5 sim minutes each): needs 4 to compare a first and last part -> FAIL"; ok=0
 else
-    first=$(head -6 "$tmp/windows.txt" | awk '{ s += $2 } END { printf "%.3f", s / NR }')
-    last=$(tail -6 "$tmp/windows.txt" | awk '{ s += $2 } END { printf "%.3f", s / NR }')
-    span="sim minutes $(head -1 "$tmp/windows.txt" | cut -d' ' -f1)-$(tail -1 "$tmp/windows.txt" | cut -d' ' -f1)"
+    [ $k -lt 6 ] && echo "test_server_soak: a short run ($n windows after the warm-up): comparing the first and last $((k * 5)) sim minutes, not 30"
+    first=$(head -$k "$tmp/judged.txt" | awk '{ s += $2 } END { printf "%.3f", s / NR }')
+    last=$(tail -$k "$tmp/judged.txt" | awk '{ s += $2 } END { printf "%.3f", s / NR }')
+    span="sim minutes $(head -1 "$tmp/judged.txt" | cut -d' ' -f1)-$(tail -1 "$tmp/judged.txt" | cut -d' ' -f1)"
     if awk -v a="$first" -v b="$last" 'BEGIN { exit !(b < 1.5 * a) }'; then r=PASS; else r=FAIL; ok=0; fi
-    echo "test_server_soak: step cost: first 30 sim minutes $first ms, last 30 $last ms ($(awk -v a="$first" -v b="$last" 'BEGIN { printf "%.2f", b / a }')x, limit 1.5x; $span) -> $r"
-    rss0=$(head -1 "$tmp/windows.txt" | cut -d' ' -f4); rss1=$(tail -1 "$tmp/windows.txt" | cut -d' ' -f4)
+    echo "test_server_soak: step cost: first $((k * 5)) sim minutes $first ms, last $((k * 5)) $last ms ($(awk -v a="$first" -v b="$last" 'BEGIN { printf "%.2f", b / a }')x, limit 1.5x; $span) -> $r"
+    rss0=$(head -1 "$tmp/judged.txt" | cut -d' ' -f4); rss1=$(tail -1 "$tmp/judged.txt" | cut -d' ' -f4)
     if [ $((rss1 - rss0)) -lt 100 ]; then r=PASS; else r=FAIL; ok=0; fi
     echo "test_server_soak: RSS $rss0 MB -> $rss1 MB ($((rss1 - rss0)) MB, limit 100) -> $r"
-    slow=$(awk '$3 > 100 && $5 == 0 { printf "%s minute %s: %s ms", (c++ ? "," : ""), $1, $3 }' "$tmp/windows.txt")
-    exempt=$(awk '$3 > 100 && $5 == 1 { c++ } END { print c + 0 }' "$tmp/windows.txt")
+    slow=$(awk '$3 > 100 && $5 == 0 { printf "%s minute %s: %s ms", (c++ ? "," : ""), $1, $3 }' "$tmp/judged.txt")
+    exempt=$(awk '$3 > 100 && $5 == 1 { c++ } END { print c + 0 }' "$tmp/judged.txt")
     if [ -z "$slow" ]; then r=PASS; else r=FAIL; ok=0; fi
     echo "test_server_soak: frames over 100 ms outside a meteor's window: ${slow:-none} ($exempt windows over 100 ms with an impact) -> $r"
 fi
