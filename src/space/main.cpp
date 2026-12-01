@@ -10908,6 +10908,7 @@ int main(int argc, char** argv)
             } else { // the last frame's work: one step and the frame around it
                 windowWorkMs += gFrameBusyMs;
                 windowMax = std::max(windowMax, (double)gFrameBusyMs);
+                if (gFrameBusyMs > 1000.0f) { printf("soak: a %.0f ms frame at tick %lld (wall %.1f s, %d connected)\n", gFrameBusyMs, SimTick(), GetTime(), Host_Connections()); fflush(stdout); }
             }
             constexpr long long kWindowTicks = 5LL * 60 * kSimHz; // 5 sim minutes
             if (SimTick() - windowTick >= kWindowTicks) {
