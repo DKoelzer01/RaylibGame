@@ -409,8 +409,17 @@ int Dungeon_UnlockVault(Plot& plot, int partIndex, std::vector<PartEdit>* edits)
 }
 
 int Station_ToggleHatch(Plot& plot, int partIndex, std::vector<PartEdit>* edits) {
-    if (partIndex < 0 || partIndex >= (int)plot.parts.size() || plot.parts[partIndex].type != PartType::Hatch) return -1;
+    if (partIndex < 0 || partIndex >= (int)plot.parts.size() || !IsHatchType(plot.parts[partIndex].type)) return -1;
     const bool open = HatchOpen(plot.parts[partIndex]);
+    if (!open && plot.parts[partIndex].type == PartType::Airlock) { // the interlock: no airlock door opens while its pair is open
+        const Int3 me = plot.parts[partIndex].origin;
+        for (int i = 0; i < (int)plot.parts.size(); ++i) {
+            const Part& q = plot.parts[i];
+            if (i == partIndex || q.type != PartType::Airlock || !HatchOpen(q)) continue;
+            const float dx = (float)(q.origin.x - me.x), dy = (float)(q.origin.y - me.y), dz = (float)(q.origin.z - me.z);
+            if (sqrtf(dx * dx + dy * dy + dz * dz) * kCellSize <= kAirlockInterlock) return -2;
+        }
+    }
     RematerialPart(plot, partIndex, open ? 0 : 1, edits);
     return open ? 0 : 1;
 }
@@ -984,7 +993,7 @@ bool BuildTool_GhostShown(uint64_t body, uint32_t plot, Int3 controllerCell) {
 bool BuildTool_AimingUsable() {
     if (machineAim.part < 0) return false;
     const PartType t = machineAim.type;
-    if (t == PartType::Campfire || t == PartType::RuinCache || t == PartType::Lever || t == PartType::Hatch) return true;
+    if (t == PartType::Campfire || t == PartType::RuinCache || t == PartType::Lever || IsHatchType(t)) return true;
     if (!TeamAltsFor(t).empty()) return true; // (#2072) E picks its next alternate recipe
     if (t != PartType::Gate) return false; // E acts on a gate only while it is a locked vault door (a fence gate: the inventory)
     Planetoid* gb = Planetoid::find(machineAim.body);
@@ -1059,7 +1068,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (pl->raycast(lo, ld, best, c, f, d)) {
             const int part = pl->partAt(c);
             const PartType pt = part >= 0 ? pl->parts[part].type : PartType::Count;
-            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || pt == PartType::Hatch || pt == PartType::MbController || pt == PartType::RuinCache)) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
+            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || IsHatchType(pt) || pt == PartType::MbController || pt == PartType::RuinCache)) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
                 best = d;
                 machineAim = { body->id, pl->id, part, pt, c };
             }
@@ -1138,14 +1147,15 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Audio_Play(Sfx::Pickup, 0.5f, 0.5f);
         return;
     }
-    if (machineAim.type == PartType::Hatch) { // (#1275) RMB (outside build mode) or E swings it open or shut
+    if (IsHatchType(machineAim.type)) { // (#1275) RMB (outside build mode) or E swings it open or shut
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* hb = Planetoid::find(machineAim.body);
         Plot* hp = hb && hb->plots ? hb->plots->byId(machineAim.plot) : nullptr;
-        if (!hp || machineAim.part >= (int)hp->parts.size() || hp->parts[machineAim.part].type != PartType::Hatch) return;
+        if (!hp || machineAim.part >= (int)hp->parts.size() || !IsHatchType(hp->parts[machineAim.part].type)) return;
         if (MachineAct_Remote()) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActToggleHatch, std::string(), 0, 0, 0); return; } // joined: the host flips it and tells everyone
         std::vector<PartEdit> edits;
         const int open = Station_ToggleHatch(*hp, machineAim.part, &edits);
+        if (open == -2) { GameUI_Toast("Interlocked: the other door of the lock is open"); Audio_Play(Sfx::Error, 0.5f); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
         Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
@@ -1584,6 +1594,20 @@ TEST(DungeonEdits, HatchTogglesOpenAndShutAndTheClientFollows) { // (#1275)
     EXPECT_TRUE(HatchShut(host.parts[edits.back().index]));
     ReplayPartEdits(client, edits);
     ExpectSameParts(host, client);
+}
+
+TEST(DungeonEdits, AirlockDoorsAreInterlocked) { // (#1275)
+    Plot p;
+    p.place(Part{ PartType::Airlock, { 0, 0, 0 }, 0, 0 });   // 0: the inner door
+    p.place(Part{ PartType::Airlock, { 2, 0, 0 }, 0, 0 });   // 1: the outer door, 1 m away
+    p.place(Part{ PartType::Airlock, { 40, 0, 0 }, 0, 0 });  // 2: a lock 20 m away
+    std::vector<PartEdit> edits;
+    auto toggle = [&](int x) { return Station_ToggleHatch(p, p.partAt({ x, 0, 0 }), &edits); }; // (a toggle places the part again: find it by its cell)
+    ASSERT_EQ(toggle(0), 1);                                 // the inner door opens
+    EXPECT_EQ(toggle(2), -2);                                // the outer one refuses while it is open
+    EXPECT_EQ(toggle(40), 1);                                // a far lock is not affected
+    ASSERT_EQ(toggle(0), 0);                                 // the inner door shuts
+    EXPECT_EQ(toggle(2), 1);                                 // now the outer one opens
 }
 
 TEST(SpellHost, FocusFilterStripsSecondaryOnlyWithAFocus) {

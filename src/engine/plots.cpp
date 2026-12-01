@@ -74,7 +74,7 @@ constexpr const char* kPartSaveNames[] = {
     "ManaMixer", "InfusionCoil",
     "Shrine", // (#2402)
     "TransmutationCircle", // (#2391)
-    "Hatch", // (#1275)
+    "Hatch", "Airlock", // (#1275)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -174,7 +174,7 @@ const char* PartName(PartType t) {
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
         case PartType::Shrine: return "shrine"; // (#2402)
         case PartType::TransmutationCircle: return "transmutation circle"; // (#2391)
-        case PartType::Hatch: return "hatch"; // (#1275)
+        case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -302,7 +302,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Snare: return "snare"; // placed from the hand (#176)
         case PartType::Bed: return "bed"; // (#800)
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
-        case PartType::Hatch: return "hatch"; // (#1275) placed from the hand
+        case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
         case PartType::Meteorite: return "nickel_iron_ore"; // what it is made of (breaking it gives more: buildtool.cpp, #177)
@@ -443,7 +443,7 @@ static Color PartColor(PartType t) {
         case PartType::Ladder: return { 160, 115, 70, 255 }; // (#1105) planks
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
-        case PartType::Hatch: return { 150, 156, 164, 255 }; // (#1275) pale steel
+        case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -516,7 +516,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: return PatMetal; // (#1275)
+        case PartType::Hatch: case PartType::Airlock: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -584,7 +584,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Shrine: // (#2402) a 1 m square, 1.5 m high stone pillar (2 x 3 x 2 cells)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 3; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
-        case PartType::Fence: case PartType::Gate: case PartType::Hatch: { // a 10 cm board across the middle, 1 m long and 1 m high
+        case PartType::Fence: case PartType::Gate: case PartType::Hatch: case PartType::Airlock: { // a 10 cm board across the middle, 1 m long and 1 m high
             CellShape s; s.full = false; s.planes = 2; s.n[0] = { 1, 0, 0 }; s.d[0] = 0.6f; s.n[1] = { -1, 0, 0 }; s.d[1] = -0.4f;
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) out.push_back({ { 0, y, z }, s });
             break;

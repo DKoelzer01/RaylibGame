@@ -101,7 +101,9 @@ int Dungeon_UnlockVault(Plot& plot, int partIndex, std::vector<PartEdit>* edits 
 // part is not a lever or is already down.
 int Dungeon_PullLever(Plot& plot, int partIndex, std::vector<PartEdit>* edits = nullptr);
 // (#1275) A station hatch swings open or shut (its material's open bit flips). Returns 1 when it is now open, 0 when now shut,
-// -1 when the part is not a hatch.
+// -1 when the part is not a hatch, -2 when an airlock door refuses to open because its pair (an airlock within
+// kAirlockInterlock) is open.
+constexpr float kAirlockInterlock = 3.0f; // m
 int Station_ToggleHatch(Plot& plot, int partIndex, std::vector<PartEdit>* edits = nullptr);
 // Machines: looking at one shows its state (factory snapshot); I inserts items, O takes outputs.
 void Machine_Update(Scene& world, const PlayerInput& in);
