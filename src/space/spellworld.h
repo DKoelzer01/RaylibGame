@@ -15,6 +15,11 @@ constexpr float kSpellTouchSlackM = 1.5f;   // GUESS: added to a touch's reach f
 // player of that session (Host_SpellCaster, hostserver.h). False: no such player.
 bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string& heldItem, std::string& heldData);
 
+// (#2597, spec 5.1) One SpellFx message for an effect of `caster`'s cast at `at` (body-local on the caster's body), through
+// Host_SpellFx: to the joined players within 150 m and the caster. kind kNetSpellFxDeliver (the particles of `code`) or
+// kNetSpellFxLight (a: radius dm, b: tenths of a second; the colour is `code`'s mana kind). Nothing when nobody is joined.
+void SpellWorld_SendFx(uint64_t caster, uint32_t castId, int kind, const std::string& code, const DVec3& at, uint64_t target, int a, int b);
+
 class SpellWorld : public SpellWorldApi {
 public:
     explicit SpellWorld(Scene& world) : world_(world) {}

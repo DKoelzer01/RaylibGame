@@ -15,7 +15,11 @@
 #include "survival.h"
 #include "worldtypes.h"
 
+#include "netproto.h"
+
 #include <raymath.h>
+
+#include <algorithm>
 
 bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string& heldItem, std::string& heldData) {
     (void)world;
@@ -148,6 +152,24 @@ void SpellWorld::Apply(const SpellCtx& ctx, const SpellTarget& target, const DVe
     a.world = &world_;
     SpellEffects_Run(a);
     if (c.player && c.player->nearest) SpellFx_Deliver(a.token->code, *c.player->nearest, at.toFloat());
+    SpellWorld_SendFx(ctx.caster, castId, kNetSpellFxDeliver, a.token->code, at, target.id, 0, 0);   // (#2597) and on the clients near it
+}
+
+void SpellWorld_SendFx(uint64_t caster, uint32_t castId, int kind, const std::string& code, const DVec3& at, uint64_t target, int a, int b) {
+    MsgSpellFx m;
+    if (caster == kSpellLocalCaster) {
+        const Planetoid* body = LocalSession().player.nearest;
+        m.body = body ? body->netId : 0;
+    } else if (caster < kSpellLocalCaster) {
+        HostSpellCaster h;
+        if (Host_SpellCaster((uint32_t)caster, h)) m.body = h.body;
+    }
+    if (m.body == 0) return;
+    m.castId = castId; m.kind = (uint8_t)kind;
+    m.code[0] = code.size() > 0 ? code[0] : 0; m.code[1] = code.size() > 1 ? code[1] : 0;
+    m.x = at.x; m.y = at.y; m.z = at.z; m.target = target;
+    m.a = (uint16_t)std::min(65535, std::max(0, a)); m.b = (uint16_t)std::min(65535, std::max(0, b));
+    Host_SpellFx(caster, m);
 }
 
 void SpellWorld::Refund(uint64_t caster, int tenths, float costFactor, uint32_t castId, int reason) {

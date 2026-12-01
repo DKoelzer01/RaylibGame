@@ -35,6 +35,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::TomeUnlock: return { 1, 3 };    // (#2592: a click on a tome page)
         case NetMsg::FocusEdit: return { 2, 6 };     // (#2595: an inscription click)
         case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
+        case NetMsg::CastRequest: return { 6, 12 };  // (#2597: a cast press; the client's gate sends far fewer, the deck's Busy is checked behind this)
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }
@@ -119,3 +120,50 @@ bool NetGuard_Test() {
     printf("bench: net guard (#349): normal play, a hitch, a chat flood, garbage, decay -> %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2597): the cast request's bucket, and the table's head-room ----
+#include <gtest/gtest.h>
+
+TEST(NetGuardCast, ThirtyRequestsInASecondAdmitAtMostTwelveAndNeverKick) {
+    NetGuard g; std::string why;
+    int admitted = 0; bool kicked = false;
+    for (int i = 0; i < 30; ++i) { // (all within one frame: the burst, no refill)
+        const GuardVerdict v = NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 10.0, why);
+        admitted += v == GuardVerdict::Accept; kicked |= v == GuardVerdict::Kick;
+    }
+    EXPECT_EQ(admitted, 12) << "the burst";
+    EXPECT_FALSE(kicked) << "18 drops are far from the kick";
+    EXPECT_EQ(g.dropped, 18u);
+    EXPECT_EQ(why, "too many messages");
+}
+
+TEST(NetGuardCast, RefillsSixASecond) {
+    NetGuard g; std::string why;
+    for (int i = 0; i < 12; ++i) EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 0.0, why), GuardVerdict::Accept);
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 0.0, why), GuardVerdict::Drop);
+    int admitted = 0;
+    for (int i = 0; i < 20; ++i) admitted += NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 1.0, why) == GuardVerdict::Accept;
+    EXPECT_EQ(admitted, 6) << "one second later: six more";
+}
+
+TEST(NetGuardCast, MalformedIsAViolationAndServerKindsAreRefused) {
+    NetGuard g; std::string why;
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastRequest, 18, false, 0.0, why), GuardVerdict::Drop);
+    EXPECT_EQ(why, "malformed message");
+    EXPECT_DOUBLE_EQ(g.violations, 1.0);
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastResult, 16, true, 0.1, why), GuardVerdict::Drop) << "the server's kind, from a client";
+    EXPECT_EQ(why, "a message kind clients don't send");
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::SpellFx, 52, true, 0.2, why), GuardVerdict::Drop);
+    // slot 6 does not parse: the host's NetWellFormed is what feeds `wellFormed`
+    NetWriter w; NetWrite(w, MsgCastRequest{ 1, 0, 6, 0 });
+    EXPECT_FALSE(NetWellFormed(w.bytes));
+    NetWriter ok; NetWrite(ok, MsgCastRequest{ 1, 0, 5, 0 });
+    EXPECT_TRUE(NetWellFormed(ok.bytes));
+}
+
+TEST(NetGuardCast, TheTableHoldsEveryKind) {
+    EXPECT_LE((int)NetMsg::Count, kGuardKinds - 8);
+    EXPECT_EQ((int)NetMsg::SpellFx, 64);
+}
+#endif
