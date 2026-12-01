@@ -574,6 +574,41 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
         printf("bench: occlusion estimate: %d of %d plots within 500 m hidden (%d of %d parts)\n", plotsHidden, plotsSeen, partsHidden, partsSeen);
 }
 
+// (#2735, DIAGNOSTIC) The server soak's slow-frame watchdog (Linux): a frame still running after 5, 15 and 30 s prints the
+// main thread's stack (module(+offset): addr2line -e <the game> resolves it). Run 9: a 49 s frame, 42 s of it main-thread
+// CPU, in no subsystem's budget.
+#include <atomic>
+#ifdef __linux__
+#include <execinfo.h>
+#include <pthread.h>
+#include <signal.h>
+namespace {
+std::atomic<double> gSoakFrameAt{ 0.0 };
+void SoakStackDump(int) {
+    static const char head[] = "soak: the main thread's stack in a slow frame:\n";
+    if (write(2, head, sizeof head - 1) < 0) return;
+    void* frames[48];
+    backtrace_symbols_fd(frames, backtrace(frames, 48), 2);
+}
+void SoakWatchdog_Start() {
+    signal(SIGUSR1, SoakStackDump);
+    const pthread_t mainThread = pthread_self();
+    std::thread([mainThread]() {
+        double frame = 0.0; int dumps = 0;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            const double at = gSoakFrameAt.load(), now = GetTime();
+            if (at != frame) { frame = at; dumps = 0; }
+            const double due[3] = { 5.0, 15.0, 30.0 };
+            if (dumps < 3 && now - at > due[dumps]) { ++dumps; pthread_kill(mainThread, SIGUSR1); }
+        }
+    }).detach();
+}
+}
+#else
+namespace { std::atomic<double> gSoakFrameAt{ 0.0 }; void SoakWatchdog_Start() {} }
+#endif
+
 int main(int argc, char** argv)
 {
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
@@ -10909,8 +10944,10 @@ int main(int argc, char** argv)
             Profiler_MemoryHealth(freeMB, faultsNow);
             const double frameCpuMs = 1000.0 * (cpuNow - cpuLast); const unsigned long long frameFaults = faultsNow - faultsLast;
             cpuLast = cpuNow; faultsLast = faultsNow;
+            gSoakFrameAt = GetTime();
             if (!started) {
                 started = true;
+                SoakWatchdog_Start();
                 FramePacer_SetTarget(soakSpeed * kSimHz); SetFrameTarget(soakSpeed * kSimHz);
                 tick0 = windowTick = SimTick();
                 if (soakSpeed > 0) printf("soak: one sim step a frame at %dx real time, from tick %lld (%d connected)\n", soakSpeed, tick0, Host_Connections());

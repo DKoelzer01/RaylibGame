@@ -112,6 +112,18 @@ grep -h "^bench: mp-soak: [0-9]" "$tmp/keeper.log" "$tmp/visitor.log" 2>/dev/nul
 for c in keeper visitor; do # what each bot process said (joins, the bots' start, failures)
     [ -f "$tmp/$c.log" ] && grep -h "^join:\|^bench: mp\|timed out\|rejected\|FAIL" "$tmp/$c.log" | grep -v "^join: synced" | tail -6 | sed "s/^/$c: /"
 done
+# (DIAGNOSTIC) The main thread's stacks in slow frames (main.cpp's watchdog), resolved to function and file:line.
+if grep -q "^soak: the main thread's stack" "$log"; then
+    awk '/^soak: the main thread.s stack/ { n++; print "--- stack " n; next }
+         n && /\[0x[0-9a-f]+\]$/ { s = $0; sub(/^[^(]*\(/, "", s); sub(/\).*$/, "", s); print s }' "$log" |
+    while read -r a; do
+        case "$a" in
+            ---*) echo "$a";;
+            +0x*) addr2line -f -C -p -e "$exe" "${a#+}" 2>/dev/null | cut -c1-200 | sed 's/^/  /';;
+            *) echo "  $a" | cut -c1-200;;
+        esac
+    done | head -150
+fi
 # A cold bake made here: keep it at EROSION_CACHE for the next run (the sandbox's work tree is cleaned each job).
 if [ -n "${EROSION_CACHE:-}" ] && [ ! -f "$EROSION_CACHE" ] && [ -f "$tmp/world/world.sav.erosion" ]; then
     mkdir -p "$(dirname "$EROSION_CACHE")" && cp "$tmp/world/world.sav.erosion" "$EROSION_CACHE" && echo "test_server_soak: kept the bake at $EROSION_CACHE"
