@@ -3148,6 +3148,9 @@ bool Host_SpellTouch(uint32_t session, uint64_t netId, Vector3 fromLocal, float 
     atLocal = Animals_Position(i);
     return true;
 }
+bool Host_SpellClaimBlocks(uint32_t session, uint64_t body, Vector3 local) {
+    return ClaimBlocks(session, Planetoid::findNet(body), local, false); // (not counted as a refusal: the burst just leaves it out)
+}
 // (#2597) A spell's effect to the clients that should see it: joined players on that body within 150 m of it, and the caster.
 void Host_SpellFx(uint64_t caster, const MsgSpellFx& m) {
     constexpr float kRange = 150.0f;

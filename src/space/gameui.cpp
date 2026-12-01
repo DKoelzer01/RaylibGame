@@ -17,6 +17,7 @@
 #include "questtree.h"
 #include "researchtab.h"
 #include "tometab.h" // (#1251)
+#include "spelltab.h" // (#2598)
 #include "statstab.h"
 #include "navigation.h"
 #include "claims.h"
@@ -193,6 +194,7 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Quest tree" || t == "Quests") GameUI_ShowScreen(GameScreen::Quests); // (#890: one view)
     else if (t == "Research") GameUI_ShowScreen(GameScreen::Research); // (#1192)
     else if (t == "Tome") GameUI_ShowScreen(TomeTab_Shown() ? GameScreen::Tome : GameScreen::Inventory); // (#1251)
+    else if (t == "Spells") GameUI_ShowScreen(SpellTab_Shown() ? GameScreen::Spells : GameScreen::Inventory); // (#2598)
     else if (t == "Statistics") GameUI_ShowScreen(GameScreen::Statistics); // (#1199)
     else if (t == "Team") GameUI_ShowScreen(GameScreen::Team);     // (#828)
     else if (t == "Skills") GameUI_ShowScreen(GameScreen::Skills); // (#828)
@@ -2144,8 +2146,8 @@ void GameUI_Draw(Scene& world) {
         struct Tab { GameScreen s; const char* name; Act key; };
         static const Tab tabs[] = { { GameScreen::Inventory, "Inventory", Act::Inventory }, { GameScreen::Catalog, "Catalog", Act::Count }, { GameScreen::Crafting, "Crafting", Act::Crafting },
                                     { GameScreen::Quests, "Quests", Act::Count }, { GameScreen::Skills, "Skills", Act::Skills },
-                                    { GameScreen::Research, "Research", Act::Count }, { GameScreen::Tome, "Tome", Act::Count }, { GameScreen::Team, "Team", Act::Count }, { GameScreen::Statistics, "Statistics", Act::Count } }; // (#1192: Research beside Skills; #1199 Statistics last, beside the Database; #1251 the Tome beside Research, once magic is found)
-        auto tabShown = [](GameScreen s) { return (s != GameScreen::Catalog || terrainTool.creative) && (s != GameScreen::Tome || TomeTab_Shown()); };
+                                    { GameScreen::Research, "Research", Act::Count }, { GameScreen::Tome, "Tome", Act::Count }, { GameScreen::Spells, "Spells", Act::Count }, { GameScreen::Team, "Team", Act::Count }, { GameScreen::Statistics, "Statistics", Act::Count } }; // (#1192: Research beside Skills; #1199 Statistics last, beside the Database; #1251 the Tome beside Research, once magic is found)
+        auto tabShown = [](GameScreen s) { return (s != GameScreen::Catalog || terrainTool.creative) && (s != GameScreen::Tome || TomeTab_Shown()) && (s != GameScreen::Spells || SpellTab_Shown()); };
         // (#891) tabs as large as the row allows at the doubled scale (6 at 190 x s overflowed 1080 p): the row less Database and Close
         const float smallW = 92.0f * s, tabH = 34.0f * s; // (#913 review: "Close [Esc]" keeps its key; #1206: 102 -> 92, room for 8 tabs)
         int nTabs = 0;
@@ -2199,6 +2201,7 @@ void GameUI_Draw(Scene& world) {
             case GameScreen::Skills: DrawSkills(); break; // (#883)
             case GameScreen::Research: ResearchTab_Draw(); break; // (#1192)
             case GameScreen::Tome: TomeTab_Draw(); break; // (#1251) magic, once found
+            case GameScreen::Spells: SpellTab_Draw(); break; // (#2598) the spell editor, with magic
             case GameScreen::Statistics: StatsTab_Draw(); break; // (#1199)
             case GameScreen::Team: DrawTeam(); break;
             case GameScreen::Count: break;

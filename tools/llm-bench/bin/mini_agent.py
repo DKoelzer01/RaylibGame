@@ -207,6 +207,9 @@ class Agent:
         u = j.get("usage", {})
         self.stats["prompt_tokens"] += u.get("prompt_tokens", 0)
         self.stats["completion_tokens"] += u.get("completion_tokens", 0)
+        # (#2810) per-call times and tokens for the transcript (Langfuse traces); not sent back to the model
+        self.last_call = {"t0": t0, "t1": time.time(), "usage": {k: u.get(k, 0) for k in ("prompt_tokens", "completion_tokens")},
+                          "messages": len(messages)}
         msg = j["choices"][0]["message"]
         if j["choices"][0].get("finish_reason") == "length":
             self.stats["cut_off"] = self.stats.get("cut_off", 0) + 1
@@ -254,7 +257,7 @@ class Agent:
                 self.stats["stop"] = f"model error: {e}"
                 break
             messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls") and v})
-            self.log.write(json.dumps({"step": self.stats["steps"], "assistant": msg}) + "\n")
+            self.log.write(json.dumps({"step": self.stats["steps"], "assistant": msg, "call": getattr(self, "last_call", None)}) + "\n")
             calls = msg.get("tool_calls") or []
             if msg.get("_cut_off"):
                 # a reply over max_tokens: its tool call is incomplete, so don't run it (and don't keep it, or the
@@ -303,7 +306,8 @@ class Agent:
                 except Exception as e:
                     self.stats["tool_errors"] += 1
                     out = f"tool error: {e}"
-                self.log.write(json.dumps({"step": self.stats["steps"], "tool": name, "args": args, "out": out[:4000]}) + "\n")
+                self.log.write(json.dumps({"step": self.stats["steps"], "tool": name, "args": args, "out": out[:4000],
+                                           "t": time.time()}) + "\n")
                 messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": out})
             if self.stats["finished"]:
                 break
