@@ -63,9 +63,11 @@ SCENARIO("water/river-on-ground") {
             // sheet standing out over ground that fell well before the lip (hanging); at 4 m only, the lip sits a few metres
             // past the cliff's edge (a ledge).
             auto at = [&](float m) { return c.field->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R))), 0.0f); };
-            const float hang = f.top - at(-4.0f);
+            // (#2847) Measured from the bed (the top less the water's depth at the lip), as the river points above: from the
+            // surface, every fall on a river over 3 m deep counted as hanging (7 of 23 on seed 2554, their beds on the ground).
+            const float hang = f.top - f.depth - at(-4.0f);
             if (hang > 3.0f) {
-                const bool ledge = f.top - at(-12.0f) <= 3.0f;
+                const bool ledge = f.top - f.depth - at(-12.0f) <= 3.0f;
                 ++(ledge ? ledges : hanging);
                 // What cut the ground 4 m upstream: the ground before the rivers' valleys and the links lower than the fall
                 // whose valleys reach there (how far off, their water and half width).
@@ -77,8 +79,8 @@ SCENARIO("water/river-on-ground") {
                 });
                 c.note(TextFormat("  4 m upstream: before water %.1f, river ground %.1f; links within 175 m with water under the top - 3:%s", base,
                                   c.field->riverBankHeight(up4), near.c_str()));
-                c.note(TextFormat("%s fall: top %.1f m, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
-                                  ledge ? "ledge" : "hanging", f.top, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
+                c.note(TextFormat("%s fall: top %.1f m, water %.1f m deep, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
+                                  ledge ? "ledge" : "hanging", f.top, f.depth, f.drop, f.t, f.linkLen, at(-20.0f), at(-12.0f), at(-4.0f), at(0.0f), at(4.0f),
                                   asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
             }
             worstLip = std::max(worstLip, hang);
@@ -92,6 +94,17 @@ SCENARIO("water/river-on-ground") {
                 if (f.top - c.field->elevation(q, 0.0f) > 0.5f * f.drop) ++boxSides;
             }
         }
+        // (#2525) Every fall on the planet, the same two samples (a levels change is judged planet-wide; no budget yet).
+        long allFalls = 0, allHanging = 0, allLedges = 0;
+        for (const RiverNetwork::Fall& f : net->waterfalls()) {
+            auto at = [&](float m) { return c.field->elevation(Vector3Normalize(Vector3Add(f.lip, Vector3Scale(f.down, m / R))), 0.0f); };
+            ++allFalls;
+            if (f.top - f.depth - at(-4.0f) > 3.0f) ++(f.top - f.depth - at(-12.0f) <= 3.0f ? allLedges : allHanging);
+        }
+        c.note(TextFormat("planet-wide: %ld falls, %ld hanging, %ld ledges", allFalls, allHanging, allLedges));
+        c.metric("falls on the planet", (double)allFalls, "falls", false);
+        c.metric("falls hanging over 3 m, planet-wide", (double)allHanging, "falls");
+        c.metric("falls with a ledge over 3 m, planet-wide", (double)allLedges, "falls");
         const double share = n ? (double)over3 / n : 0.0;
         c.note(TextFormat("%ld river points within %.0f m (every 10 m): %ld with the bed over 3 m above the ground (%.1f%%), worst %.1f m",
                           n, kReach, over3, 100.0 * share, worst));
