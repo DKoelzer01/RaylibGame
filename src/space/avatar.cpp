@@ -1,9 +1,12 @@
 #include "avatar.h"
 #include "artdraw.h"
 #include "artregistry.h"
+#include "foci.h"
 #include "instancebatch.h"
 #include "inventory.h"
+#include "magic.h"
 #include "tools.h"
+#include "viewmodel.h"
 #include "world.h"
 
 #include <raymath.h>
@@ -348,9 +351,15 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             // the hand; the code item is then skipped. Grips (GUESS): the bow's stave and the sling's cords along the
             // tools' upright (HeldItem's 80 degrees about x: the stave up, the cords hanging down); the stone in the palm.
             const bool ranged = a.held == "weapon_bow" || a.held == "weapon_sling" || a.held == "throwing_stone";
+            // (#2780) A spell focus too: upright as a tool, its grip wrap (0.14 m below the model's origin) in the fist. Its
+            // runes are drawn carved: the avatar state names the item, not the copy, so an inscribed one is not known here.
+            const bool focus = !ranged && !a.held.empty() && Magic_Enabled() && Foci_Find(a.held) >= 0;
             const art::ModelEntry* he = nullptr;
-            const auto heldArt = ranged ? art::ArtModelFor("item:" + a.held, &he) : nullptr;
-            if (heldArt) {
+            const auto heldArt = ranged || focus ? art::ArtModelFor("item:" + a.held, &he) : nullptr;
+            if (heldArt && focus) {
+                const Matrix grip = MatrixMultiply(MatrixTranslate(0.0f, 0.14f, 0.0f), MatrixRotateX(80.0f * DEG2RAD));
+                ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR), FocusRunesTint(*heldArt, a.held, false, 1.0f));
+            } else if (heldArt) {
                 const Matrix grip = a.held == "throwing_stone" ? MatrixTranslate(0.0f, -0.06f, 0.04f) : MatrixRotateX(80.0f * DEG2RAD);
                 ArtDraw_Submit(heldArt, MatrixMultiply(MatrixMultiply(he->placement(), grip), handR));
             }
