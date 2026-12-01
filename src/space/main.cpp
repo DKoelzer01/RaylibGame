@@ -1003,6 +1003,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--host-password" && i + 1 < argc) Host_SetPassword(argv[i + 1]); // (#321)
         if (std::string(argv[i]) == "--host-edits" && i + 1 < argc) hostEdits = atoi(argv[i + 1]); // (#776 tests) a world with many edits to join
         if (std::string(argv[i]) == "--max-players" && i + 1 < argc) Host_SetMaxPlayers(atoi(argv[i + 1]));
+        if (std::string(argv[i]) == "--pvp") Host_SetPvp(true); // (#2820) spells hurt players of other teams
         if (std::string(argv[i]) == "--death-drops" && i + 1 < argc) { const std::string d = argv[i + 1]; Host_SetDeathDrops(d == "keep" ? DeathDrops::Keep : d == "grave" ? DeathDrops::Grave : DeathDrops::Difficulty); } // (#804)
         if (std::string(argv[i]) == "--test-host") benchHost = true;
         if (std::string(argv[i]) == "--test-time-follow") benchTimeFollow = true;

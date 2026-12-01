@@ -68,12 +68,11 @@ bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>
 }
 
 uint32_t SpellCarriers_SkipOf(uint64_t caster) {
-    (void)caster;
-    return 0xFFFFFFFFu;                   // STUB (#2820): the tests come first
+    if (caster == kSpellLocalCaster) return 0;
+    return caster < kSpellLocalCaster ? (uint32_t)caster : 0xFFFFFFFFu;
 }
 
 ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
-    (void)finds; (void)pvp;               // STUB (#2820): creatures only
     const Vector3 dir = Vector3Normalize(from.dir);
     ProjSpawn s;
     s.body = from.body;
@@ -84,7 +83,10 @@ ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, i
     s.owner = from.caster;
     s.damage = 0.0f;                      // the effects do the damage
     s.listener = kSpellListener;
+    // (#2820) Players stop a bolt only when it has something for them: an effect that does something to a player (a heal), or
+    // damage on a pvp server (whether that player may be hurt is decided at the hit: SpellWorldApi::Hostile). Its caster never.
     s.targets = kProjHitsCreatures;
+    if ((finds & kFindPlayer) != 0 || pvp) s.targets |= kProjHitsPlayers;
     s.skipSession = skipSession;
     s.authoritative = true;
     return s;

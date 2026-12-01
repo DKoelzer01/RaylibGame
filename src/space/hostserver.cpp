@@ -108,6 +108,7 @@ namespace {
     int autosaves = 0;
     std::string password;
     int maxPlayers = 8;
+    bool pvp = false; // (#2820) --pvp: players of other teams may hurt each other with spells; off by default
 
     // The connection lifecycle (#321). A peer is a connection; a session is a player, kept by name for the server's
     // run, so a reconnect under the same name gets its session (and later its PlayerSession) back.
@@ -1881,7 +1882,7 @@ namespace {
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
-        w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers;
+        w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
         BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
         SendMsg(conn, w);
@@ -3102,6 +3103,8 @@ bool Host_Start(uint16_t port, std::string& status) {
 void Host_SetAutosaveMinutes(double minutes) { autosaveSeconds = minutes > 0.0 ? minutes * 60.0 : 0.0; }
 void Host_SetPassword(const std::string& p) { password = p; }
 void Host_SetMaxPlayers(int n) { maxPlayers = std::clamp(n, 1, 64); }
+void Host_SetPvp(bool on) { pvp = on; }
+bool Host_Pvp() { return pvp; }
 void Host_SetDeathDrops(DeathDrops d) { deathDrops = d; } // (#804)
 int Host_GravesMade() { return gravesMade; }
 int Host_DropsMade() { return dropsMade; }

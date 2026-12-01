@@ -30,9 +30,12 @@ void SpellWorld_SendFx(uint64_t caster, uint32_t castId, int kind, const std::st
 // nobody's teammate), and no claim protects the target where it stands. Heals ask nothing: they reach any player they meet.
 bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claimProtects);
 // Does a claim protect a player of `targetTeam` standing at `local` on `body` from `casterTeam`'s damage: the target's own team's
-// claim always does (allies of it too: decisions.md 2026-11-30, "never inside the target's own claim"), and so does any claim
-// the caster's team may not act in (the rule a touch on a creature follows, hostserver.cpp ClaimBlocks; no exemption for ops).
+// claim always does, from that team's allies too (decisions.md 2026-11-30: "never inside the target's own claim"), and so does
+// any claim the caster's team may not act in (the rule a touch on a creature follows, hostserver.cpp ClaimBlocks; ops are not
+// exempt here).
 bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam);
+// A player's body (NetId) and feet (body-local) as the server has them. False: no such player, or on no body.
+bool SpellWorld_Feet(Scene& world, uint64_t id, uint64_t& body, Vector3& feet);
 // SpellWorldApi::Hostile for the real world: Host_Pvp(), the two players' teams, the claim at the target's feet. False for the
 // caster itself, an unknown or dead player, or one on no body.
 bool SpellWorld_Hostile(Scene& world, uint64_t caster, uint64_t player);

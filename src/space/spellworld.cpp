@@ -5,7 +5,10 @@
 #include "spellworld.h"
 
 #include "animals.h"
+#include "claims.h"
 #include "hostserver.h"
+#include "melee.h"
+#include "player.h"
 #include "playerrecord.h"
 #include "playersession.h"
 #include "scene.h"
@@ -22,6 +25,8 @@
 #include <raymath.h>
 
 #include <algorithm>
+#include <cmath>
+
 
 bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string& heldItem, std::string& heldData) {
     (void)world;
@@ -101,23 +106,38 @@ bool SpellWorld::Touch(const SpellCtx& from, float reachM, SpellTarget& hit, DVe
                from.origin.y + (double)from.dir.y * (double)reachM,
                from.origin.z + (double)from.dir.z * (double)reachM);
     hit = SpellTarget{};
-    if (from.hint == 0) return false;
-    if (from.caster < kSpellLocalCaster) {
-        Vector3 a{};
-        if (!Host_SpellTouch((uint32_t)from.caster, from.hint, from.origin.toFloat(), reachM + kSpellTouchSlackM, a)) return false;
-        at = DVec3(a);
-    } else {
-        const int i = Animals_FindNet(from.hint);
-        if (i < 0) return false;
-        const Planetoid* nearest = LocalSession().player.nearest;
-        if (!nearest) return false;
-        if (Animals_Body(i) != nearest->name) return false;
-        const Vector3 pos = Animals_Position(i);
-        if (Vector3Distance(pos, from.origin.toFloat()) > reachM + kSpellTouchSlackM) return false;
-        at = DVec3(pos);
+    // The creature the caster's client aimed at (the hint), when the server agrees it is in reach.
+    bool creature = false;
+    Vector3 a{};
+    if (from.hint != 0) {
+        if (from.caster < kSpellLocalCaster) {
+            creature = Host_SpellTouch((uint32_t)from.caster, from.hint, from.origin.toFloat(), reachM + kSpellTouchSlackM, a);
+        } else {
+            const int i = Animals_FindNet(from.hint);
+            const Planetoid* nearest = LocalSession().player.nearest;
+            if (i >= 0 && nearest && Animals_Body(i) == nearest->name) {
+                a = Animals_Position(i);
+                creature = Vector3Distance(a, from.origin.toFloat()) <= reachM + kSpellTouchSlackM;
+            }
+        }
     }
-    hit.kind = SpellTarget::Creature;
-    hit.id = from.hint;
+    if (creature) {
+        at = DVec3(a);
+        hit.kind = SpellTarget::Creature;
+        hit.id = from.hint;
+        return true;
+    }
+    // (#2820) No creature hint holds: the nearest other player the aim crosses within the reach, from the server's own positions
+    // (no hint from the client is taken for a player).
+    uint64_t body = 0, id = 0;
+    Vector3 feet{};
+    if (!SpellWorld_Feet(world_, from.caster, body, feet)) return false;
+    std::vector<SpellPlayerAt> players;
+    SpellWorld_Players(world_, body, players);
+    if (!SpellWorld_PickPlayer(players, from.caster, body, from.origin.toFloat(), from.dir, reachM, id, a)) return false;
+    at = DVec3(a);
+    hit.kind = SpellTarget::Player;
+    hit.id = id;
     return true;
 }
 
@@ -135,7 +155,7 @@ bool SpellWorld::Test(const SpellCtx& ctx, SpellCond cond) {
         // (#2767) At the cast press: the creature the caster aims at (the hint), alive on its body and near enough.
         SpellTarget hit;
         DVec3 at;
-        return Touch(ctx, kIfCreatureRangeM - kSpellTouchSlackM, hit, at);
+        return Touch(ctx, kIfCreatureRangeM - kSpellTouchSlackM, hit, at) && hit.kind == SpellTarget::Creature;   // (#2820: a touch finds players too)
     }
     case SpellCond::None:
     default:
@@ -184,51 +204,111 @@ uint32_t SpellWorld::Launch(const SpellCtx& from, int carrierToken, int manaKind
     if (carrierToken < 0 || carrierToken >= (int)SpellTokens_All().size()) return 0;
     // The interpreter's context names no body: a bolt flies on the body its caster stands on now.
     SpellCtx ctx = from;
-    uint32_t session = 0;                // ProjHit numbering: 0 the local player, else a remote's session
     if (from.caster == kSpellLocalCaster) {
         const Planetoid* body = LocalSession().player.nearest;
         ctx.body = body ? body->netId : 0;
     } else if (from.caster < kSpellLocalCaster) {
         HostSpellCaster h;
         ctx.body = Host_SpellCaster((uint32_t)from.caster, h) ? h.body : 0;
-        session = (uint32_t)from.caster;
     }
     if (ctx.body == 0) return 0;
     // The ends of bolts go to the cast host, queued for its next step: the sim tick steps the shots (Animals_Update) before
     // SpellHost_Step, so an arrival is applied on the tick of the hit.
     SpellCarriers_Init([](const SpellCarrierEnd& e) { SpellHost_OnCarrier(e.carrier, e.what, e.target, e.at, SimTick()); });
-    return SpellCarriers_Launch(ctx, SpellTokens_All()[carrierToken], manaKind, finds, false, session);
+    // (#2820) It meets players when it carries something for them or the server plays pvp; its caster never (the bolt leaves
+    // from the eye, inside the caster's capsule). A payload's bolt skips the caster too, not the player its trigger met.
+    return SpellCarriers_Launch(ctx, SpellTokens_All()[carrierToken], manaKind, finds, Host_Pvp(), SpellCarriers_SkipOf(from.caster));
 }
 
 DVec3 SpellWorld::EndCarrier(uint32_t carrier) { return SpellCarriers_End(carrier); }
 
 // ---- P6 (#2820): other players ----
 
-// STUBS (#2820): the tests come first.
 bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claimProtects) {
-    (void)pvp; (void)casterTeam; (void)targetTeam; (void)claimProtects;
-    return false;
+    if (!pvp || claimProtects) return false;
+    return casterTeam == 0 || casterTeam != targetTeam;
 }
 
 bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam) {
-    (void)body; (void)local; (void)casterTeam; (void)targetTeam;
+    const Claim* c = Claims_At(body, local);
+    if (!c) return false;
+    if (targetTeam != 0 && c->team == targetTeam) return true;   // at home: nobody's spell hurts it there, an ally's neither
+    return !Claims_Allows(c->team, casterTeam);                  // a claim the caster's team may not act in
+}
+
+// A player's body (NetId) and feet (body-local) as the server has them. False: no such player, or on no body.
+bool SpellWorld_Feet(Scene& world, uint64_t id, uint64_t& body, Vector3& feet) {
+    if (id == kSpellLocalCaster) {
+        const Player& p = LocalSession().player;
+        if (!p.nearest) return false;
+        body = p.nearest->netId;
+        feet = p.nearest->toLocalOf(p.position, world.renderOrigin);
+        return true;
+    }
+    if (id < kSpellLocalCaster) {
+        HostSpellCaster h;
+        if (!Host_SpellCaster((uint32_t)id, h) || h.body == 0) return false;
+        body = h.body;
+        feet = h.feet;
+        return true;
+    }
     return false;
 }
 
 bool SpellWorld_Hostile(Scene& world, uint64_t caster, uint64_t player) {
-    (void)world; (void)caster; (void)player;
-    return false;
+    if (caster == player) return false;
+    SpellCaster c, t;
+    std::string item, data;
+    if (!SpellWorld_Caster(world, caster, c, item, data) || !SpellWorld_Caster(world, player, t, item, data)) return false;
+    if (!t.survival || t.survival->dead || (t.player && t.player->flyMode)) return false;   // (a flying player is in creative)
+    uint64_t body = 0;
+    Vector3 feet{};
+    if (!SpellWorld_Feet(world, player, body, feet)) return false;
+    const Planetoid* b = Planetoid::findNet(body);
+    if (!b) return false;
+    return SpellWorld_HostileRule(Host_Pvp(), c.team, t.team, SpellWorld_ClaimProtects(b->name, feet, c.team, t.team));
 }
 
 void SpellWorld_Players(Scene& world, uint64_t body, std::vector<SpellPlayerAt>& out) {
-    (void)world; (void)body;
     out.clear();
+    if (body == 0) return;
+    if (!gAnimalsReplicated) {   // (the rule of the projectile core, projectiles.cpp: the local player, unless this is a client)
+        PlayerSession& s = LocalSession();
+        if (s.player.nearest && s.player.nearest->netId == body && !s.survival.dead && !s.player.flyMode)
+            out.push_back({ kSpellLocalCaster, body, s.player.nearest->toLocalOf(s.player.position, world.renderOrigin) });
+    }
+    // A host's remote players, the list the creatures and the projectile core use (hostserver.cpp SetAnimalTargets), each at the
+    // feet the server's anchored state has (a remote not stepped lately has a stale world position, #2643).
+    for (const AnimalTarget& t : gAnimalTargets) {
+        if (!t.vulnerable) continue;
+        uint64_t on = t.body;
+        Vector3 feet = t.local;
+        HostSpellCaster h;
+        if (Host_SpellCaster(t.session, h) && h.body != 0) { on = h.body; feet = h.feet; }
+        if (on == body) out.push_back({ (uint64_t)t.session, body, feet });
+    }
 }
 
 bool SpellWorld_PickPlayer(const std::vector<SpellPlayerAt>& players, uint64_t caster, uint64_t body, Vector3 origin, Vector3 dir,
                            float reachM, uint64_t& id, Vector3& at) {
-    (void)players; (void)caster; (void)body; (void)origin; (void)dir; (void)reachM; (void)id; (void)at;
-    return false;
+    const float len = Vector3Length(dir);
+    if (len < 1e-4f || reachM <= 0.0f) return false;
+    const Vector3 d = Vector3Scale(dir, 1.0f / len);
+    const Vector3 end = Vector3Add(origin, Vector3Scale(d, reachM));
+    bool found = false;
+    float best = 0.0f;
+    for (const SpellPlayerAt& p : players) {
+        if (p.id == caster || p.body != body) continue;
+        const Vector3 head = Vector3Add(p.feet, Vector3Scale(Vector3Normalize(p.feet), kProjPlayerHeight));
+        Vector3 on{};
+        if (Melee_SegmentDistance(origin, end, p.feet, head, &on) >= kProjPlayerRadius) continue;
+        const float along = Vector3DotProduct(Vector3Subtract(on, origin), d);
+        const bool same = found && fabsf(along - best) <= 1e-3f;
+        if (found && !same && along > best) continue;
+        if (same && p.id > id) continue;
+        found = true; best = same ? best : along; id = p.id; at = on;
+    }
+    return found;
 }
 
 bool SpellWorld::Hostile(uint64_t caster, uint64_t player) { return SpellWorld_Hostile(world_, caster, player); }
