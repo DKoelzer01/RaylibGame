@@ -22,6 +22,7 @@ class Scene;
 bool SpellFx_LoadText(const std::string& text, std::string& error);
 bool SpellFx_Load(const char* path = "resources/data/spellfx.txt");
 int SpellFx_BurstCount(const std::string& code); // lines for a code (0: unknown, shows nothing)
+int SpellFx_BurstSprite(const std::string& code, int line); // (#2770) its `sprite` atlas cell (particles.h), -1 none
 bool SpellFx_HasMark(const std::string& code);
 std::vector<std::string> SpellFx_Codes();        // every code with a row, sorted (visual/spellfx shows each)
 

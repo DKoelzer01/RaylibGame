@@ -164,3 +164,8 @@ model part:gas_vent machines/gas_vent.glb
 model item:axe tools/axe.glb
 model item:shovel tools/shovel.glb
 model item:hoe tools/hoe.glb
+# A gate's material is its state (plots.h): 0 a fence gate, 1 a locked vault door, 2 a portcullis. The two dungeon ones
+# stack in 2 m doorways, so they tile upward.
+model part:gate machines/gate.glb
+model part:gate_vault machines/gate_vault.glb
+model part:gate_portcullis machines/gate_portcullis.glb

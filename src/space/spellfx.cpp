@@ -128,6 +128,14 @@ bool SpellFx_LoadText(const std::string& text, std::string& error) {
             std::istringstream fs(f[i]);
             std::string key; fs >> key;
             if (key == "colour") { b.color = hexColour(fs); continue; }
+            if (key == "sprite") { // (#2770) a cell of Art's spell atlas
+                static const char* cells[kSpriteCells] = { "spark", "puff", "ring", "rune" };
+                std::string n; fs >> n;
+                b.sprite = -1;
+                for (int k = 0; k < kSpriteCells; ++k) if (n == cells[k]) b.sprite = k;
+                if (b.sprite < 0) return fail("unknown sprite '" + n + "' (spark puff ring rune)");
+                continue;
+            }
             float v = 0.0f;
             if (!(fs >> v) || v < 0.0f) return fail("'" + key + "' needs a number >= 0");
             if (key == "count") b.count = std::clamp((int)v, 1, 200);
@@ -157,6 +165,10 @@ bool SpellFx_Load(const char* path) {
 int SpellFx_BurstCount(const std::string& code) {
     const auto it = table.bursts.find(code);
     return it == table.bursts.end() ? 0 : (int)it->second.size();
+}
+int SpellFx_BurstSprite(const std::string& code, int line) {
+    const auto it = table.bursts.find(code);
+    return it == table.bursts.end() || line < 0 || line >= (int)it->second.size() ? -1 : it->second[line].sprite;
 }
 bool SpellFx_HasMark(const std::string& code) { return table.marks.count(code) > 0; }
 const SpellTrail* SpellFx_TrailFor(const std::string& projId) {
@@ -435,6 +447,12 @@ TEST(SpellFx, LoadsTheBurstTableAndRejectsBadLines) {
     EXPECT_FALSE(SpellFx_LoadText("burst BUR | fire\n", err));
     EXPECT_FALSE(SpellFx_LoadText("burst bu | fire | glow 3\n", err));
     EXPECT_EQ(SpellFx_BurstCount("bu"), 2) << "a failed load keeps the table";
+    // (#2770) sprite: a cell of Art's atlas by name; none is the round sprite
+    ASSERT_TRUE(SpellFx_LoadText("burst bu | fire | sprite rune\nburst bu | smoke\nburst ch | spark | sprite spark\n", err)) << err;
+    EXPECT_EQ(SpellFx_BurstSprite("bu", 0), kSpriteRune);
+    EXPECT_EQ(SpellFx_BurstSprite("bu", 1), -1);
+    EXPECT_EQ(SpellFx_BurstSprite("ch", 0), kSpriteSpark);
+    EXPECT_FALSE(SpellFx_LoadText("burst bu | fire | sprite star\n", err));
     EXPECT_TRUE(SpellFx_Load()) << "resources/data/spellfx.txt (tests run from the repo root)";
     for (const char* c : { "bu", "ch", "he", "li" }) EXPECT_GT(SpellFx_BurstCount(c), 0) << c;
 }
