@@ -1,0 +1,198 @@
+<title>Day Report</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a sticky tab strip over one scrolling page; each tab is a header band, a token panel, then lists. */
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --ink: #14181f; --muted: #5b6573; --line: #dfe3ea;
+  --accent: #1f5fd1; --accent-soft: #e4edfb; --good: #1c7c4a; --warn: #a86400; --bad: #b3261e;
+  --c-in: #8a94a6; --c-cw: #e08a1e; --c-out: #1f5fd1; --c-cr: #c9ced8;
+  --g1: #1f5fd1; --g2: #e08a1e; --g3: #2a9d8f; --g4: #9b5de5; --g5: #d1495b; --g6: #7a8699; --g7: #4c956c;
+  --f-body: 'Inter', system-ui, sans-serif; --f-head: 'Space Grotesk', 'Inter', system-ui, sans-serif; --f-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f1218; --panel: #171b23; --ink: #e8ebf1; --muted: #9aa3b2; --line: #2a303b;
+  --accent: #6c9cf5; --accent-soft: #1d2a45; --good: #5cc98c; --warn: #e0a646; --bad: #f08a82;
+  --c-in: #7d8799; --c-cw: #e8a24a; --c-out: #6c9cf5; --c-cr: #3a414e;
+  --g1: #6c9cf5; --g2: #e8a24a; --g3: #4cc3b3; --g4: #b88af0; --g5: #ef7a8b; --g6: #8e99ad; --g7: #78c496; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0f1218; --panel: #171b23; --ink: #e8ebf1; --muted: #9aa3b2; --line: #2a303b;
+  --accent: #6c9cf5; --accent-soft: #1d2a45; --good: #5cc98c; --warn: #e0a646; --bad: #f08a82;
+  --c-in: #7d8799; --c-cw: #e8a24a; --c-out: #6c9cf5; --c-cr: #3a414e;
+  --g1: #6c9cf5; --g2: #e8a24a; --g3: #4cc3b3; --g4: #b88af0; --g5: #ef7a8b; --g6: #8e99ad; --g7: #78c496; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--f-body); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 0 56px; }
+.wrap { max-width: 1120px; margin: 0 auto; }
+h1, h2, h3 { font-family: var(--f-head); line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: 2rem; font-weight: 700; } h2 { font-size: 1.25rem; font-weight: 600; margin-bottom: 12px; } h3 { font-size: 1rem; font-weight: 600; }
+.mono, td.n, .kpi b { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); } .small { font-size: 0.85rem; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 20; background: var(--panel); }
+nav { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 10; background: var(--panel); border-bottom: 1px solid var(--line); margin: 0 calc(-1 * max(16px, env(safe-area-inset-left, 0px))); padding: 0 max(16px, env(safe-area-inset-left, 0px)); }
+nav .tabs { display: flex; gap: 2px; overflow-x: auto; max-width: 1120px; margin: 0 auto; scrollbar-width: thin; }
+nav button { flex: none; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); font: 500 0.9rem var(--f-body); padding: 13px 12px 10px; cursor: pointer; white-space: nowrap; }
+nav button:hover { color: var(--ink); } nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+nav button:focus-visible, .imgs a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.head { padding: 28px 0 8px; display: grid; gap: 10px; }
+.head .eyebrow { font: 500 0.78rem var(--f-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.head .lede { font-size: 1.12rem; max-width: 70ch; font-family: var(--f-head); font-weight: 500; }
+.head p { margin: 0; max-width: 78ch; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 18px 0; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.kpi b { display: block; font-size: 1.5rem; font-weight: 500; } .kpi span { color: var(--muted); font-size: 0.82rem; }
+section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; margin: 14px 0; min-width: 0; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin: 14px 0; }
+.cols > section.panel { margin: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; font-size: 0.82rem; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+svg { display: block; width: 100%; height: auto; } svg text { fill: var(--muted); font: 11px var(--f-mono); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; } th { text-align: left; font-weight: 600; color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+th, td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; } td.n, th.n { text-align: right; white-space: nowrap; }
+ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.item h3 { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; } .item p { margin: 4px 0 0; max-width: 80ch; }
+.tag { font: 500 0.72rem var(--f-mono); border-radius: 4px; padding: 1px 6px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.tag.good { background: transparent; border: 1px solid var(--good); color: var(--good); } .tag.warn { background: transparent; border: 1px solid var(--warn); color: var(--warn); }
+.dec { border-left: 3px solid var(--accent); padding-left: 12px; } .dec .why { color: var(--muted); margin-top: 2px; }
+.imgs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.imgs figure { margin: 0; min-width: 0; } .imgs img { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--c-cr); }
+.imgs figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
+.agentgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.agentcard { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; cursor: pointer; font: inherit; color: inherit; min-width: 0; }
+.agentcard:hover { border-color: var(--accent); } .agentcard h3 { margin-bottom: 4px; } .agentcard p { margin: 0 0 8px; font-size: 0.9rem; }
+.bar { height: 6px; background: var(--c-cr); border-radius: 3px; overflow: hidden; display: flex; } .bar span { display: block; height: 100%; }
+.empty { color: var(--muted); font-style: italic; }
+@media (prefers-reduced-motion: no-preference) { .agentcard { transition: border-color .15s; } }
+@media (max-width: 520px) { h1 { font-size: 1.55rem; } .kpi b { font-size: 1.25rem; } }
+</style>
+
+<div class="wrap">
+  <nav><div class="tabs" id="tabs" role="tablist"></div></nav>
+  <main id="main"><p class="muted" style="padding:28px 0">Loading the report...</p></main>
+</div>
+
+<script>
+(function () {
+  var D = null;
+  var NF = new Intl.NumberFormat('en-US');
+  function fmt(n) { n = Math.round(n); if (n >= 1e9) return (n / 1e9).toFixed(2) + ' B'; if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 1 : 2) + ' M'; if (n >= 1e4) return (n / 1e3).toFixed(0) + ' k'; return NF.format(n); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
+  function newTok(t) { return t.in + t.cw + t.out; }
+  var CATS = [['in', 'Fresh input', 'var(--c-in)'], ['cw', 'Cache writes', 'var(--c-cw)'], ['out', 'Output', 'var(--c-out)']];
+  var GCOL = ['var(--g1)', 'var(--g2)', 'var(--g3)', 'var(--g4)', 'var(--g5)', 'var(--g6)', 'var(--g7)'];
+
+  function legend(items) { return '<div class="legend">' + items.map(function (i) { return '<span><i style="background:' + i[1] + '"></i>' + esc(i[0]) + '</span>'; }).join('') + '</div>'; }
+
+  // Horizontal bars: rows = [{label, parts:[{v,color}], total, note}]. One scale for all rows.
+  function hbars(rows, opt) {
+    opt = opt || {};
+    var lw = opt.labelW || 175, rw = 70, W = 560, bh = 18, gap = 8, H = rows.length * (bh + gap) + 4;
+    var max = Math.max.apply(null, rows.map(function (r) { return r.total; }).concat([1]));
+    var inner = W - lw - rw, s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(opt.label || 'bar chart') + '">';
+    rows.forEach(function (r, i) {
+      var y = i * (bh + gap) + 2, x = lw;
+      s += '<text x="' + (lw - 8) + '" y="' + (y + bh - 5) + '" text-anchor="end">' + esc(r.label.length > 24 ? r.label.slice(0, 23) + '…' : r.label) + '</text>';
+      r.parts.forEach(function (p) { var w = p.v / max * inner; if (w > 0) { s += '<rect x="' + x.toFixed(1) + '" y="' + y + '" width="' + Math.max(w, 0.8).toFixed(1) + '" height="' + bh + '" rx="2" fill="' + p.color + '"/>'; x += w; } });
+      s += '<text x="' + (x + 6).toFixed(1) + '" y="' + (y + bh - 5) + '">' + fmt(r.total) + '</text>';
+    });
+    return s + '</svg>';
+  }
+
+  // Hourly columns for new tokens, local hour labels.
+  function hourly(agents, hours, h2l) {
+    var W = 560, H = 150, pl = 40, pb = 22, pt = 6, n = hours.length, bw = (W - pl) / n;
+    var tot = hours.map(function (h) { return agents.reduce(function (a, g) { var x = g.by_hour.find(function (b) { return b.hour === h; }); return a + (x ? x.in + x.cw + x.out : 0); }, 0); });
+    var max = Math.max.apply(null, tot.concat([1])), s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="new tokens per hour">';
+    [0, 0.5, 1].forEach(function (f) { var y = pt + (H - pb - pt) * (1 - f); s += '<line x1="' + pl + '" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke="var(--line)"/><text x="' + (pl - 6) + '" y="' + (y + 4) + '" text-anchor="end">' + fmt(max * f) + '</text>'; });
+    tot.forEach(function (v, i) { var h = v / max * (H - pb - pt), x = pl + i * bw; s += '<rect x="' + (x + 1.5).toFixed(1) + '" y="' + (H - pb - h).toFixed(1) + '" width="' + Math.max(bw - 3, 1).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="var(--accent)"/>'; if (i % Math.ceil(n / 12) === 0) s += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + h2l(hours[i]) + '</text>'; });
+    return s + '</svg>';
+  }
+
+  function allHours(since, until) {
+    var a = [], t = new Date(since); t.setUTCMinutes(0, 0, 0);
+    for (; t < new Date(until); t = new Date(t.getTime() + 3600e3)) a.push(t.toISOString().slice(0, 13));
+    return a;
+  }
+  function hourLabel(h) { var d = new Date(h + ':00:00Z'); return d.toLocaleTimeString([], { hour: 'numeric' }).replace(' ', '').toLowerCase(); }
+
+  function groupsOf(agents) {
+    var m = {}; agents.forEach(function (a) { a.by_group.forEach(function (g) { m[g.group] = (m[g.group] || 0) + g.tokens; }); });
+    return Object.keys(m).map(function (k) { return { group: k, tokens: m[k] }; }).sort(function (a, b) { return b.tokens - a.tokens; });
+  }
+  function modelsOf(agents) {
+    var m = {}; agents.forEach(function (a) { a.by_model.forEach(function (x) { var o = m[x.model] || (m[x.model] = { model: x.model, in: 0, cw: 0, cr: 0, out: 0, turns: 0 }); ['in', 'cw', 'cr', 'out', 'turns'].forEach(function (k) { o[k] += x[k]; }); }); });
+    return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return newTok(b) - newTok(a); });
+  }
+  function tokenPanels(agents, totalNew, cacheRead, ctx) {
+    var groups = groupsOf(agents), models = modelsOf(agents), hours = allHours(D.since, D.until);
+    var catTot = { in: 0, cw: 0, out: 0 }; agents.forEach(function (a) { catTot.in += a.tokens.in; catTot.cw += a.tokens.cw; catTot.out += a.tokens.out; });
+    var h = '<div class="cols">';
+    if (ctx === 'all') {
+      h += '<section class="panel"><h2>New tokens by agent</h2>' + hbars(agents.map(function (a) { return { label: a.name, total: newTok(a.tokens), parts: CATS.map(function (c) { return { v: a.tokens[c[0]], color: c[2] }; }) }; }), { label: 'new tokens by agent' }) + legend(CATS.map(function (c) { return [c[1], c[2]]; })) + '</section>';
+    } else {
+      var a0 = agents[0];
+      h += '<section class="panel"><h2>Main session and subagents</h2>' + hbars([{ label: 'Session', total: newTok(a0.main), parts: CATS.map(function (c) { return { v: a0.main[c[0]], color: c[2] }; }) }, { label: 'Subagents (' + a0.subagent_runs + ')', total: newTok(a0.sub), parts: CATS.map(function (c) { return { v: a0.sub[c[0]], color: c[2] }; }) }], { label: 'session versus subagents', labelW: 110 }) + legend(CATS.map(function (c) { return [c[1], c[2]]; })) + '</section>';
+    }
+    h += '<section class="panel"><h2>Where the tokens went</h2><p class="muted small" style="margin:0 0 8px">New tokens of each turn, split over the tools that turn called.</p>' + hbars(groups.map(function (g, i) { return { label: g.group, total: g.tokens, parts: [{ v: g.tokens, color: GCOL[i % GCOL.length] }] }; }), { label: 'tokens by activity', labelW: 170 }) + '</section>';
+    h += '<section class="panel"><h2>New tokens per hour</h2>' + hourly(agents, hours, hourLabel) + '<p class="muted small" style="margin:6px 0 0">Local time. Fresh input + cache writes + output.</p></section>';
+    h += '<section class="panel"><h2>By model</h2><div class="scroll"><table><thead><tr><th>Model</th><th class="n">Turns</th><th class="n">Fresh in</th><th class="n">Cache write</th><th class="n">Output</th><th class="n">Cache read</th></tr></thead><tbody>' + models.map(function (m) { return '<tr><td>' + esc(m.model) + '</td><td class="n">' + NF.format(m.turns) + '</td><td class="n">' + fmt(m.in) + '</td><td class="n">' + fmt(m.cw) + '</td><td class="n">' + fmt(m.out) + '</td><td class="n">' + fmt(m.cr) + '</td></tr>'; }).join('') + '</tbody></table></div></section>';
+    return h + '</div>';
+  }
+
+  function kpis(items) { return '<div class="kpis">' + items.map(function (k) { return '<div class="kpi"><b>' + esc(k[0]) + '</b><span>' + esc(k[1]) + '</span></div>'; }).join('') + '</div>'; }
+
+  function overview() {
+    var A = D.agents, ex = D.exec || {}, T = D.total;
+    var prs = {}; A.forEach(function (a) { (a.prs || []).forEach(function (p) { prs[p] = 1; }); });
+    var h = '<div class="head"><div class="eyebrow">' + esc(D.period_label) + '</div><h1>' + esc(D.title) + '</h1>' + (ex.headline ? '<p class="lede">' + esc(ex.headline) + '</p>' : '') + (ex.summary ? '<p>' + esc(ex.summary) + '</p>' : '') + '</div>';
+    h += kpis([[A.length, 'agents with activity'], [D.pr_merged + ' / ' + D.pr_total, 'PRs merged / touched'], [fmt(T.in + T.cw + T.out), 'new tokens (input + cache write + output)'], [fmt(T.out), 'output tokens'], [fmt(T.cr), 'cache reads (context re-read)'], [A.reduce(function (n, a) { return n + a.subagent_runs; }, 0), 'subagent runs']]);
+    if (ex.highlights && ex.highlights.length) h += '<section class="panel"><h2>What got done</h2><ul class="plain">' + ex.highlights.map(function (x) { return '<li class="item"><h3>' + esc(x.title) + (x.agents ? ' <span class="tag">' + esc(x.agents) + '</span>' : '') + '</h3><p>' + esc(x.detail) + '</p></li>'; }).join('') + '</ul></section>';
+    h += tokenPanels(A, T.in + T.cw + T.out, T.cr, 'all');
+    if (ex.spend_notes && ex.spend_notes.length) h += '<section class="panel"><h2>Reading the spend</h2><ul class="plain">' + ex.spend_notes.map(function (x) { return '<li class="item"><p>' + esc(x) + '</p></li>'; }).join('') + '</ul></section>';
+    if (ex.decisions_for_user && ex.decisions_for_user.length) h += '<section class="panel"><h2>Waiting on you</h2><ul class="plain">' + ex.decisions_for_user.map(function (x) { return '<li class="item dec"><h3>' + esc(x.question) + '</h3><p class="why">' + esc(x.recommendation || '') + '</p></li>'; }).join('') + '</ul></section>';
+    h += '<h2 style="margin-top:22px">Agents</h2><div class="agentgrid">' + A.map(function (a) { var tot = newTok(a.tokens) || 1; return '<button class="agentcard" data-go="' + slug(a.name) + '"><h3>' + esc(a.name) + '</h3><p>' + esc(a.headline || '') + '</p><div class="bar">' + CATS.map(function (c) { return '<span style="width:' + (a.tokens[c[0]] / tot * 100).toFixed(1) + '%;background:' + c[2] + '"></span>'; }).join('') + '</div><div class="small muted" style="margin-top:6px">' + fmt(newTok(a.tokens)) + ' new tokens · ' + (a.work ? a.work.length : 0) + ' pieces of work · ' + (a.prs || []).length + ' PRs</div></button>'; }).join('') + '</div>';
+    if (D.method) h += '<p class="muted small" style="margin-top:22px">' + esc(D.method) + '</p>';
+    return h;
+  }
+
+  function list(title, items, render, emptyMsg) {
+    if (!items || !items.length) return emptyMsg ? '<section class="panel"><h2>' + title + '</h2><p class="empty">' + emptyMsg + '</p></section>' : '';
+    return '<section class="panel"><h2>' + title + '</h2><ul class="plain">' + items.map(render).join('') + '</ul></section>';
+  }
+
+  function agentPage(a) {
+    var h = '<div class="head"><div class="eyebrow">' + esc(D.period_label) + '</div><h1>' + esc(a.name) + '</h1>' + (a.headline ? '<p class="lede">' + esc(a.headline) + '</p>' : '') + (a.summary ? '<p>' + esc(a.summary) + '</p>' : '') + '</div>';
+    h += kpis([[fmt(newTok(a.tokens)), 'new tokens'], [fmt(a.tokens.out), 'output tokens'], [fmt(a.tokens.cr), 'cache reads'], [a.sessions + ' / ' + a.subagent_runs, 'sessions / subagent runs'], [NF.format(a.turns), 'model turns'], [(a.prs || []).length, 'PRs touched']]);
+    h += tokenPanels([a], newTok(a.tokens), a.tokens.cr, 'one');
+    if (a.subagents && a.subagents.length) h += '<section class="panel"><h2>Subagents</h2><div class="scroll"><table><thead><tr><th>Task</th><th>Type</th><th>Model</th><th class="n">Turns</th><th class="n">New tokens</th></tr></thead><tbody>' + a.subagents.slice(0, 12).map(function (s) { return '<tr><td>' + esc(s.desc || '(no description)') + '</td><td>' + esc(s.type) + '</td><td>' + esc(s.model) + '</td><td class="n">' + s.turns + '</td><td class="n">' + fmt(newTok(s.tokens)) + '</td></tr>'; }).join('') + '</tbody></table></div></section>';
+    h += list('What was done', a.work, function (w) { return '<li class="item"><h3>' + esc(w.title) + (w.merged === true ? ' <span class="tag good">merged</span>' : w.merged === false ? ' <span class="tag warn">open</span>' : '') + (w.prs || []).map(function (p) { return ' <a class="tag" href="https://github.com/DKoelzer01/RaylibGame/pull/' + p + '" target="_blank" rel="noopener">#' + p + '</a>'; }).join('') + '</h3><p>' + esc(w.detail) + '</p></li>'; }, 'No work recorded in this period.');
+    if (a.numbers && a.numbers.length) h += '<section class="panel"><h2>Numbers</h2><div class="scroll"><table><thead><tr><th>Measure</th><th>Result</th><th>Source</th></tr></thead><tbody>' + a.numbers.map(function (n) { return '<tr><td>' + esc(n.label) + '</td><td class="n" style="text-align:left">' + esc(n.value) + '</td><td class="muted">' + esc(n.note || '') + '</td></tr>'; }).join('') + '</tbody></table></div></section>';
+    if (a.images && a.images.length) h += '<section class="panel"><h2>Screenshots</h2><div class="imgs">' + a.images.map(function (i) { return '<figure><a href="' + esc(i.file) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + esc(i.file) + '" alt="' + esc(i.caption) + '"></a><figcaption>' + esc(i.caption) + (i.pr ? ' (#' + i.pr + ')' : '') + '</figcaption></figure>'; }).join('') + '</div></section>';
+    h += list('Design decisions', a.decisions, function (d) { return '<li class="item dec"><h3>' + esc(d.decision) + (d.by ? ' <span class="tag">' + esc(d.by) + '</span>' : '') + '</h3><p class="why">' + esc(d.why || '') + '</p></li>'; });
+    h += list('Open and blocked', (a.open || []).map(function (x) { return { t: x }; }), function (o) { return '<li class="item"><p>' + esc(o.t) + '</p></li>'; });
+    h += list('Incidents', (a.incidents || []).map(function (x) { return { t: x }; }), function (o) { return '<li class="item"><p>' + esc(o.t) + '</p></li>'; });
+    return h;
+  }
+
+  var order = [];
+  function show(id) {
+    var main = document.getElementById('main'), a = D.agents.find(function (x) { return slug(x.name) === id; });
+    if (!a) id = 'overview';
+    main.innerHTML = a ? agentPage(a) : overview();
+    Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function (b) { b.setAttribute('aria-selected', b.dataset.id === id ? 'true' : 'false'); });
+    main.querySelectorAll('[data-go]').forEach(function (b) { b.addEventListener('click', function () { location.hash = b.dataset.go; }); });
+    window.scrollTo(0, 0);
+  }
+  function route() { show((location.hash || '#overview').slice(1)); }
+
+  fetch('data.json').then(function (r) { return r.json(); }).then(function (d) {
+    D = d; document.title = D.title;
+    order = [['overview', 'Overview']].concat(D.agents.map(function (a) { return [slug(a.name), a.name]; }));
+    document.getElementById('tabs').innerHTML = order.map(function (o) { return '<button role="tab" data-id="' + o[0] + '">' + esc(o[1]) + '</button>'; }).join('');
+    document.querySelectorAll('#tabs button').forEach(function (b) { b.addEventListener('click', function () { location.hash = b.dataset.id; }); });
+    window.addEventListener('hashchange', route); route();
+  }).catch(function (e) { document.getElementById('main').innerHTML = '<p class="empty" style="padding:28px 0">The report data did not load (' + esc(e.message) + ').</p>'; });
+})();
+</script>
