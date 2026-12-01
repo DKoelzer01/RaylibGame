@@ -39,7 +39,7 @@ SCENARIO("caves/chunk-build") {
         std::vector<PlanetField::CaveSpan> spans;
         pf.caveSpansNear(Vector3SubtractValue(mid, half), Vector3AddValue(mid, half), spans);
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
-        int built = 0;
+        int built = 0, ungridded = 0;
         for (int b = 0; b < 3; ++b) {
             // At caves: the middles of the band's passages, evenly picked. In rock: the same places at every band, halfway down it.
             std::vector<Vector3> all, set[2];
@@ -84,6 +84,7 @@ SCENARIO("caves/chunk-build") {
                             prepMs += (p1 - p0) * 1000.0;
                             segs += (double)(cav.size() / 24);
                             cpuPath += !gridded || !underCap;
+                            ungridded += !gridded;
                         }
                         BuildChunkMesh(pf, *c.body->edits, m);
                         buildMs += m.buildMs; sampleMs += m.sampleMs; verts += (double)(m.positions.size() / 3);
@@ -110,6 +111,8 @@ SCENARIO("caves/chunk-build") {
                                       at.c_str(), (buildMs - sampleMs) / div, prepMs / div, segMs / div, segs / div, cpuPath, cnt));
                 }
         }
+        // (#2744) Every chunk here lies between the ground and the mantle: none may miss the height grid (the whole CPU path).
+        c.check("chunks without a height grid (0)", ungridded == 0, std::to_string(ungridded));
         c.check("chunks built (>= half)", built * 2 >= 3 * 2 * 2 * kChunksPer, std::to_string(built));
         return true;
     });
