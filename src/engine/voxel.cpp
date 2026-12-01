@@ -2580,7 +2580,23 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
         // The box beyond which the shape can't reach: the skeleton at most 1.3 x 1.4 r (swell, the large-scale term), its
         // centre wandering 0.4 of that sideways (2.55 r in all; the warp moves only the noise; solids 1.3 r); plus the reach.
         const float rmax = std::max(s.ra, s.rb);
-        const float rr = 3.0f * rmax + 2.0f + reach + std::max(0.0f, 0.8f * rmax - 6.4f); // (#1058: big chambers keep the single-sample bound)
+        float rr = 3.0f * rmax + 2.0f + reach + std::max(0.0f, 0.8f * rmax - 6.4f); // (#1058: big chambers keep the single-sample bound)
+        // (#1060) Halls (chambers, caverns, sheet caves: the kinds whose swell, outline, roof pockets and wander are scaled
+        // to a passage's size, min(1, 8 m / r)) reach far less than 3 r: the bore at most W = r (1 + 0.3 k)(1 + 0.2 k), its
+        // centre wandering at most 5 m (0.4 k W, greatest at r <= 8 m), the height at most x F = (1 + 0.5 k) of the flat
+        // (k at the thinner end). A point d out of the box F (W + 5 - 2.57) is then at a distance >= d / F - 2.57 >=
+        // 0.59 d - 2.57 of the wall: the single-sample bound caveDistance needs (#1037, #1052), as the passages' box gives
+        // it. A 45 m chamber's box shrinks from +-167 m to +-58 m, so far fewer blocks list it and loop over it; no density
+        // changes (--cave-stats hash, --test-terrain-gpu). RAYLIBGAME_CAVE_HALL_BOX=0: the wide box (A/B).
+        static const bool hallBox = !(getenv("RAYLIBGAME_CAVE_HALL_BOX") && getenv("RAYLIBGAME_CAVE_HALL_BOX")[0] == '0')
+                                 && !(getenv("RAYLIBGAME_CAVE_HALL_SWELL") && getenv("RAYLIBGAME_CAVE_HALL_SWELL")[0] == '1'); // (the old swell is not scaled)
+        const CaveKindDef& K = kCaveKinds[CaveKind_Index((float)s.kind)];
+        if (hallBox && K.solid == 0 && K.scaleToPassage == 1 && K.wander == 1 && K.lopsided == 0) {
+            const float k = std::min(1.0f, 8.0f / rmax), kThin = std::min(1.0f, 8.0f / std::max(std::min(s.ra, s.rb), 0.01f));
+            const float W = rmax * (1.0f + 0.3f * k) * (1.0f + 0.2f * k);
+            const float F = std::max(1.0f, s.flat) * (1.0f + 0.5f * kThin);
+            rr = std::min(rr, F * (W + 5.0f - 2.57f) + 1.0f + reach);
+        }
         const Vector3 slo = Vector3SubtractValue(Vector3Min(s.a, s.b), rr), shi = Vector3AddValue(Vector3Max(s.a, s.b), rr);
         if (shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z) return;
         if (gCaveRadialCull) {
