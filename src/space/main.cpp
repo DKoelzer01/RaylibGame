@@ -1003,6 +1003,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--host-password" && i + 1 < argc) Host_SetPassword(argv[i + 1]); // (#321)
         if (std::string(argv[i]) == "--host-edits" && i + 1 < argc) hostEdits = atoi(argv[i + 1]); // (#776 tests) a world with many edits to join
         if (std::string(argv[i]) == "--max-players" && i + 1 < argc) Host_SetMaxPlayers(atoi(argv[i + 1]));
+        if (std::string(argv[i]) == "--pvp") Host_SetPvp(true); // (#2820) spells hurt players of other teams
         if (std::string(argv[i]) == "--death-drops" && i + 1 < argc) { const std::string d = argv[i + 1]; Host_SetDeathDrops(d == "keep" ? DeathDrops::Keep : d == "grave" ? DeathDrops::Grave : DeathDrops::Difficulty); } // (#804)
         if (std::string(argv[i]) == "--test-host") benchHost = true;
         if (std::string(argv[i]) == "--test-time-follow") benchTimeFollow = true;
@@ -1886,7 +1887,8 @@ int main(int argc, char** argv)
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
-    world.onDraw3DLate = [&world] { if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
+    // (#2770) Spell ground marks write no depth either: after the glass, before the particles over them.
+    world.onDraw3DLate = [&world] { SpellFx_Draw3D(world); if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
     ArtGame_Install(world, &gAvatars); // (#2452) .glb models from resources/data/models.txt, where present
     terrainTool.till = [&world](Planetoid& body, Vector3 ground, float radius) { return Farm_Till(world, body, ground, radius); }; // a hoe's RMB (#1085)
     terrainTool.swapHeld = [](const std::string& from, const std::string& to, const char* ev) { // a bucket filled or emptied
@@ -2148,6 +2150,74 @@ int main(int argc, char** argv)
             for (const auto& [fam, n] : perFamily) printf("bench: ore stats: family %-20s %4d deposits\n", fam.c_str(), n);
             return 0;
         }
+    // (#1951) Water over caves at generation, within R m of the start: columns every `step` m that stand under 0.25 m of
+    // water or more (the sea, a lake, a river), and under each the first open cave sample within D m of the bed (0.5 m
+    // samples) with the rock above it: its roof. No rock between is a breach (the water lies on the cave); under 2 m, thin.
+    // Not counted: a cave that opens sideways into water below its level (a mouth at a shore).
+    auto caveWetStats = [](const PlanetField* pf, Vector3 home, float R, float D, float step) {
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
+        long long wet = 0, over = 0, thin = 0, breached = 0, open = 0;
+        float minRoof = 1e9f;
+        Vector3 worst{};
+        for (float a = -R; a <= R; a += step)
+            for (float b = -R; b <= R; b += step) {
+                if (a * a + b * b > R * R) continue;
+                const Vector3 dir = Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, a / pf->radius), Vector3Scale(t2, b / pf->radius))));
+                const float e = pf->elevation(dir);
+                const float w = e < 0.0f ? 0.0f : pf->waterElevation(dir);
+                if (w == PlanetField::kNoWater || w < e + 0.25f) continue;
+                ++wet;
+                const float surface = pf->radius + e;
+                // Down from 2 m over the heightmap's bed: the water, then the bed as the density has it (it can lie a
+                // little off the heightmap), then the first open sample under it. A cave of the graph met before any
+                // rock is a breach; one met after rock has that rock as its roof. `open` counts hollows of other causes.
+                float roof = 0.0f;
+                bool bed = false, cave = false, hollow = false;
+                for (float h = 2.0f, dh = 0.5f; h >= -D && !cave && !hollow; h -= dh) {
+                    dh = h > -8.0f ? 0.5f : 2.0f; // (a passage is 4 m across or more: 2 m steps find it)
+                    const Vector3 q = Vector3Scale(dir, surface + h);
+                    if (pf->baseDensity(q) >= ISO_LEVEL) { bed = true; roof += dh; continue; }
+                    PlanetField::CaveHit hit;
+                    cave = h < 0.0f && pf->caveDistance(q, surface + h, -h, surface, 0.0f, nullptr, &hit) < 0.0f;
+                    hollow = bed && !cave;
+                }
+                open += hollow && roof < 2.0f;
+                if (!cave) continue;
+                ++over; thin += roof < 2.0f; breached += !bed;
+                if (roof < minRoof) { minRoof = roof; worst = Vector3Scale(dir, surface); }
+            }
+        printf("bench: cave stats: wet columns (%.0f m apart, R %.0f m, water 0.25 m+ deep) %lld; a cave within %.0f m under the bed %lld; roof under 2 m %lld; breached (no rock between) %lld; other hollows under a roof under 2 m %lld",
+               step, R, wet, D, over, thin, breached, open);
+        if (over > 0) printf("; thinnest roof %.1f m at %.0f %.0f %.0f", minRoof, worst.x, worst.y, worst.z);
+        printf("\n");
+        // Entrances under water: a hillside mouth, sink or resurgence (kinds 0-2) whose point lies under the sea's or a
+        // lake's or river's level there (the water would run in sideways).
+        static const char* kKind[3] = { "hillside mouths", "sinks", "resurgences" };
+        printf("bench: cave stats: entrances under water within %.0f m:", R);
+        std::vector<Vector3> mouths;
+        for (int kind = 0; kind < 3; ++kind) {
+            pf->caveMouthsList(home, R, kind, mouths);
+            int under = 0;
+            for (const Vector3& m : mouths) {
+                const Vector3 d = Vector3Normalize(m);
+                const float mh = Vector3Length(m) - pf->radius, mw = pf->elevation(d) < 0.0f ? 0.0f : pf->waterElevation(d);
+                under += mw != PlanetField::kNoWater && mw > mh + 0.25f;
+            }
+            printf(" %s %d of %zu%s", kKind[kind], under, mouths.size(), kind < 2 ? "," : "\n");
+        }
+    };
+    // --cave-wet-stats R [D] [step]: that count alone, for wide areas (--cave-stats's column scan takes minutes at R 1000).
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--cave-wet-stats" && i + 1 < argc) {
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (!pf) { printf("bench: cave stats: no planet\n"); return 1; }
+            const float R = (float)atof(argv[i + 1]);
+            const float D = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 80.0f;
+            const float step = i + 3 < argc && argv[i + 2][0] != '-' && argv[i + 3][0] != '-' ? std::max(1.0f, (float)atof(argv[i + 3])) : 4.0f;
+            caveWetStats(pf, pf->findSpawnDir(p->seed), R, D, step);
+            return 0;
+        }
     for (int i = 1; i < argc; ++i) // (the loop's body is the one if below: --ore-stats has its own loop above)
         if (std::string(argv[i]) == "--cave-stats" && i + 1 < argc) {
             // (#615 step 1) The caves within R m of the start: columns every 2 m, samples every 0.5 m from 14 m over the
@@ -2208,6 +2278,7 @@ int main(int argc, char** argv)
                 printf("bench: cave stats: %d entrances within %.0f m of the start (%.2f per km^2); nearest %.0f m\n",
                        mouths, R, mouths / (3.14159265f * R * R * 1e-6f), nearM);
             }
+            caveWetStats(pf, home, R, D, 2.0f); // (#1951)
             printf("bench: cave stats: density hash %016llx\n", (unsigned long long)hash);
             return 0;
         }
@@ -2315,8 +2386,7 @@ int main(int argc, char** argv)
                             const Vector3 dd = Vector3Normalize(dep.centre);
                             if (pf->radius + pf->elevation(dd) - Vector3Length(dep.centre) < 6.0f) continue; // (under the ground)
                             ++geodes;
-                            // Hollow: the CPU density at the exact centre (a block's middle sample sits half a stride off it, and
-                            // deep geodes lie below the surface band, where chunks take the per-sample path and no block exists).
+                            // Hollow: the CPU density at the exact centre (a block's middle sample sits half a stride off it).
                             const float dc = pf->baseDensityLod(dep.centre, 0.25f);
                             hollow += dc < ISO_LEVEL;
                             if (dc >= ISO_LEVEL)
@@ -2338,7 +2408,35 @@ int main(int argc, char** argv)
             const bool gPass = geodes > 0 && hollow == geodes && gBlocks > 0 && gOver == 0;
             printf("bench: terrain gpu: geodes: %d within 1.5 km, %d hollow at the centre; %d blocks in the surface band, %lld samples over 1e-4 -> %s\n",
                    geodes, hollow, gBlocks, gOver, gPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass ? 0 : 1;
+            // (#2744) Blocks wholly under the surface band's floor (the lowest ground) that reach over the mantle, at the deep
+            // cave passages under the start: they have a height grid and take the block path too. CPU against the GPU.
+            int dBlocks = 0, dCaves = 0; long long dOver = 0, dCarved = 0;
+            {
+                const float inner = pf->radius + pf->minElevationValue(), mantle = pf->mantleRadiusValue();
+                const Vector3 mid = Vector3Scale(home, 0.5f * (inner + mantle));
+                std::vector<PlanetField::CaveSpan> spans;
+                pf->caveSpansNear(Vector3AddValue(mid, -600.0f), Vector3AddValue(mid, 600.0f), spans);
+                for (const auto& sp : spans) {
+                    if (dBlocks >= 24) break;
+                    const Vector3 m = Vector3Scale(Vector3Add(sp.a, sp.b), 0.5f);
+                    const float stride = 0.25f * (float)(1 << (dBlocks % 4)); // 0.25 .. 2 m
+                    const float halfDiag = 0.875f * stride * (E - 1);
+                    if (sp.kind != 0 || Vector3Length(m) + halfDiag >= inner - 4.0f || Vector3Length(m) - halfDiag < mantle) continue;
+                    const Vector3 o = Vector3AddValue(m, -0.5f * stride * (E - 1));
+                    const float fp = std::max(stride, 1.0f);
+                    PlanetField::BlockGrid g;
+                    if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                    pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                    if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: deep block dispatch failed -> FAIL\n"); return 1; }
+                    ++dBlocks; dCaves += !cav.empty();
+                    for (size_t k = 0; k < cpuB.size(); ++k) { dOver += fabs((double)gpuB[k] - cpuB[k]) > 1e-4; dCarved += cpuB[k] < ISO_LEVEL; }
+                }
+            }
+            const bool deepGridOff = getenv("RAYLIBGAME_DEEP_GRID") && getenv("RAYLIBGAME_DEEP_GRID")[0] == '0'; // (A/B: no such blocks)
+            const bool dPass = deepGridOff || (dBlocks > 0 && dCaves > 0 && dCarved > 0 && dOver == 0);
+            printf("bench: terrain gpu: under the band's floor: %d blocks at deep passages (%d with cave segments, %lld samples carved), %lld samples over 1e-4 -> %s\n",
+                   dBlocks, dCaves, dCarved, dOver, dPass ? "PASS" : "FAIL");
+            return over == 0 && bOver == 0 && gPass && dPass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {

@@ -14,7 +14,8 @@
 //   --scenario NAME | tag:TAG | all     run one scenario (in this process) or every match (each in its own process)
 //   --scenario-list [tag:TAG]          list the scenarios and exit
 //   --scenario-out DIR                 where results.json and captures go (default: %TEMP%/raylibgame_scenarios/<time>)
-//   --scenario-keep                    keep the recording even on PASS (evidence for a PR)
+//   --scenario-keep                    keep the whole recording even on PASS (evidence for a PR); a passing scenario that
+//                                      calls keepCapture() alone keeps only its contact sheet (#2838)
 //   --scenario-no-record               no recording
 //   --scenario-report IN [OUT.html]    results.json (or a dir of them) -> an HTML report; appends to the history
 //                                      (RAYLIBGAME_TEST_HISTORY, default //DEWEYSERVER/files/claude-media/raylib-test-history)

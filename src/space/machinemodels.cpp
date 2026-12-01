@@ -729,7 +729,7 @@ std::string Machines_PartArtId(PartType t) {
     case PartType::RuinCache: return "part:ruin_cache";
     case PartType::PressurePlate: return "part:pressure_plate";
     case PartType::GasVent: return "part:gas_vent";
-    case PartType::Lever: return "part:lever"; // (#2672 batch F) pulled: "part:lever_pulled" (PartArt)
+    case PartType::Lever: return "part:lever"; // (#2672 batch F) pulled: "part:lever_pulled"; a gate's states likewise (PartArt)
     default: break;
     }
     const char* item = PartCostItem(t);
@@ -754,8 +754,11 @@ static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::Mo
             if (auto m = art::ArtModelFor(std::string("part:") + item, entry)) return m;
         if (multiblock) return nullptr;
     }
-    if (p.type == PartType::Lever && p.material == 1) // (#2672 batch F) a pulled lever (Dungeon_PullLever): its handle thrown back
-        if (auto m = art::ArtModelFor("part:lever_pulled", entry)) return m;
+    // (#2672 batch F) A part whose state is its material has a model per state; a missing one draws the code model, not
+    // the base state's (a vault door must not look like a fence gate).
+    const char* state = p.type == PartType::Lever && p.material == 1 ? "part:lever_pulled" // pulled (Dungeon_PullLever)
+                      : GateLocked(p) ? "part:gate_vault" : GatePortcullis(p) ? "part:gate_portcullis" : nullptr;
+    if (state) return art::ArtModelFor(state, entry);
     return SpotArt(p.type, entry);
 }
 

@@ -27,6 +27,12 @@ uniform vec4 fogShell;
 uniform int translucent;
 uniform float time; // s (the game clock mod 3600): a mana field's drift
 uniform float fieldFade = 1.0; // (#2775) 1 for a standing mana field, falling to 0 while an expired one dissolves
+// (#2672 batch H) The pixel tiles of the art models (#2550) for the shapes: 4 x 2 slots of 64 px, one tile a metre as on
+// the models (resources/textures/parts_tiles.png, Z:\art-sources\tiles\atlas_build.py; plots.cpp binds it). Anything
+// else in texture0 (raylib's 1 x 1 default: the file missing, or another draw with this shader) keeps every pattern
+// procedural.
+uniform sampler2D texture0;
+bool partTiles() { return textureSize(texture0, 0) == ivec2(256, 128); }
 
 #include "shadow.glsl"
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
@@ -62,11 +68,41 @@ float rivets(vec2 uv, float period, float inset, float r)
     return 1.0 - smoothstep(r * 0.6, r, length(c));
 }
 
+// (#2672 batch H) The atlas slot of a pattern (atlas_build.py SLOTS), -1 for the procedural ones: cut stone, metal
+// plate, planks, brick, a log's bark (its sides; the ends keep their rings).
+int tileSlot(int pat, vec3 ln)
+{
+    if (pat == 1) return 0;
+    if (pat == 2) return 1;
+    if (pat == 6) return 2;
+    if (pat == 8) return 3;
+    if (pat == 11 && abs(ln.y) < 0.5) return 4;
+    return -1;
+}
+// The slot's tile at uv (metres), in the part's own colour: the tile over its mean (one texel of mip 6, 4 x 2 in all)
+// times base, so oak and birch planks share the oak tile. Gradients from the unwrapped uv keep fract()'s seams off the
+// mip choice; at most mip 4 (4 x 4 texels a tile), so a far wall doesn't average in its atlas neighbours.
+vec3 tile(int slot, vec3 base, vec2 uv)
+{
+    const vec2 kSlot = vec2(0.25, 0.5);
+    vec2 o = vec2(float(slot % 4), float(slot / 4)) * kSlot;
+    vec2 dx = dFdx(uv) * kSlot, dy = dFdy(uv) * kSlot;
+    float texels = 64.0 * max(length(dFdx(uv)), length(dFdy(uv)));
+    if (texels > 16.0) { float k = 16.0 / texels; dx *= k; dy *= k; }
+    vec3 c = pow(textureGrad(texture0, o + fract(uv) * kSlot, dx, dy).rgb, vec3(2.2));
+    vec3 mean = pow(textureLod(texture0, o + 0.5 * kSlot, 6.0).rgb, vec3(2.2));
+    return base * c / max(mean, vec3(0.02));
+}
+
 // Pattern -> albedo (linear), specular strength, emission.
 vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out float emit)
 {
     spec = 0.08; emit = 0.0;
     vec2 cell;
+    if (partTiles()) {
+        int slot = tileSlot(pat, ln);
+        if (slot >= 0) { spec = pat == 2 ? 0.55 : 0.08; return tile(slot, base, uv); }
+    }
     if (pat == 1) {           // cut stone: 0.5 x 0.25 m blocks
         float e = bond(uv, 0.5, 0.25, cell);
         vec3 a = base * (0.84 + 0.3 * h21(cell)) * (0.88 + 0.24 * fbm(uv * 9.0));
@@ -206,7 +242,9 @@ void main()
     float aa = max(max(fwidth(uv.x), fwidth(uv.y)), 1e-5);
     float spec, emit;
     vec3 albedo = surface(pat, base, uv, ln, aa, spec, emit);
-    albedo = mix(albedo, base, clamp((aa - 0.01) / 0.03, 0.0, 1.0)); // detail fades past ~1 cm per pixel
+    // Detail fades past ~1 cm per pixel; a tile's mips already average it, so it holds to ~10 cm (#2672 batch H).
+    bool tiled = partTiles() && tileSlot(pat, ln) >= 0;
+    albedo = mix(albedo, base, tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0));
 
     vec3 n = normalize(fragNormal);
     if (translucent != 0 && !gl_FrontFacing) n = -n; // the far side of a pane or field, seen through its near side
