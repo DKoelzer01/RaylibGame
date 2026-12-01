@@ -1,6 +1,7 @@
 #include "belttool.h"
 #include "audio.h"
 #include "buildtool.h"
+#include "factory.h"
 #include "gameui.h"
 #include "inventory.h"
 #include "player.h"
