@@ -7,6 +7,9 @@
 
 #include "spellhost.h"
 
+#include <string>
+#include <vector>
+
 constexpr float kSpellEyeHeightM = 1.6f;    // the aim leaves from the feet + this along the body's up (as a remote's shot, hostserver.cpp)
 constexpr float kIfCreatureRangeM = 30.0f;  // GUESS (#2767): at the cast press, `if creature` is true when the aimed creature is this near
 constexpr float kSpellTouchSlackM = 1.5f;  // GUESS: added to a touch's reach for the creature's size and its motion (kAnimalReach is 3 + 1.5)
@@ -21,6 +24,33 @@ bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string&
 // kNetSpellFxLight (a: radius dm, b: tenths of a second; the colour is `code`'s mana kind) or kNetSpellFxBurst (#2808; a: the
 // ring's radius dm, the colour is `code`'s mana kind). Nothing when nobody is joined.
 void SpellWorld_SendFx(uint64_t caster, uint32_t castId, int kind, const std::string& code, const DVec3& at, uint64_t target, int a, int b);
+
+// ---- P6 (#2820; spec build/spec-spell-phase2.md 4.4): spells that find and affect other players. The server decides all of it. ----
+
+// May a caster's damage reach a player (pure): only when the server plays pvp, the two are not teammates (team 0 is no team:
+// nobody's teammate), and no claim protects the target where it stands. Heals ask nothing: they reach any player they meet.
+bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claimProtects);
+// Does a claim protect a player of `targetTeam` standing at `local` on `body` from `casterTeam`'s damage: the target's own team's
+// claim always does, from that team's allies too (decisions.md 2026-11-30: "never inside the target's own claim"), and so does
+// any claim the caster's team may not act in (the rule a touch on a creature follows, hostserver.cpp ClaimBlocks; ops are not
+// exempt here).
+bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam);
+// A player's body (NetId) and feet (body-local) as the server has them. False: no such player, or on no body.
+bool SpellWorld_Feet(Scene& world, uint64_t id, uint64_t& body, Vector3& feet);
+// SpellWorldApi::Hostile for the real world: Host_Pvp(), the two players' teams, the claim at the target's feet. False for the
+// caster itself, an unknown or dead player, or one on no body.
+bool SpellWorld_Hostile(Scene& world, uint64_t caster, uint64_t player);
+
+// A player a spell can find: its caster id, the body it stands on (NetId), its feet (body-local).
+struct SpellPlayerAt { uint64_t id = 0, body = 0; Vector3 feet{}; };
+// The players on `body` a spell can find now: the local one (not on a client, not flying, alive) and a host's remote ones (as
+// the creatures and the projectile core see them: online, not flying, alive), each at the feet the server has for it.
+void SpellWorld_Players(Scene& world, uint64_t body, std::vector<SpellPlayerAt>& out);
+// The player half of a touch (pure): the nearest player of `players` on `body`, other than `caster`, whose capsule
+// (kProjPlayerRadius, kProjPlayerHeight above its feet along the body's up) the aim segment origin .. origin + dir x reachM
+// crosses. Nearest: along the aim; ties: the lower id. at: the point of the aim nearest to it. False: none.
+bool SpellWorld_PickPlayer(const std::vector<SpellPlayerAt>& players, uint64_t caster, uint64_t body, Vector3 origin, Vector3 dir,
+                           float reachM, uint64_t& id, Vector3& at);
 
 class SpellWorld : public SpellWorldApi {
 public:
@@ -40,6 +70,7 @@ public:
     // after this call, so the ring waits for that Apply (or, when nothing applies, for the next call or the end of the step).
     int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) override;
     ~SpellWorld() override;
+    bool Hostile(uint64_t caster, uint64_t player) override;   // (#2820) SpellWorld_Hostile
 
 private:
     struct PendingRing { bool on = false; uint64_t caster = 0; DVec3 at{}; int radiusDm = 0; };
