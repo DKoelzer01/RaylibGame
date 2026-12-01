@@ -397,7 +397,10 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
 void MagicSight_Draw3D(Scene& world) {
     if (!Magic_Enabled()) return;
     const MagicPlayerState& s = LocalSession().magic;
-    if (s.sight && s.shown) Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
+    if (s.sight && s.shown) {
+        Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
+        Shrine_DrawWards(world); // (#2776) wards show to magic sight only (GUESS, #2479)
+    }
     BurdenSymptoms_Draw3D(world); // (#2403) the wisp
 }
 
