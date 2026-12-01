@@ -3656,7 +3656,9 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
             const float field = rocks.fractal(2, p.x * 0.6f + 907.0f, p.y * 0.6f, p.z * 0.6f);
             const float bar = 0.42f - 0.22f * Smoothstep(kVentMinDepth, kDepth.middle, depth);
             if (field > bar) {
-                const float crust = rocks.fractal(2, p.x * 5.0f, p.y * 5.0f + 907.0f, p.z * 5.0f) - 2.0f * (field - bar);
+                // (a fine noise breaks the crust up: bare rock shows through, more of it toward the field's edge)
+                const float crust = rocks.fractal(2, p.x * 5.0f, p.y * 5.0f + 907.0f, p.z * 5.0f) + 0.5f * rocks.fractal(2, p.x * 14.0f + 907.0f, p.y * 14.0f, p.z * 14.0f)
+                                    - 2.0f * (field - bar);
                 if (crust < 0.1f + 0.5f * Vector3DotProduct(normal, up)) return VoxelMaterial::SulfurCrust;
             }
         }

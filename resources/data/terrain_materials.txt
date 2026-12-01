@@ -75,4 +75,4 @@ look mana_field | 5  | 0.15 | 0.3 | 1.0  | 1,1,1          | 0.55,0.65,1.0,0.6  |
 # mycelium: the mud layer under a dark teal tint, with a soft blue-green glow (#1471; GUESS)
 look mycelium   | 15 | 0.8  | 0.6 | 0.1  | 1,1,1          | 0.06,0.20,0.18,0.55 | 0.01,0.07,0.055 |
 # sulfur crust: the sandstone layer tinted yellow, a little shiny (#1471; GUESS)
-look sulfur_crust | 10 | 0.6 | 0.9 | 0.2 | 1,1,1          | 0.85,0.72,0.12,0.6 | 0,0,0          |
+look sulfur_crust | 10 | 0.6 | 0.9 | 0.2 | 1,1,1          | 0.62,0.50,0.12,0.5 | 0,0,0          |
