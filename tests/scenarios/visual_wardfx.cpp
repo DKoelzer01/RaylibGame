@@ -20,7 +20,9 @@ void LookAhead(float down = 0.25f) {
     player.forward = Vector3Normalize(Vector3Subtract(ahead, Vector3Scale(player.up, down)));
 }
 // The rune: looking down at it close by, where the ground shows between the grass blades (as visual/spellfx-table's scorch).
-void LookAtRune() { LookAhead(0.75f); }
+// The crosshair a little beyond the rune, not on it: the held tool's preview at the crosshair hid a rune under it (it sat
+// at the screen's centre: diag 2026-12-01; drawn without the depth test it showed).
+void LookAtRune() { LookAhead(0.55f); }
 // px each way round the rune's centre: the whole 1 m glyph at 1.8 m (about 140 px across at 960 wide). The class glyph is a
 // ring, empty in the middle: a box on the centre alone saw nothing (capture ward-rune2776-044740).
 constexpr int kRuneBox = 70;
