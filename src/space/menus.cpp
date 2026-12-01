@@ -309,8 +309,8 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static int waiting = -1;   // the action waiting for a key
             static int waitFrames = 0; // frames it has waited (the click that started it is no binding)
             static float scroll = 0.0f;
-            static_assert((int)Act::MagicSight == (int)Act::Count - 2 && (int)Act::Cast == (int)Act::Count - 1, "the magic actions are the last two (hidden while magic is off)");
-            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 2); // (#1249, #1253) no keys for a feature that isn't there
+            static_assert((int)Act::MagicSight == (int)Act::Count - 4 && (int)Act::Cast == (int)Act::Count - 3 && (int)Act::SpellPrev == (int)Act::Count - 2 && (int)Act::SpellNext == (int)Act::Count - 1, "the magic actions are the last four (hidden while magic is off)");
+            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 4); // (#1249, #1253, #2596) no keys for a feature that isn't there
             const float rowH = std::min(40.0f * s, h * 0.8f), colGap = 24 * s, colW = (std::min(sw - 64 * s, 1500.0f * s) - colGap) * 0.5f;
             const float x0 = (sw - (2 * colW + colGap)) * 0.5f, listTop = y, listBottom = backY - 70 * s;
             const int rowsPerCol = (n + 1) / 2;

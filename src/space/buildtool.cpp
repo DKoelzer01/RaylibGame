@@ -40,6 +40,8 @@
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
 #include "toolwear.h"
+#include "foci.h"  // (#2596) Foci_Find
+#include "magic.h" // (#2596) Magic_Enabled
 
 bool BuildTool_IsHammer(const std::string& held) { // (#1613) a smith's hammer, worn out or not (a worn one still strikes, to say so)
     return held == "tool_hammer" || Composed_HammerTier(held, ToolWear_HeldData(held)) > 0;
@@ -1005,11 +1007,21 @@ bool Interact_RmbConsumed() {
 
 PlayerInput Interact_FilterRmb(const PlayerInput& in) {
     PlayerInput out = in;
-    if (!Interact_RmbConsumed()) return out;
+    if (!Interact_RmbConsumed()) return Focus_FilterRmb(out); // (#2596) a held focus takes the click: it casts
     const uint64_t rmb = 1ull << (int)Act::Secondary;
     out.held &= ~rmb; out.pressed &= ~rmb; out.released &= ~rmb;
     return out;
 }
+
+bool Focus_CastsRmbRule(bool magic, bool buildMode, bool interactTakes, bool focusHeld) { return magic && !buildMode && !interactTakes && focusHeld; }
+bool Focus_CastsRmb() {
+    if (!Magic_Enabled()) return false;   // first: the foci table is never asked while magic is off
+    const PlayerSession& s = LocalSession();
+    const std::string& held = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected].id;
+    return Focus_CastsRmbRule(true, s.buildTool.active, Interact_RmbConsumed(), !held.empty() && Foci_Find(held) >= 0);
+}
+PlayerInput Focus_StripRmb(const PlayerInput& in, bool casts) { PlayerInput out = in; if (!casts) return out; const uint64_t rmb = 1ull << (int)Act::Secondary; out.held &= ~rmb; out.pressed &= ~rmb; out.released &= ~rmb; return out; }
+PlayerInput Focus_FilterRmb(const PlayerInput& in) { return Focus_StripRmb(in, Focus_CastsRmb()); }
 
 void Machine_Update(Scene& world, const PlayerInput& in) {
     MachineInteract(world, in);
@@ -1535,5 +1547,18 @@ TEST(DungeonEdits, LeverOpensPortcullisesWithin12mOnly) {
     EXPECT_EQ(Dungeon_PullLever(host, 4), -1);                 // already down
     ReplayPartEdits(client, edits);
     ExpectSameParts(host, client);
+}
+
+TEST(SpellHost, FocusFilterStripsSecondaryOnlyWithAFocus) {
+    const uint64_t rmb = 1ull << (int)Act::Secondary, lmb = 1ull << (int)Act::Primary;
+    PlayerInput in; in.held = rmb | lmb; in.pressed = rmb; in.released = rmb | lmb;
+    const PlayerInput kept = Focus_StripRmb(in, false);
+    EXPECT_EQ(kept.held, rmb | lmb); EXPECT_EQ(kept.pressed, rmb); EXPECT_EQ(kept.released, rmb | lmb);
+    const PlayerInput cut = Focus_StripRmb(in, true);
+    EXPECT_EQ(cut.held, lmb); EXPECT_EQ(cut.pressed, 0u); EXPECT_EQ(cut.released, lmb);
+    for (int m = 0; m < 16; ++m) {
+        const bool magic = (m & 1) != 0, build = (m & 2) != 0, takes = (m & 4) != 0, focus = (m & 8) != 0;
+        EXPECT_EQ(Focus_CastsRmbRule(magic, build, takes, focus), magic && !build && !takes && focus) << m;
+    }
 }
 #endif

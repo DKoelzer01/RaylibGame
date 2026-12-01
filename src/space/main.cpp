@@ -79,7 +79,9 @@
 #include "hotbar.h"
 #include "itemicons.h"
 #include "particles.h"
+#include "projectiles.h"
 #include "spellfx.h"
+#include "spellhost.h"
 #include "ambience.h"
 #include "lightlevel.h"
 #include "flares.h"
@@ -197,6 +199,33 @@ static double ThreadCpuSeconds() { unsigned long long c, e, k, u; GetThreadTimes
 #else
 static double ThreadCpuSeconds() { return 0.0; }
 #endif
+// (#2734) The process's resident memory in MB for the server's perf line; 0 when unknown.
+#ifdef _WIN32
+struct ProcessMemoryCounters { unsigned long cb, pageFaults; size_t peakWorkingSet, workingSet, quota[4], pagefile, peakPagefile; };
+extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess();
+extern "C" __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo(void*, ProcessMemoryCounters*, unsigned long);
+static double ProcessRssMB() { ProcessMemoryCounters m{}; m.cb = sizeof(m); return K32GetProcessMemoryInfo(GetCurrentProcess(), &m, m.cb) ? m.workingSet / 1048576.0 : 0.0; }
+#else
+#include <unistd.h>
+static double ProcessRssMB() {
+    long pages = 0, rss = 0;
+    if (FILE* f = fopen("/proc/self/statm", "r")) { if (fscanf(f, "%ld %ld", &pages, &rss) != 2) rss = 0; fclose(f); }
+    return rss * (double)sysconf(_SC_PAGESIZE) / 1048576.0;
+}
+#endif
+// (#2734) The dedicated server's frame costs (status, the falling-behind warning, the perf line); the main loop's sim
+// steps and dropped sim seconds this frame (steps -1: the world is paused, the frame is not counted).
+static ServerPerf gServerPerf;
+static int gFrameSimSteps = -1;
+static double gFrameDroppedSim = 0.0;
+// One line for the server log with each autosave and `save`: a slow drift over days shows up in it.
+static void ServerPerf_PrintLine(Scene& world) {
+    size_t plots = 0;
+    for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->plots) plots += p->plots->plots.size();
+    printf("server: perf: frame work p50 %.1f ms, p95 %.1f ms, max %.1f ms over the last %.0f s; %.2f sim steps a frame; %.1f s of sim time dropped since start; "
+           "RSS %.0f MB; %d player(s); %zu plots\n", gServerPerf.WorkPercentile(0.5), gServerPerf.WorkPercentile(0.95), gServerPerf.WorkPercentile(1.0),
+           ServerPerf::kWindow, gServerPerf.StepsPerFrame(), gServerPerf.droppedTotal, ProcessRssMB(), Host_OnlinePlayers(), plots);
+}
 static std::vector<float> gSoakWorkMs;
 static bool gSoakOn = false;
 #include "mpbots.h"
@@ -411,6 +440,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Events_Reset();
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
+        SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
         Ambience_Reset();
         Waterfalls_Reset();
         WaterCaves_Reset(); // (#1242)
@@ -1417,7 +1447,7 @@ int main(int argc, char** argv)
     if (vramReport && IsWindowReady()) GpuMem_Install(); // --vram (#302): count GPU allocations per subsystem from here on
     // A long world-generation step (the erosion bake, #362) runs on a thread; meanwhile draw the loading screen with its
     // progress, so the window stays responsive. From inside a frame (the debug menu's Regenerate) just wait.
-    gBeforeSaveWorld = [] { BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation
+    gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
     gWorldGenWait = [bench](float progress, const char* what) {
         if (gJoin.conn) NetClient_Update(gJoin); // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
         if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return; }
@@ -2510,6 +2540,7 @@ int main(int argc, char** argv)
         printf("host: autosave %s\n", autosaveMinutes > 0.0 ? TextFormat("every %g minutes, and on shutdown", autosaveMinutes) : "off (still on shutdown)");
         Host_Start(hostPort, status);
         printf("host: %s\n", status.c_str());
+        Events_SetLocalPlayerTimer(false); // (#2716) this process's own player is a stand-in at the spawn: no meteor showers
         if (hostEdits > 0) printf("host: %d dig strokes scattered around the start (--host-edits, #776)\n", NetSync_ScatterStrokes(world, hostEdits, 42));
         if (serverMode) { // (#345) the admin lists live next to the save: <save dir>/admin.txt, audit.log
             const std::filesystem::path saveDir = std::filesystem::path(hostSave).parent_path();
@@ -10887,7 +10918,11 @@ int main(int argc, char** argv)
         // time owes (none on most frames above 60 FPS, two at 30 FPS). Key and button edges are latched for them in
         // PlayerInput_Step() (playerinput.h); the mouse look turns the view once per frame, the camera interpolates.
         PlayerInput_BeginFrame();
+        const double simDroppedBefore = gSimDropped;
         const int simSteps = SimClock_BeginFrame(paused ? 0.0f : frameDt); // unfocused too (#525): the world keeps running behind another window
+        // (#2734) What this frame dropped: frame time over the 0.1 s clamp, and what the step cap cut.
+        gFrameSimSteps = paused ? -1 : simSteps;
+        gFrameDroppedSim = paused ? 0.0 : std::max(0.0, (double)GameFrameTime() - frameDt) + (gSimDropped - simDroppedBefore);
         if (gameState == 1 && gameInput && alive && !loading && !ship.piloted && !Rocket_Boarded() && !player.flyMode) player.look(PlayerInput_Frame().look);
         if (gameState == 1 && !paused && alive && !loading && !ship.piloted && !Rocket_Boarded()) Animals_LockOnView(world, frameDt); // (#1216) the soft lock-on eases the view
         for (int simStep = 0; simStep < simSteps; ++simStep) {
@@ -11089,6 +11124,7 @@ int main(int argc, char** argv)
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }
+        if (Magic_Enabled() && gNetRole != NetRole::Client) SpellHost_Step(world, SimTick()); // (#2596) the cast host: decks, then the spells in flight (offline and host)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
@@ -11152,14 +11188,18 @@ int main(int argc, char** argv)
                     else if (cmd == "help") printf("server: commands: help, status, list, save, say <text>, kick <name> [reason], stop; "
                                                    "admin (#345): owner NAME, op NAME, deop NAME, ops, ban NAME [reason], unban NAME, banip IP [reason], unbanip IP, bans, "
                                                    "whitelist on|off|add NAME|remove NAME|list\n");
-                    else if (cmd == "status") printf("server: %d player(s) online of %d, %d joins; world time %.0f s%s; %d FPS; save %s; %d autosaves\n", Host_OnlinePlayers(),
-                                                     serverCfg.maxPlayers, Host_Joins(), WorldTime(), serverIdle.Paused() ? " (paused: nobody connected)" : "", GetFPS(), hostSave.c_str(), Host_Autosaves());
+                    else if (cmd == "status") // (#2734) frame work in ms over the last minute, not GetFPS (it averages only between calls)
+                        printf("server: %d player(s) online of %d, %d joins; world time %.0f s%s; %.0f frames/s, frame work p50 %.1f ms, p95 %.1f ms (last %.0f s), "
+                               "%.2f sim steps a frame, %.1f s of sim time dropped since start; save %s; %d autosaves\n", Host_OnlinePlayers(),
+                               serverCfg.maxPlayers, Host_Joins(), WorldTime(), serverIdle.Paused() ? " (paused: nobody connected)" : "", gServerPerf.FramesPerSecond(),
+                               gServerPerf.WorkPercentile(0.5), gServerPerf.WorkPercentile(0.95), ServerPerf::kWindow, gServerPerf.StepsPerFrame(), gServerPerf.droppedTotal,
+                               hostSave.c_str(), Host_Autosaves());
                     else if (cmd == "list") {
                         int n = 0;
                         for (const HostPlayer& p : Host_ListPlayers()) if (p.online) { ++n; printf("server:   %s (session %u, %s, %s)\n", p.name.c_str(), p.session, Admin_RoleName(Admin_RoleOf(p.name, p.uuid)), p.address.c_str()); }
                         printf("server: %d player(s) online\n", n);
                     }
-                    else if (cmd == "save") { const bool ok = SaveWorld(world); printf("server: saved to %s %s\n", WorldSavePath(), ok ? "done" : "FAILED"); }
+                    else if (cmd == "save") { const bool ok = SaveWorld(world); printf("server: saved to %s %s\n", WorldSavePath(), ok ? "done" : "FAILED"); ServerPerf_PrintLine(world); }
                     else if (cmd == "say") { printf("server: [server] %s\n", rest.c_str()); Host_Say("[server] " + rest); }
                     else if (cmd == "kick") {
                         std::istringstream kin(rest); std::string who, why; kin >> who; std::getline(kin, why); if (!why.empty() && why[0] == ' ') why.erase(0, 1);
@@ -11414,7 +11454,7 @@ int main(int argc, char** argv)
         if (crackCheck) world.clearColor = MAGENTA;
         while (world.lights.size() < 4) world.lights.push_back(Light{});
         LightLevel_Update(world, simState == 1); // (#1739) torches and lamp blocks through the light grid
-        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); SpellFx_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
+        if (simState == 1) { Ambience_GatherLights(world); Events_AddLights(world); Animals_AddLights(world); SpellFx_AddLights(world); Projectiles_AddLights(world); } else world.localLights.clear(); // lamps, campfires, fire machines (#139); meteor impacts (#177)
         if (getenv("RAYLIBGAME_CAMERA_LIGHT") && simState == 1) { LocalLight L; L.position = world.camera.position; L.range = 60.0f; L.color = { 1.0f, 0.95f, 0.85f }; L.intensity = 2.5f; world.localLights.push_back(L); } // (#615 captures) a light at the eye, to see caves
         if (simState == 1 && Potion_NightVision()) { LocalLight L; L.position = world.camera.position; L.range = 40.0f; L.color = { 0.75f, 0.95f, 0.8f }; L.intensity = 1.6f; world.localLights.push_back(L); } // (#1254) the night-eye draught: the dark around you shows
         {   // Slot 3: a torch in hand (#218), a flickering point light at the hand. (#1093, the user) Torches never burn out,
@@ -12206,17 +12246,23 @@ int main(int argc, char** argv)
                 benchMeteor = false;
             }
         }
-        // --test-shower (#316): meteor showers are one world-wide event rolled by the authority. The local player flies 3 km
-        // up (no longer a target, no sky to see); another player (an interest centre) stands 1.5 km away on the ground.
-        //   1. crossing a 10-minute bucket rolls the gameplay RNG (no darkness or position needed);
-        //   2. a client crossing a bucket rolls nothing and starts nothing; it applies the host's shower as sent;
+        // --test-shower (#316, #2716): each player's timer brings a shower 1-2 h of world time after their last, rolled by the
+        // authority. The local player flies 3 km up (no target, no sky to see); another player (an interest centre, session
+        // 7) stands 1.5 km away on the ground.
+        //   1. both players get a timer; jumping 2 h ahead starts exactly one shower (the gameplay RNG rolls it);
+        //   2. a client jumping 2 h rolls nothing and starts nothing; it applies the host's shower as sent;
         //   3. a forced shower starts although the local player is in the air, and both meteorites land at the centre;
-        //   4. the shower is saved and loaded with the world.
+        //   4. the shower and the local player's timer are saved and loaded with the world;
+        //   5. the gaps: the local player alone, world time stepped 5 min a frame for 100 h: every gap between showers is
+        //      1-2 h (plus a step), and there are about 100 h / 1.5 h of them;
+        //   6. a --host server's stand-in (Events_SetLocalPlayerTimer(false)) has no timer and gets no shower in 20 h.
         if (benchShower && gameState == 1 && !loading && WorldIdle()) {
             static int sf = 0, phase = 0;
             static bool rolled = false, clientQuiet = false, clientApplied = false, started = false, landed = false, kept = false;
             static uint32_t count0 = 0;
             static uint64_t rng0 = 0;
+            static int timers = 0, gapsBad = 0, gaps = 0;
+            static double lastStart = -1.0, gapMin = 1e9, gapMax = 0.0;
             static Vector3 centre{};
             static EventsShower host{};
             Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
@@ -12238,17 +12284,20 @@ int main(int argc, char** argv)
                     if (pf->elevation(d) > 5.0f) break;
                 }
                 centre = Vector3Scale(d, pf->radius + pf->elevation(d) + 1.0f);
-                gInterestCentres = { InterestCentre{ p->id, centre } };
+                gInterestCentres = { InterestCentre{ p->id, centre, 7 } };
+            } else if (phase == 0 && sf == 8) { // the centre's timer is set by now
+                timers = Events_PlayerTimers();
                 rng0 = GameRng_State(); count0 = Events_ShowerCount();
-                SetWorldTime((floor(WorldTime() / 600.0) + 1.0) * 600.0 + 1.0); // into the next bucket
+                SetWorldTime(WorldTime() + kMeteorShowerMaxGapSeconds + 1.0); // both timers are due: one shower, the other waits
                 phase = 1; sf = 0;
             } else if (phase == 1 && sf == 3) {
                 fly();
-                rolled = GameRng_State() != rng0;
-                // As a client: another bucket rolls nothing; the host's shower applies as sent.
+                rolled = timers == 2 && GameRng_State() != rng0 && Events_ShowerCount() == count0 + 1 && Events_ShowerOn();
+                printf("bench: shower: timers %d, showers after a 2-h jump %u\n", timers, Events_ShowerCount() - count0);
+                // As a client: a jump rolls nothing; the host's shower applies as sent.
                 gNetRole = NetRole::Client;
                 rng0 = GameRng_State(); count0 = Events_ShowerCount();
-                SetWorldTime(WorldTime() + 600.0);
+                SetWorldTime(WorldTime() + kMeteorShowerMaxGapSeconds + 1.0);
                 phase = 2; sf = 0;
             } else if (phase == 2 && sf == 3) {
                 clientQuiet = GameRng_State() == rng0 && Events_ShowerCount() == count0;
@@ -12265,41 +12314,68 @@ int main(int argc, char** argv)
                 const EventsShower s = Events_GetShower();
                 if (sf == 4) SetWorldTime(s.start + 0.40 * (s.end - s.start));
                 if (sf == 8) SetWorldTime(s.start + 0.80 * (s.end - s.start));
-                if (sf == 12) {
+                static int landedLater0 = 0;
+                if (sf == 1) landedLater0 = Events_LandedLater();
+                if (sf >= 12 && (Events_PendingLandings() == 0 || sf > 600)) {
+                    const int later = Events_LandedLater() - landedLater0; // (#2732) both craters folded on a worker, landing on later frames
                     int atPlayer = 0, atCentres = 0;
                     Events_ImpactTargets(atPlayer, atCentres);
-                    int near = 0;
-                    if (p->plots) for (auto& pl : p->plots->plots) for (const Part& part : pl->parts)
-                        if (part.type == PartType::Meteorite && Vector3Distance(pl->toBody({ (part.origin.x + 0.5f) * kCellSize, 0.0f, (part.origin.z + 0.5f) * kCellSize }), centre) < 260.0f) ++near;
-                    landed = atCentres == 2 && atPlayer == 0 && near >= 1;
-                    printf("bench: shower: meteorites at the centre %d, at the local player %d, meteorite parts near the centre %d (shower %.0f..%.0f s, now %.0f s, started %d)\n", atCentres, atPlayer, near, s.start, s.end, WorldTime(), (int)started);
+                    int near = 0, inCrater = 0;
+                    if (p->plots) for (auto& pl : p->plots->plots) for (const Part& part : pl->parts) {
+                        if (part.type != PartType::Meteorite) continue;
+                        const Vector3 at = pl->toBody({ (part.origin.x + 0.5f) * kCellSize, (part.origin.y + 0.5f) * kCellSize, (part.origin.z + 0.5f) * kCellSize });
+                        if (Vector3Distance(at, centre) >= 260.0f) continue;
+                        ++near;
+                        inCrater += p->densityAt(Vector3Add(at, Vector3Scale(Vector3Normalize(at), 2.5f))) < ISO_LEVEL; // the bowl over it is open
+                    }
+                    landed = atCentres == 2 && atPlayer == 0 && near >= 1 && inCrater == near && later == 2 && Events_PendingLandings() == 0;
+                    printf("bench: shower: meteorites at the centre %d, at the local player %d, meteorite parts near the centre %d (%d in an open crater), landed on later frames %d of 2, still landing %d (shower %.0f..%.0f s, now %.0f s, started %d, frame %d)\n",
+                           atCentres, atPlayer, near, inCrater, later, Events_PendingLandings(), s.start, s.end, WorldTime(), (int)started, sf);
                     host = s;
                     const bool saved = SaveWorld(world);
                     Events_Reset(); // forget it: the load must bring it back
                     const bool loaded = saved && LoadWorldSave(world);
-                    kept = loaded;
+                    // Checked at once: the local player's timer is overdue (since the 2-h jump), so a new shower starts as
+                    // soon as this one ends. Only the local player's timer is saved (session ids restart with a server).
+                    const EventsShower l = Events_GetShower();
+                    kept = loaded && Events_PlayerTimers() == 1 && l.id == host.id && fabs(l.start - host.start) < 0.01 && fabs(l.end - host.end) < 0.01;
                     phase = 4; sf = 0;
                 }
             } else if (phase == 4 && sf == 3) {
-                const EventsShower s = Events_GetShower();
-                kept = kept && s.id == host.id && fabs(s.start - host.start) < 0.01 && fabs(s.end - host.end) < 0.01;
                 gInterestCentres.clear();
                 count0 = Events_ShowerCount();
                 phase = 5; sf = 0;
             } else if (phase == 5) {
-                // 5. the rate: one bucket per frame for kRateBuckets buckets; the share that started a shower should be near
-                //    kMeteorShowerOdds (5%, user 2026-11-15). Each jump also ends the previous shower before its meteorites.
-                constexpr int kRateBuckets = 600;
-                SetWorldTime((floor(WorldTime() / kMeteorShowerBucketSeconds) + 1.0) * kMeteorShowerBucketSeconds + 1.0);
-                if (sf > kRateBuckets) {
-                    const int showers = (int)(Events_ShowerCount() - count0);
-                    const double expect = kMeteorShowerOdds * kRateBuckets, sigma = sqrt(expect * (1.0 - kMeteorShowerOdds));
-                    const bool rateOk = fabs(showers - expect) < 4.0 * sigma;
-                    printf("bench: shower: rate %d showers in %d buckets (%.1f%%, expected %.0f%% = %.0f +- %.0f)\n", showers, kRateBuckets,
-                           100.0 * showers / kRateBuckets, 100.0 * kMeteorShowerOdds, expect, 4.0 * sigma);
-                    const bool ok = rolled && clientQuiet && clientApplied && started && landed && kept && rateOk;
-                    printf("bench: shower: bucket rolled the game RNG %d, client rolled nothing %d, client applied the host's shower %d, forced shower with the player in the air %d, both meteorites at the other player %d, kept over save/load %d, rate %d -> %s\n",
-                           (int)rolled, (int)clientQuiet, (int)clientApplied, (int)started, (int)landed, (int)kept, (int)rateOk, ok ? "PASS" : "FAIL");
+                // 5. the gaps (user 2026-11-30: once every hour or two per player): the local player alone, world time stepped
+                //    5 min a frame (a shower lasts 2 min, so none blocks the next); each start's gap from the one before.
+                constexpr double kStep = 300.0;
+                constexpr int kSteps = 1200; // 100 h
+                if (sf > 1 && Events_ShowerCount() != count0) {
+                    const double start = Events_GetShower().start;
+                    if (lastStart >= 0.0) {
+                        const double gap = start - lastStart;
+                        ++gaps; gapMin = std::min(gapMin, gap); gapMax = std::max(gapMax, gap);
+                        if (gap < kMeteorShowerMinGapSeconds - 1.0 || gap > kMeteorShowerMaxGapSeconds + kStep + 1.0) ++gapsBad;
+                    }
+                    lastStart = start; count0 = Events_ShowerCount();
+                }
+                SetWorldTime(WorldTime() + kStep);
+                if (sf > kSteps) {
+                    Events_SetLocalPlayerTimer(false); // 6. a --host server's stand-in
+                    count0 = Events_ShowerCount();
+                    phase = 6; sf = 0;
+                }
+            } else if (phase == 6) {
+                SetWorldTime(WorldTime() + 300.0);
+                if (sf > 240) { // 20 h
+                    const bool standInQuiet = Events_ShowerCount() == count0 && Events_PlayerTimers() == 0;
+                    Events_SetLocalPlayerTimer(true);
+                    const bool gapsOk = gapsBad == 0 && gaps >= 50 && gaps <= 80; // ~100 h / 1.55 h = 64
+                    printf("bench: shower: %d gaps in 100 h, %.0f..%.0f min (want %.0f..%.0f + a 5-min step), %d out of range\n",
+                           gaps, gapMin / 60.0, gapMax / 60.0, kMeteorShowerMinGapSeconds / 60.0, kMeteorShowerMaxGapSeconds / 60.0, gapsBad);
+                    const bool ok = rolled && clientQuiet && clientApplied && started && landed && kept && gapsOk && standInQuiet;
+                    printf("bench: shower: a 2-h jump started one shower %d, client rolled nothing %d, client applied the host's shower %d, forced shower with the player in the air %d, both meteorites at the other player %d, kept over save/load %d, gaps 1-2 h %d, stand-in got none %d -> %s\n",
+                           (int)rolled, (int)clientQuiet, (int)clientApplied, (int)started, (int)landed, (int)kept, (int)gapsOk, (int)standInQuiet, ok ? "PASS" : "FAIL");
                     benchShower = false;
                 }
             }
@@ -14708,6 +14784,16 @@ int main(int argc, char** argv)
             if (workMs > 50.0) printf("bench: soak: long frame %.1f ms wall, %.1f ms main-thread CPU (%.0f%%) at %.1f s\n", workMs, cpuMs, 100.0 * cpuMs / workMs, GetTime());
         }
         gFrameBusyMs = (float)((GetTime() - gFrameWorkStart) * 1000.0); // (#545) the frame's work, before EndDrawing's wait
+        if (serverMode && gameState == 1 && gFrameSimSteps >= 0) { // (#2734)
+            const ServerPerf::Event e = gServerPerf.Update(GetTime(), gFrameBusyMs, gFrameSimSteps, gFrameDroppedSim);
+            if (e == ServerPerf::Warn)
+                printf("server: WARNING: the simulation is falling behind: %.1f s of sim time dropped in the last %.0f s (frame work p95 %.1f ms, budget %.1f ms)\n",
+                       gServerPerf.runDropped, GetTime() - gServerPerf.runStart, gServerPerf.WorkPercentile(0.95), 1000.0 / kSimHz);
+            else if (e == ServerPerf::Recovered)
+                printf("server: the simulation keeps up again: %.1f s of sim time dropped over %.0f s\n", gServerPerf.lastRunDropped, gServerPerf.lastRunSeconds);
+            static int perfSaves = 0;
+            if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
+        }
         EndDrawing();
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background

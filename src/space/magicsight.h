@@ -35,6 +35,8 @@ constexpr float kSightTapSeconds = 0.3f; // a shorter press toggles the overlay;
 // The rules (pure).
 float MagicSight_Range(const MagicPlayerState& s);     // m
 float MagicSight_Reserved(const MagicPlayerState& s);  // pool held back now
+// (#2597) The pool a joined client's HUD draws: the server's last, less what its casts spent since (tenths), never below 0.
+float MagicSight_ShownPool(float pool, int pendingSpentTenths);
 float MagicSight_Available(const MagicPlayerState& s); // pool free for spells
 bool MagicSight_Learn(MagicPlayerState& s);            // false if already known
 bool MagicSight_SetShown(MagicPlayerState& s, bool on); // false (and stays hidden) if not known
@@ -51,3 +53,10 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line);
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in);
 void MagicSight_Draw3D(Scene& world);
 void MagicSight_DrawHUD(Scene& world);
+
+// (#2596) The cast, the local player's side. The slot of the held focus the cast key uses (0 at start; the spell keys step it).
+int MagicSight_CastSlot();
+void MagicSight_SetCastSlot(int slot);   // clamped to 0..5
+// The next (dir +1) or previous (-1) slot from `slot` among `slots` whose `filled[i]` is true, wrapping; `slot` itself when no
+// other slot is filled or slots <= 0 (pure: Focus_Cycle's rule on a focus book).
+int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled);

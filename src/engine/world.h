@@ -101,8 +101,9 @@ struct TerrainHit {
 void worldHandler(Scene& world);
 // Interest centres (#318): body-local points, besides the camera and the local player, around which world services keep
 // running - tree tiles (trunk collision, plant picking) and animals (spawning and simulation). A server sets one per
-// connected player; tests set them by hand. body = Planetoid::id.
-struct InterestCentre { uint64_t body = 0; Vector3 local{}; };
+// connected player; tests set them by hand. body = Planetoid::id. who: the player's session (0: none, a test's centre),
+// the key of their meteor-shower timer (#2716).
+struct InterestCentre { uint64_t body = 0; Vector3 local{}; uint32_t who = 0; };
 inline std::vector<InterestCentre> gInterestCentres;
 // The simulation's frame time: GetFrameTime(), or a fixed step while recording (#375: --fixed-dt, implied by --record)
 // so captures are reproducible. Gameplay code reads this; UI timing keeps the real clock.

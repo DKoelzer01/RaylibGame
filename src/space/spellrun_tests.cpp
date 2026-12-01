@@ -9,6 +9,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+
 namespace {
 struct Fake : SpellWorldApi {
     struct Creature { uint64_t id; float dist; };
@@ -21,8 +25,55 @@ struct Fake : SpellWorldApi {
     struct CreatureList : std::vector<Creature> {
         CreatureList& operator=(std::initializer_list<Creature> l) { clear(); for (const Creature& c : l) push_back(c); return *this; }
     } crs;
-    std::vector<std::string> applies;   // "tick token targetKind power"
+    std::vector<std::string> applies;   // "tick token targetKind targetId power"
     std::vector<Ref> refunds;
+    // Carriers: a launched one lands `land.ticks` after its launch (when `lands`), reported by Pump like the world's listener.
+    struct Land { int ticks; CarrierEnd what; SpellTarget target; } land{ 30, CarrierEnd::Creature, { SpellTarget::Creature, 7 } };
+    bool lands = true;
+    struct Flying { uint32_t id; long long due; DVec3 at; };
+    std::vector<Flying> flying;
+    uint32_t nextCid = 0;
+    int launches = 0;
+    std::vector<std::pair<uint32_t, long long>> ended;   // (carrier, tick) of every EndCarrier
+    // Targets a burst may reach: creatures in `crs`, players here (ids and distances in metres); `hostile` answers Hostile.
+    struct PlayerList : std::vector<Creature> {
+        PlayerList& operator=(std::initializer_list<Creature> l) { clear(); for (const Creature& c : l) push_back(c); return *this; }
+    } players;
+    bool hostile = false;
+    uint32_t Launch(const SpellCtx& from, int, int, uint8_t, uint32_t) override {
+        ++launches;
+        const uint32_t id = ++nextCid;
+        if (lands) flying.push_back({ id, now + land.ticks, from.origin + Vector3{ 0.0f, 0.0f, 9.0f } });
+        return id;
+    }
+    DVec3 EndCarrier(uint32_t carrier) override {
+        ended.push_back({ carrier, now });
+        DVec3 where{};
+        for (size_t i = 0; i < flying.size(); ++i) if (flying[i].id == carrier) { where = flying[i].at; flying.erase(flying.begin() + i); break; }
+        return where;
+    }
+    int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) override {
+        struct Cand { float dist; uint64_t id; SpellTarget::Kind kind; };
+        std::vector<Cand> c;
+        for (const Creature& x : crs) if (x.dist <= radiusM) c.push_back({ x.dist, x.id, SpellTarget::Creature });
+        for (const Creature& x : players) if (x.dist <= radiusM) c.push_back({ x.dist, x.id, SpellTarget::Player });
+        std::sort(c.begin(), c.end(), [](const Cand& a, const Cand& b) { return a.dist != b.dist ? a.dist < b.dist : a.id < b.id; });
+        hits.clear(); at.clear();
+        for (const Cand& x : c) {
+            if ((int)hits.size() >= max) break;
+            hits.push_back({ x.kind, x.id });
+            at.push_back(from.origin + Vector3{ 0.0f, 0.0f, x.dist });
+        }
+        return (int)hits.size();
+    }
+    bool Hostile(uint64_t, uint64_t) override { return hostile; }
+    // Reports the carriers due by tick `t`, as the projectile listener would.
+    void Pump(SpellRun& run, long long t) {
+        for (size_t i = 0; i < flying.size();) {
+            if (flying[i].due <= t) { const Flying f = flying[i]; flying.erase(flying.begin() + i); SpellRun_OnCarrier(run, f.id, land.what, land.target, f.at, t); }
+            else ++i;
+        }
+    }
     bool Alive(uint64_t) override { return alive; }
     void Aim(uint64_t, DVec3&, Vector3&) override {}
     bool Touch(const SpellCtx& from, float reachM, SpellTarget& hit, DVec3& at) override {
@@ -41,7 +92,7 @@ struct Fake : SpellWorldApi {
         return false;
     }
     void Apply(const SpellCtx&, const SpellTarget& t, const DVec3&, int token, int power, uint32_t) override {
-        applies.push_back(std::to_string(now) + " " + SpellTokens_All()[token].id + " " + std::to_string((int)t.kind) + " " + std::to_string(power));
+        applies.push_back(std::to_string(now) + " " + SpellTokens_All()[token].id + " " + std::to_string((int)t.kind) + " " + std::to_string(t.id) + " " + std::to_string(power));
         if (SpellTokens_All()[token].id == "heal") health = 100;
     }
     void Refund(uint64_t, int tenths, float, uint32_t, int reason) override { refunds.push_back({ tenths, reason, now }); }
@@ -65,14 +116,34 @@ std::shared_ptr<const SpellPlan> PlanOf(const char* text, const char* focus = "s
 
 SpellCtx Ctx(uint64_t caster = 1, uint64_t hint = 0) { SpellCtx c; c.caster = caster; c.hint = hint; return c; }
 
+// One sim tick: the world reports its landed carriers, then the interpreter runs.
+void Step(SpellRun& run, Fake& w, long long t) { w.now = t; w.Pump(run, t); SpellRun_Step(run, t, w); }
+
 // Starts the cast at tick 0 as the host does (decide the cast scope, then start) and steps up to tick `until`.
 uint32_t Cast(SpellRun& run, Fake& w, const std::shared_ptr<const SpellPlan>& plan, const SpellCtx& ctx, long long until = 0) {
     const auto decided = SpellRun_Decide(*plan, 0, -1, ctx, w);
     w.now = 0;
     const uint32_t id = SpellRun_Start(run, plan, 0, ctx, decided, 1.0f, 0);
-    for (long long t = 0; t <= until; ++t) { w.now = t; SpellRun_Step(run, t, w); }
+    for (long long t = 0; t <= until; ++t) Step(run, w, t);
     return id;
 }
+
+// The two carrier rows of spec 2.1 and On hit open to a bolt, until the real rows ship (P4, P5); same loading as the compiler's tests.
+struct BoltAndBurstRows {
+    BoltAndBurstRows() {
+        std::ifstream f("resources/data/spelltokens.txt");
+        std::stringstream ss; ss << f.rdbuf();
+        std::string text = ss.str(), err;
+        const size_t row = text.find("token on_hit");
+        const size_t at = row == std::string::npos ? row : text.find("carriers touch", row);
+        EXPECT_NE(at, std::string::npos);
+        if (at != std::string::npos) text.insert(at + 14, " bolt");   // 14 = strlen("carriers touch")
+        text += "\ntoken bolt  | bo | carrier | Bolt  | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point\n"
+                "token burst | br | carrier | Burst | cost 50 | reach 40  | area 8 | finds creature player point\n";
+        EXPECT_TRUE(SpellTokens_LoadText(text, err)) << err;
+    }
+    ~BoltAndBurstRows() { SpellTokens_Load(); }
+};
 
 const char* kHit = "g1/rt,pw,to,bu,oh,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6";   // Power Touch Burn; on hit Self Heal
 const char* kIfPayload = "g1/rt,to,bu,oh,ih,se,he,se,li/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-7,5.0-6,7.0-8";
@@ -91,6 +162,24 @@ std::string TraceOf() {
     Cast(*run.r, w, PlanOf("g1/rt,to,bu,af:1,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), Ctx(2, 7), 8);
     return SpellRun_Trace(*run.r);
 }
+
+const char* kBoltHit = "g1/rt,bo,bu,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";   // Bolt Burn; on hit Self Heal
+
+// Golden trace 2: caster 1 casts kBoltHit (lands on creature 7 at tick 30); caster 2 bursts Chill over creatures 7 and 8
+// and 30 ticks later (After 5) sends a bolt Burn. Both start at tick 0 and the world runs to tick 240.
+std::string Trace2() {
+    Runner run; Fake w; w.crs = { { 7, 1.0f }, { 8, 2.0f } };
+    BoltAndBurstRows rows;
+    SpellRun_SetTrace(*run.r, true);
+    const auto bolt = PlanOf(kBoltHit), burst = PlanOf("g1/rt,br,ch,af:5,bo,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");
+    for (uint64_t caster = 1; caster <= 2; ++caster) {
+        const SpellCtx ctx = Ctx(caster);
+        const auto& plan = caster == 1 ? bolt : burst;
+        SpellRun_Start(*run.r, plan, 0, ctx, SpellRun_Decide(*plan, 0, -1, ctx, w), 1.0f, 0);
+    }
+    for (long long t = 0; t <= 240; ++t) Step(*run.r, w, t);
+    return SpellRun_Trace(*run.r);
+}
 }
 
 TEST(SpellRunTest, SelfHealApplies) {
@@ -98,7 +187,7 @@ TEST(SpellRunTest, SelfHealApplies) {
     Runner run; Fake w;
     Cast(*run.r, w, PlanOf("g1/rt,se,he/0.0-1,1.0-2"), Ctx());
     ASSERT_EQ(w.applies.size(), 1u);
-    EXPECT_EQ(w.applies[0], "0 heal 2 1000");
+    EXPECT_EQ(w.applies[0], "0 heal 2 1 1000");
     EXPECT_EQ(SpellRun_Live(*run.r, 1), 0) << "nothing queued: the instance is over";
     EXPECT_TRUE(w.refunds.empty());
 }
@@ -108,7 +197,7 @@ TEST(SpellRunTest, TouchHitsTheHintedCreature) {
     Runner run; Fake w; w.crs = { { 7, 2.0f }, { 8, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,to,bu/0.0-1,1.0-2"), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 1u);
-    EXPECT_EQ(w.applies[0], "0 burn 1 1000");
+    EXPECT_EQ(w.applies[0], "0 burn 1 7 1000");
 }
 
 TEST(SpellRunTest, TouchMissAppliesNothingButALightStillShines) {
@@ -118,7 +207,7 @@ TEST(SpellRunTest, TouchMissAppliesNothingButALightStillShines) {
     EXPECT_TRUE(w.applies.empty());
     Cast(*run.r, w, PlanOf("g1/rt,to,li/0.0-1,1.0-2"), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 1u);
-    EXPECT_EQ(w.applies[0], "0 light 3 1000") << "a Point target";
+    EXPECT_EQ(w.applies[0], "0 light 3 0 1000") << "a Point target";
 }
 
 TEST(SpellRunTest, OnHitFiresThePayloadOnTheSameTickInWireOrder) {
@@ -126,8 +215,8 @@ TEST(SpellRunTest, OnHitFiresThePayloadOnTheSameTickInWireOrder) {
     Runner run; Fake w; w.crs = { { 7, 2.0f } };
     Cast(*run.r, w, PlanOf(kHit), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 2u);
-    EXPECT_EQ(w.applies[0], "0 burn 1 1500");
-    EXPECT_EQ(w.applies[1], "0 heal 2 1000");
+    EXPECT_EQ(w.applies[0], "0 burn 1 7 1500");
+    EXPECT_EQ(w.applies[1], "0 heal 2 1 1000");
     EXPECT_TRUE(w.refunds.empty());
 }
 
@@ -149,7 +238,7 @@ TEST(SpellRunTest, AfterFiresAtItsTick) {
     EXPECT_EQ(SpellRun_Live(*run.r, 1), 1);
     w.now = 60; SpellRun_Step(*run.r, 60, w);
     ASSERT_EQ(w.applies.size(), 1u);
-    EXPECT_EQ(w.applies[0], "60 heal 2 1000");
+    EXPECT_EQ(w.applies[0], "60 heal 2 1 1000");
     EXPECT_EQ(SpellRun_Live(*run.r, 1), 0);
 }
 
@@ -158,9 +247,9 @@ TEST(SpellRunTest, RepeatIsSpacedNineTicks) {
     Runner run; Fake w; w.crs = { { 7, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,rp:3,to,ch/0.0-1,1.0-2,2.0-3"), Ctx(1, 7), 20);
     ASSERT_EQ(w.applies.size(), 3u);
-    EXPECT_EQ(w.applies[0], "0 chill 1 1000");
-    EXPECT_EQ(w.applies[1], "9 chill 1 1000");
-    EXPECT_EQ(w.applies[2], "18 chill 1 1000");
+    EXPECT_EQ(w.applies[0], "0 chill 1 7 1000");
+    EXPECT_EQ(w.applies[1], "9 chill 1 7 1000");
+    EXPECT_EQ(w.applies[2], "18 chill 1 7 1000");
 }
 
 TEST(SpellRunTest, AnIfIsDecidedOnceWhenAHealChangesIt) {
@@ -169,8 +258,8 @@ TEST(SpellRunTest, AnIfIsDecidedOnceWhenAHealChangesIt) {
     // Repeat 2 of: if hurt then Self Heal else Touch Burn. The first heal makes the caster whole; the second repeat still heals.
     Cast(*run.r, w, PlanOf("g1/rt,rp:2,ih,se,he,to,bu/0.0-1,1.0-2,2.0-3,2.1-5,3.0-4,5.0-6"), Ctx(1, 7), 20);
     ASSERT_EQ(w.applies.size(), 2u);
-    EXPECT_EQ(w.applies[0], "0 heal 2 1000");
-    EXPECT_EQ(w.applies[1], "9 heal 2 1000");
+    EXPECT_EQ(w.applies[0], "0 heal 2 1 1000");
+    EXPECT_EQ(w.applies[1], "9 heal 2 1 1000");
 }
 
 const char* kIfCreature = "g1/rt,ic,to,bu,se,he/0.0-1,1.0-2,2.0-3,1.1-4,4.0-5";   // if creature: Touch Burn, else Self Heal
@@ -181,19 +270,19 @@ TEST(SpellRunTest, IfCreatureAtCastScopeUsesTheHint) {
         Runner run; Fake w; w.crs = { { 7, 1.0f } };
         Cast(*run.r, w, PlanOf(kIfCreature), Ctx(1, 7));
         ASSERT_EQ(w.applies.size(), 1u);
-        EXPECT_EQ(w.applies[0], "0 burn 1 1000");
+        EXPECT_EQ(w.applies[0], "0 burn 1 7 1000");
     }
     {
         Runner run; Fake w; w.crs = { { 7, 1.0f } };
         Cast(*run.r, w, PlanOf(kIfCreature), Ctx(1, 0));
         ASSERT_EQ(w.applies.size(), 1u) << "no hint: the else side";
-        EXPECT_EQ(w.applies[0], "0 heal 2 1000");
+        EXPECT_EQ(w.applies[0], "0 heal 2 1 1000");
     }
     {
         Runner run; Fake w; w.crs = { { 7, 31.0f } };
         Cast(*run.r, w, PlanOf(kIfCreature), Ctx(1, 7));
         ASSERT_EQ(w.applies.size(), 1u) << "a hint beyond 30 m is no creature";
-        EXPECT_EQ(w.applies[0], "0 heal 2 1000");
+        EXPECT_EQ(w.applies[0], "0 heal 2 1 1000");
     }
 }
 
@@ -204,15 +293,15 @@ TEST(SpellRunTest, IfCreatureInAPayloadUsesItsTarget) {
         Runner run; Fake w; w.crs = { { 7, 1.0f } };
         Cast(*run.r, w, PlanOf("g1/rt,to,bu,oh,ic,se,he,se,li/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-7,5.0-6,7.0-8"), Ctx(1, 7));
         ASSERT_EQ(w.applies.size(), 2u);
-        EXPECT_EQ(w.applies[0], "0 burn 1 1000");
-        EXPECT_EQ(w.applies[1], "0 heal 2 1000");
+        EXPECT_EQ(w.applies[0], "0 burn 1 7 1000");
+        EXPECT_EQ(w.applies[1], "0 heal 2 1 1000");
     }
     {   // the touch missed and lit a point: the payload's target is a Point: Light
         Runner run; Fake w;
         Cast(*run.r, w, PlanOf(afterIf), Ctx(1, 7), 6);
         ASSERT_EQ(w.applies.size(), 2u);
-        EXPECT_EQ(w.applies[0], "0 light 3 1000");
-        EXPECT_EQ(w.applies[1], "6 light 2 1000") << "else side, on the caster";
+        EXPECT_EQ(w.applies[0], "0 light 3 0 1000");
+        EXPECT_EQ(w.applies[1], "6 light 2 1 1000") << "else side, on the caster";
     }
 }
 
@@ -224,7 +313,7 @@ TEST(SpellRunTest, APayloadIfRefundsTheDifference) {
     EXPECT_EQ(w.refunds[0].tenths, 82);
     EXPECT_EQ(w.refunds[0].reason, kRefundBranch);
     ASSERT_EQ(w.applies.size(), 2u);
-    EXPECT_EQ(w.applies[1], "0 light 2 1000") << "Self: the player is a light's target too";
+    EXPECT_EQ(w.applies[1], "0 light 2 1 1000") << "Self: the player is a light's target too";
 }
 
 TEST(SpellRunTest, EchoThreeOnAWandHitsFourTimesOnOneTick) {
@@ -250,7 +339,7 @@ TEST(SpellRunTest, PowerScalesTheApply) {
     Runner run; Fake w; w.crs = { { 7, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,pw,pw,to,bu/0.0-1,1.0-2,2.0-3,3.0-4"), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 1u);
-    EXPECT_EQ(w.applies[0], "0 burn 1 2250");
+    EXPECT_EQ(w.applies[0], "0 burn 1 7 2250");
 }
 
 TEST(SpellRunTest, EffectsApplyInWireOrder) {
@@ -258,8 +347,8 @@ TEST(SpellRunTest, EffectsApplyInWireOrder) {
     Runner run; Fake w; w.crs = { { 7, 1.0f } };
     Cast(*run.r, w, PlanOf("g1/rt,to,li,bu/0.0-1,1.0-2,1.0-3"), Ctx(1, 7));
     ASSERT_EQ(w.applies.size(), 2u);
-    EXPECT_EQ(w.applies[0], "0 light 1 1000");
-    EXPECT_EQ(w.applies[1], "0 burn 1 1000");
+    EXPECT_EQ(w.applies[0], "0 light 1 7 1000");
+    EXPECT_EQ(w.applies[1], "0 burn 1 7 1000");
 }
 
 TEST(SpellRunTest, TheCasterDyingEndsTheInstanceAndRefundsTheRest) {
@@ -321,6 +410,10 @@ TEST(SpellRunTest, TheSameRunGivesTheSameTraceWithoutFloats) {
     EXPECT_FALSE(a.empty());
     EXPECT_EQ(a, b);
     EXPECT_EQ(a.find('.'), std::string::npos) << "integers only";
+    const std::string c = Trace2(), d = Trace2();
+    EXPECT_FALSE(c.empty());
+    EXPECT_EQ(c, d);
+    EXPECT_EQ(c.find('.'), std::string::npos) << "the launch, burst and arrive lines too";
 }
 
 TEST(SpellRunTest, GoldenTrace) {
@@ -341,5 +434,221 @@ TEST(SpellRunTest, GoldenTrace) {
         "t=6 c=2 fire n=1 hit=0 tk=2 tid=2\n"
         "t=6 c=2 apply n=1 e=5 pw=1000\n"
         "t=6 c=2 end miss=0 other=0\n");
+}
+
+TEST(SpellRunTest, GoldenTrace2) {
+    LoadAll();
+    // Hand-derived from spec 4.2; c=1 arrives and releases at 30 before c=2's After releases (order is tick, cast, seq), and
+    // c=1 ends after the whole tick's events.
+    EXPECT_EQ(Trace2(),
+        "t=0 c=1 start step=0\n"
+        "t=0 c=2 start step=0\n"
+        "t=0 c=1 launch n=0 cid=1 life=180\n"
+        "t=0 c=2 burst n=0 hits=2\n"
+        "t=0 c=2 apply n=0 e=4 pw=1000\n"
+        "t=0 c=2 apply n=0 e=4 pw=1000\n"
+        "t=30 c=1 arrive n=0 what=0 tk=1 tid=7\n"
+        "t=30 c=1 apply n=0 e=3 pw=1000\n"
+        "t=30 c=1 release n=0 trig=0 paid=148 actual=148\n"
+        "t=30 c=1 fire n=1 hit=0 tk=2 tid=1\n"
+        "t=30 c=1 apply n=1 e=5 pw=1000\n"
+        "t=30 c=2 release n=0 trig=0 paid=165 actual=165\n"
+        "t=30 c=2 launch n=1 cid=2 life=180\n"
+        "t=30 c=1 end miss=0 other=0\n"
+        "t=60 c=2 arrive n=1 what=0 tk=1 tid=7\n"
+        "t=60 c=2 apply n=1 e=3 pw=1000\n"
+        "t=60 c=2 end miss=0 other=0\n");
+}
+
+TEST(SpellRunTest, BoltAppliesOnArrivalNotAtLaunch) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    Cast(*run.r, w, PlanOf("g1/rt,bo,bu/0.0-1,1.0-2"), Ctx(), 29);
+    EXPECT_TRUE(w.applies.empty());
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 1);
+    Step(*run.r, w, 30);
+    ASSERT_EQ(w.applies.size(), 1u);
+    EXPECT_EQ(w.applies[0], "30 burn 1 7 1000");
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 0);
+}
+
+TEST(SpellRunTest, BoltOnHitReleasesAtArrival) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    Cast(*run.r, w, PlanOf(kBoltHit), Ctx(), 30);
+    ASSERT_EQ(w.applies.size(), 2u);
+    EXPECT_EQ(w.applies[0], "30 burn 1 7 1000");
+    EXPECT_EQ(w.applies[1], "30 heal 2 1 1000");
+    EXPECT_TRUE(w.refunds.empty());
+}
+
+TEST(SpellRunTest, BoltIntoGroundRefundsThePayload) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.land = { 12, CarrierEnd::Solid, { SpellTarget::Point, 0 } };
+    Cast(*run.r, w, PlanOf(kBoltHit), Ctx(), 12);
+    EXPECT_TRUE(w.applies.empty());
+    ASSERT_EQ(w.refunds.size(), 1u);
+    EXPECT_EQ(w.refunds[0].tenths, 148);
+    EXPECT_EQ(w.refunds[0].reason, kRefundMiss);
+    EXPECT_EQ(w.refunds[0].tick, 12);
+}
+
+TEST(SpellRunTest, BoltExpiresAtItsLife) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.lands = false;
+    Cast(*run.r, w, PlanOf(kBoltHit), Ctx(), 179);
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 1);
+    EXPECT_TRUE(w.ended.empty());
+    Step(*run.r, w, 180);
+    ASSERT_EQ(w.ended.size(), 1u);
+    EXPECT_EQ(w.ended[0].second, 180);
+    ASSERT_EQ(w.refunds.size(), 1u);
+    EXPECT_EQ(w.refunds[0].tenths, 148);
+    EXPECT_EQ(w.refunds[0].reason, kRefundMiss);
+    EXPECT_EQ(w.refunds[0].tick, 180);
+    EXPECT_TRUE(w.applies.empty());
+}
+
+TEST(SpellRunTest, ArrivalCancelsTheTimeout) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    Cast(*run.r, w, PlanOf("g1/rt,bo,bu/0.0-1,1.0-2"), Ctx(), 30);
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 0) << "the instance does not wait out the bolt's life";
+    EXPECT_TRUE(w.ended.empty());
+}
+
+TEST(SpellRunTest, BoltLightsWhereItLands) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.land = { 12, CarrierEnd::Solid, { SpellTarget::Point, 0 } };
+    Cast(*run.r, w, PlanOf("g1/rt,bo,li/0.0-1,1.0-2"), Ctx(), 12);
+    ASSERT_EQ(w.applies.size(), 1u);
+    EXPECT_EQ(w.applies[0], "12 light 3 0 1000");
+}
+
+TEST(SpellRunTest, AfterOnABoltCountsFromItsEnd) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    Cast(*run.r, w, PlanOf("g1/rt,bo,bu,af:10,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), Ctx(), 89);
+    ASSERT_EQ(w.applies.size(), 1u) << "only the burn so far";
+    Step(*run.r, w, 90);
+    ASSERT_EQ(w.applies.size(), 2u);
+    EXPECT_EQ(w.applies[1], "90 heal 2 1 1000") << "30 flight + 10 x 6 ticks";
+}
+
+TEST(SpellRunTest, SeventeenthCarrierIsNotLaunched) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.lands = false;
+    const auto plan = PlanOf("g1/rt,rp:4,bo,bu/0.0-1,1.0-2,2.0-3");
+    for (int i = 0; i < 5; ++i) Cast(*run.r, w, plan, Ctx(), 0);
+    for (long long t = 1; t <= 27; ++t) Step(*run.r, w, t);
+    EXPECT_EQ(w.launches, kSpellCarriersPerCaster);
+}
+
+TEST(SpellRunTest, EndedInstanceEndsItsCarriers) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.lands = false;
+    const auto plan = PlanOf("g1/rt,bo,bu/0.0-1,1.0-2");
+    for (int i = 0; i < 9; ++i) Cast(*run.r, w, plan, Ctx(), 0);   // each launches its bolt; the ninth start marks the first instance
+    ASSERT_FALSE(w.ended.empty());
+    EXPECT_EQ(w.ended[0].first, 1u) << "the ninth instance ends the oldest, whose carrier is 1";
+}
+
+TEST(SpellRunTest, BurstReachesTheNearestWithinItsRadius) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.crs = { { 4, 5.0f }, { 3, 3.0f }, { 1, 1.0f }, { 2, 2.0f } };
+    Cast(*run.r, w, PlanOf("g1/rt,br,bu/0.0-1,1.0-2"), Ctx());
+    ASSERT_EQ(w.applies.size(), 3u) << "4 m radius: creature 4 at 5 m is out";
+    EXPECT_EQ(w.applies[0], "0 burn 1 1 1000");
+    EXPECT_EQ(w.applies[1], "0 burn 1 2 1000");
+    EXPECT_EQ(w.applies[2], "0 burn 1 3 1000");
+}
+
+TEST(SpellRunTest, BurstCapsAtEight) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    for (uint64_t id = 1; id <= 10; ++id) w.crs.push_back({ id, 1.0f });
+    Cast(*run.r, w, PlanOf("g1/rt,br,bu/0.0-1,1.0-2"), Ctx());
+    EXPECT_EQ(w.applies.size(), 8u);
+}
+
+TEST(SpellRunTest, BurstWithNothingLightsItsCentre) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    Cast(*run.r, w, PlanOf("g1/rt,br,li/0.0-1,1.0-2"), Ctx());
+    ASSERT_EQ(w.applies.size(), 1u);
+    EXPECT_EQ(w.applies[0], "0 light 3 0 1000");
+}
+
+TEST(SpellRunTest, BurstAfterReleases) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
+    Cast(*run.r, w, PlanOf("g1/rt,br,bu,af:5,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), Ctx(), 29);
+    ASSERT_EQ(w.applies.size(), 1u);
+    EXPECT_EQ(w.applies[0], "0 burn 1 7 1000");
+    Step(*run.r, w, 30);
+    ASSERT_EQ(w.applies.size(), 2u);
+    EXPECT_EQ(w.applies[1], "30 heal 2 1 1000");
+}
+
+TEST(SpellRunTest, HealBoltHealsAnotherPlayer) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.land = { 30, CarrierEnd::Player, { SpellTarget::Player, 9 } };
+    Cast(*run.r, w, PlanOf("g1/rt,bo,he/0.0-1,1.0-2"), Ctx(), 30);
+    ASSERT_EQ(w.applies.size(), 1u);
+    EXPECT_EQ(w.applies[0], "30 heal 2 9 1000");
+}
+
+TEST(SpellRunTest, DamageSkipsAFriendlyPlayer) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.hostile = false; w.land = { 30, CarrierEnd::Player, { SpellTarget::Player, 9 } };
+    Cast(*run.r, w, PlanOf("g1/rt,bo,bu/0.0-1,1.0-2"), Ctx(), 30);
+    EXPECT_TRUE(w.applies.empty());
+}
+
+TEST(SpellRunTest, DamageReachesAHostilePlayer) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.hostile = true; w.land = { 30, CarrierEnd::Player, { SpellTarget::Player, 9 } };
+    Cast(*run.r, w, PlanOf("g1/rt,bo,bu/0.0-1,1.0-2"), Ctx(), 30);
+    ASSERT_EQ(w.applies.size(), 1u);
+    EXPECT_EQ(w.applies[0], "30 burn 2 9 1000");
+}
+
+TEST(SpellRunTest, BurstNeverBurnsItsCaster) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w; w.hostile = true; w.players = { { 1, 1.0f } };
+    Cast(*run.r, w, PlanOf("g1/rt,br,bu/0.0-1,1.0-2"), Ctx());
+    EXPECT_TRUE(w.applies.empty());
+}
+
+TEST(SpellRunTest, IsBigFollowsTheStep) {
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    const auto big = PlanOf("g1/rt,rp:3,bo,bu,oh,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6");
+    const auto small = PlanOf("g1/rt,bo,bu/0.0-1,1.0-2");
+    ASSERT_TRUE(big->steps[0].big);
+    ASSERT_FALSE(small->steps[0].big);
+    const uint32_t a = SpellRun_Start(*run.r, big, 0, Ctx(), {}, 1.0f, 0);
+    const uint32_t b = SpellRun_Start(*run.r, small, 0, Ctx(), {}, 1.0f, 0);
+    EXPECT_TRUE(SpellRun_IsBig(*run.r, a));
+    EXPECT_FALSE(SpellRun_IsBig(*run.r, b));
+    EXPECT_FALSE(SpellRun_IsBig(*run.r, 999)) << "unknown";
 }
 #endif

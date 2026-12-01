@@ -18,12 +18,20 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
-    constexpr double kBucket = kMeteorShowerBucketSeconds, kShowerLength = 120.0;
-    long long lastBucket = -1;
+    constexpr double kShowerLength = 120.0;
+    // (#2716) The players' shower timers: a key per player (a session for a remote player, InterestCentre::who; 0 for a
+    // centre with no session: tests) -> the world time (s) of their next shower. kAnyPlayer: a forced shower's meteors.
+    constexpr uint32_t kLocalPlayer = 0xFFFFFFFFu, kAnyPlayer = 0xFFFFFFFEu;
+    std::map<uint32_t, double> nextShower;
+    uint32_t showerFor = kAnyPlayer;
+    bool localTimer = true;
     double showerEnd = -1.0, showerStart = -1.0;
     int impactsDone = 0;
     uint32_t showerId = 0, seenShower = 0;   // showers so far (the host's count on a client); the last one this viewer saw
@@ -49,8 +57,56 @@ namespace {
         return Vector3DotProduct(Vector3Normalize(world.sunDirection), body.dirToWorld(Vector3Normalize(local))) < -0.1f;
     }
 
-    // A meteor comes down `dist` m from `me` (body-local: a player or an interest centre) on a bearing.
-    bool Impact(Scene& world, Planetoid& body, Vector3 me, float dist, float bearing) {
+    // (#2732) A crater's terrain, folded on a worker: the carve took 130-170 ms on the main thread (-O1), each impact.
+    // Stage Crater: the bowl folds; once it is in, the meteorite is placed and its foundation folds (Stage Foundation).
+    struct Landing {
+        uint64_t body = 0; Vector3 bottom; uint8_t rot = 0;
+        enum class Stage { Crater, Foundation } stage = Stage::Crater;
+        std::shared_ptr<TerrainFold> fold;
+    };
+    std::vector<Landing> landings;
+    int landedLater = 0; // landings finished over later frames, off the main thread (tests)
+
+    void PlaceMeteorite(Planetoid& body, Vector3 bottom, uint8_t rot, std::vector<TerrainEdit>* foundation) {
+        if (!body.plots) body.plots = std::make_unique<PlotSet>();
+        Plot* plot = body.plots->plotFor(bottom, 0.0f, true);
+        if (!plot) return;
+        const Part m{ PartType::Meteorite, plot->cellAt(plot->toPlot(bottom)), rot, 0 };
+        if (plot->place(m) < 0) return;
+        if (!foundation) { BuildTool_LayFoundation(body, *plot, m); return; }
+        BuildTool_BeginFoundationBatch();
+        BuildTool_LayFoundation(body, *plot, m);
+        BuildTool_TakeFoundationBatch(*foundation);
+    }
+
+    // Moves each landing on when its fold is done (now: all of them, waiting; for a save). Folded again from the new
+    // snapshot when another edit landed meanwhile (PublishTerrainFold refuses a stale base).
+    void AdvanceLandings(bool now) {
+        for (auto it = landings.begin(); it != landings.end();) {
+            Planetoid* body = Planetoid::find(it->body);
+            if (!body) { it = landings.erase(it); continue; } // the world changed
+            if (!now && !it->fold->done.load(std::memory_order_acquire)) { ++it; continue; }
+            if (now) while (!it->fold->done.load(std::memory_order_acquire)) std::this_thread::yield();
+            if (!PublishTerrainFold(*body, *it->fold)) {
+                if (now) ApplyTerrainEdits(*body, it->fold->edits.data(), it->fold->edits.size());
+                else { it->fold = FoldTerrainEditsAsync(*body, it->fold->edits); ++it; continue; }
+            }
+            if (it->stage == Landing::Stage::Crater) {
+                std::vector<TerrainEdit> foundation;
+                PlaceMeteorite(*body, it->bottom, it->rot, &foundation);
+                if (!foundation.empty()) {
+                    if (now) ApplyTerrainEdits(*body, foundation.data(), foundation.size());
+                    else { it->fold = FoldTerrainEditsAsync(*body, std::move(foundation)); it->stage = Landing::Stage::Foundation; ++it; continue; }
+                }
+            }
+            if (!now) ++landedLater;
+            it = landings.erase(it);
+        }
+    }
+
+    // A meteor comes down `dist` m from `me` (body-local: a player or an interest centre) on a bearing. async: its crater
+    // and meteorite land over the next frames (#2732); otherwise now (tests that look at the crater at once).
+    bool Impact(Scene& world, Planetoid& body, Vector3 me, float dist, float bearing, bool async = true) {
         const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
         if (!pf) return false;
         const Vector3 up = Vector3Normalize(me);
@@ -66,15 +122,11 @@ namespace {
         c.center = Vector3Subtract(ground, Vector3Scale(d, 1.2f));
         c.radius = 3.5f;
         c.carve = true;
-        ApplyTerrainEdit(body, c);
-        // The meteorite at the bottom, half sunk.
+        // The meteorite at the bottom, half sunk (its turn rolled now: the gameplay RNG's order doesn't depend on the fold).
         const Vector3 bottom = Vector3Subtract(ground, Vector3Scale(d, 1.2f + 3.5f - 0.6f));
-        if (!body.plots) body.plots = std::make_unique<PlotSet>();
-        Plot* plot = body.plots->plotFor(bottom, 0.0f, true);
-        if (plot) {
-            const Part m{ PartType::Meteorite, plot->cellAt(plot->toPlot(bottom)), (uint8_t)GameRng_Int(0, 23), 0 };
-            if (plot->place(m) >= 0) BuildTool_LayFoundation(body, *plot, m);
-        }
+        const uint8_t rot = (uint8_t)GameRng_Int(0, 23);
+        if (async) landings.push_back({ (uint64_t)body.id, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }) });
+        else { ApplyTerrainEdit(body, c); PlaceMeteorite(body, bottom, rot, nullptr); }
         if (body.trees) body.trees->addClearing(ground, 6.0f);
         ParticleBurst dust;
         dust.kind = ParticleKind::Dust; dust.color = { 110, 95, 80, 220 }; dust.count = 60;
@@ -99,9 +151,14 @@ namespace {
     }
 }
 
-void Events_Reset() { lastBucket = -1; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
+void Events_FinishLandings() { AdvanceLandings(true); }
+int Events_PendingLandings() { return (int)landings.size(); }
+int Events_LandedLater() { return landedLater; }
+void Events_Reset() { landings.clear(); nextShower.clear(); showerFor = kAnyPlayer; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
 bool Events_ShowerOn() { return WorldTime() < showerEnd; }
 void Events_ForceShower() { force = true; }
+void Events_SetLocalPlayerTimer(bool on) { localTimer = on; if (!on) nextShower.erase(kLocalPlayer); }
+int Events_PlayerTimers() { return (int)nextShower.size(); }
 int Events_Streaks() { return streaksDrawn; }
 uint32_t Events_ShowerCount() { return showerId; }
 void Events_ImpactTargets(int& atPlayer, int& atCentres) { atPlayer = impactsAtPlayer; atCentres = impactsAtCentres; }
@@ -111,39 +168,53 @@ void Events_ApplyShower(const EventsShower& s) { // a client: the host's shower,
     showerStart = s.start; showerEnd = s.end; showerId = s.id;
 }
 
-// The authority's part (#316, user 2026-11-15): ONE world-wide shower, rolled on the gameplay RNG once per 10 minutes of
-// world time, wherever the players are and whatever their sky (each sees the streaks only where it is dark). Its two
-// meteorites come down near a player or an interest centre picked by the same RNG.
+// The authority's part (#2716, user 2026-11-30; #316): each player's timer brings a shower 1-2 hours of world time after
+// their last, rolled on the gameplay RNG; its two meteorites come down near that player. One shower at a time, seen by
+// everyone under a dark sky.
+static double ShowerGap() { return kMeteorShowerMinGapSeconds + (kMeteorShowerMaxGapSeconds - kMeteorShowerMinGapSeconds) * GameRng_Unit(); }
 static void SimulateShowers(Scene& world) {
     const double now = WorldTime();
-    const long long bucket = (long long)floor(now / kBucket);
-    if (bucket != lastBucket || force) {
-        const bool fresh = lastBucket >= 0 || force;                        // not on the first look after loading
-        lastBucket = bucket;
-        if (force || (fresh && GameRng_Unit() < kMeteorShowerOdds)) {
-            showerStart = now; showerEnd = now + kShowerLength; impactsDone = 0; ++showerId;
-        }
-        force = false;
-    }
-    if (now >= showerEnd) return;
-    const double f = (now - showerStart) / kShowerLength;
-    if (!((impactsDone == 0 && f > 0.33) || (impactsDone == 1 && f > 0.72))) return;
-    ++impactsDone;
-    // Where people are: the local player on (or near) a planet's ground, and every interest centre (other players).
-    struct Target { Planetoid* body; Vector3 local; bool centre; };
-    std::vector<Target> targets;
+    // Who is here: the local player (not a --host server's stand-in) and every interest centre (the other players).
+    struct Target { uint32_t key; Planetoid* body; Vector3 local; bool centre, ground; };
+    std::vector<Target> here;
     auto onGround = [](Planetoid* b, Vector3 local) {
         const auto* pf = b ? dynamic_cast<const PlanetField*>(b->field.get()) : nullptr;
         return pf && AboveGround(*pf, local) < 400.0f;
     };
-    if (Planetoid* b = player.nearest; b && !player.flyMode) {
-        const Vector3 me = b->toLocalOf(player.position, world.renderOrigin);
-        if (onGround(b, me)) targets.push_back({ b, me, false });
+    if (localTimer) {
+        Planetoid* b = player.nearest;
+        const Vector3 me = b ? b->toLocalOf(player.position, world.renderOrigin) : Vector3{};
+        here.push_back({ kLocalPlayer, b, me, false, b && !player.flyMode && onGround(b, me) });
     }
-    for (const InterestCentre& c : gInterestCentres)
-        if (Planetoid* b = Planetoid::find(c.body); onGround(b, c.local)) targets.push_back({ b, c.local, true });
-    if (targets.empty()) { printf("events: meteor %d burns up: nobody on the ground\n", impactsDone); return; } // unseen
-    const Target& t = targets[GameRng_Int(0, (int)targets.size() - 1)];
+    for (const InterestCentre& c : gInterestCentres) {
+        Planetoid* b = Planetoid::find(c.body);
+        here.push_back({ c.who, b, c.local, true, onGround(b, c.local) });
+    }
+    auto present = [&](uint32_t key) { for (const Target& t : here) if (t.key == key) return true; return false; };
+    // The timers, in key order (deterministic): a newcomer's first wait; one who was away when due is dropped (a fresh wait
+    // when they come back; session ids restart with the server, so only the local player's timer is saved); a due one
+    // starts a shower when none is on (else on a frame after it ends). After a world-time jump each fires at most once.
+    for (const Target& t : here) if (!nextShower.count(t.key)) nextShower[t.key] = now + ShowerGap();
+    for (auto it = nextShower.begin(); it != nextShower.end();) {
+        if (now >= it->second && !present(it->first)) it = nextShower.erase(it); else ++it;
+    }
+    for (auto& [key, at] : nextShower) {
+        if (now < at) continue;
+        if (force || now < showerEnd) continue;
+        showerStart = now; showerEnd = now + kShowerLength; impactsDone = 0; ++showerId; showerFor = key;
+        at = now + ShowerGap();
+        printf("events: meteor shower %u for %s (next in %.0f min)\n", showerId, key == kLocalPlayer ? "the local player" : TextFormat("player %u", key), (at - now) / 60.0);
+    }
+    if (force) { showerStart = now; showerEnd = now + kShowerLength; impactsDone = 0; ++showerId; showerFor = kAnyPlayer; force = false; }
+    if (now >= showerEnd) return;
+    const double f = (now - showerStart) / kShowerLength;
+    if (!((impactsDone == 0 && f > 0.33) || (impactsDone == 1 && f > 0.72))) return;
+    ++impactsDone;
+    // Where it comes down: by the player it is for (a forced one: any player on the ground, picked by the same RNG).
+    std::vector<const Target*> targets;
+    for (const Target& t : here) if (t.ground && (showerFor == kAnyPlayer || t.key == showerFor)) targets.push_back(&t);
+    if (targets.empty()) { printf("events: meteor %d burns up: its player isn't on the ground\n", impactsDone); return; } // unseen
+    const Target& t = *targets[GameRng_Int(0, (int)targets.size() - 1)];
     const char* who = t.centre ? "an interest centre" : "the local player";
     for (int tries = 0; tries < 6; ++tries) { // where it lands changes the world: the authority rolls it (#316)
         const float dist = 80.0f + 100.0f * GameRng_Unit(), bearing = GameRng_Unit() * 2.0f * PI;
@@ -157,6 +228,7 @@ static void SimulateShowers(Scene& world) {
 }
 
 void Events_Update(Scene& world, float dt) {
+    if (!landings.empty()) { PROFILE_SCOPE("events: landings"); AdvanceLandings(false); } // (#2732) craters folded on a worker
     if (Net_IsAuthority()) SimulateShowers(world);
     // The viewer's part (cosmetic, per client): the toast and streaks, where this player's sky is dark.
     Planetoid* body = player.nearest;
@@ -211,19 +283,28 @@ void Events_AddLights(Scene& world) {
     }
 }
 
-// "events_meteor bucket start end id impacts" (#316: the shower is world state now; an older save's line has the bucket only)
-void Events_Save(FILE* f) { fprintf(f, "events_meteor %lld %.3f %.3f %u %d\n", lastBucket, showerStart, showerEnd, showerId, impactsDone); }
+// "events_meteor -1 start end id impacts for" (#316: the shower is world state; the first field was the 10-minute bucket
+// until #2716, `for` the player it is for) and "events_meteor_next time" (#2716: the local player's next shower; -1 none).
+void Events_Save(FILE* f) {
+    fprintf(f, "events_meteor -1 %.3f %.3f %u %d %u\n", showerStart, showerEnd, showerId, impactsDone, showerFor);
+    const auto me = nextShower.find(kLocalPlayer);
+    fprintf(f, "events_meteor_next %.3f\n", me == nextShower.end() ? -1.0 : me->second);
+}
 bool Events_LoadLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "events_meteor_next") == 0) {
+        double at = -1.0;
+        if (fscanf(f, " %lf", &at) == 1 && at >= 0.0 && localTimer) nextShower[kLocalPlayer] = at;
+        return true;
+    }
     if (strcmp(tok, "events_meteor") != 0) return false;
     char line[256] = {};
     if (!fgets(line, sizeof line, f)) return true;
-    long long b = -1; double s = -1.0, e = -1.0; unsigned id = 0; int done = 0;
-    const int n = sscanf(line, " %lld %lf %lf %u %d", &b, &s, &e, &id, &done);
-    if (n >= 1) lastBucket = b;
-    if (n == 5) { showerStart = s; showerEnd = e; showerId = id; seenShower = id; impactsDone = done; }
+    long long b = -1; double s = -1.0, e = -1.0; unsigned id = 0, who = kAnyPlayer; int done = 0;
+    const int n = sscanf(line, " %lld %lf %lf %u %d %u", &b, &s, &e, &id, &done, &who);
+    if (n >= 5) { showerStart = s; showerEnd = e; showerId = id; seenShower = id; impactsDone = done; showerFor = n == 6 ? who : kAnyPlayer; }
     return true;
 }
 
 bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing) {
-    return Impact(world, body, body.toLocalOf(player.position, world.renderOrigin), dist, bearing);
+    return Impact(world, body, body.toLocalOf(player.position, world.renderOrigin), dist, bearing, false); // the crater at once
 }

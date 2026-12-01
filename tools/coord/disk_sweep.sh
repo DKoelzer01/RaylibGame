@@ -59,6 +59,17 @@ for co in $checkouts; do
         fi
     fi
 done
+# %TEMP%\raylibgame_scenarios\<stamp>\ holds each scenario/regression run's output (2026-11-30: 134 runs, 24 GB in one day):
+# a run folder with no write for 6 hours is judged by now, so it is deleted.
+scn="${TEMP:-/tmp}/raylibgame_scenarios"
+if [ -d "$scn" ]; then
+    for d in "$scn"/*/; do
+        [ -d "$d" ] || continue
+        [ -z "$(find "$d" -type f -mmin -360 -print -quit 2>/dev/null)" ] || continue
+        mb=$(du -sm "$d" 2>/dev/null | cut -f1); total=$((total + mb))
+        if [ $do = 1 ]; then rm -rf "$d"; echo "DELETED $mb MB $d"; else echo "WOULD DELETE $mb MB $d"; fi
+    done
+fi
 tmpc="${TEMP:-/tmp}/raylib-capture"
 if [ -d "$tmpc" ]; then
     n=$(find "$tmpc" -type f -mtime +2 2>/dev/null | wc -l)

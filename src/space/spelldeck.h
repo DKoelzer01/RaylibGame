@@ -1,0 +1,55 @@
+#ifndef SPELLDECK_H
+#define SPELLDECK_H
+
+// (#2596, the spell grammar #2578; spec build/spec-spell-phase1.md section 4.4) A player's cast deck, pure: which step of a focus's
+// slot is next, whether a cast request is accepted, the wind-up and what happens at its end. No world, no inventory: the host
+// (spellhost.cpp) gathers the facts, asks here, and does the effects. Ticks are 60 Hz.
+
+#include <cstdint>
+#include <string>
+
+// The refusal of a request, in the order the checks run; the numbers are CastResult's Refused reasons on the wire.
+enum class DeckReason : uint8_t { None = 0, Dead = 1, NoFocus = 2, EmptySlot = 3, Busy = 4, Invalid = 5 };
+
+struct FocusDeck {
+    uint32_t book = 0;            // the focus the deck last cast from
+    std::string item;
+    int slot = -1, pos = 0;       // pos: the next step of that slot's plan
+    long long readyTick = 0;      // the next request is accepted from this tick (belongs to the player, not the item)
+    bool winding = false;
+    long long fireTick = 0;       // when the wind-up ends
+    int staggers = 0;             // survival.staggers when the wind-up began
+    uint32_t casts = 0;           // casts started (the seed of the cast's random stream)
+};
+
+// One request's facts, gathered by the host.
+struct DeckRequest {
+    long long tick = 0;
+    bool alive = true, holdsFocus = false, slotFilled = false, planOk = false;
+    uint32_t book = 0;
+    std::string item;
+    int slot = 0;
+    int windupMs = 0;             // the wind-up of the step at `pos` (PlanStep::windupMs)
+    int staggersNow = 0;          // survival.staggers now
+};
+
+constexpr int kDeckRetryTicks = 12;   // after an interrupt or a pool too small: 0.2 s
+
+constexpr long long Deck_Ticks(int ms) { return (long long)ms * 60 / 1000; }   // floored
+
+// The checks in order, the first that fails is the answer: !alive Dead; !holdsFocus NoFocus; !slotFilled EmptySlot; winding or
+// tick < readyTick Busy; !planOk Invalid. On None: if slot, item or book differs from the deck's, pos = 0 first; then
+// winding = true, fireTick = tick + Deck_Ticks(windupMs), staggers = staggersNow, ++casts, and the deck remembers book, item, slot.
+// A refusal changes nothing.
+DeckReason Deck_Begin(FocusDeck& d, const DeckRequest& r);
+
+enum class DeckEvent : uint8_t { None, Interrupted, Fire };
+// Each tick while winding (None when not winding): !alive or staggersNow != d.staggers -> Interrupted (winding = false,
+// readyTick = tick + kDeckRetryTicks, pos unchanged); tick >= fireTick -> Fire (still winding: the host calls Deck_Finish).
+DeckEvent Deck_Tick(FocusDeck& d, long long tick, bool alive, int staggersNow);
+
+// The end of a wind-up that fired. noMana: readyTick = tick + kDeckRetryTicks, pos unchanged. Else (a cast or a fizzle): ++pos; when
+// pos >= stepCount: pos = 0 and readyTick = tick + Deck_Ticks(rechargeMs), else readyTick = tick + Deck_Ticks(delayMs). winding = false.
+void Deck_Finish(FocusDeck& d, long long tick, bool noMana, int stepCount, int delayMs, int rechargeMs);
+
+#endif
