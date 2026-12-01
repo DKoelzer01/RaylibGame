@@ -211,8 +211,6 @@ void LoadMachineDefs() {
     }
 }
 
-std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t) { LoadRecipes(); return Def(t).ports; }
-
 // (#1207) built once by LoadRecipes
 std::array<std::vector<int>, 256> recipesOf;      // by PartType: indices into tables.recipes
 std::array<std::vector<uint8_t>, 256> wantsOf;   // by PartType, by item id: a recipe of it takes the item
@@ -3373,6 +3371,7 @@ std::vector<std::pair<std::string, int>> Factory::DrainOutputs(uint64_t body, ui
 }
 // (#1254) Fluid items in machine slots (alchemy's essences).
 void Factory::AddFluidPrefix(const std::string& prefix) { tables.addFluidPrefix(prefix); }
+std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t) { LoadRecipes(); return Def(t).ports; }
 bool Factory::IsFluidItem(const std::string& item) { return tables.fluid(tables.item(item)); }
 std::vector<Factory::FluidSlots> Factory::ReadFluids(const std::vector<MachineKey>& keys) {
     std::vector<FluidSlots> out(keys.size());
