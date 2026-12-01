@@ -43,11 +43,14 @@ struct Fake : SpellWorldApi {
     uint32_t Launch(const SpellCtx& from, int, int, uint8_t, uint32_t) override {
         ++launches;
         const uint32_t id = ++nextCid;
+        dirs.push_back(from.dir);
+        air.push_back(id);
         if (lands) flying.push_back({ id, now + land.ticks, from.origin + Vector3{ 0.0f, 0.0f, 9.0f } });
         return id;
     }
     DVec3 EndCarrier(uint32_t carrier) override {
         ended.push_back({ carrier, now });
+        air.erase(std::remove(air.begin(), air.end(), carrier), air.end());
         DVec3 where{};
         for (size_t i = 0; i < flying.size(); ++i) if (flying[i].id == carrier) { where = flying[i].at; flying.erase(flying.begin() + i); break; }
         return where;
@@ -67,10 +70,19 @@ struct Fake : SpellWorldApi {
         return (int)hits.size();
     }
     bool Hostile(uint64_t, uint64_t) override { return hostile; }
+    // (#2898) Every carrier launched and not yet landed or ended is in the air, and says so (a pulse asks); `dirs`: the
+    // direction of every launch, in order (a split's fan).
+    std::vector<uint32_t> air;
+    std::vector<Vector3> dirs;
+    bool Where(uint32_t carrier, DVec3& at) override {
+        if (std::find(air.begin(), air.end(), carrier) == air.end()) return false;
+        at = DVec3{} + Vector3{ 0.0f, 0.0f, (float)now };
+        return true;
+    }
     // Reports the carriers due by tick `t`, as the projectile listener would.
     void Pump(SpellRun& run, long long t) {
         for (size_t i = 0; i < flying.size();) {
-            if (flying[i].due <= t) { const Flying f = flying[i]; flying.erase(flying.begin() + i); SpellRun_OnCarrier(run, f.id, land.what, land.target, f.at, t); }
+            if (flying[i].due <= t) { const Flying f = flying[i]; flying.erase(flying.begin() + i); air.erase(std::remove(air.begin(), air.end(), f.id), air.end()); SpellRun_OnCarrier(run, f.id, land.what, land.target, f.at, t); }
             else ++i;
         }
     }
@@ -669,5 +681,129 @@ TEST(SpellRunTest, IsBigFollowsTheStep) {
     EXPECT_TRUE(SpellRun_IsBig(*run.r, a));
     EXPECT_FALSE(SpellRun_IsBig(*run.r, b));
     EXPECT_FALSE(SpellRun_IsBig(*run.r, 999)) << "unknown";
+}
+
+// ---- (#2898, #2899, #2901; phase 3, PR 3A) pulse, on_end, split ----
+namespace {
+const char* kOrbPulse = "g1/rt,ob,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";    // Orb Burn; pulse: Burst Chill
+const char* kBoltPulse = "g1/rt,bo,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";   // Bolt Burn; pulse: Burst Chill
+const char* kBoltEnd = "g1/rt,bo,bu,oe,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";     // Bolt Burn; on end: Self Heal
+}
+
+TEST(SpellRunTest, PulseReleasesFourTimesWhileItsCarrierFlies) {
+    LoadAll();
+    Runner run; Fake w; w.lands = false; w.crs = { { 7, 1.0f } };
+    SpellRun_SetTrace(*run.r, true);
+    Cast(*run.r, w, PlanOf(kOrbPulse), Ctx(), 14);
+    EXPECT_TRUE(w.applies.empty()) << "nothing at the launch";
+    for (long long t = 15; t <= 60; ++t) Step(*run.r, w, t);
+    ASSERT_EQ(w.applies.size(), 4u);
+    EXPECT_EQ(w.applies[0], "15 chill 1 7 1000");
+    EXPECT_EQ(w.applies[1], "30 chill 1 7 1000");
+    EXPECT_EQ(w.applies[2], "45 chill 1 7 1000");
+    EXPECT_EQ(w.applies[3], "60 chill 1 7 1000");
+    EXPECT_EQ(w.launches, 1) << "a burst does not fly";
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 1) << "the orb flies on";
+    EXPECT_NE(SpellRun_Trace(*run.r).find("t=15 c=1 pulse n=0 trig=0 cid=1"), std::string::npos) << SpellRun_Trace(*run.r);
+    for (long long t = 61; t <= 360; ++t) Step(*run.r, w, t);
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 0);
+    ASSERT_EQ(w.ended.size(), 1u);
+    EXPECT_EQ(w.ended[0].second, 360) << "6 s";
+    EXPECT_TRUE(w.refunds.empty()) << "every pulse happened";
+    EXPECT_EQ(w.applies.size(), 4u) << "a burn does nothing to the point an orb fades at";
+}
+
+TEST(SpellRunTest, PulsesCutShortRefundSilentlyOnceTheFirstFired) {
+    LoadAll();
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };   // the bolt lands on creature 7 at tick 30
+    Cast(*run.r, w, PlanOf(kBoltPulse), Ctx(), 30);
+    ASSERT_EQ(w.applies.size(), 3u);
+    EXPECT_EQ(w.applies[0], "15 chill 1 7 1000");
+    EXPECT_EQ(w.applies[1], "30 chill 1 7 1000") << "the pulse of tick 30 was queued before the arrival";
+    EXPECT_EQ(w.applies[2], "30 burn 1 7 1000");
+    ASSERT_EQ(w.refunds.size(), 1u);
+    EXPECT_EQ(w.refunds[0].tenths, 362) << "two bursts at 181";
+    EXPECT_EQ(w.refunds[0].reason, kRefundBranch) << "silent: the pulse did happen";
+    EXPECT_EQ(w.refunds[0].tick, 30) << "the instance does not wait for pulses that cannot come";
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 0);
+}
+
+TEST(SpellRunTest, APulseThatNeverFiredRefundsAsEnded) {
+    LoadAll();
+    Runner run; Fake w; w.crs = { { 7, 1.0f } };
+    w.land = { 10, CarrierEnd::Solid, { SpellTarget::Point, 0 } };
+    Cast(*run.r, w, PlanOf(kBoltPulse), Ctx(), 10);
+    EXPECT_TRUE(w.applies.empty());
+    ASSERT_EQ(w.refunds.size(), 1u);
+    EXPECT_EQ(w.refunds[0].tenths, 724) << "four bursts at 181";
+    EXPECT_EQ(w.refunds[0].reason, kRefundEnded);
+    EXPECT_EQ(w.refunds[0].tick, 10);
+}
+
+TEST(SpellRunTest, OnEndFiresHoweverTheFlightEnds) {
+    LoadAll();
+    {   // a hit
+        Runner run; Fake w;
+        Cast(*run.r, w, PlanOf(kBoltEnd), Ctx(), 30);
+        ASSERT_EQ(w.applies.size(), 2u);
+        EXPECT_EQ(w.applies[0], "30 burn 1 7 1000");
+        EXPECT_EQ(w.applies[1], "30 heal 2 1 1000");
+        EXPECT_TRUE(w.refunds.empty());
+    }
+    {   // the ground
+        Runner run; Fake w; w.land = { 12, CarrierEnd::Solid, { SpellTarget::Point, 0 } };
+        Cast(*run.r, w, PlanOf(kBoltEnd), Ctx(), 12);
+        ASSERT_EQ(w.applies.size(), 1u);
+        EXPECT_EQ(w.applies[0], "12 heal 2 1 1000");
+        EXPECT_TRUE(w.refunds.empty()) << "unlike on hit, nothing was missed";
+        EXPECT_EQ(SpellRun_Live(*run.r, 1), 0);
+    }
+    {   // the end of its life
+        Runner run; Fake w; w.lands = false;
+        Cast(*run.r, w, PlanOf(kBoltEnd), Ctx(), 179);
+        EXPECT_TRUE(w.applies.empty());
+        Step(*run.r, w, 180);
+        ASSERT_EQ(w.applies.size(), 1u);
+        EXPECT_EQ(w.applies[0], "180 heal 2 1 1000");
+        EXPECT_TRUE(w.refunds.empty());
+    }
+}
+
+TEST(SpellRunTest, SplitLaunchesThreeInAFanAboutTheLocalUp) {
+    LoadAll();
+    Runner run; Fake w; w.lands = false;
+    SpellCtx c = Ctx();
+    c.origin = c.origin + Vector3{ 0.0f, 100.0f, 0.0f };   // body-local: up is +y here; the cast looks along +z
+    Cast(*run.r, w, PlanOf("g1/rt,sp,bo,bu/0.0-1,1.0-2,2.0-3"), c, 0);
+    ASSERT_EQ(w.launches, 3);
+    ASSERT_EQ(w.dirs.size(), 3u);
+    EXPECT_NEAR(w.dirs[0].x, -0.17365f, 1e-3f) << "10 degrees to one side";
+    EXPECT_NEAR(w.dirs[0].z, 0.98481f, 1e-3f);
+    EXPECT_NEAR(w.dirs[1].x, 0.0f, 1e-5f) << "the middle one flies straight";
+    EXPECT_NEAR(w.dirs[1].z, 1.0f, 1e-5f);
+    EXPECT_NEAR(w.dirs[2].x, 0.17365f, 1e-3f) << "and 10 to the other";
+    EXPECT_NEAR(w.dirs[2].z, 0.98481f, 1e-3f);
+    for (const Vector3& d : w.dirs) EXPECT_NEAR(d.y, 0.0f, 1e-5f);
+}
+
+TEST(SpellRunTest, SplitKeepsThePitchAndFansATouchToo) {
+    LoadAll();
+    {
+        Runner run; Fake w; w.lands = false;
+        SpellCtx c = Ctx();   // at the body's centre there is no up: +y stands in
+        c.dir = Vector3{ 0.0f, 0.6f, 0.8f };
+        Cast(*run.r, w, PlanOf("g1/rt,sp,bo,bu/0.0-1,1.0-2,2.0-3"), c, 0);
+        ASSERT_EQ(w.dirs.size(), 3u);
+        for (const Vector3& d : w.dirs) {
+            EXPECT_NEAR(d.y, 0.6f, 1e-4f);
+            EXPECT_NEAR(d.x * d.x + d.y * d.y + d.z * d.z, 1.0f, 1e-4f);
+        }
+        EXPECT_NEAR(w.dirs[2].x, 0.8f * 0.17365f, 1e-3f);
+    }
+    {
+        Runner run; Fake w; w.crs = { { 7, 1.0f } };
+        Cast(*run.r, w, PlanOf("g1/rt,sp,to,bu/0.0-1,1.0-2,2.0-3"), Ctx(1, 7), 0);
+        EXPECT_EQ(w.applies.size(), 3u) << "three touches on the tick of the cast";
+    }
 }
 #endif

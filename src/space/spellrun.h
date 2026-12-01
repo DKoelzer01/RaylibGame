@@ -41,6 +41,8 @@ struct SpellWorldApi {
     virtual uint32_t Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) { (void)from; (void)carrierToken; (void)manaKind; (void)finds; (void)castId; return 0; }
     // Ends a carrier now, without an event; returns where it was.
     virtual DVec3 EndCarrier(uint32_t carrier) { (void)carrier; return {}; }
+    // (#2898) Where a flying carrier is now (a pulse releases its payload from there); false: it is gone.
+    virtual bool Where(uint32_t carrier, DVec3& at) { (void)carrier; (void)at; return false; }
     // The creatures and players within radiusM of from.origin, nearest first (ties: lower id), at most `max`; returns the count.
     virtual int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) { (void)from; (void)radiusM; (void)max; hits.clear(); at.clear(); return 0; }
     // May the caster's damage reach that player (pvp on and another team).

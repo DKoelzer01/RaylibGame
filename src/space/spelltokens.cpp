@@ -117,7 +117,13 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
             else if (kw == "light" && c == TokenClass::Effect) { std::istringstream ls(r); ls >> t.lightDm >> t.lightTenths; }
             else if (kw == "factor" && c == TokenClass::Modifier) { t.factor = atoi(r.c_str()); hasFactor = true; }
             else if (kw == "power" && c == TokenClass::Modifier) t.powerMul = atoi(r.c_str());
-            else if (kw == "carriers" && c == TokenClass::Trigger) { std::istringstream cs(r); for (std::string w; cs >> w;) carriers.push_back(w); }
+            else if (kw == "pulse" && c == TokenClass::Trigger) {   // (#2898) pulse <times> <ticks apart>
+                std::istringstream ps(r); ps >> t.pulses >> t.pulseTicks;
+                if (t.pulses < 2 || t.pulses > 8 || t.pulseTicks < 1 || t.pulseTicks > 120) { error = at + "pulse is 2 to 8 times, 1 to 120 ticks apart"; return false; }
+            } else if (kw == "fan" && c == TokenClass::Modifier) {  // (#2899) fan <carriers> <tenths of a degree between neighbours>
+                std::istringstream ps(r); ps >> t.split >> t.fanTenths;
+                if (t.split < 2 || t.split > 5 || t.fanTenths < 10 || t.fanTenths > 900) { error = at + "fan is 2 to 5 carriers, 10 to 900 tenths of a degree apart"; return false; }
+            } else if (kw == "carriers" && c == TokenClass::Trigger) { std::istringstream cs(r); for (std::string w; cs >> w;) carriers.push_back(w); }
             else if (kw == "param" && (c == TokenClass::Trigger || c == TokenClass::Control)) {
                 std::istringstream ps(r); ps >> t.paramMin >> t.paramMax >> t.paramDefault;
                 if (t.paramMin > t.paramDefault || t.paramDefault > t.paramMax) { error = at + "param needs min <= default <= max"; return false; }

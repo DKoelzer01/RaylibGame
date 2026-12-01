@@ -899,6 +899,113 @@ TEST(SpellCompile, AnIfSharedByTwoStepsIsPricedInEach) {   // (#2816; found by t
     }
 }
 
+// ---- (#2898, #2899, #2901; phase 3, PR 3A) pulse, on_end, split and the orb ----
+TEST(SpellCompile, PulseExpandsItsPayloadFourTimesFifteenTicksApart) {
+    LoadAll();
+    const Result r = Compile("g1/rt,bo,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");   // Bolt Burn; pulse: Burst Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 5u) << "the bolt and four bursts";
+    ASSERT_EQ(r.plan.nodes[0].triggers.size(), 4u);
+    for (int k = 0; k < 4; ++k) {
+        const PlanTrigger& t = r.plan.nodes[0].triggers[k];
+        EXPECT_EQ(t.pulseTick, 15 * (k + 1));
+        ASSERT_EQ(t.children.size(), 1u);
+        EXPECT_EQ(t.children[0], k + 1);
+        EXPECT_EQ(r.plan.nodes[k + 1].parent, 0);
+        EXPECT_EQ(r.plan.nodes[k + 1].costTenths, 181) << "(50 + 60) x 1.1 = 121, x 1.5 = 181 (181.5 floored)";
+    }
+    EXPECT_EQ(r.plan.steps[0].costTenths, 874) << "150 + 4 x 181";
+    EXPECT_EQ(r.plan.steps[0].casts, 5);
+    EXPECT_EQ(r.plan.steps[0].lastTick, 180) << "the bursts are over before the bolt is";
+    EXPECT_EQ(SpellPlan_Price(r.plan, 0, 0, {}), 724);
+    const std::string d = SpellPlan_Describe(r.plan, 0);
+    EXPECT_NE(d.find("Pulse x4: Burst 4.0 m: Chill"), std::string::npos) << d;
+    EXPECT_EQ(d.find("Burst"), d.rfind("Burst")) << "said once, not four times: " << d;
+}
+
+TEST(SpellCompile, APulsedPayloadIsTimedFromTheLaunch) {
+    LoadAll();
+    const Result r = Compile("g1/rt,bo,bu,pu,bo,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");   // Bolt Burn; pulse: Bolt Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 810) << "150 + 4 x 165";
+    EXPECT_EQ(r.plan.steps[0].lastTick, 240) << "the last pulse at 60, and its bolt flies 180";
+}
+
+TEST(SpellCompile, PulseCountsAgainstTheFocusAndNeedsAFlight) {
+    LoadAll();
+    const Result wand = Compile("g1/rt,bo,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5", "wand");
+    EXPECT_FALSE(wand.ok);
+    EXPECT_TRUE(Has(wand, SpellError::TooManyCasts)) << "five on a wand that holds four: " << Codes(wand);
+    EXPECT_TRUE(Has(Compile("g1/rt,to,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier)) << "a touch does not fly";
+    EXPECT_TRUE(Has(Compile("g1/rt,bo,bu,pu/0.0-1,1.0-2,1.1-3"), SpellError::EmptyTrigger));
+}
+
+TEST(SpellCompile, OnEndHoldsOnePayloadOnAFlight) {
+    LoadAll();
+    const Result r = Compile("g1/rt,bo,bu,oe,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");   // Bolt Burn; on end: Burst Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 2u);
+    ASSERT_EQ(r.plan.nodes[0].triggers.size(), 1u);
+    EXPECT_EQ(r.plan.nodes[0].triggers[0].token, SpellTokens_Find("on_end"));
+    EXPECT_EQ(r.plan.nodes[0].triggers[0].pulseTick, 0);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 331) << "150 + 181";
+    EXPECT_EQ(r.plan.steps[0].lastTick, 180);
+    EXPECT_TRUE(Has(Compile("g1/rt,br,bu,oe,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier)) << "a burst has no flight to end";
+    EXPECT_TRUE(Has(Compile("g1/rt,to,bu,oe,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), SpellError::TriggerCarrier));
+}
+
+TEST(SpellCompile, SplitCastsThreeInAFan) {
+    LoadAll();
+    const Result r = Compile("g1/rt,sp,bo,bu/0.0-1,1.0-2,2.0-3");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 3u);
+    EXPECT_EQ(r.plan.nodes[0].yawTenths, -100);
+    EXPECT_EQ(r.plan.nodes[1].yawTenths, 0);
+    EXPECT_EQ(r.plan.nodes[2].yawTenths, 100);
+    EXPECT_EQ(r.plan.steps[0].fire.size(), 3u);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 450) << "three bolts at 150";
+    EXPECT_EQ(r.plan.steps[0].casts, 3);
+    EXPECT_NE(SpellPlan_Dump(r.plan).find(" yaw=-100"), std::string::npos) << SpellPlan_Dump(r.plan);
+    EXPECT_EQ(SpellPlan_Dump(Compile("g1/rt,bo,bu/0.0-1,1.0-2").plan).find("yaw="), std::string::npos) << "the older golden strings stay";
+
+    const Result nine = Compile("g1/rt,sp,sp,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4");
+    ASSERT_TRUE(nine.ok) << Codes(nine);
+    ASSERT_EQ(nine.plan.nodes.size(), 9u) << "a split of a split";
+    EXPECT_EQ(nine.plan.nodes[0].yawTenths, -200);
+    EXPECT_EQ(nine.plan.nodes[8].yawTenths, 200);
+    const Result wand = Compile("g1/rt,sp,sp,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4", "wand");
+    EXPECT_TRUE(Has(wand, SpellError::TooManyCasts)) << "nine on a wand: " << Codes(wand);
+    EXPECT_TRUE(Has(Compile("g1/rt,sp/0.0-1"), SpellError::DanglingModifier));
+    const Result self = Compile("g1/rt,sp,se,he/0.0-1,1.0-2,2.0-3");
+    ASSERT_TRUE(self.ok) << Codes(self);
+    const SpellIssue* w = Find(self, SpellError::NoUse);
+    ASSERT_NE(w, nullptr) << "a fan of selves is one self three times";
+    EXPECT_TRUE(w->warning);
+}
+
+TEST(SpellCompile, ASplitInAPayloadFansFromItsOwnScope) {
+    LoadAll();
+    const Result r = Compile("g1/rt,sp,bo,bu,oe,sp,bo,ch/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6,6.0-7", "scepter");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 12u) << "three bolts, each ending in three";
+    EXPECT_EQ(r.plan.nodes[0].yawTenths, -100);
+    EXPECT_EQ(r.plan.nodes[1].yawTenths, -100) << "the payload's fan does not inherit its carrier's turn";
+    EXPECT_EQ(r.plan.nodes[3].yawTenths, 100);
+}
+
+TEST(SpellCompile, OrbIsSlowAndLivesSixSeconds) {
+    LoadAll();
+    const Result r = Compile("g1/rt,ob,bu/0.0-1,1.0-2");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    EXPECT_EQ(r.plan.steps[0].costTenths, 180) << "(60 + 60) x 1.5";
+    EXPECT_EQ(r.plan.nodes[0].reachDm, 120);
+    EXPECT_EQ(r.plan.nodes[0].lifeTicks, 360) << "12 m at 2 m/s";
+    EXPECT_EQ(SpellPlan_Describe(r.plan, 0).find("Orb 12 m: Burn"), 0u) << SpellPlan_Describe(r.plan, 0);
+    const Result p = Compile("g1/rt,ob,bu,pu,br,ch,oh,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,1.1-6,6.0-7,7.0-8", "scepter");
+    ASSERT_TRUE(p.ok) << "an orb takes a pulse and an on hit: " << Codes(p);
+    EXPECT_EQ(p.plan.nodes[0].triggers.size(), 5u);
+}
+
 // Random graphs: the compiler never crashes, and a plan it accepts keeps every promise the caps make.
 TEST(SpellCompileFuzz, RandomGraphsNeverCrashAndAcceptedPlansHoldTheirCaps) {
     LoadAll();
