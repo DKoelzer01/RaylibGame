@@ -4497,10 +4497,10 @@ static void AddLodSkirts(ChunkMeshData& out) {
     }
 }
 
-// (#2581) Translucent ground (a spell's mana field): marks the block's samples (E^3, `ext` with the edits in) that are solid
-// and whose edit-lattice point carries a translucent material (VoxelMaterialTranslucent). Placed materials live only in
-// the delta channel, so a block without delta materials costs one pass over `near`. False (and `mask` untouched) when
-// no sample is translucent.
+// (#2581) Translucent ground (a spell's mana field): marks the block's samples (E^3, `ext` with the edits in) whose
+// edit-lattice point carries a translucent material (VoxelMaterialTranslucent): 1 where solid (the field), 2 where air (the
+// air a field's fill raised round it). Placed materials live only in the delta channel, so a block without delta
+// materials costs one pass over `near`. False (and `mask` untouched) when no sample is marked.
 static bool TranslucentMask(const std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>>& near, const float* ext, int E, int st, Vector3 eo,
                             std::vector<uint8_t>& mask) {
     bool anyMats = false;
@@ -4523,11 +4523,11 @@ static bool TranslucentMask(const std::vector<std::pair<TerrainDeltas::Key, cons
             for (int x = 0; x < E; ++x, ++k) {
                 const int wx = ox + x * st, cx = fdiv(wx);
                 if (cx != lastCx) { lastCx = cx; c = chunkAt(cx, cy, cz); }
-                if (!c || ext[k] < ISO_LEVEL) continue;
+                if (!c) continue;
                 const int lx = wx - cx * kDeltaChunk, ly = wy - cy * kDeltaChunk, lz = wz - cz * kDeltaChunk;
                 if (!VoxelMaterialTranslucent(MatOf(c->mat((lz * kDeltaChunk + ly) * kDeltaChunk + lx)))) continue;
                 if (!any) { mask.assign((size_t)E * E * E, 0); any = true; }
-                mask[k] = 1;
+                mask[k] = ext[k] >= ISO_LEVEL ? 1 : 2;
             }
         }
     return any;
@@ -4549,7 +4549,7 @@ static void MeshTranslucentGround(const std::vector<float>& text, const std::vec
         for (int y = 0; y < S; ++y)
             for (int x = 0; x < S; ++x, ++i) {
                 dens[i] = text[ei(x + 1, y + 1, z + 1)];
-                any |= mask[ei(x + 1, y + 1, z + 1)] != 0;
+                any |= mask[ei(x + 1, y + 1, z + 1)] == 1;
             }
     if (!any) return;
     std::vector<Vector3> verts;
@@ -4569,12 +4569,12 @@ static void MeshTranslucentGround(const std::vector<float>& text, const std::vec
         axis = key % 3;
         lo[0] = s % S; lo[1] = (s / S) % S; lo[2] = s / (S * S);
     };
-    auto opaque = [&](size_t k) { return !mask[k] && ext[k] >= ISO_LEVEL; };
+    auto opaque = [&](size_t k) { return mask[k] != 1 && ext[k] >= ISO_LEVEL; };
     auto onGround = [&](int v) {
         int lo[3], axis;
         ends(v, lo, axis);
         const size_t a = ei(lo[0] + 1, lo[1] + 1, lo[2] + 1), b = ei(lo[0] + 1 + (axis == 0), lo[1] + 1 + (axis == 1), lo[2] + 1 + (axis == 2));
-        return (mask[a] && opaque(b)) || (mask[b] && opaque(a));
+        return (mask[a] == 1 && opaque(b)) || (mask[b] == 1 && opaque(a));
     };
     auto gradient = [&](int x, int y, int z) { // inner coords, central differences on the extended block
         return Vector3{ text[ei(x + 2, y + 1, z + 1)] - text[ei(x, y + 1, z + 1)], text[ei(x + 1, y + 2, z + 1)] - text[ei(x + 1, y, z + 1)],
@@ -4682,7 +4682,8 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
         if (stride <= 2.0f) text = ext;
         for (size_t k = 0; k < ext.size(); ++k) {
             const float mirrored = std::min(2.0f * ISO_LEVEL - ext[k], ISO_LEVEL - 1e-4f);
-            if (tmask[k]) ext[k] = base[k] < ISO_LEVEL ? base[k] : mirrored;
+            if (tmask[k] == 1) ext[k] = base[k] < ISO_LEVEL ? base[k] : mirrored;
+            else if (tmask[k] == 2) { if (base[k] < ISO_LEVEL) ext[k] = base[k]; } // the field's raised air: the ground's own air
             else if (!text.empty() && ext[k] >= ISO_LEVEL) text[k] = mirrored;
         }
     }
@@ -5775,5 +5776,46 @@ TEST(Voxel, ManaFieldStaysOutOfCoarseAndUneditedMeshes) {
     BuildChunkMesh(field, *deltas, coarse);
     EXPECT_TRUE(coarse.positions.empty()) << "a far field drew as opaque ground";
     EXPECT_TRUE(coarse.transPositions.empty()) << "a far field got a translucent shell (near levels only)";
+}
+
+// (#2581, user 2026-11-30) A field doesn't blend with the ground: the opaque ground is the same mesh before the field is
+// cast, while it stands and after it expires (TerrainEdit::unfill), and after the expiry no delta or shell is left.
+TEST(Voxel, ManaFieldLeavesTheGroundAsItWasWhileThereAndAfterItExpires) {
+    const ManaFlatField field;
+    TerrainDeltas empty;
+    ChunkMeshData before;
+    before.key = { 0, 0, -1, 0 };
+    BuildChunkMesh(field, empty, before);
+
+    const Vector3 sunk = { 4.0f, ManaFlatField::kGround + 0.3f, 4.0f }, floating = { 2.0f, -2.0f, 2.0f };
+    TerrainDeltasBuilder b(empty);
+    for (Vector3 c : { sunk, floating }) {
+        TerrainEdit e{}; e.fill = true; e.center = c; e.radius = 1.6f; e.paint = (int)VoxelMaterial::ManaField;
+        b.apply(e, field);
+    }
+    const auto cast = b.finish();
+    if (Translucent_Enabled()) {
+        ChunkMeshData during;
+        during.key = before.key;
+        BuildChunkMesh(field, *cast, during);
+        EXPECT_EQ(during.positions, before.positions) << "the ground moved under the field";
+        EXPECT_FALSE(during.transPositions.empty());
+    }
+
+    TerrainDeltasBuilder u(*cast);
+    for (Vector3 c : { sunk, floating }) {
+        TerrainEdit e{}; e.unfill = true; e.center = c; e.radius = 1.6f;
+        u.apply(e, field);
+    }
+    const auto gone = u.finish();
+    ChunkMeshData after;
+    after.key = before.key;
+    BuildChunkMesh(field, *gone, after);
+    EXPECT_EQ(after.positions, before.positions) << "the ground changed when the field expired";
+    EXPECT_EQ(after.matIds, before.matIds) << "the ground's material changed when the field expired";
+    EXPECT_TRUE(after.transPositions.empty()) << "a shell is left after the expiry";
+    int left = 0;
+    for (int z = 0; z < 32; ++z) for (int y = -32; y < 0; ++y) for (int x = 0; x < 32; ++x) left += gone->at(x, y, z) != 0;
+    EXPECT_EQ(left, 0) << "delta left on the lattice after the expiry";
 }
 #endif

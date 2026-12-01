@@ -109,7 +109,7 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
     next->strokes++;
     // A carve also lowers solid points just outside the sphere, so the meshed surface sits on it.
     const float reach = e.box ? sqrtf(e.half.x * e.half.x + e.half.y * e.half.y + e.half.z * e.half.z) : e.radius;
-    const bool csg = e.carve || e.fill; // exact shapes (carve, #228 fill) also move points just outside them
+    const bool csg = e.carve || e.fill || e.unfill; // exact shapes (carve, #228 fill) also move points just outside them
     const float r = csg ? reach + 1.0f : reach; // 1 m: enough on the 0.25 m lattice (2 m touched 8 delta chunks a stroke)
     // Signed distance to the carved shape (the sphere, or the oriented box, #210): < 0 inside.
     auto shapeDist = [&](float dx, float dy, float dz, float dist) {
@@ -203,6 +203,22 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                     const float d = base + chunk->get(i) * kDeltaStep;
                     return d >= ISO_LEVEL && d < ISO_LEVEL + 2.0f * DENSITY_GRADIENT * kVoxelSize;
                 };
+                if (e.unfill) {
+                    // (#2581) A field's expiry: its points go back to the air the opaque mesh drew while it was there (the
+                    // unedited density where that was air, else the field's density mirrored about iso), so the ground seen
+                    // through the field is the ground left behind. Only translucent points change.
+                    const uint8_t cur = chunk->mat(i);
+                    if (!cur || !VoxelMaterialTranslucent(MatOf(cur))) continue;
+                    const float base = field.baseDensity(p), d = base + v * kDeltaStep;
+                    const float target = base < ISO_LEVEL ? base : std::min(2.0f * ISO_LEVEL - d, ISO_LEVEL - 1e-4f);
+                    int q = std::clamp((int)floorf((target - base) / kDeltaStep), -32767, 32767);
+                    if (base < ISO_LEVEL) q = 0;
+                    else if (d < ISO_LEVEL) q = v; // field air over a dug floor: drawn as it is
+                    else if (base + q * kDeltaStep >= ISO_LEVEL) --q;
+                    chunk->set(i, (int16_t)q);
+                    chunk->setMat(i, 0);
+                    continue;
+                }
                 if (e.till) {
                     // The surface band of soil: a lattice point at most one step over the ground (the mesh's vertices take
                     // the nearest point's material) down to half a metre under it. Grass goes: one channel, one state.
@@ -238,11 +254,14 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                     const float fillTo = ISO_LEVEL - DENSITY_GRADIENT * sd;
                     // (#2581) A translucent fill (a mana field) only fills air: the ground it overlaps keeps its density and its
                     // material (no bare dirt under it, no pinned foot), so the ground seen through the field is the ground as it was.
+                    // The air just outside it is raised too (a smooth shell) and carries the field's material as well, so the
+                    // mesher can tell the field's air from the ground's: the opaque mesh takes the unedited ground at every
+                    // field point (voxel.cpp TranslucentMask), and its expiry (`unfill`) turns exactly these points back.
                     if (e.paint >= 0 && VoxelMaterialTranslucent(e.paint)) {
                         if (base + v * kDeltaStep >= ISO_LEVEL || base + v * kDeltaStep >= fillTo) continue;
                         const int q = std::clamp((int)ceilf((fillTo - base) / kDeltaStep), -32767, 32767);
                         chunk->set(i, (int16_t)q);
-                        if (base + q * kDeltaStep >= ISO_LEVEL) chunk->setMat(i, (uint8_t)(e.paint + 1));
+                        chunk->setMat(i, (uint8_t)(e.paint + 1));
                         continue;
                     }
                     if (base + v * kDeltaStep < fillTo) {

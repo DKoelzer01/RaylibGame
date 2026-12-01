@@ -75,6 +75,28 @@ SCENARIO("visual/mana-field") {
         c.camera(Vector3Add(big, Vector3Scale(fwd, -1.0f)), Vector3Add(big, Vector3Scale(fwd, -10.0f)), up);
         return c.t > 2.5;
     });
+    // The fields expire (TerrainEdit::unfill) while the camera looks along the ground through the sunk one: they go, the
+    // ground stays as it was (user 2026-11-30: no blend with the ground, before, during or after).
+    s.step("the fields expire", 10.0, [](ScenarioCtx& c) {
+        const Vector3 eye = Vector3Add(Vector3Add(sunk, Vector3Scale(right, -5.0f)), Vector3Scale(up, 1.2f));
+        c.camera(eye, Vector3Add(sunk, Vector3Scale(fwd, 4.0f)), up);
+        static bool gone = false;
+        if (c.t < 1.0) return false;
+        if (!gone) {
+            gone = true;
+            const std::pair<Vector3, float> fields[] = { { floating, 1.2f }, { sunk, 1.6f }, { big, 3.0f } };
+            for (const auto& f : fields) {
+                TerrainEdit e{}; e.unfill = true; e.center = f.first; e.radius = f.second;
+                ApplyTerrainEdit(*c.body, e);
+            }
+        }
+        c.waitingFor("the nodes rebuilt without the fields");
+        if (c.t < 2.0 || !WorldIdle()) return false;
+        c.eq("no field shells left", ShellNodes(*c.body), 0);
+        c.check("no field material left in the ground", c.body->materialAt(sunk) != VoxelMaterial::ManaField && c.body->materialAt(big) != VoxelMaterial::ManaField);
+        c.check("the field's space is air again", c.body->densityAt(floating) < ISO_LEVEL && c.body->densityAt(big) < ISO_LEVEL);
+        return c.t > 3.5;
+    });
 }
 
 // perf/mana-field (#2581 PR 4): what translucent ground costs. Twelve fields (r 1.5-3 m) in a ring 8-20 m around the
@@ -112,8 +134,9 @@ SCENARIO("perf/mana-field") {
     s.step("hold the view 5 s, timing frames", 15.0, [](ScenarioCtx& c) {
         c.camera(Vector3Add(feet, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(fwd, -22.0f))), feet, up);
         const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
-        if (c.t > 0.0) perfMs.push_back(std::chrono::duration<double, std::milli>(now - perfLast).count());
-        perfLast = now;
+        static bool started = false;
+        if (started) perfMs.push_back(std::chrono::duration<double, std::milli>(now - perfLast).count());
+        perfLast = now; started = true;
         if (c.t < 5.0) return false;
         std::vector<double> f = perfMs;
         std::sort(f.begin(), f.end());
