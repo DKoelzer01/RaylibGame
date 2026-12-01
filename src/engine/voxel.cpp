@@ -1707,11 +1707,11 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const Vector3 c = Vector3Add(v, Vector3Add(Vector3Scale(hd, along), Vector3Scale(sd, across)));
             const float roof = flat * sqrtf(std::max(0.0f, r * r - across * across));     // the bore's roof over c (m above the axis)
             const Vector3 root = Vector3Add(c, Vector3Scale(up, 2.0f * roof + 1.0f));     // (over any swell or roof pocket)
-            const float ra = 0.5f + 0.5f * Ug(g), u = Ug(g);
+            const float ra = 0.45f + 0.4f * Ug(g), u = Ug(g);
             const bool column = Ug(g) < 0.3f;
-            // A column ends under the floor (at its lowest ~0.9 r x flat under the axis); an icicle 35-75% of the way down the bore.
-            const float tipH = column ? -(0.9f * r * flat + 1.0f) : roof - (0.35f + 0.4f * u) * (roof + 0.45f * r * flat);
-            CaveSeg sg; sg.a = root; sg.b = Vector3Add(c, Vector3Scale(up, tipH)); sg.ra = ra; sg.rb = (column ? 0.8f : 0.2f) * ra;
+            // A column ends under the floor (at its lowest ~0.9 r x flat under the axis); an icicle 55-90% of the way down the bore (the wall noise buries the top third or so).
+            const float tipH = column ? -(0.9f * r * flat + 1.0f) : roof - (0.55f + 0.35f * u) * (roof + 0.45f * r * flat);
+            CaveSeg sg; sg.a = root; sg.b = Vector3Add(c, Vector3Scale(up, tipH)); sg.ra = ra; sg.rb = (column ? 0.8f : 0.35f) * ra;
             sg.flat = 1.0f; sg.up = up; sg.kind = (int)CaveKind::Solid;
             segs->push_back(sg);
             data->ice.push_back({ sg.a, sg.b, sg.ra, sg.rb });
@@ -1746,17 +1746,18 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             sg.up = Vector3Normalize(Vector3Add(pos, pos2));
             segs->push_back(sg);
             pos = pos2; dir = dir2; r = r2; depth = depth2;
-            if (iceFormsOn && band == 0 && depth2 < kDepth.frozenMax) iceForms(pos2, head, r2, flat); // (#1471)
-            if (level == 0 && depth2 >= kDepth.chamberMin && U(rng) < bw.chamber && CaveChambersOn()) chamber(pos2, head, depth2, rng); // (#1058) a chamber at a deep vertex
+            bool room = false; // a chamber, cavern or sheet cave opens at this vertex: no ice formation here (its root would hang in the room)
+            if (level == 0 && depth2 >= kDepth.chamberMin && U(rng) < bw.chamber && CaveChambersOn()) { chamber(pos2, head, depth2, rng); room = true; } // (#1058) a chamber at a deep vertex
             if (level == 0) { // (#1465) large caverns and sheet caves: their own numbers (no draw from rng: the rest stays as before)
                 uint32_t h = cellBits ^ (uint32_t)(++vertexNo) * 0x9E3779B1u;
                 h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
                 // (#2070) The caverns live in the deep band; band 0 keeps them only with the bands off (A/B).
                 const float cavernShare = band == 0 && CaveBandsOn() ? 0.0f : bw.cavern;
-                if (cavernsOn && depth2 >= kDepth.cavernMin && (h >> 8) * (1.0f / 16777216.0f) < cavernShare) cavern(pos2, head, depth2, h);
+                if (cavernsOn && depth2 >= kDepth.cavernMin && (h >> 8) * (1.0f / 16777216.0f) < cavernShare) { cavern(pos2, head, depth2, h); room = true; }
                 const uint32_t hs = h * 0x85ebca6bu ^ 0x5bd1e995u; // a second draw from the same hash
-                if (sheetsOn && band == 0 && depth2 >= kDepth.sheetMin && depth2 <= kDepth.sheetMax && ((hs ^ (hs >> 13)) >> 8) * (1.0f / 16777216.0f) < kSheetShare) sheet(pos2, head, depth2, hs);
+                if (sheetsOn && band == 0 && depth2 >= kDepth.sheetMin && depth2 <= kDepth.sheetMax && ((hs ^ (hs >> 13)) >> 8) * (1.0f / 16777216.0f) < kSheetShare) { sheet(pos2, head, depth2, hs); room = true; }
             }
+            if (iceFormsOn && band == 0 && !room && depth2 < kDepth.frozenMax) iceForms(pos2, head, r2, flat); // (#1471)
             head = Vector3Normalize(Vector3Subtract(head, Vector3Scale(dir, Vector3DotProduct(head, dir)))); // back into the new tangent plane
             if (level == 0 && k + 1 < n && U(rng) < bw.branch) {           // a side passage
                 const float bt = (U(rng) < 0.5f ? -1.0f : 1.0f) * (1.0f + 0.7f * U(rng)); // 57-97 degrees off
@@ -2495,6 +2496,53 @@ static const std::vector<CrystalCave>& CrystalCavesNear(const PlanetField& f, un
         k.middle = middle; k.ground = ground;
     }
     return k.list;
+}
+
+// (#1471) Whether p is in an ice formation (an icicle or an ice column of a frozen passage: CaveCellData::ice), or in the
+// skin of rock round it (1.4 x its radius + 0.3 m: the wall roughness and a mesh vertex's stray). The formations of the
+// shallow band's cells within reach of p's cell are kept per thread for the last cell asked (as CrystalCavesNear), and
+// of those the ones near p's 32 m block in eight slots (a mesh chunk's vertices share a few blocks), so a vertex tests
+// a handful. None outside the Frozen region: the list is empty and the answer immediate.
+static bool IceFormAt(const PlanetField& f, unsigned seed, Vector3 p) {
+    constexpr float kBlock = 32.0f;
+    struct Block { std::vector<IceForm> list; int x = 0, y = 0, z = 0; bool ok = false; };
+    struct Cache { std::vector<IceForm> list; int x = 0, y = 0, z = 0; unsigned seed = 0, epoch = 0; bool baked = false, ok = false; const void* f = nullptr; Block blocks[8]; };
+    thread_local Cache* cache = nullptr; if (!cache) cache = new Cache(); // (never destroyed: MinGW, #485)
+    const float d = Vector3Length(p);
+    const Vector3 s = Vector3Scale(p, (f.radius - kCaveBandSphere[0]) / std::max(d, 1.0f));
+    const int cx = (int)floorf(s.x / kCaveCell), cy = (int)floorf(s.y / kCaveCell), cz = (int)floorf(s.z / kCaveCell);
+    Cache& k = *cache;
+    if (!(k.ok && k.x == cx && k.y == cy && k.z == cz && k.seed == seed && k.f == &f && k.epoch == f.caveEpoch && k.baked == f.caveBaked())) {
+        k.list.clear();
+        for (int z = cz - kCaveCellReach; z <= cz + kCaveCellReach; ++z)
+            for (int y = cy - kCaveCellReach; y <= cy + kCaveCellReach; ++y)
+                for (int x = cx - kCaveCellReach; x <= cx + kCaveCellReach; ++x)
+                    for (const IceForm& i : CaveCell(f, seed, x, y, z, 0)->ice) k.list.push_back(i);
+        for (Block& b : k.blocks) b.ok = false;
+        k.ok = true; k.x = cx; k.y = cy; k.z = cz; k.seed = seed; k.f = &f; k.epoch = f.caveEpoch; k.baked = f.caveBaked();
+    }
+    if (k.list.empty()) return false;
+    auto reach = [](const IceForm& i) { return 1.4f * std::max(i.ra, i.rb) + 0.3f; };
+    const int bx = (int)floorf(p.x / kBlock), by = (int)floorf(p.y / kBlock), bz = (int)floorf(p.z / kBlock);
+    Block& b = k.blocks[((uint32_t)bx * 73856093u ^ (uint32_t)by * 19349663u ^ (uint32_t)bz * 83492791u) & 7u];
+    if (!b.ok || b.x != bx || b.y != by || b.z != bz) {
+        b.list.clear();
+        const Vector3 lo = { bx * kBlock, by * kBlock, bz * kBlock }, hi = Vector3AddValue(lo, kBlock);
+        for (const IceForm& i : k.list) {
+            const float r = reach(i);
+            const Vector3 ilo = Vector3SubtractValue(Vector3Min(i.a, i.b), r), ihi = Vector3AddValue(Vector3Max(i.a, i.b), r);
+            if (ihi.x < lo.x || ilo.x > hi.x || ihi.y < lo.y || ilo.y > hi.y || ihi.z < lo.z || ilo.z > hi.z) continue;
+            b.list.push_back(i);
+        }
+        b.ok = true; b.x = bx; b.y = by; b.z = bz;
+    }
+    for (const IceForm& i : b.list) {
+        const Vector3 ab = Vector3Subtract(i.b, i.a);
+        const float t = std::clamp(Vector3DotProduct(Vector3Subtract(p, i.a), ab) / std::max(Vector3DotProduct(ab, ab), 1e-6f), 0.0f, 1.0f);
+        const float r = i.ra + (i.rb - i.ra) * t;
+        if (Vector3Distance(p, Vector3Add(i.a, Vector3Scale(ab, t))) < 1.4f * r + 0.3f) return true;
+    }
+    return false;
 }
 
 // (#1474) The gem a crystal cave puts at p: its giant crystals are quartz (one in four amethyst), and its walls and floor
@@ -3678,6 +3726,9 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
         if (rocks.fractal(2, p.x * 0.35f + 731.0f, p.y * 0.35f, p.z * 0.35f) > 0.42f) return VoxelMaterial::Clay;
         return VoxelMaterial::Regolith;                                                                     // grassland over dirt
     }
+    // (#1471) An icicle or an ice column of a frozen passage is ice all through (dug into as well), and before the ores:
+    // no ore pocket shows in one. (The depths: the ice caves' band below, kIceMinDepth to frozenMax + kIceEdge.)
+    if (depth > 10.0f && depth < kDepth.frozenMax + 20.0f && CavesGraph() && IceFormAt(*this, fieldSeed, p)) return VoxelMaterial::Ice;
     // Ore: deposits of one kind, and scattered pockets of the common ores (oreKind).
     if (depth > 3.0f && oreKind(p, depth) >= 0) return VoxelMaterial::Ore;
     // (#2737) Ice caves: in the Frozen underground region (underground.h) the natural walls and floors of a cave (undug
