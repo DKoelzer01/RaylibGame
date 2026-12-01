@@ -31,6 +31,7 @@ class Scene;
 class Planetoid;
 class Plot;
 struct PartEdit;
+struct TerrainEdit;
 struct NetMessage;
 
 constexpr uint16_t kDefaultHostPort = 27015;
@@ -184,6 +185,7 @@ double Host_InventoryAmount(uint32_t session, const std::string& item);
 // Building (#330): parts placed or removed for players so far (tests); give a player items (the admin "give", tests):
 // into the server's copy of their inventory, and the delta to them. False: no such player or item.
 int Host_PartsApplied();
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own sphere edit (a conjured field's fill or unfill), applied here already: to every client
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);
@@ -194,7 +196,8 @@ int Host_ItemCount(uint32_t session, const std::string& item);
 std::string Host_SessionUuid(uint32_t session); // (#1086) the player's id (from their Hello), for roles by identity; "" unknown
 double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silence before a connection counts as gone
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
-bool Host_TestSetFood(uint32_t session, float food);                          // (#920 tests)
+bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
+bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a pool and a study of "node:storm", sent at once
 std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
 int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent

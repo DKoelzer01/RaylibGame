@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <cstring>
 #include "voxel.h"
+#include "terrainmaterial.h"
 #include "depthtable.h"
 #include "ores.h"
 #include "oreveins.h"
@@ -36,33 +37,6 @@ static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BI
 #include <cmath>
 #include <random>
 #include <cstdlib>
-
-const char* VoxelMaterialName(VoxelMaterial m) {
-    switch (m) {
-        case VoxelMaterial::Rock: return "rock";
-        case VoxelMaterial::Regolith: return "regolith";
-        case VoxelMaterial::Ice: return "ice";
-        case VoxelMaterial::Ore: return "ore";
-        case VoxelMaterial::Sand: return "sand";
-        case VoxelMaterial::Gravel: return "gravel";
-        case VoxelMaterial::Grass: return "grass";
-        case VoxelMaterial::Snow: return "snow";
-        case VoxelMaterial::Clay: return "clay";
-        case VoxelMaterial::Granite: return "granite";
-        case VoxelMaterial::Basalt: return "basalt";
-        case VoxelMaterial::Sandstone: return "sandstone";
-        case VoxelMaterial::Limestone: return "limestone";
-        case VoxelMaterial::Marble: return "marble";
-        case VoxelMaterial::Pebbles: return "pebbles";
-        case VoxelMaterial::Silt: return "silt";
-        case VoxelMaterial::Mud: return "mud";
-        case VoxelMaterial::Farmland: return "farmland";
-        case VoxelMaterial::Ash: return "ash";   // #1591
-        case VoxelMaterial::Lava: return "lava"; // #1591: the glowing crust on a crater floor
-        case VoxelMaterial::ManaField: return "mana_field"; // #2581: a spell's translucent field
-        default: return "?";
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // PlanetoidField
@@ -4934,16 +4908,11 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                 out.normals[v * 3 + 2] = n.z;
                 out.matIds[v] = (unsigned char)m; // #480: the arena's per-chunk palette
                 // The legacy one-hot weight (per-chunk draws, grass scattering): materials past the 8 channels show as
-                // their nearest (clay as dirt).
-                const int mi = m == VoxelMaterial::Pebbles ? (int)VoxelMaterial::Gravel                                              // river stones as gravel (#595)
-                             : (m == VoxelMaterial::Clay || m == VoxelMaterial::Silt || m == VoxelMaterial::Mud || m == VoxelMaterial::Farmland) ? (int)VoxelMaterial::Regolith
-                             : m == VoxelMaterial::Ash ? (int)VoxelMaterial::Gravel : m == VoxelMaterial::Lava ? (int)VoxelMaterial::Rock    // (#1591) ash as gravel, lava crust as rock
-                             : m == VoxelMaterial::ManaField ? (int)VoxelMaterial::Ice                                                     // (#2581) opaque only with RAYLIBGAME_TRANSLUCENT=0
-                             : (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) ? (int)VoxelMaterial::Rock : (int)m; // rock strata (#587): as rock
+                // their table row's `lod as` (clay as dirt; #2785: always one of the 8, the table's loader checks it).
+                const int mi = TerrainMaterial_Get(m).lodAs;
                 if (mi < 4) out.colors[v * 4 + mi] = 255;
                 else if (mi < 6) out.texcoords[v * 2 + (mi - 4)] = 1.0f;
-                else if (mi < 8) out.texcoords2[v * 2 + (mi - 6)] = 1.0f;
-                else out.colors[v * 4 + (int)VoxelMaterial::Rock] = 255; // (#1591) a material not mapped above: as rock, never past the 8 channels (it overran the buffer)
+                else out.texcoords2[v * 2 + (mi - 6)] = 1.0f;
             }
             out.indices.assign(idx.begin(), idx.end());
         }
@@ -5848,5 +5817,16 @@ TEST(Voxel, ManaFieldLeavesTheGroundAsItWasWhileThereAndAfterItExpires) {
     int left = 0;
     for (int z = 0; z < 32; ++z) for (int y = -32; y < 0; ++y) for (int x = 0; x < 32; ++x) left += gone->at(x, y, z) != 0;
     EXPECT_EQ(left, 0) << "delta left on the lattice after the expiry";
+
+    // (#2789) A loaded save's fields have no timers: unfillAll expires every one, the same as their own unfills.
+    TerrainDeltasBuilder all(*cast);
+    std::unordered_set<TerrainDeltas::Key> touched;
+    EXPECT_GT(all.unfillAll(field, &touched), 0);
+    EXPECT_FALSE(touched.empty());
+    const auto swept = all.finish();
+    int differ = 0;
+    for (int z = -8; z < 40; ++z) for (int y = -40; y < 8; ++y) for (int x = -8; x < 40; ++x) differ += swept->at(x, y, z) != gone->at(x, y, z);
+    EXPECT_EQ(differ, 0) << "the load sweep left the lattice unlike the fields' own expiry";
+    EXPECT_EQ(TerrainDeltasBuilder(*swept).unfillAll(field), 0) << "a field point left after the sweep";
 }
 #endif

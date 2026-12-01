@@ -106,6 +106,8 @@ void Projectiles_SubmitArt(Scene& world);
 int Projectiles_ArtDrawn(); // (tests) arrows the model drew in the last submit
 void Projectiles_Reset();
 int Projectiles_Count();
+// (#2767, spell carriers) Where shot `id` is now (body-local); false: no such shot (it ended, or its body unloaded).
+bool Projectiles_Where(uint32_t id, DVec3& pos);
 int Projectiles_Events(ProjEvent what); // authoritative events of that kind so far (tests)
 
 // The integration (pure, tests): advances pos and vel by dt under `g` along -up in sub-steps; `solid(a, b)` says whether

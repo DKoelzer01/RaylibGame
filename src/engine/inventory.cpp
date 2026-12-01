@@ -1,4 +1,5 @@
 #include "inventory.h"
+#include "terrainmaterial.h"
 #include "composed.h"
 #include "forms.h"
 #include "utils/logger.h"
@@ -214,26 +215,8 @@ const char* OreKindAt(Vector3 local, unsigned int seed) {
 }
 
 const char* ItemForMaterial(VoxelMaterial m, bool soil) {
-    switch (m) {
-        case VoxelMaterial::Regolith: return soil ? "dirt" : "regolith";
-        case VoxelMaterial::Ice: return "ice";
-        case VoxelMaterial::Ore: return "iron_ore";
-        case VoxelMaterial::Sand: return "sand";
-        case VoxelMaterial::Gravel: return "gravel";
-        case VoxelMaterial::Grass: return soil ? "dirt" : "regolith"; // turf: soil
-        case VoxelMaterial::Snow: return "ice";
-        case VoxelMaterial::Clay: return "clay"; // #206
-        case VoxelMaterial::Pebbles: return "gravel"; // river stones (#595)
-        case VoxelMaterial::Silt: case VoxelMaterial::Mud: case VoxelMaterial::Farmland: return soil ? "dirt" : "regolith"; // floodplain silt, shore mud (#595), tilled dirt (#1085)
-        case VoxelMaterial::Granite: return "granite"; // #587: a stratum gives its own rock
-        case VoxelMaterial::Basalt: return "basalt";
-        case VoxelMaterial::Sandstone: return "sandstone";
-        case VoxelMaterial::Limestone: return "limestone";
-        case VoxelMaterial::Marble: return "marble";
-        case VoxelMaterial::Ash: return "gravel";  // (#1591) volcanic ash and scoria (GUESS: its own item, and sulfur, later)
-        case VoxelMaterial::Lava: return "basalt"; // (#1591) the cooled crust over a crater's lava
-        default: return "stone";
-    }
+    const TerrainMaterialDef& d = TerrainMaterial_Get(m); // (#2785) terrain_materials.txt `dig item`
+    return (soil ? d.soilItem : d.item).c_str();
 }
 
 ItemKind KindOf(const std::string& id) {

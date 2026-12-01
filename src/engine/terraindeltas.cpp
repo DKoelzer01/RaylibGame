@@ -102,6 +102,54 @@ void TerrainDeltas::chunksIn(Vector3 loPos, Vector3 hiPos, std::vector<std::pair
     }
 }
 
+// (#2581) A field's expiry at one lattice point `p` (index i of its chunk): a translucent point goes back to the air the
+// opaque mesh drew while it was there (the unedited density where that was air, else the field's density mirrored about
+// iso), so the ground seen through the field is the ground left behind. Other points are left alone (false).
+static bool UnfillPoint(DeltaChunk& chunk, int i, const DensityField& field, Vector3 p) {
+    const uint8_t cur = chunk.mat(i);
+    if (!cur || !VoxelMaterialTranslucent(MatOf(cur))) return false;
+    const int16_t v = chunk.get(i);
+    const float base = field.baseDensity(p), d = base + v * kDeltaStep;
+    const float target = base < ISO_LEVEL ? base : std::min(2.0f * ISO_LEVEL - d, ISO_LEVEL - 1e-4f);
+    int q = std::clamp((int)floorf((target - base) / kDeltaStep), -32767, 32767);
+    if (base < ISO_LEVEL) q = 0;
+    else if (d < ISO_LEVEL) q = v; // field air over a dug floor: drawn as it is
+    else if (base + q * kDeltaStep >= ISO_LEVEL) --q;
+    chunk.set(i, (int16_t)q);
+    chunk.setMat(i, 0);
+    return true;
+}
+
+int TerrainDeltasBuilder::unfillAll(const DensityField& field, std::unordered_set<TerrainDeltas::Key>* touched) {
+    std::vector<TerrainDeltas::Key> keys;
+    for (const auto& kv : next->chunks) {
+        const DeltaChunk& c = *kv.second;
+        for (int i = 0; i < DeltaChunk::kN; ++i)
+            if (c.mat(i) && VoxelMaterialTranslucent(MatOf(c.mat(i)))) { keys.push_back(kv.first); break; }
+    }
+    int points = 0;
+    for (TerrainDeltas::Key k : keys) {
+        auto own = owned.find(k);
+        DeltaChunk* chunk = own != owned.end() ? own->second : nullptr;
+        if (!chunk) {
+            auto copy = std::make_shared<DeltaChunk>(*next->chunks[k]);
+            chunk = copy.get();
+            next->chunks[k] = copy;
+            owned[k] = chunk;
+        }
+        int cx, cy, cz;
+        TerrainDeltas::Unpack(k, cx, cy, cz);
+        for (int lz = 0; lz < kDeltaChunk; ++lz)
+            for (int ly = 0; ly < kDeltaChunk; ++ly)
+                for (int lx = 0; lx < kDeltaChunk; ++lx) {
+                    const Vector3 p = { (cx * kDeltaChunk + lx) * kVoxelSize, (cy * kDeltaChunk + ly) * kVoxelSize, (cz * kDeltaChunk + lz) * kVoxelSize };
+                    points += UnfillPoint(*chunk, Idx(lx, ly, lz), field, p);
+                }
+        if (touched) touched->insert(k);
+    }
+    return points;
+}
+
 // #693 A/B: RAYLIBGAME_CARVE_ROUND_OLD=1 = carved points round to the nearest step even when that lands on iso.
 static const bool gCarveRoundOld = [] { const char* s = getenv("RAYLIBGAME_CARVE_ROUND_OLD"); return s && s[0] == '1'; }();
 
@@ -204,19 +252,7 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                     return d >= ISO_LEVEL && d < ISO_LEVEL + 2.0f * DENSITY_GRADIENT * kVoxelSize;
                 };
                 if (e.unfill) {
-                    // (#2581) A field's expiry: its points go back to the air the opaque mesh drew while it was there (the
-                    // unedited density where that was air, else the field's density mirrored about iso), so the ground seen
-                    // through the field is the ground left behind. Only translucent points change.
-                    const uint8_t cur = chunk->mat(i);
-                    if (!cur || !VoxelMaterialTranslucent(MatOf(cur))) continue;
-                    const float base = field.baseDensity(p), d = base + v * kDeltaStep;
-                    const float target = base < ISO_LEVEL ? base : std::min(2.0f * ISO_LEVEL - d, ISO_LEVEL - 1e-4f);
-                    int q = std::clamp((int)floorf((target - base) / kDeltaStep), -32767, 32767);
-                    if (base < ISO_LEVEL) q = 0;
-                    else if (d < ISO_LEVEL) q = v; // field air over a dug floor: drawn as it is
-                    else if (base + q * kDeltaStep >= ISO_LEVEL) --q;
-                    chunk->set(i, (int16_t)q);
-                    chunk->setMat(i, 0);
+                    UnfillPoint(*chunk, i, field, p);
                     continue;
                 }
                 if (e.till) {

@@ -1,4 +1,5 @@
 #include "audioscene.h"
+#include "terrainmaterial.h"
 
 #include "plots.h"       // kCellSize
 #include "scene.h"
@@ -9,13 +10,17 @@
 #include <cmath>
 
 AudioMat AudioMatOfVoxel(VoxelMaterial m) {
-    switch (m) {
-        case VoxelMaterial::Regolith: case VoxelMaterial::Gravel: case VoxelMaterial::Pebbles: case VoxelMaterial::Ash: return AudioMat::Gravel;
-        case VoxelMaterial::Sand: case VoxelMaterial::Grass: case VoxelMaterial::Clay: case VoxelMaterial::Silt:
-        case VoxelMaterial::Mud: case VoxelMaterial::Farmland: return AudioMat::Soil;
-        case VoxelMaterial::Snow: return AudioMat::Snow;
-        default: return AudioMat::Rock; // rock, its strata, ore, ice
-    }
+    // (#2785) terrain_materials.txt `audio`, by name, resolved once per material (an unknown name: rock)
+    static const std::vector<AudioMat> of = [] {
+        static const char* const kNames[] = { "generic", "rock", "soil", "gravel", "snow", "wood", "metal", "glass", "brick" };
+        static_assert(sizeof(kNames) / sizeof(kNames[0]) == (size_t)AudioMat::Count, "an AudioMat without a name");
+        std::vector<AudioMat> v((size_t)VoxelMaterial::Count, AudioMat::Rock);
+        for (size_t i = 0; i < v.size(); ++i)
+            for (int k = 0; k < (int)AudioMat::Count; ++k)
+                if (TerrainMaterial_Get((int)i).audio == kNames[k]) v[i] = (AudioMat)k;
+        return v;
+    }();
+    return (size_t)m < of.size() ? of[(size_t)m] : AudioMat::Rock;
 }
 
 namespace {

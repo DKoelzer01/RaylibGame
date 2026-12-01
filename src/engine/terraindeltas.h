@@ -127,6 +127,9 @@ public:
     // Fold a brush stroke in (smoothstep falloff, as the brush always had); samples the field
     // refuses (a planet's mantle) are skipped.
     void apply(const TerrainEdit& e, const DensityField& field, std::unordered_set<TerrainDeltas::Key>* touched = nullptr);
+    // (#2789) Every translucent point (a mana field) back to the air it was, as TerrainEdit::unfill does inside its
+    // sphere: a loaded save's fields have no timers left, so they expire at once. Returns the points changed.
+    int unfillAll(const DensityField& field, std::unordered_set<TerrainDeltas::Key>* touched = nullptr);
     void setChunk(TerrainDeltas::Key k, std::shared_ptr<const DeltaChunk> c) { next->chunks[k] = std::move(c); owned.erase(k); }
     std::shared_ptr<const TerrainDeltas> finish() { return next; }
     TerrainDeltas& state() { return *next; }
