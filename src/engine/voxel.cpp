@@ -735,6 +735,21 @@ float PlanetField::riverBankHeight(Vector3 dir) const {
     return h + biomeShape(dir, h, fp);
 }
 
+// (#2524) RAYLIBGAME_RIVER_LEVELS_BAKE=0: the rivers' levels from riverBankHeight, and the fine detail kept on valley
+// floors (A/B; part of the river cache key).
+static bool RiverLevelsFromBake() {
+    static const bool on = !(getenv("RAYLIBGAME_RIVER_LEVELS_BAKE") && getenv("RAYLIBGAME_RIVER_LEVELS_BAKE")[0] == '0');
+    return on;
+}
+
+float PlanetField::riverBakeGround(Vector3 dir) const {
+    if (sandbox) return kSandboxHeight;
+    const Land l = land(dir, 2.0f);
+    if (moon) return l.h;
+    const float h = l.h - l.relief;
+    return h + biomeShape(dir, h, 512.0f); // the regional part only (a swamp's floor), as the nodes' own heights take it
+}
+
 float PlanetField::elevationBase(Vector3 dir, float fp) const {
     if (sandbox) return kSandboxHeight;
     const Land l = land(dir, fp);
@@ -777,7 +792,10 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // RAYLIBGAME_RIVER_DETAIL_MASK=0: that fixed fade (A/B; also what an A-only bake keeps).
         static const bool fixedFade = getenv("RAYLIBGAME_RIVER_DETAIL_MASK") && getenv("RAYLIBGAME_RIVER_DETAIL_MASK")[0] == '0';
         const bool valleys = fp < 512.0f && erosion()->bFace >= 0;
-        const bool mask = l.relief != 0.0f && erosion()->bFace >= 0 && !fixedFade;
+        // The fine detail (2.5 m noise) goes the same way where the levels come from the bake's ground (riverBakeGround):
+        // the floor a river runs on is then the ground its level was held under.
+        const bool flatFloor = RiverLevelsFromBake() && fp < 512.0f;
+        const bool mask = (l.relief != 0.0f || flatFloor) && erosion()->bFace >= 0 && !fixedFade;
         if (l.relief != 0.0f && !mask) {
             const RiverNetwork::Hit rh = netAll->nearest(dir, 160.0f);
             if (rh.found) h -= l.relief * (1.0f - Smoothstep(rh.halfWidth + 20.0f, rh.halfWidth + 140.0f, rh.dist));
@@ -811,7 +829,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 if (mask) {
                     float keep = 1.0f;
                     for (int i = 0; i < nl.n; i++) keep = std::min(keep, PlanetErosion::valleyDetail(nl.v[i].dist, nl.v[i].wet, nl.v[i].shape));
-                    h -= l.relief * (1.0f - keep);
+                    h -= (l.relief + (flatFloor ? l.detail : 0.0f)) * (1.0f - keep);
                 }
                 if (valleys) {
                     float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
@@ -1033,7 +1051,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -1076,6 +1094,13 @@ RiverNetwork::Params PlanetField::riverParams() const {
             rp.fineHeight = [this](Vector3 d) { return riverBankHeight(d); };
         // #903: the biomes' regional reshaping (swamps pulled ~24 m down) moves the water with the ground; at a coarse
         // footprint only the regional part counts (dunes are bumps the channel cuts through). A/B: =1 the old levels.
+        // (#2524) The levels from the bake's own ground: what the bank hold, the valley floor's width, the falls' lips and
+        // the node pass read is the baked height with the regional shift, without the 2.5 m detail noise and the dunes
+        // (elevation() takes that detail off the valley floors, so the ground there is this ground).
+        if (RiverLevelsFromBake() && ero->bFace >= 0) {
+            if (rp.bankHeight) rp.bankHeight = [this](Vector3 d) { return riverBakeGround(d); };
+            if (rp.fineHeight) rp.fineHeight = [this](Vector3 d) { return riverBakeGround(d); };
+        }
         if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD")) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
     }
     return rp;
