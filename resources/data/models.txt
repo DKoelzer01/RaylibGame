@@ -143,3 +143,8 @@ model part:lever machines/lever.glb
 model part:lever_pulled machines/lever_pulled.glb
 model part:pressure_plate machines/pressure_plate.glb
 model part:gas_vent machines/gas_vent.glb
+# A gate's material is its state (plots.h): 0 a fence gate, 1 a locked vault door, 2 a portcullis. The two dungeon ones
+# stack in 2 m doorways, so they tile upward.
+model part:gate machines/gate.glb
+model part:gate_vault machines/gate_vault.glb
+model part:gate_portcullis machines/gate_portcullis.glb
