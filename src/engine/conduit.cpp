@@ -275,6 +275,26 @@ bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt&
     return true;
 }
 
+bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port) {
+    if (!PortKindFits(run.kind, port.kind)) return false;
+    return run.kind == ConduitKind::Belt ? Conduit_BeltEndAtPort(end, next, port) : Conduit_PipeEndAtPort(end, next, run.size, port);
+}
+
+std::vector<ConduitJoint> Conduit_Joints(const std::vector<ConduitRun>& runs, const std::vector<ConduitPortAt>& ports) {
+    std::vector<ConduitJoint> out;
+    for (const ConduitRun& r : runs) {
+        const size_t n = r.points.size();
+        if (n < 2) continue;
+        for (int e = 0; e < 2; ++e) {
+            const CInt3 pt = e == 0 ? r.points[0] : r.points[n - 1];
+            const CInt3 other = e == 0 ? r.points[1] : r.points[n - 2];
+            for (size_t i = 0; i < ports.size(); ++i)
+                if (Conduit_EndAtPort(r, pt, other, ports[i])) { out.push_back({ r.id, e, (int)i, pt }); break; } // the first port, as Conduit_CheckPlace picks
+        }
+    }
+    return out;
+}
+
 ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupancy& occ, const std::map<int, ConduitRun>& runs,
                                       const std::function<bool(CInt3 cell)>& solidCell, const std::vector<ConduitPortAt>& ports) {
     ConduitPlaceResult res;
@@ -313,12 +333,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
         if (ends[e].owner != 0 && compatible(ends[e].owner)) res.joinsRuns.push_back(ends[e].owner);
         for (size_t i = 0; i < ports.size(); ++i) {
             const ConduitPortAt& p = ports[i];
-            if (!PortKindFits(run.kind, p.kind)) continue;
-            if (belt) {
-                if (!Conduit_BeltEndAtPort(pt, other, p)) continue;
-            } else if (!Conduit_PipeEndAtPort(pt, other, run.size, p)) {
-                continue;
-            }
+            if (!Conduit_EndAtPort(run, pt, other, p)) continue;
             ends[e].portOk = true;
             ends[e].portCell = Conduit_CellOf(p.slot);
             res.portIdx.push_back((int)i);
@@ -1033,6 +1048,26 @@ TEST(Conduit, PipePorts) {
     r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
     EXPECT_TRUE(r.ok) << r.why;
     EXPECT_EQ(r.portIdx, std::vector<int>({ 0 }));
+}
+
+// (#2559) Conduit_Joints: one joint per run end that meets a fitting port, off-centre ends included; none for a wrong kind.
+TEST(Conduit, Joints) {
+    ConduitPortDef def; def.face = 1; def.kind = ConduitPortKind::FluidIn;
+    ConduitPortAt e; e.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); e.face = 1; e.kind = ConduitPortKind::FluidIn;
+    const std::vector<ConduitPortAt> ports = { e };
+    // a pipe whose first point is off-centre on the face joins; its far end is free
+    std::vector<ConduitJoint> j = Conduit_Joints({ Pipe(1, 2, { {47, 4, 4}, {70, 4, 4} }) }, ports);
+    ASSERT_EQ(j.size(), 1u);
+    EXPECT_EQ(j[0].runId, 1); EXPECT_EQ(j[0].end, 0); EXPECT_EQ(j[0].portIdx, 0);
+    EXPECT_EQ(j[0].at, (CInt3{ 47, 4, 4 }));
+    // the same ends in the other order report end 1
+    j = Conduit_Joints({ Pipe(2, 2, { {70, 4, 4}, {47, 4, 4} }) }, ports);
+    ASSERT_EQ(j.size(), 1u);
+    EXPECT_EQ(j[0].end, 1);
+    // a pipe beside the machine, a cable on a fluid port and a belt on a fluid port: none
+    EXPECT_TRUE(Conduit_Joints({ Pipe(3, 2, { {70, 4, -1}, {47, 4, -1} }) }, ports).empty());
+    EXPECT_TRUE(Conduit_Joints({ Cable(4, 1, { {70, 4, 3}, {47, 4, 3} }) }, ports).empty());
+    EXPECT_TRUE(Conduit_Joints({ Belt(5, { {70, 0, 4}, {46, 0, 4} }) }, ports).empty());
 }
 
 TEST(Conduit, BeltSaveLoad) {

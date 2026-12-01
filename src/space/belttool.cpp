@@ -148,6 +148,10 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
     return ports;
 }
 
+std::vector<ConduitJoint> BeltTool_Joints(const Plot& plot) {
+    return Conduit_Joints(plot.belts, BeltTool_Ports(plot));
+}
+
 ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const std::function<bool(CInt3 cell)>& ground) {
     ConduitOccupancy occ;
     std::map<int, ConduitRun> runs;
