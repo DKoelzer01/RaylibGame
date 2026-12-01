@@ -711,7 +711,9 @@ struct Pass {
             g.faceP[gi] = H(g.faceN[(size_t)2 * gi]);
             uint32_t inKind = kind;
             int nf = colApply(gi, c, inKind);
-            if (f == 0 && nf > 0) kind = inKind;
+            // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
+            // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
+            if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindFor(slot, x, y, z);
             if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) g.sinkOut[slot] += (uint32_t)(nf - (int)TG(c)); // a sink's net intake (#656, #875: the columns counted none)
             if (fl & SOURCE) nf = (int)TG(c);
             else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && g.delta[gi] == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
@@ -992,6 +994,32 @@ TEST(FluidKernel, DammedWaterStaysBehindTheDam) {
     for (int s = 0; s < 2; ++s) for (int z = 0; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x)
         if (s == 1 || x >= 8) past += g.a[(size_t)s * 4096 + Idx(x, y, z)] & 255u;
     EXPECT_EQ(past, 0u);
+}
+
+// A viscous kind (lava: viscosity 50, spread limit 40, kind 3) keeps every unit and its kind through the column flow (#2291:
+// a dry cell that took lava sideways kept its old kind, water, and the lava + water crust rule then ate the puddle).
+TEST(FluidKernel, ViscousKindKeepsItsVolumeUnderColumnFlow) {
+    Params p = WaterParams();
+    p.columns = true;
+    p.minSpread[3] = 40; p.visc[3] = 50; p.frictionLin[3] = 0.5f; p.frictionQuad[3] = 0.5f;
+    Grid g = DamBreak(2, true);
+    for (int z = 1; z < 12; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 8; ++x) g.a[Idx(x, y, z)] = Cell(0);
+    // The pour's shape (a 5 x 5 footprint, bottoms full or capped at 192 by ground, a second layer over the capped ones).
+    auto put = [&](int s, int x, int y) { const bool part = (x + y) % 3 == 0; g.a[(size_t)s * 4096 + Idx(x, y, 1)] = part ? (Cell(192, 3u << 5) | (63u << 24)) : Cell(255, 3u << 5); if (part) g.a[(size_t)s * 4096 + Idx(x, y, 2)] = Cell(50, 3u << 5); };
+    for (int y = 6; y < 11; ++y) { for (int x = 14; x < 16; ++x) put(0, x, y); for (int x = 0; x < 3; ++x) put(1, x, y); }
+    g.b = g.a;
+    const uint64_t before = TotalFill(g);
+    ASSERT_GT(before, 0ull);
+    const std::vector<int> list = AllSlots(2);
+    BeginTick(g, list, 2);
+    for (int k = 0; k < 240; ++k) {
+        Substep(g, p, list);
+        ASSERT_EQ(TotalFill(g), before) << "substep " << k;
+    }
+    // Every wet cell is still lava: a dry cell that took lava sideways kept its old (water) kind once (#2291).
+    int wrongKind = 0;
+    for (uint32_t c : g.a) if ((c & 255u) > 0u && !((c >> 8) & 1u) && ((c >> 13) & 7u) != 3u) ++wrongKind;
+    EXPECT_EQ(wrongKind, 0) << "cells of lava that turned into another fluid";
 }
 
 // No cell ever holds more than its capacity (255 less its ground share), even under a tall column's pressure.
