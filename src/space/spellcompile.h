@@ -41,7 +41,9 @@ struct PlanNode {
     int depth = 0;                     // trigger nesting in the graph (the focus cap); echo unrolling adds none
     int level = 0;                     // trigger edges above it, echo unrolling included (the cost: +10% a level)
     int costTenths = 0, graphNode = -1;
-    int yawTenths = 0;                 // (#2899) a split's fan: its direction is the scope's turned by this about the local up, tenths of a degree
+    int speedPermille = 1000;          // (#2899) the speed modifiers' product: the carrier flies this much of its own speed
+    int areaAdd = 0;                   // (#2899) the area modifiers' sum: extra targets for a burst
+    int yawTenths = 0;                // (#2899) a split's fan: its direction is the scope's turned by this about the local up, tenths of a degree
 };
 
 struct PlanStep {

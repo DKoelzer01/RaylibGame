@@ -96,6 +96,12 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
             } else if (kw == "area" && c == TokenClass::Carrier) {
                 hasArea = true;
                 t.area = atoi(r.c_str());
+            } else if (kw == "speed" && c == TokenClass::Modifier) {   // (#2899) permille of the carrier's speed
+                t.speedMul = atoi(r.c_str());
+                if (t.speedMul < 500 || t.speedMul > 3000) { error = at + "speed is 500 to 3000 permille"; return false; }
+            } else if (kw == "area" && c == TokenClass::Modifier) {    // (#2899) extra targets for a burst
+                t.areaAdd = atoi(r.c_str());
+                if (t.areaAdd < 0 || t.areaAdd > 8) { error = at + "area is 0 to 8 targets"; return false; }
             } else if (kw == "finds" && c == TokenClass::Carrier) {
                 if (!ParseKinds(r, t.finds)) { error = at + "'finds' needs creature, player or point, got '" + r + "'"; return false; }
                 hasFinds = true;

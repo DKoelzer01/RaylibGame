@@ -23,6 +23,7 @@ struct SpellCtx {
     Vector3 dir{ 0.0f, 0.0f, 1.0f };
     SpellTarget target;     // a payload's: what the trigger's carrier hit (or the point it reached)
     uint64_t hint = 0;      // the creature id the caster's client aimed at; a payload sets it to its target
+    int speedPermille = 1000;   // (#2899) a bolt's flight speed as a share of its carrier's; set by the interpreter at launch
 };
 
 enum SpellRefundReason : int { kRefundBranch = 1, kRefundMiss = 2, kRefundEnded = 3 };

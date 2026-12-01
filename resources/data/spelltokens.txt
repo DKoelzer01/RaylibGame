@@ -27,3 +27,6 @@ token orb     | ob | carrier  | Orb     | cost 60 | reach 120 | speed 20 | flies
 token on_end  | oe | trigger  | On end  | carriers bolt orb
 token pulse   | pu | trigger  | Pulse   | carriers bolt orb | pulse 4 15
 token split   | sp | modifier | Split   | factor 1000 | fan 3 100
+# Phase 3B (#2899): speed multiplies a carrier's flight speed (permille); area adds targets to a burst. The numbers are a GUESS.
+token speed   | sd | modifier | Speed   | factor 1300 | speed 1500
+token area    | ar | modifier | Area    | factor 1300 | area 4
