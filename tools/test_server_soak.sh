@@ -51,9 +51,14 @@ until grep -q "server: ready" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null 
 if ! grep -q "server: ready" "$log"; then
     echo "test_server_soak: the server never got ready ($(tail -1 "$log")) -> FAIL"; echo "=== test_server_soak: FAIL ($tmp)"; exit 1
 fi
+# "server: ready" comes before the world is built; a Hello while it builds waits past the client's 10 s connect timeout
+# (run 4: the keeper gave up with "no answer"). The world is up when its loading screen ends.
+until grep -q "World ready in\|the loading screen ended" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null || [ $SECONDS -gt 400 ]; do sleep 2; done
 echo "test_server_soak: server ready after ${SECONDS} s"
 mkdir -p saves/mp_cache
-timeout 880 "$exe" --join "127.0.0.1:$port" --name keeper --bots 1 --soak 860 > "$tmp/keeper.log" 2>&1 &
+# Each bot process its own player id (one install's id is shared: the visitor came back as the keeper's "reconnect")
+RAYLIBGAME_PLAYER_UUID=00000000-0000-4000-8000-00000000c001 \
+    timeout 880 "$exe" --join "127.0.0.1:$port" --name keeper --bots 1 --soak 860 > "$tmp/keeper.log" 2>&1 &
 pids+=($!)
 until grep -q "^soak: one sim step" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null || [ $SECONDS -gt 600 ]; do sleep 2; done
 if ! grep -q "^soak: one sim step" "$log"; then
@@ -68,7 +73,7 @@ while kill -0 "$sp" 2>/dev/null && [ $((SECONDS - t0)) -lt "$budget" ]; do
     m=$(minute); m=${m:-0}
     [ "$m" -ge 240 ] && break
     if [ -z "$visitor" ] && { [ "$m" -ge 60 ] || [ $((SECONDS - t0)) -ge $((budget / 3)) ]; }; then # gone well before the last window
-        timeout $((visit + 300)) "$exe" --join "127.0.0.1:$port" --name visitor --bots 1 --soak "$visit" > "$tmp/visitor.log" 2>&1 &
+        RAYLIBGAME_PLAYER_UUID=00000000-0000-4000-8000-00000000c002 timeout $((visit + 300)) "$exe" --join "127.0.0.1:$port" --name visitor --bots 1 --soak "$visit" > "$tmp/visitor.log" 2>&1 &
         visitor=$!; pids+=($visitor)
         echo "test_server_soak: the visitor joins at sim minute $m (wall $((SECONDS - t0)) s)"
     fi
@@ -83,7 +88,7 @@ wait 2>/dev/null
 grep -hE "^soak: |^server: WARNING|^server: the simulation" "$log"
 echo "test_server_soak: meteors down $(grep -c "^events: meteor [0-9]* came down" "$log"), burnt up $(grep -c "^events: meteor [0-9]* burns up" "$log"), into water $(grep -c "^events: meteor [0-9]* fell into water" "$log")"
 grep -h "^events: meteor [0-9]* burns up" "$log" | head -3
-grep -h "joined as session\|left" "$log" | sed 's/^/server: /' | head -10
+grep -h "joined as session\|left\|^host: hello from\|^host: join of\|budget: host" "$log" | sed 's/^/server: /' | head -10
 grep -h "^bench: mp-soak: [0-9]" "$tmp/keeper.log" "$tmp/visitor.log" 2>/dev/null
 for c in keeper visitor; do # what each bot process said (joins, the bots' start, failures)
     [ -f "$tmp/$c.log" ] && grep -h "^join:\|^bench: mp\|timed out\|rejected\|FAIL" "$tmp/$c.log" | grep -v "^join: synced" | tail -6 | sed "s/^/$c: /"
