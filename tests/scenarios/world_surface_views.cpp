@@ -34,6 +34,7 @@ SCENARIO("world/surface-views") {
         const float cosReach = cosf(kReach / R);
         const RiverNetwork* net = c.field->rivers();
         if (!c.check("a river network", net != nullptr)) return true;
+        S.views.clear(); // (a second run in one process starts over)
 
         auto ground = [&](Vector3 d) { return c.field->elevation(d, 0.0f); };
         auto at = [&](Vector3 base, Vector3 along, double a, Vector3 side, double b) {
@@ -46,8 +47,9 @@ SCENARIO("world/surface-views") {
         };
 
         // FALLS
+        const std::vector<RiverNetwork::Fall> allFalls = net->waterfalls(); // (kept: falls points into it)
         std::vector<const RiverNetwork::Fall*> falls;
-        for (const auto& f : net->waterfalls()) {
+        for (const auto& f : allFalls) {
             if (Vector3DotProduct(f.lip, home) >= cosReach) {
                 falls.push_back(&f);
             }
@@ -111,6 +113,33 @@ SCENARIO("world/surface-views") {
             const Vector3 d = Vector3Normalize(l.b), dn = Vector3Normalize(Vector3Subtract(l.b, l.a));
             const Vector3 sd = Vector3Normalize(Vector3CrossProduct(d, dn));
             add("confluence-" + std::to_string(i), at(d, dn, 50.0, sd, 20.0), l.lb + 35.0, d, l.lb);
+        }
+
+        // STEEP JOINTS (#2524): where a link ends far steeper than the next link down its river starts (the two biggest
+        // differences in fall per metre), from 40 m beside the joint, 15 m upstream of it and 20 m up. The gentler link's
+        // valley went on round its start there, under the steep one's water.
+        struct Joint { float diff; RiverNetwork::Link l; };
+        std::vector<RiverNetwork::Link> links;
+        std::map<std::tuple<long, long, long>, float> startSlope; // a link's start -> its fall per metre
+        auto keyOf = [](Vector3 p) { return std::tuple<long, long, long>{ lroundf(p.x / 5.0f), lroundf(p.y / 5.0f), lroundf(p.z / 5.0f) }; };
+        auto slopeOf = [](const RiverNetwork::Link& l) { return (l.la - l.lb) / std::max(1.0f, Vector3Distance(l.a, l.b)); };
+        net->forEachLink([&](const RiverNetwork::Link& l) {
+            if (l.inLake || Vector3DotProduct(Vector3Normalize(l.b), home) < cosReach) return;
+            links.push_back(l);
+            startSlope[keyOf(l.a)] = slopeOf(l);
+        });
+        std::vector<Joint> joints;
+        for (const RiverNetwork::Link& l : links) {
+            const auto next = startSlope.find(keyOf(l.b));
+            const bool byFall = std::any_of(allFalls.begin(), allFalls.end(), [&](const RiverNetwork::Fall& f) { return Vector3Distance(Vector3Scale(f.lip, (float)R), l.b) < 80.0f; });
+            if (next != startSlope.end() && !byFall) joints.push_back({ slopeOf(l) - next->second, l }); // (rapids: the falls have their own views)
+        }
+        std::stable_sort(joints.begin(), joints.end(), [](const Joint& a, const Joint& b) { return a.diff > b.diff; });
+        for (int i = 0; i < 2 && (size_t)i < joints.size(); ++i) {
+            const RiverNetwork::Link& l = joints[i].l;
+            const Vector3 d = Vector3Normalize(l.b), dn = Vector3Normalize(Vector3Subtract(l.b, l.a));
+            const Vector3 sd = Vector3Normalize(Vector3CrossProduct(d, dn));
+            add("steep-joint-" + std::to_string(i), at(d, dn, -15.0, sd, 40.0), l.lb + 20.0, d, l.lb);
         }
 
         // LAKE SHORE: the lake nearest the start, from 40 m outside its shore and 25 m up (over the trees), looking 30 m in.
@@ -178,7 +207,7 @@ SCENARIO("world/surface-views") {
         c.check("three falls near the start", (int)std::count_if(S.views.begin(), S.views.end(), [](const View& v) { return v.name.find("fall-") == 0; }) == 3);
         return true;
     });
-    for (int k = 0; k < 11; ++k) {
+    for (int k = 0; k < 13; ++k) {
         s.step("look " + std::to_string(k), 60.0, [k](ScenarioCtx& c) {
             if ((size_t)k >= S.views.size()) return true;
             const View& v = S.views[k];

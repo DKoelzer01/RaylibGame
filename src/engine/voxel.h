@@ -114,6 +114,8 @@ struct TerrainEdit {
     // radius); `paint` colours what it adds. Strength unused.
     bool fill = false;
     int paint = -1;        // adding: the VoxelMaterial the added ground is made of (-1: the field's own)
+    // Unfill (#2581): a translucent field's expiry: its points within `radius` go back to air, the ground is untouched.
+    bool unfill = false;
     // Till (#1085): no change to the ground's shape; soil (grass, dirt, clay, silt, mud) within `radius` of the centre and
     // within half a metre under the surface (and the lattice points just over it) becomes Farmland. A free brush.
     bool till = false;
