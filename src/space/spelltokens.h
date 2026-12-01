@@ -44,6 +44,9 @@ struct SpellToken {
     // (#2899; #2786) `bounce n`: surfaces a bolt bounces off. `eachbounce`: a trigger that releases its payload once per bounce the
     // bolt is allowed (a static multiplier like pulse).
     int bounceAdd = 0; bool eachBounce = false;
+    // (#2900) `seek m`: every 6 ticks the server turns a bolt toward its hint or the nearest hostile creature within m metres;
+    // `chain n`: an effect that strikes a creature jumps to the next creature within 6 m, at most n times.
+    int seekM = 0, chainAdd = 0;
     CarrierShape Shape() const;   // carrier: Self, Touch, Bolt, or Burst
     bool Is(const char* key) const;   // has an effect key ("damage", "heal", "light", "status"): how effect handlers pick tokens
 };

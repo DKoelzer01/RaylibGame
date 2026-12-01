@@ -245,7 +245,7 @@ struct Compiler {
         pn.carrier = g.nodes[node].token; pn.mods = ctx.mods; pn.delayTicks = ctx.delay; pn.conds = ctx.conds;
         pn.parent = ctx.scope; pn.depth = ctx.depth; pn.level = ctx.level; pn.graphNode = node;
         pn.reachDm = t.reachDm; pn.yawTenths = ctx.yaw;
-        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; pn.durationPermille = pn.durationPermille * Tok(m).durationMul / 1000; pn.bounces += Tok(m).bounceAdd; pn.pierce += Tok(m).pierceAdd; pn.flat = pn.flat || Tok(m).flat; }
+        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; pn.durationPermille = pn.durationPermille * Tok(m).durationMul / 1000; pn.bounces += Tok(m).bounceAdd; pn.seekM = std::max(pn.seekM, Tok(m).seekM); pn.chain += Tok(m).chainAdd;pn.pierce += Tok(m).pierceAdd; pn.flat = pn.flat || Tok(m).flat; }
         // A bolt lives for its range over its speed (integer ticks, floored); its triggers start when it ends.
         if (t.Shape() == CarrierShape::Bolt) pn.lifeTicks = std::max(1, pn.reachDm * 60 / std::max(1, t.speedDm * pn.speedPermille / 1000));
 
@@ -449,6 +449,8 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
             if (n.areaAdd != 0) s += Fmt(" area=%d", n.areaAdd);
             if (n.durationPermille != 1000) s += Fmt(" duration=%d", n.durationPermille);
             if (n.bounces != 0) s += Fmt(" bounce=%d", n.bounces);
+            if (n.seekM != 0) s += Fmt(" seek=%d", n.seekM);
+            if (n.chain != 0) s += Fmt(" chain=%d", n.chain);
             if (n.pierce != 0) s += Fmt(" pierce=%d", n.pierce);
             if (n.flat) s += " flat";
             s += "\n";
@@ -873,6 +875,11 @@ TEST(SpellCompile, SpeedShortensTheBoltsLifeAndAreaAddsBurstTargets) {   // (#28
     EXPECT_EQ(e.plan.nodes[0].triggers[0].bounceIdx, 1);
     EXPECT_EQ(e.plan.nodes[0].triggers[1].bounceIdx, 2);
     EXPECT_EQ(e.plan.nodes.size(), 3u) << "the bolt and one payload a bounce";
+    const Result sc = Compile("g1/rt,sg,cn,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4");   // (#2900) seek and chain
+    ASSERT_TRUE(sc.ok) << Codes(sc);
+    EXPECT_EQ(sc.plan.nodes[0].seekM, 12);
+    EXPECT_EQ(sc.plan.nodes[0].chain, 2);
+    EXPECT_EQ(Compile("g1/rt,bo,bu/0.0-1,1.0-2").plan.nodes[0].seekM, 0);
     EXPECT_FALSE(Compile("g1/rt,bo,bu,eb,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5").ok) << "each bounce needs a Bounce on the bolt";
     const Result d = Compile("g1/rt,du,to,li/0.0-1,1.0-2,2.0-3");   // (#2899) duration
     ASSERT_TRUE(d.ok) << Codes(d);

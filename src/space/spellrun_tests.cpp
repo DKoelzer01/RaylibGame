@@ -70,6 +70,9 @@ struct Fake : SpellWorldApi {
         return (int)hits.size();
     }
     bool Hostile(uint64_t, uint64_t) override { return hostile; }
+    struct Look { uint64_t hint; float rangeM; long long tick; };
+    std::vector<Look> steers;   // (#2900) every look of a seeking bolt
+    bool Steer(uint32_t, uint64_t hint, float rangeM) override { steers.push_back({ hint, rangeM, now }); return true; }
     // (#2898) Every carrier launched and not yet landed or ended is in the air, and says so (a pulse asks); `dirs`: the
     // direction of every launch, in order (a split's fan).
     std::vector<uint32_t> air;
@@ -502,6 +505,46 @@ TEST(SpellRunTest, BoltAppliesOnArrivalNotAtLaunch) {
     ASSERT_EQ(w.applies.size(), 1u);
     EXPECT_EQ(w.applies[0], "30 burn 1 7 1000");
     EXPECT_EQ(SpellRun_Live(*run.r, 1), 0);
+}
+
+TEST(SpellRunTest, ChainJumpsToTheNextCreaturesNotTheStruckOnes) {   // (#2900)
+    LoadAll();
+    BoltAndBurstRows rows;
+    {
+        Runner run; Fake w; w.crs = { { 7, 0.0f }, { 8, 3.0f }, { 9, 5.0f }, { 10, 20.0f } };   // 7 is struck; 10 is out of the 6 m reach
+        Cast(*run.r, w, PlanOf("g1/rt,cn,bo,bu/0.0-1,1.0-2,2.0-3"), Ctx(), 30);
+        ASSERT_EQ(w.applies.size(), 3u) << "the bolt's creature and two jumps";
+        EXPECT_EQ(w.applies[0], "30 burn 1 7 1000");
+        EXPECT_EQ(w.applies[1], "30 burn 1 8 1000");
+        EXPECT_EQ(w.applies[2], "30 burn 1 9 1000");
+    }
+    {   // nothing near enough: it does not jump
+        Runner run; Fake w; w.crs = { { 7, 0.0f }, { 10, 20.0f } };
+        Cast(*run.r, w, PlanOf("g1/rt,cn,bo,bu/0.0-1,1.0-2,2.0-3"), Ctx(), 30);
+        EXPECT_EQ(w.applies.size(), 1u);
+    }
+    {   // without Chain: the one it struck
+        Runner run; Fake w; w.crs = { { 7, 0.0f }, { 8, 3.0f } };
+        Cast(*run.r, w, PlanOf("g1/rt,bo,bu/0.0-1,1.0-2"), Ctx(), 30);
+        EXPECT_EQ(w.applies.size(), 1u);
+    }
+}
+
+TEST(SpellRunTest, SeekLooksEverySixTicksUntilTheBoltLands) {   // (#2900)
+    LoadAll();
+    BoltAndBurstRows rows;
+    Runner run; Fake w;
+    Cast(*run.r, w, PlanOf("g1/rt,sg,bo,bu/0.0-1,1.0-2,2.0-3"), Ctx(1, 42), 40);
+    ASSERT_EQ(w.steers.size(), 5u) << "ticks 6, 12, 18, 24 and 30, when it lands";
+    for (size_t i = 0; i < w.steers.size(); ++i) {
+        EXPECT_EQ(w.steers[i].tick, 6 * (long long)(i + 1));
+        EXPECT_EQ(w.steers[i].hint, 42u) << "the caster's hint is preferred";
+        EXPECT_EQ(w.steers[i].rangeM, 12.0f);
+    }
+    EXPECT_EQ(SpellRun_Live(*run.r, 1), 0) << "the pending looks went with the bolt";
+    Fake w2; Runner run2;
+    Cast(*run2.r, w2, PlanOf("g1/rt,bo,bu/0.0-1,1.0-2"), Ctx(), 40);
+    EXPECT_TRUE(w2.steers.empty()) << "a bolt without Seek flies as thrown";
 }
 
 TEST(SpellRunTest, BoltOnHitReleasesAtArrival) {

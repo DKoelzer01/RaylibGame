@@ -204,6 +204,19 @@ bool Projectiles_Where(uint32_t id, DVec3& pos) {
     for (const Proj& p : shots) if (p.s.id == id) { pos = p.s.pos; return true; }
     return false;
 }
+uint64_t Projectiles_BodyOf(uint32_t id, Vector3* vel) {
+    for (const Proj& p : shots) if (p.s.id == id) { if (vel) *vel = p.s.vel; return p.s.body; }
+    return 0;
+}
+bool Projectiles_Steer(uint32_t id, Vector3 vel) {
+    for (Proj& p : shots) {
+        if (p.s.id != id) continue;
+        p.s.vel = vel;
+        if (p.s.authoritative) Animals_FxShot(p.s.id, p.s.body, p.s.pos, p.s.vel, p.s.kind, p.s.owner);
+        return true;
+    }
+    return false;
+}
 int Projectiles_Events(ProjEvent what) { return gEvents[(int)what]; }
 
 bool Proj_Breaks(uint32_t id, ProjKind kind) { return Roll(id) < Proj_Kind(kind).breakChance; }

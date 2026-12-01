@@ -38,3 +38,6 @@ token duration | du | modifier | Duration | factor 1200 | duration 1500
 # bounce: the bolt bounces off up to N surfaces; each_bounce releases its payload once per bounce (a bounce that never came is refunded). GUESS values.
 token bounce      | bn | modifier | Bounce      | factor 1300 | bounce 2
 token each_bounce | eb | trigger  | Each bounce | carriers bolt orb | eachbounce
+# seek <metres>: the server turns a bolt toward the caster's hint or the nearest hostile creature in that range every 6 ticks. chain <jumps>: the effect jumps to the next creature within 6 m. GUESS values.
+token seek        | sg | modifier | Seek        | factor 1500 | seek 12
+token chain       | cn | modifier | Chain       | factor 1500 | chain 2

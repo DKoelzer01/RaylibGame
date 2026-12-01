@@ -65,6 +65,7 @@ public:
     // SpellHost_OnCarrier.
     uint32_t Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) override;
     DVec3 EndCarrier(uint32_t carrier) override;
+    bool Steer(uint32_t carrier, uint64_t hint, float rangeM) override;   // (#2900) `seek`
     bool Where(uint32_t carrier, DVec3& at) override;   // (#2898) a pulse releases its payload from where the carrier is
     // (#2808) A burst: the creatures on the caster's body within radiusM of from.origin (spellcarriers.h). Its ring (SpellFx
     // kind 2) is shown and sent with the code of the first effect it applies: the interpreter applies a burst's effects right

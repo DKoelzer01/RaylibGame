@@ -64,6 +64,15 @@ SpellBurstCand SpellCarriers_BurstPlayer(uint64_t id, Vector3 feet, Vector3 cent
 class Scene;
 int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at);
 
+// (#2900, `seek`) The creature a seeking bolt turns toward (pure): the caster's hint when it is among `cands` (at any distance: the
+// caster aimed at it), else the nearest within rangeM (ties: the lower id). False: nothing to seek.
+bool SpellCarriers_SeekPick(const std::vector<SpellBurstCand>& cands, uint64_t hint, float rangeM, SpellBurstCand& out);
+// (pure) `vel` turned toward `toward` by at most maxRad, its speed kept; a zero `toward` leaves it.
+Vector3 SpellCarriers_Turn(Vector3 vel, Vector3 toward, float maxRad);
+// Turns flying carrier `carrier` toward its seek target now (the hostile creatures on its body, SpellCarriers_SeekPick). True: it turned.
+bool SpellCarriers_Seek(uint32_t carrier, uint64_t hint, float rangeM);
+constexpr float kSpellSeekTurnRad = 1.05f;   // at most 60 degrees a look (every kSpellSeekTicks)
+
 constexpr float kSpellBoltStartM = 0.6f;   // a cast's bolt starts this far along the aim (a ranged shot starts 0.5 m out)
 
 #endif
