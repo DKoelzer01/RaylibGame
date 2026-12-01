@@ -478,7 +478,8 @@ struct FakeApi : SpellWorldApi {
     // Carriers that fly (#2767): a launch is counted and given an id; nothing lands unless the test reports it (SpellHost_OnCarrier).
     int launches = 0, ended = 0;
     uint32_t lastCarrier = 0;
-    uint32_t Launch(const SpellCtx&, int, int, uint8_t, uint32_t) override { ++launches; return ++lastCarrier; }
+    int lastPierce = 0;   // (#2899) what the last launch's ctx asked for
+    uint32_t Launch(const SpellCtx& c, int, int, uint8_t, uint32_t) override { ++launches; lastPierce = c.pierce; return ++lastCarrier; }
     DVec3 EndCarrier(uint32_t) override { ++ended; return {}; }
     // A burst (#2808): the creatures in `near` are all within it; what it was asked is kept.
     std::vector<uint64_t> near;
@@ -943,6 +944,31 @@ void Pages(std::initializer_list<const char*> pages) {
     for (const char* p : pages) Tome_Team(0).pages.insert(p);
     ++Tome_Team(0).version;
 }
+}
+
+TEST(SpellHost, PierceStrikesAndFliesOn) {   // (#2899)
+    HostRig rig;
+    TomeGuard tome;
+    Pages({ "spellcraft", "bound_moments", "flung_spells", "swift_and_wide" });
+    const char* g = "g1/rt,pi,bo,bu,oh,se,he/0.0-1,1.0-2,2.0-3,2.1-4,4.0-5,5.0-6";   // Pierce Bolt Burn; on hit Self Heal
+    Hold(rig, "staff", g);
+    const auto plan = PlanOf("staff", g);
+    ASSERT_TRUE(plan != nullptr) << "Pierce Bolt Burn; on hit Self Heal compiles for a staff";
+    ASSERT_EQ(plan->nodes[plan->steps[0].first].pierce, 1);
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    Clock clock(100);
+    clock.To(fire);
+    ASSERT_EQ(rig.api.launches, 1);
+    EXPECT_EQ(rig.api.lastPierce, 1) << "the world flies it through one creature";
+    SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Pass, SpellTarget{ SpellTarget::Creature, 55 }, DVec3{}, fire + 20);
+    clock.To(fire + 21);
+    EXPECT_EQ(rig.api.applied, 1) << "Burn on the first creature; the on-hit payload waits for its end";
+    SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Creature, SpellTarget{ SpellTarget::Creature, 56 }, DVec3{}, fire + 40);
+    clock.To(fire + 41);
+    EXPECT_EQ(rig.api.applied, 3) << "Burn on the second creature, then the on-hit Self Heal";
+    EXPECT_EQ(rig.api.ended, 0);
 }
 
 TEST(SpellHost, BoltFliesThroughTheHost) {

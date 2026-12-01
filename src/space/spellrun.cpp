@@ -271,6 +271,7 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
 
     if (shape == CarrierShape::Bolt) {
         // Nothing applies and no trigger is scheduled at launch: the bolt's end does both (Arrive).
+        ctx.pierce = n.pierce; ctx.flat = n.flat;
         ctx.speedPermille = n.speedPermille;   // (#2899) after `scope` was copied: a payload's own node sets its own
         const uint32_t cid = r.CarriersOf(in.caster) >= kSpellCarriersPerCaster ? 0 : api.Launch(ctx, n.carrier, KindOf(n), FindsOf(n), in.id);
         if (cid == 0) {   // too many in the air, or the world has no room: it ends where it stands
@@ -326,6 +327,13 @@ void Settle(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long
     CarrierEnd what = e.what;
     SpellTarget met = e.ctx.target;
     DVec3 at = e.ctx.origin;
+    if (e.kind == Event::Arrive && what == CarrierEnd::Pass) {   // (#2899) `pierce`: the effects strike what it met; it flies on, and its triggers wait for its end
+        SpellCtx ctx = c.ctx;
+        ctx.origin = at; ctx.target = met;
+        r.Log("t=%lld c=%u pass n=%d tk=%d tid=%llu", tick, in.id, c.node, (int)met.kind, (unsigned long long)met.id);
+        ApplyEffects(r, in, c.node, ctx, met, at, api, tick);
+        return;
+    }
     if (e.kind == Event::Timeout) {
         at = api.EndCarrier(e.carrier);
         what = CarrierEnd::Expire;

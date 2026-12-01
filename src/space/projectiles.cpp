@@ -35,6 +35,7 @@ struct Proj {
     DVec3 trail[kTrailSamples];
     double trailT[kTrailSamples] = {};
     int trailN = 0;
+    std::vector<int> passed;   // (#2899) creatures it flew through (a listener said Continue): not hit twice
 };
 std::vector<Proj> shots;
 std::map<uint8_t, std::function<ProjNext(const ProjHit&)>> listeners;
@@ -92,7 +93,7 @@ ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from
     if (it == listeners.end() || !it->second) return ProjNext::Stop;
     ProjHit h;
     h.id = p.s.id; h.what = what; h.body = p.s.body; h.pos = pos; h.from = from; h.rest = rest; h.vel = p.s.vel; h.kind = p.s.kind;
-    h.owner = p.s.owner; h.damage = p.s.damage; h.session = session; h.creature = creature; h.authoritative = p.s.authoritative;
+    h.owner = p.s.owner; h.damage = p.s.damage; h.session = session; h.creature = creature; h.pierceLeft = p.s.pierce; h.authoritative = p.s.authoritative;
     h.item = p.s.item; h.itemData = p.s.itemData;
     return it->second(h);
 }
@@ -204,7 +205,7 @@ void Projectiles_Step(Scene& world, float dt) {
         if (!gone && gClock - p.born > spec.life) { Tell(p, ProjEvent::Expire, p.s.pos, p.s.pos, p.s.pos); gone = true; }
         if (!gone) {
             const Vector3 up = Vector3Normalize(p.s.pos.toFloat());
-            const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity;
+            const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity * p.s.gravityScale;
             DVec3 hitPos;
             ProjEvent what = ProjEvent::Terrain;
             uint32_t session = 0;
@@ -242,7 +243,7 @@ void Projectiles_Step(Scene& world, float dt) {
                 if (p.s.targets & kProjHitsCreatures) {
                     Vector3 at;
                     const int i = Animals_SegmentHit(body->name, af, bf, spec.radius, &at);
-                    if (i >= 0) { what = ProjEvent::Creature; creature = i; hitPos = DVec3(at); return true; }
+                    if (i >= 0 && std::find(p.passed.begin(), p.passed.end(), i) == p.passed.end()) { what = ProjEvent::Creature; creature = i; hitPos = DVec3(at); return true; }
                 }
                 return false;
             };
@@ -253,6 +254,7 @@ void Projectiles_Step(Scene& world, float dt) {
                 const bool hard = what == ProjEvent::Terrain || what == ProjEvent::Part; // always the end of it
                 const ProjNext next = Tell(p, what, hitPos, from, prev, session, creature);
                 if (hard || next == ProjNext::Stop) gone = true;
+                else if (what == ProjEvent::Creature) { p.passed.push_back(creature); if (p.s.pierce > 0) --p.s.pierce; }   // (#2899)
             }
             if (!gone && spec.look == ProjLook::Bolt) { // (#2770) the trail's history: shift in the newest
                 for (int i = std::min(p.trailN, kTrailSamples - 1); i > 0; --i) { p.trail[i] = p.trail[i - 1]; p.trailT[i] = p.trailT[i - 1]; }

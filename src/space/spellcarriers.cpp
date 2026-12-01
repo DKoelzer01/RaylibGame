@@ -23,8 +23,12 @@ bool listening = false;
 ProjNext OnShotEvent(const ProjHit& h) {
     SpellCarrierEnd e;
     if (!SpellCarriers_MapEvent(h, Animals_NetId, e)) return ProjNext::Stop;
+    if (h.what == ProjEvent::Creature && h.pierceLeft > 0) {   // (#2899) `pierce`: it strikes this one and flies on
+        if (live.count(h.id) > 0 && sink) { e.what = CarrierEnd::Pass; sink(e); }
+        return ProjNext::Continue;
+    }
     const bool ours = live.erase(h.id) > 0;
-    Animals_FxEnded(h.id);                // a host's clients end their copy
+    Animals_FxEnded(h.id);             // a host's clients end their copy
     if (ours && sink) sink(e);
     return ProjNext::Stop;
 }
@@ -82,6 +86,8 @@ ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, i
     s.pos = from.origin;
     if (from.target.kind == SpellTarget::None) s.pos = s.pos + Vector3Scale(dir, kSpellBoltStartM);   // the cast press: out of the hand
     s.vel = Vector3Scale(dir, (float)carrier.speedDm / 10.0f * (float)from.speedPermille / 1000.0f);   // (#2899) the speed modifier
+    s.pierce = (uint8_t)std::clamp(from.pierce, 0, 8);   // (#2899)
+    s.gravityScale = from.flat ? 0.0f : 1.0f;
     s.kind = SpellCarriers_Row(carrier.flies, manaKind);
     s.owner = from.caster;
     s.damage = 0.0f;                      // the effects do the damage
@@ -231,6 +237,12 @@ TEST(SpellCarriers, SpeedModifierScalesTheLaunchVelocity) {   // (#2899)
     EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 30.0f, 0.01f) << "300 dm/s";
     ctx.speedPermille = 1500;
     EXPECT_NEAR(Vector3Length(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).vel), 45.0f, 0.01f) << "x 1.5";
+    EXPECT_EQ(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).pierce, 0);
+    EXPECT_EQ(SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0).gravityScale, 1.0f);
+    ctx.pierce = 2; ctx.flat = true;   // (#2899)
+    const ProjSpawn s = SpellCarriers_Spawn(ctx, SpellTokens_All()[bolt], -1, kFindCreature, false, 0);
+    EXPECT_EQ(s.pierce, 2);
+    EXPECT_EQ(s.gravityScale, 0.0f) << "flat: no gravity";
 }
 
 TEST(SpellCarriers, ShippedOrbRows) {

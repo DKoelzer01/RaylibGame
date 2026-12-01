@@ -245,7 +245,7 @@ struct Compiler {
         pn.carrier = g.nodes[node].token; pn.mods = ctx.mods; pn.delayTicks = ctx.delay; pn.conds = ctx.conds;
         pn.parent = ctx.scope; pn.depth = ctx.depth; pn.level = ctx.level; pn.graphNode = node;
         pn.reachDm = t.reachDm; pn.yawTenths = ctx.yaw;
-        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; }
+        for (int m : ctx.mods) { pn.powerPermille = pn.powerPermille * Tok(m).powerMul / 1000; pn.reachDm = pn.reachDm * Tok(m).reachMul / 1000; pn.speedPermille = pn.speedPermille * Tok(m).speedMul / 1000; pn.areaAdd += Tok(m).areaAdd; pn.pierce += Tok(m).pierceAdd; pn.flat = pn.flat || Tok(m).flat; }
         // A bolt lives for its range over its speed (integer ticks, floored); its triggers start when it ends.
         if (t.Shape() == CarrierShape::Bolt) pn.lifeTicks = std::max(1, pn.reachDm * 60 / std::max(1, t.speedDm * pn.speedPermille / 1000));
 
@@ -444,6 +444,8 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
             if (n.yawTenths != 0) s += Fmt(" yaw=%d", n.yawTenths);
             if (n.speedPermille != 1000) s += Fmt(" speed=%d", n.speedPermille);
             if (n.areaAdd != 0) s += Fmt(" area=%d", n.areaAdd);
+            if (n.pierce != 0) s += Fmt(" pierce=%d", n.pierce);
+            if (n.flat) s += " flat";
             s += "\n";
         }
     }
@@ -852,6 +854,12 @@ TEST(SpellCompile, SpeedShortensTheBoltsLifeAndAreaAddsBurstTargets) {   // (#28
     EXPECT_EQ(b.plan.nodes[0].areaAdd, 4);
     EXPECT_EQ(b.plan.steps[0].costTenths, 214) << "110 x 1.3 = 143, x 1.5";
     EXPECT_NE(SpellPlan_Dump(b.plan).find("area=4"), std::string::npos);
+    const Result c = Compile("g1/rt,pi,fl,bo,bu/0.0-1,1.0-2,2.0-3,3.0-4");   // (#2899) pierce and flat
+    ASSERT_TRUE(c.ok) << Codes(c);
+    EXPECT_EQ(c.plan.nodes[0].pierce, 1);
+    EXPECT_TRUE(c.plan.nodes[0].flat);
+    EXPECT_EQ(c.plan.steps[0].costTenths, 231) << "100 x 1.4 x 1.1 = 154, x 1.5";
+    EXPECT_FALSE(Compile("g1/rt,bo,bu/0.0-1,1.0-2").plan.nodes[0].flat);
 }
 
 TEST(SpellCompile, BurstAndTouchHaveNoLife) {
