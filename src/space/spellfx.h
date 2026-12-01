@@ -27,7 +27,18 @@ bool SpellFx_Deliver(const std::string& code, const Planetoid& body, Vector3 loc
 // A light of radius `radiusDm` decimetres for `tenths` x 0.1 s in colour 0xRRGGBB (the mana kind's).
 void SpellFx_Light(const Planetoid* body, Vector3 local, int radiusDm, int tenths, uint32_t colour);
 
-void SpellFx_Update(float dt);           // ages the lights (game time)
+// (#2808, SpellFx kind 2) A burst's ring: flat on the ground plane at `local` (its normal is the body's up there), growing to
+// `radiusDm` decimetres in kSpellRingGrowS and gone at kSpellRingLifeS, in colour 0xRRGGBB (the mana kind's). Plain until P7.
+void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t colour);
+constexpr float kSpellRingGrowS = 0.3f;   // spec 6: the ring reaches the burst's radius in 0.3 s
+constexpr float kSpellRingLifeS = 0.45f;  // GUESS: then it fades for 0.15 s
+float SpellFx_RingRadius(float age, float radiusM);   // the rule: 0 at age 0, radiusM from kSpellRingGrowS on
+float SpellFx_RingAlpha(float age);                   // 1 while it grows, then down to 0 at kSpellRingLifeS
+void SpellFx_Draw3D(Scene& world);       // the live rings (inside the 3D pass, with the creatures' shots)
+int SpellFx_RingCount();
+int SpellFx_RingsMade();                 // (tests) rings started since the program began
+
+void SpellFx_Update(float dt);           // ages the lights and the rings (game time)
 void SpellFx_AddLights(Scene& world);    // the live lights into world.localLights (after it is refilled)
 int SpellFx_LightCount();
 void SpellFx_Clear();

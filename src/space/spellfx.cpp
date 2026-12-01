@@ -128,6 +128,13 @@ void SpellFx_AddLights(Scene& world) {
 int SpellFx_LightCount() { return (int)lights.size(); }
 void SpellFx_Clear() { lights.clear(); }
 
+void SpellFx_Ring(const Planetoid* body, Vector3 local, int radiusDm, uint32_t colour) { (void)body; (void)local; (void)radiusDm; (void)colour; }
+float SpellFx_RingRadius(float age, float radiusM) { (void)age; (void)radiusM; return 0.0f; }
+float SpellFx_RingAlpha(float age) { (void)age; return 0.0f; }
+void SpellFx_Draw3D(Scene& world) { (void)world; }
+int SpellFx_RingCount() { return 0; }
+int SpellFx_RingsMade() { return 0; }
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 TEST(SpellFx, LoadsTheBurstTableAndRejectsBadLines) {
@@ -156,5 +163,30 @@ TEST(SpellFx, LightsLastTheirTimeAndFade) {
     for (int i = 0; i < 60; ++i) SpellFx_Light(none, { 0, 0, 0 }, 10, 10, 0xFFFFFF);
     EXPECT_EQ(SpellFx_LightCount(), 48) << "capped, the oldest dropped";
     SpellFx_Clear();
+}
+TEST(SpellFx, BurstRingsGrowFadeAndEnd) { // (#2808)
+    EXPECT_FLOAT_EQ(SpellFx_RingRadius(0.0f, 4.0f), 0.0f);
+    EXPECT_NEAR(SpellFx_RingRadius(0.15f, 4.0f), 2.0f, 1e-4f) << "half way at half the growing time";
+    EXPECT_FLOAT_EQ(SpellFx_RingRadius(kSpellRingGrowS, 4.0f), 4.0f);
+    EXPECT_FLOAT_EQ(SpellFx_RingRadius(1.0f, 4.0f), 4.0f) << "never past the burst's radius";
+    EXPECT_FLOAT_EQ(SpellFx_RingAlpha(0.1f), 1.0f);
+    EXPECT_NEAR(SpellFx_RingAlpha((kSpellRingGrowS + kSpellRingLifeS) * 0.5f), 0.5f, 1e-4f);
+    EXPECT_FLOAT_EQ(SpellFx_RingAlpha(kSpellRingLifeS), 0.0f);
+
+    SpellFx_Clear();
+    const Planetoid* none = nullptr; // (no body: kept and aged, never drawn)
+    const int made = SpellFx_RingsMade();
+    SpellFx_Ring(none, { 0, 0, 0 }, 40, 0x9AD8FF);
+    SpellFx_Ring(none, { 0, 0, 0 }, 0, 0xFFFFFF); // no radius: none
+    EXPECT_EQ(SpellFx_RingCount(), 1);
+    EXPECT_EQ(SpellFx_RingsMade() - made, 1);
+    SpellFx_Update(kSpellRingLifeS - 0.05f);
+    EXPECT_EQ(SpellFx_RingCount(), 1);
+    SpellFx_Update(0.1f);
+    EXPECT_EQ(SpellFx_RingCount(), 0) << "gone at the end of its life";
+    for (int i = 0; i < 80; ++i) SpellFx_Ring(none, { 0, 0, 0 }, 40, 0xFFFFFF);
+    EXPECT_EQ(SpellFx_RingCount(), 64) << "capped, the oldest dropped";
+    SpellFx_Clear();
+    EXPECT_EQ(SpellFx_RingCount(), 0);
 }
 #endif
