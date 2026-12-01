@@ -7,6 +7,8 @@ set chamber_lv 750
 set chamber_mv 850
 set gem_cap 500
 set aether_per_point 1
+# (#2391) strain of a by-hand circle craft, in tenths per aspect point of the output (10 = 1 strain a point; the chambers cost none)
+set strain_tenths_per_point 10
 gem amethyst
 gem ruby
 gem sapphire
