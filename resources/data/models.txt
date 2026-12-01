@@ -105,6 +105,9 @@ model item:weapon_bow tools/bow.glb
 model item:weapon_sling tools/sling.glb
 model item:throwing_stone tools/stone.glb
 model proj:arrow tools/arrow.glb
+# (#1275) station doors: origin the footprint floor centre, the board on x = 0; drawn shut (the game hides an open one)
+model part:hatch stations/hatch.glb
+model part:airlock stations/airlock.glb
 # (#2672 batch C) the rotation machines: art-sources/machines/rotation_build.py (MODEL=<the file's name>). The bodies carry the
 # bearing stands; what turns (flywheel, blade, camshaft, paddles, trommel, wheel, drum) is drawn by rotationmodels.cpp on top.
 model part:mechanical_saw machines/mechanical_saw.glb
@@ -148,3 +151,11 @@ model part:fusion_reactor machines/fusion_reactor.glb   # the plasma glows in co
 model part:mass_driver machines/mass_driver.glb   # a working driver's coils light in code
 model part:borehole_rig machines/borehole_rig.glb   # the shaft-driven rig (timber); its drill string turns in code
 model part:lv_borehole_rig machines/lv_borehole_rig.glb
+# (#2672 batch F) small parts: art-sources/machines/smallparts_build.py (MODEL=<the file's name>). The hand pump's intake pipe
+# is drawn in code through its lid flange; a pulled lever (material 1) draws part:lever_pulled (machinemodels.cpp PartArt).
+model part:hand_pump machines/hand_pump.glb
+model part:water_outlet machines/water_outlet.glb
+model part:lever machines/lever.glb
+model part:lever_pulled machines/lever_pulled.glb
+model part:pressure_plate machines/pressure_plate.glb
+model part:gas_vent machines/gas_vent.glb

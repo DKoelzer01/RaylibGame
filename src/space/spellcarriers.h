@@ -8,6 +8,7 @@
 // CreatureFx message every shot rides), so a bolt needs no message of its own.
 // A bolt meets creatures, the ground and parts, and (P6, #2820) players when it carries something for them or the server plays
 // pvp; never its own caster.
+// P5 (#2808): a burst, the carrier that does not fly: everything within its radius of a point, nearest first.
 
 #include "projectiles.h"
 #include "spellrun.h"
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 // How a carrier ended, in the interpreter's terms.
 struct SpellCarrierEnd {
@@ -46,6 +48,21 @@ uint32_t SpellCarriers_SkipOf(uint64_t caster);
 DVec3 SpellCarriers_End(uint32_t carrier);
 int SpellCarriers_Live();    // carriers launched here and not ended yet
 void SpellCarriers_Reset();  // ends them all (a new world)
+
+// (#2808, spec 4.4) A burst: an area effect at a point, at once. One thing it could reach.
+struct SpellBurstCand {
+    SpellTarget target;      // Creature: its NetId
+    DVec3 at;                // body-local: where it is
+    float distM = 0.0f;      // metres from the burst's centre
+};
+// The rule (pure): those within radiusM, nearest first (ties: the lower id), at most `max`. Fills hits and at; returns the count.
+int SpellCarriers_BurstPick(std::vector<SpellBurstCand> cands, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at);
+// What a burst of radiusM at from.origin (body-local on from.body, a NetId) reaches: the creatures on that body, by the rule
+// above, and (#2820) the players on it (SpellWorld_Players), the caster included. Terrain does not block it (phase 2). 0: no such body.
+// BurstPlayer (pure): a player as a burst sees it, measured from the nearest point of its capsule axis (feet to head), x the body's scale.
+SpellBurstCand SpellCarriers_BurstPlayer(uint64_t id, Vector3 feet, Vector3 centre, float scale);
+class Scene;
+int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at);
 
 constexpr float kSpellBoltStartM = 0.6f;   // a cast's bolt starts this far along the aim (a ranged shot starts 0.5 m out)
 

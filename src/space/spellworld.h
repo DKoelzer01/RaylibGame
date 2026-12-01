@@ -21,7 +21,8 @@ bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string&
 
 // (#2597, spec 5.1) One SpellFx message for an effect of `caster`'s cast at `at` (body-local on the caster's body), through
 // Host_SpellFx: to the joined players within 150 m and the caster. kind kNetSpellFxDeliver (the particles of `code`) or
-// kNetSpellFxLight (a: radius dm, b: tenths of a second; the colour is `code`'s mana kind). Nothing when nobody is joined.
+// kNetSpellFxLight (a: radius dm, b: tenths of a second; the colour is `code`'s mana kind) or kNetSpellFxBurst (#2808; a: the
+// ring's radius dm, the colour is `code`'s mana kind). Nothing when nobody is joined.
 void SpellWorld_SendFx(uint64_t caster, uint32_t castId, int kind, const std::string& code, const DVec3& at, uint64_t target, int a, int b);
 
 // ---- P6 (#2820; spec build/spec-spell-phase2.md 4.4): spells that find and affect other players. The server decides all of it. ----
@@ -64,9 +65,17 @@ public:
     // SpellHost_OnCarrier.
     uint32_t Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) override;
     DVec3 EndCarrier(uint32_t carrier) override;
+    // (#2808) A burst: the creatures on the caster's body within radiusM of from.origin (spellcarriers.h). Its ring (SpellFx
+    // kind 2) is shown and sent with the code of the first effect it applies: the interpreter applies a burst's effects right
+    // after this call, so the ring waits for that Apply (or, when nothing applies, for the next call or the end of the step).
+    int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) override;
+    ~SpellWorld() override;
     bool Hostile(uint64_t caster, uint64_t player) override;   // (#2820) SpellWorld_Hostile
 
 private:
+    struct PendingRing { bool on = false; uint64_t caster = 0; DVec3 at{}; int radiusDm = 0; };
+    void FlushRing(const std::string& code, uint32_t castId);
+    PendingRing ring_;
     Scene& world_;
 };
 

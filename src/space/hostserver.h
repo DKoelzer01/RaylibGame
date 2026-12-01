@@ -83,6 +83,9 @@ bool Host_SpellCaster(uint32_t session, HostSpellCaster& out);   // false: no su
 // exists, is on the player's body, came within reachM of `fromLocal` (body-local) in the last kHitRewind seconds (x the body's
 // scale), and no claim blocks it. atLocal: the creature's place now.
 bool Host_SpellTouch(uint32_t session, uint64_t netId, Vector3 fromLocal, float reachM, Vector3& atLocal);
+// (#2808) The claim half of that check, for a spell that reaches a place without a touch (a burst): does a claim at `local`
+// (body-local on the body of that NetId) keep this session's spell out? False: no such body, no claim there, or theirs to use.
+bool Host_SpellClaimBlocks(uint32_t session, uint64_t body, Vector3 local);
 // (#2596, spec 6.3) Does a remote holding these action bits block? The Secondary bit, unless the held item is a focus (it casts).
 bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem);
 // (#2597, spec 5.1) A spell's effect (its particles, a light) to the joined players on its body within 150 m of it, and to the

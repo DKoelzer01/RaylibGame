@@ -76,7 +76,7 @@ struct Compiler {
     int tokEcho = -1, tokRepeat = -1, tokAfter = -1;
     bool abort = false;
     int step = 0;
-    std::map<std::tuple<int, int, int, int>, int> ifIds;
+    std::map<std::tuple<int, int, int, int, int>, int> ifIds;   // (step, node, scope, parent if, parent want)
     std::vector<Ctx> frames;
     std::set<std::pair<int, int>> noUseSeen;
     std::set<int> tooDeepSeen;
@@ -170,7 +170,9 @@ struct Compiler {
     int IfId(int node, const Ctx& c) {
         const int parentIf = c.conds.empty() ? -1 : c.conds.back().ifId;
         const int parentWant = c.conds.empty() ? 0 : (c.conds.back().want ? 1 : 0);
-        const auto key = std::make_tuple(node, c.scope, parentIf, parentWant);
+        // (#2816) The step is part of the key: an if wired from two root pins is one PlanIf a step (the cast scope is -1 in
+        // every step, and an if that belonged to another step was not priced: the second step cost nothing).
+        const auto key = std::make_tuple(step, node, c.scope, parentIf, parentWant);
         auto it = ifIds.find(key);
         if (it != ifIds.end()) return it->second;
         PlanIf pi; pi.cond = Tok(g.nodes[node].token).cond; pi.step = step; pi.scope = c.scope; pi.parentIf = parentIf; pi.parentWant = parentWant;
@@ -788,15 +790,15 @@ TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {
 }
 
 namespace {
-// P1b: the shipped tokens plus the two carrier rows of spec 2.1 (the real rows land with their world side, P4/P5), and
-// On hit open to a bolt. Reloads the shipped tokens when it goes out of scope.
+// P1b: the two carrier rows of spec 2.1 and On hit open to a bolt. All shipped now (the bolt #2767, the burst #2808), so this
+// only loads the shipped table and checks both are in it. Reloads the shipped tokens when it goes out of scope.
 struct BoltAndBurstRows {
     BoltAndBurstRows() {
         std::ifstream f("resources/data/spelltokens.txt");
         std::stringstream ss; ss << f.rdbuf();
         std::string text = ss.str(), err;
-        EXPECT_NE(text.find("token bolt"), std::string::npos) << "the bolt ships (#2767); the burst row lands with P5";
-        text += "\ntoken burst | br | carrier | Burst | cost 50 | reach 40  | area 8 | finds creature player point\n";
+        EXPECT_NE(text.find("token bolt"), std::string::npos) << "the bolt ships (#2767)";
+        EXPECT_NE(text.find("token burst"), std::string::npos) << "the burst ships (#2808)";
         EXPECT_TRUE(SpellTokens_LoadText(text, err)) << err;
     }
     ~BoltAndBurstRows() { SpellTokens_Load(); }
@@ -885,6 +887,18 @@ TEST(SpellCompile, DumpShowsLifeAndDescribeNamesTheShape) {
     EXPECT_EQ(SpellPlan_Describe(t.plan, 0).find("Touch 3.0 m: Burn"), 0u) << SpellPlan_Describe(t.plan, 0);
 }
 
+TEST(SpellCompile, AnIfSharedByTwoStepsIsPricedInEach) {   // (#2816; found by the fuzz below)
+    LoadAll();
+    const Result r = Compile("g1/rt,ic,to,ch/0.0-1,0.4-1,1.0-2,2.0-3");   // root pins 0 and 4 -> If creature -> Touch Chill
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.steps.size(), 2u);
+    EXPECT_EQ(r.plan.ifs.size(), 2u) << "one if a step";
+    for (const PlanStep& st : r.plan.steps) {
+        EXPECT_EQ(st.costTenths, 120) << "(20 + 60) x 1.5 in each step";
+        EXPECT_EQ(st.casts, 1);
+    }
+}
+
 // Random graphs: the compiler never crashes, and a plan it accepts keeps every promise the caps make.
 TEST(SpellCompileFuzz, RandomGraphsNeverCrashAndAcceptedPlansHoldTheirCaps) {
     LoadAll();
@@ -926,7 +940,7 @@ TEST(SpellCompileFuzz, RandomGraphsNeverCrashAndAcceptedPlansHoldTheirCaps) {
         for (const PlanStep& st : r.plan.steps) {
             ASSERT_LE(st.count, f.maxExpanded);
             ASSERT_LE(st.lastTick, kSpellMaxTicks);
-            ASSERT_GE(st.costTenths, 1);
+            ASSERT_GE(st.costTenths, 1) << SpellGraph_Text(g) << " on " << f.id << "\n" << SpellPlan_Dump(r.plan);
             ASSERT_LE(st.costTenths, 1000);
             std::vector<int8_t> d(r.plan.ifs.size());
             for (auto& v : d) v = (int8_t)(rnd(3) - 1);

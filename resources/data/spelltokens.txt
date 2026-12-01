@@ -21,3 +21,4 @@ token bleed       | bl | effect  | Bleed       | kind shard | cost 60 | damage s
 token poison      | po | effect  | Poison      | kind rot   | cost 50 | damage pierce 4  | status poison | targets creature
 token if_creature | ic | control | If creature | cond creature
 token bolt        | bo | carrier | Bolt        | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point
+token burst       | br | carrier | Burst       | cost 50 | reach 40  | area 8 | finds creature player point

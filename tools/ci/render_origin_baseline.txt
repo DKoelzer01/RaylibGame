@@ -55,6 +55,8 @@
 1 src/space/rotationmodels.cpp
 1 src/space/scenario.cpp
 4 src/space/ship.cpp
+1 src/space/spellfx.cpp
+1 src/space/spellworld.cpp
 1 src/space/storage.cpp
 1 src/space/structures.cpp
 1 src/space/suit.cpp

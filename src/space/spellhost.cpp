@@ -481,6 +481,17 @@ struct FakeApi : SpellWorldApi {
     uint32_t lastCarrier = 0;
     uint32_t Launch(const SpellCtx&, int, int, uint8_t, uint32_t) override { ++launches; return ++lastCarrier; }
     DVec3 EndCarrier(uint32_t) override { ++ended; return {}; }
+    // A burst (#2808): the creatures in `near` are all within it; what it was asked is kept.
+    std::vector<uint64_t> near;
+    int bursts = 0, burstMax = 0;
+    float burstRadius = 0.0f;
+    DVec3 burstAt{};
+    int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& out, std::vector<DVec3>& at) override {
+        ++bursts; burstRadius = radiusM; burstMax = max; burstAt = from.origin;
+        out.clear(); at.clear();
+        for (uint64_t id : near) { out.push_back(SpellTarget{ SpellTarget::Creature, id }); at.push_back(from.origin); }
+        return (int)out.size();
+    }
 };
 
 struct HostRig {
@@ -984,6 +995,104 @@ TEST(SpellHost, BoltFliesThroughTheHost) {
         EXPECT_EQ(refund.tick, fire + life);
     }
     SpellHost_OnCarrier(9999, CarrierEnd::Solid, SpellTarget{}, DVec3{}, 5000);   // an unknown carrier: ignored
+}
+
+// ---- P5 (#2808; spec build/spec-spell-phase2.md 3, 4.2, 8.2): bursts through the host ----
+
+namespace {
+const char* kBurstBurn = "g1/rt,br,bu/0.0-1,1.0-2";                                     // Burst Burn: a nova round the caster
+const char* kBoltBurst = "g1/rt,bo,bu,oh,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5";          // Bolt Burn; on hit Burst Chill
+}
+
+TEST(SpellHost, BurstReachesEveryCreatureTheWorldNames) {
+    HostRig rig;
+    TomeGuard tome;
+    Pages({ "spellcraft", "flung_spells" });
+    Hold(rig, "staff", kBurstBurn);
+    std::vector<SpellIssue> issues;
+    const auto plan = SpellPlans_Get(Foci_Find("staff"), kBurstBurn, Tome_Team(0), false, &issues);
+    ASSERT_TRUE(plan != nullptr) << "Burst Burn compiles once the Flung Spells page is known: " << (issues.empty() ? "no issue named" : issues[0].text);
+    EXPECT_EQ(plan->steps[0].costTenths, 165) << "(50 + 60) x 1.5";
+
+    rig.api.near = { 11, 12, 13 };
+    SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    long long fire = 100 + Deck_Ticks(a.windupMs);
+    Clock clock(100);
+    clock.To(fire - 1);
+    EXPECT_EQ(rig.api.bursts, 0) << "not before the wind-up ends";
+    clock.To(fire);
+    ASSERT_EQ(rig.api.bursts, 1) << "the host hands the burst to the world";
+    EXPECT_FLOAT_EQ(rig.api.burstRadius, 4.0f) << "the token's reach is the radius";
+    EXPECT_EQ(rig.api.burstMax, 8) << "the token's area is the most it reaches";
+    EXPECT_EQ(rig.api.applied, 3) << "Burn on each creature in it";
+    EXPECT_EQ(rig.api.launches, 0) << "a burst does not fly";
+
+    // Nothing in it: Burn reaches no point, and nothing hung on the burst to give back.
+    rig.api.near.clear();
+    rig.api.applied = 0;
+    rig.magic = MagicPlayerState();
+    a = Req(2000);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    fire = 2000 + Deck_Ticks(a.windupMs);
+    clock.To(fire + 60);
+    EXPECT_EQ(rig.api.bursts, 2);
+    EXPECT_EQ(rig.api.applied, 0);
+    for (const SpellHostEvent& e : SpellHost_Events()) EXPECT_FALSE(e.refund) << "an empty burst is not a miss";
+}
+
+TEST(SpellHost, BoltBurstsWhereItHits) {
+    HostRig rig;
+    TomeGuard tome;
+    Pages({ "spellcraft", "bound_moments", "flung_spells", "cold_and_light" });
+    Hold(rig, "scepter", kBoltBurst);
+    std::vector<SpellIssue> issues;
+    const auto plan = SpellPlans_Get(Foci_Find("scepter"), kBoltBurst, Tome_Team(0), false, &issues);
+    ASSERT_TRUE(plan != nullptr) << "Bolt Burn; on hit Burst Chill compiles for a scepter: " << (issues.empty() ? "no issue named" : issues[0].text);
+    EXPECT_EQ(plan->steps[0].costTenths, 331) << "150 + (50 + 60) x 1.1 x 1.5 = 181 (spec 8.2)";
+    const int life = plan->nodes[plan->steps[0].first].lifeTicks;
+    rig.magic.poolMax = 100.0f; rig.magic.pool = 100.0f;
+
+    {   // the bolt meets creature 55: Burn on it, then the burst from that point chills what the world names
+        rig.api.near = { 55, 56, 57 };
+        const SpellCastAnswer a = Req(100);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 100 + Deck_Ticks(a.windupMs);
+        Clock clock(100);
+        clock.To(fire);
+        ASSERT_EQ(rig.api.launches, 1);
+        EXPECT_EQ(rig.api.bursts, 0) << "the burst waits for the hit";
+        SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Creature, SpellTarget{ SpellTarget::Creature, 55 }, DVec3{ 1.0, 2.0, 3.0 }, fire + 20);
+        clock.To(fire + 21);
+        ASSERT_EQ(rig.api.bursts, 1);
+        EXPECT_DOUBLE_EQ(rig.api.burstAt.x, 1.0) << "the burst's centre is where the bolt hit";
+        EXPECT_DOUBLE_EQ(rig.api.burstAt.y, 2.0);
+        EXPECT_DOUBLE_EQ(rig.api.burstAt.z, 3.0);
+        EXPECT_EQ(rig.api.applied, 4) << "Burn on the one hit, Chill on the three in the burst";
+        clock.To(fire + life + 5);
+        for (const SpellHostEvent& e : SpellHost_Events()) EXPECT_FALSE(e.refund) << "nothing to give back";
+    }
+    {   // the bolt meets the ground: no burst, and what hung on the hit comes back
+        SpellHost_Reset();
+        rig.magic = MagicPlayerState();
+        rig.magic.poolMax = 100.0f; rig.magic.pool = 100.0f;
+        rig.api.launches = rig.api.bursts = rig.api.applied = 0;
+        const SpellCastAnswer a = Req(3000);
+        ASSERT_EQ(a.reason, DeckReason::None);
+        const long long fire = 3000 + Deck_Ticks(a.windupMs);
+        Clock clock(3000);
+        clock.To(fire);
+        ASSERT_EQ(rig.api.launches, 1);
+        SpellHost_OnCarrier(rig.api.lastCarrier, CarrierEnd::Solid, SpellTarget{}, DVec3{}, fire + 10);
+        clock.To(fire + 12);
+        EXPECT_EQ(rig.api.bursts, 0) << "on hit never released";
+        EXPECT_EQ(rig.api.applied, 0);
+        ASSERT_EQ(SpellHost_Events().size(), 2u);
+        const SpellHostEvent& refund = SpellHost_Events()[1];
+        EXPECT_TRUE(refund.refund);
+        EXPECT_EQ(refund.reason, (int)kRefundMiss);
+        EXPECT_NEAR(refund.refunded, 18.1f, 0.01f) << "the Burst Chill that hung on the hit";
+    }
 }
 
 TEST(SpellHost, RefundLowersStrainOnABigStep) {

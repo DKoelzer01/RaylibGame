@@ -27,6 +27,7 @@
 #include "playersession.h"
 #include "projectiles.h" // (#1221) the flight of creature shots
 #include "ranged.h"      // (#1221) the player's throws
+#include "spellfx.h"     // (#2808) the rings of spell bursts, drawn with the shots
 #include "buildtool.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -2826,6 +2827,7 @@ void Animals_SubmitArt(Scene& world) {
 
 void Animals_Draw3D(Scene& world) {
     DrawProjectiles(world); // (#1225) stones and spears in flight
+    SpellFx_Draw3D(world);  // (#2808) the rings of spell bursts
     Ranged_Draw3D(world);   // (#1221) the aimed throw's arc
     drawnLast = 0;
     if (animals.empty()) return;
