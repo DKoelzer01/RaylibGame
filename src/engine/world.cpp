@@ -594,7 +594,7 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
     const Vector3 c = (p.worldPos - ctx.renderOrigin).toFloat();
     const float scale = p.scale;
     const std::array<float, 4> occluder = { c.x, c.y, c.z, (p.kind == BodyKind::Planet || p.kind == BodyKind::Moon) ? std::max(0.0f, p.radius - 60.0f) * scale : 0.0f };
-    const double now = GetTime();
+    const double now = SimTime(); // (#2840) the dissolve runs on game time (Chunk::transFadeT0)
     // fade: 1 for a standing field, falling to 0 while an expired one dissolves (#2775, parts.fs fieldFade).
     auto submit = [&](const Mesh& mesh, const Matrix& model, Vector3 centre, float fade) {
         const Shader shader = *ctx.partShader;
