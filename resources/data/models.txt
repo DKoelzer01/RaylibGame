@@ -105,3 +105,6 @@ model item:weapon_bow tools/bow.glb
 model item:weapon_sling tools/sling.glb
 model item:throwing_stone tools/stone.glb
 model proj:arrow tools/arrow.glb
+# (#1275) station doors: origin the footprint floor centre, the board on x = 0; drawn shut (the game hides an open one)
+model part:hatch stations/hatch.glb
+model part:airlock stations/airlock.glb
