@@ -385,12 +385,23 @@ BATCH_WORKFLOW = "selfhosted.yml"
 
 def batch_prs(green, red):
     """PR numbers merged between two commits of a base, oldest first, from the merge commit subjects."""
+    commits = req("GET", "/repos/%s/compare/%s...%s?per_page=250" % (REPO, green, red))["commits"]
+    by_sha = {c["sha"]: c for c in commits}
+    chain = []
+    sha = red
+    while sha in by_sha:
+        c = by_sha[sha]
+        chain.append(c)
+        sha = c["parents"][0]["sha"] if c.get("parents") else None
+    chain.reverse()
     out = []
-    for c in req("GET", "/repos/%s/compare/%s...%s?per_page=250" % (REPO, green, red))["commits"]:
+    for c in chain:
         first = c["commit"]["message"].split("\n", 1)[0]
         m = re.match(r"Merge pull request #(\d+) ", first) or re.search(r"\(#(\d+)\)$", first)
         if m:
-            out.append(int(m.group(1)))
+            n = int(m.group(1))
+            if n not in out:
+                out.append(n)
     return out
 
 
