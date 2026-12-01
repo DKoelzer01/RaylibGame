@@ -94,8 +94,8 @@ SCENARIO("perf/teleport-refine") {
             for (int L = std::max(lv, 0); L < 10; ++L) if (lv >= 0 && J.reached[L] < 0.0) J.reached[L] = c.wall; // wall-clock: the metric is what a player waits
             if (lv == 0 && J.drawn0 < 0.0) J.drawn0 = c.wall; // wall-clock: the metric
             const int sv = DrawnLevelAt(*c.body, J.eye, false);
-            for (int L = std::max(sv, 0); L < 10; ++L) if (sv >= 0 && J.settled[L] < 0.0) J.settled[L] = c.wall; // wall-clock
-            if (sv == 0 && J.settled0 < 0.0) J.settled0 = c.wall; // wall-clock
+            for (int L = std::max(sv, 0); L < 10; ++L) if (sv >= 0 && J.settled[L] < 0.0) J.settled[L] = c.wall; // wall-clock: the metric
+            if (sv == 0 && J.settled0 < 0.0) J.settled0 = c.wall; // wall-clock: the metric
             const NodeTrace tr = World_NodeTrace();
             const bool gaveUp = c.wall > kGiveUp; // wall-clock: a give-up bound on that metric
             if (!(gaveUp || (J.drawn0 >= 0.0 && tr.uploaded >= 0.0))) return false;
