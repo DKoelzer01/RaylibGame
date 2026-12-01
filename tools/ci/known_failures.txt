@@ -37,4 +37,3 @@ creatures/arena-scavenger -> FAIL         | #2601 | [L&G, until 2026-12-03] the 
 fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-06] fails in ~75% of runs (5/20 pass), also on branches without the #2037 pressure change; being diagnosed
 water/diagonal-corner -> FAIL            | #1773 | [Water, until 2026-12-05] the corner wedge (3.7 cm): water remeshes are wall-clock paced, so a fast null-GL sim rebuilds rarely (3 of the last 40 PR runs) (nogl only)
 net/late-join-lag -> FAIL                | #1972 | [Tools, until 2026-12-05] sim-time join deadlines expire when the sim runs 30-50x real time (3 of the last 40 PR runs; GPU runner 14/20) (nogl only)
-visual/machine-states                  | #2882 | [L&G, until 2026-12-08] the runner checks out .glb models as LFS pointers: the test model never loads (passes locally)
