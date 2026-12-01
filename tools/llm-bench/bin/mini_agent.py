@@ -274,6 +274,15 @@ class Agent:
                     args = json.loads(c["function"].get("arguments") or "{}")
                 except json.JSONDecodeError:
                     args = None
+                if name in ("read", "grep", "outline") and self.stats["steps"] > 30 and self.stats["edits"] == 0:
+                    # (#2777) the step-21 nudge alone did not stop the f1-world retest: it re-read the same headers
+                    # until step 60. Past step 30 with no edit, only the short lookups and the edit tools answer.
+                    self.stats["reads_refused"] = self.stats.get("reads_refused", 0) + 1
+                    messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": (
+                        "refused: 30 steps without an edit. No more reading until you change something: make the edit "
+                        "the spec asks for now (edit, or write for a new file). For one exact declaration use "
+                        "body(name) or find(name).")})
+                    continue
                 if name == "done":
                     # (#2214) a change is not done before its test ran: the pilot's worst job edited for 60 steps and
                     # never tested, so it had nothing to fix from

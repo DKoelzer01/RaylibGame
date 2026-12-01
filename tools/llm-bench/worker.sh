@@ -198,9 +198,10 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   if [ "$lines" = 0 ]; then s=no_change
   elif [ -n "$scope" ]; then s=out_of_scope
   elif [ "$lines" -gt $MAX_LINES ]; then s=too_large
-  # must_fail_on_base: a test that passes without the fix (or no test found) is not a pass
+  # must_fail_on_base: a test that passes without the fix is not a pass. A diff with no test hunks (exit 12) is a pass
+  # (#2777): the test was already in base, which test_cmd ran; `no_test_found` read as a failure and left correct
+  # chunks out of their batch (fails_on_base says it was not checked)
   elif [ "$mf" = 1 ] && [ "$(echo "$row" | jq -r .pass)" = true ] && [ "$(echo "$row" | jq -r .basefail_exit)" = 11 ]; then s=test_passes_on_base
-  elif [ "$mf" = 1 ] && [ "$(echo "$row" | jq -r .pass)" = true ] && [ "$(echo "$row" | jq -r .basefail_exit)" = 12 ]; then s=no_test_found
   elif [ "$(echo "$row" | jq -r .pass)" = true ]; then s=tests_pass
   elif grep -q build_failed "$R/rounds.tsv" && [ "$(tail -1 "$R/rounds.tsv" | cut -f5)" = build_failed ]; then s=build_fail
   else s=tests_fail; fi
@@ -221,8 +222,10 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
        lines_changed: $row.lines_changed, out_of_scope: $row.scope_violations, new_warnings: $row.new_warnings,
        debug_lines: $row.debug_lines,
        fails_on_base: ({"0": "yes: the new tests fail without the fix", "10": "build only: the tests need code the fix adds (check they assert the behaviour)",
-                        "11": "NO: the new tests pass without the fix", "12": "no test hunks found", "13": "check could not run"}[$row.basefail_exit // ""] // null),
-       summary: (($agent | fromjson? // {}) .summary // ""),
+                        "11": "NO: the new tests pass without the fix", "12": "not checked: the diff adds no test (the test was already in base; check it fails there yourself)", "13": "check could not run"}[$row.basefail_exit // ""] // null),
+       # (#2777) an empty summary on a failure told the caller nothing: say where the agent stopped
+       summary: (($agent | fromjson? // {}) as $a | if ($a.summary // "") != "" then $a.summary
+                 else "agent stopped (\($a.stop // "unknown")) after \($a.steps // 0) steps, \($a.edits // 0) edits, \($a.tests // 0) test runs" end),
        diff: $diff, test_output_tail: $tail, patch_url: $patch, bundle_url: $bundle,
        apply: (if $bundle == "" then "" else "mkdir -p build && C:/Windows/System32/OpenSSH/scp.exe -q -o BatchMode=yes deweyserver:srv/raylibgame/code-worker/\($id).bundle build/\($id).bundle && git fetch -q build/\($id).bundle job-\($id) && git cherry-pick -n FETCH_HEAD" end),
        apply_http: (if $bundle == "" then "" else "curl -s -o build/\($id).bundle \($bundle) && git fetch -q build/\($id).bundle job-\($id) && git cherry-pick -n FETCH_HEAD" end),
@@ -238,7 +241,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
          too_large: "Over the size limit, nothing applied: split it into chunks of 50-150 lines in one batch and resubmit.",
          out_of_scope: "It edited files outside `files`: add the file if it really needs it, or say in the spec what not to touch; resubmit.",
          test_passes_on_base: "The change works, but its test also passes without it: tighten the test (assert what the fix changes) or resubmit without must_fail_on_base.",
-         no_test_found: "The change passed test_cmd, but the diff adds no test, so must_fail_on_base could not check it. Review and apply it if right, or resubmit without must_fail_on_base."
+         skipped: "It depends on a chunk this batch left out (summary names it): fix or split that chunk, then resubmit both under a NEW batch name."
        }[$s] // "")}' > "$jd/result.json"
   status "$id" done "$s"
   # the batch's queue is empty: check every passed chunk's test on the combined result
