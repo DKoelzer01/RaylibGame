@@ -1,4 +1,5 @@
 #include "plots.h"
+#include "glcaps.h"
 #include "gpumem.h"
 #include "worldtypes.h"
 #include "machinetiers.h"
@@ -1224,9 +1225,29 @@ static Matrix PlotSectionModel(const Plot& p, const Planetoid& body, const Rende
     return MatrixMultiply(r, bodyM);
 }
 
+// (#2672 batch H) The shapes' tile atlas (parts.fs `texture0`): loaded once; missing, the patterns stay procedural. Pixel tiles magnify nearest (#2550), minify through trilinear mips (parts.fs reads each tile's mean at mip 6).
+static Texture2D PartTiles() {
+    static Texture2D tex{};
+    static bool tried = false;
+    if (tried) return tex;
+    tried = true;
+    const char* path = "resources/textures/parts_tiles.png";
+    if (!FileExists(path)) return tex;
+    GpuMemTag tag("part tiles");
+    tex = LoadTexture(path);
+    if (!tex.id) return tex;
+    GenTextureMipmaps(&tex);
+    rlTextureParameters(tex.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_MIP_LINEAR);
+    rlTextureParameters(tex.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    if (GL_Caps().anisotropic) rlTextureParameters(tex.id, RL_TEXTURE_FILTER_ANISOTROPIC, (int)std::min(8.0f, GL_Caps().maxAnisotropy));
+    return tex;
+}
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
+    const Texture2D tiles = PartTiles();
+    if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     const float half = kSectionCells * kCellSize * 0.5f;
     const Matrix view = rlGetMatrixModelview();
