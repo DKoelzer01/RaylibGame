@@ -33,7 +33,7 @@ bool Transmute_LoadText(const std::string& text, std::string& error) {
                 error = "transmute.txt line " + std::to_string(lineNo) + ": missing name or value";
                 return false;
             }
-            const char* kValid[] = { "circle", "refined", "true", "chamber_lv", "chamber_mv", "gem_cap", "aether_per_point" };
+            const char* kValid[] = { "circle", "refined", "true", "chamber_lv", "chamber_mv", "gem_cap", "aether_per_point", "strain_tenths_per_point" };
             bool ok = false;
             for (const char* kv : kValid) if (name == kv) { ok = true; break; }
             if (!ok) {
@@ -50,7 +50,7 @@ bool Transmute_LoadText(const std::string& text, std::string& error) {
                 return false;
             }
             int v = atoi(val.c_str());
-            if (name != "aether_per_point" && v > 850) {
+            if (name != "aether_per_point" && name != "strain_tenths_per_point" && v > 850) {
                 error = "transmute.txt line " + std::to_string(lineNo) + ": value exceeds 850";
                 return false;
             }
@@ -150,6 +150,11 @@ int Transmute_AetherCost(const std::string& to, int count) {
     return Transmute_Points(to) * count * Transmute_Set("aether_per_point");
 }
 
+float Transmute_HandStrain(const std::string& to, int count) {
+    if (count <= 0) return 0.0f;
+    return (float)Transmute_Points(to) * (float)count * (float)Transmute_Set("strain_tenths_per_point") / 10.0f;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -206,6 +211,16 @@ TEST(Transmute, RatesAndCosts) {
     EXPECT_EQ(Transmute_OutPer1000In("ruby", "quartz", 700), 933);
     EXPECT_EQ(Transmute_OutPer1000In("no_such_item", "ruby", 700), 0);
     EXPECT_EQ(Transmute_AetherCost("sapphire", 3), 12);
+}
+
+// (#2391) A by-hand craft strains the player by the output's points; nothing for zero or a missing item.
+TEST(Transmute, HandStrain) {
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt";
+    ASSERT_TRUE(Transmute_Load()) << "resources/data/transmute.txt";
+    EXPECT_EQ(Transmute_Set("strain_tenths_per_point"), 10);
+    EXPECT_FLOAT_EQ(Transmute_HandStrain("iron_ingot", 2), 8.0f); // 4 points each, 1 strain a point
+    EXPECT_FLOAT_EQ(Transmute_HandStrain("iron_ingot", 0), 0.0f);
+    EXPECT_FLOAT_EQ(Transmute_HandStrain("no_such_item", 5), 0.0f);
 }
 
 // (#2392 P9) The yield order: circle < LV chamber < MV chamber, never above the 850 cap, and a better machine never returns fewer.
