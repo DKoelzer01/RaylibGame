@@ -25,15 +25,18 @@
 #include "researchgate.h"
 #include "research.h"
 #include "researchtab.h"
+#include "components.h"
 
 #include <raymath.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -56,7 +59,31 @@ namespace {
     std::map<std::string, size_t> oreNext;
     std::map<std::string, int> parts;                 // machine -> part index
     int failed = 0;
-    bool full = false;          // --test-progression full: on through MV and HV to titanium alloy
+    // (#1694) The player-time model: what a player would spend, not the scripted run's near-instant mining. GUESS charges (the
+    // user, 2026-11-23: measure them from a recorded playtest later): 2 s a hand craft, 3 s a placement; gathering is each
+    // raw item's gather.txt seconds, counted from the inventory's gains of those items. Walking between sites is not charged yet.
+    constexpr double kCraftSeconds = 2.0, kPlaceSeconds = 3.0;
+    struct PlayerTime { double gatherS = 0.0; int gathered = 0, crafts = 0, places = 0; double seconds() const { return gatherS + crafts * kCraftSeconds + places * kPlaceSeconds; } };
+    PlayerTime pt;                                    // the whole run
+    std::map<int, PlayerTime> ptByTier;               // by the quest tier a step finished in
+    std::map<std::string, double> gatherSeconds;      // gather.txt
+    std::map<std::string, int> rawSeen;               // the last counts of gatherSeconds' items
+    // The report (report-only, #1694: it never fails the run): per quest tier, the player minutes added in that tier and the
+    // cumulative total, to the log and build/walkthrough.csv.
+    void ReportPlayerTime() {
+        FILE* csv = fopen("build/walkthrough.csv", "w");
+        if (csv) fprintf(csv, "quest_tier,player_min,cumulative_min,gathered,crafts,placed\n");
+        printf("bench: walkthrough: player minutes per quest tier (gather.txt seconds + %.0f s a craft + %.0f s a placement; GUESS charges, walking not charged)\n", kCraftSeconds, kPlaceSeconds);
+        PlayerTime prev;
+        for (const auto& [tier, t] : ptByTier) {
+            const double added = (t.seconds() - prev.seconds()) / 60.0;
+            printf("bench: walkthrough:   tier %d: +%.1f min (cumulative %.1f): %d raw items gathered, %d crafts, %d placed\n", tier, added, t.seconds() / 60.0, t.gathered - prev.gathered, t.crafts - prev.crafts, t.places - prev.places);
+            if (csv) fprintf(csv, "%d,%.2f,%.2f,%d,%d,%d\n", tier, added, t.seconds() / 60.0, t.gathered - prev.gathered, t.crafts - prev.crafts, t.places - prev.places);
+            prev = t;
+        }
+        if (csv) fclose(csv);
+    }
+    bool full = false;         // --test-progression full: on through MV and HV to titanium alloy
     bool ev = false;            // --test-progression ev: tiers 9-10 (M24)
     void BuildFull();
 
@@ -77,7 +104,7 @@ namespace {
     // Saw one log (of whatever wood is carried) into planks; false with no logs.
     bool SawLog() {
         for (const Recipe& rc : itemDB.recipes())
-            if (rc.inputs.size() == 1 && ItemMatches("any_log", rc.inputs[0].first) && inventory.count(rc.inputs[0].first) > 0) return inventory.craft(rc);
+            if (rc.inputs.size() == 1 && ItemMatches("any_log", rc.inputs[0].first) && inventory.count(rc.inputs[0].first) > 0) { const bool ok = inventory.craft(rc); pt.crafts += ok; return ok; }
         return false;
     }
     // `head`: a composed tool's recipe by its head part (tool_pickaxe from iron_pick_head); a composed item makes `want` new
@@ -109,6 +136,7 @@ namespace {
                 failed = 1;
                 return false;
             }
+            ++pt.crafts;
         }
         return true;
     }
@@ -249,6 +277,7 @@ namespace {
         const int before = plot->partCount();
         if (!BuildTool_Place(*body, *plot, { t, cell, 0 }, true)) { printf("bench: progression: could not place a %s\n", name.c_str()); failed = 1; return false; }
         parts[name] = (int)plot->parts.size() - 1;
+        ++pt.places;
         placedFrame = frameNo; // gives wait a few frames: the layout goes to the factory with the next Sync (#372)
         return plot->partCount() == before + 1;
     }
@@ -256,6 +285,7 @@ namespace {
     bool PlaceO(const std::string& name, PartType t, Int3 cell, Int3 axis) {
         if (!BuildTool_Place(*body, *plot, RotationPlot_PartAt(t, cell, RotationPlot_OrientFor(axis)), true)) { printf("bench: progression: could not place a %s\n", name.c_str()); failed = 1; return false; }
         parts[name] = (int)plot->parts.size() - 1;
+        ++pt.places;
         placedFrame = frameNo;
         return true;
     }
@@ -881,14 +911,28 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         ev = evLadder;
         current = 0;
         testStart = stepStart = GetTime();
+        { std::ifstream g("resources/data/gather.txt"); std::stringstream ss; ss << g.rdbuf(); gatherSeconds = Components_ParseGather(ss.str()); }
+        pt = {}; ptByTier.clear(); rawSeen.clear();
+        for (const auto& [item, s] : gatherSeconds) rawSeen[item] = inventory.count(item);
         printf("bench: progression: %zu steps, inventory empty, quest tier 0\n", steps.size());
     }
     if (failed) return -1;
     if (current >= steps.size()) return 1;
     ++frameNo;
     FlushGives(); // deliveries to machines the factory had not taken in yet (#372)
-    if (steps[current].run()) {
-        printf("bench: progression: [%5.1f s] %s (quest tier %d)\n", GetTime() - testStart, steps[current].name.c_str(), QuestBook_Tier());
+    const bool stepDone = steps[current].run();
+    // (#1694) Raw items that came into the inventory this frame are gathering the player would have done (crafting only
+    // removes them), charged at gather.txt's seconds.
+    for (const auto& [item, s] : gatherSeconds) {
+        const int now = inventory.count(item);
+        int& seen = rawSeen[item];
+        if (now > seen) { pt.gathered += now - seen; pt.gatherS += (now - seen) * s; }
+        seen = now;
+    }
+    if (stepDone) {
+        printf("bench: progression: [%5.1f s] %s (quest tier %d; player %.1f min: %d gathered, %d crafts, %d placed)\n", GetTime() - testStart, steps[current].name.c_str(), QuestBook_Tier(),
+               pt.seconds() / 60.0, pt.gathered, pt.crafts, pt.places);
+        ptByTier[QuestBook_Tier()] = pt; // the cumulative total when this step finished: the last step of a tier wins
         ++current;
         stepStart = GetTime();
         stepHistory.clear();
@@ -900,6 +944,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
                 printf("bench: progression: moon and ring haul to a launched capsule in %.0f s, quest tier %d -> %s\n", GetTime() - testStart, QuestBook_Tier(), done ? "PASS" : "FAIL");
                 return done ? 1 : -1;
             }
+            ReportPlayerTime();
             const int need = full ? 7 : 5;
             // (#1271 L6b-3) the base run, gate on: tier 4's tasks all done; its research milestone (40 circuits, the LV packs'
             // throughput) needs the LV assembler (L6c), so the base run passes with only the milestone left
