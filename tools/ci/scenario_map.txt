@@ -52,6 +52,8 @@ DEFAULT | tag:world
 # Farming, food and the magic side of crafting.
 ^src/space/(farming|fishing|crops|foods|trapping|toolwear)\.(h|cpp)$ | tag:craft,tag:world
 ^src/space/(magic[a-z_]*|mana[a-z_]*|potions|tome[a-z_]*|aspects|burden)\.(h|cpp)$ | tag:craft,tag:skills
+# The spell editor and its HUD line (#2598).
+^src/space/(spelleditor|spelltab|spellstyle|spellicons)\.(h|cpp)$ | ui/spell-editor
 ^src/space/storage\.(h|cpp)$ | tag:factory,tag:craft
 # Suits, stations and ships.
 ^src/space/(suit[a-z_]*|ship_parts|station|telescope)\.(h|cpp)$ | tag:frames,tag:craft

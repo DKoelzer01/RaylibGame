@@ -244,6 +244,8 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
          skipped: "It depends on a chunk this batch left out (summary names it): fix or split that chunk, then resubmit both under a NEW batch name."
        }[$s] // "")}' > "$jd/result.json"
   status "$id" done "$s"
+  # (#2810) the job's run to Langfuse (session = the submitting session), in the background
+  ( timeout 120 python3 "$B/bin/lf_upload.py" "$R" >> "$B/lf_upload.log" 2>&1 & )
   # the batch's queue is empty: check every passed chunk's test on the combined result
   if [ -n "$BD" ] && [ -s "$BD/chunks" ] && ! pending_in_batch "$batch"; then batch_check "$batch"; fi
 done
