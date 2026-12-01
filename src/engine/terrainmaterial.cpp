@@ -8,7 +8,7 @@ namespace {
 // The keys in VoxelMaterial order: the one place the enum meets the data (a new material adds its key here).
 const char* const kKeys[] = { "rock", "regolith", "ice", "ore", "sand", "gravel", "grass", "snow", "clay",
                               "granite", "basalt", "sandstone", "limestone", "marble",
-                              "pebbles", "silt", "mud", "farmland", "ash", "lava", "mana_field" };
+                              "pebbles", "silt", "mud", "farmland", "ash", "lava", "mana_field", "mycelium" };
 static_assert(sizeof(kKeys) / sizeof(kKeys[0]) == (size_t)VoxelMaterial::Count, "a VoxelMaterial without a key");
 
 std::string Trim(const std::string& s) {
@@ -192,10 +192,17 @@ TEST(TerrainMaterial, LooksMatchTheShaderTablesTheyReplaced) {
     const float roughOf[] = { 0.75f, 0.95f, 0.15f, 0.35f, 0.9f, 0.85f, 0.95f, 0.7f, 0.6f, 0.65f, 0.75f, 0.85f, 0.75f, 0.45f, 0.7f, 0.9f, 0.45f, 0.95f, 0.95f, 0.6f, 0.15f };
     const float bumpOf[] = { 1.0f, 0.8f, 0.6f, 1.0f, 0.7f, 1.0f, 0.7f, 0.5f, 0.6f, 1.0f, 1.0f, 0.8f, 0.8f, 0.5f, 1.0f, 0.5f, 0.4f, 0.5f, 0.6f, 1.0f, 0.3f };
     const float shinyOf[] = { 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.3f, 0.25f, 0.15f, 0.1f, 0.0f, 0.05f, 0.4f, 0.2f, 0.0f, 0.45f, 0.0f, 0.0f, 0.15f, 1.0f };
-    ASSERT_EQ(sizeof(layerOf) / sizeof(layerOf[0]), (size_t)VoxelMaterial::Count);
+    // The materials the shader's tables held (through the mana field); later ones were born as data rows.
+    constexpr int kOld = (int)VoxelMaterial::ManaField + 1;
+    ASSERT_EQ(sizeof(layerOf) / sizeof(layerOf[0]), (size_t)kOld);
     float s[4 * kTerrainMaterialsMax], m[3 * kTerrainMaterialsMax], o[4 * kTerrainMaterialsMax], g[4 * kTerrainMaterialsMax];
     ASSERT_EQ(TerrainMaterial_ShaderTable(s, m, o, g), (int)VoxelMaterial::Count);
-    for (int i = 0; i < (int)VoxelMaterial::Count; ++i) {
+    // (#1471) The fungal mat glows, is soft and is no buried rock.
+    const int myc = (int)VoxelMaterial::Mycelium;
+    EXPECT_GT(g[myc * 4 + 1], 0.1f) << "mycelium glow";
+    EXPECT_LT(g[myc * 4 + 3], 0.5f);
+    EXPECT_EQ(TerrainMaterial_Get(myc).pickTier, 0);
+    for (int i = 0; i < kOld; ++i) {
         EXPECT_EQ(s[i * 4 + 0], layerOf[i]) << kKeys[i];
         EXPECT_EQ(s[i * 4 + 1], roughOf[i]) << kKeys[i];
         EXPECT_EQ(s[i * 4 + 2], bumpOf[i]) << kKeys[i];

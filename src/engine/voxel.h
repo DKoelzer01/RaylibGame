@@ -78,7 +78,7 @@ namespace std {
 // Ids 0-7 are the legacy weights (per-chunk draws); later ones ride the arena's per-chunk palette (#480: up to 256).
 enum class VoxelMaterial : uint8_t { Rock = 0, Regolith = 1, Ice = 2, Ore = 3, Sand = 4, Gravel = 5, Grass = 6, Snow = 7, Clay = 8,
                                     Granite = 9, Basalt = 10, Sandstone = 11, Limestone = 12, Marble = 13,
-                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent)
+                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Mycelium = 21, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent); 21: the glowing fungal mat of fungal caves (#1471)
 // (#2581) Translucent ground: only ever placed through the delta channel (the generators never return it). The chunk
 // mesher leaves it out of the opaque mesh (the ground behind it is meshed) and meshes its shell with air separately.
 bool VoxelMaterialTranslucent(int m); // terrain_materials.txt `translucent` (terrainmaterial.cpp, #2785)

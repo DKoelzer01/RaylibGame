@@ -3626,14 +3626,25 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     // point moved up to kIceEdge m by a ~45 m noise, so the ice ends in a ragged edge and not on a cell's face.
     // Materials only: the density, and so every cave's shape, stays as it was. RAYLIBGAME_ICE_CAVES=0: none (A/B). GUESSES.
     static const bool iceCavesOn = !(getenv("RAYLIBGAME_ICE_CAVES") && getenv("RAYLIBGAME_ICE_CAVES")[0] == '0');
+    // (#1471) Fungal caves: in the Fungal region the same surfaces carry a glowing fungal mat (Mycelium) in ragged patches:
+    // most of the floor, about a third of the walls, a little of the roof; ragged at the region's edge as the ice is.
+    // RAYLIBGAME_FUNGAL_CAVES=0: none (A/B). GUESSES.
+    static const bool fungalCavesOn = !(getenv("RAYLIBGAME_FUNGAL_CAVES") && getenv("RAYLIBGAME_FUNGAL_CAVES")[0] == '0');
     constexpr float kIceMinDepth = 10.0f, kIceEdge = 20.0f;
-    if (iceCavesOn && depth > kIceMinDepth && depth < kDepth.frozenMax + kIceEdge && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
+    const bool iceBand = iceCavesOn && depth > kIceMinDepth && depth < kDepth.frozenMax + kIceEdge;
+    const bool fungalBand = fungalCavesOn && depth > kDepth.fungalMin - kIceEdge && depth < kDepth.fungalMax + kIceEdge;
+    if ((iceBand || fungalBand) && base < ISO_LEVEL + DENSITY_GRADIENT * (1.0f + slack)) {
         const Vector3 q = { p.x + kIceEdge * rocks.fractal(1, p.x * 0.5f + 419.0f, p.y * 0.5f, p.z * 0.5f),
                             p.y + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f + 419.0f, p.z * 0.5f),
                             p.z + kIceEdge * rocks.fractal(1, p.x * 0.5f, p.y * 0.5f, p.z * 0.5f + 419.0f) };
-        if (Underground_RegionAt(*this, q) == UndergroundRegion::Frozen) {
+        const UndergroundRegion region = Underground_RegionAt(*this, q);
+        if (iceBand && region == UndergroundRegion::Frozen) {
             const float patch = rocks.fractal(2, p.x * 3.0f + 173.0f, p.y * 3.0f, p.z * 3.0f);
             if (patch > -0.45f * Vector3DotProduct(normal, up)) return VoxelMaterial::Ice;
+        }
+        if (fungalBand && region == UndergroundRegion::Fungal) {
+            const float mat = rocks.fractal(2, p.x * 3.0f + 611.0f, p.y * 3.0f, p.z * 3.0f);
+            if (mat > 0.15f - 0.5f * Vector3DotProduct(normal, up)) return VoxelMaterial::Mycelium;
         }
     }
     return rockHere();
