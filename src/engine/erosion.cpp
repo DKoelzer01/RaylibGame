@@ -92,6 +92,7 @@ namespace {
             // A floor of 5% for all land: uplift only in proportion to the input left wide low plains dead flat, with
             // straight 8-direction river traces across them (#355, seed 7).
             d.U[c] = h0[c] > 0.0f ? p.uplift * (0.05f + 0.95f * h0[c] / maxH0) : 0.0f;
+            if (!d.col.empty()) d.U[c] *= d.col[c].upliftMul; // (#2524) a swamp is not lifted: it stays a low floor
             // Ice-age glaciers (#358): above a snowline of p.glacialLine m at the equator, falling to sea level by
             // |latitude| ~0.8; full strength 300 m above it.
             {
@@ -743,6 +744,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
         const float br = getenv("RAYLIBGAME_B_BREACH") ? (float)atof(getenv("RAYLIBGAME_B_BREACH")) : 8.0f; const int v = 2; mix(&br, sizeof br); mix(&v, sizeof v);
     }
     if (const char* e = getenv("RAYLIBGAME_CANYON_GRADE"); e && e[0] == '0') { const int ng = 0x544; mix(&ng, sizeof ng); } // #544 A/B: ungraded canyons bake their own
+    if (const char* e = getenv("RAYLIBGAME_SWAMP_BAKE"); e && e[0] == '0') { const int ns = 0x2524; mix(&ns, sizeof ns); } // #2524 A/B: the swamp floor after the bake
     return h;
 }
 
