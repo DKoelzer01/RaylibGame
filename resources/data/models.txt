@@ -23,6 +23,7 @@ attach part:bellows part:blast_furnace port:tuyere 0 0.19 0.25
 model port:belt ports/port_belt.glb
 model port:pipe ports/port_pipe.glb
 model port:cable ports/port_cable.glb
+model port:shaft ports/port_shaft.glb   # (#2749) a bearing where a shaft joins a rotation machine: origin the face centre, symmetric through it
 model part:gearbox machines/gearbox.glb
 model part:stress_gauge machines/stress_gauge.glb
 model creature:woolback creatures/woolback.glb

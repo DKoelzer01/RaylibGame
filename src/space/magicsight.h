@@ -35,6 +35,8 @@ constexpr float kSightTapSeconds = 0.3f; // a shorter press toggles the overlay;
 // The rules (pure).
 float MagicSight_Range(const MagicPlayerState& s);     // m
 float MagicSight_Reserved(const MagicPlayerState& s);  // pool held back now
+// (#2597) The pool a joined client's HUD draws: the server's last, less what its casts spent since (tenths), never below 0.
+float MagicSight_ShownPool(float pool, int pendingSpentTenths);
 float MagicSight_Available(const MagicPlayerState& s); // pool free for spells
 bool MagicSight_Learn(MagicPlayerState& s);            // false if already known
 bool MagicSight_SetShown(MagicPlayerState& s, bool on); // false (and stays hidden) if not known

@@ -6,7 +6,16 @@
 // are the surrounding rock, any other solid component floats. The user's rule (#1465): no cave kind may add floating rock,
 // so the caves/islands scenario holds the total to today's budget. `--cave-islands R` prints it (print = true).
 
+#include <atomic>
+
 class PlanetField;
+
+// (#2025) The measurement takes minutes of CPU, so a caller with a main loop runs it on a thread of its own and watches
+// this: the rooms measured so far of the total, and `cancel` to end it early (the result is then incomplete).
+struct CaveIslandsProgress {
+    std::atomic<int> done{ 0 }, total{ 0 };
+    std::atomic<bool> cancel{ false };
+};
 
 struct CaveIslands {
     int chambers = 0;
@@ -20,6 +29,7 @@ struct CaveIslands {
     float seconds = 0.0f;
 };
 
-CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, bool print, float cavernRange = 0.0f);
+// The rooms are measured on up to 8 threads (each room's numbers are its own, so the totals don't depend on the threads).
+CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, bool print, float cavernRange = 0.0f, CaveIslandsProgress* progress = nullptr);
 
 #endif

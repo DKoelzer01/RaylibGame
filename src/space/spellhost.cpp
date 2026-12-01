@@ -97,6 +97,7 @@ struct HostState {
     std::vector<SpellHostEvent> events;
     uint32_t seq = 0;
     std::map<uint64_t, long long> windStart;   // the tick a caster's wind-up was accepted at
+    std::map<uint64_t, uint32_t> picked;       // (#2597) a remote caster's copy, from its last CastRequest: the book (0: a plain copy)
 };
 HostState& H() { static HostState h; return h; }
 
@@ -112,6 +113,18 @@ bool Resolve(uint64_t id, SpellCaster& c, std::string& item, std::string& data) 
     if (id == kSpellLocalCaster && Foci_Find(item) < 0) {
         const char* env = std::getenv("RAYLIBGAME_MAGIC_SPELL");
         if (env && env[0]) { item = "wand"; data.clear(); }
+    }
+    // (#2597) A remote caster named its copy: the inventory must hold it, else it holds no focus.
+    const auto pick = id < kSpellLocalCaster ? h.picked.find(id) : h.picked.end();
+    if (pick != h.picked.end() && Foci_Find(item) >= 0) {
+        bool found = false;
+        if (c.inventory)
+            for (const InvSlot& cell : c.inventory->grid()) {
+                if (cell.id != item || cell.empty()) continue;
+                if (pick->second == 0 ? !cell.hasData() : Focus_BookId(cell.data) == pick->second) { found = true; break; }
+            }
+        if (found) data = pick->second ? Focus_Record(pick->second) : std::string();
+        else { item.clear(); data.clear(); }
     }
     return true;
 }
@@ -230,6 +243,26 @@ SpellCastAnswer SpellHost_Request(Scene& world, long long tick, uint64_t caster,
     return SpellHost_RequestAt(&world, tick, caster, slot, hint);
 }
 
+SpellCastAnswer SpellHost_RequestBook(Scene* world, long long tick, uint64_t caster, uint32_t book, int slot, uint64_t hint) {
+    HostState& h = H();
+    if (caster < kSpellLocalCaster && !(h.core && h.core->Winding(caster))) h.picked[caster] = book;   // (a wind-up keeps its copy: Busy)
+    return SpellHost_RequestAt(world, tick, caster, slot, hint);
+}
+
+void SpellHost_Drop(uint64_t caster) {
+    HostState& h = H();
+    if (h.core) h.core->Drop(caster);
+    h.windStart.erase(caster);
+    h.picked.erase(caster);
+}
+
+int SpellHost_WaitMs(uint64_t caster, long long tick) {
+    const FocusDeck* d = SpellHost_Deck(caster);
+    if (!d) return 0;
+    const long long until = d->winding ? std::max(d->fireTick, d->readyTick) : d->readyTick;
+    return (int)(std::max(0LL, until - tick) * 1000 / 60);
+}
+
 void SpellHost_Step(Scene& world, long long tick, std::vector<SpellCastEvent>* out) { SpellHost_StepAt(&world, tick, out); }
 
 bool SpellHost_Caster(Scene& world, uint64_t id, SpellCaster& out) {
@@ -285,6 +318,7 @@ void SpellHost_StepAt(Scene* world, long long tick, std::vector<SpellCastEvent>*
         SpellHostEvent he;
         he.refund = false; he.tick = tick; he.caster = ev.caster; he.outcome = ev.outcome; he.step = ev.step;
         he.spent = ev.spent; he.backlash = ev.backlash; he.castId = ev.castId;
+        he.steps = ev.steps; he.waitMs = ev.waitMs; he.burdenOnly = ev.burdenOnly;
         PushEvent(he);
         const FocusDeck* d = SpellHost_Deck(ev.caster);
         TraceLog(LOG_INFO, "host: cast %llu %s s%d step %d %s spent %d", (unsigned long long)ev.caster, item.empty() ? "-" : item.c_str(),
@@ -323,6 +357,7 @@ void SpellHost_Reset() {
     h.events.clear();
     h.seq = 0;
     h.windStart.clear();
+    h.picked.clear();
     h.world = nullptr;   // the rig stays
 }
 
@@ -637,6 +672,120 @@ TEST(SpellHost, SlotSwitchResetsPositionNotReadyTick) {
     EXPECT_EQ(Req(ready, 1).reason, DeckReason::None);
     EXPECT_EQ(d->pos, 0);
     EXPECT_EQ(d->slot, 1);
+}
+
+// ---- F2 (#2597): the copy a remote caster names, the drop, and what a CastResult needs of an event ----
+
+TEST(SpellHostNet, RequestBookNeedsThatCopyInTheInventory) {
+    HostRig rig;
+    const uint32_t b = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(b, 0, kBurn));
+    ASSERT_TRUE(FocusBooks_Set(b, 1, kBurn));
+    rig.inv.grid()[0] = InvSlot{ "wand", 100, 0.0f };                  // a plain copy
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 100, 7, b, 1, 0).reason, DeckReason::NoFocus) << "no copy with that book";
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 100, 7, 0, 1, 0).reason, DeckReason::EmptySlot) << "the plain copy has only the starter";
+    rig.inv.grid()[1] = InvSlot{ "wand", 100, 0.0f, Focus_Record(b) }; // and the inscribed one
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 100, 7, b + 1, 0, 0).reason, DeckReason::NoFocus) << "another book";
+    const SpellCastAnswer a = SpellHost_RequestBook(nullptr, 100, 7, b, 1, 0);
+    ASSERT_EQ(a.reason, DeckReason::None) << "slot 1 of the named book";
+    const FocusDeck* d = SpellHost_Deck(7);
+    ASSERT_NE(d, nullptr);
+    EXPECT_EQ(d->book, b);
+    EXPECT_EQ(d->slot, 1);
+    // A second request with another copy during the wind-up is Busy and does not change the copy the wind-up fires from.
+    EXPECT_EQ(SpellHost_RequestBook(nullptr, 101, 7, 0, 0, 0).reason, DeckReason::Busy);
+    EXPECT_GT(SpellHost_WaitMs(7, 101), 0);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(100 + Deck_Ticks(a.windupMs), &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::Cast);
+}
+
+TEST(SpellHostNet, TheCopyLeavingTheInventoryCancelsAtTheFireTick) {
+    HostRig rig;
+    const uint32_t b = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(b, 0, kBurn));
+    rig.inv.grid()[0] = InvSlot{ "wand", 100, 0.0f, Focus_Record(b) };
+    const SpellCastAnswer a = SpellHost_RequestBook(nullptr, 100, 7, b, 0, 0);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    rig.inv.grid()[0] = InvSlot{};
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(100 + Deck_Ticks(a.windupMs), &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].outcome, SpellCastOutcome::NoFocus);
+    EXPECT_FLOAT_EQ(rig.magic.pool, 100.0f);
+}
+
+TEST(SpellHostNet, DropStartsAFreshDeck) {
+    HostRig rig;
+    Hold(rig, "staff", kTwoStep);
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    ASSERT_NE(SpellHost_Deck(7), nullptr);
+    EXPECT_EQ(SpellHost_Deck(7)->pos, 1);
+    EXPECT_EQ(Req(fire + 1).reason, DeckReason::Busy);
+    SpellHost_Drop(7);
+    EXPECT_EQ(SpellHost_Deck(7), nullptr) << "the deck is gone";
+    EXPECT_EQ(SpellHost_WaitMs(7, fire + 1), 0);
+    EXPECT_EQ(Req(fire + 1).reason, DeckReason::None) << "a late join casts at once";
+    EXPECT_EQ(SpellHost_Deck(7)->pos, 0) << "from the first step";
+    SpellHost_Drop(7);
+    float f = 1.0f;
+    EXPECT_FALSE(SpellHost_Winding(7, fire + 2, f)) << "a dropped caster's wind-up is gone";
+    clock.To(fire + 200, &out);
+    EXPECT_EQ(out.size(), 1u) << "and never fires";
+}
+
+TEST(SpellHostNet, EventsCarryStepsWaitAndTheBurdenFlag) {
+    HostRig rig;
+    Hold(rig, "staff", kTwoStep);
+    const SpellCastAnswer a = Req(100);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    Clock clock(100);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    clock.To(fire);
+    ASSERT_EQ(SpellHost_Events().size(), 1u);
+    const SpellHostEvent e = SpellHost_Events()[0];
+    EXPECT_EQ(e.outcome, SpellCastOutcome::Cast);
+    EXPECT_EQ(e.step, 0);
+    EXPECT_EQ(e.steps, 2);
+    EXPECT_EQ(e.waitMs, (int)(Deck_Ticks(Type("staff").delayMs) * 1000 / 60)) << "the cast delay, in whole ticks";
+    EXPECT_FALSE(e.burdenOnly);
+    EXPECT_EQ(SpellHost_WaitMs(7, fire), e.waitMs);
+
+    // A pool too small for the step: NoMana, the retry wait, no burden flag (the step fits a full pool either way).
+    rig.magic.pool = 1.0f;
+    const long long t2 = fire + Deck_Ticks(Type("staff").delayMs);
+    const SpellCastAnswer a2 = Req(t2);
+    ASSERT_EQ(a2.reason, DeckReason::None);
+    clock.To(t2 + Deck_Ticks(a2.windupMs));
+    ASSERT_EQ(SpellHost_Events().size(), 2u);
+    const SpellHostEvent n = SpellHost_Events()[1];
+    EXPECT_EQ(n.outcome, SpellCastOutcome::NoMana);
+    EXPECT_EQ(n.waitMs, kDeckRetryTicks * 1000 / 60);
+    EXPECT_FALSE(n.burdenOnly);
+
+    // A full pool the step fits only without the surcharge: poolMax just at the plain price, with burden.
+    const std::shared_ptr<const SpellPlan> plan = PlanOf("staff", kTwoStep);
+    ASSERT_NE(plan, nullptr);
+    rig.magic.burden = 60.0f;
+    if (Burden_CostFactor(rig.magic.burden) > 1.0f) {
+        rig.magic.poolMax = e.spent; rig.magic.pool = e.spent;   // (what the same step cost without burden)
+        const long long t3 = t2 + Deck_Ticks(a2.windupMs) + kDeckRetryTicks;
+        const SpellCastAnswer a3 = Req(t3);
+        ASSERT_EQ(a3.reason, DeckReason::None);
+        clock.To(t3 + Deck_Ticks(a3.windupMs));
+        ASSERT_EQ(SpellHost_Events().size(), 3u);
+        EXPECT_EQ(SpellHost_Events()[2].outcome, SpellCastOutcome::NoMana);
+        EXPECT_TRUE(SpellHost_Events()[2].burdenOnly);
+    }
 }
 
 TEST(SpellHost, NoManaDoesNotAdvance) {

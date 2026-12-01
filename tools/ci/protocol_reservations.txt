@@ -62,4 +62,5 @@ erosion 36 | staging         | #1990 | strata climate (caprock, karst) + skewed 
 85 | staging         | #1401 | MachineView.runLine: the host sends an alchemy vessel's run line for the watched machine
 84 | staging         | #2595 | FocusEdit and FocusSlot: inscribing a focus's spell program, and the server's answer (NetMsg 60, 61; spell grammar phase 1, PR E)
 86 | staging         | #2581 | VoxelMaterial ManaField (20): a translucent material in the terrain delta materials (older peers clamp it)
-87 | space-hatch-airlock-1275 | #1275 | Hatch and Airlock part types in NetPart (open/shut bit in the part material)
+87 | staging         | #2597 | CastRequest, CastResult and SpellFx: a joined player's spell cast on the server (NetMsg 62-64; spell grammar phase 1, PR F2)
+88 | space-hatch-airlock-1275 | #1275 | Hatch and Airlock part types in NetPart (open/shut bit in the part material)
