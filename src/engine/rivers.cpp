@@ -1359,6 +1359,41 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
     return h;
 }
 
+float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
+    const auto& list = index[cellOf(dir)];
+    if (list.empty()) return h;
+    const Vector3 p = Vector3Scale(dir, R);
+    // The bank stands kOver m over the water for kTop m past its edge (drawn to 1.05 half widths, waterElevation), then
+    // falls away kFall m per m (GUESS: a low natural levee). It only closes shallow gaps: whole where the ground before the
+    // channel's carve lies up to kFill m under the level, none from kNoFill m (GUESS). Deeper, the level is the fault, and
+    // a bank there stood as a walled terrace beside steep streams (#359's pedestals).
+    constexpr float kOver = 0.3f, kTop = 3.0f, kFall = 0.5f, kFill = 3.0f, kNoFill = 5.0f;
+    constexpr float kReach = kTop + (kNoFill + kOver) / kFall; // m past the edge the highest bank reaches the ground
+    float up = h;
+    for (int i : list) {
+        const Piece& pc = pieces[i];
+        if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kReach) continue;
+        if (pc.site >= 0 && sites[pc.site].poolR > 0.0f) { // in its plunge pool (carve): water
+            const bool past = Vector3DotProduct(Vector3Subtract(p, Vector3Lerp(pc.a, pc.b, pc.fallT)), Vector3Subtract(pc.b, pc.a)) >= 0.0f;
+            if (past && Vector3Distance(p, sites[pc.site].poolC) < sites[pc.site].poolR) return h;
+        }
+        float t;
+        const float d = SegDist(p, pc.a, pc.b, t);
+        const float edge = 1.05f * (pc.wa + (pc.wb - pc.wa) * t);
+        if (d < edge) return h; // in a link's water: its bed is the carve's
+        if (d >= edge + kReach) continue;
+        // Round a link's upper end the water is the link's own there (not valleyLevel's rise behind the start: the links
+        // feeding it bank their own water). Past its lower end the next link banks the water; at a mouth nothing does
+        // (a bank round the end stood as an arc in the sea).
+        if (pc.la >= pc.lb ? t >= 1.0f : t <= 0.0f) continue;
+        const float level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb;
+        const float q = std::clamp((level - uncarved - kFill) / (kNoFill - kFill), 0.0f, 1.0f);
+        const float bank = level + kOver - std::max(0.0f, d - edge - kTop) * kFall;
+        up = std::max(up, h + (bank - h) * (1.0f - q * q * (3.0f - 2.0f * q)));
+    }
+    return up;
+}
+
 // ---------------------------------------------------------------------------------------------
 // River flow (#656)
 // ---------------------------------------------------------------------------------------------
