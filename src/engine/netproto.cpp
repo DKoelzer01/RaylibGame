@@ -994,6 +994,9 @@ bool NetProto_Test() {
         check(RoundTrip(fa, fb, &fs) && fb.castId == 77 && fb.kind == kNetSpellFxLight && fb.code[0] == 'l' && fb.code[1] == 'i' && fb.body == 2ull && fb.x == 1.25 &&
               fb.y == 60001.5 && fb.z == -4.0 && fb.target == 0xABCDEFull && fb.a == 60 && fb.b == 200 && fs.size() == 1 + 51, "spell fx (#2597)");
         samples.push_back(fs);
+        MsgSpellFx fk{ 78, kNetSpellFxBurst, { 'c', 'h' }, 2ull, 1.0, 2.0, 3.0, 0ull, 40, 0 }, fkb; // (#2808) a burst's ring: the same fields
+        check(RoundTrip(fk, fkb) && fkb.kind == kNetSpellFxBurst && fkb.code[0] == 'c' && fkb.code[1] == 'h' && fkb.a == 40 && fkb.z == 3.0, "spell fx: kind 2, a burst");
+        MsgSpellFx fu = fa, fub; fu.kind = 200; check(RoundTrip(fu, fub) && fub.kind == 200, "spell fx: an unknown kind still parses (the client ignores it)");
         MsgSpellFx fn = fa, fnb; fn.x = std::nan(""); check(!RoundTrip(fn, fnb), "spell fx: a position that is not a number is malformed");
         MsgSpellFx ff = fa, ffb; ff.y = 1e12; check(!RoundTrip(ff, ffb), "spell fx: a position far outside any body is malformed");
     }

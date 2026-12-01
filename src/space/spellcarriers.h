@@ -7,6 +7,7 @@
 // spell interpreter (SpellRun_OnCarrier, through the sink). A host's clients fly a copy (Animals_FxShot / Animals_FxEnded: the
 // CreatureFx message every shot rides), so a bolt needs no message of its own.
 // P4: a bolt meets creatures, the ground and parts. Players come with P6 (the mask and the caster skip are passed already).
+// P5 (#2808): a burst, the carrier that does not fly: everything within its radius of a point, nearest first.
 
 #include "projectiles.h"
 #include "spellrun.h"
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 // How a carrier ended, in the interpreter's terms.
 struct SpellCarrierEnd {
@@ -40,6 +42,19 @@ uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, i
 DVec3 SpellCarriers_End(uint32_t carrier);
 int SpellCarriers_Live();    // carriers launched here and not ended yet
 void SpellCarriers_Reset();  // ends them all (a new world)
+
+// (#2808, spec 4.4) A burst: an area effect at a point, at once. One thing it could reach.
+struct SpellBurstCand {
+    SpellTarget target;      // Creature: its NetId
+    DVec3 at;                // body-local: where it is
+    float distM = 0.0f;      // metres from the burst's centre
+};
+// The rule (pure): those within radiusM, nearest first (ties: the lower id), at most `max`. Fills hits and at; returns the count.
+int SpellCarriers_BurstPick(std::vector<SpellBurstCand> cands, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at);
+// What a burst of radiusM at from.origin (body-local on from.body, a NetId) reaches: the creatures on that body, by the rule
+// above. Terrain does not block it (phase 2). Creatures only until P6 (`caster` is for its players). 0: no such body.
+class Scene;
+int SpellCarriers_Burst(Scene& world, const SpellCtx& from, float radiusM, int max, uint64_t caster, std::vector<SpellTarget>& hits, std::vector<DVec3>& at);
 
 constexpr float kSpellBoltStartM = 0.6f;   // a cast's bolt starts this far along the aim (a ranged shot starts 0.5 m out)
 
