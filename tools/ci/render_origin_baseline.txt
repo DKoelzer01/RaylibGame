@@ -41,7 +41,7 @@
 14 src/space/machinemodels.cpp
 2 src/space/magic.cpp
 1 src/space/magicdiscovery.cpp
-1 src/space/magicmachines.cpp
+2 src/space/magicmachines.cpp
 1 src/space/magicsight.cpp
 160 src/space/main.cpp
 1 src/space/multiblockmodels.cpp
