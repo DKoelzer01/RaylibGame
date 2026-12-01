@@ -21,6 +21,9 @@ void LookAhead(float down = 0.25f) {
 }
 // The rune: looking down at it close by, where the ground shows between the grass blades (as visual/spellfx-table's scorch).
 void LookAtRune() { LookAhead(0.75f); }
+// px each way round the rune's centre: the whole 1 m glyph at 1.8 m (about 140 px across at 960 wide). The class glyph is a
+// ring, empty in the middle: a box on the centre alone saw nothing (capture ward-rune2776-044740).
+constexpr int kRuneBox = 70;
 // On the ground `dist` m ahead of the player, body-local.
 Vector3 GroundAhead(ScenarioCtx& c, float dist) {
     const Vector3 eye = (player.position - c.world.renderOrigin).toFloat();
@@ -117,7 +120,7 @@ SCENARIO("visual/ward-dome") {
         LookAtRune();
         if (c.t < 0.6) return false; // (the camera has turned by now: the rune goes where it looks)
         runeAt = TerrainBelow(c, GroundAhead(c, 1.8f));
-        lumRuneBare = LumAround(c, runeAt, 25);
+        lumRuneBare = LumAround(c, runeAt, kRuneBox);
         c.metric("luminance without the rune", lumRuneBare, "/255", false);
         return true;
     });
@@ -125,7 +128,7 @@ SCENARIO("visual/ward-dome") {
         LookAtRune();
         SubmitRune(c);
         if (c.t < 0.5) return false;
-        lumRune = LumAround(c, runeAt, 25);
+        lumRune = LumAround(c, runeAt, kRuneBox);
         c.metric("luminance on the rune", lumRune, "/255", false);
         c.gt("the rune is drawn", WardFx_RunesDrawn(), 0.5);
         c.gt("the rune brightens the ground", lumRune - lumRuneBare, 2.0);
@@ -137,7 +140,7 @@ SCENARIO("visual/ward-dome") {
         if (!fired) { WardFx_RuneTrigger(2); fired = true; }
         SubmitRune(c);
         if (c.t < 0.05) return false;
-        lumFlash = LumAround(c, runeAt, 25);
+        lumFlash = LumAround(c, runeAt, kRuneBox);
         c.metric("luminance on the rune, triggered", lumFlash, "/255", false);
         c.gt("the trigger brightens the rune", lumFlash - lumRune, 2.0);
         return true;

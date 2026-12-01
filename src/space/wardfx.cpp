@@ -115,10 +115,13 @@ namespace {
             rlMultMatrixf(MatrixToFloat(r.model));
             rlSetTexture(atlas.id);
             rlBegin(RL_QUADS);
-            // Two layers: a wide soft halo (the glyph doubled in size, faint) and the glyph itself.
-            for (int layer = 0; layer < 2; ++layer) {
-                const float s = layer == 0 ? 1.8f : 1.0f;
-                const Color c = ToColor(r.colour, (layer == 0 ? 0.25f : 0.85f) * std::min(glow, 1.0f));
+            // Layers: a wide soft halo (the glyph at 1.8x, faint), the glyph itself, and while a trigger flashes (glow over 1)
+            // the glyph again a little larger: additive, so the flash adds light where one layer would clip at alpha 1.
+            for (int layer = 0; layer < 3; ++layer) {
+                const float s = layer == 0 ? 1.8f : layer == 1 ? 1.0f : 1.12f;
+                const float alpha = layer == 0 ? 0.4f * std::min(glow, 1.0f) : layer == 1 ? std::min(glow, 1.0f) : glow - 1.0f;
+                if (alpha <= 0.0f) continue;
+                const Color c = ToColor(r.colour, alpha);
                 const Vector3 a = Vector3Scale(ax, s), b = Vector3Scale(az, s);
                 const Vector3 q0 = Vector3Add(o, Vector3Subtract(Vector3Negate(a), b)), q1 = Vector3Add(o, Vector3Add(Vector3Negate(a), b));
                 const Vector3 q2 = Vector3Add(o, Vector3Add(a, b)), q3 = Vector3Add(o, Vector3Subtract(a, b));
