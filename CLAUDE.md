@@ -145,13 +145,27 @@ test; add a line when something goes wrong).
   **Routine batches (user, 2026-11-29):** groomed easy fixes, test chunks and data changes go to a Sonnet subagent that
   orchestrates `code_worker` (batched; `must_fail_on_base=true` for test+fix chunks), in the sandbox. Opus sessions
   design and do the final review. (First run: 16 fixes in 6 PRs for about $6.)
-- **code_worker (#2214, user 2026-11-28):** hand well-defined chunks to the deweyserver MCP `code_worker`, batched
-  (`batch="<name>"`, several independent chunks at once): unit tests, data changes, a single function, a scenario file.
-  Design, multi-file changes, protocol/save changes and visual work stay with you. Pin every value, name, input and the
-  test in the spec; for files over ~1,000 lines give the function, its line range and the insertion point. Review every
-  diff (passing tests don't prove it right); nits only: apply as-is. `code_worker_batch(name)` gives one `apply`
-  command. Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
-  **A code_worker batch names its reviewer** in the PR body (the session or role that reads every diff before `ready`).
+- **code_worker, STRICT RULE (#2214; user 2026-11-28, made strict 2026-12-01):** every code edit goes through the
+  deweyserver MCP `code_worker`, in every session (feature sessions, subagents, the coordinator). **No manual edits
+  of source, tests, shaders or data** (`src/`, `tests/`, `resources/`, `tools/`) with Edit, Write or sed while
+  code_worker can do the task. This holds until the user lifts it, or code_worker shows it can't carry it (below).
+  - **How:** batched (`batch="<name>"`, several independent chunks at once). Read code_worker's own help for the size
+    and step limits (they change with the model; don't copy them here). A job that exceeds them is split, not edited by hand.
+    Pin every value, name, input and the test in the spec; for files over ~1,000 lines give the function, its line range
+    and the insertion point; test+fix chunks set `must_fail_on_base=true`. Build and test in the sandbox
+    (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
+  - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
+    spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
+    role that reads every diff before `ready`).
+  - **Manual edits allowed only when** code_worker can't do the task: a job failed twice after the spec was
+    sharpened, the change needs a visual or interactive loop (shaders, camera, UI feel: you tune it with captures),
+    a design or multi-file refactor too big for one chunk even when split, a protocol/save change, deweyserver or the
+    model is down or art-mode is on (jobs fail then), or a one-line fix to code_worker's own output or to docs.
+    Say so in the PR body: "manual edit: <file>, <why code_worker couldn't>".
+  - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
+    (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
+  - Design, architecture, planning and review stay with the session; code_worker writes the code.
+  Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests. **No "PR ready" message to the coordinator (#2469):**
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label

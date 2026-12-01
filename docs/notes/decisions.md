@@ -285,6 +285,9 @@ Rulings 2026-11-24 to 2026-11-26 (user)
 - code_worker (user, 2026-11-28, #2214): opt-in by task type for all sessions (the CLAUDE.md rule). The strict trial (no
   hand edits) stays with Progression and Tools and CI until Tools and CI reports its verdicts on #2214; a strict rule for
   everyone is decided after the 35B model is in and benchmarked. A review that finds only nits applies the diff as-is.
+- code_worker made strict for all sessions (user, 2026-12-01): every code edit goes through code_worker; manual edits
+  only when it can't do the task (CLAUDE.md lists the cases and the PR-body note). Runs on the 64K llm-small (the 35B MoE
+  was too slow on the 5060 Ti under load); limits live in the tool's help, not in CLAUDE.md.
 - Research picks (user, 2026-11-26): progression state (research, blueprints, map) is team-scoped and sent to late
   joiners; world saves get a name palette (part/item names in the save instead of relying on enum order). Twelve
   research items moved to the front of the session queues.
