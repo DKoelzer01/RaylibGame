@@ -8,7 +8,7 @@ namespace {
 // The keys in VoxelMaterial order: the one place the enum meets the data (a new material adds its key here).
 const char* const kKeys[] = { "rock", "regolith", "ice", "ore", "sand", "gravel", "grass", "snow", "clay",
                               "granite", "basalt", "sandstone", "limestone", "marble",
-                              "pebbles", "silt", "mud", "farmland", "ash", "lava", "mana_field", "mycelium", "sulfur_crust" };
+                              "pebbles", "silt", "mud", "farmland", "ash", "lava", "mana_field", "mycelium", "sulfur_crust", "salt_crust", "nitre_crust" };
 static_assert(sizeof(kKeys) / sizeof(kKeys[0]) == (size_t)VoxelMaterial::Count, "a VoxelMaterial without a key");
 
 std::string Trim(const std::string& s) {

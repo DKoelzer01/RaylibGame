@@ -1,6 +1,7 @@
 // Art model registry (#2454): models.txt, job-thread loads, hot reload. See artregistry.h.
 #include "artregistry.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -61,6 +62,7 @@ struct Registry {
     std::vector<Slot> slots;
     std::unordered_map<std::string, size_t> byId;
     std::vector<AttachRule> attach; // (#2558) the table's attach lines
+    std::vector<ModelEntry> testEntries; // (#2773) ArtModels_TestEntry: after the table's
 };
 
 Registry& R() {
@@ -93,6 +95,10 @@ void LoadTable(Registry& r) {
     r.attach.clear();
     if (r.tableTime && ReadText(r.tablePath, text) && !ParseModelTable(text, entries, &err, &r.attach))
         LOG_WARN("art", "%s: %s (the entries before it are used)", r.tablePath.c_str(), err.c_str());
+    for (const ModelEntry& t : r.testEntries) { // the later line wins
+        auto same = std::find_if(entries.begin(), entries.end(), [&](const ModelEntry& e) { return e.id == t.id; });
+        if (same != entries.end()) *same = t; else entries.push_back(t);
+    }
     std::vector<Slot> slots;
     std::unordered_map<std::string, size_t> byId;
     for (ModelEntry& e : entries) {
@@ -248,6 +254,15 @@ int ArtModels_Poll(double now) {
             if (s.requested && !s.loading && ModTime(s.path) != s.loadedTime) StartLoad(r, s);
     }
     return swapped;
+}
+
+void ArtModels_TestEntry(const std::string& id, const std::string& file) {
+    Registry& r = Ready();
+    ModelEntry e;
+    e.id = id;
+    e.file = file;
+    r.testEntries.push_back(std::move(e));
+    LoadTable(r);
 }
 
 } // namespace art

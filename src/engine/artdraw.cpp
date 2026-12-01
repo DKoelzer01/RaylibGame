@@ -206,7 +206,9 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
                     glUniform4fv(locBase, 1, mat.baseColor);
                 if (tb) BindTexture(kUnitBase, tb);
                 if (withMaterial) {
-                    const float em[3] = { mat.emissive[0] * mat.emissiveStrength, mat.emissive[1] * mat.emissiveStrength, mat.emissive[2] * mat.emissiveStrength };
+                    const float* ec = p.material >= 0 && p.material == in.tint.glowMaterial ? in.tint.glowRgb : mat.emissive; // (#2773)
+                    const float es = mat.emissiveStrength * in.tint.emissive;
+                    const float em[3] = { ec[0] * es, ec[1] * es, ec[2] * es };
                     glUniform3fv(locEmissive, 1, em);
                     glUniform2f(locMR, mat.metallic, mat.roughness);
                     glUniform4f(locMaps, tb ? 1.0f : 0.0f, tn ? 1.0f : 0.0f, tm ? 1.0f : 0.0f, te ? 1.0f : 0.0f);

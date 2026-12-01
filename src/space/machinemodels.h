@@ -38,4 +38,18 @@ int Machine_SmokePoints(const Plot& plot, size_t part, Vector3* outBody, int max
 bool Machine_RaycastDetails(const Plot& plot, Vector3 origin, Vector3 dir, float maxDist, int& part, float& dist);
 bool Machines_TestStack(); // --test-machine-stack (#221)
 
+// (#2773) A machine's look on its .glb (the art contract on #2773): working; idle (idle, no load); blocked (stalled: output
+// full, no fuel, no water, overvoltage...); unpowered (no power). The model plays its clip of the look's name (or the
+// models.txt `clip <look> <name>` line), crossfading over kMachineLookBlendS; every emissive material is scaled by
+// MachineLook_Emissive; a material named "mana_glow" shows the machine's mana kind (a siphon: its node's). A joined client
+// sees working and idle only (stalls are not replicated).
+enum class MachineLook : uint8_t { Idle, Working, Blocked, Unpowered };
+constexpr float kMachineLookBlendS = 0.3f;
+const char* MachineLook_Name(MachineLook l);                         // "idle", "working", "blocked", "unpowered"
+MachineLook MachineLook_Of(bool working, bool stalled, bool unpowered);
+float MachineLook_Emissive(MachineLook l, double t);                 // at game time t (s): working 1, idle 0.3, blocked 0.3..1, unpowered 0
+void Machines_TestLook(int look);       // tests: every machine shows MachineLook(look); -1: the factory's
+int Machines_LookCount(MachineLook l);  // tests: machines drawn by a .glb in that look last frame
+int Machines_PosedCount();              // tests: of them, posed by a look clip
+
 #endif
