@@ -3,6 +3,7 @@
 // sends a ripple over it (brighter still while it runs, gone after kWardRippleS). Then, looking down, a rune mark on the
 // ground 1.8 m ahead brightens it, and flashes brighter when triggered.
 #include "scenario.h"
+#include "foliage.h"
 #include "player.h"
 #include "wardfx.h"
 #include "world.h"
@@ -20,9 +21,10 @@ void LookAhead(float down = 0.25f) {
     player.forward = Vector3Normalize(Vector3Subtract(ahead, Vector3Scale(player.up, down)));
 }
 // The rune: looking down at it close by, where the ground shows between the grass blades (as visual/spellfx-table's scorch).
-// The crosshair a little beyond the rune, not on it: the held tool's preview at the crosshair hid a rune under it (it sat
-// at the screen's centre: diag 2026-12-01; drawn without the depth test it showed).
-void LookAtRune() { LookAhead(0.55f); }
+// The crosshair a little beyond the rune (the held tool's preview sits at the crosshair), and no foliage: knee-high grass
+// covers the ground 1.8 m ahead, and a mark lying flat on it shows only where the blades part (a rune belongs on a floor:
+// a shrine's, a plot's). The steps put foliage back when they are done.
+void LookAtRune() { LookAhead(0.55f); foliageEnabled = false; }
 // px each way round the rune's centre: the whole 1 m glyph at 1.8 m (about 140 px across at 960 wide). The class glyph is a
 // ring, empty in the middle: a box on the centre alone saw nothing (capture ward-rune2776-044740).
 constexpr int kRuneBox = 70;
@@ -145,6 +147,7 @@ SCENARIO("visual/ward-dome") {
         lumFlash = LumAround(c, runeAt, kRuneBox);
         c.metric("luminance on the rune, triggered", lumFlash, "/255", false);
         c.gt("the trigger brightens the rune", lumFlash - lumRune, 2.0);
+        foliageEnabled = true;
         return true;
     });
 }

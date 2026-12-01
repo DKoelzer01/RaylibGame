@@ -111,8 +111,9 @@ namespace {
             const Vector3 o = Vector3Scale(n, kLift);
             float uv0[2], uv1[2];
             SpellIcons_UV(r.glyph, uv0, uv1);
-            rlPushMatrix();
-            rlMultMatrixf(MatrixToFloat(r.model));
+            // The corners through the model on the CPU, drawn in render space (as SpellFx's marks): under rlMultMatrixf the
+            // quad landed away from its place, under the ground (visual/ward-dome, 2026-12-01).
+            const auto at = [&r](Vector3 v) { return Vector3Transform(v, r.model); };
             rlSetTexture(atlas.id);
             rlBegin(RL_QUADS);
             // Layers: a wide soft halo (the glyph at 1.8x, faint), the glyph itself, and while a trigger flashes (glow over 1)
@@ -123,8 +124,8 @@ namespace {
                 if (alpha <= 0.0f) continue;
                 const Color c = ToColor(r.colour, alpha);
                 const Vector3 a = Vector3Scale(ax, s), b = Vector3Scale(az, s);
-                const Vector3 q0 = Vector3Add(o, Vector3Subtract(Vector3Negate(a), b)), q1 = Vector3Add(o, Vector3Add(Vector3Negate(a), b));
-                const Vector3 q2 = Vector3Add(o, Vector3Add(a, b)), q3 = Vector3Add(o, Vector3Subtract(a, b));
+                const Vector3 q0 = at(Vector3Add(o, Vector3Subtract(Vector3Negate(a), b))), q1 = at(Vector3Add(o, Vector3Add(Vector3Negate(a), b)));
+                const Vector3 q2 = at(Vector3Add(o, Vector3Add(a, b))), q3 = at(Vector3Add(o, Vector3Subtract(a, b)));
                 rlColor4ub(c.r, c.g, c.b, c.a);
                 rlTexCoord2f(uv0[0], uv1[1]); rlVertex3f(q0.x, q0.y, q0.z);
                 rlTexCoord2f(uv0[0], uv0[1]); rlVertex3f(q1.x, q1.y, q1.z);
@@ -133,7 +134,6 @@ namespace {
             }
             rlEnd();
             rlSetTexture(0);
-            rlPopMatrix();
             ++runesDrawn;
         }
         rlDrawRenderBatchActive();
