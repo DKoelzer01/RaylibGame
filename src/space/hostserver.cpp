@@ -767,14 +767,16 @@ namespace {
     void OnDungeonAction(uint32_t conn, Remote& rm, Planetoid& b, Plot& plot, const MsgMachineAction& a) {
         auto refuse = [&](const char* why) { ++machineActionsRefused; SendMsg(conn, MsgChat{ 0, why }); };
         const Part& pt = plot.parts[a.part];
-        const bool vault = a.action == kMachineActUnlockVault;
-        if (vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
+        const bool vault = a.action == kMachineActUnlockVault, hatch = a.action == kMachineActToggleHatch;
+        if (hatch ? !IsHatchType(pt.type) : vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
         const Int3 c = pt.origin;
         const Vector3 at = plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
         if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kMachineReach) { refuse("That is out of reach"); return; }
         std::vector<PartEdit> edits;
         const auto before = AllAmounts(rm.inventory);
-        if (vault) {
+        if (hatch) {
+            if (Station_ToggleHatch(plot, a.part, &edits) == -2) { refuse("Interlocked: the other door of the lock is open"); return; }
+        } else if (vault) {
             if (!rm.inventory.remove("dungeon_key", 1)) { refuse("Locked: it needs a dungeon key"); return; }
             Dungeon_UnlockVault(plot, a.part, &edits);
             SendMsg(conn, MsgChat{ 0, "The vault door unlocks" });
@@ -814,7 +816,7 @@ namespace {
         Plot* plot = b && b->plots ? b->plots->byId(a.plot) : nullptr;
         auto refuse = [&](const char* why) { ++machineActionsRefused; SendMsg(conn, MsgChat{ 0, why }); };
         if (rit == remotes.end() || rit->second.survival.dead) return;
-        if (a.action == kMachineActUnlockVault || a.action == kMachineActPullLever) { // (#1684) a dungeon's door or lever: not a machine
+        if (a.action == kMachineActUnlockVault || a.action == kMachineActPullLever || a.action == kMachineActToggleHatch) { // (#1684) a dungeon's door or lever, (#1275) a station hatch: not a machine
             if (!plot || a.part < 0 || a.part >= (int)plot->parts.size()) { refuse("That isn't there any more"); return; }
             const Vector3 at = plot->toBody({ (plot->parts[a.part].origin.x + 0.5f) * kCellSize, (plot->parts[a.part].origin.y + 0.5f) * kCellSize, (plot->parts[a.part].origin.z + 0.5f) * kCellSize });
             if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343)

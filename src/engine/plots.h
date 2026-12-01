@@ -78,6 +78,8 @@ enum class PartType : uint8_t {
     Shrine,                                                          // (#2402) a ward against burden: ~16 m around it symptoms pause, and a night spent there removes burden (shrine.h)
     TransmutationCircle,                                             // (#2391 P8) by hand, no power: one material into another that shares an aspect, paid in Aether essence (transmute.h)
     TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
+    Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
+    Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -141,6 +143,9 @@ bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: 
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
 inline bool GateSolid(const Part& p) { return GateLocked(p) || GatePortcullis(p); }                   // a gate people cannot walk through
+inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartType::Airlock; } // (#1275) an airlock door is a hatch that will not open while its pair is open
+inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
+inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
