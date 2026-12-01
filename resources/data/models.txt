@@ -105,6 +105,9 @@ model item:weapon_bow tools/bow.glb
 model item:weapon_sling tools/sling.glb
 model item:throwing_stone tools/stone.glb
 model proj:arrow tools/arrow.glb
+# (#1275) station doors: origin the footprint floor centre, the board on x = 0; drawn shut (the game hides an open one)
+model part:hatch stations/hatch.glb
+model part:airlock stations/airlock.glb
 # (#2672 batch C) the rotation machines: art-sources/machines/rotation_build.py (MODEL=<the file's name>). The bodies carry the
 # bearing stands; what turns (flywheel, blade, camshaft, paddles, trommel, wheel, drum) is drawn by rotationmodels.cpp on top.
 model part:mechanical_saw machines/mechanical_saw.glb
