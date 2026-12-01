@@ -5,6 +5,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace {
 constexpr float kCell = kUndergroundSiteCell;
@@ -205,5 +206,36 @@ TEST(UndergroundSites, SitesJoinAPassageAndStayInSolidRock) {
         EXPECT_NEAR(UndergroundSites_BoxDistance(s, s.anchor), s.anchorRadius + kUndergroundSiteEntry, 0.01f);
         for (size_t j = 0; j < i; ++j) EXPECT_TRUE(sites[j].cx != s.cx || sites[j].cy != s.cy || sites[j].cz != s.cz) << "one site a cell";
     }
+}
+
+// The census of a 3 km cube under the ground (printed for the record): sites stand in every band and both eras, and a
+// fifth or less of the cells that could hold one do (the chance, less the cells whose passages leave no room).
+TEST(UndergroundSites, CensusByBandAndEra) {
+    PlanetField f(42u, 32000.0f, false);
+    const Vector3 dir = Vector3Normalize({ 0.3f, 0.8f, 0.52f });
+    const Vector3 p = Vector3Scale(dir, f.radius + f.elevation(dir) - 450.0f);
+    const int x0 = (int)floorf(p.x / kCell), y0 = (int)floorf(p.y / kCell), z0 = (int)floorf(p.z / kCell);
+    int cells[3] = {}, sites[3] = {}, native = 0, total = 0;
+    for (int x = x0 - 6; x < x0 + 6; ++x)
+        for (int y = y0 - 6; y < y0 + 6; ++y)
+            for (int z = z0 - 6; z < z0 + 6; ++z) {
+                const Vector3 mid = { (x + 0.5f) * kCell, (y + 0.5f) * kCell, (z + 0.5f) * kCell };
+                const float len = Vector3Length(mid), depth = f.radius + f.elevation(Vector3Scale(mid, 1.0f / len)) - len;
+                if (UndergroundSites_Chance(depth, len - f.mantleRadiusValue()) <= 0.0f) continue;
+                ++cells[(int)kDepth.bandAt(depth) - (int)DepthBand::Shallow];
+                const UndergroundSite s = UndergroundSites_Of(f, x, y, z);
+                if (!s.exists) continue;
+                ++sites[std::clamp((int)kDepth.bandAt(s.depth) - (int)DepthBand::Shallow, 0, 2)];
+                native += s.era == UndergroundEra::Native;
+                ++total;
+            }
+    printf("[  census  ] cells that could hold a site (shallow, middle, deep): %d %d %d; sites: %d %d %d; native %d of %d\n",
+           cells[0], cells[1], cells[2], sites[0], sites[1], sites[2], native, total);
+    for (int b = 0; b < 3; ++b) {
+        EXPECT_GT(sites[b], 0) << "band " << b;
+        EXPECT_LE(5 * sites[b], cells[b] + 5) << "band " << b;
+    }
+    EXPECT_GT(native, 0);
+    EXPECT_LT(native, total);
 }
 #endif
