@@ -9,7 +9,7 @@ game's source files are 27-70K tokens, more than a 32K slot holds, so whole-file
 Reads /task/task.json and /task/spec.md, works in the current directory (the repo), runs /bench/testcmd.sh for the
 `test` tool, writes /run/agent.json (stats) and /run/transcript.jsonl.
 """
-import argparse, json, os, re, subprocess, time, urllib.request
+import argparse, json, os, re, subprocess, time, urllib.request, urllib.error
 
 SYSTEM = """You are a careful C++ engineer implementing one small, fully specified change in the RaylibGame repository
 (a C++17 raylib planet game). Claude designed the change; you implement exactly the spec, nothing more.
@@ -216,6 +216,19 @@ class Agent:
             msg["_cut_off"] = True
         return msg
 
+    def chat_fit(self, messages):
+        """chat(), but a prompt over the slot's context (llama.cpp: HTTP 400 "exceeds the available context size",
+        #2926) is trimmed to half the budget and sent once more, instead of ending the job."""
+        try:
+            return self.chat(messages)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace") if e.fp else ""
+            if e.code != 400 or "exceeds the available context" not in body:
+                raise
+            self.stats["ctx_retries"] = self.stats.get("ctx_retries", 0) + 1
+            self.trim(messages, self.a.ctx_chars // 2)
+            return self.chat(messages)
+
     def trim(self, messages, budget_chars):
         """Keep the conversation under the slot's context: shorten the oldest tool results first. Only when over the
         budget, and then down to 60 % of it in one go: every edit to an early message makes llama.cpp re-process the
@@ -252,7 +265,7 @@ class Agent:
                     "lines), then call test.")})
             self.trim(messages, self.a.ctx_chars)
             try:
-                msg = self.chat(messages)
+                msg = self.chat_fit(messages)
             except Exception as e:
                 self.stats["stop"] = f"model error: {e}"
                 break
