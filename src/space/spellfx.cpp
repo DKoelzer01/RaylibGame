@@ -400,9 +400,9 @@ static void DrawRings(Scene& world) {
         rlEnd();
         if (const Model* shell = BurstShell()) {
             // (#2770) Art's shell (#2814, an icosahedron of radius 1 m): a faint dome swelling with the ring (its lower half
-            // is under the ground). GUESS: 0.7 of the ring's radius, a tenth of its strength.
+            // is under the ground). GUESS: 0.7 of the ring's radius, 0.3 of its strength (a tenth did not show by day).
             rlDrawRenderBatchActive();
-            shell->materials[0].maps[MATERIAL_MAP_DIFFUSE].color = { cr, cg, cb, (unsigned char)(a * 0.1f) };
+            shell->materials[0].maps[MATERIAL_MAP_DIFFUSE].color = { cr, cg, cb, (unsigned char)(a * 0.3f) };
             const float r = 0.7f * outer;
             DrawMesh(shell->meshes[0], shell->materials[0], MatrixMultiply(MatrixScale(r, r, r), MatrixTranslate(up.x * lift, up.y * lift, up.z * lift)));
         }

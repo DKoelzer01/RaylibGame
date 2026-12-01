@@ -36,20 +36,6 @@ Vector3 Ahead(ScenarioCtx& c) {
     return Vector3Scale(d, c.field->radius + c.field->elevation(d) + 1.0f);
 }
 double lumOff = 0.0, lumOn = 0.0;
-// Mean luminance in a `half`-pixel square around where the ground under body-local `local` shows on screen.
-double LumAround(ScenarioCtx& c, Vector3 local, int half) {
-    const float r = Vector3Length(local);
-    const Vector3 ground = Vector3Scale(local, (r - 1.0f) / r); // (Ahead is 1 m up)
-    const Vector2 px = GetWorldToScreen(c.body->toWorld(ground), c.world.camera);
-    Image im = LoadImageFromScreen();
-    ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-    const Color* p = (const Color*)im.data;
-    double sum = 0.0; int n = 0;
-    for (int y = std::max(0, (int)px.y - half); y < std::min(im.height, (int)px.y + half); ++y)
-        for (int x = std::max(0, (int)px.x - half); x < std::min(im.width, (int)px.x + half); ++x) { const Color k = p[y * im.width + x]; sum += 0.2126 * k.r + 0.7152 * k.g + 0.0722 * k.b; ++n; }
-    UnloadImage(im);
-    return n ? sum / n : 0.0;
-}
 Vector3 scorchAt{};
 // The drawn terrain under body-local `local` (a ray down from 2 m above it): the field's elevation can sit tens of cm
 // under the meshed surface, and a ring lifted only 0.15 m off it is hidden by the depth test.
@@ -115,7 +101,7 @@ SCENARIO("visual/spellfx-table") {
         // (the camera has turned by now: measured where the scorch will be) 1.8 m ahead, low on the screen, where the ground
         // shows between the grass blades; further off the blades hide it.
         scorchAt = AheadSide(c, 0.0f, 1.8f);
-        lumOff = LumAround(c, scorchAt, 50);
+        lumOff = LumRingBox(c, TerrainBelow(c, scorchAt), 0.8f);
         if (lumOff < 1.0) return false; // (a loading screen: black)
         c.metric("ground luminance unmarked", lumOff, "/255", false);
         return true;
@@ -129,7 +115,7 @@ SCENARIO("visual/spellfx-table") {
     s.step("the ground scorched", 5.0, [](ScenarioCtx& c) {
         LookDown();
         if (c.t < 2.0) return false; // the flames and smoke gone
-        lumOn = LumAround(c, scorchAt, 50);
+        lumOn = LumRingBox(c, TerrainBelow(c, scorchAt), 0.8f);
         c.metric("ground luminance scorched", lumOn, "/255", false);
         c.gt("the scorch is drawn", SpellFx_MarksDrawn(), 0.5);
         c.gt("the scorch darkens the ground", lumOff - lumOn, 3.0);
