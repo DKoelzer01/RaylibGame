@@ -124,6 +124,10 @@ void Projectiles_Reset();
 int Projectiles_Count();
 // (#2767, spell carriers) Where shot `id` is now (body-local); false: no such shot (it ended, or its body unloaded).
 bool Projectiles_Where(uint32_t id, DVec3& pos);
+// (#2900, `seek`) The body shot `id` flies on (its net id, 0: no such shot) and its velocity; and a new velocity for it (its
+// clients' copies fly on from here, as after a bounce).
+uint64_t Projectiles_BodyOf(uint32_t id, Vector3* vel = nullptr);
+bool Projectiles_Steer(uint32_t id, Vector3 vel);
 int Projectiles_Events(ProjEvent what); // authoritative events of that kind so far (tests)
 
 // The integration (pure, tests): advances pos and vel by dt under `g` along -up in sub-steps; `solid(a, b)` says whether

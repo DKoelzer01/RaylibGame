@@ -48,12 +48,16 @@ struct SpellWorldApi {
     virtual DVec3 EndCarrier(uint32_t carrier) { (void)carrier; return {}; }
     // (#2898) Where a flying carrier is now (a pulse releases its payload from there); false: it is gone.
     virtual bool Where(uint32_t carrier, DVec3& at) { (void)carrier; (void)at; return false; }
+    // (#2900, `seek`) Turns a flying carrier toward the creature `hint` or the nearest hostile creature within rangeM; false: it stayed.
+    virtual bool Steer(uint32_t carrier, uint64_t hint, float rangeM) { (void)carrier; (void)hint; (void)rangeM; return false; }
     // The creatures and players within radiusM of from.origin, nearest first (ties: lower id), at most `max`; returns the count.
     virtual int Burst(const SpellCtx& from, float radiusM, int max, std::vector<SpellTarget>& hits, std::vector<DVec3>& at) { (void)from; (void)radiusM; (void)max; hits.clear(); at.clear(); return 0; }
     // May the caster's damage reach that player (pvp on and another team).
     virtual bool Hostile(uint64_t caster, uint64_t player) { (void)caster; (void)player; return false; }
 };
 
+constexpr int kSpellSeekTicks = 6;            // (#2900) a seeking bolt looks for its target this often
+constexpr float kSpellChainRangeM = 6.0f;     // (#2900) a chain jumps to a creature this near the last one
 constexpr int kSpellCarriersPerCaster = 16;   // live flying carriers a caster; one more is not launched
 enum class CarrierEnd : uint8_t { Creature, Player, Solid, Expire, Pass, Bounce };   // Solid: ground or a part; Pass (#2899): a `pierce` bolt struck a creature and flies on
 
