@@ -325,6 +325,10 @@ public:
     // nearWater = inLake (in a lake's water; lakeIsPond of those at the pond's own level) + lakeBank + river.
     struct PondCensus { int bake = 0, kept = 0, shadowed = 0, nearWater = 0, inLake = 0, lakeIsPond = 0, lakeCellsMax = 0, lakeBank = 0, river = 0,
                         low = 0, depth = 0, within = 0, wet = 0; float nearest = -1.0f, smallest = -1.0f;
+                        // (#2526) The first 40 kept ponds within `within`, on a 2 m grid: samples inside the water (dist < r) whose ground
+                        // stands over the level + 0.2 m (a dry floor), and samples 1-6 m past the water's edge (1.05 r) whose ground lies
+                        // 0.2 m or more under the level with no water drawn there (the water ends on a wall: a drowned shore).
+                        long shoreSamples = 0, dryFloor = 0, drowned = 0; int sampledPonds = 0;
                         float nearestWet = -1.0f; Vector3 nearestWetDir{ 0, 1, 0 }; }; // the nearest hollow showing water (any rule)
     PondCensus pondCensus(Vector3 dir, float within) const;
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above

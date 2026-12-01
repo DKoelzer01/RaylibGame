@@ -389,6 +389,12 @@ SCENARIO("world/surface-consistency") {
         c.metric("pond rejects: level too low", pc.low, "ponds");
         c.metric("pond rejects: bowl depth", pc.depth, "ponds");
         c.metric("pond rejects (share of the bake's ponds)", pc.bake ? 100.0f * (pc.bake - pc.kept) / pc.bake : 0.0f, "%");
+        // (#2526, step 5's baseline) The kept ponds' shores as drawn: dry floor inside the water, drowned ground past its edge.
+        c.note(TextFormat("pond shores: %d ponds within %.0f m, %ld samples on a 2 m grid, %ld dry floor (ground over the level inside), %ld drowned shore (ground under the level, no water)",
+                          pc.sampledPonds, kReach, pc.shoreSamples, pc.dryFloor, pc.drowned));
+        c.metric("pond dry-floor samples", (double)pc.dryFloor, "samples");
+        c.metric("pond drowned-shore samples", (double)pc.drowned, "samples");
+        c.metric("ponds sampled for the shore", pc.sampledPonds, "ponds", false);
 
         long cells = 0, steep = 0, steepHard = 0, faced = 0;
         std::vector<float> rises;

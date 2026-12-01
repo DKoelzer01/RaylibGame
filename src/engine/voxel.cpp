@@ -677,6 +677,23 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
         ++c.kept;
         const float arc = acosf(std::clamp(Vector3DotProduct(d, p.dir), -1.0f, 1.0f)) * radius;
         if (arc <= within) ++c.within;
+        if (arc <= within && c.sampledPonds < 40) { // (#2526) the shore as the terrain draws it (the baseline for one still-water rule)
+            ++c.sampledPonds;
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(p.dir, fabsf(p.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+            const Vector3 t2 = Vector3CrossProduct(t1, p.dir);
+            const float edge = 1.05f * p.r, span = edge + 6.0f;
+            for (float x = -span; x <= span; x += 2.0f)
+                for (float y = -span; y <= span; y += 2.0f) {
+                    const float dist = sqrtf(x * x + y * y);
+                    const bool inside = dist < p.r, ring = dist >= edge + 1.0f && dist <= span;
+                    if (!inside && !ring) continue;
+                    const Vector3 q = Vector3Normalize(Vector3Add(p.dir, Vector3Add(Vector3Scale(t1, x / radius), Vector3Scale(t2, y / radius))));
+                    const float g = elevation(q, 0.0f);
+                    ++c.shoreSamples;
+                    if (inside && g > p.level + 0.2f) ++c.dryFloor;
+                    if (ring && g < p.level - 0.2f && waterElevation(q, 0.0f) < p.level - 0.1f) ++c.drowned;
+                }
+        }
         if (c.nearest < 0.0f || arc < c.nearest) c.nearest = arc;
         if (c.smallest < 0.0f || p.r < c.smallest) c.smallest = p.r;
     }
