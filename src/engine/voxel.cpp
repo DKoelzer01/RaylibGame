@@ -2790,6 +2790,34 @@ void PlanetField::caveMouthsList(Vector3 dir, float range, int kind, std::vector
     });
 }
 
+void PlanetField::faultFissuresNear(Vector3 dir, int most, std::vector<Vector3>& out, std::vector<float>* halfLengths) const {
+    out.clear(); if (halfLengths) halfLengths->clear();
+    if (!CavesGraph() || moon) return;
+    const Vector3 home = Vector3Normalize(dir);
+    constexpr int kDirs = 200000;   // ~0.5 km apart on a 60 km planet
+    std::vector<std::pair<float, Vector3>> onLine; // points within ~300 m of a fault line: the distance from dir, the direction
+    for (int i = 0; i < kDirs; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / kDirs, r = sqrtf(1.0f - y * y), a = 2.39996323f * i;
+        const Vector3 d = { r * cosf(a), y, r * sinf(a) };
+        float region = 0.0f;
+        const float v = Strata_FaultValue(Vector3Scale(d, radius), fieldSeed, &region);
+        if (region >= 0.3f && fabsf(v) < 0.012f) onLine.push_back({ Vector3Distance(d, home), d });
+    }
+    std::sort(onLine.begin(), onLine.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<Vector3> mids;
+    std::vector<float> radii;
+    for (size_t k = 0; k < onLine.size() && k < 150 && (int)out.size() < most; ++k) {
+        caveMouthsList(onLine[k].second, 200.0f, 6, mids, &radii);
+        for (size_t m = 0; m < mids.size() && (int)out.size() < most; ++m) {
+            bool dup = false;
+            for (const Vector3& q : out) dup = dup || Vector3Distance(q, mids[m]) < 1.0f;
+            if (dup) continue;
+            out.push_back(mids[m]);
+            if (halfLengths) halfLengths->push_back(radii[m]);
+        }
+    }
+}
+
 void PlanetField::caveLinksNear(Vector3 dir, float range, std::vector<CaveLinkPath>& out) const {
     out.clear();
     if (!CavesGraph() || moon || !CaveBandsOn()) return;
@@ -3037,7 +3065,7 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
             const float hl2 = hx * hx + hy * hy + hz * hz;
             const float hl = sqrtf(hl2);
             if (hl > 1e-3f) {
-                const float sc = 0.1f + 0.9f * rw / hl;
+                const float sc = 0.1f + 0.9f * rw / (K.slot == 1 ? len : hl);       // (#1076: a slot squeezes in its own measure, cavekinds.h)
                 const float px = s[0] + abx * t + hx * sc, py = s[1] + aby * t + hy * sc, pz = s[2] + abz * t + hz * sc;
                 // (#1022, user 2026-11-20) Large irregular outcrops: rock forms ~9 m (2 octaves) and creases ~3.2 m (|n|: hard
                 // edges), weights 2.9 / 0.8. RAYLIBGAME_CAVE_WALLS=0: the walls as first merged (v22: ~3 m forms in 3 octaves,

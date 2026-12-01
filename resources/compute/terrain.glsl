@@ -505,7 +505,7 @@ float caveGraphDistance(vec3 q, out float solid) {
             precise float hl = xsqrt(hl2);
             if (hl > 1e-3) {
                 precise float rw90 = 0.9 * rw;
-                precise float sq = xdiv(rw90, hl);
+                precise float sq = xdiv(rw90, kCK_slot[ki] == 1 ? len : hl);   // (#1076: a slot squeezes in its own measure, as voxel.cpp)
                 precise float sc = 0.1 + sq;
                 precise float px = A.x + abx * t + hx * sc, py = A.y + aby * t + hy * sc, pz = A.z + abz * t + hz * sc;
                 bool v22 = caveWalls == 0;                                   // (#1022) 1: ~9 m forms, ~3.2 m creases; 0: v22

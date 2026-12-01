@@ -2436,7 +2436,30 @@ int main(int argc, char** argv)
             const bool dPass = deepGridOff || (dBlocks > 0 && dCaves > 0 && dCarved > 0 && dOver == 0);
             printf("bench: terrain gpu: under the band's floor: %d blocks at deep passages (%d with cave segments, %lld samples carved), %lld samples over 1e-4 -> %s\n",
                    dBlocks, dCaves, dCarved, dOver, dPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass && dPass ? 0 : 1;
+            // (#1076) Fault fissures (cave segments of kind fissure, far from the start: none of the blocks above meets one):
+            // blocks centred on the middles of the 6 nearest, at 0.25-4 m strides, CPU against the GPU.
+            int fBlocks = 0, fCaves = 0, fissures = 0; long long fOver = 0;
+            {
+                std::vector<Vector3> mids;
+                pf->faultFissuresNear(home, 6, mids);
+                fissures = (int)mids.size();
+                for (const Vector3& m : mids)
+                    for (float stride : { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f }) {
+                        const Vector3 o = Vector3AddValue(m, -0.5f * stride * (E - 1));
+                        const float fp = std::max(stride, 1.0f);
+                        PlanetField::BlockGrid g;
+                        if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                        pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                        if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: fissure block dispatch failed -> FAIL\n"); return 1; }
+                        ++fBlocks; fCaves += !cav.empty();
+                        for (size_t k = 0; k < cpuB.size(); ++k) fOver += fabs((double)gpuB[k] - cpuB[k]) > 1e-4;
+                    }
+            }
+            const bool fissuresOff = getenv("RAYLIBGAME_CAVE_FISSURES") && getenv("RAYLIBGAME_CAVE_FISSURES")[0] == '0'; // (A/B: none)
+            const bool fPass = fissuresOff || fissures == 0 || (fBlocks > 0 && fCaves > 0 && fOver == 0); // (a planet may have no fault line)
+            printf("bench: terrain gpu: fault fissures: %d found, %d blocks at their middles (%d with cave segments), %lld samples over 1e-4 -> %s\n",
+                   fissures, fBlocks, fCaves, fOver, fPass ? "PASS" : "FAIL");
+            return over == 0 && bOver == 0 && gPass && dPass && fPass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {
