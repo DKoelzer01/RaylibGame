@@ -6,6 +6,7 @@
 #include "magicsight.h"
 #include "playersession.h"
 #include "voxel.h"
+#include "wardfx.h"
 #include "world.h"
 #include "worldtypes.h"
 
@@ -69,6 +70,31 @@ void Shrine_Update(Scene& world, float dt) {
     if (const float cure = ShrineNight_Step(gNight, dt, dark, gInWard); cure > 0.0f && s.burden > 0.0f) {
         Burden_Cure(s, cure);
         GameUI_Toast("A night in the shrine's ward eases your burden");
+    }
+}
+
+void Shrine_DrawWards(Scene& world) {
+    if (!player.nearest || !player.nearest->plots) return;
+    constexpr float kShowRange = 150.0f; // m from the player: further off a ward is not worth a dome
+    const DVec3 me = player.nearest->toLocalD(player.position);
+    const PlotSet& plots = *player.nearest->plots;
+    for (size_t i = 0; i < plots.plots.size(); ++i) {
+        const auto& plot = plots.plots[i];
+        if (!plot) continue;
+        const Vector3 p = plot->toPlot(me);
+        Matrix cell{};
+        bool haveCell = false;
+        for (size_t k = 0; k < plot->parts.size(); ++k) {
+            const Part& part = plot->parts[k];
+            if (part.type != PartType::Shrine) continue;
+            // On the ground under the pillar's middle (Shrine_InWard measures from its middle, 1.5 cells up: the dome's
+            // radius is the reach, so its rim on the ground lies a little inside it).
+            const Vector3 foot = { (part.origin.x + 1.0f) * kCellSize, part.origin.y * kCellSize, (part.origin.z + 1.0f) * kCellSize };
+            if (Vector3Distance(p, foot) > kShowRange + kShrineWard) continue;
+            if (!haveCell) { cell = plot->cellModel(*player.nearest, world.renderOrigin); haveCell = true; }
+            const uint32_t id = 0x5A000000u ^ ((uint32_t)i << 16) ^ (uint32_t)k; // (stable while the plot and part stay)
+            WardFx_Dome(id, MatrixMultiply(MatrixTranslate(foot.x, foot.y, foot.z), cell), { 0, 1, 0 }, kShrineWard, 0xFFE6A0); // GUESS: pale gold
+        }
     }
 }
 

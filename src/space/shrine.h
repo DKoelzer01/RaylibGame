@@ -27,3 +27,4 @@ float ShrineNight_Step(ShrineNight& n, float dt, bool dark, bool inWard);
 
 bool Shrine_LocalInWard();                  // for the symptoms' quiet check (last frame's answer)
 void Shrine_Update(Scene& world, float dt); // the local player: the ward and the night cure (called from the magic update)
+void Shrine_DrawWards(Scene& world);        // (#2776) the wards of shrines near the player as domes (magic sight shows them)

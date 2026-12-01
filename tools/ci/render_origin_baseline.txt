@@ -55,6 +55,7 @@
 1 src/space/rotationmodels.cpp
 1 src/space/scenario.cpp
 4 src/space/ship.cpp
+1 src/space/shrine.cpp
 2 src/space/spellfx.cpp
 1 src/space/spellworld.cpp
 1 src/space/storage.cpp
@@ -62,6 +63,7 @@
 1 src/space/suit.cpp
 4 src/space/survival.cpp
 1 src/space/trapping.cpp
+1 src/space/wardfx.cpp
 1 src/space/watercaves.cpp
 1 src/space/waterfalls.cpp
 4 src/space/weather.cpp

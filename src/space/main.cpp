@@ -83,6 +83,7 @@
 #include "particles.h"
 #include "projectiles.h"
 #include "spellfx.h"
+#include "wardfx.h"
 #include "spellhost.h"
 #include "ambience.h"
 #include "lightlevel.h"
@@ -1888,7 +1889,8 @@ int main(int argc, char** argv)
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
     // (#2770) Spell ground marks write no depth either: after the glass, before the particles over them.
-    world.onDraw3DLate = [&world] { SpellFx_Draw3D(world); if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
+    // (#2776) Ward domes and rune marks: translucent too, with the spell marks.
+    world.onDraw3DLate = [&world] { SpellFx_Draw3D(world); WardFx_Draw3D(world); if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
     ArtGame_Install(world, &gAvatars); // (#2452) .glb models from resources/data/models.txt, where present
     terrainTool.till = [&world](Planetoid& body, Vector3 ground, float radius) { return Farm_Till(world, body, ground, radius); }; // a hoe's RMB (#1085)
     terrainTool.swapHeld = [](const std::string& from, const std::string& to, const char* ev) { // a bucket filled or emptied
@@ -11450,6 +11452,7 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Waterfalls_Update"); Waterfalls_Update(world, frameDt); } // falls near the camera: sheets, mist and spray (#540)
             { MAIN_BUDGET("particles", 1.0); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
             SpellFx_Update(frameDt); // (#2703) spell lights age out
+            WardFx_Update(frameDt);  // (#2776) ward ripples and rune pulses
             // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)

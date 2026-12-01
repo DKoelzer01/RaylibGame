@@ -401,6 +401,7 @@ void MagicSight_Draw3D(Scene& world) {
     if (s.sight && s.shown) {
         Magic_DrawSight3D(world, MagicSight_Range(s), s.throughRock);
         MagicMachines_DrawStreams(world); // (#2772) mana flowing from a node into its siphons
+        Shrine_DrawWards(world); // (#2776) wards show to magic sight only (GUESS, #2479)
     }
     BurdenSymptoms_Draw3D(world); // (#2403) the wisp
 }
