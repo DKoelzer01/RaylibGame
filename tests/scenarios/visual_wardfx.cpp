@@ -40,6 +40,14 @@ double LumAround(ScenarioCtx& c, Vector3 at, int half) {
     UnloadImage(im);
     return n ? sum / n : 0.0;
 }
+// The drawn terrain under body-local `local` (a ray down from 2 m above it): the field's elevation can sit tens of cm under
+// the meshed surface, and a rune lifted 3 cm off it is hidden by the depth test (as visual/spellfx-table's TerrainBelow).
+Vector3 TerrainBelow(ScenarioCtx& c, Vector3 local) {
+    const Vector3 up = Vector3Normalize(local);
+    const Ray ray{ c.body->toWorld(Vector3Add(local, Vector3Scale(up, 2.0f))), Vector3Negate(c.body->dirToWorld(up)) };
+    TerrainHit hit;
+    return RaycastTerrain(c.world, ray, 6.0f, hit) && hit.planetoid == c.body ? hit.local : local;
+}
 Matrix ModelAt(ScenarioCtx& c, Vector3 local) { return c.body->localModel(DVec3(local), c.world.renderOrigin); }
 void SubmitDome(ScenarioCtx& c) { WardFx_Dome(1, ModelAt(c, domeAt), Vector3Normalize(domeAt), 3.0f, 0x9AD8FF); }
 void SubmitRune(ScenarioCtx& c) { WardFx_Rune(2, ModelAt(c, runeAt), Vector3Normalize(runeAt), "class:E", 1.0f, 0xC8A0FF); }
@@ -108,7 +116,7 @@ SCENARIO("visual/ward-dome") {
     s.step("look down, no rune", 5.0, [](ScenarioCtx& c) {
         LookAtRune();
         if (c.t < 0.6) return false; // (the camera has turned by now: the rune goes where it looks)
-        runeAt = GroundAhead(c, 1.8f);
+        runeAt = TerrainBelow(c, GroundAhead(c, 1.8f));
         lumRuneBare = LumAround(c, runeAt, 25);
         c.metric("luminance without the rune", lumRuneBare, "/255", false);
         return true;
