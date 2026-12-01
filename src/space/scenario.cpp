@@ -150,6 +150,7 @@ std::string Quote(const std::string& s) { return s.find_first_of(" \t\"") == std
 // The active run (one scenario per process).
 struct Run {
     bool active = false, finished = false, keep = false, record = true;
+    bool keepAll = false; // (#2838) --scenario-keep: every frame of a passing run stays (keep alone: only its contact sheet)
     bool noRender = false; // (#2130) this run draws nothing (RAYLIBGAME_SCENARIO_NO_RENDER and a scenario without pictures)
     ScenarioDef def;
     std::string outDir, runDir, scratch, capture, verdict = "RUNNING", reason, keepReason, waiting, args;
@@ -472,7 +473,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
         }
         else if (a == "--scenario-out" && i + 1 < argc) outDir = argv[++i];
         else if (a == "--scenario-list") { list = true; if (i + 1 < argc && argv[i + 1][0] != '-') sel = argv[++i]; }
-        else if (a == "--scenario-keep") { R.keep = true; R.keepReason = "--scenario-keep"; rest.push_back(a); }
+        else if (a == "--scenario-keep") { R.keep = true; R.keepAll = true; R.keepReason = "--scenario-keep"; rest.push_back(a); }
         else if (a == "--scenario-no-record") { R.record = false; rest.push_back(a); }
         else rest.push_back(a);
     }
@@ -714,6 +715,13 @@ int Scenario_Shutdown() {
     fs::remove_all(R.scratch, ec);
     const bool keep = R.record && (R.verdict != "PASS" || R.keep);
     if (R.record && !keep) fs::remove_all(R.capture, ec);
+    // (#2838) A passing run whose scenario asked to keep its capture (36 of them: "a look change for the user") keeps only the
+    // contact sheet: world/surface-views left 2-3 GB of frames per run in %TEMP%, 8 GB/h with the regression runs, and filled
+    // C:. A failure, or --scenario-keep, keeps every frame.
+    if (keep && R.verdict == "PASS" && !R.keepAll) {
+        const std::string sheet = R.capture + "/sheet.png";
+        for (const auto& e : fs::directory_iterator(R.capture, ec)) if (e.path().generic_string() != sheet) fs::remove_all(e.path(), ec);
+    }
     WriteResults();
     printf("scenario: results %s/results.json%s\n", R.runDir.c_str(), keep ? (", capture kept: " + R.capture).c_str() : "");
     // (#2137) A single-name run checked by hand reads its exit code; RunMany's children are judged by results.json.
