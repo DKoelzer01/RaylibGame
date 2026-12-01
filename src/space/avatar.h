@@ -32,6 +32,7 @@ struct AvatarState {
     float actionPhase = 0.0f;             // 0..1 within the current swing
     int suitTier = 0;                     // suit upgrades show as accent colours
     Color suitColor{ 0, 0, 0, 0 };        // the colour the player picked when joining (#341); alpha 0: the default suit
+    std::string model;                    // (#2863) the .glb on the avatar's rig (models.txt id): "" or missing = "avatar:player"
 };
 
 // Draw inside the 3D pass, before InstanceBatch_Flush (the boxes go through the instance batch).
