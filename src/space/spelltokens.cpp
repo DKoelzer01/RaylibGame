@@ -237,7 +237,7 @@ const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Fin
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 25u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split
+    EXPECT_EQ(SpellTokens_All().size(), 27u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
     ASSERT_EQ(Tok("on_hit").carriers.size(), 3u);
