@@ -242,6 +242,11 @@ class Agent:
             if m["role"] == "tool" and len(m["content"]) > 200:
                 # (#2777) say what was dropped, so the model knows it read this and doesn't take the stub for the file
                 m["content"] = m["content"][:120] + "\n[older output trimmed to save context: rely on the spec and your notes, don't re-read it all]"
+            elif m["role"] == "assistant" and m.get("tool_calls"):
+                for c in m["tool_calls"]:
+                    fn = c.get("function", {})
+                    if len(fn.get("arguments", "")) > 400:
+                        fn["arguments"] = json.dumps({"_trimmed": "older tool call arguments trimmed to save context; the change is in the file"})
             i += 1
 
     def run(self):
