@@ -1460,6 +1460,7 @@ int main(int argc, char** argv)
     gWorldGenWait = [bench](float progress, const char* what) {
         if (gJoin.conn) NetClient_Update(gJoin); // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
         if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return; }
+        static bool wasBaking = false; const bool baking = LoadCancel_OffersBake(what); if (baking && !wasBaking) LoadCancel_Reset(); wasBaking = baking;
         FpsLog_Frame("bake");
         static double lastPrint = -10.0;
         if (bench && GetTime() - lastPrint > 5.0) { lastPrint = GetTime(); printf("bench: world generation: %s %.0f%%\n", what, progress * 100.0f); }
@@ -1473,6 +1474,7 @@ int main(int argc, char** argv)
         if (strncmp(what, "Shaping", 7) == 0) // a real bake (a cache read is quick and says "Loading", #505)
             DrawText("A new world's terrain is shaped once (about a minute); loading it later is quick.", bx, by + 26, 16, Fade(RAYWHITE, 0.6f));
         ShaderProgress_Draw(); // (#2240)
+        if (LoadCancel_OffersBake(what) && LoadCancel_Frame(LoadCancelKind::Load)) PlanetErosion_RequestAbort(); // (#2279) Cancel on the first bake: the bake stops at its next progress point
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         EndDrawing(); FramePacer_Wait(); // (#1583) the cap raylib held before
     };
@@ -14801,15 +14803,24 @@ int main(int argc, char** argv)
                 gameState = 0; Menu_MultiplayerFailed(true, ""); // back on the Host page; no world was made
             } else if (gameState == 3 && nw.kind == NewWorldChoice::Create) {
                 SetWorldSavePath(bench ? "saves/bench.sav" : Menu_NewSavePath().c_str()); // bench runs never touch the player's saves
+                bool cancelled = false; // (#2279) the first bake was cancelled: no world, back to the title screen
                 if (!worldFresh) {
                     if (bench) worldGen.seed = nw.seed; // benches write no parameters beside the save (default terrain)
                     else NewWorld_Apply(nw);           // the seed, and <save>.worldgen: generateWorld reads it
                     if (!bench) { settings.difficulty = nw.difficulty; settings.xpRate = nw.xpRate; Settings_Save(); } // the world keeps it (#526); the next New World screen starts from it
+                    PlanetErosion_ResetAbort();
                     regenerateWorld(world);            // the erosion bake (or its cache) behind its progress screen
-                    StartNewWorld(world, true, !bench);
+                    cancelled = PlanetErosion_Aborted();
+                    if (cancelled) {
+                        PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
+                    } else {
+                        StartNewWorld(world, true, !bench);
+                    }
                 }
-                worldFresh = false;
-                enterGame();
+                if (!cancelled) {
+                    worldFresh = false;
+                    enterGame();
+                }
             } else if (gameState == 3 && nw.kind == NewWorldChoice::Cancel) {
                 gameState = 0; // back to the title screen; no world was made
             }
