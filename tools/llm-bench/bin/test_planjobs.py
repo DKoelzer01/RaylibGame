@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import sys
@@ -79,6 +81,7 @@ class Escalate(unittest.TestCase):
         J = {"plan": "auto", "planned": "single"}
         self.assertTrue(planjobs.escalate_ok(J, {"status": "build_fail"}))
         self.assertTrue(planjobs.escalate_ok(J, {"status": "no_change"}))
+        self.assertTrue(planjobs.escalate_ok(J, {"status": "too_large"}))
 
     def test_no_pass(self):
         J = {"plan": "auto", "planned": "single"}
@@ -91,6 +94,17 @@ class Escalate(unittest.TestCase):
 
     def test_no_force(self):
         self.assertFalse(planjobs.escalate_ok({"plan": "force", "planned": "single"}, {"status": "build_fail"}))
+
+    def test_logs_no_split(self):
+        with tempfile.TemporaryDirectory() as J:
+            os.makedirs(f"{J}/a")
+            planjobs._wr(f"{J}/a/job.json", {"id": "a", "name": "n", "spec": "x" * 3000, "files": ["f.py"], "plan": "auto", "base": "b", "base_sha": "s", "test_cmd": "t"})
+            planjobs._wr(f"{J}/a/status.json", {"state": "planning"})
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                planjobs.run_once(J, lambda job, want: {"split": False, "spec": job["spec"]})
+            self.assertIn("did not split", err.getvalue())
+            self.assertEqual(planjobs._rd(f"{J}/a/status.json")["state"], "queued")
 
 
 class Index(unittest.TestCase):
