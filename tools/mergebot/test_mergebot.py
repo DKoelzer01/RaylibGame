@@ -239,8 +239,8 @@ class LabelMerged(unittest.TestCase):
                      (("POST", "/labels"), None)])
 
     @staticmethod
-    def pr(n, title, merged="2025-12-02T01:00:00Z"):
-        return {"number": n, "title": title, "merged_at": merged}
+    def pr(n, title, merged="2025-12-02T01:00:00Z", body=""):
+        return {"number": n, "title": title, "merged_at": merged, "body": body}
 
     @staticmethod
     def issue(state="open", labels=(), subs=0, pull=False):
@@ -252,8 +252,8 @@ class LabelMerged(unittest.TestCase):
     def labelled(self, f):
         return sorted(int(c[1].split("/issues/")[1].split("/")[0]) for c in f.made("POST", "/labels"))
 
-    def test_labels_the_title_issues_once(self):
-        f = self.fake([self.pr(10, "Fix the sky (#5, #6)")], {5: self.issue(), 6: self.issue()})
+    def test_labels_issues_named_with_a_closing_keyword_once(self):
+        f = self.fake([self.pr(10, "Fix the sky (#5, #6)", body="Fixes #5. Closes #6.")], {5: self.issue(), 6: self.issue()})
         install(f)
         state = {}
         mb.label_merged(state, self.NOW)
@@ -263,16 +263,16 @@ class LabelMerged(unittest.TestCase):
         self.assertEqual(len(f.made("POST", "/labels")), 2)  # PR 10 is remembered
 
     def test_leaves_closed_labelled_tracking_and_pr_numbers(self):
-        f = self.fake([self.pr(11, "Many (#1, #2, #3, #4, #7)")],
+        f = self.fake([self.pr(11, "Many (#1, #2, #3, #4, #7)", body="Fixes #1. Fixes #2. Fixes #3. Fixes #4. Fixes #7.")],
                       {1: self.issue(state="closed"), 2: self.issue(labels=["fixed in open PR"]), 3: self.issue(subs=2),
                        4: self.issue(pull=True), 7: self.issue(labels=["tracking"])})
         install(f)
         mb.label_merged({}, self.NOW)
         self.assertEqual(self.labelled(f), [])
 
-    def test_partial_titles_unmerged_and_old_prs_are_skipped(self):
-        f = self.fake([self.pr(12, "Spell phase 3B-1: speed (#5)"), self.pr(13, "Thing (#5)", merged=None),
-                       self.pr(14, "Old (#5)", merged="2025-11-20T01:00:00Z"), self.pr(15, "Stacked on #9 (#5)")],
+    def test_bare_numbers_unmerged_and_old_prs_are_skipped(self):
+        f = self.fake([self.pr(12, "Proj_PreviewPath sampler (#5)", body="Slice 1 of #5, see #9."), self.pr(13, "Thing (#5)", merged=None, body="Fixes #5"),
+                       self.pr(14, "Old (#5)", merged="2025-11-20T01:00:00Z", body="Fixes #5")],
                       {5: self.issue(), 9: self.issue()})
         install(f)
         mb.label_merged({}, self.NOW)

@@ -217,8 +217,9 @@ test; add a line when something goes wrong).
   reopen a match, else file one: a title naming the problem, the request, the cause if known, the planned fix, and
   labels (bug/enhancement + area). One issue per task; related ones as sub-issues (`gh issue create --parent <n>`).
 - Bugs found along the way get their own issue, even when fixed in the same branch.
-- Reference issues in commits (`(#N)`) and PR bodies. PRs don't target main, so "Fixes #N" doesn't auto-close: label
-  `fixed in open PR` and close by hand once the fix reaches **develop** (never on playtest alone; a playtest confirmation
+- Reference issues in commits (`(#N)`) and PR bodies. PRs don't target main, so "Fixes #N" doesn't auto-close. A PR that completes
+  an issue says `Fixes #N` in its body; when it merges the merge bot labels #N `fixed in open PR` (a bare #N or a title
+  number is only a mention, #2951). Close by hand once the fix reaches **develop** (never on playtest alone; a playtest confirmation
   before that swaps `needs playtest` for `playtest confirmed`). Playtest findings are issues; deferred ones carry `deferred`.
 - Exempt: answering a question, read-only investigation, triage.
 - **Board** (project 5, every open issue with Status, Priority, Size, Kind): never run `gh project` (it exhausted the
