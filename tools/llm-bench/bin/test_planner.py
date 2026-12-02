@@ -71,11 +71,20 @@ class Parse(unittest.TestCase):
         text = json.dumps({"split": True, "chunks": [{"name": "One", "files": ["src/a.h"], "spec": self.S}]})
         self.assertIsNone(planner.parse_plan(text, self.files, self.tc))
 
+    def test_eight_chunks(self):
+        chunks = [{"name": f"c{i}", "files": ["src/a.cpp"], "spec": self.S} for i in range(8)]
+        text = json.dumps({"split": True, "chunks": chunks})
+        r = planner.parse_plan(text, self.files, self.tc)
+        self.assertEqual(len(r), 8)
 
+    def test_nine_chunks(self):
+        chunks = [{"name": f"c{i}", "files": ["src/a.cpp"], "spec": self.S} for i in range(9)]
+        text = json.dumps({"split": True, "chunks": chunks})
+        self.assertIsNone(planner.parse_plan(text, self.files, self.tc))
 class Prompt(unittest.TestCase):
     def test_prompt(self):
         assert '{"split": false}' in planner.PLAN_PROMPT
-        assert "2 to 5 chunks" in planner.PLAN_PROMPT
+        assert "2 to 8 chunks" in planner.PLAN_PROMPT
 
 
 class Run(unittest.TestCase):
