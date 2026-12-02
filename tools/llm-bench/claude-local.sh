@@ -36,7 +36,10 @@ export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
 # compact at 85% of the 128K window (~111K): a 16K reply still fits under the router's 131072 (default buffer 33% = ~88K).
 # Manual only: DISABLE_AUTO_COMPACT=1 claude-local (then /compact yourself before ~120K, or the router refuses requests).
 export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-85}"
-# standing rules for every local session, in any folder (claude-local-rules.md next to this script)
-RULES="$(dirname "$0")/claude-local-rules.md"
-if [ -f "$RULES" ]; then exec claude --append-system-prompt-file "$RULES" "$@"; fi
-exec claude "$@"
+# standing rules for every local session, in any folder (claude-local-rules.md next to this script), and local-only
+# settings (claude-local-settings.json: the research and triage tools, which spend Claude API money, always ask first)
+D="$(dirname "$0")"
+ARGS=()
+[ -f "$D/claude-local-rules.md" ] && ARGS+=(--append-system-prompt-file "$D/claude-local-rules.md")
+[ -f "$D/claude-local-settings.json" ] && ARGS+=(--settings "$D/claude-local-settings.json")
+exec claude "${ARGS[@]}" "$@"
