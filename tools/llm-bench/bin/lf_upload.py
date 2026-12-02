@@ -69,7 +69,7 @@ def run_meta(run):
         res = load(f"{JOBS}/{jid}/result.json", {})
         inp = {"spec": job.get("spec"), "files": job.get("files"), "base": job.get("base"), "test_cmd": job.get("test_cmd")}
         out = {k: res.get(k) for k in ("status", "summary", "next", "lines_changed", "rounds", "steps", "diff")}
-        return (job.get("name") or jid, job.get("session") or job.get("user") or "code_worker", job.get("user"), inp, out,
+        return (job.get("name") or jid, session_id(job.get("session") or job.get("user") or "code_worker"), job.get("user"), inp, out,
                 ["code_worker"] + ([f"batch:{job['batch']}"] if job.get("batch") else []), start, jid)
     task = load(f"{BENCH}/tasks/{tid}/task.json", {})
     try:
@@ -90,6 +90,11 @@ def run_meta(run):
 
 def hexid(s, n):
     return hashlib.sha256(s.encode()).hexdigest()[:n]
+
+
+def session_id(s):
+    """(#2945) Langfuse's sessions list leaves out an id with '/': 'UI/UX and Adventure' -> 'UI-UX and Adventure'."""
+    return (s or "").replace("/", "-")
 
 
 def ns(t):
