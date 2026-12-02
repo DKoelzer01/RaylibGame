@@ -27,6 +27,10 @@ static std::atomic<bool> gBaking{ false };
 static std::atomic<int> gBakes{ 0 };
 bool ErosionBaking() { return gBaking.load(std::memory_order_relaxed); }
 int ErosionBakeCount() { return gBakes.load(); }
+static std::atomic<bool> gBakeAbort{ false }; // #2279
+void PlanetErosion_RequestAbort() { gBakeAbort.store(true); }
+bool PlanetErosion_Aborted() { return gBakeAbort.load(std::memory_order_relaxed); }
+void PlanetErosion_ResetAbort() { gBakeAbort.store(false); }
 // #605 A/B: RAYLIBGAME_BAKE_OLD=1 runs the bake as before its speedups (same result, the old timing).
 static const bool gBakeOld = getenv("RAYLIBGAME_BAKE_OLD") && getenv("RAYLIBGAME_BAKE_OLD")[0] == '1';
 
@@ -389,6 +393,7 @@ namespace {
         };
         lap(0);
         for (step = 0; step < steps; ++step) {
+            if (PlanetErosion_Aborted()) break; // #2279: a cancelled bake stops at the next step
             if (kScale == 1.0f) gBakeProgress.store(0.3f * (float)step / (float)std::max(1, steps), std::memory_order_relaxed); // the coarse pass
             if (step % std::max(1, p.floodEvery) == 0) {
                 flood();
@@ -831,6 +836,7 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     const double cpuSim0 = Profiler_ThreadCpuSeconds(); // #1914: the flood is serial: CPU well below wall = the thread waited (paging, other load); CPU = wall but slow = slow clocks
     Simulate(d, [&](size_t c, int k) { return nb[c * 8 + k]; }, pc.steps, pc, R, seed, 1.0f, nullptr, nullptr, &coarseProf, T);
     const double tSim = pt(), cpuSim = Profiler_ThreadCpuSeconds() - cpuSim0;
+    if (PlanetErosion_Aborted()) { n = 0; return; } // #2279: not ready(), so nothing is cached
     StageHash("simulated", -1, d, h0);
     // Back to the input's height range: the 99th percentile of land as high as the input's. (Matching only the highest
     // peak left the ranges ~30% lower than the input: p90 1041 -> 723 m on seed 42.)
@@ -1054,13 +1060,14 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
         std::vector<std::thread> pool;
         for (int w = 0; w < parallelFaces; ++w)
             pool.emplace_back([&] {
-                for (int f; (f = nextFace.fetch_add(1)) < 6;) {
+                for (int f; !PlanetErosion_Aborted() && (f = nextFace.fetch_add(1)) < 6;) {
                     refineFace(f, std::max(1, T / parallelFaces));
                     gBakeProgress.store(0.3f + 0.7f * (float)(facesDone.fetch_add(1) + 1) / 6.0f, std::memory_order_relaxed);
                 }
             });
         for (auto& th : pool) th.join();
     }
+    if (PlanetErosion_Aborted()) { n = 0; fine.clear(); nf = fm = fe = 0; return; } // #2279
     pondList.clear();
     for (const auto& fp2 : facePonds) pondList.insert(pondList.end(), fp2.begin(), fp2.end()); // face order: deterministic
     refineSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1r).count();
@@ -1477,7 +1484,7 @@ void PlanetErosion::computeHash() {
 }
 
 bool PlanetErosion::save(const std::string& path) const {
-    if (n <= 0) return false;
+    if (n <= 0 || PlanetErosion_Aborted()) return false; // #2279: a stopped bake is never cached
     // Each value minus the one before it (smooth heights: small numbers), low bytes then high bytes: deflates ~5x better.
     std::vector<int16_t> all(coarse);
     all.insert(all.end(), fine.begin(), fine.end());
@@ -1987,6 +1994,60 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
         const PlanetErosion::BakeFields f = b.fieldsAt(d), g = c.fieldsAt(d);
         ASSERT_EQ(std::memcmp(&f, &g, sizeof f), 0) << "the fields differ after a cache load";
     }
+}
+
+TEST(ErosionBake, AbortStopsTheBakeAndWritesNoCache) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    std::atomic<int> calls{ 0 };
+    int abortAt = 0;
+    auto height = [&](Vector3 d, float) {
+        if (calls.fetch_add(1) + 1 == abortAt) PlanetErosion_RequestAbort();
+        const float dc = Vector3Distance(d, Vector3{ 0.0f, 0.6f, 0.8f });
+        const float crater = 120.0f * std::max(0.0f, 1.0f - dc / 0.3f) - 250.0f * std::clamp((0.6f - dc) / 0.2f, 0.0f, 1.0f); // (on a plateau)
+        const float sea = 500.0f * std::max(0.0f, -0.2f - d.y); // the south under the sea: the routing's outlets
+        return 80.0f + 250.0f * d.y * d.y + 90.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f - crater - sea;
+    };
+    const int N = std::max(16, (int)lroundf(R * PI * 0.5f / p.cell));
+    const int coarseCalls = 6 * N * N;
+    std::string path = ::testing::TempDir() + "test-2279.erosion";
+    std::remove(path.c_str());
+    auto cached = [&path] { FILE* f = fopen(path.c_str(), "rb"); if (f) fclose(f); return f != nullptr; }; // closed again: an open handle blocks the remove on Windows
+    // Case A (abort in the coarse pass):
+    {
+        PlanetErosion b;
+        PlanetErosion_ResetAbort();
+        abortAt = 1;
+        b.build(height, R, 5u, p, 2);
+        EXPECT_TRUE(PlanetErosion_Aborted());
+        EXPECT_FALSE(b.ready());
+        EXPECT_FALSE(b.save(path));
+        EXPECT_FALSE(cached());
+    }
+    // Case B (abort during the faces):
+    {
+        PlanetErosion b;
+        PlanetErosion_ResetAbort();
+        calls = 0;
+        abortAt = coarseCalls + 1;
+        b.build(height, R, 5u, p, 2);
+        EXPECT_TRUE(PlanetErosion_Aborted());
+        EXPECT_FALSE(b.ready());
+        EXPECT_FALSE(b.save(path));
+        EXPECT_FALSE(cached());
+    }
+    // Case C (a bake after a reset completes):
+    {
+        PlanetErosion b;
+        PlanetErosion_ResetAbort();
+        abortAt = -1;
+        b.build(height, R, 5u, p, 2);
+        ASSERT_TRUE(b.ready());
+        ASSERT_TRUE(b.save(path));
+        EXPECT_TRUE(cached());
+        std::remove(path.c_str());
+    }
+    PlanetErosion_ResetAbort();
 }
 
 // #2300: the game trims the bake's ponds per biome after the build (keepPonds, #1990) and then saves. The hash covers the
