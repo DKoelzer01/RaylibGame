@@ -8,7 +8,7 @@ PLAN_PROMPT = """You split one code change request for the RaylibGame repository
 Each chunk goes to a junior engineer who sees only that chunk's text and the files it may edit.
 Reply with JSON only, no other text:
 {"split": false} when the request is already small: one function or one test, at most 2 files, under 1800 characters.
-Otherwise {"split": true, "chunks": [{"name": "short-kebab-name", "files": ["path"], "spec": "..."}]} with 2 to 5 chunks, in the order they must be done.
+Otherwise {"split": true, "chunks": [{"name": "short-kebab-name", "files": ["path"], "spec": "..."}]} with 2 to 8 chunks, in the order they must be done.
 Rules for every chunk:
 - One function, one struct with its parser, one data change, or one test. At most 2 files, only files from the request's file list.
 - Its spec stands alone: copy every name, signature, struct field, value and declaration it uses from the request exactly. Never invent a name the request does not give.
@@ -48,7 +48,7 @@ def parse_plan(text, files, test_cmd):
     if obj.get("split") is not True:
         return None
     chunks = obj.get("chunks")
-    if not isinstance(chunks, list) or len(chunks) < 2 or len(chunks) > 5:
+    if not isinstance(chunks, list) or len(chunks) < 2 or len(chunks) > 8:
         return None
     result = []
     for i, c in enumerate(chunks):
@@ -139,7 +139,10 @@ def main(argv):
     def lookup(s):
         rows = rglib.code_find(s, "job", "", 3).get("matches") or []
         return "\n".join(rows[:3]) or None
-    result = plan_request(job["spec"], job["files"], job["test_cmd"], lookup, lambda m: chat(os.environ.get("API", "http://localhost:8095/v1"), os.environ.get("LLM_API_KEY", "x"), m))
+    if len(argv) > 3 and argv[3] == "--no-split":
+        result = {"split": False, "spec": attach_decls(job["spec"], lookup)}
+    else:
+        result = plan_request(job["spec"], job["files"], job["test_cmd"], lookup, lambda m: chat(os.environ.get("API", "http://localhost:8095/v1"), os.environ.get("LLM_API_KEY", "x"), m))
     print(json.dumps(result, indent=1))
 
 
