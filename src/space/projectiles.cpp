@@ -182,6 +182,28 @@ int Proj_PreviewPath(DVec3 pos, Vector3 vel, float g, float drag, float lifeS, f
     if (hit) *hit = hitSolid;
     return n;
 }
+// (#2918) The flight a shot would fly, for the aim preview: its row's gravity, drag and life, the ground and the parts (not creatures). out/maxPoints/hit as Proj_PreviewPath; 0 when the shot's body is unknown.
+int Proj_PreviewShot(const ProjSpawn& s, DVec3* out, int maxPoints, bool* hit) {
+    Planetoid* body = Planetoid::findNet(s.body);
+    if (!body) return 0;
+    const ProjKindSpec& spec = Proj_Kind(s.kind);
+    const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity * s.gravityScale;
+    auto solid = [&](const DVec3& a, const DVec3& b) {
+        if (body->densityAt(b.toFloat()) >= ISO_LEVEL) return true;
+        const Vector3 af = a.toFloat(), bf = b.toFloat();
+        const Vector3 seg = Vector3Subtract(bf, af);
+        const float len = Vector3Length(seg);
+        if (body->plots && len > 1e-5f) {
+            const Vector3 dir = Vector3Scale(seg, 1.0f / len);
+            for (auto& pl : body->plots->plots) {
+                Int3 c, fn; float d;
+                if (pl->raycast(af, dir, len + spec.radius, c, fn, d)) return true;
+            }
+        }
+        return false;
+    };
+    return Proj_PreviewPath(s.pos, s.vel, g, spec.drag, spec.life, 0.05f, solid, out, maxPoints, hit);
+}
 
 // (#2786) The velocity reflected off a surface with unit normal n (unchanged when it already moves away from it).
 Vector3 Proj_Reflect(Vector3 vel, Vector3 n) {
@@ -687,5 +709,11 @@ TEST(Projectiles, PreviewPathRejectsBadInput) {
     bool hit = true;
     EXPECT_EQ(Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.0f, [](const DVec3&, const DVec3&) { return false; }, out, 64, &hit), 0);
     EXPECT_EQ(Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, nullptr, 64, &hit), 0);
+}
+TEST(Projectiles, PreviewShotUnknownBodyIsEmpty) {
+    ProjSpawn s;
+    s.body = 0xDEADBEEFull;
+    DVec3 out[8];
+    EXPECT_EQ(Proj_PreviewShot(s, out, 8), 0);
 }
 #endif

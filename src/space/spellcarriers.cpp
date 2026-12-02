@@ -2,6 +2,7 @@
 
 #include "animals.h"
 #include "mana.h"
+#include "spellgraph.h"
 #include "spellhost.h"
 #include "spellworld.h"
 #include "worldtypes.h"
@@ -104,6 +105,19 @@ ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, i
     s.skipSession = skipSession;
     s.authoritative = true;
     return s;
+}
+
+int SpellCarriers_PreviewArc(const std::string& program, const SpellCtx& from, DVec3* out, int maxPoints, bool* hit) {
+    SpellGraph g;
+    if (!SpellGraph_Parse(program, g)) return 0;
+    if (from.body == 0) return 0;
+    for (const auto& n : g.nodes) {
+        if (n.token < 0 || n.token >= (int)SpellTokens_All().size()) continue;
+        const SpellToken& t = SpellTokens_All()[n.token];
+        if (t.cls != TokenClass::Carrier || t.flies.empty() || t.speedDm <= 0) continue;
+        return Proj_PreviewShot(SpellCarriers_Spawn(from, t, -1, 0, false, 0xFFFFFFFFu), out, maxPoints, hit);
+    }
+    return 0;
 }
 
 uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
