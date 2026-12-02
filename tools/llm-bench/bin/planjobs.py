@@ -70,14 +70,14 @@ def parent_result(parent, children, results, check):
 
 
 def escalate_ok(job, result):
-    """Escalate if plan is auto, planned is single, not escalated, and result is build_fail or no_change."""
+    """Escalate if plan is auto, planned is single, not escalated, and result is build_fail, no_change or too_large."""
     if job.get("plan") != "auto":
         return False
     if job.get("planned") != "single":
         return False
     if job.get("escalated"):
         return False
-    if result.get("status") not in ("build_fail", "no_change"):
+    if result.get("status") not in ("build_fail", "no_change", "too_large"):
         return False
     return True
 
@@ -141,7 +141,10 @@ def run_once(J, plan_fn):
 
         try:
             if st == "planning":
-                p = plan_fn(job, gate(job["spec"], job["files"], job.get("plan", "off")) == "split")
+                want = gate(job["spec"], job["files"], job.get("plan", "off")) == "split"
+                p = plan_fn(job, want)
+                if want and not p["split"]:
+                    print(f"{name}: over the size gate but the planner did not split it; running it as one job", file=sys.stderr)
                 if p["split"]:
                     _split(J, job, p, "planned")
                 else:
@@ -162,6 +165,8 @@ def run_once(J, plan_fn):
                 job["escalated"] = True
                 _wr(jp, job)  # saved first: a planner failure must not retry the escalation every minute
                 p = plan_fn(job, True)
+                if not p["split"]:
+                    print(f"{name}: escalation after {res['status']}: the planner did not split it", file=sys.stderr)
                 if p["split"]:
                     os.replace(f"{J}/{name}/result.json", f"{J}/{name}/result-single.json")
                     _split(J, job, p, "escalated after " + res["status"])
