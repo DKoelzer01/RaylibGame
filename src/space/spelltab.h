@@ -25,5 +25,6 @@ bool SpellTab_TestCanInscribe();                                         // the 
 bool SpellTab_TestInscribe();                                            // the Inscribe button's action; false: disabled or refused
 bool SpellTab_TestClearSlot();                                           // the Clear slot button's action
 int SpellTab_TestNodesDrawn();                                           // node cards drawn by the last frame
+void SpellTab_TestCanvasEm(float& w, float& h); // the canvas's size in em, as the last frame drew it
 
 #endif
