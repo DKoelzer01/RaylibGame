@@ -573,4 +573,21 @@ TEST(SpellCarriers, ShippedBurstRow) {
     EXPECT_TRUE(t.flies.empty());
     EXPECT_EQ(t.finds, (uint8_t)(kFindCreature | kFindPlayer | kFindPoint));
 }
+
+TEST(SpellCarriers, PreviewArcNeedsABoltAndABody) {
+    Tables();
+    SpellCtx c; c.body = 1; DVec3 out[8];
+    EXPECT_EQ(SpellCarriers_PreviewArc("garbage", c, out, 8), 0);
+    const std::string starter = SpellGraph_Text(SpellGraph_Starter());
+    EXPECT_EQ(SpellCarriers_PreviewArc(starter, c, out, 8), 0);
+    const int bolt = SpellTokens_Find("bolt"); ASSERT_GE(bolt, 0);
+    SpellGraph g; GraphNode root; root.token = SpellTokens_Root();
+    GraphNode b; b.token = bolt;
+    g.nodes = { root, b };
+    g.wires = { GraphWire{ 0, 0, 1 } };
+    const std::string text = SpellGraph_Text(g);
+    SpellCtx none; none.body = 0;
+    EXPECT_EQ(SpellCarriers_PreviewArc(text, none, out, 8), 0);
+    EXPECT_EQ(SpellCarriers_PreviewArc(text, c, out, 8), 0);
+}
 #endif
