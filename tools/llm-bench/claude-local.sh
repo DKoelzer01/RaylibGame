@@ -34,4 +34,7 @@ export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
 # replies up to 16K: plenty for a 35B model, and well inside the room left at the compaction point
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
 # no --autocompact: Claude Code keeps a 33% buffer below the window it compacts at, so 128K compacts at ~88K (#2929)
+# standing rules for every local session, in any folder (claude-local-rules.md next to this script)
+RULES="$(dirname "$0")/claude-local-rules.md"
+if [ -f "$RULES" ]; then exec claude --append-system-prompt-file "$RULES" "$@"; fi
 exec claude "$@"
