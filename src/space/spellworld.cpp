@@ -100,6 +100,19 @@ void SpellWorld::Aim(uint64_t caster, DVec3& eye, Vector3& dir) {
     eye = DVec3(Vector3Add(feet, Vector3Scale(up, kSpellEyeHeightM)));
     dir = d;
 }
+// (#2918) The caster's cast context as a cast press builds it: body, eye (feet + kSpellEyeHeightM along the body's up) and view direction, body-local; false when the caster is not on a body.
+bool SpellWorld_AimCtx(Scene& world, uint64_t caster, SpellCtx& out) {
+    uint64_t body = 0;
+    Vector3 feet{}, dir{};
+    if (!SpellWorld_Feet(world, caster, body, feet) || !FeetAndDir(world, caster, feet, dir)) return false;
+    const Vector3 up = Vector3Normalize(feet);
+    out = SpellCtx{};
+    out.caster = caster;
+    out.body = body;
+    out.origin = DVec3(Vector3Add(feet, Vector3Scale(up, kSpellEyeHeightM)));
+    out.dir = dir;
+    return true;
+}
 
 bool SpellWorld::Touch(const SpellCtx& from, float reachM, SpellTarget& hit, DVec3& at) {
     at = DVec3(from.origin.x + (double)from.dir.x * (double)reachM,
