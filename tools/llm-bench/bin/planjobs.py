@@ -198,6 +198,12 @@ def main(argv):
     J = os.environ.get("JOBS", os.path.expanduser("~/llm/jobs"))
     image = subprocess.run(["docker", "inspect", "-f", "{{.Config.Image}}", "mcp"], capture_output=True, text=True).stdout.strip()
     run_once(J, plan_fn_for(J, os.path.expanduser("~/llm/bench/plan-idx"), os.path.expanduser("~/llm/bench/repo"), image))
+    try:
+        import queuepage
+        from datetime import datetime, timezone
+        queuepage.write(J, os.path.expanduser("~/srv/raylibgame/code-worker"), datetime.now(timezone.utc))
+    except Exception as e:
+        print(f"queue page: {e.__class__.__name__}: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":
