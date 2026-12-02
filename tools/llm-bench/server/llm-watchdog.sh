@@ -1,7 +1,7 @@
 #!/bin/bash
 # llm-watchdog.sh (#2895, user rule 2026-12-01: every code edit goes through code_worker): every 5 min from cron.
 #  - art mode longer than ART_MAX_MIN: switch it off (code_worker needs llm-small);
-#  - llm-small, llm-embed or llm-rerank not answering /health: start it again (not llm-small while art mode is on);
+#  - llm-small, llm-embed or llm-rerank not answering /health: start it again (not llm-small in art or local mode, #2929);
 #  - still down after a restart: one board post (inbox of dewey, read by the Coordinator), and one when it recovers.
 # Deployed as ~/llm/llm-watchdog.sh; log ~/llm/watchdog.log; state ~/llm/watchdog.state (services reported down).
 set -u
@@ -36,6 +36,7 @@ fi
 for svc in "llm-small 8095 small" "llm-embed 8096 embed" "llm-rerank 8097 embed"; do
   set -- $svc; name=$1; port=$2; prof=$3
   if [ $name = llm-small ] && running comfyui; then continue; fi
+  if [ $name = llm-small ] && [ -f ~/llm/LOCAL_MODE ]; then continue; fi
   if healthy $port; then
     if grep -qx "$name" $ST; then
       sed -i "/^$name\$/d" $ST; say "$name recovered"
