@@ -30,7 +30,8 @@
             {%- elif 'text' in item %}
                 {{- item.text }}
             {%- else %}
-                {{- raise_exception('Unexpected item type in content.') }}
+                {#- (#2929) Claude Code tool results can carry other item types: pass them through as JSON #}
+                {{- item | tojson }}
             {%- endif %}
         {%- endfor %}
     {%- elif content is none or content is undefined %}
