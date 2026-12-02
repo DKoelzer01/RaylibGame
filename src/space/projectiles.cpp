@@ -163,6 +163,26 @@ bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, con
     return false;
 }
 
+// (#2918) The points of a flight, one every stepS seconds, from pos/vel, for the aim preview. g: gravity in m/s^2 along -up (up = the body-local position normalised, as Projectiles_Step), drag as ProjKindSpec::drag. Stops after lifeS seconds, at maxPoints, or on the first solid hit (the last free point is then the final entry and *hit is set). Returns the points written to out (out[0] is the start).
+int Proj_PreviewPath(DVec3 pos, Vector3 vel, float g, float drag, float lifeS, float stepS, const std::function<bool(const DVec3&, const DVec3&)>& solid, DVec3* out, int maxPoints, bool* hit) {
+    if (maxPoints <= 0 || stepS <= 0.0f || !out) return 0;
+    out[0] = pos;
+    int n = 1;
+    bool hitSolid = false;
+    for (float t = 0.0f; t < lifeS && n < maxPoints; t += stepS) {
+        const Vector3 up = Vector3Normalize(pos.toFloat());
+        DVec3 prev = pos;
+        if (Proj_Integrate(pos, vel, up, g, stepS, solid, &prev, drag)) {
+            out[n++] = prev;
+            hitSolid = true;
+            break;
+        }
+        out[n++] = pos;
+    }
+    if (hit) *hit = hitSolid;
+    return n;
+}
+
 // (#2786) The velocity reflected off a surface with unit normal n (unchanged when it already moves away from it).
 Vector3 Proj_Reflect(Vector3 vel, Vector3 n) {
     float d = Vector3DotProduct(vel, n);
@@ -615,5 +635,57 @@ TEST(Projectiles, DensityNormalPointsOutOfTheSolid) {
     // a constant field returns the fallback {0,0,-1} exactly
     Vector3 n3 = Proj_DensityNormal([](Vector3 p) { return 1.0f; }, Vector3{0, 0, 0}, 0.25f, Vector3{0, 0, -1});
     EXPECT_NEAR(n3.x, 0.0f, 1e-5); EXPECT_NEAR(n3.y, 0.0f, 1e-5); EXPECT_NEAR(n3.z, -1.0f, 1e-5);
+}
+
+TEST(Projectiles, PreviewPathStraightLine) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, out, 64, &hit);
+    EXPECT_EQ(n, 11);
+    EXPECT_NEAR(out[10].x, 10.0, 0.01);
+    EXPECT_FALSE(hit);
+}
+
+TEST(Projectiles, PreviewPathDropsUnderGravity) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 9.81f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, out, 64, &hit);
+    EXPECT_EQ(n, 11);
+    double drop = out[0].y - out[10].y;
+    EXPECT_NEAR(drop, 4.905, 0.05 * 4.905);
+}
+
+TEST(Projectiles, PreviewPathStopsAtSolid) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3& b) { return b.x > 5.0; }, out, 64, &hit);
+    EXPECT_TRUE(hit);
+    EXPECT_LT(n, 11);
+    EXPECT_GE(out[n - 1].x, 4.5 - 1e-3);
+    EXPECT_LE(out[n - 1].x, 5.0 + 1e-3);
+}
+
+TEST(Projectiles, PreviewPathHonoursMaxPoints) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, out, 3, &hit);
+    EXPECT_EQ(n, 3);
+}
+
+TEST(Projectiles, PreviewPathRejectsBadInput) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    EXPECT_EQ(Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.0f, [](const DVec3&, const DVec3&) { return false; }, out, 64, &hit), 0);
+    EXPECT_EQ(Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, nullptr, 64, &hit), 0);
 }
 #endif
