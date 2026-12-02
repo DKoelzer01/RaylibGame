@@ -41,6 +41,7 @@ uint32_t selBook = 0;
 int selSlot = 0;
 // The canvas: its top left in cells, the selection, the drag under way.
 float panX = 0.0f, panY = 0.0f, canvasW = 30.0f, canvasH = 16.0f;
+bool dragSnapped = false, paramSnapped = false; // (#2917) one undo step per drag / per number-field drag, not one per frame
 int selNode = -1, selWire = -1;
 enum class Drag { None, Node, Wire } drag = Drag::None;
 int dragNode = -1, wireFrom = -1, wirePin = -1;
@@ -259,6 +260,8 @@ void Cross(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float width) {
 
 void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vector<bool>& unlocked) {
     SpellGraph& g = d.graph;
+    const SpellGraph before = g;
+    auto snap = [&] { const SpellGraph after = g; g = before; SpellEditor_Snapshot(d); g = after; };
     ImGuiIO& io = ImGui::GetIO();
     const float em = ImGui::GetFontSize();
     const ImVec2 o = ImGui::GetCursorScreenPos(), size = ImGui::GetContentRegionAvail();
@@ -280,6 +283,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
     bool changed = false;
 
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        dragSnapped = false;
         selNode = selWire = -1; drag = Drag::None;
         if (hit.kind == EditorHit::OutPin) { drag = Drag::Wire; wireFrom = hit.node; wirePin = hit.pin; }
         else if (hit.kind == EditorHit::Node || hit.kind == EditorHit::InPin) {
@@ -289,7 +293,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
     }
     if (drag == Drag::Node) {
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || dragNode >= (int)g.nodes.size()) drag = Drag::None;
-        else changed = SpellEditor_MoveNode(g, dragNode, mx - dragDX, my - dragDY) || changed;
+        else { const bool moved = SpellEditor_MoveNode(g, dragNode, mx - dragDX, my - dragDY); if (moved && !dragSnapped) { snap(); dragSnapped = true; } changed = moved || changed; }
     }
     // A wire being drawn: over a node it would not fit the band is red and the release does nothing.
     int wireTo = -1;
@@ -299,7 +303,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
         else {
             if ((hit.kind == EditorHit::InPin || hit.kind == EditorHit::Node) && hit.node != wireFrom) { wireTo = hit.node; wireOk = SpellEditor_CanWire(g, wireFrom, wirePin, wireTo); }
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                if (wireTo >= 0 && wireOk == WireCheck::Ok) changed = SpellEditor_Connect(g, wireFrom, wirePin, wireTo) || changed;
+                if (wireTo >= 0 && wireOk == WireCheck::Ok) { const bool made = SpellEditor_Connect(g, wireFrom, wirePin, wireTo); if (made) snap(); changed = made || changed; }
                 drag = Drag::None;
             }
         }
@@ -318,15 +322,16 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
     panX = std::clamp(panX, -40.0f, 270.0f); panY = std::clamp(panY, -40.0f, 270.0f);
     if (ImGui::BeginPopup("spell_palette_popup")) {
         const int t = Palette(unlocked);
-        if (t >= 0) { changed = AddAt(g, t, popupX, popupY) || changed; ImGui::CloseCurrentPopup(); }
+        if (t >= 0) { const bool added = AddAt(g, t, popupX, popupY); if (added) snap(); changed = added || changed; ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
     // Delete: the selection (a node takes its wires, the root stays), unless a text field has the keyboard.
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.WantTextInput) {
-        if (selNode > 0) changed = SpellEditor_DeleteNode(g, selNode) || changed;
-        else if (selWire >= 0) changed = SpellEditor_DeleteWire(g, selWire) || changed;
+        const bool gone = selNode > 0 ? SpellEditor_DeleteNode(g, selNode) : (selWire >= 0 ? SpellEditor_DeleteWire(g, selWire) : false);
+        if (gone) snap(); changed = gone || changed;
         selNode = selWire = -1; drag = Drag::None;
     }
+    if (io.KeyCtrl && !io.WantTextInput) { const bool undoKey = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !io.KeyShift; const bool redoKey = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && io.KeyShift); if ((undoKey && SpellEditor_Undo(d)) || (redoKey && SpellEditor_Redo(d))) { selNode = selWire = -1; drag = Drag::None; changed = true; } }
     if (changed) chk = CheckOf(d, ft);
     if (selNode >= (int)g.nodes.size()) selNode = -1;
     if (selWire >= (int)g.wires.size()) selWire = -1;
@@ -398,7 +403,8 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
             char shown[24];
             if (t->cls == TokenClass::Trigger) snprintf(shown, sizeof(shown), "%d.%d s", v / 10, v % 10);   // tenths of a second
             else snprintf(shown, sizeof(shown), "%d", v);
-            if (ImGui::DragInt("##param", &v, 0.05f, t->paramMin, t->paramMax, shown, ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput) && SpellEditor_SetParam(g, i, v)) changed = true;
+            if (ImGui::DragInt("##param", &v, 0.05f, t->paramMin, t->paramMax, shown, ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput) && SpellEditor_SetParam(g, i, v)) { changed = true; if (!paramSnapped) { snap(); paramSnapped = true; } }
+            if (ImGui::IsItemDeactivated()) paramSnapped = false;
             ImGui::PopStyleVar(2);
             ImGui::PopStyleColor(5);
             ImGui::PopID();
