@@ -38,6 +38,8 @@ static int EffectiveFpsCap(int cap, bool settingsOpen) { cap = std::max(0, cap);
 static bool gSettingsOpen = false;
 
 namespace {
+    // (#2955) Calculate row height for a tab with N rows, shrinking if needed to fit above Back.
+    float SettingsRowHeight(float avail, float s, int rows) { return std::min(52.0f * s, avail / (std::max(5, rows) * 1.12f + 0.5f)); }
     constexpr float kDefaultMouse = 0.003f, kDefaultShipMouse = 0.0025f;
     enum class Page { Main, Load, Settings, Multiplayer, Join, Host };
     Page mainPage = Page::Main, pausePage = Page::Main;
@@ -247,6 +249,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
         if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
@@ -265,11 +268,12 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         }
         // The tallest tab holds 5 rows and a note: shrink the rows if that would reach the Back button.
         const float top = tabY + tabH + 24 * s;
-        const float h = std::min(52.0f * s, (backY - 16 * s - top) / (5 * 1.12f + 0.5f)), gap = h * 0.12f;
+        const float h = SettingsRowHeight(backY - 16 * s - top, s, settingsRows[(int)settingsTab]), gap = h * 0.12f;
         const float w = 760.0f * s, x = (sw - w) * 0.5f;
         float y = top;
         bool changed = false;
-        auto next = [&] { y += h + gap; };
+        int rowsDrawn = 0;
+        auto next = [&] { y += h + gap; ++rowsDrawn; };
         switch (settingsTab) {
         case SettingsTab::Graphics: {
             changed |= Slider({ x, y, w, h }, "Field of view", settings.fov, 30.0f, 100.0f, "%.0f deg"); next();
@@ -386,6 +390,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         case SettingsTab::Count: break;
         }
         settingsContentBottom = y;
+        settingsRows[(int)settingsTab] = rowsDrawn; // the next frame sizes this tab's rows for what it really holds (#2955)
         settingsBackRect = { (sw - 300 * s) * 0.5f, backY, 300 * s, backH };
         if (changed) Settings_Apply();
         const bool back = Button(settingsBackRect, "Back") || IsKeyPressed(KEY_ESCAPE);
@@ -901,4 +906,5 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
     fs::remove_all(dir, ec);
 }
 TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }
+TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
 #endif
