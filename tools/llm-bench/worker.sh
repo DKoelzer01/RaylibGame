@@ -10,10 +10,10 @@ set -uo pipefail
 B=$HOME/llm/bench; J=$HOME/llm/jobs; PUB=$HOME/srv/raylibgame/code-worker; URL=http://192.168.4.29:8787/code-worker
 MAX_LINES=300
 mkdir -p "$J" "$PUB"
-# (#2214, #2940) LANES lanes (default 3), one job each at a time (the model server has one slot per lane): cron starts a
+# (#2214, #2940) LANES lanes (default 4), one job each at a time (the model server has one slot per lane): cron starts a
 # worker every minute and it takes the first free lane. Lane 1 keeps the original lock and folders; lane N has its own (suffix -N).
 LANE=""
-for l in $(seq 1 "${LANES:-3}"); do
+for l in $(seq 1 "${LANES:-4}"); do
   exec 8> "$J/worker$( [ $l = 1 ] || echo "-$l" ).lock"
   if flock -n 8; then LANE=$l; break; fi
   exec 8>&-
