@@ -422,7 +422,31 @@ bool SpellEditor_Dirty(const SpellDraft& d) {
     return now != d.baseText && now != d.inscribed;   // (the second: just inscribed, with a layout the editor would have redone)
 }
 
-void SpellEditor_Revert(SpellDraft& d) { d.graph = SpellEditor_FromProgram(d.inscribed); d.baseText = SpellEditor_ProgramText(d.graph); }
+void SpellEditor_Revert(SpellDraft& d) { d.graph = SpellEditor_FromProgram(d.inscribed); d.baseText = SpellEditor_ProgramText(d.graph); d.undo.clear(); d.redo.clear(); }
+
+void SpellEditor_Snapshot(SpellDraft& d) {
+    const std::string text = SpellEditor_ProgramText(d.graph);
+    if (!d.undo.empty() && d.undo.back() == text) return;
+    d.undo.push_back(text);
+    while (d.undo.size() > kEditorUndoMax) d.undo.erase(d.undo.begin());
+    d.redo.clear();
+}
+
+bool SpellEditor_Undo(SpellDraft& d) {
+    if (d.undo.empty()) return false;
+    d.redo.push_back(SpellEditor_ProgramText(d.graph));
+    d.graph = SpellEditor_FromProgram(d.undo.back());
+    d.undo.pop_back();
+    return true;
+}
+
+bool SpellEditor_Redo(SpellDraft& d) {
+    if (d.redo.empty()) return false;
+    d.undo.push_back(SpellEditor_ProgramText(d.graph));
+    d.graph = SpellEditor_FromProgram(d.redo.back());
+    d.redo.pop_back();
+    return true;
+}
 
 int SpellEditor_DropMissing(const std::vector<std::pair<std::string, uint32_t>>& held) {
     int dropped = 0;
@@ -791,4 +815,34 @@ TEST(SpellEditor, ParamClampsToTheTokensRange) {
     EXPECT_FALSE(SpellEditor_SetParam(g, touch, 3)) << "Touch has no number";
     EXPECT_EQ(g.nodes[touch].param, 0);
 }
+
+TEST(SpellEditor, UndoRedoWalkTheHistory) {
+    Tables(); auto RootOnly = [] { SpellGraph g; g.nodes.push_back({}); g.nodes[0].token = SpellTokens_Root(); g.nodes[0].x = 1; g.nodes[0].y = 4; return g; };
+    SpellDraft d; d.graph = RootOnly(); const std::string t0 = SpellEditor_ProgramText(d.graph);
+    SpellEditor_Snapshot(d);                                  // undo=[t0]
+    ASSERT_GT(SpellEditor_AddNode(d.graph, T("touch"), 20, 5), 0); const std::string t1 = SpellEditor_ProgramText(d.graph);
+    SpellEditor_Snapshot(d);                                  // undo=[t0,t1]
+    ASSERT_GT(SpellEditor_AddNode(d.graph, T("touch"), 40, 5), 0); const std::string t2 = SpellEditor_ProgramText(d.graph); // NOT snapshotted: the current state
+    EXPECT_NE(t1, t2); EXPECT_EQ(d.undo.size(), 2u);
+    EXPECT_TRUE(SpellEditor_Undo(d)); EXPECT_EQ(SpellEditor_ProgramText(d.graph), t1); EXPECT_EQ(d.undo.size(), 1u); EXPECT_EQ(d.redo.size(), 1u);
+    EXPECT_TRUE(SpellEditor_Undo(d)); EXPECT_EQ(SpellEditor_ProgramText(d.graph), t0); EXPECT_EQ(d.undo.size(), 0u); EXPECT_EQ(d.redo.size(), 2u);
+    EXPECT_FALSE(SpellEditor_Undo(d));
+    EXPECT_TRUE(SpellEditor_Redo(d)); EXPECT_EQ(SpellEditor_ProgramText(d.graph), t1); EXPECT_EQ(d.redo.size(), 1u);
+    EXPECT_TRUE(SpellEditor_Redo(d)); EXPECT_EQ(SpellEditor_ProgramText(d.graph), t2); EXPECT_EQ(d.redo.size(), 0u);
+    EXPECT_FALSE(SpellEditor_Redo(d));
+    EXPECT_TRUE(SpellEditor_Undo(d));                          // back to t1, redo=[t2]
+    ASSERT_GT(SpellEditor_AddNode(d.graph, T("touch"), 60, 5), 0);
+    SpellEditor_Snapshot(d); EXPECT_EQ(d.redo.size(), 0u); EXPECT_FALSE(SpellEditor_Redo(d));
+    SpellDraft e;
+    for (int i = 0; i < 60; ++i) e.undo.push_back("s" + std::to_string(i));
+    e.graph = RootOnly();
+    SpellEditor_Snapshot(e);
+    EXPECT_EQ(e.undo.size(), kEditorUndoMax);
+    EXPECT_EQ(e.undo.front(), "s11");
+    SpellDraft f; f.undo.push_back("a"); f.redo.push_back("b");
+    SpellEditor_Revert(f);
+    EXPECT_EQ(f.undo.size(), 0u);
+    EXPECT_EQ(f.redo.size(), 0u);
+}
+
 #endif

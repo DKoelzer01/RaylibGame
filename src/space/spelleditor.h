@@ -93,12 +93,17 @@ struct SpellDraft {
     SpellGraph graph;
     std::string inscribed;               // the slot's text when the draft was last matched against the book
     std::string baseText;                // SpellEditor_ProgramText of that text as the editor opens it
+    std::vector<std::string> undo, redo; // canonical texts (SpellEditor_ProgramText), oldest first; undo = states before the current one
 };
 // The draft of that slot, made from `inscribed` (the book's text now) on first use. When the book's text changed since
 // (an inscription landed, the server sent the slot) a draft without changes follows it; one with changes is kept.
 SpellDraft& SpellEditor_Draft(const std::string& item, uint32_t book, int slot, const std::string& inscribed);
 bool SpellEditor_HasDraft(const std::string& item, uint32_t book, int slot);
 bool SpellEditor_Dirty(const SpellDraft& d);                 // differs from what is inscribed
+constexpr int kEditorUndoMax = 50;
+void SpellEditor_Snapshot(SpellDraft& d);
+bool SpellEditor_Undo(SpellDraft& d);
+bool SpellEditor_Redo(SpellDraft& d);
 void SpellEditor_Revert(SpellDraft& d);
 // Drops the drafts of copies that left: `held` lists the (item, book) focus copies in the inventory (book 0: a plain one).
 // Returns how many dropped drafts had changes (the caller toasts "Unsaved spell changes dropped.").
