@@ -201,5 +201,31 @@ class PlanFn(unittest.TestCase):
         self.assertEqual(result, {"split": False, "spec": "S"})
 
 
+class Robust(unittest.TestCase):
+    def test_one_bad_job(self):
+        J = tempfile.mkdtemp()
+        for id_, name in [("A1", "n1"), ("B1", "n2")]:
+            d = f"{J}/{id_}"
+            os.makedirs(d)
+            job = {"id": id_, "name": name, "base": "b", "base_sha": "s", "spec": "x", "files": ["f"], "test_cmd": "T", "plan": "auto"}
+            _wr(f"{d}/job.json", job)
+            _wr(f"{d}/status.json", {"state": "planning"})
+
+        def bad_plan_fn(job, want_split):
+            if job["id"] == "A1":
+                raise RuntimeError("boom")
+            return {"split": False, "spec": "x2"}
+
+        planjobs.run_once(J, bad_plan_fn)
+        self.assertEqual(_rd(f"{J}/A1/status.json")["state"], "queued")
+        self.assertIn("planner failed", _rd(f"{J}/A1/status.json")["message"])
+        self.assertEqual(_rd(f"{J}/B1/status.json")["state"], "queued")
+        self.assertEqual(_rd(f"{J}/B1/job.json")["spec"], "x2")
+
+    def test_no_base_sha(self):
+        f = planjobs.plan_fn_for("/j", "/i", "/r", "img", lambda cmd, **kw: types.SimpleNamespace(returncode=1, stdout=""))
+        self.assertEqual(f({"id": "J1", "spec": "S"}, True), {"split": False, "spec": "S"})
+
+
 if __name__ == "__main__":
     unittest.main()

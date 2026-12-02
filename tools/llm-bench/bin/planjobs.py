@@ -139,37 +139,45 @@ def run_once(J, plan_fn):
         st = (_rd(f"{J}/{name}/status.json") or {}).get("state", "queued")
         res = _rd(f"{J}/{name}/result.json")
 
-        if st == "planning":
-            p = plan_fn(job, gate(job["spec"], job["files"], job.get("plan", "off")) == "split")
-            if p["split"]:
-                _split(J, job, p, "planned")
-            else:
-                job["spec"] = p["spec"]
-                job["planned"] = "single"
-                _wr(jp, job)
-                _st(J, name, "queued", "plan mode: single job")
+        try:
+            if st == "planning":
+                p = plan_fn(job, gate(job["spec"], job["files"], job.get("plan", "off")) == "split")
+                if p["split"]:
+                    _split(J, job, p, "planned")
+                else:
+                    job["spec"] = p["spec"]
+                    job["planned"] = "single"
+                    _wr(jp, job)
+                    _st(J, name, "queued", "plan mode: single job")
 
-        elif st == "running" and job.get("planned") == "split":
-            kids = [_rd(f"{J}/{c}/job.json") for c in job["children"]]
-            results = [_rd(f"{J}/{c}/result.json") for c in job["children"]]
-            r = parent_result(job, kids, results, _rd(f"{J}/batches/plan-{job['id']}/check.json"))
-            if r:
-                _wr(f"{J}/{name}/result.json", r)
-                _st(J, name, "done", r["status"])
+            elif st == "running" and job.get("planned") == "split":
+                kids = [_rd(f"{J}/{c}/job.json") for c in job["children"]]
+                results = [_rd(f"{J}/{c}/result.json") for c in job["children"]]
+                r = parent_result(job, kids, results, _rd(f"{J}/batches/plan-{job['id']}/check.json"))
+                if r:
+                    _wr(f"{J}/{name}/result.json", r)
+                    _st(J, name, "done", r["status"])
 
-        elif st == "done" and res and escalate_ok(job, res):
-            job["escalated"] = True
-            p = plan_fn(job, True)
-            if p["split"]:
-                os.replace(f"{J}/{name}/result.json", f"{J}/{name}/result-single.json")
-                _split(J, job, p, "escalated after " + res["status"])
-            else:
-                _wr(jp, job)
+            elif st == "done" and res and escalate_ok(job, res):
+                job["escalated"] = True
+                _wr(jp, job)  # saved first: a planner failure must not retry the escalation every minute
+                p = plan_fn(job, True)
+                if p["split"]:
+                    os.replace(f"{J}/{name}/result.json", f"{J}/{name}/result-single.json")
+                    _split(J, job, p, "escalated after " + res["status"])
+                else:
+                    _wr(jp, job)
+        except Exception as e:
+            print(f"{name}: {e.__class__.__name__}: {e}", file=sys.stderr)
+            if st == "planning":
+                _st(J, name, "queued", f"plan mode: the planner failed ({e.__class__.__name__}); running it as one job")
 
 
 def plan_fn_for(J, idx, repo, image, run=subprocess.run):
     """Returns a function plan(job, want_split)."""
     def plan_fn(job, want_split):
+        if not job.get("base_sha"):
+            return {"split": False, "spec": job["spec"]}
         d = f"{idx}/{job['base_sha']}"
         if run(["bash", "-c", index_script(job["base_sha"], repo, d, image, os.getuid())]).returncode != 0:
             return {"split": False, "spec": job["spec"]}
