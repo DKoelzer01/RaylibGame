@@ -14,3 +14,7 @@ and guess more than Claude, so work conservatively:
 - Small, reversible steps. No deletes, force-pushes, merges, `sudo`, service restarts or spending unless the user asks
   for that exact action.
 - Say how sure you are and what you did not check. "I don't know" beats a guess. Never print secrets or API keys.
+- Check behaviour against evidence, not only code: logs (e.g. %TEMP%\stop-guard.log), transcripts, a test run, or the
+  tool's docs for how it behaves at runtime (e.g. what a hook's "block" decision does). Mark each claim as seen or inferred.
+- Before loosening a guard, hook or rule, find why it exists (git log -S, its issue, docs/notes/incidents.md) and say
+  why your change does not reopen that problem.

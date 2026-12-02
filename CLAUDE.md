@@ -16,6 +16,10 @@ through). Every other rule here applies. A local model knows less and guesses mo
 - Propose before changing hooks, settings, CLAUDE.md, CI or anything on deweyserver: show the diff and wait for the
   user's yes. Small, reversible steps; no deletes, force-pushes, merges, or service restarts unless the user asks.
 - Say how sure you are and what you did not check. "I don't know" beats a guess.
+- Check behaviour against evidence, not only code: logs (`%TEMP%\stop-guard.log`), transcripts, a test run, or the tool's
+  docs for runtime behaviour (what a hook's "block" does). Mark each claim as seen or inferred.
+- Before loosening a guard, hook or rule, find why it exists (`git log -S`, its issue, `docs/notes/incidents.md`) and say
+  why the change does not reopen that problem.
 
 This file is the core rules. Detail lives in `docs/notes/` - read the file for your area before you start:
 `testing.md` (benches, scenarios, profiler, regression, runner), `architecture.md` (subsystem notes: erosion, sky, HDR,
