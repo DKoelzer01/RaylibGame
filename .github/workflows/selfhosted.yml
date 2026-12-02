@@ -619,7 +619,7 @@ jobs:
       # (#2694) Its own step, `!cancelled()`: shard 2 on 11-30 hit the step's timeout, the summary was never written and the
       # artifact held an old run's. The summary now says so ("did not finish") when the run was cut off.
       - name: Regression summary and verdict
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.LATE != '1' }} # (#2932) a shard skipped as too late has no log to judge
         run: |
           log="$RUN/regression-$SHARD.log"
           {
