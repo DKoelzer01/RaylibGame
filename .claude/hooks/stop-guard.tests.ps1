@@ -139,6 +139,19 @@ Set-Content (Join-Path $qwt 'build/restart-requested') 'restart requested'
 Check "a pending restart marker lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
 Remove-Item (Join-Path $qwt 'build/restart-requested')
 Check "without the marker the open queue item refuses again" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
+# (#2966) the user's global pause: <main checkout>/build/stop-all-work, found from a worktree or a sibling checkout
+$main = Join-Path $env:TEMP "sgq-$sid"
+New-Item -ItemType Directory -Force (Join-Path $main 'build'), (Join-Path $main 'RaylibGame/build') | Out-Null
+Set-Content (Join-Path $main 'build/stop-all-work') 'paused'
+Check "stop-all-work in the main checkout lets a worktree session stop (#2966)" ((Run-Hook $qwt $announce $null) -eq '')
+Remove-Item (Join-Path $main 'build/stop-all-work')
+Check "without stop-all-work the worktree session is refused again" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
+$sib = Join-Path $main 'RaylibGame-lod'
+Check "a sibling checkout is refused without stop-all-work" ((Run-Hook $sib $announce $null) -match 'block')
+Set-Content (Join-Path $main 'RaylibGame/build/stop-all-work') 'paused'
+Check "stop-all-work in RaylibGame lets a sibling checkout (RaylibGame-lod) stop" ((Run-Hook $sib $announce $null) -eq '')
+Remove-Item (Join-Path $main 'RaylibGame/build/stop-all-work')
+Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
 $env:RAYLIBGAME_STOP_GUARD_OPEN = '99'
 Check "no open item in the queue lets a plain report through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
 # (#2951) the SessionStart hook names the area and the next item

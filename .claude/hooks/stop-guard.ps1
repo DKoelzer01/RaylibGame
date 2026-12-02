@@ -2,6 +2,7 @@
 # 22 of ~101 idle session-hours in the 2026-11-29 audit were turns ending on "Next: X" with no tool call.
 # - Runs for topic sessions: a cwd under .claude/worktrees/ or a sibling checkout RaylibGame-<name> (lod, terrain, p10, c9, art...);
 #   the user's own session at the repo root (a folder named RaylibGame) and RAYLIBGAME_STOP_GUARD=0 stop freely.
+# - (#2966) While RaylibGame/build/stop-all-work exists (the user's pause), every session stops freely.
 # - The last assistant message names work it has not done (stop-guard-classify.ps1) -> the stop is refused with a one-line
 #   reason. A message with no announcement may end; one that does is refused unless it says the queue is finished ("every item done or blocked", "queue empty").
 # - Loop guard: at most 3 refusals in a row per session (the count resets when a stop is allowed or after 30 minutes);
@@ -21,6 +22,14 @@ try {
     $in = $raw | ConvertFrom-Json
     if ($env:RAYLIBGAME_STOP_GUARD -eq '0') { exit 0 }
     $cwd = ("$($in.cwd)" -replace '\\', '/')
+    # (#2966) The user's global pause: <main checkout>/build/stop-all-work lets every session stop (the waker reads it
+    # too). The main checkout is the folder above .claude/worktrees/, or RaylibGame next to a sibling RaylibGame-<name>.
+    $stopAll = $env:RAYLIBGAME_STOP_ALL_FILE   # tests
+    if (-not $stopAll) {
+        if ($cwd -match '^(.*?)/\.claude/worktrees/') { $stopAll = "$($Matches[1])/build/stop-all-work" }
+        elseif ($cwd -match '^(.*)/RaylibGame-[^/]+(/|$)') { $stopAll = "$($Matches[1])/RaylibGame/build/stop-all-work" }
+    }
+    if ($stopAll -and (Test-Path -LiteralPath $stopAll)) { exit 0 }
     # Topic sessions: Claude-made worktrees and the sibling checkouts (RaylibGame-lod, -terrain, -p10, -c9, -art...). Not the
     # user's own session at the repo root (a folder named exactly RaylibGame).
     if ($cwd -notmatch '/\.claude/worktrees/' -and $cwd -notmatch '/RaylibGame-[^/]+(/|$)') { exit 0 }

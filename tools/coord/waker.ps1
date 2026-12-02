@@ -7,7 +7,7 @@
 #   build/session-blocked.txt does not validly block (stop-guard-queue.ps1, the stop guard's own rules).
 # - Who: background sessions only (never interactive ones: the user's), idle for IdleMinutes+, woken at most once per
 #   EveryMinutes, and only names allowed in %USERPROFILE%\RaylibGame\build\waker.conf: lines "allow <name>" or "allow *",
-#   "pause" stops all waking. No file = nobody is woken (parking a session = taking its line out).
+#   "pause" stops all waking, and so does a file build\stop-all-work next to it (#2966, the user's global pause). No file = nobody is woken (parking a session = taking its line out).
 # - State (idle-since, last wake, jobs reported): %LOCALAPPDATA%\raylibgame-waker\state.json.
 param([switch]$Loop, [int]$IdleMinutes = 10, [int]$EveryMinutes = 60, [int]$PollSeconds = 120,
       [string]$Conf = (Join-Path $env:USERPROFILE 'RaylibGame\build\waker.conf'),
@@ -19,6 +19,8 @@ $ErrorActionPreference = 'Stop'
 
 function Get-Allowed {
     if (-not (Test-Path $Conf)) { return @() }
+    # (#2966) the user's global pause, next to waker.conf (RaylibGame\build\stop-all-work): nobody is woken
+    if (Test-Path (Join-Path (Split-Path $Conf) 'stop-all-work')) { return @() }
     $names = @()
     foreach ($l in (Get-Content $Conf)) {
         $l = $l.Trim()
