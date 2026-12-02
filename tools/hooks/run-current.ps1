@@ -36,7 +36,8 @@ try {
                 $ErrorActionPreference = 'Continue'
                 # tools/slot.sh: machine-guard calls ../../tools/slot.sh (it finds the lock from the cwd's git dir, not its own path)
                 & git -C $root archive -o $tar origin/staging .claude/hooks tools/slot.sh 2>$null
-                if ($LASTEXITCODE -eq 0) { & tar.exe -xf $tar -C $tmp 2>$null }
+                # Windows' own tar (bsdtar): Git's GNU tar, first on a session's PATH, reads "C:\..." as a remote host
+                if ($LASTEXITCODE -eq 0) { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $tar -C $tmp 2>$null }
                 $ErrorActionPreference = 'Stop'
                 Remove-Item $tar -ErrorAction SilentlyContinue
                 if (Test-Path (Join-Path $tmp '.claude/hooks')) {
