@@ -406,4 +406,23 @@ TEST(QuestTree, TheArcanePracticeStepsChainAfterTheStudySteps) {
         EXPECT_TRUE(n->reward.empty()) << "the steps give no reward";
     }
 }
+
+TEST(QuestTree, TheStarterWandStepsFollowTheSight) {
+    ASSERT_GT(QuestTree_NodeCount(), 0);
+    const char* ids[] = { "a12", "a13", "a14" };
+    const char* kinds[] = { "get", "do", "do" };
+    const char* targets[] = { "wand", "spell_cast", "spell_inscribe" };
+    const char* before[] = { "a2", "a12", "a13" };
+    for (int i = 0; i < 3; ++i) {
+        const Node* n = Find(ids[i]);
+        ASSERT_TRUE(n) << ids[i];
+        EXPECT_EQ(n->line, "arcane");
+        EXPECT_EQ(n->kind, kinds[i]);
+        EXPECT_EQ(n->target, targets[i]);
+        EXPECT_EQ(n->n, 1.0);
+        ASSERT_EQ(n->reqNodes.size(), 1u) << ids[i];
+        EXPECT_EQ(n->reqNodes[0], before[i]);
+        EXPECT_TRUE(n->reward.empty());
+    }
+}
 #endif

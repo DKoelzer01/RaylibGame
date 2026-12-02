@@ -60,3 +60,7 @@ node | a8  | arcane | a7  | do arcane_brew 1   | Brew a draught | -
 node | a9  | arcane | a8  | do arcane_shrine 1 | Sleep by a shrine | -
 node | a10 | arcane | a9  | do arcane_cast 1   | Cast a spell | -
 node | a11 | arcane | a10 | do arcane_ritual 1 | Complete a ritual | -
+# (#2921) The starter wand: craft it (the Spellcraft page teaches the recipe), cast its spell, then inscribe one of your own.
+node | a12 | arcane | a2  | get wand 1          | Craft a wand (the Spellcraft page teaches the recipe) | -
+node | a13 | arcane | a12 | do spell_cast 1    | Cast your wand's starter spell | -
+node | a14 | arcane | a13 | do spell_inscribe 1 | Write a spell of your own in the Spells tab and inscribe it | -
