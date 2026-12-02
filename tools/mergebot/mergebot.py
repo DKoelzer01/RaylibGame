@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RaylibGame merge bot (#1744 piece 1). Polls open PRs into managed bases; no model involved."""
 import base64
-import json, os, re, sqlite3, time, urllib.request, urllib.error, glob
+import calendar, json, os, re, sqlite3, time, urllib.request, urllib.error, glob
 
 REPO = os.environ.get("REPO", "DKoelzer01/RaylibGame")
 TOKEN = os.environ["GITHUB_MERGE_TOKEN"]
@@ -380,6 +380,49 @@ def cycle(method, state):
             log("#%s: error %s" % (n, e))
 
 
+FIXED_LABEL = "fixed in open PR"
+PARTIAL_RE = re.compile(r"(?i)\b(phase|part|slice|step|stacked|wip)\b")
+
+
+def label_merged(state, now=None):
+    """(#2951) merge-pr step 4, which the bot skipped: after a PR merges into staging/ladder, its issues get
+    `fixed in open PR` until the fix reaches develop. The stop guard and my_queue skip items with that label; without it
+    a session's queue kept naming finished work (#2578, #2423 on 2026-12-01), and the session had to declare it blocked.
+    The issues are the "#N" in the PR title (the repo's convention). Left alone: a title that says the PR is one piece
+    (phase, part, slice, step, stacked, wip), closed issues, pull requests, and tracking issues (sub-issues or a
+    tracking label). Only PRs merged in the last 2 days; each PR once (state "labelled")."""
+    now = now or time.time()
+    done = state.setdefault("labelled", [])
+    for base in sorted(MANAGED):
+        for pr in req("GET", "/repos/%s/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=30" % (REPO, base)):
+            n, merged = pr["number"], pr.get("merged_at")
+            if not merged or n in done:
+                continue
+            if now - calendar.timegm(time.strptime(merged, "%Y-%m-%dT%H:%M:%SZ")) > 2 * 86400:
+                continue
+            title = pr.get("title") or ""
+            if not PARTIAL_RE.search(title):
+                for num in sorted(set(int(x) for x in re.findall(r"#(\d+)", title))):
+                    try:
+                        iss = req("GET", "/repos/%s/issues/%s" % (REPO, num))
+                    except RuntimeError as e:
+                        log("#%s: issue #%s: %s" % (n, num, e))
+                        continue
+                    names = {l["name"] for l in iss.get("labels", [])}
+                    if ("pull_request" in iss or iss.get("state") != "open" or FIXED_LABEL in names
+                            or any("tracking" in x.lower() for x in names)
+                            or (iss.get("sub_issues_summary") or {}).get("total", 0) > 0):
+                        continue
+                    if DRY:
+                        log("#%s merged: would label #%s '%s'" % (n, num, FIXED_LABEL))
+                    else:
+                        req("POST", "/repos/%s/issues/%s/labels" % (REPO, num), {"labels": [FIXED_LABEL]})
+                        log("#%s merged: labelled #%s '%s'" % (n, num, FIXED_LABEL))
+            if not DRY:
+                done.append(n)
+    del done[:-500]
+
+
 BATCH_WORKFLOW = "selfhosted.yml"
 
 
@@ -497,6 +540,10 @@ def main():
         state = load_state()
         try:
             cycle(method, state)
+            try:
+                label_merged(state)
+            except Exception as e:
+                log("label_merged error", e)
             if TRAIN:
                 train(state)
         except Exception as e:

@@ -135,6 +135,10 @@ int Projectiles_Events(ProjEvent what); // authoritative events of that kind so 
 // prev: the start of that sub-step.
 // drag: 1/s (each sub-step keeps 1 - drag x h of its speed).
 bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, const std::function<bool(const DVec3& a, const DVec3& b)>& solid, DVec3* prev = nullptr, float drag = 0.0f);
+// (#2918) The points of a flight, one every stepS seconds, from pos/vel, for the aim preview. g: gravity in m/s^2 along -up (up = the body-local position normalised, as Projectiles_Step), drag as ProjKindSpec::drag. Stops after lifeS seconds, at maxPoints, or on the first solid hit (the last free point is then the final entry and *hit is set). Returns the points written to out (out[0] is the start).
+int Proj_PreviewPath(DVec3 pos, Vector3 vel, float g, float drag, float lifeS, float stepS, const std::function<bool(const DVec3&, const DVec3&)>& solid, DVec3* out, int maxPoints, bool* hit = nullptr);
+// (#2918) The flight a shot would fly, for the aim preview: its row's gravity, drag and life, the ground and the parts (not creatures). out/maxPoints/hit as Proj_PreviewPath; 0 when the shot's body is unknown.
+int Proj_PreviewShot(const ProjSpawn& s, DVec3* out, int maxPoints, bool* hit = nullptr);
 // (#2786) The velocity reflected off a surface with unit normal n (unchanged when it already moves away from it).
 Vector3 Proj_Reflect(Vector3 vel, Vector3 n);
 // (#2786) A density field's outward unit normal at `at` (central differences, step h m; density >= the iso level is solid,

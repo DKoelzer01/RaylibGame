@@ -22,7 +22,8 @@ $script:StopAnnouncing = @(
     # (#2911) phrasings that ended UI/UX's turns on pending work
     '(?im)^\W*(remaining|still to do|to do|plan)\b[^.\r\n]{0,12}:',
     '(?i)\bthe next step\b',
-    '(?i)\b(pausing|paused|waiting|holding|standing by)\s+(until|for|on)\b',
+    # (#2951) not after was/were/is/are/been: "UI/UX was waiting on two jobs" describes another session (a false refusal)
+    '(?i)(?<!\b(was|were|is|are|been)\s+)\b(pausing|paused|waiting|holding|standing by)\s+(until|for|on)\b',
     '(?im)^\W*now (doing|working on|running|starting)\b',
     '(?i)\b(i.ll|i will)\s+(?!not\b|never\b)[a-z]+'   # any verb: the list above misses wake, ask, rerun, review, merge, push, open...
 )

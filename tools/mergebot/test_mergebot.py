@@ -224,5 +224,60 @@ class EvidenceGuard(unittest.TestCase):
         self.assertIsNotNone(pr["auto_merge"])
 
 
+class LabelMerged(unittest.TestCase):
+    """(#2951) issues of a PR merged into staging get `fixed in open PR`."""
+    NOW = 1764650000  # 2025-12-02T04:33:20Z
+
+    def setUp(self):
+        mb.DRY = False
+
+    def fake(self, prs, issues):
+        def pulls(p, b):
+            return prs if "base=staging" in p else []
+        return Fake([(("GET", "/pulls?state=closed"), pulls),
+                     (("GET", "/issues/"), lambda p, b: issues[int(p.rsplit("/", 1)[1])]),
+                     (("POST", "/labels"), None)])
+
+    @staticmethod
+    def pr(n, title, merged="2025-12-02T01:00:00Z"):
+        return {"number": n, "title": title, "merged_at": merged}
+
+    @staticmethod
+    def issue(state="open", labels=(), subs=0, pull=False):
+        i = {"state": state, "labels": [{"name": x} for x in labels], "sub_issues_summary": {"total": subs}}
+        if pull:
+            i["pull_request"] = {}
+        return i
+
+    def labelled(self, f):
+        return sorted(int(c[1].split("/issues/")[1].split("/")[0]) for c in f.made("POST", "/labels"))
+
+    def test_labels_the_title_issues_once(self):
+        f = self.fake([self.pr(10, "Fix the sky (#5, #6)")], {5: self.issue(), 6: self.issue()})
+        install(f)
+        state = {}
+        mb.label_merged(state, self.NOW)
+        self.assertEqual(self.labelled(f), [5, 6])
+        self.assertEqual(f.made("POST", "/labels")[0][2], {"labels": ["fixed in open PR"]})
+        mb.label_merged(state, self.NOW)
+        self.assertEqual(len(f.made("POST", "/labels")), 2)  # PR 10 is remembered
+
+    def test_leaves_closed_labelled_tracking_and_pr_numbers(self):
+        f = self.fake([self.pr(11, "Many (#1, #2, #3, #4, #7)")],
+                      {1: self.issue(state="closed"), 2: self.issue(labels=["fixed in open PR"]), 3: self.issue(subs=2),
+                       4: self.issue(pull=True), 7: self.issue(labels=["tracking"])})
+        install(f)
+        mb.label_merged({}, self.NOW)
+        self.assertEqual(self.labelled(f), [])
+
+    def test_partial_titles_unmerged_and_old_prs_are_skipped(self):
+        f = self.fake([self.pr(12, "Spell phase 3B-1: speed (#5)"), self.pr(13, "Thing (#5)", merged=None),
+                       self.pr(14, "Old (#5)", merged="2025-11-20T01:00:00Z"), self.pr(15, "Stacked on #9 (#5)")],
+                      {5: self.issue(), 9: self.issue()})
+        install(f)
+        mb.label_merged({}, self.NOW)
+        self.assertEqual(self.labelled(f), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "ask": [
+      "mcp__deweyserver__research_start",
+      "mcp__deweyserver__research_resume",
+      "mcp__deweyserver__triage_start"
+    ]
+  }
+}
