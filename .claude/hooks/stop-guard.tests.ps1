@@ -39,6 +39,9 @@ $allow = @(
     'It refuses "I will start on it now" as a test case; done.',
     "Paused for the woken session: its done-message resumes me.",
     "I won't touch it; I will not merge. Done.",
+    # (#2951) another session's wait, described
+    "From 23:08 UI/UX was waiting on two test jobs and polled them.",
+    "The jobs it is waiting for are done.",
     ""
 )
 foreach ($t in $refuse) { Check "refuses: $($t.Split("`n")[-1])" ((Test-StopAnnounce $t) -ne '') }
