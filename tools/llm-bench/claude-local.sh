@@ -31,7 +31,7 @@ export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 export CLAUDE_LOCAL=1
 # the router serves 128K (router-presets.ini): declare it, so Claude Code stops assuming its default window
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
-# GUESS (#2929): Claude Code keeps room for the longest reply inside the window; a smaller cap leaves more for context
+# replies up to 16K: plenty for a 35B model, and well inside the room left at the compaction point
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
-# compact well before the 128K the router allows
-exec claude --autocompact 100000 "$@"
+# no --autocompact: Claude Code keeps a 33% buffer below the window it compacts at, so 128K compacts at ~88K (#2929)
+exec claude "$@"
