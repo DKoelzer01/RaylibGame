@@ -15,18 +15,19 @@ def trace_url(run):
 
 def run_name(jobdir):
     """Read run name from jobdir/run.log. Return empty string if missing or invalid."""
+    last_run = ""
     try:
         with open(f"{jobdir}/run.log", "r") as f:
             for line in f:
                 if line.startswith('{"time"'):
                     try:
                         data = json.loads(line)
-                        return data.get("run", "")
+                        last_run = data.get("run", "")
                     except (json.JSONDecodeError, ValueError):
                         continue
     except (FileNotFoundError, OSError):
         pass
-    return ""
+    return last_run
 
 
 def collect(J, now):
@@ -132,19 +133,34 @@ def render(q):
 
             parent_indent = "&nbsp;&nbsp;↳ " if row["parent"] else ""
 
-            active_table += f"""
-            <tr class="chunk" {"" if not row["parent"] else ""}>
-                <td>{parent_indent}{html.escape(row['name'])}</td>
-                <td>{html.escape(row['session'])}</td>
-                <td>{html.escape(row['name'])}</td>
-                <td>{html.escape(row['plan'])}</td>
-                <td>{html.escape(row['state'])}</td>
-                <td>{html.escape(str(row['lane'])) if row['lane'] is not None else ''}</td>
-                <td>{html.escape(waited)}</td>
-                <td>{html.escape(chunks_str)}</td>
-                <td>{html.escape(row['message'])}</td>
-            </tr>
-            """
+            if row["parent"]:
+                active_table += f"""
+                <tr class="chunk">
+                    <td>{parent_indent}{html.escape(row['id'])}</td>
+                    <td>{html.escape(row['session'])}</td>
+                    <td>{html.escape(row['name'])}</td>
+                    <td>{html.escape(row['plan'])}</td>
+                    <td>{html.escape(row['state'])}</td>
+                    <td>{html.escape(str(row['lane'])) if row['lane'] is not None else ''}</td>
+                    <td>{html.escape(waited)}</td>
+                    <td>{html.escape(chunks_str)}</td>
+                    <td>{html.escape(row['message'])}</td>
+                </tr>
+                """
+            else:
+                active_table += f"""
+                <tr>
+                    <td>{parent_indent}{html.escape(row['id'])}</td>
+                    <td>{html.escape(row['session'])}</td>
+                    <td>{html.escape(row['name'])}</td>
+                    <td>{html.escape(row['plan'])}</td>
+                    <td>{html.escape(row['state'])}</td>
+                    <td>{html.escape(str(row['lane'])) if row['lane'] is not None else ''}</td>
+                    <td>{html.escape(waited)}</td>
+                    <td>{html.escape(chunks_str)}</td>
+                    <td>{html.escape(row['message'])}</td>
+                </tr>
+                """
 
     recent_table = ""
     if recent_rows:
@@ -163,12 +179,12 @@ def render(q):
 
             recent_table += f"""
             <tr>
-                <td>{html.escape(row['name'])}</td>
+                <td>{html.escape(row['id'])}</td>
                 <td>{html.escape(row['session'])}</td>
                 <td>{html.escape(row['name'])}</td>
                 <td>{html.escape(row['status'])}</td>
                 <td>{html.escape(wall_s)}</td>
-                <td>{html.escape(trace_html)}</td>
+                <td>{trace_html}</td>
             </tr>
             """
 
@@ -176,6 +192,7 @@ def render(q):
 <html>
 <head>
 <meta http-equiv="refresh" content="30">
+<title>code_worker queue</title>
 <style>
 body {{ font-family: system-ui, -apple-system, sans-serif; }}
 td {{ padding: 2px 8px; }}
@@ -184,7 +201,7 @@ td {{ padding: 2px 8px; }}
 </head>
 <body>
 <h1>code_worker queue</h1>
-<p>updated <q>{html.escape(q['updated'])}</q> UTC</p>
+<p>updated {html.escape(q['updated'])} UTC</p>
 <h2>Active ({len(active_rows)})</h2>
 {active_table}
 <h2>Recent</h2>

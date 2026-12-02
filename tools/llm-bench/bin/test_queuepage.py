@@ -124,6 +124,25 @@ class TestQueuePage(unittest.TestCase):
                 queue_html_path = os.path.join(out, "queue.html")
                 self.assertTrue(os.path.isfile(queue_html_path))
 
+    def test_render_rows(self):
+        """Test render with active and recent rows."""
+        q = {"updated": "2026-12-02T01:02:05Z", "active": [ {"id": "J1", "session": "S", "name": "N1", "plan": "auto", "parent": "", "state": "running", "message": "m", "lane": 1, "wait_s": 5, "chunks": 0, "chunks_done": 0}, {"id": "J1-p1", "session": "S", "name": "N2", "plan": "off", "parent": "J1", "state": "queued", "message": "", "lane": None, "wait_s": None, "chunks": 0, "chunks_done": 0} ], "recent": [ {"id": "J0", "session": "S", "name": "N0", "status": "tests_pass", "wall_s": 9, "trace": "http://h/t/abc"} ]}
+        page = queuepage.render(q)
+        self.assertIn('<a href="http://h/t/abc">trace</a>', page)
+        self.assertIn("<td>J0</td>", page)
+        self.assertIn("<td>J1</td>", page)
+        self.assertIn("&nbsp;&nbsp;↳ J1-p1", page)
+        self.assertEqual(page.count('class="chunk"'), 1)
+        self.assertNotIn("<q>", page)
+
+    def test_run_name_last(self):
+        """Test run_name returns the last run from run.log."""
+        with tempfile.TemporaryDirectory() as J:
+            runlog = "x\n{\"time\":\"a\",\"run\":\"R1\"}\n{\"time\":\"b\",\"run\":\"R2\"}\n"
+            with open(f"{J}/run.log", "w") as f:
+                f.write(runlog)
+            self.assertEqual(queuepage.run_name(J), "R2")
+
 
 if __name__ == "__main__":
     unittest.main()
