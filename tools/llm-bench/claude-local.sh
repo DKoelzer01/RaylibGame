@@ -23,7 +23,8 @@ if ! serving; then
   "$SSH" deweyserver "~/llm/local-mode.sh on $MODEL" || { echo "claude-local: local mode did not start"; exit 1; }
   serving || { echo "claude-local: llm-router does not serve $MODEL"; exit 1; }
 fi
-export ANTHROPIC_BASE_URL=http://192.168.4.29:8098
+# (#2948) through llm-proxy (LiteLLM :8099), which passes /v1/messages to the router and traces each request to Langfuse
+export ANTHROPIC_BASE_URL=http://192.168.4.29:8099
 export ANTHROPIC_AUTH_TOKEN="$KEY"
 export ANTHROPIC_MODEL="$MODEL" ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL"
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
