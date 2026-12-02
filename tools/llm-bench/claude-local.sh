@@ -27,6 +27,8 @@ export ANTHROPIC_BASE_URL=http://192.168.4.29:8098
 export ANTHROPIC_AUTH_TOKEN="$KEY"
 export ANTHROPIC_MODEL="$MODEL" ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL"
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+# RaylibGame hooks and CLAUDE.md: no code_worker rule, machine slot or stop guard in local mode (#2929)
+export CLAUDE_LOCAL=1
 # the router serves 128K (router-presets.ini): declare it, so Claude Code stops assuming its default window
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
 # compact well before the 128K the router allows

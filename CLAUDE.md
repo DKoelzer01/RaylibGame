@@ -5,6 +5,10 @@ in git history). Work lands in the permanent `staging` branch through PRs (the `
 deleted on 2026-11-29, #2381); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
 `m84-integration` on 2026-11-26, #1870.) Several agent sessions work in parallel under a coordinator.
 
+**Local mode (claude-local, `CLAUDE_LOCAL=1`, #2929):** a session the user runs on the local model skips the code_worker
+rule (code_worker is paused in local mode: edit files directly), the machine slot and the stop guard (their hooks let it
+through). Every other rule here applies.
+
 This file is the core rules. Detail lives in `docs/notes/` - read the file for your area before you start:
 `testing.md` (benches, scenarios, profiler, regression, runner), `architecture.md` (subsystem notes: erosion, sky, HDR,
 multiplayer, caves, streaming, fluids...), `decisions.md` (the user's rulings by area and date - check before changing
