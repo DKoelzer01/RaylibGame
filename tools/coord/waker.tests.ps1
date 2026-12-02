@@ -47,6 +47,10 @@ Set-Content $conf "allow *`npause"
 Check "pause wakes nobody" ((Run 0) -eq '')
 Set-Content $conf "allow *"
 Check "allow * wakes any background session" ((Run 0) -match "^Demo`t")
+Set-Content (Join-Path $t 'stop-all-work') 'paused'
+Check "stop-all-work next to waker.conf wakes nobody (#2966)" ((Run 0) -eq '')
+Remove-Item (Join-Path $t 'stop-all-work')
+Check "deleting stop-all-work resumes waking" ((Run 0) -match "^Demo`t")
 Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue
 Write-Host "$fail failed"
 exit $fail
