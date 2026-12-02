@@ -158,6 +158,7 @@ bool SendEdit(const std::string& program) {
         SpellEditor_Rekey(selItem, 0, r.book);
         selBook = r.book;
     }
+    if (!program.empty()) QuestBook_Count("spell_inscribe");
     GameUI_Toast(program.empty() ? "Slot cleared." : "Inscribed.");
     return true;
 }
@@ -172,6 +173,7 @@ void PollPending() {
                 SpellEditor_Rekey(pending.item, 0, book);
                 if (haveSel && selItem == pending.item && selBook == 0) selBook = book;
             }
+            if (!pending.clear) QuestBook_Count("spell_inscribe");
             GameUI_Toast(pending.clear ? "Slot cleared." : "Inscribed.");
             pending.on = false;
             return;
