@@ -217,7 +217,7 @@ namespace {
             const MsgCastResult m = c.castResults.front();
             c.castResults.pop_front();
             switch ((NetCastOutcome)m.outcome) {
-                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); break;
+                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case NetCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
                 case NetCastOutcome::NoMana:
                     // GUESS (text): the burden flag says the spell fits a full pool only without the burden surcharge.
@@ -277,7 +277,7 @@ namespace {
                 continue;
             }
             switch (e.outcome) {
-                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); break;
+                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case SpellCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
                 case SpellCastOutcome::NoMana: GameUI_Toast("Not enough mana."); break;
                 case SpellCastOutcome::Interrupted:
