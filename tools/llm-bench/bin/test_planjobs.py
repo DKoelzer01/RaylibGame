@@ -175,15 +175,21 @@ class PlanFn(unittest.TestCase):
 
     def test_single(self):
         f = planjobs.plan_fn_for("/j", "/i", "/r", "img", self.fake_run)
-        job = {"id": "J1", "base_sha": "abc", "spec": "S"}
+        job = {"id": "J1", "base_sha": "abc", "spec": "S", "files": ["src/a.cpp"]}
         result = f(job, False)
         self.assertEqual(result, {"split": False, "spec": "S2"})
         self.assertEqual(len(self.run_calls), 2)
         self.assertEqual(self.run_calls[1][-1], "--no-split")
 
+    def test_non_cpp_single(self):
+        def run(cmd, **kw):
+            raise AssertionError("run should not be called for non-C++")
+        f = planjobs.plan_fn_for("/j", "/i", "/r", "img", run)
+        self.assertEqual(f({"id": "J1", "base_sha": "abc", "spec": "S", "files": ["tools/x.py"]}, False), {"split": False, "spec": "S"})
+
     def test_split(self):
         f = planjobs.plan_fn_for("/j", "/i", "/r", "img", self.fake_run)
-        job = {"id": "J1", "base_sha": "abc", "spec": "S"}
+        job = {"id": "J1", "base_sha": "abc", "spec": "S", "files": ["src/a.cpp"]}
         result = f(job, True)
         self.assertEqual(result, {"split": False, "spec": "S2"})
         self.assertEqual(len(self.run_calls), 2)
@@ -196,7 +202,7 @@ class PlanFn(unittest.TestCase):
             self.run_calls.append(cmd)
             return types.SimpleNamespace(returncode=0, stdout='{"split": false, "spec": "S2"}')
         f = planjobs.plan_fn_for("/j", "/i", "/r", "img", failing_run)
-        job = {"id": "J1", "base_sha": "abc", "spec": "S"}
+        job = {"id": "J1", "base_sha": "abc", "spec": "S", "files": ["src/a.cpp"]}
         result = f(job, True)
         self.assertEqual(result, {"split": False, "spec": "S"})
 

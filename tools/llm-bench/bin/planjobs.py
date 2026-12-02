@@ -178,6 +178,8 @@ def plan_fn_for(J, idx, repo, image, run=subprocess.run):
     def plan_fn(job, want_split):
         if not job.get("base_sha"):
             return {"split": False, "spec": job["spec"]}
+        if not want_split and not any(f.endswith((".cpp", ".h", ".hpp", ".cc")) for f in job.get("files", [])):
+            return {"split": False, "spec": job["spec"]}
         d = f"{idx}/{job['base_sha']}"
         if run(["bash", "-c", index_script(job["base_sha"], repo, d, image, os.getuid())]).returncode != 0:
             return {"split": False, "spec": job["spec"]}
@@ -192,6 +194,7 @@ def plan_fn_for(J, idx, repo, image, run=subprocess.run):
 
 
 def main(argv):
+    """Cron entry (each minute): one run_once pass over ~/llm/jobs (JOBS overrides it)."""
     J = os.environ.get("JOBS", os.path.expanduser("~/llm/jobs"))
     image = subprocess.run(["docker", "inspect", "-f", "{{.Config.Image}}", "mcp"], capture_output=True, text=True).stdout.strip()
     run_once(J, plan_fn_for(J, os.path.expanduser("~/llm/bench/plan-idx"), os.path.expanduser("~/llm/bench/repo"), image))
