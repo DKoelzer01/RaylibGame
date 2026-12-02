@@ -12,6 +12,7 @@ class Scene;
 // the top (Inventory, Crafting, Quests, Skills, Team). Tab or E opens it at the screen last used.
 enum class GameScreen { Inventory, Crafting, Quests, Skills, Team, Catalog, Research, Statistics, Tome, Spells, Count }; // Catalog: only in creative (#823); Research: #1192; Spells: the spell editor (#2598)
 bool GameUI_InventoryOpen();              // the game window is open (any screen)
+int GameUI_TestTabsTruncated();           // tab labels shortened with ".." in the last frame of the game window (#2841)
 void GameUI_ToggleInventory();
 void GameUI_ShowScreen(GameScreen s);     // open the window on a screen
 GameScreen GameUI_Screen();               // the screen shown (or shown last)

@@ -1,7 +1,7 @@
 // ui/spell-editor (#2598; the spell grammar #2578, PR G): the Spells tab of the game window edits a wand's second slot and
 // inscribes it. RAYLIBGAME_MAGIC=1 shows the tab; RAYLIBGAME_MAGIC_ALL=1 unlocks Power, On hit and Heal (tome pages otherwise).
 //   A: the tab opens through the game window (GameUI_ShowTab("Spells"), the path the tab row and the tome's links use), draws
-//      frames, selects the held wand and draws the starter's three node cards.
+//      frames, selects the held wand and draws the starter's three node cards; the canvas is 24 x 12 em at least and no tab label is shortened (#2841).
 //   B: slot 2 is built with the editor's model calls (the calls the mouse makes): Cast -> Power -> Touch -> Burn, and Touch's
 //      event pin -> On hit -> Self -> Heal. A wire of the wrong type is refused, a loop is drawn red and blocks Inscribe.
 //   C: Inscribe (the button's action). The plain wand becomes an inscribed one in the same hotbar cell; the host's book holds
@@ -76,6 +76,10 @@ SCENARIO("ui/spell-editor") {
         SpellTab_TestSelection(item, book, slot);
         c.check("A: the held wand is selected", item == "wand" && book == 0 && slot == 0, item + " book " + std::to_string(book) + " slot " + std::to_string(slot));
         c.eq("A: the starter's node cards drawn (Cast, Touch, Burn)", SpellTab_TestNodesDrawn(), 3);
+        float cw = 0.0f, ch = 0.0f; SpellTab_TestCanvasEm(cw, ch);
+        c.gt("A: the canvas is at least 24 em wide", cw, 24.0);
+        c.gt("A: the canvas is at least 12 em tall", ch, 12.0);
+        c.eq("A: no screen tab label is shortened", GameUI_TestTabsTruncated(), 0);
         c.check("A: nothing to inscribe yet", !SpellTab_TestCanInscribe());
         S.phase = 0;
         return true;

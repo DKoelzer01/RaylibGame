@@ -21,7 +21,10 @@ function Select-OpenQueueItem([string]$queueText, [string[]]$skip, [scriptblock]
 
 # The session's area: build/session-area.txt in its checkout, else the first docs/queues/areas.txt line "regex | area" whose
 # regex matches the cwd. '' = unknown (the phrase check alone applies).
-function Get-SessionArea([string]$cwd) {
+#   $transcript  the session's transcript file: a line "prompt:regex | area" of areas.txt matches the head of it (its first 60 KB),
+#                for a checkout several sessions share (RaylibGame-c9: UI/UX and the user's own, #2911); the user's session
+#                says none of it, so it stays unguarded by the queue.
+function Get-SessionArea([string]$cwd, [string]$transcript = '') {
     $f = Join-Path $cwd 'build/session-area.txt'
     if (Test-Path $f) { $a = (Get-Content $f -TotalCount 1).Trim(); if ($a) { return $a } }
     $map = Join-Path $cwd 'docs/queues/areas.txt'
@@ -29,6 +32,14 @@ function Get-SessionArea([string]$cwd) {
         foreach ($l in (Get-Content $map)) {
             if ($l -match '^\s*#' -or $l -notmatch '\|') { continue }
             $re, $area = ($l -split '\|', 2) | ForEach-Object { $_.Trim() }
+            if ($re -like 'prompt:*') {
+                if ($transcript -and $area -and (Test-Path -LiteralPath $transcript)) {
+                    $fs = [IO.File]::Open($transcript, 'Open', 'Read', 'ReadWrite')
+                    try { $buf = New-Object byte[] ([int][Math]::Min(61440, $fs.Length)); [void]$fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+                    if ([Text.Encoding]::UTF8.GetString($buf) -match $re.Substring(7)) { return $area }
+                }
+                continue
+            }
             if ($re -and $area -and ($cwd -replace '\\', '/') -match $re) { return $area }
         }
     }

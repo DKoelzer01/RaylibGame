@@ -57,8 +57,15 @@ ImU32 WireColour(PinKind k) { return k == PinKind::Deliver ? S::kDeliver : k == 
 const char* PinIcon(PinKind k) { return k == PinKind::Deliver ? "pin:deliver" : k == PinKind::Event ? "pin:event" : "pin:flow"; }
 
 void Icon(ImDrawList* dl, const std::string& key, ImVec2 centre, float size, ImU32 tint) {
+    std::string key2 = key;
+    if (!SpellIcons_Has(key2)) {
+        int t = SpellTokens_Find(key2);
+        if (t >= 0 && SpellTokens_All()[t].cls != TokenClass::Root) {
+            key2 = std::string("class:") + S::kClassLetters[(int)SpellTokens_All()[t].cls];
+        }
+    }
     float uv0[2], uv1[2];
-    SpellIcons_UV(key, uv0, uv1);
+    SpellIcons_UV(key2, uv0, uv1);
     dl->AddImage((ImTextureID)(intptr_t)SpellIcons_Texture().id, ImVec2(centre.x - size * 0.5f, centre.y - size * 0.5f),
                  ImVec2(centre.x + size * 0.5f, centre.y + size * 0.5f), ImVec2(uv0[0], uv0[1]), ImVec2(uv1[0], uv1[1]), tint);
 }
@@ -472,8 +479,8 @@ void SpellTab_Draw() {
 
     const float em = ImGui::GetFontSize(), gap = ImGui::GetStyle().ItemSpacing.x;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float bottomH = std::min(avail.y * 0.3f, 7.0f * ImGui::GetTextLineHeightWithSpacing()), topH = std::max(4.0f * em, avail.y - bottomH - ImGui::GetStyle().ItemSpacing.y);
-    const float leftW = 12.0f * em, rightW = 14.0f * em, midW = std::max(6.0f * em, avail.x - leftW - rightW - 2.0f * gap);
+    const float bottomH = std::min(avail.y * 0.25f, 6.0f * ImGui::GetTextLineHeightWithSpacing()), topH = std::max(4.0f * em, avail.y - bottomH - ImGui::GetStyle().ItemSpacing.y);
+    const float leftW = std::clamp(avail.x * 0.2f, 8.0f * em, 12.0f * em), rightW = std::clamp(avail.x * 0.22f, 9.0f * em, 14.0f * em), midW = std::max(6.0f * em, avail.x - leftW - rightW - 2.0f * gap);
 
     // Left: the focus, its slots, the buttons, the budgets.
     ImGui::BeginChild("spell_left", ImVec2(leftW, topH));
@@ -533,8 +540,10 @@ void SpellTab_Draw() {
     if (chk.ok) {
         const float factor = Burden_CostFactor(LocalSession().magic.burden);
         for (int s = 0; s < (int)chk.plan.steps.size(); ++s) {
-            ImGui::TextUnformatted(SpellEditor_StepLine(chk.plan, s, factor).c_str());
-            ImGui::TextDisabled("    %s", SpellPlan_Describe(chk.plan, s).c_str());
+            ImGui::TextWrapped("%s", SpellEditor_StepLine(chk.plan, s, factor).c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("    %s", SpellPlan_Describe(chk.plan, s).c_str());
+            ImGui::PopStyleColor();
         }
     }
     for (int i = 0; i < (int)chk.issues.size(); ++i) {
@@ -553,6 +562,7 @@ void SpellTab_Draw() {
 // ---- Tests and scenarios ----
 int SpellTab_TestFrames() { return frames; }
 int SpellTab_TestNodesDrawn() { return nodesDrawn; }
+void SpellTab_TestCanvasEm(float& w, float& h) { w = canvasW; h = canvasH; }
 bool SpellTab_TestSelect(const std::string& item, uint32_t book, int slot) {
     if (!SpellHost_EnsureTables()) return false;
     const int type = Foci_Find(item);

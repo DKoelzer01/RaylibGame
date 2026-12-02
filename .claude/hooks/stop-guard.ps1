@@ -47,7 +47,7 @@ try {
     # message says ("Queue empty." included). Unknown area, no gh or a slow lookup (budget 6 s of the hook's 10): no queue check.
     $qitem = ''
     try {
-        $area = Get-SessionArea $cwd
+        $area = Get-SessionArea $cwd "$($in.transcript_path)"
         if ($area) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $skipFile = Join-Path $cwd 'build/session-blocked.txt'

@@ -1514,13 +1514,15 @@ static void DrawTeamProgress() {
 }
 
 // The game window's large tab across the top: true when clicked. The selected one is lit, with an accent underline.
-// (#1206) the screen tabs' font: one size for the row, the largest at which every name fits (down to 70%; ScreenTabFont)
+// (#1206) the screen tabs' font: one size for the row, the largest at which every name fits (down to 55%; ScreenTabFont)
 static float screenTabFont = 1.0f;
+static int screenTabsTruncated = 0; // (#2841) tabs whose name was shortened with ".." this frame
 static void ScreenTabFont(const char* const* labels, int n, float w) {
-    const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float pad = 4.0f; // (#2841) the row's tabs use 2 px of horizontal padding (ScreenTab)
     screenTabFont = 1.0f;
-    for (int i = 0; i < n; ++i) screenTabFont = std::min(screenTabFont, (w - pad) / std::max(1.0f, ImGui::CalcTextSize(labels[i]).x));
-    screenTabFont = std::max(0.7f, screenTabFont);
+    const float snap = 2.0f; // (#2841) a font scaled down to an exact fit measures a pixel or two wider once its glyphs snap to the pixel grid
+    for (int i = 0; i < n; ++i) screenTabFont = std::min(screenTabFont, (w - pad - snap) / std::max(1.0f, ImGui::CalcTextSize(labels[i]).x));
+    screenTabFont = std::max(0.45f, screenTabFont);
 }
 static bool ScreenTab(const char* label, const char* key, bool on, float w, float h, bool rowFont = false) {
     const ImVec4 bg = on ? ImVec4(0.20f, 0.27f, 0.37f, 1.0f) : ImVec4(0.13f, 0.17f, 0.24f, 1.0f);
@@ -1534,14 +1536,25 @@ static bool ScreenTab(const char* label, const char* key, bool on, float w, floa
     const bool shrink = rowFont && screenTabFont < 1.0f;
     if (shrink) ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * screenTabFont); // (FontSizeBase: GetFontSize is scaled already)
     const char* withKey = key && *key ? TextFormat("%s  [%s]", label, key) : label;
-    const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (rowFont) ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, ImGui::GetStyle().FramePadding.y));
+    const float pad = rowFont ? 4.0f : ImGui::GetStyle().FramePadding.x * 2.0f;
     const bool fits = ImGui::CalcTextSize(withKey).x + pad <= w;
-    const bool clicked = ImGui::Button(TextFormat("%s##%s", fits ? withKey : label, label), ImVec2(w, h));
+    std::string shown = fits ? std::string(withKey) : std::string(label);
+    if (!fits && ImGui::CalcTextSize(label).x + pad > w) {   // (#2841) last resort: shorten the name
+        std::string s(label);
+        while (s.size() > 2 && ImGui::CalcTextSize((s + "..").c_str()).x + pad > w) s.pop_back();
+        shown = s + "..";
+        ++screenTabsTruncated;
+    }
+    const bool clicked = ImGui::Button(TextFormat("%s##%s", shown.c_str(), label), ImVec2(w, h));
     if (shrink) ImGui::PopFont();
+    if (rowFont) ImGui::PopStyleVar();
     if (on) ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x + 6, p.y + h - 4), ImVec2(p.x + w - 6, p.y + h), IM_COL32(224, 169, 64, 255));
     ImGui::PopStyleColor(4);
     return clicked;
 }
+
+int GameUI_TestTabsTruncated() { return screenTabsTruncated; }
 
 // Placeholder screens for what comes later (their features are separate issues).
 // The Skills screen (#883, the design on #167): every skill on the left (level, progress, free points), the selected one's
@@ -2129,7 +2142,7 @@ void GameUI_Draw(Scene& world) {
         ImGui::SetNextWindowPos(ImVec2(f[0] * D.x, f[1] * D.y), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(f[2] * D.x, f[3] * D.y), ImGuiCond_Always);
     }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(D.x, 0.45f * D.x + 120.0f * s), std::min(D.y, 0.45f * D.y + 80.0f * s)), D); // (the panels need room)
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(D.x, std::max(0.45f * D.x + 120.0f * s, 46.0f * ImGui::GetFontSize())), std::min(D.y, 0.45f * D.y + 80.0f * s)), D); // (the panels need room; the Spells tab needs 46 em, #2841)
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.10f, 0.14f, 0.7f)); // (#1079) the world shows through at 30%; what's in it stays opaque
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
     if (ImGui::Begin("Game window", nullptr, flags)) {
@@ -2159,6 +2172,7 @@ void GameUI_Draw(Scene& world) {
             for (const Tab& t : tabs) if (n < 16 && tabShown(t.s)) names[n++] = t.name;
             ScreenTabFont(names, n, tabW);
         }
+        screenTabsTruncated = 0;
         for (const Tab& t : tabs) {
             if (!tabShown(t.s)) continue;
             const char* key = t.key == Act::Count ? "" : PlayerInput_KeyName(PlayerInput_Binding(t.key));
