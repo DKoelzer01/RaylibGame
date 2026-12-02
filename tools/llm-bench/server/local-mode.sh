@@ -7,15 +7,18 @@
 #   off: stops llm-router, removes LOCAL_MODE and PAUSE, starts llm-small again.
 # Deployed as ~/llm/local-mode.sh.
 set -u
-cd ~/llm
-K=$(cat secrets/api-key)
+cd ~/llm 2>/dev/null || true
+K=$(cat secrets/api-key 2>/dev/null)
+MODEL=qwen3.6-35b-a3b; [ -n "${2:-}" ] && [ "${2:-}" != --force ] && MODEL=$2
+FORCE=0; for a in "$@"; do [ "$a" = --force ] && FORCE=1; done
+R=localhost:8098
 busy() { curl -s -m 5 -H "Authorization: Bearer $K" localhost:8095/slots | jq -e 'any(.[]; .is_processing)' >/dev/null 2>&1; }
 up() { curl -s -m 5 "$1" >/dev/null 2>&1; }
 ci_jobs() { n=0; for c in $(docker ps --format '{{.Names}}' | grep '^deweyserver-[0-9]*-'); do docker exec "$c" pgrep -f Runner.Worker >/dev/null 2>&1 && n=$((n+1)); done; echo $n; }
 idle_runners_stop() { for c in $(docker ps --format '{{.Names}}' | grep '^deweyserver-[0-9]*-'); do docker exec "$c" pgrep -f Runner.Worker >/dev/null 2>&1 || docker stop -t 10 "$c" >/dev/null; done; }
 case "${1:-status}" in
   on)
-    if busy && [ "${2:-}" != "--force" ]; then echo "llm-small is answering a request (a code_worker job?); try again later (or --force)"; exit 1; fi
+    if busy && [ "$FORCE" = 0 ]; then echo "llm-small is answering a request (a code_worker job?); try again later (or --force)"; exit 1; fi
     touch ~/runner-stack/PAUSE; echo "CI runners paused (no new jobs)"
     for i in $(seq 1 180); do [ "$(ci_jobs)" = 0 ] && break; [ $i = 1 ] && echo "waiting for $(ci_jobs) CI job(s) to finish (up to 30 min)"; sleep 10; done
     [ "$(ci_jobs)" != 0 ] && { echo "CI jobs still running after 30 min; local mode not started (runners stay paused: local-mode.sh off to resume)"; exit 1; }
