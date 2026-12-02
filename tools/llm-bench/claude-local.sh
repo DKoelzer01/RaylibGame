@@ -33,7 +33,9 @@ export CLAUDE_LOCAL=1
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
 # replies up to 16K: plenty for a 35B model, and well inside the room left at the compaction point
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
-# no --autocompact: Claude Code keeps a 33% buffer below the window it compacts at, so 128K compacts at ~88K (#2929)
+# compact at 85% of the 128K window (~111K): a 16K reply still fits under the router's 131072 (default buffer 33% = ~88K).
+# Manual only: DISABLE_AUTO_COMPACT=1 claude-local (then /compact yourself before ~120K, or the router refuses requests).
+export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-85}"
 # standing rules for every local session, in any folder (claude-local-rules.md next to this script)
 RULES="$(dirname "$0")/claude-local-rules.md"
 if [ -f "$RULES" ]; then exec claude --append-system-prompt-file "$RULES" "$@"; fi
