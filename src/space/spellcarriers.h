@@ -42,6 +42,8 @@ bool SpellCarriers_MapEvent(const ProjHit& h, const std::function<uint64_t(int)>
 uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession);
 // The shot Launch spawns (pure given the tables): its place, speed, row, mask (kProjHits*) and the session it skips.
 ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession);
+// (#2918) The flight of the first bolt in a program (graph order), for the aim preview: the canonical text parsed, the first carrier token with a non-empty flies and speedDm > 0, spawned as SpellCarriers_Spawn does (mana kind -1, finds 0, no pvp, skipSession 0xFFFFFFFF) from the cast press (from.target.kind None), then Proj_PreviewShot. 0 when the text does not parse, has no bolt, or from.body is 0.
+int SpellCarriers_PreviewArc(const std::string& program, const SpellCtx& from, DVec3* out, int maxPoints, bool* hit = nullptr);
 // A caster in the projectile core's player numbering (ProjSpawn::skipSession): the local caster is 0, a remote one its session.
 uint32_t SpellCarriers_SkipOf(uint64_t caster);
 // Ends a carrier now, with no event (its clients' copies too); returns where it was (its launch point when the shot is gone).

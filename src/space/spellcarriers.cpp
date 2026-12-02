@@ -2,6 +2,7 @@
 
 #include "animals.h"
 #include "mana.h"
+#include "spellgraph.h"
 #include "spellhost.h"
 #include "spellworld.h"
 #include "worldtypes.h"
@@ -104,6 +105,19 @@ ProjSpawn SpellCarriers_Spawn(const SpellCtx& from, const SpellToken& carrier, i
     s.skipSession = skipSession;
     s.authoritative = true;
     return s;
+}
+
+int SpellCarriers_PreviewArc(const std::string& program, const SpellCtx& from, DVec3* out, int maxPoints, bool* hit) {
+    SpellGraph g;
+    if (!SpellGraph_Parse(program, g)) return 0;
+    if (from.body == 0) return 0;
+    for (const auto& n : g.nodes) {
+        if (n.token < 0 || n.token >= (int)SpellTokens_All().size()) continue;
+        const SpellToken& t = SpellTokens_All()[n.token];
+        if (t.cls != TokenClass::Carrier || t.flies.empty() || t.speedDm <= 0) continue;
+        return Proj_PreviewShot(SpellCarriers_Spawn(from, t, -1, 0, false, 0xFFFFFFFFu), out, maxPoints, hit);
+    }
+    return 0;
 }
 
 uint32_t SpellCarriers_Launch(const SpellCtx& from, const SpellToken& carrier, int manaKind, uint8_t finds, bool pvp, uint32_t skipSession) {
@@ -558,5 +572,22 @@ TEST(SpellCarriers, ShippedBurstRow) {
     EXPECT_EQ(t.area, 8) << "at most eight targets";
     EXPECT_TRUE(t.flies.empty());
     EXPECT_EQ(t.finds, (uint8_t)(kFindCreature | kFindPlayer | kFindPoint));
+}
+
+TEST(SpellCarriers, PreviewArcNeedsABoltAndABody) {
+    Tables();
+    SpellCtx c; c.body = 1; DVec3 out[8];
+    EXPECT_EQ(SpellCarriers_PreviewArc("garbage", c, out, 8), 0);
+    const std::string starter = SpellGraph_Text(SpellGraph_Starter());
+    EXPECT_EQ(SpellCarriers_PreviewArc(starter, c, out, 8), 0);
+    const int bolt = SpellTokens_Find("bolt"); ASSERT_GE(bolt, 0);
+    SpellGraph g; GraphNode root; root.token = SpellTokens_Root();
+    GraphNode b; b.token = bolt;
+    g.nodes = { root, b };
+    g.wires = { GraphWire{ 0, 0, 1 } };
+    const std::string text = SpellGraph_Text(g);
+    SpellCtx none; none.body = 0;
+    EXPECT_EQ(SpellCarriers_PreviewArc(text, none, out, 8), 0);
+    EXPECT_EQ(SpellCarriers_PreviewArc(text, c, out, 8), 0);
 }
 #endif
