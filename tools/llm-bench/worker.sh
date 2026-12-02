@@ -32,6 +32,15 @@ if pgrep -f 'regression\.sh .*--shard' > /dev/null; then
   exit 0
 fi
 
+# (#2929) local mode: the local chat model has both GPUs (~/llm/local-mode.sh on). Start no job until it is off.
+if [ -f "$HOME/llm/LOCAL_MODE" ]; then
+  for d in "$J"/*/; do
+    [ -f "$d/job.json" ] && [ "$(jq -r '.state // "queued"' "$d/status.json" 2>/dev/null)" = queued ] &&
+      status "$(basename "$d")" queued "waiting: local mode is on (#2929)"
+  done
+  exit 0
+fi
+
 INVARIANTS='
 Project invariants (a change that breaks one is rejected):
 - Planet-scale positions stay double (DVec3, toLocalD/toWorldD, the body'"'"'s localModel); render-space floats are relative to world.renderOrigin.

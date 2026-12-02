@@ -6,6 +6,9 @@
 # tools/sandbox.sh...) pass; the classifier is in machine-guard-classify.ps1, its tests in machine-guard.tests.ps1.
 # Fails open: any error here lets the command through, so a broken hook never blocks work.
 $ErrorActionPreference = 'Stop'
+# (#2929) claude-local (the user's session on the local model, CLAUDE_LOCAL=1) needs no slot: local mode pauses CI and
+# code_worker, and the agent sessions are idle when the user falls back to it
+if ($env:CLAUDE_LOCAL -eq '1') { exit 0 }
 
 # (#1919) The hold is named after the worktree slot.sh ran in, but the event's cwd is the session's start folder, so a
 # session (or its subagent) working in another worktree failed `slot.sh holds`. Its hold still counts when it carries

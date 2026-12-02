@@ -9,6 +9,8 @@
 # (#2560) Queue check: stop-guard-queue.ps1. At every Stop the session's docs/queues/<area>.txt (area from build/session-area.txt or docs/queues/areas.txt; read from origin/staging) is looked at: an open item not marked (blocked and not in build/session-blocked.txt refuses the stop, whatever the message says.
 # Fails open: any error lets the stop through.
 $ErrorActionPreference = 'Stop'
+# (#2929) claude-local (the user's session on the local model, CLAUDE_LOCAL=1) stops freely
+if ($env:CLAUDE_LOCAL -eq '1') { exit 0 }
 try {
     # (#2951) The user-level runner (tools/hooks/install-user-hooks.ps1) runs staging's copy: the project copy stands down.
     if (-not $env:RAYLIBGAME_HOOK_RUNNER -and (Test-Path (Join-Path $env:USERPROFILE '.claude\hooks\rg-run-current.ps1'))) { exit 0 }
