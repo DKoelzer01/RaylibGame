@@ -163,6 +163,26 @@ bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, con
     return false;
 }
 
+// (#2918) The points of a flight, one every stepS seconds, from pos/vel, for the aim preview. g: gravity in m/s^2 along -up (up = the body-local position normalised, as Projectiles_Step), drag as ProjKindSpec::drag. Stops after lifeS seconds, at maxPoints, or on the first solid hit (the last free point is then the final entry and *hit is set). Returns the points written to out (out[0] is the start).
+int Proj_PreviewPath(DVec3 pos, Vector3 vel, float g, float drag, float lifeS, float stepS, const std::function<bool(const DVec3&, const DVec3&)>& solid, DVec3* out, int maxPoints, bool* hit) {
+    if (maxPoints <= 0 || stepS <= 0.0f || !out) return 0;
+    out[0] = pos;
+    int n = 1;
+    bool hitSolid = false;
+    for (float t = 0.0f; t < lifeS && n < maxPoints; t += stepS) {
+        const Vector3 up = Vector3Normalize(pos.toFloat());
+        DVec3 prev = pos;
+        if (Proj_Integrate(pos, vel, up, g, stepS, solid, &prev, drag)) {
+            out[n++] = prev;
+            hitSolid = true;
+            break;
+        }
+        out[n++] = pos;
+    }
+    if (hit) *hit = hitSolid;
+    return n;
+}
+
 // (#2786) The velocity reflected off a surface with unit normal n (unchanged when it already moves away from it).
 Vector3 Proj_Reflect(Vector3 vel, Vector3 n) {
     float d = Vector3DotProduct(vel, n);
