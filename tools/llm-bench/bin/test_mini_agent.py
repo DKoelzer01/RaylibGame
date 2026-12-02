@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test mini_agent chat_fit context overflow handling (#2926)."""
 import io
+import json
 import os
 import sys
 import unittest
@@ -76,6 +77,16 @@ class TestMiniAgent(unittest.TestCase):
 
         with self.assertRaises(urllib.error.HTTPError):
             ag.chat_fit(self.messages)
+
+    def test_trim_tool_call_args(self):
+        """trim should shorten assistant tool call arguments over 400 chars."""
+        ag = mini_agent.Agent.__new__(mini_agent.Agent)
+        big = json.dumps({"path": "src/a.cpp", "old": "x" * 3000, "new": "y" * 3000})
+        messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}, {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "edit", "arguments": big}}]}, {"role": "tool", "content": "ok"}, {"role": "assistant", "content": "a"}, {"role": "user", "content": "b"}, {"role": "assistant", "content": "c"}, {"role": "user", "content": "d"}]
+        ag.trim(messages, 4000)
+        assert "_trimmed" in messages[2]["tool_calls"][0]["function"]["arguments"]
+        assert sum(len(json.dumps(m)) for m in messages) < 2400
+        assert messages[2]["tool_calls"][0]["function"]["name"] == "edit"
 
 
 if __name__ == "__main__":

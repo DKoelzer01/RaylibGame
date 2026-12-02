@@ -16,7 +16,17 @@ $refuse = @(
     "I'll carry on with the queue.",
     "I'll bring you the run's numbers once it finishes.",
     "Next I'll watch CI.",
-    "#2414 is blocked on your OK. Next: I'll start #2434."
+    "#2414 is blocked on your OK. Next: I'll start #2434.",
+    # (#2911) the phrasings that ended UI/UX's turns
+    "Pausing until the Water session reports.",
+    "Waiting for the runner run to finish.",
+    "Done with the PR.`nRemaining: the capture and the issue comment.",
+    "The next step is the contact sheet.",
+    "Now doing the terrain edit.",
+    "I'll wake the Space session and resubmit.",
+    "I will rerun the bench.",
+    "Holding on CI.",
+    '"I''ll start on it now"'
 )
 $allow = @(
     "Every item in my queue is done or blocked: #2414 is blocked on your OK.",
@@ -27,6 +37,8 @@ $allow = @(
     "Fixed it. Tests pass: 5 of 5.",
     'The classifier now refuses `I''ll carry on with the queue` and `Next: X`.',
     'It refuses "I will start on it now" as a test case; done.',
+    "Paused for the woken session: its done-message resumes me.",
+    "I won't touch it; I will not merge. Done.",
     ""
 )
 foreach ($t in $refuse) { Check "refuses: $($t.Split("`n")[-1])" ((Test-StopAnnounce $t) -ne '') }
@@ -118,6 +130,15 @@ Check "without the marker the open queue item refuses again" ((Run-Hook $qwt "Do
 $env:RAYLIBGAME_STOP_GUARD_OPEN = '99'
 Check "no open item in the queue lets a plain report through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
 $env:RAYLIBGAME_STOP_GUARD_OPEN = $null
+# (#2911) the area of a checkout several sessions share comes from the transcript's head
+$map = Join-Path $env:TEMP "sgq-$sid/shared"
+New-Item -ItemType Directory -Force (Join-Path $map 'docs/queues') | Out-Null
+Set-Content (Join-Path $map 'docs/queues/areas.txt') "# map`nprompt:(?i)you are the UI/UX session | ui-ux"
+$ttr = Join-Path $env:TEMP "sgq-$sid/ui.jsonl"; Set-Content $ttr '{"type":"user","message":"You are the UI/UX session."}'
+$tru = Join-Path $env:TEMP "sgq-$sid/user.jsonl"; Set-Content $tru '{"type":"user","message":"fix the sky"}'
+Check "a transcript that opens as UI/UX gets the ui-ux area" ((Get-SessionArea $map $ttr) -eq 'ui-ux')
+Check "the user's own transcript in the same checkout gets no area" ((Get-SessionArea $map $tru) -eq '')
+Check "no transcript gives no area" ((Get-SessionArea $map) -eq '')
 Remove-Item (Join-Path $env:TEMP "sgq-$sid") -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
 exit $fail
