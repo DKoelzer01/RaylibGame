@@ -30,6 +30,9 @@ function Test-HoldIsThisSession([string]$bash, [string]$slot, [string]$session, 
 }
 
 try {
+    # (#2951) With the user-level runner installed (tools/hooks/install-user-hooks.ps1), it runs staging's copy of this hook:
+    # the project-settings copy stands down so each command is checked once.
+    if (-not $env:RAYLIBGAME_HOOK_RUNNER -and (Test-Path (Join-Path $env:USERPROFILE '.claude\hooks\rg-run-current.ps1'))) { exit 0 }
     $raw = [Console]::In.ReadToEnd()
     $evt = $raw | ConvertFrom-Json
     $cmd = [string]$evt.tool_input.command
