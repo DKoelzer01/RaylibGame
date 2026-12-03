@@ -186,7 +186,8 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   { jq -r .spec "$job"; echo "$INVARIANTS"; } > "$T/spec.md"
   : > "$T/test.patch"; : > "$T/ref.patch"
   mf=$( [ "$(jq -r '.must_fail // false' "$job")" = true ] && echo 1 || echo 0 )
-  MUST_FAIL=$mf BUILD_KEY=$key CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
+  # (#2972) the worker model's sampling: llm-sampling.json next to this script (a JSON object, e.g. Qwen's recommended non-thinking settings); absent = the agent's default (temperature 0.2)
+  MUST_FAIL=$mf BUILD_KEY=$key CTX_CHARS=80000 LLM_SAMPLING="$(cat "$B/llm-sampling.json" 2>/dev/null)" timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
   row=$(grep -E '^\{"time"' "$jd/run.log" | tail -1)
   run=$(echo "$row" | jq -r '.run // empty')
   if [ -z "$run" ]; then status "$id" error "the runner failed: $(tail -3 "$jd/run.log" | tr '\n' ' ')"; continue; fi

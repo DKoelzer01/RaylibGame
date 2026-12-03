@@ -49,6 +49,23 @@ TOOLS = [
 ]
 
 
+def sampling_params(env=None):
+    """(#2972) the sampling the agent sends: {"temperature": 0.2} unless LLM_SAMPLING holds a JSON object, whose keys
+    (temperature, top_p, top_k, min_p, presence_penalty, ...) replace or add to it. Each model's recommended settings
+    come from the caller (worker.sh, the bake-off scripts); invalid JSON or a non-object keeps the default."""
+    env = os.environ if env is None else env
+    params = {"temperature": 0.2}
+    raw = env.get("LLM_SAMPLING", "").strip()
+    if raw:
+        try:
+            extra = json.loads(raw)
+        except ValueError:
+            extra = None
+        if isinstance(extra, dict):
+            params.update(extra)
+    return params
+
+
 class Agent:
     def __init__(self, a):
         self.a = a
@@ -194,7 +211,7 @@ class Agent:
     # ---------------------------------------------------------------- model
     def chat(self, messages):
         # 6144: room for a ~60-line write or edit plus the model's thinking (2048 cut long tool calls off, #2214)
-        body = {"model": self.a.model, "messages": messages, "tools": TOOLS, "temperature": 0.2, "max_tokens": 6144}
+        body = {"model": self.a.model, "messages": messages, "tools": TOOLS, **sampling_params(), "max_tokens": 6144}
         if self.a.no_think:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         req = urllib.request.Request(f"{self.a.api}/chat/completions", json.dumps(body).encode(),
