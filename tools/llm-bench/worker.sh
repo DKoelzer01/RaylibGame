@@ -41,14 +41,15 @@ if [ -f "$HOME/llm/LOCAL_MODE" ]; then
   exit 0
 fi
 
-INVARIANTS='
-Project invariants (a change that breaks one is rejected):
-- Planet-scale positions stay double (DVec3, toLocalD/toWorldD, the body'"'"'s localModel); render-space floats are relative to world.renderOrigin.
-- GL calls only on the main thread. The factory sim stays deterministic (integer math, fixed order).
-- Match the surrounding style: comments say why, numbers carry units. No debug prints, no commented-out code, no unrelated changes.
-- No save-format or network-protocol changes and no new public headers unless the spec lists them.
-- Use the spec'"'"'s exact values, names, conditions and inputs. Never simplify, rename, reorder or replace them, even if
-  you think another value is better: if the spec looks wrong, implement it as written and say so in the done summary.'
+# (#2971) the rules every job runs under live in worker-rules.md (section 1, between the markers), read from
+# origin/staging for each job so a merged change applies to the next job; the deployed copy next to this script is
+# the fallback (before the file is on staging, or when the fetch fails)
+model_rules() {
+  git -C "$B/repo" fetch -q --no-write-fetch-head origin "+refs/heads/staging:refs/remotes/origin/staging" 2>/dev/null
+  local r
+  r=$(git -C "$B/repo" show refs/remotes/origin/staging:tools/llm-bench/worker-rules.md 2>/dev/null || cat "$B/worker-rules.md" 2>/dev/null)
+  printf '%s\n' "$r" | tr -d '\r' | sed -n '/<!-- model-rules:start -->/,/<!-- model-rules:end -->/p' | sed '1d;$d'
+}
 
 WARM_REFS="staging ladder"   # the shared branches with their own build folder (out-<ref>), kept warm while idle
 build_key() {  # <base ref> <sha>: a shared branch's name, else the shared branch the commit is fewest commits ahead of
@@ -183,7 +184,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   else kind=plain; fi
   jq --arg sha "$sha" --arg kind "$kind" '{id: ("job-" + .id), base: $sha, kind: $kind, difficulty: "job", subject: .name,
       files: .files, test_cmd: .test_cmd, ref_lines_changed: null}' "$job" > "$T/task.json"
-  { jq -r .spec "$job"; echo "$INVARIANTS"; } > "$T/spec.md"
+  { jq -r .spec "$job"; echo; model_rules; } > "$T/spec.md"
   : > "$T/test.patch"; : > "$T/ref.patch"
   mf=$( [ "$(jq -r '.must_fail // false' "$job")" = true ] && echo 1 || echo 0 )
   MUST_FAIL=$mf BUILD_KEY=$key CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
@@ -202,7 +203,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
     git -C "$W" bundle create -q "$PUB/$id.bundle" "job-$id" "^$sha" && bundle="$URL/$id.bundle"
   fi
   cp "$R/model.diff" "$PUB/$id.patch" 2>/dev/null
-  # guardrails and the status (tests_pass / tests_fail / build_fail / out_of_scope / too_large / no_change)
+  # guardrails and the status (tests_pass / tests_fail / build_fail / out_of_scope / too_large / no_change / tests_missing)
   scope=$(echo "$row" | jq -r .scope_violations); lines=$(echo "$row" | jq -r .lines_changed)
   if [ "$lines" = 0 ]; then s=no_change
   elif [ -n "$scope" ]; then s=out_of_scope
@@ -211,6 +212,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   # (#2777): the test was already in base, which test_cmd ran; `no_test_found` read as a failure and left correct
   # chunks out of their batch (fails_on_base says it was not checked)
   elif [ "$mf" = 1 ] && [ "$(echo "$row" | jq -r .pass)" = true ] && [ "$(echo "$row" | jq -r .basefail_exit)" = 11 ]; then s=test_passes_on_base
+  elif [ "$(echo "$row" | jq -r .pass)" = true ] && [ "$(jq -r '(.missing_tests // []) | length' "$R/agent.json" 2>/dev/null)" != 0 ]; then s=tests_missing
   elif [ "$(echo "$row" | jq -r .pass)" = true ]; then s=tests_pass
   elif grep -q build_failed "$R/rounds.tsv" && [ "$(tail -1 "$R/rounds.tsv" | cut -f5)" = build_failed ]; then s=build_fail
   else s=tests_fail; fi
@@ -250,6 +252,7 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
          too_large: "Over the size limit, nothing applied: split it into chunks of 50-150 lines in one batch and resubmit.",
          out_of_scope: "It edited files outside `files`: add the file if it really needs it, or say in the spec what not to touch; resubmit.",
          test_passes_on_base: "The change works, but its test also passes without it: tighten the test (assert what the fix changes) or resubmit without must_fail_on_base.",
+         tests_missing: "The test command passes but the change lacks tests the spec asks for (result: missing_tests in the run'"'"'s agent.json). Name each test in the spec with what it asserts, set must_fail_on_base, and resubmit.",
          skipped: "It depends on a chunk this batch left out (summary names it): fix or split that chunk, then resubmit both under a NEW batch name."
        }[$s] // "")}' > "$jd/result.json"
   status "$id" done "$s"
