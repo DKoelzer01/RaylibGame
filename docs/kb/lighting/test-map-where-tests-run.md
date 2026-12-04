@@ -1,15 +1,15 @@
 ---
 id: lighting.test-map-where-tests-run
-title: Test map: where Lighting's tests run, scenario tags and no-render
+title: Test map: where Lighting's tests run and how scenario tags decide it
 kind: test-map
 area: lighting
 topics: [ci, runner, pc, scenarios, tags, env]
-sources: ["docs/notes/testing.md", "CLAUDE.md Testing", tools/ci/static_checks.sh, src/space/scenario.cpp:NeedsPictures, src/space/scenario.h:ScenarioDef, src/engine/scene.cpp:Scene::drawScene, src/engine/headless.h:NoRender, tests/scenarios/visual_art_ranged.cpp, tests/scenarios/perf_factory_base.cpp, .github/workflows/selfhosted.yml]
+sources: ["docs/notes/testing.md", "CLAUDE.md Testing", tools/ci/static_checks.sh, src/space/scenario.h:ScenarioDef, tests/scenarios/visual_art_ranged.cpp, tests/scenarios/perf_factory_base.cpp, tests/scenarios/combat_spell_bolt.cpp, tests/scenarios/visual_machine_states.cpp, .github/workflows/selfhosted.yml]
 paths: [tools/ci/static_checks.sh, src/space/scenario.cpp, src/space/scenario.h, .github/workflows/selfhosted.yml]
 confidence: code-verified
-supersedes: [lighting.gotcha-scenario-tags-runner, lighting.switch-no-render]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+supersedes: [lighting.gotcha-scenario-tags-runner]
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 | what | where | how |
 |---|---|---|
@@ -20,7 +20,9 @@ status: draft
 
 **Tags decide where a scenario runs, not its name.** Static check 5 (an error) wants every scenario to match one runner step's tag list or to hold a local-only tag: `perf`, `visual`, `fx`, `light`, `local` (`LOCAL_ONLY_TAGS`, tools/ci/static_checks.sh). A local-only tag only excuses a scenario from the runner: one that also has a runner tag runs there (`light/torch-room` and `visual/mana-field` carry `world`). Keep a scenario off the runner by leaving runner tags out: `visual/art-ranged` is `visual`, `art`, not `combat` (art models need GL and the model files); `perf/factory-base` is `perf`, `budget`, not `factory`.
 
-**No-render.** `RAYLIBGAME_SCENARIO_NO_RENDER=1` (`EnvFlag`, scenario.cpp; the PR tiers set it) applies to a run that keeps no recording and whose scenario needs no pictures. Then `NoRender()` is true and `Scene::drawScene` returns after the camera and light direction updates: no `onSubmitModels`, `onDraw3D`, `onDraw3DLate`, shadow maps or composite, so draw counters stay 0. Simulation and streaming still run. A scenario draws anyway when `s.needsRender = true`, it has the `visual` tag, it is a legacy bench, or its name starts with `visual/`, `light/` or `perf/` (`NeedsPictures`). `c.shot` fails in a no-render run. So `fx/` and `render/` scenarios that read the screen or a draw counter set `s.needsRender = true` (e.g. `fx/dust-near-eye`).
+**Runner tags that also draw.** `combat/spell-bolt` (`combat`, `visual`) and `visual/machine-states` (`visual`, `factory`) run on the runner and are drawn there. Tags such as `magic`, `planet`, `lights`, `terrain`, `machines`, `shadows` are in no runner list: with only those and a local tag a scenario stays on the PC.
+
+**No-render:** the runner's PR tiers skip all drawing unless the scenario needs pictures: `lighting.switch-no-render`.
 
 **Other guards:** static check 4 (the `renderOrigin` count per file, a warning: `lighting.render-origin`); `s.expectNoClip` fails a run whose camera or player was inside solid (`lighting.gotcha-bench-camera-in-terrain`).
 

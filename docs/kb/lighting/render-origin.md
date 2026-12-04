@@ -8,8 +8,8 @@ sources: [src/engine/scene.cpp:Scene::updateFloatingOrigin, src/engine/scene.h:R
 paths: [src/engine/scene.cpp, src/engine/scene.h, src/engine/worldtypes.h, tools/ci/render_origin_baseline.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 A float is 4-8 mm coarse at 60 km from a body's centre, so the game keeps two kinds of position.
 

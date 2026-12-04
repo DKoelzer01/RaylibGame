@@ -8,8 +8,8 @@ sources: [src/space/projectiles.h:Projectiles_Spawn, src/space/projectiles.h:Pro
 paths: [src/space/projectiles.cpp, src/space/projectiles.h, src/space/ranged.cpp, src/space/ranged.h, resources/data/projectiles.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 One module flies every shot: creature throws and darts, the player's thrown stones and spears, sling and bow shots, spell bolts (src/space/projectiles.*).
 

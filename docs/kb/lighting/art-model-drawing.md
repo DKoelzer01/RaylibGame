@@ -8,8 +8,8 @@ sources: [src/engine/artdraw.h:ArtDraw_Submit, src/space/artsubmit.cpp, src/engi
 paths: [src/engine/artdraw.cpp, src/engine/artdraw.h, src/space/artsubmit.cpp, resources/art.vs, resources/art.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Textured and skinned `.glb` models are drawn by the engine's art queue (#2454, src/engine/artdraw.*). The models and `resources/data/models.txt` belong to the Art session; the draw path belongs to Lighting.
 

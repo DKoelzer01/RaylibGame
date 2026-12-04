@@ -8,8 +8,8 @@ sources: [src/engine/gpucompute.h:Compute_Prewarm, src/engine/gpucompute.h:Progr
 paths: [src/engine/gpucompute.cpp, src/engine/gpucompute.h, src/engine/shaderasync.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 The game needs OpenGL 4.3 (compute shaders). Compute programs live in `resources/compute/*.comp` and load through gpucompute.h (`LoadShaderSource` expands `#include` as for world shaders).
 

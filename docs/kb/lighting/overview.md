@@ -8,8 +8,8 @@ sources: [src/engine/scene.cpp:Scene::drawScene, src/engine/simclock.h:SimTime, 
 paths: [src/engine/scene.cpp, src/engine/scene.h, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 The Lighting and Graphics session owns how the world is drawn and several gameplay systems that grew out of it.
 
@@ -41,8 +41,8 @@ The Lighting and Graphics session owns how the world is drawn and several gamepl
 
 **Data files (resources/data):** animals.txt, creatures.txt, factions.txt, projectiles.txt, composed_classes.txt, part_materials.txt, items.txt, loot.txt, spellfx.txt, models.txt.
 
-**Tests:** a scenario's tags decide where it runs. The runner runs tags `fluid`, `frames`, `factory`, `craft`, `skills`, `world`, `caves`, `combat`, `creatures`, `audio`, `net` (and `budget` scenes); a scenario with only local tags (`visual`, `light`, `perf`, `fx`, `local`) runs on the user's PC: `lighting.test-map-where-tests-run`. Maps: `lighting.test-map-light-visual`, `-perf-streaming`, `-combat-creatures`, `-unit-tests`, `-unit-tests-combat`.
+**Tests:** a scenario's tags decide where it runs. The runner runs tags `fluid`, `frames`, `factory`, `craft`, `skills`, `world`, `caves`, `combat`, `creatures`, `audio`, `net` (and `budget` scenes); a scenario with only local tags (`visual`, `light`, `perf`, `fx`, `local`) runs on the user's PC: `lighting.test-map-where-tests-run`; the runner's PR tiers draw nothing unless the scenario needs pictures: `lighting.switch-no-render`. Maps: `lighting.test-map-light-visual`, `-magic-visual`, `-perf-streaming`, `-combat-creatures`, `-unit-tests`, `-unit-tests-combat`. Measuring a look: `lighting.gotcha-luminance-checks`.
 
 **Rulings and state:** `lighting.decision-render-rulings`, `lighting.decision-lod-rulings`, `lighting.decision-gameplay-rulings`, `lighting.state`. A/B switches for combat and creatures: `lighting.switch-combat-steps`.
 
-**Do not:** read `renderOrigin` in simulation code, draw depth-less effects from the wrong hook, or time visuals with wall time. Each has a card.
+**Do not:** read `renderOrigin` in simulation code, draw depth-less effects from the wrong hook, or time visuals with wall time. Each has a card. Several comments and notes describe older code (two cascades, far/mid/near passes): `lighting.gotcha-stale-comments`.

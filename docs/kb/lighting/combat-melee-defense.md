@@ -8,13 +8,13 @@ sources: [src/space/combat.cpp:Combat_DamageFor, src/space/melee.h:Melee_Step, s
 paths: [src/space/melee.cpp, src/space/melee.h, src/space/defense.cpp, src/space/defense.h, src/space/animals.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Melee (melee.h, #1216).** A swing has phases WindUp, Hit, Recovery, timed on the 60 Hz sim clock. `Melee_Step` advances it; `Melee_SweepCapsule` finds what the arc touches. melee.h is pure logic; animals.cpp drives it for the player's swings and the creatures'.
 - Heavy attack: wind-up x1.6, damage x1.8, poise x2, stamina x1.7.
 - A follow-up can chain from 1/3 of the recovery.
-- A soft lock-on eases the view to a target (`Animals_LockOn`; picks within 12 m, kept to 16 m: `MeleeTune::kLockRange`, `kLockKeep`). Its key was not looked up (unverified).
+- A soft lock-on eases the view to a target (`Animals_LockOn`; picks within 12 m, kept to 16 m: `MeleeTune::kLockRange`, `kLockKeep`). Input action `Act::LockOn`, middle mouse by default per the comment in animals.cpp (the binding table was not read): it takes the creature nearest the view's centre within `kLockConeDeg` and 12 m; pressing again lets go.
 
 **Weapons.** `WeaponClass {Tools, Knife, Sword, Axe, Mace, Spear, TwoHanded}`. `Weapon_ClassOf(itemId)`, `Weapon_TypeOf`, `Weapon_BaseDamage(itemId, data)`: hands 2; a tool 3 + 3 x tier; a composed weapon from its parts. `Weapon_TimeScale` = (weight ratio)^0.35 within 0.85-1.2 (GUESS). `Weapon_GemEffect`: ruby burn, sapphire chill, amethyst shock, quartz x1.5 poise, emerald durability. `Weapon_HitEvent` builds the `DamageEvent`.
 

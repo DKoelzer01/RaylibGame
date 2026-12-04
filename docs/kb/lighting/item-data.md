@@ -8,8 +8,8 @@ sources: [src/engine/itemdata.h:ItemData::Sanitize, src/engine/itemdata.h:ItemDa
 paths: [src/engine/itemdata.cpp, src/engine/itemdata.h, src/engine/inventory.h, src/engine/inventory.cpp]
 confidence: code-verified
 supersedes: [lighting.inv-item-data-sanitized]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 An inventory slot can carry a small text record that belongs to that one copy of the item (#1446): `InvSlot::data`, in the form `key=value;key=value`.
 

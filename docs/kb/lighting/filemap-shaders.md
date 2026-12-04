@@ -8,8 +8,8 @@ sources: [src/engine/scene.cpp:ExpandShaderIncludes, resources/lighting.fs, reso
 paths: [resources/lighting.fs, resources/shadow.glsl, resources/hemisphere.glsl, resources/skyphys_haze.glsl]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 World shaders are in `resources/` (`#version 330`); compute shaders in `resources/compute/` (`*.comp`). `#include "file"` is expanded by the game (`lighting.shader-hot-reload`).
 

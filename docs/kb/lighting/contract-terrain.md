@@ -9,8 +9,8 @@ sources: [src/engine/scene.cpp:Scene::applyLightingShader, src/engine/voxel.cpp,
 paths: [resources/lighting.fs, resources/lighting.vs, src/engine/voxel.cpp, resources/compute/terrain_density.comp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Terrain owns** the density function, materials per voxel, meshing and edits (`voxel.cpp`, `terrain_density.comp`), and what a material is.
 

@@ -8,8 +8,8 @@ sources: [src/engine/world.h:LodSettings, src/engine/world.cpp:worldUpdate, src/
 paths: [src/engine/world.cpp, src/engine/world.h, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: [lighting.switch-stream-budget]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 `worldUpdate(Scene&, float uploadBudgetMs = 3.0f)` (src/engine/world.cpp) picks the LOD nodes each body should show, asks for missing ones, and uploads finished meshes within the millisecond budget.
 

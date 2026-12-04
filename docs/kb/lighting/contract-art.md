@@ -9,8 +9,8 @@ sources: [src/engine/artdraw.h, src/space/artsubmit.cpp, resources/data/models.t
 paths: [src/engine/artdraw.h, src/engine/artdraw.cpp, resources/data/models.txt, resources/art.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Art promises**
 - Models as `.glb` (textured, optionally skinned with clips), listed in `resources/data/models.txt` as `model <kind>:<name> <file>` lines, with ids such as `creature:<id>`, `part:<item>`, `proj:arrow`, `workpiece:<shape>`, `port:belt`, `port:shaft`; `attach` lines place adapter models between two parts.

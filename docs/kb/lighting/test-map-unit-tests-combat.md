@@ -8,8 +8,8 @@ sources: [src/space/projectiles.cpp, src/space/creatures.cpp, src/space/melee.cp
 paths: [src/space/projectiles.cpp, src/space/creatures.cpp, src/space/melee.cpp, src/space/damage.cpp, src/space/defense.cpp, src/space/ranged.cpp, src/space/combat.cpp, src/space/animals.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 `TEST(Suite, Name)` blocks at the bottom of each file; hosted CI runs them on every PR (`game_tests`). Names read on staging; what each asserts was not read beyond its name.
 

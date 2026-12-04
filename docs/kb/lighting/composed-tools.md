@@ -8,8 +8,8 @@ sources: [src/engine/composed.h:Composed_Stats, src/engine/composed.h:Composed_M
 paths: [src/engine/composed.cpp, src/engine/composed.h, src/engine/tools.h, src/space/toolwear.h, resources/data/composed_classes.txt, resources/data/part_materials.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Every tool and weapon is one item id per class (`tool_pickaxe`, `tool_hammer`, `weapon_sword`...) whose materials, quality and wear live in its item data record (#1449, #1219; `lighting.item-data`). The old per-tier ids (`iron_pickaxe`) are converted on load (`Composed_FromLegacy`, `Composed_ConvertInventory`).
 
@@ -18,7 +18,7 @@ Every tool and weapon is one item id per class (`tool_pickaxe`, `tool_hammer`, `
 **Stats (`Composed_Stats` -> `ComposedStats`).**
 - durability = 25 x head toughness x handle factor x binding factor x quality (an emerald gem: x1.25, GUESS);
 - damage = (3 + 3 x head hardness) x quality;
-- quality 75-130 % (`kComposedQualityMin`, `kComposedQualityMax`); machines make 100 %; the anvil minigame sets it for hand work (`Forge_Grade` in forge.cpp: Crude below 90, Common below 110, Fine below 125, Masterwork from 125).
+- quality 75-130 % (`kComposedQualityMin`, `kComposedQualityMax`); machines make 100 %. The anvil minigame that is to set it for hand work is not wired to play yet (#1613, `lighting.forge-disassembly`), so items made in play are 100 % today. Grades by `Forge_Grade` (forge.cpp): Crude below 90, Common below 110, Fine below 125, Masterwork from 125.
 - Tool tier = the head material's tier clamped to 1-4; weight = 0.4 x head density + 0.3 x handle + 0.05 x binding.
 
 **API (src/engine/composed.h).** `Composed_Load`, `Composed_Is(id)`, `Composed_Class`, `Composed_Material`, `Composed_Stats`, `Composed_MakeData`, `Composed_FromParts`, `Composed_HammerTier`, `Composed_AddWear`, `Composed_AnvilStrike`, `Composed_IsHeadPartOf`, `Composed_PartQuality`, `Composed_IsGem`, `Composed_SetGem`, `Composed_FromLegacy`, `Composed_LegacyId`, `Composed_ConvertInventory`, `Composed_DisplayName`, `Composed_PartsText`.

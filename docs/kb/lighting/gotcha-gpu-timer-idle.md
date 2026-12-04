@@ -8,8 +8,8 @@ sources: ["docs/notes/incidents.md 2026-11-28", src/engine/scene.cpp:Scene::draw
 paths: [src/engine/scene.cpp, src/engine/gputimer.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Symptom:** one GPU pass looks expensive in one scene only. In #2143 the `sky` segment of `perf/factory-scale` read about 0.7 ms.
 

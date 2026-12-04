@@ -8,8 +8,8 @@ sources: [src/engine/object.cpp:Chunk::setMesh, src/engine/world.cpp:SubmitTrans
 paths: [src/engine/object.cpp, src/engine/world.cpp, src/engine/simclock.h, src/space/spellfx.cpp, src/space/wardfx.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Symptom:** a fade, dissolve or pulse passes its scenario on the PC and fails on the runner. `visual/mana-field` failed "dissolved shells freed" on staging and every branch (#2840).
 

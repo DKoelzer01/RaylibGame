@@ -8,8 +8,8 @@ sources: [tools/ci/static_checks.sh, tools/ci/render_origin_baseline.txt, src/en
 paths: [tools/ci/render_origin_baseline.txt, tools/ci/static_checks.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Invariant:** gameplay and simulation code keeps positions as body-local doubles (`DVec3`) and does not read `Scene::renderOrigin` or render-space floats. Only drawing code may.
 

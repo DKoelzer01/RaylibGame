@@ -9,8 +9,8 @@ sources: [src/space/animals.h:Animals_Save, src/space/combat.h:Combat_Save, src/
 paths: [src/space/animals.cpp, src/space/combat.cpp, src/engine/itemdata.cpp, src/engine/composed.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 The save format and its loader belong to the core/UI side; these are the lines Lighting's systems write and must keep readable.
 

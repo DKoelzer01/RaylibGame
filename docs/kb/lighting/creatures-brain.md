@@ -8,8 +8,8 @@ sources: [src/space/creatures.h:Brain_Step, src/space/creatures.h:CreatureSpec, 
 paths: [src/space/creatures.cpp, src/space/creatures.h, src/space/animals.cpp, src/space/animals.h, resources/data/creatures.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 A creature is an animal species with a behaviour row. Three layers:
 

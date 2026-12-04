@@ -8,8 +8,8 @@ sources: [src/space/spellfx.h:SpellFx_Deliver, src/space/spellfx.h:SpellFx_Draw3
 paths: [src/space/spellfx.cpp, src/space/spellfx.h, src/space/wardfx.cpp, src/space/wardfx.h, resources/data/spellfx.txt, resources/ward.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 The looks of magic are Lighting's; what a spell does is Progression's and UI/UX's. Tracking issue: #2769.
 
@@ -30,8 +30,8 @@ The looks of magic are Lighting's; what a spell does is Progression's and UI/UX'
 
 **Other pieces.** Mana field shells go through the translucent queue; ley glow and the siphon stream have their own scenarios; machine glow is in `lighting.machine-looks`.
 
-**GUESS values** (ring times, flash time, particle budget, mark looks, trail values) wait for the user's confirmation on the decisions-for-review issue #2479; do not treat them as rulings.
+**GUESS values** (ring times, flash time, particle budget, mark looks, trail values) are posted on #2479 (Decisions for review). By 2026-12-04 the user had neither confirmed nor reverted any of them: they stand as revertible defaults, not rulings.
 
-**Tests.** Unit: `SpellFx.LoadsTheBurstTableAndRejectsBadLines`, `.LoadsMarksAndListsEveryCode`, `.TrailsByRowElseTheDefault`, `.LightsLastTheirTimeAndFade`, `.BurstRingsGrowFadeAndEnd`, `.WindUpGlyphsLightInTurnAndTheFlashEnds` and `WardFx.RipplesRunOutFadeAndEnd`, `WardFx.RunesBreatheAndFlashOnTrigger`. Scenarios: `visual/spellfx-table`, `visual/spellfx`, `visual/spell-windup`, `visual/ward-dome`, `visual/ley-glow`, `visual/siphon-stream` (PC only by their tags), and `visual/mana-field` (tag `world`: also on the runner).
+**Tests.** Unit: `SpellFx.LoadsTheBurstTableAndRejectsBadLines`, `.LoadsMarksAndListsEveryCode`, `.TrailsByRowElseTheDefault`, `.LightsLastTheirTimeAndFade`, `.BurstRingsGrowFadeAndEnd`, `.WindUpGlyphsLightInTurnAndTheFlashEnds` and `WardFx.RipplesRunOutFadeAndEnd`, `WardFx.RunesBreatheAndFlashOnTrigger`. Scenarios: `visual/spellfx-table`, `visual/spellfx`, `visual/spell-windup`, `visual/ward-dome`, `visual/ley-glow`, `visual/siphon-stream` (PC only by their tags), and `visual/mana-field` (tag `world`: also on the runner). What each asserts: `lighting.test-map-magic-visual`.
 
 **Do not:** add a hard-coded effect in code when a `spellfx.txt` row can carry it; time an effect with `GetTime()` (`lighting.gotcha-gettime-visuals-runner`).

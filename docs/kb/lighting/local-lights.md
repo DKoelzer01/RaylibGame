@@ -8,8 +8,8 @@ sources: [src/engine/locallights.h:LocalLights_Upload, src/engine/locallights.h:
 paths: [src/engine/locallights.cpp, src/engine/locallights.h, resources/shadow.glsl, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Moving and held lights are point lights culled into screen tiles (#139, src/engine/locallights.*).
 
@@ -20,7 +20,7 @@ Moving and held lights are point lights culled into screen tiles (#139, src/engi
 **Flow each frame.** While the game runs, main.cpp fills the list in one line: `Ambience_GatherLights`, then `Events_AddLights`, `Animals_AddLights`, `SpellFx_AddLights`, `Projectiles_AddLights` (bolt-look shots). `drawScene` then calls `LocalLights_Upload(localLights, camera.position)` once the view and projection are set, and `LocalLights_Bind(shader)` for the lit shaders (the foliage/parts binder and `frameLighting` call it too). The data rides two textures, not SSBOs, because world shaders stay `#version 330`: units 13 and 14, uniforms `localLightTex`, `localTileTex`, `localTileInfo`. The GLSL side is `localLights(p, n)` in `shadow.glsl`.
 
 **The other light paths.**
-- `MAX_LIGHTS` 4 raylib-style lights (rlights.h): index 0 the sun (or moon), 1 the headlamp spot, 3 the held torch (index 2: not looked up).
+- `MAX_LIGHTS` 4 raylib-style lights (rlights.h): index 0 the sun (or moon), 1 the headlamp spot, 2 a dim warm point light at the camera while the inventory is open (6 m range), 3 the held torch (set in main.cpp).
 - Static lights (placed torches, lamps, flares at rest) go through the light grid, not this list: `lighting.light-grid`. `LocalLights_UploadGrid` uploads the grid window on unit 18, and `LocalLights_Bind` sets its uniforms too.
 
 **Switch:** `RAYLIBGAME_LOCAL_LIGHTS=0` (first character `0`): the list is emptied before upload.
@@ -29,4 +29,4 @@ Moving and held lights are point lights culled into screen tiles (#139, src/engi
 
 **Do not:** keep a `LocalLight` across frames (its position is render space and goes stale when the origin moves); rely on a far light when a scene can hold more than 128.
 
-**Tests (PC only):** `visual/lamps`, `visual/torch`, `visual/spellfx` (a spell light turns the scene brighter, then dark again; not re-read).
+**Tests (PC only by their tags):** `visual/lamps`, `visual/torch` (asserts not read), `visual/spellfx` (one spell light is uploaded, `LocalLights_Count() > 0`, and brightens the ground by over 4 of 255; it runs out after 3 s).

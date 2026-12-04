@@ -8,8 +8,8 @@ sources: [src/space/animals.cpp:Animals_Save, src/space/animals.h:Animals_CaveSi
 paths: [src/space/creatures.cpp, src/space/creatures.h, src/space/animals.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Cave creatures exist only near a player who is underground (#1740, user ruling 2026-11-23).
 

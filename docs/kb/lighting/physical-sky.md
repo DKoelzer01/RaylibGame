@@ -8,8 +8,8 @@ sources: [src/engine/skyphys.h, src/engine/scene.cpp:Scene::drawScene, resources
 paths: [src/engine/skyphys.cpp, src/engine/skyphys.h, resources/skyphys.glsl, resources/skyphys_haze.glsl, resources/atmosphere.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 The sky and the distance haze come from precomputed scattering tables (src/engine/skyphys.*, #142), on by default.
 

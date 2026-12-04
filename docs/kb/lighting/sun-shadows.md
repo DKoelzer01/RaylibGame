@@ -8,8 +8,8 @@ sources: [src/engine/scene.h:Scene::wideShadows, src/engine/scene.h:Scene::wideE
 paths: [src/engine/scene.cpp, src/engine/scene.h, resources/shadow.glsl, resources/lighting.fs, resources/depth.fs, resources/tree_depth.fs]
 confidence: code-verified
 supersedes: [lighting.gotcha-wide-every-flicker, lighting.inv-shadow-compare-samplers]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 The directional light (the sun, or the moon deep in twilight) casts through three shadow maps of 2048 x 2048 (`SHADOW_MAP_SIZE`). decisions.md (2026-11-12) and the comments in shadow.glsl and scene.cpp still say "two cascades"; the code has three.
 

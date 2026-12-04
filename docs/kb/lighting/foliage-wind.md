@@ -8,8 +8,8 @@ sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSyste
 paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Nothing about plants is stored except removals: placement is a pure function of the seed (and terrain edits).
 

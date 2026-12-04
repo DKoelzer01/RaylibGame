@@ -8,8 +8,8 @@ sources: [src/space/wardfx.h:WardFxAt, src/engine/worldtypes.h:Planetoid::localM
 paths: [src/space/wardfx.h, src/engine/scene.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Invariant:** a render-space `Matrix` or `Vector3` (anything made with `world.renderOrigin`, `localModel`, `toWorld`) is built in the same frame's draw that uses it. Code that runs earlier (a gameplay step, a scenario step, a network handler) passes the body and a body-local `DVec3` instead.
 

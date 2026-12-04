@@ -8,8 +8,8 @@ sources: [src/space/damage.cpp:Combat1_On, src/space/damage.cpp:Combat3_On, src/
 paths: [src/space/damage.cpp, src/space/melee.cpp, src/space/defense.cpp, src/space/ranged.cpp, src/space/creatures.cpp]
 confidence: code-verified
 supersedes: [lighting.switch-creatures]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Six switches, all default on, each read once with plain `getenv` (not `EnvFlag`): off only when the first character is `0`.
 
@@ -26,4 +26,4 @@ No `COMBAT5`, `6` or `8` variable exists.
 
 `creatures/arena-thornback` (brain) and `creatures/arena-thornback-old` (old path) run the same checks: a change to shared attack code in animals.cpp keeps both green.
 
-**Do not:** build features on the off paths. Deleting them is the user's call.
+**Do not:** build features on the off paths. Deleting them is the user's call (asked on #2986; the area session recommends deleting them once the combat steps are playtest-confirmed in develop: each off path doubles the code a change must keep working).

@@ -8,8 +8,8 @@ sources: [src/engine/inventory.h:Inventory::count, src/engine/inventory.h:Invent
 paths: [src/engine/inventory.h, src/engine/inventory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Symptom:** the player holds a composed pickaxe or sword and the game acts as if they have none: the tool "is not carried", the first-person view shows an empty glove, a recipe says the tool is missing.
 

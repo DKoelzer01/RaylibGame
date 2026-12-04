@@ -8,8 +8,8 @@ sources: [src/engine/scene.h, src/engine/scenetarget.h, src/engine/skyphys.h, sr
 paths: [src/engine/scene.cpp, src/engine/scenetarget.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 All under `src/engine/` unless a folder is given.
 

@@ -8,8 +8,8 @@ sources: [src/engine/particles.h:Particles_Emit, src/engine/particles.h:Particle
 paths: [src/engine/particles.cpp, src/engine/particles.h, resources/particles.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 One pooled array of billboards (src/engine/particles.*), simulated in a body's local frame so they ride the planet's motion. Main thread only. They test depth but never write it.
 

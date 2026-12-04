@@ -8,8 +8,8 @@ sources: [src/engine/translucent.h:Translucent_Submit, src/engine/scene.cpp:Scen
 paths: [src/engine/translucent.cpp, src/engine/translucent.h, src/engine/scene.cpp]
 confidence: code-verified
 supersedes: [lighting.switch-translucent]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Blended surfaces (glass, the mana field) are not drawn where they are met in the frame. They are queued and drawn once, sorted, after everything opaque (#2581, src/engine/translucent.*).
 

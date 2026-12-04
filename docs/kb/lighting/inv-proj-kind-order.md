@@ -8,8 +8,8 @@ sources: [src/space/projectiles.h:ProjKind, src/space/projectiles.h:Proj_KindNam
 paths: [resources/data/projectiles.txt, src/space/projectiles.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Invariant:** rows 1-3 of `resources/data/projectiles.txt` are the creature shots stone, spear, dart, in that order, matching `enum class ProjKind : uint16_t { Stone, Spear, Dart }`. New kinds are appended after them and found by name with `Proj_KindNamed(id, out)`.
 

@@ -8,8 +8,8 @@ sources: [src/engine/artdraw.cpp, src/space/toolwear.cpp, src/engine/lightgrid.c
 paths: [src/engine/lightgrid.cpp, src/engine/composed.cpp, src/engine/itemdata.cpp, src/space/spellfx.cpp, src/space/wardfx.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 GoogleTest blocks sit at the bottom of each .cpp under `RAYLIBGAME_UNIT_TESTS`; they run in hosted CI on every PR (`game_tests`). Combat, creature and projectile suites: `lighting.test-map-unit-tests-combat`. Names below were read on staging by the first pass; this pass re-checked Composed, ItemData and ToolWear only.
 

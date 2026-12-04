@@ -8,8 +8,8 @@ sources: ["docs/notes/decisions.md GL features and streaming (2026-11-13)", "doc
 paths: []
 confidence: doc-derived
 supersedes: [lighting.decision-plan11-rendering-track]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 LOD selection stays distance-based, scaled by the detail setting, no screen-space-error metric: decisions.md "Rulings 2026-11-22", LOD selection (#1603, #1607). Terrain detail Low/Medium/High/Ultra = LOD factor 2 / 2.5 / 3 / 4, default Medium: "GL features and streaming (2026-11-13)" (#297); 2.75 is named Balanced and anti-aliasing defaults to MSAA 2x: "Rulings 2026-11-23", Point-light shadows. Card: `lighting.streaming-lod`.
 Far-cascade shadow caching was dropped (saves at most 0.3 ms even body-local; the every-other-frame cascade flickered, #1163): "Rulings 2026-11-23", Terrain cost (#1610). Card: `lighting.sun-shadows`.

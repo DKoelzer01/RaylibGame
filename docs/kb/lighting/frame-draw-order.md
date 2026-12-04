@@ -8,8 +8,8 @@ sources: [src/engine/scene.cpp:Scene::drawScene, src/space/main.cpp, src/space/a
 paths: [src/engine/scene.cpp, src/space/main.cpp, src/space/artsubmit.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 `Scene::drawScene` (src/engine/scene.cpp) draws one frame in this order:
 

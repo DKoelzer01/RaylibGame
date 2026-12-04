@@ -8,8 +8,8 @@ sources: [src/engine/scene.cpp:Scene::drawScene, src/engine/voxel.h:gSkyProbes, 
 paths: [src/engine/scene.cpp, src/engine/voxel.cpp, src/engine/voxel.h, src/space/main.cpp, resources/lighting.fs, resources/hemisphere.glsl]
 confidence: code-verified
 supersedes: [lighting.switch-sky-probes]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Three terms decide how bright an unlit surface is.
 

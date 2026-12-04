@@ -9,8 +9,8 @@ sources: [src/space/animals.h:AnimalNet, src/space/animals.h:Animals_CollectNet,
 paths: [src/space/animals.h, src/space/projectiles.h, src/space/ranged.h, src/engine/netproto.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 UI/UX and Adventure owns the transport and `kNetProtocol`; Lighting owns what creature and combat data means.
 

@@ -8,8 +8,8 @@ sources: [tests/scenarios/combat_spell_bolt.cpp, tests/scenarios/combat_proj_bou
 paths: [tests/scenarios, tools/ci/known_failures.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Tags `combat` and `creatures` run headless on the deweyserver runner (`selfhosted.yml`; read with `ci_summary`). Every name exists as a `SCENARIO("...")` on staging. Asserts of rows marked * were read; the rest come from file comments.
 

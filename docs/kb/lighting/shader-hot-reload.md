@@ -8,8 +8,8 @@ sources: [src/engine/scene.h:HotShader, src/engine/scene.cpp:HotShader::reloadIf
 paths: [src/engine/scene.cpp, src/engine/scene.h, resources/shadow.glsl, resources/hemisphere.glsl]
 confidence: code-verified
 supersedes: [lighting.gotcha-shader-edit-keeps-old]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 World shaders are GLSL `#version 330` files in `resources/` loaded through `HotShader` (src/engine/scene.h): `{vsPath, fsPath, shader, vsTime, fsTime, lastCheck, includes}`.
 

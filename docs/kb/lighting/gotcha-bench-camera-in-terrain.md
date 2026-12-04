@@ -8,8 +8,8 @@ sources: ["docs/notes/testing.md", "docs/notes/incidents.md", src/space/scenario
 paths: [tests/scenarios, src/space/cliptelemetry.h]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Symptom:** a capture shows black shapes hanging over distant terrain, missing ground, or see-through hills (#1428: "black cave-passage shapes hang in the view").
 

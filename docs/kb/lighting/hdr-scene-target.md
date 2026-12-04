@@ -8,8 +8,8 @@ sources: [src/engine/scenetarget.h, src/engine/scenetarget.cpp:Init, src/engine/
 paths: [src/engine/scenetarget.cpp, src/engine/scenetarget.h, src/engine/scene.cpp]
 confidence: code-verified
 supersedes: [lighting.switch-tonemap, lighting.switch-revz]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 The 3D scene is drawn into an offscreen framebuffer (src/engine/scenetarget.cpp), then composited to the window.
 

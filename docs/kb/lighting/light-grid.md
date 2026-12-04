@@ -8,8 +8,8 @@ sources: [src/engine/lightgrid.h:LightGrid, src/space/lightlevel.h:LightLevel_At
 paths: [src/engine/lightgrid.cpp, src/engine/lightgrid.h, src/space/lightlevel.cpp, src/space/lightlevel.h, src/engine/locallights.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Placed lights spread through a grid of 1 m cells in body-local space (#1739; engine side src/engine/lightgrid.*, class `LightGrid`; game side src/space/lightlevel.*), so many torches light a whole room instead of only the nearest few.
 
@@ -26,12 +26,12 @@ Placed lights spread through a grid of 1 m cells in body-local space (#1739; eng
 
 **To the GPU.** `LocalLights_UploadGrid(grid, cam, anchor, gridFromRender, gain)` uploads a 128 m cube around the camera as a wrap-around RGBA8 3D texture on unit 18; `gridLight()` in `shadow.glsl` samples it. A null grid or gain <= 0 turns it off.
 
-**Who reads levels on the CPU:** `LightLevel_At(body, local)`. Seen in code: cave creature spawning (`Animals_CaveSiteDark`: a lit site is not a spawn site) and the light readout in gameui.cpp (taken 1.5 m above the player's feet). Light-shy creatures and crops were named by the first pass (unverified).
+**Who reads levels on the CPU:** `LightLevel_At(body, local)`. Its only callers in src/space: cave creature spawning (animals.cpp `CaveSiteGridLevel`, 1 m over the floor, feeding `SpawnSite_Light` and `Animals_CaveSiteDark`: a lit site is not a spawn site) and the light readout in gameui.cpp (1.5 m above the player's feet). Crops do not read the grid. A creature row's `light=avoids|drawn` (`LightPref`) is brain data; how the brain's light input is gathered was not read (unverified).
 
 **Switch:** `RAYLIBGAME_LIGHT_GRID=0` turns it off (unset = on; otherwise `EnvFlag`, in lightlevel.cpp).
 
 **Not done:** sky light entering the grid through cave mouths (#1765, deferred by the user). Held and moving lights stay point lights (`lighting.local-lights`).
 
-**Tests.** Unit: `LightGrid.OpenSpaceFalloffIsChamferedKeepsItsColourAndEndsAtTheReach`, `.TheBrighterLightWinsAndTiesDoNotDependOnOrder`, `.AWallStopsLightAndItGoesAroundTheEdge`, `.RemovingASourceDarksItsLightAndKeepsTheOther`, `.DigAndFillMatchARebuild`, `.ASourceInsideASolidCellStillShinesOut`. Scenarios (PC only): `light/torch-room` (36 torches in a sealed 24 x 24 x 4 m room: level >= 60 between torches, >= 20 in the far corner, rock dark, a dug tunnel lit >= 20 at 3 m, a lit site is not a dark spawn site), `light/flare-cave`.
+**Tests.** Unit: `LightGrid.OpenSpaceFalloffIsChamferedKeepsItsColourAndEndsAtTheReach`, `.TheBrighterLightWinsAndTiesDoNotDependOnOrder`, `.AWallStopsLightAndItGoesAroundTheEdge`, `.RemovingASourceDarksItsLightAndKeepsTheOther`, `.DigAndFillMatchARebuild`, `.ASourceInsideASolidCellStillShinesOut`. Scenarios (tags `light`, `world`: on the runner too): `light/torch-room` (36 torches in a sealed 24 x 24 x 4 m room: level >= 60 between torches, >= 20 in the far corner, rock dark, a dug tunnel lit >= 20 at 3 m, a lit site is not a dark spawn site), `light/flare-cave` (level > 100 at a resting flare, > 40 at 4 m, 0 and no sources after the burn).
 
 **Do not:** add the levels of two lights together in new code; forget `RefreshOpacity` after an edit that opens or closes a cell.

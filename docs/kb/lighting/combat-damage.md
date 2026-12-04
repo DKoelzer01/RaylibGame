@@ -8,8 +8,8 @@ sources: [src/space/combat.cpp:Combat_DamageFor, src/space/combat.h:Combat_Damag
 paths: [src/space/combat.cpp, src/space/combat.h, src/space/damage.cpp, src/space/damage.h]
 confidence: code-verified
 supersedes: [lighting.inv-player-damage-entry]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **One event type.** Every hit is a `DamageEvent` (combat.h): `amount`, `kind {Melee, Bite, Projectile, Other}`, `hasSource` + `source` (world `DVec3`), `knockback`, `sourceId`, `type`, `status`, `poise`, `faction`, `parryable`, `hitWindow` (0.15 s, GUESS), `heavy`, `fromBehind`, `fromFront`.
 

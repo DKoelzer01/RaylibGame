@@ -8,8 +8,8 @@ sources: [src/space/itemicons.h, src/space/itemicons.cpp:ItemIcons_Init, src/spa
 paths: [src/space/itemicons.cpp, src/space/itemicons.h, src/space/viewmodel.cpp, src/space/viewmodel.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Item icons (src/space/itemicons.*).** No image files: every icon is painted in code at start-up from anti-aliased shapes, into one mipmapped atlas texture.
 - `ItemIcons_Init()` runs after `InitWindow` and `itemDB.load` (main.cpp). It paints one icon per item in the item table, plus one per composed class and head material keyed `<class>@<material>` (the head in the material's colour), plus `<id>#inscribed` for wand, staff and scepter.

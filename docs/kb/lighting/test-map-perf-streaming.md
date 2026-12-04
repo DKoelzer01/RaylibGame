@@ -8,8 +8,8 @@ sources: [tests/scenarios/perf_views.cpp, tests/scenarios/perf_creatures60.cpp, 
 paths: [tests/scenarios, tools/ci/perf_budgets.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 **Budget scenes (tag `budget`, #1690).** The runner runs `tag:budget` 3 times under an exclusive GPU lock; `tools/ci/perf_budgets.sh` judges the median against `tools/ci/perf_budgets.txt` (lines `scene metric limit_ms`). The limits fit the runner's machine only. At or under: ok; up to 20 % over: a flag; more: "over", which blocks once `PERF_BUDGETS_ENFORCE=1`.
 - `perf/planet-view`: frame mean 6.0 ms, p95 10.0 ms.

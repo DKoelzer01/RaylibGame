@@ -8,8 +8,8 @@ sources: [src/space/weather.h, src/space/weather.cpp:Weather_At, src/space/weath
 paths: [src/space/weather.cpp, src/space/weather.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Weather (src/space/weather.*) exists only on the start planet (the scene's first object) and only when it has air and is not a moon. Nothing is saved: the same seed and world time give the same weather.
 

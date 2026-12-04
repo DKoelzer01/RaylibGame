@@ -8,8 +8,8 @@ sources: [src/space/creatures.h, src/space/animals.h, src/space/combat.h, src/sp
 paths: [src/space/animals.cpp, src/space/combat.cpp, src/engine/composed.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 | file | holds |
 |---|---|

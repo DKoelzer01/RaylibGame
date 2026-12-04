@@ -8,8 +8,8 @@ sources: [src/space/machinemodels.h:MachineLook_Of, src/space/machinemodels.h:Ma
 paths: [src/space/machinemodels.cpp, src/space/machinemodels.h, resources/data/models.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Machines show their factory state through the art pipeline (#2773, src/space/machinemodels.*).
 

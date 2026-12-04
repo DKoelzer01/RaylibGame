@@ -8,8 +8,8 @@ sources: ["docs/notes/decisions.md World and rendering Shadows (2026-11-12)", "d
 paths: []
 confidence: doc-derived
 supersedes: [lighting.decision-shadow-style, lighting.decision-light-rulings, lighting.decision-translucent-ground]
-verified: 2026-12-04 b5be3c6c lighting-verify
-status: draft
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
 ---
 Sun shadows: two cascades (+-32 m, +-200 m, 2048 px, PCF), grass casts none: decisions.md "World and rendering", Shadows (2026-11-12); the code has since added a third, wide cascade (`lighting.sun-shadows`). The low-poly style stays: "Art overhaul and content workflow (2026-11-29, #2450)".
 Lights: static lights spread through a 1 m coloured grid, held and moving lights stay point lights, cube shadows only for the held light (creatures and players cast them), ranges candle ~6 m / torch ~12 / lamp ~20 / big ~30 are GUESS: "Rulings 2026-11-23" (Light grid #1739, Point-light shadows #1576); sky light through cave mouths into the grid is deferred (#1765): "Rulings 2026-11-24 (user)", Lighting. Cards: `lighting.light-grid`, `lighting.local-lights`.
