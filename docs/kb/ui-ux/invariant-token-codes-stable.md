@@ -8,8 +8,8 @@ sources: [src/space/spelltokens.h, resources/data/spelltokens.txt, src/space/spe
 paths: [resources/data/spelltokens.txt, src/space/spelltokens.h, src/space/spellgraph.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 Each row of `resources/data/spelltokens.txt` is `token <id> | <code> | <class> | <name> | <key value>...`. The `code` (2 lower-case letters, for example `rt`, `to`, `bu`, `bo`) is what a program text stores (`g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2`), and program texts are saved in focus books and sent in `FocusEdit`/`FocusSlot` messages.
 

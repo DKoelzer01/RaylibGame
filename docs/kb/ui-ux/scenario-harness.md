@@ -8,8 +8,8 @@ sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, "do
 paths: [src/space/scenario.h, src/space/scenario.cpp, tests/scenarios]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 A scenario is a named test that runs inside the real game. Files live in `tests/scenarios/<area>_<name>.cpp`; each has one or more `SCENARIO("area/name") { ... }` blocks (macro in `src/space/scenario.h`) that fill a `ScenarioDef s`.
 

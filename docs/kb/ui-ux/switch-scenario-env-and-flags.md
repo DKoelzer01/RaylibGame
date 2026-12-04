@@ -8,8 +8,8 @@ sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, "do
 paths: [src/space/scenario.h, src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Command line:** `--scenario NAME|tag:TAG|all|a,b` (several names or a tag run each in its own process), `--scenario-list [tag:TAG]`, `--scenario-out DIR` (default `%TEMP%/raylibgame_scenarios/<time>`), `--scenario-keep`, `--scenario-no-record`, `--scenario-report IN [OUT.html]`, `--scenario-parity NAME [TICKS]` (default 400 ticks), `--scenario-ab`, `--tier-report`.
 

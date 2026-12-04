@@ -8,8 +8,8 @@ sources: [src/space/spelltokens.h, resources/data/spelltokens.txt, src/space/spe
 paths: [src/space/spelltokens.h, src/space/spellgraph.h, src/space/spellcompile.h, src/space/spellrun.h, src/space/spelleffects.h, src/space/spellcarriers.h, src/space/spellplans.h, resources/data/spelltokens.txt, resources/data/foci.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 A spell is a small graph of tokens, stored as text, compiled once into a finite plan and run by an interpreter on the server (or offline). Issue #2578 (the spell grammar).
 

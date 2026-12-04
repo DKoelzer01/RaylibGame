@@ -8,8 +8,8 @@ sources: [tests/scenarios/harness_exit_code.cpp, tests/scenarios/harness_load_ti
 paths: [tests/scenarios, src/space/scenario.cpp, src/engine/audiomixer.cpp, src/engine/audiospatial.cpp, tools/ci/static_checks.sh, tools/ci/scenario_map.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Harness**
 - Unit tests in `scenario.cpp`: `ScenarioVerdict.FailedChecksAreNamed`, `Scenario.ReplaceFileOverwrites`.

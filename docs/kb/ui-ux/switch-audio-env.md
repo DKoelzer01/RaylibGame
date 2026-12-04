@@ -8,8 +8,8 @@ sources: [src/engine/audio.cpp:Audio_V2, src/engine/steamaudio.cpp, src/space/mu
 paths: [src/engine/audio.cpp, src/engine/steamaudio.cpp, src/space/music.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 None of these uses `EnvFlag()`; each tests the value's first character.
 

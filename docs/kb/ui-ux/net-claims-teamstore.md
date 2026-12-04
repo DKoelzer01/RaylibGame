@@ -8,8 +8,8 @@ sources: [src/space/claims.h, src/space/teamstore.h, src/space/netclient.cpp:OnM
 paths: [src/space/claims.h, src/space/claims.cpp, src/space/teamstore.h, src/space/teamstore.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Claims (`claims.h`, #343, #604)** belong to teams. A team claims land by placing a claim banner (four tiers: 100, 200, 400, 800 m across); breaking the banner unclaims. Ops keep `/claim` commands (radius `kClaimRadius = 50` m). A claim is an upright cylinder: a radius around a body-local centre, `kClaimHalfHeight = 128` m up and down.
 

@@ -8,10 +8,10 @@ sources: [src/space/spellhost.h, src/space/spellcastcore.h, src/space/spelldeck.
 paths: [src/space/spellhost.h, src/space/spellhost.cpp, src/space/spellcastcore.h, src/space/spelldeck.h, src/space/spellcast.h, src/space/spellworld.h, src/space/spellfx.h, src/space/netclient.cpp, src/engine/netproto.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
-**Input:** `Act::Cast`, or right click while a focus is held (#2596; an interactable under the cursor still opens instead). `MagicSight_CastPress(hit, down, holdToCast)` decides whether the press counts; `MagicSight_CastSlot()` is the chosen slot (0-5), stepped by `Act::SpellPrev`/`SpellNext`.
+**Input:** `Act::Cast`, or right click while a focus is held (#2596; an interactable under the cursor still opens instead: the ruling, which no scenario checks yet). `MagicSight_CastPress(hit, down, holdToCast)` decides whether the press counts; `MagicSight_CastSlot()` is the chosen slot (0-5), stepped by `Act::SpellPrev`/`SpellNext`.
 
 **Offline and host:** `SpellHost_Request(world, tick, caster, slot, hint)` asks for a cast; `SpellHost_Step(world, tick, out)` runs once a sim tick where `Net_IsAuthority()` (log line `host: cast ...`). The local caster's id is `kSpellLocalCaster = 1ull << 32`; a remote caster's id is its session id. Tables load on first use (`SpellHost_EnsureTables`).
 
@@ -23,7 +23,7 @@ status: draft
 
 **World side** (`spellworld.h`): `SpellWorld_Caster` resolves a caster id; the aim leaves from the feet plus `kSpellEyeHeightM = 1.6` m; `kIfCreatureRangeM = 30` and `kSpellTouchSlackM = 1.5` are GUESS values. Damage to players only when the server plays pvp and they are not teammates (`ui-ux.decision-spells`).
 
-**What others see:** the server sends one `SpellFx` message per effect (`SpellWorld_SendFx` through `Host_SpellFx`) to joined players within 150 m and the caster (the range was not re-checked: unverified): kinds `kNetSpellFxDeliver` (particles of the effect code from `resources/data/spellfx.txt`), `kNetSpellFxLight`, `kNetSpellFxBurst`. `spellfx.h` shows them: particles and short point lights only, no world state.
+**What others see:** the server sends one `SpellFx` message per effect (`SpellWorld_SendFx` through `Host_SpellFx`) to the caster's own session and to joined players on the same body within 150 m of the effect (`kRange = 150.0f` in `hostserver.cpp:Host_SpellFx`): kinds `kNetSpellFxDeliver` (particles of the effect code from `resources/data/spellfx.txt`), `kNetSpellFxLight`, `kNetSpellFxBurst`. `spellfx.h` shows them: particles and short point lights only, no world state.
 
 **Evidence:** scenario `magic/spell-join` (wind-up 350 ms, cast spends 12.0 mana, the target loses 12-16 health, 30 raw requests -> at most 12 admitted, slot 6 never parses, leaving drops the deck).
 

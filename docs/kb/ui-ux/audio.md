@@ -8,8 +8,8 @@ sources: [src/engine/audio.h, src/engine/audiomixer.h, src/engine/audiospatial.h
 paths: [src/engine/audio.h, src/engine/audio.cpp, src/engine/audiomixer.h, src/engine/audiospatial.h, src/engine/audioscene.h, src/engine/steamaudio.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `src/engine/audio.h` is the one sound API. Two engines sit behind it:
 

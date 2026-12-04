@@ -9,8 +9,8 @@ sources: [src/engine/netproto.h, src/space/netguard.cpp:LimitOf, src/space/hosts
 paths: [src/engine/netproto.h, src/engine/netproto.cpp, src/space/netguard.cpp, tools/ci/protocol_reservations.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **UI/UX promises:** one wire format (`src/engine/netproto.*`), one guard (`netguard`), one server loop (`hostserver`) and one client (`netclient`); a `Hello` that refuses a client whose `kNetProtocol` or build differs; server authority for every state change; broadcast helpers other areas call (`Host_BroadcastTerrainEdit`, `Host_BroadcastPartEdits`, `Host_BroadcastForm`, `Host_SpellFx`) and request functions on the client (`NetClient_RequestEdit`, `NetClient_RequestPart`, `NetClient_MachineAction`, `NetClient_Craft`...).
 

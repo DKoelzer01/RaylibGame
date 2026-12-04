@@ -8,8 +8,8 @@ sources: ["#816", "#803", src/space/netclient.h]
 paths: [src/space/netclient.cpp, src/space/questtree.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Symptom (#816, closed):** a joined player got quest reward berries that vanished from graves and broke later inventory deltas.
 

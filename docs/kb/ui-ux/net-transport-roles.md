@@ -8,8 +8,8 @@ sources: [src/engine/net.h, src/engine/net.cpp, CMakeLists.txt, "docs/notes/arch
 paths: [src/engine/net.h, src/engine/net.cpp, CMakeLists.txt, tools/build_gns.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `src/engine/net.h` is the only transport API: `Net_Available`, `Net_Init`, `Net_Shutdown`, `Net_Host(port)`, `Net_Connect(address)`, `Net_Poll`, `Net_Send(conn, data, size, reliable)`, `Net_Receive`, `Net_Close`. It wraps GameNetworkingSockets (GNS). The real implementation is compiled only with `-DENABLE_GNS=ON` (after `tools/build_gns.sh`); otherwise the same functions are stubs and `Net_Available()` is false.
 
@@ -25,4 +25,4 @@ status: draft
 
 **Threads:** our code polls on the main thread (`Net_Poll`, `Net_Receive`); there is no thread or mutex in `net.cpp` (GNS has its own internal ones).
 
-Do not call GNS directly outside `net.cpp`; keep GNS types inside it; guard test code with `Net_Available()` at run time, not `#ifdef`. A net scenario must pass with one SKIP check when `Net_Available()` is false.
+Do not call GNS directly outside `net.cpp`; keep GNS types inside it; guard test code at run time, not with `#ifdef`. A net scenario must pass with one SKIP check when the host cannot listen: the scenarios test `!Host_Listening()` (`ui-ux.test-map-net-scenarios`).

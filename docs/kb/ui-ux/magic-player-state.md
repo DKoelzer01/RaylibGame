@@ -8,8 +8,8 @@ sources: [src/space/magicsight.h, src/space/burden.h, src/space/shrine.h, src/sp
 paths: [src/space/magicsight.h, src/space/burden.h, src/space/shrine.h, src/space/tome.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `struct MagicPlayerState` (`src/space/magicsight.h`) is the `magic` member of each `PlayerSession`: `sight`, `shown`, `sightTier` (0/1/2 = 50/150/400 m), `throughRock`, `found`, `aspects` (per player), `strain` and `burden` (0-100 each; dying clears neither), `wardingCharm`, `pool = 100`, `poolMax = 100`, `studied` (type -> times). It is saved in the player record (`MagicSight_SaveText`, `MagicSight_LoadLine`: lines `magic_sight`, `magic_pool`, `magic_studied`).
 

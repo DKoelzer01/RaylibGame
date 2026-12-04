@@ -8,8 +8,8 @@ sources: ["CLAUDE.md machine slot (user 2026-11-30)", src/engine/playerinput.h, 
 paths: [src/engine/playerinput.h, src/engine/playerinput.cpp, src/space/scenario.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 A scenario cannot press real keys. It scripts the same `Act` bits the game reads (`src/engine/playerinput.h`):
 

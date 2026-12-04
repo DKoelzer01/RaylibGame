@@ -8,8 +8,8 @@ sources: [src/space/spelltokens.h, src/space/spellgraph.h, src/space/spellcompil
 paths: [src/space/spellhost.h, src/space/spellworld.h, tools/ci/scenario_map.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 All in `src/space` unless noted. Pure = no world, no ImGui, unit tested at the end of its .cpp.
 

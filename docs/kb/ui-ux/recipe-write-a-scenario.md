@@ -8,8 +8,8 @@ sources: [src/space/scenario.h, tools/ci/static_checks.sh, .github/workflows/sel
 paths: [src/space/scenario.h, tests/scenarios, tools/ci/scenario_owners.txt, tools/ci/scenario_map.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 1. **Name and file.** `SCENARIO("area/name")` in `tests/scenarios/<area>_<name>.cpp` (a new .cpp needs `cmake build/check` rerun). The name must match a regex in `tools/ci/scenario_owners.txt` (first match wins; static check 9 fails a new scenario without one, #2206): `ui, input, saves, net, audio, player, survival, quests, adventure, hazards` -> UI/UX; `factory, build, machines, research, magic, skills, craft, farm` -> Progression (so `magic/spell-*` failures route to Progression although UI/UX writes them); `harness/`, `perf/`, `determinism/` -> Tools. Include `"scenario.h"`; keep state in a static struct in an anonymous namespace.
 2. **Definition.** `s.tags` must put the scenario in exactly one runner list (static check 5; `.github/workflows/selfhosted.yml`, else it never runs, #1367): part 1 `fluid, frames, factory`; part 2 `craft, skills, world, caves, combat, creatures, audio, net`; or `pose`, `worldgen`. That is why spell scenarios carry `magic, factory` and net ones `multiplayer, net`. Copy a neighbour. `s.world` stays `Sandbox` unless the test needs a planet. Put env switches in `s.env` (for magic: `RAYLIBGAME_MAGIC=1`, `RAYLIBGAME_MAGIC_ALL=1`) and extra flags in `s.args`.

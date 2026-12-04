@@ -8,8 +8,8 @@ sources: [src/space/scenario.h, "docs/notes/testing.md", "#1972", "#2119", "#233
 paths: [src/space/scenario.h, src/space/scenario.cpp, tools/ci/wall_clock_check.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Symptom:** a scenario passes on this PC and fails on the runner or in no-render runs with a step deadline, typically a net join, a craft queue, a loading hold or a once-a-second log line (#1972, #2273).
 

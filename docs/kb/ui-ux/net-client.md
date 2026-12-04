@@ -8,8 +8,8 @@ sources: [src/space/netclient.h, src/space/netclient.cpp:OnMessage, "#327", "#25
 paths: [src/space/netclient.h, src/space/netclient.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `src/space/netclient.*` holds a joined client's connection and mirrors. `struct NetClient` has `enum State { Idle, Connecting, AwaitingWelcome, Joined, Rejected, Closed }`. Calls: `NetClient_Connect`, `NetClient_Update` (once a frame; also pump it during long loads, #1033), `NetClient_Step`, `NetClient_Disconnect`.
 

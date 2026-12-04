@@ -8,8 +8,8 @@ sources: [src/space/gameui.h, src/space/gameui.cpp, "docs/notes/architecture.md#
 paths: [src/space/gameui.h, src/space/gameui.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `src/space/gameui.h/.cpp` is the in-game window: one Dear ImGui window with large tabs, opened with Tab or E at the screen last used. `enum class GameScreen { Inventory, Crafting, Quests, Skills, Team, Catalog, Research, Statistics, Tome, Spells, Count }` (Catalog only in creative; Tome and Spells only with magic).
 

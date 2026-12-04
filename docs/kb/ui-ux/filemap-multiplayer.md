@@ -8,8 +8,8 @@ sources: [src/engine/net.h, src/engine/netproto.h, src/engine/netid.h, src/space
 paths: [src/engine/net.h, src/engine/netproto.h, src/space/hostserver.h, src/space/netclient.h, src/space/netguard.h, src/space/netinterest.h, tools/ci/scenario_map.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **src/engine**
 - `net.h/.cpp`: the transport over GNS, roles (`gNetRole`), fake network conditions.

@@ -8,8 +8,8 @@ sources: [src/space/menus.h, src/space/menus.cpp, "#341", "#1624", "#2238", "#22
 paths: [src/space/menus.h, src/space/menus.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `src/space/menus.h/.cpp` draws the main menu, the pause menu and their pages with raylib immediate-mode buttons (not ImGui). `Menu_Main()` and `Menu_Pause()` are called between BeginDrawing/EndDrawing, handle clicks and Esc, and return a `MenuResult { action, path, address, name, password, port = 27015, maxPlayers = 8, suitColor }`.
 

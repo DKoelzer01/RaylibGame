@@ -9,8 +9,8 @@ sources: ["docs/notes/architecture.md#Saves", src/space/focusbooks.h, src/space/
 paths: [src/space/focusbooks.cpp, src/space/magicsight.cpp, src/engine/saveversion.h, src/space/menus.cpp, tools/ci/protocol_reservations.txt]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **The save side promises (#1693):** one version number `kSaveVersion` (`src/engine/saveversion.h`), reserved like protocol numbers with `save <n> | ...` lines in `tools/ci/protocol_reservations.txt`; scenarios `saves/roundtrip`, `saves/golden-write`, `saves/golden-load`, `saves/migrate` guard it. Save-breaking changes are allowed but must be noted in the PR; only RGN5 terrain edits load.
 

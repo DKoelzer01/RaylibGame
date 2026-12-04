@@ -8,8 +8,8 @@ sources: [src/engine/netproto.h, src/engine/netproto.cpp:ParseAny, src/engine/ne
 paths: [src/engine/netproto.h, src/engine/netproto.cpp, src/space/netguard.cpp, src/space/netguard.h, src/space/hostserver.cpp, src/space/netclient.cpp, tools/ci/protocol_reservations.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 incidents.md (2026-11-28) lists only NetMsgName, the reader and LimitOf. The code needs all of this, in one change:
 

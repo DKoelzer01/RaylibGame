@@ -8,8 +8,8 @@ sources: ["#512", "#2955", src/space/menus.h:Menu_SettingsLayout, src/space/menu
 paths: [src/space/menus.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Symptom:** on a settings tab the last rows are drawn over or below the Back button (#512 in 2026-11; again #2955 when Hold to cast became the Gameplay tab's 11th row).
 

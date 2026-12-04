@@ -8,8 +8,8 @@ sources: [src/space/focusbooks.h, src/space/foci.h, src/engine/netproto.h, src/s
 paths: [src/space/focusbooks.h, src/space/focusbooks.cpp, src/space/foci.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 A focus item (wand, staff, scepter) does not carry its programs. An item record is too short (511 characters in a save slot and a grave token, 255 on the wire), so an inscribed focus carries only `b=<book id in base 36>` (at most 9 characters) and the program texts sit in the focus book table (`src/space/focusbooks.h`), owned by the server and saved with the world.
 

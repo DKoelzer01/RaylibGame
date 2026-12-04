@@ -8,8 +8,8 @@ sources: ["docs/notes/architecture.md#Spell editor and HUD plate (#2598)", src/s
 paths: [src/space/spelleditor.h, src/space/spelleditor.cpp, src/space/spelltab.cpp, src/space/spellstyle.h, src/space/spellicons.h]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 The Spells tab (`GameScreen::Spells`, shown only with magic) edits the spell graph of the held focus.
 

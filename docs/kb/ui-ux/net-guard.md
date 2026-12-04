@@ -8,8 +8,8 @@ sources: [src/space/netguard.h, src/space/netguard.cpp:LimitOf, src/space/netgua
 paths: [src/space/netguard.h, src/space/netguard.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 Every message a client sends goes through `NetGuard_Admit(g, kind, bytes, wellFormed, now, why)` on the host before it is read (`hostserver.cpp` calls it with `NetPeek(m.data)`, `m.data.size()`, `NetWellFormed(m.data)`). It returns `GuardVerdict { Accept, Drop, Kick }`.
 

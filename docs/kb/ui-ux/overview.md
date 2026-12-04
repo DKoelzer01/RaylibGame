@@ -8,8 +8,8 @@ sources: [src/engine/audio.cpp, src/engine/steamaudio.cpp, src/space/serverconso
 paths: [src/space/menus.h, src/space/gameui.h, src/engine/netproto.h, src/space/hostserver.h, src/space/netclient.h, src/space/scenario.h, src/engine/audio.h, src/space/spellhost.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 The area owns six parts. Each has its own cards; start with the one you touch.
 

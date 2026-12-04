@@ -8,8 +8,8 @@ sources: ["#1081", src/engine/playerinput.h:PlayerInput_SetTextFocus, src/engine
 paths: [src/engine/playerinput.cpp, src/space/gameui.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Symptom (#1081, closed, playtest confirmed):** typing `/gm` in chat opened the map; any text field let letters trigger bound actions.
 

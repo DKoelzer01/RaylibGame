@@ -8,8 +8,8 @@ sources: [tests/scenarios/ui_aim_creature.cpp, tests/scenarios/ui_cancel_load.cp
 paths: [tests/scenarios]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 Files `tests/scenarios/ui_<name>.cpp`; tags `world, ui` unless noted.
 

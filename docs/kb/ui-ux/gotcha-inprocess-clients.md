@@ -8,8 +8,8 @@ sources: [src/space/netclient.cpp:OnMessage, src/space/netclient.h, src/space/ho
 paths: [src/space/netclient.cpp, src/space/netclient.h, src/space/hostserver.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Symptom:** a `net/*` or `magic/*-join` scenario passes but the bug remains in a real joined game, or a check on "the client's world" never becomes true.
 

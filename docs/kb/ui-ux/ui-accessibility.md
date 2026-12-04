@@ -8,8 +8,8 @@ sources: [src/space/uipalette.h, src/space/uipalette.cpp, src/space/menus.h:Game
 paths: [src/space/uipalette.h, src/space/uipalette.cpp, src/space/menus.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Colours with a meaning** come from one palette (`src/space/uipalette.h`): `struct UiPalette { good, bad, warn, info }`, read with `Ui()`. `enum class ColorVision { Normal, RedGreen, BlueYellow, Count }` is chosen by the setting `colorVision` (0, 1, 2; #1432) through `UiPalette_Set`; `UiPalette_Mode()`, `UiPaletteFor(mode)`, `UiPalette_Lerp`, `ColorVisionName`. The colours follow the Okabe-Ito set. Unit tests `UiPalette.GoodAndBadStayApartForTheVisionTheyAreFor`, `UiPalette.BadIsApartFromWarnToo`, `UiPalette.TheModeSwitchesTheColours`.
 

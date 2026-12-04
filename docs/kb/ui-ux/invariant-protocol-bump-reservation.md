@@ -8,8 +8,8 @@ sources: [src/engine/netproto.h:kNetProtocol, tools/ci/protocol_reservations.txt
 paths: [src/engine/netproto.h, tools/ci/protocol_reservations.txt, tools/ci/static_checks.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `kNetProtocol` (`src/engine/netproto.h`, 88 on staging b5be3c6c; the last reservation line is 88, the hatch and airlock part types) goes up by one whenever a message's layout or a replicated id space (a new part type) changes. Before the bump:
 - add `<number> | <branch or base> | <issue> | <what>` to `tools/ci/protocol_reservations.txt`;

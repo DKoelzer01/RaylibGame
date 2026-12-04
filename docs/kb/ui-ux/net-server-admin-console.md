@@ -8,8 +8,8 @@ sources: [src/space/hostprocess.h, src/space/serverconsole.h, src/space/serverad
 paths: [src/space/hostprocess.h, src/space/serverconsole.h, src/space/serverconsole.cpp, src/space/serveradmin.h, src/space/serveradmin.cpp, src/space/commandline.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Menu hosting (`hostprocess.h`, #341):** "Host a world" does not host in the game's process. It starts this exe again as a headless dedicated server (`--server <cfg>`) in a child process and joins it over loopback. The child's stdin is a pipe (`stop` saves and ends it); a kill-on-close job object ends it with the game; Windows only. `HostProcess_Start(configPath, logPath, error)`, `HostProcess_PortFree(port)`, `HostProcess_Running()`, `HostProcess_Stop(seconds)`. So the host's player is an ordinary client (`gNetRole == Client`).
 

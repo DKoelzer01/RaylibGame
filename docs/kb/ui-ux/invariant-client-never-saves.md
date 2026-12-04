@@ -8,8 +8,8 @@ sources: ["docs/notes/architecture.md#Saves", src/space/menus.h:Menu_IsWorldSave
 paths: [src/space/main.cpp, src/space/menus.cpp, src/engine/saveversion.h]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 When `gNetRole == Client` the game does not autosave and does not run save migration: the host's save is the only save of that world (architecture.md, saves section; the autosave in main.cpp is gated on the role). What a client keeps on disk is a cache of the server's world with a `.synced` file beside it.
 

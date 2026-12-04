@@ -8,8 +8,8 @@ sources: [src/engine/simclock.h, src/engine/playerinput.h, src/space/playersessi
 paths: [src/engine/simclock.h, src/engine/playerinput.h, src/engine/playerinput.cpp, src/space/playersession.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Sim clock** (`src/engine/simclock.h`): gameplay advances in fixed steps of `SimDt() = 1/60` s (`kSimHz = 60`), at most `kSimMaxSteps = 6` steps a frame (extra time is dropped and counted in `gSimDropped`, #2734). `SimTime() = gSimTick / kSimHz`, `SimTick()`, `SimAlpha()` (the fraction into the next step; the camera interpolates by it). `SimClock_BeginFrame(frameDt)` and `SimClock_EndStep()` are called by the main loop. A frame can contain zero sim steps. The player's 120 Hz collision substeps run inside each step. Benches, streaming and UI timing keep `GetTime()`.
 

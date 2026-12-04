@@ -8,8 +8,8 @@ sources: [src/space/magic.cpp:Magic_Enabled, src/space/spellhost.cpp, src/space/
 paths: [src/space/magic.cpp, src/space/spellhost.cpp, src/space/magicsight.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 `RAYLIBGAME_MAGIC` (read with `EnvFlag` once in `magic.cpp:Magic_Enabled`): default off. Off: no magic at all (no mana field, sight, tome, foci, spells, Spells and Tome tabs). All magic code must check `Magic_Enabled()`.
 

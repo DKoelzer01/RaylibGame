@@ -8,19 +8,21 @@ sources: [tests/scenarios/input_rmb_consume.cpp, src/space/menus.cpp, src/engine
 paths: [tests/scenarios, src/space/menus.cpp, src/engine/playerinput.cpp, src/space/uipalette.cpp, tools/ci/scenario_map.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c ui-ux-verify
-status: draft
+verified: 2026-12-04 b86e3ffe ui-ux-session
+status: reviewed
 ---
 **Unit tests (hosted CI):** `Menus.AJoinedGamesCacheIsNotAWorldToHost`, `Menus.TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen`, `Menus.SettingsRowsShrinkSoTheTallestTabFitsAboveBack`; `PlayerInputTextFocus.TypingKeepsKeyboardBindingsFromTheGame`, `PlayerInputTextFocus.ReleasesAreGatedLikePressesAndHolds`, `PlayerInputSpellKeys.PrevAndNextAreTheLastTwoActionsOnTheBrackets` (a new `Act` goes before these two), `HoldLatch.*` (3); `UiPalette.*` (3); `Hotbar.TheHandFollowsTheSelectedSlotWhenItsStackLeaves`; `SpellTab.DrawsAndInscribesAWand`.
 
 **Scenarios**
 - `ui/*` (15): `ui-ux.test-map-ui-scenarios`.
-- `input/rmb-telescope`, `input/rmb-bucket`, `input/rmb-food`, `input/rmb-shield`, `input/rmb-ground`, `input/rmb-torch` (one file, `input_rmb_consume.cpp`; tags `input, rmb, world`; #1716: what a held right click does per item).
-- `player/double-tap-fly`, `survival/creative-invulnerable` (tag `skills`), `quests/campfire-no-screen` (`quests, machines, craft`), `adventure/ruin-cache` (`adventure, ui, world`), `hazards/cave-gas` (`caves, hazards, survival`), `hazards/heat-depth` (`hazards, survival, world`), `hazards/cave-gas-view` (`visual`: local only).
-- Saves: `saves/roundtrip`, `saves/golden-load`, `saves/migrate`, `saves/frame-jump`, `saves/server-player`; `saves/golden-write` is a producer (tag `local`), not a gate.
-What these assert was not re-read in the verify pass: read the file's header comment.
+- `input/rmb-telescope`, `rmb-bucket`, `rmb-food`, `rmb-shield`, `rmb-ground`, `rmb-torch` (one file, `input_rmb_consume.cpp`; tags `input, rmb, world`; #1716): with the item held, right click (`gFakeHeld`) on a chest, furnace, campfire or bed opens its screen (the bed becomes the spawn) and the item's own right-click action does not fire; on bare ground the item's action fires and no screen opens. Not covered: the fishing rod (raw mouse button) and the ladder.
+- `player/double-tap-fly` (#1562; tag `skills`): creative: one tap jumps, a double tap toggles flying; survival: never flies. `survival/creative-invulnerable` (#1561; `skills`): creative takes no damage from a 500-point hit, no oxygen or a 40 m fall.
+- `quests/campfire-no-screen` (#1728; `quests, machines, craft`): a campfire fires a crucible without its screen ever opening, and the quest task counts it.
+- `adventure/ruin-cache` (#2072; `adventure, ui, world`): E held opens a cache by power (charge spent once), a vault by crowbar (kept) and a keyed cache (key spent); each stays sealed without its opener.
+- `hazards/cave-gas` (#1472; `caves, hazards, survival`; `s.realTime`): a CO2 pocket warns at least 0.5 s before the gas and drains oxygen 3x; methane with a torch blasts exactly once. `hazards/heat-depth` (#1472; `hazards, survival, world`): heat level 1 at 300 m, 2 at 600 m; the cooling vest and the thermal regulator stop the harm. `hazards/cave-gas-view` (`hazards, survival, visual`; Planet): the same on seed-42 pockets, with a capture for a person to judge.
+- Saves: `ui-ux.test-map-net-scenarios`.
 
-**Self tests with flags:** `--shot-settings` (rows above Back), `--test-saves`, `--test-mp-menu`, `--test-inv-cursor`, `--test-container-cursor` (names from the draft; only `Menu_TestSettings`, `Menu_TestSaves`, `Menu_TestMultiplayer` and `GameUI_TestContainerCursor` were confirmed).
+**Self tests with flags** (each string is in `main.cpp`): `--shot-settings` (rows above Back), `--test-saves`, `--test-menus`, `--test-mp-menu`, `--test-inv-cursor`, `--test-container-cursor`.
 
 **Runner map (`tools/ci/scenario_map.txt`):** `navigation|mapfeatures|gameui|hotbar|statusbar|uipalette|itemicons` select `ui/map-live,ui/status-bar`; `player*` (so `playerinput`, `playersession`) selects `tag:frames,tag:world`; `spelleditor|spelltab|spellstyle|spellicons` select `ui/spell-editor`; `menus` and `commandline` match no line (DEFAULT `tag:world`, which holds most `ui/*`).
 
