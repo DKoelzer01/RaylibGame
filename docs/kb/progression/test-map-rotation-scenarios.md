@@ -8,8 +8,8 @@ sources: [tests/scenarios/factory_rotation.cpp, tests/scenarios/factory_rotation
 paths: [tests/scenarios/factory_rotation.cpp, tests/scenarios/factory_rotation_age.cpp, tests/scenarios/factory_rotation_sources.cpp, tests/scenarios/factory_rotary_sieve.cpp, tests/scenarios/factory_rotary_pump.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Five sandbox scenarios; parts are placed with `BuildTool_Place` and `RotationPlot_PartAt`, cranks turned with
 `Factory::Crank`. Numbers are from the file headers; the status checks from the check lines.

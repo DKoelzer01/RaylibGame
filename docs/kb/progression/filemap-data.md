@@ -8,8 +8,8 @@ sources: [resources/data/machines.txt, resources/data/machine_recipes.txt, resou
 paths: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 All in `resources/data/`. Formats are quoted from each file's header comment. `#` starts a comment.
 

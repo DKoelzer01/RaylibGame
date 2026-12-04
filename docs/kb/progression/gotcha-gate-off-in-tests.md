@@ -8,8 +8,8 @@ sources: [src/space/progression_test.cpp, src/space/researchgate.h:ResearchGate_
 paths: [src/space/progression_test.cpp, src/space/researchgate.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Symptom.** `--test-progression full` failed at the tier 3 milestone hand-in: #1826 (--test-progression full fails at
 the tier 3 milestone hand-in).

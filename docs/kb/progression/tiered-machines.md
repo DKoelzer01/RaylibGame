@@ -8,8 +8,8 @@ sources: [src/engine/machinetiers.h, resources/data/machine_tiers.txt, resources
 paths: [src/engine/machinetiers.cpp, src/engine/machinetiers.h, src/engine/disassembly.cpp, resources/data/machine_tiers.txt, resources/data/disassembly.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Tiers** (`resources/data/machine_tiers.txt`): `tier | name | volts | colour`, numbered from 0 in file order: LV 32 V,
 MV 128 V, HV 512 V, EV 2048 V, IV 8192 V.

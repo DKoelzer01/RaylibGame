@@ -8,8 +8,8 @@ sources: ["#1406", tests/scenarios/factory_stats.cpp, "docs/notes/incidents.md"]
 paths: [tests/scenarios/factory_stats.cpp, src/engine/factory.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Seen** (2026-11-21, runner): `factory/stats` failed "EU used = 10 x 100 x 4" with 3980 against 4000, right after the
 summary-sim merges. #1406 (factory/stats: EU used 3980 vs 4000 on the runner).

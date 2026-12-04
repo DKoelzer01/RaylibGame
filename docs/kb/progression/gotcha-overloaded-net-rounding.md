@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:TickPlot, "#1266"]
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Symptom.** Machines on a power net with more demand than supply never progressed near the player, though the same
 factory worked when far away. #1266 (machines on an overloaded power net never progress near the player).

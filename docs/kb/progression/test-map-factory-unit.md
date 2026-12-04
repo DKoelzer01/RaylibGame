@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp, docs/notes/testing.md]
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 GoogleTest blocks at the bottom of `src/engine/factory.cpp` under `RAYLIBGAME_UNIT_TESTS`: suite `Factory`, 49 tests.
 They run in hosted CI (`game_tests`) and in the sandbox (`tools/sandbox.sh '$TESTS --gtest_filter=Factory.*'`). Names

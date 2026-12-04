@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:StepOf, src/engine/factory.cpp:UpdateMode, src/
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Each plot is in one of three modes:
 - **Near** (a player or camera within 1000 m; `Factory::Sync` checks every 0.5 s of sim time and sends near points,

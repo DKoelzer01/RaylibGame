@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:WaitTicks, src/engine/factory.cpp:SimLoop, "#15
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Symptom.** A test or scenario using `Factory::WaitTicks(n)` now and then took 30 s (its timeout) though the sim had
 run the ticks. #1524 (Factory::WaitTicks can stall 30 s: lost wakeup on tickCv).

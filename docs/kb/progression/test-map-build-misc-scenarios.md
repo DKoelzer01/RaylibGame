@@ -8,8 +8,8 @@ sources: [tests/scenarios/build_tile_walk.cpp, tests/scenarios/build_tile_ledges
 paths: [tests/scenarios/, tools/ci/scenario_owners.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 `tools/ci/scenario_owners.txt` routes `factory|build|machines|research|magic|skills|craft|farm` to Progression.
 Asserts from the file headers (check lines not read for this card).

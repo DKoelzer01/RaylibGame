@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:sleepOn, "#1214", "docs/notes/architecture.md"]
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 `RAYLIBGAME_FACTORY_SLEEP` (read with `getenv` in `src/engine/factory.cpp`, variable `sleepOn`).
 - **Default: on.** Idle machines and conveyor item nets sleep and are skipped until something wakes them. (Thin belts

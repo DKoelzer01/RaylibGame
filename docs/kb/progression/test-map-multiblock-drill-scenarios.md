@@ -8,8 +8,8 @@ sources: [tests/scenarios/factory_coke_oven_battery.cpp, tests/scenarios/factory
 paths: [tests/scenarios/, resources/data/multiblocks.txt, resources/data/deposits.txt, resources/data/cache_openers.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Sandbox scenarios; asserts from each file's header and check lines.
 

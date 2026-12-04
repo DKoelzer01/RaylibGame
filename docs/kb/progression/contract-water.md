@@ -5,12 +5,12 @@ kind: contract
 area: progression
 areas: [progression, water]
 topics: [water, pipes, fluids, factory]
-sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWaterPerUnit, src/engine/factory.h:AddWater, src/engine/factory.h:PumpWater, src/engine/factory.h:TankRoom, src/engine/rotationsources.h:kWheelDipArea, src/space/alchemy.cpp:Alchemy_PlanRun, src/space/alchemy.cpp:Alchemy_Update, docs/kb/water/contract-gameplay-queries.md, "decisions.md recorded 2026-11-27"]
+sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWaterPerUnit, src/engine/factory.h:AddWater, src/engine/factory.h:PumpWater, src/engine/factory.h:TankRoom, src/engine/rotationsources.h:kWheelDipArea, src/space/alchemy.cpp:Alchemy_PlanRun, src/space/alchemy.cpp:Alchemy_Update, docs/kb/water/contract-gameplay-queries.md, "decisions.md recorded 2026-11-27", src/engine/fluid.h:FlowAt, "#3004"]
 paths: [src/engine/factory.cpp, src/space/waterworks.cpp, src/space/waterworks.h, src/engine/rotationsources.cpp, src/space/alchemy.cpp, src/engine/fluid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Water in the world (cells, kinds, flow) is Water's (`water.overview`, `water.contract-gameplay-queries`). Water inside
 a machine is an integer in the factory. Everything below runs on the **main thread**; the sim thread never touches
@@ -29,7 +29,7 @@ fluid cells.
 body-local positions.
 
 **Water wheels** (`src/engine/rotationsources.*`, sampled every 0.5 s): `RiverCurrent` for generated rivers,
-`Fluid::FlowAt(body, at, 1.0)` divided by `kWheelDipArea` (0.75 m^2) where water is simulated; the sim gets an integer
+`Fluid::FlowAt(body, at, 1.0)` (m^3/s) divided by `kWheelDipArea` (0.75 m^2) where water is simulated; the sim gets an integer
 through `Factory::SetSourceRpm`. `FlowAt` is 0 in CPU fluid mode (headless server): wheels on simulated water stand
 still there.
 
@@ -39,5 +39,8 @@ still there.
 **Promises.** Progression: main thread only, `Take`'s return value, integers to the sim. Water: `Take` returns what
 will be taken; a `Pour` appears at the next step.
 
-**Disagreements.** Water's card gives `FlowAt` in m/s; `rotationsources.h` treats it as m^3/s. `Alchemy_Update` does
-not list `RotaryPump`, so a rotary pump on an essence run is not refused (unverified in play).
+**Settled 2026-12-04 (Progression review).**
+- `FlowAt` returns a discharge in **m^3/s** (`src/engine/fluid.h`, comment on `FlowAt`; `fluid/flow-meter` reads ~1 m^3/s).
+  `rotationsources.cpp` is right to divide by the dipped area to get m/s. `water.contract-gameplay-queries` says m/s: wrong there.
+- A `RotaryPump` on an essence run is **not** refused: `Alchemy_Update` collects only `WaterPump` and `HandPump` as run
+  ends, while `Waterworks_Update` pumps water down the same pipes. Bug #3004 (rotary pump on an essence run not refused).

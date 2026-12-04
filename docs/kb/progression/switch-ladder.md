@@ -8,8 +8,8 @@ sources: [src/space/researchgate.cpp, src/space/researchgate.h, "#1271"]
 paths: [src/space/researchgate.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 `RAYLIBGAME_LADDER` (raw `getenv`, read once on the first `ResearchGate_On()` call in `src/space/researchgate.cpp`).
 - **Default: gate on** (since ladder step L6b of #1271 (ladder change: tier rewrite, research gating from tier 3)).

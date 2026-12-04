@@ -8,8 +8,8 @@ sources: [src/engine/deposits.h, resources/data/deposits.txt, src/engine/factory
 paths: [src/engine/deposits.cpp, src/engine/factory.cpp, src/engine/caches.cpp, resources/data/deposits.txt, resources/data/cache_openers.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Drills** (#2071 (ore drill)). A borehole rig (`borehole_rig`, rotation, 32 m reach), an LV borehole rig (64 m) or a
 miner (128 m) set over an ore deposit drills it (`deposits.txt`: `drill <part> <reach m> <spacing m>`; the rate is the

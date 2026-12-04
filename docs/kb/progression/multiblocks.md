@@ -8,8 +8,8 @@ sources: [src/engine/multiblock.h, resources/data/multiblocks.txt, src/engine/fa
 paths: [src/engine/multiblock.cpp, src/engine/multiblock.h, src/engine/factory.cpp, resources/data/multiblocks.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 A multiblock is a shape of casings, hatches and one controller defined in `resources/data/multiblocks.txt` (`casing` and `hatch` part lines, then per structure `legend`, `layer`, `stretch`, `hatches <kind> min..max`, `machine`,
 `parallel`, `fire <hatch kind>`). A wrench on the controller forms it
@@ -24,11 +24,11 @@ A multiblock is a shape of casings, hatches and one controller defined in `resou
 - Tier = the lowest volts of its casings and energy hatches.
 - Hatch kinds: item_in, item_out, energy, fluid_in, fluid_out (the data also names rotation).
 - Jobs and chance carries are saved (`mbjob <recipe index> <first output> <progress>`, `mbluck`); on load a job is kept
-  only if the index still names a recipe with that first output. A removed controller refunds its claimed inputs
-  (unverified).
+  only if the index still names a recipe with that first output. A removed controller gives back its claimed inputs
+  (`Factory.AStructuresJobsSaveAndARemovedControllerGivesBackItsClaimedInputs`; test body not read).
 - A large boiler (`machine boiler`) is stepped in `RotationStep`, not `MbStep`.
 - `MbStart` takes the first recipe of the machine, in table order, whose pooled inputs and output room fit. It does not
-  filter cache alternates (`progression.gotcha-multiblock-ignores-alt`).
+  filter cache alternates (`progression.gotcha-multiblock-ignores-alt`, bug #3005 (MbStart starts alternate rows)).
 - A plot with a formed structure never enters the summary sim (`hasStructures` in `factory.cpp`; #1763 (formed structures in the far summary sim), open): far, it keeps the 20-tick step.
 
 **Data on staging:** large_tank, coke_oven_battery, large_macerator, large_boiler (#2260 (large boiler): fuel and water in by

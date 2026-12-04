@@ -8,8 +8,8 @@ sources: [src/space/main.cpp, src/space/progression_test.cpp, tools/ci/known_fai
 paths: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt, src/space/progression_test.cpp, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Flags** (`src/space/main.cpp`; comments read, not the code behind them):
 - `--test-progression`: bare hands to a working LV machine; needs the planet. `--test-progression full`: on through MV

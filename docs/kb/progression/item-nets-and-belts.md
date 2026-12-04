@@ -8,8 +8,8 @@ sources: [src/engine/beltsim.h, src/engine/beltsync.h, src/engine/factory.cpp:St
 paths: [src/engine/beltsim.cpp, src/engine/beltsim.h, src/engine/beltsync.cpp, src/engine/factory.cpp, src/space/belttool.cpp, resources/data/conduits.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Two transports exist side by side on staging.
 

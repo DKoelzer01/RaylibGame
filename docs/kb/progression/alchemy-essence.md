@@ -8,8 +8,8 @@ sources: [src/space/alchemy.h, resources/data/alchemy.txt, src/engine/factory.h:
 paths: [src/space/alchemy.cpp, src/space/alchemy.h, resources/data/alchemy.txt, resources/data/aspects.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 All of it is behind `RAYLIBGAME_MAGIC` (`progression.switch-magic`).
 
@@ -23,7 +23,8 @@ All of it is behind `RAYLIBGAME_MAGIC` (`progression.switch-magic`).
 **Pipe runs.** Essence moves through ordinary Pipe and Outlet parts. `Alchemy_Update` (main thread, every 0.5 s of sim time, not
 on a joined client) plans each run with the pure `Alchemy_PlanRun` and moves stacks with `Factory::ReadFluids` /
 `MoveFluids`. A run's aspect is worked out each pass, so nothing is saved for it. A run is **refused** when it has a
-`WaterPump` or `HandPump` on it or its tanks hold two aspects. Up to `pipeMeasures` (8) move per pass: each producer
+`WaterPump` or `HandPump` on it or its tanks hold two aspects (a `RotaryPump` is missed: bug #3004 (rotary pump on an
+essence run not refused)). Up to `pipeMeasures` (8) move per pass: each producer
 (distillery, mixer, coil) to cauldrons that want it, then mixers, tanks, outlets; then tanks to cauldrons, mixers,
 outlets. A tank fills to `tankMeasures`, a cauldron or mixer input to `feedMeasures`. An outlet spills: the essence is
 gone at once with sparks and a hiss. Nothing is poured into the fluid sim yet, so `spillM3` and `fizzleSeconds` have

@@ -8,8 +8,8 @@ sources: [tests/scenarios/research_labs.cpp, tests/scenarios/magic_machines.cpp,
 paths: [tests/scenarios/, tools/ci/scenario_owners.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Asserts from file headers. Magic scenarios need `RAYLIBGAME_MAGIC` on; all run in the sandbox.
 

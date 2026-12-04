@@ -8,8 +8,8 @@ sources: [resources/data/tiers.txt, resources/data/recipe_unlocks.txt, src/space
 paths: [resources/data/tiers.txt, resources/data/recipe_unlocks.txt, src/space/recipebook.cpp, src/space/laddermigrate.cpp, src/space/laddertasks.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Tiers** (`resources/data/tiers.txt`, shown as Current Objectives): `tier | name | gate item | hint`, with indented
 `task | <kind and target> | text` lines. Task kinds: `get <item> <n>` (obtained, ever), `place <item>`,

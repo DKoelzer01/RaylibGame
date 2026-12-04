@@ -8,8 +8,8 @@ sources: [tests/scenarios/factory_stats.cpp, tests/scenarios/factory_summary.cpp
 paths: [tests/scenarios/, tools/ci/scenario_owners.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 22 `factory/` scenarios in `tests/scenarios/factory_*.cpp` (`factory_drill_deposit.cpp` holds two;
 `factory_summary.cpp` is `factory/summary-ingame`). All run in the sandbox world on the deweyserver runner; several

@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/e
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 The factory runs on its own thread (`SimLoop` in `src/engine/factory.cpp`), one tick per granted credit, 20 ticks per
 second of game time (`kTicksPerSecond = 20`).

@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:TickPlot, src/engine/factory.h:MachineStatus, s
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Inside `TickPlot` (`src/engine/factory.cpp`), each awake machine:
 

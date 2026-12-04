@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:TickPlot, "#1446", "#1498", "#1462", "decisions
 paths: [src/engine/factory.cpp, src/engine/inventory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 An item with its own data (a composed tool, a forged item with quality: saved as `name|record`) can sit in a chest, but
 conveyors, belts and machines refuse it. The one exception is an assembler set to Disassemble (ruling: factory slots,

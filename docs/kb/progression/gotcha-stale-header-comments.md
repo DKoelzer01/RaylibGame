@@ -8,8 +8,8 @@ sources: [src/engine/factory.h, src/engine/beltsim.h, src/engine/multiblock.h, s
 paths: [src/engine/factory.h, src/engine/beltsim.h, src/engine/multiblock.h, src/engine/conduit.h, src/engine/conduitnet.h, src/space/research.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Trap.** These comments are wrong on staging; a spec written from them is wrong.
 
@@ -20,6 +20,8 @@ status: draft
   `tome.txt`, `tests/scenarios/research_labs.cpp`. The gate exists (`src/space/researchgate.h`).
 - `src/engine/factory.h` top: five machine kinds, conveyor cells, far plots at one 20x step a second. That is only the
   measuring minute (`progression.plot-modes-summary`).
+- `src/engine/plots.h`: `ManaMixer, InfusionCoil` "on LV" (they are MV, 128 V in `machines.txt`); a part type "may be
+  added anywhere" (true for saves only, `progression.invariant-part-types-append`).
 - `factory.h` at `SetMode`: "a disassembling assembler idles". Disassembly works.
 - `machines.txt` keeps `forge_hammer`, `alloy_smelter`, `steam_macerator`: no recipes, removed on load by the ladder
   migration.

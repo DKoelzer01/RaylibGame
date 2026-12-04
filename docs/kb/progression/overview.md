@@ -8,8 +8,8 @@ sources: [src/engine/factory.h, src/engine/factory.cpp:SimLoop, src/engine/plots
 paths: [src/engine/factory.h, src/engine/factory.cpp, src/space/research.h, src/space/researchgate.h, src/space/alchemy.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **What the area is.** Everything that turns placed machine parts into production and gates it: the factory simulation, its
 machines, power, belts, rotation and multiblocks; the tier ladder and research; and the crafting side of magic (siphons,

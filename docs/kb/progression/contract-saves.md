@@ -9,8 +9,8 @@ sources: [src/engine/factory.cpp:Factory::Save, src/engine/factory.cpp:Factory::
 paths: [src/engine/factory.cpp, src/engine/saveversion.h, src/engine/plots.h, src/space/research.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 `kSaveVersion` is 14 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in
 `tools/ci/protocol_reservations.txt` (static check, #1881 (save-version reservations, name palette)). Save-breaking

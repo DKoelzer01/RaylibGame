@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:TickPlots, src/engine/factory.cpp:GrantDeposits
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 `TickPlot` reads and writes only its own `PlotSim` (machines, nets, belts, rotation). Power nets, item nets, belts and
 shafts never cross a plot boundary. So plots can tick on any worker in any order with the same result.

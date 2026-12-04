@@ -8,8 +8,8 @@ sources: [src/engine/plots.h:PartType, src/engine/plots.h:IsMachine, src/engine/
 paths: [src/engine/plots.h, src/engine/plots.cpp, src/engine/netproto.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 A new `PartType` is added at the end of the enum in `src/engine/plots.h`, just before `Count`, with its name at the same place in `kPartSaveNames` (`plots.cpp`; a `static_assert` checks the
 count).

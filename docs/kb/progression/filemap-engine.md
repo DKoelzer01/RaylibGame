@@ -8,8 +8,8 @@ sources: [src/engine/factory.h, src/engine/beltsim.h, src/engine/conduit.h, src/
 paths: [src/engine/factory.cpp, src/engine/plots.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 All under `src/engine/` (the static engine library). `(int)` = on the integer-only list.
 

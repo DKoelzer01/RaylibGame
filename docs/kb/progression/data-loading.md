@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:LoadMachineDefs, src/engine/factory.cpp:LoadRec
 paths: [src/engine/factory.cpp, resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/forms.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Both files are read once, by `LoadRecipes` (it returns at once when the table is already filled; it calls
 `LoadMachineDefs` first).

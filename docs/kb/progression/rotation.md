@@ -8,8 +8,8 @@ sources: [src/engine/rotation.h, src/engine/rotationplot.h, src/engine/rotations
 paths: [src/engine/rotation.cpp, src/engine/rotation.h, src/engine/rotationparts.cpp, src/engine/rotationplot.cpp, src/engine/rotationsources.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Mechanical power in the style of Create, solved per plot each tick (`RotationStep`, before power nets).
 

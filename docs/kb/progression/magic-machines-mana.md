@@ -8,8 +8,8 @@ sources: [src/space/magicmachines.h, src/space/mana.h, resources/data/mana.txt, 
 paths: [src/space/magicmachines.cpp, src/space/magicmachines.h, src/space/mana.cpp, src/space/mana.h, src/space/transmute.cpp, resources/data/mana.txt, resources/data/transmute.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Behind `RAYLIBGAME_MAGIC`. Progression owns magic crafting, machines and essence logistics; UI/UX and Adventure owns
 spells, rituals and the Tome (split of 2026-11-23, CLAUDE.md).
@@ -23,7 +23,8 @@ slots of `kSiphonSlotSeconds` = 36.0 s; GUESS: a jar takes 30 s; #1347 (siphons 
 
 **Research table.** Not a machine: standing within 6 m lets the Tome tab spend items for their aspects.
 
-**Mana mixer and infusion coil** (#2393; `plots.h` says LV, the issue title MV: unverified which): part types
+**Mana mixer and infusion coil** (#2393; both are **MV**: `machines.txt` gives them 128 V and their
+`magic_items.txt` recipes take `mv_hull`; the "on LV" comment in `plots.h` is stale): part types
 `ManaMixer` and `InfusionCoil`; on a pipe run they are members with
 roles `RunRole::Mixer` and `RunRole::Coil` (`src/space/alchemy.h`).
 

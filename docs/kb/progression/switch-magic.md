@@ -8,8 +8,8 @@ sources: [src/space/magic.cpp:Magic_Enabled, src/space/alchemy.h:Alchemy_Install
 paths: [src/space/magic.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 `RAYLIBGAME_MAGIC`, read with `EnvFlag()` in `Magic_Enabled` (`src/space/magic.cpp`): unset, "", "0", "false", "off"
 are off.

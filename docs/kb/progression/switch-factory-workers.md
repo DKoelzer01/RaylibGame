@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:kMaxWorkers, src/engine/factory.cpp:kHardwareTh
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 `RAYLIBGAME_FACTORY_WORKERS=N` (`getenv` and `atoi`, variable `workerCount`) sets how many threads tick plots, the
 factory thread included, clamped to 1..4 (`kMaxWorkers` = 4). `0` or text gives 1; there is no "off" value.

@@ -8,8 +8,8 @@ sources: [src/engine/factory.cpp:TickPlot, src/engine/conduitnet.h:Conduit_MaxFl
 paths: [src/engine/factory.cpp, src/engine/conduitnet.cpp, resources/data/machines.txt, resources/data/conduits.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 Power is EU per tick on a net of cables inside one plot. Each tick, in `TickPlot` after rotation:
 generators burn fuel into EU at their voltage, batteries give or take, consumers ask for their recipe's EU per tick.

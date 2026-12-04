@@ -9,8 +9,8 @@ sources: [src/engine/netproto.h:kNetProtocol, src/engine/netproto.h:NetPart, too
 paths: [src/engine/netproto.h, tools/ci/protocol_reservations.txt, src/space/machineact.cpp, src/engine/beltsync.cpp, src/space/netguard.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 **Ownership.** The host (or dedicated server) runs the only factory sim and owns machines and inventories. A joined
 client calls `Factory::SetRemote`: no ticks; it shows what the host sends (`SetRemoteView`, `SetRemoteWorking`,

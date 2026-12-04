@@ -8,8 +8,8 @@ sources: [tools/ci/sim_integer_files.txt, tools/ci/static_checks.sh]
 paths: [tools/ci/sim_integer_files.txt, src/engine/beltsim.cpp, src/engine/conduit.cpp, src/engine/conduitnet.cpp, src/engine/rotation.cpp, src/engine/rotationparts.cpp, src/engine/rotationplot.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 The files in `tools/ci/sim_integer_files.txt` contain no `float`, no `double` and no `<cmath>` / `<math.h>` before their
 `#ifdef RAYLIBGAME_UNIT_TESTS` line. On staging the list is `beltsim`, `conduit`, `conduitnet`, `rotation`,

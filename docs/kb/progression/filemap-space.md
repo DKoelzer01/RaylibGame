@@ -8,8 +8,8 @@ sources: [src/space/research.h, src/space/researchgate.h, src/space/machineact.h
 paths: [src/space/research.cpp, src/space/researchgate.cpp, src/space/machineact.cpp, src/space/alchemy.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
-status: draft
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
 ---
 All under `src/space/` (the game). Only the header comments were read for most of these.
 
