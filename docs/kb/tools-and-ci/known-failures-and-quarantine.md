@@ -8,8 +8,8 @@ sources: [docs/notes/incidents.md, "#1491", tools/ci/known_failures.txt, tools/c
 paths: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt, tools/ci/known_list.sh, tools/ci/quarantine_list.sh, tools/ci/nogl_exclude.txt]
 confidence: code-verified
 supersedes: [tools-and-ci.invariant-no-pipe-in-known-pattern]
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Three files say "this failure is tracked"; each has one job.
 

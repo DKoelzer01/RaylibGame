@@ -8,8 +8,8 @@ sources: [.github/workflows/selfhosted.yml, .github/CI.md#Rules for workflow cha
 paths: [.github/workflows/selfhosted.yml, .github/CODEOWNERS]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `.github/workflows/selfhosted.yml` triggers only on a push to `develop`, the nightly schedule and
 `workflow_dispatch`. No workflow that uses the `raylibgame-linux` runner labels may add `pull_request` or

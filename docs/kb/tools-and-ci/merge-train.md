@@ -8,8 +8,8 @@ sources: [tools/mergebot/mergebot.py:train, tools/mergebot/mergebot.py:judge_bat
 paths: [tools/mergebot/mergebot.py, tools/ci/ci_plan.sh, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 With `TRAIN=1` (reported on in the deployed bot; unverified) and the base in `TRAIN_BASES` (default `staging`), a `ready`
 PR no longer waits for its own runner run: it merges on `CI ok` alone, and the runner tests the result.

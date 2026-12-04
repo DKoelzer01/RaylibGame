@@ -8,8 +8,8 @@ sources: [".github/workflows/selfhosted.yml (comments: user 2026-11-28)", "decis
 paths: [docs/notes/decisions.md]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 - Runner (`docs/notes/decisions.md`, 2026-11-28): the nightly is the only schedule (#2315); merge-train trial for staging (#2297); a newer dispatch cancels the older run (#2117). Session waker removed (2026-12-04, #2994); `build/stop-all-work` stays (#2966).
 - 2026-11-29: the PC is the perf authority, runner budgets report only (#2412). Ladder retired (#2381): bot bases change only with the user's OK. Tools and CI owns the editor and the boundary check (#2450).

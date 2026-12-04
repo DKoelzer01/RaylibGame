@@ -8,8 +8,8 @@ sources: [tools/mergebot/mergebot.py:cycle, tools/mergebot/mergebot.py:runner_st
 paths: [tools/mergebot/mergebot.py, tools/mergebot/test_mergebot.py]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `tools/mergebot/mergebot.py` runs on deweyserver as the service `mergebot` (deploy: `infrastructure.mcp-deploy`). It
 never touches a checkout: it calls GitHub's API with its own token (`GITHUB_MERGE_TOKEN`) and reads the runner's saved

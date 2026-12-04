@@ -8,8 +8,8 @@ sources: [src/space/scenario.cpp:Finish, .github/workflows/selfhosted.yml, docs/
 paths: [src/space/scenario.cpp, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Read with `EnvFlag("RAYLIBGAME_BAKE_MUST_HIT")` in `scenario.cpp:Finish`. **Default: off.**
 

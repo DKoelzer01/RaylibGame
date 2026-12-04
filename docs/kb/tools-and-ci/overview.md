@@ -8,8 +8,8 @@ sources: [.github/CI.md, .github/workflows/pr-checks.yml, .github/workflows/self
 paths: [.github/CI.md, .github/workflows/pr-checks.yml, .github/workflows/selfhosted.yml, .claude/settings.json, tools/slot.sh, tools/mergebot/mergebot.py]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 This area is shell, PowerShell, YAML and one Python bot; none of it is in `game.exe`. Scripts carry their own usage in
 the header comment: read the header before you describe or change one.
@@ -58,4 +58,8 @@ auto-merge and, as the merge train, tests each batch of merges with one runner r
 - `.github/` is in CODEOWNERS; hooks, settings and CLAUDE.md change only with the user's OK.
 - "Fixes #N" in a PR closes the issue at the merge into staging, and a workflow flags it
   (`tools-and-ci.gotcha-closing-keywords`).
-- The session waker and watcher were removed (#2994): do not write a spec that uses or extends them.
+- The session waker and watcher were removed (#2994, PR #2997): do not write a spec that uses or extends them.
+- A tool that starts a process on the PC must not take focus, send real input or show a console window
+  (`tools-and-ci.invariant-agent-runs-leave-the-desktop-alone`).
+- Repository text about the runner's hardware and count is stale in places
+  (`tools-and-ci.runner-slots-and-locks` has the live facts).

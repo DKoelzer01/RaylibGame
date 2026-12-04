@@ -8,8 +8,8 @@ sources: [tools/quiet.sh, tools/testrun.sh, tools/summarize_log.sh, tools/cw-wai
 paths: [tools/quiet.sh, tools/testrun.sh, tools/summarize_log.sh, tools/cw-wait.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Foreground: `tools/quiet.sh [--label L] [--log FILE] [--tail N] [--max N] [--all] -- <command...>`** (#1876)
 1. Runs the command with the full log in `build/logs/<label>-<time>.log` (logs older than 1 day are pruned).

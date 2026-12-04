@@ -8,8 +8,8 @@ sources: [.github/workflows/selfhosted.yml, .github/CI.md#Self-hosted (deweyserv
 paths: [.github/workflows/selfhosted.yml, tools/ci/ci_plan.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 These are GitHub repository variables (`vars.*`), not environment variables of the game.
 
@@ -24,4 +24,5 @@ execute, schedules build staging) fits `true` and `staging`.
 Changing either is the user's or the coordinator's action in the repository settings, never a workflow edit. A
 session that sees all runner jobs "skipped" checks this variable before debugging the workflow.
 
-Stale text: a workflow comment says a schedule starts on the default branch "main"; the default branch is `staging`.
+Stale text: a workflow comment says a schedule starts on the default branch "main"; the default branch is `staging`
+(confirmed live by Infrastructure, 2026-12-04), so the nightly fires from staging's copy of the workflow.

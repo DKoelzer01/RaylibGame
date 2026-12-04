@@ -9,8 +9,8 @@ sources: [tools/ci/save_summary.sh, tools/mergebot/mergebot.py:ci_known_ok, tool
 paths: [tools/ci/save_summary.sh, tools/mergebot/mergebot.py]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Tools and CI writes** (`tools/ci/save_summary.sh <job>`, near the end of the GPU and regression jobs):
 `$RUNNER_WORKSPACE/ci-persist/summaries/<run id>/<job>/` with

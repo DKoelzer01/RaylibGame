@@ -8,8 +8,8 @@ sources: [.github/workflows/pr-checks.yml, .github/CI.md#PR checks (hosted), too
 paths: [.github/workflows/pr-checks.yml, .github/CI.md]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `pr-checks.yml` runs on GitHub's runners only, needs no secret, and runs for every PR into `staging`, `develop` or
 `main` (forks too), every push to `staging` or `develop`, and by hand. `concurrency` cancels a PR's older run when it

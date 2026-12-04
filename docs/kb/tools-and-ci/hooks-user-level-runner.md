@@ -8,8 +8,8 @@ sources: [.claude/settings.json, tools/hooks/install-user-hooks.ps1, tools/hooks
 paths: [tools/hooks/install-user-hooks.ps1, tools/hooks/run-current.ps1]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-hooks-run-from-own-checkout]
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Gotcha: hooks run from the session's own checkout.** `.claude/settings.json` resolves each hook under
 `$CLAUDE_PROJECT_DIR` or the git top level: the session's worktree, on whatever commit its branch was cut from. So a
@@ -33,13 +33,14 @@ The project copies of `stop-guard.ps1` and `machine-guard.ps1` stand down when t
 `RAYLIBGAME_HOOK_RUNNER` is not set, so a hook does not run twice.
 
 Consequences:
-- A fix to these three hooks takes effect for every session once it is on `origin/staging` and the session's checkout
-  (the main checkout) has fetched it; no restart or merge into each branch is needed.
+- A fix to these three hooks takes effect for every session once it is merged to staging and the **main checkout**
+  has fetched it (the runner reads the main checkout's `origin/staging` ref; worktrees share that ref); no restart or
+  merge into each branch is needed.
 - The other hooks (lookup gate, build check, the SessionStart notes) still run from the checkout. The lookup gate has
   its own older user-level copy (`~/.claude/hooks/rg-lookup-gate.ps1`, `rg-lookup-hint.ps1`, `rg-lookups-first.ps1`),
   which are not in the repository (unverified who maintains them).
 - When a hook misbehaves, first find which copy ran: the branch's file, or the export under
-  `%LOCALAPPDATA%aylibgame-hooks`.
+  the `raylibgame-hooks` folder in `%LOCALAPPDATA%`.
 - Testing a hook change before it merges: run its `.tests.ps1` file; the live hook is staging's.
 
 Do not: run the installer or edit `~/.claude/settings.json` without the user's yes (it is the user's configuration);

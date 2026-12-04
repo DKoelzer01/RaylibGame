@@ -8,8 +8,8 @@ sources: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt, tools/ci/
 paths: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 1. **Is it already tracked?** `ci_summary(run=<id>)` marks each failure known (with its issue) or NEW. Known: stop,
    read the issue, do not re-diagnose.

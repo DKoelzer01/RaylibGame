@@ -8,8 +8,8 @@ sources: [tools/ci/prereview.sh, tools/ci/static_checks.sh, docs/notes/testing.m
 paths: [tools/ci/prereview.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Run `tools/ci/prereview.sh` before asking for review or labelling a PR `ready`.
 

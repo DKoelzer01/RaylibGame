@@ -8,8 +8,8 @@ sources: [tools/sandbox.sh, tools/ci/compile_slot.sh, src/engine/gpucompute.cpp,
 paths: [tools/sandbox.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Use the sandbox for compile, unit-test and headless loops: it needs no machine slot and nothing runs on the PC.
 

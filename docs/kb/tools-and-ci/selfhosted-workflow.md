@@ -8,8 +8,8 @@ sources: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci
 paths: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci/gpu_changes.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-dispatch-cancels-run, tools-and-ci.gotcha-repeat-run-verdict]
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Triggers:** a push to `develop`, the cron `0 5 * * *` (the nightly, the only schedule), and `workflow_dispatch` with
 inputs `ref`, `tier` (auto, affected, batch, scheduled, full), `regression` (none, headless), `regression_sets`,
@@ -54,8 +54,9 @@ finished run on the commit, sets `skip=true` and repeats its result; after a red
 "already failed in run N; dispatch with force=true". Retry a flake with `-f force=true`; a new commit always runs. A
 `plan`-only run is not evidence.
 
-Stale comments in the file: "the 4-h batch", "default branch, main" (the default branch is `staging`), and a note
-that the server and join steps fail the job themselves.
+Stale comments in the file: "the 4-h batch", "default branch, main" (the default branch is `staging`), "the GPU is
+shared by three runners" (two: `tools-and-ci.runner-slots-and-locks`), and a note that the server and join steps fail
+the job themselves.
 
 Do not: add `pull_request` (`tools-and-ci.invariant-no-pr-trigger-on-runner`); reorder or reword the four
 `--scenario tag:` lists without static check 5 in mind (`tools-and-ci.invariant-scenario-one-runner-step`).

@@ -8,8 +8,8 @@ sources: [tools/ci/perf_budgets.sh, tools/ci/perf_budgets.txt, .github/workflows
 paths: [tools/ci/perf_budgets.sh, tools/ci/perf_budgets.txt, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Read by `tools/ci/perf_budgets.sh`. **Default `0`; the workflow sets `0`.**
 

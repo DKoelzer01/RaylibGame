@@ -8,10 +8,11 @@ sources: [tools/ci/lfs_models.sh, "#2882", tools/ci/selfhosted_env.sh, tools/ci/
 paths: [tools/ci/lfs_models.sh, tools/ci/selfhosted_env.sh, tools/ci/gpu_lock.sh, tools/ci/compile_slot.sh, tools/ci/wait_load.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-runner-load-timeouts, tools-and-ci.gotcha-lfs-pointers-on-runner]
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
-Several runner containers share one machine, one GPU and one `ci-persist` folder. Four scripts keep jobs apart.
+Two runner containers share one machine (deweyserver) and one `ci-persist` folder; the scripts treat the GPU as one
+shared device. Four scripts keep jobs apart.
 
 **Job slot (`tools/ci/selfhosted_env.sh`, #1410).** Each job claims the first free `ci-persist/slotN` (N = 1..6) by
 holding `slotN.lock` with a background `flock` for the job's life. It exports `OUT=slotN/out` (build and binary),
@@ -46,9 +47,14 @@ scenario past its deadline "waiting for an idle world", a run queued for hours: 
 change (#2720, #2706 and #2119 have known lines). Look at `scenario_history(name)` and `runner_digest`, compare with
 a sandbox run, and do not raise a deadline to make a loaded run pass.
 
-**Not in the repository:** how many runner containers are live (`.github/CI.md`, `gpu_lock.sh` and one workflow
-comment say three; another workflow comment and `selfhosted_env.sh` say "both runners") and which GPU they use
-(`gpu_lock.sh` and `tools/ci/perf_budgets.txt` name an RTX 2080 SUPER; `infrastructure.overview` says the 3070 Ti).
-The GPU job's "GPU context" step log prints the live device (`HEADLESS: EGL ...`). Ask Infrastructure; do not guess.
+**The live machine (Deweyserver Infrastructure, read on the host 2026-12-04; not in the repository, so it can change
+without a commit):** two runners, the systemd units `raylibgame-runner@1` and `raylibgame-runner@2` (ephemeral
+containers) behind `runner-net-firewall`; the GPUs are an RTX 3070 Ti (8 GB) and an RTX 5060 Ti (16 GB). No RTX 2080
+SUPER is installed. **Stale repository text:** `gpu_lock.sh` and `tools/ci/perf_budgets.txt` name an RTX 2080 SUPER;
+`.github/CI.md`, `gpu_lock.sh` and one workflow comment say three runners ("both runners" in `selfhosted_env.sh` and
+another workflow comment is right). Which of the two GPUs a job's context lands on is not stated anywhere: the GPU
+job's "GPU context" step log prints the device (`HEADLESS: EGL ...`). The limits in `perf_budgets.txt` were set on
+another GPU, one more reason they only report (`tools-and-ci.switch-perf-budgets-enforce`). For anything else about
+the host, ask Infrastructure; do not guess.
 
 Do not: write outside `$RUN` or `$OUT` in a workflow step; assume `$RUN` is empty at job start.

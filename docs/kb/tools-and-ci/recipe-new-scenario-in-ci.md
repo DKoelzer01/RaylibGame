@@ -8,8 +8,8 @@ sources: [tools/ci/static_checks.sh, tools/ci/scenario_owners.txt, tools/ci/scen
 paths: [tools/ci/scenario_owners.txt, tools/ci/scenario_map.txt, tools/ci/nightly_scenarios.txt, tools/ci/nogl_exclude.txt, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 A scenario is a `SCENARIO("area/name")` file under `tests/scenarios/` (the harness is ui-ux's:
 `tools-and-ci.contract-scenario-harness`). The file compiles in by being there (re-run CMake after adding a `.cpp`).

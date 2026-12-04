@@ -8,8 +8,8 @@ sources: [docs/notes/editor-design.md, "decisions.md 2026-11-29 (art and content
 paths: [docs/notes/editor-design.md, CMakeLists.txt, tools/ci/engine_boundary.sh]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **State on staging: nothing is built.** There is no `src/editor` folder and no `RAYLIBGAME_EDITOR` option in
 `CMakeLists.txt` (code_grep). ImGui and rlImGui are already vendored and linked into the `engine` library, which

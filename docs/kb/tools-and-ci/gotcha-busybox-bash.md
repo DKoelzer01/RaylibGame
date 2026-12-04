@@ -8,8 +8,8 @@ sources: [tools/slot.sh, tools/sandbox.sh, docs/notes/incidents.md, "#1477", "#1
 paths: [tools/slot.sh, tools/sandbox.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Symptom:** on 2026-11-21 a session ran the game without the machine slot. `tools/slot.sh` had failed, and nothing
 showed it.

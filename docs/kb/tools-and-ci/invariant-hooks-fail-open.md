@@ -8,8 +8,8 @@ sources: [.claude/hooks/machine-guard.ps1, .claude/hooks/stop-guard.ps1, .claude
 paths: [.claude/hooks/machine-guard.ps1, .claude/hooks/stop-guard.ps1, .claude/hooks/lookup-hint.ps1, .claude/hooks/build-check.ps1]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Each hook lets the action through when it cannot do its job: unreadable input, `slot.sh` missing, git failing, the
 lookup server not answering, a build that passes its deadline.

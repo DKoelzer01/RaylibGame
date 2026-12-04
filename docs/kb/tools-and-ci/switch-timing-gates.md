@@ -8,8 +8,8 @@ sources: [src/space/scenario.cpp:ScenarioCtx::timingLt, src/space/scenario.h, .g
 paths: [src/space/scenario.cpp, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Read with `getenv` and `atoi` in `scenario.cpp:ScenarioCtx::timingLt`. **Default: gates on.** They are off only when
 the variable is set and its number is 0 (so `off` or `false` do **not** turn them off: this one is not an `EnvFlag`).

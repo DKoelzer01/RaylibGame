@@ -8,16 +8,18 @@ sources: [.claude/hooks/stop-guard.ps1, .claude/hooks/stop-guard-classify.ps1:Te
 paths: [.claude/hooks/stop-guard.ps1, .claude/hooks/stop-guard-classify.ps1, .claude/hooks/stop-guard-queue.ps1, docs/queues/areas.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `.claude/hooks/stop-guard.ps1` is the Stop hook. It applies only to topic sessions: a folder under
-`.claude/worktrees/` or named `RaylibGame-<name>`. It answers a stop with a JSON block decision and a reason, so
+`.claude/worktrees/` or named `RaylibGame-<name>` (the user's own session in the root `RaylibGame` folder stops
+freely). It answers a stop with a JSON block decision and a reason, so
 the session continues, in two cases:
 
 1. **The last message announces work instead of doing it** ("Next: X", "waiting for your go"):
-   `stop-guard-classify.ps1:Test-StopAnnounce` matches phrase lists. A message that says the queue is done or blocked,
-   or that names an allowed wait, passes.
+   `stop-guard-classify.ps1:Test-StopAnnounce` matches phrase lists (any "I'll <verb>" counts; quoted text and code
+   spans are dropped first). A message that says the queue is done or blocked passes. One wait passes (#2911): a lead
+   session that says it waits for a woken session's done-message to resume it, because that message does arrive.
 2. **The session's queue still has an open item** (#2951), whatever the message says ("Queue empty." included). The area comes from `build/session-area.txt`, else from
    `docs/queues/areas.txt` of the session's checkout (`<regex on the folder> | <area>`, or `prompt:<regex> | <area>`
    matched on the start of the transcript); the queue is `docs/queues/<area>.txt` as it is on

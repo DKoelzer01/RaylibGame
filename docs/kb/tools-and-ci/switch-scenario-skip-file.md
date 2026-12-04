@@ -8,8 +8,8 @@ sources: [src/space/scenario.cpp:SkipList, tools/ci/nightly_scenarios.txt, .gith
 paths: [src/space/scenario.cpp, tools/ci/nightly_scenarios.txt, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Read with `getenv("RAYLIBGAME_SCENARIO_SKIP_FILE")` in `scenario.cpp:SkipList`. **Default: unset, nothing skipped.**
 

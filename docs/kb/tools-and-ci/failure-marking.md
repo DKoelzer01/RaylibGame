@@ -8,8 +8,8 @@ sources: [tools/ci/mark_failures.sh, tools/ci/known_list.sh, tools/ci/quarantine
 paths: [tools/ci/mark_failures.sh, tools/ci/known_list.sh, tools/ci/quarantine_list.sh, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-run-folder-leftovers]
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 The GPU job's step "Failures, known or NEW" runs
 `tools/ci/mark_failures.sh --verdict "$RUN" <logs and folders>`. It does two things.

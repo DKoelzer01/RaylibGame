@@ -8,8 +8,8 @@ sources: [src/platform/rcore_headless.c, tools/ci/nogl_scenarios.sh, .github/wor
 paths: [src/platform/rcore_headless.c, tools/ci/nogl_scenarios.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Read in `src/platform/rcore_headless.c` with an exact compare to `"1"` (not an `EnvFlag`: `true` or `on` do nothing).
 **Default: unset.** The file exists only in the headless Linux build (`RAYLIBGAME_HEADLESS` in `CMakeLists.txt`); the

@@ -8,8 +8,8 @@ sources: [tools/regression.sh, tools/regression_known.txt, tools/regression_cost
 paths: [tools/regression.sh, tools/regression_known.txt, tools/regression_costs.txt, tools/ci/regression_summary.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `tools/regression.sh <set> [--only headless|local] [--list] [--shard I/N]` runs the old bench-flag tests
 (`--test-*`), one after another. Sets: `planet`, `eroded`, `space`, `multiplayer`, `all`. Each test line in the script

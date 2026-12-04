@@ -8,8 +8,8 @@ sources: [.claude/hooks/machine-guard.ps1, .claude/hooks/stop-guard.ps1, .claude
 paths: [.claude/hooks/machine-guard.ps1, .claude/hooks/stop-guard.ps1, .claude/hooks/lookup-hint.ps1]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 All are the **user's** switches. Default: unset or absent, guards on.
 

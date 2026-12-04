@@ -8,8 +8,8 @@ sources: [.claude/skills/runner-check/SKILL.md, .github/workflows/selfhosted.yml
 paths: [.claude/skills/runner-check/SKILL.md, .github/workflows/selfhosted.yml, tools/ci/ci_plan.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Use this when a PR's proof is a headless scenario, the GPU bit-exact check, or a server or join test.
 

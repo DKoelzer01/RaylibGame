@@ -8,8 +8,8 @@ sources: [tools/ci/nogl_scenarios.sh, tools/ci/nogl_exclude.txt, tools/ci/quaran
 paths: [tools/ci/nogl_scenarios.sh, tools/ci/nogl_exclude.txt, .github/workflows/pr-checks.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `tools/ci/nogl_scenarios.sh GAME SHARD COUNT [OUTDIR]` runs one shard; `... GAME list` prints the selection. Hosted CI
 runs 8 shards per PR with the Linux job's binary (job "Null-GL scenarios N/8", step limit 16 min). The script exports

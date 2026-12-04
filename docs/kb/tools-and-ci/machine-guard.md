@@ -8,8 +8,8 @@ sources: [.claude/hooks/machine-guard.ps1, .claude/hooks/machine-guard-classify.
 paths: [.claude/hooks/machine-guard.ps1, .claude/hooks/machine-guard-classify.ps1, .claude/settings.json]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-exited-processes-read-as-running]
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `.claude/hooks/machine-guard.ps1` is the PreToolUse hook for Bash and PowerShell commands. It classifies the command
 with `machine-guard-classify.ps1:Get-MachineGuardKind` and refuses (exit 2, with the reason) in three cases.
@@ -41,8 +41,9 @@ and the runner runs staging's current guard instead (`tools-and-ci.hooks-user-le
 **Gotcha (#2862): exited processes read as running.** The process query still returns a `game.exe` that has exited
 while a parent shell or a waiting script holds a handle to it; the guard once refused with "another run is going" when
 none was. In any "is it still running" test in PowerShell, check `HasExited` (or a missing exit time), not only that
-an entry exists. The guard also false-positives on message text now and then (2026-11-26, `docs/notes/incidents.md`):
-report it, do not hide the command in a script.
+an entry exists. The guard also false-positives on message text now and then (2026-11-26, `docs/notes/incidents.md`;
+again 2026-12-04: a PowerShell call that only passed command strings naming the game binary to the classifier
+function was refused as a run): report it, do not hide the command in a script.
 
 Tests: `.claude/hooks/machine-guard.tests.ps1` (PowerShell; cases for the classifier and the busy-run filter); no CI
 job runs it.

@@ -9,8 +9,8 @@ sources: [tools/ci/protocol_reservations.txt, tools/ci/static_checks.sh, tools/c
 paths: [tools/ci/protocol_reservations.txt, tools/ci/reservation_clash.sh, src/engine/netproto.h, src/engine/saveversion.h, src/engine/erosion.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Three version constants are bumped by many branches at once. Two branches taking the same number is silent until
 both merge: peers with different protocols accept each other, a save migrates wrongly, or one branch's erosion bake

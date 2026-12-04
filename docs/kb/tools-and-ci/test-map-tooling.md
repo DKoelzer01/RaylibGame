@@ -8,8 +8,8 @@ sources: [tools/ci/static_checks.sh, tools/ci/mark_failures.tests.sh, tools/ci/k
 paths: [tools/ci/mark_failures.tests.sh, .claude/hooks/machine-guard.tests.ps1, .claude/hooks/stop-guard.tests.ps1, tools/mergebot/test_mergebot.py, tests/scenarios/harness_exit_code.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 | Test | Guards | Runs in CI? |
 |---|---|---|

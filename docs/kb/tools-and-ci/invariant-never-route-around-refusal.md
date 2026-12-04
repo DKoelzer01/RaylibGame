@@ -8,8 +8,8 @@ sources: [CLAUDE.md#Sessions and coordination, docs/notes/incidents.md, .claude/
 paths: [CLAUDE.md, .claude/hooks/machine-guard.ps1]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 When a hook or a permission check refuses a command, the session does not get the same effect another way: not
 through another shell or tool, a wrapper script, a subagent, or a peer session. It reports the refusal and the user

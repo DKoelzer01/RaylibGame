@@ -8,8 +8,8 @@ sources: [tools/ci/ci_plan.sh, tools/ci/scenario_map.txt, tools/ci/nightly_scena
 paths: [tools/ci/ci_plan.sh, tools/ci/scenario_map.txt, tools/ci/nightly_scenarios.txt, tools/ci/gpu_changes.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `tools/ci/ci_plan.sh` runs in the `plan` job and writes `tier`, `skip`, `scenarios`, `server`, `gpu`, `regression`,
 `sha`, `base` to `$GITHUB_OUTPUT`, plus one "CI tier: ..." summary line that says why.

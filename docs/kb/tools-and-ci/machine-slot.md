@@ -8,8 +8,8 @@ sources: [tools/slot.sh, .claude/hooks/machine-guard.ps1, CLAUDE.md#The machine 
 paths: [tools/slot.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 The user's PC has one GPU and the user plays on it. `tools/slot.sh` is a cooperative lock that the machine guard
 enforces (`tools-and-ci.machine-guard`).

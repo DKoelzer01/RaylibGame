@@ -8,8 +8,8 @@ sources: [tools/ci/static_checks.sh, tools/ci/reservation_clash.sh, tools/ci/sce
 paths: [tools/ci/static_checks.sh, tools/ci/reservation_clash.sh, tools/ci/scenario_owners.sh, tools/ci/wall_clock_check.sh, tools/ci/asset_budgets.sh, tools/ci/engine_boundary.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `bash tools/ci/static_checks.sh [BASE]` runs in seconds on hosted CI (bash, awk, git; no build) and inside
 `tools/ci/prereview.sh`. Errors exit 1; warnings never fail. Without `BASE` only the checks that need no history run.

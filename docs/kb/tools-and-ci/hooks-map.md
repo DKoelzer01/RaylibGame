@@ -8,8 +8,8 @@ sources: [.claude/settings.json, .claude/hooks/build-check.ps1, .claude/hooks/co
 paths: [.claude/settings.json, .claude/hooks/build-check.ps1, .claude/hooks/compact-handoff.ps1, .claude/hooks/claude-md-fresh.ps1, .claude/hooks/session-queue.ps1]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 All hooks are PowerShell 5.1 scripts in `.claude/hooks/`, registered in `.claude/settings.json`. Each command there
 looks for the script under `$CLAUDE_PROJECT_DIR`, else under the git top level, so a hook runs the copy of the

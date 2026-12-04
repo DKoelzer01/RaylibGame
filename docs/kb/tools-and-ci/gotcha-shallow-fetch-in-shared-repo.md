@@ -8,8 +8,8 @@ sources: [docs/notes/incidents.md, tools/ci/reservation_clash.sh, tools/ci/known
 paths: [tools/ci/reservation_clash.sh, tools/ci/known_list.sh, tools/ci/gpu_changes.sh, tools/ci/ci_plan.sh]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Symptom (2026-11-27):** in every worktree on the PC, merging `origin/staging` failed with "unrelated histories".
 

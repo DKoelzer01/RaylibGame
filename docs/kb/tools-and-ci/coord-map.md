@@ -8,8 +8,8 @@ sources: [tools/coord/cycle_session.sh, tools/coord/disk_sweep.sh, tools/coord/p
 paths: [tools/coord/cycle_session.sh, tools/coord/disk_sweep.sh, tools/coord/pr_sweep.sh, tools/coord/blocked_alert.sh, tools/coord/watch.sh, tools/coord/board.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Scripts the coordinator runs on the PC. A feature session uses only `cycle_session.sh self`.
 
@@ -29,7 +29,7 @@ Scripts the coordinator runs on the PC. A feature session uses only `cycle_sessi
 
 Tests next to the scripts: `cycle_session.tests.sh`, `blocked_alert.tests.sh` (run by hand).
 
-Removed (#2994): `waker.ps1`, `waker.tests.ps1` and `tools/watcher/watcher.py`. `waker-prompt.md` is still in the
+Removed (#2994, PR #2997): `waker.ps1`, `waker.tests.ps1` and `tools/watcher/watcher.py`. `waker-prompt.md` is still in the
 folder with nothing reading it; do not build on it. A session waiting on code_worker uses `tools/cw-wait.sh`.
 
 Rules that apply to all of them: a wait loop has its own deadline; a script that reports a run's result must exit

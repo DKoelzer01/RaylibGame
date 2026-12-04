@@ -8,8 +8,8 @@ sources: [docs/queues/README.md, docs/queues/areas.txt, tools/coord/cycle_sessio
 paths: [docs/queues/README.md, docs/queues/areas.txt, tools/coord/cycle_session.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Queues (#2466).** `docs/queues/<area>.txt` holds one `#N` per line, first is next; text after the number is a note.
 Areas: tools-and-ci, lighting, water, ui-ux, progression, space, art, terrain. The coordinator grooms them; a session

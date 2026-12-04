@@ -8,8 +8,8 @@ sources: [tools/ci/static_checks.sh, .github/workflows/selfhosted.yml, "#1871"]
 paths: [tools/ci/static_checks.sh, .github/workflows/selfhosted.yml, tests/scenarios/]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 Static check 5 reads the four `--scenario tag:...` lists out of `.github/workflows/selfhosted.yml` (in file order:
 part 1, part 2, pose twins, world generation) and, per file under `tests/scenarios/`, the first `SCENARIO("...")` and

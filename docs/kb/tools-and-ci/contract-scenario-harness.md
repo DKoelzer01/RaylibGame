@@ -9,8 +9,8 @@ sources: [src/space/scenario.cpp:Finish, src/space/scenario.cpp:RunMany, src/spa
 paths: [src/space/scenario.cpp, tools/ci/mark_failures.sh, tools/ci/nogl_scenarios.sh, tools/ci/save_summary.sh, tools/ci/ci_plan.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 The harness (`src/space/scenario.cpp`, owned by ui-ux) and the CI scripts (tools-and-ci) meet in text.
 

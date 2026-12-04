@@ -8,15 +8,16 @@ sources: [docs/queues/tools-and-ci.txt, tools/ci/known_failures.txt, tools/ci/ni
 paths: [docs/queues/tools-and-ci.txt, tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
-Dated 2026-12-04, staging eff4e2e0. Issue states were read with `gh` that day; this card ages fast.
+Dated 2026-12-04, staging b86e3ffe. Issue states were read with `gh` that day; this card ages fast.
 
 **In force**
 - The global `stop-all-work` flag exists as a mechanism (#2966, global stop-all-work flag: open, fixed in open PR);
   the Infrastructure handoff says topic sessions stay parked until the user lifts it (unverified).
-- The session waker and watcher were removed the same day (#2994, closed): topic work moves to on-demand sessions.
+- The session waker and watcher were removed the same day (#2994, closed; PR #2997): topic work moves to on-demand
+  sessions. A parked topic session is woken only for one named task (CLAUDE.md, "resume requests").
 - A process freeze with one process batch a day (#2469, process tier 2 and 3: open; what it waits on was not checked).
 - The merge train is reported on in the deployed bot (unverified; #2297, merge-train trial for staging: open).
 
@@ -38,7 +39,10 @@ guard; the issue is still open.
   has only the nightly (#2315, open, fixed in open PR).
 - `tools/ci/ci_plan.sh` fetches with `--depth=300` and no is-shallow test; no issue found
   (`tools-and-ci.gotcha-shallow-fetch-in-shared-repo`).
-- Which GPU and how many containers the runner has is not in the repository (`tools-and-ci.runner-slots-and-locks`).
+- Repository text about the runner is stale: it names an RTX 2080 SUPER and three runners; the host has two runners
+  and an RTX 3070 Ti plus an RTX 5060 Ti (`tools-and-ci.runner-slots-and-locks`). No issue found for the cleanup.
+- `tools/coord/waker-prompt.md` is an orphan left by the waker removal (PR #2997, remove the session waker and
+  watcher); nothing reads it.
 
 **Known-failure lines past their date** on staging: `factory/large-boiler` (#2508), `perf/creatures-crowd` (#2586),
 `creatures/arena-scavenger` (#2601), all until 2026-12-03; the join creature lines (#1421) end 2026-12-05, the join failure lines (#2720) 2026-12-07. Nine

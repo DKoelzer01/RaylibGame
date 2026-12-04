@@ -8,8 +8,8 @@ sources: [.claude/hooks/lookup-hint.ps1, .claude/hooks/lookups-first.ps1, .claud
 paths: [.claude/hooks/lookup-hint.ps1, .claude/hooks/lookups-first.ps1, .claude/settings.json]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 `.claude/hooks/lookup-hint.ps1` is registered three ways in `.claude/settings.json`: PreToolUse for Bash, PowerShell
 and Grep; PostToolUse and PostToolUseFailure for the deweyserver `code_find`, `code_grep`, `code_outline`,

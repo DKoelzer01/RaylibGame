@@ -8,8 +8,8 @@ sources: [tools/ci/static_checks.sh, tools/ci/ci_plan.sh, tools/ci/mark_failures
 paths: [tools/ci/ci_plan.sh, tools/ci/static_checks.sh, tools/ci/mark_failures.sh, tools/ci/scenario_map.txt, tools/ci/scenario_owners.txt, tools/ci/perf_budgets.txt, tools/ci/protocol_reservations.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 tools-and-ci-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
 ---
 **Planning a runner run:** `ci_plan.sh` (tier and scenarios), `scenario_map.txt` (changed path to scenarios),
 `gpu_changes.sh` (does the diff need the GPU check), `nightly_scenarios.txt` (full-tier-only names and the
