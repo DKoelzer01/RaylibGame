@@ -1,0 +1,34 @@
+---
+id: ui-ux.scenario-harness
+title: The scenario harness - SCENARIO, steps, checks, verdict
+kind: subsystem
+area: ui-ux
+topics: [scenarios, testing, harness]
+sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, "docs/notes/testing.md", "#870", "#2137", "#2436", "#2130"]
+paths: [src/space/scenario.h, src/space/scenario.cpp, tests/scenarios]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c ui-ux-verify
+status: draft
+---
+A scenario is a named test that runs inside the real game. Files live in `tests/scenarios/<area>_<name>.cpp`; each has one or more `SCENARIO("area/name") { ... }` blocks (macro in `src/space/scenario.h`) that fill a `ScenarioDef s`.
+
+**ScenarioDef fields (defaults):** `tags`, `world = ScenarioWorld::Sandbox` (or `Planet`), `seed = 42`, `timeout = 180.0` wall seconds (loading excluded), `args`, `env`, `record = true`, `needsPlanetField = true`, `needsWorld = true`, `expectNoClip`, `realTime`, `needsRender`, `lod = 0.0`, `loading` (a function run on the loading screen), and steps added with `s.step("name", deadlineSeconds, [](ScenarioCtx& c) { ...; return done; })` (default deadline 60.0 sim seconds). `legacyFlag`, `legacyDrives`, `shots` and `shotTolerance = 3.0` belong to old flag-driven benches wrapped as scenarios: do not use them in new ones.
+
+**ScenarioCtx:** `c.world`, `c.body` (`world.objects[0]`), `c.field`, `c.t` (sim seconds in this step), `c.T` (since the scenario began), `c.frame`, `c.stepIndex`, `c.clock` (what the step deadline counts: sim time outside streaming and waits), `c.wall` (needs a `wall-clock:` comment). Checks: `c.check(name, ok, detail)`, `c.eq(name, v, want, tol)`, `c.near`, `c.lt`, `c.gt`, `c.between`, `c.timingLt`, `c.metric`, `c.note`, `c.fail`, `c.waitingFor`, `c.waitingForWall`, `c.shot(name, tolerancePct)` (320x180 compare against a baseline on the share), `c.hashState(label, subsystems)` (golden hashes in `tests/scenarios/golden_hashes.txt`), subsystems `"factory"`, `"edits"`, `"water"`; `c.camera(eye, target, up)` in body-local coordinates, `c.spawnDirLocal()`, `c.cue`, `c.grab`.
+
+**Run:** `game.exe --scenario NAME`. `Scenario_PrepareArgs` rewrites the command line (`--bench 0.1`, fixed dt, seed 42, 960x540 window, lockstep fluids, a recording unless `--scenario-no-record`; details in `ui-ux.switch-scenario-env-and-flags`). Results go to `<out>/<name>/results.json`. The process exit code is 0 for PASS and 1 otherwise (`Scenario_Shutdown`, #2137).
+
+**Hooks called by main.cpp:** `Scenario_PrepareArgs`, `Scenario_Setup`, `Scenario_Frame`, `Scenario_Loading`, `Scenario_Shutdown`, `Scenario_Active`.
+
+**Loading timeouts (#2436, #2586; `main.cpp`, wall clock):** a loading screen in a scenario may take 120 s (GUESS); outside scenarios 20 s, or 90 s while preparing a spawn. `RAYLIBGAME_LOAD_TIMEOUT_S` overrides all three. A timeout fails the run through `Scenario_LoadTimedOut`.
+
+**Watchdog (#1422):** a thread in `scenario.cpp` ends the run with TIMEOUT (`_Exit(3)`) when no frame arrives for max(120 s, `timeout` x `RAYLIBGAME_SCENARIO_WALL_X`, default 4). It is the only harness thread; `c.note` takes its mutex.
+
+**No-render (#2130):** with `RAYLIBGAME_SCENARIO_NO_RENDER=1` and no recording the game draws nothing; `c.shot` fails there, so set `s.needsRender = true` for a scenario that needs pictures (`visual/`, `light/`, `perf/` count as set). The runner uses no-render for its headless parts.
+
+**Globals:** `gScenarioInput` (the game takes gameplay input during a bench run while set), `gScenarioCamera`.
+
+**Where they run:** the runner (every scenario exactly once, by tag) and the sandbox; this PC only for rendering or feel. Lists in `tools/ci/`: owners, map from changed files to scenarios, known failures, nightly-only. See `ui-ux.recipe-write-a-scenario`, `ui-ux.gotcha-sim-deadline-vs-wall-work`, `water.test-map-where-tests-run`.
+
+Unit tests of the harness: `ScenarioVerdict.FailedChecksAreNamed`, `Scenario.ReplaceFileOverwrites`; scenarios `harness/exit-code`, `harness/load-timeout`, `harness/held-deadline` (`ui-ux.test-map-harness-audio`).

@@ -1,0 +1,34 @@
+---
+id: ui-ux.net-host-server
+title: The host server - join lifecycle, per-session players, timeouts
+kind: subsystem
+area: ui-ux
+topics: [multiplayer, server, netcode]
+sources: [src/space/hostserver.h, src/space/hostserver.cpp:Host_SilenceLimit, src/space/hostprocess.h, "docs/notes/architecture.md#Multiplayer", "#311", "#321", "#327", "#1033", "#2691"]
+paths: [src/space/hostserver.h, src/space/hostserver.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c ui-ux-verify
+status: draft
+---
+`src/space/hostserver.*` is the authoritative server. It always runs as a dedicated game.exe process: `--host <save> [--port N] [--seed N] [--autosave-minutes N]` (usually `--headless`) or `--server [cfg]`. The menu's "Host a world" starts such a process as a child and joins it over loopback; it does not host inside the player's process (`ui-ux.net-server-admin-console`). A host and clients share one process only in tests.
+
+**API:** `Host_Start(port, status)`, `Host_Update(world)` once a frame, `Host_Stop`. Settings: `Host_SetPassword`, `Host_SetMaxPlayers`, `Host_SetPvp`, `Host_SetDeathDrops`, `Host_SetMotd`, `Host_SetAutosaveMinutes`. Admin: `Host_Kick`, `Host_Say`, `Host_ListPlayers`, hooks `Host_SetJoinCheck`, `Host_SetChatHandler`, `Host_SetEventHook`. Broadcast helpers for other areas: `Host_BroadcastTerrainEdit`, `Host_BroadcastPartEdits`, `Host_BroadcastForm`, `Host_SpellFx`.
+
+**Defaults:** `kDefaultHostPort = 27015`, `kDefaultAutosaveMinutes = 30.0` (0 = off; it also saves on shutdown).
+
+**Lifecycle (#321):** `Hello` -> `Welcome` (plus the join sync) or `Reject` (`NetReject { Protocol = 1, Build, Password, Full, Banned, NameTaken, Malformed }`). The client pings every second. Nothing heard for 15 s ends the session; a joined client that is still loading gets 120 s (`Host_SilenceLimit(joined, inGame)`, #1033; unit test `HostTimeout.ALoadingClientGetsLongerThanOneInTheGame`). A returning name gets its old session (unverified). Admission caps: unit test `HostAdmission.PerAddressAndPendingCaps`.
+
+**Players (#327):** the server keeps a `Player` per session, steps it from the client's `Input` messages and sends `PlayerState` at 30 Hz unreliable (unverified rate). The owner reconciles, others interpolate (`ui-ux.net-client`).
+
+**Incoming messages** pass `NetGuard_Admit` first (`ui-ux.net-guard`); a refused one logs `host: dropped a <name> from session N (B bytes): <why>`, for the first 20 drops only.
+
+**Idle (#2691):** `ServerIdle`: an empty dedicated server pauses after 60 s (GUESS); the clock and the factory jump by the paused time at the first connection (unit test `HostIdle.PausesWhenEmptyAndReportsThePauseOnTheFirstConnection`). `ServerPerf` (#2734) warns after 5 s of dropped sim time.
+
+**Threads:** the host loop is main-thread. One exception: `StartSync` encodes a join snapshot's terrain regions in a `std::async` worker from immutable `TerrainDeltas` snapshots.
+
+**Tuning env (default on):** `RAYLIBGAME_NET_INTEREST=0` turns interest management off, `RAYLIBGAME_NET_DELTA=0` turns delta snapshots off.
+
+**Test helpers:** `Host_TestGive`, `Host_TestGiveInstance`, `Host_TestMagic`, `Host_TestTeamUp`, `Host_TestPutPlayerAt`, `Host_Give`, `Host_ItemCount`, `Host_InventoryAmount`; counters `Host_CastRequests`, `Host_CastsRefused`, `Host_CastResultsSent`, `Host_SpellFxSent`, `Host_GuardDropped`, `Host_GuardKicks`; `Host_SetLocalClient` / `Host_TakeLocalClientMessages` for in-process clients. Use them in scenarios instead of adding new command-line flags.
+
+Without `ENABLE_GNS` the hosted world still runs but cannot listen.

@@ -1,0 +1,28 @@
+---
+id: ui-ux.net-client
+title: The client - NetClient states, reconciliation constants, the cast gate
+kind: subsystem
+area: ui-ux
+topics: [multiplayer, client, netcode, prediction]
+sources: [src/space/netclient.h, src/space/netclient.cpp:OnMessage, "#327", "#2597"]
+paths: [src/space/netclient.h, src/space/netclient.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c ui-ux-verify
+status: draft
+---
+`src/space/netclient.*` holds a joined client's connection and mirrors. `struct NetClient` has `enum State { Idle, Connecting, AwaitingWelcome, Joined, Rejected, Closed }`. Calls: `NetClient_Connect`, `NetClient_Update` (once a frame; also pump it during long loads, #1033), `NetClient_Step`, `NetClient_Disconnect`.
+
+**Lifecycle:** connect by IP, `Hello` -> `Welcome` or `Reject`, a ping every second, closed after 10 s of silence (`kClientSilentTimeout = 10.0`; the connect has `kClientConnectTimeout = 10.0`).
+
+**Movement:** the owner predicts its own player and reconciles against `PlayerState` when the error exceeds `kReconcileError = 0.05` m. Other players are drawn `kInterpDelay = 0.1` s in the past and extrapolated at most `kExtrapolate = 0.25` s.
+
+**Requests:** one function per client message: `NetClient_SendChat`, `NetClient_RequestEdit`, `NetClient_RequestPart`, `NetClient_Craft`, `NetClient_UseItem`, `NetClient_MachineAction`, `NetClient_SendMapPin`, `NetClient_SendResearchQueue`, `NetClient_SendFocusEdit`, `NetClient_SendTomeUnlock`, `NetClient_Cast`, `NetClient_Fire`, and so on. The server checks each and answers with state (inventory deltas, part edits), never the client's own guess.
+
+**Join sync:** `SyncIndex` / `SyncWant` / `SyncData` / `SyncDone`, a local cache (`NetClient_LoadCache`, `NetClient_SaveCache`), `NetSync_TerrainFingerprint`, and the bake fetch `NetClient_FetchBake`.
+
+**Cast gate (#2597):** the client predicts nothing for spells. `CastGate_MaySend/Sent/Result/MagicState/Winding` hold back a new `CastRequest` while a wind-up bar is shown; `kCastGateTimeout = 3.0` s and `kCastPredictedWindupMs = 350` (the bar's length until `WindupStarted` corrects it; equal to a wand's one-cast wind-up, `ui-ux.spell-cast-flow`) are GUESS values. Unit tests `CastGate.*` (8).
+
+**Several clients in one process** exist only in tests (a real game has one; the menu host's own player is a client of a child-process server). When a host listens in the same process, the host's poll receives every message and hands each client its own (`Host_TakeLocalClientMessages`); otherwise the client polls itself. Such test clients run the whole of `netclient.cpp:OnMessage` and fill their mirrors, but world-applying parts are skipped (`ui-ux.gotcha-inprocess-clients`).
+
+A client never creates items, pays rewards or edits the world by itself (`ui-ux.gotcha-client-side-rewards`).

@@ -1,0 +1,29 @@
+---
+id: ui-ux.recipe-add-a-netmsg
+title: How to add a network message (the complete checklist)
+kind: recipe
+area: ui-ux
+topics: [multiplayer, netcode, protocol, netguard, recipe]
+sources: [src/engine/netproto.h, src/engine/netproto.cpp:ParseAny, src/engine/netproto.cpp:NetMsgName, src/space/netguard.cpp:LimitOf, src/space/netguard.cpp:NetGuard_Admit, src/space/netguard.h, src/space/netclient.cpp:OnMessage, src/space/hostserver.cpp, tools/ci/static_checks.sh, "docs/notes/incidents.md 2026-11-28 #2047", "#2649"]
+paths: [src/engine/netproto.h, src/engine/netproto.cpp, src/space/netguard.cpp, src/space/netguard.h, src/space/hostserver.cpp, src/space/netclient.cpp, tools/ci/protocol_reservations.txt]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c ui-ux-verify
+status: draft
+---
+incidents.md (2026-11-28) lists only NetMsgName, the reader and LimitOf. The code needs all of this, in one change:
+
+1. **Number.** Reserve the next `kNetProtocol` in `tools/ci/protocol_reservations.txt`, bump it in `src/engine/netproto.h` and add a line to its history comment (`ui-ux.invariant-protocol-bump-reservation`).
+2. **Id.** A new enumerator in `enum class NetMsg`, before `Count`, with the next explicit number (the last is `SpellFx = 64`) and its direction in the comment.
+3. **Layout.** `struct MsgX`, `NetWrite(NetWriter&, const MsgX&)`, `NetRead(NetReader&, MsgX&)`. Every range check lives in `NetRead`; bounds are `k*` constants in `netproto.h`. Positions body-local with a body `NetId`.
+4. **Name.** A case in `netproto.cpp:NetMsgName`.
+5. **Parser.** A case in `netproto.cpp:ParseAny` (its default returns false). `NetWellFormed` runs it; without the case the host's guard calls every such message "malformed message".
+6. **Guard, if a client sends it.** A case in `netguard.cpp:LimitOf` with {tokens a second, burst}. No case means {0, 0}: refused as "a message kind clients don't send".
+7. **Guard capacity.** `static_assert((int)NetMsg::Count <= kGuardKinds - 8)` in `netguard.h` (`kGuardKinds = 80`, `Count = 65`): 7 ids are left before `kGuardKinds` must grow.
+8. **Pinned id.** Unit test `NetGuardCast.TheTableHoldsEveryKind` holds `EXPECT_EQ((int)NetMsg::SpellFx, 64)`: point it at the new last id.
+9. **Handlers.** Host: the message switch in `hostserver.cpp` (after `NetGuard_Admit`). Client: `netclient.cpp:OnMessage`. Fill the `NetClient` mirror always; code that changes the local world goes behind `gNetRole == NetRole::Client` (`ui-ux.gotcha-inprocess-clients`).
+10. **Tests.** Extend `NetProto_Test` (round trip) and `NetProto.TheLargestValueEachSenderWritesReadsBack`; add or extend a `net/<name>` scenario with a joined client. Offline tests cannot catch a missing step.
+
+**Symptoms of a missed step:** the feature works offline and for the host but a joined client's request does nothing; the host logs `host: dropped a <name> from session N (B bytes): <why>` (only the first 20 drops are logged). It happened twice: `MapPin` and `ResearchQueue` (#2047: `net/team-store` failed 5 of 26 checks), `SetGem` (#2649).
+
+Static check 1 only warns when `NetMsg` changes without a bump; check 6 fails an unreserved number. A protocol change is a manual edit, not a code_worker job (CLAUDE.md).
