@@ -1,0 +1,48 @@
+---
+id: core.bench-flags
+title: Legacy bench and test flags of game.exe (--bench, --test-*, --sandbox, --seed)
+kind: subsystem
+area: core
+topics: [tests, benches, flags, main]
+sources: [src/space/main.cpp, src/space/scenario.cpp:Scenario_PrepareArgs, src/engine/world.h:gSandboxWorld, tools/regression.sh, "docs/notes/testing.md", "#662", "#556"]
+paths: [src/space/main.cpp, tools/regression.sh]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c core-verify
+status: draft
+---
+Before scenarios, tests were flags parsed in `main()` (src/space/main.cpp). They still exist (about 160 `"--test-..."`
+string literals in main.cpp) and `tools/regression.sh` runs them; **do not add new ones** (`core.recipe-scenario`).
+
+**The usual line:** `game.exe --seed 42 --bench N --test-<name>`.
+
+Flags verified in main.cpp:
+- `--bench N`: a scripted run of N seconds (10 when no number follows), then exit; prints `bench:` lines, per-pass GPU
+  and CPU timings at the end, and "bench: slow frame" for frames over 20 ms. A `--test-*` flag holds the bench start
+  while it runs. `--bench`, `--test-*`, `--shot-*`, `--host`, `--server`, `--join` make stdout unbuffered (#556).
+- `--seed N`: the world seed. Tests use 42 (seed 42 starts at night: `--day` gives a mid-morning sun).
+- `--sandbox`: a flat test plane (`gSandboxWorld`): no bake, rivers, sea, caves, rocks or trees; ready in under 1 s
+  (#662). Sim benches use it.
+- `--load`: load the save at start. `--bodies FILE`: the system definition. `--play-new S`.
+- `--headless`: simulate, draw nothing. `--host SAVE [--port N]`, `--join ADDR`, `--server [CFG]`: multiplayer.
+- `--no-msaa`, `--native-window`, `--ui`, `--log-level LEVEL`.
+- `--test-terrain-gpu`, `--cave-stats R [D]`: terrain checks; cave tools need `--bench 1` to create the world
+  (CLAUDE.md).
+- `--record DIR` and friends are parsed by `Recorder_ParseArg`; scenario flags by `Scenario_PrepareArgs`, which runs
+  first and rewrites argv.
+
+- Also in the big loop: `--bench-fly SPEED` (streaming, e.g. `--bench 20 --bench-fly 60`), `--bench-walk`,
+  `--test-planet-walk METRES`, `--test-fluid-load SIDE_M`, `--at-save` (`--load` plus the save's own camera),
+  `--cam X Y Z` (a bench camera offset), `--day`, `--port N`.
+- `--preload R`, `--cache-verts M`, `--window W H`, `--fixed-dt S`, `--lod L`: passed by the scenario harness
+  (`Scenario_PrepareArgs`); their meaning is in docs/notes/testing.md (not re-checked in main.cpp).
+
+**Rules**
+- Erosion is the default terrain: the first planet bench on a seed bakes for about 80 s, cached with its save after.
+- A plain planet `--bench` views from 40 m above the spawn; a camera inside terrain looks like a rendering bug
+  (`core.gotcha-camera-inside-terrain`).
+- Known flaky (testing.md): `--test-progression` (#372), `--test-animals` flee distance (#373).
+- Leave space and asteroid tests out unless the change is about them.
+- `tools/regression.sh planet` is ONE run after all fixes are in, never between fix rounds; `--only headless` runs on
+  the runner, `--only local` on this PC.
+- Adding a flag to main.cpp: mind the loop shapes (`core.gotcha-main-argv-loop`).

@@ -1,0 +1,28 @@
+---
+id: core.versioned-numbers
+title: kNetProtocol, kSaveVersion, kErosionBakeVersion: reserve the number before you bump it
+kind: invariant
+area: core
+areas: [core, ui-ux, terrain]
+topics: [protocol, saves, erosion, reservations, static-checks]
+sources: [tools/ci/protocol_reservations.txt, tools/ci/static_checks.sh, tools/ci/reservation_clash.sh, src/engine/netproto.h:kNetProtocol, src/engine/saveversion.h:kSaveVersion, src/engine/erosion.h:kErosionBakeVersion, "#1480", "#1881", "#2009", "docs/notes/incidents.md 2026-11-27, 2026-11-28"]
+paths: [tools/ci/protocol_reservations.txt, tools/ci/static_checks.sh, src/engine/netproto.h, src/engine/saveversion.h, src/engine/erosion.h]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c core-verify
+status: draft
+---
+Values at b5be3c6c (they move often: read the line first):
+`kNetProtocol = 88` (netproto.h), `kSaveVersion = 14` (saveversion.h), `kErosionBakeVersion = 37` (erosion.h).
+
+Each new value needs a line in `tools/ci/protocol_reservations.txt`, in the same PR, before the bump:
+`<n> | <base> | #issue | what` for the protocol, `save <n> | ...`, `erosion <n> | ...`.
+
+Static check 6, all **errors**: the current `kNetProtocol` or `kSaveVersion` has no line, or its line says
+`(unused)`; `kErosionBakeVersion` changed against the base without a line. Check 8 (`reservation_clash.sh`): a number
+reserved for another issue on staging or in an open PR is an error. Warnings only: a NetMsg change without a protocol
+bump, bake code changed without a bake-version bump.
+
+Two PRs took one protocol number twice (incidents.md): check open PRs' reservation lines too.
+
+If broken: two builds share a number but not a format; stale `<save>.erosion` bakes load.

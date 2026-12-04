@@ -1,0 +1,27 @@
+---
+id: core.gotcha-env-switches
+title: Env switches: a typo or a wrong value silently runs the default path
+kind: gotcha
+area: core
+topics: [env, switches, ab-testing]
+sources: [src/engine/envflag.h:EnvFlag, src/engine/envflag.h:EnvFlagOr, src/space/main.cpp:main, src/engine/glcaps.cpp:GL_Caps, src/engine/profiler.cpp, src/space/scenario.cpp, src/engine/jobsystem.cpp, src/space/magic.cpp:Magic_Enabled, "docs/notes/incidents.md 2026-11-21", "#751"]
+paths: [src/engine/envflag.h, src/space/main.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c core-verify
+status: draft
+---
+Symptom: an A/B shows no difference, or a "GPU-only" test passes with the switch misspelt (incidents.md 2026-11-21).
+
+Cause: `getenv` of a wrong name returns null and the default path runs, with no warning. And switches parse values
+differently:
+- `EnvFlag("X")` (envflag.h): off when unset, "", "0", "false", "off"; else on. `EnvFlagOr("X", def)`: unset or empty
+  gives `def`. `RAYLIBGAME_MAGIC` is a plain `EnvFlag`.
+- First character only: `RAYLIBGAME_EROSION` (on unless it starts with `0`), `RAYLIBGAME_3D` (on only if it starts
+  with `1`).
+- Exact string: `RAYLIBGAME_GL_LIMIT` must be `43`.
+- By context: `RAYLIBGAME_PROFILE` is on in play only when it starts with `1`, on in a scenario unless it starts
+  with `0`.
+
+What to do: look up the exact `getenv` / `EnvFlag` line (`code_grep`) before an A/B; in a scenario set it in `s.env`;
+confirm from the log that it took effect. A new switch uses `EnvFlag`. More: `water.gotcha-env-flag-styles`.
