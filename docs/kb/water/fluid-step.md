@@ -1,0 +1,52 @@
+---
+id: water.fluid-step
+title: How a fluid tick runs: clock, job, kernel, publish, sleep
+kind: subsystem
+area: water
+topics: [fluids, jobs, threads, gpu]
+sources: [src/engine/fluid.cpp:kSleepSteps, src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:RunJob, src/engine/fluid.cpp:TicksDue, src/engine/fluid.cpp:GpuInit, src/engine/fluidkernel.h:FluidKernel::Substep, "#366", "#1425", "#654", "#674", "#675"]
+paths: [src/engine/fluid.cpp, src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 6d75b96e water-verify
+status: draft
+---
+**Clock.** `Fluid::Update` adds the frame's `dt` to an accumulator. A tick is `kTickSeconds` = 25 ms. A new job starts
+only when the last one finished (`running`); a long frame runs the ticks that fell due in one job (`TicksDue`, at most
+`kMaxCatchUp` = 8 ticks = 0.2 s; the leftover is capped at 0.1 s, so under load the water falls behind wall time).
+In lockstep (`water.switch-fluid-lockstep`) ticks follow `SimTime()` instead and the frame waits for the step.
+
+**Per tick.**
+1. `Update` (main thread): `CrustLava`, `UpdatePartSnaps` (build parts as solid), then decides if there is work
+   (commands, pending bricks, an awake or changed brick, a spring that wants water, the film-drying pass every 80
+   ticks = 2 s); nothing to do = no job. It snapshots each body's field, edits, parts and gravity scale into `refs`.
+2. GPU mode: `GpuTick` runs on the main thread under `simMx` (the kernel substeps as compute dispatches, async readback
+   next tick). Then the job is submitted: `WorldJobs().submit(-0.5f, ...)`, tag `JobTag::Fluid`.
+3. `RunJob` (worker, holds `simMx`): applies the commands (`ApplyCommand`), classifies up to `kInitPerStep` = 24 queued
+   bricks in parallel (`Classify`), steps springs and the levelling pass (`LevelSite`, see `water.levelling`), runs
+   `CpuTick` in CPU mode, then publishes.
+4. Publish: per brick on the workers; a new `WaterField::Snapshot` shares unchanged bricks, and the changed boxes go out
+   as `WaterField::Dirty` so chunks redraw.
+
+**Rates.** The kernel runs `kSubsteps` = 3 substeps a tick = 120 a second, `Params::dt` = 1/120 s. The host's step
+counter (springs, levelling) advances 1.5 a tick = 60 a second. `Fluid::SetSpeed(n)` multiplies both (tests).
+A substep is four kernel passes with column flow on (`water.gpu-step-invariants`).
+
+**GPU or CPU.** Decided once in `Update`: `gpuMode = !EnvFlag("FLUID_CPU") && GpuInit()`. No compute shaders (a headless
+server) = the CPU kernel. The host keeps a CPU mirror of every brick in both modes; CPU-side changes reach the GPU as
+deltas (`GpuDelta`), newly classified bricks as a whole upload.
+
+**Sleep.** A brick sleeps when it saw no change for more than `kSleepSteps` = 120 kernel substeps: **about 1 s** (the
+code comment says 2 s; the counter adds 3 a tick). It sleeps as `settled` when, over a `kSettleSteps` = 180-step (3 s)
+window, no cell moved more than `kSettleDiff` (1.6 cm = 16 units at 0.25 m) and its volume held. Edits, commands and
+moving neighbours wake it (`Touch`). `steady` (stable levels, net current of 5 cm/s or more, keeps running) exists only
+in GPU mode outside lockstep: never in CPU mode or in a scenario. Sleeping bricks give their GPU slot back after
+`kSlotKeepTicks` = 80 ticks (2 s).
+
+**Drying.** Kernel (awake bricks): a resting film under the kind's spread limit loses a unit about every 20 s
+(`kEvapEvery` = 2400 substeps). Host (sleeping bricks, every 2 s): specks of 1-2 units go; every 20 s films and puddles
+under `kPuddleDryDepth` = 5 cm lose a unit. Deeper pools never dry (`water.decision-fluid-rulings`).
+`RAYLIBGAME_FLUID_NOEVAP=1` turns both off.
+
+Do not: read or write `sites` outside `simMx`; call `GetTime()` for sim decisions in new code (lockstep runs must
+repeat); add a kernel rule on one side only.

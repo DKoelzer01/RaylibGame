@@ -1,0 +1,25 @@
+---
+id: water.switch-frames
+title: RAYLIBGAME_FRAMES: body frames, off by default on staging
+kind: switch
+area: water
+topics: [frames, plan-11, env]
+sources: [src/engine/frames.cpp:Frames_On, src/engine/frames.cpp:Frames_SetOn, tests/scenarios/frames_ride.cpp, "#667 comment 2026-11-28", "#2113"]
+paths: [src/engine/frames.cpp, src/engine/frames.h]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 6d75b96e water-verify
+status: draft
+---
+`Frames_On()` (frames.cpp) reads `RAYLIBGAME_FRAMES` once, on first use: on only when the value's first character is
+`1`; unset or anything else (`true`, `on`) = **off**. It is not an `EnvFlag`. `Frames_SetOn(bool)` overrides it (tests).
+
+On: player, rocket and the player's save record use `FramePos` paths (`water.body-frames`). Off: the old world-frame
+paths.
+
+Scenario twins: `frames/ride` (off) and `frames/ride-pose` (`s.env` sets `RAYLIBGAME_FRAMES=1`, tag `pose`); the same
+for `build-hold`, `long-fall`, `fly-cross`, `still`.
+
+Who confirms the default: the user. On by default (F8a; 0/false/off as the escape) was approved 2026-11-27 (#667) but
+is not in staging at 6d75b96e. Do not assume frames are on; do not flip the default in a spec; read `Frames_On` again
+before relying on the parse.
