@@ -44,7 +44,8 @@ test; add a line when something goes wrong).
 - Read build output for **warnings** in files you touched (#1378); `-Werror=format` fails the build since #1382.
 - An env switch with a typo silently runs the default path: grep the exact `getenv`/`EnvFlag` name before an A/B.
   `EnvFlag()` treats unset, "", "0", "false", "off" as off.
-- Gotcha: main.cpp's argv loop is a braceless `for (...) if (...)`; a new `if` before it steals its body.
+- Gotcha: some of main.cpp's argv loops (the early ones and the one-line ones) are a braceless `for (...) if (...)`; a new
+  `if` before such a body steals it. The main flag loop is braced.
 
 ## The machine slot (one session at a time, #1477)
 
@@ -187,9 +188,10 @@ test; add a line when something goes wrong).
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
   is listed by `tools/coord/pr_sweep.sh [hours]` for the coordinator's report.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
-  note each number in netproto.h's history comment. staging (was m84) = 43; the former ladder took 44-72 (merged in #2381).
-- **Part/type order:** new part types append at the end (saves and NetPart ids depend on it); the ladder's parts are already merged
-  in staging, so new parts go after them.
+  note each number in netproto.h's history comment. Read the current number from `src/engine/netproto.h` (88 on 2026-12-04),
+  never from here.
+- **Part/type order:** new part types append at the end: `NetPart::type`, the join fingerprint and the part range predicates
+  depend on the order. Saves do not (since save version 14 they name parts through a `part_palette` line, #1881).
 - **The lead session and resume requests (user, 2026-12-01):** when the user names a lead session (e.g. UI/UX on Magic) it may
   wake a stopped or parked session with a message that says exactly what it needs. The woken session does that task and
   nothing else (no queue items, no restart of its own work, no new scope), reports done in one line, and stops; the lead
