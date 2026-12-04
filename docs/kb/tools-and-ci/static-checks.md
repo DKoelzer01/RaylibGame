@@ -1,0 +1,47 @@
+---
+id: tools-and-ci.static-checks
+title: static_checks.sh - what each numbered check enforces
+kind: subsystem
+area: tools-and-ci
+topics: [ci, static-checks, protocol, scenarios]
+sources: [tools/ci/static_checks.sh, tools/ci/reservation_clash.sh, tools/ci/scenario_owners.sh, tools/ci/wall_clock_check.sh, tools/ci/asset_budgets.sh, tools/ci/engine_boundary.sh, .github/CI.md#PR checks (hosted)]
+paths: [tools/ci/static_checks.sh, tools/ci/reservation_clash.sh, tools/ci/scenario_owners.sh, tools/ci/wall_clock_check.sh, tools/ci/asset_budgets.sh, tools/ci/engine_boundary.sh]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b86e3ffe Tools and CI
+status: reviewed
+---
+`bash tools/ci/static_checks.sh [BASE]` runs in seconds on hosted CI (bash, awk, git; no build) and inside
+`tools/ci/prereview.sh`. Errors exit 1; warnings never fail. Without `BASE` only the checks that need no history run.
+
+The numbers are not stable: the header lists the reservation clash as 8 (so 8 appears twice there) and has no 13;
+the body's section comments call the clash and the integer check both 7; the clash's own output says "check 8".
+Always name the check as well as its number. The header's exit-code list and the "only the NetMsg id check ran"
+footer are stale: every row marked error below fails the run.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | NetMsg ids in `src/engine/netproto.h` unique, 1..255, parseable | error; a NetMsg change with no `kNetProtocol` bump is a warning |
+| 2 | erosion bake code changed, `kErosionBakeVersion` not | warning |
+| 3 | a new `gh project` command in `tools/` | error |
+| 4 | `renderOrigin` used more than `tools/ci/render_origin_baseline.txt` records | warning |
+| 5 | each scenario file's tags (its first `SCENARIO(` and first `s.tags = {...}`) match exactly one of the workflow's four scenario lists, or a local-only tag | error |
+| 6 | `kNetProtocol`, `kSaveVersion` and a changed `kErosionBakeVersion` are reserved in `protocol_reservations.txt` (a number marked `(unused)` does not count) | error |
+| 7 or 8 | reservation clash with `origin/staging`, `origin/ladder` or an open PR (`reservation_clash.sh`) | error |
+| 7 | the files in `tools/ci/sim_integer_files.txt` use no float, double or libm | error |
+| 8 | every `known_failures.txt` line has `[<owner>, until <date>]`, at most 7 days ahead | error; expired is a warning |
+| 9 | every scenario has an owner in `tools/ci/scenario_owners.txt` (`scenario_owners.sh`) | error for a scenario added against BASE, else warning |
+| 10 | every quarantine line has owner, date (at most 14 days ahead) and issue | error; expired is a warning |
+| 11 | no unexplained wall-clock read in `tests/scenarios` (needs a `wall-clock: <why>` comment) | error on an added line, else warning |
+| 12 | art assets: every `.glb` an LFS pointer within `asset_budgets.txt`, a `LICENSE.txt` per model pack, no `.blend` | error |
+| 13 | the self-tests of `mark_failures.sh` (`mark_failures.tests.sh`) | error |
+| 14 | nothing under `src/engine` includes `src/space`, `src/editor` or `src/fantasy` (`engine_boundary.sh` and its self-test) | error |
+
+Switches: `RESERVATION_CLASH=0` skips the clash check (offline); `STATIC_SKIP_SELFTESTS=1` skips the slow self-tests
+(prereview sets it when the diff leaves `tools/ci` alone; hosted CI always runs them); `KNOWN_TODAY=<date>` overrides
+today for checks 8 and 10 (tests); `--render-origin-baseline` rewrites the check 4 baseline.
+
+Related cards: `tools-and-ci.contract-version-reservations` (6, 7), `tools-and-ci.invariant-scenario-one-runner-step`
+(5), `tools-and-ci.known-failures-and-quarantine` (8, 10).
+
+Do not: add a check without updating the header list and `.github/CI.md`; make a check need a build.
