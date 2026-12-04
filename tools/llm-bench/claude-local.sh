@@ -34,6 +34,9 @@ export CLAUDE_LOCAL=1
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
 # replies up to 16K: plenty for a 35B model, and well inside the room left at the compaction point
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
+# (#3020) code_worker_wait holds an MCP call open up to 15 min; Claude Code's default MCP timeout cut a 60 s wait
+# (measured 2026-12-04), 600000 ms let a 120 s wait return. 16 min covers the tool's 15 min cap.
+export MCP_TOOL_TIMEOUT="${MCP_TOOL_TIMEOUT:-960000}"
 # (#2995) compaction: the auto-compact window is set with --autocompact (minimum 100K); compaction fires ~24.5K below it
 # (measured: window 100000 -> compacted at 75,478). 131072 -> ~106K, so a 16K reply still fits under the router's 131072.
 # The env vars alone did not do it: an ops bench run reached 130,180 of 131,072 tokens without compacting.

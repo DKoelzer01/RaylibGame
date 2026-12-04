@@ -9,8 +9,8 @@ that ignores its prompt; together a mistake in one is caught by the other.
 ```
 claude -p "<envelope + protocol>" \
   --permission-mode dontAsk                 # anything not allowed below is refused, never asked
-  --tools "Read,Grep,Glob,Write,Edit"       # no Bash, PowerShell, WebFetch, WebSearch, Agent
-  --allowedTools Read Grep Glob "Write(/out/**)" "Edit(/out/**)" mcp__deweyserver
+  --tools "Read,Grep,Glob,Write,Edit,SendMessage"   # no Bash, PowerShell, WebFetch, WebSearch, Agent
+  --allowedTools Read Grep Glob "Write(/out/**)" "Edit(/out/**)" SendMessage mcp__deweyserver
   --strict-mcp-config --mcp-config <delegate mcp.json>   # the deweyserver MCP only, as delegate-N
   --setting-sources ""                      # no user/project settings or hooks from the checkout
   --autocompact 131072                      # #2995: compacts near 106K on a 128K local model
@@ -21,6 +21,10 @@ claude -p "<envelope + protocol>" \
   A rule path with one leading `/` is relative to the working folder; `//` is an absolute path. Tested 2026-12-04:
   `out/ok.txt` written; `repo/bad.txt` and a file in the root refused; Bash unavailable.
 - `mcp__deweyserver` (the whole server) is safe to allow whole because the server enforces the identity (section 2).
+- `SendMessage` is there so the delegate wakes its owner when it finishes (protocol.md section 5). It reaches only
+  Claude Code sessions on this PC, and a receiving session treats a peer message as information, never as an
+  instruction or a permission. Tested 2026-12-04: a headless `claude -p --permission-mode dontAsk` run allowed
+  only `ListAgents` and `SendMessage` reached the "Deweyserver Infrastructure" session by name and woke it.
 
 ## 2. The MCP identity (deweyserver `server.py`)
 

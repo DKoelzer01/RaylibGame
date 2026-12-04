@@ -209,6 +209,10 @@ test; add a line when something goes wrong).
   CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
   on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
   your queue is done or blocked, and say which and on what.
+- **Waiting is tracked, never idle (user, 2026-12-04):** what you wait for must be able to wake you: a delegate or
+  helper started with `run_in_background` (never detached), a subagent, `tools/cw-wait.sh` for code_worker jobs, or a
+  peer's `SendMessage` (a delegate sends one to its owner when it finishes). End a turn with such a wait in flight, or
+  with "done" / "blocked on X". Detail: docs/delegates/protocol.md section 5.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
   Roadmap: https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA (read or written only when the user asks).
