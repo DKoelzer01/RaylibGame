@@ -8,8 +8,8 @@ sources: [src/engine/artregistry.cpp:ArtModelFor, src/engine/artregistry.cpp:Art
 paths: [src/engine/artregistry.cpp, src/space/artsubmit.cpp, src/space/machinemodels.cpp, src/space/animals.cpp, src/space/avatar.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 `art::ArtModelFor(id)` returns null when the id has no models.txt line, the file is missing, is a Git LFS pointer,
 fails to load, or has not finished loading. Every caller must then draw the object's code-built model, and must not

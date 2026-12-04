@@ -8,8 +8,8 @@ sources: [tools/ci/asset_budgets.sh, tools/ci/asset_budgets.txt, tools/ci/static
 paths: [tools/ci/asset_budgets.sh, tools/ci/asset_budgets.txt, .gitattributes, docs/art/assets.md]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 **Layout.** `assets/models/<pack>/<name>.glb` is the export the game loads, in Git LFS (`.gitattributes`: `*.glb`
 only). Textures are embedded in the `.glb`. Each pack folder holding a `.glb` needs a `LICENSE.txt`. Blender sources

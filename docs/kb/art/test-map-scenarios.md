@@ -8,13 +8,15 @@ sources: [.github/workflows/selfhosted.yml, tests/scenarios/visual_art_part_tile
 paths: [tests/scenarios/visual_art_anvil.cpp, tests/scenarios/visual_machine_states.cpp, src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 37 scenarios named `visual/art-<x>`, one file each (`tests/scenarios/visual_art_<x>.cpp`), all tagged
 `"visual", "art"` and `needsRender = true` (extra tags: `belts` on art-belt-ports, `space` on art-station-doors,
 `magic` on art-foci, `local` on art-rocket-flight). They need a real GL context and the LFS bytes, so they run **on
-this PC, in the machine slot**. No batch in `.github/workflows/selfhosted.yml` selects any of those tags.
+this PC, in the machine slot**. No batch in `.github/workflows/selfhosted.yml` selects any of those tags, so nothing
+runs them automatically: run the scenario of the group you touched yourself. (With C: nearly full, add
+`--scenario-no-record`; with the share offline, the shot checks fail on the baseline write.)
 `visual/art-ranged` failed twice on the runner while it carried `combat` (#2663).
 
 **The common shape** (read `visual_art_anvil.cpp` as the template): sandbox world by day; place the parts; wait

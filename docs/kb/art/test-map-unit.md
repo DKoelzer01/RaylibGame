@@ -8,12 +8,12 @@ sources: [src/engine/artmodel.cpp, src/engine/artregistry.cpp, src/engine/artdra
 paths: [src/engine/artmodel.cpp, src/engine/artregistry.cpp, src/engine/artdraw.cpp, src/space/machinemodels.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 GoogleTest blocks under `RAYLIBGAME_UNIT_TESTS` at the end of each .cpp; they run in hosted CI (`game_tests`) with no
 GL and no LFS bytes. Fixtures are `.glb` files the tests write themselves (`WriteTestGlb`, `WriteRigGlb`;
-`ArtModelTest_WriteGlb` (unverified)).
+`ArtModelTest_WriteGlb(name, texSize)` in artmodel.cpp, which the registry tests use too).
 
 **`src/engine/artmodel.cpp`**
 - `ArtModel.LoadsSkinnedTexturedGlb`: a skinned, textured fixture loads; materials are found by name.

@@ -8,8 +8,8 @@ sources: [src/engine/artmodel.h:ArtModel, src/space/avatar.cpp:Avatar_SubmitArt,
 paths: [src/space/avatar.cpp, src/space/animals.cpp, src/space/machinemodels.cpp, src/space/viewmodel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 The game finds parts of a model with `ArtModel::materialIndex(name)`, `nodeIndex(name)` and `clipIndex(name)` /
 `art::ClipFor`. All return -1 when absent, and every caller treats -1 as "skip": no error, no log.

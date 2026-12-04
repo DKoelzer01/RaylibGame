@@ -9,8 +9,8 @@ sources: [src/engine/artdraw.h, src/engine/artdraw.cpp:DrawAll, src/engine/artdr
 paths: [src/engine/artdraw.h, src/engine/artdraw.cpp, src/engine/scene.cpp, resources/art.fs, resources/art.vs, resources/art_depth.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 Art owns `art::ArtModel` (CPU) and the submit calls; Lighting and Graphics own `src/engine/artdraw.cpp` and the
 shaders `resources/art.vs`, `art.fs`, `art_depth.fs`.

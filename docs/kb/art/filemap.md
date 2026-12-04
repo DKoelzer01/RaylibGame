@@ -8,8 +8,8 @@ sources: [src/engine/artmodel.h, src/engine/artregistry.h, src/engine/artdraw.h,
 paths: [src/engine/artmodel.h, src/engine/artregistry.h, src/engine/artdraw.h, src/space/artsubmit.cpp, tools/art/rebuild_all.sh, tools/ci/asset_budgets.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 **Engine (`src/engine/`)**
 - `artmodel.h/.cpp`: `art::ArtModel`, `LoadArtModel`, pose maths; unit tests `ArtModel.*` at the end of the .cpp.

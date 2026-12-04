@@ -8,8 +8,8 @@ sources: [src/engine/plots.cpp:Plot::rebuildDirty, src/engine/artregistry.h, src
 paths: [src/engine/artregistry.cpp, src/engine/artregistry.h, src/space/artsubmit.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 `art::ArtModelFor`, `art::ArtAttachRules`, `art::ArtModels_Poll` and every `ArtDraw_*` call run on the main thread
 (the registry's maps have no lock). Only `LoadArtModel` runs on a job thread; its result appears at the next poll.

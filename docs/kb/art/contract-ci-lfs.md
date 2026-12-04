@@ -9,8 +9,8 @@ sources: [tools/ci/lfs_models.sh, .github/workflows/selfhosted.yml, tools/ci/ass
 paths: [tools/ci/lfs_models.sh, .github/workflows/selfhosted.yml, tools/ci/asset_budgets.sh, docs/art/assets.md]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 **Why a contract:** GitHub LFS bandwidth is metered (docs/art/assets.md: 10 GiB a month on the free plan, an
 unchecked figure), and every full download of the models counts.

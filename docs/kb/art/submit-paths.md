@@ -8,8 +8,8 @@ sources: [src/space/artsubmit.cpp:ArtGame_Install, src/space/artsubmit.cpp:Submi
 paths: [src/space/artsubmit.cpp, src/engine/plots.h, src/engine/plots.cpp, src/space/machinemodels.cpp, src/space/animals.cpp, src/space/avatar.cpp, src/space/projectiles.cpp, src/space/viewmodel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 `ArtGame_Install(world, &players)` (`src/space/artsubmit.cpp`, called once from `src/space/main.cpp`) wires three things:
 `Scene::onSubmitModels`, and the two plot hooks `gPartArtModel(PartType)` and `gPartArtModelOf(const Part&)`

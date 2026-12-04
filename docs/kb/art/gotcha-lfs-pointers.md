@@ -8,8 +8,8 @@ sources: [src/engine/artmodel.cpp:IsLfsPointer, src/engine/artmodel.cpp:LoadArtM
 paths: [tools/ci/lfs_models.sh, .github/workflows/selfhosted.yml, src/engine/artmodel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 Symptom: a scenario step waiting for a model passes its deadline on CI or the runner, yet passes on this PC. Seen
 twice: `visual/art-ranged` 0/2 on the runner (#2663), `visual/machine-states` 0/2 (#2882).

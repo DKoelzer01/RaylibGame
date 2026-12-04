@@ -8,8 +8,8 @@ sources: [src/engine/plots.cpp:PartTiles, src/engine/plots.cpp:Plot::draw, resou
 paths: [src/engine/plots.cpp, resources/parts.fs, resources/textures/parts_tiles.png, tests/scenarios/visual_art_part_tiles.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 Building shapes (blocks, slabs and the like) never get a `.glb` (`art.machine-part-art`). Their look is the plot
 mesh drawn with `resources/parts.fs`, which since #2672 batch H lays the art models' pixel tiles (#2550) over five of

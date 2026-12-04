@@ -8,8 +8,8 @@ sources: [src/space/avatar.cpp:GltfReady, src/space/avatar.cpp:Avatar_Draw3D, sr
 paths: [src/space/avatar.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 `RAYLIBGAME_AVATAR_GLTF=<path to a .gltf or .glb>` (read once with `getenv` in `GltfReady`; unset, empty or a
 missing file = off, the default).
@@ -21,5 +21,5 @@ How it relates to art: it uses none of the pipeline: no models.txt line, no `Loa
 LFS pointer check), no skinning, no tint, no hot reload. `Avatar_Draw3D` reaches it only for an avatar that
 `Avatar_SubmitArt` did not draw by its `.glb`, so with the LFS models loaded it rarely shows.
 
-Who confirms: no test using it was found (unverified). Do not build on it: a new avatar body is a models.txt line.
+Who confirms: nobody; no test sets it (the name appears only in avatar.cpp and avatar.h). Do not build on it: a new avatar body is a models.txt line.
 Removing it is not Art's to do unasked.

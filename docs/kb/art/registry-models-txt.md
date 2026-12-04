@@ -8,8 +8,8 @@ sources: [src/engine/artregistry.h, src/engine/artregistry.cpp:ParseModelTable, 
 paths: [src/engine/artregistry.cpp, src/engine/artregistry.h, resources/data/models.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 **Lines** (`ParseModelTable`; `#` starts a comment anywhere on a line):
 - `model <kind>:<name> <file>.glb [scale <s>] [yaw <degrees>] [offset <x> <y> <z>]`: the file is under

@@ -8,8 +8,8 @@ sources: [tools/art/build_model.sh, tools/art/rebuild_all.sh, docs/art/assets.md
 paths: [tools/art/build_model.sh, tools/art/rebuild_all.sh, resources/data/models.txt, docs/art/assets.md]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 1. **Issue first**, then check `resources/data/models.txt`: does the object already have a line? Find the code model
    and what stays code-drawn over it (`art.gotcha-code-overlays`).
@@ -37,3 +37,6 @@ status: draft
 
 Notes: the same script gives the same bytes, so an unchanged rebuild shows no git diff (docs/art/assets.md).
 glTF-Validator and gltfpack are not installed (`art.state`); `cgltf_validate` in the loader is the only validation.
+Script traps: `art.gotcha-blender-script-traps`, `art.gotcha-tile-png-cache`, `art.gotcha-plot-mirror`. Code that adds
+`renderOrigin` uses to a file (machinemodels.cpp has 14) trips static check 4's warning: refresh
+`tools/ci/render_origin_baseline.txt` in the same PR.

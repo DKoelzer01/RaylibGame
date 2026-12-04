@@ -8,12 +8,13 @@ sources: [tools/ci/asset_budgets.txt, src/engine/artmodel.h:kMaxImageSize, src/e
 paths: [tools/ci/asset_budgets.txt, src/engine/artmodel.h, src/space/machinemodels.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 decisions.md (2026-11-29) calls the art budgets GUESSes for the user to confirm. A #2452 (style-test slice) comment
 of 2026-11-30 records the first-pass look accepted "including the slice's GUESSes (64 px/m tiles and the others
-listed above)"; whether that covers the size budgets is unclear. Change one only with the user's word, everywhere it lives:
+listed above)". Art's reading: that accepted the look numbers (tile size and density); the size budgets (256 KB,
+512 px, 64 joints) were never put to the user and stay GUESS. Change one only with the user's word, everywhere it lives:
 
 - `.glb` size: 262144 bytes (256 KB), `tools/ci/asset_budgets.txt` (CI error above).
 - Texture: 512 px a side, `art::kMaxImageSize` (load refused above) and docs/art/assets.md.

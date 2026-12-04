@@ -8,8 +8,8 @@ sources: [src/engine/artdraw.cpp:ArtDraw_Flush, src/engine/artdraw.cpp:DrawAll, 
 paths: [src/engine/artdraw.cpp, tests/scenarios/visual_art_anvil.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 Symptom: a scenario checks `ArtDraw_LastCount() >= 1`, passes, and the shot still shows the code box (or nothing).
 

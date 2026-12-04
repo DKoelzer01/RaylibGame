@@ -8,8 +8,8 @@ sources: [src/engine/artmodel.cpp:LoadArtModel, src/engine/artmodel.h:ArtModel, 
 paths: [src/engine/artmodel.cpp, src/engine/artmodel.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 `art::LoadArtModel(path, &err)` returns a `shared_ptr<const ArtModel>` or null with `*err` set. It uses raylib's
 cgltf and image decoders, touches no GL, and may run on any thread. A null result means "draw the code model".

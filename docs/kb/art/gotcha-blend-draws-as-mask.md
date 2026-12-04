@@ -8,8 +8,8 @@ sources: [src/engine/artdraw.cpp:DrawAll, resources/art.fs, resources/art_depth.
 paths: [src/engine/artdraw.cpp, resources/art.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 Symptom: a material exported with Blender blend mode BLEND (the shade's robe "ghost", models.txt says
 "alpha-blended") shows as solid or cut out, never see-through.

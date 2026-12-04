@@ -8,8 +8,8 @@ sources: [src/space/scenario.cpp:CompareShot, tests/scenarios/visual_art_anvil.c
 paths: [src/space/scenario.cpp, tests/scenarios/visual_art_anvil.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 Symptom: a model or tile change makes a part look wrong, and every `visual/art-*` scenario still passes.
 

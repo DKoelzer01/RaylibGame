@@ -8,8 +8,8 @@ sources: [src/space/machinemodels.cpp:Machines_SubmitArt, src/space/machinemodel
 paths: [src/space/machinemodels.cpp, src/space/machinemodels.h, resources/data/models.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 **Which id** (`PartArt(const Part&)`, tried in this order):
 1. Shapes (`IsShape`) never have a model.

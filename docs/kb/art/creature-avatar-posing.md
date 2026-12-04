@@ -8,8 +8,8 @@ sources: [src/space/animals.cpp:Animals_SubmitArt, src/space/animals.cpp:Species
 paths: [src/space/animals.cpp, src/space/avatar.cpp, docs/art/style-guide.md]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 **Creatures** (`Animals_SubmitArt`): the id is `creature:<species id>` (`SpeciesArt`). Humanoid species never use
 it directly: `HumanoidOf` turns them into `AvatarState`s and they go through the avatar path.

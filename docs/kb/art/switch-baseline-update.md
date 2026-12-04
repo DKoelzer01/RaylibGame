@@ -8,8 +8,8 @@ sources: [src/space/scenario.cpp:CompareShot, src/space/scenario.cpp:Scenario_Ba
 paths: [src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 A scenario's `c.shot(name, tolPct)` compares the shot with `<baseline dir>/<scenario name with / as _>/<name>`
 (e.g. `visual_art-anvil/art_anvil_front`), both shrunk to 320 x 180: the check is the percentage of pixels differing

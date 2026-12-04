@@ -8,8 +8,8 @@ sources: [src/space/viewmodel.cpp:FocusRunesTint, src/space/viewmodel.cpp:Viewmo
 paths: [src/space/viewmodel.cpp, src/space/avatar.cpp, src/space/projectiles.cpp, src/space/spellfx.cpp, resources/data/models.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 **Ids.** `item:<item id>` for the ranged weapons (`weapon_bow`, `weapon_sling`, `throwing_stone`) and spell foci
 (any item `IsFocus` accepts); `item:<ToolTypeName(type)>` for tools: one model per tool **type**, not per tier or

@@ -8,8 +8,8 @@ sources: [tools/art/build_model.sh, tools/art/rebuild_all.sh, "docs/notes/incide
 paths: [tools/art/build_model.sh, tools/art/rebuild_all.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 Symptom (incident 2026-11-29): Art ran a Blender export, about a minute of CPU, during the Lighting session's quiet
 slot and spoiled its timing run.

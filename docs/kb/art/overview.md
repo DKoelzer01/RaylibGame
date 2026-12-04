@@ -8,8 +8,8 @@ sources: [src/engine/artmodel.h, src/engine/artregistry.h, src/engine/artdraw.h,
 paths: [src/engine/artmodel.h, src/engine/artregistry.h, src/engine/artdraw.h, src/space/artsubmit.cpp, resources/data/models.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 art-verify
-status: draft
+verified: 2026-12-04 0f04f969 Art
+status: reviewed
 ---
 The Art area owns the art pass (#2450) and the asset pipeline: how a game object gets a `.glb` model in place of its
 C++-built ("code") model. Every model is optional: an object without one draws its code model (`art.invariant-code-fallback`).
@@ -51,3 +51,7 @@ loader's rules do not apply to it); held-item models (`art.held-items`); the sty
 - No env switch exists in `src/engine/art*.cpp`; tests use `art::ArtModels_TestEntry` and `Machines_TestLook`. One
   legacy switch sits beside the pipeline: `RAYLIBGAME_AVATAR_GLTF` (`art.switch-avatar-gltf`).
 - Art scenario shots are recordings, not checks (`art.gotcha-shot-tolerance`).
+- Code still draws over a model, and chimney smoke does not turn with it yet (`art.gotcha-code-overlays`,
+  `art.gotcha-smoke-not-turned`).
+- On the Blender side: `art.gotcha-blender-script-traps`, `art.gotcha-tile-png-cache`, `art.gotcha-tiles-read-dark`.
+- "Merged" in a handoff or PR body is a claim: check staging (`art.gotcha-commit-after-merge`).
