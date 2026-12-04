@@ -253,14 +253,15 @@ class LabelMerged(unittest.TestCase):
         return sorted(int(c[1].split("/issues/")[1].split("/")[0]) for c in f.made("POST", "/labels"))
 
     def test_labels_issues_named_with_a_closing_keyword_once(self):
-        f = self.fake([self.pr(10, "Fix the sky (#5, #6)", body="Fixes #5. Closes #6.")], {5: self.issue(), 6: self.issue()})
+        f = self.fake([self.pr(10, "Fix the sky (#5, #6)", body="Fixes #5. Closes #6. Completes #8.")],
+                      {5: self.issue(), 6: self.issue(), 8: self.issue()})
         install(f)
         state = {}
         mb.label_merged(state, self.NOW)
-        self.assertEqual(self.labelled(f), [5, 6])
+        self.assertEqual(self.labelled(f), [5, 6, 8])  # (user 2026-12-04) "Completes #N" is the non-closing form
         self.assertEqual(f.made("POST", "/labels")[0][2], {"labels": ["fixed in open PR"]})
         mb.label_merged(state, self.NOW)
-        self.assertEqual(len(f.made("POST", "/labels")), 2)  # PR 10 is remembered
+        self.assertEqual(len(f.made("POST", "/labels")), 3)  # PR 10 is remembered
 
     def test_leaves_closed_labelled_tracking_and_pr_numbers(self):
         f = self.fake([self.pr(11, "Many (#1, #2, #3, #4, #7)", body="Fixes #1. Fixes #2. Fixes #3. Fixes #4. Fixes #7.")],
