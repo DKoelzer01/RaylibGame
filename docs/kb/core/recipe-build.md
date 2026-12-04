@@ -8,8 +8,8 @@ sources: [CMakeLists.txt, "CLAUDE.md Build and run", "docs/notes/testing.md", to
 paths: [CMakeLists.txt, tools/quiet.sh, tools/sandbox.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Toolchain: CMake (>= 3.24) with w64devkit's GCC (MinGW Makefiles) on Windows; C++17. No python on this PC.
 

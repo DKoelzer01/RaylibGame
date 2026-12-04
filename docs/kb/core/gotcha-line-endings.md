@@ -8,8 +8,8 @@ sources: [.gitattributes, tools/ci/prereview.sh, "CLAUDE.md Build and run", "doc
 paths: [.gitattributes, tools/ci/prereview.sh]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a multi-line `perl -0` or `sed` replacement on a source file reports success and changes nothing; or a `.sh`
 script fails on the runner with `$'\r': command not found`.

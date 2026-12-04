@@ -9,8 +9,8 @@ sources: [src/engine/factory.cpp:Lockstep, src/space/scenario.cpp:Scenario_Prepa
 paths: [src/engine/factory.cpp, src/space/scenario.cpp, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Two `EnvFlag` switches (off when unset, "", "0", "false", "off"; each read once):
 

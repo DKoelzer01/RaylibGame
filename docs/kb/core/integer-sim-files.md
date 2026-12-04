@@ -9,8 +9,8 @@ sources: [tools/ci/sim_integer_files.txt, tools/ci/static_checks.sh, "src/engine
 paths: [tools/ci/sim_integer_files.txt, tools/ci/static_checks.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 The files listed in `tools/ci/sim_integer_files.txt` may use no `float`, no `double` and no libm (`<cmath>`) outside
 their unit-test block. At b5be3c6c these are, under src/engine: `beltsim`, `conduit`, `conduitnet`, `rotation`,

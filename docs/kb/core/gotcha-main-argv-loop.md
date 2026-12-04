@@ -8,8 +8,8 @@ sources: [src/space/main.cpp:main, "CLAUDE.md Build and run"]
 paths: [src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: after adding a flag, another flag stops working, or the game reads `argv[argc]`.
 

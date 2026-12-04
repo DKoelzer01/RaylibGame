@@ -8,8 +8,8 @@ sources: [tests/scenarios/determinism_state_hash.cpp, tests/scenarios/golden_has
 paths: [tests/scenarios/determinism_state_hash.cpp, tests/scenarios/golden_hashes.txt, src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 - **Scenario `determinism/state-hash`** (sandbox; tags factory, water, determinism; env `RAYLIBGAME_FACTORY_LOCKSTEP=1`,
   `RAYLIBGAME_FLUID_LOCKSTEP=1`): digs a trench, builds a hand crank, gearbox, shaft and millstone, runs 200 factory

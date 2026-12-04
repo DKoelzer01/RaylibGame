@@ -8,8 +8,8 @@ sources: [CMakeLists.txt, tests/unit/unit_helpers.h, "docs/notes/testing.md Unit
 paths: [CMakeLists.txt, tests/unit/unit_helpers.h, tests/unit/unit_helpers.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Unit tests live at the **end of the .cpp they test**, inside a block the game never compiles:
 `#ifdef RAYLIBGAME_UNIT_TESTS` / `#include "unit_helpers.h"` / `TEST(Suite, WhatItChecks) { ... }` / `#endif`.

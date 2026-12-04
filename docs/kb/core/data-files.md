@@ -8,8 +8,8 @@ sources: [resources/data/items.txt, src/engine/inventory.h:ItemDB, src/engine/in
 paths: [resources/data, src/engine/inventory.h, src/engine/inventory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Game content lives in text tables under `resources/data/` (59 files at b5be3c6c), "loaded from resources/data/*.txt so
 content can change without recompiling" (inventory.h). 59 source files (.cpp and .h) name a `resources/data/` path.
@@ -43,8 +43,10 @@ same format, keeping ids already known.
   the line's position and is saved: append only, `water.contract-saves`); `ores.txt` (row order is the kind index the
   mesher sends to the shader, at most 255 kinds); `cache_openers.txt` (`n` 1-7 is saved in the cache part: never
   renumber, append); `spelltokens.txt` (the 2-letter code is what saved spell programs store: never reused or
-  renamed); `foci.txt` (file order is the tier order). The other tables were not checked: before reordering lines in
-  any table, read its header and how its loader assigns ids.
+  renamed); `foci.txt` (file order is the tier order); and `bodies.txt`, `projectiles.txt`, `multiblocks.txt`,
+  `machine_tiers.txt`: the full list and what each order means is `core.gotcha-positional-data-tables`. Tables not
+  named there carry no order note in their header; their loaders were not read: before reordering lines in any
+  table, read its header and how its loader assigns ids.
 - Files are read relative to the working directory (`core.gotcha-working-directory`), at run time: a data-only change
   needs no rebuild of the game, but unit tests that read `resources/` see the new data.
 - A missing optional entry falls back, not crashes, where that was decided: `models.txt` maps an object to an optional

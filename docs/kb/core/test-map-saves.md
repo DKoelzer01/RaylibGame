@@ -8,8 +8,8 @@ sources: [tests/scenarios/saves_golden.cpp, tests/scenarios/saves_roundtrip.cpp,
 paths: [tests/scenarios/saves_golden.cpp, tests/scenarios/saves_roundtrip.cpp, tests/scenarios/saves_migrate.cpp, tests/saves]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Scenarios (tests/scenarios/):
 

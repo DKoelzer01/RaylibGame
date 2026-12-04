@@ -8,8 +8,8 @@ sources: ["docs/notes/architecture.md Saves and migrations (#1693)", src/engine/
 paths: [src/engine/savemigrate.cpp, src/engine/saveversion.h, tools/ci/protocol_reservations.txt, tests/scenarios/saves_golden.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Use this when a change alters what the world file's text lines mean (a new line, a changed field order, a removed
 section). A new part type or item alone does not need it.

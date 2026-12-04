@@ -9,8 +9,8 @@ sources: [src/engine/simclock.h, src/engine/world.h:GameFrameTime, src/engine/wo
 paths: [src/engine/simclock.h, src/engine/world.h, src/engine/playerinput.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 **The clock** (src/engine/simclock.h)
 - `kSimHz = 60`; `SimDt()` = 1/60 s; `SimTick()` = steps run since start; `SimTime()` = `gSimTick / 60` (seconds).

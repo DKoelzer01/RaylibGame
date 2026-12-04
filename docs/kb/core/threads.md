@@ -8,8 +8,8 @@ sources: [src/space/main.cpp:main, src/engine/jobsystem.cpp, src/engine/fluid.cp
 paths: [src/engine/jobsystem.cpp, src/engine/fluid.cpp, src/engine/factory.cpp, src/engine/steamaudio.cpp, src/engine/utils/logger.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Log lines carry the thread's name (`Log_SetThreadName`; an unnamed thread shows as `t1`, `t2`...).
 
@@ -39,4 +39,10 @@ and PNG threads, the new-world map preview, the server console, bug-report sends
   (`core.gotcha-sim-vs-wall-time`); `RAYLIBGAME_FACTORY_LOCKSTEP` makes the factory wait (`core.switch-lockstep`).
 - Prefer `WorldJobs()` for new background work (inferred from the pool's role; no written rule was found).
 
-Not checked: which thread the network transport (GNS) calls back on; the exact locks of each subsystem.
+**Network (GNS):** game code never runs on GameNetworkingSockets' own threads. `Net_Poll()` (net.cpp) calls
+`RunCallbacks()`, so the status callback (`OnStatus`: accepts, connects, disconnects) runs on the thread that called
+`Net_Poll`, and messages are pulled with `ReceiveMessagesOnPollGroup`. The callers are the frame loop (main.cpp), the
+client's update (netclient.cpp) and the host's (hostserver.cpp): net handlers may touch the world without a lock, and
+must not be moved to a worker. Only the transport's delivery timing follows the wall clock.
+
+Not checked: the exact locks of each subsystem.

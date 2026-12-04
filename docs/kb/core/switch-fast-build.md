@@ -8,8 +8,8 @@ sources: [CMakeLists.txt, "CLAUDE.md Build and run", "#1758", "#2433"]
 paths: [CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 CMake option `RAYLIBGAME_FAST_BUILD`, default **OFF** (= Release, -O3).
 

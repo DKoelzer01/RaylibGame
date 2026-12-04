@@ -8,8 +8,8 @@ sources: [src/engine/dvec3.h:DVec3, src/engine/scene.h:Scene::renderOrigin, src/
 paths: [src/engine/dvec3.h, src/engine/scene.h, src/engine/worldtypes.h, src/engine/player.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 World positions that must stay exact are `DVec3` (three doubles, src/engine/dvec3.h): `Player::position`, a body's
 `worldPos`, orbit state, `Planetoid::spinAngle[3]`. A float `Vector3` world position is only valid in render space:

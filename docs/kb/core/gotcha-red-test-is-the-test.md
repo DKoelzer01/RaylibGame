@@ -8,8 +8,8 @@ sources: ["docs/notes/incidents.md Recurring patterns 1 and 2", tools/ci/known_f
 paths: [docs/notes/incidents.md, tools/ci/known_failures.txt]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a scenario or bench fails, mostly on the runner, and the game is blamed.
 

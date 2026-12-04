@@ -9,8 +9,8 @@ sources: [.github/CI.md, tools/ci/nogl_scenarios.sh, tools/sandbox.sh, tools/reg
 paths: [.github/CI.md, .github/workflows/pr-checks.yml, .github/workflows/selfhosted.yml, tools/ci/nogl_scenarios.sh, tools/sandbox.sh]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 | where | what runs | how |
 |---|---|---|
@@ -24,8 +24,15 @@ Facts to plan a test by:
   A **planet** scenario needs the runner (it selects by tag: `water.test-map-where-tests-run`) or this PC.
 - Runner evidence: label the PR `runner-evidence` and start a runner run on its head SHA.
 - Known failures are in `tools/ci/known_failures.txt`: do not re-diagnose them.
-- The runner is much slower than this PC (`core.gotcha-red-test-is-the-test`) and sets `RAYLIBGAME_TIMING_GATES=0`:
-  `c.timingLt` is only reported there.
+- The runner is much slower than this PC (`core.gotcha-red-test-is-the-test`) and every scenario step of
+  selfhosted.yml sets `RAYLIBGAME_TIMING_GATES=0`: `c.timingLt` is only reported there (scenario.cpp).
+- What a runner run covers (selfhosted.yml, labels `self-hosted, linux, raylibgame-linux, gpu`): a PR's run takes only
+  the scenarios `tools/ci/scenario_map.txt` maps to its changed files, minus those the null-GL shards already ran. A
+  full run takes part 1 (tags fluid, frames, factory) and part 2 (craft, skills, world, caves, combat, creatures,
+  audio, net) side by side; `tag:pose`, world generation metrics and perf budgets only in the full tier (nightly,
+  integration branches). A scenario with none of those tags must be local-only (static check 5).
+- This is the user's home PC: a window an agent opens stays unfocused, and no real keyboard or mouse input is ever
+  injected (CLAUDE.md, "The machine slot").
 - Every local batch: `timeout 900 bash -c '...'`; check it 15-45 s after starting.
 - Perf numbers are invalid while another session compiles or runs. Nothing runs here while the user playtests.
 

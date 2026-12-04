@@ -8,8 +8,8 @@ sources: [src/engine/player.h:Player, src/space/animals.h, src/space/creatures.h
 paths: [src/engine/player.h, src/space/animals.h, src/space/creatures.h, src/space/projectiles.h, src/engine/worldtypes.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Read the declaration before you write a spec that moves or compares positions; mixing spaces compiles and is wrong.
 

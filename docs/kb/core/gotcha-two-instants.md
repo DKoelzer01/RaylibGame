@@ -9,8 +9,8 @@ sources: ["docs/notes/incidents.md Recurring patterns 4", "docs/notes/architectu
 paths: [src/engine/world.cpp, src/engine/frames.cpp, src/space/rocket.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a thing jumps metres in one step when it changes frame, docks, or when other code writes its state (16 m,
 13 m, 7.5 m in Plan 11 F5; #1436, #1460).

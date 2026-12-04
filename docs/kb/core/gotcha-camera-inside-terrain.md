@@ -9,8 +9,8 @@ sources: [src/space/scenario.h:ScenarioDef::expectNoClip, src/space/scenario.h:S
 paths: [src/space/scenario.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a capture shows black tubes, missing faces or see-through ground; it is reported as a renderer bug.
 

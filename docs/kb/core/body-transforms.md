@@ -8,8 +8,8 @@ sources: [src/engine/worldtypes.h:Planetoid, src/engine/world.cpp:Planetoid::toL
 paths: [src/engine/worldtypes.h, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 A body (`Planetoid`, src/engine/worldtypes.h) has its own voxel space ("body-local"): origin at the centre, axes that
 turn with the body. The member functions that cross between spaces:

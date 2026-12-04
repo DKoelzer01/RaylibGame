@@ -8,8 +8,8 @@ sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts
 paths: [src/engine/jobsystem.h, src/engine/jobsystem.cpp, src/engine/world.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 `JobSystem` (src/engine/jobsystem.h) is a fixed-size worker pool with a priority queue. The shared pool is
 `WorldJobs()` (world.h): chunk builds, foliage tiles, and what other subsystems submit.

@@ -9,8 +9,8 @@ sources: [src/engine/netid.h, src/engine/worldtypes.h:Planetoid::findNet, src/en
 paths: [src/engine/netid.h, src/engine/worldtypes.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Replication messages refer to things by `NetId` (uint64_t; kind in the top 8 bits), "never by pointers, vector indices
 or the runtime `Planetoid::id` (a per-run counter)" (netid.h).

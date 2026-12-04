@@ -9,8 +9,8 @@ sources: [src/engine/gpucompute.cpp:Compute_Available, src/platform/rcore_headle
 paths: [src/engine/gpucompute.cpp, src/platform/rcore_headless.c, tools/ci/nogl_scenarios.sh, tools/ci/nogl_exclude.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 The Linux build (`RAYLIBGAME_HEADLESS`, on by default on Linux) uses `src/platform/rcore_headless.c`: an off-screen GL
 4.3 context from EGL when there is a GPU, else a **null GL** of stub functions. `RAYLIBGAME_NO_GL=1` forces the null GL.

@@ -9,8 +9,8 @@ sources: [src/engine/plots.h:PartType, src/engine/plots.cpp:kPartSaveNames, src/
 paths: [src/engine/plots.h, src/engine/plots.cpp, src/engine/netproto.h, tools/ci/protocol_reservations.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 A worked example to copy: `PartType::Shrine` (#2402). `code_refs("Shrine", path_glob="src/**")` lists every place it
 touched: plots.h (1), plots.cpp (6), shrine.cpp.

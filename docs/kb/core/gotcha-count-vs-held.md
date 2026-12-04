@@ -9,8 +9,8 @@ sources: [src/engine/inventory.h:Inventory::count, src/engine/inventory.h:Invent
 paths: [src/engine/inventory.h, src/engine/inventory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a composed tool in the selected slot counts as not carried (#1462), draws as an empty glove (#1503), or a
 conveyor copies an item with data out of a chest (#1498).

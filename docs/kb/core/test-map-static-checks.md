@@ -9,11 +9,11 @@ sources: [tools/ci/static_checks.sh, tools/ci/prereview.sh, .github/CI.md, "docs
 paths: [tools/ci/static_checks.sh, tools/ci/prereview.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 `tools/ci/static_checks.sh [BASE]` runs in hosted CI, no build. The script's numbers (8 is used
-twice; 13 is missing from its header; .github/CI.md calls the clash check "Check 7"):
+twice; 13 is missing from its header; .github/CI.md and `reservation_clash.sh`'s own messages call the clash check "7"):
 
 | # | checks | result |
 |---|---|---|

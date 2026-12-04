@@ -8,8 +8,8 @@ sources: [CMakeLists.txt, src/engine/dvec3.h:DVec3, src/engine/worldtypes.h:Plan
 paths: [CMakeLists.txt, src/engine/worldtypes.h, src/engine/jobsystem.h, src/engine/simclock.h, src/engine/saveversion.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 RaylibGame is a C++17 game on raylib 5.5 with an OpenGL 4.3 core context: a planet-scale voxel survival game.
 
@@ -35,7 +35,8 @@ RaylibGame is a C++17 game on raylib 5.5 with an OpenGL 4.3 core context: a plan
   (`core.fp-determinism`, `core.integer-sim-files`, `core.cpu-gpu-terrain-twin`).
 - Order and numbers: part types, `kNetProtocol`, `kSaveVersion`, `kErosionBakeVersion` (`core.part-type-order`,
   `core.versioned-numbers`, `core.saves-versioning`); a removed part stays in its plot as `PartType::Count`
-  (`core.gotcha-removed-part-is-count`).
+  (`core.gotcha-removed-part-is-count`); line order in some data tables is identity
+  (`core.gotcha-positional-data-tables`).
 
 **Entry points**
 - `main()` in src/space/main.cpp: `Scenario_PrepareArgs` first, then logging, argv flags, the window, the world, the loop.

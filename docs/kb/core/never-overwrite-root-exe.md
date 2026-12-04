@@ -8,8 +8,8 @@ sources: [CMakeLists.txt, "CLAUDE.md Build and run"]
 paths: [CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 `./game.exe` in the root checkout is the user's playtest build. No agent build may write it and no agent may close it
 while the user plays.

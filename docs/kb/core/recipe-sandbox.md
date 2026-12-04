@@ -9,8 +9,8 @@ sources: [tools/sandbox.sh, "CLAUDE.md Build sandbox on deweyserver", "#2127", "
 paths: [tools/sandbox.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 `tools/sandbox.sh` builds a commit on deweyserver (Linux headless, its own ccache, -O1, no GNS unless asked) and runs
 one command there. Nothing runs on this PC, so it needs no machine slot and is safe while the user playtests.

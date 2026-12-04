@@ -8,8 +8,8 @@ sources: [src/engine/envflag.h:EnvFlag, src/engine/envflag.h:EnvFlagOr, src/spac
 paths: [src/engine/envflag.h, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: an A/B shows no difference, or a "GPU-only" test passes with the switch misspelt (incidents.md 2026-11-21).
 

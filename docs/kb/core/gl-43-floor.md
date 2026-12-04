@@ -9,8 +9,8 @@ sources: [src/engine/glcaps.h:GLCaps, src/engine/glcaps.cpp:GL_Caps, src/engine/
 paths: [src/engine/glcaps.h, src/engine/glcaps.cpp, src/engine/gpucompute.cpp, CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 raylib is built for an OpenGL 4.3 core context (`OPENGL_VERSION "4.3"`; `GRAPHICS_API_OPENGL_43` on the headless build).
 Without 4.3 there is no window: main.cpp shows the error box "RaylibGame: OpenGL 4.3 required". There is no 3.3
@@ -23,6 +23,7 @@ Anything above 4.3 must test `GL_Caps()` (glcaps.h) and keep its 4.3 path: `clip
 extension). `RAYLIBGAME_GL_LIMIT=43` reports them all off (`core.switch-gl-limit`).
 
 `Compute_Available()` is normally true, but false on the null GL (`core.null-gl-cpu-paths`) and callers keep CPU
+fallbacks.
 
 If broken: a crash or black output on a 4.3-only driver, which no test machine here has unless `GL_LIMIT` is set.
 

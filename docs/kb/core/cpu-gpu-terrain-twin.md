@@ -9,8 +9,8 @@ sources: [src/engine/voxel.cpp:PlanetField::caveDistance, src/engine/terraingpu.
 paths: [src/engine/voxel.cpp, resources/compute/terrain.glsl, resources/compute/terrain_density.comp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 The terrain density is computed on the CPU (`PlanetField` in src/engine/voxel.cpp) and on the GPU (`resources/compute/terrain.glsl`,
 `terrain_density.comp`). The two must agree **bit-exactly**: chunks built on either path must meet without cracks, and

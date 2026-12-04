@@ -9,8 +9,8 @@ sources: [src/engine/plots.cpp:Plot::remove, src/engine/plots.h:PartType, src/en
 paths: [src/engine/plots.cpp, src/engine/plots.h, src/engine/netid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: code crashes or acts on a part that is not there (a machine model, a sound, a refund for nothing); or part
 indices shift and a client, a save or a conveyor points at the wrong part.

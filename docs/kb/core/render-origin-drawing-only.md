@@ -8,8 +8,8 @@ sources: [src/engine/scene.h:Scene::renderOrigin, tools/ci/static_checks.sh, too
 paths: [src/engine/scene.h, tools/ci/static_checks.sh, tools/ci/render_origin_baseline.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 `Scene::renderOrigin` (DVec3, scene.h) is the floating origin: render space = world - renderOrigin. It is re-centred on
 the camera when the camera strays `originRebaseDistance` (1024 m) from it (`updateFloatingOrigin`). So a render-space

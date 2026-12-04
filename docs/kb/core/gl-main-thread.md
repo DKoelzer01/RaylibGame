@@ -8,8 +8,8 @@ sources: [src/engine/jobsystem.h:JobSystem, src/engine/worldtypes.h:Chunk, src/e
 paths: [src/engine/jobsystem.h, src/engine/terraingpu.h, src/engine/terrainarena.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 The GL context belongs to the main thread. "Jobs must not touch raylib/GL: workers produce CPU data and the main thread
 uploads it" (jobsystem.h).

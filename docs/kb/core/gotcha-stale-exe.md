@@ -8,8 +8,8 @@ sources: ["docs/notes/testing.md", "CLAUDE.md Testing", "docs/notes/incidents.md
 paths: [tools/quiet.sh]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a test "passes" or "fails" on code that is not yours; or a plain game window opens instead of the bench.
 

@@ -8,8 +8,8 @@ sources: [CMakeLists.txt]
 paths: [CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 **Targets** (CMakeLists.txt)
 | target | made from | notes |

@@ -9,8 +9,8 @@ sources: [tools/ci/engine_boundary.sh, tools/ci/static_checks.sh, CMakeLists.txt
 paths: [tools/ci/engine_boundary.sh, CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 The `engine` static library is built first; the game links it. A file under `src/engine` must not `#include` anything
 from `src/space`, `src/editor` or `src/fantasy`: not by path, and not by a bare header name that exists only there.

@@ -8,8 +8,8 @@ sources: [CMakeLists.txt, "src/engine/voxel.cpp:TEST(Voxel, TerrainSamplesMatchO
 paths: [CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 `engine`, `game_objs` and `game` compile with `-ffp-contract=off` (CMakeLists.txt): no fused multiply-add, so float
 code rounds the same whatever the compiler, `-march` or `-O` level. There is no `-ffast-math`. `-O1` agent builds and

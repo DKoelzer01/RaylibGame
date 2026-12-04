@@ -8,8 +8,8 @@ sources: ["#1693", "#1881", "#1015", "#2457", "#1412", "#2113", "#667", "#311", 
 paths: [docs/notes/architecture.md, CLAUDE.md]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Dated snapshot; check an issue with `issue_search` before relying on a line here.
 
@@ -38,6 +38,7 @@ carry "fixed in open PR". #2130 (per-scenario feature profiles) is open. Legacy 
 
 **Stale text to distrust** (the code is right): CLAUDE.md's "staging = 43" (`kNetProtocol` is 88) and "saves ... depend
 on [part order]"; the "saved by index" comments in the `PartType` enum; the exit-code line in static_checks.sh's header;
-a CMakeLists.txt comment about "3.3-only GPUs".
+a CMakeLists.txt comment about "3.3-only GPUs"; "static check 7" in reservation_clash.sh's messages (it is check 8).
+The owner's rulings on these: `core.state-owner-answers`.
 
 Not checked for this card: runner pass rates.

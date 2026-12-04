@@ -8,8 +8,8 @@ sources: [src/engine/saveversion.h, src/engine/savemigrate.h, src/engine/savemig
 paths: [src/engine/saveversion.h, src/engine/savemigrate.h, src/engine/savemigrate.cpp, src/space/gamesave.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 **Numbers** (src/engine/saveversion.h, at b5be3c6c)
 - `kSaveVersion = 14`: the world file's first line is `RAYLIBGAME_SAVE 14`. Every section in the save (extras, plots,

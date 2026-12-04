@@ -8,8 +8,8 @@ sources: [CMakeLists.txt, tools/regression.sh, "docs/notes/testing.md Unit tests
 paths: [CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: the game starts with missing shaders, textures or data; or unit tests that read `resources/` fail only when
 started from another folder.

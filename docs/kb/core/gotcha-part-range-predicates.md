@@ -9,8 +9,8 @@ sources: [src/engine/plots.h:IsMachine, src/engine/plots.h:IsRotationPart, src/e
 paths: [src/engine/plots.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a newly added part is silently treated as a machine (or not), as a rotation part, a rocket part or a shape.
 

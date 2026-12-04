@@ -9,8 +9,8 @@ sources: [src/space/scenario.h:ScenarioCtx::waitingForWall, src/space/scenario.h
 paths: [src/space/scenario.h, src/space/scenario.cpp, tools/ci/wall_clock_check.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 Symptom: a scenario passes on this PC and times out, or checks too early, on the runner or under no-render.
 

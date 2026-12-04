@@ -9,8 +9,8 @@ sources: [src/engine/glcaps.cpp:GL_Caps, src/engine/glcaps.h:GLCaps, "#286"]
 paths: [src/engine/glcaps.cpp, src/engine/glcaps.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 `GL_Caps()` (src/engine/glcaps.cpp) reads `RAYLIBGAME_GL_LIMIT` once, at its first call. Only the exact value `43`
 does anything (`strcmp(lim, "43") == 0`): `GLCaps::limited` is true and `clipControl`, `bufferStorage`,

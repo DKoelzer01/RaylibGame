@@ -9,8 +9,8 @@ sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, tes
 paths: [src/space/scenario.h, src/space/scenario.cpp, tools/ci/scenario_owners.txt, tools/ci/static_checks.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c core-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
 ---
 New tests are scenarios, not `--test-*` flags (CLAUDE.md). One file per scenario in `tests/scenarios/` (about 370 `SCENARIO(`
 in 279 files at b5be3c6c); the glob compiles it into game.exe, no CMake edit.
