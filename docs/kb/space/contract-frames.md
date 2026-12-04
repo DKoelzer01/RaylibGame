@@ -1,0 +1,41 @@
+---
+id: space.contract-frames
+title: Space and body frames: who owns what in a rocket's flight
+kind: contract
+area: space
+areas: [space, water]
+topics: [frames, rocket, station, plan11]
+sources: [src/space/rocket.cpp:FlightStep, src/space/station.cpp:Station_Update, src/engine/frames.cpp, src/engine/player.cpp, "#667", "#1457", "#2074", "decisions.md 2026-11-22"]
+paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/frames.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 e4296734 space-verify
+status: draft
+---
+Body frames (Plan 11, #667) are Water's: `water.body-frames`, `water.frames-doubles-netid`, `water.switch-frames`
+(`RAYLIBGAME_FRAMES`, off by default). This card is the boundary.
+
+**Water (frames.cpp) promises:**
+- `Frames_On()`; `Frames_Acceleration(bodies, frame)` (gravity in a frame); `Frames_Choose` and `Frames_Convert`
+  (which body's frame, and the state re-expressed in it); `Frames_Pose(body)` (a body's pose and acceleration).
+- A flying rocket is never a frame; a station is one (`vehicle && !freeFall` is skipped).
+
+**Space (rocket.cpp, station.cpp) promises:**
+- The rocket keeps both a global state (`com`, `vel`) and a frame state; with frames on the frame state is the truth
+  and the global one is derived.
+- The frame is switched only at a step's last substep (`space.invariant-frame-switch-last-substep`).
+- Each station publishes `freeFall = true` and `freeFallAcc` = the parent's acceleration plus its own two-body
+  gravity, every `Station_Update`, so a player in a station's frame floats.
+- The frame state is saved as `rocket_frame` (`space.contract-saves`).
+- With frames off, everything still works on the global path (`GravityAt`).
+
+**Open at the boundary:** rocket drag and the "in orbit" altitude still use rocket.cpp's own 35 km instead of the
+world file's air (noted in `worldprofile.h`); telemetry uses the strongest pull, not the frame
+(`space.gotcha-telemetry-dominant`). Terra's orbit round the star waits for frames (#1273).
+
+**Ruling (decisions.md 2026-11-22):** stations become fixed station frames with a free-fall term in step F5.
+
+Tests on the boundary: the `-pose` twins and `rocket/frame-save` (`space.test-map-scenarios`),
+`water.test-map-frames-scenarios`.
+
+Do not: change `Frames_*` from a space task, or call `Frames_Convert` mid-step. Ask Water.
