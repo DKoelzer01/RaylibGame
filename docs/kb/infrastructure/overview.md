@@ -5,7 +5,7 @@ kind: overview
 area: infrastructure
 confidence: code-verified
 sources: ["deweyserver ~/llm/docker-compose.yml", "deweyserver ~/mcp-stack/docker-compose.yml", "memory #31", "memory #38", "memory #39", "CLAUDE.md#The machine slot"]
-paths: [tools/llm-bench/README.md, tools/sandbox.sh, tools/coord/waker.ps1]
+paths: [tools/llm-bench/README.md, tools/sandbox.sh]
 verified: 2026-12-04 dbee6a5e Deweyserver Infrastructure
 status: draft
 ---

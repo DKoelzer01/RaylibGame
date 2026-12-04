@@ -22,8 +22,8 @@ try {
     $in = $raw | ConvertFrom-Json
     if ($env:RAYLIBGAME_STOP_GUARD -eq '0') { exit 0 }
     $cwd = ("$($in.cwd)" -replace '\\', '/')
-    # (#2966) The user's global pause: <main checkout>/build/stop-all-work lets every session stop (the waker reads it
-    # too). The main checkout is the folder above .claude/worktrees/, or RaylibGame next to a sibling RaylibGame-<name>.
+    # (#2966) The user's global pause: <main checkout>/build/stop-all-work lets every session stop.
+    # The main checkout is the folder above .claude/worktrees/, or RaylibGame next to a sibling RaylibGame-<name>.
     $stopAll = $env:RAYLIBGAME_STOP_ALL_FILE   # tests
     if (-not $stopAll) {
         if ($cwd -match '^(.*?)/\.claude/worktrees/') { $stopAll = "$($Matches[1])/build/stop-all-work" }
