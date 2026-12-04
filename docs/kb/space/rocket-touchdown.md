@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:FlightStep, src/space/rocket.cpp:Land, src/space/
 paths: [src/space/rocket.cpp, resources/data/ship_parts.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Contact** is tested in `FlightStep`:
 - ignored for the first 1.0 s of `flightTime` (a load sets `flightTime` to at least 2.0 s);

@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:DrawOrbitMap, src/space/rocket.cpp:Rocket_DrawHUD
 paths: [src/space/rocket.cpp, src/space/rocket.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **What it is.** A 2D picture of the rocket's orbit, drawn instead of the flight HUD while the map view is on. The Map
 key (`Act::Map`, M by default) toggles it aboard; `Rocket_MapView()` reads the state, `Rocket_SetMapView(bool)` sets

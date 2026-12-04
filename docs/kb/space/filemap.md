@@ -8,8 +8,8 @@ sources: [src/space/rocket.h, src/space/station.h, src/space/stationvolumes.h, s
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/bodies.cpp, src/engine/ring.cpp, src/engine/starmath.cpp, tests/scenarios/rocket_frames.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Game side (`src/space/`)**
 - `rocket.h/.cpp`: the rocket: stats, launch, flight, autopilot, landing, heat, HUD, orbit map (`DrawOrbitMap`), deploy/dock/undock,

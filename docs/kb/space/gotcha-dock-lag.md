@@ -8,15 +8,15 @@ sources: [src/space/rocket.cpp:Rocket_Dock, src/space/rocket.h:Rocket_TestStatio
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Symptom (#1460, closed):** `--seed 42 --bench 3 --time-scale 8 --test-station` docked once, but docking again and
 taking fuel back failed; the undocked rocket appeared tens of metres from where it should be.
 
 **Cause:** the dock code placed the plot from the vehicle `Planetoid`'s `worldPos`. That is written at the end of the
 previous step, while the simulated centre of mass `com` is current. At 8x time scale and orbital speed the gap was
-59 m, more than `kDockRange` (40 m).
+59 m, more than `kDockRange` (40 m). (The 59 m is from the comment in `Rocket_Dock`; the issue text has no number.)
 
 **Fix:** `Rocket_Dock` computes the plot origin from `com`. `Rocket_TestStationGap()` (distance from `com` to the
 station's nearest part, m; -1 if none) lets the bench print the gap.

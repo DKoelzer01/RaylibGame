@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Rocket_DrawHUD, src/space/dockaid.h:ComputeDockAi
 paths: [src/space/rocket.cpp, src/space/dockaid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** `ComputeDockAid(relPos, relVel, ourAxis, targetAxis)` returns `DockAid { range, closingSpeed, lateralSpeed,
 closestApproach, timeToClosest, alignmentDeg }`. `Rocket_DrawHUD` calls it with both axes `DVec3(0, 0, 0)`, because

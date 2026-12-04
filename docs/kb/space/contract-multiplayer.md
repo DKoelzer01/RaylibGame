@@ -9,8 +9,8 @@ sources: [src/space/hostserver.cpp, src/engine/netproto.h:kNetProtocol, tools/ci
 paths: [src/space/hostserver.cpp, src/engine/netproto.h, src/space/rocket.cpp, src/space/station.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **State on staging:** rocket flight and stations are not networked. hostserver.cpp calls nothing from `Rocket_*` and
 only `Station_ToggleHatch` from the station code; netproto.h has no rocket or station message. A flying rocket and a

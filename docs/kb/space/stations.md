@@ -8,8 +8,8 @@ sources: [src/space/station.cpp:Station_Create, src/space/station.cpp:Station_Up
 paths: [src/space/station.cpp, src/space/station.h, src/space/rocket.cpp, src/space/dockaid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Founding.** `Rocket_DeployStation()` needs a `PartType::StationCore` aboard and a bound orbit with periapsis of at
 least 30 km. It calls `Station_Create(Scene&, Planetoid& parent, DVec3 pos, Vector3 vel, Quaternion rot, float extent)`

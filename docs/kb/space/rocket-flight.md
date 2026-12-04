@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Launch, src/space/rocket.cpp:FlightStep, src/spac
 paths: [src/space/rocket.cpp, src/space/rocket.h, resources/data/ship_parts.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **State.** `rocket.cpp` keeps one rocket in an anonymous namespace: `state` (`RocketState::None / OnPad / Flying`),
 centre of mass `com` (DVec3, m), `vel` (m/s), rotation, angular velocity, throttle, fuel (kg), `flightTime` (s).
@@ -44,4 +44,6 @@ Why substeps: at 100x warp one frame covers seconds of flight; a fixed small ste
 
 Do not: read the vehicle body's `worldPos` as the rocket's position inside a step (it lags, `space.gotcha-dock-lag`);
 use `com`. Do not change the air numbers in one place only: `worldprofile.h` declares air per world, but `rocket.cpp`
-still uses its own constants.
+still uses its own constants. The target is the world file's air (`WorldProfile::airTop`, `airScaleHeight`,
+`airDensity`); the worldprofile.h comment ties the move to Plan 11 F5 (#667). Until then every body with air has
+Terra's, and a second planet with other air (Ashfall, #1281) needs that move first.

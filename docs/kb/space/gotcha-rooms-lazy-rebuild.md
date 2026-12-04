@@ -8,8 +8,8 @@ sources: [src/space/station.cpp:Station_Pressurised, src/space/stationvolumes.h:
 paths: [src/space/station.cpp, src/space/stationvolumes.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** nothing scans a station's rooms each step. `Station_Pressurised(body, worldPos)` compares `plot->version`
 with the version of its last scan and only then calls `Station_FindRooms` and `Station_CarryPressure`.

@@ -8,8 +8,8 @@ sources: [src/engine/starmath.h, src/engine/bodies.h, src/engine/world.cpp:advan
 paths: [src/engine/starmath.h, src/engine/bodies.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** two file-top comments are out of date and contradict the code under them.
 
@@ -24,4 +24,4 @@ Also stale: `stationvolumes.h` says the air model (stationair.h) "gets one modul
 (`space.invariant-append-only-kinds`).
 
 **What to do:** take behaviour from the functions (`code_body`), not from these headers. Do not cite these
-comments as a source in a card or spec.
+comments as a source. The code is right; a PR touching one of these files fixes its comment.

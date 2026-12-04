@@ -8,8 +8,8 @@ sources: [src/space/main.cpp, src/engine/world.cpp:ReloadSystemDef, resources/da
 paths: [src/space/main.cpp, src/engine/world.cpp, resources/data/bodies_asteroids.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Name:** command line `--bodies <path>`; main.cpp stores it in `worldGen.bodiesPath`. **Default:**
 `resources/data/bodies.txt` (Terra, Luna, the ring, three asteroids, the star).

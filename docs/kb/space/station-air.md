@@ -8,8 +8,8 @@ sources: [src/space/stationvolumes.h:Station_FindRooms, src/space/stationvolumes
 paths: [src/space/stationvolumes.h, src/space/station.cpp, src/space/buildtool.cpp, src/engine/plots.h, src/space/survival.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Rooms.** `Station_FindRooms(const Plot&)` flood-fills (6-connected) from a shell one cell outside the plot's
 occupied box. Empty cells the fill cannot reach are rooms: `AirRoom { cells, volume, seed, members }`, volume = cells
@@ -34,7 +34,9 @@ height, the air is breathable and the vacuum clock is 0.
 Station_ToggleHatch(Plot&, int partIndex, std::vector<PartEdit>* edits = nullptr)` returns 1 opened, 0 shut, -1 not a
 hatch, -2 interlocked. An Airlock will not open while another open Airlock is within `kAirlockInterlock = 3.0 m`.
 Joined players send machine action `kMachineActToggleHatch` (18, machineact.h); the host refuses with "Interlocked: the other door of the lock is open".
-Recipes (`recipes.txt`): hatch = 4 iron_plate (GUESS cost), airlock = 1 hatch + 2 iron_plate.
+Recipes (`recipes.txt`): hatch = 4 iron_plate (GUESS cost), airlock = 1 hatch + 2 iron_plate; neither has a line
+in `recipe_unlocks.txt` (what gates them is not checked: ask Progression). An open door draws nothing: the plot
+mesh and the art model both skip it (`HatchOpen` in machinemodels.cpp), so the doorway is empty.
 
 Why a flood fill: rooms come from what the player built, with no room objects to keep in step.
 

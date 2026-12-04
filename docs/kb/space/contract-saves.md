@@ -9,8 +9,8 @@ sources: [src/space/rocket.cpp:Rocket_Save, src/space/rocket.cpp:Rocket_LoadLine
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/ring.cpp, src/space/gamesave.cpp, src/engine/saveversion.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 `kSaveVersion` is 14. The space lines live in the world file's extras block, written by the hook in
 `GameSave_Register` in this order: `NetId_Save` first, ... `Rocket_Save(f)`, `Station_Save(f)`. Load: `Station_Reset()`
@@ -33,8 +33,9 @@ and promoted rocks. A `ringNo` with no ring is skipped on load.
 
 **Not saved:** room air (rooms load at 1 atm), warp level, autopilot mode, part temperature.
 
-**The save side promises:** unknown tokens are skipped (unverified), so a new space line does not break older
-builds; parts are saved by name through the `part_palette` line (version 14, #1881); saves from before version 13 are refused (#1693).
+**The save side promises:** an unknown token is dropped, word by word (`space.gotcha-save-unknown-tokens`); parts
+are saved by name through the `part_palette` line (version 14, #1881); a version 13 save is migrated
+(savemigrate.cpp), older ones are refused (`kOldestSaveVersion` = 13, #1693).
 
 Changing a line's format is save-breaking: note it in the PR. Frames in the player
 record: `water.contract-saves`.

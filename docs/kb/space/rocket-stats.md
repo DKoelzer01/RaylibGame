@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Rocket_Stats, src/space/rocket.cpp:Load, src/engi
 paths: [src/space/rocket.cpp, resources/data/ship_parts.txt, src/engine/plots.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Data file** `resources/data/ship_parts.txt`, read by `Load()` in rocket.cpp. Four line forms:
 - `item | mass kg | thrust kN | isp s | fuel kg | text` (at least 5 columns; thrust is stored in N);

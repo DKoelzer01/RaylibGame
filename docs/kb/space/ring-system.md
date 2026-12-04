@@ -8,8 +8,8 @@ sources: [src/engine/ring.h:RingSystem, src/engine/ring.cpp, src/engine/world.cp
 paths: [src/engine/ring.cpp, src/engine/ring.h, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 A `ring` line with an `orbit` becomes one `RingSystem` (list: `Rings()` in world.cpp). Terra's ring `rock` has 60,000
 rocks at 50,000 m altitude.

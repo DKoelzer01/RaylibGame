@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Rocket_Warp, src/space/rocket.cpp:Rocket_SetWarp,
 paths: [src/space/rocket.cpp, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Levels.** `kWarps = {1, 2, 5, 10, 25, 50, 100}`; `Rocket_SetWarp(level)` takes 0..6 (level 6 = 100x).
 `float Rocket_Warp()` returns the factor, and 1.0 unless the state is `RocketState::Flying`.

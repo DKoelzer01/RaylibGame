@@ -8,8 +8,8 @@ sources: [src/engine/world.cpp:generateWorld, src/engine/world.cpp:PlaceBodyOnOr
 paths: [src/engine/world.cpp, src/engine/worldtypes.h, src/engine/bodies.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **`generateWorld(Scene&)`** walks the loaded `SystemDef` in file order:
 - clears the star (`Star_Clear`) and the ids (`NetId_Reset`);

@@ -8,8 +8,8 @@ sources: [src/engine/ring.cpp, src/engine/ring.h:RingSystem, resources/data/bodi
 paths: [src/engine/ring.cpp, src/engine/ring.h, resources/data/bodies.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Three things name a rock by its index in its `RingSystem`:
 - the promoted body's `netId` = `NetId_Make(NetKind::RingRock, nameHash << 32 | rock)`, name `<ring>_<rock>`;

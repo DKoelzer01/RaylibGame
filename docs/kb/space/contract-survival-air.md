@@ -9,8 +9,8 @@ sources: [src/space/survival.cpp:Survival_StepFor, src/space/rocket.h:Rocket_Bre
 paths: [src/space/survival.cpp, src/space/rocket.cpp, src/space/station.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 `Survival_StepFor` (survival.cpp) decides each step whether a player breathes. Space gives it three answers.
 

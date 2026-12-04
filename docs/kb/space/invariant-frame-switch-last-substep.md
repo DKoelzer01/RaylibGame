@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:FlightStep, src/space/rocket.cpp:Rocket_Update, "
 paths: [src/space/rocket.cpp, src/engine/frames.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 `advanceBodies` moves all bodies to the END of the step before `Rocket_Update` runs its substeps. So during the
 substeps the body poses are already one step ahead of the rocket.

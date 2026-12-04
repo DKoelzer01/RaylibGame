@@ -8,8 +8,8 @@ sources: [src/space/station.cpp:Station_Reset, src/engine/ring.cpp, "#1709", "#2
 paths: [src/space/station.cpp, src/engine/ring.cpp, src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Symptom (#1709, --test-station reaches no orbit):** part of the failure was a dangling `player.nearest`: stations
 were destroyed on a reset or load while the player still pointed at one.

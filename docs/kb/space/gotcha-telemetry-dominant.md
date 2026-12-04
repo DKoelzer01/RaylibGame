@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Rocket_Telemetry, src/space/rocket.cpp:Dominant, 
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** `Rocket_Telemetry(world)` and the orbit map (`DrawOrbitMap`) take their reference body from `Dominant()`,
 the body whose gravity is strongest at the rocket. With `RAYLIBGAME_FRAMES=1` the flight itself runs in the frame

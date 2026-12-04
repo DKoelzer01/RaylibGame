@@ -8,8 +8,8 @@ sources: [src/engine/starmath.cpp:Star_Active, src/engine/world.cpp:advanceBodie
 paths: [src/engine/starmath.cpp, src/engine/world.cpp, src/engine/scene.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Name:** `RAYLIBGAME_STAR`, read by `EnvFlag("RAYLIBGAME_STAR")` in `Star_Active()`. **Default: off** (unset, "",
 "0", "false", "off" all mean off).

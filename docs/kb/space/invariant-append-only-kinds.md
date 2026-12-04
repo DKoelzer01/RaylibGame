@@ -1,29 +1,27 @@
 ---
 id: space.invariant-append-only-kinds
-title: New PartType and BodyKind values go at the end (network ids and the join fingerprint, not saves)
+title: New PartType and BodyKind values go at the end (the network sends the enum number)
 kind: invariant
 area: space
 topics: [parts, bodykind, saves, multiplayer, enum]
-sources: [src/engine/bodies.h:BodyKind, src/engine/bodies.cpp:FormatBodyDef, src/engine/plots.h:PartType, src/engine/plots.h:IsRocketPart, src/engine/saveversion.h:kSaveVersion, src/engine/world.cpp:WorldFingerprint, "CLAUDE.md#Sessions and coordination", "#1881", "#1275"]
-paths: [src/engine/plots.h, src/engine/bodies.h, src/engine/saveversion.h]
+sources: [src/engine/netproto.h:NetPart, src/space/hostserver.cpp:ToNet, src/space/hostserver.cpp:ToPart, tools/ci/protocol_reservations.txt, src/engine/bodies.h:BodyKind, src/engine/bodies.cpp:FormatBodyDef, src/engine/plots.h:PartType, src/engine/plots.h:IsRocketPart, src/engine/saveversion.h:kSaveVersion, src/engine/world.cpp:WorldFingerprint, "CLAUDE.md#Sessions and coordination", "#1881", "#1275"]
+paths: [src/engine/plots.h, src/engine/netproto.h, src/space/hostserver.cpp, src/engine/bodies.h, src/engine/saveversion.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
-**Rule (CLAUDE.md):** new part types go directly before `PartType::Count`; the last two today are `Hatch` and
-`Airlock` (#1275, Plan 13 step 3: stations v2).
+**Rule:** a new part type goes directly before `PartType::Count` (the last two today: `Hatch`, `Airlock`) and takes
+a new `kNetProtocol` number (83 the shrine, 88 the hatch).
 
 **What depends on the order:**
-- Network part ids go by enum position (CLAUDE.md; not re-read in the net code here).
-- Saves do NOT since `kSaveVersion` 14 (#1881, name palette in the world save): a `part_palette` line maps saved
-  numbers to part names. Still append.
-- `BodyKind { Asteroid, Planet, Moon, Ring, Star }`: saves and join data write the kind as a word (`FormatBodyDef`).
-  Its number is only hashed into the world fingerprint (world.cpp): inserting a kind makes old and new builds refuse
-  to join.
+- The network: `NetPart::type` is a `uint8_t` holding the enum number (`ToNet` / `ToPart` in hostserver.cpp,
+  netclient.cpp). No name table crosses the wire. The byte allows 256 types; there are 84.
+- Saves do NOT since `kSaveVersion` 14 (#1881): a `part_palette` line maps saved numbers to names.
+- `BodyKind { Asteroid, Planet, Moon, Ring, Star }` is saved and sent as a word (`FormatBodyDef`); its number is
+  hashed into `WorldFingerprint`, so an inserted kind makes old and new builds refuse to join.
 
 `IsRocketPart` is the range `RocketEngine..LandingLeg` plus `Cabin` and `StationCore`: a new rocket part needs its
 own term.
 
-If broken: host and clients disagree on part types, with no loud failure. Changed messages also need a
-`kNetProtocol` number (`space.contract-multiplayer`).
+If broken: host and client read different part types, silently. Steps: `space.recipe-add-part-type`.

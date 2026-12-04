@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp, src/space/station.cpp, src/space/stationvolumes.
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/space/stationvolumes.cpp, src/space/buildtool.cpp, src/engine/bodies.cpp, src/engine/starmath.cpp, src/engine/worldprofile.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Unit tests sit at the bottom of the .cpp they test, under `RAYLIBGAME_UNIT_TESTS`; hosted CI runs them on every PR
 (`game_tests`). Suites of this area:

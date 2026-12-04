@@ -8,8 +8,8 @@ sources: [tests/scenarios/rocket_frames.cpp, tests/scenarios/space_luna_walk.cpp
 paths: [tests/scenarios/rocket_frames.cpp, tests/scenarios/space_luna_walk.cpp, tests/scenarios/space_station_air.cpp, tests/scenarios/space_station_hatch.cpp, tests/scenarios/space_star_eclipse.cpp, tests/scenarios/space_star_year.cpp, tools/ci/nightly_scenarios.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Owner of `rocket/*` and `space/*`: Space (`tools/ci/scenario_owners.txt`). File-to-tag rules: `tools/ci/scenario_map.txt`.
 

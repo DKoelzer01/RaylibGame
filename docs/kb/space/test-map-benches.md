@@ -8,8 +8,8 @@ sources: [src/space/main.cpp, src/space/rocket_test.cpp:RocketTest_Update, src/s
 paths: [src/space/rocket_test.cpp, src/space/main.cpp, tools/regression.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Old-style bench flags (new tests are scenarios, `space.test-map-scenarios`). In `tools/regression.sh` an `H` line runs
 headless on the runner, an `L` line on this PC (machine slot). The `space` set is opt-in: `tools/regression.sh space`;

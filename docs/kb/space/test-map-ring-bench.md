@@ -8,8 +8,8 @@ sources: [src/space/ring_test.cpp:RingTest_Update, src/engine/ring.cpp, tools/re
 paths: [src/space/ring_test.cpp, src/engine/ring.cpp, src/engine/ring.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 `--seed 42 --bench 3 --test-ring` (an `L` line of the opt-in `space` set in `tools/regression.sh`; needs this PC and
 the machine slot). `RingTest_Update` in `src/space/ring_test.cpp` is the only automated guard of `RingSystem`: no

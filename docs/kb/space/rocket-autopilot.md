@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:RunAutopilot, src/space/rocket.h:RocketAutopilot,
 paths: [src/space/rocket.cpp, src/space/rocket.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 `enum class RocketAutopilot { Off, Ascent, Circularize, Deorbit, Land }`. Set with
 `Rocket_SetAutopilot(mode, targetAltitude = 45000.0)` (m). `RunAutopilot` in rocket.cpp steers and sets the throttle

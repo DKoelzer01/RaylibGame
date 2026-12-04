@@ -8,8 +8,8 @@ sources: [src/space/main.cpp, src/engine/world.cpp:advanceBodies, src/space/stat
 paths: [src/space/main.cpp, src/engine/world.cpp, src/space/station.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Each sim step in `src/space/main.cpp` runs in this order:
 1. `advanceBodies(world, dt)`: world clock, spins, orbits, sun direction;

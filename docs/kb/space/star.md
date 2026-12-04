@@ -8,8 +8,8 @@ sources: [src/engine/starmath.h, src/engine/starmath.cpp:Star_Configure, src/eng
 paths: [src/engine/starmath.cpp, src/engine/starmath.h, src/engine/world.cpp, src/engine/scene.cpp, resources/data/bodies.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **What it is.** Plan 13 step 1 (#1273). The `star sol` line of bodies.txt is not a `Planetoid`: `generateWorld` hands
 it to `Star_Configure(radius, luminosity, distance, year)`, and `ReloadSystemDef` skips it as "not a body in the

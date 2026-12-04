@@ -9,8 +9,8 @@ sources: [src/space/rocket.cpp:FlightStep, src/space/station.cpp:Station_Update,
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/frames.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Body frames (Plan 11, #667) are Water's: `water.body-frames`, `water.frames-doubles-netid`, `water.switch-frames`
 (`RAYLIBGAME_FRAMES`, off by default). This card is the boundary.

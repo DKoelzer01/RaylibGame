@@ -8,8 +8,8 @@ sources: [src/engine/bodies.h:BodyDef, src/engine/bodies.cpp:ParseBodyDef, src/e
 paths: [src/engine/bodies.cpp, src/engine/bodies.h, src/engine/worldprofile.cpp, src/engine/worldprofile.h, resources/data/bodies.txt, resources/data/worlds/terra.txt, resources/data/worlds/luna.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **The file.** `resources/data/bodies.txt`, one body per line: `<kind> <name> key=value...`. Kinds:
 `enum class BodyKind { Asteroid, Planet, Moon, Ring, Star }`. Keys read by `ParseBodyDef(line, out, error)`:

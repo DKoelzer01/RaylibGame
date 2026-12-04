@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Launch, src/space/rocket.cpp:Rocket_Undock, src/s
 paths: [src/space/rocket.cpp, resources/data/tiers.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** `QuestBook_Count("launch")` is the first line of `Launch` in rocket.cpp, before its null checks. `Launch`
 is also what `Rocket_Undock` calls, and what any throttle does while docked: a station has `surfaceGravity` 0, so

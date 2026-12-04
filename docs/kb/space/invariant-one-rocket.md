@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Rocket_Reset, src/space/rocket.cpp:Rocket_Save, s
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 All flight state (state, com, vel, rotation, throttle, fuel, flightTime, warp, autopilot, damage, the frame state)
 is file-level in an anonymous namespace of `src/space/rocket.cpp`. The API has no rocket handle: `Rocket_Boarded()`,

@@ -8,8 +8,8 @@ sources: [src/engine/world.cpp:Planetoid::Planetoid, src/engine/frames.cpp, src/
 paths: [src/engine/worldtypes.h, src/engine/world.cpp, src/engine/frames.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** the `Planetoid` constructor that takes an `EmptyField` sets `vehicle = true`, `surfaceGravity = 0` and
 `gravityRadius = 1`. Both a flying rocket and a station are built with it, so `vehicle` means "a body made of parts,

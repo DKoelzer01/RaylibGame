@@ -8,8 +8,8 @@ sources: [src/space/survival.cpp:Survival_StepFor, tests/scenarios/space_luna_wa
 paths: [src/space/survival.cpp, tests/scenarios/space_luna_walk.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Symptom (#2751):** `space/luna-walk` failed on the runner (0 of 20 passes since 2026-11-28, says the scenario's
 comment) with "the player died or was respawned (last harm

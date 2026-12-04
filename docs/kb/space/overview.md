@@ -8,8 +8,8 @@ sources: [src/space/rocket.h, src/space/station.h, src/engine/bodies.h, src/engi
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/bodies.cpp, src/engine/world.cpp, src/engine/ring.cpp, src/engine/starmath.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Space is Plan 13 (#1262, tiers 8-15). On staging it has six parts.
 
@@ -56,4 +56,4 @@ milestones; lander parts, the Belt, more planets and Terra's real orbit round th
 
 Do not: add a second rocket by copying state (the file-level state assumes one); reorder `bodies.txt` lines
 (`space.invariant-bodies-file-order`); insert a `PartType` in the middle
-(`space.invariant-append-only-kinds`).
+(`space.invariant-append-only-kinds`; how to add one: `space.recipe-add-part-type`).

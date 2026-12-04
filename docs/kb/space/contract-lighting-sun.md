@@ -9,8 +9,8 @@ sources: [src/engine/world.cpp:advanceBodies, src/engine/scene.h:sunEclipse, src
 paths: [src/engine/scene.cpp, src/engine/scene.h, src/engine/world.cpp, src/engine/ring.cpp, src/engine/starmath.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 Rendering, sky and light are Lighting and Graphics'. Space feeds it at three points.
 

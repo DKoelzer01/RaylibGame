@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:FlightStep, src/space/rocket.cpp:Rocket_LoadLine,
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Symptom (#93, closed):** a rocket lifting off slowly (TWR just over 1) was put back on its pad at once: the contact
 test saw it touching the ground at low speed and called `Land`.

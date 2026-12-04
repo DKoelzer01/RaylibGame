@@ -8,8 +8,8 @@ sources: [src/space/rocket.cpp:Launch, src/space/rocket.cpp:Land]
 paths: [src/space/rocket.cpp, src/engine/plots.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** a build plot's local axes are x, y = up, z = minus north: a left-handed frame. A rotation (quaternion)
 needs a right-handed one.

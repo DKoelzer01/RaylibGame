@@ -8,8 +8,8 @@ sources: [src/space/stationair.h:StationAir, src/space/station.cpp:Station_Press
 paths: [src/space/stationair.h, src/space/station.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 e4296734 space-verify
-status: draft
+verified: 2026-12-04 1223afdc Space
+status: reviewed
 ---
 **Trap:** `src/space/stationair.h` has a full air model: `StationAir` with modules, doors and breaches, `step(dt)`,
 `pressureOf(id)`, and a leak speed `kLeak = 40 m/s` (GUESS). It has five unit tests (`StationAir.*` in station.cpp).
