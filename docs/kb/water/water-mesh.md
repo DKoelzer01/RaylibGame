@@ -8,8 +8,8 @@ sources: [src/engine/waterfield.h:WaterField::ChunkSampler, src/engine/waterfiel
 paths: [src/engine/waterfield.h, src/engine/waterfield.cpp, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/fluid.cpp, resources/water.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Path.** Step job -> `WaterField::Publish(snapshot, dirty boxes)` -> main thread `UpdateWater` (world.cpp) takes the
 boxes (`WaterField::TakeDirty`) and marks the nodes at every level of detail whose samples reach a box

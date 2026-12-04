@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:GpuDelta, resources/compute/fluid_delta.comp, "#8
 paths: [src/engine/fluid.cpp, resources/compute/fluid_delta.comp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Symptom (#840 (GPU fluid mode deletes water a CPU change adds), closed): a
 dam-break fill lost ~1 m^3 of 149 with face flow, ~5% with the column model.

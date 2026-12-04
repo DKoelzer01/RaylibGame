@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:kSleepSteps, src/engine/fluid.cpp:Fluid::Update, 
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Clock.** `Fluid::Update` adds the frame's `dt` to an accumulator. A tick is `kTickSeconds` = 25 ms. A new job starts
 only when the last one finished (`running`); a long frame runs the ticks that fell due in one job (`TicksDue`, at most

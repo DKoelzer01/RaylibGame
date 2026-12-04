@@ -8,8 +8,8 @@ sources: [src/engine/envflag.h, src/engine/frames.cpp:Frames_On, src/engine/flui
 paths: [src/engine/envflag.h, src/engine/fluid.cpp, src/engine/fluidkernel.h, src/engine/frames.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Symptom: an A/B run silently runs the default path. #751 (env switches test only presence): `FLUID_CPU=0` selected the
 CPU kernel and sent two investigations the wrong way.

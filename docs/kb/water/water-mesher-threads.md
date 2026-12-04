@@ -8,8 +8,8 @@ sources: [src/engine/world.cpp:RequestWater, src/engine/world.cpp:UpdateWater, s
 paths: [src/engine/world.cpp, src/engine/voxel.cpp, src/engine/waterfield.cpp, src/engine/waterfield.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `MeshChunkWater` runs inside job-system jobs (`JobTag::WaterRebuild`, or a full node build). Its inputs are captured as
 shared pointers to const data: the `DensityField`, the chunk's `ChunkWaterCache`, and the snapshot from

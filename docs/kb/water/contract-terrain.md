@@ -9,8 +9,8 @@ sources: [src/engine/fluid.h:Fluid::OnTerrainEdit, src/engine/world.cpp:ApplyTer
 paths: [src/engine/fluid.cpp, src/engine/fluid.h, src/engine/world.cpp, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Terrain promises water:**
 - Every terrain edit calls `Fluid::OnTerrainEdit(body, localCentre, radius, adds)` from `ApplyTerrainEdits`

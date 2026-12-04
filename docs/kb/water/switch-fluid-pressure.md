@@ -8,8 +8,8 @@ sources: [src/engine/fluidkernel.h:FluidKernel::Params, src/engine/fluid.cpp:Pre
 paths: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `RAYLIBGAME_FLUID_PRESSURE`, `EnvFlagOr(..., true)`: **on by default** since #1898 (the user chose "Option A pressure
 pass"). Full cells carry the head of the free surface they connect to, so water climbs the far leg of a U-bend and a

@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:simMx, src/engine/fluid.cpp:cmdMx, src/engine/flu
 paths: [src/engine/fluid.cpp, src/engine/waterfield.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `sites` and every `Brick` in fluid.cpp belong to the step job while it runs; `simMx` guards them. The main thread
 touches them only under `simMx` (`GpuTick` in `Fluid::Update`, the test readouts such as `HeadAt`) or after

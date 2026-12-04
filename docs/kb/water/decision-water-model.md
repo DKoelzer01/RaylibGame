@@ -8,8 +8,8 @@ sources: ["docs/notes/decisions.md Water (Plan 4, user answers)", "docs/notes/de
 paths: []
 confidence: doc-derived
 supersedes: [water.decision-infinite-finite, water.decision-cell-size, water.decision-generic-fluids]
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Sea, rivers and large lakes (over ~1 km^2) are infinite, rivers can be diverted, small lakes and ponds are finite once disturbed, cave water must work: docs/notes/decisions.md "Water (Plan 4, user answers)", 2026-11-11 on. On staging every lake is infinite (`water.deadend-drainable-lakes`).
 Fluid cells are 0.25 m, 1 m is opt-in, saves record the cell size: same section, user 2026-11-17 (#714). Card: `water.switch-fluid-cell`.

@@ -8,8 +8,8 @@ sources: [resources/water.fs:main, resources/water.vs:main, src/engine/fluid.cpp
 paths: [resources/water.fs, resources/water.vs, src/engine/fluid.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/scene.cpp, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 One shader pair draws every fluid surface: `resources/water.vs` + `resources/water.fs` (a `HotShader` named `water`
 in scene.h). The mesh comes from `water.mesh-chunk-water`.

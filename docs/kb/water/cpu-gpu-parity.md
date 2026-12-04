@@ -8,8 +8,8 @@ sources: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp:FluidKernel::Subs
 paths: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `src/engine/fluidkernel.cpp` (CPU) and `resources/compute/fluid_step.comp` (GPU) run the same passes over the same
 packed layout: "a change to one is a change to the other" (fluidkernel.h). A server runs the CPU kernel, a
@@ -22,7 +22,9 @@ shared floats computed once on the host (`SiteGRoot`); new bricks made in one fi
 `water.gpu-step-invariants`.
 
 Check: `game.exe --scenario-parity NAME [TICKS]` (GPU run, then `FLUID_CPU=1`, traces compared) and the `-cpu`
-scenario twins. Known gap: the paths still part by a unit (#968 (CPU and GPU diverge on a released reach)),
-informational in `tools/ci/known_failures.txt`.
+scenario twins. The target is bit-exact cells for every lockstep scenario. Known gap: the paths still part by a unit
+(#968 (CPU and GPU diverge on a released reach)), informational in `tools/ci/known_failures.txt`. That is a tolerated
+bug, not an accepted tolerance: it must be closed before multiplayer fluid (#333) relies on it, and a change must not
+widen it (compare the parity output before and after).
 
-A kernel spec names both files and the parity check.
+A kernel spec names both files and the parity check. Steps: `water.recipe-kernel-change`.

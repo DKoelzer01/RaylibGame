@@ -8,8 +8,8 @@ sources: [tests/scenarios/fluid_flow.cpp, tests/scenarios/fluid_flow_meter.cpp, 
 paths: [tests/scenarios/fluid_flow.cpp, tests/scenarios/fluid_flow_meter.cpp, tests/scenarios/fluid_spring.cpp, tests/scenarios/fluid_slope_drain.cpp, tests/scenarios/fluid_pond.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 All run on the planet, so never on the null-GL shards.
 

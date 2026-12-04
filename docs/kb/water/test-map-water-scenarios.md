@@ -8,8 +8,8 @@ sources: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_
 paths: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_trench.cpp, tests/scenarios/water_river_dry.cpp, tests/scenarios/water_river_on_ground.cpp, tests/scenarios/water_shore_dig.cpp, tests/scenarios/water_beach.cpp, tests/scenarios/water_diagonal_corner.cpp, tests/scenarios/water_film_on_tiles.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Tag `local` means run by name only (`water.test-map-where-tests-run`).
 

@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:GpuInit, src/
 paths: [src/engine/fluid.cpp, src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `RAYLIBGAME_FLUID_LOCKSTEP`, `EnvFlag`: off in play. The scenario harness sets it to `1` for **every** scenario, then
 applies the scenario's `env` (`src/space/scenario.cpp`), so a scenario can turn it off again.

@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:FluidGravityScale, src/engine/fluid.cpp:SiteGRoot
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 The kernels' gravity is 9.81 m/s^2, tuned on Terra, times `FluidGravityScale(body)` = the body's `surfaceGravity` over
 the home planet's (the planet that orbits nothing, else the first planet). It returns exactly `1.0f` on the home planet

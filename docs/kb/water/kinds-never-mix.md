@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:TakeKind, src/engine/fluidkernel.cpp:Pass::kindFo
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 The kind rides in flag bits 5-7 of a cell (`WaterField::kKindMask`, `CellKind`). Fluid moves only into an empty cell or a
 cell of its own kind; an empty cell takes the kind of what first flows in (`TakeKind` on the host, `Pass::kindFor` in

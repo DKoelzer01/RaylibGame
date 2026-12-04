@@ -8,8 +8,8 @@ sources: [tests/scenarios/fluid_dam_break.cpp, tests/scenarios/fluid_leak.cpp, t
 paths: [tests/scenarios/fluid_dam_break.cpp, tests/scenarios/fluid_leak.cpp, tests/scenarios/fluid_mass_ledger.cpp, tests/scenarios/fluid_pour_dry.cpp, tests/scenarios/fluid_pour_pit.cpp, tests/scenarios/fluid_surface_probe.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 All run in the sandbox with `--day`, tags `fluid`, `water`, on the null-GL shards and the runner
 (`water.test-map-where-tests-run`).

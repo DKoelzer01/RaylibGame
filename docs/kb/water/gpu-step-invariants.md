@@ -8,8 +8,8 @@ sources: [resources/compute/fluid_step.comp, resources/compute/fluid_delta.comp,
 paths: [resources/compute/fluid_step.comp, resources/compute/fluid_delta.comp, resources/compute/half_rn.glsl, src/engine/fluid.cpp, src/engine/fluidkernel.cpp, src/engine/fluidkernel.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Shaders** (`GpuInit`): `fluid_step.comp` (the kernel) and `fluid_delta.comp` (CPU changes) are required;
 `fluid_pack.comp`, `fluid_flowpack.comp` (readback) and `fluid_groups.comp` (dry-cell skip, `RAYLIBGAME_FLUID_GROUPS=0`

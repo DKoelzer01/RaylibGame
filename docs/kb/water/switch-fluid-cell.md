@@ -8,8 +8,8 @@ sources: [src/engine/waterfield.cpp:WaterField::CellSize, src/engine/fluid.cpp:F
 paths: [src/engine/waterfield.cpp, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `WaterField::CellSize()` reads `RAYLIBGAME_FLUID_CELL` once (metres). Default **0.25** (user, 2026-11-17, #714); a
 value outside (0.05, 4] falls back to 0.25. `RAYLIBGAME_FLUID_CELL=1` is the old 1 m grid, opt-in.

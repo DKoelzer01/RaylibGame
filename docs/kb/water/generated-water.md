@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp:PlanetField::waterSourceAt, src/engine/voxel.cpp:
 paths: [src/engine/voxel.cpp, src/engine/fluid.cpp, src/engine/rivers.h, src/engine/rivers.cpp, src/engine/watersurface.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Generated water is a function, not data.** `PlanetField::waterSourceAt(dir)` returns a `WaterSource` for a unit
 direction: `kind` 0 none, 1 river, 2 lake, 3 pond; `level` in m over sea level; for a pond its id, centre and radius.

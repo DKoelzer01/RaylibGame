@@ -8,8 +8,8 @@ sources: ["#2205", "C:/Users/dewey/RaylibGame-p10/build/session-handoff.md 2026-
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Problem: #2205 (dam bench fails on staging): the pool behind the dam holds above the bench's limit.
 

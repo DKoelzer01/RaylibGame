@@ -8,8 +8,8 @@ sources: [src/engine/frames.h:FramePos, src/engine/frames.h:FrameRef, src/engine
 paths: [src/engine/frames.h, src/engine/frames.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 In `src/engine/frames.h`: positions, velocities and body poses are `DVec3` / `double` (`FramePos`, `BodyPose`); a frame
 names its body by NetId (`FrameRef::body`, uint64_t), "never a pointer or a runtime id"; the floating render origin

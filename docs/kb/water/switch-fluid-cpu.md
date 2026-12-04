@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:GpuInit, src/
 paths: [src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `FLUID_CPU` (no `RAYLIBGAME_` prefix), read with `EnvFlag` once, at the first tick: `gpuMode = !EnvFlag("FLUID_CPU") &&
 GpuInit()`. Default: GPU compute when available, else the CPU kernel (the log line "Fluid: GPU compute" or "Fluid: CPU
