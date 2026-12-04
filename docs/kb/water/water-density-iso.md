@@ -8,8 +8,8 @@ sources: [src/engine/waterfield.cpp:ChunkSampler::density, src/engine/waterfield
 paths: [src/engine/waterfield.cpp, src/engine/waterfield.h, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Every water density sample the mesher marches is `ISO_LEVEL + DENSITY_GRADIENT * (surface - height)`, in metres, wet
 when >= `ISO_LEVEL`:

@@ -8,8 +8,8 @@ sources: [tests/scenarios/fluid_lava_spread.cpp, tests/scenarios/fluid_lava_wate
 paths: [tests/scenarios/fluid_lava_spread.cpp, tests/scenarios/fluid_lava_water.cpp, tests/scenarios/fluid_lava_bucket.cpp, tests/scenarios/fluid_luna_pour.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 The lava scenarios run in the sandbox with `--day`, tag `fluid`, on the null-GL shards and the runner; none is in
 the nightly list. A missing `lava` kind (`Fluid::KindByName`) fails them.

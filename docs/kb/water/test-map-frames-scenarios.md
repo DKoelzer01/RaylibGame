@@ -8,8 +8,8 @@ sources: [tests/scenarios/frames_still.cpp, tests/scenarios/frames_ride.cpp, tes
 paths: [tests/scenarios/frames_still.cpp, tests/scenarios/frames_ride.cpp, tests/scenarios/frames_build_hold.cpp, tests/scenarios/frames_long_fall.cpp, tests/scenarios/frames_fly_cross.cpp, tests/scenarios/frames_net_correction.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 All run on the planet: runner only, by `tag:frames`. Each `-pose` twin sets `RAYLIBGAME_FRAMES=1` and replaces the
 tags with `pose` alone, so only the full tier's `tag:pose` step runs it.

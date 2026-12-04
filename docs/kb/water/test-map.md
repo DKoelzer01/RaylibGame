@@ -8,8 +8,8 @@ sources: [tests/scenarios, tools/ci/scenario_map.txt, tools/ci/scenario_owners.t
 paths: [tests/scenarios, tools/ci/scenario_map.txt, src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Scenarios named `fluid/`, `water/` and `frames/` belong to Water (`tools/ci/scenario_owners.txt`); `perf/` is Tools'.
 Run one with `game.exe --scenario NAME`, a group with `--scenario tag:fluid` (comma-joined names and tags work).

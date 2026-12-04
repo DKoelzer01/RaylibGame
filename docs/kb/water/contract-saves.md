@@ -9,8 +9,8 @@ sources: [src/engine/fluid.cpp:Fluid::Save, src/engine/fluid.cpp:Fluid::Load, sr
 paths: [src/engine/fluid.cpp, src/engine/world.cpp, src/engine/saveversion.h, src/space/gamesave.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 The world save calls `Fluid::Save(f, body.id)` / `Fluid::Load(f, body.id)` once per body
 (world.cpp). `kSaveVersion` is 14 (saveversion.h). Both wait for a running step (`WaitIdle`).

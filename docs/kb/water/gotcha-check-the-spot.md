@@ -8,8 +8,8 @@ sources: ["docs/notes/incidents.md 2026-11-22", "#1512", "#1438", "#190"]
 paths: [tests/scenarios, src/space/main.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Two incidents on 2026-11-22 (docs/notes/incidents.md):
 - A river-widening change "showed no change" on the slideshow's river. The spot was a river **head**: narrow by design,

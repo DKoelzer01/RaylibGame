@@ -9,8 +9,8 @@ sources: [src/engine/fluid.cpp:Fluid::FlowAt, src/engine/rotationsources.cpp, sr
 paths: [src/engine/fluid.h, src/engine/fluid.cpp, src/space/waterworks.cpp, src/space/ambience.cpp, src/engine/terraintool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Callers: buckets (`src/engine/terraintool.cpp`), pumps (`src/space/waterworks.cpp`), sources and sound
 (`src/space/ambience.cpp`, `watercaves.cpp`), water wheels (`src/engine/rotationsources.cpp`), the player.
@@ -39,4 +39,7 @@ Test readouts (`HeadAt`, `VolumeIn`, `SteadyAt`, `Asleep`, `SourceCount`, `Relea
 lock: not for per-frame gameplay.
 
 Missing: no `Fluid::Ready()` ("is the water near here classified yet"); #2436 (soak scenarios and a loading screen
-that ends on readiness) asks for it.
+that ends on readiness) asks for it. Proposed meaning (owner, 2026-12-04; not built, not agreed): true when no brick
+within a radius of a body-local point waits for `Classify` and a snapshot was published since the last command there;
+main thread, from published state, no lock on `simMx`. Until it exists, scenarios settle on `WorldIdle()` first (the
+"settle" step in `tests/scenarios/fluid_lava_spread.cpp`).

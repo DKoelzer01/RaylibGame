@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:Key, src/engine/fluid.cpp:CellKey, src/engine/wat
 paths: [src/engine/fluid.cpp, src/engine/waterfield.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Symptom (#1855 M9): far from a site's origin, unrelated cells merged in the levelling pass.
 

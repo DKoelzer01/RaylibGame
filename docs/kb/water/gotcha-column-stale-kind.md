@@ -8,8 +8,8 @@ sources: [src/engine/fluidkernel.cpp:Pass::colApply, src/engine/fluidkernel.cpp:
 paths: [src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp, src/engine/fluid.cpp]
 confidence: doc-derived
 supersedes: [water.deadend-lava-spread-limit]
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Symptom (PR #2292 (column-pair water flow on by default)): lava scenarios lost their lava:
 0.014 of 0.3 m^3 left after 12 s.

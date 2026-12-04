@@ -8,8 +8,8 @@ sources: [src/engine/frames.cpp:Frames_On, src/engine/frames.cpp:Frames_SetOn, t
 paths: [src/engine/frames.cpp, src/engine/frames.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `Frames_On()` (frames.cpp) reads `RAYLIBGAME_FRAMES` once, on first use: on only when the value's first character is
 `1`; unset or anything else (`true`, `on`) = **off**. It is not an `EnvFlag`. `Frames_SetOn(bool)` overrides it (tests).
@@ -21,5 +21,6 @@ Scenario twins: `frames/ride` (off) and `frames/ride-pose` (`s.env` sets `RAYLIB
 for `build-hold`, `long-fall`, `fly-cross`, `still`.
 
 Who confirms the default: the user. On by default (F8a; 0/false/off as the escape) was approved 2026-11-27 (#667) but
-is not in staging at 6d75b96e. Do not assume frames are on; do not flip the default in a spec; read `Frames_On` again
-before relying on the parse.
+is not in staging at fa7f157d: the change waits for the coordinator's go after a playtest build. Until it merges the
+code is the truth: off. Do not assume frames are on; do not flip the default in a spec; a change must work both ways
+(run the scenario and its `-pose` twin); read `Frames_On` again before relying on the parse.

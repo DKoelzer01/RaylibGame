@@ -8,8 +8,8 @@ sources: [src/engine/fluidkernel.h:FluidKernel::Params, src/engine/fluid.cpp:Sub
 paths: [src/engine/fluidkernel.h, src/engine/fluid.cpp, resources/compute/fluid_step.comp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `FLUID_COLUMNS` (no prefix), `EnvFlagOr("FLUID_COLUMNS", true)`: **on by default** since #2291 (user, 2026-11-28: "make
 column flow default on"; the face flow moved deep water through one cell layer and a river heaped behind a dam).

@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:Site, src/engine/fluid.cpp:Brick, src/engine/flui
 paths: [src/engine/fluid.cpp, src/engine/waterfield.h, src/engine/waterfield.cpp, src/engine/fluidkernel.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Site.** A grid in a tangent frame (unit axes `e`, `n`, `u` = east, north, up; `origin` body-local) anchored at the
 first disturbance. It reaches `kSiteReach` = 256 m from its origin; a disturbance within `kSiteJoin` = 180 m joins it.

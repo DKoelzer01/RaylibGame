@@ -8,8 +8,8 @@ sources: [src/engine/frames.h, src/engine/frames.cpp:Frames_On, src/engine/frame
 paths: [src/engine/frames.h, src/engine/frames.cpp, src/engine/world.cpp, src/engine/player.cpp, src/space/rocket.cpp, src/space/gamesave.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Goal (#667).** Physics runs in the frame of the body a thing is near, never in the global frame. The global frame is
 only the hub between frames and the start of drawing; the floating render origin never enters frame code (frames.h).

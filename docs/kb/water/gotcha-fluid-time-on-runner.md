@@ -8,8 +8,8 @@ sources: ["docs/notes/testing.md", "docs/notes/incidents.md Recurring patterns 1
 paths: [tests/scenarios, tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Symptom: a fluid scenario is red on the deweyserver runner and green on this PC, or reads different numbers run to run.
 
@@ -18,7 +18,9 @@ seconds" or a wall deadline sees water that has had far fewer steps than on this
 
 What to do:
 - Measure in **fluid time**: count ticks (`Fluid::GetStats().ticks`) or wait on a state (`Fluid::Asleep()`), not on
-  seconds (#1431, #1835: issue texts not re-read).
+  seconds (#1431, #1835: issue texts not re-read). The idiom (`tests/scenarios/fluid_pour_dry.cpp`): keep `tick0`,
+  fluid seconds = `(ticks - tick0) * 0.025`; give the step about twice that in sim time and the scenario a wall
+  `timeout` to match (fluid time ran at ~0.1 x sim on the headless CPU kernel, per `fluid_luna_pour.cpp`).
 - Never read the wall clock in a scenario: static check 11 (`tools/ci/wall_clock_check.sh`) refuses `GetTime()` and
   the like (docs/notes/testing.md).
 - Before filing a game bug, read `scenario_history(name)`.

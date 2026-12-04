@@ -8,8 +8,8 @@ sources: [tests/scenarios/fluid_u_bend.cpp, tests/scenarios/fluid_take_kind.cpp,
 paths: [tests/scenarios/fluid_u_bend.cpp, tests/scenarios/fluid_take_kind.cpp, tools/ci/nogl_exclude.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 Sandbox, `--day`.
 

@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:MaybeRelease, src/engine/fluid.cpp:Classify, src/
 paths: [src/engine/fluid.cpp, src/engine/rivers.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 A river is infinite generated water. When ground is **added** into it (`Fluid::OnTerrainEdit(..., adds = true)`, sent by
 `ApplyTerrainEdits` in `src/engine/world.cpp` for a non-carving edit with positive strength), `MaybeRelease` releases

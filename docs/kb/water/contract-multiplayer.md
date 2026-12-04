@@ -9,8 +9,8 @@ sources: [src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:GpuInit, "#33
 paths: [src/engine/fluid.cpp, src/space/net.cpp, src/space/hostserver.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **Today (staging):** no file under `src/space/net*` or `src/space/hostserver*` uses `Fluid::` or `WaterField::`
 (code_grep, 2026-12-04). Each process runs its own fluid simulation from its own terrain edits and inputs. A pour, a
@@ -28,7 +28,11 @@ server), open, Backlog.
 - Water: nothing in the protocol depends on fluid state, so a fluid change needs no `kNetProtocol` bump today. A change
   that starts sending fluid state does (reserve the number in `tools/ci/protocol_reservations.txt`).
 
-**Not decided (ask the Water and UI/UX sessions):** what would replicate (commands, bricks or snapshots), who is
-authoritative for `Take`, and how gameplay that reads water (buckets, pumps, swimming) stays consistent across clients.
+**Direction, not yet a plan:** #333's title gives it: the simulation runs on the server and active water is streamed
+to clients. The owner's recommendation (2026-12-04, not ruled by the user): the server is authoritative and runs the
+CPU kernel; `Take`, `Pour` and `AddSource` become requests the server answers (the amount gained comes from the
+server); clients draw streamed bricks and do not step them. Not decided: the wire format (bricks or deltas), the
+streaming radius, and how buckets, pumps and swimming read water between updates. A spec in this area starts with a
+plan comment on #333 and the user's OK.
 
 Do not: write a spec that assumes two clients see the same simulated water.

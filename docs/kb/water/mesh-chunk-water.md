@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp:MeshChunkWater, src/engine/voxel.cpp:GeneratedWat
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/waterfield.cpp, src/engine/waterfield.h, resources/water.vs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 `MeshChunkWater(field, out, dens, grid, gen, sim)` (static, voxel.cpp) builds a chunk's whole water mesh (callers:
 `water.water-mesh`). `dens` is the chunk's terrain density with edits, S^3 samples, S = `CHUNK_SIZE` + 2; `gen` says

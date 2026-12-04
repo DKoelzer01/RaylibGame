@@ -8,8 +8,8 @@ sources: [src/engine/fluid.h:Fluid::Kind, src/engine/fluid.cpp:Fluid::LoadKinds,
 paths: [src/engine/fluid.h, src/engine/fluid.cpp, resources/data/fluids.txt, src/engine/terraintool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 **One model, a table of kinds.** `resources/data/fluids.txt`, one line a kind, `|`-separated:
 `id | name | r,g,b | opacity | glow | viscosity | min spread | bucket item and count`. The kind number is the line's
@@ -41,11 +41,15 @@ items (the bucket-only ruling is not applied to oil: `water.decision-bucket-only
 scans the published snapshot every 0.5 s of **wall time** (`GetTime()`), finds cells of the kind named "lava" with a
 face neighbour holding at least a film limit of water (`kindMinSpread[0]`), and applies up to 24 terrain edits a pass
 that fill the cell with `VoxelMaterial::Basalt` (radius 0.55 cell). The ruling on #1469 says "a new Obsidian terrain
-material"; no Obsidian symbol exists in src/engine, the code paints Basalt.
+material"; `obsidian` exists only as an item and an ore (`resources/data/items.txt`, `ores.txt`), not as a
+`VoxelMaterial`. Basalt is the placeholder until that material exists (`water.decision-bucket-only`). The wall-clock
+scan is a trap for tests: `water.gotcha-crust-lava-wall-clock`.
 
 **Drawing.** Water keeps its own look (`fluidColors[0].a = 0`); other kinds use their colour, opacity and glow.
 
-Not built: heat damage from lava, generated lava bodies (#1469 lists them as plan; state not checked in code).
+Not built: heat damage from fluid lava, generated lava bodies (#1469). The heat in `src/space/survival.cpp` is the
+volcano's `VoxelMaterial::Lava` crust underfoot (#1591), a terrain material, not this fluid kind.
+Adding a kind: `water.recipe-new-fluid-kind`.
 
 Do not: add per-fluid code paths (one model: ruling 2026-11-12); reorder or insert lines in fluids.txt (saves store
 the kind number, see `water.contract-saves`); let kinds mix (`water.kinds-never-mix`).

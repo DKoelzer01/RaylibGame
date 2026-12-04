@@ -8,8 +8,8 @@ sources: [src/engine/fluid.cpp:LevelSite, src/engine/fluid.cpp:LevelEvery, src/e
 paths: [src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 The kernel moves water down and sideways. Two things let water rise on the far side of a full body: the kernel's
 pressure pass (`water.switch-fluid-pressure`) and the host's slower **levelling pass**, `LevelSite` in

@@ -8,8 +8,8 @@ sources: [src/engine/fluid.h, src/engine/waterfield.h, src/engine/fluidkernel.h,
 paths: [src/engine/fluid.h, src/engine/fluid.cpp, src/engine/waterfield.h, src/engine/fluidkernel.h, src/engine/frames.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 6d75b96e water-verify
-status: draft
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
 ---
 The Water area owns two unrelated things: **water** (everything wet) and **Plan 11 body frames** (physics coordinates).
 
@@ -46,6 +46,8 @@ doubles. Behind `RAYLIBGAME_FRAMES=1`, off by default on staging. See `water.bod
   `fluid.cpp` are the truth (0.25 m, 256 m reach, 25 ms ticks). The kernel headers say "three passes"; with column
   flow (the default) a substep is four.
 - Positions passed to `Fluid::` are **body-local** (`Planetoid::toLocal`), never world or render space.
-- A kernel change is two changes (CPU and GPU) plus a parity check.
+- A kernel change is two changes (CPU and GPU) plus a parity check (`water.recipe-kernel-change`). Other recipes:
+  `water.recipe-fluid-scenario`, `water.recipe-new-fluid-kind`. Open questions and the owner's answers:
+  `water.state`, `water.state-owner-answers`.
 - Dozens of env switches exist (`RAYLIBGAME_FLUID_*`, `FLUID_*`, `RAYLIBGAME_WATER_*`, `RAYLIBGAME_RIVER_*`); the main
   ones have `switch` cards. Look the exact name up with code_grep before an A/B (`water.gotcha-env-flag-styles`).
