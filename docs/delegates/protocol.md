@@ -52,7 +52,7 @@ A report without "New facts learned" is incomplete. The coordinator reviews the 
 each one (`kb_proposal_close`); accepted ones become cards in the next docs/kb PR.
 
 ## 4. Who may do what
-Delegates run as the read-only local identities (deweyserver MCP `READONLY_TOOLS`): every lookup, `spec_lint`, the
-`kb_*` reads and `kb_propose`. code_worker is not open to them yet: until a delegate allowlist exists, the delegate
-returns its checked specs and the coordinator queues the batch (step 4 then is the coordinator's). They do not push, merge, label PRs, close proposals or post outside the
-task. Anything else is an escalation.
+Delegates run as a `delegate-N` MCP identity: every read-only tool (lookups, `spec_lint`, the `kb_*` reads,
+`kb_propose`) and code_worker within a budget; the exact list, the budget and the launcher's flags are in
+docs/delegates/allowlist.md (#2996). They do not push, merge, label PRs, close proposals or post outside the task.
+Anything else is an escalation.

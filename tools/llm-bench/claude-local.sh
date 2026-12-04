@@ -34,13 +34,14 @@ export CLAUDE_LOCAL=1
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
 # replies up to 16K: plenty for a 35B model, and well inside the room left at the compaction point
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
-# compact at 85% of the 128K window (~111K): a 16K reply still fits under the router's 131072 (default buffer 33% = ~88K).
+# (#2995) compaction: the auto-compact window is set with --autocompact (minimum 100K); compaction fires ~24.5K below it
+# (measured: window 100000 -> compacted at 75,478). 131072 -> ~106K, so a 16K reply still fits under the router's 131072.
+# The env vars alone did not do it: an ops bench run reached 130,180 of 131,072 tokens without compacting.
 # Manual only: DISABLE_AUTO_COMPACT=1 claude-local (then /compact yourself before ~120K, or the router refuses requests).
-export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-85}"
 # standing rules for every local session, in any folder (claude-local-rules.md next to this script), and local-only
 # settings (claude-local-settings.json: the research and triage tools, which spend Claude API money, always ask first)
 D="$(dirname "$0")"
-ARGS=()
+ARGS=(--autocompact "${LOCAL_AUTOCOMPACT:-131072}")
 [ -f "$D/claude-local-rules.md" ] && ARGS+=(--append-system-prompt-file "$D/claude-local-rules.md")
 [ -f "$D/claude-local-settings.json" ] && ARGS+=(--settings "$D/claude-local-settings.json")
 exec claude "${ARGS[@]}" "$@"
