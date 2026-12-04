@@ -8,8 +8,8 @@ sources: [src/engine/terraindeltas.h:TerrainDeltas, src/engine/terraindeltas.h:T
 paths: [src/engine/terraindeltas.h, src/engine/terraindeltas.cpp, src/engine/world.cpp, src/engine/voxel.h]
 confidence: code-verified
 supersedes: [terrain.invariant-edits-stop-at-mantle]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 The generated terrain is never stored; edits are. An edit adds a signed value to the density on a lattice at one-voxel
 spacing (0.25 m).

@@ -8,8 +8,8 @@ sources: [src/engine/erosion.cpp:PlanetErosion::save, src/engine/voxel.h:kGpuCav
 paths: [docs/notes/architecture.md, src/engine/erosion.h, src/engine/voxel.h, src/engine/rivers.h, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Checked against staging b5be3c6c; the code is right in each case.
 

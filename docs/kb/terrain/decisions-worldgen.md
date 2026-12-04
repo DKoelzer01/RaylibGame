@@ -8,8 +8,8 @@ sources: ["decisions.md 2026-11-27", "decisions.md 2026-11-28", "#1964", "#1884"
 paths: [docs/notes/decisions.md]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 - Terrain v2 option B is the default, with guessed values to confirm (decisions.md 2026-11-27, #1964); hillslope about 15, not 40 (#1884); ponds on B from the 50 m routing (#2039, coordinator default, revertible).
 - Biomes grow 2-3x as variants of today's types, with per-biome tints (#1964, #2032); the bake and the biome choice are coupled (#1989, #1990).

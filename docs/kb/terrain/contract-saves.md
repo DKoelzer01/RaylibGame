@@ -9,8 +9,8 @@ sources: [src/engine/world.cpp:SaveRegionsFor, src/engine/world.cpp:LoadRegionsF
 paths: [src/engine/world.cpp, src/engine/terraindeltas.h, src/engine/erosion.cpp, src/engine/worldgenparams.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 **What a save holds of the terrain**: only the edits, as region files (magic `RGN5`: the 0.25 m delta lattice, 32^3
 chunks, 16 chunks per region axis). `ReadRegion` (called by `LoadRegionsFor`) skips any other magic with a log line ("terrain edits on the old

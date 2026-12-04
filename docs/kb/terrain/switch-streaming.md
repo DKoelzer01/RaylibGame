@@ -8,8 +8,8 @@ sources: [src/engine/world.cpp:UpdateLod, src/engine/world.cpp:CollectDesired, s
 paths: [src/engine/world.cpp, src/engine/voxel.cpp, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Env (all in `src/engine/world.cpp` unless said):
 - `RAYLIBGAME_LOD_BRIDGE=0`: no bridge nodes after a jump (#2723). Default on (off under `STREAM_OLD`).

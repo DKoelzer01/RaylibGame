@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp:PlanetField::elevation, src/engine/voxel.h:Planet
 paths: [src/engine/voxel.cpp, src/engine/erosion.cpp, src/engine/rivers.cpp]
 confidence: code-verified
 supersedes: [terrain.invariant-water-only-cuts]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 `PlanetField::elevation(dir, footprint)` returns the ground height in metres above sea level for a unit direction.
 `radius` is sea level. In order:

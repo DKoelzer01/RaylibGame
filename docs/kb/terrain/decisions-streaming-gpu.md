@@ -8,8 +8,8 @@ sources: ["decisions.md 2026-11-13", "decisions.md Terrain detail", "#185", "#26
 paths: [docs/notes/decisions.md]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 - OpenGL 4.3 is required; env switches are A/B tools, not fallbacks (decisions.md 2026-11-13, #185). Terrain lattice is 0.25 m; only RGN5 edits load.
 - Terrain detail Low / Medium / High / Ultra = LOD factor 2 / 2.5 / 3 / 4 (#297); LOD selection stays distance-based (#1603, #1607).

@@ -8,8 +8,8 @@ sources: [src/engine/cavekinds.h:CaveKind, src/engine/cavekinds.h:kCaveKinds, sr
 paths: [src/engine/cavekinds.h, src/engine/cavekinds.cpp, resources/compute/terrain.glsl, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: [terrain.deadend-tall-flat-fissure]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 `enum class CaveKind`: Passage 0, Mouth 1, Solid 2, Chamber 3, Cavern 4, Sheet 5, Geode 6, Fissure 7. A segment's
 `kind` travels to the GPU as a float; `CaveKind_Index(float)` clamps it to a table row.

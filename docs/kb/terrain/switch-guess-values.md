@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp, src/engine/world.cpp, src/engine/voxel.cpp:Plane
 paths: [src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Values marked GUESS in code or rulings await the user's confirmation; a spec tunes one only as its stated purpose and
 reports it on the decisions issue #2479.

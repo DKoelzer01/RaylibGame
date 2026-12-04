@@ -9,8 +9,8 @@ sources: [src/engine/voxel.h:PlanetField, src/engine/voxel.h:ChunkWaterGen, src/
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/rivers.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Water's side of this boundary is `water.contract-terrain`; read both.
 

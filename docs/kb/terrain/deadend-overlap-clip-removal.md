@@ -8,8 +8,8 @@ sources: ["#2152", "#2370", src/engine/voxel.cpp:AddLodSkirts]
 paths: [src/engine/voxel.cpp, src/engine/world.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Symptom (#2152, open): sky-coloured cracks in a cliff face, varying between runs.
 

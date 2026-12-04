@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp, src/engine/voxel.cpp:PlanetField::prepareBlock, 
 paths: [src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 All read in `src/engine/voxel.cpp`, default on, off with `=0`:
 

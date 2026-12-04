@@ -9,8 +9,8 @@ sources: [src/engine/terrainarena.h, src/engine/terrainarena.cpp:kPaletteSlots, 
 paths: [src/engine/terrainarena.h, src/engine/terrainarena.cpp, src/engine/voxel.h, src/engine/voxel.cpp, resources/compute/chunk_cull.comp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 **Terrain hands over** one `ChunkMeshData` per node (built on a worker):
 - positions relative to the node's origin, in voxels; normals; `indices` (16-bit range: a mesh over 65,535 vertices
@@ -23,7 +23,8 @@ status: draft
 **The arena** (`src/engine/terrainarena.h`): all chunk meshes live in one shared arena, drawn once per pass per body; each chunk owns
 ranges and a slot in a chunk table. `TerrainArena_Pack` (any thread) builds `ArenaPacked`: packed attributes,
 positions, indices and a per-chunk **palette of up to 16 materials** (`kPaletteSlots`, #480).
-`TerrainArena_Upload` runs on the main thread. Per pass, `TerrainArena_Queue(alloc, clip,
+`TerrainArena_Upload`, `TerrainArena_Free`, `_Queue` and `_Flush` run on the main thread (the arena's state has no
+lock; only `_Pack` is safe on workers). Per pass, `TerrainArena_Queue(alloc, clip,
 fade)` then one `TerrainArena_Flush`: `chunk_cull.comp` places, culls (frustum, shadow column, Hi-Z) and writes
 the indirect commands for one `glMultiDrawElementsIndirect`. `TerrainArena_MaybeShrink` compacts an arena under
 40% used for 5 s (#1603). `RAYLIBGAME_ARENA=0` switches the arena off (A/B).
@@ -32,8 +33,10 @@ the indirect commands for one `glMultiDrawElementsIndirect`. `TerrainArena_Maybe
 never changes geometry (a missing chunk is a culling question first, `terrain.gotcha-holes-may-be-culling`).
 
 **Rules for a terrain change**
-- A chunk that would use more than 16 materials: what the pack does then was not checked; watch
-  `TerrainArena_PaletteUse` when adding materials to one biome.
+- A chunk with more than 16 materials: `TerrainArena_Pack` gives slots in order of first use and draws every later
+  material as slot 0 (the chunk's first material). No error and no log: just the wrong look. Seed 42 has at most 7
+  in a chunk (the comment on `kPaletteSlots`). `TerrainArena_PaletteUse` counts chunks per number of materials
+  (bucket 16 = 16 or more): read it when adding materials to one biome or cave region.
 - New per-vertex data needs the pack format, both vertex shaders (`lighting.vs`, `depth.vs`) and the Lighting
   session.
 - Append to `VoxelMaterial`; ids are stored in saves and palettes.

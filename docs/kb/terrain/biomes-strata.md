@@ -8,8 +8,8 @@ sources: [src/engine/voxel.h:Biome, src/engine/voxel.h:VoxelMaterial, src/engine
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/biomevariants.h, src/engine/strata.h, src/engine/strata.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 **Biomes.** `enum class Biome`: Ocean 0, Jungle, Savanna, Desert, Badlands, Forest, Meadow, Swamp, Taiga, Tundra,
 Alpine, Polar (12). `PlanetField::biomeAt` / `biomeOf` choose from `climateAt` (temperature, moisture) and elevation;
@@ -37,5 +37,7 @@ Grass 6, Snow 7, then Clay 8 ... NitreCrust 24. Ids 0-7 are mesh weights; later 
 Ore, deposits and gems are queries on a 96 m grid (CPU-only material); geodes and crystal caves carve, so they need
 CPU/GPU parity (`terrain.decisions-worldgen`).
 
-What not to do: do not renumber `VoxelMaterial` (placed materials are stored by id) or `Biome`; append. `strataColumn`
+What not to do: do not renumber `VoxelMaterial`: append (placed materials are stored by id in region files and
+palettes; the same rule as part types in CLAUDE.md). `Biome` has no ruling and its ids were not traced into saves:
+append there too, and ask before reordering. `strataColumn`
 has three readers that must agree (#1990): change them together.

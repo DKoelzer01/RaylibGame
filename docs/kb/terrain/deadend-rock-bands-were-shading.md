@@ -9,8 +9,8 @@ sources: ["#2517", src/engine/strata.h:Strata_RockAtDepth]
 paths: [src/engine/strata.cpp, src/engine/terrainlayers.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Symptom (#2517): underground rock showed uniform sheets about 2 m thick with dark seams.
 

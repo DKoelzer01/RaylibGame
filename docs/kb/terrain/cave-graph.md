@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp:CaveCell, src/engine/voxel.cpp:CaveGraphDistance,
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/cavekinds.h, resources/compute/terrain.glsl, resources/compute/terrain_density.comp]
 confidence: code-verified
 supersedes: [terrain.gotcha-cave-segment-cap]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Caves are a graph of segments, not noise (on by default since #1022; `RAYLIBGAME_CAVES=0` is the old noise caves).
 
@@ -33,7 +33,8 @@ in `terrain.glsl`. The GPU never repeats the random choices: per block the CPU s
 (`blockCaveSegs`, 6 vec4 each, at most `kGpuCaveSegsMax` = 64).
 
 **Trap: over 64 segments a block leaves the GPU path.** `blockCaveSegs` then fails and `RequestNode` builds the whole
-chunk on the CPU, many times slower (10-30x, session-claim). A feature that adds segments, or a kind with a large
+chunk on the CPU, 10-30x slower per block with any segment (the -O3 `caves/block-cost` table on #2070,
+2026-11-28; the largest count seen then was 30 segments). A feature that adds segments, or a kind with a large
 reach (chambers are listed by blocks hundreds of metres away), raises the per-block cost and the share of blocks over
 the cap; nothing fails, streaming just gets slower (#1060, #2199). Measure with `caves/block-cost` and
 `caves/chunk-build` before and after. Do not raise the cap without checking the shader's loop cost.

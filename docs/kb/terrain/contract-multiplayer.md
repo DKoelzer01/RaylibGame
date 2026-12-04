@@ -9,8 +9,8 @@ sources: [src/engine/world.cpp:WorldFingerprint, src/engine/world.cpp:JoinedEros
 paths: [src/engine/world.cpp, src/space/main.cpp, src/space/netclient.cpp, src/engine/erosion.cpp, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Terrain is not sent over the network; each machine generates it. Only edits travel. So:
 
@@ -20,8 +20,9 @@ Terrain is not sent over the network; each machine generates it. Only edits trav
   hashed as they are (#1905).
 - The bake is identical or shared: the host's Welcome carries `bakeHash` and `bakeBytes`. The client looks in
   `saves/mp_cache` for a bake keyed by the world (seed, settings text, bodies: `JoinedErosionCachePath`, #2261;
-  `PlanetErosion::PeekHash` reads a file's hash). If it has none with that hash it downloads the host's file (about
-  40 MB, #998; `RAYLIBGAME_NO_BAKE_FETCH` forces a local bake; size and the laptop's 336 s unverified). The download goes to a temp file
+  `PlanetErosion::PeekHash` reads a file's hash). If it has none with that hash it downloads the host's file (41 to
+  43 MB in the files measured 2026-11-28; #998; `RAYLIBGAME_NO_BAKE_FETCH` forces a local bake, which took a client
+  284 s in #2261). The download goes to a temp file
   and is adopted only when its hash matches.
 - The river network: each machine prints `rivers: network <how>, content <hash>` on stdout;
   `tools/test_join.sh` compares host and clients (#2523).

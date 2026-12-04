@@ -8,8 +8,8 @@ sources: ["#2516", "#2526", "#2876", "#2875", "#2873", "#2847", "#2431", "#2744"
 paths: []
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Dated 2026-12-04, staging b5be3c6c. The Terrain session's handoff is from 2026-12-01 and the session was paused
 then. Issue states are from the issue index of 2026-12-04; "open" below includes items whose fix is merged but not

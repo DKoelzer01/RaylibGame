@@ -8,8 +8,8 @@ sources: [src/space/main.cpp, src/engine/voxel.h:gErosionPrototype, src/engine/v
 paths: [src/space/main.cpp, src/engine/voxel.cpp, src/engine/erosion.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 - `RAYLIBGAME_EROSION=0`: the old noise terrain, no bake (`gErosionPrototype` false). Default: erosion on.
 - `RAYLIBGAME_TERRAIN_B`: which cube faces use terrain v2 "option B". Default 6 = all faces. 0-5 = that one face

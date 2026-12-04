@@ -8,8 +8,8 @@ sources: [src/engine/erosion.h:PlanetErosion, .github/workflows/selfhosted.yml, 
 paths: [src/engine/erosion.cpp, src/engine/voxel.cpp, .github/workflows/selfhosted.yml]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Symptom: a scenario or `test_join` "hangs" or times out on the runner; a world start takes minutes; the log says
 "no usable bake cache at ... (reason): baking".

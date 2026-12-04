@@ -8,8 +8,8 @@ sources: [tests/scenarios/perf_teleport_refine.cpp, tests/scenarios/perf_flyby_g
 paths: [tests/scenarios, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 The runner's tag lists do not include `perf`, `visual` or `terrain`: these run on this PC, with a slot, and timing
 needs a -O3 build in a quiet window.

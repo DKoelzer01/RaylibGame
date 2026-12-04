@@ -8,8 +8,8 @@ sources: [src/engine/cubemarch.h:marchCube, src/engine/voxel.h:ChunkMeshData, sr
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/cubemarch.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 A node (`NodeKey{level,x,y,z}`) covers `CHUNK_SIZE << level` voxels per axis (32 cells at its own stride;
 `stride = kVoxelSize * 2^level`, so level 0 is 8 m wide, level 7 is 1,024 m). A chunk meshes CHUNK_SIZE + 1 cells, one

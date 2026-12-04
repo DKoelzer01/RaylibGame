@@ -9,11 +9,13 @@ sources: [src/engine/voxel.h:PlanetField, src/engine/world.h, src/engine/world.c
 paths: [src/engine/voxel.h, src/engine/world.h, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
-Read-only queries on the field (`const` methods). The field is immutable once the world exists
-(`terrain.erosion-bake`), so they are meant to be safe from worker threads; that was not checked per query.
+Read-only queries on the field (`const` methods). They may be called from any thread: `DensityField`'s contract
+(`src/engine/voxel.h`) is "immutable and thread-safe", and the field's lazy state is guarded (per-thread caches,
+`std::call_once`, locked shards; `terrain.gotcha-thread-local-caches`). Not read one by one in review; a new query
+must keep the contract. `RiverNetwork` flow writes (`setReachFlow`, `stepFlow`) take their own lock.
 
 **Ground**: `PlanetField::elevation(dir, footprint)` (expensive: cache or batch), `DensityField::density` and
 `normal`, `RaycastTerrain`, `TerrainSurfaceDistance` (`src/engine/world.h`), `findSpawnDir`, `cliffFace`.

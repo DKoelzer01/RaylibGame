@@ -8,8 +8,8 @@ sources: [src/engine/voxel.h:gTerrain3D, src/space/main.cpp, src/engine/voxel.h:
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, resources/compute/terrain_density.comp, resources/compute/terrain.glsl]
 confidence: code-verified
 supersedes: [terrain.gotcha-3d-band-off-with-erosion]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 `DensityField::density(p, deltas, footprint)` = `baseDensity(p)` + `deltas->sample(p)` (the edits). Solid where the
 result >= `ISO_LEVEL` (0.5). `footprint` is the sample spacing in metres: coarser LODs pass a larger footprint and get
@@ -34,7 +34,9 @@ culling), `seaLevelRadius`, `baseDensityBlock` (a whole block at once).
 **Trap: the 3D band is off in the default world.** `voxel.h` declares `gTerrain3D = true`, but `src/space/main.cpp`
 sets it false when erosion is on (the default) unless `RAYLIBGAME_3D=1`. In the game as shipped the band does nothing;
 a `PlanetField` built without `main.cpp`'s env parsing (unit tests) sees the header default (inferred, not checked per
-test). Overhangs are an open design item (#999). Check `gTerrain3D` in the run you measure.
+test). The band is not dead code: the user's rulings allow overhangs from a noise field (2026-11-19) and placed
+ones too (2026-11-29, #999), and this band is the noise candidate. Do not delete it or switch it on by default
+without the user. Check `gTerrain3D` in the run you measure.
 
 `PlanetField::setSandbox()` makes a flat plane at `kSandboxHeight` (50 m) with no rivers, caves or sea; sim benches
 use it (`--sandbox`).

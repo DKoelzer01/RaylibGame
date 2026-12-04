@@ -8,8 +8,8 @@ sources: [src/engine/erosion.cpp:PlanetErosion::save, src/engine/erosion.cpp:Ero
 paths: [src/engine/erosion.cpp, src/engine/erosion.h, src/engine/voxel.cpp, src/engine/rivers.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 **The bake file** (`ErosionCachePath()`, normally `<save>.erosion`). Magic `ERO9`. Holds the params key, grid sizes,
 radius, seed, the hash, heights (delta-coded, deflated in pieces), ponds, the final drainage and the cut grid.

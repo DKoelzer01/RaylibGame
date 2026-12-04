@@ -8,14 +8,15 @@ sources: [src/engine/world.cpp:UpdateLod, src/engine/world.cpp:CollectDesired, s
 paths: [src/engine/world.cpp, src/engine/world.h, src/engine/terraingpu.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 **Selection** (`src/engine/world.cpp:UpdateLod`, main thread). `CollectDesired` walks each body's octree from its
 roots: a node splits while the camera is closer than `lodSettings.lodFactor * node size` (hysteresis: a split node
 merges back only 1.2x farther, `kMergeSlack`, #1603). Nodes wholly above `maxRadius() + 24 m`, inside `minRadius()`
-or behind the horizon are skipped. Altitude counts toward the distance (`RAYLIBGAME_LOD_ALT=0` off). `UpdateLod` does
-nothing while the camera moved under 1 m and nothing arrived (unverified in this pass).
+or behind the horizon are skipped. Altitude counts toward the distance (`RAYLIBGAME_LOD_ALT=0` off). Per body, `UpdateLod`
+returns early while the camera has moved under 1 m and the body is not marked dirty (`lodDirty`: a build arrived
+or something changed); when zoomed and still it re-selects at most 10 times a second (#1579).
 
 `LodSettings` (`lodFactor` is the factor in effect: `detailFactor`, or `fastFactor` when fast): `detailFactor` 2.5 (menus: Low 2, Medium 2.5, High 3, Ultra 4; `--lod F`), `fastFactor` 2.0 above
 15 m/s until back under 10 m/s (`--lod-fast F`), `preloadRadius` 300 m (`--preload R`), `cacheVertices` 8 << 20 and

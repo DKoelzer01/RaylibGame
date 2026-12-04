@@ -8,8 +8,8 @@ sources: [src/space/main.cpp, resources/compute/terrain_test.comp, src/engine/vo
 paths: [src/space/main.cpp, src/engine/voxel.cpp, src/engine/terraingpu.cpp, resources/compute/terrain_test.comp, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: [terrain.gotcha-point-kernel-ignores-bake]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 **`--test-terrain-gpu`** (`src/space/main.cpp`; runner: `game --seed 42 --bench 3 --test-terrain-gpu`; needs a
 real GPU). Each part prints "bench: terrain gpu: ... -> PASS/FAIL"; the exit code is 0 only if all pass:

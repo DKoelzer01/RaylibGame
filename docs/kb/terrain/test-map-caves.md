@@ -8,8 +8,8 @@ sources: [tests/scenarios/caves_islands.cpp, tests/scenarios/caves_block_cost.cp
 paths: [tests/scenarios, src/engine/voxel.cpp, tools/ci/nightly_scenarios.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Scenarios, all tagged `caves` (planet world, the harness's default seed). "Nightly" = listed in
 `tools/ci/nightly_scenarios.txt` (full tier only).

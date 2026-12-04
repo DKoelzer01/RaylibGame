@@ -9,8 +9,8 @@ sources: [tests/scenarios/world_surface_consistency.cpp, tests/scenarios/world_r
 paths: [tests/scenarios, src/engine/rivers.cpp, src/engine/erosion.cpp, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Scenarios; the `world/*` ones carry tags `world, water, terrain` (the runner selects them through `world`):
 

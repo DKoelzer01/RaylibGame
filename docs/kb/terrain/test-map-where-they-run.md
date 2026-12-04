@@ -8,8 +8,8 @@ sources: [tools/ci/scenario_map.txt, tools/ci/nightly_scenarios.txt, tools/ci/no
 paths: [tools/ci/scenario_map.txt, tools/ci/nightly_scenarios.txt, tools/ci/nogl_exclude.txt, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 - **Hosted CI** (every PR): builds and unit tests on Windows and Linux (the platform goldens), static checks (bake
   version reservation), null-GL scenario shards. `tools/ci/nogl_exclude.txt` skips eight scenarios there, two of them terrain's:

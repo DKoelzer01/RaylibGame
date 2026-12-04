@@ -8,15 +8,15 @@ sources: [src/engine/terraingpu.cpp, src/engine/terraingpu.h:GpuBlockJob, resour
 paths: [src/engine/terraingpu.cpp, src/engine/terraingpu.h, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: [terrain.switch-gpu-terrain]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Base densities of planet blocks are computed by a compute shader, `resources/compute/terrain_density.comp`
 (`local_size_x` 64). The CPU still does the expensive, branchy part: per block it builds the height grid
 (`prepareBlock`), the floating island list (`blockIslands`, up to 64) and the cave segment list (`blockCaveSegs`, up
 to `kGpuCaveSegsMax` = 64). If any of the three fails, the block takes the CPU path (`BuildChunkMesh`).
 
-What the shader gets per block (bindings 0 Grid, 1 Islands, 2 Out, 3 Blocks, 4 Caves): a block record (128 bytes, unverified); per
+What the shader gets per block (bindings 0 Grid, 1 Islands, 2 Out, 3 Blocks, 4 Caves): a block record (`BlockGpu`, 128 bytes, held by a `static_assert`); per
 grid node 8 floats (elevation, 3D mask, f, wet, river, 3 unused); per cave segment 24 floats (6 vec4); per island
 12 floats. The shader interpolates the surface from the grid and runs its copy of `densityNear`. The noise it needs
 is the port in `terrain.glsl` (22 noise fields from `PlanetField::gpuNoiseParams`). The cave kind table in the shader
@@ -27,13 +27,14 @@ launches batches of up to 32 blocks (`kMaxBlocks`), 2 batches in flight (`kSlots
 throttled, and reads results back through a ring of persistent mapped buffers. Uniforms are set on every dispatch (a
 cache keyed on the field's pointer went stale when an address was reused, #238).
 
-Self-check: the first batch of each field is compared byte for byte with CPU `sampleBlock`. On any difference the log
-says "GPU density differs from the CPU on this driver: density blocks back on the CPU" and the GPU path is disabled.
+Self-check: the first block of each field's first batch is compared with CPU `sampleBlock` by `memcmp` (the same
+bits, no tolerance). On any difference the log says "GPU density differs from the CPU on this driver: density blocks
+back on the CPU" and the GPU path is disabled for every field (one flag for all).
 
 **Switches** (read in `terraingpu.cpp` unless said):
 - `RAYLIBGAME_GPU_TERRAIN=0`: density blocks on the CPU. An A/B and debugging switch, not a supported fallback
   (OpenGL 4.3 is required; decisions.md 2026-11-13).
-- `RAYLIBGAME_GPU_VERIFY_ALL=1`: every GPU block is compared with the CPU; at exit it prints "bench: terrain gpu
+- `RAYLIBGAME_GPU_VERIFY_ALL=1`: every GPU block is compared with the CPU (`memcmp`); at exit it prints "bench: terrain gpu
   verify: N blocks checked, M differ from the CPU". Slow (about 20 FPS, unverified). Use it on a short flight after
   a density change: it covers the blocks the game really builds.
 - `RAYLIBGAME_GPU_READBACK_COPY`: the older readback by copy.

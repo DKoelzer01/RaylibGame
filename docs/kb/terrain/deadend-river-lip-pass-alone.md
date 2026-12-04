@@ -8,8 +8,8 @@ sources: ["#631", "#2873", C:/Users/dewey/RaylibGame-terrain/build/session-hando
 paths: [src/engine/rivers.cpp, src/engine/voxel.cpp]
 confidence: session-claim
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Problem (#631): river water floating over the ground and falls hanging in the air. Cause: levels and lips came from
 the bake's ground, but `elevation` then cut each river's valley after the bake, so the ground moved under the water.

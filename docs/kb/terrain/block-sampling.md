@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp:PlanetField::prepareBlock, src/engine/voxel.cpp:C
 paths: [src/engine/voxel.cpp, src/engine/voxel.h]
 confidence: code-verified
 supersedes: [terrain.invariant-samples-and-blocks-agree]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 A chunk's densities are sampled as one block. `ChunkBlockOf(key)` gives the block: `E = CHUNK_SIZE + 4` samples per
 axis (36), origin one stride below the node's origin, `stride = key.stride()`, `footprint = max(stride, 1 m)` (terrain

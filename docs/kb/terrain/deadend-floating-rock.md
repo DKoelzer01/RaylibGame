@@ -8,10 +8,11 @@ sources: ["#2025", "#215", "#2431", "PR #2512", "PR #2539", C:/Users/dewey/Rayli
 paths: [src/engine/voxel.cpp, src/engine/cavekinds.h]
 confidence: session-claim
 supersedes: [terrain.deadend-floating-rock-component-pass, terrain.deadend-cave-squeeze-and-seam-fade]
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
-Ruled out by the Terrain session (2026-11-28 to 12-01; numbers from its handoff, not re-measured):
+Ruled out by the Terrain session (2026-11-28 to 12-01; numbers checked against its handoff in review, not
+re-measured):
 
 1. A connected-component pass over generated density. Density is computed per sample, per chunk, on CPU and GPU,
    with no stored field: a pass would depend on chunk load order, break at seams, need a second GPU pass and differ

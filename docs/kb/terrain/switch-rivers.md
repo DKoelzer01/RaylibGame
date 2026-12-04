@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp:RiverCacheKey, src/engine/voxel.cpp:PlanetField::
 paths: [src/engine/voxel.cpp, src/engine/rivers.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Default on, off with `=0`:
 - `RAYLIBGAME_RIVERS_BAKED`: load or store the `.rivers` file; 0 always builds (#2523).

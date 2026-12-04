@@ -8,8 +8,8 @@ sources: ["docs/notes/incidents.md", "#1428", "#2502", "#2623", "#1442", tests/s
 paths: [tests/scenarios/caves_cavern_view.cpp, src/space/main.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Symptom: black shapes hanging over distant terrain, a view through the world, pale fog with no terrain, or a capture
 flagged CLIPPED (#1442).

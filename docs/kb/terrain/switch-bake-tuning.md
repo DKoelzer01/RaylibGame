@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp:PlanetField::bakeErosion, src/engine/erosion.h:Er
 paths: [src/engine/voxel.cpp, src/engine/erosion.cpp, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 `PlanetField::bakeErosion` reads values that override `ErosionParams`: `RAYLIBGAME_EROSION_K`, `_STEPS`,
 `_CELL`, `_UPLIFT`, `_START`, `_HILLSLOPE`, `_DT`, `_RANDOM`, `_REFINE`, `_REFINE_STEPS` (all with the

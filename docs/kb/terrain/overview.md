@@ -8,8 +8,8 @@ sources: [src/engine/voxel.h:PlanetField, src/engine/voxel.cpp:PlanetField::dens
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.cpp, src/engine/rivers.cpp, src/engine/terraingpu.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Terrain is a density function, not stored voxels. A point is solid where density >= `ISO_LEVEL` (0.5); density falls
 `DENSITY_GRADIENT` (0.25) per metre going up (the header comment says "per voxel"; `densityNear` applies it to metres); one voxel is `kVoxelSize` = 0.25 m (`src/engine/voxel.h`). Only the

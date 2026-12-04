@@ -8,8 +8,8 @@ sources: ["#2875", "#2847", "#2605", "#1512"]
 paths: [tests/scenarios/world_rivers_downstream.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Scenarios run on seed 42 unless they set their own. Several river checks that pass there fail on seed 2554 (the user's playtest world):
 - `world/rivers-downstream`: the walked surface rises 8.1 m downstream on the longest river (#2875, open, cause not

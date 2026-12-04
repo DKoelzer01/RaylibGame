@@ -8,8 +8,8 @@ sources: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/en
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.h, src/engine/rivers.h, src/engine/cavekinds.h, src/engine/terraindeltas.h, src/engine/terraingpu.cpp, src/engine/cubemarch.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 All under `src/engine/` unless said.
 

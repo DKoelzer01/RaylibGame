@@ -8,8 +8,8 @@ sources: [src/engine/rivers.h:RiverNetwork, src/engine/voxel.cpp:PlanetField::ri
 paths: [src/engine/rivers.h, src/engine/rivers.cpp, src/engine/voxel.cpp, src/engine/erosion.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 `RiverNetwork` decides where rivers and lakes are and at what level; Terrain shapes the ground to fit. The water that
 is drawn and simulated belongs to Water (`water.generated-water`, `water.river-release`).

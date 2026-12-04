@@ -8,8 +8,8 @@ sources: [src/engine/voxel.cpp, src/engine/world.cpp, src/space/main.cpp, "docs/
 paths: [src/engine/voxel.cpp, src/engine/world.cpp, src/space/main.cpp, src/engine/rivers.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Symptom: an A/B run shows no difference, or a test "passes" with the feature it meant to switch off still on
 (incident 2026-11-21: a misspelt switch).

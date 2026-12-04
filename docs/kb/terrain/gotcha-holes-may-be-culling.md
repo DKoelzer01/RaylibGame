@@ -9,8 +9,8 @@ sources: [src/engine/scenetarget.cpp, "#910", "#1532", "#545", "#725"]
 paths: [src/engine/scenetarget.cpp, src/engine/world.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c terrain-verify
-status: draft
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
 ---
 Symptom: holes or slits in the terrain, "seams" between far LODs, a chunk that vanishes at some camera angles.
 
