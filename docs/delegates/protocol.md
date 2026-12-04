@@ -73,8 +73,10 @@ So:
 2. **The delegate wakes its owner** with `SendMessage` as its last action (section 2, step 6). That covers a delegate
    another session started, or one started detached by mistake.
 3. **code_worker jobs:** the session that queued them, coordinator or delegate, waits with `tools/cw-wait.sh <job ids>`
-   under `run_in_background`; it exits when every job has a result. A delegate has no shell, so it reads
-   `code_worker_status` once per step instead, and its owner's wait is on the delegate (rule 1).
+   under `run_in_background`; it exits when every job has a result. A delegate has no shell: it calls
+   `code_worker_wait(jobs, minutes)` (one call holds until the jobs finish, up to 15 min; call again if
+   `finished` is false), never `code_worker_status` in a loop. Its owner's wait is on the delegate (rule 1).
+   `code_worker_wait` needs `MCP_TOOL_TIMEOUT` above the wait (claude-local.sh sets 16 min; the default cut a 60 s wait).
 4. **End every turn with something that will wake you:** a tracked wait still in flight, or a line to the user that
    says done, or blocked and on what. A turn that ends waiting on something untracked (a detached job, a deweyserver
    queue, a job nobody waits on) sleeps until the user writes.
