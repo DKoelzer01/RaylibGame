@@ -381,14 +381,16 @@ def cycle(method, state):
 
 
 FIXED_LABEL = "fixed in open PR"
-CLOSES_RE = re.compile(r"(?i)\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d+)")
+# "Completes #N" is the form PRs use (user, 2026-12-04): GitHub does not close on it, so the issue stays open until its
+# fix reaches develop. The closing keywords still count for PRs written before the ruling.
+CLOSES_RE = re.compile(r"(?i)\b(?:complete[sd]?|fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d+)")
 
 
 def label_merged(state, now=None):
     """(#2951) merge-pr step 4, which the bot skipped: after a PR merges into staging/ladder, its issues get
     `fixed in open PR` until the fix reaches develop. The stop guard and my_queue skip items with that label; without it
     a session's queue kept naming finished work (#2578, #2423 on 2026-12-01), and the session had to declare it blocked.
-    The issues are the ones the PR names with a closing keyword ("Fixes #N", "Closes #N", "Resolves #N", in its title
+    The issues are the ones the PR names with "Completes #N" (or a closing keyword: "Fixes #N", "Closes #N", "Resolves #N"), in its title
     or body); a bare "#N" is a piece or a mention (PR #2952's title named #2918, but it was one slice of it). Left alone: closed issues, pull
     requests, and tracking issues (sub-issues or a tracking label). Only PRs merged in the last 2 days; each PR once (state "labelled")."""
     now = now or time.time()

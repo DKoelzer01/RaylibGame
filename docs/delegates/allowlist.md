@@ -27,7 +27,7 @@ claude -p "<envelope + protocol>" \
 Identities named `delegate-*` in `tokens.json` (`delegate_check` in `caller`):
 - every read-only tool (`READONLY_TOOLS`: lookups, `kb_*`, `spec_lint`, `issue_get`, `kb_propose`, ...);
 - `code_worker`, `code_worker_status`, `code_worker_batch`, within a budget: at most 20 jobs a day and 4 waiting at
-  once per identity (GUESS, for the user to confirm), and never on base `main` or `develop`;
+  once per identity (user, 2026-12-04), and never on base `main` or `develop`;
 - nothing else: no board, posts, labels, memory writes, game servers, research or triage (they spend API money),
   `kb_proposal_close`.
 

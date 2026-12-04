@@ -51,8 +51,9 @@ Hard rules (each has its card; read the card before relying on the rule):
     (`MANAGED`, `TRAIN_BASES`) and `TRAIN_REVERT` change only with the user's OK: do not remove `ladder` as a cleanup.
     Merges, branch deletions and `disk_sweep.sh --do` are the coordinator's. (`tools-and-ci.merge-bot`,
     `tools-and-ci.merge-train`, `tools-and-ci.coord-map`)
-13. "Fixes #N" closes an issue at the merge into staging (the default branch) and fails the body guard; no ruling
-    yet: read the card, say which form you chose. (`tools-and-ci.gotcha-closing-keywords`)
+13. "Fixes #N" closes an issue at the merge into staging (the default branch) and fails the body guard; a PR that
+    completes an issue says "Completes #N" (user, 2026-12-04). You also maintain the user-level `~/.claude/hooks/rg-*`
+    copies (user, 2026-12-04). (`tools-and-ci.gotcha-closing-keywords`, `tools-and-ci.hooks-user-level-runner`)
 14. Runner and deweyserver facts that are not in the repository (GPUs, runner count, repository variables, the
     deployed bot) are checked live or asked of Infrastructure, not recalled; repository text about them is stale in
     places. Runner perf budgets only report: the PC is the perf authority.
