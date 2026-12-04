@@ -40,11 +40,15 @@ Rules for every job (the harness checks each one; a change that breaks one is re
 | Something changed | an empty diff | `worker.sh` | `no_change` |
 | No new warnings, debug output, CRLF damage | counted per job (`new_warnings`, `debug_lines`, `crlf_bad_lines`) | `run.sh` | reported, not rejected: the reviewer decides |
 | The whole suite still passes | `game_tests` after the change (`hidden_pass`) | `run.sh` | reported |
+| The spec rules (section 3) | `spec_lint` (#2988): size, files, cited symbols, named tests, test_cmd selects them, must_fail for fixes, vague wording, protocol/save files; saved as `lint.json` in the job folder | deweyserver MCP `rgspec.py`, on submit | reported with the job (warnings), not rejected |
 | Invariants, style, exact spec values | none automatic | the session's review of every diff | — |
 
 ## 3. Rules for the sessions that write specs
 
 Read this before calling `code_worker`. The model can only meet a spec it can check itself against.
+- Run the deweyserver MCP `spec_lint(spec, files, test_cmd, must_fail_on_base)` first (#2988): it checks the rules below
+  that a script can check, and lists the knowledge cards (docs/kb) for the files. code_worker runs it too and returns
+  its warnings with the job; past jobs whose specs it passed as "ok" passed 80%, "warn" 60%, "fail" 43%.
 - Name every test the chunk adds (`TEST(Suite, Name)`, `SCENARIO("area/name")`) with what each asserts. A chunk that
   adds behaviour and asks for no test has nothing to fail on.
 - Set `must_fail_on_base=true` for test-and-fix chunks: the new test must fail without the fix.
