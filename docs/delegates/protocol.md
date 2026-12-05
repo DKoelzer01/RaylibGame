@@ -29,9 +29,10 @@ files, a test that cannot be written, two failed jobs on one chunk, any doubt ab
   points, so the delegate reads those and not the whole file.
 - **Pin how a scenario reaches its screen:** the hook or flag that opens it (e.g. a `*_TestCreate(seed)` hook), never
   "start a New World" left open. A bench flag such as `--test-menus` drives its own flow and is not an entry point (run 7).
-- **Window-only checks are the reviewer's:** the sandbox is headless; anything that needs a drawn screen (menus, the
-  bake screen, captures) is run by the reviewer on the PC. code_worker never compiles scenario files (kb proposal #25):
-  a chunk's `test_cmd` covers unit tests, and the reviewer builds and runs the scenario.
+- **Window-only checks are the reviewer's:** the code_worker sandbox draws nothing, so anything that needs a drawn
+  screen (menus, the bake screen, captures) is run by the reviewer on the PC. A logic-only scenario can be checked by
+  code_worker: a `test_cmd` that runs `$GAME --scenario <name>` builds the whole game and runs it. A `test_cmd` that
+  runs only `$TESTS` builds game_tests, which never compiles a scenario file.
 - **Never delete or reset shared state:** caches (the erosion bake cache), saves, other sessions' build dirs.
 - **One behaviour per run:** a UI wiring task with many design points is split by gesture or step (run 5 had 8).
 
