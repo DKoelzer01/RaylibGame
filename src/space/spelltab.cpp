@@ -44,9 +44,10 @@ float panX = 0.0f, panY = 0.0f, canvasW = 30.0f, canvasH = 16.0f;
 bool dragSnapped = false, paramSnapped = false; // (#2917) one undo step per drag / per number-field drag, not one per frame
 int selNode = -1, selWire = -1;
 std::vector<int> selNodes; // (#2917) box selection: node indices; 2+ of them move and delete as a group
-enum class Drag { None, Node, Wire } drag = Drag::None;
+enum class Drag { None, Node, Wire, Box, Group } drag = Drag::None;
 int dragNode = -1, wireFrom = -1, wirePin = -1;
 float dragDX = 0.0f, dragDY = 0.0f;
+float boxX0 = 0.0f, boxY0 = 0.0f, grabX = 0.0f, grabY = 0.0f;
 bool rightDown = false, rightDragged = false, midDown = false;
 float popupX = 0.0f, popupY = 0.0f;
 // A joined client's inscription waits for the server's FocusSlot (the acknowledgement, #2595).
@@ -57,6 +58,7 @@ bool AllTokens() { return EnvFlag("RAYLIBGAME_MAGIC_ALL"); }   // as the host's 
 ImU32 Alpha(ImU32 c, float a) { return (c & 0x00FFFFFFu) | ((ImU32)(((c >> 24) & 255) * a) << 24); }
 ImU32 WireColour(PinKind k) { return k == PinKind::Deliver ? S::kDeliver : k == PinKind::Event ? S::kEvent : S::kFlow; }
 const char* PinIcon(PinKind k) { return k == PinKind::Deliver ? "pin:deliver" : k == PinKind::Event ? "pin:event" : "pin:flow"; }
+bool InSel(int i) { return std::find(selNodes.begin(), selNodes.end(), i) != selNodes.end(); }
 
 void Icon(ImDrawList* dl, const std::string& key, ImVec2 centre, float size, ImU32 tint) {
     std::string key2 = key;
@@ -300,17 +302,25 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
 
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         dragSnapped = false;
-        selNode = selWire = -1; drag = Drag::None;
-        if (hit.kind == EditorHit::OutPin) { drag = Drag::Wire; wireFrom = hit.node; wirePin = hit.pin; }
-        else if (hit.kind == EditorHit::Node || hit.kind == EditorHit::InPin) {
-            selNode = hit.node; drag = Drag::Node; dragNode = hit.node;
-            dragDX = mx - (float)g.nodes[hit.node].x; dragDY = my - (float)g.nodes[hit.node].y;
-        } else if (hit.kind == EditorHit::Wire) selWire = hit.wire;
+        if (selNodes.size() >= 2 && (hit.kind == EditorHit::Node || hit.kind == EditorHit::InPin) && InSel(hit.node)) {
+            drag = Drag::Group; grabX = mx; grabY = my;
+        } else {
+            selNodes.clear();
+            selNode = selWire = -1; drag = Drag::None;
+            if (hit.kind == EditorHit::OutPin) { drag = Drag::Wire; wireFrom = hit.node; wirePin = hit.pin; }
+            else if (hit.kind == EditorHit::Node || hit.kind == EditorHit::InPin) {
+                selNode = hit.node; drag = Drag::Node; dragNode = hit.node;
+                dragDX = mx - (float)g.nodes[hit.node].x; dragDY = my - (float)g.nodes[hit.node].y;
+            } else if (hit.kind == EditorHit::Wire) selWire = hit.wire;
+            else { drag = Drag::Box; boxX0 = mx; boxY0 = my; }
+        }
     }
     if (drag == Drag::Node) {
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || dragNode >= (int)g.nodes.size()) drag = Drag::None;
         else { const bool moved = SpellEditor_MoveNode(g, dragNode, mx - dragDX, my - dragDY); if (moved && !dragSnapped) { snap(); dragSnapped = true; } changed = moved || changed; }
     }
+    if (drag == Drag::Box && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { ApplyBox(g, boxX0, boxY0, mx, my, selNodes, selNode); drag = Drag::None; }
+    if (drag == Drag::Group) { if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) drag = Drag::None; else { const int ax = g.nodes[selNodes[0]].x, ay = g.nodes[selNodes[0]].y; if (SpellEditor_MoveNodes(g, selNodes, mx - grabX, my - grabY)) { if (!dragSnapped) { snap(); dragSnapped = true; } grabX += g.nodes[selNodes[0]].x - ax; grabY += g.nodes[selNodes[0]].y - ay; changed = true; } } }
     // A wire being drawn: over a node it would not fit the band is red and the release does nothing.
     int wireTo = -1;
     WireCheck wireOk = WireCheck::NoPin;
@@ -347,7 +357,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
         if (gone) snap(); changed = gone || changed;
         selNode = selWire = -1; selNodes.clear(); drag = Drag::None;
     }
-    if (io.KeyCtrl && !io.WantTextInput) { const bool undoKey = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !io.KeyShift; const bool redoKey = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && io.KeyShift); if ((undoKey && SpellEditor_Undo(d)) || (redoKey && SpellEditor_Redo(d))) { selNode = selWire = -1; drag = Drag::None; changed = true; } }
+    if (io.KeyCtrl && !io.WantTextInput) { const bool undoKey = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !io.KeyShift; const bool redoKey = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && io.KeyShift); if ((undoKey && SpellEditor_Undo(d)) || (redoKey && SpellEditor_Redo(d))) { selNode = selWire = -1; selNodes.clear(); drag = Drag::None; changed = true; } }
     if (changed) chk = CheckOf(d, ft);
     if (selNode >= (int)g.nodes.size()) selNode = -1;
     if (selWire >= (int)g.wires.size()) selWire = -1;
@@ -388,7 +398,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
         const float h = SpellEditor_NodeHeight(*t), a = chk.unreachable[i] ? S::kDimAlpha : 1.0f, round = S::kNodeRounding * em;
         const ImVec2 p = At((float)nd.x, (float)nd.y), q = At((float)nd.x + kEditorNodeW, (float)nd.y + h);
         const int issue = chk.nodeIssue[i];
-        if (i == selNode) dl->AddRect(ImVec2(p.x - 2.5f, p.y - 2.5f), ImVec2(q.x + 2.5f, q.y + 2.5f), S::kSelected, round + 2.0f, 0, 2.0f);
+        if (i == selNode || InSel(i)) dl->AddRect(ImVec2(p.x - 2.5f, p.y - 2.5f), ImVec2(q.x + 2.5f, q.y + 2.5f), S::kSelected, round + 2.0f, 0, 2.0f);
         dl->AddRectFilled(p, q, Alpha(S::kParch, a), round);
         dl->AddRectFilled(p, ImVec2(p.x + S::kSealW * em, q.y), Alpha(S::Wash(S::kClassColour[(int)t->cls]), a), round, ImDrawFlags_RoundCornersLeft);
         const bool tall = h > kEditorNodeH;
@@ -452,6 +462,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
             else if (chk.unreachable[i]) ImGui::SetTooltip("Not connected to Cast.");
         }
     }
+    if (drag == Drag::Box) { const ImVec2 a = At(std::min(boxX0, mx), std::min(boxY0, my)), b = At(std::max(boxX0, mx), std::max(boxY0, my)); dl->AddRectFilled(a, b, Alpha(S::kSelected, 0.12f)); dl->AddRect(a, b, S::kSelected, 0.0f, 0, 1.5f); }
     if (drag == Drag::Wire && wireFrom < (int)g.nodes.size() && Tok(wireFrom)) {   // the rubber band
         float x, y, pts[8];
         SpellEditor_OutPin(g, wireFrom, wirePin, x, y);
