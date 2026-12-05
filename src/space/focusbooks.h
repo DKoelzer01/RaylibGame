@@ -12,10 +12,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 constexpr int kFocusBookSlots = 6;         // the most slots any focus has (the scepter)
 constexpr int kFocusBookProgramChars = 415; // a program line in the save: SpellGraph's 400 characters with room to spare
 constexpr int kFocusBookMax = 100000;      // books a save may hold: a bound for a corrupt or hostile file
+constexpr int kFocusBookGraceSweeps = 2; // (#2922) GUESS: a book unreferenced in this many sweeps in a row is dropped
 
 uint32_t FocusBooks_New();                                    // a new empty book; its id is never 0 and never reused; saved
 bool FocusBooks_Has(uint32_t book);
@@ -27,8 +29,12 @@ bool FocusBooks_Set(uint32_t book, int slot, const std::string& canonical);
 bool FocusBooks_Mirror(uint32_t book, int slot, const std::string& canonical);
 void FocusBooks_Clear();
 int FocusBooks_Count();
+// (#2922) One sweep: a book in referenced has its misses cleared; any other book gains a miss, and one that reaches kFocusBookGraceSweeps is erased (its id appended to *dropped when given). Returns how many were dropped.
+int FocusBooks_Sweep(const std::vector<uint32_t>& referenced, std::vector<uint32_t>* dropped = nullptr);
+// (#2922) Every book id named by a "b=<base 36>" token anywhere in text (a save's text), sorted, no duplicates. A token is "b=" and the run of [0-9a-z] after it; a run of 0 or more than 7 characters is not a record. Over-matching only keeps a book alive.
+std::vector<uint32_t> FocusBooks_Referenced(const std::string& text);
 
-// The save block: "focus_books <next id>", one "fb <id> <slot> <program>" line a filled slot, "focus_books_end". Nothing when empty.
+// The save block: "focus_books <next id>", one "fb <id> <slot> <program>" line a filled slot, one "fbm <id> <misses>" line a book with misses > 0, "focus_books_end". Nothing when empty.
 std::string FocusBooks_Text();
 bool FocusBooks_LoadText(const std::string& text);            // replaces everything; false (table cleared) on a bad block
 void FocusBooks_Save(FILE* f);
