@@ -41,6 +41,10 @@ uint32_t selBook = 0;
 int selSlot = 0;
 // The canvas: its top left in cells, the selection, the drag under way.
 float panX = 0.0f, panY = 0.0f, canvasW = 30.0f, canvasH = 16.0f;
+// (#3032) The canvas zoom: a cell is zoom x the font size (canvasBase, px, the unzoomed size from the last frame). It opens
+// at 80% so the nodes sit nearer the size of the window's other text (GUESS).
+constexpr float kZoomDefault = 0.8f, kZoomMin = 0.4f, kZoomMax = 1.6f, kZoomStep = 1.15f, kWheelPan = 3.0f; // zoom per wheel notch; cells per notch
+float zoom = kZoomDefault, canvasBase = 16.0f;
 bool dragSnapped = false, paramSnapped = false; // (#2917) one undo step per drag / per number-field drag, not one per frame
 int selNode = -1, selWire = -1;
 std::vector<int> selNodes; // (#2917) box selection: node indices; 2+ of them move and delete as a group
@@ -299,18 +303,36 @@ bool ArrowKey(SpellDraft& d, int kx, int ky, bool ctrl) {
     if (next >= 0) { selNodes.clear(); selNode = next; selWire = -1; KeepInView(g, next); }
     return false;
 }
+// (#3032, the user: zoom on the wheel, a modifier with the wheel pans) The wheel zooms about the cursor (the cell under it
+// stays put); Shift+wheel or a sideways wheel pans left and right, Ctrl+wheel up and down. cx, cy: the cursor in px from the
+// canvas's top left. Wheel up zooms in, or pans left / up.
+void Wheel(float wheel, float wheelH, bool shift, bool ctrl, float cx, float cy) {
+    const float side = wheelH + (shift ? wheel : 0.0f);
+    if (side != 0.0f) panX -= side * kWheelPan;
+    if (ctrl && wheel != 0.0f) panY -= wheel * kWheelPan;
+    if (shift || ctrl || wheel == 0.0f) return;
+    const float z = std::clamp(zoom * std::pow(kZoomStep, wheel), kZoomMin, kZoomMax);
+    const float before = canvasBase * zoom, after = canvasBase * z; // px per cell
+    panX += cx / before - cx / after;
+    panY += cy / before - cy / after;
+    zoom = z;
+}
 
 void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vector<bool>& unlocked) {
     SpellGraph& g = d.graph;
     const SpellGraph before = g;
     auto snap = [&] { const SpellGraph after = g; g = before; SpellEditor_Snapshot(d); g = after; };
     ImGuiIO& io = ImGui::GetIO();
-    const float em = ImGui::GetFontSize();
     const ImVec2 o = ImGui::GetCursorScreenPos(), size = ImGui::GetContentRegionAvail();
+    const ImVec2 end(o.x + size.x, o.y + size.y);
+    canvasBase = ImGui::GetFontSize();
+    // (#3032) The wheel first, so this frame draws and hit-tests at the new zoom and pan.
+    if ((io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(o, end))
+        Wheel(io.MouseWheel, io.MouseWheelH, io.KeyShift, io.KeyCtrl, io.MousePos.x - o.x, io.MousePos.y - o.y);
+    const float em = canvasBase * zoom; // px per cell; the cards' text is drawn at this size too
     if (size.x < em || size.y < em) return;
     canvasW = size.x / em; canvasH = size.y / em;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 end(o.x + size.x, o.y + size.y);
     dl->AddRectFilled(o, end, S::kCanvas);
     for (float x = o.x - std::fmod(panX, 1.0f) * em; x < end.x; x += em) if (x >= o.x) dl->AddLine(ImVec2(x, o.y), ImVec2(x, end.y), S::kGrid);
     for (float y = o.y - std::fmod(panY, 1.0f) * em; y < end.y; y += em) if (y >= o.y) dl->AddLine(ImVec2(o.x, y), ImVec2(end.x, y), S::kGrid);
@@ -320,6 +342,8 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
     // One button under everything takes the mouse (the game window is not dragged by the canvas); the parameter fields overlap it.
     ImGui::SetNextItemAllowOverlap();
     ImGui::InvisibleButton("canvas_bg", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY); // (#3032) the wheel zooms the canvas, not scrolls the window under it
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
     const bool hovered = ImGui::IsItemHovered();
     const EditorHit hit = SpellEditor_HitTest(g, mx, my);
     bool changed = false;
@@ -378,7 +402,8 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
     // Delete: the selection (a node takes its wires, the root stays), unless a text field has the keyboard.
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.WantTextInput) {
         const bool gone = DeleteSelection(g, selNodes, selNode, selWire); // (#2917) the box selection goes as a group
-        if (gone) snap(); changed = gone || changed;
+        if (gone) snap();
+        changed = gone || changed;
         selNode = selWire = -1; selNodes.clear(); drag = Drag::None;
     }
     if (io.KeyCtrl && !io.WantTextInput) { const bool undoKey = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !io.KeyShift; const bool redoKey = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && io.KeyShift); if ((undoKey && SpellEditor_Undo(d)) || (redoKey && SpellEditor_Redo(d))) { selNode = selWire = -1; selNodes.clear(); drag = Drag::None; changed = true; } }
@@ -441,7 +466,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
         const float midY = tall ? p.y + 1.5f * em : (p.y + q.y) * 0.5f;
         float nameX = p.x + 1.9f * em;
         if (!t->hasParam) { Icon(dl, t->id, ImVec2(nameX + S::kTokenIcon * em * 0.5f, midY), S::kTokenIcon * em, Alpha(S::kInk, a)); nameX = p.x + 3.4f * em; }
-        dl->AddText(ImVec2(nameX, midY - em * 0.5f), Alpha(S::kInk, a), t->name.c_str());
+        dl->AddText(ImGui::GetFont(), em, ImVec2(nameX, midY - em * 0.5f), Alpha(S::kInk, a), t->name.c_str());
         if (issue >= 0) {   // the badge on the top right corner
             dl->AddCircleFilled(ImVec2(q.x, p.y), 0.55f * em, S::kError);
             Cross(dl, ImVec2(q.x, p.y), 0.22f * em, S::kSelected, 2.0f);
@@ -454,6 +479,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
             ImGui::PushStyleColor(ImGuiCol_Border, S::kInkEdge);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.2f * em, 0.15f * em));
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * zoom); // (#3032) the field's number at the canvas's zoom
             ImGui::SetCursorScreenPos(ImVec2(p.x + 5.3f * em, midY - 0.65f * em));
             ImGui::SetNextItemWidth(3.0f * em);
             int v = nd.param;
@@ -462,6 +488,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
             else snprintf(shown, sizeof(shown), "%d", v);
             if (ImGui::DragInt("##param", &v, 0.05f, t->paramMin, t->paramMax, shown, ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput) && SpellEditor_SetParam(g, i, v)) { changed = true; if (!paramSnapped) { snap(); paramSnapped = true; } }
             if (ImGui::IsItemDeactivated()) paramSnapped = false;
+            ImGui::PopFont();
             ImGui::PopStyleVar(2);
             ImGui::PopStyleColor(5);
             ImGui::PopID();
@@ -484,7 +511,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
             Icon(dl, target >= 0 ? Tok(target)->id : std::string(PinIcon(kind)), ImVec2(c.x, c.y + (kind == PinKind::Event ? 0.1f * em : 0.0f)), S::kPinIcon * em, Alpha(S::kInk, a));
             if (t->cls == TokenClass::Root) {
                 const char num[2] = { (char)('1' + pin), 0 };
-                dl->AddText(ImVec2(c.x - 0.75f * em - ImGui::CalcTextSize(num).x, c.y - em * 0.5f), S::kInkEdge, num);
+                dl->AddText(ImGui::GetFont(), em, ImVec2(c.x - 0.75f * em - ImGui::GetFont()->CalcTextSizeA(em, FLT_MAX, 0.0f, num).x, c.y - em * 0.5f), S::kInkEdge, num);
             }
         }
         if (hovered && drag == Drag::None && hit.kind == EditorHit::Node && hit.node == i) {
@@ -671,6 +698,8 @@ bool SpellTab_TestUndo() {   // (#2917) one undo step on the current draft
     return d && SpellEditor_Undo(*d);
 }
 bool SpellTab_TestArrow(int dx, int dy, bool ctrl) { SpellDraft* d = CurrentDraft(); return d && ArrowKey(*d, dx, dy, ctrl); }   // (#2917)
+void SpellTab_TestWheel(float wheel, bool shift, bool ctrl) { const float px = canvasBase * zoom; Wheel(wheel, 0.0f, shift, ctrl, canvasW * px * 0.5f, canvasH * px * 0.5f); } // (#3032)
+void SpellTab_TestView(float& z, float& x, float& y) { z = zoom; x = panX; y = panY; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2598): the tab draws without a window, and its Inscribe reaches the book ----
@@ -791,5 +820,24 @@ TEST(SpellTab, ArrowKeysWalkAndNudge) {
     EXPECT_TRUE(ArrowKey(d, 0, 1, true));
     EXPECT_EQ(d.graph.nodes[1].y, y1 + 1); EXPECT_EQ(d.graph.nodes[2].y, y2 + 1);
     selNodes.clear(); selNode = -1;
+}
+
+TEST(SpellTab, WheelZoomsAboutTheCursorAndPans) {
+    panX = 2.0f; panY = 3.0f; zoom = 1.0f; canvasBase = 20.0f;
+    // The cell under the cursor (160, 100) px is (2 + 8, 3 + 5): zooming in keeps it there.
+    Wheel(1.0f, 0.0f, false, false, 160.0f, 100.0f);
+    EXPECT_FLOAT_EQ(zoom, kZoomStep);
+    EXPECT_NEAR(panX + 160.0f / (canvasBase * zoom), 10.0f, 1e-4f);
+    EXPECT_NEAR(panY + 100.0f / (canvasBase * zoom), 8.0f, 1e-4f);
+    for (int i = 0; i < 40; ++i) Wheel(-1.0f, 0.0f, false, false, 0.0f, 0.0f);
+    EXPECT_FLOAT_EQ(zoom, kZoomMin); // clamped; at the corner the pan stays
+    const float px = panX, py = panY;
+    Wheel(1.0f, 0.0f, true, false, 0.0f, 0.0f); // Shift: left, the zoom kept
+    EXPECT_FLOAT_EQ(panX, px - kWheelPan); EXPECT_FLOAT_EQ(panY, py); EXPECT_FLOAT_EQ(zoom, kZoomMin);
+    Wheel(-1.0f, 0.0f, false, true, 0.0f, 0.0f); // Ctrl: down
+    EXPECT_FLOAT_EQ(panY, py + kWheelPan); EXPECT_FLOAT_EQ(panX, px - kWheelPan);
+    Wheel(0.0f, -1.0f, false, false, 0.0f, 0.0f); // a sideways wheel pans right
+    EXPECT_FLOAT_EQ(panX, px);
+    panX = panY = 0.0f; zoom = kZoomDefault;
 }
 #endif

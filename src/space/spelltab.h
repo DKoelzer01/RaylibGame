@@ -32,5 +32,7 @@ std::vector<int> SpellTab_TestSelectedNodes();
 bool SpellTab_TestDeleteSelection();
 bool SpellTab_TestUndo();
 bool SpellTab_TestArrow(int dx, int dy, bool ctrl); // (#2917) an arrow key's action on the current draft; true when the graph changed
+void SpellTab_TestWheel(float wheel, bool shift, bool ctrl); // (#3032) a wheel notch over the canvas's centre (+ zooms in / pans left or up)
+void SpellTab_TestView(float& zoom, float& panX, float& panY); // (#3032) the canvas's zoom and its top left in cells
 
 #endif
