@@ -6,6 +6,7 @@
 // Positions and directions in a SpellCtx are body-local on the body the caster stands on (Player::nearest) at that moment.
 
 #include "spellhost.h"
+#include "spellrun.h"
 
 #include <string>
 #include <vector>
@@ -37,6 +38,8 @@ bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claim
 bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam);
 // A player's body (NetId) and feet (body-local) as the server has them. False: no such player, or on no body.
 bool SpellWorld_Feet(Scene& world, uint64_t id, uint64_t& body, Vector3& feet);
+// (#2918) The caster's cast context as a cast press builds it: body, eye (feet + kSpellEyeHeightM along the body's up) and view direction, body-local; false when the caster is not on a body.
+bool SpellWorld_AimCtx(Scene& world, uint64_t caster, SpellCtx& out);
 // SpellWorldApi::Hostile for the real world: Host_Pvp(), the two players' teams, the claim at the target's feet. False for the
 // caster itself, an unknown or dead player, or one on no body.
 bool SpellWorld_Hostile(Scene& world, uint64_t caster, uint64_t player);
