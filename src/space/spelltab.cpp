@@ -43,9 +43,11 @@ int selSlot = 0;
 float panX = 0.0f, panY = 0.0f, canvasW = 30.0f, canvasH = 16.0f;
 bool dragSnapped = false, paramSnapped = false; // (#2917) one undo step per drag / per number-field drag, not one per frame
 int selNode = -1, selWire = -1;
-enum class Drag { None, Node, Wire } drag = Drag::None;
+std::vector<int> selNodes; // (#2917) box selection: node indices; 2+ of them move and delete as a group
+enum class Drag { None, Node, Wire, Box, Group } drag = Drag::None;
 int dragNode = -1, wireFrom = -1, wirePin = -1;
 float dragDX = 0.0f, dragDY = 0.0f;
+float boxX0 = 0.0f, boxY0 = 0.0f, grabX = 0.0f, grabY = 0.0f;
 bool rightDown = false, rightDragged = false, midDown = false;
 float popupX = 0.0f, popupY = 0.0f;
 // A joined client's inscription waits for the server's FocusSlot (the acknowledgement, #2595).
@@ -56,6 +58,7 @@ bool AllTokens() { return EnvFlag("RAYLIBGAME_MAGIC_ALL"); }   // as the host's 
 ImU32 Alpha(ImU32 c, float a) { return (c & 0x00FFFFFFu) | ((ImU32)(((c >> 24) & 255) * a) << 24); }
 ImU32 WireColour(PinKind k) { return k == PinKind::Deliver ? S::kDeliver : k == PinKind::Event ? S::kEvent : S::kFlow; }
 const char* PinIcon(PinKind k) { return k == PinKind::Deliver ? "pin:deliver" : k == PinKind::Event ? "pin:event" : "pin:flow"; }
+bool InSel(int i) { return std::find(selNodes.begin(), selNodes.end(), i) != selNodes.end(); }
 
 void Icon(ImDrawList* dl, const std::string& key, ImVec2 centre, float size, ImU32 tint) {
     std::string key2 = key;
@@ -124,7 +127,7 @@ SpellDraft* CurrentDraft() {
 }
 
 void Select(const std::string& item, uint32_t book, int slot) {
-    if (!haveSel || item != selItem || book != selBook || slot != selSlot) { selNode = selWire = -1; drag = Drag::None; }
+    if (!haveSel || item != selItem || book != selBook || slot != selSlot) { selNode = selWire = -1; selNodes.clear(); drag = Drag::None; }
     haveSel = true; selItem = item; selBook = book; selSlot = slot;
 }
 
@@ -260,6 +263,19 @@ void Cross(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float width) {
     dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), col, width);
 }
 
+// (#2917) The Delete key's action: the box selection (2+ nodes; the root stays) or the single node/wire. True: something went.
+bool DeleteSelection(SpellGraph& g, const std::vector<int>& nodes, int sel, int wire) {
+    if (nodes.size() >= 2) return SpellEditor_DeleteNodes(g, nodes) > 0;
+    return sel > 0 ? SpellEditor_DeleteNode(g, sel) : (wire >= 0 ? SpellEditor_DeleteWire(g, wire) : false);
+}
+
+// (#2917) A box release: 2+ nodes the box overlaps become the box selection; else the one node under it, if any.
+void ApplyBox(SpellGraph& g, float x0, float y0, float x1, float y1, std::vector<int>& nodes, int& sel) {
+    const std::vector<int> n = SpellEditor_NodesInRect(g, x0, y0, x1, y1);
+    if (n.size() >= 2) { nodes = n; sel = -1; }
+    else { nodes.clear(); sel = n.empty() ? -1 : n[0]; }
+}
+
 void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vector<bool>& unlocked) {
     SpellGraph& g = d.graph;
     const SpellGraph before = g;
@@ -286,17 +302,25 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
 
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         dragSnapped = false;
-        selNode = selWire = -1; drag = Drag::None;
-        if (hit.kind == EditorHit::OutPin) { drag = Drag::Wire; wireFrom = hit.node; wirePin = hit.pin; }
-        else if (hit.kind == EditorHit::Node || hit.kind == EditorHit::InPin) {
-            selNode = hit.node; drag = Drag::Node; dragNode = hit.node;
-            dragDX = mx - (float)g.nodes[hit.node].x; dragDY = my - (float)g.nodes[hit.node].y;
-        } else if (hit.kind == EditorHit::Wire) selWire = hit.wire;
+        if (selNodes.size() >= 2 && (hit.kind == EditorHit::Node || hit.kind == EditorHit::InPin) && InSel(hit.node)) {
+            drag = Drag::Group; grabX = mx; grabY = my;
+        } else {
+            selNodes.clear();
+            selNode = selWire = -1; drag = Drag::None;
+            if (hit.kind == EditorHit::OutPin) { drag = Drag::Wire; wireFrom = hit.node; wirePin = hit.pin; }
+            else if (hit.kind == EditorHit::Node || hit.kind == EditorHit::InPin) {
+                selNode = hit.node; drag = Drag::Node; dragNode = hit.node;
+                dragDX = mx - (float)g.nodes[hit.node].x; dragDY = my - (float)g.nodes[hit.node].y;
+            } else if (hit.kind == EditorHit::Wire) selWire = hit.wire;
+            else { drag = Drag::Box; boxX0 = mx; boxY0 = my; }
+        }
     }
     if (drag == Drag::Node) {
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || dragNode >= (int)g.nodes.size()) drag = Drag::None;
         else { const bool moved = SpellEditor_MoveNode(g, dragNode, mx - dragDX, my - dragDY); if (moved && !dragSnapped) { snap(); dragSnapped = true; } changed = moved || changed; }
     }
+    if (drag == Drag::Box && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { ApplyBox(g, boxX0, boxY0, mx, my, selNodes, selNode); drag = Drag::None; }
+    if (drag == Drag::Group) { if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) drag = Drag::None; else { const int ax = g.nodes[selNodes[0]].x, ay = g.nodes[selNodes[0]].y; if (SpellEditor_MoveNodes(g, selNodes, mx - grabX, my - grabY)) { if (!dragSnapped) { snap(); dragSnapped = true; } grabX += g.nodes[selNodes[0]].x - ax; grabY += g.nodes[selNodes[0]].y - ay; changed = true; } } }
     // A wire being drawn: over a node it would not fit the band is red and the release does nothing.
     int wireTo = -1;
     WireCheck wireOk = WireCheck::NoPin;
@@ -329,14 +353,15 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
     }
     // Delete: the selection (a node takes its wires, the root stays), unless a text field has the keyboard.
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.WantTextInput) {
-        const bool gone = selNode > 0 ? SpellEditor_DeleteNode(g, selNode) : (selWire >= 0 ? SpellEditor_DeleteWire(g, selWire) : false);
+        const bool gone = DeleteSelection(g, selNodes, selNode, selWire); // (#2917) the box selection goes as a group
         if (gone) snap(); changed = gone || changed;
-        selNode = selWire = -1; drag = Drag::None;
+        selNode = selWire = -1; selNodes.clear(); drag = Drag::None;
     }
-    if (io.KeyCtrl && !io.WantTextInput) { const bool undoKey = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !io.KeyShift; const bool redoKey = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && io.KeyShift); if ((undoKey && SpellEditor_Undo(d)) || (redoKey && SpellEditor_Redo(d))) { selNode = selWire = -1; drag = Drag::None; changed = true; } }
+    if (io.KeyCtrl && !io.WantTextInput) { const bool undoKey = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !io.KeyShift; const bool redoKey = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && io.KeyShift); if ((undoKey && SpellEditor_Undo(d)) || (redoKey && SpellEditor_Redo(d))) { selNode = selWire = -1; selNodes.clear(); drag = Drag::None; changed = true; } }
     if (changed) chk = CheckOf(d, ft);
     if (selNode >= (int)g.nodes.size()) selNode = -1;
     if (selWire >= (int)g.wires.size()) selWire = -1;
+    selNodes.erase(std::remove_if(selNodes.begin(), selNodes.end(), [&](int i) { return i >= (int)g.nodes.size(); }), selNodes.end()); // (#2917) stale indices after an undo
 
     dl->PushClipRect(o, end, true);
     const auto& all = SpellTokens_All();
@@ -373,7 +398,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
         const float h = SpellEditor_NodeHeight(*t), a = chk.unreachable[i] ? S::kDimAlpha : 1.0f, round = S::kNodeRounding * em;
         const ImVec2 p = At((float)nd.x, (float)nd.y), q = At((float)nd.x + kEditorNodeW, (float)nd.y + h);
         const int issue = chk.nodeIssue[i];
-        if (i == selNode) dl->AddRect(ImVec2(p.x - 2.5f, p.y - 2.5f), ImVec2(q.x + 2.5f, q.y + 2.5f), S::kSelected, round + 2.0f, 0, 2.0f);
+        if (i == selNode || InSel(i)) dl->AddRect(ImVec2(p.x - 2.5f, p.y - 2.5f), ImVec2(q.x + 2.5f, q.y + 2.5f), S::kSelected, round + 2.0f, 0, 2.0f);
         dl->AddRectFilled(p, q, Alpha(S::kParch, a), round);
         dl->AddRectFilled(p, ImVec2(p.x + S::kSealW * em, q.y), Alpha(S::Wash(S::kClassColour[(int)t->cls]), a), round, ImDrawFlags_RoundCornersLeft);
         const bool tall = h > kEditorNodeH;
@@ -437,6 +462,7 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
             else if (chk.unreachable[i]) ImGui::SetTooltip("Not connected to Cast.");
         }
     }
+    if (drag == Drag::Box) { const ImVec2 a = At(std::min(boxX0, mx), std::min(boxY0, my)), b = At(std::max(boxX0, mx), std::max(boxY0, my)); dl->AddRectFilled(a, b, Alpha(S::kSelected, 0.12f)); dl->AddRect(a, b, S::kSelected, 0.0f, 0, 1.5f); }
     if (drag == Drag::Wire && wireFrom < (int)g.nodes.size() && Tok(wireFrom)) {   // the rubber band
         float x, y, pts[8];
         SpellEditor_OutPin(g, wireFrom, wirePin, x, y);
@@ -592,6 +618,28 @@ bool SpellTab_TestClearSlot() {
     SpellDraft* d = CurrentDraft();
     return d && !d->inscribed.empty() && !pending.on && SendEdit("");
 }
+void SpellTab_TestBox(float x0, float y0, float x1, float y1) {   // (#2917) the box selection a drag release would make
+    SpellDraft* d = CurrentDraft();
+    if (d) ApplyBox(d->graph, x0, y0, x1, y1, selNodes, selNode);
+}
+std::vector<int> SpellTab_TestSelectedNodes() {   // (#2917) the box selection, or {selNode} for a single pick, else {}
+    if (!selNodes.empty()) return selNodes;
+    if (selNode >= 0) return { selNode };
+    return {};
+}
+bool SpellTab_TestDeleteSelection() {   // (#2917) the Delete key's action on the selection, snapshotted like the key's snap()
+    SpellDraft* d = CurrentDraft();
+    if (!d) return false;
+    const SpellGraph before = d->graph;
+    const bool gone = DeleteSelection(d->graph, selNodes, selNode, selWire);
+    if (gone) { const SpellGraph after = d->graph; d->graph = before; SpellEditor_Snapshot(*d); d->graph = after; }
+    selNode = selWire = -1; selNodes.clear(); drag = Drag::None;
+    return gone;
+}
+bool SpellTab_TestUndo() {   // (#2917) one undo step on the current draft
+    SpellDraft* d = CurrentDraft();
+    return d && SpellEditor_Undo(*d);
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2598): the tab draws without a window, and its Inscribe reaches the book ----
@@ -686,5 +734,14 @@ TEST(SpellTab, DrawsAndInscribesAWand) {
     haveSel = false;
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
+}
+
+TEST(SpellTab, DeleteSelectionGroupKeepsRoot) {
+    SpellGraph g = SpellEditor_FromProgram("g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2");
+    ASSERT_EQ((int)g.nodes.size(), 3);
+    EXPECT_FALSE(DeleteSelection(g, {}, 0, -1));           // the root does not go
+    EXPECT_TRUE(DeleteSelection(g, { 0, 1, 2 }, -1, -1));  // the box selection: the root stays
+    EXPECT_EQ((int)g.nodes.size(), 1);
+    EXPECT_TRUE(g.wires.empty());
 }
 #endif
