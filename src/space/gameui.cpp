@@ -1554,6 +1554,36 @@ static bool ScreenTab(const char* label, const char* key, bool on, float w, floa
     return clicked;
 }
 
+// (#3032, the user: icons for Database and Close) A square button at the row's right end, drawn as an icon with its name
+// as the tooltip: the screen tabs get the width the two names took, so their font stays near the body size.
+enum class TabIcon { Database, Close };
+static bool IconTab(const char* id, TabIcon icon, const char* tip, bool on, float h) {
+    ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(0.20f, 0.27f, 0.37f, 1.0f) : ImVec4(0.13f, 0.17f, 0.24f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.32f, 0.44f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.28f, 0.37f, 0.50f, 1.0f));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::Button(id, ImVec2(h, h));
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetTooltip("%s", tip);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 col = on || hovered ? IM_COL32(242, 245, 250, 255) : IM_COL32(158, 173, 194, 255); // the tab text's colours
+    const float cx = p.x + h * 0.5f, cy = p.y + h * 0.5f, r = h * 0.26f, t = std::max(1.5f, h * 0.06f); // px
+    if (icon == TabIcon::Close) {
+        dl->AddLine(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), col, t);
+        dl->AddLine(ImVec2(cx - r, cy + r), ImVec2(cx + r, cy - r), col, t);
+    } else { // a database: a cylinder of three stacked disks
+        const float w = r * 0.95f, e = r * 0.32f, step = r * 0.8f; // px: half width, the disks' half height, their spacing
+        const float top = cy - step, bottom = cy + step;
+        dl->AddEllipse(ImVec2(cx, top), ImVec2(w, e), col, 0.0f, 24, t);
+        for (int k = 1; k <= 2; ++k) { dl->PathEllipticalArcTo(ImVec2(cx, top + step * k), ImVec2(w, e), 0.0f, 0.0f, 3.14159265f, 12); dl->PathStroke(col, 0, t); } // the lower disks' front halves
+        dl->AddLine(ImVec2(cx - w, top), ImVec2(cx - w, bottom), col, t);
+        dl->AddLine(ImVec2(cx + w, top), ImVec2(cx + w, bottom), col, t);
+    }
+    if (on) dl->AddRectFilled(ImVec2(p.x + 6, p.y + h - 4), ImVec2(p.x + h - 6, p.y + h), IM_COL32(224, 169, 64, 255));
+    ImGui::PopStyleColor(3);
+    return clicked;
+}
+
 int GameUI_TestTabsTruncated() { return screenTabsTruncated; }
 
 // Placeholder screens for what comes later (their features are separate issues).
@@ -2162,7 +2192,7 @@ void GameUI_Draw(Scene& world) {
                                     { GameScreen::Research, "Research", Act::Count }, { GameScreen::Tome, "Tome", Act::Count }, { GameScreen::Spells, "Spells", Act::Count }, { GameScreen::Team, "Team", Act::Count }, { GameScreen::Statistics, "Statistics", Act::Count } }; // (#1192: Research beside Skills; #1199 Statistics last, beside the Database; #1251 the Tome beside Research, once magic is found)
         auto tabShown = [](GameScreen s) { return (s != GameScreen::Catalog || terrainTool.creative) && (s != GameScreen::Tome || TomeTab_Shown()) && (s != GameScreen::Spells || SpellTab_Shown()); };
         // (#891) tabs as large as the row allows at the doubled scale (6 at 190 x s overflowed 1080 p): the row less Database and Close
-        const float smallW = 92.0f * s, tabH = 34.0f * s; // (#913 review: "Close [Esc]" keeps its key; #1206: 102 -> 92, room for 8 tabs)
+        const float tabH = 34.0f * s, smallW = tabH; // (#3032) Database and Close are square icons (their names are tooltips)
         int nTabs = 0;
         for (const Tab& t : tabs) nTabs += tabShown(t.s);
         const float tabW = std::min(145.0f * s, (ImGui::GetContentRegionAvail().x - 2 * smallW - 6.0f * s * (nTabs + 2)) / (float)nTabs);
@@ -2181,9 +2211,9 @@ void GameUI_Draw(Scene& world) {
         }
         const float right = ImGui::GetWindowContentRegionMax().x;
         ImGui::SetCursorPosX(right - 2 * smallW - 6.0f * s);
-        if (ScreenTab("Database", "", databaseOpen, smallW, tabH, true)) databaseOpen = !databaseOpen; // (#826: alt-click an item for its page)
+        if (IconTab("##database", TabIcon::Database, "Database", databaseOpen, tabH)) databaseOpen = !databaseOpen; // (#826: alt-click an item for its page)
         ImGui::SameLine(0.0f, 6.0f * s);
-        if (ScreenTab("Close", "Esc", false, smallW, tabH, true)) inventoryOpen = false;
+        if (IconTab("##close", TabIcon::Close, "Close  [Esc]", false, tabH)) inventoryOpen = false;
         ImGui::Separator();
         ImGui::BeginChild("screen", ImVec2(0, 0), false);
         gGridCell = SlotCellFor(ImGui::GetContentRegionAvail()); // (#1148) one slot size for the Inventory, Crafting and Catalog pages
