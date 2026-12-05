@@ -31,5 +31,6 @@ void SpellTab_TestBox(float x0, float y0, float x1, float y1);
 std::vector<int> SpellTab_TestSelectedNodes();
 bool SpellTab_TestDeleteSelection();
 bool SpellTab_TestUndo();
+bool SpellTab_TestArrow(int dx, int dy, bool ctrl); // (#2917) an arrow key's action on the current draft; true when the graph changed
 
 #endif

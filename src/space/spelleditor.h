@@ -56,6 +56,10 @@ int SpellEditor_DeleteNodes(SpellGraph& g, const std::vector<int>& nodes);
 bool SpellEditor_MoveNodes(SpellGraph& g, const std::vector<int>& nodes, float dx, float dy);
 // (#2917) Box select: every node whose rectangle overlaps the box (corners in any order, cells), in index order; the root too.
 std::vector<int> SpellEditor_NodesInRect(const SpellGraph& g, float x0, float y0, float x1, float y1);
+// (#2917) Keyboard navigation: the node nearest `from` in the direction (dx, dy) (one of them +-1, the other 0): among the
+// positioned nodes (x >= 0) other than `from` that lie ahead (along > 0) and within 45 degrees (|side| <= along),
+// the lowest along + 2 * |side| (cells, top-left corners); ties: the lower index. from out of range: the root (0) if any. -1: none.
+int SpellEditor_NeighbourNode(const SpellGraph& g, int from, int dx, int dy);
 enum class WireCheck : uint8_t { Ok, NoPin, SameNode, WrongType, Duplicate, Full };
 WireCheck SpellEditor_CanWire(const SpellGraph& g, int from, int pin, int to);   // Full: 64 wires and nothing to replace
 // Makes the wire; on a one-wire pin it replaces the old one. False (nothing changed) unless CanWire says Ok.
