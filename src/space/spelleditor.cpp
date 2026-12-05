@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <tuple>
 
@@ -233,6 +234,21 @@ std::vector<int> SpellEditor_NodesInRect(const SpellGraph& g, float x0, float y0
         if (l < hi && lo < r && t < bot && top < b) out.push_back(i);   // strict overlap on both axes
     }
     return out;
+}
+
+int SpellEditor_NeighbourNode(const SpellGraph& g, int from, int dx, int dy) {
+    if (from < 0 || from >= (int)g.nodes.size()) return g.nodes.empty() ? -1 : 0;
+    if (g.nodes[from].x < 0) return -1;
+    int best = -1, bestScore = 0;
+    for (int i = 0; i < (int)g.nodes.size(); ++i) {
+        if (i == from || g.nodes[i].x < 0) continue;
+        const int ex = g.nodes[i].x - g.nodes[from].x, ey = g.nodes[i].y - g.nodes[from].y;   // cells, top-left corners
+        const int along = ex * dx + ey * dy, side = std::abs(ex * dy + ey * dx);               // cells: forward, and across it
+        if (along <= 0 || side > along) continue;                                              // ahead only, and within 45 degrees
+        const int score = along + 2 * side;                                                    // cells: a side cell costs twice
+        if (best < 0 || score < bestScore) { best = i; bestScore = score; }
+    }
+    return best;
 }
 
 bool SpellEditor_MoveNodes(SpellGraph& g, const std::vector<int>& nodes, float dx, float dy) {
@@ -924,6 +940,19 @@ TEST(SpellEditor, AGroupDeleteKeepsTheRoot) {
     EXPECT_EQ(SpellEditor_DeleteNodes(g, {2, 0, 1, 1}), 2);   // the root (0) is refused, the duplicate counts once
     ASSERT_EQ(g.nodes.size(), 1u);
     EXPECT_TRUE(g.wires.empty());
+}
+TEST(SpellEditor, NeighbourNodeFollowsTheArrow) {
+    SpellGraph g;
+    g.nodes = { {0, 0, 10, 10}, {0, 0, 20, 10}, {0, 0, 20, 14}, {0, 0, 30, 30}, {0, 0, -1, -1} };
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, 0, 1, 0), 1);   // 1: along 10 side 0 beats 2: along 10 side 4
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, 0, 0, 1), 3);   // 2 (along 4, side 10) is outside 45 degrees; 3 is on the edge (20, 20)
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, 1, 0, 1), 2);
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, 2, 0, -1), 1);
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, 1, -1, 0), 0);
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, 2, 1, 0), -1);  // 3: along 10, side 16
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, 0, -1, 0), -1); // node 4 has no position
+    EXPECT_EQ(SpellEditor_NeighbourNode(g, -1, 1, 0), 0);  // nothing selected: the root
+    EXPECT_EQ(SpellEditor_NeighbourNode(SpellGraph{}, -1, 1, 0), -1);
 }
 
 #endif

@@ -276,6 +276,30 @@ void ApplyBox(SpellGraph& g, float x0, float y0, float x1, float y1, std::vector
     else { nodes.clear(); sel = n.empty() ? -1 : n[0]; }
 }
 
+// (#2917) Pans just enough that the node is on the canvas, with a one-cell margin.
+void KeepInView(const SpellGraph& g, int node) {
+    if (node < 0 || node >= (int)g.nodes.size() || g.nodes[node].x < 0) return;
+    const float x = (float)g.nodes[node].x, y = (float)g.nodes[node].y;
+    if (x - 1.0f < panX) panX = x - 1.0f; else if (x + kEditorNodeW + 1.0f > panX + canvasW) panX = x + kEditorNodeW + 1.0f - canvasW;
+    if (y - 1.0f < panY) panY = y - 1.0f; else if (y + kEditorNodeH + 1.0f > panY + canvasH) panY = y + kEditorNodeH + 1.0f - canvasH;
+}
+// (#2917) An arrow key: Ctrl nudges the selection one cell (one undo step); else the selection moves to the nearest node
+// that way (nothing selected: the root) and stays in view. True when the graph changed.
+bool ArrowKey(SpellDraft& d, int kx, int ky, bool ctrl) {
+    SpellGraph& g = d.graph;
+    if (ctrl) {
+        std::vector<int> move = selNodes;
+        if (move.empty() && selNode >= 0) move.push_back(selNode);
+        const SpellGraph before = g;
+        if (move.empty() || !SpellEditor_MoveNodes(g, move, (float)kx, (float)ky)) return false;
+        const SpellGraph after = g; g = before; SpellEditor_Snapshot(d); g = after;
+        return true;
+    }
+    const int next = SpellEditor_NeighbourNode(g, selNode, kx, ky);
+    if (next >= 0) { selNodes.clear(); selNode = next; selWire = -1; KeepInView(g, next); }
+    return false;
+}
+
 void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vector<bool>& unlocked) {
     SpellGraph& g = d.graph;
     const SpellGraph before = g;
@@ -358,6 +382,12 @@ void Canvas(SpellDraft& d, const FocusType& ft, EditorCheck& chk, const std::vec
         selNode = selWire = -1; selNodes.clear(); drag = Drag::None;
     }
     if (io.KeyCtrl && !io.WantTextInput) { const bool undoKey = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !io.KeyShift; const bool redoKey = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && io.KeyShift); if ((undoKey && SpellEditor_Undo(d)) || (redoKey && SpellEditor_Redo(d))) { selNode = selWire = -1; selNodes.clear(); drag = Drag::None; changed = true; } }
+    // (#2917) Arrows walk the selection between nodes, Ctrl+arrows nudge it; not while a text field or a drag has the input.
+    if (!io.WantTextInput && drag == Drag::None && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+        const int kx = ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1 : ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? -1 : 0;
+        const int ky = kx != 0 ? 0 : ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? -1 : 0;
+        if ((kx != 0 || ky != 0) && ArrowKey(d, kx, ky, io.KeyCtrl)) changed = true;
+    }
     if (changed) chk = CheckOf(d, ft);
     if (selNode >= (int)g.nodes.size()) selNode = -1;
     if (selWire >= (int)g.wires.size()) selWire = -1;
@@ -640,6 +670,7 @@ bool SpellTab_TestUndo() {   // (#2917) one undo step on the current draft
     SpellDraft* d = CurrentDraft();
     return d && SpellEditor_Undo(*d);
 }
+bool SpellTab_TestArrow(int dx, int dy, bool ctrl) { SpellDraft* d = CurrentDraft(); return d && ArrowKey(*d, dx, dy, ctrl); }   // (#2917)
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2598): the tab draws without a window, and its Inscribe reaches the book ----
@@ -743,5 +774,22 @@ TEST(SpellTab, DeleteSelectionGroupKeepsRoot) {
     EXPECT_TRUE(DeleteSelection(g, { 0, 1, 2 }, -1, -1));  // the box selection: the root stays
     EXPECT_EQ((int)g.nodes.size(), 1);
     EXPECT_TRUE(g.wires.empty());
+}
+
+TEST(SpellTab, ArrowKeysWalkAndNudge) {
+    SpellDraft d;
+    d.graph = SpellEditor_FromProgram("g1/rt@1_4,to@14_4,bu@28_4/0.0-1,1.0-2");
+    ASSERT_EQ((int)d.graph.nodes.size(), 3);
+    const int x2 = d.graph.nodes[2].x, y1 = d.graph.nodes[1].y, y2 = d.graph.nodes[2].y;
+    selNodes.clear(); selNode = -1;
+    EXPECT_FALSE(ArrowKey(d, 1, 0, false)); EXPECT_EQ(selNode, 0); // nothing selected: the root
+    EXPECT_FALSE(ArrowKey(d, 1, 0, false)); EXPECT_EQ(selNode, 1);
+    EXPECT_FALSE(ArrowKey(d, 1, 0, false)); EXPECT_EQ(selNode, 2);
+    EXPECT_TRUE(ArrowKey(d, 1, 0, true)); EXPECT_EQ(d.graph.nodes[2].x, x2 + 1);
+    EXPECT_TRUE(SpellEditor_Undo(d)); EXPECT_EQ(d.graph.nodes[2].x, x2);
+    selNodes = { 1, 2 };
+    EXPECT_TRUE(ArrowKey(d, 0, 1, true));
+    EXPECT_EQ(d.graph.nodes[1].y, y1 + 1); EXPECT_EQ(d.graph.nodes[2].y, y2 + 1);
+    selNodes.clear(); selNode = -1;
 }
 #endif
