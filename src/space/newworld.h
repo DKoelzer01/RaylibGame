@@ -7,6 +7,7 @@
 // player creates the world or cancels; NewWorld_Apply then sets the seed and writes the parameters beside the save,
 // right before the world is generated.
 #include "worldgenparams.h"
+#include <cstdint>
 
 struct NewWorldChoice {
     enum Kind { None, Create, Cancel } kind = None;
@@ -21,6 +22,7 @@ void NewWorld_Open();               // a random seed, default parameters, the pr
 NewWorldChoice NewWorld_Draw();     // each frame while the screen is up; None until a button is pressed
 void NewWorld_Apply(const NewWorldChoice& c); // worldGen.seed, and <WorldSavePath()>.worldgen
 void NewWorld_Shutdown();           // waits for a preview build in flight (program exit)
+void NewWorld_TestCreate(uint32_t seed); // (#2279) tests: the New World screen's next frame returns Create with this seed and its current parameters, as if "Create World" was clicked
 // Tests (--test-newworld): the last preview build's time (s, < 0: none yet), and set the parameters as the sliders do.
 double NewWorld_PreviewBuildSeconds();
 void NewWorld_TestSetParams(const WorldGenParams& p);
