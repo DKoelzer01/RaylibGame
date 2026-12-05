@@ -563,7 +563,10 @@ int SpellFx_AimDots(const DVec3* pts, int n, float spacingM, DVec3* out, int max
 // (#2918) The aim preview: a dotted arc along the first bolt of the held focus's selected spell, from the eye to where it lands (a
 // bigger dot there). Off unless Settings > Gameplay > Spell aim preview. Additive quads facing the camera, hidden behind terrain.
 static void DrawAimPreview(Scene& world) {
-    constexpr float kSpacingM = 1.5f, kDotHalfM = 0.06f, kHitHalfM = 0.14f; // GUESS: tune with a capture
+    // Dot half-sizes as angles (radians): a dot's size grows with its distance, so near and far dots look alike (a fixed 0.06 m
+    // dot 2 m out was a large square, 30 m out a hairline; capture 2026-12-04). GUESS values, tuned on 960x540 captures.
+    constexpr float kSpacingM = 1.5f, kDotHalfRad = 0.003f, kHitHalfRad = 0.008f;
+    constexpr float kNearM = 3.0f; // dots nearer the camera are skipped: they sit on the crosshair
     constexpr Color kTint = { 200, 170, 255, 170 };                           // the wind-up's violet
     if (!settings.aimPreview) return;
     Player& pl = LocalSession().player;
@@ -593,7 +596,9 @@ static void DrawAimPreview(Scene& world) {
     for (int i = 0; i < nd; ++i) {
         // Through double: exact 60 km out, the corners as small float offsets on the centre (as DrawMarks).
         const Vector3 at = (pl.nearest->toWorldD(dots[i]) - world.renderOrigin).toFloat();
-        const float h = (hit && i == nd - 1) ? kHitHalfM : kDotHalfM;
+        const float dist = Vector3Distance(at, cam.position);
+        if (dist < kNearM) continue;
+        const float h = dist * ((hit && i == nd - 1) ? kHitHalfRad : kDotHalfRad);
         const Vector3 a = Vector3Scale(r, h), b = Vector3Scale(u, h);
         rlVertex3f(at.x - a.x - b.x, at.y - a.y - b.y, at.z - a.z - b.z);
         rlVertex3f(at.x + a.x - b.x, at.y + a.y - b.y, at.z + a.z - b.z);

@@ -56,6 +56,7 @@ SCENARIO("magic/aim-preview") {
     s.world = ScenarioWorld::Sandbox;
     s.env = { { "RAYLIBGAME_MAGIC", "1" }, { "RAYLIBGAME_MAGIC_ALL", "1" } };
     s.timeout = 60.0;
+    s.args = { "--day" }; // the capture shows the arc in daylight
 
     s.step("settle", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play and an idle world");
@@ -105,7 +106,7 @@ SCENARIO("magic/aim-preview") {
         return true;
     });
     s.step("hold the view for the capture", 5.0, [](ScenarioCtx& c) {
-        Aim(c, 0.0f);
+        Aim(c, 3.0f); // a little up: the arc falls across the view instead of hiding behind the crosshair
         return c.t >= 3.0;
     });
 }
