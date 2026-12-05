@@ -46,8 +46,8 @@ SCENARIO("ui/cancel-bake") {
     s.step("the cancel: back at the title screen with no world", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("the bake to be cancelled");
         if (Confirmed() - S.confirmed0 < 1) return false;
-        if (!S.confirmSeen) { S.confirmSeen = true; S.confirmAt = c.wall; return false; }
-        if (c.wall - S.confirmAt < 2.0) return false; // let the title screen settle after the confirm
+        if (!S.confirmSeen) { S.confirmSeen = true; S.confirmAt = c.wall; return false; } // wall-clock: realTime run, the settle below is wall time
+        if (c.wall - S.confirmAt < 2.0) return false; // wall-clock: let the title screen settle after the confirm (realTime run)
         c.check("the bake screen's dialog opened", Opened() - S.opened0 >= 1);
         c.eq("one cancel confirmed", Confirmed() - S.confirmed0, 1);
         c.check("the abort flag was reset for the next bake", !PlanetErosion_Aborted());
