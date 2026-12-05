@@ -1,21 +1,16 @@
 // magic/aim-preview (#2918): preview the bolt's flight path.
-//   hit:  the preview has points, starts near the eye, and lands.
+//   hit:  aimed at the ground 15 m ahead, the preview starts at the eye and lands within 4 m of that point.
 //   kill: not checked here.
 #include "scenario.h"
-#include "animals.h"
-#include "combat.h"
 #include "focusbooks.h"
 #include "foci.h"
-#include "hotbar.h"
 #include "inventory.h"
 #include "magicsight.h"
 #include "menus.h"
 #include "player.h"
 #include "playersession.h"
-#include "projectiles.h"
 #include "simclock.h"
 #include "spellcarriers.h"
-#include "spelldeck.h"
 #include "spellgraph.h"
 #include "spellhost.h"
 #include "spellplans.h"
@@ -23,7 +18,6 @@
 #include "survival.h"
 #include "tome.h"
 #include "world.h"
-#include <algorithm>
 #include <memory>
 #include <raymath.h>
 #include <string>
@@ -32,14 +26,9 @@ namespace {
 const char* kProgram = "g1/rt,bo,bu/0.0-1,1.0-2";
 
 struct St {
-    uint64_t net = 0;
     Vector3 at{}, face{};
-    int phase = 0;
     uint32_t seq0 = 0, book = 0;
     double full = 0.0;
-    float hp0 = 0.0f;
-    int shots0 = 0, creatureEvents0 = 0, mostShots = 0;
-    long long castTick = -1, hitTick = -1;
 } S;
 
 Vector3 Feet(ScenarioCtx& c) { return c.body->toLocalD(player.position).toFloat(); }
@@ -59,22 +48,7 @@ void Aim(ScenarioCtx& c, float heightM) {
     const Vector3 target = Vector3Add(S.at, Vector3Scale(Vector3Normalize(S.at), heightM));
     player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(target, eye)));
 }
-int Idx() { return S.net ? Animals_FindNet(S.net) : -1; }
-void Hold() { const int i = Idx(); if (i >= 0) Animals_TestPin(i, S.at, S.face); }
-uint32_t LastSeq() { const auto& e = SpellHost_Events(); return e.empty() ? 0u : e.back().seq; }
-bool NewEvent(uint32_t after, bool refund, SpellHostEvent& out) {
-    for (const SpellHostEvent& e : SpellHost_Events())
-        if (e.seq > after && e.caster == kSpellLocalCaster && e.refund == refund) { out = e; return true; }
-    return false;
-}
 void FillPool() { MagicPlayerState& m = LocalSession().magic; m.poolMax = 100.0f; m.pool = 100.0f; }
-// 0: the deck is busy (ask again), 1: accepted, -1: refused.
-int Ask(ScenarioCtx& c, const char* what) {
-    const SpellCastAnswer a = SpellHost_Request(c.world, SimTick(), kSpellLocalCaster, 0, 0);
-    if (a.reason == DeckReason::Busy) return 0;
-    if (!c.check(std::string(what) + ": the request is accepted", a.reason == DeckReason::None, "reason " + std::to_string((int)a.reason))) { c.fail("not accepted"); return -1; }
-    return 1;
-}
 }
 
 SCENARIO("magic/aim-preview") {
@@ -88,6 +62,7 @@ SCENARIO("magic/aim-preview") {
         if (c.T < 1.0 || !WorldIdle()) return false;
         player.flyMode = false;
         player.spawnOn(c.world, *c.body, c.spawnDirWorld());
+        Vector3 right; S.at = GroundAhead(c, 15.0f, right);
         SpellHost_EnsureTables();
         SpellHost_Reset();
         FocusBooks_Clear();
@@ -110,31 +85,27 @@ SCENARIO("magic/aim-preview") {
         return true;
     });
     s.step("stand", 5.0, [](ScenarioCtx& c) { return c.t >= 0.5; });
-    s.step("look up a little", 5.0, [](ScenarioCtx& c) {
-        Vector3 right;
-        const Vector3 target = Vector3Add(S.at, Vector3Scale(Vector3Normalize(S.at), 4.0f));
-        Aim(c, 4.0f);
+    s.step("aim at the ground 15 m ahead", 5.0, [](ScenarioCtx& c) {
+        Aim(c, 0.0f);
         return c.t >= 0.3;
     });
     s.step("the preview flies where the cast would", 10.0, [](ScenarioCtx& c) {
+        Aim(c, 0.0f);
         SpellCtx ctx;
         c.check("the aim context builds", SpellWorld_AimCtx(c.world, kSpellLocalCaster, ctx));
         DVec3 pts[128];
         bool hit = false;
         const int n = SpellCarriers_PreviewArc(SpellHost_ProgramOf(&c.world, kSpellLocalCaster, 0), ctx, pts, 128, &hit);
+        if (n < 1) { c.fail("no preview points"); return true; }
         c.check("the preview has points", n >= 8, "n=" + std::to_string(n));
         c.note("n=" + std::to_string(n));
-        c.check("the preview first point is near the eye",
-            c.between("eye", Vector3Distance(ctx.origin.toFloat(), pts[0].toFloat()), 0.0, 1.5),
-            "dist=" + std::to_string(Vector3Distance(ctx.origin.toFloat(), pts[0].toFloat())));
-        c.check("the preview lands", hit && c.between("land", Vector3Distance(pts[n-1].toFloat(), ctx.origin.toFloat()), 3.0, 40.0),
-            "hit=" + std::to_string(hit) + " dist=" + std::to_string(Vector3Distance(pts[n-1].toFloat(), ctx.origin.toFloat())));
+        c.between("the preview's first point is near the eye (m)", Vector3Distance(ctx.origin.toFloat(), pts[0].toFloat()), 0.0, 1.5);
+        c.check("the preview hits something", hit);
+        c.between("the preview lands within 4 m of the aimed ground point (m)", Vector3Distance(pts[n-1].toFloat(), S.at), 0.0, 4.0);
         return true;
     });
     s.step("hold the view for the capture", 5.0, [](ScenarioCtx& c) {
-        Vector3 right;
-        const Vector3 target = Vector3Add(S.at, Vector3Scale(Vector3Normalize(S.at), 4.0f));
-        Aim(c, 4.0f);
+        Aim(c, 0.0f);
         return c.t >= 3.0;
     });
 }
