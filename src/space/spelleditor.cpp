@@ -221,6 +221,52 @@ bool SpellEditor_SetParam(SpellGraph& g, int node, int value) {
     return true;
 }
 
+// (#2917) Box select: every node whose rectangle overlaps the box (corners in any order, cells), in index order; the root too.
+std::vector<int> SpellEditor_NodesInRect(const SpellGraph& g, float x0, float y0, float x1, float y1) {
+    std::vector<int> out;
+    if (x0 == x1 || y0 == y1) return out;   // a zero-area box selects nothing
+    const float lo = std::min(x0, x1), hi = std::max(x0, x1);
+    const float top = std::min(y0, y1), bot = std::max(y0, y1);
+    for (int i = 0; i < (int)g.nodes.size(); ++i) {
+        const float l = (float)g.nodes[i].x, r = l + kEditorNodeW;
+        const float t = (float)g.nodes[i].y, b = t + HeightOf(g, i);
+        if (l < hi && lo < r && t < bot && top < b) out.push_back(i);   // strict overlap on both axes
+    }
+    return out;
+}
+
+bool SpellEditor_MoveNodes(SpellGraph& g, const std::vector<int>& nodes, float dx, float dy) {
+    int ix = (int)std::lround(dx), iy = (int)std::lround(dy);
+    std::vector<int> idx;   // valid, unique indices
+    for (int n : nodes) {
+        if (n < 0 || n >= (int)g.nodes.size()) continue;   // skip out-of-range
+        bool seen = false;
+        for (int m : idx) if (m == n) seen = true;
+        if (!seen) idx.push_back(n);
+    }
+    if (idx.empty()) return false;
+    int minX = g.nodes[idx[0]].x, maxX = minX, minY = g.nodes[idx[0]].y, maxY = minY;
+    for (int n : idx) {
+        minX = std::min(minX, g.nodes[n].x); maxX = std::max(maxX, g.nodes[n].x);
+        minY = std::min(minY, g.nodes[n].y); maxY = std::max(maxY, g.nodes[n].y);
+    }
+    ix = std::clamp(ix, -minX, kGraphMaxCell - maxX);   // cut so none leaves 0..255
+    iy = std::clamp(iy, -minY, kGraphMaxCell - maxY);
+    if (ix == 0 && iy == 0) return false;
+    for (int n : idx) { g.nodes[n].x += ix; g.nodes[n].y += iy; }
+    return true;
+}
+
+// (#2917) Deletes the nodes with their wires (the root stays); returns how many were deleted.
+int SpellEditor_DeleteNodes(SpellGraph& g, const std::vector<int>& nodes) {
+    std::vector<int> idx = nodes;
+    std::sort(idx.begin(), idx.end(), [](int a, int b) { return a > b; });   // descending: later indices go first
+    idx.erase(std::unique(idx.begin(), idx.end()), idx.end());
+    int n = 0;
+    for (int i : idx) if (SpellEditor_DeleteNode(g, i)) ++n;   // DeleteNode refuses node 0, so the root stays
+    return n;
+}
+
 void SpellEditor_Layout(SpellGraph& g) {
     const int n = (int)g.nodes.size();
     if (n == 0) return;
@@ -843,6 +889,41 @@ TEST(SpellEditor, UndoRedoWalkTheHistory) {
     SpellEditor_Revert(f);
     EXPECT_EQ(f.undo.size(), 0u);
     EXPECT_EQ(f.redo.size(), 0u);
+}
+TEST(SpellEditor, BoxSelectTakesTheNodesItOverlaps) {
+    Tables();
+    SpellGraph g;
+    ASSERT_TRUE(SpellGraph_Parse("g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2", g));
+    ASSERT_EQ(g.nodes.size(), 3u);
+    ASSERT_EQ(g.nodes[0].x, 1); ASSERT_EQ(g.nodes[1].x, 8); ASSERT_EQ(g.nodes[2].x, 15);   // parse keeps the cells
+    const std::vector<int> a = SpellEditor_NodesInRect(g, 10.5f, 3.0f, 12.0f, 5.0f);
+    ASSERT_EQ(a.size(), 1u); EXPECT_EQ(a[0], 1);   // the root spans x 1..10: outside
+    const std::vector<int> b = SpellEditor_NodesInRect(g, 20.0f, 10.0f, 0.0f, 0.0f);   // corners reversed
+    ASSERT_EQ(b.size(), 3u); EXPECT_EQ(b[0], 0); EXPECT_EQ(b[1], 1); EXPECT_EQ(b[2], 2);
+    EXPECT_TRUE(SpellEditor_NodesInRect(g, 30.0f, 30.0f, 40.0f, 40.0f).empty());
+    EXPECT_TRUE(SpellEditor_NodesInRect(g, 8.0f, 4.0f, 8.0f, 9.0f).empty());   // zero width
+}
+TEST(SpellEditor, AGroupMovesTogetherAndStaysOnTheGrid) {
+    Tables();
+    SpellGraph g;
+    ASSERT_TRUE(SpellGraph_Parse("g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2", g));
+    ASSERT_TRUE(SpellEditor_MoveNodes(g, {1, 2}, 2.4f, -1.0f));
+    EXPECT_EQ(g.nodes[1].x, 10); EXPECT_EQ(g.nodes[1].y, 3);
+    EXPECT_EQ(g.nodes[2].x, 17); EXPECT_EQ(g.nodes[2].y, 3);
+    EXPECT_EQ(g.nodes[0].x, 1); EXPECT_EQ(g.nodes[0].y, 4);   // root not in the group
+    ASSERT_TRUE(SpellEditor_MoveNodes(g, {1, 2}, -100.0f, 0.0f));   // step cut at the 0 edge
+    EXPECT_EQ(g.nodes[1].x, 0); EXPECT_EQ(g.nodes[2].x, 7);
+    EXPECT_FALSE(SpellEditor_MoveNodes(g, {1}, 0.2f, 0.3f));   // rounds to (0,0): no move
+    EXPECT_EQ(g.nodes[1].x, 0); EXPECT_EQ(g.nodes[1].y, 3);
+}
+TEST(SpellEditor, AGroupDeleteKeepsTheRoot) {
+    Tables();
+    SpellGraph g;
+    ASSERT_TRUE(SpellGraph_Parse("g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2", g));
+    ASSERT_EQ(g.nodes.size(), 3u); ASSERT_EQ(g.wires.size(), 2u);
+    EXPECT_EQ(SpellEditor_DeleteNodes(g, {2, 0, 1, 1}), 2);   // the root (0) is refused, the duplicate counts once
+    ASSERT_EQ(g.nodes.size(), 1u);
+    EXPECT_TRUE(g.wires.empty());
 }
 
 #endif
