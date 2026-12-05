@@ -22,22 +22,39 @@ Conditions that stop the delegate and come back: a decision only the user can ma
 files, a test that cannot be written, two failed jobs on one chunk, any doubt about a card marked session-claim.
 ```
 
+### Envelope checklist (from the UI/UX pilot, #3024; each line is a run that was lost without it)
+- **Reading cap:** "spend at most 15 minutes reading before writing specs". Without it a delegate in a large UI file read
+  and re-specced for ~2 h (run 5); with it specs were queued in ~10 min (run 6).
+- **Pin the code a chunk changes:** for a file over ~600 lines give the functions, their line ranges and the insertion
+  points, so the delegate reads those and not the whole file.
+- **Pin how a scenario reaches its screen:** the hook or flag that opens it (e.g. a `*_TestCreate(seed)` hook), never
+  "start a New World" left open. A bench flag such as `--test-menus` drives its own flow and is not an entry point (run 7).
+- **Window-only checks are the reviewer's:** the sandbox is headless; anything that needs a drawn screen (menus, the
+  bake screen, captures) is run by the reviewer on the PC. code_worker never compiles scenario files (kb proposal #25):
+  a chunk's `test_cmd` covers unit tests, and the reviewer builds and runs the scenario.
+- **Never delete or reset shared state:** caches (the erosion bake cache), saves, other sessions' build dirs.
+- **One behaviour per run:** a UI wiring task with many design points is split by gesture or step (run 5 had 8).
+
 ## 2. What the delegate does
 1. Read the cards: `kb_for_paths(files)` (read_first first), `kb_search` for the task, `kb_get` each one that applies.
 2. Look the code up (code_find, code_body, code_refs); never guess a name or value.
 3. Write the chunks (tools/llm-bench/worker-rules.md section 3), run `spec_lint` on each, fix what it finds.
-4. Queue the batch (code_worker), read every diff, rerun a chunk with a sharper spec rather than accept a wrong diff.
+4. Save each chunk's final spec to `out/chunks/<chunk>.md` and queue the batch (code_worker).
 5. Propose every fact it learned that the cards lacked or got wrong (`kb_propose`), before reporting.
+6. Report and exit as soon as the batch is queued (status `queued`); it does not wait for the jobs (#3024 pilot: runs 5-7
+   held a large context on the shared model for hours while their jobs sat in the queue). The reviewer collects the
+   batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its saved spec, or launches a new
+   delegate with a sharper envelope.
 
 ## 3. The report (delegate -> coordinator)
 
 ```
 # Report: <task line>
-status: done | partial | blocked | escalated
+status: queued | partial | blocked | escalated
 ## Done
 What changed, branch or job ids, the tests that now pass (names), evidence.
 ## Jobs
-<job id> <chunk> <status> <spec_lint verdict> <diff read: yes/no, ok/sent back>
+<job id> <chunk> <spec file> <spec_lint verdict>
 ## Not done / blocked
 What and why; what would unblock it.
 ## Escalations
