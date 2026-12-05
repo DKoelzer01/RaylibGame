@@ -1,10 +1,13 @@
 #include "focusbooks.h"
 
 #include "spellgraph.h"
+#include "utils/logger.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <sstream>
 
@@ -83,6 +86,49 @@ std::vector<uint32_t> FocusBooks_Referenced(const std::string& text) {
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     return ids;
+}
+
+std::vector<std::string> FocusBooks_SweepPaths(const std::string& worldSave, const std::string& playerDir) {
+    std::error_code ec;
+    if (!std::filesystem::exists(playerDir, ec)) return { worldSave }; // missing playerDir: the world alone
+    std::vector<std::string> paths;
+    std::filesystem::directory_iterator it(playerDir, ec);
+    if (ec) return {}; // exists but cannot be listed: nothing is scanned
+    paths.push_back(worldSave);
+    for (const std::filesystem::directory_entry& e : it)
+        if (std::filesystem::is_regular_file(e.path(), ec) && e.path().extension() == ".player")
+            paths.push_back(e.path().string());
+    std::sort(paths.begin() + 1, paths.end()); // the world first, then the player files sorted
+    return paths;
+}
+
+int FocusBooks_SweepFiles(const std::vector<std::string>& paths, std::vector<uint32_t>* dropped) {
+    if (paths.empty()) {
+        LOG_WARN("Magic", "focus-book sweep skipped: no files (#2922)\n");
+        return -1;
+    }
+    std::string text;
+    for (const std::string& path : paths) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in.is_open()) {
+            LOG_WARN("Magic", "focus-book sweep skipped: cannot read %s (#2922)\n", path.c_str());
+            return -1;
+        }
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream word(line);
+            std::string first;
+            word >> first;
+            if (first == "fb" || first == "fbm") continue;
+            text += line + '\n';
+        }
+    }
+    std::vector<uint32_t> own;
+    const int n = FocusBooks_Sweep(FocusBooks_Referenced(text), &own);
+    for (const uint32_t id : own)
+        LOG_INFO("Magic", "focus book %u dropped: no item names it after %d loads (#2922)\n", id, kFocusBookGraceSweeps);
+    if (dropped != nullptr) dropped->insert(dropped->end(), own.begin(), own.end());
+    return n;
 }
 
 int FocusBooks_Sweep(const std::vector<uint32_t>& referenced, std::vector<uint32_t>* dropped) {
@@ -361,4 +407,81 @@ TEST(FocusBooks, AReferenceResetsTheMisses) { Fresh(); uint32_t a = FocusBooks_N
 TEST(FocusBooks, MissesSurviveTheSaveBlock) { Fresh(); uint32_t a = FocusBooks_New(), b = FocusBooks_New(); ASSERT_TRUE(FocusBooks_Set(a, 0, kProgram)); ASSERT_TRUE(FocusBooks_Set(b, 0, kProgram)); EXPECT_EQ(FocusBooks_Sweep({a}), 0); const std::string text = FocusBooks_Text(); EXPECT_NE(text.find("fbm " + std::to_string(b) + " 1\n"), std::string::npos); ASSERT_TRUE(FocusBooks_LoadText(text)); std::vector<uint32_t> d; EXPECT_EQ(FocusBooks_Sweep({a}, &d), 1); ASSERT_EQ(d.size(), 1u); EXPECT_EQ(d[0], b); }
 
 TEST(FocusBooks, AnFbmLineForAnUnknownBookIsIgnored) { Fresh(); const std::string text = std::string("focus_books 5\nfb 3 0 ") + kProgram + "\nfbm 4 1\nfocus_books_end\n"; ASSERT_TRUE(FocusBooks_LoadText(text)); EXPECT_TRUE(FocusBooks_Has(3)); }
+
+TEST(FocusBooks, SweepPathsTakesTheWorldAndPlayerFilesOnly) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "raylibgame_2922" / "paths";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    for (const char* name : { "a.player", "b.player", "a.player.123.bak", "c.tmp" })
+        std::ofstream(dir / name) << "x";
+    EXPECT_EQ(FocusBooks_SweepPaths("/s/world.sav", (dir / "gone").string()), (std::vector<std::string>{ "/s/world.sav" }));
+    const std::vector<std::string> paths = FocusBooks_SweepPaths("/s/world.sav", dir.string());
+    ASSERT_EQ(paths.size(), 3u);
+    EXPECT_EQ(paths[0], "/s/world.sav");
+    EXPECT_EQ(paths[1], (dir / "a.player").string());
+    EXPECT_EQ(paths[2], (dir / "b.player").string());
+    std::filesystem::remove_all(dir);
+}
+
+TEST(FocusBooks, SweepFilesKeepsBooksNamedInAnyFile) {
+    Fresh();
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "raylibgame_2922" / "files1";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const uint32_t a = FocusBooks_New(), b = FocusBooks_New(), c = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(a, 0, kProgram));
+    ASSERT_TRUE(FocusBooks_Set(b, 0, kProgram));
+    ASSERT_TRUE(FocusBooks_Set(c, 0, kProgram));
+    const std::string w = (dir / "world.sav").string();
+    const std::string p = (dir / "p.player").string();
+    std::ofstream(w) << "slot_data 3 " + Focus_Record(a) + "\n";
+    std::ofstream(p) << "slot_data 4 " + Focus_Record(b) + "\n";
+    std::vector<uint32_t> dropped;
+    EXPECT_EQ(FocusBooks_SweepFiles({ w, p }), 0);
+    EXPECT_TRUE(FocusBooks_Has(a));
+    EXPECT_TRUE(FocusBooks_Has(b));
+    EXPECT_TRUE(FocusBooks_Has(c));
+    EXPECT_EQ(FocusBooks_SweepFiles({ w, p }, &dropped), 1);
+    ASSERT_EQ(dropped.size(), 1u);
+    EXPECT_EQ(dropped[0], c);
+    EXPECT_FALSE(FocusBooks_Has(c));
+    std::filesystem::remove_all(dir);
+}
+
+TEST(FocusBooks, TheBookTableDoesNotKeepItselfAlive) {
+    Fresh();
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "raylibgame_2922" / "self";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const uint32_t a = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(a, 0, kProgram));
+    const std::string w = (dir / "world.sav").string();
+    std::ofstream(w) << FocusBooks_Text();   // the block names no record: the table cannot keep itself alive
+    EXPECT_EQ(FocusBooks_SweepFiles({ w }), 0);
+    EXPECT_TRUE(FocusBooks_Has(a));
+    EXPECT_EQ(FocusBooks_SweepFiles({ w }), 1);
+    EXPECT_FALSE(FocusBooks_Has(a));
+    std::filesystem::remove_all(dir);
+}
+
+TEST(FocusBooks, AnUnreadableFileSkipsTheSweep) {
+    Fresh();
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "raylibgame_2922" / "unreadable";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const uint32_t a = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(a, 0, kProgram));
+    const std::string gone = (dir / "gone.txt").string();
+    EXPECT_EQ(FocusBooks_SweepFiles({ gone }), -1) << "a file that cannot be read";
+    EXPECT_TRUE(FocusBooks_Has(a));
+    EXPECT_EQ(FocusBooks_SweepFiles({ gone }), -1) << "no misses counted";
+    EXPECT_TRUE(FocusBooks_Has(a));
+    const std::string empty = (dir / "empty.txt").string();
+    std::ofstream(empty) << "nothing here\n";
+    EXPECT_EQ(FocusBooks_SweepFiles({ empty }), 0);
+    EXPECT_TRUE(FocusBooks_Has(a));
+    EXPECT_EQ(FocusBooks_SweepFiles({ empty }), 1);
+    EXPECT_FALSE(FocusBooks_Has(a));
+    std::filesystem::remove_all(dir);
+}
 #endif

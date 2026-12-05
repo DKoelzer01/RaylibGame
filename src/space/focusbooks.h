@@ -33,6 +33,10 @@ int FocusBooks_Count();
 int FocusBooks_Sweep(const std::vector<uint32_t>& referenced, std::vector<uint32_t>* dropped = nullptr);
 // (#2922) Every book id named by a "b=<base 36>" token anywhere in text (a save's text), sorted, no duplicates. A token is "b=" and the run of [0-9a-z] after it; a run of 0 or more than 7 characters is not a record. Over-matching only keeps a book alive.
 std::vector<uint32_t> FocusBooks_Referenced(const std::string& text);
+// (#2922) The files whose item records keep books alive: the world save itself and every "<uuid>.player" file in playerDir (sorted), nothing else (no backups, .tmp or .bak). A missing playerDir: the world alone. {} when playerDir exists but cannot be listed.
+std::vector<std::string> FocusBooks_SweepPaths(const std::string& worldSave, const std::string& playerDir);
+// (#2922) One sweep over those files' text: -1 (nothing changed, one warning) when paths is empty or any file cannot be read; else FocusBooks_Sweep over FocusBooks_Referenced of the text, one log line per dropped book, the count. Lines of the focus_books block itself (first word "fb" or "fbm") are not scanned.
+int FocusBooks_SweepFiles(const std::vector<std::string>& paths, std::vector<uint32_t>* dropped = nullptr);
 
 // The save block: "focus_books <next id>", one "fb <id> <slot> <program>" line a filled slot, one "fbm <id> <misses>" line a book with misses > 0, "focus_books_end". Nothing when empty.
 std::string FocusBooks_Text();
