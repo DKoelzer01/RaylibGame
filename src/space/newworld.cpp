@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <mutex>
 #include <random>
@@ -32,6 +33,8 @@ namespace {
     WorldGenParams params;
     int difficulty = 1;           // #526: set at creation, kept by the world
     int xpRate = 1;               // (#883) 0.5x, 1x, 2x, 5x: an index into kXpRates
+    bool testCreate = false;      // (#2279) armed by NewWorld_TestCreate(); the screen's next frame consumes it
+    uint32_t testSeed = 0;        // (#2279) the seed the armed frame returns
     double changedAt = 0.0;       // the last input change (the preview rebuilds 0.35 s after it)
     bool dirty = true;
     float spin = 0.0f;
@@ -365,6 +368,12 @@ NewWorldChoice NewWorld_Draw() {
     const char* cap = TextFormat("seed %u", seed);
     DrawText(cap, (int)(W * 0.73f - MeasureText(cap, capFs) * 0.5f), (int)(H * 0.93f), capFs, Fade(kText, 0.6f));
 
+    // (#2279) tests: NewWorld_TestCreate() armed a Create for this frame, as if "Create World" was clicked.
+    if (testCreate) {
+        testCreate = false;
+        r.kind = NewWorldChoice::Create; r.seed = testSeed; r.params = params;
+        r.difficulty = difficulty; r.xpRate = kXpRates[xpRate];
+    }
     if (r.kind != NewWorldChoice::None && building.load()) cancel.store(true); // leaving: stop the preview
     return r;
 }
@@ -376,8 +385,25 @@ void NewWorld_Apply(const NewWorldChoice& c) {
 
 double NewWorld_PreviewBuildSeconds() { return lastBuildSeconds.load(); }
 void NewWorld_TestSetParams(const WorldGenParams& p) { params = p; Changed(); }
+void NewWorld_TestCreate(uint32_t seed) { testCreate = true; testSeed = seed; } // (#2279)
 
 void NewWorld_Shutdown() {
     cancel.store(true);
     if (worker.joinable()) worker.join();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+// (#2279) The screen consumes the arm next frame; that half needs GL and is checked by the ui/cancel-bake scenario.
+TEST(NewWorld, TestCreateArmsTheCreateChoice) {
+    testCreate = false; testSeed = 0;
+    NewWorld_TestCreate(227901u);
+    EXPECT_TRUE(testCreate);
+    EXPECT_EQ(testSeed, 227901u);
+    NewWorld_TestCreate(42u); // arming again replaces the seed, still armed
+    EXPECT_TRUE(testCreate);
+    EXPECT_EQ(testSeed, 42u);
+    testCreate = false; testSeed = 0;
+}
+#endif
