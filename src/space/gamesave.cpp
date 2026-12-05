@@ -14,6 +14,7 @@
 #include "net.h"
 #include "netid.h"
 #include "inventory.h"
+#include "focusbooks.h"
 #include "itemdata.h"
 #include "composed.h"
 #include "player.h"
@@ -463,6 +464,7 @@ void GameSave_Register() {
         if (const int n = Composed_ConvertInventory(inventory, &LocalSession().toolWear.used)) printf("load: %d old tools became composed tools (#1449)\n", n);
         if (!ladderWorld) LadderMigrate_World(); // (#1272) an old save: tiers, research and the removed 8 V machines, once
         ladderWorld = true;
+        if (gNetRole != NetRole::Client) FocusBooks_SweepFiles(FocusBooks_SweepPaths(WorldSavePath(), PlayerRecord_Dir())); // (#2922) books no saved item names
         inWorldLoad = false;
     };
     loadExtrasHook = [](FILE* f) {
