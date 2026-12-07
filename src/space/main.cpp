@@ -8575,6 +8575,18 @@ int main(int argc, char** argv)
                                 const Vector3 sd = Vector3Normalize(Vector3CrossProduct(d, dn));
                                 const float bank = std::min(pf->elevation(off(d, sd, h.halfWidth + 15.0f)), pf->elevation(off(d, sd, -h.halfWidth - 15.0f)));
                                 if (bank < ws.level + (benchDamDivert ? 2.5f : 1.2f)) continue; // #656: a dam that holds the river a while
+                                // #2205: the valley must hold the pool, or the water goes round the dam and the weir is never tested: the ground 30 m and 45 m
+                                // beside the channel, here and 30 m and 60 m upstream, no lower than the near bank's limit (GUESS: distances).
+                                if (!benchDamDivert) {
+                                    bool closed = true;
+                                    for (float al : { 0.0f, -30.0f, -60.0f }) {
+                                        const Vector3 da = off(d, dn, al);
+                                        for (float so : { 30.0f, 45.0f })
+                                            for (float sg : { 1.0f, -1.0f })
+                                                if (pf->elevation(off(da, sd, sg * (h.halfWidth + so))) < ws.level + 1.2f) closed = false;
+                                    }
+                                    if (!closed) continue;
+                                }
                                 // A gentle reach (#729): the generated level 12 m up and down the river within 0.6 m (a 0.8 m crest then
                                 // stands over the pool's start), and for --test-dam-divert under 6 m of drop to the reach it watches 200 m
                                 // downstream, clear of the sea (a reach the sea backs up never dries). After bake v26 seed 42's pick fell
@@ -8779,8 +8791,7 @@ int main(int argc, char** argv)
                         static float stallLevel = -1e9f;
                         if (spillT < 0.0 && damMaxU >= damCrest - 0.2f) spillT = t;
                         // Around the dam (#666, user: 'until it overtops or goes around the dam'): the pool rose, then held under the
-                        // crest for 45 s while the springs kept feeding it - the water leaves another way. That passes too, and ends
-                        // the test (it ran its full 420 s).
+                        // crest for 45 s while the springs kept feeding it - the water leaves another way. That fails (#2205: the weir was not tested) and ends the test.
                         if (t > 20.0 && su > -1e8f) {
                             if (stallT < 0.0 || su > stallLevel + 0.05f) { stallT = t; stallLevel = su; }
                             else if (bypassT < 0.0 && spillT < 0.0 && t - stallT > 45.0 && damMaxU >= damLvU + 0.2f) bypassT = t;
@@ -8810,9 +8821,10 @@ int main(int argc, char** argv)
                                    weirQ, weirL, weirH, damCrest + 1.5f * weirH);
                             const bool backs = damMaxU >= damLvU + 0.2f && damMaxU >= damCrest - 0.25f, spills = spillT >= 0.0 && su > -1e8f && su <= damCrest + 1.5f * weirH;
                             const bool around = bypassT >= 0.0; // rose, then held under the crest while fed: it went around (#666)
+                            if (around) printf("bench: dam: the water went around the dam, the weir was not tested (#2205) -> FAIL\n");
                             printf("bench: dam: %d reaches released; upstream rose %.2f -> %.2f m (crest %.2f), spilled after %.0f s and holds at %.2f m; %s; downstream %.2f -> lowest %.2f, now %.2f m -> %s\n",
                                    released, damLvU, damMaxU, damCrest, spillT, su, around ? TextFormat("went around the dam (held at %.2f m from %.0f s)", stallLevel, stallT) : "did not go around",
-                                   damLvD, damMinD, damLateD, released >= 1 && ((backs && spills) || around) && damDrift > 0.0f ? "PASS" : "FAIL");
+                                   damLvD, damMinD, damLateD, released >= 1 && backs && spills && !around && damDrift > 0.0f ? "PASS" : "FAIL");
                             printf("bench: dam: bench_dam.png, bench_dam_end.png\n");
                             benchDam = false;
                         }
