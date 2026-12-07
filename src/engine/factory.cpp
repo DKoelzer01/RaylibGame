@@ -165,7 +165,7 @@ struct MachineDef {
     int euOut = 0;
     std::vector<int> fuels;  // item ids it burns
     int waterPerTick = 0;    // litres of water per tick of burning (boilers, #229); 0: no water tank
-    std::vector<ConduitPortDef> ports; // (#2559) machines.txt's 7th column: "N:item_in E:item_out"; empty = item_in on the side faces
+    std::vector<ConduitPortDef> ports; // (#2559) machines.txt's 7th column, else a default from the power kind (Conduit_MachinePorts); a declared list replaces the default
 };
 constexpr int kWaterTank = 4000;   // litres a boiler holds (four buckets)
 constexpr int kBucketLitres = 1000;
@@ -207,6 +207,11 @@ void LoadMachineDefs() {
         if (cols.size() > 6 && !cols[6].empty()) {
             std::string why;
             if (!Conduit_ParsePorts(cols[6], d.ports, &why)) { d.ports.clear(); fprintf(stderr, "machines.txt %s: ports: %s\n", cols[0].c_str(), why.c_str()); }
+        }
+        if (d.ports.empty()) {
+            const bool pin  = d.power == Power::Eu || d.power == Power::Motor || d.power == Power::Battery;
+            const bool pout = d.power == Power::Generator || d.power == Power::Dynamo || d.power == Power::Battery || d.power == Power::Steam;
+            d.ports = Conduit_MachinePorts(pin, pout, d.waterPerTick > 0, t == PartType::WaterPump || t == PartType::RotaryPump);
         }
     }
 }
@@ -1096,7 +1101,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
 // one that changed or went away gives its items back to the player who edited (as a removed machine's contents). A run seen
 // for the first time takes the items a save left for it. Ends, checked in a fixed order: the last point on a machine's item
 // port feeds that machine, else on another belt's centreline merges into it there; the first point on a machine's item port
-// is loaded from that machine. Item ports (GUESS, until machines declare theirs): the centre of every outer side face of
+// is loaded from that machine. Item ports: the machine's ItemIn/ItemOut ports (default: the centre of every outer side face of
 // each machine cell, in and out alike (the belt's direction says which).
 void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     std::map<int, std::pair<ConduitRun, BeltLine>> old;
@@ -1142,8 +1147,8 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
         for (const Int3& c : ps.machines[mi].cells) cells.push_back({ c.x, c.y, c.z });
         for (const ConduitPortAt& p : Conduit_CellPorts(cells, Def(ps.machines[mi].type).ports)) ports.push_back({ p, (int)mi });
     }
-    auto machineAt = [&](CInt3 end, CInt3 next) {
-        for (const auto& [p, mi] : ports) if (Conduit_BeltEndAtPort(end, next, p)) return mi;
+    auto machineAt = [&](const ConduitRun& run, CInt3 end, CInt3 next) {
+        for (const auto& [p, mi] : ports) if (Conduit_EndAtPort(run, end, next, p)) return mi;
         return -1;
     };
     ps.beltsInto.assign(ps.machines.size(), {});
@@ -1152,7 +1157,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
         const size_t n = pts.size();
         BeltLine& line = ps.belts[li];
         line.end = BeltEnd::None; line.sink = -1; line.outLine = -1; line.outPos = 0; line.asleep = false;
-        if (const int sink = machineAt(pts[n - 1], pts[n - 2]); sink >= 0) {
+        if (const int sink = machineAt(ps.beltRuns[li], pts[n - 1], pts[n - 2]); sink >= 0) {
             line.end = BeltEnd::Sink; line.sink = sink;
             ps.beltsInto[sink].push_back((int)li);
         } else {
@@ -1164,7 +1169,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
                 break;
             }
         }
-        if (const int src = machineAt(pts[0], pts[1]); src >= 0) ps.beltLoads.push_back({ (int)li, src });
+        if (const int src = machineAt(ps.beltRuns[li], pts[0], pts[1]); src >= 0) ps.beltLoads.push_back({ (int)li, src });
     }
 }
 
@@ -6007,6 +6012,49 @@ TEST(Factory, AChestLoadsABeltThatFeedsAnotherChest) {
     run(h2);
     EXPECT_EQ(h1, h2);
     MbReset();
+}
+
+// A machine whose ports are all power ports has no item port: a belt ending on its face is neither fed nor drained by it.
+TEST(Factory, ABeltIgnoresAPortThatIsNotAnItemPort) {
+    LoadRecipes();
+    const std::vector<ConduitPortDef> saved = machineDefs[(int)PartType::Chest].ports;
+    std::vector<ConduitPortDef> pw;
+    std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("N:power_in E:power_in S:power_in W:power_in", pw, &why)) << why;
+    machineDefs[(int)PartType::Chest].ports = pw;
+    MbReset();
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.belts.size(), 1u);
+    EXPECT_EQ(ps.belts[0].end, BeltEnd::None);
+    EXPECT_TRUE(ps.beltLoads.empty());
+    machineDefs[(int)PartType::Chest].ports = saved;
+    MbReset();
+}
+
+// A machine that declares no ports in machines.txt gets them from its power kind: the four item ports, then the power,
+// fluid and rotation ports the kind needs (Conduit_MachinePorts).
+TEST(Factory, MachinesGetDefaultPortsByPowerKind) {
+    LoadRecipes();
+    auto ports = [](PartType t) { return Factory::DeclaredPorts(t); };
+    auto kind = [](const std::vector<ConduitPortDef>& p, size_t i) { return (int)p[i].kind; };
+    EXPECT_EQ(ports(PartType::Chest).size(), 4u) << "storage: item ports only";
+    for (size_t i = 0; i < 4; ++i) EXPECT_EQ(kind(ports(PartType::Chest), i), (int)ConduitPortKind::ItemIn);
+    const std::vector<ConduitPortDef> furnace = ports(PartType::Furnace);
+    EXPECT_EQ(furnace.size(), 10u) << "eu: item in and power in";
+    for (size_t i = 4; i < 10; ++i) EXPECT_EQ(kind(furnace, i), (int)ConduitPortKind::PowerIn);
+    const std::vector<ConduitPortDef> generator = ports(PartType::Generator);
+    EXPECT_EQ(generator.size(), 10u) << "generator: item in and power out";
+    for (size_t i = 4; i < 10; ++i) EXPECT_EQ(kind(generator, i), (int)ConduitPortKind::PowerOut);
+    EXPECT_EQ(ports(PartType::Battery).size(), 16u) << "battery: item in, power in and power out";
+    const std::vector<ConduitPortDef> boiler = ports(PartType::Boiler);
+    EXPECT_EQ(boiler.size(), 16u) << "steam: item in, power out and fluid in";
+    EXPECT_EQ(kind(boiler, 4), (int)ConduitPortKind::PowerOut);
+    EXPECT_EQ(kind(boiler, 10), (int)ConduitPortKind::FluidIn);
+    const std::vector<ConduitPortDef> pump = ports(PartType::WaterPump);
+    EXPECT_EQ(pump.size(), 16u) << "eu: item in and power in";
+    for (size_t i = 10; i < 16; ++i) EXPECT_EQ(kind(pump, i), (int)ConduitPortKind::FluidOut);
+    EXPECT_EQ(ports(PartType::Millstone).size(), 4u) << "rotation: item ports only";
 }
 
 // A full machine backs the belt up (nothing lost); the items on it save and load; a re-layout that keeps the run keeps them,

@@ -1,7 +1,9 @@
-# Machines (build parts, 1 m): part | volts (0: no power) | power | EU per tick produced | fuels | water (litres per tick of burning; boilers)
+# Machines (build parts, 1 m): part | volts (0: no power) | power | EU per tick produced | fuels | water (litres per tick of burning; boilers) | ports (optional)
 #   power: none (runs by itself), fuel (burns fuel while working), eu (draws from cables),
 #          generator (burns fuel into EU at its voltage), storage (chest), battery
 # A machine refuses power from a network above its voltage. Fuel burn times are in fuels.
+#   ports (optional 7th column): one or more "<face>:<kind>[@u,v][:max<n>]" separated by spaces. face N E S W U D; kind item_in item_out power_in power_out fluid_in fluid_out rotation; @u,v 0..7 on the face (default the centre 4,4); max<n> the largest conduit size (default 4).
+#   e.g. "N:item_in E:item_out U:fluid_in:max2". Left empty, a machine gets the default from its power kind: item_in on the four side faces; power_in on all six faces for eu, motor and battery; power_out on all six for generator, dynamo, battery and steam; fluid_in on all six if it has a water tank; fluid_out on all six for pumps. A declared list replaces the default whole.
 campfire        | 0  | fuel      | 0  | oak_log birch_log maple_log pine_log spruce_log oak_planks birch_planks maple_planks pine_planks spruce_planks charcoal coal coke peat fibre
 kiln            | 0  | fuel      | 0  | oak_log birch_log maple_log pine_log spruce_log oak_planks birch_planks maple_planks pine_planks spruce_planks charcoal coal coke peat
 coke_oven       | 0  | none      | 0  |
