@@ -33,7 +33,13 @@ namespace fs = std::filesystem;
 
 GameSettings settings;
 
+// (#1729) The cap in force: while the settings page is open a cap under 30 fps is held at 30, so a slip of the slider cannot make the menu unusable; 0 (uncapped) stays 0.
+static int EffectiveFpsCap(int cap, bool settingsOpen) { cap = std::max(0, cap); if (settingsOpen && cap > 0 && cap < 30) return 30; return cap; }
+static bool gSettingsOpen = false;
+
 namespace {
+    // (#2955) Calculate row height for a tab with N rows, shrinking if needed to fit above Back.
+    float SettingsRowHeight(float avail, float s, int rows) { return std::min(52.0f * s, avail / (std::max(5, rows) * 1.12f + 0.5f)); }
     constexpr float kDefaultMouse = 0.003f, kDefaultShipMouse = 0.0025f;
     enum class Page { Main, Load, Settings, Multiplayer, Join, Host };
     Page mainPage = Page::Main, pausePage = Page::Main;
@@ -243,8 +249,10 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
+        if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
         const float s = Scale();
         const float sh = (float)GetScreenHeight(), sw = (float)GetScreenWidth();
         const float backH = 58 * s, backY = sh - backH - 28 * s;
@@ -260,11 +268,12 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         }
         // The tallest tab holds 5 rows and a note: shrink the rows if that would reach the Back button.
         const float top = tabY + tabH + 24 * s;
-        const float h = std::min(52.0f * s, (backY - 16 * s - top) / (5 * 1.12f + 0.5f)), gap = h * 0.12f;
+        const float h = SettingsRowHeight(backY - 16 * s - top, s, settingsRows[(int)settingsTab]), gap = h * 0.12f;
         const float w = 760.0f * s, x = (sw - w) * 0.5f;
         float y = top;
         bool changed = false;
-        auto next = [&] { y += h + gap; };
+        int rowsDrawn = 0;
+        auto next = [&] { y += h + gap; ++rowsDrawn; };
         switch (settingsTab) {
         case SettingsTab::Graphics: {
             changed |= Slider({ x, y, w, h }, "Field of view", settings.fov, 30.0f, 100.0f, "%.0f deg"); next();
@@ -363,6 +372,8 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
             changed |= Toggle({ x, y, w, h }, "Reduce motion", settings.reduceMotion); next();
+            changed |= Toggle({ x, y, w, h }, "Hold to cast", settings.holdToCast); next();
+            changed |= Toggle({ x, y, w, h }, "Spell aim preview", settings.aimPreview); next();
             changed |= Toggle({ x, y, w, h }, "Show hands", settings.showHands); next();
             static const char* bob[] = { "Full", "Reduced", "Off" };
             changed |= Choice({ x, y, w, h }, "Hand bob", bob, 3, settings.handBob); next();
@@ -380,10 +391,11 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         case SettingsTab::Count: break;
         }
         settingsContentBottom = y;
+        settingsRows[(int)settingsTab] = rowsDrawn; // the next frame sizes this tab's rows for what it really holds (#2955)
         settingsBackRect = { (sw - 300 * s) * 0.5f, backY, 300 * s, backH };
         if (changed) Settings_Apply();
         const bool back = Button(settingsBackRect, "Back") || IsKeyPressed(KEY_ESCAPE);
-        if (back) Settings_Save();
+        if (back) { gSettingsOpen = false; Settings_Apply(); Settings_Save(); }
         return back;
     }
 }
@@ -420,6 +432,8 @@ void Settings_Load() {
             else if (!strcmp(key, "vsync")) settings.vsync = v != 0.0f;
             else if (!strcmp(key, "showfps")) settings.showFps = v != 0.0f;
             else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;
+            else if (!strcmp(key, "holdtocast")) settings.holdToCast = v != 0.0f; // (#2923)
+            else if (!strcmp(key, "aimpreview")) settings.aimPreview = v != 0.0f; // (#2918)
             else if (!strcmp(key, "showhands")) settings.showHands = v != 0.0f;
             else if (!strcmp(key, "handbob")) settings.handBob = std::clamp((int)v, 0, 2);
             else if (!strcmp(key, "difficulty")) settings.difficulty = std::clamp((int)v, 0, 2);
@@ -463,6 +477,8 @@ void Settings_Save() {
     fprintf(f, "brightness %.2f\n", settings.brightness); // (#1166)
     fprintf(f, "fireflicker %d\n", settings.fireFlicker ? 1 : 0);
     fprintf(f, "reduceflashing %d\n", settings.reduceFlashing ? 1 : 0);
+    fprintf(f, "holdtocast %d\n", settings.holdToCast ? 1 : 0); // (#2923)
+    fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
     fprintf(f, "uiscale %.2f\n", settings.uiScale); // (#821)
     for (int k = 0; k < 4; ++k) fprintf(f, "tabwin_%d %.4f\n", k, settings.tabWin[k]); // (#1080) the Tab window's place and size
@@ -521,7 +537,7 @@ void Settings_Apply() {
     if (settings.vsync) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT);
     // (#1624) The cap as set: 0 = uncapped (VSync, when on, still holds it to the monitor). It was "Monitor" for 0, which read
     // 60 on a 144 Hz screen (any failed read became 60): Display_MonitorHz falls back and logs what each monitor reports.
-    { const int fps = std::max(0, settings.fpsCap);
+    { const int fps = EffectiveFpsCap(settings.fpsCap, gSettingsOpen);
       FramePacer_SetTarget(fps); SetFrameTarget(fps, settings.vsync ? Display_MonitorHz() : 0); } // (#545) the budget's target
     }
     { static const int kCurve[] = { 2, 0, 1 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131) Clip, Knee, ACES
@@ -878,6 +894,7 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";
     std::error_code ec;
@@ -892,4 +909,6 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
     EXPECT_FALSE(Menu_IsWorldSave((dir / "world_25.sav.synced").string())) << "not a .sav";
     fs::remove_all(dir, ec);
 }
+TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }
+TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
 #endif

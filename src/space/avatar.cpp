@@ -257,24 +257,30 @@ AvatarState Avatar_FromPlayer(const Player& p, uint32_t session) {
 // (#2646) Prone, swimming and flying: their own clip (limbs only, the figure upright), the still pose (time 0) with the
 // cycle blended in by speed (full at 1.5 m/s); the whole figure laid forward or leaned into the motion here, as DrawBody.
 // A model without that clip leaves those avatars to the code body.
+// (#2863) A humanoid creature with its own model on the same rig (AvatarState::model, e.g. "creature:shade") is posed by
+// the same rules; one without it wears the player's. Its materials need not be the suit's: an absent one is not tinted.
 void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
-    const art::ModelEntry* entry = nullptr;
-    const auto model = avatars.empty() ? nullptr : art::ArtModelFor("avatar:player", &entry);
-    if (!model) return;
-    const art::ArtModel& m = *model;
+    if (avatars.empty()) return;
     struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, prone, swim, fly, head, upperR, foreR, handR, suit, accent, trim; };
-    static Rig rig;
-    if (rig.gen != m.generation) {
-        auto clip = [&](const char* s) { return art::ClipFor(m, entry, s); };
-        rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
-                clip("prone"), clip("swim"), clip("fly"),
-                m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit"),
-                m.materialIndex("accent"), m.materialIndex("trim") };
-    }
+    static std::unordered_map<std::string, Rig> rigs; // by models.txt id
     const double now = GameClock();
     static art::Pose pose, other, mix;
     static std::vector<Matrix> globals;
     for (const AvatarState& a : avatars) {
+        const art::ModelEntry* entry = nullptr;
+        std::string id = a.model;
+        auto model = id.empty() ? nullptr : art::ArtModelFor(id, &entry);
+        if (!model) model = art::ArtModelFor(id = "avatar:player", &entry);
+        if (!model) continue;
+        const art::ArtModel& m = *model;
+        Rig& rig = rigs[id];
+        if (rig.gen != m.generation) {
+            auto clip = [&](const char* s) { return art::ClipFor(m, entry, s); };
+            rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
+                    clip("prone"), clip("swim"), clip("fly"),
+                    m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit"),
+                    m.materialIndex("accent"), m.materialIndex("trim") };
+        }
         const bool lying = a.posture == Player::Posture::Prone || a.swimming; // DrawBody's "prone"
         const int special = a.swimming ? rig.swim : lying ? rig.prone : a.flying ? rig.fly : -2; // -2: on foot
         if (special == -1) continue; // no clip for this state: the code body

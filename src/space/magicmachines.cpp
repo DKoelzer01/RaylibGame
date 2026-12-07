@@ -63,7 +63,17 @@ bool MagicMachines_SiphonsTurn(int ordinal, int count, double now) {
 namespace {
 double nextAt = 0.0;
 bool nearTable = false;
+// (#2772) A siphon and its node, body-local, for magic sight's stream.
+struct Stream { const Planetoid* body; Vector3 from, to; int kind; bool turn; };
+std::vector<Stream> streams;
+int streamsDrawn = 0;
 }
+
+float MagicMachines_MoteAlong(int mote, double t) {
+    const double a = t * kSiphonMoteSpeed + (double)mote / kSiphonMotes;
+    return (float)(a - std::floor(a));
+}
+float MagicMachines_MoteAlpha(float along) { return std::clamp(std::min(along, 1.0f - along) * 5.0f, 0.0f, 1.0f); }
 
 bool MagicMachines_NearResearchTable() { return nearTable; }
 
@@ -82,6 +92,7 @@ void MagicMachines_Update(Scene& world, double now) {
     nextAt = now + 0.5;
     bool near = false;
     std::vector<SiphonInfo> siphons;
+    streams.clear();
     for (auto& o : world.objects) {
         Planetoid* body = dynamic_cast<Planetoid*>(o.get());
         if (!body || !body->plots) continue;
@@ -94,6 +105,14 @@ void MagicMachines_Update(Scene& world, double now) {
                 const Int3 c = part.origin;
                 const Vector3 at = plot->toBody({ (c.x + 1) * kCellSize, (c.y + 1) * kCellSize, (c.z + 1) * kCellSize });
                 if (part.type == PartType::ResearchTable) { near = near || Vector3Distance(at, me) <= 6.0f; continue; }
+                if (f) { // (#2772) the stream magic sight shows (clients too: the field is seed-pure)
+                    std::vector<ManaNode> nodes;
+                    const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
+                    if (const ManaNode* n = MagicMachines_SiphonNodeHelper(*f, at, nodes); n && pf) {
+                        const Vector3 glow = Vector3Scale(n->dir, pf->radius + pf->elevation(n->dir) + 1.5f); // (magic sight's node glow)
+                        streams.push_back({ body, glow, Vector3Add(at, Vector3Scale(Vector3Normalize(at), 0.5f)), n->kind >= 0 ? n->kind : Mana_Aether(), gNetRole == NetRole::Client });
+                    }
+                }
                 if (gNetRole == NetRole::Client) continue; // (the server steers the machines)
                 siphons.push_back({ body, f ? MagicMachines_SiphonNode(*f, at) : 0, plot->id, (int)i, at });
             }
@@ -119,6 +138,8 @@ void MagicMachines_Update(Scene& world, double now) {
             for (int k = 0; k < count; ++k) {
                 const bool turn = MagicMachines_SiphonsTurn(k, count, now);
                 const SiphonInfo& s = siphons[i + k];
+                for (Stream& st : streams) // (#2772) its stream runs bright on its turn
+                    if (st.body == s.body && Vector3Distance(Vector3Subtract(st.to, Vector3Scale(Vector3Normalize(s.at), 0.5f)), s.at) < 0.01f) st.turn = turn;
                 const ManaField* f = Magic_FieldFor(*s.body);
                 Factory::SetVariant(s.body->id, s.plotId, s.part, turn && f ? MagicMachines_SiphonJar(*f, s.at) : std::string("jar_none"));
             }
@@ -126,6 +147,38 @@ void MagicMachines_Update(Scene& world, double now) {
         i = j;
     }
     nearTable = near;
+}
+
+int MagicMachines_StreamsDrawn() { return streamsDrawn; }
+
+void MagicMachines_DrawStreams(Scene& world) {
+    streamsDrawn = 0;
+    if (streams.empty()) return;
+    const double t = SimTime();
+    rlDrawRenderBatchActive();
+    BeginBlendMode(BLEND_ADDITIVE);
+    rlDisableDepthMask();
+    for (const Stream& s : streams) {
+        // Under the body's model at the siphon (exact at 60 km); the path in metres off it.
+        const Matrix m = s.body->localModel(DVec3{ s.to.x, s.to.y, s.to.z }, world.renderOrigin);
+        if (!world.inView(Vector3Transform({ 0, 0, 0 }, m), Vector3Distance(s.from, s.to) + 2.0f)) continue;
+        const Vector3 from = Vector3Subtract(s.from, s.to), up = Vector3Normalize(s.to);
+        const uint32_t c = Mana_Kind(s.kind).colour;
+        const float bright = s.turn ? 1.0f : 0.35f; // an idle siphon (another's turn) draws faintly
+        rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(m));
+        for (int k = 0; k < kSiphonMotes; ++k) {
+            const float a = MagicMachines_MoteAlong(k, t);
+            const Vector3 p = Vector3Add(Vector3Scale(from, 1.0f - a), Vector3Scale(up, kSiphonArcM * 4.0f * a * (1.0f - a)));
+            const unsigned char al = (unsigned char)(255.0f * 0.8f * bright * MagicMachines_MoteAlpha(a));
+            DrawSphereEx(p, 0.06f + 0.04f * bright, 6, 6, Color{ (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c, al });
+        }
+        rlDrawRenderBatchActive();
+        rlPopMatrix();
+        ++streamsDrawn;
+    }
+    rlEnableDepthMask();
+    EndBlendMode();
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -158,6 +211,17 @@ TEST(MagicMachines, ASiphonFillsItsNodesJar) {
         if (nn.empty()) { EXPECT_EQ(MagicMachines_SiphonJar(f, Vector3Scale(d, p.radius)), "jar_none"); ++idle; }
     }
     EXPECT_GT(idle, 30) << "most places are not on a node";
+}
+
+TEST(MagicMachines, StreamMotesRunFromTheNodeToTheSiphonAndFadeAtTheEnds) {
+    // Evenly spaced along the path, moving toward the siphon, wrapping back to the node.
+    EXPECT_NEAR(MagicMachines_MoteAlong(1, 0.0) - MagicMachines_MoteAlong(0, 0.0), 1.0f / kSiphonMotes, 1e-5f);
+    EXPECT_GT(MagicMachines_MoteAlong(0, 0.5), MagicMachines_MoteAlong(0, 0.0));
+    EXPECT_NEAR(MagicMachines_MoteAlong(0, 1.0 / kSiphonMoteSpeed), MagicMachines_MoteAlong(0, 0.0), 1e-5f) << "one lap per 1/speed s";
+    for (int k = 0; k < kSiphonMotes; ++k) { const float a = MagicMachines_MoteAlong(k, 123.4); EXPECT_GE(a, 0.0f); EXPECT_LT(a, 1.0f); }
+    EXPECT_FLOAT_EQ(MagicMachines_MoteAlpha(0.0f), 0.0f);
+    EXPECT_FLOAT_EQ(MagicMachines_MoteAlpha(0.5f), 1.0f);
+    EXPECT_NEAR(MagicMachines_MoteAlpha(0.999f), 0.0f, 0.01f);
 }
 
 TEST(MagicMachines, SiphonsTakeTurns) {

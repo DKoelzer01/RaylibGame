@@ -1,0 +1,45 @@
+---
+id: water.contract-gameplay-queries
+title: Water for gameplay code: the query and take/pour API and its limits
+kind: contract
+area: water
+areas: [water, progression, ui-ux]
+topics: [api, gameplay, pumps, bucket, audio]
+sources: [src/engine/fluid.cpp:Fluid::FlowAt, src/engine/rotationsources.cpp, src/engine/fluid.h, src/engine/fluid.cpp:Fluid::Take, src/engine/fluid.cpp:Fluid::Pour, src/space/waterworks.cpp, src/space/ambience.cpp, src/engine/terraintool.cpp, "#392", "#393", "#1677", "#1885", "#2436"]
+paths: [src/engine/fluid.h, src/engine/fluid.cpp, src/space/waterworks.cpp, src/space/ambience.cpp, src/engine/terraintool.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
+---
+Callers: buckets (`src/engine/terraintool.cpp`), pumps (`src/space/waterworks.cpp`), sources and sound
+(`src/space/ambience.cpp`, `watercaves.cpp`), water wheels (`src/engine/rotationsources.cpp`), the player.
+
+**Water promises:**
+- All of `Fluid::` is main-thread, except `GeneratedWaterValid(uint64_t body, Vector3 local)`. Positions are
+  body-local.
+- Queries answer from the last published step and never block: `Wet`, `Simulated`, `SurfaceAbove`, `WaterAt` /
+  `FluidAt` (m^3 within a radius), `AnyWaterNear`, `PressureAt`, `FlowAt` (m/s).
+- `float Take(body, local, m3, radius = 1.5f, kind = 0)` returns the volume that **will** be taken (may be less than
+  asked; reserved against other takes, #1677). `float Pour(body, local, m3, kind = 0)` returns `m3`, or 0 on a body
+  without a planet field; the water appears at the next step.
+- `AddSource(body, local, kind, rate m^3/s, head m)`: a spring that fills to its head, then rests; one within 2 cells
+  replaces the old one.
+- `GetLedger()`: poured, taken, takenFree, spring, dried (m^3, #1885).
+
+**Callers promise:**
+- Use `Take`'s return value as the amount gained. One bucket is 1 m^3 (scooped when at least 0.5 m^3 came).
+- `WaterAt` costs about (radius / cell)^3 cell reads: no large radii per frame (use `AnyWaterNear`, #1736).
+- `FlowAt`'s first call at a place only starts a watch (0 then); it is dropped after 3 s unasked. **`FlowAt` is always
+  0 in CPU mode** (`FLUID_CPU=1`, a headless server): gameplay that needs a current (water wheels, flow sound) reads
+  nothing there.
+- Do not expect a pour or take to show in a query in the same frame.
+
+Test readouts (`HeadAt`, `VolumeIn`, `SteadyAt`, `Asleep`, `SourceCount`, `ReleasedReaches`) wait for the step and
+lock: not for per-frame gameplay.
+
+Missing: no `Fluid::Ready()` ("is the water near here classified yet"); #2436 (soak scenarios and a loading screen
+that ends on readiness) asks for it. Proposed meaning (owner, 2026-12-04; not built, not agreed): true when no brick
+within a radius of a body-local point waits for `Classify` and a snapshot was published since the last command there;
+main thread, from published state, no lock on `simMx`. Until it exists, scenarios settle on `WorldIdle()` first (the
+"settle" step in `tests/scenarios/fluid_lava_spread.cpp`).

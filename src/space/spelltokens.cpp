@@ -96,7 +96,30 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
             } else if (kw == "area" && c == TokenClass::Carrier) {
                 hasArea = true;
                 t.area = atoi(r.c_str());
-            } else if (kw == "finds" && c == TokenClass::Carrier) {
+            } else if (kw == "speed" && c == TokenClass::Modifier) {   // (#2899) permille of the carrier's speed
+                t.speedMul = atoi(r.c_str());
+                if (t.speedMul < 500 || t.speedMul > 3000) { error = at + "speed is 500 to 3000 permille"; return false; }
+            } else if (kw == "area" && c == TokenClass::Modifier) {    // (#2899) extra targets for a burst
+                t.areaAdd = atoi(r.c_str());
+                if (t.areaAdd < 0 || t.areaAdd > 8) { error = at + "area is 0 to 8 targets"; return false; }
+            } else if (kw == "duration" && c == TokenClass::Modifier) {   // (#2899) permille of an effect's lasting
+                t.durationMul = atoi(r.c_str());
+                if (t.durationMul < 500 || t.durationMul > 3000) { error = at + "duration is 500 to 3000 permille"; return false; }
+            } else if (kw == "seek" && c == TokenClass::Modifier) {   // (#2900) metres a bolt looks for something to turn toward
+                t.seekM = atoi(r.c_str());
+                if (t.seekM < 1 || t.seekM > 30) { error = at + "seek is 1 to 30 metres"; return false; }
+            } else if (kw == "chain" && c == TokenClass::Modifier) {   // (#2900) jumps to the next creature
+                t.chainAdd = atoi(r.c_str());
+                if (t.chainAdd < 1 || t.chainAdd > 3) { error = at + "chain is 1 to 3 jumps"; return false; }
+            } else if (kw == "bounce" && c == TokenClass::Modifier) {   // (#2786, #2899) surfaces a bolt bounces off
+                t.bounceAdd = atoi(r.c_str());
+                if (t.bounceAdd < 1 || t.bounceAdd > 4) { error = at + "bounce is 1 to 4 surfaces"; return false; }
+            } else if (kw == "eachbounce" && c == TokenClass::Trigger) t.eachBounce = true;
+            else if (kw == "pierce" && c == TokenClass::Modifier) {   // (#2899) creatures a bolt flies through
+                t.pierceAdd = atoi(r.c_str());
+                if (t.pierceAdd < 1 || t.pierceAdd > 4) { error = at + "pierce is 1 to 4 creatures"; return false; }
+            } else if (kw == "flat" && c == TokenClass::Modifier) t.flat = true;   // (#2899) no gravity
+            else if (kw == "finds" && c == TokenClass::Carrier) {
                 if (!ParseKinds(r, t.finds)) { error = at + "'finds' needs creature, player or point, got '" + r + "'"; return false; }
                 hasFinds = true;
             } else if (kw == "targets" && c == TokenClass::Effect) {
@@ -117,7 +140,13 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
             else if (kw == "light" && c == TokenClass::Effect) { std::istringstream ls(r); ls >> t.lightDm >> t.lightTenths; }
             else if (kw == "factor" && c == TokenClass::Modifier) { t.factor = atoi(r.c_str()); hasFactor = true; }
             else if (kw == "power" && c == TokenClass::Modifier) t.powerMul = atoi(r.c_str());
-            else if (kw == "carriers" && c == TokenClass::Trigger) { std::istringstream cs(r); for (std::string w; cs >> w;) carriers.push_back(w); }
+            else if (kw == "pulse" && c == TokenClass::Trigger) {   // (#2898) pulse <times> <ticks apart>
+                std::istringstream ps(r); ps >> t.pulses >> t.pulseTicks;
+                if (t.pulses < 2 || t.pulses > 8 || t.pulseTicks < 1 || t.pulseTicks > 120) { error = at + "pulse is 2 to 8 times, 1 to 120 ticks apart"; return false; }
+            } else if (kw == "fan" && c == TokenClass::Modifier) {  // (#2899) fan <carriers> <tenths of a degree between neighbours>
+                std::istringstream ps(r); ps >> t.split >> t.fanTenths;
+                if (t.split < 2 || t.split > 5 || t.fanTenths < 10 || t.fanTenths > 900) { error = at + "fan is 2 to 5 carriers, 10 to 900 tenths of a degree apart"; return false; }
+            } else if (kw == "carriers" && c == TokenClass::Trigger) { std::istringstream cs(r); for (std::string w; cs >> w;) carriers.push_back(w); }
             else if (kw == "param" && (c == TokenClass::Trigger || c == TokenClass::Control)) {
                 std::istringstream ps(r); ps >> t.paramMin >> t.paramMax >> t.paramDefault;
                 if (t.paramMin > t.paramDefault || t.paramDefault > t.paramMax) { error = at + "param needs min <= default <= max"; return false; }
@@ -225,13 +254,56 @@ const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Fin
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 21u);   // (#2808) with the burst
+    EXPECT_EQ(SpellTokens_All().size(), 34u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split, and the 3B modifiers
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
-    ASSERT_EQ(Tok("on_hit").carriers.size(), 2u);
+    ASSERT_EQ(Tok("on_hit").carriers.size(), 3u);
     EXPECT_EQ(Tok("on_hit").carriers[0], SpellTokens_Find("touch"));
     EXPECT_EQ(Tok("on_hit").carriers[1], SpellTokens_Find("bolt")) << "(#2767) a bolt's hit releases a payload too";
+    EXPECT_EQ(Tok("on_hit").carriers[2], SpellTokens_Find("orb"));
     EXPECT_EQ(SpellTokens_Find("bolt"), 19) << "appended: the tokens before it keep their indices";
+}
+
+TEST(SpellTokens, PhaseThreeRows) {
+    LoadShipped();
+    EXPECT_EQ(SpellTokens_Find("orb"), 21);
+    EXPECT_EQ(SpellTokens_Find("on_end"), 22);
+    EXPECT_EQ(SpellTokens_Find("pulse"), 23);
+    EXPECT_EQ(SpellTokens_Find("split"), 24);
+    EXPECT_EQ(Tok("orb").code, "ob");
+    EXPECT_EQ(Tok("on_end").code, "oe");
+    EXPECT_EQ(Tok("pulse").code, "pu");
+    EXPECT_EQ(Tok("split").code, "sp");
+    EXPECT_EQ(Tok("orb").cls, TokenClass::Carrier);
+    EXPECT_EQ(Tok("orb").cost, 60);
+    EXPECT_EQ(Tok("orb").reachDm, 120);
+    EXPECT_EQ(Tok("orb").speedDm, 20);
+    EXPECT_EQ(Tok("orb").flies, "spell_orb");
+    EXPECT_EQ(Tok("orb").Shape(), CarrierShape::Bolt);
+    EXPECT_EQ(Tok("on_end").cls, TokenClass::Trigger);
+    EXPECT_EQ(Tok("on_end").carriers.size(), 2u);
+    EXPECT_EQ(Tok("on_end").carriers[0], SpellTokens_Find("bolt"));
+    EXPECT_EQ(Tok("on_end").carriers[1], SpellTokens_Find("orb"));
+    EXPECT_EQ(Tok("on_end").pulses, 0);
+    EXPECT_EQ(Tok("on_end").hasParam, false);
+    EXPECT_EQ(Tok("pulse").cls, TokenClass::Trigger);
+    EXPECT_EQ(Tok("pulse").pulses, 4);
+    EXPECT_EQ(Tok("pulse").pulseTicks, 15);
+    EXPECT_EQ(Tok("pulse").carriers.size(), 2u);
+    EXPECT_EQ(Tok("split").cls, TokenClass::Modifier);
+    EXPECT_EQ(Tok("split").split, 3);
+    EXPECT_EQ(Tok("split").fanTenths, 100);
+    EXPECT_EQ(Tok("split").factor, 1000);
+    EXPECT_EQ(Tok("split").powerMul, 1000);
+    EXPECT_EQ(Tok("split").reachMul, 1000);
+    EXPECT_EQ(Tok("power").split, 0);
+    std::string err;
+    EXPECT_FALSE(SpellTokens_LoadText("token p | pp | trigger | P | pulse 1 15\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token p | pp | trigger | P | pulse 4 0\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token s | ss | modifier | S | factor 1000 | fan 1 100\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token s | ss | modifier | S | factor 1000 | fan 3 5\n", err));
+    EXPECT_FALSE(SpellTokens_LoadText("token s | ss | carrier | S | cost 10 | finds point | fan 3 100\n", err));
+    LoadShipped();
 }
 
 TEST(SpellTokens, FindAndFindCodeAgree) {

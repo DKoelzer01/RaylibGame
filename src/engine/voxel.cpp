@@ -1502,6 +1502,7 @@ constexpr float kCaveCell = 256.0f;
 constexpr int kCaveCellReach = 3;      // a passage and its branches run at most ~700 m: cells within 3 of a point can reach it
 constexpr float kCavernShare = 0.006f;  // (#1465) the share of deep (100 m+) main-passage vertices with a large cavern (GUESS)
 constexpr float kSheetShare = 0.03f;    // (#1465) the share of main-passage vertices 30-120 m down (in layered rock) with a sheet cave (GUESS)
+constexpr float kFissureShare = 0.6f;   // (#1076) the share of cells on a fault line that start a fissure (GUESS)
 struct CaveSeg { Vector3 a, b, up; float ra, rb, flat; int kind = 0; bool link = false; bool reach = false; int walk = -1; }; // kind: 0 passage, 1 mouth (rougher, rubble floor), 2 rubble apron (solid); link: a connector between bands (#2070 step 4, CPU only)
 struct CaveMouth { Vector3 at, out; int kind = 0; float radius = 0.0f, depth = 0.0f; }; // radius, depth: shafts (kind 1, #1067) // (#615 step 3) an entrance: its axis point at the face, outward; kind 0 hillside, 1 karst sink (#1052: at the doline floor, out = up), 2 resurgence; 3 a chamber's centre (#1058: not an entrance)
 // (#1474) A crystal cave: a chamber in the crystal region (underground.h). a, b: the chamber segment's ends; r, flat: its
@@ -2530,6 +2531,107 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             }
         }
     }
+    // (#1076, Plan 10 step 7) Fault fissures: a tall narrow slot along a fault line (#590: the zero crossing of the fault
+    // field in a fault region). A cell whose random point lies within 200 m of a line, and whose point on the line is its
+    // own, starts one at kFissureShare x the abundance: vertices every 20 m along the strike both ways, each stepped back
+    // onto the line, 100-600 m in all (mostly the shorter); it ends early at the sea, at inland water or off the fault
+    // region. Segments of kind fissure (cavekinds.h): `up` across the slot, the radius its half-height (8-22 m at the
+    // middle, down to a third of that at the two ends, so it pinches shut), flat = width / height (2-5 m wide at the
+    // middle), leaning up to 14 degrees off the vertical. Closed at the top: its highest reach (swell, outline, wander)
+    // stays 6-12 m under the lowest ground round each vertex. Its own random numbers, after everything else in the cell:
+    // every other cave comes out as before. All sizes are GUESSES. RAYLIBGAME_CAVE_FISSURES=0: none (A/B).
+    static const bool fissuresOn = !(getenv("RAYLIBGAME_CAVE_FISSURES") && getenv("RAYLIBGAME_CAVE_FISSURES")[0] == '0');
+    if (fissuresOn && f.gen.cliffs > 0.0f) {
+        std::mt19937 rf((unsigned)(CaveCellHash{}(key) ^ 0xF1550FA1u));
+        std::uniform_real_distribution<float> UF(0.0f, 1.0f);
+        const float roll = UF(rf);
+        const float fx = UF(rf), fy = UF(rf), fz = UF(rf);
+        const Vector3 s0 = { (cx + fx) * kCaveCell, (cy + fy) * kCaveCell, (cz + fz) * kCaveCell };
+        const float s0l = Vector3Length(s0);
+        if (roll < std::min(0.95f, kFissureShare * abundance) && fabsf(s0l - R) < 2.0f * kCaveCell) {
+            auto at = [&](Vector3 base, Vector3 off) { return Vector3Normalize(Vector3Add(Vector3Scale(base, R), off)); };
+            auto fault = [&](Vector3 d, float* reg) { return Strata_FaultValue(Vector3Scale(d, R), seed, reg); };
+            // One step from d onto the fault line (the field is close to linear over a few hundred metres): d moves to the
+            // line; across: level, at right angles to the line (toward the raised side); off: how far d was from it (m).
+            auto onLine = [&](Vector3& d, Vector3& across, float& off) {
+                const Vector3 a1 = Vector3Normalize(Vector3CrossProduct(d, fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 a2 = Vector3CrossProduct(d, a1);
+                constexpr float h = 60.0f;
+                float reg = 0.0f;
+                const float v0 = fault(d, &reg);
+                if (reg < 0.3f) return false;
+                const float g1 = (fault(at(d, Vector3Scale(a1, h)), nullptr) - fault(at(d, Vector3Scale(a1, -h)), nullptr)) / (2.0f * h);
+                const float g2 = (fault(at(d, Vector3Scale(a2, h)), nullptr) - fault(at(d, Vector3Scale(a2, -h)), nullptr)) / (2.0f * h);
+                const float gl = sqrtf(g1 * g1 + g2 * g2);
+                if (gl < 3e-6f) return false;                                  // (a line's is ~4e-5 a metre: no clear line here)
+                off = fabsf(v0) / gl;
+                if (off > 250.0f) return false;
+                const Vector3 g = Vector3Add(Vector3Scale(a1, g1 / gl), Vector3Scale(a2, g2 / gl));
+                d = at(d, Vector3Scale(g, -v0 / gl));
+                across = Vector3Normalize(Vector3Subtract(g, Vector3Scale(d, Vector3DotProduct(g, d))));
+                return true;
+            };
+            Vector3 d0 = Vector3Scale(s0, 1.0f / s0l), across0{};
+            float off0 = 0.0f, offAgain = 0.0f;
+            const bool onFault = onLine(d0, across0, off0) && off0 < 200.0f && onLine(d0, across0, offAgain);
+            const Vector3 onR = Vector3Scale(d0, R);
+            if (onFault && (int)floorf(onR.x / kCaveCell) == cx && (int)floorf(onR.y / kCaveCell) == cy && (int)floorf(onR.z / kCaveCell) == cz) {
+                const float uH = UF(rf), uW = UF(rf), uL = UF(rf), uT = UF(rf), uD = UF(rf);
+                const float rMid = 8.0f + 14.0f * uH, halfWidth = 1.0f + 1.5f * uW, flat = halfWidth / rMid;
+                const float halfLen = 0.5f * (100.0f + 500.0f * uL * uL), cover = 6.0f + 6.0f * uT, lean = (uD - 0.5f) * 0.5f;
+                constexpr float kStep = 20.0f;
+                const int nSide = std::max(2, (int)(halfLen / kStep));
+                struct Vtx { Vector3 pos; float r; };
+                // A vertex on the line at d: the axis so deep that the slot's highest reach (the bore x its swell and
+                // outline, plus the wander) stays `cover` under the lowest ground round it. False: the sea or inland water.
+                auto vertex = [&](Vector3 d, Vector3 acr, float rr, Vtx& out) {
+                    float e = f.elevation(d);
+                    if (e < 3.0f || f.inlandWaterNear(d, 20.0f)) return false;
+                    const Vector3 stk = Vector3CrossProduct(d, acr);
+                    for (int k = 0; k < 4; ++k)
+                        e = std::min(e, f.elevation(at(d, k == 0 ? Vector3Scale(acr, 6.0f) : k == 1 ? Vector3Scale(acr, -6.0f) : Vector3Scale(stk, k == 2 ? 10.0f : -10.0f))));
+                    const float hk = std::min(1.0f, 8.0f / rr), bore = rr * (1.0f + 0.3f * hk) * (1.0f + 0.2f * hk);
+                    out.pos = Vector3Scale(d, R + e - cover - bore * (1.0f + 0.4f * hk));
+                    out.r = rr;
+                    return true;
+                };
+                Vtx mid{};
+                if (vertex(d0, across0, rMid, mid)) {
+                    std::vector<Vtx> chain[2];
+                    for (int sgn = 0; sgn < 2; ++sgn) {
+                        Vector3 d = d0, acr = across0;
+                        for (int k = 1; k <= nSide; ++k) {
+                            Vector3 d2 = at(d, Vector3Scale(Vector3CrossProduct(d, acr), sgn == 0 ? kStep : -kStep)), acr2{};
+                            float off2 = 0.0f;
+                            if (!onLine(d2, acr2, off2)) break;
+                            const float tk = (float)k / (float)nSide;
+                            Vtx v{};
+                            if (!vertex(d2, acr2, rMid * std::max(0.33f, sqrtf(1.0f - tk * tk)) * (0.85f + 0.3f * UF(rf)), v)) break;
+                            chain[sgn].push_back(v);
+                            d = d2; acr = acr2;
+                        }
+                    }
+                    if (chain[0].size() + chain[1].size() >= 3) {              // 60 m or more, or none
+                        std::vector<Vtx> line(chain[1].rbegin(), chain[1].rend());
+                        line.push_back(mid);
+                        line.insert(line.end(), chain[0].begin(), chain[0].end());
+                        for (size_t k = 0; k + 1 < line.size(); ++k) {
+                            const Vector3 ab = Vector3Normalize(Vector3Subtract(line[k + 1].pos, line[k].pos));
+                            const Vector3 level = Vector3Normalize(Vector3CrossProduct(ab, Vector3Normalize(Vector3Add(line[k].pos, line[k + 1].pos)))); // across, level
+                            const Vector3 rise = Vector3CrossProduct(level, ab);                                                                  // up the slot
+                            CaveSeg sg; sg.a = line[k].pos; sg.b = line[k + 1].pos; sg.ra = line[k].r; sg.rb = line[k + 1].r; sg.flat = flat;
+                            sg.up = Vector3Add(Vector3Scale(level, cosf(lean)), Vector3Scale(rise, sinf(lean)));
+                            sg.kind = (int)CaveKind::Fissure;
+                            segs->push_back(sg);
+                        }
+                        CaveMouth cm; cm.at = mid.pos; cm.out = d0; cm.kind = 6; // (kind 6: a fissure's middle, for the tests; no entrance)
+                        cm.radius = 0.5f * kStep * (float)(line.size() - 1); cm.depth = R + f.elevation(d0) - Vector3Length(mid.pos);
+                        data->mouths.push_back(cm);
+                    }
+                }
+            }
+        }
+    }
     std::lock_guard<std::mutex> lock(sh.m);
     if (sh.map.size() > 4096) sh.map.clear();
     return sh.map.emplace(key, data).first->second;
@@ -2814,6 +2916,34 @@ void PlanetField::caveMouthsList(Vector3 dir, float range, int kind, std::vector
     });
 }
 
+void PlanetField::faultFissuresNear(Vector3 dir, int most, std::vector<Vector3>& out, std::vector<float>* halfLengths) const {
+    out.clear(); if (halfLengths) halfLengths->clear();
+    if (!CavesGraph() || moon) return;
+    const Vector3 home = Vector3Normalize(dir);
+    constexpr int kDirs = 200000;   // ~0.5 km apart on a 60 km planet
+    std::vector<std::pair<float, Vector3>> onLine; // points within ~300 m of a fault line: the distance from dir, the direction
+    for (int i = 0; i < kDirs; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / kDirs, r = sqrtf(1.0f - y * y), a = 2.39996323f * i;
+        const Vector3 d = { r * cosf(a), y, r * sinf(a) };
+        float region = 0.0f;
+        const float v = Strata_FaultValue(Vector3Scale(d, radius), fieldSeed, &region);
+        if (region >= 0.3f && fabsf(v) < 0.012f) onLine.push_back({ Vector3Distance(d, home), d });
+    }
+    std::sort(onLine.begin(), onLine.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<Vector3> mids;
+    std::vector<float> radii;
+    for (size_t k = 0; k < onLine.size() && k < 150 && (int)out.size() < most; ++k) {
+        caveMouthsList(onLine[k].second, 200.0f, 6, mids, &radii);
+        for (size_t m = 0; m < mids.size() && (int)out.size() < most; ++m) {
+            bool dup = false;
+            for (const Vector3& q : out) dup = dup || Vector3Distance(q, mids[m]) < 1.0f;
+            if (dup) continue;
+            out.push_back(mids[m]);
+            if (halfLengths) halfLengths->push_back(radii[m]);
+        }
+    }
+}
+
 void PlanetField::caveLinksNear(Vector3 dir, float range, std::vector<CaveLinkPath>& out) const {
     out.clear();
     if (!CavesGraph() || moon || !CaveBandsOn()) return;
@@ -2923,7 +3053,7 @@ void PlanetField::caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntr
             for (int y = clo[1]; y <= chi[1]; ++y)
                 for (int x = clo[0]; x <= chi[0]; ++x)
                     for (const CaveMouth& m : CaveCell(*this, fieldSeed, x, y, z, band)->mouths) {
-                        if (m.kind == 3) continue; // (#1859 L11) a chamber's centre is no entrance (it hid cave spawns there as "near a mouth")
+                        if (m.kind == 3 || m.kind == 6) continue; // (#1859 L11) a chamber's centre is no entrance (it hid cave spawns there as "near a mouth"); nor is a fissure's middle (#1076)
                         if (m.at.x < lo.x || m.at.x > hi.x || m.at.y < lo.y || m.at.y > hi.y || m.at.z < lo.z || m.at.z > hi.z) continue;
                         out.push_back({ m.at, m.out, m.kind });
                     }
@@ -3061,7 +3191,7 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
             const float hl2 = hx * hx + hy * hy + hz * hz;
             const float hl = sqrtf(hl2);
             if (hl > 1e-3f) {
-                const float sc = 0.1f + 0.9f * rw / hl;
+                const float sc = 0.1f + 0.9f * rw / (K.slot == 1 ? len : hl);       // (#1076: a slot squeezes in its own measure, cavekinds.h)
                 const float px = s[0] + abx * t + hx * sc, py = s[1] + aby * t + hy * sc, pz = s[2] + abz * t + hz * sc;
                 // (#1022, user 2026-11-20) Large irregular outcrops: rock forms ~9 m (2 octaves) and creases ~3.2 m (|n|: hard
                 // edges), weights 2.9 / 0.8. RAYLIBGAME_CAVE_WALLS=0: the walls as first merged (v22: ~3 m forms in 3 octaves,
@@ -5758,6 +5888,73 @@ TEST(Voxel, ChamberCentreIsNoEntrance) {
                 }
     PlanetField::tIgnoreBake = false;
     EXPECT_GT(checked, 0);
+}
+// (#1076) Fault fissures: cells on a fault line start them; each is a chain of slot segments (kind fissure) whose `up` lies
+// across the slot (at right angles to its run and, but for the lean, to the vertical), narrow against its height, open
+// along its axis, roofed (rock 5 m under the ground over it), and no entrance. Cells off the fault regions have none.
+TEST(Voxel, FaultFissuresFollowTheFaultLines) {
+    if (!PlanetField::CavesGraph()) GTEST_SKIP() << "graph caves off";
+    if (getenv("RAYLIBGAME_CAVE_FISSURES") && getenv("RAYLIBGAME_CAVE_FISSURES")[0] == '0') GTEST_SKIP() << "fissures off";
+    PlanetField::tIgnoreBake = true;
+    const float R = 32000.0f;
+    PlanetField f(42u, R, false);
+    // Directions on a fault line (|value| within ~100 m of the crossing, well inside a region), ~450 m apart, on land.
+    constexpr int kDirs = 60000;
+    int lineCells = 0, fissures = 0, segsSeen = 0, open = 0, offRegion = 0, offRegionFissures = 0;
+    std::vector<Vector3> seen;
+    for (int i = 0; i < kDirs && fissures < 6; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / kDirs, rr = sqrtf(1.0f - y * y), a = 2.39996323f * i;
+        const Vector3 d = { rr * cosf(a), y, rr * sinf(a) };
+        float region = 0.0f;
+        const float v = Strata_FaultValue(Vector3Scale(d, R), f.terrainSeed(), &region);
+        const Vector3 s = Vector3Scale(d, R);
+        const int c[3] = { (int)floorf(s.x / kCaveCell), (int)floorf(s.y / kCaveCell), (int)floorf(s.z / kCaveCell) };
+        if (region <= 0.0f) {
+            if (offRegion < 200) { ++offRegion; for (const CaveMouth& m : CaveCell(f, f.terrainSeed(), c[0], c[1], c[2])->mouths) offRegionFissures += m.kind == 6; }
+            continue;
+        }
+        if (region < 0.9f || fabsf(v) > 0.004f || f.elevation(d) < 20.0f) continue;
+        ++lineCells;
+        for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            const auto cell = CaveCell(f, f.terrainSeed(), c[0] + dx, c[1] + dy, c[2] + dz);
+            for (const CaveMouth& m : cell->mouths) {
+                if (m.kind != 6) continue;
+                bool dup = false;
+                for (const Vector3& q : seen) dup = dup || Vector3Distance(q, m.at) < 1.0f;
+                if (dup) continue;
+                seen.push_back(m.at);
+                ++fissures;
+                EXPECT_GE(m.radius, 30.0f); EXPECT_LE(m.radius, 310.0f);
+                float reg = 0.0f;
+                EXPECT_LT(fabsf(Strata_FaultValue(Vector3Scale(m.out, R), f.terrainSeed(), &reg)), 0.0008f) << "its middle is on the line (~20 m)";
+                EXPECT_GE(reg, 0.3f);
+                std::vector<PlanetField::CaveEntrance> ents;
+                f.caveEntrancesNear(Vector3SubtractValue(m.at, 1.0f), Vector3AddValue(m.at, 1.0f), ents);
+                for (const PlanetField::CaveEntrance& e : ents) EXPECT_NE(e.kind, 6) << "a fissure's middle is no entrance";
+            }
+            for (const CaveSeg& sg : cell->segs) {
+                if (sg.kind != (int)CaveKind::Fissure) continue;
+                ++segsSeen;
+                const Vector3 mid = Vector3Scale(Vector3Add(sg.a, sg.b), 0.5f), up = Vector3Normalize(mid);
+                const Vector3 ab = Vector3Normalize(Vector3Subtract(sg.b, sg.a));
+                EXPECT_NEAR(Vector3Length(sg.up), 1.0f, 1e-3f);
+                EXPECT_LT(fabsf(Vector3DotProduct(sg.up, ab)), 1e-3f) << "up is across the run";
+                EXPECT_LT(fabsf(Vector3DotProduct(sg.up, up)), 0.27f) << "up is level but for the lean (14 degrees)";
+                EXPECT_GT(sg.flat, 0.04f); EXPECT_LT(sg.flat, 0.32f);
+                EXPECT_NEAR(Vector3Distance(sg.a, sg.b), 20.0f, 12.0f);
+                const float ground = R + f.elevation(up);
+                EXPECT_GE(f.baseDensity(Vector3Scale(up, ground - 5.0f)), ISO_LEVEL) << "rock over the slot: closed at the top";
+                open += f.baseDensity(mid) < ISO_LEVEL;
+            }
+        }
+    }
+    PlanetField::tIgnoreBake = false;
+    printf("fissures: %d on %d fault-line points, %d segments (%d open at the middle); %d cells off the regions\n", fissures, lineCells, segsSeen, open, offRegion);
+    EXPECT_GT(lineCells, 0) << "no fault line found on this planet";
+    EXPECT_GT(fissures, 0);
+    EXPECT_GE(segsSeen, 3 * fissures);
+    EXPECT_GE(5 * open, 4 * segsSeen) << "four fifths or more of the segments are open at their middle";
+    EXPECT_EQ(offRegionFissures, 0);
 }
 // (#2070 step 2) A box gathers the middle and deep bands' cells only where its depth comes within kCaveBandReach of them:
 // a block at the surface or in the shallow band reads band 0 alone (its gather costs what it did), a middle one band 0 and

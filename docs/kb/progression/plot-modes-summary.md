@@ -1,0 +1,36 @@
+---
+id: progression.plot-modes-summary
+title: Near, measuring and summary plots (the far-factory summary sim)
+kind: subsystem
+area: progression
+topics: [factory, performance, summary]
+sources: [src/engine/factory.cpp:StepOf, src/engine/factory.cpp:UpdateMode, src/engine/factory.cpp:BeginMeasuring, src/engine/factory.cpp:AdvanceSummary, src/engine/factory.cpp:CapOf, src/engine/factory.h:SetNearPoints, "#1261", "#1403", "#1763"]
+paths: [src/engine/factory.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b5be3c6c Progression
+status: reviewed
+---
+Each plot is in one of three modes:
+- **Near** (a player or camera within 1000 m; `Factory::Sync` checks every 0.5 s of sim time and sends near points,
+  `Factory::SetNearPoints`/`SetCameraNear`): stepped every tick with step 1.
+- **Measuring** (just left near): stepped once a second with a 20-tick step, staggered by plot index, for
+  `kMeasureTicks` (60 s). The sim records each recipe's crafts as caps (`CapOf`).
+- **Summary:** not stepped. `AdvanceSummary` runs every `kAdvanceEvery` (10 s) and makes items from the measured rates,
+  limited by inputs, output room and the caps.
+
+**Rules.**
+- The summary rounds down: it never makes more than the full sim would (unit tests
+  `Factory.TheSummaryNeverMakesMoreThanTheFullSimAndNotMuchLess` and `...WithLongCrafts`).
+- A player insert or take on a far plot, or a layout change, restarts measuring (pipe flows into tanks and out of
+  pumps do not).
+- Leaving near after 30 s or more keeps the caps of the last 30-60 s near; measuring may only raise them (`SetNear`).
+- A plot with a formed multiblock (`hasStructures`) never enters summary: it keeps the measuring 20-tick step (#1763 (formed structures in the far summary sim) is open).
+- The mode, caps and summary flag are saved (`sum`, `cap`, `ecap` tokens); a plot saved in summary continues in it when
+  loaded far (`Factory.APlotSavedInTheSummaryGoesOnInItWhenLoadedFar`).
+
+**Why.** Thousands of far machines cost almost nothing, and the player can never gain by walking away.
+
+**Do not** add a machine behaviour that produces items outside recipes without teaching the summary about it: far plots
+would stop making it (alchemy has this open as #1402 (far plots' summary sim and distilleries draining by pipe)).
+Switch: `progression.switch-factory-summary`.

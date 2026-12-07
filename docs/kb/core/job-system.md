@@ -1,0 +1,45 @@
+---
+id: core.job-system
+title: The job system: one shared worker pool with priorities
+kind: subsystem
+area: core
+topics: [threads, jobs, workers]
+sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts, src/engine/jobsystem.h:JobTag, src/engine/jobsystem.cpp, src/engine/world.h:WorldJobs, src/engine/worldtypes.h:Planetoid, "#387", "#296", "#1671"]
+paths: [src/engine/jobsystem.h, src/engine/jobsystem.cpp, src/engine/world.h]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b86e3ffe Coordinator
+status: reviewed
+---
+`JobSystem` (src/engine/jobsystem.h) is a fixed-size worker pool with a priority queue. The shared pool is
+`WorldJobs()` (world.h): chunk builds, foliage tiles, and what other subsystems submit.
+
+**API**
+- `JobSystem(unsigned threadCount = 0)`: 0 = hardware threads - 1, at least 1. Workers are named `job0`, `job1`, ...
+- `void submit(float priority, std::function<void()> fn, bool background = false, JobTag tag = JobTag::Other)`:
+  a **lower** priority value runs first; equal priorities run in submission order.
+- `JobTag`: `Other, ChunkPrep, ChunkMesh, RingCollect, WaterRebuild, Trees, Fluid, FarSphere, NavMap, TerrainFold`
+  (per-tag counters `queuedOf`, `submittedOf`, `doneOf`). `tagNext(t)` tags the next submit from this thread.
+- Foreground and background: a job is background when `background` is set or its priority is at or above
+  `setBackgroundFrom(p)` (the preload ring, #296). `foregroundIdle()` is true when no foreground job is queued or
+  running; `idle()` when nothing at all is.
+- `clearQueued()` discards jobs that have not started. The destructor drops queued jobs and waits for running ones.
+- `ParallelParts(js, parts, fn, priority, tag)`: runs `fn(0..parts-1)` over the pool **and the calling thread**, returns
+  when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker). Parts must write
+  disjoint data.
+
+**Rules**
+- Jobs must not touch raylib or GL: workers produce CPU data, the main thread uploads it (`core.gl-main-thread`).
+- Immutable snapshots are the pattern for sharing: `Planetoid::field` (`shared_ptr<const DensityField>`) and
+  `Planetoid::edits` (`shared_ptr<const TerrainDeltas>`) are "immutable, shared with workers" (worldtypes.h); the main
+  thread swaps in a new snapshot, a job keeps the one it captured.
+- A queued job may be dropped (`clearQueued`, the destructor): never keep state that only a queued job would release.
+- Workers run below normal thread priority by default (#387); `RAYLIBGAME_JOB_PRIORITY=normal` turns that off (only
+  the value's first letter `n` is tested).
+- Inside a job, fan out with `ParallelParts`, not with submit-and-wait.
+
+**Who uses it, seen in code:** the CPU fluid step is one job (`JobTag::Fluid`, priority -0.5, started by the main
+thread) that fans out with `ParallelParts` at -3.0 (fluid.cpp, fluidkernel.cpp). Other callers' priorities: read them.
+
+**Other threads** are not this pool (`core.threads`): the factory's own thread and workers, audio, the log flusher,
+world generation's own `std::thread` teams.

@@ -1,0 +1,43 @@
+---
+id: terrain.biomes-strata
+title: Biomes, variants, rock strata and materials
+kind: subsystem
+area: terrain
+topics: [biomes, strata, materials, worldgen]
+sources: [src/engine/voxel.h:Biome, src/engine/voxel.h:VoxelMaterial, src/engine/voxel.h:PlanetField, src/engine/biomevariants.h:BiomeVariantDef, src/engine/strata.h, "#1964", "#1990", "#2064", "#2517", "#480"]
+paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/biomevariants.h, src/engine/strata.h, src/engine/strata.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
+---
+**Biomes.** `enum class Biome`: Ocean 0, Jungle, Savanna, Desert, Badlands, Forest, Meadow, Swamp, Taiga, Tundra,
+Alpine, Polar (12). `PlanetField::biomeAt` / `biomeOf` choose from `climateAt` (temperature, moisture) and elevation;
+`biomeShape` reshapes the ground per biome (swamps are pulled to a low floor; since bake version 37 that floor is in
+the bake's input, #2524).
+
+**Variants** (#1964): each biome type has variants (`BiomeVariantDef`: key, name, type, weight, elevation /
+temperature / moisture gates, flora, tints, and `bake` multipliers). `PlanetField::variantAt` picks one. Variants are
+CPU only: they are not in `gpuNoiseParams`, so they must not change base density except through the bake. The bake
+reads per-variant multipliers (`BiomeVariantTable::BakeMul`: k, talus, creep, glacial, ponds). The table is parsed by
+`BiomeVariants_Parse`; unit test `BiomeVariants.ShippedFileLoads`.
+
+**Strata** (`src/engine/strata.h`): `RockType` (Soft 0, Granite, Basalt, Sandstone, Limestone, Marble).
+`Strata_Column(s, continent, seed)` gives a column (province, beds, per-rock multipliers, caprock);
+`Strata_RockAt` / `Strata_RockAtDepth` name the rock at a height or depth; `Strata_Hardness` and
+`Strata_Erodibility` feed the bake and the river valley walls. Underground the rock is a 3D field
+(`PlanetField::rockTypeAt`, #2517). `bakeStrataColumn(dir, h0)` is the bake-free estimate the bake itself uses: it must
+never call `elevation()`.
+
+**Materials.** `enum class VoxelMaterial : uint8_t`, 25 values: Rock 0, Regolith 1, Ice 2, Ore 3, Sand 4, Gravel 5,
+Grass 6, Snow 7, then Clay 8 ... NitreCrust 24. Ids 0-7 are mesh weights; later ids use the per-chunk palette (up to
+16 per chunk, #480). ManaField (20) is translucent and exists only through edits. Looks come from
+`terrain_materials.txt` (unit test `TerrainMaterial.ShippedTableLoadsWithARowPerMaterial`).
+
+Ore, deposits and gems are queries on a 96 m grid (CPU-only material); geodes and crystal caves carve, so they need
+CPU/GPU parity (`terrain.decisions-worldgen`).
+
+What not to do: do not renumber `VoxelMaterial`: append (placed materials are stored by id in region files and
+palettes; the same rule as part types in CLAUDE.md). `Biome` has no ruling and its ids were not traced into saves:
+append there too, and ask before reordering. `strataColumn`
+has three readers that must agree (#1990): change them together.

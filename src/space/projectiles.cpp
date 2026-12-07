@@ -35,6 +35,7 @@ struct Proj {
     DVec3 trail[kTrailSamples];
     double trailT[kTrailSamples] = {};
     int trailN = 0;
+    std::vector<int> passed;   // (#2899) creatures it flew through (a listener said Continue): not hit twice
 };
 std::vector<Proj> shots;
 std::map<uint8_t, std::function<ProjNext(const ProjHit&)>> listeners;
@@ -86,14 +87,14 @@ float Roll(uint32_t id) {
     return (float)(x & 0xFFFFFF) / (float)0x1000000;
 }
 
-ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from, const DVec3& rest, uint32_t session = 0, int creature = -1) {
+ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from, const DVec3& rest, uint32_t session = 0, int creature = -1, Vector3 normal = Vector3{}) {
     if (p.s.authoritative) ++gEvents[(int)what];
     auto it = listeners.find(p.s.listener);
     if (it == listeners.end() || !it->second) return ProjNext::Stop;
     ProjHit h;
     h.id = p.s.id; h.what = what; h.body = p.s.body; h.pos = pos; h.from = from; h.rest = rest; h.vel = p.s.vel; h.kind = p.s.kind;
-    h.owner = p.s.owner; h.damage = p.s.damage; h.session = session; h.creature = creature; h.authoritative = p.s.authoritative;
-    h.item = p.s.item; h.itemData = p.s.itemData;
+    h.owner = p.s.owner; h.damage = p.s.damage; h.session = session; h.creature = creature; h.pierceLeft = p.s.pierce; h.bouncesLeft = p.s.bounces; h.tag = p.s.tag; h.authoritative = p.s.authoritative;
+    h.item = p.s.item; h.itemData = p.s.itemData; h.normal = normal;
     return it->second(h);
 }
 }
@@ -162,6 +163,67 @@ bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, con
     return false;
 }
 
+// (#2918) The points of a flight, one every stepS seconds, from pos/vel, for the aim preview. g: gravity in m/s^2 along -up (up = the body-local position normalised, as Projectiles_Step), drag as ProjKindSpec::drag. Stops after lifeS seconds, at maxPoints, or on the first solid hit (the last free point is then the final entry and *hit is set). Returns the points written to out (out[0] is the start).
+int Proj_PreviewPath(DVec3 pos, Vector3 vel, float g, float drag, float lifeS, float stepS, const std::function<bool(const DVec3&, const DVec3&)>& solid, DVec3* out, int maxPoints, bool* hit) {
+    if (maxPoints <= 0 || stepS <= 0.0f || !out) return 0;
+    out[0] = pos;
+    int n = 1;
+    bool hitSolid = false;
+    for (float t = 0.0f; t < lifeS && n < maxPoints; t += stepS) {
+        const Vector3 up = Vector3Normalize(pos.toFloat());
+        DVec3 prev = pos;
+        if (Proj_Integrate(pos, vel, up, g, stepS, solid, &prev, drag)) {
+            out[n++] = prev;
+            hitSolid = true;
+            break;
+        }
+        out[n++] = pos;
+    }
+    if (hit) *hit = hitSolid;
+    return n;
+}
+// (#2918) The flight a shot would fly, for the aim preview: its row's gravity, drag and life, the ground and the parts (not creatures). out/maxPoints/hit as Proj_PreviewPath; 0 when the shot's body is unknown.
+int Proj_PreviewShot(const ProjSpawn& s, DVec3* out, int maxPoints, bool* hit) {
+    Planetoid* body = Planetoid::findNet(s.body);
+    if (!body) return 0;
+    const ProjKindSpec& spec = Proj_Kind(s.kind);
+    const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity * s.gravityScale;
+    auto solid = [&](const DVec3& a, const DVec3& b) {
+        if (body->densityAt(b.toFloat()) >= ISO_LEVEL) return true;
+        const Vector3 af = a.toFloat(), bf = b.toFloat();
+        const Vector3 seg = Vector3Subtract(bf, af);
+        const float len = Vector3Length(seg);
+        if (body->plots && len > 1e-5f) {
+            const Vector3 dir = Vector3Scale(seg, 1.0f / len);
+            for (auto& pl : body->plots->plots) {
+                Int3 c, fn; float d;
+                if (pl->raycast(af, dir, len + spec.radius, c, fn, d)) return true;
+            }
+        }
+        return false;
+    };
+    return Proj_PreviewPath(s.pos, s.vel, g, spec.drag, spec.life, 0.05f, solid, out, maxPoints, hit);
+}
+
+// (#2786) The velocity reflected off a surface with unit normal n (unchanged when it already moves away from it).
+Vector3 Proj_Reflect(Vector3 vel, Vector3 n) {
+    float d = Vector3DotProduct(vel, n);
+    if (d >= 0) return vel;
+    return Vector3Subtract(vel, Vector3Scale(n, 2 * d));
+}
+
+// (#2786) A density field's outward unit normal at `at` (central differences, step h m; density >= the iso level is solid,
+// so the normal is minus the gradient); `fallback` when the gradient is under 1e-6.
+Vector3 Proj_DensityNormal(const std::function<float(Vector3)>& density, Vector3 at, float h, Vector3 fallback) {
+    Vector3 g;
+    g.x = density(Vector3Add(at, Vector3Scale(Vector3{h, 0, 0}, 1.0f))) - density(Vector3Subtract(at, Vector3Scale(Vector3{h, 0, 0}, 1.0f)));
+    g.y = density(Vector3Add(at, Vector3Scale(Vector3{0, h, 0}, 1.0f))) - density(Vector3Subtract(at, Vector3Scale(Vector3{0, h, 0}, 1.0f)));
+    g.z = density(Vector3Add(at, Vector3Scale(Vector3{0, 0, h}, 1.0f))) - density(Vector3Subtract(at, Vector3Scale(Vector3{0, 0, h}, 1.0f)));
+    float len = Vector3Length(g);
+    if (len < 1e-6f) return fallback;
+    return Vector3Normalize(Vector3Negate(g));
+}
+
 uint32_t Projectiles_Spawn(const ProjSpawn& s) {
     Proj p;
     p.s = s;
@@ -184,6 +246,19 @@ bool Projectiles_Where(uint32_t id, DVec3& pos) {
     for (const Proj& p : shots) if (p.s.id == id) { pos = p.s.pos; return true; }
     return false;
 }
+uint64_t Projectiles_BodyOf(uint32_t id, Vector3* vel) {
+    for (const Proj& p : shots) if (p.s.id == id) { if (vel) *vel = p.s.vel; return p.s.body; }
+    return 0;
+}
+bool Projectiles_Steer(uint32_t id, Vector3 vel) {
+    for (Proj& p : shots) {
+        if (p.s.id != id) continue;
+        p.s.vel = vel;
+        if (p.s.authoritative) Animals_FxShot(p.s.id, p.s.body, p.s.pos, p.s.vel, p.s.kind, p.s.owner);
+        return true;
+    }
+    return false;
+}
 int Projectiles_Events(ProjEvent what) { return gEvents[(int)what]; }
 
 bool Proj_Breaks(uint32_t id, ProjKind kind) { return Roll(id) < Proj_Kind(kind).breakChance; }
@@ -204,15 +279,16 @@ void Projectiles_Step(Scene& world, float dt) {
         if (!gone && gClock - p.born > spec.life) { Tell(p, ProjEvent::Expire, p.s.pos, p.s.pos, p.s.pos); gone = true; }
         if (!gone) {
             const Vector3 up = Vector3Normalize(p.s.pos.toFloat());
-            const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity;
+            const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity * p.s.gravityScale;
             DVec3 hitPos;
+            Vector3 hitNormal{};
             ProjEvent what = ProjEvent::Terrain;
             uint32_t session = 0;
             int creature = -1;
             // Each sub-step: the ground, the parts, then (on the owning side) what it may hit: the players (the local one
             // from the feet up, the remote ones as the animals see them) or the creatures.
             auto solid = [&](const DVec3& a, const DVec3& b) {
-                if (body->densityAt(b.toFloat()) >= ISO_LEVEL) { what = ProjEvent::Terrain; hitPos = b; return true; }
+                if (body->densityAt(b.toFloat()) >= ISO_LEVEL) { what = ProjEvent::Terrain; hitPos = b; hitNormal = Proj_DensityNormal([&](Vector3 q) { return body->densityAt(q); }, b.toFloat(), 0.25f, Vector3Normalize(b.toFloat())); return true; }
                 const Vector3 af = a.toFloat(), bf = b.toFloat();
                 const Vector3 seg = Vector3Subtract(bf, af);
                 const float len = Vector3Length(seg);
@@ -220,7 +296,7 @@ void Projectiles_Step(Scene& world, float dt) {
                     const Vector3 dir = Vector3Scale(seg, 1.0f / len);
                     for (auto& pl : body->plots->plots) {
                         Int3 c, fn; float d;
-                        if (pl->raycast(af, dir, len + spec.radius, c, fn, d)) { what = ProjEvent::Part; hitPos = a + Vector3Scale(dir, std::max(0.0f, d - spec.radius)); return true; }
+                        if (pl->raycast(af, dir, len + spec.radius, c, fn, d)) { what = ProjEvent::Part; hitPos = a + Vector3Scale(dir, std::max(0.0f, d - spec.radius)); hitNormal = Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(pl->east, (float)fn.x), Vector3Scale(pl->up, (float)fn.y)), Vector3Scale(pl->north, (float)fn.z))); return true; }
                     }
                 }
                 if (!p.s.authoritative) return false;
@@ -242,7 +318,7 @@ void Projectiles_Step(Scene& world, float dt) {
                 if (p.s.targets & kProjHitsCreatures) {
                     Vector3 at;
                     const int i = Animals_SegmentHit(body->name, af, bf, spec.radius, &at);
-                    if (i >= 0) { what = ProjEvent::Creature; creature = i; hitPos = DVec3(at); return true; }
+                    if (i >= 0 && std::find(p.passed.begin(), p.passed.end(), i) == p.passed.end()) { what = ProjEvent::Creature; creature = i; hitPos = DVec3(at); return true; }
                 }
                 return false;
             };
@@ -250,9 +326,16 @@ void Projectiles_Step(Scene& world, float dt) {
             if (Proj_Integrate(p.s.pos, p.s.vel, up, g, dt, solid, &prev, spec.drag)) {
                 // Where it came from: 2 m back along its flight (the shield and parry checks face it).
                 const DVec3 from = hitPos - DVec3(Vector3Scale(Vector3Normalize(p.s.vel), 2.0f));
-                const bool hard = what == ProjEvent::Terrain || what == ProjEvent::Part; // always the end of it
-                const ProjNext next = Tell(p, what, hitPos, from, prev, session, creature);
-                if (hard || next == ProjNext::Stop) gone = true;
+                const bool hard = what == ProjEvent::Terrain || what == ProjEvent::Part; // the end of it, unless it bounces
+                const ProjNext next = Tell(p, what, hitPos, from, prev, session, creature, hard ? hitNormal : Vector3{});
+                if (hard && next == ProjNext::Bounce && p.s.bounces > 0) {
+                    // (#2786) off the surface: back to the last free point, a hair out along the normal, the velocity mirrored
+                    p.s.pos = prev + DVec3(Vector3Scale(hitNormal, 0.02f));
+                    p.s.vel = Proj_Reflect(p.s.vel, hitNormal);
+                    --p.s.bounces;
+                    if (p.s.authoritative) Animals_FxShot(p.s.id, p.s.body, p.s.pos, p.s.vel, p.s.kind, p.s.owner); // a host's clients fly on from here
+                } else if (hard || next != ProjNext::Continue) gone = true;
+                else if (what == ProjEvent::Creature) { p.passed.push_back(creature); if (p.s.pierce > 0) --p.s.pierce; }   // (#2899)
             }
             if (!gone && spec.look == ProjLook::Bolt) { // (#2770) the trail's history: shift in the newest
                 for (int i = std::min(p.trailN, kTrailSamples - 1); i > 0; --i) { p.trail[i] = p.trail[i - 1]; p.trailT[i] = p.trailT[i - 1]; }
@@ -549,5 +632,88 @@ TEST(Projectiles, TheBreakRollIsDeterministicAndNearItsChance) {
     int broke = 0;
     for (uint32_t id = 1; id <= 2000; ++id) { if (Proj_Breaks(id, k)) ++broke; EXPECT_EQ(Proj_Breaks(id, k), Proj_Breaks(id, k)); }
     EXPECT_NEAR(broke / 2000.0, Proj_Kind(k).breakChance, 0.04);
+}
+
+TEST(Projectiles, ReflectOffAFloorAndAWall) {
+    Vector3 r1 = Proj_Reflect(Vector3{3, -4, 0}, Vector3{0, 1, 0});
+    EXPECT_NEAR(r1.x, 3.0f, 1e-5); EXPECT_NEAR(r1.y, 4.0f, 1e-5); EXPECT_NEAR(r1.z, 0.0f, 1e-5);
+    Vector3 r2 = Proj_Reflect(Vector3{-5, 0, 1}, Vector3{1, 0, 0});
+    EXPECT_NEAR(r2.x, 5.0f, 1e-5); EXPECT_NEAR(r2.y, 0.0f, 1e-5); EXPECT_NEAR(r2.z, 1.0f, 1e-5);
+    Vector3 r3 = Proj_Reflect(Vector3{0, 2, 0}, Vector3{0, 1, 0});
+    EXPECT_NEAR(r3.x, 0.0f, 1e-5); EXPECT_NEAR(r3.y, 2.0f, 1e-5); EXPECT_NEAR(r3.z, 0.0f, 1e-5);
+    // speed kept (length equal within 1e-5)
+    EXPECT_NEAR(Vector3Length(r1), 5.0f, 1e-5);
+    EXPECT_NEAR(Vector3Length(r2), std::sqrt(26.0f), 1e-5);
+    EXPECT_NEAR(Vector3Length(r3), 2.0f, 1e-5);
+}
+
+TEST(Projectiles, DensityNormalPointsOutOfTheSolid) {
+    // a ground plane density `[](Vector3 p){ return -p.y; }` (solid below y=0) at {1,0,2}, h 0.25 -> normal {0,1,0} (1e-5)
+    Vector3 n1 = Proj_DensityNormal([](Vector3 p) { return -p.y; }, Vector3{1, 0, 2}, 0.25f, Vector3{0, 0, -1});
+    EXPECT_NEAR(n1.x, 0.0f, 1e-5); EXPECT_NEAR(n1.y, 1.0f, 1e-5); EXPECT_NEAR(n1.z, 0.0f, 1e-5);
+    // a solid ball `[](Vector3 p){ return 5.0f - Vector3Length(p); }` at {0,0,5} -> {0,0,1} (1e-3)
+    Vector3 n2 = Proj_DensityNormal([](Vector3 p) { return 5.0f - Vector3Length(p); }, Vector3{0, 0, 5}, 0.25f, Vector3{0, 0, -1});
+    EXPECT_NEAR(n2.x, 0.0f, 1e-3); EXPECT_NEAR(n2.y, 0.0f, 1e-3); EXPECT_NEAR(n2.z, 1.0f, 1e-3);
+    // a constant field returns the fallback {0,0,-1} exactly
+    Vector3 n3 = Proj_DensityNormal([](Vector3 p) { return 1.0f; }, Vector3{0, 0, 0}, 0.25f, Vector3{0, 0, -1});
+    EXPECT_NEAR(n3.x, 0.0f, 1e-5); EXPECT_NEAR(n3.y, 0.0f, 1e-5); EXPECT_NEAR(n3.z, -1.0f, 1e-5);
+}
+
+TEST(Projectiles, PreviewPathStraightLine) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, out, 64, &hit);
+    EXPECT_EQ(n, 11);
+    EXPECT_NEAR(out[10].x, 10.0, 0.01);
+    EXPECT_FALSE(hit);
+}
+
+TEST(Projectiles, PreviewPathDropsUnderGravity) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 9.81f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, out, 64, &hit);
+    EXPECT_EQ(n, 11);
+    double drop = out[0].y - out[10].y;
+    EXPECT_NEAR(drop, 4.905, 0.05 * 4.905);
+}
+
+TEST(Projectiles, PreviewPathStopsAtSolid) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3& b) { return b.x > 5.0; }, out, 64, &hit);
+    EXPECT_TRUE(hit);
+    EXPECT_LT(n, 11);
+    EXPECT_GE(out[n - 1].x, 4.5 - 1e-3);
+    EXPECT_LE(out[n - 1].x, 5.0 + 1e-3);
+}
+
+TEST(Projectiles, PreviewPathHonoursMaxPoints) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    int n = Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, out, 3, &hit);
+    EXPECT_EQ(n, 3);
+}
+
+TEST(Projectiles, PreviewPathRejectsBadInput) {
+    DVec3 pos{ 0, 1000, 0 };
+    Vector3 vel{ 10.0f, 0.0f, 0.0f };
+    DVec3 out[64];
+    bool hit = true;
+    EXPECT_EQ(Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.0f, [](const DVec3&, const DVec3&) { return false; }, out, 64, &hit), 0);
+    EXPECT_EQ(Proj_PreviewPath(pos, vel, 0.0f, 0.0f, 1.0f, 0.1f, [](const DVec3&, const DVec3&) { return false; }, nullptr, 64, &hit), 0);
+}
+TEST(Projectiles, PreviewShotUnknownBodyIsEmpty) {
+    ProjSpawn s;
+    s.body = 0xDEADBEEFull;
+    DVec3 out[8];
+    EXPECT_EQ(Proj_PreviewShot(s, out, 8), 0);
 }
 #endif

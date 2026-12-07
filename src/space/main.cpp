@@ -83,6 +83,7 @@
 #include "particles.h"
 #include "projectiles.h"
 #include "spellfx.h"
+#include "wardfx.h"
 #include "spellhost.h"
 #include "ambience.h"
 #include "lightlevel.h"
@@ -723,6 +724,9 @@ int main(int argc, char** argv)
     bool seedGiven = false;        // --seed N was passed (a --host new world: else a random seed)
     double autosaveMinutes = kDefaultAutosaveMinutes; // --autosave-minutes N (--host; 0 = off)
     bool serverMode = false; ServerConfig serverCfg; // --server [server.cfg] (#326): --host from a config file, with a console and a log
+    // (#2735) The server soak: --soak-steps [M] runs a --server one sim step a frame at M x real time (M x 60 frames a second;
+    // no M or 0: uncapped) and prints the step cost every 5 sim minutes; --force-showers S forces a meteor shower every S sim s.
+    bool soakSteps = false; int soakSpeed = 0; double forceShowersEvery = 0.0;
     unsigned hostSaveSeed = 0;     // the seed an existing --host save holds
     bool hostNewWorld = false;     // --host: the save did not exist yet
     bool benchHeadless = false;    // --test-headless (#311): the sim runs with --headless, nothing drawn
@@ -1030,6 +1034,8 @@ int main(int argc, char** argv)
                    serverCfg.maxPlayers, serverCfg.password.empty() ? "none" : "set", serverCfg.autosaveMinutes, serverCfg.motd.empty() ? "" : ", motd: ", serverCfg.motd.c_str());
         }
         if (std::string(argv[i]) == "--autosave-minutes" && i + 1 < argc) autosaveMinutes = atof(argv[i + 1]);
+        if (std::string(argv[i]) == "--soak-steps") { soakSteps = true; if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) soakSpeed = atoi(argv[i + 1]); } // (#2735) with --server
+        if (std::string(argv[i]) == "--force-showers" && i + 1 < argc) forceShowersEvery = std::max(1.0, atof(argv[i + 1])); // (#2735)
         if (std::string(argv[i]) == "--nocull") frustumCullingEnabled = false;
         if (std::string(argv[i]) == "--overlay") startWithOverlay = true;
         if (std::string(argv[i]) == "--cam" && i + 3 < argc) { benchCamGiven = true; benchCamOffset = { (float)atof(argv[i+1]), (float)atof(argv[i+2]), (float)atof(argv[i+3]) }; }
@@ -1454,6 +1460,7 @@ int main(int argc, char** argv)
     gWorldGenWait = [bench](float progress, const char* what) {
         if (gJoin.conn) NetClient_Update(gJoin); // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
         if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return; }
+        static bool wasBaking = false; const bool baking = LoadCancel_OffersBake(what); if (baking && !wasBaking) LoadCancel_Reset(); wasBaking = baking;
         FpsLog_Frame("bake");
         static double lastPrint = -10.0;
         if (bench && GetTime() - lastPrint > 5.0) { lastPrint = GetTime(); printf("bench: world generation: %s %.0f%%\n", what, progress * 100.0f); }
@@ -1467,6 +1474,7 @@ int main(int argc, char** argv)
         if (strncmp(what, "Shaping", 7) == 0) // a real bake (a cache read is quick and says "Loading", #505)
             DrawText("A new world's terrain is shaped once (about a minute); loading it later is quick.", bx, by + 26, 16, Fade(RAYWHITE, 0.6f));
         ShaderProgress_Draw(); // (#2240)
+        if (LoadCancel_OffersBake(what) && LoadCancel_Frame(LoadCancelKind::Load)) PlanetErosion_RequestAbort(); // (#2279) Cancel on the first bake: the bake stops at its next progress point
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         EndDrawing(); FramePacer_Wait(); // (#1583) the cap raylib held before
     };
@@ -1888,7 +1896,8 @@ int main(int argc, char** argv)
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
     // (#2770) Spell ground marks write no depth either: after the glass, before the particles over them.
-    world.onDraw3DLate = [&world] { SpellFx_Draw3D(world); if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
+    // (#2776) Ward domes and rune marks: translucent too, with the spell marks.
+    world.onDraw3DLate = [&world] { SpellFx_Draw3D(world); WardFx_Draw3D(world); if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
     ArtGame_Install(world, &gAvatars); // (#2452) .glb models from resources/data/models.txt, where present
     terrainTool.till = [&world](Planetoid& body, Vector3 ground, float radius) { return Farm_Till(world, body, ground, radius); }; // a hoe's RMB (#1085)
     terrainTool.swapHeld = [](const std::string& from, const std::string& to, const char* ev) { // a bucket filled or emptied
@@ -2469,6 +2478,29 @@ int main(int argc, char** argv)
             const bool dPass = deepGridOff || (dBlocks > 0 && dCaves > 0 && dCarved > 0 && dOver == 0);
             printf("bench: terrain gpu: under the band's floor: %d blocks at deep passages (%d with cave segments, %lld samples carved), %lld samples over 1e-4 -> %s\n",
                    dBlocks, dCaves, dCarved, dOver, dPass ? "PASS" : "FAIL");
+            // (#1076) Fault fissures (cave segments of kind fissure, far from the start: none of the blocks above meets one):
+            // blocks centred on the middles of the 6 nearest, at 0.25-4 m strides, CPU against the GPU.
+            int fBlocks = 0, fCaves = 0, fissures = 0; long long fOver = 0;
+            {
+                std::vector<Vector3> mids;
+                pf->faultFissuresNear(home, 6, mids);
+                fissures = (int)mids.size();
+                for (const Vector3& m : mids)
+                    for (float stride : { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f }) {
+                        const Vector3 o = Vector3AddValue(m, -0.5f * stride * (E - 1));
+                        const float fp = std::max(stride, 1.0f);
+                        PlanetField::BlockGrid g;
+                        if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                        pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                        if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: fissure block dispatch failed -> FAIL\n"); return 1; }
+                        ++fBlocks; fCaves += !cav.empty();
+                        for (size_t k = 0; k < cpuB.size(); ++k) fOver += fabs((double)gpuB[k] - cpuB[k]) > 1e-4;
+                    }
+            }
+            const bool fissuresOff = getenv("RAYLIBGAME_CAVE_FISSURES") && getenv("RAYLIBGAME_CAVE_FISSURES")[0] == '0'; // (A/B: none)
+            const bool fPass = fissuresOff || fissures == 0 || (fBlocks > 0 && fCaves > 0 && fOver == 0); // (a planet may have no fault line)
+            printf("bench: terrain gpu: fault fissures: %d found, %d blocks at their middles (%d with cave segments), %lld samples over 1e-4 -> %s\n",
+                   fissures, fBlocks, fCaves, fOver, fPass ? "PASS" : "FAIL");
             // (#2524) Swamps: blocks on the swamp sites at 0.25-64 m strides, on the baked ground as chunk builds sample them.
             int sBlocks = 0; long long sbOver = 0; double sbWorst = 0.0;
             for (size_t s = 0; s < swampSites.size(); ++s)
@@ -2487,7 +2519,7 @@ int main(int argc, char** argv)
             const bool sPass = swampSites.empty() || (swampPts > 0 && swampOver == 0 && sBlocks > 0 && sbOver == 0);
             printf("bench: terrain gpu: swamps: %d sites; %d points pulled down, %d over 1e-4 m; %d blocks, %lld samples over 1e-4, worst %.3g -> %s\n",
                    (int)swampSites.size(), swampPts, swampOver, sBlocks, sbOver, sbWorst, sPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass && dPass && sPass ? 0 : 1;
+            return over == 0 && bOver == 0 && gPass && dPass && fPass && sPass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {
@@ -5195,16 +5227,17 @@ int main(int argc, char** argv)
                         ToolWear_Reset();
                         if (FILE* fp = fopen(path.c_str(), "r")) { loadExtrasHook(fp); fclose(fp); }
                         remove(path.c_str());
-                        check(ToolWear_Used("stone_pickaxe") == life - 1, "wear saved");
+                        const std::string tid = "tool_pickaxe"; // (#1449) the load turned the stone pickaxe into a composed one, its wear kept in its data
+                        check(inventory.countInstances(tid) == 1 && ToolWear_Used(tid) == life - 1, "wear saved");
                         // Repair (2 stone for stone tools), then wear it out.
                         const int stone0 = inventory.count("stone");
-                        check(!ToolWear_Repair("stone_pickaxe") || stone0 >= 2, "no repair without stone");
+                        check(!ToolWear_Repair(tid) || stone0 >= 2, "no repair without stone");
                         inventory.add("stone", 2);
                         const int stone1 = inventory.count("stone");
-                        check(ToolWear_Repair("stone_pickaxe") && ToolWear_Used("stone_pickaxe") == 0 && inventory.count("stone") == stone1 - 2, "repaired for 2 stone");
-                        Hotbar_Bind(3, "stone_pickaxe");
-                        ToolWear_OnStroke("stone_pickaxe", life);
-                        check(inventory.count("stone_pickaxe") == 0, "broke at its durability");
+                        check(ToolWear_Repair(tid) && ToolWear_Used(tid) == 0 && inventory.count("stone") == stone1 - 2, "repaired for 2 stone");
+                        Hotbar_Bind(3, tid);
+                        ToolWear_OnStroke(tid, ToolDurabilityOf(tid, ToolWear_HeldData(tid)));
+                        check(inventory.countInstances(tid) == 0 && inventory.count(tid) == 0, "broke at its durability");
                         check(Hotbar_Slot(3).empty(), "the broken tool left the hotbar (#209)");
                         toolsLife = life;
                         toolsPhase = 3;
@@ -9588,7 +9621,10 @@ int main(int argc, char** argv)
                     if (FILE* f = fopen(path.c_str(), "r")) { loadExtrasHook(f); fclose(f); }
                     remove(path.c_str());
                     check(QuestBook_Tier() == 1 && QuestBook_TaskDone(1, 0) && QuestBook_TaskDone(1, 1) && !QuestBook_TaskDone(1, 3) && inventory.obtainedTotal("any_log") >= 2.0 && QuestBook_CountOf("eat") >= 1.0, "saved and loaded");
-                    inventory.add("tin_ore", 2); inventory.add("copper_ingot", 3); inventory.add("bronze_ingot", 1);
+                    inventory.add("tin_ore", 2); inventory.add("copper_ingot", 3); inventory.add("bronze_ingot", 2);
+                    // (tier 1 is nine tasks since the ladder rewrite, #1271): the rest of them
+                    inventory.add("fired_mould", 1); inventory.add("rough_bronze_pick_head", 1); inventory.add("bronze_pick_head", 1); inventory.add("bronze_pickaxe", 1);
+                    QuestBook_NotePlaced("anvil");
                     QuestBook_Update();
                     check(QuestBook_Tier() == 2, "tier 1 done opens tier 2");
                     // The quest tree: side nodes open by their requirements, complete by their task, pay a
@@ -11030,7 +11066,64 @@ int main(int argc, char** argv)
         const bool alive = !survival.dead;
         // One clamped frame time for everything that moves (bodies, ship, player): clamping only the
         // player let the ground spin away under it during a slow frame.
-        const float frameDt = std::min(GameFrameTime(), 0.1f); // fixed while recording (#375)
+        // (#2735) --soak-steps [M] on a --server in play: exactly one sim step a frame at M x real time (uncapped without M),
+        // so sim hours pass in minutes. The cost is each frame's work (gFrameBusyMs: before the frame cap's wait), so a capped
+        // run measures the same as an uncapped one. Uncapped, clients that predict at real time can't follow (#2735 run 1:
+        // the keeper's bot never joined). It starts at the first connection, so every window has the same players (an empty
+        // server's steps are cheaper, and its showers have nobody to land by).
+        // (#2735) A server takes the world fingerprint's samples on a worker once the world is built, not in the first join.
+        static bool fingerprintWarm = false;
+        if (serverMode && !fingerprintWarm && gameState == 1 && !loading) { fingerprintWarm = true; WorldFingerprint_Warm(world); }
+        static bool soakStarted = false;
+        soakStarted = soakStarted || (soakSteps && serverMode && gameState == 1 && !loading && Host_Connections() > 0);
+        const bool soaking = soakStarted && gameState == 1 && !loading;
+        const float frameDt = soaking ? 1.0f / (float)kSimHz : std::min(GameFrameTime(), 0.1f); // fixed while recording (#375)
+        if (soaking) {
+            static bool started = false;
+            static double windowWorkMs = 0.0, windowMax = 0.0;
+            static long long tick0 = 0, windowTick = 0;
+            // A slow frame's main-thread CPU and the process's page faults over it: computing, blocked (a lock, the
+            // disk, a starved container) or paging (#2735 run 8: a 51 s frame that no subsystem's budget saw).
+            static double cpuLast = 0.0; static unsigned long long faultsLast = 0;
+            const double cpuNow = Profiler_ThreadCpuSeconds(); double freeMB = 0.0; unsigned long long faultsNow = 0;
+            Profiler_MemoryHealth(freeMB, faultsNow);
+            const double frameCpuMs = 1000.0 * (cpuNow - cpuLast); const unsigned long long frameFaults = faultsNow - faultsLast;
+            cpuLast = cpuNow; faultsLast = faultsNow;
+            if (!started) {
+                started = true;
+                FramePacer_SetTarget(soakSpeed * kSimHz); SetFrameTarget(soakSpeed * kSimHz);
+                tick0 = windowTick = SimTick();
+                if (soakSpeed > 0) printf("soak: one sim step a frame at %dx real time, from tick %lld (%d connected)\n", soakSpeed, tick0, Host_Connections());
+                else printf("soak: one sim step a frame, uncapped, from tick %lld (%d connected)\n", tick0, Host_Connections());
+            } else { // the last frame's work: one step and the frame around it
+                windowWorkMs += gFrameBusyMs;
+                windowMax = std::max(windowMax, (double)gFrameBusyMs);
+                // Every frame over 100 ms, with how long after the last meteor impact (the soak test excuses only frames
+                // within a sim second of one, and none over 2 s).
+                if (gFrameBusyMs > 100.0f) {
+                    const long long impact = Events_LastImpactTick();
+                    printf("soak: a %.0f ms frame at tick %lld (wall %.1f s, %d connected; main thread CPU %.0f ms, %llu page faults, %.0f MB free; impact %lld ticks before)\n",
+                           gFrameBusyMs, SimTick(), GetTime(), Host_Connections(), frameCpuMs, frameFaults, freeMB, impact < 0 ? -1LL : SimTick() - impact);
+                    fflush(stdout);
+                }
+            }
+            constexpr long long kWindowTicks = 5LL * 60 * kSimHz; // 5 sim minutes
+            if (SimTick() - windowTick >= kWindowTicks) {
+                int plots = 0;
+                for (auto& obj : world.objects)
+                    if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->plots) plots += (int)p->plots->plots.size();
+                printf("soak: sim minute %lld: %.3f ms a step (mean over the last 5 sim minutes), max %.1f ms, RSS %.0f MB, %d plots\n",
+                       (SimTick() - tick0) / (60LL * kSimHz), windowWorkMs / (double)(SimTick() - windowTick), windowMax, Profiler_RssMB(), plots);
+                fflush(stdout);
+                windowWorkMs = 0.0; windowTick = SimTick(); windowMax = 0.0;
+            }
+        }
+        // (#2735) --force-showers S: a forced meteor shower every S sim seconds once play has started (the first after S).
+        if (forceShowersEvery > 0.0 && gameState == 1 && !loading) {
+            static double nextShower = -1.0;
+            if (nextShower < 0.0) nextShower = SimTime() + forceShowersEvery;
+            else if (SimTime() >= nextShower) { Events_ForceShower(); nextShower = SimTime() + forceShowersEvery; }
+        }
         // The animation clock (GameClock) and the simulation steps stop behind the single-player pause menu (#511: the world,
         // the factory, fluids and time of day all wait); a host keeps running for its clients, and so does an unfocused window (#525).
         // (#2691) A dedicated server with nobody connected for a minute pauses its world (no sim steps; the loop only
@@ -11427,9 +11520,12 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Waterfalls_Update"); Waterfalls_Update(world, frameDt); } // falls near the camera: sheets, mist and spray (#540)
             { MAIN_BUDGET("particles", 1.0); Particles_Update(world, frameDt); } // smoke, dust, exhaust, splashes (particles.h)
             SpellFx_Update(frameDt); // (#2703) spell lights age out
-            // Autosave every 5 minutes of play (incremental: only regions changed since the last save).
+            WardFx_Update(frameDt);  // (#2776) ward ripples and rune pulses
+            // Autosave every 5 minutes of play (incremental: only regions changed since the last save). Not a --host or --server:
+            // the host autosaves on its own timer (autosave_minutes; 0 = off). (#2735: this one ran there too, against
+            // autosave_minutes = 0, and its save finished a structure site on the main thread: a 49-55 s server frame.)
             static double lastAutosave = GetTime();
-            if (!bench && alive && gNetRole != NetRole::Client && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
+            if (!bench && alive && gNetRole != NetRole::Client && hostSave.empty() && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
                 lastAutosave = GetTime();
                 PROFILE_SCOPE("gu: autosave"); if (SaveWorld(world)) GameUI_Toast("Autosaved");
             }
@@ -14711,15 +14807,24 @@ int main(int argc, char** argv)
                 gameState = 0; Menu_MultiplayerFailed(true, ""); // back on the Host page; no world was made
             } else if (gameState == 3 && nw.kind == NewWorldChoice::Create) {
                 SetWorldSavePath(bench ? "saves/bench.sav" : Menu_NewSavePath().c_str()); // bench runs never touch the player's saves
+                bool cancelled = false; // (#2279) the first bake was cancelled: no world, back to the title screen
                 if (!worldFresh) {
                     if (bench) worldGen.seed = nw.seed; // benches write no parameters beside the save (default terrain)
                     else NewWorld_Apply(nw);           // the seed, and <save>.worldgen: generateWorld reads it
                     if (!bench) { settings.difficulty = nw.difficulty; settings.xpRate = nw.xpRate; Settings_Save(); } // the world keeps it (#526); the next New World screen starts from it
+                    PlanetErosion_ResetAbort();
                     regenerateWorld(world);            // the erosion bake (or its cache) behind its progress screen
-                    StartNewWorld(world, true, !bench);
+                    cancelled = PlanetErosion_Aborted();
+                    if (cancelled) {
+                        PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
+                    } else {
+                        StartNewWorld(world, true, !bench);
+                    }
                 }
-                worldFresh = false;
-                enterGame();
+                if (!cancelled) {
+                    worldFresh = false;
+                    enterGame();
+                }
             } else if (gameState == 3 && nw.kind == NewWorldChoice::Cancel) {
                 gameState = 0; // back to the title screen; no world was made
             }

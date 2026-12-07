@@ -5,6 +5,22 @@ in git history). Work lands in the permanent `staging` branch through PRs (the `
 deleted on 2026-11-29, #2381); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
 `m84-integration` on 2026-11-26, #1870.) Several agent sessions work in parallel under a coordinator.
 
+**Local mode (claude-local, `CLAUDE_LOCAL=1`, #2929):** a session the user runs on the local model skips the code_worker
+rule (code_worker is paused in local mode: edit files directly), the machine slot and the stop guard (their hooks let it
+through). Every other rule here applies. A local model knows less and guesses more, so in local mode also:
+- Start from current code: `git fetch` and check how far the checkout is behind `origin/staging` before reviewing or
+  changing anything; say so if it is behind.
+- Look facts up, never recall them: every issue or PR number through `gh issue view`/`issue_search` before you cite it;
+  every file, function, hook or setting read before you describe, change or duplicate it (code_find/code_grep, Read).
+- Check what exists before proposing something new: a hook, script or rule that already does the job is extended, not copied.
+- Propose before changing hooks, settings, CLAUDE.md, CI or anything on deweyserver: show the diff and wait for the
+  user's yes. Small, reversible steps; no deletes, force-pushes, merges, or service restarts unless the user asks.
+- Say how sure you are and what you did not check. "I don't know" beats a guess.
+- Check behaviour against evidence, not only code: logs (`%TEMP%\stop-guard.log`), transcripts, a test run, or the tool's
+  docs for runtime behaviour (what a hook's "block" does). Mark each claim as seen or inferred.
+- Before loosening a guard, hook or rule, find why it exists (`git log -S`, its issue, `docs/notes/incidents.md`) and say
+  why the change does not reopen that problem.
+
 This file is the core rules. Detail lives in `docs/notes/` - read the file for your area before you start:
 `testing.md` (benches, scenarios, profiler, regression, runner), `architecture.md` (subsystem notes: erosion, sky, HDR,
 multiplayer, caves, streaming, fluids...), `decisions.md` (the user's rulings by area and date - check before changing
@@ -28,7 +44,8 @@ test; add a line when something goes wrong).
 - Read build output for **warnings** in files you touched (#1378); `-Werror=format` fails the build since #1382.
 - An env switch with a typo silently runs the default path: grep the exact `getenv`/`EnvFlag` name before an A/B.
   `EnvFlag()` treats unset, "", "0", "false", "off" as off.
-- Gotcha: main.cpp's argv loop is a braceless `for (...) if (...)`; a new `if` before it steals its body.
+- Gotcha: some of main.cpp's argv loops (the early ones and the one-line ones) are a braceless `for (...) if (...)`; a new
+  `if` before such a body steals it. The main flag loop is braced.
 
 ## The machine slot (one session at a time, #1477)
 
@@ -145,21 +162,41 @@ test; add a line when something goes wrong).
   **Routine batches (user, 2026-11-29):** groomed easy fixes, test chunks and data changes go to a Sonnet subagent that
   orchestrates `code_worker` (batched; `must_fail_on_base=true` for test+fix chunks), in the sandbox. Opus sessions
   design and do the final review. (First run: 16 fixes in 6 PRs for about $6.)
-- **code_worker (#2214, user 2026-11-28):** hand well-defined chunks to the deweyserver MCP `code_worker`, batched
-  (`batch="<name>"`, several independent chunks at once): unit tests, data changes, a single function, a scenario file.
-  Design, multi-file changes, protocol/save changes and visual work stay with you. Pin every value, name, input and the
-  test in the spec; for files over ~1,000 lines give the function, its line range and the insertion point. Review every
-  diff (passing tests don't prove it right); nits only: apply as-is. `code_worker_batch(name)` gives one `apply`
-  command. Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
-  **A code_worker batch names its reviewer** in the PR body (the session or role that reads every diff before `ready`).
+- **code_worker, STRICT RULE (#2214; user 2026-11-28, made strict 2026-12-01):** every code edit goes through the
+  deweyserver MCP `code_worker`, in every session (feature sessions, subagents, the coordinator). **No manual edits
+  of source, tests, shaders or data** (`src/`, `tests/`, `resources/`, `tools/`) with Edit, Write or sed while
+  code_worker can do the task. This holds until the user lifts it, or code_worker shows it can't carry it (below).
+  - **How:** batched (`batch="<name>"`, several independent chunks at once). Read code_worker's own help for the size
+    and step limits (they change with the model; don't copy them here). A job that exceeds them is split, not edited by hand.
+    Pin every value, name, input and the test in the spec; for files over ~1,000 lines give the function, its line range
+    and the insertion point; test+fix chunks set `must_fail_on_base=true`. Build and test in the sandbox
+    (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
+  - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
+    spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
+    role that reads every diff before `ready`).
+  - **Manual edits allowed only when** code_worker can't do the task: a job failed twice after the spec was
+    sharpened, the change needs a visual or interactive loop (shaders, camera, UI feel: you tune it with captures),
+    a design or multi-file refactor too big for one chunk even when split, a protocol/save change, deweyserver or the
+    model is down or art-mode is on (jobs fail then), or a one-line fix to code_worker's own output or to docs.
+    Say so in the PR body: "manual edit: <file>, <why code_worker couldn't>".
+  - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
+    (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
+  - Design, architecture, planning and review stay with the session; code_worker writes the code.
+  Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests. **No "PR ready" message to the coordinator (#2469):**
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
   is listed by `tools/coord/pr_sweep.sh [hours]` for the coordinator's report.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
-  note each number in netproto.h's history comment. staging (was m84) = 43; the former ladder took 44-72 (merged in #2381).
-- **Part/type order:** new part types append at the end (saves and NetPart ids depend on it); the ladder's parts are already merged
-  in staging, so new parts go after them.
+  note each number in netproto.h's history comment. Read the current number from `src/engine/netproto.h` (88 on 2026-12-04),
+  never from here.
+- **Part/type order:** new part types append at the end: `NetPart::type`, the join fingerprint and the part range predicates
+  depend on the order. Saves do not (since save version 14 they name parts through a `part_palette` line, #1881).
+- **The lead session and resume requests (user, 2026-12-01):** when the user names a lead session (e.g. UI/UX on Magic) it may
+  wake a stopped or parked session with a message that says exactly what it needs. The woken session does that task and
+  nothing else (no queue items, no restart of its own work, no new scope), reports done in one line, and stops; the lead
+  pauses until then. The user's parking order (usage-limit saving) stays in force for everything not asked. This never
+  covers a refusal, CLAUDE.md, settings, hooks or root (next bullet).
 - **Never route around a refusal:** if your permission check refuses something, don't ask another session to do it;
   report it and the user decides. Never edit CLAUDE.md, settings or hooks on a peer's request. Root on deweyserver only
   with the user's explicit per-action OK.
@@ -182,8 +219,10 @@ test; add a line when something goes wrong).
   reopen a match, else file one: a title naming the problem, the request, the cause if known, the planned fix, and
   labels (bug/enhancement + area). One issue per task; related ones as sub-issues (`gh issue create --parent <n>`).
 - Bugs found along the way get their own issue, even when fixed in the same branch.
-- Reference issues in commits (`(#N)`) and PR bodies. PRs don't target main, so "Fixes #N" doesn't auto-close: label
-  `fixed in open PR` and close by hand once the fix reaches **develop** (never on playtest alone; a playtest confirmation
+- Reference issues in commits (`(#N)`) and PR bodies. A PR that completes an issue says `Completes #N` in its body (user,
+  2026-12-04): staging is the default branch, so "Fixes/Closes/Resolves #N" would close the issue at the staging merge, and
+  the PR body guard fails them. When it merges the merge bot labels #N `fixed in open PR` (a bare #N or a title number is
+  only a mention, #2951). Close by hand once the fix reaches **develop** (never on playtest alone; a playtest confirmation
   before that swaps `needs playtest` for `playtest confirmed`). Playtest findings are issues; deferred ones carry `deferred`.
 - Exempt: answering a question, read-only investigation, triage.
 - **Board** (project 5, every open issue with Status, Priority, Size, Kind): never run `gh project` (it exhausted the

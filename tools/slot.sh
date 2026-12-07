@@ -9,7 +9,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 #                                                    (run it in the background; it returns when it's yours)
 #   tools/slot.sh take <minutes> [quiet] <what>      take it now if it's free (or already yours)
 #   tools/slot.sh extend <minutes>                   more time on your hold
-#   tools/slot.sh free                               release it (and drop your queue entries)
+#   tools/slot.sh free                               release it; with no hold, cancel your queued requests (#2880)
 #   tools/slot.sh status                             holder, quiet or not, until when, and the queue
 #   tools/slot.sh wait-quiet                         block until no one else's quiet window is on (max 30 min)
 #   tools/slot.sh holds [name]                       exit 0 if name (default: this session) holds the machine
@@ -98,8 +98,10 @@ case "$cmd" in
     else lockoff; echo "slot: you don't hold the machine" >&2; exit 1; fi ;;
   free)
     lockon; h=$(holder)
-    if [ "$h" = "$me" ] || [ "$1" = "--force" ]; then rm -f "$LOCK"; fi
-    grep -v "^$me|" "$QUEUE" 2>/dev/null > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE" 2>/dev/null
+    if [ "$h" = "$me" ] || [ "${1:-}" = "--force" ]; then rm -f "$LOCK"
+    else # (#2880) not the holder: this cancels my waiting requests. A holder's free keeps its own next queued request
+        grep -v "^$me|" "$QUEUE" 2>/dev/null > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE" 2>/dev/null
+    fi
     lockoff; echo "slot: free" ;;
   holds) [ "$(holder)" = "${1:-$me}" ] ;;
   holder-info) c=$(current) || exit 1; IFS='|' read -r h m u w s <<< "$c"; echo "$h|$s" ;;

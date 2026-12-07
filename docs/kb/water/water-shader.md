@@ -1,0 +1,59 @@
+---
+id: water.water-shader
+title: The water shader: inputs, fluid kinds, current, foam, debug view
+kind: subsystem
+area: water
+topics: [rendering, shader, fluids]
+sources: [resources/water.fs:main, resources/water.vs:main, src/engine/fluid.cpp:Fluid::BindKindUniforms, src/engine/world.cpp:Planetoid::drawTransparent, src/engine/object.cpp:Chunk::drawWater, src/engine/object.cpp:Chunk::uploadWater, src/engine/scene.cpp:BeginWaterStencil, src/engine/scene.h:water, src/engine/voxel.cpp:MeshChunkWater, "#361", "#423", "#677", "#695", "#1164", "#2493"]
+paths: [resources/water.fs, resources/water.vs, src/engine/fluid.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/scene.cpp, src/engine/voxel.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 fa7f157d water-session
+status: reviewed
+---
+One shader pair draws every fluid surface: `resources/water.vs` + `resources/water.fs` (a `HotShader` named `water`
+in scene.h). The mesh comes from `water.mesh-chunk-water`.
+
+**Vertex attributes** (`Chunk::uploadWater` -> water.vs):
+- `vertexPosition`: chunk-local metres. `vertexNormal`.
+- `vertexTexCoord`: x = depth to the floor in m (generated water: signed, negative under the shore, #423); y = fluid
+  kind, + 0.25 on undisturbed generated water. The vertex shader takes `int(y + 0.5)` as `fragKind` (flat) and
+  `fract(y) > 0.1` as `fragGen`.
+- `vertexColor`: the current; rgb * 2 - 1 = body-local direction, a * 4 = speed in m/s (so at most 4 m/s).
+
+**Uniforms and who sets them:**
+- `fluidColors[8]` (sRGB colour, a = opacity; kind 0 gets a = 0), `fluidGlows[8]`, `fluidDebug`:
+  `Fluid::BindKindUniforms`, called from `Planetoid::drawTransparent`.
+- `sunOccluder` (planet centre and radius; w = 0: none): `Planetoid::drawTransparent`. Shadow uniforms of
+  `shadow.glsl`: `ctx.bindSunLighting` there.
+- `chunkTexOrigin` (chunk origin wrapped to the texture repeat), `chunkClipMax` (overlap clip): `Chunk::drawWater`.
+- `viewPos`, `sunDir`, `skyColor`, `fogColor`, `fogDensity`, `time` (the game clock modulo 3600 s): the scene's draw,
+  its `prepareWater` lambda in scene.cpp.
+- `ssrOn`, `ssrColor`, `ssrDepth` (texture units 16, 17), `ssrSize`, `ssrViewProj`: scene.cpp before the transparent
+  pass; on only with reverse-Z; `RAYLIBGAME_WATER_SSR=0` turns it off.
+- `mvp`, `matModel`, and the uniforms of `skyphys_haze.glsl`: setters not checked (unverified).
+
+**What the fragment shader does, in order:** discards past `chunkClipMax`; ripples (sines whose wavelengths divide a
+20 m wrap); the current advects the ripples and adds streaks, crests and, from about 1 m/s, foam (at most 60%); speed
+is faded where the interpolated direction is shorter than 0.6-0.95 (vertices disagree, #2493); small waves (kind 0,
+out to 80 m); Fresnel, sun glint, planet shadow and shadow map; depth absorption per channel sets colour and alpha;
+sky reflection, plus screen-space reflection for kind 0 from above within 400 m; shore foam where `fragGen` is set,
+kind 0, depth under about 0.4 m, out to 90 m; fog; output is gamma-encoded (power 1/2.2).
+
+**Other kinds.** If `fluidColors[kind].a > 0` the water colour is replaced: the kind's colour lit by the sun, a sky
+reflection at grazing angles, a faint rainbow sheen on dark colours (oil), a harder glint, and `glow` as emission
+(lava); alpha = max(opacity, Fresnel). Waves, reflections of the scene and shore foam are water only. A new kind needs
+no shader change: its colour, opacity and glow come from the kind data (`water.fluid-kinds`). At most 8 kinds.
+
+**Debug view** (`fluidDebug` != 0; `RAYLIBGAME_FLUID_DEBUG=1` or `Fluid::SetDebugView`, #695): opaque, coloured by
+speed on a log scale (still deep blue, 0.5 m/s green, 2 m/s yellow, 5 m/s and more red), bands across the current
+2 a metre drifting downstream; no fog. It reads the vertex speed, so it tops out at 4 m/s, just short of full red.
+
+**Drawing order** (`Planetoid::drawTransparent`, scene.cpp): after everything opaque, chunks nearest first, backface
+culling off (seen for the far-body pass; the near pass was not read), under a stencil that lets one water layer claim each pixel (`BeginWaterStencil`), so overlapping
+level-of-detail copies do not blend twice.
+
+**Do not change without a capture** (the `capture` skill; water.fs hot-reloads): any constant here. Keep in step with
+the mesher: the + 0.25 generated flag (a kind stays a whole number, the flag under 0.5), the speed / 4 encoding, the
+signed depth. Keep pattern wavelengths dividing the 20 m wrap or chunk borders show seams. Do not index `fluidColors`
+past 7.

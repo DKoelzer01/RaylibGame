@@ -32,6 +32,21 @@ struct SpellToken {
     std::string flies;            // carrier: flies row id (1-31 chars of [a-z0-9_])
     int speedDm = 0;              // carrier: speed in decimetres per second
     int area = 0;                 // carrier: area in decimetres
+    // (#2898, #2899; phase 3) The static multipliers. A `pulse n ticks` trigger releases its payload n times while its carrier
+    // flies, `ticks` apart (the first one `ticks` after the launch); a `fan n tenths` modifier casts the carrier after it n
+    // times, `tenths` of a degree between neighbours. 0: the token is neither.
+    int pulses = 0, pulseTicks = 0;
+    int split = 0, fanTenths = 0;
+    // (#2899; phase 3B) Flight modifiers: `speed` scales the carrier's flight speed (permille), `area` adds targets to a burst.
+    int speedMul = 1000, areaAdd = 0;
+    int durationMul = 1000;                 // `duration`: how long an effect lasts, permille
+    int pierceAdd = 0; bool flat = false;   // `pierce` (creatures a bolt flies through), `flat` (no gravity)
+    // (#2899; #2786) `bounce n`: surfaces a bolt bounces off. `eachbounce`: a trigger that releases its payload once per bounce the
+    // bolt is allowed (a static multiplier like pulse).
+    int bounceAdd = 0; bool eachBounce = false;
+    // (#2900) `seek m`: every 6 ticks the server turns a bolt toward its hint or the nearest hostile creature within m metres;
+    // `chain n`: an effect that strikes a creature jumps to the next creature within 6 m, at most n times.
+    int seekM = 0, chainAdd = 0;
     CarrierShape Shape() const;   // carrier: Self, Touch, Bolt, or Burst
     bool Is(const char* key) const;   // has an effect key ("damage", "heal", "light", "status"): how effect handlers pick tokens
 };

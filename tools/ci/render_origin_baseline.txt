@@ -41,7 +41,7 @@
 14 src/space/machinemodels.cpp
 2 src/space/magic.cpp
 1 src/space/magicdiscovery.cpp
-1 src/space/magicmachines.cpp
+2 src/space/magicmachines.cpp
 1 src/space/magicsight.cpp
 160 src/space/main.cpp
 1 src/space/multiblockmodels.cpp
@@ -55,13 +55,15 @@
 1 src/space/rotationmodels.cpp
 1 src/space/scenario.cpp
 4 src/space/ship.cpp
-2 src/space/spellfx.cpp
+1 src/space/shrine.cpp
+3 src/space/spellfx.cpp
 1 src/space/spellworld.cpp
 1 src/space/storage.cpp
 1 src/space/structures.cpp
 1 src/space/suit.cpp
 4 src/space/survival.cpp
 1 src/space/trapping.cpp
+1 src/space/wardfx.cpp
 1 src/space/watercaves.cpp
 1 src/space/waterfalls.cpp
 4 src/space/weather.cpp

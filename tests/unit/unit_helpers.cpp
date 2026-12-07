@@ -44,6 +44,8 @@ std::string ScratchDir() {
     return dir.generic_string();
 }
 
+FILE* ScratchFile() { return fopen((ScratchDir() + "/scratch.tmp").c_str(), "w+b"); }
+
 Scene& FieldOnlyScene() {
     alignas(Scene) static unsigned char storage[sizeof(Scene)] = {};
     return *std::launder(reinterpret_cast<Scene*>(storage));

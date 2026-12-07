@@ -100,6 +100,19 @@ void SpellWorld::Aim(uint64_t caster, DVec3& eye, Vector3& dir) {
     eye = DVec3(Vector3Add(feet, Vector3Scale(up, kSpellEyeHeightM)));
     dir = d;
 }
+// (#2918) The caster's cast context as a cast press builds it: body, eye (feet + kSpellEyeHeightM along the body's up) and view direction, body-local; false when the caster is not on a body.
+bool SpellWorld_AimCtx(Scene& world, uint64_t caster, SpellCtx& out) {
+    uint64_t body = 0;
+    Vector3 feet{}, dir{};
+    if (!SpellWorld_Feet(world, caster, body, feet) || !FeetAndDir(world, caster, feet, dir)) return false;
+    const Vector3 up = Vector3Normalize(feet);
+    out = SpellCtx{};
+    out.caster = caster;
+    out.body = body;
+    out.origin = DVec3(Vector3Add(feet, Vector3Scale(up, kSpellEyeHeightM)));
+    out.dir = dir;
+    return true;
+}
 
 bool SpellWorld::Touch(const SpellCtx& from, float reachM, SpellTarget& hit, DVec3& at) {
     at = DVec3(from.origin.x + (double)from.dir.x * (double)reachM,
@@ -223,6 +236,11 @@ uint32_t SpellWorld::Launch(const SpellCtx& from, int carrierToken, int manaKind
 }
 
 DVec3 SpellWorld::EndCarrier(uint32_t carrier) { return SpellCarriers_End(carrier); }
+
+// (#2898) The interpreter asks only for carriers it launched and has not seen end: the shot's place on its body, now.
+bool SpellWorld::Where(uint32_t carrier, DVec3& at) { return Projectiles_Where(carrier, at); }
+
+bool SpellWorld::Steer(uint32_t carrier, uint64_t hint, float rangeM) { return SpellCarriers_Seek(carrier, hint, rangeM); }
 
 // The NetId of the body `caster` stands on now (0: none).
 static uint64_t BodyOf(uint64_t caster) {

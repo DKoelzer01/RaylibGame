@@ -83,7 +83,7 @@ docker run --rm --name "llm-bench-$$" $( [ -f "$KEYENV" ] && echo --env-file "$K
   -v "$B/bin:/bench:ro" $( [ -f "$RGLIB" ] && echo -v "$RGLIB:/rg/rglib.py:ro" ) -e RG_CODE_ROOT=/run/rgidx -e RG_BRANCHES=job \
   -v "$HOME/runner-stack/cache-1:/gpulock" -v "$HOME/compile-slots:/compile-slots" \
   -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=3G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-  -e RAYLIBGAME_FAST_BUILD=1 -e JOBS=4 -e KIND="$kind" -e TEST_CMD="$test_cmd" -e API="$API" -e LABEL="$label" -e MUST_FAIL="${MUST_FAIL:-0}" -e CTX_CHARS="${CTX_CHARS:-80000}" -e AIDER_EDIT_FORMAT="${AIDER_EDIT_FORMAT:-diff}" \
+  -e RAYLIBGAME_FAST_BUILD=1 -e JOBS=4 -e KIND="$kind" -e TEST_CMD="$test_cmd" -e API="$API" -e LABEL="$label" -e MUST_FAIL="${MUST_FAIL:-0}" -e STRICT_TESTS="${STRICT_TESTS:-1}" -e CTX_CHARS="${CTX_CHARS:-80000}" -e AIDER_EDIT_FORMAT="${AIDER_EDIT_FORMAT:-diff}" \
   -w /work llm-bench:1 bash -c "$inner" > "$RUN/inner.log" 2>&1
 wall=$(( $(date +%s) - t0 ))
 cat "$RUN/inner.log"

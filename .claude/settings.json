@@ -69,7 +69,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "mcp__deweyserver__code_.*",
+        "matcher": "mcp__deweyserver__code_(find|grep|outline|refs|body|search)",
         "hooks": [
           {
             "type": "command",
@@ -82,7 +82,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "mcp__deweyserver__code_.*",
+        "matcher": "mcp__deweyserver__code_(find|grep|outline|refs|body|search)",
         "hooks": [
           {
             "type": "command",

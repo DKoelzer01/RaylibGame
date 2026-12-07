@@ -501,6 +501,7 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
                 ++c.focusSlotMsgs;
                 c.lastFocusSlot = f;
+                c.focusBooksHeard.insert(f.book);
                 if (gNetRole == NetRole::Client) FocusBooks_Mirror(f.book, f.slot, f.program);
                 return;
             }

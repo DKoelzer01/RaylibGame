@@ -32,6 +32,7 @@ void Events_Reset();
 void Events_Save(FILE* f);
 bool Events_LoadLine(const char* tok, FILE* f);
 bool Events_ShowerOn();
+long long Events_LastImpactTick();         // the sim tick of the last meteorite that came down; -1 before any (#2735)
 void Events_ForceShower();                 // tests and debugging: a shower now (its meteors near any player on the ground)
 void Events_SetLocalPlayerTimer(bool on);  // false: the local player gets no showers (a --host server's stand-in; #2716)
 int Events_PlayerTimers();                 // players with a shower timer (tests)

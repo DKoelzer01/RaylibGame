@@ -285,6 +285,13 @@ Rulings 2026-11-24 to 2026-11-26 (user)
 - code_worker (user, 2026-11-28, #2214): opt-in by task type for all sessions (the CLAUDE.md rule). The strict trial (no
   hand edits) stays with Progression and Tools and CI until Tools and CI reports its verdicts on #2214; a strict rule for
   everyone is decided after the 35B model is in and benchmarked. A review that finds only nits applies the diff as-is.
+- code_worker made strict for all sessions (user, 2026-12-01): every code edit goes through code_worker; manual edits
+  only when it can't do the task (CLAUDE.md lists the cases and the PR-body note). Runs on the 64K llm-small (the 35B MoE
+  was too slow on the 5060 Ti under load); limits live in the tool's help, not in CLAUDE.md.
+- Session waker removed (user, 2026-12-04, #2994): topic work moves to on-demand local sessions that live only as long
+  as their task (#2986, #2990), so the waker (`tools/coord/waker.ps1`) and the deweyserver watcher outbox (#2951 part 3)
+  are gone. A session waiting on code_worker uses `tools/cw-wait.sh` in the background; the user's global pause
+  (`build/stop-all-work`, #2966) stays.
 - Research picks (user, 2026-11-26): progression state (research, blueprints, map) is team-scoped and sent to late
   joiners; world saves get a name palette (part/item names in the save instead of relying on enum order). Twelve
   research items moved to the front of the session queues.
@@ -531,3 +538,23 @@ The user took all seven recommendations of build/spec-spell-phase2.md section 10
 5. A bolt arcs slightly (gravity 0.3), so phase 3's `flat` matters.
 6. `touch` finds players, so Touch -> Heal on a friend is legal.
 7. `poison` is Rot and adds 2 burden a cast like any Rot effect.
+
+## Knowledge-card review rulings (user, 2026-12-04, #2986)
+Questions the area sessions raised while reviewing their knowledge cards; the user took each recommendation unless noted.
+- **Issue references:** a PR that completes an issue says `Completes #N`, never a closing keyword (staging is the default
+  branch, so "Fixes #N" closed issues at the staging merge). The merge bot labels `Completes #N` issues `fixed in open PR`.
+- **Tooling ownership:** Tools and CI maintains the user-level hook copies (`~/.claude/hooks/rg-*.ps1`) with the repository's.
+- **Card upkeep:** each area session keeps its own cards current; the Coordinator keeps `core` and runs `kb_stale` after merges.
+- **Water:** every lake is an infinite source and only ponds drain: an accepted reading of the Plan 4 ruling. Multiplayer
+  fluids (#333), when built, are server-authoritative on the CPU kernel; clients draw the bricks the server streams.
+- **Art:** the Blender build scripts stay on the share (`Z:\art-sources`) only, not in the repository (the user declined
+  the recommendation). The size budgets (256 KB a .glb, 512 px textures, 64 joints) are confirmed, no longer GUESS. The
+  y-axis rotation machines (millstone, steam lab, steam assembler) get a side shaft port.
+- **Lighting and Graphics:** #2822 is closed. The old paths behind `RAYLIBGAME_COMBAT1/2/3/4/7=0` and
+  `RAYLIBGAME_CREATURES=0` are deleted once combat is playtest-confirmed in develop.
+- **Terrain:** the nightly runner list runs the river and surface scenarios on seed 2554 as well as 42.
+- **UI/UX and Adventure:** spell scenario failures (`magic/spell-*`, `magic/focus-inscribe`, `magic/tome-join`) route to
+  UI/UX, and the `spell*` files get `scenario_map.txt` lines; magic crafting scenarios stay with Progression. #2917's box
+  select and zoom are still wanted there (its `fixed in open PR` label was removed).
+- **Delegates:** the code_worker budget of a delegate identity is 20 jobs a day, 4 waiting (docs/delegates/allowlist.md).
+- **Stop guard:** off for now (`RAYLIBGAME_STOP_GUARD=0` in the user's settings env), until the user turns it back on.

@@ -18,13 +18,26 @@ $script:StopAnnouncing = @(
     '(?i)\bcarry on\b',
     '(?i)\bnext,? i.ll\b',
     '(?i)\b(then|after that|afterwards),? i.ll\b',
-    '(?i)\bonce (it|the run|that) (finishes|completes|is done)\b'
+    '(?i)\bonce (it|the run|that) (finishes|completes|is done)\b',
+    # (#2911) phrasings that ended UI/UX's turns on pending work
+    '(?im)^\W*(remaining|still to do|to do|plan)\b[^.\r\n]{0,12}:',
+    '(?i)\bthe next step\b',
+    # (#2951) not after was/were/is/are/been: "UI/UX was waiting on two jobs" describes another session (a false refusal)
+    '(?i)(?<!\b(was|were|is|are|been)\s+)\b(pausing|paused|waiting|holding|standing by)\s+(until|for|on)\b',
+    '(?im)^\W*now (doing|working on|running|starting)\b',
+    '(?i)\b(i.ll|i will)\s+(?!not\b|never\b)[a-z]+'   # any verb: the list above misses wake, ask, rerun, review, merge, push, open...
 )
+# A lead session paused for a woken session waits on a message that does arrive (a cross-session message resumes an idle
+# session, #2911): saying so is the one wait that may end the turn.
+$script:StopWaitOk = '(?i)\b(woken session|its done-message|done-message)\b[^.\r\n]*\b(resum|wake)'
 
 function Test-StopAnnounce([string]$text) {
     if (-not $text) { return '' }
     # Quoted words are not announcements (a report quoting the hook's own phrases): drop code blocks, code spans and "quotes".
+    # ...except a message that is itself one quoted announcement (the whole line in quotes, #2911).
+    if ($text -match '(?im)^\W{0,3}["“`]\s*(next\b[^.\r\n]{0,12}:|i.ll\s|i will\s)') { return $Matches[0].Trim() }
     $text = $text -replace '(?s)```.*?```', ' ' -replace '`[^`\r\n]*`', ' ' -replace '"[^"\r\n]*"', ' ' -replace '“[^”\r\n]*”', ' '
+    if ($text -match $script:StopWaitOk) { return '' }
     foreach ($p in $script:StopAnnouncing) {
         if ($text -match $p) {
             $hit = $Matches[0].Trim()

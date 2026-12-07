@@ -414,6 +414,9 @@ public:
     // outward (downhill) direction, body-local. Tests and captures.
     bool nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector3& outward, int kind = -1) const; // kind: -1 any entrance, 0 hillside, 1 karst sink, 2 resurgence (#1052), 3 a chamber centre (#1058)
     void caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out, std::vector<float>* radii = nullptr) const; // #1116: the entries of one kind within range (tests)
+    // (#1076) The fault fissures nearest dir, nearest first: each one's middle (on its axis) and half-length (m), up to `most`.
+    // It looks along the planet's fault lines (200,000 directions, then the cells at the nearest line points). Tests, captures.
+    void faultFissuresNear(Vector3 dir, int most, std::vector<Vector3>& out, std::vector<float>* halfLengths = nullptr) const;
     // (#2070 step 4) The connectors between cave bands whose top lies within range (m along the ground) of dir: each one's
     // points, top (a vertex of the band above) to bottom; band: the band it leads down into (1 middle, 2 deep). Tests, captures.
     struct CaveLinkPath { std::vector<Vector3> pts; float radius = 0.0f; int band = 0; bool spiral = false; };

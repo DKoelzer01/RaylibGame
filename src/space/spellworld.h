@@ -6,6 +6,7 @@
 // Positions and directions in a SpellCtx are body-local on the body the caster stands on (Player::nearest) at that moment.
 
 #include "spellhost.h"
+#include "spellrun.h"
 
 #include <string>
 #include <vector>
@@ -37,6 +38,8 @@ bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claim
 bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam);
 // A player's body (NetId) and feet (body-local) as the server has them. False: no such player, or on no body.
 bool SpellWorld_Feet(Scene& world, uint64_t id, uint64_t& body, Vector3& feet);
+// (#2918) The caster's cast context as a cast press builds it: body, eye (feet + kSpellEyeHeightM along the body's up) and view direction, body-local; false when the caster is not on a body.
+bool SpellWorld_AimCtx(Scene& world, uint64_t caster, SpellCtx& out);
 // SpellWorldApi::Hostile for the real world: Host_Pvp(), the two players' teams, the claim at the target's feet. False for the
 // caster itself, an unknown or dead player, or one on no body.
 bool SpellWorld_Hostile(Scene& world, uint64_t caster, uint64_t player);
@@ -65,6 +68,8 @@ public:
     // SpellHost_OnCarrier.
     uint32_t Launch(const SpellCtx& from, int carrierToken, int manaKind, uint8_t finds, uint32_t castId) override;
     DVec3 EndCarrier(uint32_t carrier) override;
+    bool Steer(uint32_t carrier, uint64_t hint, float rangeM) override;   // (#2900) `seek`
+    bool Where(uint32_t carrier, DVec3& at) override;   // (#2898) a pulse releases its payload from where the carrier is
     // (#2808) A burst: the creatures on the caster's body within radiusM of from.origin (spellcarriers.h). Its ring (SpellFx
     // kind 2) is shown and sent with the code of the first effect it applies: the interpreter applies a burst's effects right
     // after this call, so the ring waits for that Apply (or, when nothing applies, for the next call or the end of the step).
