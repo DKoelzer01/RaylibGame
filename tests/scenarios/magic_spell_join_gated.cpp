@@ -242,7 +242,9 @@ SCENARIO("magic/spell-join-gated") {
         }
         const uint32_t again = S.bob2.welcome.session;
         c.check("E: bob still holds the inscribed wand", Host_HasInstance(again, "wand", Focus_Record(S.book)));
-        c.eq("E: his client heard the book", (int)S.bob2.lastFocusSlot.book, (int)S.book);
+        // (#3050) a host save that outlives a run (the runner's saves/ persists) leaves bob's older inscribed wands in his record:
+        // the join sends every book he holds, so the last one heard is not necessarily this run's. This run's must be among them.
+        c.check("E: his client heard the book", S.bob2.focusBooksHeard.count(S.book) != 0, TextFormat("last heard %u, wanted %u", S.bob2.lastFocusSlot.book, S.book));
         c.check("E: a join starts with a fresh deck", SpellHost_Deck(again) == nullptr);
         NetClient_Disconnect(S.bob2);
         return true;
