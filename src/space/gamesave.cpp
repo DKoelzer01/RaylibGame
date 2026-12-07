@@ -576,7 +576,7 @@ bool GameSave_TestSplit(Scene& world) {
     // 1
     bool ok1 = SaveWorld(world);
     const std::string w = slurp(save), rec = slurp(PlayerRecord_Path(me));
-    ok1 = ok1 && w.rfind("RAYLIBGAME_SAVE 13", 0) == 0 && lines(w, "slot ") == 0 && lines(w, "player ") == 0 && lines(w, "survival ") == 0 &&
+    ok1 = ok1 && w.rfind("RAYLIBGAME_SAVE " + std::to_string(kSaveVersion) + "\n", 0) == 0 && lines(w, "slot ") == 0 && lines(w, "player ") == 0 && lines(w, "survival ") == 0 &&
           lines(w, "team ") == 1 && lines(w, "team_quests ") == 1 && lines(w, "owner ") == 1 && rec.rfind("RAYLIBGAME_PLAYER 1", 0) == 0 &&
           lines(rec, "slot ") >= 1 && lines(rec, "survival ") == 1 && lines(rec, "quest") == 0 && !fs::exists(save + ".tmp");
     scramble();
@@ -595,11 +595,11 @@ bool GameSave_TestSplit(Scene& world) {
     scramble();
     const bool loaded4 = LoadWorldSave(world);
     const bool ok4 = loaded4 && !GameSave_PlayerLoaded() && inventory.count("telescope") == 1 && inventory.count("iron_ingot") == 0 && QuestBook_Tier() == 2;
-    // 5 (#1693): a save from a newer build, and one from before 13, are refused with a message and nothing is loaded; then the
+    // 5 (#1693): a save from a newer build, and one from before kOldestSaveVersion, are refused with a message and nothing is loaded; then the
     // first save and record put back load as they were.
     auto refused = [&](int ver, const char* words) {
         std::string t = w;
-        t.replace(0, strlen("RAYLIBGAME_SAVE 13"), "RAYLIBGAME_SAVE " + std::to_string(ver));
+        const std::string head = "RAYLIBGAME_SAVE " + std::to_string(kSaveVersion); t.replace(0, head.size(), "RAYLIBGAME_SAVE " + std::to_string(ver));
         spit(save, t);
         scramble();
         const bool no = !LoadWorldSave(world) && LastLoadError().find(words) != std::string::npos && inventory.count("iron_ingot") == 0 && slurp(save) == t;
@@ -664,11 +664,11 @@ bool GameSave_TestSplit(Scene& world) {
     const bool all = ok1 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9;
     printf("bench: save split (#1110): a record this session didn't load is kept as a .bak before a save %d; a server's record opens in single player "
            "and back, play time kept %d\n", ok8, ok9);
-    printf("bench: save split (#346): saved as 13 with the record beside it and loaded back %d; a newer or pre-13 save refused, the first put back %d; "
+    printf("bench: save split (#346): saved as %d with the record beside it and loaded back %d; a newer or pre-%d save refused, the first put back %d; "
            "another PC's world continued as its owner %d; no record: a new player with the kit, the quests kept %d; "
            "a body found by its NetId %d; seven saves left %d backups (5), "
            "the newest with the world and the record %d -> %s\n",
-           ok1, ok5, ok3, ok4, ok6, (int)backups.size(), ok7, all ? "PASS" : "FAIL");
+           kSaveVersion, ok1, kOldestSaveVersion, ok5, ok3, ok4, ok6, (int)backups.size(), ok7, all ? "PASS" : "FAIL");
     fs::remove(save, ec); fs::remove_all(PlayerRecord_Dir(), ec); fs::remove_all(save + ".regions", ec); fs::remove_all(BackupDir(), ec);
     SetWorldSavePath(oldPath.c_str());
     return all;
