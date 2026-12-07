@@ -2,6 +2,8 @@
 #include "envflag.h"
 #include "erosion.h"
 #include "detmath.h"
+#include "utils/logger.h"
+#include <atomic>
 #include <unordered_map>
 
 #include <raymath.h>
@@ -37,6 +39,21 @@ namespace {
     }
     PlanetErosion::ValleyShape ShapeAt(const PlanetErosion::ValleyShape& a, const PlanetErosion::ValleyShape& b, float t) {
         return { a.rim + (b.rim - a.rim) * t, a.depth + (b.depth - a.depth) * t, a.floorShare + (b.floorShare - a.floorShare) * t, a.wallExp + (b.wallExp - a.wallExp) * t };
+    }
+
+    // (#2525) The long profile's step: every node of a drainage tree (parent[k]: the node k drains to, -1 at a mouth; topo:
+    // sources first) moves once toward the level it drains to, outlets first, by the implicit stream-power form
+    // L = (L + f x L[parent]) / (1 + f) (unconditionally stable; f = erodibility x sqrt(discharge) x time / link length).
+    // Levels only go down: by at most maxCut[k], never under floorL[k] nor under the node's receiver. Mouths keep theirs.
+    // Levels that fell downstream before still do after.
+    void GradeProfile(const std::vector<int>& topo, const std::vector<int>& parent, const std::vector<float>& f,
+                      const std::vector<float>& maxCut, const std::vector<float>& floorL, std::vector<float>& L) {
+        for (int i = (int)topo.size() - 1; i >= 0; --i) {
+            const int k = topo[i], p = parent[k];
+            if (p < 0 || maxCut[k] <= 0.0f) continue;
+            const float graded = (L[k] + f[k] * L[p]) / (1.0f + f[k]);
+            L[k] = std::min(L[k], std::max({ graded, L[k] - maxCut[k], floorL[k], L[p] }));
+        }
     }
 
     float SegDist(Vector3 p, Vector3 a, Vector3 b, float& t) {
@@ -629,6 +646,7 @@ std::vector<RiverNetwork::Fall> RiverNetwork::waterfalls() const {
         f.halfWidth = pc.wa + (pc.wb - pc.wa) * pc.fallT;
         f.t = pc.fallT;
         f.linkLen = 2.0f * pc.halfLen;
+        f.depth = pc.da + (pc.db - pc.da) * pc.fallT;
         if (pc.site >= 0) { f.poolRadius = sites[pc.site].poolR; f.poolDepth = sites[pc.site].poolD; }
         out.push_back(f);
     }
@@ -835,6 +853,66 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         const int p = nodeParent[k];
         if (p >= 0) minChild[p] = std::min(minChild[p], L[k]);
     }
+    // (#2525, surface model step 4) The long profile by rock. The levels above follow the ground link by link; a river
+    // grades its bed by what it runs on. One implicit stream-power step per node, outlets first (the Braun-Willett form the
+    // bake uses): a node moves toward the level it drains to by f = kProfile x the bed rock's erodibility x sqrt(discharge)
+    // per 50 m of link, so a soft reach settles toward its base level (in steady state it cuts f x its link's drop) and a
+    // big river grades more than a stream. A resistant bed keeps its level: a node is lowered by at most kSoftCut on the
+    // softest rock, fading to nothing at hardness kHoldHard (the levels only go down - water never rises over its banks -
+    // and the valleys follow them, so the limit is how deep a soft reach may trench). The drop a soft reach gives up
+    // gathers on the resistant bed upstream of it: a link from a resistant bed onto a bed softer by kStepContrast, dropping
+    // more than kFallMin, is a waterfall, its lip where the rock changes along the link (or where the ground first falls
+    // under its level, if sooner). Lakes, filled basins and mouths keep their levels. RAYLIBGAME_RIVER_PROFILE=0: off (A/B).
+    // GUESSES: kProfile 1, kSoftCut 6 m, kHoldHard 0.5 (every rock but the soft beds holds), kStepContrast 0.3.
+    constexpr float kProfile = 1.0f, kSoftCut = 6.0f, kHoldHard = 0.5f, kStepContrast = 0.3f;
+    const bool profile = params.bedRock && !(getenv("RAYLIBGAME_RIVER_PROFILE") && getenv("RAYLIBGAME_RIVER_PROFILE")[0] == '0');
+    std::vector<float> rockT(M, -1.0f); // a rock step's place along its link (0..1), -1: none
+    std::vector<char> softBed(M, 0);    // the bed is soft rock: its steep links are rapids the river graded, not falls
+    if (profile) {
+        std::vector<BedRock> rock(M);
+        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        auto parallel = [&](const std::function<void(int)>& fn) {
+            std::vector<std::thread> pool;
+            for (int t = 0; t < T; ++t) pool.emplace_back([&, t] { for (int k = t; k < M; k += T) fn(k); });
+            for (auto& th : pool) th.join();
+        };
+        parallel([&](int k) { rock[k] = params.bedRock(pos[k], L[k] - depthOf(k)); });
+        for (int k = 0; k < M; ++k) softBed[k] = rock[k].hardness < kHoldHard;
+        const std::vector<float> before = L;
+        long lowered = 0; double cutSum = 0.0; float cutMax = 0.0f;
+        std::vector<float> f(M, 0.0f), maxCut(M, 0.0f);
+        for (int k = 0; k < M; ++k) {
+            const int p = nodeParent[k];
+            if (p < 0 || fillLevel.count(nodeCell[k])) continue; // mouths, lakes and filled basins keep their levels
+            f[k] = kProfile * rock[k].erodibility * sOf(k) * 50.0f / std::max(1.0f, Vector3Distance(pos[k], pos[p]) * R);
+            maxCut[k] = kSoftCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
+        }
+        GradeProfile(topo, nodeParent, f, maxCut, floorL, L);
+        for (int k = 0; k < M; ++k)
+            if (L[k] < before[k] - 0.01f) { ++lowered; cutSum += before[k] - L[k]; cutMax = std::max(cutMax, before[k] - L[k]); }
+        // The rock steps: where along the link the bed turns softer (bisected at the upper node's bed height).
+        std::atomic<int> steps{ 0 };
+        parallel([&](int k) {
+            const int p = nodeParent[k];
+            if (p < 0 || fillLevel.count(nodeCell[k]) || L[k] - L[p] <= kFallMin || rock[k].hardness < kHoldHard || rock[k].hardness - rock[p].hardness < kStepContrast) return;
+            const float h = L[k] - depthOf(k), soft = rock[k].hardness - 0.5f * kStepContrast;
+            float lo = 0.0f, hi = 1.0f;
+            for (int it = 0; it < 5; ++it) {
+                const float m = 0.5f * (lo + hi);
+                (params.bedRock(Vector3Normalize(Vector3Lerp(pos[k], pos[p], m)), h).hardness < soft ? hi : lo) = m;
+            }
+            rockT[k] = std::clamp(hi, 0.1f, 0.9f);
+            ++steps;
+        });
+        LOG_INFO("Rivers", "long profile by rock (#2525): %ld of %d nodes lowered, mean %.2f m, most %.2f m; %d rock steps over %.1f m\n",
+                 lowered, M, lowered ? cutSum / lowered : 0.0, cutMax, steps.load(), kFallMin);
+    }
+    // A link's fall: steep worn ground (#540), or a rock step (#2525); never near a head (#625), and with the profile never
+    // from a soft bed (its gorge head lies back at the soft rock's slope, so the lip stood out over it: most of the falls
+    // hanging or on a ledge on seed 2554 were these).
+    auto fallHere = [&](int k, float la, float lb, float halfLen) {
+        return headRamp(area[k]) >= 1.0f && !softBed[k] && (la - lb > std::max(kFallMin, 0.8f * halfLen) || (rockT[k] >= 0.0f && la - lb > kFallMin));
+    };
     // Pieces: one per link, node to node (or into the sea cell).
     nodePiece.assign(M, -1);
     for (int k = 0; k < M; ++k) {
@@ -856,12 +934,12 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         // holds to where the ground first falls under it. A gentler drop is a rapid, its level along the link: stepping
         // every steep 50 m link wore flat terraces into the slopes.
         // Never near a head (#625): a stream still forming runs down its slope as a rapid.
-        if (params.fineHeight && headRamp(area[k]) >= 1.0f && la - lb > std::max(kFallMin, 0.8f * pc.halfLen)) {
+        if (params.fineHeight && fallHere(k, la, lb, pc.halfLen)) {
             auto ground = [&](float u) { return params.fineHeight(Vector3Normalize(Vector3Lerp(A, B, u))); };
             float lo = 0.0f, hi = 1.0f;
             for (int s = 1; s <= 8; ++s) if (ground(s / 8.0f) < la) { hi = s / 8.0f; lo = (s - 1) / 8.0f; break; }
             if (hi < 1.0f) for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (ground(m) < la ? hi : lo) = m; }
-            pc.fallT = hi;
+            pc.fallT = rockT[k] >= 0.0f ? std::min(hi, rockT[k]) : hi; // (#2525) a rock step: at the softer bed, if the ground holds that far
         }
         nodePiece[k] = (int)pieces.size();
         pieces.push_back(pc);
@@ -995,14 +1073,14 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             if (!changed[i]) return;
             Piece& pc = pieces[i];
             pc.fallT = -1.0f;
-            if (pc.inLake || headRamp(area[i]) < 1.0f || pc.la - pc.lb <= std::max(kFallMin, 0.8f * pc.halfLen)) return;
+            if (pc.inLake || !fallHere(i, pc.la, pc.lb, pc.halfLen)) return;
             int stem[8];
             const int nStem = stemOf(i, stem);
             auto ground = [&](float u) { return cutGround(Vector3Normalize(Vector3Lerp(pc.a, pc.b, u)), i, stem, nStem); };
             float lo = 0.0f, hi = 1.0f;
             for (int s = 1; s <= 8; ++s) if (ground(s / 8.0f) < pc.la) { hi = s / 8.0f; lo = (s - 1) / 8.0f; break; }
             if (hi < 1.0f) for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (ground(m) < pc.la ? hi : lo) = m; }
-            pc.fallT = hi;
+            pc.fallT = rockT[i] >= 0.0f ? std::min(hi, rockT[i]) : hi;
         });
         // Then every fall's lip up to where the cut ground first falls under its level.
         std::vector<float> newT(pieces.size(), -1.0f);
@@ -1067,6 +1145,20 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         const int p = nodeParent[k];
         const float l = len[k] + 2.0f * pieces[nodePiece[k]].halfLen;
         if (p >= 0) len[p] = std::max(len[p], l); else st.longestKm = std::max(st.longestKm, l / 1000.0f);
+    }
+    { // (#2525) The falls by kind and per km of river, for the log (the judge of a levels change).
+        int steep = 0, rockSteps = 0, both = 0, softRapids = 0;
+        double km = 0.0, dropSteep = 0.0, dropRock = 0.0;
+        for (int k = 0; k < M; ++k) {
+            const Piece& pc = pieces[nodePiece[k]];
+            if (!pc.inLake) km += 2.0e-3 * pc.halfLen;
+            if (pc.fallT < 0.0f) { softRapids += softBed[k] && !pc.inLake && headRamp(area[k]) >= 1.0f && pc.la - pc.lb > std::max(kFallMin, 0.8f * pc.halfLen); continue; }
+            const bool s = pc.la - pc.lb > std::max(kFallMin, 0.8f * pc.halfLen), r = rockT[k] >= 0.0f;
+            if (s && r) ++both;
+            if (s) { ++steep; dropSteep += pc.la - pc.lb; } else if (r) { ++rockSteps; dropRock += pc.la - pc.lb; }
+        }
+        LOG_INFO("Rivers", "falls: %d on steep ground (mean drop %.1f m; %d of them also a rock step), %d rock steps only (mean drop %.1f m); %d steep links on soft beds left as rapids; %.0f km of river, %.2f falls per km\n",
+                 steep, steep ? dropSteep / steep : 0.0, both, rockSteps, rockSteps ? dropRock / rockSteps : 0.0, softRapids, km, km > 0.0 ? (steep + rockSteps) / km : 0.0);
     }
     buildSites();
     initBackSlopes();
@@ -1667,3 +1759,39 @@ std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64
     net->initBackSlopes();
     return net;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+// #2525: the long profile's step on one river of 8 nodes (node 0 the source, 7 the mouth) falling 4 m a link, with a
+// resistant bed at node 3 and a lake's floor under node 5. Soft nodes go down toward their receiver, by at most their
+// limit; the resistant node, the mouth and a node at its floor stay; the levels still fall downstream; the drop the soft
+// reach below the resistant bed gave up stands on that bed's link (the fall).
+TEST(Rivers, LongProfileGradesSoftReachesAndHoldsResistantBeds) {
+    const int n = 8;
+    std::vector<int> topo(n), parent(n);
+    std::vector<float> f(n, 1.0f), maxCut(n, 6.0f), floorL(n, 0.3f), L(n);
+    for (int k = 0; k < n; ++k) { topo[k] = k; parent[k] = k + 1 < n ? k + 1 : -1; L[k] = 4.0f * (float)(n - k); }
+    maxCut[3] = 0.0f;  // the resistant bed
+    floorL[5] = 12.0f; // node 5 stands at a lake's level (4 x 3 = 12 m)
+    const std::vector<float> before = L;
+    GradeProfile(topo, parent, f, maxCut, floorL, L);
+    EXPECT_FLOAT_EQ(L[7], before[7]);
+    EXPECT_FLOAT_EQ(L[3], before[3]);
+    EXPECT_FLOAT_EQ(L[5], before[5]);
+    EXPECT_FLOAT_EQ(L[6], 0.5f * (before[6] + before[7])); // f = 1: halfway to its receiver
+    for (int k = 0; k < n; ++k) {
+        EXPECT_LE(L[k], before[k]) << k;
+        EXPECT_GE(L[k], before[k] - maxCut[k] - 1e-4f) << k;
+        EXPECT_GE(L[k], floorL[k]) << k;
+        if (parent[k] >= 0) { EXPECT_GE(L[k], L[parent[k]]) << k; }
+    }
+    EXPECT_LT(L[4], before[4] - 1.0f);                // the soft reach below the resistant bed went down
+    EXPECT_GT(L[3] - L[4], before[3] - before[4]);    // and its drop gathered on the resistant bed's link
+    EXPECT_LT(L[2] - L[3], before[2] - before[3]);    // the reach above grades to the resistant bed
+    // A stronger river grades further; none passes its limit.
+    std::vector<float> strong = before;
+    GradeProfile(topo, parent, std::vector<float>(n, 50.0f), maxCut, floorL, strong);
+    for (int k = 0; k < n; ++k) { EXPECT_LE(strong[k], L[k] + 1e-4f) << k; EXPECT_GE(strong[k], before[k] - maxCut[k] - 1e-4f) << k; }
+}
+#endif

@@ -1073,7 +1073,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -1084,6 +1084,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
         if (rp.bankHeight) mixF(rp.bankHeight(d));
         if (rp.regionalShift) mixF(rp.regionalShift(d, base));
         if (rp.runoff) mixF(rp.runoff(d));
+        if (rp.bedRock) { const RiverNetwork::BedRock b = rp.bedRock(d, base); mixF(b.erodibility); mixF(b.hardness); }
         if (rp.meanderShift) { const Vector3 m = rp.meanderShift(d, 4.0e6f); mixF(m.x); mixF(m.y); mixF(m.z); }
         if (ero.bFace >= 0) mixF(ero.valleyCut(d, base, 40.0f, base - 12.0f, 10.0f));
     }
@@ -1125,6 +1126,16 @@ RiverNetwork::Params PlanetField::riverParams() const {
         }
         // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
         if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
+        // (#2525) The rock under a river's bed, for the long profile: the strata column's bed at that height (as the gorge
+        // walls' rockSlope reads it, #641). Not through CachedColumn: its 16 m cells keep the column of whichever point
+        // filled them first, which depends on how the network's nodes split over threads (the core count), and the
+        // network must come out the same on every machine (its content hash, test_join).
+        if (ero->bFace >= 0)
+            rp.bedRock = [this, ero](Vector3 d, float h) {
+                const StrataColumn col = strataColumn(d);
+                const RockType r = Strata_RockAt(col, h / (ero->heightScale > 0.0f ? ero->heightScale : 1.0f), fieldSeed);
+                return RiverNetwork::BedRock{ Strata_Erodibility(r), Strata_Hardness(r) };
+            };
     }
     return rp;
 }
