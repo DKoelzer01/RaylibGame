@@ -8650,6 +8650,7 @@ int main(int argc, char** argv)
                             player.flyMode = true; sunOverride = true;
                             sunArg = p->dirToWorld(Vector3Normalize(Vector3Add(damDir, Vector3Scale(damSide, 0.5f))));
                             damPhase = benchDamDivert ? 1 : 11; damT0 = GetTime(); damTick0 = Fluid::GetStats().ticks;
+                            if (!benchDamDivert) { const int damSpeed = 8; Fluid::SetSpeed(damSpeed); } // #2205: a headless CPU run does ~1 tick per wall second here; the bench counts fluid time, so run steps in bulk (GUESS 8)
                         }
                     } else if (damPhase == 11) {
                         // #2205 pre-fill: the wall stands; raise the upstream reach to crest - 0.3 m with Fluid::Pour (m^3 queued, placed on the next step),
@@ -8854,6 +8855,7 @@ int main(int argc, char** argv)
                             printf("bench: dam: %d reaches released; upstream rose %.2f -> %.2f m (crest %.2f), spilled after %.0f fluid s and holds at %.2f m; %s; downstream %.2f -> lowest %.2f, now %.2f m; verdict at %.0f fluid s, %.0f wall s -> %s\n",
                                    released, damLvU, damMaxU, damCrest, spillT, su, around ? TextFormat("went around the dam (held at %.2f m from %.0f fluid s)", stallLevel, stallT) : "did not go around",
                                    damLvD, damMinD, damLateD, ft, t, released >= 1 && backs && spills && !around && damDrift > 0.0f ? "PASS" : "FAIL");
+                            Fluid::SetSpeed(1);
                             printf("bench: dam: bench_dam.png, bench_dam_end.png\n");
                             benchDam = false;
                         }
