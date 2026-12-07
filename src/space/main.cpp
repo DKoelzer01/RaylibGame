@@ -5227,16 +5227,17 @@ int main(int argc, char** argv)
                         ToolWear_Reset();
                         if (FILE* fp = fopen(path.c_str(), "r")) { loadExtrasHook(fp); fclose(fp); }
                         remove(path.c_str());
-                        check(ToolWear_Used("stone_pickaxe") == life - 1, "wear saved");
+                        const std::string tid = "tool_pickaxe"; // (#1449) the load turned the stone pickaxe into a composed one, its wear kept in its data
+                        check(inventory.countInstances(tid) == 1 && ToolWear_Used(tid) == life - 1, "wear saved");
                         // Repair (2 stone for stone tools), then wear it out.
                         const int stone0 = inventory.count("stone");
-                        check(!ToolWear_Repair("stone_pickaxe") || stone0 >= 2, "no repair without stone");
+                        check(!ToolWear_Repair(tid) || stone0 >= 2, "no repair without stone");
                         inventory.add("stone", 2);
                         const int stone1 = inventory.count("stone");
-                        check(ToolWear_Repair("stone_pickaxe") && ToolWear_Used("stone_pickaxe") == 0 && inventory.count("stone") == stone1 - 2, "repaired for 2 stone");
-                        Hotbar_Bind(3, "stone_pickaxe");
-                        ToolWear_OnStroke("stone_pickaxe", life);
-                        check(inventory.count("stone_pickaxe") == 0, "broke at its durability");
+                        check(ToolWear_Repair(tid) && ToolWear_Used(tid) == 0 && inventory.count("stone") == stone1 - 2, "repaired for 2 stone");
+                        Hotbar_Bind(3, tid);
+                        ToolWear_OnStroke(tid, ToolDurabilityOf(tid, ToolWear_HeldData(tid)));
+                        check(inventory.countInstances(tid) == 0 && inventory.count(tid) == 0, "broke at its durability");
                         check(Hotbar_Slot(3).empty(), "the broken tool left the hotbar (#209)");
                         toolsLife = life;
                         toolsPhase = 3;
@@ -9620,7 +9621,10 @@ int main(int argc, char** argv)
                     if (FILE* f = fopen(path.c_str(), "r")) { loadExtrasHook(f); fclose(f); }
                     remove(path.c_str());
                     check(QuestBook_Tier() == 1 && QuestBook_TaskDone(1, 0) && QuestBook_TaskDone(1, 1) && !QuestBook_TaskDone(1, 3) && inventory.obtainedTotal("any_log") >= 2.0 && QuestBook_CountOf("eat") >= 1.0, "saved and loaded");
-                    inventory.add("tin_ore", 2); inventory.add("copper_ingot", 3); inventory.add("bronze_ingot", 1);
+                    inventory.add("tin_ore", 2); inventory.add("copper_ingot", 3); inventory.add("bronze_ingot", 2);
+                    // (tier 1 is nine tasks since the ladder rewrite, #1271): the rest of them
+                    inventory.add("fired_mould", 1); inventory.add("rough_bronze_pick_head", 1); inventory.add("bronze_pick_head", 1); inventory.add("bronze_pickaxe", 1);
+                    QuestBook_NotePlaced("anvil");
                     QuestBook_Update();
                     check(QuestBook_Tier() == 2, "tier 1 done opens tier 2");
                     // The quest tree: side nodes open by their requirements, complete by their task, pay a
