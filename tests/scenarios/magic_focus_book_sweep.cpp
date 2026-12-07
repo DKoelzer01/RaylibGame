@@ -7,6 +7,7 @@
 #include "player.h"
 #include "playersession.h"
 #include "spellgraph.h"
+#include "spellhost.h"
 #include "world.h"
 #include <string>
 
@@ -26,6 +27,7 @@ SCENARIO("magic/focus-book-sweep") {
         c.waitingFor("1 s of play and an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         player.spawnOn(c.world, *c.body, c.spawnDirWorld());
+        SpellHost_EnsureTables(); // the token table the parser checks the root against
         FocusBooks_Clear();
         SpellGraph g;
         std::string err;
