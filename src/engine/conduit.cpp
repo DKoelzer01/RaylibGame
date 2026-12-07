@@ -420,6 +420,19 @@ std::vector<ConduitPortDef> Conduit_DefaultPorts(bool eu, bool generator, bool f
     return out;
 }
 
+std::vector<ConduitPortDef> Conduit_MachinePorts(bool powerIn, bool powerOut, bool fluidIn, bool fluidOut) {
+    // What the machine accepts and gives, from its flags: every machine takes items on its side faces, and each of the
+    // four flows adds its ports on all six faces. Face-centre ports (ConduitPortDef's u, v and maxSize defaults).
+    std::vector<ConduitPortDef> out;
+    auto add = [&](int face, ConduitPortKind k) { ConduitPortDef d; d.face = face; d.kind = k; out.push_back(d); };
+    for (int f = 0; f < 4; ++f) add(f, ConduitPortKind::ItemIn); // N E S W
+    if (powerIn) for (int f = 0; f < 6; ++f) add(f, ConduitPortKind::PowerIn);
+    if (powerOut) for (int f = 0; f < 6; ++f) add(f, ConduitPortKind::PowerOut);
+    if (fluidIn) for (int f = 0; f < 6; ++f) add(f, ConduitPortKind::FluidIn);
+    if (fluidOut) for (int f = 0; f < 6; ++f) add(f, ConduitPortKind::FluidOut);
+    return out;
+}
+
 std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared) {
     static const CInt3 kOut[6] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 } }; // N E S W U D
     std::vector<ConduitPortDef> defs = declared;
@@ -1089,6 +1102,49 @@ TEST(Conduit, Joints) {
     EXPECT_TRUE(Conduit_Joints({ Belt(5, { {70, 0, 4}, {46, 0, 4} }) }, ports).empty());
 }
 
+// (#2559) A run placed against the ports a machine declares (Conduit_ParsePorts + Conduit_CellPorts): each kind finds
+// its own port, and a kind that does not fit the face it meets is not placed.
+TEST(Conduit, PlaceAgainstDeclaredPorts) {
+    Plot plot;
+    // a machine in cell (5, 0, 0) declaring one port per face: fluid on E (max size 2), power on U, items on W
+    const std::function<bool(CInt3)> solid = [](CInt3 c) { return c.y < 0 || c == CInt3{ 5, 0, 0 }; };
+    std::vector<ConduitPortDef> decl; std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("E:fluid_in:max2 U:power_in W:item_in", decl, &why)) << why;
+    const std::vector<ConduitPortAt> ports = Conduit_CellPorts({ { 5, 0, 0 } }, decl);
+    ConduitPlaceResult r;
+
+    // a size-2 pipe on the E face's fluid port: placed, and it joins that port
+    r = Conduit_CheckPlace(Pipe(1, 2, { {70, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why;
+    ASSERT_EQ(r.portIdx.size(), 1u) << r.why;
+    EXPECT_EQ(ports[r.portIdx[0]].kind, ConduitPortKind::FluidIn) << r.why;
+
+    // the same pipe one size too big for that port's max 2: not placed
+    r = Conduit_CheckPlace(Pipe(1, 3, { {70, 4, 4}, {47, 4, 4} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_FALSE(r.ok) << r.why;
+
+    // a cable on a fluid face: not placed
+    r = Conduit_CheckPlace(Cable(1, 1, { {70, 4, 3}, {47, 4, 3} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_FALSE(r.ok) << r.why;
+
+    // a cable down onto the U face's power port: placed, on face 4 (U)
+    r = Conduit_CheckPlace(Cable(1, 1, { {44, 20, 4}, {44, 7, 4} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why;
+    ASSERT_EQ(r.portIdx.size(), 1u) << r.why;
+    EXPECT_EQ(ports[r.portIdx[0]].kind, ConduitPortKind::PowerIn) << r.why;
+    EXPECT_EQ(ports[r.portIdx[0]].face, 4) << r.why;
+
+    // a pipe into the W face, where the machine declares an item port: not placed
+    r = Conduit_CheckPlace(Pipe(1, 1, { {20, 4, 4}, {40, 4, 4} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_FALSE(r.ok) << r.why;
+
+    // a belt into the W face's item port: placed
+    r = Conduit_CheckPlace(Belt(1, { {20, 0, 4}, {40, 0, 4} }), plot.occ, plot.runs, solid, ports);
+    EXPECT_TRUE(r.ok) << r.why;
+    ASSERT_EQ(r.portIdx.size(), 1u) << r.why;
+    EXPECT_EQ(ports[r.portIdx[0]].kind, ConduitPortKind::ItemIn) << r.why;
+}
+
 // (#2559) Conduit_CellPorts: the default is an item_in on each outer side face; declared ports replace it, on outer faces only.
 TEST(Conduit, CellPorts) {
     const std::vector<CInt3> two = { { 0, 0, 0 }, { 1, 0, 0 } }; // a 2x1 machine along x
@@ -1108,6 +1164,38 @@ TEST(Conduit, CellPorts) {
     ASSERT_EQ(one.size(), 4u);
     EXPECT_EQ(one[1].face, 1);
     EXPECT_EQ(one[1].slot, (CInt3{ 47, 4, 3 }));
+}
+
+// (#2559) Conduit_MachinePorts: item_in on the side faces plus the flagged flows on all six; the item ports stay the
+// default's, and a cable, a belt and a pipe each find their own port among them.
+TEST(Conduit, MachinePorts) {
+    EXPECT_EQ(Conduit_MachinePorts(false, false, false, false).size(), 4u);
+    EXPECT_EQ(Conduit_MachinePorts(true, false, false, false).size(), 10u);
+    EXPECT_EQ(Conduit_MachinePorts(true, true, true, true).size(), 28u);
+    // item ports first, on the four side faces, at the same slots as the default
+    const std::vector<ConduitPortAt> a = Conduit_CellPorts({ { 5, 0, 0 } }, Conduit_MachinePorts(false, false, false, false));
+    const std::vector<ConduitPortAt> b = Conduit_CellPorts({ { 5, 0, 0 } }, {});
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(a[i].slot, b[i].slot);
+        EXPECT_EQ(a[i].face, b[i].face);
+        EXPECT_EQ(a[i].kind, b[i].kind);
+    }
+    // a power machine: the cable meets its E port, the pipe its U one, the belt still meets an item port
+    const std::vector<ConduitPortAt> P = Conduit_CellPorts({ { 5, 0, 0 } }, Conduit_MachinePorts(true, false, false, false));
+    std::vector<ConduitJoint> j = Conduit_Joints({ Cable(1, 1, { {70, 4, 4}, {47, 4, 4} }) }, P);
+    ASSERT_EQ(j.size(), 1u);
+    EXPECT_EQ(P[j[0].portIdx].kind, ConduitPortKind::PowerIn);
+    EXPECT_EQ(P[j[0].portIdx].face, 1);
+    j = Conduit_Joints({ Cable(2, 1, { {44, 20, 4}, {44, 7, 4} }) }, P);
+    ASSERT_EQ(j.size(), 1u);
+    EXPECT_EQ(P[j[0].portIdx].kind, ConduitPortKind::PowerIn);
+    EXPECT_EQ(P[j[0].portIdx].face, 4);
+    j = Conduit_Joints({ Belt(3, { {70, 0, 4}, {46, 0, 4} }) }, P);
+    ASSERT_EQ(j.size(), 1u);
+    EXPECT_EQ(P[j[0].portIdx].kind, ConduitPortKind::ItemIn);
+    // a pipe: no fluid port on this machine
+    EXPECT_TRUE(Conduit_Joints({ Pipe(4, 1, { {70, 4, 4}, {47, 4, 4} }) }, P).empty());
 }
 
 TEST(Conduit, BeltSaveLoad) {
