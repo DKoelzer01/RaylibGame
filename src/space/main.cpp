@@ -8660,7 +8660,9 @@ int main(int argc, char** argv)
                         const float target = damCrest - 0.3f, su0 = surfaceAt(damUp, damLvU);
                         world.camera.position = p->toWorld(at(off(damDir, damDown, 14.0f), damCrest + 3.5f)); world.camera.target = p->toWorld(at(off(damDir, damDown, -20.0f), damLevel));
                         world.camera.up = p->dirToWorld(damDir); player.position = world.renderOrigin + world.camera.position;
-                        if (tk - fillTick >= 8) { fillTick = tk; poured += Fluid::Pour(*p, at(damUp, su0 > -1e8f ? su0 + 0.2f : damLvU - 0.3f), 15.0f); }
+                        const Vector3 pp = off(damDir, damDown, -40.0f); // pour 40 m upstream of the wall; the probe 12 m upstream sees the pool arrive
+                        const float sp = surfaceAt(pp, damLvU);
+                        if (tk - fillTick >= 8 && sp < target + 0.2f) { fillTick = tk; poured += Fluid::Pour(*p, at(pp, sp > -1e8f ? sp + 0.2f : damLvU - 0.3f), 5.0f); }
                         const double fillFt = (double)(tk - fillStart) * 0.025;
                         if (su0 >= target || fillFt > 200.0 || GetTime() - damT0 > 300.0) {
                             printf("bench: dam: pre-fill: upstream surface %.2f m (target %.2f m = crest - 0.3), %.0f m^3 poured, %.0f fluid s, %.0f wall s\n", su0, target, poured, fillFt, GetTime() - damT0);
@@ -8813,8 +8815,8 @@ int main(int argc, char** argv)
                             if (stallT < 0.0 || su > stallLevel + 0.05f) { stallT = ft; stallLevel = su; }
                             else if (bypassT < 0.0 && spillT < 0.0 && ft - stallT > 45.0 && damMaxU >= damLvU + 0.2f) bypassT = ft;
                         }
-                        if (ft - lastPrint >= 10.0) {
-                            lastPrint = ft;
+                        if (t - lastPrint >= 20.0) {
+                            lastPrint = t;
                             const Fluid::Stats s = Fluid::GetStats();
                             printf("bench: dam ft=%3.0f s (wall %.0f s): upstream surface %s, downstream %s; %d reaches released, %d springs, %d bricks (%d awake), %.0f m^3, step %.2f ms (max %.2f); upstream cell %s\n",
                                    ft, t, su < -1e8f ? "dry" : TextFormat("%.2f", su), sd < -1e8f ? "dry" : TextFormat("%.2f", sd), Fluid::ReleasedReaches(), Fluid::SourceCount(), s.bricks, s.activeBricks, s.volume, s.stepMs, s.maxStepMs,
