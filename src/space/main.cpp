@@ -4273,20 +4273,20 @@ int main(int argc, char** argv)
                         Factory::Seed(p->id, plot->id, fibreFire, "fibre", 3);
                         v = view(fibreFire);
                         check(v.hasFuelSlot && v.fuelSlot.first == "fibre" && v.fuelSlot.second >= 1, "fibre lights a campfire");
-                        // #193: kiln, ore in, coal as fuel; mid-craft the ore is still in the input slot; taking it cancels the craft.
+                        // #193: kiln, copper ore in, coal as fuel; mid-craft the ore is still in the input slot; taking it cancels the craft.
                         Factory::Seed(p->id, plot->id, kiln, "coal", 4);
-                        Factory::Seed(p->id, plot->id, kiln, "iron_ore", 1);
+                        Factory::Seed(p->id, plot->id, kiln, "copper_ore", 1);
                         Factory::WaitTicks(60);
                         v = view(kiln);
-                        check(v.fuelSlot.first == "coal" && v.duration > 0 && v.progress > 0 && inputCount(v, "iron_ore") == 1, "mid-craft the ore is still in the input slot");
+                        check(v.fuelSlot.first == "coal" && v.duration > 0 && v.progress > 0 && inputCount(v, "copper_ore") == 1, "mid-craft the ore is still in the input slot");
                         Factory::TakeSlot(p->id, plot->id, kiln, 0, 0);
                         Factory::WaitTicks(400);
                         v = view(kiln);
-                        check(v.duration == 0 && outputCount(v, "iron_ingot") == 0, "taking the ore out cancels the craft");
-                        Factory::Seed(p->id, plot->id, kiln, "iron_ore", 1);
+                        check(v.duration == 0 && outputCount(v, "copper_ingot") == 0, "taking the ore out cancels the craft");
+                        Factory::Seed(p->id, plot->id, kiln, "copper_ore", 1);
                         Factory::WaitTicks(400);
                         v = view(kiln);
-                        check(outputCount(v, "iron_ingot") == 1 && inputCount(v, "iron_ore") == 0, "a finished craft takes its ore and makes an ingot");
+                        check(outputCount(v, "copper_ingot") == 1 && inputCount(v, "copper_ore") == 0, "a finished craft takes its ore and makes an ingot");
                         // #229: a boiler without a cable: fuel alone does nothing (no water); a bucket of water lights it, it heats
                         // up, then banks its fire (no load) and the empty bucket comes back.
                         Factory::Seed(p->id, plot->id, boiler, "coal", 8);
