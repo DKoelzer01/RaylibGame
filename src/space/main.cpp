@@ -3498,6 +3498,7 @@ int main(int argc, char** argv)
                             treeMin = 1e9f;
                         }
                     } else if (treePhase == 2) {
+                        if (loading || !player.grounded) treeStart = SimTime(); // (#3051) the spawn's loading screen holds the player: time the walk from when it can move
                         const Vector3 lf = p->toLocalOf(player.position, world.renderOrigin);
                         const Vector3 d = Vector3Subtract(lf, treeTarget.base);
                         const Vector3 side = Vector3Subtract(d, Vector3Scale(treeTarget.up, Vector3DotProduct(d, treeTarget.up)));
