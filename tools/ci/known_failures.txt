@@ -8,13 +8,10 @@
 # 8); past it the owner fixes the failure, drops the line or renews it. "until never" only for a baseline or diagnostic kept
 # by design. Tools and CI's 4-hourly digest proposes dropping a line after 5 passes in a row, and a line for any runner
 # scenario under 90% pass that has none.
-join: creature \(                      | #1421 | [UI/UX, until 2026-12-05] clients spend the join sync while the creature lives (fix in review)
-test_join: the creature bit nobody     | #1421 | [UI/UX, until 2026-12-05] the host's own count of the creature's bites: the clients are still in the join sync when it fell (run 46247343754: bites on players 0)
-bench: join \([a-z]+, session          | #1421 | [UI/UX, until 2026-12-05] each session's verdict includes the creature check above
+test_join: the creature bit nobody     | #1421 | [UI/UX, until 2026-12-14] seen again in nightly 47619869567 (2026-12-06); the host's own count of the creature's bites: the clients are still in the join sync when it fell (run 46247343754: bites on players 0)
 bench: join: could not join            | #2720 | [Tools, until 2026-12-07] the host stalls 15 s in its handshake step on a loaded runner (load1 17-49 on 12 CPUs); the clients give up
 test_join: bake download \(#998\)       | #2720 | [Tools, until 2026-12-07] follows the failed join above: alice and bob never get the bake offer
 test_join: rejoin cache \(#2261\): carol 'no verdict' | #2720 | [Tools, until 2026-12-07] carol's join ran out of time on the same loaded runner
-join: team \(                          | #1421 | [UI/UX, until 2026-12-05] the creature killed a player, who respawned far from the other (the fix keeps them alive)
 parity fluid/                          | #968  | [Water, until never] CPU vs GPU fluid paths part by a unit (diagnostic, informational)
 bench: half:                           | #968  | [Water, until never] the exact-halfway rounding check (diagnostic)
 fluid/flow-meter                       | #1447 | [Water, until never] the runner's GPU fluid step is ~35x slower; local-only since #1448
@@ -22,15 +19,7 @@ fluid/pond                             | #1447 | [Water, until never] the runner
 bench: flow: reached the channel end   | #1512 | [Water, until 2026-12-05] --test-flow-sea passed on a river mouth; re-baselining at a genuine sea spot (fails there with the valley widths off too)
 fluid/u-bend-off -> FAIL               | #1168 | [Water, until never] baseline by design: the pressure pass off (RAYLIBGAME_FLUID_PRESSURE=0), the pits stand ~1.77 m apart (want < 0.15)
 fluid/u-bend-off-cpu -> FAIL           | #1168 | [Water, until never] the CPU twin of fluid/u-bend-off, same check
-frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-05] 1 of 3 checks fails in ~10% of runs, on m84 too (run 45238791747); flaky, being made deterministic
-net/late-join-lag -> FAIL               | #1972 | [Tools, until 2026-12-05] the sim runs ahead of the wall-clock join (step deadline, or bob not in yet) (14/20 recent runs pass); PR #2132 (#2119) is the fix to try
-passed its deadline of [0-9]+ s sim \(waiting for (2 s of play and )?an idle world\) | #2119 | [UI/UX, until 2026-12-05] a step's sim deadline runs out while it waits for streaming on a busy runner (sinkhole, ponds, rocket/frame-save, soi-trip: 2026-11-28); drop this line when #2119's fix merges
-build/multiblock-lamps -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render (#2130) it draws nothing, so the drawn check reads 0; fix: needsRender
-build/multiblock-ghost -> FAIL         | #2375 | [Tools, until 2026-12-05] run no-render the craft queue (inside GameUI_Draw) never runs; fix: needsRender
-ui/map-live -> FAIL                     | #2423 | [UI/UX, until 2026-12-06] the furnace is not machine on the close-up map (since the #2103 sync); the pit depth is -3.3 m (since #2339, #2341 or #2376)
-perf/creatures-crowd -> FAIL              | #2586 | [L&G, until 2026-12-03] "loading screen ended on its timeout" on a loaded runner (17/20 pass)
-perf/creatures-crowd-200 -> FAIL          | #2586 | [L&G, until 2026-12-03] same as perf/creatures-crowd: the loading screen times out on a loaded runner
-creatures/arena-scavenger -> FAIL         | #2601 | [L&G, until 2026-12-03] the thief sometimes never takes the pile (about 18/20 pass)
-fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-06] fails in ~75% of runs (5/20 pass), also on branches without the #2037 pressure change; being diagnosed
+frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-14] 1 of 3 checks fails (frames/build-hold-pose 16/20 recent runs pass, build-hold 20/20; last fail 2026-12-07); flaky, being made deterministic
+fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-14] 0/20 recent runs pass (the last 4 nightlies TIMEOUT: sim stops advancing while waiting for the water asleep); being diagnosed
 water/diagonal-corner -> FAIL            | #1773 | [Water, until 2026-12-05] the corner wedge (3.7 cm): water remeshes are wall-clock paced, so a fast null-GL sim rebuilds rarely (3 of the last 40 PR runs) (nogl only)
 net/late-join-lag -> FAIL                | #1972 | [Tools, until 2026-12-05] sim-time join deadlines expire when the sim runs 30-50x real time (3 of the last 40 PR runs; GPU runner 14/20) (nogl only)
