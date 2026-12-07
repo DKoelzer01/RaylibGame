@@ -3473,8 +3473,8 @@ int main(int argc, char** argv)
                     else if (treePhase == 0) {
                         player.spawnOn(world, *p, StartSpawnDir(*p));
                         treePhase = 1;
-                        treeStart = GetTime();
-                    } else if (treePhase == 1 && GetTime() - treeStart > 1.0 && player.grounded) {
+                        treeStart = SimTime();
+                    } else if (treePhase == 1 && SimTime() - treeStart > 1.0 && player.grounded) {
                         std::vector<Trunk> near;
                         const Vector3 feet = (player.position - world.renderOrigin).toFloat();
                         p->trees->trunksNear(p->toLocal(feet), 400.0f, near);
@@ -3494,20 +3494,20 @@ int main(int argc, char** argv)
                                        best, Vector3Distance(nl, treeTarget.base), treeTarget.height, Vector3Length(treeTarget.base), Vector3Length(nl));
                             }
                             treePhase = 2;
-                            treeStart = GetTime();
+                            treeStart = SimTime();
                             treeMin = 1e9f;
                         }
                     } else if (treePhase == 2) {
                         const Vector3 lf = p->toLocalOf(player.position, world.renderOrigin);
                         const Vector3 d = Vector3Subtract(lf, treeTarget.base);
                         const Vector3 side = Vector3Subtract(d, Vector3Scale(treeTarget.up, Vector3DotProduct(d, treeTarget.up)));
-                        if (GetTime() - treeStart > 1.0 && treeMin > 1e8f) printf("bench: trees: start %.1f m from the trunk axis, grounded %d\n", Vector3Length(side), player.grounded);
-                        if (GetTime() - treeStart > 1.0) {
+                        if (SimTime() - treeStart > 1.0 && treeMin > 1e8f) printf("bench: trees: start %.1f m from the trunk axis, grounded %d\n", Vector3Length(side), player.grounded);
+                        if (SimTime() - treeStart > 1.0) {
                             player.forward = p->dirToWorld(Vector3Normalize(Vector3Negate(side)));
                             player.autoWalk = true;
                             treeMin = std::min(treeMin, Vector3Length(side));
                         }
-                        if (GetTime() - treeStart > 5.0) {
+                        if (SimTime() - treeStart > 5.0) {
                             player.autoWalk = false;
                             const float limit = treeTarget.radius + player.radius - 0.05f;
                             printf("bench: trees: %d tiles, %d instances drawn; walked into a %.1f m trunk (r %.2f m): closest %.2f m from its axis (limit %.2f): %s\n",
