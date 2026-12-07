@@ -8822,6 +8822,16 @@ int main(int argc, char** argv)
                             const bool backs = damMaxU >= damLvU + 0.2f && damMaxU >= damCrest - 0.25f, spills = spillT >= 0.0 && su > -1e8f && su <= damCrest + 1.5f * weirH;
                             const bool around = bypassT >= 0.0; // rose, then held under the crest while fed: it went around (#666)
                             if (around) printf("bench: dam: the water went around the dam, the weir was not tested (#2205) -> FAIL\n");
+                            if (around) {
+                                // #2205 diagnosis: across the dam line (w m from the channel centre) the ground, and the water surface 3 m upstream and 3 m downstream of it ("-": dry).
+                                std::string prof;
+                                for (float w = -(damHW + 30.0f); w <= damHW + 30.0f; w += 3.0f) {
+                                    const Vector3 dw = off(damDir, damSide, w);
+                                    const float su3 = surfaceAt(off(dw, damDown, -3.0f), damLvU), sd3 = surfaceAt(off(dw, damDown, 3.0f), damLvD);
+                                    prof += TextFormat(" %+.0f:%.2f/%s/%s", w, pf->elevation(dw), su3 < -1e8f ? "-" : TextFormat("%.2f", su3), sd3 < -1e8f ? "-" : TextFormat("%.2f", sd3));
+                                }
+                                printf("bench: dam: leak profile (w:ground/upstream surface/downstream surface):%s\n", prof.c_str());
+                            }
                             printf("bench: dam: %d reaches released; upstream rose %.2f -> %.2f m (crest %.2f), spilled after %.0f s and holds at %.2f m; %s; downstream %.2f -> lowest %.2f, now %.2f m -> %s\n",
                                    released, damLvU, damMaxU, damCrest, spillT, su, around ? TextFormat("went around the dam (held at %.2f m from %.0f s)", stallLevel, stallT) : "did not go around",
                                    damLvD, damMinD, damLateD, released >= 1 && backs && spills && !around && damDrift > 0.0f ? "PASS" : "FAIL");
