@@ -115,9 +115,18 @@ bool StructPlan_BuildShell(const StructPlan& p, const SpLayout& L, SpBuilt& out)
         else if (B.y + B.h == A.y) { vertical = false; gy = A.y; lo = std::max(A.x, B.x); hi = std::min(A.x + A.w, B.x + B.w); }
         else continue; // the rects do not share a wall line: no gap to cut
         if (hi <= lo) continue;
-        // The gap: the wall blocks standing in it at the two walkable levels are pulled out.
-        for (int t = lo; t < hi; t++) {
-            const int bx = vertical ? gx : t, by = vertical ? t : gy;
+        // Room-room: the gap bu along the shared overlap, by the same rule as an outside wall.
+        int across = 0; // the layout abuts rooms, so a shared wall is two bu thick: the step into B's ring column
+        if (!aOut && !bOut) {
+            const int len = hi - lo;
+            const int along = len <= 2 ? lo + len / 2 : lo + 1 + (int)((uint32_t)(Unit(h) * (uint32_t)(len - 2)) % (uint32_t)(len - 2));
+            if (vertical) { gy = along; across = B.x == A.x + A.w ? 1 : -1; }
+            else          { gx = along; across = B.y == A.y + A.h ? 1 : -1; }
+        }
+        // The gap: the wall blocks standing in it (A's ring bu and, between rooms, B's behind it) at the two walkable
+        // levels are pulled out.
+        for (int t = 0; t <= (across != 0 ? 1 : 0); t++) {
+            const int bx = gx + (vertical ? t * across : 0), by = gy + (vertical ? 0 : t * across);
             for (int lv = 0; lv < 2; lv++) {
                 const int y = k * kStorey + 2 * lv;
                 out.parts.erase(std::remove_if(out.parts.begin(), out.parts.end(), [bx, y, by](const Part& q) {
