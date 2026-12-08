@@ -302,6 +302,137 @@ bool Rbm_Parse(const uint8_t* buf, size_t size, bool verifyData, RbmFile* out, s
     return true;
 }
 
+// Serialize a .rbm file (see the header for the layout). Every integer is little-endian, written byte by byte (never
+// by casting a pointer, so the file is identical on every host). Sections are built into temporary buffers first so a
+// later validation failure cannot leave a partial *out. On success *out holds the whole file; on failure it is empty.
+bool Rbm_Write(const RbmBuild& in, std::vector<uint8_t>* out, std::string* err) {
+    if (out) out->clear();   // empty on every failure path
+
+    // Little-endian writers, byte by byte.
+    auto putU32 = [](std::vector<uint8_t>& dst, uint32_t v) {
+        for (int i = 0; i < 4; ++i) dst.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+    };
+    auto putU64 = [](std::vector<uint8_t>& dst, uint64_t v) {
+        for (int i = 0; i < 8; ++i) dst.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+    };
+    auto putBytes = [](std::vector<uint8_t>& dst, const void* p, size_t n) {
+        const uint8_t* src = static_cast<const uint8_t*>(p);
+        for (size_t i = 0; i < n; ++i) dst.push_back(src[i]);
+    };
+    auto alignUp = [](uint64_t n) { return ((n + kRbmAlign - 1) / kRbmAlign) * kRbmAlign; };
+
+    // Input validation before any allocation.
+    if (in.tensors.size() > kRbmMaxTensors || in.meta.size() > kRbmMaxMeta) {
+        if (err) *err = "count too large";
+        return false;
+    }
+    for (const RbmMeta& m : in.meta) {
+        if (m.key.empty() || m.key.size() > kRbmMaxName) {
+            if (err) *err = "meta key";
+            return false;
+        }
+        if (m.kind > 2) {
+            if (err) *err = "meta kind";
+            return false;
+        }
+        if (m.kind == kRbmMetaString && m.s.size() > kRbmMaxString) {
+            if (err) *err = "meta string";
+            return false;
+        }
+    }
+    std::set<std::string> names;   // a duplicate name would make Rbm_Find ambiguous
+    for (const RbmBuildTensor& t : in.tensors) {
+        if (t.name.empty() || t.name.size() > kRbmMaxName) {
+            if (err) *err = "tensor name";
+            return false;
+        }
+        if (t.nDims == 0 || t.nDims > kRbmMaxDims) {
+            if (err) *err = "tensor dims";
+            return false;
+        }
+        uint64_t want = 0;
+        if (!Rbm_TensorBytes(t.quant, t.dims, t.nDims, &want) || t.data.size() != want) {
+            if (err) *err = "tensor data size: " + t.name;
+            return false;
+        }
+        if (!names.insert(t.name).second) {
+            if (err) *err = "duplicate tensor name: " + t.name;
+            return false;
+        }
+    }
+
+    // Meta section: entries first, then the checksum over those entry bytes (not the header or another section).
+    std::vector<uint8_t> metaEntries;
+    for (const RbmMeta& m : in.meta) {
+        putU32(metaEntries, static_cast<uint32_t>(m.key.size()));
+        putBytes(metaEntries, m.key.data(), m.key.size());
+        putU32(metaEntries, m.kind);
+        if (m.kind == kRbmMetaString) {
+            putU32(metaEntries, static_cast<uint32_t>(m.s.size()));
+            putBytes(metaEntries, m.s.data(), m.s.size());
+        } else {
+            putU64(metaEntries, m.u);
+        }
+    }
+    std::vector<uint8_t> metaSection = metaEntries;
+    putU64(metaSection, Rbm_Fnv1a64(metaEntries.data(), metaEntries.size()));
+
+    // Tensor table: entries, then the checksum over those entry bytes. Offsets are relative to the data section.
+    std::vector<uint8_t> tableEntries;
+    uint64_t dataOffset = 0;
+    uint64_t prevEnd = 0;
+    for (const RbmBuildTensor& t : in.tensors) {
+        const uint64_t bytes = t.data.size();
+        const uint64_t offset = prevEnd == 0 ? 0 : alignUp(prevEnd);
+        putU32(tableEntries, static_cast<uint32_t>(t.name.size()));
+        putBytes(tableEntries, t.name.data(), t.name.size());
+        putU32(tableEntries, t.quant);
+        putU32(tableEntries, t.nDims);
+        for (uint32_t d = 0; d < t.nDims; ++d) putU64(tableEntries, t.dims[d]);
+        putU64(tableEntries, offset);
+        putU64(tableEntries, bytes);
+        putU64(tableEntries, Rbm_Fnv1a64(t.data.data(), t.data.size()));
+        prevEnd = offset + bytes;
+    }
+    std::vector<uint8_t> table = tableEntries;
+    putU64(table, Rbm_Fnv1a64(tableEntries.data(), tableEntries.size()));
+
+    // Section order and data placement. The data section starts after the table, rounded up to 64 bytes; the first
+    // tensor is always at relative offset 0.
+    const uint64_t metaOffset = kRbmHeaderBytes;
+    const uint64_t tableOffset = metaOffset + metaSection.size();
+    dataOffset = alignUp(tableOffset + table.size());
+    const uint64_t fileSize = in.tensors.empty() ? dataOffset : dataOffset + prevEnd;
+
+    // Header: the checksum covers bytes 0..55, before the checksum field is appended.
+    std::vector<uint8_t> header;
+    header.reserve(kRbmHeaderBytes);
+    putBytes(header, "RBM1", 4);
+    putU32(header, kRbmVersion);
+    putU32(header, in.arch);
+    putU32(header, 0);   // flags reserved
+    putU32(header, static_cast<uint32_t>(in.tensors.size()));
+    putU32(header, static_cast<uint32_t>(in.meta.size()));
+    putU64(header, metaOffset);
+    putU64(header, tableOffset);
+    putU64(header, dataOffset);
+    putU64(header, fileSize);
+    const uint64_t headerChecksum = Rbm_Fnv1a64(header.data(), header.size());
+    putU64(header, headerChecksum);
+
+    out->insert(out->end(), header.begin(), header.end());
+    out->insert(out->end(), metaSection.begin(), metaSection.end());
+    out->insert(out->end(), table.begin(), table.end());
+    if (dataOffset > out->size()) out->resize(static_cast<size_t>(dataOffset), 0);   // zero padding after the table
+    for (size_t i = 0; i < in.tensors.size(); ++i) {
+        const RbmBuildTensor& t = in.tensors[i];
+        uint64_t expectedOffset = i == 0 ? 0 : alignUp(out->size() - dataOffset);
+        if (expectedOffset != out->size() - dataOffset) out->resize(static_cast<size_t>(expectedOffset), 0);
+        out->insert(out->end(), t.data.begin(), t.data.end());
+    }
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
