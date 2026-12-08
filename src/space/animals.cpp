@@ -177,6 +177,7 @@ struct Animal {
     double angryUntil = -1.0, lastBite = -1.0; // hostile: charging until (world time); the last bite
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
     float windUpHeading = 0.0f;  // (#1227) its heading when the wind-up began: held until the strike
+    float windLen = 0.5f; // (#3092) length of its running melee wind-up (a heavy one is longer): the avatar's arm rise follows it
     Vector3 home{};              // (#1227) a cave creature's spawn floor (body-local): where it goes back to
     bool hasHome = false;
     StatusState status;          // (#1215) burn, chill, bleed, poison
@@ -339,6 +340,18 @@ const std::string& OozeOre(Animal& a) {
 constexpr float kRockMargin = 0.1f;
 constexpr double kBiteWindUp = 0.5; // s from the warning to the strike (#165): time to step back or raise a shield
 int gMovesPicked[(int)MoveKind::Count] = {}; // (#3092 tests) moves picked so far, per (int)MoveKind
+
+// (#3092 tests) One row of the fight log (RAYLIBGAME_FIGHT_LOG, CSV, header on the first row): a move picked, the
+// distance to its target, what the fight memory holds and its share of health left.
+void FightLog(double t, const std::string& sp, uint64_t id, MoveKind k, float dist, const FightMemory& m, float health01) {
+    static const char* path = getenv("RAYLIBGAME_FIGHT_LOG");
+    if (!path || !*path) return;
+    FILE* f = fopen(path, "ab");
+    if (!f) return;
+    if (ftell(f) == 0) fprintf(f, "t,species,id,move,dist,swings,avoided,health\n");
+    fprintf(f, "%.2f,%s,%llu,%s,%.2f,%.2f,%.2f,%.2f\n", t, sp.c_str(), (unsigned long long)id, Move_Name(k), dist, m.swings, m.avoided, health01);
+    fclose(f);
+}
 
 // The surface point under a body-local direction, and whether an animal may stand there. The ground is the
 // density field (#223: the height map ignored the 3D band, crags, tors, digs and builds, so animals walked
@@ -1707,7 +1720,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             for (Percept& p : bi.others) if (p.id & kPlayerPercept) p.heard = simClock - a.heardPlayerAt < 4.0;
             bo = Brain_Step(a.brain, *cs, bi, brainDt);
             a.lastBo = bo; a.lastDecideAt = simClock;
-            if (bo.picked && bo.moveKind != MoveKind::Approach) ++gMovesPicked[(int)bo.moveKind]; // (#3092 tests)
+            if (bo.picked && bo.moveKind != MoveKind::Approach) {
+                ++gMovesPicked[(int)bo.moveKind]; // (#3092 tests)
+                FightLog(simClock, s.id, a.netId, bo.moveKind, pdist, a.brain.mem, a.health / s.health); // (#3092 tests)
+            }
             } else { bo = a.lastBo; bo.windUpStarted = bo.strike = false; bo.feint = bo.picked = false; ++gAiReused; } // (#1650) between decisions
             if (bo.mood == Mood::Idle && Rand01(a.rng) < step / 12.0f) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos); // (#1363) an idle call now and then (~12 s)
             if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { const Percept* pp = nullptr; for (const Percept& q : bi.others) if (q.id & kPlayerPercept) pp = &q;
@@ -1889,10 +1905,11 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             }
             if (windUp) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
+                if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
-                if (atPlayer && tg->session == 0) { Audio_Play(Sfx::Error, 0.5f, 0.35f);
+                if (atPlayer && tg->session == 0) { Audio_Play(Sfx::Error, bo.heavy ? 0.8f : 0.5f, bo.heavy ? 0.2f : 0.35f); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
-                Subtitles_Event(s.name + " " + (cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
+                Subtitles_Event(s.name + " " + (cs && bo.heavy ? "raises its weapon high" : cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
             // (#3092) A feint broke off: the wind-up it had shown is withdrawn, and the player hears it.
             if (bo.feint) {
@@ -2764,7 +2781,7 @@ static AvatarState HumanoidOf(const Animal& a, const Species& s, const Planetoid
     av.held = a.thrower ? "stone" : s.held == "none" ? "" : !s.held.empty() ? s.held : "torch"; // (#1227: a miner's rusted pick; #2496 a shade: empty-handed)
     const bool winding = a.windUpAt >= 0.0 || a.throwWindAt >= 0.0;
     av.action = winding ? 1 : 0;
-    av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / 0.6) : 0.0f;
+    av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / (a.windUpAt >= a.throwWindAt ? std::max(0.1, a.windLen * 1.2) : 0.6)) : 0.0f; // (#3092) the arm rise follows the melee wind-up's length
     av.suitColor = s.body;
     av.model = "creature:" + s.id; // (#2863) its own model on the avatar's rig if models.txt has one (the shade), else the suit
     return av;
