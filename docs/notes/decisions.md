@@ -640,6 +640,53 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   is the current source; GitHub board 5 lags in places, so where they differ the knowledge store wins and the board is
   corrected. Priority: high, but it must not block the local AI stack or the Basalt work.
 
+## Civilization, history and humanoid minds (user, 2026-12-08 02:42, #3146 Q1-Q6 "yes to all"; plan `Z:\claude-media\notes\research\2026-12-08-civilization-and-mind-hierarchy-plan.md`)
+- **Q1:** humanoid daily life (jobs, schedules, errands) runs on the one #3089/#3086 picker; the civilization levels
+  only weight it. No separate utility AI.
+- **Q2:** today's peoples are towns descended from the colony's survivors plus bandit clans; the native civilization
+  is gone (ruins, artifacts, myths). Scale (data, tuned in playtest): 10-15 towns, 40-80 hamlets and camps, 3-6
+  factions, a village 1-3 km from spawn, at most 30 NPC bodies in a loaded town.
+- **Q3:** the Legends screen is revealed by discovery (ruins, books, rumours, talking); "show all" in creative.
+- **Q4:** the player's base is a site in history (factions trade, petition and react). Raids on it and bounties
+  against the player are on by default, with a world option to turn them off; peaceful worlds keep trade and petitions.
+- **Q5:** overheard threats only raise a guard's suspicion; a crime needs a witnessed act. Overhearing stays on with no
+  indicator.
+- **Q6:** on the default CPU path the model writes prose and plays leaders in conversation; model steering of NPC
+  minds (daily plans) is built only after it shows a visible gain over the rules. A dedicated server or GPU raises
+  every cap.
+- Steps are sub-issues of #3146: track A #3161-#3166, track B #3167 (N1, humanoid bodies, the critical path)-#3171 and
+  #3147, track C #3172-#3173, track D #3174-#3180 with #3151; H5 is #3154. Colony management is tracked in #3181.
+
+## Colony management (user, 2026-12-08 07:07, #3181; note `Z:\claude-media\notes\research\2026-12-08-colony-management.md`)
+- **No town-hall block.** Recruitment comes from natural play: a wanderer becomes a companion, then a settler; also
+  hiring residents and buying a town plot (#3188). The game recognises a settlement from what was built (#3189).
+- **Needs** are RimWorld style (beds, meals, safety, rest, mood, leaving; #3189). Towns get the player's tech and
+  advance with them (#3190).
+- **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. Rail does not exist yet: a
+  railways are part of #159 (Create-style contraptions and vehicles), like the Create mod's trains: #3193, Progression
+  (user, 07:15).
+- **Factory link accepted:** colonists haul to and from item nets and run early machines; colony storage joins the
+  network.
+- **Research (user, 07:15):** colonists can research, from a queue the player picks or on their own, but never advance
+  a tier without the player (#3181, #1030).
+- **Builders and blueprints (user, 07:22):** colony builders build blueprint ghosts from colony storage (#3198) and
+  design new blueprints from an instruction (#3199). Town and builder designs may take a while to plan when that looks
+  believable and matches the town; effort and style come from the instruction (or the surroundings), and the default
+  is modest quality with details. Note `Z:\claude-media\notes\research\2026-12-08-builders-and-blueprints.md`.
+
+## In-game AI integration (user, 2026-12-08 08:01 "Go with all", #3104; plan `Z:\claude-media\notes\research\2026-12-08-ai-integration-plan.md` section 5.1)
+- D1: one 0.8 B-class base for every model class at v1, confirmed by the zero-shot and first-adapter evals before runtime code is tied to a size; 2 B stays a later option for the GPU path and dedicated servers.
+- D2: one shared base now; a from-scratch structured-output model is a study, run only if the evals show a shortfall.
+- D3: dense first, in a form llama.cpp runs (the oracle for goldens, the quantiser, the speed gate). Architectures llama.cpp cannot run (looped, Ark-style) are a separate project with their own PyTorch goldens.
+- D4: a pass line per class: dialogue and orders may cost up to ~3 ms p99 during a conversation; background classes stay under 0.5 ms p99 through a frame-aware throttle.
+- D5: owners: Tools and CI owns the runtime, the converter, `llmrun` and the data and training pipeline; Lighting and Graphics owns the GL path; UI/UX and Adventure owns the game side of `llm.h`.
+- D6: training on the PC, in a container or a self-contained environment outside the repo. Data generation runs at night with Basalt up; Basalt stops for 1-2 h training windows. The server's card stays with code_worker.
+- D7: weights live in a versioned folder on the share, fetched by hash for playtest and release builds, never in git. CI uses a synthetic model.
+- D8: text dialogue first. The speech study runs now; speech is built after #3126 (first trader).
+- D9: the first trader may be a stand-in without a humanoid body, on a simple screen.
+- D10: at Low: CPU only, dialogue and orders on, background classes on rules by default with a switch. Final values after the Low measurements.
+- Training data (user, relayed 08:03): Qwen4 data generation starts per system as soon as that system's design is done, trader dialogue first, on spare Qwen4 capacity (the PC first).
+
 ## Answers to the open questions (user, 2026-12-08 13:55 UTC, PR #3150 thread)
 The user answered questions.md items 1-9 and 12-18 with "Yes to all and/or go with your suggestions", with two
 exceptions (items 7 and 15). Each line is what that yes means, taken from the question or its recommendation.

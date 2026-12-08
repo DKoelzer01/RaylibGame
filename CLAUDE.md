@@ -180,6 +180,11 @@ test; add a line when something goes wrong).
     Pin every value, name, input and the test in the spec; for files over ~1,000 lines give the function, its line range
     and the insertion point; test+fix chunks set `must_fail_on_base=true`. Build and test in the sandbox
     (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
+  - **Delegates first (user, 2026-12-08, #3184):** prefer a Qwen4 delegate (`delegate_request`, `tools/delegate.sh`) for
+    writes; call code_worker directly only for what a delegate can't take.
+  - **Always wait (user, 2026-12-08, #3184):** every direct code_worker call is followed by `code_worker_wait` (minutes=1,
+    repeated until the job finishes). Never end a turn while a code_worker job is pending (a coordinator sat idle from
+    02:55 to 06:46 on 2026-12-08 after ending a turn with one queued).
   - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
     spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
     role that reads every diff before `ready`).
