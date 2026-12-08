@@ -79,6 +79,7 @@ DVec3 gSpotLocal; std::string gSpotItem; bool gSpotValid = false;
 std::vector<std::string> gGatherDrops; std::vector<int> gGatherBefore; int gGatherNeed = 0;
 double gGatherNoGain = 0.0; std::string gGatherTool; uint64_t gGatherPlantId = 0; int gGatherPhase = 0;
 Vector3 gGatherAt{0,0,0}; Vector3 gGatherNext{0,0,0}; double gGatherLost = 0.0, gGatherTravel = 0.0, gGatherNextDist = 0.0; int gGatherLast = 0;
+float gGatherAimUp = 1.0f, gGatherNextAimUp = 1.0f;
 
 // Mine action state (PtAct_Begin/Step)
 int gMinePhase = 0; // 0 not started, 1 travelling, 2 digging
@@ -156,6 +157,10 @@ static void PtAct_MergeDrops(std::vector<std::string>& drops, std::vector<int>& 
         drops.push_back(add[i]); before.push_back(addCounts[i]);
     }
 }
+
+// (#3098) Height above the base to aim a gather at: a tree's trunk low down, a bush or stone at half its height (the
+// point terraintool.cpp's chip particles use), so the camera ray picks small plants too.
+static float PtAct_AimHeight(bool tree, float height) { return tree ? std::min(1.2f, height * 0.3f) : height * 0.5f; }
 
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now) { return before != now; }
 
@@ -255,7 +260,7 @@ void PtAct_Begin(const PtAction& act) {
     gUseStarted = false; gUseWait = 0; gUseElapsed = 0; gWaitStarted = false; gWaitSawWorking = false; gWaitTotal = 0; gWaitElapsed = 0; gWaitPart = -1; gWaitOut.clear();
     gMetres = 0.0; gGotoPhase = 0;
     gGatherDrops.clear(); gGatherBefore.clear(); gGatherNeed = 0; gGatherNoGain = 0.0; gGatherPhase = 0;
-    gGatherAt = { 0, 0, 0 }; gGatherNext = { 0, 0, 0 }; gGatherLost = 0.0; gGatherTravel = 0.0; gGatherNextDist = 0.0; gGatherLast = 0;
+    gGatherAt = { 0, 0, 0 }; gGatherNext = { 0, 0, 0 }; gGatherLost = 0.0; gGatherTravel = 0.0; gGatherNextDist = 0.0; gGatherLast = 0; gGatherAimUp = 1.0f; gGatherNextAimUp = 1.0f;
     gMinePhase = 0; gMineDepth = gMineDist = gMineTimer = gMineElapsed = 0; gMineNeed = 0;
     gMineDrops.clear(); gMineBefore.clear(); gMineTool.clear();
     gCraftCls.clear(); gCraftHeadMat.clear();
@@ -801,11 +806,12 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nearest plant " + std::to_string((DVec3(p.base) - pl).length()) + " m away; goto first"; return true;
             }
             const std::string treeLog = tree ? WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log : std::string();
-            gGatherDrops = PtAct_GatherDrops(tree, stone, treeLog); gGatherBefore.clear(); for (const auto& d : gGatherDrops) gGatherBefore.push_back(inventory.count(d)); gGatherNeed = gAct.n; gGatherNoGain = 0.0; gGatherTool = terrainTool.heldTool; gGatherPlantId = p.id; gGatherAt = p.base; gGatherLost = 0.0; gGatherLast = 0; gGatherPhase = 1;
+            gGatherDrops = PtAct_GatherDrops(tree, stone, treeLog); gGatherBefore.clear(); for (const auto& d : gGatherDrops) gGatherBefore.push_back(inventory.count(d)); gGatherNeed = gAct.n; gGatherNoGain = 0.0; gGatherTool = terrainTool.heldTool; gGatherPlantId = p.id; gGatherAt = p.base; gGatherAimUp = PtAct_AimHeight(p.tree(), p.height); gGatherLost = 0.0; gGatherLast = 0; gGatherPhase = 1;
             gScenarioInput = true; gFakeHeld |= 1ull << (int)Act::Primary;
             return false;
         }
         if (gGatherPhase == 1) {
+            gPrimaryLatch.latched = false; // (#895) a fell or a break latches LMB until a release: the playtester re-presses at once
             int gained = 0; for (size_t i = 0; i < gGatherDrops.size(); ++i) gained += inventory.count(gGatherDrops[i]) - gGatherBefore[i];
             if (gained > gGatherLast) { gGatherLast = gained; gGatherNoGain = 0.0; } else gGatherNoGain += GameFrameTime();
             if (gained >= gGatherNeed) {
@@ -817,9 +823,9 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             if (gGatherNoGain > 120.0) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "timeout"; out.text = "no gain for 120 game s"; return true;
             }
-            // Keep aiming at the stored target (chest high) while it is there, not wherever nearestPlant happens to land.
+            // Keep aiming at the stored target (at the plant's aim height) while it is there, not wherever nearestPlant happens to land.
             const Vector3 upAt = Vector3Normalize(gGatherAt);
-            const Vector3 at = Vector3Add(gGatherAt, Vector3Scale(upAt, 1.0f));
+            const Vector3 at = Vector3Add(gGatherAt, Vector3Scale(upAt, gGatherAimUp));
             const Vector3 plF = pl.toFloat();
             const Vector3 eye = Vector3Add(plF, Vector3Scale(Vector3Normalize(plF), 1.6f));
             player.forward = gBody->dirToWorld(Vector3Normalize(Vector3Subtract(at, eye)));
@@ -842,9 +848,9 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                     PtAct_MergeDrops(gGatherDrops, gGatherBefore, add, counts);
                 }
                 if (d <= 3.0) {
-                    gGatherAt = p.base; gGatherLost = 0.0;
+                    gGatherAt = p.base; gGatherAimUp = PtAct_AimHeight(p.tree(), p.height); gGatherLost = 0.0;
                 } else {
-                    gGatherNext = p.base; gGatherNextDist = d; gGatherTravel = PtAct_TravelSeconds(d, player.walkSpeed);
+                    gGatherNext = p.base; gGatherNextAimUp = PtAct_AimHeight(p.tree(), p.height); gGatherNextDist = d; gGatherTravel = PtAct_TravelSeconds(d, player.walkSpeed);
                     gFakeHeld &= ~(1ull << (int)Act::Primary); gGatherPhase = 2;
                 }
             }
@@ -856,7 +862,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             if (gGatherTravel > 0.0) return false;
             const DVec3 stand = PtAct_StandPoint(pl, DVec3(gGatherNext));
             player.placeAt(world, *gBody, (gBody->toWorldD(stand) - world.renderOrigin).toFloat());
-            gMetres += gGatherNextDist; gGatherAt = gGatherNext; gGatherLost = 0.0; gFakeHeld |= 1ull << (int)Act::Primary;
+            gMetres += gGatherNextDist; gGatherAt = gGatherNext; gGatherAimUp = gGatherNextAimUp; gGatherLost = 0.0; gFakeHeld |= 1ull << (int)Act::Primary;
             gGatherPhase = 1;
             return false;
         }
@@ -1131,6 +1137,12 @@ TEST(PtAct, MergeDrops) {
     EXPECT_EQ(b, (std::vector<int>{ 0, 0, 5 }));
     PtAct_MergeDrops(d, b, { "maple_log" }, { 7 });
     EXPECT_EQ(d.size(), 3u);
+}
+
+TEST(PtAct, AimHeight) {
+    EXPECT_FLOAT_EQ(PtAct_AimHeight(true, 2.0f), 0.6f);
+    EXPECT_FLOAT_EQ(PtAct_AimHeight(true, 10.0f), 1.2f);
+    EXPECT_FLOAT_EQ(PtAct_AimHeight(false, 0.4f), 0.2f);
 }
 
 TEST(PtAct, HeadMaterial) {
