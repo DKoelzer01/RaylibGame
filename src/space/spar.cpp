@@ -1,0 +1,550 @@
+// The sparring bot (#3093): see spar.h.
+#include "spar.h"
+
+#include <raymath.h>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+
+using namespace SparTune;
+
+bool Spar_Winded(const SparBot& b, double now) { return now < b.windedUntil; }
+
+MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in) {
+    // Stamina comes back once it has been left alone for kRegenDelay s.
+    if (now - b.staminaUsedAt >= kRegenDelay) b.stamina = std::min(kStaminaMax, b.stamina + kRegenPerSec * dt);
+    if (b.blocking && now >= b.blockUntil) b.blocking = false; // the shield goes down by itself after the hold
+    bool raiseStarted = false, dodgeStarted = false;
+    if (in.raise && !b.blocking && b.shield) {
+        b.blocking = true;
+        b.blockStartedAt = now;
+        b.blockUntil = now + kBlockHold;
+        b.parryLanded = false; // a parry is once per raise
+        raiseStarted = true;
+    }
+    if (in.dodge && !Spar_Winded(b, now) && b.stamina >= DefenseTune::kDodgeStamina && now - b.dodgeStart >= DefenseTune::kDodgeTime) {
+        b.stamina -= DefenseTune::kDodgeStamina;
+        b.staminaUsedAt = now;
+        b.dodgeStart = now;
+        b.invulnUntil = now + DefenseTune::kDodgeInvuln;
+        b.dodgeDir = in.dodgeDir;
+        ++b.dodges;
+        dodgeStarted = true;
+    }
+    MeleeInput mi;
+    mi.pressed = in.swing && !b.blocking && !dodgeStarted; // a swing needs a free hand and a free step
+    mi.block = raiseStarted;
+    mi.dodge = dodgeStarted;
+    mi.stamina = b.stamina;
+    const MeleeStep o = Melee_Step(b.melee, b.weapon, mi, dt);
+    if (o.cost > 0.0f) {
+        b.stamina = std::max(0.0f, b.stamina - o.cost);
+        b.staminaUsedAt = now;
+        if (b.stamina <= 0.0f) b.windedUntil = now + DefenseTune::kWindedTime; // run dry: winded
+    }
+    if (o.started) ++b.swings;
+    // Movement: a dodge covers its distance in its time, else the ordered move at the walk speed (slower winded, slower
+    // still with a tower shield raised).
+    float speed = kWalk;
+    if (Spar_Winded(b, now)) speed *= DefenseTune::kWindedWalk;
+    if (b.blocking && b.shield) speed *= b.shield->raisedWalk;
+    Vector3 move = in.move * speed;
+    if (now - b.dodgeStart < DefenseTune::kDodgeTime) move = b.dodgeDir * (DefenseTune::kDodgeDistance / DefenseTune::kDodgeTime);
+    b.pos = Vector3Add(b.pos, Vector3Scale(move, dt));
+    return o;
+}
+
+StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable) {
+    if (now < b.invulnUntil) return StrikeResult::Dodged; // the dodge's invulnerability
+    if (b.blocking && parryable && !b.parryLanded && b.shield && now >= b.blockStartedAt &&
+        now - b.blockStartedAt <= b.shield->parryWindow + 1e-6f) {
+        b.parryLanded = true; // one parry per raise
+        ++b.parries;
+        return StrikeResult::Parried; // stopped whole: no damage, no stamina
+    }
+    StrikeResult result = StrikeResult::Hit;
+    if (b.blocking && b.shield) {
+        const float stopped = amount * b.shield->stops;
+        const float cost = stopped * kBlockCostPerDamage;
+        if (b.stamina >= cost) {
+            amount -= stopped;
+            result = StrikeResult::Blocked;
+            ++b.blocks;
+        } else {
+            b.blocking = false; // the guard breaks: the rest lands whole
+        }
+        b.stamina = std::max(0.0f, b.stamina - cost);
+        b.staminaUsedAt = now;
+        if (b.stamina <= 0.0f) b.windedUntil = now + DefenseTune::kWindedTime;
+    }
+    b.health -= Damage_Apply(amount, type, b.resist);
+    return result;
+}
+
+SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s) {
+    SparInput out;
+
+    // (1) React to a wind-up: decide when to notice and what to do.
+    if (s.windUpStarted) {
+        const float react = b.pol.reactMin + (b.pol.reactMax - b.pol.reactMin) * Move_Rand01(b.rng);
+        b.noticeAt = now + react;
+        b.strikeAt = now + s.windUp;
+
+        const float r2 = Move_Rand01(b.rng);
+        if (r2 < b.pol.pDodge) {
+            b.plan = 2;
+        } else if (r2 < b.pol.pDodge + b.pol.pBlock) {
+            b.plan = 1;
+        } else {
+            b.plan = 0;
+        }
+
+        const float lead = b.pol.leadMin + (b.pol.leadMax - b.pol.leadMin) * Move_Rand01(b.rng);
+        b.planAt = std::max(b.noticeAt, b.strikeAt - lead);
+    }
+
+    // (2) Execute the plan when the time is right.
+    if (b.plan != 0 && now >= b.planAt && now <= b.strikeAt + 0.05) {
+        if (b.plan == 2) {
+            out.dodge = true;
+            // Perpendicular to (target - pos) in the XZ plane, negated randomly.
+            Vector3 toTarget = Vector3Subtract(s.target, b.pos);
+            toTarget.y = 0.0f;
+            const Vector3 up = { 0.0f, 1.0f, 0.0f };
+            Vector3 perp = Vector3CrossProduct(toTarget, up);
+            float len = Vector3Length(perp);
+            if (len > 1e-6f) perp = Vector3Scale(perp, 1.0f / len);
+            if (Move_Rand01(b.rng) < 0.5f) perp = Vector3Scale(perp, -1.0f);
+            out.dodgeDir = perp;
+        } else if (b.plan == 1) {
+            out.raise = true;
+        }
+        b.plan = 0;
+    }
+
+    // (3) Expire the plan if we missed the window.
+    if (now > b.strikeAt + 0.05) b.plan = 0;
+
+    // (4) Movement toward target when out of close range.
+    if (s.dist > b.weapon.reach * 0.8f) {
+        Vector3 dir = Vector3Subtract(s.target, b.pos);
+        dir.y = 0.0f;
+        float len = Vector3Length(dir);
+        if (len > 1e-6f) out.move = Vector3Scale(dir, 1.0f / len);
+    }
+
+    // (5) Swing when in reach, idle, and no pending plan.
+    if (s.dist <= b.weapon.reach && b.melee.phase == MeleePhase::Idle && b.plan == 0 &&
+        Move_Rand01(b.rng) < b.pol.swingPerSec * dt) {
+        out.swing = true;
+    }
+
+    return out;
+}
+
+// ---- The gym ----
+
+GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t fightSeed) {
+    const float dt = 1.0f / 60.0f;
+
+    // Bot setup.
+    SparBot bot;
+    bot.pos = { 0.0f, 0.0f, 0.0f };
+    bot.rng = fightSeed | 1u;
+    bot.baseDamage = cfg.botBaseDamage;
+    bot.pol = cfg.policy;
+
+    // Creature setup.
+    Vector3 cpos = { 0.0f, 0.0f, 6.0f };
+    float hp = cfg.creatureHealth;
+    BrainState bs;
+    Brain_SeedFromId(bs, (uint64_t)fightSeed | 1ull);
+    double stunUntil = -1.0;
+    bool hurtFlag = false;
+
+    GymFight result;
+    result.botHealth = 100.0f;
+    result.creatureHealth = hp;
+    result.botStaminaMin = 100.0f;
+
+    const int maxSteps = (int)(cfg.maxSeconds * 60.0f);
+
+    for (int i = 0; i < maxSteps; ++i) {
+        const double now = i * (1.0 / 60.0);
+        const float dist = Vector3Distance(bot.pos, cpos);
+
+        // --- Creature brain ---
+        BrainOut o;
+        if (now < stunUntil) {
+            Motor_Cancel(bs.motor);
+            // o stays default
+        } else {
+            BrainInput bi;
+            bi.now = now;
+            bi.health01 = hp / cfg.creatureHealth;
+            bi.daylight = true;
+            bi.self = cpos;
+
+            Percept p;
+            p.id = 1;
+            p.pos = bot.pos;
+            p.dist = dist;
+            p.faction = Faction_Player();
+            p.seen = true;
+            p.heard = true;
+            bi.others = { p };
+
+            if (hurtFlag) {
+                bi.hurt = true;
+                bi.hurtBy = 1;
+                bi.hurtFrom = bot.pos;
+                hurtFlag = false;
+            }
+
+            bi.targetSwinging = (bot.melee.phase != MeleePhase::Idle && dist < 6.0f);
+
+            o = Brain_Step(bs, c, bi, dt);
+        }
+
+        // --- Creature movement ---
+        if (o.picked) ++result.moves[(int)o.moveKind];
+
+        if (o.move) {
+            Vector3 dir = Vector3Subtract(bot.pos, cpos);
+            dir.y = 0.0f;
+            float len = Vector3Length(dir);
+            if (len > 1e-6f) dir = Vector3Scale(dir, 1.0f / len);
+            if (o.away) dir = Vector3Scale(dir, -1.0f);
+
+            if (o.moveKind == MoveKind::Circle && o.strafe != 0) {
+                Vector3 up = { 0.0f, 1.0f, 0.0f };
+                Vector3 perp = Vector3CrossProduct(dir, up);
+                float plen = Vector3Length(perp);
+                if (plen > 1e-6f) perp = Vector3Scale(perp, 1.0f / plen);
+                dir = Vector3Add(dir, Vector3Scale(perp, (float)o.strafe));
+                len = Vector3Length(dir);
+                if (len > 1e-6f) dir = Vector3Scale(dir, 1.0f / len);
+            }
+
+            float step = o.speed * cfg.run * dt;
+            if (!o.away && dist <= c.reach * 0.9f) step = 0.0f;
+            cpos = Vector3Add(cpos, Vector3Scale(dir, step));
+        }
+
+        // --- Creature strike ---
+        if (o.strike) {
+            if (dist <= c.reach + 0.4f) {
+                float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f);
+                StrikeResult r = Spar_Receive(bot, now, dmg, c.type, true);
+                ++result.strikes[(int)r];
+                Move_NoteStrike(bs.mem, r);
+                if (r == StrikeResult::Parried) {
+                    stunUntil = now + 2.0;
+                    Motor_Cancel(bs.motor);
+                }
+            } else {
+                ++result.strikes[4]; // missed out of reach
+            }
+        }
+
+        // --- Bot ---
+        SparSense sense;
+        sense.target = cpos;
+        sense.dist = dist;
+        sense.windUpStarted = o.windUpStarted;
+        sense.windUp = o.windUp;
+        sense.now = now;
+
+        SparInput in = Spar_Think(bot, now, dt, sense);
+        MeleeStep m = Spar_Apply(bot, now, dt, in);
+
+        result.botStaminaMin = std::min(result.botStaminaMin, bot.stamina);
+
+        // Bot hit on creature.
+        if (m.sweeping && dist <= bot.weapon.reach && !Melee_Struck(bot.melee, 2)) {
+            bot.melee.struck.push_back(2);
+            hp -= Damage_Apply(Melee_Damage(bot.baseDamage, bot.melee), bot.weapon.type, c.resist);
+            ++result.botHits;
+            hurtFlag = true;
+        }
+
+        ++result.steps;
+
+        // Win/loss checks.
+        if (hp <= 0.0f) { result.winner = 1; break; }
+        if (bot.health <= 0.0f) { result.winner = 2; break; }
+    }
+
+    result.seconds = result.steps / 60.0;
+    result.botSwings = bot.swings;
+    result.botHealth = bot.health;
+    result.creatureHealth = hp;
+
+    return result;
+}
+
+std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
+    const CreatureSpec* c = Creature_Spec(cfg.creature);
+    if (!c) return {};
+
+    std::vector<GymFight> out;
+    out.reserve(cfg.fights);
+    for (int i = 0; i < cfg.fights; ++i) {
+        uint32_t fightSeed = cfg.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
+        out.push_back(Gym_RunFight(*c, cfg, fightSeed));
+    }
+    return out;
+}
+
+// ---- The gym command line ----
+
+int Gym_Main(int argc, char** argv) {
+    GymConfig cfg;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--gym")) {
+            if (i + 1 < argc && argv[i + 1][0] != '-') cfg.fights = atoi(argv[++i]); // --gym N
+        } else if (!strcmp(argv[i], "--seed") && i + 1 < argc) {
+            cfg.seed = (uint32_t)strtoul(argv[++i], nullptr, 10);
+        } else if (!strcmp(argv[i], "--gym-creature") && i + 1 < argc) {
+            cfg.creature = argv[++i];
+        } else if (!strcmp(argv[i], "--gym-max") && i + 1 < argc) {
+            cfg.maxSeconds = (float)atof(argv[++i]);
+        }
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<GymFight> fights = Gym_RunAll(cfg);
+    auto t1 = std::chrono::steady_clock::now();
+
+    if (fights.empty()) {
+        printf("gym: unknown creature '%s'\n", cfg.creature.c_str());
+        return 1;
+    }
+
+    double totalSim = 0.0;
+    int botWins = 0, creatureWins = 0, timeouts = 0;
+
+    for (size_t i = 0; i < fights.size(); ++i) {
+        const GymFight& f = fights[i];
+        totalSim += f.seconds;
+
+        const char* winnerStr = "timeout";
+        if (f.winner == 1) winnerStr = "bot";
+        else if (f.winner == 2) winnerStr = "creature";
+
+        if (f.winner == 1) ++botWins;
+        else if (f.winner == 2) ++creatureWins;
+        else ++timeouts;
+
+        printf("gym: fight %zu winner=%s t=%.2fs strikes hit=%d dodged=%d parried=%d blocked=%d missed=%d moves approach=%d light=%d circle=%d back=%d heavy=%d feint=%d botswings=%d bothits=%d bot_hp=%.1f creature_hp=%.1f\n",
+            i,
+            winnerStr,
+            f.seconds,
+            f.strikes[0], f.strikes[1], f.strikes[2], f.strikes[3], f.strikes[4],
+            f.moves[(int)MoveKind::Approach],
+            f.moves[(int)MoveKind::Light],
+            f.moves[(int)MoveKind::Circle],
+            f.moves[(int)MoveKind::BackOff],
+            f.moves[(int)MoveKind::Heavy],
+            f.moves[(int)MoveKind::Feint],
+            f.botSwings,
+            f.botHits,
+            f.botHealth,
+            f.creatureHealth);
+    }
+
+    double wall = std::chrono::duration<double>(t1 - t0).count();
+    double speed = (wall > 0.0) ? (totalSim / wall) : 0.0;
+
+    printf("gym: %zu fights bot=%d creature=%d timeout=%d sim=%.1fs wall=%.3fs speed=%.0fx\n",
+        fights.size(), botWins, creatureWins, timeouts, totalSim, wall, speed);
+
+    return 0;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+// One step with the given orders (the sim runs at 60 Hz).
+MeleeStep Step(SparBot& b, double now, const SparInput& in, float dt = 1.0f / 60.0f) { return Spar_Apply(b, now, dt, in); }
+}
+
+TEST(Spar, StaminaDrains) {
+    SparBot b;
+    SparInput in; in.swing = true;
+    EXPECT_FLOAT_EQ(Step(b, 1.0, in).cost, 10.0f);      // a sword swing
+    EXPECT_FLOAT_EQ(b.stamina, 90.0f);
+    EXPECT_EQ(b.swings, 1);
+    in.swing = false;
+    in.dodge = true; in.dodgeDir = { 1.0f, 0.0f, 0.0f };
+    Step(b, 1.1, in);
+    EXPECT_FLOAT_EQ(b.stamina, 70.0f);                  // 20 for the dodge
+    EXPECT_EQ(b.dodges, 1);
+    // Regen waits kRegenDelay s after the last spend: still down at 3.0 s.
+    SparInput none;
+    for (double t = 1.1 + 1.0f / 60.0f; t < 3.0; t += 1.0f / 60.0f) Step(b, t, none);
+    EXPECT_LE(b.stamina, 70.01f);
+    // Then it comes back at 25/s: full again by 6.0 s.
+    for (double t = 3.0 + 1.0f / 60.0f; t <= 6.0; t += 1.0f / 60.0f) Step(b, t, none);
+    EXPECT_FLOAT_EQ(b.stamina, 100.0f);
+    // Run dry: a swing is refused and says so.
+    SparBot dry; dry.stamina = 5.0f;
+    in.swing = true;
+    const MeleeStep s = Step(dry, 1.0, in);
+    EXPECT_FALSE(s.started);
+    EXPECT_TRUE(s.tired);
+    EXPECT_EQ(dry.swings, 0);
+}
+
+TEST(Spar, DodgeAvoidsAHit) {
+    SparBot b;
+    SparInput in; in.dodge = true; in.dodgeDir = { 1.0f, 0.0f, 0.0f };
+    Step(b, 20.0, in);
+    EXPECT_EQ(Spar_Receive(b, 20.1, 7.0f, DamageType::Slash, true), StrikeResult::Dodged); // within the 0.2 s of invulnerability
+    EXPECT_FLOAT_EQ(b.health, 100.0f);
+    EXPECT_EQ(Spar_Receive(b, 20.5, 7.0f, DamageType::Slash, true), StrikeResult::Hit);    // it is over
+    EXPECT_LT(b.health, 100.0f);
+    // Winded: no dodge at all.
+    SparBot w; w.windedUntil = 99.0;
+    Step(w, 50.0, in);
+    EXPECT_EQ(w.dodges, 0);
+    EXPECT_FLOAT_EQ(w.stamina, 100.0f);
+}
+
+TEST(Spar, ParryAndBlock) {
+    SparBot b;
+    SparInput in; in.raise = true;
+    Step(b, 10.0, in);
+    EXPECT_TRUE(b.blocking);
+    EXPECT_EQ(Spar_Receive(b, 10.2, 7.0f, DamageType::Slash, true), StrikeResult::Parried); // inside the 0.33 s window
+    EXPECT_FLOAT_EQ(b.health, 100.0f);
+    EXPECT_FLOAT_EQ(b.stamina, 100.0f);
+    EXPECT_EQ(b.parries, 1);
+    // Outside the window (and once parried): the shield stops 75% and the rest costs stamina.
+    EXPECT_EQ(Spar_Receive(b, 10.25, 7.0f, DamageType::Slash, true), StrikeResult::Blocked);
+    EXPECT_NEAR(b.health, 100.0f - 7.0f * 0.25f, 0.01f);
+    EXPECT_NEAR(b.stamina, 100.0f - 7.0f * 0.75f * 1.5f, 0.01f);
+    EXPECT_EQ(b.blocks, 1);
+    // A raise too early for the window is an ordinary block.
+    SparBot late;
+    in.raise = true;
+    Step(late, 10.0, in);
+    EXPECT_EQ(Spar_Receive(late, 10.4, 7.0f, DamageType::Slash, true), StrikeResult::Blocked);
+}
+
+TEST(Spar, ThinkReactsToAWindUp) {
+    // Bot that always blocks (pDodge=0, pBlock=1): should raise, never dodge.
+    SparBot b;
+    b.pol.pDodge = 0.0f;
+    b.pol.pBlock = 1.0f;
+    b.rng = 5;
+    b.pos = { 0.0f, 0.0f, 0.0f };
+
+    SparSense s;
+    s.target = { 0.0f, 0.0f, 2.0f };
+    s.dist = 2.0f;
+    s.windUpStarted = true;
+    s.windUp = 0.5f;
+    s.now = 1.0;
+
+    // First call at now=1.0 with windUpStarted: sets up plan, no raise yet (planAt hasn't arrived).
+    SparInput out = Spar_Think(b, 1.0, 1.0f / 60.0f, s);
+    EXPECT_FALSE(out.raise);
+    EXPECT_FALSE(out.dodge);
+
+    // Step forward until 1.6 s; should see exactly one raise and never a dodge.
+    int raises = 0, dodges = 0;
+    for (double t = 1.0 + 1.0 / 60.0; t <= 1.6; t += 1.0 / 60.0) {
+        s.now = t;
+        s.windUpStarted = false; // only the first call has the wind-up
+        out = Spar_Think(b, t, 1.0f / 60.0f, s);
+        if (out.raise) ++raises;
+        if (out.dodge) ++dodges;
+    }
+    EXPECT_EQ(raises, 1);
+    EXPECT_EQ(dodges, 0);
+
+    // Second bot with pDodge=1: should dodge once, never raise.
+    SparBot d;
+    d.pol.pDodge = 1.0f;
+    d.pol.pBlock = 0.0f;
+    d.rng = 5;
+    d.pos = { 0.0f, 0.0f, 0.0f };
+
+    s.windUpStarted = true;
+    SparInput out2 = Spar_Think(d, 1.0, 1.0f / 60.0f, s);
+    EXPECT_FALSE(out2.dodge); // plan set but not yet executed
+
+    int dodgeCount = 0, raiseCount = 0;
+    for (double t = 1.0 + 1.0 / 60.0; t <= 1.6; t += 1.0 / 60.0) {
+        s.now = t;
+        s.windUpStarted = false;
+        out2 = Spar_Think(d, t, 1.0f / 60.0f, s);
+        if (out2.dodge) {
+            ++dodgeCount;
+            // dodgeDir must have zero y and unit length
+            EXPECT_FLOAT_EQ(out2.dodgeDir.y, 0.0f);
+            float len = std::sqrt(out2.dodgeDir.x * out2.dodgeDir.x + out2.dodgeDir.z * out2.dodgeDir.z);
+            EXPECT_NEAR(len, 1.0f, 0.01f);
+        }
+        if (out2.raise) ++raiseCount;
+    }
+    EXPECT_EQ(dodgeCount, 1);
+    EXPECT_EQ(raiseCount, 0);
+}
+
+TEST(Gym, Deterministic) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+
+    GymConfig cfg;
+    cfg.fights = 20;
+    cfg.seed = 7;
+
+    auto run1 = Gym_RunAll(cfg);
+    auto run2 = Gym_RunAll(cfg);
+
+    ASSERT_EQ((int)run1.size(), 20);
+    ASSERT_EQ((int)run2.size(), 20);
+
+    // Every field must be equal between the two runs.
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_EQ(run1[i].winner, run2[i].winner);
+        EXPECT_EQ(run1[i].steps, run2[i].steps);
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(run1[i].strikes[s], run2[i].strikes[s]);
+        for (int m = 0; m < (int)MoveKind::Count; ++m) EXPECT_EQ(run1[i].moves[m], run2[i].moves[m]);
+        EXPECT_EQ(run1[i].botSwings, run2[i].botSwings);
+        EXPECT_EQ(run1[i].botHits, run2[i].botHits);
+    }
+
+    // Summed strikes over the 20 fights > 0.
+    int totalStrikes = 0;
+    for (int i = 0; i < 20; ++i)
+        for (int s = 0; s < 5; ++s) totalStrikes += run1[i].strikes[s];
+    EXPECT_GT(totalStrikes, 0);
+
+    // Summed moves[Light] > 0 and moves[Circle] > 0 (the Scavenger picker runs).
+    int totalLight = 0, totalCircle = 0;
+    for (int i = 0; i < 20; ++i) {
+        totalLight += run1[i].moves[(int)MoveKind::Light];
+        totalCircle += run1[i].moves[(int)MoveKind::Circle];
+    }
+    EXPECT_GT(totalLight, 0);
+    EXPECT_GT(totalCircle, 0);
+
+    // A different seed differs in at least one fight.
+    cfg.seed = 8;
+    auto run3 = Gym_RunAll(cfg);
+    ASSERT_EQ((int)run3.size(), 20);
+    bool differs = false;
+    for (int i = 0; i < 20 && !differs; ++i) {
+        if (run1[i].steps != run3[i].steps) { differs = true; break; }
+        for (int s = 0; s < 5; ++s) if (run1[i].strikes[s] != run3[i].strikes[s]) { differs = true; break; }
+        if (differs) break;
+        for (int m = 0; m < (int)MoveKind::Count; ++m) if (run1[i].moves[m] != run3[i].moves[m]) { differs = true; break; }
+    }
+    EXPECT_TRUE(differs);
+}
+#endif

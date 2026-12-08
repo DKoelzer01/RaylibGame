@@ -1,0 +1,97 @@
+#ifndef SPAR_H
+#define SPAR_H
+
+// The sparring bot (#3093): a pure opponent for the combat tests - no world, no window, no wall clock (the sim's own time).
+// A SparBot is a fighter with the same stamina, winded, shield, parry and dodge rules as the player (combat steps 1-4),
+// driven by Spar_Think (a policy: reaction times, dodge/block odds, a swing rate) and hurt through Spar_Receive. The Gym
+// types below run the bot against a creature spec from the combat data and report the outcome (later chunks define them).
+
+#include "creatures.h"
+#include "defense.h"
+#include "melee.h"
+#include "damage.h"
+
+#include <raylib.h>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace SparTune {
+constexpr float kStaminaMax = 100.0f, kRegenPerSec = 25.0f, kRegenDelay = 2.0f;
+constexpr float kBlockCostPerDamage = 1.5f, kBlockHold = 0.6f, kWalk = 4.0f;
+}
+
+// What the bot's decisions are made of (all guesses, to tune from play): how long it waits before it answers a telegraph,
+// the odds it dodges or blocks rather than one, how far ahead it leads a swing, and how often it swings.
+struct SparPolicy {
+    float reactMin = 0.15f, reactMax = 0.35f; // s between seeing a wind-up and answering it
+    float pDodge = 0.3f, pBlock = 0.5f;       // odds of a dodge, of a block, when it answers
+    float leadMin = 0.04f, leadMax = 0.40f;   // s of lead on a swing (a swing started early enough to land)
+    float swingPerSec = 2.0f;                 // swings per second it wants when the target is in reach
+};
+
+struct SparBot {
+    Vector3 pos{};                            // render space (relative to world.renderOrigin)
+    float health = 100.0f, stamina = 100.0f;
+    double staminaUsedAt = -1e9, windedUntil = -1.0;
+    MeleeState melee;
+    WeaponSpec weapon = Weapon_Spec(WeaponClass::Sword);
+    float baseDamage = 9.0f;
+    const ShieldSpec* shield = Shield_Of("wooden_shield");
+    Resistances resist;
+    bool blocking = false, parryLanded = false;
+    double blockStartedAt = -1e9, blockUntil = -1.0, dodgeStart = -1e9, invulnUntil = -1.0;
+    Vector3 dodgeDir{};
+    int plan = 0;                             // what it decided to do next (0: nothing yet)
+    double noticeAt = -1.0, planAt = 0.0, strikeAt = 0.0;
+    uint32_t rng = 1u;
+    SparPolicy pol;
+    int swings = 0, parries = 0, blocks = 0, dodges = 0; // counters (tests)
+};
+
+// One step's orders, as the player's input would give them.
+struct SparInput {
+    bool swing = false, raise = false, dodge = false;
+    Vector3 dodgeDir{}, move{};
+};
+
+// What the bot perceives this step: where the target is, how far, and whether (and for how long) it is winding up.
+struct SparSense {
+    Vector3 target{};
+    float dist = 1e9f;
+    bool windUpStarted = false;
+    float windUp = 0.0f;
+    double now = 0.0;
+};
+
+bool Spar_Winded(const SparBot& b, double now);
+// One step of the bot: stamina, the shield's hold, the dodge, the swing and the movement.
+MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in);
+// A hit on the bot (it always faces its attacker): the dodge's invulnerability, then the parry, then the shield's stop.
+StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable);
+SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s);
+
+// ---- The gym (later chunks define these) ----
+struct GymConfig {
+    std::string creature = "cave_scavenger";
+    uint32_t seed = 1;
+    int fights = 20;
+    float maxSeconds = 90.0f, creatureHealth = 40.0f, walk = 1.3f, run = 4.8f, botBaseDamage = 9.0f;
+    SparPolicy policy;
+};
+
+struct GymFight {
+    int winner = 0;                           // 0: nobody in time, 1: the bot, 2: the creature
+    double seconds = 0.0;
+    int steps = 0;
+    int strikes[5] = { 0, 0, 0, 0, 0 };        // per StrikeResult
+    int moves[(int)MoveKind::Count] = {};      // the creature's moves, per MoveKind
+    int botSwings = 0, botHits = 0;
+    float botHealth = 0.0f, creatureHealth = 0.0f, botStaminaMin = 100.0f;
+};
+
+GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t fightSeed);
+std::vector<GymFight> Gym_RunAll(const GymConfig& cfg);
+int Gym_Main(int argc, char** argv);
+
+#endif
