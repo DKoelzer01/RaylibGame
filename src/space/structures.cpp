@@ -1717,6 +1717,8 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        r.plot = plot->id;
+        r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         for (int x = lo.x + 1; x < hi.x; ++x)
             for (int z = lo.z + 1; z < hi.z; ++z)
                 for (int y = lo.y; y <= hi.y; ++y) {
@@ -1728,19 +1730,29 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         for (size_t j = p0; j < pending.size(); ++j) loots.push_back({ pending[j].table, plot->parts[pending[j].part].origin });
         for (size_t j = p0; j < pending.size(); ++j) {
             FillLoot(body, pending[j]);
-            const auto contents = Factory::ChestContents(body.id, pending[j].plot, pending[j].part);
-            int n = 0;
-            for (const auto& sv : contents) n += sv.second;
-            if (n > 0) ++r.chestsFilled;
+            r.chests.push_back(pending[j].part);
         }
         pending.erase(pending.begin() + (long)p0, pending.end());
+        std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
+        for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
+        for (auto& l : loots) l.second = { l.second.x - lo.x, l.second.y - lo.y, l.second.z - lo.z };
         std::vector<SpIssue> iss;
-        StructPlan_ValidateParts(plot->parts, loots, S.kind, iss);
+        StructPlan_ValidateParts(local, loots, S.kind, iss);
         for (const SpIssue& q : iss) r.issues.push_back(q.validator + ": " + q.message);
         out.push_back(r);
     }
     noDungeons = false;
     return out;
+}
+
+int Structures_TestPlanChests(Planetoid& body, const StructurePlanResult& r) {
+    int n = 0;
+    for (int part : r.chests) {
+        int k = 0;
+        for (const auto& sv : Factory::ChestContents(body.id, r.plot, part)) k += sv.second;
+        if (k > 0) ++n;
+    }
+    return n;
 }
 
 bool Structures_TestDungeon(Scene& world, Planetoid& body, Vector3 nearLocal, Vector3& eye, Vector3& target) {
