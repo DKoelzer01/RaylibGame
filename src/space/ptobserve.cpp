@@ -1,6 +1,16 @@
 #include "ptobserve.h"
 
+#include "player.h"
+#include "inventory.h"
+#include "survival.h"
+#include "terraintool.h"
+#include "toolwear.h"
+#include "trees.h"
+#include "worldtypes.h"
+#include "world.h"
+#include <algorithm>
 #include <cstddef>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -126,6 +136,107 @@ std::string PtObs_Text(const PtObs& o) {
     }
     if (text.size() > kMaxTextLength) text.resize(kMaxTextLength);
     return text;
+}
+
+namespace {
+// 8-way compass from east/north metres; dominant axis wins (2:1).
+const char* PtDirOf(float e, float n) {
+    if (std::fabs(e) >= 2.0f * std::fabs(n)) return e >= 0 ? "E" : "W";
+    if (std::fabs(n) >= 2.0f * std::fabs(e)) return n >= 0 ? "N" : "S";
+    return e >= 0 ? (n >= 0 ? "NE" : "SE") : (n >= 0 ? "NW" : "SW");
+}
+// DVec3 has no dot/cross/normalize (src/engine/dvec3.h); double maths, planet-scale invariant.
+double PtDot(DVec3 a, DVec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+DVec3 PtCross(DVec3 a, DVec3 b) {
+    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+DVec3 PtNormalize(DVec3 v) { const double l = v.length(); return l > 1e-12 ? v * (1.0 / l) : DVec3{}; }
+} // namespace
+
+void PtObs_Collect(Scene& s, const PtWorldRefs& refs, PtObs& out) {
+    // Clock: same day pattern as Potion_Day (src/space/potions.cpp:83-88). The body is the one
+    // the player collides with (player.nearest); no loop over s.objects.
+    Planetoid* body = player.nearest;
+    const float spin = body ? std::max({ std::fabs(body->spin.x), std::fabs(body->spin.y), std::fabs(body->spin.z) }) : 0.0f;
+    const double dayLength = spin > 1e-6f ? 360.0 / spin : 1200.0;
+    const double dayFrac = WorldTime() / dayLength;
+    out.day = (int)std::floor(dayFrac);
+    const double within = dayFrac - out.day;
+    out.hour = (int)std::floor(within * 24.0);
+    out.minute = (int)std::floor(within * 1440.0) - out.hour * 60;
+    out.turn = refs.turn;
+    out.last = refs.last;
+    out.gameMinutes = WorldTime() / 60.0;
+
+    // Tier, hint, tasks (src/space/survival.h:189-205).
+    out.tier = QuestBook_Tier();
+    out.tierName = QuestBook_TierName(out.tier);
+    out.tierMinutes = QuestBook_TierSeconds(out.tier) / 60.0;
+    out.hint = QuestBook_TierText(out.tier);
+    const int nTasks = QuestBook_TaskCount(out.tier);
+    for (int i = 0; i < nTasks; i++)
+        out.tasks.push_back({ QuestBook_TaskText(out.tier, i), QuestBook_TaskDone(out.tier, i), "" });
+
+    // Vitals and held tool.
+    out.onGround = player.grounded;
+    out.health = (int)std::lround(survival.health);
+    out.food = (int)std::lround(survival.food);
+    out.held = terrainTool.heldTool.empty() ? std::string("bare hands") : terrainTool.heldTool;
+    out.heldWear = terrainTool.heldTool.empty() ? -1
+        : (int)std::lround((1.0f - ToolWear_Left(terrainTool.heldTool)) * 100.0f);
+
+    // Position vs home in east/north metres. refs.home is body-local (as Planetoid::toLocalD
+    // returns) and is used as is; body-local +X/+Z are not east/north on a sphere, so build the
+    // tangent frame at home, the pattern of src/space/buildtool.cpp:795-799 (near-pole fallback).
+    if (!body) {
+        out.pos = "unknown";
+        out.machinesHome = "unknown";
+    } else {
+        const DVec3 pl = body->toLocalD(player.position);
+        const DVec3 up = PtNormalize(refs.home);
+        DVec3 east = PtCross({ 0, 1, 0 }, up);
+        if (east.length() < 0.1) east = { 1, 0, 0 };  // home at the pole: world Y is up's own axis
+        east = PtNormalize(east);
+        const DVec3 north = PtCross(up, east);
+        const double e = PtDot(pl - refs.home, east), n = PtDot(pl - refs.home, north);
+        const int ei = (int)std::lround(e), ni = (int)std::lround(n);
+        out.pos = (ei == 0 && ni == 0) ? std::string("home")
+            : "home+(" + std::to_string(ei) + " E, " + std::to_string(ni) + " N) m";
+        const double de = -e, dn = -n;  // home as seen from the player (the old sign convention)
+        const int homeDist = (int)std::lround(std::hypot(de, dn));
+        out.machinesHome = homeDist < 1 ? std::string("home")
+            : "home " + std::to_string(homeDist) + " m " + PtDirOf((float)de, (float)dn);
+        // Nearby plants within 60 m (src/engine/trees.h:182); PtObs_Text caps the list.
+        // Plant::base is body-local (trees.h:107), the same space as refs.home; toLocalOf also
+        // returns body-local (world.cpp:409-412), so plantsNear's query point matches p.base.
+        if (body->trees) {
+            const Vector3 local = body->toLocalOf(player.position, s.renderOrigin);
+            std::vector<Plant> plants;
+            body->trees->plantsNear(local, 60.0f, plants);
+            for (const Plant& p : plants) {
+                const DVec3 pb{ p.base };
+                const double pe = PtDot(pb - pl, east), pn = PtDot(pb - pl, north); // from the player, as a player sees it
+                out.nearby.push_back(std::string(p.tree() ? "tree" : (p.stone() ? "stone" : "bush"))
+                    + " " + std::to_string((int)std::lround(std::hypot(pe, pn))) + " m " + PtDirOf((float)pe, (float)pn));
+            }
+        }
+    }
+
+    // Inventory: deterministic order by item id.
+    std::vector<std::pair<std::string, int>> kinds;
+    for (const auto& kv : inventory.all()) if (kv.second > 0) kinds.push_back({ kv.first, kv.second });
+    std::sort(kinds.begin(), kinds.end());
+    for (const auto& k : kinds)
+        out.inventory.push_back(k.first + " " + std::to_string(k.second));
+    out.invKinds = (int)kinds.size();
+    out.cellsUsed = 0;
+    for (const InvSlot& slot : inventory.grid()) if (!slot.empty()) out.cellsUsed++;
+    out.cellsTotal = (int)inventory.grid().size();
+
+    // Machines from the run's table.
+    for (const auto& m : refs.machines)
+        out.machines.push_back(m.second > 1 ? m.first + " x" + std::to_string(m.second) : m.first);
+    // out.canCraft, out.newRecipes, out.events stay as passed in (a later chunk fills them).
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
