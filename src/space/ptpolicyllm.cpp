@@ -93,6 +93,11 @@ bool PtPolicy_IsLook(const std::string& reply) {
     return false;
 }
 
+bool PtLlm_LookThisTurn(int turn, int every) {
+    // (#3218) The auto-look rule: the every-th turn, counted from 1; every <= 0 means off.
+    return every > 0 && turn > 0 && turn % every == 0;
+}
+
 PtPolicy_Llm::PtPolicy_Llm(PtLlmConfig c) : cfg(std::move(c)) {}
 
 const char* PtPolicy_Llm::StopReason() const {
@@ -220,6 +225,20 @@ TEST(PtPolicyLlm, IsLook) {
     EXPECT_FALSE(PtPolicy_IsLook("ACT: gather tree 2"));
     EXPECT_FALSE(PtPolicy_IsLook("no act"));
     EXPECT_FALSE(PtPolicy_IsLook("ACT: look\nACT: wait 1"));
+}
+
+TEST(PtPolicyLlm, LookThisTurn) {
+    // (#3218) N = 3: turns 3, 6, 9 attach; 1, 2, 4, 5 do not. N = 0 (off): never.
+    EXPECT_TRUE(PtLlm_LookThisTurn(3, 3));
+    EXPECT_TRUE(PtLlm_LookThisTurn(6, 3));
+    EXPECT_TRUE(PtLlm_LookThisTurn(9, 3));
+    EXPECT_FALSE(PtLlm_LookThisTurn(1, 3));
+    EXPECT_FALSE(PtLlm_LookThisTurn(2, 3));
+    EXPECT_FALSE(PtLlm_LookThisTurn(4, 3));
+    EXPECT_FALSE(PtLlm_LookThisTurn(5, 3));
+    EXPECT_FALSE(PtLlm_LookThisTurn(3, 0));
+    EXPECT_FALSE(PtLlm_LookThisTurn(9, 0));
+    EXPECT_FALSE(PtLlm_LookThisTurn(1, -1));
 }
 
 TEST(PtPolicyLlm, SystemPromptLook) {

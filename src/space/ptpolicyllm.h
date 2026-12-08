@@ -16,6 +16,9 @@ struct PtLlmConfig {
 const std::string& PtPolicy_SystemPrompt(bool look = false);
 // (#3218) True when the reply's last ACT: line is exactly the "look" verb (case-insensitive, trailing spaces ignored).
 bool PtPolicy_IsLook(const std::string& reply);
+// (#3218) True when the turn-th model turn of the run (counted from 1) carries an attached frame on its own:
+// every `every`-th turn (turn % every == 0). `every` <= 0 (off) or turn < 1 -> false.
+bool PtLlm_LookThisTurn(int turn, int every);
 
 class PtPolicy_Llm : public PtPolicy {
 public:
