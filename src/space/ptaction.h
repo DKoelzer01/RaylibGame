@@ -38,3 +38,7 @@ std::string PtAct_PickPile(const std::vector<std::pair<int, std::string>>& piles
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now);
 // (#3097) wait <machine>: true once the machine has been seen Working and is no longer Working.
 bool PtAct_WaitStop(bool& sawWorking, bool workingNow);
+
+double PtAct_Metres();                                // metres charged so far this action
+void PtAct_SetSpot(const DVec3& local, const std::string& item); // mine's last find (chunk D)
+bool PtAct_GetSpot(DVec3& local, std::string& item);  // false if none yet

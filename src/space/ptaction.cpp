@@ -1,7 +1,10 @@
 #include "ptaction.h"
 #include "craftplan.h"
 #include "recipebook.h"
+#include "terraintool.h"
+#include "tools.h"
 #include "inventory.h"
+#include "voxel.h"
 #include "survival.h"
 #include "terraintool.h"
 #include "player.h"
@@ -14,7 +17,9 @@
 #include "scenario.h"
 #include "playerinput.h"
 #include "machineact.h"
+#include "trees.h"
 #include <sstream>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <map>
@@ -60,7 +65,73 @@ int gWaitPart = -1;
 bool gWaitSawWorking = false;
 std::vector<std::pair<std::string, int>> gWaitOut;
 
+double gMetres = 0.0;                                  // charged metres
+DVec3 gTravelTarget; double gTravelDist = 0.0; int gGotoPhase = 0; // 0 not started, 1 travelling
+DVec3 gSpotLocal; std::string gSpotItem; bool gSpotValid = false;
+std::vector<std::string> gGatherDrops; std::vector<int> gGatherBefore; int gGatherNeed = 0;
+double gGatherNoGain = 0.0; std::string gGatherTool; uint64_t gGatherPlantId = 0; int gGatherPhase = 0;
+
+// Mine action state (PtAct_Begin/Step)
+int gMinePhase = 0; // 0 not started, 1 travelling, 2 digging
+Vector3 gMineP{ 0, 0, 0 }, gMineS{ 0, 0, 0 }; // dig point, surface point (body-local)
+double gMineDepth = 0, gMineDist = 0, gMineTimer = 0, gMineElapsed = 0;
+int gMineNeed = 0;
+std::vector<std::string> gMineDrops; std::vector<int> gMineBefore; std::string gMineTool;
+
+// Shaft time on top of the walk: 2 s per metre of depth (GUESS, delegate-pinned).
+static double PtAct_ShaftSeconds(double travelSec, double depth) { return travelSec + depth * 2.0; }
+// What a dig of `item` can give, one per stroke (the any_stone list, inventory.cpp:233).
+static std::vector<std::string> PtAct_MineDrops(const std::string& item) {
+    if (item == "any_stone") return { "stone", "granite", "basalt", "sandstone", "limestone", "marble" };
+    return { item };
+}
+
+static std::vector<std::string> PtAct_GatherDrops(bool tree, bool stone, const std::string& treeLog) {
+    if (tree) return { treeLog, "rubber" };
+    if (stone) return { "stone" };
+    return { "fibre", "cactus" };
+}
+
+// Tangent offset on the sphere, exact copy of progression_test.cpp:91-95 Offset():
+// up = normalised home direction, radius = field->radius, east/north in metres.
+static Vector3 PtAct_Offset(Vector3 up, float radius, float east, float north) {
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, up);
+    return Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, east / radius), Vector3Scale(t2, north / radius))));
+}
+// Ring sample count, progression_test.cpp:207 (DigClay): 1 at r < 1 m, else 64.
+static int PtAct_RingSamples(float r) { return r < 1.0f ? 1 : 64; }
+// Item name -> VoxelMaterial enum values (voxel.h:79-81: Rock=0 Regolith=1 Ice=2 Ore=3 Sand=4
+// Gravel=5 Grass=6 Snow=7 Clay=8 Granite=9 Basalt=10 Sandstone=11 Limestone=12 Marble=13).
+// Ore kinds pinned from progression_test.cpp:236; any_stone list from inventory.cpp:233.
+static std::vector<int> PtAct_MineMaterials(const std::string& item) {
+    if (item == "stone") return { 0 };
+    if (item == "dirt") return { 1 };
+    if (item == "sand") return { 4 };
+    if (item == "gravel") return { 5 };
+    if (item == "clay") return { 8 };
+    if (item == "granite") return { 9 };
+    if (item == "basalt") return { 10 };
+    if (item == "sandstone") return { 11 };
+    if (item == "limestone") return { 12 };
+    if (item == "marble") return { 13 };
+    if (item == "any_stone") return { 0, 9, 10, 11, 12, 13 };
+    if (item == "coal" || item == "iron_ore" || item == "copper_ore" || item == "tin_ore"
+        || item == "bauxite_ore" || item == "ilmenite_ore") return { 3 };
+    return {};
+}
+
 } // namespace
+
+double PtAct_Metres() { return gMetres; }
+void PtAct_SetSpot(const DVec3& local, const std::string& item) { gSpotLocal = local; gSpotItem = item; gSpotValid = true; }
+bool PtAct_GetSpot(DVec3& local, std::string& item) { if (!gSpotValid) return false; local = gSpotLocal; item = gSpotItem; return true; }
+
+static double PtAct_TravelSeconds(double metres, double walkSpeed) { return walkSpeed > 0.0 ? metres / walkSpeed : 1.0e9; }
+static DVec3 PtAct_StandPoint(const DVec3& from, const DVec3& to) { // 2 m short of `to`, on the line from->to
+    const DVec3 d = from - to; const double len = d.length();
+    return len <= 2.0 ? to : to + d * (2.0 / len);
+}
 
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now) { return before != now; }
 
@@ -143,9 +214,13 @@ void PtAct_Begin(const PtAction& act) {
     gPlaceFrames = 0;
     gInsWait = 0; gTakeWait = 0;
     gUseStarted = false; gUseWait = 0; gUseElapsed = 0; gWaitStarted = false; gWaitSawWorking = false; gWaitTotal = 0; gWaitElapsed = 0; gWaitPart = -1; gWaitOut.clear();
+    gMetres = 0.0; gGotoPhase = 0;
+    gGatherDrops.clear(); gGatherBefore.clear(); gGatherNeed = 0; gGatherNoGain = 0.0; gGatherPhase = 0;
+    gMinePhase = 0; gMineDepth = gMineDist = gMineTimer = gMineElapsed = 0; gMineNeed = 0;
+    gMineDrops.clear(); gMineBefore.clear(); gMineTool.clear();
 }
 
-bool PtAct_Step(Scene& s, PtResult& out) {
+bool PtAct_Step(Scene& world, PtResult& out) {
     // If already done, return true immediately
     if (gDone) return true;
 
@@ -586,6 +661,208 @@ bool PtAct_Step(Scene& s, PtResult& out) {
         return false;
     }
 
+    if (gAct.verb == "goto") {
+        const DVec3 pl = gBody->toLocalD(player.position);
+        if (gGotoPhase == 0) { // first frame: resolve the target
+            DVec3 target;
+            if (gAct.a == "tree" || gAct.a == "bush" || gAct.a == "stone") {
+                const bool tree = gAct.a == "tree", stone = gAct.a == "stone";
+                Plant p;
+                if (!gBody->trees->nearestPlant(pl.toFloat(), 400.0f, tree, p, stone)) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "no " + gAct.a + " within 400 m"; return true; }
+                target = DVec3(p.base);
+            } else if (gAct.a == "home") {
+                if (!gBody) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "no home"; return true; }
+                target = gHome;
+            } else if (gAct.a == "machine") {
+                const int idx = PtAct_FindMachine(gAct.b);
+                if (idx < 0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "unknown_target"; out.text = "no machine named " + gAct.b; return true; }
+                target = PtAct_MachinePos(idx);
+            } else if (gAct.a == "spot") {
+                std::string item;
+                if (!PtAct_GetSpot(target, item)) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "mine has found no spot yet"; return true; }
+            } else {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "unknown_target"; out.text = "goto cannot travel to " + gAct.a; return true;
+            }
+            const double dist = (target - pl).length();
+            if (dist <= 3.0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "already within 3 m of " + gAct.a; return true; }
+            gTravelTarget = target; gTravelDist = dist;
+            gWaitLeft = PtAct_TravelSeconds(dist, player.walkSpeed);
+            gGotoPhase = 1;
+            return false;
+        }
+        // travelling: the walk is charged, not simulated
+        if (survival.dead) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "died"; out.text = "died on the way"; return true; }
+        gWaitLeft -= GameFrameTime();
+        if (gWaitLeft <= 0.0) {
+            const DVec3 stand = PtAct_StandPoint(pl, gTravelTarget);
+            player.placeAt(world, *gBody, (gBody->toWorldD(stand) - world.renderOrigin).toFloat());
+            const Vector3 atF = gTravelTarget.toFloat();
+            const Vector3 plF = pl.toFloat();
+            const Vector3 eye = Vector3Add(plF, Vector3Scale(Vector3Normalize(plF), 1.6f));
+            player.forward = gBody->dirToWorld(Vector3Normalize(Vector3Subtract(atF, eye)));
+            gMetres += gTravelDist;
+            gGotoPhase = 0;
+            gDone = true; gScenarioInput = false; gFakeHeld = 0;
+            out.ok = true; out.text = "goto " + gAct.a + ": travel charged " + std::to_string(gTravelDist) + " m";
+            return true;
+        }
+        return false;
+    }
+
+    if (gAct.verb == "gather") {
+        const DVec3 pl = gBody->toLocalD(DVec3{ player.position });
+        if (gGatherPhase == 0) {
+            const std::string a = gAct.a;
+            if (a != "tree" && a != "stone" && a != "bush") {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "unknown_target"; return true;
+            }
+            const bool tree = a == "tree";
+            const bool stone = a == "stone";
+            Plant p;
+            if (!gBody->trees->nearestPlant(pl.toFloat(), 4.0f, tree, p, stone)) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "no plant within 4 m; goto first"; return true;
+            }
+            if ((DVec3(p.base) - pl).length() > 4.0) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nearest plant " + std::to_string((DVec3(p.base) - pl).length()) + " m away; goto first"; return true;
+            }
+            const std::string treeLog = tree ? WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log : std::string();
+            gGatherDrops = PtAct_GatherDrops(tree, stone, treeLog); gGatherBefore.clear(); for (const auto& d : gGatherDrops) gGatherBefore.push_back(inventory.count(d)); gGatherNeed = gAct.n; gGatherNoGain = 0.0; gGatherTool = terrainTool.heldTool; gGatherPlantId = p.id; gGatherPhase = 1;
+            gScenarioInput = true; gFakeHeld |= 1ull << (int)Act::Primary;
+            return false;
+        }
+        if (gGatherPhase == 1) {
+            gGatherNoGain += GameFrameTime();
+            int gained = 0; for (size_t i = 0; i < gGatherDrops.size(); ++i) gained += inventory.count(gGatherDrops[i]) - gGatherBefore[i];
+            if (gained >= gGatherNeed) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.gained = gained; out.text = "gathered " + std::to_string(gained) + " of " + gGatherDrops[0]; return true;
+            }
+            if (terrainTool.heldTool != gGatherTool) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "tool_broke"; return true;
+            }
+            if (gGatherNoGain > 120.0) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "timeout"; out.text = "no gain for 120 game s"; return true;
+            }
+            const std::string a = gAct.a;
+            const bool tree = a == "tree";
+            const bool stone = a == "stone";
+            Plant p;
+            if (!gBody->trees->nearestPlant(pl.toFloat(), 30.0f, tree, p, stone)) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 30 m"; return true;
+            }
+            if (p.id != gGatherPlantId) gGatherPlantId = p.id;
+            const Vector3 at = p.base;
+            const Vector3 plF = pl.toFloat();
+            const Vector3 eye = Vector3Add(plF, Vector3Scale(Vector3Normalize(plF), 1.6f));
+            player.forward = gBody->dirToWorld(Vector3Normalize(Vector3Subtract(at, eye)));
+            return false;
+        }
+    }
+    if (gAct.verb == "mine") {
+        // The body's density field: only the planet fields have the sea-level radius and elevation the
+        // oracle search needs (an asteroid's field is a PlanetoidField, so it is not searched).
+        const auto* field = dynamic_cast<const PlanetField*>(gBody->field.get());
+        if (!field) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_found"; out.text = "no " + gAct.a + " within 600 m"; return true; }
+        const DVec3 pl = gBody->toLocalD(DVec3{ player.position });
+        const std::vector<int> mats = PtAct_MineMaterials(gAct.a);
+        if (gMinePhase == 0) { // first frame: check the material, the tool, then find the dig point
+            if (mats.empty()) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_found"; out.text = "no such material: " + gAct.a; return true;
+            }
+            const ToolSpec tool = ToolOf(terrainTool.heldTool);
+            bool can = false;
+            for (int m : mats) can = can || DigRuleFor(tool, (VoxelMaterial)m, nullptr).can; // item may be null, so a pure material rule decides
+            if (!can) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "need_tool"; out.text = gAct.a + " needs a tool that can dig it"; return true; }
+            // ORACLE search (the patterns of progression_test.cpp:204-252) centred on the player:
+            // sample the surface above the ground underfoot and look straight down from it.
+            const Vector3 up = Vector3Normalize(pl.toFloat()); // the direction the player stands in
+            const float radius = field->radius;                // sea level, body-local metres
+            const auto surf = [&](const Vector3& d) {
+                return Vector3Scale(d, radius + field->elevation(d)); // the surface point along d, metres from the centre
+            };
+            Vector3 dig{ 0, 0, 0 }, surfP{ 0, 0, 0 };
+            double digDepth = 0.0;
+            bool found = false;
+            const bool clay = mats.size() == 1 && mats[0] == (int)VoxelMaterial::Clay;
+            const bool ore = mats.size() == 1 && mats[0] == (int)VoxelMaterial::Ore;
+            if (clay) {
+                // DigClay rings: r 0..600 m by 4 m, 64 samples a ring, clay within 2.2 m of the surface
+                for (int r = 0; r < 600 && !found; r += 4) {
+                    for (int a = 0; a < PtAct_RingSamples((float)r) && !found; ++a) {
+                        const float ang = a * 2.0f * (float)PI / 64.0f; // 64 steps a ring, as DigClay
+                        const Vector3 d = PtAct_Offset(up, radius, cosf(ang) * (float)r, sinf(ang) * (float)r);
+                        const Vector3 s = surf(d);
+                        for (double depth : { 0.8, 1.5, 2.2 }) { // metres below the surface: clay is a thin skin
+                            const Vector3 p = Vector3Subtract(s, Vector3Scale(d, (float)depth));
+                            const float base = field->baseDensity(p);
+                            if (base < ISO_LEVEL) continue;      // open air: nothing to dig
+                            if (field->material(p, base) != VoxelMaterial::Clay) continue;
+                            dig = p; surfP = s; digDepth = depth; found = true; break;
+                        }
+                    }
+                }
+            } else {
+                // FindOre grid: e/n -160..160 m by 4 m around the player, 10..90 m down by 4 m
+                for (int e = -160; e <= 160 && !found; e += 4) {
+                    for (int n = -160; n <= 160 && !found; n += 4) {
+                        const Vector3 d = PtAct_Offset(up, radius, (float)e, (float)n);
+                        const Vector3 s = surf(d);
+                        for (double depth = 10.0; depth <= 90.0 && !found; depth += 4.0) {
+                            const Vector3 p = Vector3Subtract(s, Vector3Scale(d, (float)depth));
+                            const float base = field->baseDensity(p);
+                            if (base < ISO_LEVEL) continue; // open air: nothing to dig
+                            const VoxelMaterial m = field->material(p, base);
+                            bool wanted = false;
+                            for (int want : mats) wanted = wanted || m == (VoxelMaterial)want;
+                            if (!wanted) continue;
+                            if (ore && strcmp(OreKindOf(*gBody, p), gAct.a.c_str()) != 0) continue; // one ore, not the whole family
+                            dig = p; surfP = s; digDepth = depth; found = true;
+                        }
+                    }
+                }
+            }
+            if (!found) {
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_found"; out.text = "no " + gAct.a + " within 600 m"; return true;
+            }
+            gMineP = dig; gMineS = surfP; gMineDepth = digDepth;
+            gMineDist = (DVec3(surfP) - pl).length(); // metres from the player to where the shaft starts
+            gMineNeed = gAct.n;
+            PtAct_SetSpot(DVec3(surfP), gAct.a); // goto spot uses this point
+            gMineTimer = PtAct_ShaftSeconds(PtAct_TravelSeconds(gMineDist, player.walkSpeed), gMineDepth);
+            gMinePhase = 1;
+            return false;
+        }
+        if (gMinePhase == 1) { // travelling: the walk and the shaft are charged, not simulated
+            gMineTimer -= GameFrameTime();
+            if (gMineTimer <= 0.0) {
+                player.placeAt(world, *gBody, (gBody->toWorldD(DVec3(gMineS)) - world.renderOrigin).toFloat());
+                const Vector3 at = gMineP;                        // the dig point, body-local metres
+                const Vector3 plF = gBody->toLocalD(DVec3{ player.position }).toFloat(); // the player, body-local metres
+                const Vector3 eye = Vector3Add(plF, Vector3Scale(Vector3Normalize(plF), 1.6f)); // eye height above the feet
+                player.forward = gBody->dirToWorld(Vector3Normalize(Vector3Subtract(at, eye)));
+                gMetres += gMineDist;
+                gMinePhase = 2; gMineTimer = 0.0; gMineElapsed = 0.0; gMineTool = terrainTool.heldTool;
+                gMineDrops = PtAct_MineDrops(gAct.a);
+                gMineBefore.clear(); for (const auto& d : gMineDrops) gMineBefore.push_back(inventory.count(d));
+                return false;
+            }
+            return false;
+        }
+        // digging: strokes land at TerrainTool_StrokeRate(), until n items or the cap
+        gMineElapsed += GameFrameTime();
+        gMineTimer += GameFrameTime();
+        const double interval = 1.0 / TerrainTool_StrokeRate();
+        while (gMineTimer >= interval) { gMineTimer -= interval; TerrainTool_DigAt(*gBody, gMineP); }
+        if (terrainTool.heldTool != gMineTool) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "tool_broke"; return true; }
+        int gained = 0; for (size_t i = 0; i < gMineDrops.size(); ++i) gained += inventory.count(gMineDrops[i]) - gMineBefore[i];
+        if (gained >= gMineNeed) {
+            gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.gained = gained;
+            out.text = "mine " + gAct.a + ": oracle found it " + std::to_string(gMineDist) + " m away, depth "
+                + std::to_string(gMineDepth) + " m; travel charged; gained " + std::to_string(gained);
+            return true;
+        }
+        if (gMineElapsed > 300.0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "timeout"; out.text = "300 game s of digging"; return true; }
+        return false;
+    }
     if (gAct.verb != "craft") { out.code = "unknown"; gDone = true; return true; } // verbs of later chunks
 
     // Later frames: count down the wait time
@@ -610,6 +887,13 @@ bool PtAct_Step(Scene& s, PtResult& out) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+
+TEST(PtAct, MineSecondsAndDrops) {
+    EXPECT_DOUBLE_EQ(PtAct_ShaftSeconds(4.0, 3.0), 10.0);
+    EXPECT_DOUBLE_EQ(PtAct_ShaftSeconds(0.0, 0.0), 0.0);
+    EXPECT_EQ(PtAct_MineDrops("any_stone"), (std::vector<std::string>{ "stone", "granite", "basalt", "sandstone", "limestone", "marble" }));
+    EXPECT_EQ(PtAct_MineDrops("clay"), (std::vector<std::string>{ "clay" }));
+}
 
 TEST(PtAct, ComposedTable) {
     std::string cls, head;
@@ -689,6 +973,37 @@ TEST(PtAct, WaitStop) {
     EXPECT_TRUE(saw);
     EXPECT_FALSE(PtAct_WaitStop(saw, true));
     EXPECT_TRUE(PtAct_WaitStop(saw, false)); // it stopped
+}
+
+TEST(PtAct, TravelAndStand) {
+    EXPECT_DOUBLE_EQ(PtAct_TravelSeconds(12.0, 6.0), 2.0);
+    EXPECT_DOUBLE_EQ(PtAct_TravelSeconds(0.0, 6.0), 0.0);
+    const DVec3 s = PtAct_StandPoint(DVec3(0, 0, 0), DVec3(10, 0, 0));
+    EXPECT_NEAR(s.x, 8.0, 1e-9);
+    EXPECT_NEAR((s - DVec3(10, 0, 0)).length(), 2.0, 1e-9);
+    const DVec3 t = PtAct_StandPoint(DVec3(9, 0, 0), DVec3(10, 0, 0));
+    EXPECT_NEAR(t.x, 10.0, 1e-9); // within 2 m: stand at the target
+}
+
+TEST(PtAct, GatherDrops) {
+    EXPECT_EQ(PtAct_GatherDrops(true, false, "oak_log"), (std::vector<std::string>{ "oak_log", "rubber" }));
+    EXPECT_EQ(PtAct_GatherDrops(false, true, ""), (std::vector<std::string>{ "stone" }));
+    EXPECT_EQ(PtAct_GatherDrops(false, false, ""), (std::vector<std::string>{ "fibre", "cactus" }));
+}
+
+TEST(PtAct, MineSearchHelpers) {
+    EXPECT_EQ(PtAct_RingSamples(0.0f), 1);
+    EXPECT_EQ(PtAct_RingSamples(4.0f), 64);
+    const Vector3 up{ 0, 0, 1 };
+    const Vector3 o = PtAct_Offset(up, 100.0f, 0.0f, 0.0f);
+    EXPECT_NEAR(o.x, 0.0f, 1e-4);
+    EXPECT_NEAR(o.z, 1.0f, 1e-4);
+    EXPECT_NEAR(PtAct_Offset(up, 100.0f, 4.0f, 0.0f).y, 0.0f, 1e-4); // tangent stays horizontal
+    EXPECT_EQ(PtAct_MineMaterials("any_stone"), (std::vector<int>{ 0, 9, 10, 11, 12, 13 }));
+    EXPECT_EQ(PtAct_MineMaterials("clay"), (std::vector<int>{ 8 }));
+    EXPECT_EQ(PtAct_MineMaterials("coal"), (std::vector<int>{ 3 }));
+    EXPECT_EQ(PtAct_MineMaterials("dirt"), (std::vector<int>{ 1 }));
+    EXPECT_TRUE(PtAct_MineMaterials("nonsense").empty());
 }
 
 #endif
