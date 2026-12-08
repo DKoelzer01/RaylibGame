@@ -106,4 +106,9 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
 std::vector<GymFight> Gym_RunAll(const GymConfig& cfg);
 int Gym_Main(int argc, char** argv);
 
+bool Gym_TraceWrite(const char* path, const std::vector<GymTraceRow>& rows); // false when the file cannot be opened
+bool Gym_TraceRead(const char* path, std::vector<GymTraceRow>& rows);       // clears rows; false on open failure, wrong header or malformed row
+struct GymTraceSummary { int winner = 0; int strikes = 0; int steps = 0; };  // winner as GymFight (0 none, 1 bot, 2 creature)
+GymTraceSummary Gym_TraceSummarise(const std::vector<GymTraceRow>& rows, int fight);
+
 #endif

@@ -352,10 +352,155 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     return out;
 }
 
+// ---- Trace CSV IO ----
+
+static const char* kTraceHeader = "fight,step,bx,bz,bhead,bhp,bstam,bswing,bphase,bblock,bdodge,bhit,cx,cz,chead,chp,cwind,cmove,cmotor,cheavy,cfeint,cstun,strike";
+
+bool Gym_TraceWrite(const char* path, const std::vector<GymTraceRow>& rows) {
+    FILE* f = fopen(path, "w");
+    if (!f) return false;
+
+    fprintf(f, "%s\n", kTraceHeader);
+    for (const GymTraceRow& r : rows) {
+        fprintf(f, "%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%d,%d,%d,%d,%d,%d\n",
+            r.fight, r.step,
+            r.bx, r.bz, r.bhead, r.bhp, r.bstam, r.bswing,
+            r.bphase, r.bblock, r.bdodge, r.bhit,
+            r.cx, r.cz, r.chead, r.chp, r.cwind,
+            r.cmove, r.cmotor, r.cheavy, r.cfeint, r.cstun,
+            r.strike);
+    }
+
+    fclose(f);
+    return true;
+}
+
+bool Gym_TraceRead(const char* path, std::vector<GymTraceRow>& rows) {
+    rows.clear();
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+
+    char buf[1024];
+    if (!fgets(buf, sizeof(buf), f)) {
+        fclose(f);
+        rows.clear();
+        return false;
+    }
+
+    // Strip CR/LF
+    char* p = buf;
+    size_t len = strlen(p);
+    while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r')) p[--len] = '\0';
+
+    if (strcmp(p, kTraceHeader) != 0) {
+        fclose(f);
+        rows.clear();
+        return false;
+    }
+
+    // Helper to parse one field: strtod/strtol, then require ',' except for last field which must be end of string.
+    auto parseField = [&](char** ptr, bool isLast, bool isInt, void* out) -> bool {
+        char* end;
+        if (isInt) {
+            long v = strtol(*ptr, &end, 10);
+            if (end == *ptr) return false;
+            *(int*)out = (int)v;
+        } else {
+            double v = strtod(*ptr, &end);
+            if (end == *ptr) return false;
+            *(float*)out = (float)v;
+        }
+        *ptr = end;
+        if (isLast) {
+            return **ptr == '\0';
+        } else {
+            if (**ptr != ',') return false;
+            (*ptr)++;
+            return true;
+        }
+    };
+
+    while (fgets(buf, sizeof(buf), f)) {
+        // Strip CR/LF
+        p = buf;
+        len = strlen(p);
+        while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r')) p[--len] = '\0';
+
+        if (len == 0) continue; // skip empty lines
+
+        GymTraceRow r;
+        char* cur = buf;
+
+        // 23 fields in header order
+        bool ok = true;
+        ok = ok && parseField(&cur, false, true, &r.fight);
+        ok = ok && parseField(&cur, false, true, &r.step);
+        ok = ok && parseField(&cur, false, false, &r.bx);
+        ok = ok && parseField(&cur, false, false, &r.bz);
+        ok = ok && parseField(&cur, false, false, &r.bhead);
+        ok = ok && parseField(&cur, false, false, &r.bhp);
+        ok = ok && parseField(&cur, false, false, &r.bstam);
+        ok = ok && parseField(&cur, false, false, &r.bswing);
+        ok = ok && parseField(&cur, false, true, &r.bphase);
+        ok = ok && parseField(&cur, false, true, &r.bblock);
+        ok = ok && parseField(&cur, false, true, &r.bdodge);
+        ok = ok && parseField(&cur, false, true, &r.bhit);
+        ok = ok && parseField(&cur, false, false, &r.cx);
+        ok = ok && parseField(&cur, false, false, &r.cz);
+        ok = ok && parseField(&cur, false, false, &r.chead);
+        ok = ok && parseField(&cur, false, false, &r.chp);
+        ok = ok && parseField(&cur, false, false, &r.cwind);
+        ok = ok && parseField(&cur, false, true, &r.cmove);
+        ok = ok && parseField(&cur, false, true, &r.cmotor);
+        ok = ok && parseField(&cur, false, true, &r.cheavy);
+        ok = ok && parseField(&cur, false, true, &r.cfeint);
+        ok = ok && parseField(&cur, false, true, &r.cstun);
+        ok = ok && parseField(&cur, true, true, &r.strike);
+
+        if (!ok) {
+            fclose(f);
+            rows.clear();
+            return false;
+        }
+
+        rows.push_back(r);
+    }
+
+    fclose(f);
+    return true;
+}
+
+GymTraceSummary Gym_TraceSummarise(const std::vector<GymTraceRow>& rows, int fight) {
+    GymTraceSummary s;
+    
+    // Find rows for this fight
+    const GymTraceRow* last = nullptr;
+    int strikeCount = 0;
+    
+    for (const GymTraceRow& r : rows) {
+        if (r.fight == fight) {
+            if (!last) last = &r;
+            else last = &r; // keep updating to get the last one
+            if (r.strike >= 0) ++strikeCount;
+        }
+    }
+    
+    if (last) {
+        s.steps = last->step + 1;
+        if (last->chp <= 0.0f) s.winner = 1;
+        else if (last->bhp <= 0.0f) s.winner = 2;
+        else s.winner = 0;
+    }
+    
+    s.strikes = strikeCount;
+    return s;
+}
+
 // ---- The gym command line ----
 
 int Gym_Main(int argc, char** argv) {
     GymConfig cfg;
+    std::string tracePath;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--gym")) {
             if (i + 1 < argc && argv[i + 1][0] != '-') cfg.fights = atoi(argv[++i]); // --gym N
@@ -365,8 +510,15 @@ int Gym_Main(int argc, char** argv) {
             cfg.creature = argv[++i];
         } else if (!strcmp(argv[i], "--gym-max") && i + 1 < argc) {
             cfg.maxSeconds = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-trace") && i + 1 < argc) {
+            tracePath = argv[++i];
+        } else if (!strcmp(argv[i], "--gym-trace-every") && i + 1 < argc) {
+            cfg.traceEvery = std::max(1, atoi(argv[++i]));
         }
     }
+
+    std::vector<GymTraceRow> rows;
+    if (!tracePath.empty()) cfg.trace = &rows;
 
     auto t0 = std::chrono::steady_clock::now();
     std::vector<GymFight> fights = Gym_RunAll(cfg);
@@ -414,6 +566,15 @@ int Gym_Main(int argc, char** argv) {
 
     printf("gym: %zu fights bot=%d creature=%d timeout=%d sim=%.1fs wall=%.3fs speed=%.0fx\n",
         fights.size(), botWins, creatureWins, timeouts, totalSim, wall, speed);
+
+    if (!tracePath.empty()) {
+        if (Gym_TraceWrite(tracePath.c_str(), rows)) {
+            printf("gym: trace %zu rows -> %s\n", rows.size(), tracePath.c_str());
+        } else {
+            printf("gym: cannot write trace %s\n", tracePath.c_str());
+            return 1;
+        }
+    }
 
     return 0;
 }
@@ -698,5 +859,68 @@ TEST(Gym, SpeciesStatsFromData) {
     cfg.fights = 1;
     cfg.creature = "no_such_creature";
     EXPECT_TRUE(Gym_RunAll(cfg).empty());
+}
+
+TEST(Gym, TraceRoundTrip) {
+    // Run 2 fights with tracing enabled.
+    GymConfig cfg;
+    cfg.fights = 2;
+    cfg.seed = 7;
+    std::vector<GymTraceRow> rows;
+    cfg.trace = &rows;
+    const auto fights = Gym_RunAll(cfg);
+    ASSERT_EQ((int)fights.size(), 2);
+
+    // Write to CSV.
+    const char* path = "gym_trace_test.csv";
+    ASSERT_TRUE(Gym_TraceWrite(path, rows));
+
+    // Read back.
+    std::vector<GymTraceRow> back;
+    ASSERT_TRUE(Gym_TraceRead(path, back));
+    remove(path);
+
+    // Same size.
+    ASSERT_EQ(back.size(), rows.size());
+
+    // Per row: fight, step, strike, cmove, cmotor, bphase equal; bx, cz, bhp, chp, cwind within 1e-3.
+    for (size_t i = 0; i < rows.size(); ++i) {
+        EXPECT_EQ(back[i].fight, rows[i].fight);
+        EXPECT_EQ(back[i].step, rows[i].step);
+        EXPECT_EQ(back[i].strike, rows[i].strike);
+        EXPECT_EQ(back[i].cmove, rows[i].cmove);
+        EXPECT_EQ(back[i].cmotor, rows[i].cmotor);
+        EXPECT_EQ(back[i].bphase, rows[i].bphase);
+        EXPECT_NEAR(back[i].bx, rows[i].bx, 1e-3f);
+        EXPECT_NEAR(back[i].cz, rows[i].cz, 1e-3f);
+        EXPECT_NEAR(back[i].bhp, rows[i].bhp, 1e-3f);
+        EXPECT_NEAR(back[i].chp, rows[i].chp, 1e-3f);
+        EXPECT_NEAR(back[i].cwind, rows[i].cwind, 1e-3f);
+    }
+
+    // Reading a nonexistent file returns false.
+    std::vector<GymTraceRow> x;
+    EXPECT_FALSE(Gym_TraceRead("no_such_dir/none.csv", x));
+}
+
+TEST(Gym, TraceSummaryMatchesFight) {
+    // Run 3 fights with tracing.
+    GymConfig cfg;
+    cfg.fights = 3;
+    cfg.seed = 7;
+    std::vector<GymTraceRow> rows;
+    cfg.trace = &rows;
+    const auto fights = Gym_RunAll(cfg);
+    ASSERT_EQ((int)fights.size(), 3);
+
+    // For each fight k, the summary's winner and steps match GymFight's; strikes equals the sum of strikes[0..4].
+    for (int k = 0; k < 3; ++k) {
+        GymTraceSummary s = Gym_TraceSummarise(rows, k);
+        EXPECT_EQ(s.winner, fights[k].winner);
+        EXPECT_EQ(s.steps, fights[k].steps);
+        int sum = 0;
+        for (int j = 0; j < 5; ++j) sum += fights[k].strikes[j];
+        EXPECT_EQ(s.strikes, sum);
+    }
 }
 #endif
