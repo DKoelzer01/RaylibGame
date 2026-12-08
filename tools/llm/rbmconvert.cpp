@@ -66,6 +66,11 @@ int main(int argc, char** argv) {
 
     std::string err;
     if (synthetic) {
+        if (outPath.empty()) outPath = inPath;   // the only positional is the output
+        else {
+            Usage();
+            return 2;
+        }
         if (outPath.empty()) {
             Usage();
             return 2;
