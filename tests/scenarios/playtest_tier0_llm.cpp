@@ -1,10 +1,11 @@
 // playtest/tier0-llm (#3086 chunk 15): the real LLM policy plays tier 0 on the seed-42 planet.
 // Needs a model server (RAYLIBGAME_PLAYTEST_LLM_URL) and is local-only.
-// Env switches: RAYLIBGAME_PLAYTEST_LLM_URL, RAYLIBGAME_PLAYTEST_OUT, RAYLIBGAME_PLAYTEST_TURNS, RAYLIBGAME_PLAYTEST_MODEL.
+// Env switches: RAYLIBGAME_PLAYTEST_LLM_URL, RAYLIBGAME_PLAYTEST_OUT, RAYLIBGAME_PLAYTEST_TURNS, RAYLIBGAME_PLAYTEST_MODEL, RAYLIBGAME_PLAYTEST_LOOK.
 #include "scenario.h"
 #include "playersession.h"
 #include "plots.h"
 #include "ptaction.h"
+#include "ptframe.h"
 #include "ptpolicyllm.h"
 #include "ptreport.h"
 #include "ptrun.h"
@@ -65,6 +66,13 @@ SCENARIO("playtest/tier0-llm") {
         // RAYLIBGAME_PLAYTEST_MODEL: lc.model when set and non-empty.
         const char* model = std::getenv("RAYLIBGAME_PLAYTEST_MODEL");
         if (model && model[0] != '\0') lc.model = model;
+        const char* lookEnv = std::getenv("RAYLIBGAME_PLAYTEST_LOOK");
+        if (lookEnv && lookEnv[0] != '\0' && std::string(lookEnv) != "0") {
+            const std::string looksDir = (std::filesystem::path(dir) / "looks").string();
+            std::error_code ec2;
+            std::filesystem::create_directories(looksDir, ec2);
+            lc.frameGrab = [looksDir](int n) { return PtFrame_GrabBase64(512, looksDir + "/look_" + std::to_string(n) + ".png"); };
+        }
         PtRunConfig cfg;
         cfg.maxTurns = maxTurns;
         cfg.goalTier = 1;
@@ -91,6 +99,10 @@ SCENARIO("playtest/tier0-llm") {
         c.metric("turns", (double)gLog.turns.size(), "turns");
         c.metric("unparsed", (double)unparsed, "replies");
         c.metric("model_calls", (double)gPolicy->calls, "calls");
+        c.metric("looks", (double)gPolicy->looks, "calls");
+        c.metric("looks_empty", (double)gPolicy->looksEmpty, "calls");
+        c.metric("prompt_tokens", (double)gPolicy->totalPromptTokens, "tokens");
+        c.metric("completion_tokens", (double)gPolicy->totalCompletionTokens, "tokens");
         c.check("the run ended with a verdict", !gLog.verdict.empty());
         return true;
     });
