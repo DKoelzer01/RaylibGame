@@ -40,9 +40,11 @@ bool Rbm_QuantInfo(uint32_t quant, uint32_t* blockElems, uint32_t* blockBytes);
 // Bytes of a tensor with `nDims` (1..4) dims, dims[0] = row length. False on unknown type, a zero dim, row length not a multiple of blockElems, or overflow.
 bool Rbm_TensorBytes(uint32_t quant, const uint64_t* dims, uint32_t nDims, uint64_t* bytes);
 // Parse + validate `size` bytes at `buf` (never crashes on bad input: returns false and fills *err). verifyData also checks every tensor's checksum.
+// `out` must be non-null (nullptr gives "no output"); on every failure path *out is left empty.
 bool Rbm_Parse(const uint8_t* buf, size_t size, bool verifyData, RbmFile* out, std::string* err);
 const RbmTensor* Rbm_Find(const RbmFile& f, const std::string& name);   // nullptr if absent
 const uint8_t* Rbm_TensorData(const RbmFile& f, const RbmTensor& t);    // f.buf + f.dataOffset + t.offset
 bool Rbm_Write(const RbmBuild& in, std::vector<uint8_t>* out, std::string* err);  // checks each tensor's data.size() == Rbm_TensorBytes
+bool Rbm_FileSizeOk(uint64_t size);   // size in bytes within the kRbmMaxFileBytes reader cap
 bool Rbm_ReadFile(const char* path, std::vector<uint8_t>* out, std::string* err);   // whole file, capped at kRbmMaxFileBytes
 bool Rbm_WriteFile(const char* path, const std::vector<uint8_t>& data, std::string* err);

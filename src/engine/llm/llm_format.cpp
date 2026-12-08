@@ -55,6 +55,9 @@ const uint8_t* Rbm_TensorData(const RbmFile& f, const RbmTensor& t) {
     return f.buf + f.dataOffset + t.offset;
 }
 
+// The reader cap in bytes: a size at or below it fits in memory (the cap is checked before any allocation).
+bool Rbm_FileSizeOk(uint64_t size) { return size <= kRbmMaxFileBytes; }
+
 // Whole file into memory (never memory-mapped: a page fault cannot be caught under MinGW). The FILE is closed on
 // every path; the size cap is checked before any allocation.
 bool Rbm_ReadFile(const char* path, std::vector<uint8_t>* out, std::string* err) {
@@ -63,13 +66,24 @@ bool Rbm_ReadFile(const char* path, std::vector<uint8_t>* out, std::string* err)
         if (err) *err = std::string("cannot open: ") + path;
         return false;
     }
-    if (std::fseek(fp, 0, SEEK_END) != 0) {
+#ifdef _WIN32
+    // 64-bit offsets: long is 32 bits on Windows, so fseek/ftell would fail on a file over 2 GiB.
+    if (_fseeki64(fp, 0, SEEK_END) != 0) {
         std::fclose(fp);
         if (err) *err = std::string("cannot open: ") + path;
         return false;
     }
-    const long size = std::ftell(fp);
-    if (std::fseek(fp, 0, SEEK_SET) != 0 || size < 0 || static_cast<uint64_t>(size) > kRbmMaxFileBytes) {
+    const int64_t size = _ftelli64(fp);
+    if (_fseeki64(fp, 0, SEEK_SET) != 0 || size < 0 || !Rbm_FileSizeOk(static_cast<uint64_t>(size))) {
+#else
+    if (fseeko(fp, 0, SEEK_END) != 0) {
+        std::fclose(fp);
+        if (err) *err = std::string("cannot open: ") + path;
+        return false;
+    }
+    const int64_t size = static_cast<int64_t>(ftello(fp));
+    if (fseeko(fp, 0, SEEK_SET) != 0 || size < 0 || !Rbm_FileSizeOk(static_cast<uint64_t>(size))) {
+#endif
         std::fclose(fp);
         if (err) *err = "file too large";
         return false;
@@ -140,8 +154,7 @@ struct Cur {
 // Parse + validate a whole .rbm buffer (see the header for the layout). Never crashes and never allocates from an
 // unchecked count: every read goes through Cur, and the entry counts are capped before any vector is sized. On failure
 // *err holds a short message and *out is left empty. verifyData also re-checks every tensor's checksum over its bytes.
-bool Rbm_Parse(const uint8_t* buf, size_t size, bool verifyData, RbmFile* out, std::string* err) {
-    if (out) { out->meta.clear(); out->tensors.clear(); }   // empty on every failure path
+static bool ParseImpl(const uint8_t* buf, size_t size, bool verifyData, RbmFile* out, std::string* err) {
     if (!buf) {
         if (err) *err = "no data";
         return false;
@@ -299,6 +312,22 @@ bool Rbm_Parse(const uint8_t* buf, size_t size, bool verifyData, RbmFile* out, s
     out->dataOffset = dataOffset;
     out->buf = buf;
     out->size = size;
+    return true;
+}
+
+// The public entry point: parse into a local RbmFile and only hand it over on success, so *out is empty on every
+// failure path (a failure after the meta or tensor table was pushed would otherwise leave them filled).
+bool Rbm_Parse(const uint8_t* buf, size_t size, bool verifyData, RbmFile* out, std::string* err) {
+    if (!out) {
+        if (err) *err = "no output";
+        return false;
+    }
+    RbmFile tmp;
+    if (!ParseImpl(buf, size, verifyData, &tmp, err)) {
+        *out = RbmFile();
+        return false;
+    }
+    *out = std::move(tmp);
     return true;
 }
 
@@ -528,6 +557,32 @@ TEST(RbmFormat, ReadWriteFile) {
     std::remove(path);
     EXPECT_FALSE(Rbm_ReadFile("rbm_test_missing.bin", &back, &err));
     EXPECT_FALSE(err.empty());
+}
+
+TEST(RbmFormat, FileSizeOk) {
+    EXPECT_TRUE(Rbm_FileSizeOk(3ull << 30));            // 3 GiB: within the 8 GiB cap
+    EXPECT_FALSE(Rbm_FileSizeOk(9ull << 30));           // 9 GiB: over the cap
+    EXPECT_TRUE(Rbm_FileSizeOk(kRbmMaxFileBytes));      // exactly the cap
+    EXPECT_FALSE(Rbm_FileSizeOk(kRbmMaxFileBytes + 1)); // one byte over the cap
+}
+
+TEST(RbmFormat, ParseFailureLeavesOutEmpty) {
+    std::vector<uint8_t> file = MakeFile();
+    file.back() = static_cast<uint8_t>(file.back() ^ 0xFF);   // flip the last byte: the tensor checksum fails
+
+    // A pre-filled out must come back empty: a failure after the meta and tensor table were pushed would
+    // otherwise leave them filled.
+    RbmFile parsed;
+    RbmMeta dummyMeta; dummyMeta.key = "dummy"; dummyMeta.kind = kRbmMetaU64; dummyMeta.u = 1;
+    parsed.meta.push_back(dummyMeta);
+    RbmTensor dummyTensor; dummyTensor.name = "dummy";
+    parsed.tensors.push_back(dummyTensor);
+
+    std::string err;
+    EXPECT_FALSE(Rbm_Parse(file.data(), file.size(), true, &parsed, &err)) << err;
+    EXPECT_TRUE(parsed.meta.empty());
+    EXPECT_TRUE(parsed.tensors.empty());
+    EXPECT_EQ(parsed.buf, nullptr);
 }
 
 TEST(RbmFormat, RoundTrip) {

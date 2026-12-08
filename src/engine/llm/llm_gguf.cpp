@@ -68,9 +68,8 @@ uint64_t Gguf_ScalarBytes(uint32_t t) {
 
 // Parse a whole GGUF v2/v3 buffer (see the header for the layout). Never crashes and never allocates from an
 // unchecked count: every read goes through Rd, and the entry counts are capped before any vector is sized. On failure
-// *err holds a short message and *out is left empty. err may be nullptr.
-bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err) {
-    if (out) *out = GgufFile();   // empty on every failure path
+// *err holds a short message; *out is written only while parsing succeeds (the caller resets it on failure).
+static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::string* err) {
     if (!buf) {
         if (err) *err = "no data";
         return false;
@@ -248,6 +247,23 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
     return true;
 }
 
+// The public entry point: parse into a local GgufFile and only hand it over on success, so *out is empty on every
+// failure path (a failure after the kv or tensor table was pushed would otherwise leave them filled). out must be
+// non-null; err may be nullptr.
+bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err) {
+    if (!out) {
+        if (err) *err = "no output";
+        return false;
+    }
+    GgufFile tmp;
+    if (!ParseImpl(buf, size, &tmp, err)) {
+        *out = GgufFile();
+        return false;
+    }
+    *out = std::move(tmp);
+    return true;
+}
+
 const GgufKv* Gguf_FindKv(const GgufFile& f, const std::string& key) {   // linear search: kv is small
     for (const GgufKv& e : f.kv)
         if (e.key == key) return &e;
@@ -412,6 +428,26 @@ TEST(Gguf, TensorOutsideFile) {
     std::vector<uint8_t> buf = MakeGguf(&sp);
     for (int i = 0; i < 8; ++i) buf[sp.t1Offset + i] = static_cast<uint8_t>((0xFFFFFFFFFFFFFFE0ull >> (8 * i)) & 0xFF);
     ExpectGgufBad(buf);
+}
+
+TEST(Gguf, FailureLeavesOutEmpty) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    // "t1" offset 0xFFFFFFFFFFFFFFE0: the extent check fails after the kv and tensor tables were pushed.
+    for (int i = 0; i < 8; ++i) buf[sp.t1Offset + i] = static_cast<uint8_t>((0xFFFFFFFFFFFFFFE0ull >> (8 * i)) & 0xFF);
+
+    // A pre-filled out must come back empty: a failure after the kv and tensor tables were pushed would
+    // otherwise leave them filled.
+    GgufFile parsed;
+    GgufKv dummyKv; dummyKv.key = "dummy"; dummyKv.type = 10; dummyKv.u = 1;
+    parsed.kv.push_back(dummyKv);
+    GgufTensor dummyTensor; dummyTensor.name = "dummy";
+    parsed.tensors.push_back(dummyTensor);
+
+    std::string err;
+    EXPECT_FALSE(Gguf_Parse(buf.data(), buf.size(), &parsed, &err)) << err;
+    EXPECT_TRUE(parsed.kv.empty());
+    EXPECT_TRUE(parsed.tensors.empty());
 }
 
 TEST(Gguf, UnsupportedTypeOk) {
