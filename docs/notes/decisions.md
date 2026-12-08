@@ -193,6 +193,14 @@ Rulings 2026-11-23 (user)
   **Superseded in part (user, 2026-12-07, #3089):** a learned behaviour backbone (trained policies, #3075) replaces
   behaviour trees and utility AI as the creature decision layer; behaviour trees stay as the fallback. The motor layer
   (paths, telegraphs, parry windows, hit boxes) stays hand-made; the 2 ms mean / 4 ms p99 budget still holds.
+  Plan answers (user, 2026-12-07, #3089 Q1-Q8; plan `Z:\claude-media\notes\research\2026-12-07-creature-mind-stack-plan.md`):
+  the PPO trainer may run as Python on deweyserver or on the user's PC (hidden, low priority, with the slot, never during
+  a playtest; an exception to "no Python" for this trainer only); passive animals stay scripted; dumb creatures adapt
+  within a fight only, but packs learn over time to avoid areas players occupy (#3094); difficulty also changes reaction
+  delay, randomness and aggression; three blind A/B sessions per learned candidate; the LLM runs on the CPU by default,
+  GPU opt-in, weights an optional download; a scripted picker with searched weights counts as the learned backbone (a
+  neural policy replaces it only by winning an A/B); pattern fighters and bosses stay partly scripted but adapt, so they
+  can't be learned once and farmed (#3095).
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
