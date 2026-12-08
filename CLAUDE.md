@@ -104,6 +104,8 @@ test; add a line when something goes wrong).
 - **The camera shows what a test tests**, and follows it. **Sim benches use `--sandbox`.** A bench camera inside terrain
   looks like a rendering bug (#1428); #1442 flags it. Fix benches, not features (jump, turn, lift the camera).
 - Gate every run on the build's exit code (`cmake --build ... > log && game.exe ...`).
+- **A green exit code is not a pass (#3224):** a sandbox run once returned 0 with a test failing. Before pushing or
+  labelling, check the log for `FAILED` (and the PASSED count against the tests that ran), not only the exit code.
 - **Keep output out of context (#1874):** run builds, tests, benches and sandbox jobs through `tools/quiet.sh -- <cmd>`
   (errors, FAIL lines, a PASS count and the log path; full log in `build/logs/`; it keeps the exit code). Before asking
   for review or labelling a PR `ready`, run `tools/ci/prereview.sh` (scope, size, line endings, debug leftovers,
@@ -144,11 +146,25 @@ test; add a line when something goes wrong).
 
 ## Sessions and coordination (user, 2026-11-19 on)
 
-- **How work runs now (user, 2026-12-08):** the coordinator -> topic subagents -> delegate sessions that write specs
-  (local model) -> code_worker sessions that write code and test (local model). The areas named below are still the
-  ownership map, but standing topic sessions, the `docs/queues/` files (retired 2026-12-08) and the stop guard (off since
-  2026-12-04) no longer describe how work runs; what is next comes from `docs/project/roadmap.md`. Where a rule below
-  assumes a standing session, ask the coordinator.
+- **How work runs now (user, 2026-12-08, #3224):** the user -> duet (the user's Claude chat; optional) -> the
+  coordinators -> one-off Sonnet topic subagents -> delegates (local model, write specs) -> code_worker (local model,
+  writes code and tests). The old permanent topic sessions are archived; the areas named below are still the ownership
+  map. `docs/queues/` (retired 2026-12-08) and the stop guard (off since 2026-12-04) no longer describe how work runs;
+  what is next comes from `docs/project/roadmap.md`.
+  - **Two coordinators:** **Pilot 2** (merges, promotion staging -> develop -> main, the board, everything not listed
+    next) and **RaylibGame Local Work** (the AI/ML stream: the model runtime #3104, #3105, training data, the creature
+    and humanoid minds, the Qwen4 serving stack). Each sets board Status only on its own issues. Either announces a
+    restart or config change of the Qwen4 servers (llm-small, this PC's :8096) to the other first and waits for its go.
+  - **Subagents:** a coordinator starts a one-off Sonnet subagent per task, with a brief (goal, known, constraints,
+    escalate when) and, for the first subagent in an area, the old topic session's `build/session-handoff.md` to read.
+    At most **2 active subagents per coordinator**: deweyserver's delegate and code_worker capacity and this PC's one
+    machine slot are the limit, not sessions. A subagent never merges, never labels `ready`, never restarts a server; it
+    opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
+    code_worker job it starts, reviews every diff, and puts its results in the PR, the issue or
+    `Z:\claude-media\notes\` (its final message is lost when it ends); delegate results it did not review go back to its
+    coordinator, listed in its report.
+  - **A coordinator restarts only when none of its own subagents is running.** Its handoff lists running subagents,
+    delegates and code_worker jobs, and says to re-create its self-check timer (CronCreate) after the restart.
 - Sessions: **Lighting and Graphics** (rendering, streaming, combat #1215-#1222, creatures, item data #1446, composed
   tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
   scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
