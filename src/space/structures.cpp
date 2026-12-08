@@ -1940,6 +1940,21 @@ TEST(StructurePlans, PoolSetLoads) {
     std::remove(path);
 }
 
+TEST(StructurePlans, RuleFallbackBuilds) {
+    Set pool; pool.pool = "camp"; pool.kind = "camp";
+    Set literal;
+    EXPECT_EQ(PickPlan(literal, 7u), -1);
+    if (planTexts[1].empty()) {
+        EXPECT_EQ(PickPlan(pool, 7u), -2); // no camp plans shipped: the rule-written plan
+        const SiteBrief brief = StructPlan_PlaceholderBrief("camp", "Meadow", 7u);
+        SpBuilt out; std::vector<SpIssue> issues;
+        EXPECT_TRUE(StructPlan_Build(StructPlan_RuleWrite(brief, 7u), brief, 7u, out, issues));
+        EXPECT_GT(out.parts.size(), 0u);
+    } else {
+        EXPECT_GE(PickPlan(pool, 7u), 0);
+    }
+}
+
 TEST(StructurePlans, SiteSizeGuess) {
     Set ruin; ruin.pool = "ruin";
     EXPECT_EQ(SiteSize(ruin).x, 56); EXPECT_EQ(SiteSize(ruin).z, 56);
