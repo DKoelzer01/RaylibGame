@@ -210,7 +210,10 @@ Rulings 2026-11-23 (user)
   Inference runtime (user, 2026-12-07 23:58, #3104 U1-U4; plan
   `Z:\claude-media\notes\research\2026-12-07-in-engine-inference-runtime-plan.md`): one model family; our own runtime,
   with llama.cpp used offline only and ggml's int8 loops and Unicode tables ported with MIT attribution; the GL path may
-  be dropped; everything the game needs to run ships with the game, anything else may be an accessory download.
+  be dropped. Shipping (user, 2026-12-08 00:05, replaces 23:58 and #3089 Q6 "weights an optional download"): everything
+  we make that the game uses ships in the install (base model, all adapters, policy nets, speech models if adopted);
+  only extras (source files and assets, documentation) are separate downloads. The scripted fallback stays for "off"
+  and for failures.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
