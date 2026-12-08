@@ -5,6 +5,9 @@ in git history). Work lands in the permanent `staging` branch through PRs (the `
 deleted on 2026-11-29, #2381); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
 `m84-integration` on 2026-11-26, #1870.) Several agent sessions work in parallel under a coordinator.
 
+**Project source of truth (user, 2026-12-08):** what the game is (vision, working title Ringbound), what is built, what is
+next and what waits on the user live in `docs/project/`. Read `docs/project/README.md` before planning work.
+
 **Local mode (claude-local, `CLAUDE_LOCAL=1`, #2929):** a session the user runs on the local model skips the code_worker
 rule (code_worker is paused in local mode: edit files directly), the machine slot and the stop guard (their hooks let it
 through). Every other rule here applies. A local model knows less and guesses more, so in local mode also:
