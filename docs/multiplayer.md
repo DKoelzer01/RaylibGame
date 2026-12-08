@@ -1,5 +1,19 @@
 # Multiplayer architecture (ADR draft)
 
+> **As built (checked against staging e1afde7, 2026-12-08).** Multiplayer is shipped (docs/project/features.md); this
+> ADR is kept as the design record and is partly out of date. Where it disagrees with the code, the code is:
+> - **Tick rates:** the sim runs at a fixed 60 Hz (`kSimHz`, src/engine/simclock.h), not the proposed 30 Hz. The server
+>   sends player snapshots every 2 sim steps (30 Hz); animals at 10 Hz; factory and fluid state at 20 Hz.
+> - **Transport:** Valve's open-source GameNetworkingSockets (CMake option `ENABLE_GNS`, off by default, so agent
+>   builds compile the net code as stubs), connect by IP only (`ConnectByIPAddress`, src/engine/net.cpp). The Steam
+>   relay, lobbies, invites and rich presence in the "Decided" table are not built; whether they still come is an open
+>   question for Dewey (docs/project/questions.md).
+> - **Protocol number:** read `kNetProtocol` in src/engine/netproto.h; reserve the next one in
+>   tools/ci/protocol_reservations.txt.
+> - **Voice:** proximity voice chat between players is in scope since 2026-12-08 (#3134) and is not covered here.
+> - Hosting and the dedicated servers (Windows, Linux, Pterodactyl): docs/hosting.md. Summary and open issues:
+>   docs/project/design/multiplayer.md.
+
 Status: **draft for review** (2026-11-14, #309 under #303). The decided rows come from the user's answers on #303 (2026-11-13).
 Everything marked *Proposed* is a recommendation, not yet agreed.
 

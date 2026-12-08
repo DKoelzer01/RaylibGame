@@ -21,7 +21,7 @@
   - Plan 12, creatures (#1223-#1228): https://claude.ai/artifact/BAuGD4A613nu9LZyuDvjPG.
   - Magic (#1001, issues #1248-#1259; decisions in section 14; `RAYLIBGAME_MAGIC=1`): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf.
   - Audio (#1003, #1238-#1246, Steam Audio #1020; v2 behind `RAYLIBGAME_AUDIO_V2=1`, fetch the SDK with
-    tools/fetch_steamaudio.sh; voice chat is OUT of scope): https://claude.ai/artifact/2DUKL3mr2JMLTfZRFN3ccA.
+    tools/fetch_steamaudio.sh; voice chat was OUT of scope, reversed 2026-12-08: in scope, #3134): https://claude.ai/artifact/2DUKL3mr2JMLTfZRFN3ccA.
   - Overhangs and arches (#999, #1231-#1237): https://claude.ai/artifact/8nKfS1yZy41f2i2HXsqthH.
   - Caves, Plan 10 (#615): https://claude.ai/artifact/C3DCqMnRnuc2Nni1BeeZjA. Plan 9 (formations, #586, done):
     https://claude.ai/artifact/DtYGaq5ruSCQ2hcfEBKJ2B. Accessibility (#1017): https://claude.ai/artifact/Pkxw3MRbMvZA1PdA4p3yeQ.
