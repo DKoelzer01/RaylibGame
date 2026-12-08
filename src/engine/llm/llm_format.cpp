@@ -435,6 +435,55 @@ bool Rbm_Write(const RbmBuild& in, std::vector<uint8_t>* out, std::string* err) 
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <cstring>   // memcpy for f64 bit pattern
+
+// Build a small model with three tensors of different types for round-trip testing.
+static RbmBuild MakeBuild() {
+    RbmBuild b;
+    b.arch = kRbmArchPlainGqa;
+
+    // Meta: n_layer (u64), name (string), eps (f64 bit pattern).
+    RbmMeta m1; m1.key = "n_layer"; m1.kind = kRbmMetaU64; m1.u = 2;
+    b.meta.push_back(m1);
+    RbmMeta m2; m2.key = "name"; m2.kind = kRbmMetaString; m2.s = "tiny";
+    b.meta.push_back(m2);
+    RbmMeta m3; m3.key = "eps"; m3.kind = kRbmMetaF64;
+    double eps = 1e-5;
+    std::memcpy(&m3.u, &eps, sizeof(m3.u));
+    b.meta.push_back(m3);
+
+    // Tensor "a": 12 f32 values (48 bytes).
+    RbmBuildTensor t1;
+    t1.name = "a"; t1.quant = kRbmF32; t1.nDims = 1; t1.dims[0] = 12; t1.dims[1] = t1.dims[2] = t1.dims[3] = 1;
+    t1.data.resize(48);
+    for (size_t i = 0; i < 48; ++i) t1.data[i] = static_cast<uint8_t>(i * 7);
+    b.tensors.push_back(t1);
+
+    // Tensor "b": 32×2 Q8_0 blocks (68 bytes).
+    RbmBuildTensor t2;
+    t2.name = "b"; t2.quant = kRbmQ8_0; t2.nDims = 2; t2.dims[0] = 32; t2.dims[1] = 2; t2.dims[2] = t2.dims[3] = 1;
+    t2.data.resize(68);
+    for (size_t i = 0; i < 68; ++i) t2.data[i] = static_cast<uint8_t>(i * 3 + 1);
+    b.tensors.push_back(t2);
+
+    // Tensor "c": 5 f16 values (10 bytes).
+    RbmBuildTensor t3;
+    t3.name = "c"; t3.quant = kRbmF16; t3.nDims = 1; t3.dims[0] = 5; t3.dims[1] = t3.dims[2] = t3.dims[3] = 1;
+    t3.data.resize(10);
+    for (size_t i = 0; i < 10; ++i) t3.data[i] = static_cast<uint8_t>(i + 9);
+    b.tensors.push_back(t3);
+
+    return b;
+}
+
+// Write the build to a byte vector, asserting success.
+static std::vector<uint8_t> MakeFile() {
+    std::vector<uint8_t> out;
+    std::string err;
+    RbmBuild build = MakeBuild();
+    EXPECT_TRUE(Rbm_Write(build, &out, &err)) << err;
+    return out;
+}
 
 TEST(RbmFormat, Fnv1aKnown) {
     EXPECT_EQ(Rbm_Fnv1a64(nullptr, 0), 0xcbf29ce484222325ull);   // the offset basis: empty input
@@ -479,5 +528,121 @@ TEST(RbmFormat, ReadWriteFile) {
     std::remove(path);
     EXPECT_FALSE(Rbm_ReadFile("rbm_test_missing.bin", &back, &err));
     EXPECT_FALSE(err.empty());
+}
+
+TEST(RbmFormat, RoundTrip) {
+    RbmBuild build = MakeBuild();
+    
+    // Verify tensor sizes are correct before writing.
+    uint64_t bytes = 0;
+    EXPECT_TRUE(Rbm_TensorBytes(build.tensors[0].quant, build.tensors[0].dims, build.tensors[0].nDims, &bytes));
+    EXPECT_EQ(bytes, 48u);
+    EXPECT_TRUE(Rbm_TensorBytes(build.tensors[1].quant, build.tensors[1].dims, build.tensors[1].nDims, &bytes));
+    EXPECT_EQ(bytes, 68u);
+    EXPECT_TRUE(Rbm_TensorBytes(build.tensors[2].quant, build.tensors[2].dims, build.tensors[2].nDims, &bytes));
+    EXPECT_EQ(bytes, 10u);
+    
+    // Write the file.
+    std::vector<uint8_t> file;
+    std::string err;
+    ASSERT_TRUE(Rbm_Write(build, &file, &err)) << err;
+    RbmFile parsed;
+    ASSERT_TRUE(Rbm_Parse(file.data(), file.size(), true, &parsed, &err)) << err;
+
+    // Architecture and meta.
+    EXPECT_EQ(parsed.arch, kRbmArchPlainGqa);
+    ASSERT_EQ(parsed.meta.size(), 3u);
+    EXPECT_EQ(parsed.meta[0].key, "n_layer");
+    EXPECT_EQ(parsed.meta[0].kind, kRbmMetaU64);
+    EXPECT_EQ(parsed.meta[0].u, 2u);
+    EXPECT_EQ(parsed.meta[1].key, "name");
+    EXPECT_EQ(parsed.meta[1].kind, kRbmMetaString);
+    EXPECT_EQ(parsed.meta[1].s, "tiny");
+    EXPECT_EQ(parsed.meta[2].key, "eps");
+    EXPECT_EQ(parsed.meta[2].kind, kRbmMetaF64);
+
+    // Tensors.
+    ASSERT_EQ(parsed.tensors.size(), 3u);
+    EXPECT_EQ(parsed.tensors[0].name, "a");
+    EXPECT_EQ(parsed.tensors[0].quant, kRbmF32);
+    EXPECT_EQ(parsed.tensors[0].nDims, 1u);
+    EXPECT_EQ(parsed.tensors[0].dims[0], 12u);
+    EXPECT_EQ(parsed.tensors[0].bytes, 48u);
+    EXPECT_EQ(parsed.tensors[1].name, "b");
+    EXPECT_EQ(parsed.tensors[1].quant, kRbmQ8_0);
+    EXPECT_EQ(parsed.tensors[1].nDims, 2u);
+    EXPECT_EQ(parsed.tensors[1].dims[0], 32u);
+    EXPECT_EQ(parsed.tensors[1].dims[1], 2u);
+    EXPECT_EQ(parsed.tensors[1].bytes, 68u);
+    EXPECT_EQ(parsed.tensors[2].name, "c");
+    EXPECT_EQ(parsed.tensors[2].quant, kRbmF16);
+    EXPECT_EQ(parsed.tensors[2].nDims, 1u);
+    EXPECT_EQ(parsed.tensors[2].dims[0], 5u);
+    EXPECT_EQ(parsed.tensors[2].bytes, 10u);
+
+    // Tensor data bytes.
+    EXPECT_EQ(std::memcmp(Rbm_TensorData(parsed, parsed.tensors[0]), build.tensors[0].data.data(), 48), 0);
+    EXPECT_EQ(std::memcmp(Rbm_TensorData(parsed, parsed.tensors[1]), build.tensors[1].data.data(), 68), 0);
+    EXPECT_EQ(std::memcmp(Rbm_TensorData(parsed, parsed.tensors[2]), build.tensors[2].data.data(), 10), 0);
+
+    // Alignment: every tensor offset and dataOffset must be a multiple of 64.
+    EXPECT_EQ(parsed.tensors[0].offset % 64, 0u);
+    EXPECT_EQ(parsed.tensors[1].offset % 64, 0u);
+    EXPECT_EQ(parsed.tensors[2].offset % 64, 0u);
+    EXPECT_EQ(parsed.dataOffset % 64, 0u);
+
+    // Find by name.
+    EXPECT_NE(Rbm_Find(parsed, "b"), nullptr);
+    EXPECT_EQ(Rbm_Find(parsed, "zz"), nullptr);
+
+    // Determinism: two writes produce identical bytes.
+    std::vector<uint8_t> file2 = MakeFile();
+    EXPECT_EQ(file, file2);
+}
+
+TEST(RbmFormat, WriteRejectsWrongSize) {
+    // A tensor with the wrong data size must fail.
+    RbmBuild bad = MakeBuild();
+    bad.tensors[0].data.resize(47);   // should be 48
+    std::vector<uint8_t> out;
+    std::string err;
+    EXPECT_FALSE(Rbm_Write(bad, &out, &err));
+    EXPECT_FALSE(err.empty());
+
+    // A duplicate tensor name must fail.
+    RbmBuild dup = MakeBuild();
+    RbmBuildTensor t = dup.tensors[1];   // copy "b"
+    t.name = "a";                        // same name as tensor[0]
+    dup.tensors.push_back(t);
+    out.clear();
+    err.clear();
+    EXPECT_FALSE(Rbm_Write(dup, &out, &err));
+    EXPECT_FALSE(err.empty());
+}
+
+TEST(RbmFormat, CorruptTensorByte) {
+    std::vector<uint8_t> file = MakeFile();
+    file.back() = static_cast<uint8_t>(file.back() ^ 0xFF);   // flip the last byte
+
+    // verifyData true: must fail with a checksum error.
+    RbmFile parsed;
+    std::string err;
+    EXPECT_FALSE(Rbm_Parse(file.data(), file.size(), true, &parsed, &err));
+    EXPECT_TRUE(err.find("checksum") != std::string::npos) << err;
+
+    // verifyData false: must succeed (the header/table checksums are still valid).
+    parsed = RbmFile{};
+    err.clear();
+    EXPECT_TRUE(Rbm_Parse(file.data(), file.size(), false, &parsed, &err)) << err;
+}
+
+TEST(RbmFormat, BadMagic) {
+    std::vector<uint8_t> file = MakeFile();
+    file[0] = static_cast<uint8_t>(file[0] ^ 0xFF);
+
+    RbmFile parsed;
+    std::string err;
+    EXPECT_FALSE(Rbm_Parse(file.data(), file.size(), true, &parsed, &err));
+    EXPECT_TRUE(err.find("magic") != std::string::npos) << err;
 }
 #endif // RAYLIBGAME_UNIT_TESTS

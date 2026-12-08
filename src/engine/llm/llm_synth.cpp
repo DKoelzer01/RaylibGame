@@ -166,7 +166,7 @@ std::vector<uint8_t> Synth_Gguf(uint64_t seed) {
     w.bytes.insert(w.bytes.end(), {'G', 'G', 'U', 'F'});
     w.u32(3);
     w.u64(tensors.size());
-    w.u64(11);
+    w.u64(12);  // 11 scalar/string kv entries plus the tokenizer token array
 
     WriteKvString(&w, "general.architecture", "qwen3");
     WriteKvString(&w, "general.name", "rbm-synth");
@@ -185,8 +185,6 @@ std::vector<uint8_t> Synth_Gguf(uint64_t seed) {
     w.u64(512);
     for (int i = 0; i < 512; ++i) w.str("t" + std::to_string(i));
 
-    uint64_t dataStart = w.bytes.size();
-    dataStart = (dataStart + 31ull) & ~31ull;
     std::vector<uint8_t> data;
     SynthWriter dataWriter;
     for (SynthTensor& t : tensors) {
@@ -204,9 +202,8 @@ std::vector<uint8_t> Synth_Gguf(uint64_t seed) {
         info.u32(t.type);
         info.u64(t.offset);
     }
-    while (w.bytes.size() < dataStart) w.bytes.push_back(0);
     w.bytes.insert(w.bytes.end(), info.bytes.begin(), info.bytes.end());
-    w.pad32();
+    w.pad32();  // tensor data must start on a 32-byte boundary
     w.bytes.insert(w.bytes.end(), data.begin(), data.end());
 
     return w.bytes;

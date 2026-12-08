@@ -5,6 +5,9 @@
 #include <cstring>   // memcpy: f32/f64 bits -> double
 #include <set>
 
+// Helpers of this file only (one definition per file: no external linkage for Rd and Gguf_ScalarBytes).
+namespace {
+
 // Bounded reader over the whole buffer: every integer is little-endian, read byte by byte (never by casting a pointer,
 // so the file is identical on every host). Each read fails when fewer bytes remain than asked; the count check
 // compares size - pos (never pos + n, which could wrap).
@@ -13,6 +16,13 @@ struct Rd {
     bool u8(uint8_t* v) {
         if (size - pos < 1) return false;
         *v = p[pos++];
+        return true;
+    }
+    bool uN(uint32_t n, uint64_t* v) {   // n bytes little-endian: scalar values of 1, 2, 4 or 8 bytes
+        if (size - pos < n) return false;
+        uint64_t x = 0;
+        for (uint32_t i = 0; i < n; ++i) x |= static_cast<uint64_t>(p[pos++]) << (8 * i);
+        *v = x;
         return true;
     }
     bool u32(uint32_t* v) {
@@ -44,7 +54,7 @@ struct Rd {
 };
 
 // Bytes of one scalar value type; 0 = not a scalar.
-static uint64_t Gguf_ScalarBytes(uint32_t t) {
+uint64_t Gguf_ScalarBytes(uint32_t t) {
     switch (t) {
         case 0: case 1: case 7: return 1;   // u8, i8, bool
         case 2: case 3:      return 2;      // u16, i16
@@ -53,6 +63,8 @@ static uint64_t Gguf_ScalarBytes(uint32_t t) {
         default: return 0;                  // 8 string, 9 array: not fixed-size scalars
     }
 }
+
+}   // namespace
 
 // Parse a whole GGUF v2/v3 buffer (see the header for the layout). Never crashes and never allocates from an
 // unchecked count: every read goes through Rd, and the entry counts are capped before any vector is sized. On failure
@@ -125,7 +137,8 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
             }
         } else {   // scalars
             uint64_t bits = 0;
-            if (!r.skip(Gguf_ScalarBytes(type)) || !r.u64(&bits)) {
+            const uint64_t n = Gguf_ScalarBytes(type);   // 1, 2, 4 or 8 bytes: 8 (string) and 9 (array) were handled above
+            if (size - r.pos < n || !r.uN(static_cast<uint32_t>(n), &bits)) {
                 if (err) *err = "metadata";
                 return false;
             }
@@ -142,10 +155,12 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
                     break;
                 default: {   // 6 f32, 12 f64: bits into .f by memcpy, never by casting a pointer
                     double f = 0;
-                    if (type == 6) {
+                    if (type == 6) {   // f32: the 4 bits belong in a float; copying 4 bytes into the double would be wrong
+                        float ff = 0;
                         const uint32_t b = static_cast<uint32_t>(bits);
-                        std::memcpy(&f, &b, sizeof(f));
-                    } else {
+                        std::memcpy(&ff, &b, 4);
+                        f = ff;
+                    } else {   // f64: the 8 bits are the double itself
                         std::memcpy(&f, &bits, sizeof(f));
                     }
                     e.f = f;
@@ -198,12 +213,7 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
                 if (err) *err = "tensor table";
                 return false;
             }
-            // The offset is relative to dataStart, so both must fit in size - dataStart (subtraction cannot underflow).
-            if (out->dataStart > size || e.offset > (size - out->dataStart) - e.bytes) {
-                if (err) *err = "tensor table";
-                return false;
-            }
-        }   // other types: supported = false, bytes = 0, no extent check
+        }   // other types: supported = false, bytes = 0, no extent check (checked once dataStart is known)
         if (!names.insert(e.name).second) {
             if (err) *err = "tensor table";
             return false;
@@ -219,6 +229,16 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
         return false;
     }
     out->dataStart = dataStart;
+
+    // The offset is relative to dataStart, so each supported tensor must fit in size - dataStart: dataStart is
+    // already known here and cannot exceed size, so size - dataStart cannot underflow.
+    for (const GgufTensor& e : out->tensors) {
+        if (!e.supported) continue;
+        if (e.offset > size - dataStart - e.bytes) {
+            if (err) *err = "tensor table";
+            return false;
+        }
+    }
     return true;
 }
 

@@ -70,8 +70,8 @@ bool Rbm_ConvertGguf(const uint8_t* gguf, size_t size, std::vector<uint8_t>* rbm
         }
 
         // Re-check extent against size (parser already checked, but defensive).
-        uint64_t tensorEnd = g.dataStart + t.offset + t.bytes;
-        if (t.offset > size || t.bytes > size - t.offset || g.dataStart + t.offset + t.bytes > size) {
+        // Overflow-safe: avoid g.dataStart + t.offset + t.bytes wrapping by comparing each part.
+        if (g.dataStart > size || t.offset > (size - g.dataStart) || t.bytes > (size - g.dataStart) - t.offset) {
             if (err) *err = "tensor outside file";
             return false;
         }
