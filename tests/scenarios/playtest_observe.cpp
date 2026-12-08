@@ -9,7 +9,7 @@
 #include <string>
 
 SCENARIO("playtest/observe") {
-    s.tags = { "playtest" };
+    s.tags = { "playtest", "local" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 30.0;
     s.step("the observation shows what a player could read", 10.0, [](ScenarioCtx& c) {
