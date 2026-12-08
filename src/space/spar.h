@@ -29,6 +29,12 @@ struct SparPolicy {
     float pDodge = 0.3f, pBlock = 0.5f;       // odds of a dodge, of a block, when it answers
     float leadMin = 0.04f, leadMax = 0.40f;   // s of lead on a swing (a swing started early enough to land)
     float swingPerSec = 2.0f;                 // swings per second it wants when the target is in reach
+    // (#3245) Fidelity: it turns at a finite rate (rad/s, GUESS; not at all during a swing's hit window, half while it
+    // guards) and only sees a wind-up in front of it (+-visionDeg, GUESS); an answer it has planned is dropped when the
+    // wind-up it saw is no longer visible (a feint broken off), so only the plans made before the break are baited.
+    // false: the old bot (always faces its attacker, reads every wind-up to the end), kept for A/B (--gym-legacy).
+    float turnRate = 4.0f, visionDeg = 110.0f;
+    bool faces = true;
 };
 
 struct SparBot {
@@ -48,6 +54,12 @@ struct SparBot {
     uint32_t rng = 1u;
     SparPolicy pol;
     int swings = 0, parries = 0, blocks = 0, dodges = 0; // counters (tests)
+    // (#3245) The game's player rules: facing (rad, atan2(dx, dz); the shield and the sweep are measured from it), poise
+    // from armour (resist.armour) with its stagger, which breaks a wind-up that has no hyper-armour.
+    float heading = 0.0f;
+    PoiseState poise;
+    bool hyper = false, interrupt = false;    // the wind-up now running holds against a stagger; a stagger broke the wind-up (next step)
+    int staggers = 0;
 };
 
 // One step's orders, as the player's input would give them.
@@ -60,8 +72,10 @@ struct SparInput {
 struct SparSense {
     Vector3 target{};
     float dist = 1e9f;
-    bool windUpStarted = false;
-    float windUp = 0.0f;
+    bool windUpStarted = false;               // a wind-up it can see just started (visible state only: never the creature's intent)
+    float windUp = 0.0f;                      // how long that kind of wind-up takes to land (known from the species, heavy or light)
+    bool windVisible = true;                  // some wind-up in front of it still runs (a feint broken off ends it)
+    float bearingErr = 0.0f;                  // rad: bearing to the target minus its heading (0: dead ahead)
     double now = 0.0;
 };
 
@@ -69,7 +83,14 @@ bool Spar_Winded(const SparBot& b, double now);
 // One step of the bot: stamina, the shield's hold, the dodge, the swing and the movement.
 MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in);
 // A hit on the bot (it always faces its attacker): the dodge's invulnerability, then the parry, then the shield's stop.
-StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable);
+// (#3245) facing: the attacker is inside the shield's arc (Spar_Faces); a shield only parries and blocks what it faces.
+// poise: the hit's poise damage (<= 0: amount x PoiseTune::kAttackPoisePerDamage, as combat.cpp); heavy: a heavy blow.
+// A broken poise staggers the bot (b.staggers, b.interrupt: its wind-up breaks on the next Spar_Apply).
+StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable, bool facing = true, float poise = -1.0f, bool heavy = false);
+// Is `from` inside the bot's shield arc around its heading (always true for the old bot, pol.faces == false)?
+bool Spar_Faces(const SparBot& b, Vector3 from);
+// Turn the heading toward `bearing` (atan2(dx, dz)) for one step at pol.turnRate (the old bot snaps to it).
+void Spar_Turn(SparBot& b, float bearing, float dt);
 SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s);
 // The policy at a bot difficulty level (gym only): level 1 is p as it is, below 1 the bot is slower to answer and swings
 // less. The player-facing rules never use this.
@@ -92,6 +113,8 @@ struct GymConfig {
     int fights = 20;
     float maxSeconds = 90.0f, creatureHealth = 0.0f, walk = 0.0f, run = 0.0f, botBaseDamage = 9.0f; // 0: take from species row (animals.txt) at Gym_RunAll
     float botLevel = 1.0f;               // bot difficulty 0..1 (1: the policy as written); only the gym reads it
+    int group = 1;                       // (#3245) creatures in the fight: 3 = a Scavenger group (the thrower first, if the species has one)
+    bool legacy = false;                 // (#3245) the old gym: no poise or stagger, the bot always faces, no sweep arc, a feint is read to the end
     SparPolicy policy;
     std::vector<GymTraceRow>* trace = nullptr; int traceEvery = 1; int fightNo = 0;
 };
@@ -103,8 +126,25 @@ struct GymFight {
     int strikes[5] = { 0, 0, 0, 0, 0 };        // per StrikeResult
     int moves[(int)MoveKind::Count] = {};      // the creature's moves, per MoveKind
     int botSwings = 0, botHits = 0;
-    float botHealth = 0.0f, creatureHealth = 0.0f, botStaminaMin = 100.0f;
+    float botHealth = 0.0f, creatureHealth = 0.0f, botStaminaMin = 100.0f; // creatureHealth: what is left, over all of them
+    // (#3245) Fidelity counters: staggers each side took, creature wind-ups a stagger broke, feints that broke off, those the bot
+    // had already answered (a block or dodge begun during the wind-up: baited), real strikes that then landed whole (paid),
+    // stones thrown and the ones that hit, creatures left standing.
+    int botStaggers = 0, creatureStaggers = 0, windsBroken = 0, feints = 0, feintsBaited = 0, baitPaid = 0, stones = 0, stoneHits = 0, left = 0;
 };
+
+// (#3245) One creature of a gym fight, with the game's poise (animals.cpp TypedAmount): a bot hit wears it, broken it staggers.
+struct GymBeast {
+    Vector3 pos{};
+    float hp = 0.0f, maxHp = 0.0f;
+    BrainState bs;
+    PoiseState poise;
+    bool thrower = false, hurt = false;
+    double stunUntil = -1.0, throwWindAt = -1.0, lastThrow = -1e9, windStart = -1e9; // stunUntil: the old gym's parry stun
+};
+// A hit by the bot's swing on b, as the game takes it: the weapon's poise damage, x1.5 when it is staggered, the type through its
+// resistances; a stagger cancels its wind-up. Returns the health taken; staggered says the poise broke.
+float Gym_HitBeast(GymBeast& g, const CreatureSpec& c, float baseDamage, const MeleeState& m, const WeaponSpec& w, bool poiseOn, bool* staggered = nullptr);
 
 GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t fightSeed);
 std::vector<GymFight> Gym_RunAll(const GymConfig& cfg);
