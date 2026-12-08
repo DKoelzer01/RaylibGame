@@ -73,6 +73,10 @@ SCENARIO("playtest/tier0-llm") {
             std::filesystem::create_directories(looksDir, ec2);
             lc.frameGrab = [looksDir](int n) { return PtFrame_GrabBase64(512, looksDir + "/look_" + std::to_string(n) + ".png"); };
         }
+        // RAYLIBGAME_PLAYTEST_LOOK_EVERY: every Nth turn the prompt carries a frame (#3218); default 0 (off).
+        // A frame needs a grab: leave RAYLIBGAME_PLAYTEST_LOOK enabled too.
+        const char* everyEnv = std::getenv("RAYLIBGAME_PLAYTEST_LOOK_EVERY");
+        if (everyEnv && everyEnv[0] != '\0') lc.lookEvery = std::atoi(everyEnv);
         PtRunConfig cfg;
         cfg.maxTurns = maxTurns;
         cfg.goalTier = 1;
