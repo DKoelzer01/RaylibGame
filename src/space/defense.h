@@ -23,6 +23,8 @@ constexpr float kDodgeTime = 0.45f, kDodgeDistance = 3.0f, kDodgeInvuln = 0.2f, 
 constexpr double kDoubleTap = 0.25;          // s between two presses of a direction
 constexpr float kWindedTime = 1.5f, kWindedWalk = 0.7f;
 constexpr float kSprintStamina = 8.0f;       // per second sprinting on foot (guess)
+constexpr float kStaminaMax = 100.0f, kStaminaRegenPerSec = 25.0f;
+constexpr double kStaminaRegenDelay = 1.0; // s after the last spend before it comes back
 }
 
 struct ShieldSpec {
