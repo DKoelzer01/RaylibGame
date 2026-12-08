@@ -1,0 +1,18 @@
+ruin @builder a mason
+ruin @builder a surveyor
+ruin @builder an archivist
+ruin @event a storm
+ruin @event a fire
+ruin @event a market day
+ruin @owner a grain guild
+ruin @owner a watch company
+ruin @owner a wandering crew
+camp @builder a trail cook
+camp @builder a scout
+camp @builder a gatherer
+camp @event a herd passing
+camp @event a high river
+camp @event a lantern night
+camp @owner a caravan
+camp @owner a survey party
+camp @owner a pilgrim band
