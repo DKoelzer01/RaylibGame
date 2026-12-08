@@ -227,3 +227,196 @@ const GgufKv* Gguf_FindKv(const GgufFile& f, const std::string& key) {   // line
         if (e.key == key) return &e;
     return nullptr;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+// Byte offsets of every field of the sample file below, so a test can patch one field and leave the rest valid.
+struct GgufSpots {
+    size_t version = 0, tensorCount = 0, kvCount = 0;   // header
+    size_t key0Len = 0, arrCount = 0;                   // first kv key length, the array element count
+    size_t t0Type = 0, t1Offset = 0;                    // "t0" type, "t1" offset
+    size_t size = 0;                                    // whole file
+};
+
+// A valid v3 file built byte by byte with little-endian helpers (the reader is little-endian too, so the bytes are
+// the format, not the host): magic, version, 2 tensors, 4 kv (string, u32, f32, array of 3 strings), 2 tensor infos
+// ("t0" f32 4x2 = 32 bytes at offset 0, "t1" Q8_0 32 = 34 bytes at offset 64), zero padding to the 32-byte
+// alignment, then 64 + 34 = 98 zero data bytes.
+static std::vector<uint8_t> MakeGguf(GgufSpots* sp) {
+    std::vector<uint8_t> v;
+    auto put8 = [&v](uint8_t x) { v.push_back(x); };
+    auto put32 = [&v](uint32_t x) {   // little-endian: one byte per shift, no casting a pointer
+        for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+    };
+    auto put64 = [&v](uint64_t x) {
+        for (int i = 0; i < 8; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+    };
+    auto putStr = [&v, &put8, &put64](const char* s) {   // u64 length + bytes
+        const size_t len = std::strlen(s);
+        put64(len);
+        for (size_t i = 0; i < len; ++i) put8(static_cast<uint8_t>(s[i]));
+    };
+    auto mark = [&v](size_t* out) { *out = v.size(); };
+
+    for (const char c : {'G', 'G', 'U', 'F'}) put8(static_cast<uint8_t>(c));   // magic: exactly four bytes (a string literal would add its NUL)
+    mark(&sp->version); put32(3);
+    mark(&sp->tensorCount); put64(2);
+    mark(&sp->kvCount); put64(4);
+
+    mark(&sp->key0Len); putStr("general.architecture"); put32(8); putStr("qwen3");
+    putStr("qwen3.block_count"); put32(4); put32(2);
+    putStr("qwen3.rope"); put32(6); put32(0x3FC00000u);   // f32 1.5f, little-endian bits
+    putStr("tokenizer.tokens"); put32(9); put32(8);       // array of strings
+    mark(&sp->arrCount); put64(3);
+    putStr("a"); putStr("bb"); putStr("ccc");
+
+    putStr("t0"); put32(2); put64(4); put64(2);
+    mark(&sp->t0Type); put32(0);                         // f32: 4 x 2 x 4 bytes = 32
+    put64(0);
+    putStr("t1"); put32(1); put64(32);
+    put32(8);                                            // Q8_0: 1 block x 34 bytes = 34
+    mark(&sp->t1Offset); put64(64);                      // 64 % 32 == 0: on the alignment
+
+    while (v.size() % 32 != 0) put8(0);                  // padding to the alignment: the data starts on a 32-byte bound
+    v.insert(v.end(), 64 + 34, 0);                       // tensor data: 64 bytes for "t0" at 0, 34 bytes for "t1" at 64
+    sp->size = v.size();
+    return v;
+}
+
+// Parse `buf` and require failure with a non-empty message.
+static void ExpectGgufBad(const std::vector<uint8_t>& buf) {
+    GgufFile f;
+    std::string err;
+    EXPECT_FALSE(Gguf_Parse(buf.data(), buf.size(), &f, &err));
+    EXPECT_FALSE(err.empty());
+}
+
+TEST(Gguf, ParsesValid) {
+    GgufSpots sp;
+    const std::vector<uint8_t> buf = MakeGguf(&sp);
+    GgufFile f;
+    std::string err;
+    ASSERT_TRUE(Gguf_Parse(buf.data(), buf.size(), &f, &err)) << err;
+    EXPECT_EQ(f.version, 3u);
+    EXPECT_EQ(f.alignment, 32u);
+    EXPECT_EQ(f.kv.size(), 4u);
+    const GgufKv* arch = Gguf_FindKv(f, "general.architecture");
+    ASSERT_NE(arch, nullptr);
+    EXPECT_EQ(arch->s, "qwen3");
+    const GgufKv* blocks = Gguf_FindKv(f, "qwen3.block_count");
+    ASSERT_NE(blocks, nullptr);
+    EXPECT_EQ(blocks->u, 2u);
+    const GgufKv* rope = Gguf_FindKv(f, "qwen3.rope");
+    ASSERT_NE(rope, nullptr);
+    EXPECT_DOUBLE_EQ(rope->f, 1.5);
+    const GgufKv* toks = Gguf_FindKv(f, "tokenizer.tokens");
+    ASSERT_NE(toks, nullptr);
+    EXPECT_TRUE(toks->isArray);
+    EXPECT_EQ(toks->arrCount, 3u);
+    EXPECT_EQ(Gguf_FindKv(f, "nope"), nullptr);
+    ASSERT_EQ(f.tensors.size(), 2u);
+    EXPECT_EQ(f.tensors[0].name, "t0");
+    EXPECT_TRUE(f.tensors[0].supported);
+    EXPECT_EQ(f.tensors[0].bytes, 32u);   // 4 x 2 f32
+    EXPECT_EQ(f.tensors[1].name, "t1");
+    EXPECT_TRUE(f.tensors[1].supported);
+    EXPECT_EQ(f.tensors[1].bytes, 34u);   // 32 values = 1 Q8_0 block
+}
+
+TEST(Gguf, BadMagic) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    buf[0] = static_cast<uint8_t>(buf[0] ^ 0xFF);   // first magic byte changed
+    ExpectGgufBad(buf);
+}
+
+TEST(Gguf, BadVersion) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    for (const uint32_t bad : { 1u, 99u }) {   // v1 is gone, 99 never existed
+        std::vector<uint8_t> patched = buf;
+        for (int i = 0; i < 4; ++i) patched[sp.version + i] = static_cast<uint8_t>((bad >> (8 * i)) & 0xFF);
+        ExpectGgufBad(patched);
+    }
+}
+
+TEST(Gguf, TruncatedEveryPrefix) {
+    GgufSpots sp;
+    const std::vector<uint8_t> buf = MakeGguf(&sp);
+    for (size_t n = 0; n < buf.size(); ++n) {   // every prefix must fail: the last ones cut the tensor data (extent check)
+        GgufFile f;
+        std::string err;
+        EXPECT_FALSE(Gguf_Parse(buf.data(), n, &f, &err)) << "prefix " << n << " of " << buf.size() << " parsed";
+        EXPECT_FALSE(err.empty());
+    }
+}
+
+TEST(Gguf, HugeCounts) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    auto patch64 = [&buf](size_t at, uint64_t x) {
+        for (int i = 0; i < 8; ++i) buf[at + i] = static_cast<uint8_t>((x >> (8 * i)) & 0xFF);
+    };
+    patch64(sp.tensorCount, 0xFFFFFFFFFFFFFFFFull);
+    ExpectGgufBad(buf);
+    patch64(sp.tensorCount, 2);
+    patch64(sp.kvCount, 0xFFFFFFFFFFFFFFFFull);
+    ExpectGgufBad(buf);
+    patch64(sp.kvCount, 100001);   // one past kGgufMaxKv
+    ExpectGgufBad(buf);
+}
+
+TEST(Gguf, HugeStringLen) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    for (int i = 0; i < 8; ++i) buf[sp.key0Len + i] = 0xFF;   // first key length 0xFFFFFFFFFFFFFFFF
+    ExpectGgufBad(buf);
+}
+
+TEST(Gguf, HugeArrayCount) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    for (int i = 0; i < 8; ++i) buf[sp.arrCount + i] = static_cast<uint8_t>((1ull << 40) >> (8 * i));
+    ExpectGgufBad(buf);
+}
+
+TEST(Gguf, TensorOutsideFile) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    for (int i = 0; i < 8; ++i) buf[sp.t1Offset + i] = static_cast<uint8_t>((0xFFFFFFFFFFFFFFE0ull >> (8 * i)) & 0xFF);
+    ExpectGgufBad(buf);
+}
+
+TEST(Gguf, UnsupportedTypeOk) {
+    GgufSpots sp;
+    std::vector<uint8_t> buf = MakeGguf(&sp);
+    buf[sp.t0Type] = 2;   // Q4_0: not one of f32/f16/Q8_0/Q4_K/Q6_K
+    GgufFile f;
+    std::string err;
+    ASSERT_TRUE(Gguf_Parse(buf.data(), buf.size(), &f, &err)) << err;
+    ASSERT_EQ(f.tensors.size(), 2u);
+    EXPECT_FALSE(f.tensors[0].supported);
+    EXPECT_EQ(f.tensors[0].bytes, 0u);
+}
+
+TEST(Gguf, FuzzCorpus) {
+    GgufSpots sp;
+    const std::vector<uint8_t> base = MakeGguf(&sp);
+    uint64_t state = 0;
+    for (uint32_t seed = 1; seed <= 3000; ++seed) {
+        state = seed;   // xorshift64: the same 3000 files on every run
+        std::vector<uint8_t> buf = base;
+        const uint32_t nChanges = 1 + static_cast<uint32_t>(state % 4);   // 1..4 bytes
+        for (uint32_t c = 0; c < nChanges; ++c) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            buf[state % buf.size()] = static_cast<uint8_t>(state >> 32);
+        }
+        GgufFile f;
+        std::string err;
+        Gguf_Parse(buf.data(), buf.size(), &f, &err);   // the result does not matter: only that it never crashes
+    }
+}
+#endif // RAYLIBGAME_UNIT_TESTS
