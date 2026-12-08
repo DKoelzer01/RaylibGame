@@ -150,7 +150,7 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
 
         // Evaluate the generation's best on held-out.
         double genBestX[5];
-        for (int i = 0; i < 5; ++i) genBestX[i] = std::min(std::max(candidates[genBestIdx][i], 0.0), 3.0); // as GymSearch_WithWeights clamps: report what was fought
+        for (int i = 0; i < 5; ++i) genBestX[i] = std::min(std::max(candidates[genBestIdx][i], i == 0 ? 0.0 : 0.05), 3.0); // as GymSearch_WithWeights clamps (light >= 0, the rest >= 0.05): report what was fought
         CreatureSpec bestCandidate = GymSearch_WithWeights(*spec, genBestX);
         GymScore genBestHeld = GymSearch_Evaluate(bestCandidate, gymCfg, cfg.fights, heldSeed);
 
