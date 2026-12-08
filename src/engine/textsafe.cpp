@@ -288,7 +288,7 @@ std::string TextSafe_PromptSlot(const std::string& label, const std::string& pla
     std::string lab;
     for (const char c : label) {
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
-            lab.push_back(LowerAscii(c) - ('a' - 'A')); // uppercased: the fence name is a constant shape
+            lab.push_back((c >= 'a' && c <= 'z') ? (char)(c - 32) : c); // uppercased: the fence name is a constant shape
         }
         if (lab.size() >= 24) break;
     }
@@ -401,6 +401,12 @@ TEST(TextSafe, FenceBreak) {
     EXPECT_EQ(middle.find('<'), std::string::npos);    // a forged angle bracket is replaced, not kept
     EXPECT_EQ(middle.find('>'), std::string::npos);
     TextSafe_SetFilter(true);
+}
+
+TEST(TextSafe, PromptSlotLabel) {
+    const std::string r = TextSafe_PromptSlot("npc_2", "hi");
+    EXPECT_EQ(r.find("<<<PLAYER_NPC_2>>>\n", 0), (size_t)0); // rfind(..., 0) == 0: the fence opens with the label
+    EXPECT_EQ(r, "<<<PLAYER_NPC_2>>>\nhi\n<<<END_NPC_2>>>\n");
 }
 
 TEST(TextSafe, ModelOutput) {
