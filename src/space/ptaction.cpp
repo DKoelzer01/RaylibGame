@@ -164,6 +164,16 @@ static float PtAct_AimHeight(bool tree, float height) { return tree ? std::min(1
 
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now) { return before != now; }
 
+// (#3099) True when some item's count in now exceeds its count in before (an item absent from before counts 0).
+bool PtAct_OutGained(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now) {
+    for (const auto& item : now) {
+        int beforeCount = 0;
+        for (const auto& b : before) if (b.first == item.first) beforeCount += b.second;
+        if (item.second > beforeCount) return true;
+    }
+    return false;
+}
+
 bool PtAct_WaitStop(bool& sawWorking, bool workingNow) {
     if (workingNow) { sawWorking = true; return false; }
     return sawWorking;
@@ -733,7 +743,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         gWaitElapsed += GameFrameTime();
         if (gWaitPart >= 0) {
             const MachineView v = Factory::View(gBody->id, (uint32_t)gPlotId, gWaitPart);
-            if (PtAct_OutChanged(gWaitOut, v.outSlots)) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "the output of " + gAct.a + " changed"; return true; }
+            if (PtAct_OutGained(gWaitOut, v.outSlots)) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "the output of " + gAct.a + " gained items"; return true; }
             if (PtAct_WaitStop(gWaitSawWorking, v.status == MachineStatus::Working)) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = gAct.a + " stopped working"; return true; }
         }
         if (gWaitElapsed >= gWaitTotal) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "waited " + std::to_string(gAct.n) + " s"; return true; }
@@ -1076,6 +1086,14 @@ TEST(PtAct, OutChanged) {
     EXPECT_FALSE(PtAct_OutChanged({ { "a", 1 } }, { { "a", 1 } }));
     EXPECT_TRUE(PtAct_OutChanged({ { "a", 1 } }, { { "a", 2 } }));
     EXPECT_TRUE(PtAct_OutChanged({ { "a", 1 }, { "b", 1 } }, { { "a", 1 } }));
+}
+
+TEST(PtAct, OutGained) {
+    EXPECT_TRUE(PtAct_OutGained({}, { { "fired_crucible", 1 } }));
+    EXPECT_FALSE(PtAct_OutGained({ { "a", 2 } }, { { "a", 1 } }));
+    EXPECT_FALSE(PtAct_OutGained({ { "a", 1 } }, {}));
+    EXPECT_FALSE(PtAct_OutGained({ { "a", 1 } }, { { "a", 1 } }));
+    EXPECT_TRUE(PtAct_OutGained({ { "a", 1 } }, { { "a", 2 } }));
 }
 
 TEST(PtAct, WaitStop) {
