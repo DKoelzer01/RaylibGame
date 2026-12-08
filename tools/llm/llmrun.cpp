@@ -1,6 +1,7 @@
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gguf.h"
+#include "llm/llm_tokenizer.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,7 @@ namespace {
 
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
+    std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
 }
@@ -49,7 +51,11 @@ int Info(const std::string& path) {
     std::printf("arch %u\n", f.arch);
     for (const RbmMeta& m : f.meta) {
         if (m.kind == kRbmMetaString) {
-            std::printf("%s=%s\n", m.key.c_str(), m.s.c_str());
+            if (m.s.size() > 200) {
+                std::printf("%s=%zu bytes\n", m.key.c_str(), m.s.size());
+            } else {
+                std::printf("%s=%s\n", m.key.c_str(), m.s.c_str());
+            }
         } else if (m.kind == kRbmMetaF64) {
             double d = 0;
             std::memcpy(&d, &m.u, sizeof(d));
@@ -119,6 +125,155 @@ int Fuzz(size_t n) {
     return 0;
 }
 
+int Tokenize(const std::string& modelPath, const std::string& linesPath, bool parseSpecial) {
+    // --- load tokenizer ---
+    LlmTokenizer tok;
+    std::string err;
+
+    // Determine model type by extension
+    bool isRbm = modelPath.size() >= 4 && modelPath.compare(modelPath.size() - 4, 4, ".rbm") == 0;
+    bool isGguf = modelPath.size() >= 5 && modelPath.compare(modelPath.size() - 5, 5, ".gguf") == 0;
+
+    if (isRbm) {
+        std::vector<uint8_t> data;
+        if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        RbmFile f;
+        if (!Rbm_Parse(data.data(), data.size(), false, &f, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        if (!Tok_Load(f, &tok, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+    } else if (isGguf) {
+        // Read at most the first 128 MiB with fopen/fread (bounded read, never the whole file)
+        constexpr size_t kMaxGgufRead = 128u * 1024u * 1024u;  // 128 MiB
+        std::FILE* fp = std::fopen(modelPath.c_str(), "rb");
+        if (!fp) {
+            std::fprintf(stderr, "llmrun: cannot open %s\n", modelPath.c_str());
+            return 1;
+        }
+        std::vector<uint8_t> buf(kMaxGgufRead);
+        size_t n = std::fread(buf.data(), 1, kMaxGgufRead, fp);
+        std::fclose(fp);
+        buf.resize(n);
+
+        GgufFile g;
+        if (!Gguf_Parse(buf.data(), n, &g, &err, true)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+
+        // tokenizer.ggml.tokens (required)
+        const GgufKv* kvTokens = Gguf_FindKv(g, "tokenizer.ggml.tokens");
+        if (!kvTokens) {
+            std::fprintf(stderr, "llmrun: missing tokenizer.ggml.tokens\n");
+            return 1;
+        }
+        const std::vector<std::string>& tokens = kvTokens->strs;
+
+        // tokenizer.ggml.merges (absent ok)
+        std::vector<std::string> merges;
+        const GgufKv* kvMerges = Gguf_FindKv(g, "tokenizer.ggml.merges");
+        if (kvMerges) merges = kvMerges->strs;
+
+        // tokenizer.ggml.token_type (absent -> empty vector)
+        std::vector<uint8_t> types;
+        const GgufKv* kvType = Gguf_FindKv(g, "tokenizer.ggml.token_type");
+        if (kvType) {
+            types.reserve(kvType->ints.size());
+            for (int64_t v : kvType->ints) types.push_back(static_cast<uint8_t>(v));
+        }
+
+        // tokenizer.ggml.pre
+        std::string pre = "qwen2";
+        const GgufKv* kvPre = Gguf_FindKv(g, "tokenizer.ggml.pre");
+        if (kvPre && kvPre->s == "qwen35") pre = "qwen35";
+
+        // bos/eos/padding ids
+        int32_t bos = -1, eos = -1, pad = -1;
+        const GgufKv* kvBos = Gguf_FindKv(g, "tokenizer.ggml.bos_token_id");
+        if (kvBos) bos = static_cast<int32_t>(kvBos->u);
+        const GgufKv* kvEos = Gguf_FindKv(g, "tokenizer.ggml.eos_token_id");
+        if (kvEos) eos = static_cast<int32_t>(kvEos->u);
+        const GgufKv* kvPad = Gguf_FindKv(g, "tokenizer.ggml.padding_token_id");
+        if (kvPad) pad = static_cast<int32_t>(kvPad->u);
+
+        if (!Tok_FromParts(tokens, merges, types, pre, bos, eos, pad, &tok, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+    } else {
+        std::fprintf(stderr, "llmrun: model must be .rbm or .gguf\n");
+        return 1;
+    }
+
+    // --- read lines.txt ---
+    constexpr size_t kMaxLine = 1u * 1024u * 1024u;   // 1 MiB per line cap
+    constexpr size_t kMaxFile = 64u * 1024u * 1024u;  // 64 MiB file cap
+    std::FILE* fp = std::fopen(linesPath.c_str(), "rb");
+    if (!fp) {
+        std::fprintf(stderr, "llmrun: cannot open %s\n", linesPath.c_str());
+        return 1;
+    }
+    // Read entire file up to 64 MiB
+    std::vector<uint8_t> fileData;
+    {
+        constexpr size_t kReadChunk = 64u * 1024u;  // 64 KiB
+        uint8_t chunk[kReadChunk];
+        size_t total = 0;
+        while (total < kMaxFile) {
+            size_t want = (kMaxFile - total < kReadChunk) ? (kMaxFile - total) : kReadChunk;
+            size_t got = std::fread(chunk, 1, want, fp);
+            fileData.insert(fileData.end(), chunk, chunk + got);
+            total += got;
+            if (got < want) break;
+        }
+    }
+    std::fclose(fp);
+
+    // --- split on '\n', strip one trailing '\r', cap at 1 MiB, process escapes ---
+    size_t pos = 0;
+    while (pos < fileData.size()) {   // a final newline does not start another (empty) line
+        size_t nl = pos;
+        while (nl < fileData.size() && fileData[nl] != '\n') ++nl;
+        size_t end = nl;  // end of line content (before '\n' if present)
+        if (end > pos && fileData[end - 1] == '\r') --end;  // strip one trailing '\r'
+
+        // Cap at 1 MiB
+        size_t lineEnd = (end - pos > kMaxLine) ? (pos + kMaxLine) : end;
+
+        // Build the line, processing \n and \t escapes
+        std::string line;
+        line.reserve(lineEnd - pos);
+        for (size_t i = pos; i < lineEnd; ++i) {
+            if (fileData[i] == '\\' && i + 1 < lineEnd) {
+                if (fileData[i + 1] == 'n') { line += '\n'; ++i; continue; }
+                if (fileData[i + 1] == 't') { line += '\t'; ++i; continue; }
+            }
+            line += static_cast<char>(fileData[i]);
+        }
+
+        // Encode and print ids
+        std::vector<int32_t> ids;
+        Tok_Encode(tok, line, parseSpecial, &ids);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (i > 0) std::printf(" ");
+            std::printf("%d", ids[i]);
+        }
+        std::printf("\n");
+
+        if (nl >= fileData.size()) break;
+        pos = nl + 1;
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -133,6 +288,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         return Info(argv[2]);
+    }
+    if (cmd == "tokenize") {
+        if (argc != 4 && argc != 5) {
+            Usage();
+            return 2;
+        }
+        bool parseSpecial = (argc == 5 && std::strcmp(argv[4], "special") == 0);
+        return Tokenize(argv[2], argv[3], parseSpecial);
     }
     if (cmd == "selftest") {
         if (argc != 2) {

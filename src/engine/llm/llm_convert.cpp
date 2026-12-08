@@ -1,6 +1,7 @@
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gguf.h"
+#include "llm/llm_tokenizer.h"
 
 #include <cstring>   // memcpy for float bit patterns
 
@@ -17,13 +18,36 @@ bool Rbm_ConvertGguf(const uint8_t* gguf, size_t size, std::vector<uint8_t>* rbm
             arch = kRbmArchPlainGqa;
     }
 
-    // (3) Meta: iterate kv entries in file order, skip arrays, skip keys > kRbmMaxName, stop at kRbmMaxMeta.
+    // (3) Meta: iterate kv entries in file order, skip arrays other than the tokenizer ones, skip keys > kRbmMaxName,
+    // stop at kRbmMaxMeta.
     RbmBuild build;
     build.arch = arch;
     for (const GgufKv& kv : g.kv) {
         if (build.meta.size() >= kRbmMaxMeta) break;
-        if (kv.isArray) continue;
         if (kv.key.size() > kRbmMaxName) continue;
+
+        if (kv.isArray) {
+            // The tokenizer arrays are carried as meta strings; every other array is still skipped.
+            if (kv.key == "tokenizer.ggml.tokens" || kv.key == "tokenizer.ggml.merges") {
+                if (kv.strs.size() != kv.arrCount) continue;
+                const std::string blob = Tok_PackStrings(kv.strs);
+                if (blob.size() > kRbmMaxString) continue;
+                RbmMeta m;
+                m.key = kv.key;
+                m.kind = kRbmMetaString;
+                m.s = blob;
+                build.meta.push_back(std::move(m));
+            } else if (kv.key == "tokenizer.ggml.token_type") {
+                if (kv.ints.size() != kv.arrCount) continue;
+                RbmMeta m;
+                m.key = kv.key;
+                m.kind = kRbmMetaString;
+                m.s.reserve(kv.ints.size());
+                for (const int64_t v : kv.ints) m.s.push_back(static_cast<char>(v >= 0 && v <= 255 ? (uint8_t)v : 1));
+                build.meta.push_back(std::move(m));
+            }
+            continue;
+        }
 
         RbmMeta m;
         m.key = kv.key;

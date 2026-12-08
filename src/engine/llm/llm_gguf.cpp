@@ -69,7 +69,7 @@ uint64_t Gguf_ScalarBytes(uint32_t t) {
 // Parse a whole GGUF v2/v3 buffer (see the header for the layout). Never crashes and never allocates from an
 // unchecked count: every read goes through Rd, and the entry counts are capped before any vector is sized. On failure
 // *err holds a short message; *out is written only while parsing succeeds (the caller resets it on failure).
-static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::string* err) {
+static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::string* err, bool headerOnly) {
     if (!buf) {
         if (err) *err = "no data";
         return false;
@@ -116,17 +116,43 @@ static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::strin
             e.isArray = true;
             e.arrType = elemType;
             e.arrCount = count;
+            const bool tok = e.key.compare(0, 15, "tokenizer.ggml.") == 0;
+            if (tok && count > kGgufMaxTokArray) {
+                if (err) *err = "metadata";
+                return false;
+            }
             if (elemType == 8) {   // strings: read one by one, each bounded by Rd::str
+                if (tok) e.strs.reserve(static_cast<size_t>(count < (size - r.pos) / 8 ? count : (size - r.pos) / 8));
                 for (uint64_t k = 0; k < count; ++k) {
                     std::string s;
                     if (!r.str(&s)) {
                         if (err) *err = "metadata";
                         return false;
                     }
+                    if (tok) e.strs.push_back(std::move(s));
                 }
             } else {   // fixed-size elements: check the whole payload fits before skipping it
                 const uint64_t elemBytes = Gguf_ScalarBytes(elemType);
-                if (elemBytes == 0 || count > (size - r.pos) / elemBytes || !r.skip(count * elemBytes)) {
+                if (elemBytes == 0 || count > (size - r.pos) / elemBytes) {
+                    if (err) *err = "metadata";
+                    return false;
+                }
+                if (tok && (elemType == 0 || elemType == 1 || elemType == 2 || elemType == 3 ||
+                            elemType == 4 || elemType == 5 || elemType == 10 || elemType == 11)) {
+                    e.ints.reserve(static_cast<size_t>(count));
+                    for (uint64_t k = 0; k < count; ++k) {
+                        uint64_t bits = 0;
+                        if (!r.uN(static_cast<uint32_t>(elemBytes), &bits)) {
+                            if (err) *err = "metadata";
+                            return false;
+                        }
+                        if (elemType == 1) e.ints.push_back(static_cast<int8_t>(static_cast<uint8_t>(bits)));
+                        else if (elemType == 3) e.ints.push_back(static_cast<int16_t>(static_cast<uint16_t>(bits)));
+                        else if (elemType == 5) e.ints.push_back(static_cast<int32_t>(static_cast<uint32_t>(bits)));
+                        else if (elemType == 11) e.ints.push_back(static_cast<int64_t>(bits));
+                        else e.ints.push_back(static_cast<int64_t>(bits));
+                    }
+                } else if (!r.skip(count * elemBytes)) {
                     if (err) *err = "metadata";
                     return false;
                 }
@@ -229,7 +255,7 @@ static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::strin
     // Data starts where the tensor infos end, rounded up to the alignment; it must still be inside the file.
     const uint64_t pad = (out->alignment - (r.pos % out->alignment)) % out->alignment;
     const uint64_t dataStart = r.pos + pad;
-    if (dataStart > size) {
+    if (!headerOnly && dataStart > size) {
         if (err) *err = "data start past end";
         return false;
     }
@@ -237,11 +263,13 @@ static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::strin
 
     // The offset is relative to dataStart, so each supported tensor must fit in size - dataStart: dataStart is
     // already known here and cannot exceed size, so size - dataStart cannot underflow.
-    for (const GgufTensor& e : out->tensors) {
-        if (!e.supported) continue;
-        if (e.bytes > size - dataStart || e.offset > size - dataStart - e.bytes) {   // the first test keeps the subtraction from wrapping
-            if (err) *err = "tensor table";
-            return false;
+    if (!headerOnly) {
+        for (const GgufTensor& e : out->tensors) {
+            if (!e.supported) continue;
+            if (e.bytes > size - dataStart || e.offset > size - dataStart - e.bytes) {   // the first test keeps the subtraction from wrapping
+                if (err) *err = "tensor table";
+                return false;
+            }
         }
     }
     return true;
@@ -250,13 +278,13 @@ static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::strin
 // The public entry point: parse into a local GgufFile and only hand it over on success, so *out is empty on every
 // failure path (a failure after the kv or tensor table was pushed would otherwise leave them filled). out must be
 // non-null; err may be nullptr.
-bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err) {
+bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err, bool headerOnly) {
     if (!out) {
         if (err) *err = "no output";
         return false;
     }
     GgufFile tmp;
-    if (!ParseImpl(buf, size, &tmp, err)) {
+    if (!ParseImpl(buf, size, &tmp, err, headerOnly)) {
         *out = GgufFile();
         return false;
     }
@@ -462,6 +490,121 @@ TEST(Gguf, UnsupportedTypeOk) {
     EXPECT_EQ(f.tensors[0].bytes, 0u);
 }
 
+TEST(Gguf, ArrayContentsKept) {
+    std::vector<uint8_t> v;
+    auto put8 = [&v](uint8_t x) { v.push_back(x); };
+    auto put32 = [&v](uint32_t x) {
+        for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+    };
+    auto put64 = [&v](uint64_t x) {
+        for (int i = 0; i < 8; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+    };
+    auto putStr = [&v, &put8, &put64](const char* s) {
+        const size_t len = std::strlen(s);
+        put64(len);
+        for (size_t i = 0; i < len; ++i) put8(static_cast<uint8_t>(s[i]));
+    };
+
+    for (const char c : {'G', 'G', 'U', 'F'}) put8(static_cast<uint8_t>(c));
+    put32(3);
+    put64(0);   // 0 tensors
+    put64(3);   // 3 kv
+
+    putStr("tokenizer.ggml.tokens"); put32(9); put32(8); put64(2);   // string array {"a", "bb"}
+    putStr("a"); putStr("bb");
+
+    putStr("tokenizer.ggml.token_type"); put32(9); put32(5); put64(2);   // i32 array {1, 3}
+    put32(1); put32(3);
+
+    putStr("other.arr"); put32(9); put32(4); put64(2);   // u32 array {7, 8}
+    put32(7); put32(8);
+
+    while (v.size() % 32 != 0) put8(0);
+
+    GgufFile f;
+    std::string err;
+    ASSERT_TRUE(Gguf_Parse(v.data(), v.size(), &f, &err)) << err;
+
+    const GgufKv* tokens = Gguf_FindKv(f, "tokenizer.ggml.tokens");
+    ASSERT_NE(tokens, nullptr);
+    EXPECT_EQ(tokens->strs.size(), 2u);
+    EXPECT_EQ(tokens->strs[0], "a");
+    EXPECT_EQ(tokens->strs[1], "bb");
+    EXPECT_EQ(tokens->arrCount, 2u);
+
+    const GgufKv* tokenType = Gguf_FindKv(f, "tokenizer.ggml.token_type");
+    ASSERT_NE(tokenType, nullptr);
+    EXPECT_EQ(tokenType->ints.size(), 2u);
+    EXPECT_EQ(tokenType->ints[0], 1);
+    EXPECT_EQ(tokenType->ints[1], 3);
+
+    const GgufKv* other = Gguf_FindKv(f, "other.arr");
+    ASSERT_NE(other, nullptr);
+    EXPECT_TRUE(other->ints.empty());
+    EXPECT_TRUE(other->strs.empty());
+    EXPECT_EQ(other->arrCount, 2u);
+}
+
+TEST(Gguf, ArrayContentsNegative) {
+    std::vector<uint8_t> v;
+    auto put8 = [&v](uint8_t x) { v.push_back(x); };
+    auto put32 = [&v](uint32_t x) {
+        for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+    };
+    auto put64 = [&v](uint64_t x) {
+        for (int i = 0; i < 8; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+    };
+    auto putStr = [&v, &put8, &put64](const char* s) {
+        const size_t len = std::strlen(s);
+        put64(len);
+        for (size_t i = 0; i < len; ++i) put8(static_cast<uint8_t>(s[i]));
+    };
+
+    for (const char c : {'G', 'G', 'U', 'F'}) put8(static_cast<uint8_t>(c));
+    put32(3);
+    put64(0);
+    put64(1);
+
+    putStr("tokenizer.ggml.token_type"); put32(9); put32(5); put64(1);
+    put32(0xFFFFFFFFu);
+
+    while (v.size() % 32 != 0) put8(0);
+
+    GgufFile f;
+    std::string err;
+    ASSERT_TRUE(Gguf_Parse(v.data(), v.size(), &f, &err)) << err;
+
+    const GgufKv* tokenType = Gguf_FindKv(f, "tokenizer.ggml.token_type");
+    ASSERT_NE(tokenType, nullptr);
+    ASSERT_EQ(tokenType->ints.size(), 1u);
+    EXPECT_EQ(tokenType->ints[0], -1);
+}
+
+TEST(Gguf, TokArrayTooBig) {
+    // A tokenizer array of i32 with kGgufMaxTokArray + 1 elements, all bytes present: only the cap can reject it
+    // (the same array under another key is accepted, so the file itself is well formed).
+    for (const char* key : {"tokenizer.ggml.token_type", "other.arr"}) {
+        std::vector<uint8_t> v;
+        auto put32 = [&v](uint32_t x) {
+            for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+        };
+        auto put64 = [&v](uint64_t x) {
+            for (int i = 0; i < 8; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
+        };
+        for (const char c : {'G', 'G', 'U', 'F'}) v.push_back(static_cast<uint8_t>(c));
+        put32(3); put64(0); put64(1);
+        put64(std::strlen(key));
+        for (const char* p = key; *p; ++p) v.push_back(static_cast<uint8_t>(*p));
+        put32(9); put32(5); put64(kGgufMaxTokArray + 1);
+        v.insert(v.end(), static_cast<size_t>(kGgufMaxTokArray + 1) * 4, 0);
+        while (v.size() % 32 != 0) v.push_back(0);
+        GgufFile f;
+        std::string err;
+        if (std::strcmp(key, "other.arr") == 0) EXPECT_TRUE(Gguf_Parse(v.data(), v.size(), &f, &err)) << err;
+        else ExpectGgufBad(v);
+    }
+}
+
 TEST(Gguf, FuzzCorpus) {
     GgufSpots sp;
     const std::vector<uint8_t> base = MakeGguf(&sp);
@@ -481,4 +624,24 @@ TEST(Gguf, FuzzCorpus) {
         Gguf_Parse(buf.data(), buf.size(), &f, &err);   // the result does not matter: only that it never crashes
     }
 }
+
+TEST(Gguf, HeaderOnly) {
+    GgufSpots sp;
+    const std::vector<uint8_t> buf = MakeGguf(&sp);
+
+    // Truncate to the end of the tensor info section (before padding to data start).
+    // The data is 64 + 34 = 98 bytes at the end.
+    size_t headerSize = buf.size() - 98;
+
+    GgufFile f1, f2;
+    std::string err1, err2;
+
+    // With headerOnly = true, should succeed.
+    EXPECT_TRUE(Gguf_Parse(buf.data(), headerSize, &f1, &err1, true)) << err1;
+    EXPECT_EQ(f1.tensors.size(), 2u);
+
+    // Without headerOnly, should fail (extent check).
+    EXPECT_FALSE(Gguf_Parse(buf.data(), headerSize, &f2, &err2, false));
+}
+
 #endif // RAYLIBGAME_UNIT_TESTS

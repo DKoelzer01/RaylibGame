@@ -2,13 +2,16 @@
 #include "llm/llm_gguf.h"
 
 #include "llm/llm_format.h"
+#include "llm/llm_tokenizer.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
 namespace {
 
 constexpr uint32_t kF32 = 0;
+constexpr uint32_t kI32 = 5;
 constexpr uint32_t kString = 8;
 constexpr uint32_t kArray = 9;
 constexpr uint32_t kU32 = 4;
@@ -141,6 +144,12 @@ void WriteKvF32Bits(SynthWriter* w, const std::string& key, uint32_t bits) {
     w->f32Bits(bits);
 }
 
+// One kv entry: returns 1 (the entry count), so the header's kv count can be tallied as the entries are written.
+size_t WriteKv(SynthWriter* w, const std::function<void(SynthWriter*)>& write) {
+    write(w);
+    return 1;
+}
+
 }  // namespace
 
 std::vector<uint8_t> Synth_Gguf(uint64_t seed) {
@@ -166,24 +175,51 @@ std::vector<uint8_t> Synth_Gguf(uint64_t seed) {
     w.bytes.insert(w.bytes.end(), {'G', 'G', 'U', 'F'});
     w.u32(3);
     w.u64(tensors.size());
-    w.u64(12);  // 11 scalar/string kv entries plus the tokenizer token array
+    const size_t kvCountPos = w.bytes.size();
+    w.u64(0);   // the kv count, patched once every entry below has been written
 
-    WriteKvString(&w, "general.architecture", "qwen3");
-    WriteKvString(&w, "general.name", "rbm-synth");
-    WriteKvU32(&w, "general.alignment", 32);
-    WriteKvU32(&w, "qwen3.block_count", 2);
-    WriteKvU32(&w, "qwen3.context_length", 128);
-    WriteKvU32(&w, "qwen3.embedding_length", 64);
-    WriteKvU32(&w, "qwen3.feed_forward_length", 256);
-    WriteKvU32(&w, "qwen3.attention.head_count", 4);
-    WriteKvU32(&w, "qwen3.attention.head_count_kv", 2);
-    WriteKvF32Bits(&w, "qwen3.attention.layer_norm_rms_epsilon", 0x358637BDu);
-    WriteKvF32Bits(&w, "qwen3.rope.freq_base", 0x461C4000u);
-    w.str("tokenizer.ggml.tokens");
-    w.u32(kArray);
-    w.u32(kString);
-    w.u64(512);
-    for (int i = 0; i < 512; ++i) w.str("t" + std::to_string(i));
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+
+    uint64_t kvCount = 0;
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvString(x, "general.architecture", "qwen3"); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvString(x, "general.name", "rbm-synth"); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "general.alignment", 32); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "qwen3.block_count", 2); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "qwen3.context_length", 128); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "qwen3.embedding_length", 64); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "qwen3.feed_forward_length", 256); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "qwen3.attention.head_count", 4); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "qwen3.attention.head_count_kv", 2); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvF32Bits(x, "qwen3.attention.layer_norm_rms_epsilon", 0x358637BDu); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvF32Bits(x, "qwen3.rope.freq_base", 0x461C4000u); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) {   // the fixture vocabulary, as the GGUF tokenizer arrays
+        x->str("tokenizer.ggml.tokens");
+        x->u32(kArray);
+        x->u32(kString);
+        x->u64(tokens.size());
+        for (const std::string& s : tokens) x->str(s);
+    });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) {
+        x->str("tokenizer.ggml.merges");
+        x->u32(kArray);
+        x->u32(kString);
+        x->u64(merges.size());
+        for (const std::string& s : merges) x->str(s);
+    });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) {
+        x->str("tokenizer.ggml.token_type");
+        x->u32(kArray);
+        x->u32(kI32);
+        x->u64(types.size());
+        for (const uint8_t t : types) x->u32(t);   // one u32 LE per token; i32 is signed, so the type id stays 1..5
+    });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "tokenizer.ggml.eos_token_id", 510); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "tokenizer.ggml.padding_token_id", 508); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvString(x, "tokenizer.ggml.pre", "qwen2"); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvString(x, "tokenizer.chat_template", "chatml-fixture"); });
+    for (int i = 0; i < 8; ++i) w.bytes[kvCountPos + i] = static_cast<uint8_t>((kvCount >> (8 * i)) & 0xFF);
 
     std::vector<uint8_t> data;
     SynthWriter dataWriter;
@@ -220,6 +256,7 @@ bool Synth_Rbm(uint64_t seed, std::vector<uint8_t>* out, std::string* err) {
 #include <cstring>
 #include "llm/llm_format.h"
 #include "llm/llm_gguf.h"
+#include "llm/llm_tokenizer.h"
 
 TEST(RbmConvert, SynthDeterministic) {
     // Same seed produces identical bytes.
@@ -255,11 +292,12 @@ TEST(RbmConvert, SynthDeterministic) {
     ASSERT_NE(blocks, nullptr);
     EXPECT_EQ(blocks->u, 2u);
 
-    // kv "tokenizer.ggml.tokens" isArray with arrCount 512.
+    // kv "tokenizer.ggml.tokens" isArray with arrCount 512 and 512 strings.
     const GgufKv* toks = Gguf_FindKv(g, "tokenizer.ggml.tokens");
     ASSERT_NE(toks, nullptr);
     EXPECT_TRUE(toks->isArray);
     EXPECT_EQ(toks->arrCount, 512u);
+    EXPECT_EQ(toks->strs.size(), 512u);
 }
 
 TEST(RbmConvert, RejectsUnsupportedType) {
@@ -362,10 +400,24 @@ TEST(RbmConvert, RoundTrip) {
     }
     EXPECT_TRUE(foundBlockCount);
 
-    // No meta named "tokenizer.ggml.tokens".
+    // The tokenizer rode along as meta strings and loads back into the fixture vocabulary.
+    const RbmMeta* tokMeta = nullptr;
     for (const RbmMeta& m : f.meta) {
-        EXPECT_NE(m.key, "tokenizer.ggml.tokens");
+        if (m.key == "tokenizer.ggml.tokens") tokMeta = &m;
     }
+    ASSERT_NE(tokMeta, nullptr);
+    EXPECT_EQ(tokMeta->kind, kRbmMetaString);
+
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(f, &tok, &err)) << err;
+    EXPECT_EQ(tok.tokens.size(), 512u);
+    EXPECT_EQ(tok.eos, 510);
+    EXPECT_EQ(tok.pad, 508);
+    EXPECT_EQ(tok.chatTemplate, "chatml-fixture");
+
+    std::vector<int32_t> ids;
+    Tok_Encode(tok, "hello world", false, &ids);
+    EXPECT_EQ(ids, (std::vector<int32_t>{259, 264}));
 
     // Parse the GGUF for seed 7 to compare tensor data and quant.
     const std::vector<uint8_t> gguf = Synth_Gguf(7);
