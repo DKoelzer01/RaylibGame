@@ -21,6 +21,7 @@
 #include "composed.h"
 #include <sstream>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <map>
@@ -145,6 +146,15 @@ static bool PtAct_GatherLost(double& lostSeconds, bool aiming, float chopProgres
     if (aiming || chopProgress > 0.0f) { lostSeconds = 0.0; return false; }
     lostSeconds += dt;
     return lostSeconds >= limit;
+}
+
+// (#3098) Adds each item of `add` not already in `drops`, with its current count in `before` (parallel arrays), so a
+// gather that moves from a birch to a maple counts maple_log too.
+static void PtAct_MergeDrops(std::vector<std::string>& drops, std::vector<int>& before, const std::vector<std::string>& add, const std::vector<int>& addCounts) {
+    for (size_t i = 0; i < add.size(); ++i) {
+        if (std::find(drops.begin(), drops.end(), add[i]) != drops.end()) continue;
+        drops.push_back(add[i]); before.push_back(addCounts[i]);
+    }
 }
 
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now) { return before != now; }
@@ -825,6 +835,12 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                     gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 30 m"; return true;
                 }
                 const double d = (DVec3(p.base) - pl).length();
+                { // the new target may be another species: count its drops too
+                    const std::string newLog = tree ? WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log : std::string();
+                    const std::vector<std::string> add = PtAct_GatherDrops(tree, stone, newLog);
+                    std::vector<int> counts; for (const auto& it : add) counts.push_back(inventory.count(it));
+                    PtAct_MergeDrops(gGatherDrops, gGatherBefore, add, counts);
+                }
                 if (d <= 3.0) {
                     gGatherAt = p.base; gGatherLost = 0.0;
                 } else {
@@ -1106,6 +1122,15 @@ TEST(PtAct, GatherLost) {
     EXPECT_TRUE(PtAct_GatherLost(t, false, 0.0f, 0.5, 1.5));
     EXPECT_FALSE(PtAct_GatherLost(t, true, 0.0f, 0.1, 1.5));
     EXPECT_EQ(t, 0.0); // aiming again clears the lost time
+}
+
+TEST(PtAct, MergeDrops) {
+    std::vector<std::string> d{ "birch_log", "rubber" }; std::vector<int> b{ 0, 0 };
+    PtAct_MergeDrops(d, b, { "maple_log", "rubber" }, { 5, 9 });
+    EXPECT_EQ(d, (std::vector<std::string>{ "birch_log", "rubber", "maple_log" }));
+    EXPECT_EQ(b, (std::vector<int>{ 0, 0, 5 }));
+    PtAct_MergeDrops(d, b, { "maple_log" }, { 7 });
+    EXPECT_EQ(d.size(), 3u);
 }
 
 TEST(PtAct, HeadMaterial) {
