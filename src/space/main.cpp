@@ -19,6 +19,7 @@
 #include "envflag.h"
 #include "conjurefield.h"
 #include "mainmenu.h"
+#include "llmprobe.h"
 #include "world.h"
 #include "playerinput.h"
 #include "playersession.h"
@@ -3182,6 +3183,7 @@ int main(int argc, char** argv)
     double playStepAt = 0.0;
     std::string playSave;
     double playLoadStart = -2.0; // --play-load (#509): -2 load not issued yet, -1 loading, else the walk's start
+    LlmProbe_Start(); // (#3115 step 0b) memory-interference probe; a no-op unless RAYLIBGAME_LLM_PROBE is on
     while (windowKeepAlive && !WindowShouldClose())
     {
         // (#1081) a text field with the keyboard (chat, the command line, a rename or search box: last frame's ImGui state)
@@ -15077,6 +15079,7 @@ int main(int argc, char** argv)
         Audio_Update();
         PROFILE_FRAME();
     }
+    LlmProbe_Stop(); // (#3115 step 0b) join the probe threads and print the stats line
     LOG_INFO("Main", "main loop ended: %s\n", WindowShouldClose() ? "the window was closed" : "Exit chosen (or a test or server stop)"); // (#1153) a clean exit says so
     Recorder_Shutdown(); // the frames still queued, the GIF and the contact sheet (#375)
     scenarioExit = Scenario_Shutdown(); // (#870) results.json; the capture kept on a failure, deleted on a pass
