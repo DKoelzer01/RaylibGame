@@ -1671,6 +1671,78 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
     return out;
 }
 
+std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& body, Vector3 nearLocal, int maxPlans) {
+    // (#3159) Up to maxPlans pool-set plans (planned_ruin, planned_camp) built forced round a point; per plan:
+    // parts placed, interior cells that are solid ground, chests filled, validator issues ("V3: ...").
+    std::vector<StructurePlanResult> out;
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || maxPlans <= 0) return out;
+    int ruinSet = -1, campSet = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) {
+        if (sets[i].pool == "ruin") ruinSet = i;
+        else if (sets[i].pool == "camp") campSet = i;
+    }
+    if (ruinSet < 0 && campSet < 0) return out;
+    const Vector3 up = Vector3Normalize(nearLocal);
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, up);
+    noDungeons = true;
+    int k = 0;
+    for (int i = 0; i < maxPlans; ++i) {
+        int si = (i & 1) ? campSet : ruinSet;
+        if (si < 0) si = (i & 1) ? ruinSet : campSet;
+        if (si < 0) continue;
+        const Set& S = sets[si];
+        const uint32_t h = Hash((uint64_t)(i + 1));
+        const int plan = PickPlan(S, h);
+        const float ang = 0.9f * (float)k, dist = 40.0f + 30.0f * (float)(k / 7);
+        ++k;
+        const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(ang)), Vector3Scale(t2, sinf(ang)));
+        Site s; s.any = true; s.set = si; s.plan = plan; s.quarters = i & 3; s.seed = h;
+        s.dir = Vector3Normalize(Vector3Add(up, Vector3Scale(side, dist / pf->radius)));
+        const Vector3 ground = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+        const Vector3 hillAt = Vector3Add(ground, Vector3Add(Vector3Scale(Vector3Normalize(Vector3CrossProduct(side, s.dir)), 7.0f), Vector3Scale(s.dir, -1.0f)));
+        TerrainEdit hill{ hillAt, 4.5f, 0.0f };
+        hill.fill = true;
+        ApplyTerrainEdit(body, hill);
+        const size_t p0 = pending.size();
+        const int placed = BuildSite(&world, body, *pf, kRingTile + 400 + (uint64_t)i, s, true);
+        Plot* plot = placed >= 0 && body.plots ? body.plots->byId(lastSitePlot) : nullptr;
+        if (placed < 0 || !plot || plot->parts.empty()) continue;
+        StructurePlanResult r;
+        r.set = S.name;
+        r.plan = plan;
+        r.parts = placed;
+        Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
+        std::vector<std::pair<Int3, CellShape>> fp;
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (int x = lo.x + 1; x < hi.x; ++x)
+            for (int z = lo.z + 1; z < hi.z; ++z)
+                for (int y = lo.y; y <= hi.y; ++y) {
+                    if (plot->partAt({ x, y, z }) >= 0) continue;
+                    const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
+                    if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
+                }
+        std::vector<std::pair<std::string, Int3>> loots;
+        for (size_t j = p0; j < pending.size(); ++j) loots.push_back({ pending[j].table, plot->parts[pending[j].part].origin });
+        for (size_t j = p0; j < pending.size(); ++j) {
+            FillLoot(body, pending[j]);
+            const auto contents = Factory::ChestContents(body.id, pending[j].plot, pending[j].part);
+            int n = 0;
+            for (const auto& sv : contents) n += sv.second;
+            if (n > 0) ++r.chestsFilled;
+        }
+        pending.erase(pending.begin() + (long)p0, pending.end());
+        std::vector<SpIssue> iss;
+        StructPlan_ValidateParts(plot->parts, loots, S.kind, iss);
+        for (const SpIssue& q : iss) r.issues.push_back(q.validator + ": " + q.message);
+        out.push_back(r);
+    }
+    noDungeons = false;
+    return out;
+}
+
 bool Structures_TestDungeon(Scene& world, Planetoid& body, Vector3 nearLocal, Vector3& eye, Vector3& target) {
     // A ruined watchtower with its dungeon forced, 40 m from the player (#719), built at once. Checks: 2-3 floors down to
     // ~30 m, 4-12 rooms; the air (density under ISO) at every room's middle, every corridor's middle, along the ramp and the
