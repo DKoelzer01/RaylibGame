@@ -1,0 +1,293 @@
+// Stage A weight search of the Scavenger move picker with CMA-ES.
+#include "gymsearch.h"
+#include "animals.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+double GymSearch_FightFitness(const GymFight& f, float creatureHp0, float maxSeconds) {
+    double score = 0.0;
+    if (f.winner == 2) score += 2.0;
+    score += (100.0 - std::min(std::max((double)f.botHealth, 0.0), 100.0)) / 100.0;
+    score -= (creatureHp0 - std::min(std::max((double)f.creatureHealth, 0.0), (double)creatureHp0)) / creatureHp0;
+    if (f.winner == 2) score += 0.5 * (1.0 - f.seconds / maxSeconds);
+    return score;
+}
+
+CreatureSpec GymSearch_WithWeights(const CreatureSpec& base, const double x[5]) {
+    CreatureSpec c = base;
+    auto clamp = [](double v) -> float { return (float)std::min(std::max(v, 0.0), 3.0); };
+    c.mvLight  = clamp(x[0]);
+    c.mvCircle = clamp(x[1]);
+    c.mvBack   = clamp(x[2]);
+    c.mvHeavy  = clamp(x[3]);
+    c.mvFeint  = clamp(x[4]);
+    return c;
+}
+
+bool GymSearch_Resolve(const GymConfig& in, GymConfig& out) {
+    const CreatureSpec* c = Creature_Spec(in.creature);
+    if (!c) return false;
+    float h, w, ru;
+    if (!Animals_SpeciesStats(in.creature, h, w, ru)) return false;
+    out = in;
+    if (out.creatureHealth <= 0.0f) out.creatureHealth = h;
+    if (out.walk <= 0.0f) out.walk = w;
+    if (out.run <= 0.0f) out.run = ru;
+    return true;
+}
+
+GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed) {
+    GymScore gs;
+    gs.fights = fights;
+    double totalFitness = 0.0, totalSeconds = 0.0;
+    int creatureWins = 0;
+    long long totalMoves = 0;
+
+    for (int i = 0; i < fights; ++i) {
+        uint32_t fightSeed = seed * 2654435761u + (uint32_t)i * 40503u + 1u;
+        GymFight f = Gym_RunFight(spec, resolved, fightSeed);
+        totalFitness += GymSearch_FightFitness(f, resolved.creatureHealth, resolved.maxSeconds);
+        totalSeconds += f.seconds;
+        if (f.winner == 2) ++creatureWins;
+        for (int m = 0; m < (int)MoveKind::Count; ++m) {
+            gs.moveMix[m] += f.moves[m];
+            totalMoves += f.moves[m];
+        }
+    }
+
+    gs.fitness = totalFitness / fights;
+    gs.meanSeconds = totalSeconds / fights;
+    gs.winRate = (double)creatureWins / fights;
+    if (totalMoves > 0) {
+        for (int m = 0; m < (int)MoveKind::Count; ++m) {
+            gs.moveMix[m] /= (double)totalMoves;
+        }
+    }
+    return gs;
+}
+
+GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
+    auto t0 = std::chrono::steady_clock::now();
+    GymSearchResult result;
+
+    // Look up spec.
+    const CreatureSpec* spec = Creature_Spec(cfg.creature);
+    if (!spec) return result;
+
+    // Resolve gym config.
+    GymConfig gymCfg;
+    gymCfg.creature = cfg.creature;
+    gymCfg.seed = cfg.seed;
+    gymCfg.fights = cfg.fights;
+    gymCfg.maxSeconds = cfg.maxSeconds;
+    if (!GymSearch_Resolve(gymCfg, gymCfg)) return result;
+
+    // Base weights from the spec.
+    double baseW[5] = { (double)spec->mvLight, (double)spec->mvCircle, (double)spec->mvBack,
+                        (double)spec->mvHeavy, (double)spec->mvFeint };
+    for (int i = 0; i < 5; ++i) result.base[i] = baseW[i];
+
+    // Evaluate baseline on both train and held-out.
+    uint32_t trainSeed = cfg.seed;
+    uint32_t heldSeed = cfg.seed * 2246822519u + 0x9E3779B1u;
+
+    CreatureSpec baseSpec = *spec;
+    result.baseTrain = GymSearch_Evaluate(baseSpec, gymCfg, cfg.fights, trainSeed);
+    result.baseHeld = GymSearch_Evaluate(baseSpec, gymCfg, cfg.fights, heldSeed);
+
+    if (log) {
+        fprintf(log, "gym-search base fitness=%.4f win=%.3f\n", result.baseTrain.fitness, result.baseTrain.winRate);
+    }
+
+    // CMA-ES setup.
+    std::vector<double> mean(baseW, baseW + 5);
+    CmaEs cmaes(mean, 0.5, cfg.pop, cfg.seed);
+
+    // Track best-ever by train fitness.
+    double bestFitness = result.baseTrain.fitness;
+    double bestWeights[5];
+    for (int i = 0; i < 5; ++i) bestWeights[i] = baseW[i];
+    GymScore bestTrainScore = result.baseTrain;
+    GymScore bestHeldScore = result.baseHeld;
+
+    for (int gen = 0; gen < cfg.generations; ++gen) {
+        auto candidates = cmaes.Ask();
+        int lambda = cmaes.Lambda();
+
+        std::vector<double> costs(lambda);
+        double genBestFitness = -1e30;
+        int genBestIdx = 0;
+        GymScore genBestTrain;
+
+        for (int k = 0; k < lambda; ++k) {
+            double x[5];
+            for (int i = 0; i < 5; ++i) x[i] = candidates[k][i];
+            CreatureSpec candidate = GymSearch_WithWeights(*spec, x);
+            GymScore gs = GymSearch_Evaluate(candidate, gymCfg, cfg.fights, trainSeed);
+            costs[k] = -gs.fitness; // CMA-ES minimises cost
+            if (gs.fitness > genBestFitness) {
+                genBestFitness = gs.fitness;
+                genBestIdx = k;
+                genBestTrain = gs;
+            }
+        }
+
+        cmaes.Tell(costs);
+
+        // Evaluate the generation's best on held-out.
+        double genBestX[5];
+        for (int i = 0; i < 5; ++i) genBestX[i] = std::min(std::max(candidates[genBestIdx][i], 0.0), 3.0); // as GymSearch_WithWeights clamps: report what was fought
+        CreatureSpec bestCandidate = GymSearch_WithWeights(*spec, genBestX);
+        GymScore genBestHeld = GymSearch_Evaluate(bestCandidate, gymCfg, cfg.fights, heldSeed);
+
+        // Mean fitness over population.
+        double meanFitness = 0.0;
+        for (int k = 0; k < lambda; ++k) meanFitness += -costs[k];
+        meanFitness /= lambda;
+
+        // Track best-ever.
+        if (genBestFitness > bestFitness) {
+            bestFitness = genBestFitness;
+            for (int i = 0; i < 5; ++i) bestWeights[i] = genBestX[i];
+            bestTrainScore = genBestTrain;
+            bestHeldScore = genBestHeld;
+        }
+
+        // Print generation line.
+        if (log) {
+            fprintf(log, "gym-search gen %d best=%.4f mean=%.4f heldout=%.4f win=%.3f hwin=%.3f mix=ap:%.2f li:%.2f ci:%.2f ba:%.2f he:%.2f fe:%.2f w=%.3f,%.3f,%.3f,%.3f,%.3f\n",
+                    gen, genBestFitness, meanFitness, genBestHeld.fitness, genBestTrain.winRate, genBestHeld.winRate,
+                    genBestTrain.moveMix[0], genBestTrain.moveMix[1], genBestTrain.moveMix[2],
+                    genBestTrain.moveMix[3], genBestTrain.moveMix[4], genBestTrain.moveMix[5],
+                    genBestX[0], genBestX[1], genBestX[2], genBestX[3], genBestX[4]);
+        }
+    }
+
+    auto t1 = std::chrono::steady_clock::now();
+    result.wallSeconds = std::chrono::duration<double>(t1 - t0).count();
+    result.ok = true;
+    result.generations = cfg.generations;
+    for (int i = 0; i < 5; ++i) result.best[i] = bestWeights[i];
+    result.bestTrain = bestTrainScore;
+    result.bestHeld = bestHeldScore;
+
+    return result;
+}
+
+int GymSearch_Main(int argc, char** argv) {
+    GymSearchConfig cfg;
+    std::string outFile;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--gym-search")) {
+            if (i + 1 < argc && argv[i + 1][0] != '-') cfg.generations = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-pop") && i + 1 < argc) {
+            cfg.pop = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--seed") && i + 1 < argc) {
+            cfg.seed = (uint32_t)strtoul(argv[++i], nullptr, 10);
+        } else if (!strcmp(argv[i], "--gym-creature") && i + 1 < argc) {
+            cfg.creature = argv[++i];
+        } else if (!strcmp(argv[i], "--gym-fights") && i + 1 < argc) {
+            cfg.fights = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-max") && i + 1 < argc) {
+            cfg.maxSeconds = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-search-out") && i + 1 < argc) {
+            outFile = argv[++i];
+        }
+    }
+
+    GymSearchResult r = GymSearch_Run(cfg, stdout);
+    if (!r.ok) {
+        printf("gym-search: unknown creature '%s'\n", cfg.creature.c_str());
+        return 1;
+    }
+
+    printf("gym-search: base train=%.4f held=%.4f win=%.3f hwin=%.3f | best train=%.4f held=%.4f win=%.3f hwin=%.3f | gens=%d wall=%.2fs\n",
+           r.baseTrain.fitness, r.baseHeld.fitness, r.baseTrain.winRate, r.baseHeld.winRate,
+           r.bestTrain.fitness, r.bestHeld.fitness, r.bestTrain.winRate, r.bestHeld.winRate,
+           r.generations, r.wallSeconds);
+
+    auto printMix = [](const char* label, const GymScore& s) {
+        printf("mix %s ap/li/ci/ba/he/fe = %.3f/%.3f/%.3f/%.3f/%.3f/%.3f\n",
+               label,
+               s.moveMix[(int)MoveKind::Approach], s.moveMix[(int)MoveKind::Light],
+               s.moveMix[(int)MoveKind::Circle], s.moveMix[(int)MoveKind::BackOff],
+               s.moveMix[(int)MoveKind::Heavy], s.moveMix[(int)MoveKind::Feint]);
+    };
+    printMix("base", r.baseTrain);
+    printMix("best", r.bestTrain);
+
+    if (!outFile.empty()) {
+        FILE* f = fopen(outFile.c_str(), "w");
+        if (!f) return 1;
+        fprintf(f, "# gym-search creature=%s seed=%u gens=%d held-out fitness base=%.4f best=%.4f\n",
+                cfg.creature.c_str(), cfg.seed, cfg.generations, r.baseHeld.fitness, r.bestHeld.fitness);
+        fprintf(f, "%s mv_light=%.3f mv_circle=%.3f mv_back=%.3f mv_heavy=%.3f mv_feint=%.3f\n",
+                cfg.creature.c_str(),
+                r.best[0], r.best[1], r.best[2], r.best[3], r.best[4]);
+        fclose(f);
+    }
+
+    return 0;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(GymSearch, FightFitness) {
+    GymFight win;
+    win.winner = 2;
+    win.seconds = 0;
+    win.botHealth = 0;
+    win.creatureHealth = 50.0f;
+    EXPECT_NEAR(GymSearch_FightFitness(win, 50.0f, 90.0f), 3.5, 1e-9);
+
+    GymFight loss;
+    loss.winner = 1;
+    loss.botHealth = 100;
+    loss.creatureHealth = 0;
+    EXPECT_NEAR(GymSearch_FightFitness(loss, 50.0f, 90.0f), -1.0, 1e-9);
+}
+
+TEST(GymSearch, WithWeightsClamps) {
+    const CreatureSpec* base = Creature_Spec("cave_scavenger");
+    ASSERT_NE(base, nullptr);
+    double x[5] = { -1.0, 0.5, 9.0, 1.0, 2.0 };
+    CreatureSpec c = GymSearch_WithWeights(*base, x);
+    EXPECT_FLOAT_EQ(c.mvLight, 0.0f);
+    EXPECT_FLOAT_EQ(c.mvCircle, 0.5f);
+    EXPECT_FLOAT_EQ(c.mvBack, 3.0f);
+    EXPECT_FLOAT_EQ(c.mvHeavy, 1.0f);
+    EXPECT_FLOAT_EQ(c.mvFeint, 2.0f);
+    // The original spec is untouched.
+    EXPECT_FLOAT_EQ(base->mvLight, 1.0f);
+    EXPECT_FLOAT_EQ(base->mvCircle, 0.7f);
+    EXPECT_FLOAT_EQ(base->mvBack, 0.4f);
+    EXPECT_FLOAT_EQ(base->mvHeavy, 0.5f);
+    EXPECT_FLOAT_EQ(base->mvFeint, 0.5f);
+}
+
+TEST(GymSearch, Determinism) {
+    GymSearchConfig cfg;
+    cfg.generations = 2;
+    cfg.pop = 4;
+    cfg.fights = 3;
+    cfg.seed = 5;
+    cfg.maxSeconds = 20.0f;
+
+    GymSearchResult a = GymSearch_Run(cfg, nullptr);
+    ASSERT_TRUE(a.ok);
+    GymSearchResult b = GymSearch_Run(cfg, nullptr);
+    ASSERT_TRUE(b.ok);
+    for (int i = 0; i < 5; ++i) EXPECT_EQ(a.best[i], b.best[i]);
+    EXPECT_EQ(a.bestTrain.fitness, b.bestTrain.fitness);
+
+    cfg.creature = "no_such";
+    EXPECT_FALSE(GymSearch_Run(cfg, nullptr).ok);
+}
+#endif

@@ -161,6 +161,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "creaturesounds.h"
 #include "subtitles.h"
 #include "spar.h"
+#include "gymsearch.h"
 
 // Avatars drawn this frame (#328): remote players (the net client fills them, #327), bench avatars, and the
 // RAYLIBGAME_AVATAR_SELF=1 debug figure. Rebuilt each frame before drawScene.
@@ -627,6 +628,7 @@ int main(int argc, char** argv)
     if (argc >= 5 && std::string(argv[1]) == "--seed-survey") return SeedSurvey_Run(argc, argv);
     if (argc >= 2 && std::string(argv[1]) == "--test-netproto") return NetProto_Test() ? 0 : 1; // the wire protocol (#320): no window, no world
     if (argc >= 2 && std::string(argv[1]) == "--gym") return Gym_Main(argc, argv); // (#3093) headless bot-vs-creature fights: no window, no world
+    if (argc >= 2 && std::string(argv[1]) == "--gym-search") return GymSearch_Main(argc, argv); // (#3215) headless CMA-ES search of the picker weights: no window, no world
     if (argc >= 2 && std::string(argv[1]) == "--test-claims") return Claims_SelfTest() ? 0 : 1; // (#343) the claim rules: no window, no world
     if (argc >= 2 && std::string(argv[1]) == "--test-surface-velocity") return SurfaceVelocity_SelfTest() ? 0 : 1; // (#872): no window, no world
     if (argc >= 3 && std::string(argv[1]) == "--port-free") { const bool f = HostProcess_PortFree(atoi(argv[2])); printf("port %s: %s\n", argv[2], f ? "free" : "in use"); return f ? 0 : 1; } // (#341)
