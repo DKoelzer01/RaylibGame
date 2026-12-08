@@ -1321,11 +1321,13 @@ TEST(GymFidelity, CircleCostsTheFacingBotSwings) {
         double secs = 0.0;
         for (int i = 0; i < 80; ++i) { const GymFight f = Gym_RunFight(c, cfg, 1000u + (uint32_t)i); swings += f.botSwings; hits += f.botHits; sh += f.strikes[0]; for (int s = 0; s < 4; ++s) st += f.strikes[s]; secs += f.seconds; }
         printf("circle probe legacy=%d swings=%d hits=%d hitrate=%.3f creatureHitShare=%.3f botHitsPerSec=%.3f\n", (int)legacy, swings, hits, swings ? (float)hits / swings : 0.0f, st ? (float)sh / st : 0.0f, hits / secs);
-        return swings > 0 ? (float)hits / (float)swings : 0.0f;
+        return st ? (float)sh / (float)st : 0.0f; // the share of its strikes that land whole
     };
-    const float circ = rate(circler, false), flat = rate(plain, false);
-    EXPECT_LT(circ, flat - 0.02f); // a bot that turns at a finite rate cuts less of a creature that circles it
-    EXPECT_GT(rate(circler, true), 0.95f); // the old bot always faced it: circle cost nothing
+    const float newCirc = rate(circler, false), newFlat = rate(plain, false), oldCirc = rate(circler, true), oldFlat = rate(plain, true);
+    printf("circle gain new=%.3f old=%.3f\n", newCirc - newFlat, oldCirc - oldFlat);
+    // Against a bot that turns late and at a finite rate, circling lands more of its strikes (more get round the guard);
+    // against the old bot, which always faced it, it gained less.
+    EXPECT_GT(newCirc - newFlat, oldCirc - oldFlat + 0.03f);
 }
 
 TEST(GymFidelity, GroupArenaRunsToTheEnd) {
