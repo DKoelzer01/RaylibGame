@@ -44,6 +44,49 @@ enum class Habitat : uint8_t { Surface, Night, Cave, Mouth, Dungeon };
 enum class MoveKind : uint8_t { Approach, Light, Circle, BackOff, Heavy, Feint, Count };
 const char* Move_Name(MoveKind k);  // "approach","light","circle","back","heavy","feint"
 
+// (#3248) Picker tunables: the literals of Move_Weights and Brain_Moves as data (creatures.txt keys mt_<field lowercase>); defaults are today's values.
+struct MoveTune {
+    float circleRange = 3.5f, backRange = 2.5f;                 // circle / back-off allowed inside this x reach
+    float avoidHeavy = 0.7f, avoidFeint = 2.0f, avoidCircle = 1.0f; // gains per share of its strikes avoided
+    float swingBack = 2.0f, swingHeavy = 0.7f, swingCircle = 1.0f;  // gains per swing memory (0..1)
+    float calmAfter = 5.0f, calmHeavy = 1.8f, calmLight = 1.3f;     // s since the last swing, then heavy and light x
+    float swingDecay = 6.0f, avoidDecay = 20.0f;                    // memory time constants (s)
+    float circleLen = 1.0f, circleVar = 0.8f, backLen = 0.8f, backVar = 0.4f; // move length = Len + Var * rand
+    float circleSpeed = 0.6f, backSpeed = 0.7f;
+    float repickMin = 0.3f, repickVar = 0.4f, approachRepick = 0.25f; // s to the next pick
+    float feintBreak = 0.55f;                                       // share of the wind-up a feint breaks at
+};
+// (#3248) What cunning species do with what they see (keys cn_<field lowercase>). Each value is the weight multiplier at cunning=1; 1 = no effect.
+struct CunningTune {
+    float recoverAttack = 2.0f;   // light and heavy x while the target is in its recovery
+    float windBack = 2.5f;        // back-off x while the target winds up or hits
+    float windAttack = 0.5f;      // light and heavy x while the target winds up or hits
+    float guardFeint = 2.0f, guardCircle = 1.5f, guardLight = 0.6f, guardHeavy = 1.3f; // target's guard up
+    float windedAttack = 1.6f;    // light and heavy x while the target is winded
+    float outreachBack = 2.0f, outreachCircle = 1.5f; // inside the target weapon's reach but outside its own
+    float hurtBelow = 0.4f, hurtBack = 2.0f, hurtAttack = 0.7f; // own health01 below hurtBelow: back-off x, light and heavy x
+    float allyAttack = 1.2f;      // light and heavy x per ally near (at most 2)
+};
+// (#3248) What a target shows (visible state, already behind the reaction delay) and what the creature knows of itself.
+struct Senses {
+    bool known = false;        // the target fields below are filled
+    uint8_t phase = 0;         // the target's melee phase: 0 idle, 1 wind-up, 2 hit, 3 recovery
+    bool heavy = false;        // the swing is a heavy
+    bool guardUp = false;      // blocking or parrying
+    bool winded = false;
+    uint8_t weaponClass = 0;   // WeaponClass value
+    float weaponReach = 0.0f, weaponArcDeg = 0.0f;
+    float health01 = 1.0f;     // its own health (Brain_Moves copies BrainInput::health01)
+    int alliesNear = 0;
+};
+// A short history of the target's Senses, so a creature sees them `delay` s late (Senses_Delayed, implemented later).
+struct SenseHistory {
+    struct Entry { double t = 0.0; Senses s; };
+    Entry e[32];
+    int count = 0, next = 0;   // ring: the newest is e[(next + 31) % 32]
+};
+Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float delay);
+
 struct CreatureSpec {
     std::string id, faction;
     int factionIdx = -1;
@@ -87,6 +130,7 @@ struct CreatureSpec {
     float damage = 8.0f, reach = 1.0f, windUp = 0.5f, cooldown = 1.2f, knockback = 6.0f, poise = 0.0f;
     // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
+    float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)
     float heavyWind = 1.8f, heavyDamage = 1.7f, feintGap = 0.7f; // heavy: wind-up and damage multipliers; feintGap: min s after a feint before a real wind-up
     DamageType type = DamageType::Blunt;
     bool bite = false;         // a bite (poisons through Status_FromHit)
@@ -181,6 +225,7 @@ struct BrainInput {
     bool heardNoise = false; Vector3 noiseAt{};
     bool lightNear = false;    // (#1227) a light within its wake range (a carried one, a lamp, a fire)
     bool targetSwinging = false; // the player's melee swing runs within 6 m
+    Senses sense; // (#3248)
 };
 
 // (#3091) The motor action machine: owns every timer of an attack (wind-up start, wind-up length, strike, cooldown). The brain only asks.

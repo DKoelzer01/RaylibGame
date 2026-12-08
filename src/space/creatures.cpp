@@ -198,6 +198,44 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "mv_back") ok = num(c.mvBack);
         else if (k == "mv_heavy") ok = num(c.mvHeavy);
         else if (k == "mv_feint") ok = num(c.mvFeint);
+        else if (k == "cunning") ok = num(c.cunning) && c.cunning >= 0.0f && c.cunning <= 1.0f;
+        else if (k == "mt_circlerange") ok = num(c.mt.circleRange);
+        else if (k == "mt_backrange") ok = num(c.mt.backRange);
+        else if (k == "mt_avoidheavy") ok = num(c.mt.avoidHeavy);
+        else if (k == "mt_avoidfeint") ok = num(c.mt.avoidFeint);
+        else if (k == "mt_avoidcircle") ok = num(c.mt.avoidCircle);
+        else if (k == "mt_swingback") ok = num(c.mt.swingBack);
+        else if (k == "mt_swingheavy") ok = num(c.mt.swingHeavy);
+        else if (k == "mt_swingcircle") ok = num(c.mt.swingCircle);
+        else if (k == "mt_calmafter") ok = num(c.mt.calmAfter);
+        else if (k == "mt_calmheavy") ok = num(c.mt.calmHeavy);
+        else if (k == "mt_calmlight") ok = num(c.mt.calmLight);
+        else if (k == "mt_swingdecay") ok = num(c.mt.swingDecay);
+        else if (k == "mt_avoiddecay") ok = num(c.mt.avoidDecay);
+        else if (k == "mt_circlelen") ok = num(c.mt.circleLen);
+        else if (k == "mt_circlevar") ok = num(c.mt.circleVar);
+        else if (k == "mt_backlen") ok = num(c.mt.backLen);
+        else if (k == "mt_backvar") ok = num(c.mt.backVar);
+        else if (k == "mt_circlespeed") ok = num(c.mt.circleSpeed);
+        else if (k == "mt_backspeed") ok = num(c.mt.backSpeed);
+        else if (k == "mt_repickmin") ok = num(c.mt.repickMin);
+        else if (k == "mt_repickvar") ok = num(c.mt.repickVar);
+        else if (k == "mt_approachrepick") ok = num(c.mt.approachRepick);
+        else if (k == "mt_feintbreak") ok = num(c.mt.feintBreak);
+        else if (k == "cn_recoverattack") ok = num(c.cn.recoverAttack);
+        else if (k == "cn_windback") ok = num(c.cn.windBack);
+        else if (k == "cn_windattack") ok = num(c.cn.windAttack);
+        else if (k == "cn_guardfeint") ok = num(c.cn.guardFeint);
+        else if (k == "cn_guardcircle") ok = num(c.cn.guardCircle);
+        else if (k == "cn_guardlight") ok = num(c.cn.guardLight);
+        else if (k == "cn_guardheavy") ok = num(c.cn.guardHeavy);
+        else if (k == "cn_windedattack") ok = num(c.cn.windedAttack);
+        else if (k == "cn_outreachback") ok = num(c.cn.outreachBack);
+        else if (k == "cn_outreachcircle") ok = num(c.cn.outreachCircle);
+        else if (k == "cn_hurtbelow") ok = num(c.cn.hurtBelow);
+        else if (k == "cn_hurtback") ok = num(c.cn.hurtBack);
+        else if (k == "cn_hurtattack") ok = num(c.cn.hurtAttack);
+        else if (k == "cn_allyattack") ok = num(c.cn.allyAttack);
         else if (k == "heavywind") ok = num(c.heavyWind);
         else if (k == "heavydamage") ok = num(c.heavyDamage);
         else if (k == "feintgap") ok = num(c.feintGap);
@@ -672,6 +710,29 @@ TEST(Creatures, MoveKeysParse) { // (#3092)
     EXPECT_FALSE(Creature_HasMoves(def));   // no move picker: the old attack code
     EXPECT_FLOAT_EQ(def.mvLight, 1.0f);
     EXPECT_STREQ(Move_Name(MoveKind::BackOff), "back");
+}
+
+TEST(Creatures, PickerTunableKeys) { // (#3248)
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | cunning=0.7 mt_circlerange=5 mt_swingdecay=9 mt_feintbreak=0.4 "
+                                    "cn_recoverattack=3 cn_hurtbelow=0.25", c, &err)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.7f);
+    EXPECT_FLOAT_EQ(c.mt.circleRange, 5.0f);
+    EXPECT_FLOAT_EQ(c.mt.swingDecay, 9.0f);
+    EXPECT_FLOAT_EQ(c.mt.feintBreak, 0.4f);
+    EXPECT_FLOAT_EQ(c.cn.recoverAttack, 3.0f);
+    EXPECT_FLOAT_EQ(c.cn.hurtBelow, 0.25f);
+    ASSERT_TRUE(Creatures_ParseLine("x | beast", c, &err)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.0f);
+    EXPECT_FLOAT_EQ(c.mt.circleRange, 3.5f);
+    EXPECT_FLOAT_EQ(c.mt.backRange, 2.5f);
+    EXPECT_FLOAT_EQ(c.mt.swingDecay, 6.0f);
+    EXPECT_FLOAT_EQ(c.mt.avoidDecay, 20.0f);
+    EXPECT_FLOAT_EQ(c.mt.calmHeavy, 1.8f);
+    EXPECT_FLOAT_EQ(c.cn.recoverAttack, 2.0f);
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning=1.5", c, &err));
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning=-0.1", c, &err));
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | mt_nosuch=1", c, &err));
 }
 
 TEST(Creatures, MovePickRoulette) {
