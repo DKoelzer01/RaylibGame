@@ -338,6 +338,7 @@ const std::string& OozeOre(Animal& a) {
 // ground in places (density within ~0.06 of iso); they must not stop a walk.
 constexpr float kRockMargin = 0.1f;
 constexpr double kBiteWindUp = 0.5; // s from the warning to the strike (#165): time to step back or raise a shield
+int gMovesPicked[(int)MoveKind::Count] = {}; // (#3092 tests) moves picked so far, per (int)MoveKind
 
 // The surface point under a body-local direction, and whether an animal may stand there. The ground is the
 // density field (#223: the height map ignored the 3D band, crags, tors, digs and builds, so animals walked
@@ -727,6 +728,7 @@ bool Animals_Aiming() { return aimed >= 0 || hitLatch || Animals_MeleeBusy(); }
 int Animals_YoungCount() { int n = 0; for (const Animal& a : animals) n += a.age < 1.0f ? 1 : 0; return n; }
 
 double Animals_BiteWindUp() { return kBiteWindUp; }
+int Animals_MovesPicked(int kind) { return kind >= 0 && kind < (int)MoveKind::Count ? gMovesPicked[kind] : 0; }
 
 std::vector<std::pair<std::string, std::string>> Animals_SpeciesList() {
     LoadSpecies();
@@ -1316,6 +1318,8 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
 }
 } // namespace
 
+namespace { bool PlayerSwinging(); } // (#3092) the player's melee swing runs (defined with the melee state)
+
 int Animals_CaveSpawned() { return caveSpawned; }
 bool Animals_Clinging(int i) { return i >= 0 && i < (int)animals.size() && animals[i].clinging; }
 Vector3 Animals_ClingFloor(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].clingFloor : Vector3{ 0, 0, 0 }; }
@@ -1671,6 +1675,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             bi.daylight = !dark;
             bi.peaceful = !threatsOn || Difficulty_ThreatScale() <= 0.0f;
             bi.self = selfPos;
+            bi.targetSwinging = sameBody && tg->session == 0 && pdist < 6.0f && PlayerSwinging(); // (#3092) a swing within 6 m: it reads as a threat
             Vector3 fire{};
             bi.nearFire = cs->fireScares && NearFire(selfPos, 14.0f, fire);
             bi.fire = fire;
@@ -1702,7 +1707,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             for (Percept& p : bi.others) if (p.id & kPlayerPercept) p.heard = simClock - a.heardPlayerAt < 4.0;
             bo = Brain_Step(a.brain, *cs, bi, brainDt);
             a.lastBo = bo; a.lastDecideAt = simClock;
-            } else { bo = a.lastBo; bo.windUpStarted = bo.strike = false; ++gAiReused; } // (#1650) between decisions
+            if (bo.picked && bo.moveKind != MoveKind::Approach) ++gMovesPicked[(int)bo.moveKind]; // (#3092 tests)
+            } else { bo = a.lastBo; bo.windUpStarted = bo.strike = false; bo.feint = bo.picked = false; ++gAiReused; } // (#1650) between decisions
             if (bo.mood == Mood::Idle && Rand01(a.rng) < step / 12.0f) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos); // (#1363) an idle call now and then (~12 s)
             if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { const Percept* pp = nullptr; for (const Percept& q : bi.others) if (q.id & kPlayerPercept) pp = &q;
                 printf("creature %s %llu: mood %s, player %.1f m seen %d heard %d safe %d, flee %.1f, health %.0f\n", s.id.c_str(), (unsigned long long)a.netId, Mood_Name(bo.mood), pp ? pp->dist : -1.0f, pp ? (int)pp->seen : -1, pp ? (int)pp->heard : -1, pp ? (int)pp->safe : -1, a.fleeTimer, a.health); }
@@ -1842,6 +1848,19 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (cs) { // (#1223) the brain's timing (the same numbers for the surface hunters)
                 if (bo.mood == Mood::Attack) speed = 0.0f;
                 windUp = bo.windUpStarted; strike = bo.strike;
+                // (#3092) A circle or back-off runs sideways or away instead of closing in, at the brain's own pace.
+                if ((bo.moveKind == MoveKind::Circle || bo.moveKind == MoveKind::BackOff) && bo.mood == Mood::Chase) {
+                    speed = s.run * bo.speed;
+                    const Vector3 up = Vector3Normalize(curPos);
+                    Vector3 d = Vector3Subtract(huntAt, curPos);
+                    d = Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up))); // the tangent plane: only the sideways part steers
+                    const Vector3 n = Vector3Normalize(d);
+                    if (bo.moveKind == MoveKind::BackOff) toward = Vector3Scale(n, -4.0f); // 4 m/s straight away from the target
+                    else {
+                        const Vector3 tang = Vector3Scale(Vector3CrossProduct(up, n), (float)bo.strafe);
+                        toward = Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(n, 0.35f), Vector3Scale(tang, 0.9f))), 4.0f); // (0.35, 0.9): mostly round it
+                    }
+                }
             } else {
                 if (pdist < reach) { speed = 0.0f; windUp = a.windUpAt < 0.0 && simClock - a.lastBite > 1.2; } // (on simClock: tests step animals many times in a frame)
                 strike = a.windUpAt >= 0.0 && simClock - a.windUpAt >= kBiteWindUp;
@@ -1875,6 +1894,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
                 Subtitles_Event(s.name + " " + (cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
+            // (#3092) A feint broke off: the wind-up it had shown is withdrawn, and the player hears it.
+            if (bo.feint) {
+                a.windUpAt = -1.0;
+                if (atPlayer && tg->session == 0) {
+                    const DVec3 at = body->toWorldD(DVec3(a.pos));
+                    Subtitles_Event(s.name + " feints", true, &at, Audio_GetListener());
+                }
+            }
             if (strike) {
                 a.windUpAt = -1.0;
                 a.lastBite = simClock;
@@ -1898,6 +1925,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     e.hasSource = true;
                     e.source = body->toWorldD(a.pos);
                     e.knockback = cs ? cs->knockback : s.night ? 3.0f : 6.0f; // a ram shoves harder than a bite
+                    if (cs && bo.heavy) { e.amount *= cs->heavyDamage; e.poise *= 1.5f; e.knockback *= 1.3f; e.heavy = true; } // (#3092) a heavy blow
                     e.sourceId = a.netId;
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
                     if (!atPlayer) creatureHits.push_back({ animals[preyIdx].netId, a.netId, curPos, e }); // (#1223) applied after the loop
@@ -1905,6 +1933,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                         if (gAnimalDamageRemote) gAnimalDamageRemote(tg->session, e);
                     } else {
                         const DamageResult r = Combat_Damage(LocalSession(), e);
+                        if (cs && Creature_HasMoves(*cs)) Move_NoteStrike(a.brain.mem, r.parried ? StrikeResult::Parried : r.dodged ? StrikeResult::Dodged : r.blocked ? StrikeResult::Blocked : StrikeResult::Hit); // (#3092) what it met, so the next pick learns
                         if (cs && cs->corrode > 0 && !r.dodged && !r.parried && ToolOf(terrainTool.heldTool).type != ToolType::Hands) { // (#1226) its touch eats the tool
                             ToolWear_OnStroke(terrainTool.heldTool, cs->corrode);
                             GameUI_Toast(TextFormat("The %s corrodes your %s", s.name.c_str(), terrainTool.heldTool.c_str()));
@@ -2263,6 +2292,7 @@ Vector2 gLockScreen{ -1.0f, -1.0f }; // where it is on screen (the HUD marker)
 WeaponClass gMeleeClass = WeaponClass::Tools;
 WeaponSpec gMeleeSpec = Weapon_Spec(WeaponClass::Tools); // (#1219) this swing's spec (the held copy's timing)
 int gMeleeHits = 0;                 // hits landed (tests)
+bool PlayerSwinging() { return gMelee.phase != MeleePhase::Idle; } // (#3092) the player's melee swing is running
 
 
 
