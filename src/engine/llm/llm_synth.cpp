@@ -213,3 +213,179 @@ bool Synth_Rbm(uint64_t seed, std::vector<uint8_t>* out, std::string* err) {
     const std::vector<uint8_t> gguf = Synth_Gguf(seed);
     return Rbm_ConvertGguf(gguf.data(), gguf.size(), out, err);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cstring>
+#include "llm/llm_format.h"
+#include "llm/llm_gguf.h"
+
+TEST(RbmConvert, SynthDeterministic) {
+    // Same seed produces identical bytes.
+    const std::vector<uint8_t> a = Synth_Gguf(1);
+    const std::vector<uint8_t> b = Synth_Gguf(1);
+    EXPECT_EQ(a, b);
+
+    // Different seeds produce different bytes.
+    const std::vector<uint8_t> c = Synth_Gguf(2);
+    EXPECT_NE(a, c);
+
+    // Gguf_Parse accepts the synthetic file.
+    GgufFile g;
+    std::string err;
+    ASSERT_TRUE(Gguf_Parse(a.data(), a.size(), &g, &err)) << err;
+
+    // 20 tensors.
+    EXPECT_EQ(g.tensors.size(), 20u);
+
+    // "token_embd.weight" has 34816 bytes.
+    bool foundEmb = false;
+    for (const GgufTensor& t : g.tensors) {
+        if (t.name == "token_embd.weight") {
+            EXPECT_EQ(t.bytes, 34816u);
+            foundEmb = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(foundEmb);
+
+    // kv "qwen3.block_count" u == 2.
+    const GgufKv* blocks = Gguf_FindKv(g, "qwen3.block_count");
+    ASSERT_NE(blocks, nullptr);
+    EXPECT_EQ(blocks->u, 2u);
+
+    // kv "tokenizer.ggml.tokens" isArray with arrCount 512.
+    const GgufKv* toks = Gguf_FindKv(g, "tokenizer.ggml.tokens");
+    ASSERT_NE(toks, nullptr);
+    EXPECT_TRUE(toks->isArray);
+    EXPECT_EQ(toks->arrCount, 512u);
+}
+
+TEST(RbmConvert, RejectsUnsupportedType) {
+    // Patch the type of "token_embd.weight" to 2 (Q4_0), which is unsupported.
+    std::vector<uint8_t> gguf = Synth_Gguf(3);
+    const std::string name = "token_embd.weight";
+    auto it = std::search(gguf.begin(), gguf.end(), name.begin(), name.end());
+    ASSERT_TRUE(it != gguf.end());
+    // After the name: u32 nDims (4) + u64 dims[0] (8) + u64 dims[1] (8) = 20 bytes, then u32 type.
+    const size_t typeOffset = static_cast<size_t>(it - gguf.begin()) + name.size() + 4 + 16;
+    // Patch u32 to 2 (Q4_0).
+    gguf[typeOffset] = 2;
+    gguf[typeOffset + 1] = 0;
+    gguf[typeOffset + 2] = 0;
+    gguf[typeOffset + 3] = 0;
+
+    std::vector<uint8_t> rbm;
+    std::string err;
+    EXPECT_FALSE(Rbm_ConvertGguf(gguf.data(), gguf.size(), &rbm, &err));
+    EXPECT_NE(err.find("unsupported"), std::string::npos) << err;
+}
+
+TEST(RbmConvert, RejectsGarbage) {
+    std::vector<uint8_t> rbm;
+    std::string err;
+
+    // Empty buffer (valid non-null pointer, size 0).
+    uint8_t dummy = 0;
+    EXPECT_FALSE(Rbm_ConvertGguf(&dummy, 0, &rbm, &err));
+
+    // 100 bytes of 0xFF.
+    std::vector<uint8_t> garbage(100, 0xFF);
+    EXPECT_FALSE(Rbm_ConvertGguf(garbage.data(), garbage.size(), &rbm, &err));
+
+    // Synth_Gguf(3) truncated to half its size.
+    const std::vector<uint8_t> full = Synth_Gguf(3);
+    const size_t half = full.size() / 2;
+    EXPECT_FALSE(Rbm_ConvertGguf(full.data(), half, &rbm, &err));
+}
+
+TEST(RbmConvert, FuzzConvert) {
+    for (uint64_t seed = 1; seed <= 300; ++seed) {
+        // xorshift64 PRNG seeded from the loop index.
+        uint64_t x = seed * 0x9E3779B97F4A7C15ull;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+
+        std::vector<uint8_t> data = Synth_Gguf(5);
+        // Change 1-4 bytes at random positions to random values.
+        const int nChanges = 1 + static_cast<int>(x % 4);
+        for (int i = 0; i < nChanges; ++i) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            const size_t pos = static_cast<size_t>(x % data.size());
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            data[pos] = static_cast<uint8_t>(x & 0xFF);
+        }
+
+        std::vector<uint8_t> rbm;
+        std::string err;
+        if (Rbm_ConvertGguf(data.data(), data.size(), &rbm, &err)) {
+            // If conversion succeeds, parsing the output must also succeed.
+            RbmFile f;
+            EXPECT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &f, &err))
+                << "seed " << seed << ": " << err;
+        }
+        // Never crash: just continue regardless.
+    }
+}
+
+TEST(RbmConvert, RoundTrip) {
+    // Synth_Rbm(7) succeeds.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+
+    // Rbm_Parse with verifyData succeeds.
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &f, &err)) << err;
+
+    // 20 tensors.
+    EXPECT_EQ(f.tensors.size(), 20u);
+
+    // arch == kRbmArchPlainGqa.
+    EXPECT_EQ(f.arch, kRbmArchPlainGqa);
+
+    // Meta entry "qwen3.block_count" of kind kRbmMetaU64 with u == 2.
+    bool foundBlockCount = false;
+    for (const RbmMeta& m : f.meta) {
+        if (m.key == "qwen3.block_count") {
+            EXPECT_EQ(m.kind, kRbmMetaU64);
+            EXPECT_EQ(m.u, 2u);
+            foundBlockCount = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(foundBlockCount);
+
+    // No meta named "tokenizer.ggml.tokens".
+    for (const RbmMeta& m : f.meta) {
+        EXPECT_NE(m.key, "tokenizer.ggml.tokens");
+    }
+
+    // Parse the GGUF for seed 7 to compare tensor data and quant.
+    const std::vector<uint8_t> gguf = Synth_Gguf(7);
+    GgufFile g;
+    ASSERT_TRUE(Gguf_Parse(gguf.data(), gguf.size(), &g, &err)) << err;
+
+    // For every tensor in .rbm, bytes match GGUF and quant matches GGUF type id.
+    ASSERT_EQ(f.tensors.size(), g.tensors.size());
+    for (size_t i = 0; i < f.tensors.size(); ++i) {
+        const RbmTensor& rt = f.tensors[i];
+        const GgufTensor& gt = g.tensors[i];
+        EXPECT_EQ(rt.name, gt.name);
+        EXPECT_EQ(rt.quant, gt.type);
+        EXPECT_EQ(rt.bytes, gt.bytes);
+
+        // Compare data bytes.
+        const uint8_t* rbmData = Rbm_TensorData(f, rt);
+        const uint8_t* ggufData = gguf.data() + g.dataStart + gt.offset;
+        EXPECT_EQ(std::memcmp(rbmData, ggufData, static_cast<size_t>(rt.bytes)), 0)
+            << "mismatch in tensor " << rt.name;
+    }
+}
+#endif // RAYLIBGAME_UNIT_TESTS

@@ -645,4 +645,111 @@ TEST(RbmFormat, BadMagic) {
     EXPECT_FALSE(Rbm_Parse(file.data(), file.size(), true, &parsed, &err));
     EXPECT_TRUE(err.find("magic") != std::string::npos) << err;
 }
+
+// Write value little-endian at off, then recompute the u64 header checksum at offset 56 over bytes 0..55 so the
+// header checksum is valid and only the field under test is wrong.
+static void PatchHeader(std::vector<uint8_t>& f, size_t off, uint64_t value, int nbytes) {
+    for (int i = 0; i < nbytes; ++i) {
+        f[off + i] = static_cast<uint8_t>((value >> (8 * i)) & 0xFF);
+    }
+    // Recompute header checksum over bytes 0..55.
+    uint64_t cksum = Rbm_Fnv1a64(f.data(), 56);
+    for (int i = 0; i < 8; ++i) {
+        f[56 + i] = static_cast<uint8_t>((cksum >> (8 * i)) & 0xFF);
+    }
+}
+
+TEST(RbmFormat, TruncatedEveryPrefix) {
+    std::vector<uint8_t> file = MakeFile();
+    // Every prefix of length 0..size-1 must fail with a non-empty error string and must not crash.
+    for (size_t len = 0; len < file.size(); ++len) {
+        RbmFile parsed;
+        std::string err;
+        EXPECT_FALSE(Rbm_Parse(file.data(), len, true, &parsed, &err))
+            << "prefix len=" << len;
+        EXPECT_FALSE(err.empty()) << "prefix len=" << len;
+    }
+}
+
+TEST(RbmFormat, HugeCounts) {
+    // nTensors = 0xFFFFFFFF (off 16, 4 bytes)
+    {
+        std::vector<uint8_t> f = MakeFile();
+        PatchHeader(f, 16, 0xFFFFFFFF, 4);
+        RbmFile parsed;
+        std::string err;
+        EXPECT_FALSE(Rbm_Parse(f.data(), f.size(), true, &parsed, &err));
+        EXPECT_FALSE(err.empty());
+    }
+    // nMeta = 0xFFFFFFFF (off 20, 4 bytes)
+    {
+        std::vector<uint8_t> f = MakeFile();
+        PatchHeader(f, 20, 0xFFFFFFFF, 4);
+        RbmFile parsed;
+        std::string err;
+        EXPECT_FALSE(Rbm_Parse(f.data(), f.size(), true, &parsed, &err));
+        EXPECT_FALSE(err.empty());
+    }
+    // tableOffset = 1ull<<63 (off 32, 8 bytes)
+    {
+        std::vector<uint8_t> f = MakeFile();
+        PatchHeader(f, 32, 1ull << 63, 8);
+        RbmFile parsed;
+        std::string err;
+        EXPECT_FALSE(Rbm_Parse(f.data(), f.size(), true, &parsed, &err));
+        EXPECT_FALSE(err.empty());
+    }
+    // dataOffset = 0xFFFFFFFFFFFFFFC0 (off 40, 8 bytes)
+    {
+        std::vector<uint8_t> f = MakeFile();
+        PatchHeader(f, 40, 0xFFFFFFFFFFFFFFC0ull, 8);
+        RbmFile parsed;
+        std::string err;
+        EXPECT_FALSE(Rbm_Parse(f.data(), f.size(), true, &parsed, &err));
+        EXPECT_FALSE(err.empty());
+    }
+}
+
+TEST(RbmFormat, FuzzCorpus) {
+    std::vector<uint8_t> base = MakeFile();
+    for (int seed = 1; seed <= 3000; ++seed) {
+        // xorshift64 PRNG
+        uint64_t x = static_cast<uint64_t>(seed) * 0x9E3779B97F4A7C15ull;
+        auto nextRand = [&x]() -> uint64_t {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            return x;
+        };
+
+        std::vector<uint8_t> f = base;
+        // Change 1-4 random bytes at random positions to random values.
+        const int nChanges = static_cast<int>((nextRand() % 4) + 1);
+        for (int i = 0; i < nChanges; ++i) {
+            if (f.empty()) break;
+            size_t pos = static_cast<size_t>(nextRand()) % f.size();
+            f[pos] = static_cast<uint8_t>(nextRand() & 0xFF);
+        }
+
+        // Every 7th seed: truncate or append.
+        if (seed % 7 == 0) {
+            if ((nextRand() & 1) && !f.empty()) {
+                // Truncate to a random length.
+                size_t newLen = static_cast<size_t>(nextRand()) % (f.size() + 1);
+                f.resize(newLen);
+            } else {
+                // Append 1-64 random bytes.
+                int nAppend = static_cast<int>((nextRand() % 64) + 1);
+                for (int i = 0; i < nAppend; ++i) {
+                    f.push_back(static_cast<uint8_t>(nextRand() & 0xFF));
+                }
+            }
+        }
+
+        // Only check it doesn't crash or hang; ignore the result.
+        RbmFile parsed;
+        std::string err;
+        (void)Rbm_Parse(f.data(), f.size(), true, &parsed, &err);
+    }
+}
 #endif // RAYLIBGAME_UNIT_TESTS
