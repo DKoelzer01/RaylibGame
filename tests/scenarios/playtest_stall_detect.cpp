@@ -26,7 +26,7 @@ std::string OutDir() { return (std::filesystem::temp_directory_path() / "raylibg
 } // namespace
 
 SCENARIO("playtest/stall-detect") {
-    s.tags = { "playtest" };
+    s.tags = { "playtest", "local" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 120.0;
     s.step("run begins", 10.0, [](ScenarioCtx& c) {
