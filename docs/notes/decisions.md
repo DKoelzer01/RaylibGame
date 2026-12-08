@@ -642,3 +642,7 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   network.
 - **Research (user, 07:15):** colonists can research, from a queue the player picks or on their own, but never advance
   a tier without the player (#3181, #1030).
+- **Builders and blueprints (user, 07:22):** colony builders build blueprint ghosts from colony storage (#3198) and
+  design new blueprints from an instruction (#3199). Town and builder designs may take a while to plan when that looks
+  believable and matches the town; effort and style come from the instruction (or the surroundings), and the default
+  is modest quality with details. Note `Z:\claude-media\notes\research\2026-12-08-builders-and-blueprints.md`.
