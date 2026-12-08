@@ -1,0 +1,137 @@
+# In-game model stack and runtime
+
+State: Designed (features.md, 2026-12-08). Area: research (owner of most steps: core). Pillar 9 in vision.md.
+Flag: - (planned: `RAYLIBGAME_LLM_DEV_BACKEND`, dev only). Tracking: #3104 (bespoke in-engine inference runtime),
+#3103 (research: small in-game model stack), #3105 (text safety layer), #3087 (fine-tuned small game model),
+#3114-#3129 (runtime steps 0-12), #3140 (step 7d, responsiveness).
+
+Sources (condensed here on 2026-12-08; the originals stay where they are):
+- #3104 (bespoke in-engine inference runtime) issue body and comments (U1-U4 answers, shipping clarification)
+- #3114-#3129 (runtime steps) issue titles, states and bodies; #3115 (interference probe) first numbers
+- #3140 (step 7d, responsiveness) issue body
+- #3087 (fine-tune a small game-specific model) issue body and comment
+- docs/project/vision.md, pillar 9
+- docs/notes/decisions.md, "Rulings 2026-11-23 (user)", in-game model stack, inference runtime and shipping entries
+- kb_search "inference runtime": no card covers it yet (gap)
+
+## What it is
+Ringbound runs its own small language model inside the engine for NPC dialogue, planning, lore and tools: one shared
+base model of about 2 B parameters with LoRA adapters, on a bespoke inference runtime in `src/engine` modelled on
+llama.cpp and Basalt but with no dependency on either (#3104, user request 2026-12-07). The CPU path is the default;
+a GL 4.3 compute path is opt-in and may be dropped. Every model the game uses ships in the install. All player text is
+sanitised before it reaches the model (#3105). This is the base that voice and NPC dialogue (voice-and-npc-dialogue.md)
+and the LLM layer of creature minds (creature-minds.md) build on.
+
+## Design
+(source: #3104 body; step issues; decisions.md)
+
+Model:
+- One model family; one ~2 B transformer base (the #3103 pick) with LoRA adapters (dialogue, planner, lore, tools),
+  switched per request. Weights at Q6/Q8.
+- Own file format `.rbm` (Q8_0 / Q6_K in ggml's block layouts) and adapter format `.rba`. Converted offline from
+  llama.cpp-quantised GGUF by `rbmconvert` (with a `--synthetic` mode for tiny test models). The file is read into
+  memory, not memory-mapped (a mapped-file fault cannot be caught under MinGW).
+- Tokenizer: pre-tokeniser, BPE merges, chat template; Unicode tables ported from ggml/llama.cpp with MIT attribution.
+
+CPU path (default):
+- AVX2 kernels (matmul, attention, RMSNorm, RoPE), AVX-512/VNNI where present, CPUID dispatch, a scalar exact twin as
+  fallback and reference. ggml's int8 dot loops ported with MIT attribution.
+- A dedicated 2-thread pool pulls row chunks from a shared counter, with a core cap so the job system and the frame
+  are never starved. Thread priority follows the request kind (not lowest, which would starve behind job workers).
+- Checks that `-mavx2` code does not leak into shared inline functions; the w64devkit AVX alignment workaround.
+
+GPU path (opt-in, droppable): GL 4.3 compute dispatched between frames inside a per-frame GPU budget, the same
+pattern as the terrain density batches (#1924); about 1.5-3 s a reply (guess). GL 4.4-4.6 features behind runtime
+checks. No second graphics API.
+
+Serving:
+- One scheduler thread; priorities (dialogue over background lore); chunked prompt reads (a fresh prompt read has a
+  large fixed cost, Basalt's lesson); per-request deadlines, cancellation, a heartbeat watchdog. A stuck request may
+  never hang or crash the game; memory caps.
+- KV cache: a shared persona-prefix KV plus a per-NPC KV, both Q8, with DeltaNet state snapshots if the family is
+  hybrid.
+- Batching of several NPCs per forward step, mixed adapters (adapters as a low-rank add per row; 5-10% decode
+  overhead, guess).
+- Grammar-constrained sampling: a GBNF-like action-schema grammar compiled to per-token masks; seeded temperature,
+  top-k/top-p. Every NPC reply must match a schema.
+
+Game API: `llm.h`, async with callbacks on the main thread; a settings stub (off, CPU, GPU); weights detection; a
+scripted fallback for "off" and failures, so NPC features can start before the runtime exists. A dev-only backend
+calls a local llama.cpp server through the #3101 curl transport behind `RAYLIBGAME_LLM_DEV_BACKEND`; it is never shipped
+or on by default.
+
+Gates and stop points:
+- Step 0 / 0b: if the frame cost cannot meet the pass line, report and fall back to the 0.8 B default or no live model.
+- Step 4: must match llama.cpp per layer within two spec rounds, or the work stops.
+- Step 5: the bespoke CPU path must reach at least 0.8x llama.cpp's tokens/s on the same model, quant and threads, or
+  the runtime work stops.
+
+Tests: per-layer golden against llama.cpp reference logits (tolerance bands; synthetic model in CI, a real 0.8 B
+golden on the runner); tokenizer golden; adapter golden against `llama.cpp --lora`; CPU/GPU parity like the terrain
+twin; perf scenes for tokens/s and frame cost on the user's PC (Ryzen 7 9800X3D, RTX 5070).
+
+Training data and fine-tuning (#3087): a LoRA on an Apache-licensed base in the game's voice and fixed action format
+(dialogues, trades, faction and settlement decisions, worker orders). Anthropic's usage terms bar training such models
+on Claude outputs without written permission, so Qwen4 (Apache-2.0, on the user's PC) writes the training data; Claude
+may write and judge the eval sets. Needs a dataset generator, an eval set (format validity, staying in character,
+refusing out-of-rules requests such as prompt injection), versioned model files and a licence check.
+
+## Decisions
+- 2026-12-07 (user, #3104): the in-game model runs in a bespoke in-engine runtime, not a `llama-server` child process
+  (replaces the #3103 report's recommendation). llama.cpp/ggml and Basalt are reference designs.
+- 2026-12-07 22:37 (user, #3103 U1-U8): Qwen4 writes training data wherever Anthropic's terms bar Claude outputs;
+  Claude may write and judge eval sets; one shared ~2 B base with LoRA adapters at Q6/Q8; training may run on the
+  user's PC at any time until the user says otherwise (slot rules apply); all text input is sanitised against prompt
+  injection (#3105).
+- 2026-12-07 22:40 (user): local model integration in-engine and its training work are a fairly high priority; the
+  user's PC is open for it. Runs hold the machine slot (`tools/slot.sh`), start hidden or unfocused and log what they
+  ran; two sessions must not both load a model on the 5070 (12 GB holds one). The deweyserver 5060 Ti stays with
+  code_worker except in posted Basalt windows (#3089 comment).
+- 2026-12-07 23:58 (user, #3104 U1-U3): one model family; own runtime, llama.cpp used offline only, ggml's int8 loops
+  and Unicode tables ported with MIT attribution; the GL path may be dropped.
+- 2026-12-08 00:05 (user): everything the game uses ships in the install (base model, all adapters, policy nets,
+  speech models if adopted); only extras (source files and assets, documentation) are separate downloads. The scripted
+  fallback stays for "off" and failures. This replaces U4 (23:58), the plan's "optional pack the player places" and
+  #3089 Q6 "weights an optional download". Note: the #3116 body still carries the older "others may be accessory
+  downloads" wording; the 00:05 ruling wins.
+- 2026-12-08 01:08 (user, #3136): responsiveness features become step 7d (#3140); see voice-and-npc-dialogue.md.
+
+## Build status and steps
+All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.h`, probe or runtime code yet.
+
+| Step | What | Issue | Owner, size | Depends on | State |
+|---|---|---|---|---|---|
+| 0 | Measure llama.cpp on 2 low-priority threads beside the walk bench (the #3074 numbers) | #3114 | Tools and CI, S | #3101, #3099 | open |
+| 0b | Interference probe: 2 threads stream 1.6 GB through an int8 dot loop during the walk bench | #3115 | core, XS | - | In progress; first numbers below |
+| 1 | `llm.h` API, dev llama.cpp backend, settings stub, weights detection, scripted fallback | #3116 | UI/UX with core, S | 0, #3101 | open |
+| 2 | `.rbm` format, GGUF reader, rbmconvert, llmrun skeleton | #3117 | core, M | 0 | open |
+| 3 | Tokenizer | #3118 | core, M | 2 | open |
+| 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | open |
+| 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; 0.8x speed gate | #3120 | core, M | 4 | open |
+| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | open |
+| 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | open |
+| 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | open |
+| 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | open |
+| 7c | Batching across sequences and adapters | #3125 | core, S | 7b, 8 | open |
+| 7d | Responsiveness (live prefill, prewarm, clause streaming, talk-over cancel, addressee gate) | #3140 | core with UI/UX, M | 7a, 7b, 1 | open |
+| 9 | Bespoke backend behind `llm.h`; one trader NPC behind a flag, with #3105 | #3126 | UI/UX with core, M | 1, 6, 7b, 8, #3105 | open |
+| 10 | Perf scenes `perf/llm-walk-cpu`; tune threads, priorities, job-pool trim | #3127 | core with Tools and CI, S | 9 | open |
+| 11 | (droppable) GL 4.3 compute path, `--test-llm-gpu`, self-test | #3128 | Lighting and Graphics with core, L | 7c | open |
+| 12 | Pruned head, speculative decoding, chunked DeltaNet prompt form | #3129 | core, S each | 10 | open |
+
+#3115 first numbers (2026-12-08, -O3, quiet slot, one 20 s `--bench-walk` each, seed 42): probe off 154 FPS /
+6.48 ms; on 107 FPS / 9.33 ms (+44%, 28 GB/s); on with NTA prefetch 137 FPS / 7.30 ms (+13%); on with a 20 ms pause per
+pass 115 FPS / 8.73 ms. NTA prefetch removes about 70% of the cost. Single runs, no p99 yet; repeats, p99, NTA plus duty
+cycling and a token-rate-matched pass rate come next.
+
+## Open questions
+- #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the
+  #3087 comment; the #3103 U1 ruling (Qwen4 writes the data) applies meanwhile.
+- The model family and size (2 B on the CPU go/no-go) wait on step 0 (#3114).
+- The frame-cost pass line for steps 0/0b is defined in the plan, not in the sources read here.
+
+## Not reached
+Share notes are not readable from here:
+- `Z:\claude-media\notes\research\2026-12-07-in-engine-inference-runtime-plan.md` (the runtime plan; section 8 steps)
+- `Z:\claude-media\notes\research\2026-12-07-in-game-model-stack-research.md` (the #3103 report)
+- `Z:\claude-media\notes\ai\2026-12-08-3115-probe-results.md` (probe note; numbers taken from the #3115 comment)

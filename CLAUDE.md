@@ -1,6 +1,6 @@
 # RaylibGame - notes for Claude
 
-C++ raylib 5.5 planetoid survival game. `src/engine` (static lib), `src/space` -> game.exe, `src/fantasy` (parked; only
+C++ raylib 5.5 planet survival and automation game, working title Ringbound. `src/engine` (static lib), `src/space` -> game.exe, `src/fantasy` (parked; only
 in git history). Work lands in the permanent `staging` branch through PRs (the `ladder` branch was merged into staging and
 deleted on 2026-11-29, #2381); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
 `m84-integration` on 2026-11-26, #1870.) Several agent sessions work in parallel under a coordinator.
@@ -27,7 +27,8 @@ through). Every other rule here applies. A local model knows less and guesses mo
 This file is the core rules. Detail lives in `docs/notes/` - read the file for your area before you start:
 `testing.md` (benches, scenarios, profiler, regression, runner), `architecture.md` (subsystem notes: erosion, sky, HDR,
 multiplayer, caves, streaming, fluids...), `decisions.md` (the user's rulings by area and date - check before changing
-a behaviour the user decided), `plans.md` (every plan doc and its history), `board.md` (board commands and field ids),
+a behaviour the user decided), `plans.md` (retired 2026-12-08: the plan docs' history; each feature's design is now in
+`docs/project/design/<feature>.md`), `board.md` (board commands and field ids),
 `incidents.md` (mistakes we made and the patterns behind them - read its "Recurring patterns" before debugging a red
 test; add a line when something goes wrong).
 
@@ -143,6 +144,11 @@ test; add a line when something goes wrong).
 
 ## Sessions and coordination (user, 2026-11-19 on)
 
+- **How work runs now (user, 2026-12-08):** the coordinator -> topic subagents -> delegate sessions that write specs
+  (local model) -> code_worker sessions that write code and test (local model). The areas named below are still the
+  ownership map, but standing topic sessions, the `docs/queues/` files (retired 2026-12-08) and the stop guard (off since
+  2026-12-04) no longer describe how work runs; what is next comes from `docs/project/roadmap.md`. Where a rule below
+  assumes a standing session, ask the coordinator.
 - Sessions: **Lighting and Graphics** (rendering, streaming, combat #1215-#1222, creatures, item data #1446, composed
   tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
   scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
@@ -219,7 +225,8 @@ test; add a line when something goes wrong).
   your queue is done or blocked, and say which and on what.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
-  Roadmap: https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA (read or written only when the user asks).
+  Roadmap: `docs/project/roadmap.md` (the older Work Queue page https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA is
+  read or written only when the user asks).
 
 ## GitHub issues (required before starting work)
 
@@ -241,6 +248,8 @@ test; add a line when something goes wrong).
 
 ## Current plans (all links: docs/notes/plans.md)
 
+- Since 2026-12-08 each feature's design text is in `docs/project/design/<feature>.md` (condensed from the pages below,
+  with sources); its state is in `docs/project/features.md`. The pages below are kept for history and detail.
 - Plan 11 body frames (#667, P1, Water): https://claude.ai/artifact/2nJjsd4cSHYP6rj4UAnxSK - behind `RAYLIBGAME_FRAMES=1`.
 - Factory and Progression (ladder #1271, research #1030, factory #997): https://claude.ai/artifact/F68hF9Yd8aXM4J9KLeGPCn.
 - Combat (#1215-#1222): https://claude.ai/artifact/EH4w7X5sJ6YS6Hm9vMJ3XJ; creatures, Plan 12: https://claude.ai/artifact/BAuGD4A613nu9LZyuDvjPG.

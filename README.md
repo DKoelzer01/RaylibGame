@@ -1,7 +1,12 @@
-# RaylibGame
-A space open-world survival prototype on a from-scratch raylib voxel planet engine (marching
-cubes, Simplex fBm, octree LOD, shadowed lighting). You start on a 60 km home planet with a moon and an
-asteroid ring overhead.
+# RaylibGame (working title Ringbound)
+A sandbox survival and automation game on a whole, round, diggable voxel planet: a 60 km home planet, a moon and an
+asteroid ring, on a from-scratch raylib engine (marching cubes, Simplex fBm, octree LOD, shadowed lighting). There is no
+story campaign: a GregTech-style tier ladder takes you from bare hands to orbit, and space is where the larger game
+begins.
+
+The vision, the feature list with what is built, the roadmap and the design of each feature live in
+[`docs/project/`](docs/project/README.md) (the project's source of truth since 2026-12-08). The rest of this README
+describes the code as of 2026-11-11 and may lag; where it disagrees with `docs/project/`, that folder wins.
 
 ## Layout
 - `src/engine/` - the reusable engine library (`engine` target): density fields, meshing/LOD, job
