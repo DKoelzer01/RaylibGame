@@ -612,3 +612,20 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - One project source of truth: full text in `docs/project/` plus short `project.*` knowledge cards. The knowledge store
   is the current source; GitHub board 5 lags in places, so where they differ the knowledge store wins and the board is
   corrected. Priority: high, but it must not block the local AI stack or the Basalt work.
+
+## Civilization, history and humanoid minds (user, 2026-12-08 02:42, #3146 Q1-Q6 "yes to all"; plan `Z:\claude-media\notes\research\2026-12-08-civilization-and-mind-hierarchy-plan.md`)
+- **Q1:** humanoid daily life (jobs, schedules, errands) runs on the one #3089/#3086 picker; the civilization levels
+  only weight it. No separate utility AI.
+- **Q2:** today's peoples are towns descended from the colony's survivors plus bandit clans; the native civilization
+  is gone (ruins, artifacts, myths). Scale (data, tuned in playtest): 10-15 towns, 40-80 hamlets and camps, 3-6
+  factions, a village 1-3 km from spawn, at most 30 NPC bodies in a loaded town.
+- **Q3:** the Legends screen is revealed by discovery (ruins, books, rumours, talking); "show all" in creative.
+- **Q4:** the player's base is a site in history (factions trade, petition and react). Raids on it and bounties
+  against the player are on by default, with a world option to turn them off; peaceful worlds keep trade and petitions.
+- **Q5:** overheard threats only raise a guard's suspicion; a crime needs a witnessed act. Overhearing stays on with no
+  indicator.
+- **Q6:** on the default CPU path the model writes prose and plays leaders in conversation; model steering of NPC
+  minds (daily plans) is built only after it shows a visible gain over the rules. A dedicated server or GPU raises
+  every cap.
+- Steps are sub-issues of #3146: track A #3161-#3166, track B #3167 (N1, humanoid bodies, the critical path)-#3171 and
+  #3147, track C #3172-#3173, track D #3174-#3180 with #3151; H5 is #3154. Colony management is tracked in #3181.
