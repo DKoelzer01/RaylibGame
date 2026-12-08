@@ -2,6 +2,7 @@
 #include "animals.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -229,3 +230,128 @@ void StructPlan_CheckPlan(const StructPlan& p, std::vector<SpIssue>& out) {
         }
     }
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+
+// The smallest plan every check starts from: one floor, two rooms, one link to outside, nothing else to complain about.
+std::string BasePlan() {
+    return "plan 1\n"
+           "name Test plan\n"
+           "kind ruin\n"
+           "biomes Meadow\n"
+           "style stone_brick oak_planks\n"
+           "footprint 24 20\n"
+           "floors 1\n"
+           "roof none\n"
+           "story test \"a simple test plan used by the checks\"\n"
+           "room a 0 8 8 entry\n"
+           "room b 0 8 8 hall\n"
+           "link outside a door\n"
+           "link a b open\n";
+}
+
+} // namespace
+
+TEST(StructPlanCheck, Disconnected) {
+    // Without the a-b link, room b has no way in from outside.
+    const std::string text =
+        "plan 1\n"
+        "name Test plan\n"
+        "kind ruin\n"
+        "biomes Meadow\n"
+        "style stone_brick oak_planks\n"
+        "footprint 24 20\n"
+        "floors 1\n"
+        "roof none\n"
+        "story test \"a simple test plan used by the checks\"\n"
+        "room a 0 8 8 entry\n"
+        "room b 0 8 8 hall\n"
+        "link outside a door\n";
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(text, p, err));
+    std::vector<SpIssue> issues;
+    StructPlan_CheckPlan(p, issues);
+    ASSERT_EQ(issues.size(), 1u);
+    EXPECT_EQ(issues[0].validator, "V1");
+    EXPECT_EQ(issues[0].message, "connected: room b is not reachable from outside");
+}
+
+TEST(StructPlanCheck, UnknownLootTable) {
+    const std::string text = BasePlan() + "loot a missing_table\n";
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(text, p, err));
+    std::vector<SpIssue> issues;
+    StructPlan_CheckPlan(p, issues);
+    ASSERT_EQ(issues.size(), 1u);
+    EXPECT_EQ(issues[0].validator, "V0");
+    EXPECT_EQ(issues[0].message, "loot table missing_table is not in loot.txt");
+}
+
+TEST(StructPlanCheck, Area) {
+    // Two 8x8 rooms (128 cells) on one floor do not fit an 8x8 footprint (64 cells).
+    const std::string text =
+        "plan 1\n"
+        "name Test plan\n"
+        "kind ruin\n"
+        "biomes Meadow\n"
+        "style stone_brick oak_planks\n"
+        "footprint 8 8\n"
+        "floors 1\n"
+        "roof none\n"
+        "story test \"a simple test plan used by the checks\"\n"
+        "room a 0 8 8 entry\n"
+        "room b 0 8 8 hall\n"
+        "link outside a door\n"
+        "link a b open\n";
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(text, p, err));
+    std::vector<SpIssue> issues;
+    StructPlan_CheckPlan(p, issues);
+    ASSERT_EQ(issues.size(), 1u);
+    EXPECT_EQ(issues[0].validator, "V1b");
+    EXPECT_EQ(issues[0].message, "area: floor 0 rooms need 128 cells, footprint has 64");
+}
+
+TEST(StructPlanCheck, ExamplePlan) {
+    // The parser's own example plan, with the guard species fixed up: animals.txt has no wolf.
+    const char* kExample =
+        "plan 1\n"
+        "name Collapsed granary of the river folk\n"
+        "kind ruin\n"
+        "biomes Meadow Forest Savanna\n"
+        "style stone_brick oak_planks\n"
+        "footprint 24 20\n"
+        "floors 2\n"
+        "roof none\n"
+        "story granary \"Built by @culture to hold the valley grain; emptied after @fall.\"\n"
+        "room hall 0 12 10 entry\n"
+        "room store 0 10 10 storage\n"
+        "room side 0 8 10 hearth\n"
+        "room loft 1 12 10 sleeping\n"
+        "link outside hall door\n"
+        "link hall store door\n"
+        "link hall side open\n"
+        "link hall loft ladder\n"
+        "damage store collapsed 0.6 fact=@fall\n"
+        "damage loft burnt 0.4\n"
+        "decay 0.3\n"
+        "bury 0.25\n"
+        "loot store ruin_common\n"
+        "cache loft small\n"
+        "guard thornback 2\n"
+        "hook hall journal @founder\n";
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(kExample, p, err));
+    std::vector<SpIssue> issues;
+    StructPlan_CheckPlan(p, issues);
+    EXPECT_TRUE(issues.empty());
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS

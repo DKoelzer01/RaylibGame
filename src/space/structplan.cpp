@@ -78,6 +78,7 @@ bool StructPlan_Parse(const std::string& text, StructPlan& out, std::string& err
         const std::string rest = lines[k].substr(at + word.size());
         const std::vector<std::string> w = SpWords(rest);
 
+        if (word != "plan" && !seen) return fail(n, "expected \"plan 1\""); // nothing counts before the header
         if (word == "plan") {
             if (seen) return fail(n, "unknown keyword " + word); // the header comes first, once
             seen = true;
@@ -187,6 +188,7 @@ bool StructPlan_Parse(const std::string& text, StructPlan& out, std::string& err
         }
         return fail(n, "unknown keyword " + word);
     }
+    if (!seen) return fail(1, "expected \"plan 1\""); // a plan with no header is not a plan
     return true;
 }
 
@@ -252,7 +254,7 @@ std::string StructPlan_Write(const StructPlan& p) {
     // biomes joined with single spaces
     out += "biomes";
     for (size_t i = 0; i < p.biomes.size(); ++i) {
-        out += (i == 0 ? " " : " ") + p.biomes[i];
+        out += " " + p.biomes[i];
     }
     out += "\n";
     out += "style " + p.wallMat + " " + p.floorMat + "\n";
@@ -276,19 +278,19 @@ std::string StructPlan_Write(const StructPlan& p) {
     }
     for (const auto& d : p.damages) {
         char buf[32];
-        snprintf(buf, sizeof(buf), "%.1f", d.f);
+        snprintf(buf, sizeof(buf), "%g", d.f); // "%g" keeps the value exact, so Write->Parse is lossless
         out += "damage " + d.room + " " + d.kind + " " + buf;
         if (!d.fact.empty()) out += " fact=" + d.fact;
         out += "\n";
     }
     if (p.decay > 0.f) {
         char buf[32];
-        snprintf(buf, sizeof(buf), "%.1f", p.decay);
+        snprintf(buf, sizeof(buf), "%g", p.decay);
         out += "decay " + std::string(buf) + "\n";
     }
     if (p.bury > 0.f) {
         char buf[32];
-        snprintf(buf, sizeof(buf), "%.2f", p.bury);
+        snprintf(buf, sizeof(buf), "%g", p.bury);
         out += "bury " + std::string(buf) + "\n";
     }
     for (const auto& l : p.loots) {
@@ -366,6 +368,63 @@ TEST(StructPlan, UnknownKeyword) {
     std::string err;
     EXPECT_FALSE(StructPlan_Parse("plan 1\ntower 3\n", p, err));
     EXPECT_EQ(err, "line 2: unknown keyword tower");
+}
+
+TEST(StructPlan, HeaderRequired) {
+    {
+        StructPlan p;
+        std::string err;
+        EXPECT_FALSE(StructPlan_Parse("name X\nplan 1\n", p, err));
+        EXPECT_EQ(err, "line 1: expected \"plan 1\"");
+    }
+    {
+        StructPlan p;
+        std::string err;
+        EXPECT_FALSE(StructPlan_Parse("name X\n", p, err));
+        EXPECT_EQ(err, "line 1: expected \"plan 1\"");
+    }
+}
+
+// Same as kExample but with two-digit floats, which "%.1f" would round away on the way out.
+namespace {
+const char* kExampleFloats =
+    "plan 1\n"
+    "name Collapsed granary of the river folk\n"
+    "kind ruin\n"
+    "biomes Meadow Forest Savanna\n"
+    "style stone_brick oak_planks\n"
+    "footprint 24 20\n"
+    "floors 2\n"
+    "roof none\n"
+    "story granary \"Built by @culture to hold the valley grain; emptied after @fall.\"\n"
+    "room hall 0 12 10 entry\n"
+    "room store 0 10 10 storage\n"
+    "room side 0 8 10 hearth\n"
+    "room loft 1 12 10 sleeping\n"
+    "link outside hall door\n"
+    "link hall store door\n"
+    "link hall side open\n"
+    "link hall loft ladder\n"
+    "damage store collapsed 0.35 fact=@fall\n"
+    "damage loft burnt 0.4\n"
+    "decay 0.35\n"
+    "bury 0.25\n"
+    "loot store ruin_common\n"
+    "cache loft small\n"
+    "guard wolf 2\n"
+    "hook hall journal @founder\n";
+} // namespace
+
+TEST(StructPlan, FloatsRoundTrip) {
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(kExampleFloats, p, err));
+    EXPECT_EQ(err, "");
+
+    std::string text = StructPlan_Write(p);
+    StructPlan p2;
+    ASSERT_TRUE(StructPlan_Parse(text, p2, err));
+    EXPECT_EQ(p2, p);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
