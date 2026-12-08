@@ -190,6 +190,23 @@ Rulings 2026-11-23 (user)
 - Creature sim (#1650): all 5 accepted: 200 active within 300 m / 30 engaged; 2 ms mean / 4 ms p99 on the user's PC; the
   same budget on the host for 4 players far apart, far creatures sent at 2 Hz; far creatures (past ~60 m) may move
   less accurately; slices 2-3 (tiers + threads) before slice 5 (new AI/combat patterns).
+  **Superseded in part (user, 2026-12-07, #3089):** a learned behaviour backbone (trained policies, #3075) replaces
+  behaviour trees and utility AI as the creature decision layer; behaviour trees stay as the fallback. The motor layer
+  (paths, telegraphs, parry windows, hit boxes) stays hand-made; the 2 ms mean / 4 ms p99 budget still holds.
+  Plan answers (user, 2026-12-07, #3089 Q1-Q8; plan `Z:\claude-media\notes\research\2026-12-07-creature-mind-stack-plan.md`):
+  the PPO trainer may run as Python on deweyserver or on the user's PC (hidden, low priority, with the slot, never during
+  a playtest; an exception to "no Python" for this trainer only); passive animals stay scripted; dumb creatures adapt
+  within a fight only, but packs learn over time to avoid areas players occupy (#3094); difficulty also changes reaction
+  delay, randomness and aggression; three blind A/B sessions per learned candidate; the LLM runs on the CPU by default,
+  GPU opt-in, weights an optional download; a scripted picker with searched weights counts as the learned backbone (a
+  neural policy replaces it only by winning an A/B); pattern fighters and bosses stay partly scripted but adapt, so they
+  can't be learned once and farmed (#3095).
+  In-game model stack (user, 2026-12-07 22:37, #3103 U1-U8; report
+  `Z:\claude-media\notes\research\2026-12-07-in-game-model-stack-research.md`): Qwen4 writes training data wherever
+  Anthropic's terms bar Claude outputs (Claude may write and judge eval sets); one shared ~2 B base with LoRA adapters at
+  Q6/Q8; training may run on the user's PC at any time until the user says otherwise (slot rules still apply); all text
+  input is sanitised against prompt injection (#3105); the model runs in a bespoke in-engine inference runtime modelled on
+  llama.cpp and Basalt (CPU AVX2 plus GL compute), not a llama-server child process (#3104, after the #3074 measurement).
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
