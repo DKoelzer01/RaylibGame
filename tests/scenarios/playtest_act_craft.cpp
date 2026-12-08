@@ -20,7 +20,7 @@ bool Drive(const PtAction& a, PtResult& r, Scene& s) {
 } // namespace
 
 SCENARIO("playtest/act-craft") {
-    s.tags = { "playtest" };
+    s.tags = { "playtest", "local" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 40.0;
     static PtResult r;
