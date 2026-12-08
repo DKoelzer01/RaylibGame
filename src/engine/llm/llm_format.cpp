@@ -111,6 +111,7 @@ bool Rbm_WriteFile(const char* path, const std::vector<uint8_t>& data, std::stri
 // Bounded reader over one section: every integer is little-endian, read byte by byte (never by casting a pointer, so
 // the file is identical on every host). Each read fails when fewer bytes remain than asked; the count check compares
 // end - pos (never pos + n, which could wrap).
+namespace {
 struct Cur {
     const uint8_t* p; size_t pos, end;
     bool u32(uint32_t* v) {
@@ -134,6 +135,7 @@ struct Cur {
         return true;
     }
 };
+}   // namespace
 
 // Parse + validate a whole .rbm buffer (see the header for the layout). Never crashes and never allocates from an
 // unchecked count: every read goes through Cur, and the entry counts are capped before any vector is sized. On failure
@@ -156,7 +158,7 @@ bool Rbm_Parse(const uint8_t* buf, size_t size, bool verifyData, RbmFile* out, s
         if (err) *err = "bad magic";
         return false;
     }
-    Cur h{ buf, 0, kRbmHeaderBytes };   // the header alone: its checksum covers bytes 0..55, read the same way
+    Cur h{ buf, 4, kRbmHeaderBytes };   // the header alone, after the 4 magic bytes (checked above)
     uint32_t version = 0, arch = 0, flags = 0, nTensors = 0, nMeta = 0;
     uint64_t metaOffset = 0, tableOffset = 0, dataOffset = 0, fileSize = 0, checksum = 0;
     if (!h.u32(&version) || !h.u32(&arch) || !h.u32(&flags) || !h.u32(&nTensors) || !h.u32(&nMeta) ||
