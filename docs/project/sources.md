@@ -32,4 +32,7 @@
 - Knowledge cards: none updated since 12-04 (about 158 commits since). Stale state cards: terrain (#2876, #2526 5b
   merged), ui-ux (#2917, #2918, #2922, #2279 landed), progression (known-failure lines dropped 12-07), tools-and-ci,
   core (architecture.md save version fixed 12-04). Infrastructure has no state card. The AI playtester has no area.
+  Corrections proposed 2026-12-08 with the roadmap: terrain.state (kb proposal 65: #2525 and #2526 5b are on staging)
+  and ui-ux.state (kb proposal 66: the #2918 aim preview and #2921 are on staging). The project.* cards are proposals
+  62-64, filed under core until the project area's INDEX.md row merges.
 - Working title: plan pages say Planetoid; the title is Ringbound everywhere (11-24, confirmed 12-08).

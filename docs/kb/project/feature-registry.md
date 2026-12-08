@@ -8,7 +8,7 @@ sources: ["docs/project/features.md"]
 paths: [docs/project/features.md]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-08 audit
+verified: 2026-12-08 770d59b audit
 status: draft
 ---
 docs/project/features.md has one row per feature: owning area, state (Shipped, Flagged, Building, Designed, Idea),

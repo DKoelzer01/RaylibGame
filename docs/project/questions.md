@@ -14,3 +14,5 @@ Answered items move to docs/notes/decisions.md with the date.
 10. Magic pass 2 Q1-Q9: confirm "all as recommended" so it can be recorded.
 11. Plan 9 decisions 1-5 and Plan 11 questions 1-8: recorded anywhere, or still open?
 12. The public Roadmap page shows the old ladder: update, unpublish, or leave?
+13. Board 5 lags the knowledge store on #2578 (spell grammar) and #2769 (magic graphics): set both to In progress?
+    Details in roadmap.md, "Board corrections".

@@ -8,7 +8,7 @@ sources: ["docs/project/vision.md", "docs/notes/decisions.md"]
 paths: [docs/project/vision.md]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-08 audit
+verified: 2026-12-08 770d59b audit
 status: draft
 ---
 The vision lives in docs/project/vision.md (confirmed by Dewey 2026-12-08); read it before planning any feature. In
