@@ -111,11 +111,10 @@ struct BuildingStyle {
     std::vector<std::string> kinds, decor;
     float durabilityBias = 0.f;
 };
-// add StructStyle_Get (defined in structstyle.cpp):
 const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
 
 // Building kinds (#3244 E2 C5); loaded by structstyle.cpp.
-struct SpSizeClass { std::string name; float minArea = 0.f, maxArea = 0.f; }; // area in square metres
+struct SpSizeClass { std::string name; float minSide = 0.f, maxSide = 0.f; }; // footprint side length in metres (longer side)
 struct StructKind {
     std::string name;
     std::vector<std::string> cultures;
@@ -123,10 +122,8 @@ struct StructKind {
     int storeysMin = 1, storeysMax = 1;
     std::vector<std::string> forms;
 };
-// add both (defined in structstyle.cpp):
 const StructKind* StructKind_Get(const std::string& kind); // nullptr if unknown
 bool StructKind_SizeEnabled(const std::string& sizeClass);  // from the enabled_sizes line
 
 // Building wear (#3244 E2 C6); loaded by structstyle.cpp.
-// add StructWear_Durability (defined in structstyle.cpp):
 float StructWear_Durability(const std::string& material, const std::string& culture);

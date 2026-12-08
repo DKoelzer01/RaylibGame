@@ -206,7 +206,7 @@ const std::map<std::string, StructKind>& BuildKinds() {
 
                 if (key == "cultures") k.cultures = ParseStrings(val);
                 else if (key == "sizes") {
-                    // name:min-max per size class, areas in square metres
+                    // name:min-max per size class, footprint side lengths in metres
                     std::stringstream ss(val);
                     std::string token;
                     while (std::getline(ss, token, ',')) {
@@ -216,8 +216,8 @@ const std::map<std::string, StructKind>& BuildKinds() {
                         if (dash == std::string::npos) continue;
                         SpSizeClass sc;
                         sc.name = token.substr(0, colon);
-                        sc.minArea = std::atof(token.substr(colon + 1, dash - colon - 1).c_str());
-                        sc.maxArea = std::atof(token.substr(dash + 1).c_str());
+                        sc.minSide = std::atof(token.substr(colon + 1, dash - colon - 1).c_str());
+                        sc.maxSide = std::atof(token.substr(dash + 1).c_str());
                         k.sizes.push_back(sc);
                     }
                 }
@@ -325,9 +325,12 @@ TEST(StructStyle, LoadsFourCultures) {
         EXPECT_NEAR(sum, 1.0f, 0.01f) << name << " roof weights";
     }
     EXPECT_EQ(StructStyle_Get("no_such_culture"), nullptr);
+    EXPECT_EQ(StructStyle_Get("native")->ancestry, "native");
+    EXPECT_EQ(StructStyle_Get("medieval")->era, "C");
+    EXPECT_EQ(StructStyle_Get("native")->storeyCells, 8);
 }
 
-TEST(StructKinds, SizeClassAreas) {
+TEST(StructKinds, SizeClassSides) {
     for (const char* name : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(name);
         ASSERT_TRUE(k != nullptr) << "kind " << name << " not found";
@@ -335,14 +338,14 @@ TEST(StructKinds, SizeClassAreas) {
 
         for (const SpSizeClass& sc : k->sizes) {
             if (sc.name == "small") {
-                EXPECT_NEAR(sc.minArea, 6.f, 0.0001f) << name << " small min";
-                EXPECT_NEAR(sc.maxArea, 10.f, 0.0001f) << name << " small max";
+                EXPECT_NEAR(sc.minSide, 6.f, 0.0001f) << name << " small min";
+                EXPECT_NEAR(sc.maxSide, 10.f, 0.0001f) << name << " small max";
             } else if (sc.name == "medium") {
-                EXPECT_NEAR(sc.minArea, 10.f, 0.0001f) << name << " medium min";
-                EXPECT_NEAR(sc.maxArea, 20.f, 0.0001f) << name << " medium max";
+                EXPECT_NEAR(sc.minSide, 10.f, 0.0001f) << name << " medium min";
+                EXPECT_NEAR(sc.maxSide, 20.f, 0.0001f) << name << " medium max";
             } else if (sc.name == "large") {
-                EXPECT_NEAR(sc.minArea, 20.f, 0.0001f) << name << " large min";
-                EXPECT_NEAR(sc.maxArea, 40.f, 0.0001f) << name << " large max";
+                EXPECT_NEAR(sc.minSide, 20.f, 0.0001f) << name << " large min";
+                EXPECT_NEAR(sc.maxSide, 40.f, 0.0001f) << name << " large max";
             }
         }
         EXPECT_TRUE(k->storeysMin >= 1) << name << " storeysMin";
@@ -359,9 +362,9 @@ TEST(StructKinds, LargeGatedOff) {
 
 TEST(StructWear, DurabilityTable) {
     EXPECT_NEAR(StructWear_Durability("stone_brick", "medieval"), 0.9f, 0.0001f);
-    EXPECT_NEAR(StructWear_Durability("stone_brick", "colony"), 1.0f, 0.0001f);
-    EXPECT_NEAR(StructWear_Durability("glass", "native"), 0.0f, 0.0001f);
-    EXPECT_NEAR(StructWear_Durability("brick", "native"), 0.7f, 0.0001f);
+    EXPECT_NEAR(StructWear_Durability("stone_brick", "colony"), 1.0f, 0.0001f); // 0.9 + 0.1
+    EXPECT_NEAR(StructWear_Durability("glass", "native"), 0.4f, 0.0001f);       // 0.1 + 0.3
+    EXPECT_NEAR(StructWear_Durability("brick", "native"), 1.0f, 0.0001f);       // 0.8 + 0.3, clamped
     EXPECT_NEAR(StructWear_Durability("diamond_block", "medieval"), 0.5f, 0.0001f);
     EXPECT_NEAR(StructWear_Durability("stone_brick", "no_such_culture"), 0.9f, 0.0001f);
 }
