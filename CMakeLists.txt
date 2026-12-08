@@ -232,6 +232,21 @@ endfunction()
 
 add_game(game src/space)        # space survival
 
+option(RAYLIBGAME_LLM_TOOLS "Build the .rbm converter and llmrun harness (#3117)" ON)
+if(RAYLIBGAME_LLM_TOOLS)
+    foreach(t rbmconvert llmrun)
+        add_executable(${t} tools/llm/${t}.cpp)
+        target_link_libraries(${t} PRIVATE engine)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${t} PRIVATE -Wall -Wno-missing-braces -Werror=format -Werror=format-security -ffp-contract=off)
+        endif()
+        if(MINGW)
+            target_link_options(${t} PRIVATE -static)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
+    endforeach()
+endif()
+
 # ---------------------------------------------------------------------------------------------
 # Tier 1 unit tests (#869): GoogleTest, tests next to the code
 # ---------------------------------------------------------------------------------------------
