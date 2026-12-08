@@ -17,6 +17,7 @@ struct PtRunConfig {
     std::string outDir;
     DVec3 home{};        // home base, body-local metres (the body's frame), never world space
     std::string commit;
+    std::string model;      // the model name for the report ("" = none)
     int seed = 0;
 };
 

@@ -19,6 +19,7 @@
 #include "machineact.h"
 #include "trees.h"
 #include "composed.h"
+#include "helpmanual.h"
 #include <sstream>
 #include <cstring>
 #include <algorithm>
@@ -499,6 +500,8 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             }
             if (idx < 0) {
                 out.code = "unknown";
+                // Point at the whole list instead of dead-ending on one missing output.
+                out.text = "no recipe makes " + gAct.b + "; try read recipes";
             } else {
                 const auto& r = recipes[idx];
                 if (!RecipeBook_Known(r)) {
@@ -508,8 +511,55 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                     out.text = PtAct_RecipeText(r);
                 }
             }
+        } else if (a == "recipes") {
+            // Every known, unlocked recipe in itemDB order; an output already listed is skipped.
+            const auto& recipes = itemDB.recipes();
+            std::vector<std::string> lines;
+            std::set<std::string> listed;
+            for (const auto& r : recipes) {
+                if (!RecipeBook_Known(r)) continue;
+                if (!RecipeBook_LockReason(r).empty()) continue;
+                if (!listed.insert(r.output).second) continue;
+                lines.push_back(PtAct_RecipeText(r));
+            }
+            int shown = 0;
+            std::string text;
+            for (const auto& line : lines) {
+                if (shown == 40) break;
+                if (shown > 0) text += "\n";
+                text += line;
+                ++shown;
+            }
+            if ((int)lines.size() > shown) text += "\n... +" + std::to_string((int)lines.size() - shown) + " more";
+            out.ok = true;
+            out.text = shown > 0 ? text : "none known";
+        } else if (a == "help") {
+            // The guide titles, so the reader can pick one instead of guessing.
+            std::vector<std::string> titles = HelpManual_TopicTitles();
+            std::string list;
+            for (size_t i = 0; i < titles.size(); ++i) { if (i) list += ", "; list += titles[i]; }
+            out.ok = true;
+            out.text = "guides: " + list;
         } else {
-            out.code = "unknown";
+            // A guide title (the second word joins the query: "read how to craft") or an item id.
+            std::string q = a;
+            if (!gAct.b.empty()) q += " " + gAct.b;
+            std::string title, text;
+            std::string found;
+            if (HelpManual_TopicText(q, title, text)) {
+                found = title + ": " + text;
+            } else if (!HelpManual_ItemText(a).empty()) {
+                found = HelpManual_ItemText(a);
+            }
+            if (!found.empty()) {
+                out.ok = true;
+                // The reader gets at most 1500 characters of a page, so one long guide cannot crowd out the world.
+                out.text = found.size() > 1500 ? found.substr(0, 1500) + " ... (cut)" : found;
+            } else {
+                out.code = "unknown";
+                // Name the forms this verb takes instead of dead-ending.
+                out.text = "read knows: help, a guide title, an item id, recipes, recipe <item>, quests";
+            }
         }
         out.ok = out.ok && out.code.empty();
         gScenarioInput = false;
@@ -810,7 +860,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             const bool stone = a == "stone";
             Plant p;
             if (!gBody->trees->nearestPlant(pl.toFloat(), 4.0f, tree, p, stone)) {
-                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "no plant within 4 m; goto first"; return true;
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nothing to gather within 4 m; goto first"; return true;
             }
             if ((DVec3(p.base) - pl).length() > 4.0) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nearest plant " + std::to_string((DVec3(p.base) - pl).length()) + " m away; goto first"; return true;
