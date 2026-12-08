@@ -2,6 +2,7 @@
 
 #include "player.h"
 #include "inventory.h"
+#include "recipebook.h"
 #include "survival.h"
 #include "terraintool.h"
 #include "toolwear.h"
@@ -236,7 +237,25 @@ void PtObs_Collect(Scene& s, const PtWorldRefs& refs, PtObs& out) {
     // Machines from the run's table.
     for (const auto& m : refs.machines)
         out.machines.push_back(m.second > 1 ? m.first + " x" + std::to_string(m.second) : m.first);
-    // out.canCraft, out.newRecipes, out.events stay as passed in (a later chunk fills them).
+    // Craftable now: known, not locked, and every input carried. A wildcard input (any_planks) counts
+    // whatever the player holds that matches it, summed over the whole inventory.
+    for (const Recipe& r : itemDB.recipes()) {
+        if (!RecipeBook_Known(r) || !RecipeBook_LockReason(r).empty()) continue;
+        bool enough = true;
+        for (const auto& in : r.inputs) {
+            int have = 0;
+            if (IsWildcardItem(in.first)) {
+                for (const auto& kv : inventory.all()) if (ItemMatches(in.first, kv.first)) have += kv.second;
+            } else {
+                have = inventory.count(in.first);
+            }
+            if (have < in.second) { enough = false; break; }
+        }
+        if (enough) out.canCraft.push_back(r.output);
+    }
+    std::sort(out.canCraft.begin(), out.canCraft.end());
+    out.canCraft.erase(std::unique(out.canCraft.begin(), out.canCraft.end()), out.canCraft.end());
+    // out.newRecipes and out.events stay as passed in (a later chunk fills them).
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
