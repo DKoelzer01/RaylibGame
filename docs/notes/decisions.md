@@ -220,6 +220,11 @@ Rulings 2026-11-23 (user)
   voice (#3135), and **NPCs may overhear** players' voice chat and react; player-NPC dialogue should be "quite
   responsive, akin to modern ai chat bots" (research #3136; its results may change #3104's steps). Speech-to-text and
   text-to-speech run on the #3104 runtime, not the GPL Piper engine (#3085).
+  NPC dialogue responsiveness (user, 2026-12-08 01:08, #3136; research
+  `Z:\claude-media\notes\research\2026-12-08-responsive-npc-dialogue-research.md`, work in #3140): a third thread for
+  speech-to-text and text-to-speech is allowed if two threads give audio gaps; **push-to-talk is not aimed at one NPC**:
+  every LLM NPC in earshot hears the line and decides whether to reply (meant for it, or it wants to), with turn-taking
+  when several want to speak; **overhearing is on, with no icon or indicator**.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
