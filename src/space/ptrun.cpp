@@ -1,5 +1,6 @@
 #include "ptrun.h"
 
+#include <cctype>
 #include <functional>
 #include <sstream>
 
@@ -18,6 +19,8 @@ std::string gLastRule;       // the stall rule of the turn before this one, so a
 std::string gAssistTask;     // the task the last stall was about
 int gAssistTurn = 0;         // the turn that stall was recorded on
 bool gTipGiven = true;       // the tip for gAssistTask was already given
+std::vector<PtTask> gPrevTasks; // the tasks of the last observation, so a tier change can close the previous tier
+int gPrevTier = -1;            // the tier of the last observation; -1 before the first one
 
 // The action's words without its result: "gather tree 5", "insert campfire any_log 3".
 std::string PtRun_ActionText(const PtAction& a) {
@@ -64,21 +67,63 @@ std::string PtRun_ResultLine(int turn, const PtAction& a, const PtResult& r) {
     return os.str();
 }
 
+std::string PtRun_TaskKey(const std::string& text) {
+    // One trailing " (K/D)" with K and D digits is the progress suffix: "Chop a tree (2/2)" -> "Chop a tree".
+    if (text.empty() || text.back() != ')') return text;
+    const size_t open = text.rfind(" (");
+    if (open == std::string::npos) return text;
+    const std::string inner = text.substr(open + 2, text.size() - open - 3); // "2/2"
+    const size_t slash = inner.find('/');
+    if (slash == std::string::npos || slash == 0 || slash + 1 == inner.size()) return text;
+    for (size_t i = 0; i < inner.size(); ++i)
+        if (i != slash && !std::isdigit((unsigned char)inner[i])) return text;
+    return text.substr(0, open);
+}
+
 void PtRun_Milestones(const std::vector<PtTask>& tasks, int tier, int turn, double gameMin,
                       std::vector<PtMilestone>& ms) {
-    // A task is logged once: its text is the key, so a second call with the same task adds nothing.
+    // A task is logged once: its text without the progress suffix is the key, so a second call with the same task adds nothing.
     for (const PtTask& task : tasks) {
         if (!task.done) continue;
+        const std::string key = PtRun_TaskKey(task.text);
         bool seen = false;
-        for (const PtMilestone& m : ms) if (m.task == task.text) { seen = true; break; }
+        for (const PtMilestone& m : ms) if (m.task == key) { seen = true; break; }
         if (seen) continue;
         PtMilestone m;
         m.tier = tier;
-        m.task = task.text;
-        m.text = task.text;
+        m.task = key;
+        m.text = key;
         m.doneTurn = turn;
         m.doneGameMin = gameMin;
         ms.push_back(m);
+    }
+}
+
+void PtRun_CloseTier(const std::vector<PtTask>& prevTasks, int prevTier, int turn, double gameMin,
+                     std::vector<PtMilestone>& ms) {
+    // The tier is over: log its tasks as done, then make sure the closure itself is logged.
+    std::vector<PtTask> tasks = prevTasks;
+    for (PtTask& task : tasks) task.done = true;
+    PtRun_Milestones(tasks, prevTier, turn, gameMin, ms);
+    for (const PtMilestone& m : ms) if (m.task == "TIER CLOSED" && m.tier == prevTier) return;
+    PtMilestone m;
+    m.tier = prevTier;
+    m.task = "TIER CLOSED";
+    m.text = "tier " + std::to_string(prevTier) + " closed";
+    m.doneTurn = turn;
+    m.doneGameMin = gameMin;
+    ms.push_back(m);
+}
+
+void PtRun_MilestoneStats(std::vector<PtMilestone>& ms, const std::vector<PtTurnLog>& turns) {
+    // Each milestone covers the turns since the previous one: its cost and its failed actions.
+    int prev = 0;
+    for (PtMilestone& m : ms) {
+        m.turnsSpent = m.doneTurn - prev;
+        int failed = 0;
+        for (const PtTurnLog& e : turns) if (!e.t.ok && prev < e.t.turn && e.t.turn <= m.doneTurn) ++failed;
+        m.failedActions = failed;
+        prev = m.doneTurn;
     }
 }
 
@@ -101,6 +146,8 @@ void PtRun_Begin(PtPolicy* policy, const PtRunConfig& cfg) {
     gAssistTask.clear();
     gAssistTurn = 0;
     gTipGiven = true;
+    gPrevTasks.clear();
+    gPrevTier = -1;
 }
 
 bool PtRun_Step(Scene& s, PtRunLog& log) {
@@ -113,6 +160,9 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
         for (const auto& machine : PtAct_Machines()) refs.machines.push_back({ machine.first, 1 });
         PtObs obs;
         PtObs_Collect(s, refs, obs);
+        if (gPrevTier >= 0 && obs.tier > gPrevTier) PtRun_CloseTier(gPrevTasks, gPrevTier, gTurn, gGameS / 60.0, log.milestones);
+        gPrevTasks = obs.tasks;
+        gPrevTier = obs.tier;
         PtRun_Milestones(obs.tasks, obs.tier, gTurn, gGameS / 60.0, log.milestones);
         if (obs.tier >= gCfg.goalTier) {
             log.verdict = "PASS";
@@ -128,6 +178,7 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
             gRunning = true;
             return false;
         }
+        PtRun_MilestoneStats(log.milestones, log.turns);
         log.policy = gPolicy->Name();
         log.seed = gCfg.seed;
         log.commit = gCfg.commit;
@@ -149,6 +200,9 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     for (const auto& machine : PtAct_Machines()) refs.machines.push_back({ machine.first, 1 });
     PtObs obs;
     PtObs_Collect(s, refs, obs);
+    if (gPrevTier >= 0 && obs.tier > gPrevTier) PtRun_CloseTier(gPrevTasks, gPrevTier, gTurn, gGameS / 60.0, log.milestones);
+    gPrevTasks = obs.tasks;
+    gPrevTier = obs.tier;
 
     PtTurn t;
     t.turn = gTurn;

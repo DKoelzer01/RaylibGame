@@ -39,6 +39,16 @@ std::string PtRun_ResultLine(int turn, const PtAction& a, const PtResult& r);
 // turns is recorded once; lastRule becomes rule.
 bool PtRun_NewStall(const std::string& rule, std::string& lastRule);
 
-// Each done task whose text is not yet an ms[].task is appended.
+// Each done task whose text without a trailing " (K/D)" progress suffix is not yet an ms[].task is appended.
 void PtRun_Milestones(const std::vector<PtTask>& tasks, int tier, int turn, double gameMin,
                       std::vector<PtMilestone>& ms);
+
+// A task's text without one trailing " (K/D)" progress suffix: "Chop a tree (2/2)" -> "Chop a tree".
+std::string PtRun_TaskKey(const std::string& text);
+
+// Logs prevTasks as done at prevTier, then appends a "TIER CLOSED" milestone for prevTier if none is there yet.
+void PtRun_CloseTier(const std::vector<PtTask>& prevTasks, int prevTier, int turn, double gameMin,
+                     std::vector<PtMilestone>& ms);
+
+// Fills each milestone's turnsSpent and failedActions from the turns since the previous milestone.
+void PtRun_MilestoneStats(std::vector<PtMilestone>& ms, const std::vector<PtTurnLog>& turns);

@@ -12,6 +12,8 @@
 #include "world.h"
 #include <raymath.h>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -65,6 +67,13 @@ SCENARIO("playtest/tier0-scripted") {
         c.metric("turns_tier0", (double)gLog.turns.size(), "turns");
         for (const char* f : { "report.md", "milestones.csv", "turns.jsonl", "stalls.md", "handbook.md" })
             c.check(std::string("report file ") + f, std::filesystem::exists(std::filesystem::path(OutDir()) / f));
+        // Every tier-0 task is a milestone, the last one included (it closes the tier), then the TIER CLOSED row.
+        int tier0 = 0;
+        for (const PtMilestone& m : gLog.milestones) if (m.tier == 0 && m.task != "TIER CLOSED") ++tier0;
+        c.eq("tier-0 milestones", tier0, 7);
+        std::ifstream rf(std::filesystem::path(OutDir()) / "report.md");
+        const std::string report((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+        c.check("report.md has TIER CLOSED", report.find("TIER CLOSED") != std::string::npos);
         return true;
     });
 }
