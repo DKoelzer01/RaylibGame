@@ -132,6 +132,7 @@ bool PtPolicy_Llm::Call(const std::string& user, std::string& content, const std
 
 bool PtPolicy_Llm::Next(const PtObs& obs, PtAction& out) {
     modelMs = 0;
+    ++turns; // (#3218) this call is model turn number turns
     parsed = true;
     reply.clear();
     promptTokens = completionTokens = 0; // a turn whose call fails must not repeat the last turn's usage
@@ -156,6 +157,18 @@ bool PtPolicy_Llm::Next(const PtObs& obs, PtAction& out) {
     // Up to 2 attempts
     std::string content;
     std::string image; // (#3218) base64 PNG sent with the retry after a look; "" while no frame is attached
+
+    // (#3218) Auto-look: every cfg.lookEvery-th turn the prompt carries the frame on its own. The capture runs
+    // here on the main thread, as the look verb's does; an empty grab attaches nothing.
+    if (cfg.frameGrab && PtLlm_LookThisTurn(turns, cfg.lookEvery)) {
+        ++looks;
+        const std::string img = cfg.frameGrab(looks);
+        if (!img.empty()) {
+            image = img;
+            user += "\n\n(a view of the scene is attached)";
+        }
+    }
+
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!Call(user, content, image)) return false;
         reply = content;
