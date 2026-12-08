@@ -348,6 +348,7 @@ void FightLog(double t, const std::string& sp, uint64_t id, MoveKind k, float di
     if (!path || !*path) return;
     FILE* f = fopen(path, "ab");
     if (!f) return;
+    fseek(f, 0, SEEK_END); // (append mode: ftell reads 0 until the first write on Windows)
     if (ftell(f) == 0) fprintf(f, "t,species,id,move,dist,swings,avoided,health\n");
     fprintf(f, "%.2f,%s,%llu,%s,%.2f,%.2f,%.2f,%.2f\n", t, sp.c_str(), (unsigned long long)id, Move_Name(k), dist, m.swings, m.avoided, health01);
     fclose(f);

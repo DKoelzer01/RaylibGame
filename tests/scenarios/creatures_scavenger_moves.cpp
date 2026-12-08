@@ -18,6 +18,12 @@ Vector3 Ground(ScenarioCtx& c, Vector3 near, Vector3 dirFlat, float d) {
     const Vector3 dir = Vector3Normalize(Vector3Add(near, Vector3Scale(dirFlat, d)));
     return Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
 }
+// The view follows the scavenger (the capture shows its moves; it also keeps the swing-aim test-free).
+void Face(ScenarioCtx& c, int i) {
+    if (i < 0) return;
+    const Vector3 d = Vector3Subtract(Animals_Position(i), FeetLocal(c));
+    if (Vector3Length(d) > 0.3f) player.forward = c.body->dirToWorld(Vector3Normalize(d));
+}
 Vector3 Flat(ScenarioCtx& c) {
     const Vector3 feet = FeetLocal(c), up = Vector3Normalize(feet), f = c.body->dirToLocal(player.forward);
     return Vector3Normalize(Vector3Subtract(f, Vector3Scale(up, Vector3DotProduct(f, up))));
@@ -66,6 +72,7 @@ SCENARIO("creatures/scavenger-moves") {
 
         const int i = Idx();
         if (i < 0) { c.fail("the scavenger is gone"); return true; }
+        Face(c, i);
 
         static int base[6] = {};
         static bool recorded = false;
@@ -125,6 +132,7 @@ SCENARIO("creatures/scavenger-moves") {
             for (int k = 0; k < 6; ++k) base[k] = Animals_MovesPicked(k);
         }
 
+        Face(c, Idx());
         if (c.t < 20.0) return false;
 
         const int i = Idx();
