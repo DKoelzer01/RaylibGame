@@ -1,5 +1,7 @@
 #include "llm/llm_tokenizer.h"
 
+#include <algorithm>   // std::sort for special-token ordering
+
 // ---- GPT-2 byte-to-unicode mapping ----
 
 uint32_t Tok_ByteToCp(uint8_t b) {
@@ -107,8 +109,278 @@ invalid:
     *pos = p + 1;
     return true;
 }
+// ---- string blob (see the header): u32 count, then count x { u32 len, bytes }, all little-endian ----
+
+// Every integer is written byte by byte (never by casting a pointer, so the blob is identical on every host).
+std::string Tok_PackStrings(const std::vector<std::string>& v) {
+    std::string blob;
+    auto putU32 = [&blob](uint32_t x) {   // little-endian: one byte per shift
+        for (int i = 0; i < 4; ++i) blob.push_back((char)((x >> (8 * i)) & 0xFFu));
+    };
+    putU32((uint32_t)v.size());
+    for (const std::string& s : v) {
+        putU32((uint32_t)s.size());
+        for (char c : s) blob.push_back(c);
+    }
+    return blob;
+}
+
+// Parse into a local vector and only hand it over on success, so *out holds no partial results on any failure path.
+// Never allocates from the unchecked count: the count is capped at 1<<22 strings and every read is bounded by the
+// bytes left (the checks compare blob.size() - pos, never pos + n, which could wrap).
+bool Tok_UnpackStrings(const std::string& blob, std::vector<std::string>* out) {
+    out->clear();   // empty on every failure path
+    if (blob.size() < 4) {
+        out->clear();
+        return false;
+    }
+    uint32_t count = 0;
+    for (int i = 0; i < 4; ++i) count |= (uint32_t)(uint8_t)blob[i] << (8 * i);
+    if (count > (1u << 22)) {
+        out->clear();
+        return false;
+    }
+    std::vector<std::string> tmp;
+    size_t pos = 4;
+    for (uint32_t k = 0; k < count; ++k) {
+        if (blob.size() - pos < 4) {   // the length field itself is cut off
+            out->clear();
+            return false;
+        }
+        uint32_t len = 0;
+        for (int i = 0; i < 4; ++i) len |= (uint32_t)(uint8_t)blob[pos + i] << (8 * i);
+        pos += 4;
+        if (blob.size() - pos < len) {   // the string runs past the end of the blob
+            out->clear();
+            return false;
+        }
+        tmp.push_back(blob.substr(pos, len));
+        pos += len;
+    }
+    if (pos != blob.size()) {   // bytes remain after the last string
+        out->clear();
+        return false;
+    }
+    out->swap(tmp);
+    return true;
+}
+
+// ---- the built-in fixture vocabulary (see the header) ----
+
+// 512 tokens / 512 types / 13 merges: the 256 single-byte tokens, then 13 merge results, then 239 unused ids and the
+// specials. The merge-result tokens and merges are written in the stored (byte-unicode) form, so a space is U+0120
+// (0xC4 0xA0 in UTF-8) and the bytes C3 A9 are stored as U+00C3 U+00A9 (0xC3 0x83 0xC2 0xA9).
+void Tok_FixtureParts(std::vector<std::string>* tokens, std::vector<std::string>* merges, std::vector<uint8_t>* types) {
+    tokens->clear();
+    merges->clear();
+    types->clear();
+
+    // ids 0..255: one token per byte, stored as the UTF-8 of its byte-to-unicode code point.
+    for (int b = 0; b < 256; ++b) {
+        std::string s;
+        Tok_AppendUtf8(&s, Tok_ByteToCp((uint8_t)b));
+        tokens->push_back(s);
+        types->push_back(1);
+    }
+
+    // ids 256..268: the 13 merge results, in rank order.
+    const char* merged[] = {
+        "he", "ll", "hell", "hello", "\xC4\xA0" "w", "or", "\xC4\xA0" "wor", "ld", "\xC4\xA0" "world",
+        "in", "ing", "\xC3\x83\xC2\xA9", "\xC4\xA0" "t"
+    };
+    for (const char* s : merged) {
+        tokens->push_back(s);
+        types->push_back(1);
+    }
+
+    // ids 269..507: unused filler, so the specials land at the ids the fixture promises.
+    for (int id = 269; id <= 507; ++id) {
+        tokens->push_back("<unused_" + std::to_string(id) + ">");
+        types->push_back(5);
+    }
+
+    // ids 508..511: the specials, then one more unused id to round the vocabulary up to 512.
+    tokens->push_back("<|endoftext|>");
+    types->push_back(3);
+    tokens->push_back("<|im_start|>");
+    types->push_back(3);
+    tokens->push_back("<|im_end|>");
+    types->push_back(3);
+    tokens->push_back("<unused_511>");
+    types->push_back(5);
+
+    // The merges in rank order: the two parts, one ASCII space between them.
+    const char* mergeList[] = {
+        "h e", "l l", "he ll", "hell o", "\xC4\xA0" " w", "o r", "\xC4\xA0" "w or", "l d", "\xC4\xA0" "wor ld",
+        "i n", "in g", "\xC3\x83 \xC2\xA9", "\xC4\xA0" " t"
+    };
+    for (const char* s : mergeList) merges->push_back(s);
+}
+
+// Build from parts. All derived maps are built in a local LlmTokenizer and only assigned to *out on success, so a
+// failure never leaves a half-built tokenizer behind.
+bool Tok_FromParts(const std::vector<std::string>& tokens, const std::vector<std::string>& merges,
+                   const std::vector<uint8_t>& types, const std::string& pre, int32_t bos, int32_t eos, int32_t pad,
+                   LlmTokenizer* out, std::string* err) {
+    if (out) *out = LlmTokenizer();
+    if (tokens.empty() || tokens.size() > (1u << 22)) {
+        if (err) *err = "bad token count";
+        return false;
+    }
+    if (!types.empty() && types.size() != tokens.size()) {
+        if (err) *err = "types size";
+        return false;
+    }
+
+    bool marks = false;
+    if (pre.empty() || pre == "qwen2") {
+        marks = false;
+    } else if (pre == "qwen35") {
+        marks = true;
+    } else {
+        if (err) *err = "unknown pre-tokeniser";
+        return false;
+    }
+
+    LlmTokenizer t;
+    t.tokens = tokens;
+    if (types.empty()) t.types.assign(tokens.size(), 1);
+    else t.types = types;
+    t.marks = marks;
+
+    // Lowest id wins on a duplicate stored form.
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        t.idOf.emplace(tokens[i], static_cast<int32_t>(i));
+    }
+    for (size_t i = 0; i < merges.size(); ++i) {
+        t.rankOf.emplace(merges[i], static_cast<uint32_t>(i));
+    }
+
+    // Single-byte tokens are looked up by their real byte value.
+    for (int b = 0; b < 256; ++b) {
+        std::string s;
+        Tok_AppendUtf8(&s, Tok_ByteToCp(static_cast<uint8_t>(b)));
+        auto it = t.idOf.find(s);
+        t.byteId[b] = it == t.idOf.end() ? -1 : it->second;
+    }
+
+    // Real bytes for every id. Types 3 and 4 are used as text; the others are stored-form code points.
+    t.raw.resize(tokens.size());
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (i < t.types.size() && (t.types[i] == 3 || t.types[i] == 4)) {
+            t.raw[i] = tokens[i];
+            continue;
+        }
+
+        std::string decoded;
+        size_t pos = 0;
+        uint32_t cp = 0;
+        bool bad = false;
+        while (Tok_NextCp(tokens[i], &pos, &cp)) {
+            int b = Tok_CpToByte(cp);
+            if (b < 0) {
+                bad = true;
+                break;
+            }
+            decoded.push_back(static_cast<char>(static_cast<uint8_t>(b)));
+        }
+        t.raw[i] = bad ? tokens[i] : decoded;
+    }
+
+    // Specials are ordered by text length descending, then id ascending for stable ties.
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (i < t.types.size() && (t.types[i] == 3 || t.types[i] == 4) && !tokens[i].empty()) {
+            t.specials.push_back(static_cast<int32_t>(i));
+        }
+    }
+    std::sort(t.specials.begin(), t.specials.end(), [&tokens](int32_t a, int32_t b) {
+        if (tokens[a].size() != tokens[b].size()) return tokens[a].size() > tokens[b].size();
+        return a < b;
+    });
+
+    auto checkedId = [tokens](int32_t id) {
+        return id >= 0 && static_cast<size_t>(id) < tokens.size() ? id : -1;
+    };
+    t.bos = checkedId(bos);
+    t.eos = checkedId(eos);
+    t.pad = checkedId(pad);
+
+    if (out) *out = std::move(t);
+    return true;
+}
+
+// Find one .rbm meta entry by exact key; false when absent.
+static bool Tok_FindMeta(const RbmFile& f, const std::string& key, const RbmMeta** out) {
+    for (const RbmMeta& m : f.meta) {
+        if (m.key == key) {
+            *out = &m;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Tok_Load(const RbmFile& f, LlmTokenizer* out, std::string* err) {
+    if (out) *out = LlmTokenizer();
+
+    const RbmMeta* meta = nullptr;
+    if (!Tok_FindMeta(f, "tokenizer.ggml.tokens", &meta) || meta->kind != kRbmMetaString) {
+        if (err) *err = "no tokenizer tokens";
+        return false;
+    }
+
+    std::vector<std::string> tokens;
+    if (!Tok_UnpackStrings(meta->s, &tokens)) {
+        if (err) *err = "no tokenizer tokens";
+        return false;
+    }
+
+    std::vector<std::string> merges;
+    if (Tok_FindMeta(f, "tokenizer.ggml.merges", &meta)) {
+        if (meta->kind != kRbmMetaString || !Tok_UnpackStrings(meta->s, &merges)) {
+            if (err) *err = "bad merges";
+            return false;
+        }
+    }
+
+    std::vector<uint8_t> types;
+    if (Tok_FindMeta(f, "tokenizer.ggml.token_type", &meta)) {
+        if (meta->kind != kRbmMetaString || meta->s.size() != tokens.size()) {
+            if (err) *err = "bad token types";
+            return false;
+        }
+        types.assign(meta->s.begin(), meta->s.end());
+    }
+
+    auto readId = [&f](const char* key, int32_t fallback) {
+        const RbmMeta* m = nullptr;
+        if (!Tok_FindMeta(f, key, &m) || m->kind != kRbmMetaU64) return fallback;
+        return m->u > 0x7FFFFFFFull ? -1 : static_cast<int32_t>(m->u);
+    };
+    const int32_t bos = readId("tokenizer.ggml.bos_token_id", -1);
+    const int32_t eos = readId("tokenizer.ggml.eos_token_id", -1);
+    const int32_t pad = readId("tokenizer.ggml.padding_token_id", -1);
+
+    std::string pre = "qwen2";
+    if (Tok_FindMeta(f, "tokenizer.ggml.pre", &meta)) {
+        if (meta->kind != kRbmMetaString) return false;
+        pre = meta->s;
+    }
+
+    LlmTokenizer built;
+    if (!Tok_FromParts(tokens, merges, types, pre, bos, eos, pad, &built, err)) return false;
+
+    if (Tok_FindMeta(f, "tokenizer.chat_template", &meta) && meta->kind == kRbmMetaString) {
+        built.chatTemplate = meta->s;
+    }
+
+    if (out) *out = std::move(built);
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <set>
 
 TEST(TokHelpers, ByteMap) {
@@ -193,5 +465,67 @@ TEST(TokHelpers, Utf8) {
         uint32_t cp;
         EXPECT_FALSE(Tok_NextCp(s, &pos, &cp));
     }
+}
+
+TEST(TokHelpers, Pack) {
+    const std::vector<std::string> in = {"", "a", "h\xC3\xA9llo", std::string("a\0b", 3)};
+    const std::string blob = Tok_PackStrings(in);
+
+    std::vector<std::string> got;
+    ASSERT_TRUE(Tok_UnpackStrings(blob, &got));
+    EXPECT_EQ(got, in);
+
+    // Every truncation fails and leaves a pre-filled output vector empty.
+    for (size_t n = 0; n <= blob.size() - 1; ++n) {
+        std::vector<std::string> out(1, "pre");
+        EXPECT_FALSE(Tok_UnpackStrings(blob.substr(0, n), &out)) << "n = " << n;
+        EXPECT_TRUE(out.empty()) << "n = " << n;
+    }
+
+    // One trailing NUL byte (a real byte, not an empty C string) is left over after the last string.
+    {
+        std::vector<std::string> out(1, "pre");
+        EXPECT_FALSE(Tok_UnpackStrings(blob + std::string(1, '\0'), &out));
+        EXPECT_TRUE(out.empty());
+    }
+
+    // A count of 0xFFFFFFFF is over the 1<<22 cap.
+    {
+        std::vector<std::string> out(1, "pre");
+        EXPECT_FALSE(Tok_UnpackStrings(std::string(4, (char)0xFF), &out));
+        EXPECT_TRUE(out.empty());
+    }
+
+    // An empty vector is exactly the 4 count bytes, all zero.
+    {
+        const std::string empty = Tok_PackStrings(std::vector<std::string>());
+        EXPECT_EQ(empty, std::string(4, '\0'));
+        std::vector<std::string> out;
+        EXPECT_TRUE(Tok_UnpackStrings(empty, &out));
+        EXPECT_TRUE(out.empty());
+    }
+}
+
+TEST(TokLoad, FixtureShape) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+
+    EXPECT_EQ(tokens.size(), 512u);
+    EXPECT_EQ(merges.size(), 13u);
+    EXPECT_EQ(types.size(), 512u);
+
+    EXPECT_EQ(tokens[32], "\xC4\xA0");   // the space, stored as U+0120
+    EXPECT_EQ(tokens[0x41], "A");
+    EXPECT_EQ(tokens[259], "hello");
+    EXPECT_EQ(tokens[264], std::string("\xC4\xA0") + "world");
+    EXPECT_EQ(tokens[267], "\xC3\x83\xC2\xA9");   // the stored form of the bytes C3 A9
+    EXPECT_EQ(tokens[508], "<|endoftext|>");
+    EXPECT_EQ(types[509], 3);
+    EXPECT_EQ(types[300], 5);
+
+    EXPECT_EQ(merges[8], std::string("\xC4\xA0") + "wor ld");
+    EXPECT_EQ(merges[11], "\xC3\x83 \xC2\xA9");
+    EXPECT_EQ(merges[4], std::string("\xC4\xA0") + " w");
 }
 #endif // RAYLIBGAME_UNIT_TESTS
