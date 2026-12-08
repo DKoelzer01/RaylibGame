@@ -13,13 +13,19 @@ claude -p "<envelope + protocol>" \
   --allowedTools Read Grep Glob "Write(/out/**)" "Edit(/out/**)" mcp__deweyserver
   --strict-mcp-config --mcp-config <delegate mcp.json>   # the deweyserver MCP only, as delegate-N
   --setting-sources ""                      # no user/project settings or hooks from the checkout
-  --autocompact 131072                      # #2995: compacts near 106K on a 128K local model
-  --max-turns 120
+  --autocompact 110000                      # #2995: the CLI compacts at about 80.6K (110000 - 16384 output reserve - 13000)
 ```
 
-- The working folder holds `repo/` (the base checkout, read-only by these rules) and `out/` (the spec, the report).
+- No `--max-turns`: neither launcher caps turns. A wall-time cap is `DELEGATE_MINUTES=N` (0 or unset = none).
+  Both launchers (`tools/delegate.sh` on the PC, `~/deweyserver/delegate-runner/runner.sh` on deweyserver) use the
+  flags above; keep this section in step with them (checked 2026-12-08, #3232). A larger `--autocompact` made failed
+  compactions worse (delegate-pipeline review, 2026-12-08), so do not raise it without checking that first.
+- The working folder holds `docs/` (this protocol, worker-rules.md, this file) and `out/` (the envelope, the specs,
+  the report). **There is no `repo/` checkout**: code comes from the `code_*` lookups (staging, ladder, develop).
   A rule path with one leading `/` is relative to the working folder; `//` is an absolute path. Tested 2026-12-04:
-  `out/ok.txt` written; `repo/bad.txt` and a file in the root refused; Bash unavailable.
+  `out/ok.txt` written; a file in the root refused; Bash unavailable.
+- Read is not path-scoped: a delegate can open any file the user can. protocol.md section 2 tells it to read only its
+  own folder; the launcher does not enforce that yet.
 - `mcp__deweyserver` (the whole server) is safe to allow whole because the server enforces the identity (section 2).
 
 ## 2. The MCP identity (deweyserver `server.py`)

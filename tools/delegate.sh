@@ -45,7 +45,7 @@ export MCP_TOOL_TIMEOUT=960000
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_LOCAL=1 CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072 CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
 PROMPT="$(cat "$RUN/out/ENVELOPE.md")
 
-You are a delegate: the protocol is docs/delegates/protocol.md and the chunk rules docs/worker-rules.md in this folder;
+You are a delegate: the protocol is docs/protocol.md and the chunk rules docs/worker-rules.md in this folder;
 read both first. Do the task above with the deweyserver MCP tools (kb_*, code_find/code_body/code_refs/code_grep,
 spec_lint, code_worker, code_worker_status, code_worker_batch). Never guess a name, type or value: look it up. Save each
 chunk's final spec to out/chunks/<chunk>.md, then queue the chunks as ONE code_worker batch named in the envelope (or
