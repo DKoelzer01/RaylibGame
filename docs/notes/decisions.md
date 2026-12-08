@@ -604,3 +604,11 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   handbook. On a stall the scaffold may give the scripted next step (assist 2), counted in the report.
 - Hunger and day/night stay on; hostile creatures are off for tiers 0-1 if a switch exists, else on with deaths counted.
 - Tools and CI owns `playtest/` and the `pt*` files; Progression reviews the factory verbs and the scripted recipe order.
+
+## Vision and project source of truth (user, 2026-12-08 ~01:35, relayed by the audit session; `docs/project/`)
+- The ten pillars in `docs/project/vision.md` are confirmed as the main pillars for now.
+- The working title is **Ringbound**, everywhere (plan pages that say Planetoid are out of date).
+- The AI playtesters (#3086) are mainly tooling; they will likely become the backbone of humanoid brain logic.
+- One project source of truth: full text in `docs/project/` plus short `project.*` knowledge cards. The knowledge store
+  is the current source; GitHub board 5 lags in places, so where they differ the knowledge store wins and the board is
+  corrected. Priority: high, but it must not block the local AI stack or the Basalt work.
