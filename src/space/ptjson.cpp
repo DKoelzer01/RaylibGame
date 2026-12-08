@@ -70,10 +70,18 @@ std::string PtJson_Escape(const std::string& s) {
     return out;
 }
 
-std::string PtJson_ChatRequest(const std::string& model, const std::string& system, const std::string& user, int maxTokens) {
-    return "{\"model\":\"" + PtJson_Escape(model) + "\",\"messages\":[{\"role\":\"system\",\"content\":\"" +
-        PtJson_Escape(system) + "\"},{\"role\":\"user\",\"content\":\"" + PtJson_Escape(user) +
-        "\"}],\"max_tokens\":" + std::to_string(maxTokens) + ",\"stream\":false}";
+std::string PtJson_ChatRequest(const std::string& model, const std::string& system, const std::string& user, int maxTokens, const std::string& imageB64) {
+    std::string result = "{\"model\":\"" + PtJson_Escape(model) + "\",\"messages\":[{\"role\":\"system\",\"content\":\"" +
+        PtJson_Escape(system) + "\"}";
+    if (imageB64.empty()) {
+        result += ",{\"role\":\"user\",\"content\":\"" + PtJson_Escape(user) + "\"}";
+    } else {
+        // Base64 needs no escaping: its alphabet never contains JSON special characters.
+        result += ",{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + PtJson_Escape(user) +
+            "\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64," + imageB64 + "\"}}]}";
+    }
+    result += "],\"max_tokens\":" + std::to_string(maxTokens) + ",\"stream\":false}";
+    return result;
 }
 
 bool PtJson_Content(const std::string& body, std::string& out) {
@@ -217,6 +225,11 @@ TEST(PtJson, RoundTrip) {
 TEST(PtJson, Request) {
     EXPECT_EQ(PtJson_ChatRequest("m", "s", "u", 400),
         "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":\"u\"}],\"max_tokens\":400,\"stream\":false}");
+}
+
+TEST(PtJson, RequestWithImage) {
+    EXPECT_EQ(PtJson_ChatRequest("m", "s", "u", 400, "QUJD"),
+        "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"u\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]}],\"max_tokens\":400,\"stream\":false}");
 }
 
 TEST(PtJson, Escape) {
