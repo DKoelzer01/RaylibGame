@@ -1,5 +1,13 @@
 # Plans: links and history
 
+> **Retired 2026-12-08.** This list is kept for history and its links still work, but it is no longer the place to
+> look. What Ringbound is, what each feature's design says and what is built now live in `docs/project/`: start at
+> `docs/project/README.md`, then `features.md` (one row per feature) and `design/<feature>.md` (the design text from
+> the plan pages and issue bodies below, condensed, with sources). Note: the "Caves, Plan 10" link below opens the Water
+> Overhaul page; the underground plan is https://claude.ai/artifact/QGXa3ZJ6pU2wSu617hKNAw (see
+> `docs/project/design/underground.md`).
+
+
 - Plan 2 (early game, done): https://claude.ai/artifact/RL22kZ7VBMugAFgGRPS3cE
 - Plan 3 (Terra tiers, space): https://claude.ai/artifact/XVw45AC6vwYitbdhaeP2xL - M21-M24 done (M24 on PR #28).
 - Plan 4 (flowing water): https://claude.ai/artifact/27xL5j1zkirSe8pDZgPz59
