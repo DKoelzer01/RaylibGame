@@ -182,11 +182,6 @@ SpLayout StructPlan_Layout(const StructPlan& p, unsigned seed, const SpLimits& L
             bool placed = false;
 
             while (!placed) {
-                if (cur.w <= minDim && cur.h <= minDim) {
-                    issues.push_back({"layout", "layout: room " + R.id + " does not fit beside " + P_room.id});
-                    out.rooms[i] = SpRect{0, 0, 0, 0};
-                    break;
-                }
                 // Try 4 sides starting from random offset
                 int startSide = (int)(Unit(h) * 4) % 4;
                 for (int ds = 0; ds < 4; ds++) {
@@ -240,7 +235,12 @@ SpLayout StructPlan_Layout(const StructPlan& p, unsigned seed, const SpLimits& L
                     if (placed) break;
                 }
                 if (placed) break;
-                // Shrink and retry
+                // Shrink and retry; a room already at the minimum size that did not fit is a misfit
+                if (cur.w <= minDim && cur.h <= minDim) {
+                    issues.push_back({"layout", "layout: room " + R.id + " does not fit beside " + P_room.id});
+                    out.rooms[i] = SpRect{0, 0, 0, 0};
+                    break;
+                }
                 if (cur.w > minDim) cur.w--;
                 if (cur.h > minDim) cur.h--;
             }
@@ -284,11 +284,6 @@ SpLayout StructPlan_Layout(const StructPlan& p, unsigned seed, const SpLimits& L
             bool placed = false;
 
             while (!placed) {
-                if (cur.w <= minDim && cur.h <= minDim) {
-                    issues.push_back({"layout", "layout: room " + R.id + " does not fit beside " + p.rooms[partner].id});
-                    out.rooms[i] = SpRect{0, 0, 0, 0};
-                    break;
-                }
                 for (int m = 0; m < (int)below.size(); m++) {
                     int bi = below[(rot + m) % (int)below.size()];
                     const SpRect& Br = out.rooms[bi];
@@ -315,7 +310,12 @@ SpLayout StructPlan_Layout(const StructPlan& p, unsigned seed, const SpLimits& L
                     if (placed) break;
                 }
                 if (placed) break;
-                // Shrink and retry
+                // Shrink and retry; a room already at the minimum size that did not fit is a misfit
+                if (cur.w <= minDim && cur.h <= minDim) {
+                    issues.push_back({"layout", "layout: room " + R.id + " does not fit beside " + p.rooms[partner].id});
+                    out.rooms[i] = SpRect{0, 0, 0, 0};
+                    break;
+                }
                 if (cur.w > minDim) cur.w--;
                 if (cur.h > minDim) cur.h--;
             }
@@ -367,3 +367,122 @@ std::string StructPlan_Ascii(const StructPlan& p, const SpLayout& L, int floor) 
 
     return out;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+
+const char* kPlan = "plan 1\nname Test plan\nkind ruin\nbiomes Meadow\nstyle stone_brick oak_planks\nfootprint 16 16\nfloors 2\nroof none\nstory test \"layout test plan used by the checks\"\nroom a 0 8 8 entry\nroom b 0 8 8 hall\nroom c 1 8 8 sleeping\nlink outside a door\nlink a b open\nlink a c ladder\n";
+
+StructPlan ParsePlan(const char* text) {
+    StructPlan p;
+    std::string err;
+    EXPECT_TRUE(StructPlan_Parse(text, p, err)) << err;
+    return p;
+}
+
+} // anonymous namespace
+
+TEST(StructPlanLayout, Deterministic) {
+    StructPlan p = ParsePlan(kPlan);
+    std::vector<SpIssue> i1, i2;
+    SpLayout L1 = StructPlan_Layout(p, 7u, SpLimits{}, i1);
+    SpLayout L2 = StructPlan_Layout(p, 7u, SpLimits{}, i2);
+    EXPECT_TRUE(i1.empty());
+    EXPECT_TRUE(i2.empty());
+    ASSERT_EQ(L1.rooms.size(), p.rooms.size());
+    ASSERT_EQ(L2.rooms.size(), p.rooms.size());
+    for (size_t i = 0; i < p.rooms.size(); i++) {
+        EXPECT_EQ(L1.rooms[i].x, L2.rooms[i].x);
+        EXPECT_EQ(L1.rooms[i].y, L2.rooms[i].y);
+        EXPECT_EQ(L1.rooms[i].w, L2.rooms[i].w);
+        EXPECT_EQ(L1.rooms[i].h, L2.rooms[i].h);
+    }
+}
+
+TEST(StructPlanLayout, NoOverlap) {
+    StructPlan p = ParsePlan(kPlan);
+    std::vector<SpIssue> issues;
+    SpLayout L = StructPlan_Layout(p, 7u, SpLimits{}, issues);
+    int FW = p.footW / 2;
+    int FH = p.footH / 2;
+    for (size_t i = 0; i < L.rooms.size(); i++) {
+        const SpRect& r = L.rooms[i];
+        if (r.w > 0 || r.h > 0) {
+            EXPECT_GE(r.x, 0);
+            EXPECT_GE(r.y, 0);
+            EXPECT_LE(r.x + r.w, FW + 1);
+            EXPECT_LE(r.y + r.h, FH + 1);
+        }
+    }
+    for (size_t i = 0; i < L.rooms.size(); i++) {
+        for (size_t j = i + 1; j < L.rooms.size(); j++) {
+            if (p.rooms[i].floor != p.rooms[j].floor) continue;
+            if (!(L.rooms[i].w > 0 && L.rooms[i].h > 0)) continue;
+            if (!(L.rooms[j].w > 0 && L.rooms[j].h > 0)) continue;
+            SpRect ri = { L.rooms[i].x + 1, L.rooms[i].y + 1, L.rooms[i].w - 2, L.rooms[i].h - 2 };
+            SpRect rj = { L.rooms[j].x + 1, L.rooms[j].y + 1, L.rooms[j].w - 2, L.rooms[j].h - 2 };
+            bool intersects = ri.x < rj.x + rj.w && rj.x < ri.x + ri.w && ri.y < rj.y + rj.h && rj.y < ri.y + ri.h;
+            EXPECT_FALSE(intersects) << "rooms " << p.rooms[i].id << " and " << p.rooms[j].id << " interiors overlap";
+        }
+    }
+}
+
+TEST(StructPlanLayout, Misfit) {
+    const char* text = "plan 1\nname Test plan\nkind ruin\nbiomes Meadow\nstyle stone_brick oak_planks\nfootprint 8 8\nfloors 1\nroof none\nstory test \"layout test plan used by the checks\"\nroom a 0 8 8 entry\nroom b 0 8 8 hall\nlink outside a door\nlink a b door\n";
+    StructPlan p = ParsePlan(text);
+    std::vector<SpIssue> issues;
+    StructPlan_Layout(p, 3u, SpLimits{}, issues);
+    ASSERT_EQ(issues.size(), 1u);
+    EXPECT_EQ(issues[0].validator, "layout");
+    EXPECT_EQ(issues[0].message, "layout: room b does not fit beside a");
+}
+
+TEST(StructPlanLayout, LinkedAdjacent) {
+    StructPlan p = ParsePlan(kPlan);
+    std::vector<SpIssue> issues;
+    SpLayout L = StructPlan_Layout(p, 7u, SpLimits{}, issues);
+    ASSERT_TRUE(issues.empty());
+    for (size_t li = 0; li < p.links.size(); li++) {
+        SpLinkType t = p.links[li].type;
+        if (t != SpLinkType::Door && t != SpLinkType::Open && t != SpLinkType::Gate) continue;
+        if (p.links[li].a == "outside" || p.links[li].b == "outside") continue;
+        int ia = -1, ib = -1;
+        for (int i = 0; i < (int)p.rooms.size(); i++) {
+            if (p.rooms[i].id == p.links[li].a) ia = i;
+            if (p.rooms[i].id == p.links[li].b) ib = i;
+        }
+        ASSERT_GE(ia, 0);
+        ASSERT_GE(ib, 0);
+        const SpRect& a = L.rooms[ia];
+        const SpRect& b = L.rooms[ib];
+        ASSERT_TRUE(a.w > 0 && a.h > 0);
+        ASSERT_TRUE(b.w > 0 && b.h > 0);
+        EXPECT_TRUE(b.x == a.x + a.w || b.x + b.w == a.x || b.y == a.y + a.h || b.y + b.h == a.y);
+        int shared;
+        if (a.x + a.w == b.x || b.x + b.w == a.x)
+            shared = std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y);
+        else if (a.y + a.h == b.y || b.y + b.h == a.y)
+            shared = std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x);
+        else
+            shared = 0;
+        EXPECT_GE(shared, 1);
+    }
+}
+
+TEST(StructPlanLayout, AsciiMarksWalls) {
+    const char* text = "plan 1\nname Test plan\nkind ruin\nbiomes Meadow\nstyle stone_brick oak_planks\nfootprint 8 8\nfloors 1\nroof none\nstory test \"layout test plan used by the checks\"\nroom a 0 8 8 entry\nlink outside a door\n";
+    StructPlan p = ParsePlan(text);
+    std::vector<SpIssue> issues;
+    SpLayout L = StructPlan_Layout(p, 3u, SpLimits{}, issues);
+    ASSERT_TRUE(issues.empty());
+    std::string s = StructPlan_Ascii(p, L, 0);
+    ASSERT_EQ(s.size(), 20u);
+    EXPECT_EQ(s.substr(0, 5), "####\n");
+    EXPECT_EQ(s.substr(5, 5), "#..#\n");
+    EXPECT_EQ(s.substr(10, 5), "#..#\n");
+    EXPECT_EQ(s.substr(15, 5), "####\n");
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS
