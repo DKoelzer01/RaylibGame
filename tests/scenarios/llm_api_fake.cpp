@@ -6,6 +6,7 @@
 #include <string>
 
 SCENARIO("llm/api-fake") {
+    s.tags = { "llm", "local" }; // like playtest/llm-fake: run on this PC, not on the runner
     s.needsWorld = false;
     s.realTime = true;
     s.step("dev backend round-trip", 60.0, [](ScenarioCtx& c) {
