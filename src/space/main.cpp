@@ -1448,6 +1448,7 @@ int main(int argc, char** argv)
         // Benches and --play-new (#387): a plain window that opens without taking focus, so an agent run never grabs the
         // keyboard and mouse of whoever is at the machine.
         SetConfigFlags(FLAG_WINDOW_UNFOCUSED);
+        if (EnvFlag("RAYLIBGAME_BENCH_HIDDEN")) SetConfigFlags(FLAG_WINDOW_HIDDEN); // #3100: an AI playtester on the user's PC sees no window at all
         int winW = playNewSeconds > 0.0 ? 1280 : 1920, winH = playNewSeconds > 0.0 ? 720 : 1080;
         for (int i = 1; i + 2 < argc; ++i) if (std::string(argv[i]) == "--window") { winW = std::max(320, atoi(argv[i + 1])); winH = std::max(240, atoi(argv[i + 2])); } // --window W H (#512: menus at 1280x720)
         InitWindow(winW, winH, windowTitle(playNewSeconds > 0.0 ? "play-new" : playLoadSeconds > 0.0 ? "play-load" : "bench").c_str()); // #520
