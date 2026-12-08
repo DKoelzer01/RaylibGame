@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // Structure detail (#3159 phase A): props (campfire, torch), chests, cache, story resolution.
@@ -267,8 +268,141 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
     for (const SpGuard& g : p.guards)
         out.guards.push_back({ g.species, g.count });
 
-    // C6b: damage, decay, support repair
+    // Damage and decay (#3159 phase B). How high a part stands, 0 at the ground floor to 1 at the roof: the higher the
+    // part, the more of it a collapse takes and the slower it rots.
+    const float topY = (float)std::max(1, 6 * p.floors); // cells
+    auto rise = [topY](const Part& part) { return (part.origin.y + 0.5f) / topY; };
+
+    for (const SpDamage& dmg : p.damages) {
+        int i = -1;
+        for (int j = 0; j < (int)p.rooms.size(); j++)
+            if (p.rooms[j].id == dmg.room) { i = j; break; }
+        if (i < 0 || L.rooms[i].w == 0) continue; // an unknown or unplaced room keeps everything
+        const SpRect& R = L.rooms[i];
+        const int k = p.rooms[i].floor;
+        for (int j = 0; j < (int)out.parts.size();) {
+            Part& q = out.parts[j];
+            if (!(q.origin.x >= 2 * R.x && q.origin.x < 2 * R.x + 2 * R.w
+                && q.origin.z >= 2 * R.y && q.origin.z < 2 * R.y + 2 * R.h
+                && q.origin.y >= 6 * k && q.origin.y < 6 * k + 6)) { ++j; continue; } // not in this room's storey
+            const float up = rise(q);
+            if (dmg.kind == "collapsed") {
+                // A collapse takes the shell apart from the top down: the higher the block, the likelier it falls.
+                if (q.type != PartType::Block && q.type != PartType::Slab) { ++j; continue; }
+                if (Unit(h) < dmg.f * (0.35f + 1.3f * up)) out.parts.erase(out.parts.begin() + j);
+                else ++j;
+            } else if (dmg.kind == "burnt") {
+                // Fire: the wall material turns to basalt; the floor material only burns away.
+                const int wallIdx = std::max(0, BuildMaterialForItem(p.wallMat.c_str()));
+                const int floorIdx = std::max(0, BuildMaterialForItem(p.floorMat.c_str()));
+                if (q.type != PartType::Block && q.type != PartType::Slab) { ++j; continue; }
+                if ((int)q.material == wallIdx) {
+                    if (Unit(h) < dmg.f) q.material = (uint8_t)std::max(0, BuildMaterialForItem("basalt_brick"));
+                    ++j;
+                } else if ((int)q.material == floorIdx) {
+                    if (Unit(h) < dmg.f) out.parts.erase(out.parts.begin() + j);
+                    else ++j;
+                } else ++j;
+            } else if (dmg.kind == "looted") {
+                // Thieves take chests, but the last loot of the site always stays: every site keeps a reward.
+                if (q.type != PartType::Chest) { ++j; continue; }
+                size_t lootIdx = out.loots.size();
+                for (size_t t = 0; t < out.loots.size(); t++)
+                    if (out.loots[t].second == q.origin) { lootIdx = t; break; }
+                if (lootIdx < out.loots.size() && lootIdx + 1 < out.loots.size()) {
+                    out.loots.erase(out.loots.begin() + lootIdx);
+                    out.parts.erase(out.parts.begin() + j);
+                } else ++j;
+            } else ++j; // an unknown kind changes nothing
+        }
+    }
+
+    // Decay rots the shell away; chests and the cache are loot, not building, so they stay. Its own stream keeps the
+    // rot identical whatever damage lines the plan carries.
+    if (p.decay > 0.f) {
+        uint32_t hd = (uint32_t)seed ^ 0xdecaf;
+        for (int j = 0; j < (int)out.parts.size();) {
+            Part& q = out.parts[j];
+            if (q.type == PartType::Chest || q.type == PartType::RuinCache) { ++j; continue; }
+            if (Unit(hd) < p.decay * (0.35f + 1.3f * rise(q))) out.parts.erase(out.parts.begin() + j);
+            else ++j;
+        }
+    }
+
+    // Repair: drop every part whose absolute footprint cells do not reach the ground floor. Connectivity uses
+    // the six-face neighbours of the absolute cell coordinates returned by Plot::Footprint.
+    if (!out.parts.empty()) {
+        std::map<std::tuple<int, int, int>, std::vector<int>> owners;
+        std::vector<std::vector<std::tuple<int, int, int>>> cellsOf(out.parts.size());
+        for (int i = 0; i < (int)out.parts.size(); ++i) {
+            std::vector<std::pair<Int3, CellShape>> footprint;
+            Plot::Footprint(out.parts[i], footprint);
+            for (const auto& cell : footprint) {
+                owners[{ cell.first.x, cell.first.y, cell.first.z }].push_back(i);
+                cellsOf[i].push_back({ cell.first.x, cell.first.y, cell.first.z });
+            }
+        }
+
+        // Flood over parts: a part on the ground is supported, and so is every part with a cell face-adjacent to
+        // any cell of a supported part (all of a part's cells spread, not only the one it was reached through).
+        std::vector<bool> supported(out.parts.size(), false);
+        std::vector<int> queue;
+        for (int i = 0; i < (int)out.parts.size(); ++i)
+            for (const auto& c : cellsOf[i])
+                if (std::get<1>(c) == 0) { supported[i] = true; queue.push_back(i); break; }
+        static const int kStep[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+        for (size_t head = 0; head < queue.size(); ++head) {
+            for (const auto& c : cellsOf[queue[head]])
+                for (const auto& s : kStep) {
+                    auto found = owners.find({ std::get<0>(c) + s[0], std::get<1>(c) + s[1], std::get<2>(c) + s[2] });
+                    if (found == owners.end()) continue;
+                    for (int partIndex : found->second)
+                        if (!supported[partIndex]) { supported[partIndex] = true; queue.push_back(partIndex); }
+                }
+        }
+
+        std::vector<Part> kept;
+        kept.reserve(out.parts.size());
+        for (int i = 0; i < (int)out.parts.size(); ++i) {
+            if (supported[i]) kept.push_back(out.parts[i]);
+            else ++out.repaired;
+        }
+        out.parts.swap(kept);
+    }
+
+    // Normalise: put the built footprint at the origin without changing its relative layout.
+    if (!out.parts.empty()) {
+        Int3 minimum = out.parts.front().origin;
+        for (const Part& part : out.parts) {
+            minimum.x = std::min(minimum.x, part.origin.x);
+            minimum.y = std::min(minimum.y, part.origin.y);
+            minimum.z = std::min(minimum.z, part.origin.z);
+        }
+        for (Part& part : out.parts) {
+            part.origin.x -= minimum.x;
+            part.origin.y -= minimum.y;
+            part.origin.z -= minimum.z;
+        }
+        for (auto& loot : out.loots) {
+            loot.second.x -= minimum.x;
+            loot.second.y -= minimum.y;
+            loot.second.z -= minimum.z;
+        }
+    }
+
     return true;
+}
+
+bool StructPlan_Build(const std::string& text, const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues) {
+    StructPlan p;
+    std::string err;
+    if (!StructPlan_Parse(text, p, err)) { issues.push_back({ "parse", err }); return false; }
+    StructPlan_CheckPlan(p, issues);
+    if (!issues.empty()) return false;
+    SpLayout L = StructPlan_Layout(p, seed, SpLimits{}, issues);
+    if (!issues.empty()) return false;
+    StructPlan_BuildShell(p, L, out);
+    return StructPlan_BuildDetail(p, L, seed, brief, out);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -277,6 +411,10 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
 namespace {
 
 const char* kBase = "plan 1\nname Detail props\nkind ruin\nbiomes Meadow\nstyle stone_brick oak_planks\nfootprint 16 8\nfloors 1\nroof none\nstory test \"built by @founder long ago\"\nroom a 0 8 8 hearth\nroom b 0 8 8 storage\nlink outside a door\nlink a b door\n";
+
+const char* kWall = "plan 1\nname Wall count\nkind ruin\nbiomes Meadow\nstyle stone_brick oak_planks\nfootprint 8 8\nfloors 1\nroof none\nstory test \"wall count test plan for the shell\"\nroom a 0 8 8 entry\nlink outside a door\n";
+
+const char* kWall2 = "plan 1\nname Wall count\nkind ruin\nbiomes Meadow\nstyle stone_brick oak_planks\nfootprint 8 8\nfloors 1\nroof none\nstory test \"wall count test plan for the shell\"\nroom a 0 8 8 entry\nlink outside a door\n";
 
 StructPlan ParseBase() {
     StructPlan p;
@@ -379,6 +517,100 @@ TEST(StructPlanDetail, PropsAndStory) {
     EXPECT_EQ(out.size.x, 16);
     EXPECT_EQ(out.size.y, 6);
     EXPECT_EQ(out.size.z, 8);
+}
+
+TEST(StructPlanDetail, CollapsedRemovesTop) {
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(std::string(kWall) + "damage a collapsed 0.9\n", p, err)) << err;
+    SpLayout L;
+    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    SpBuilt out;
+    ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
+    SiteBrief brief;
+    ASSERT_TRUE(StructPlan_BuildDetail(p, L, 5u, brief, out));
+
+    int blocks = 0;
+    for (const Part& q : out.parts) {
+        if (q.type != PartType::Block) continue;
+        ++blocks;
+        EXPECT_NE(q.origin.y, 4) << "the top level of the wall falls first";
+    }
+    EXPECT_LT(blocks, 34);
+}
+
+TEST(StructPlanDetail, BurntTurnsBasalt) {
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(std::string(kWall) + "damage a burnt 1.0\n", p, err)) << err;
+    SpLayout L;
+    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    SpBuilt out;
+    ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
+    SiteBrief brief;
+    ASSERT_TRUE(StructPlan_BuildDetail(p, L, 5u, brief, out));
+
+    const int stone = BuildMaterialForItem("stone_brick");
+    const int basalt = BuildMaterialForItem("basalt_brick");
+    bool sawBasalt = false;
+    for (const Part& q : out.parts) {
+        if (q.type != PartType::Block) continue;
+        EXPECT_NE((int)q.material, stone) << "the fire takes the wall material";
+        if ((int)q.material == basalt) sawBasalt = true;
+    }
+    EXPECT_TRUE(sawBasalt);
+}
+
+TEST(StructPlanDetail, DecayKeepsNothingAtOne) {
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(std::string(kWall) + "decay 0.9\n", p, err)) << err;
+    SpLayout L;
+    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    SpBuilt out;
+    ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
+    SiteBrief brief;
+    ASSERT_TRUE(StructPlan_BuildDetail(p, L, 5u, brief, out));
+
+    int blocks = 0;
+    for (const Part& q : out.parts)
+        if (q.type == PartType::Block) ++blocks;
+    EXPECT_LT(blocks, 34);
+    EXPECT_GT(blocks, 0);
+}
+
+TEST(StructPlanDetail, RepairDropsFloaters) {
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(kWall2, p, err)) << err;
+    SpLayout L;
+    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    SiteBrief brief;
+    SpBuilt out;
+    ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
+    out.parts.push_back(Part{ PartType::Block, { 2, 12, 2 }, 0, 0 });
+    ASSERT_TRUE(StructPlan_BuildDetail(p, L, 5u, brief, out));
+
+    EXPECT_EQ(out.repaired, 1);
+    for (const Part& q : out.parts) EXPECT_NE(q.origin.y, 12);
+    EXPECT_EQ(out.size.x, 8);
+    EXPECT_EQ(out.size.y, 6);
+    EXPECT_EQ(out.size.z, 8);
+}
+
+TEST(StructPlanDetail, BuildEndToEnd) {
+    SpBuilt out;
+    std::vector<SpIssue> issues;
+    SiteBrief brief;
+    ASSERT_TRUE(StructPlan_Build(kWall2, brief, 5u, out, issues));
+    for (const SpIssue& issue : issues)
+        std::printf("%s: %s\n", issue.validator.c_str(), issue.message.c_str());
+    ASSERT_TRUE(issues.empty());
+
+    int blocks = 0;
+    for (const Part& q : out.parts)
+        if (q.type == PartType::Block) ++blocks;
+    EXPECT_EQ(blocks, 34);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
