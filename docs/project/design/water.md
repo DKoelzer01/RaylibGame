@@ -122,8 +122,7 @@ Open problems (water.state, 2026-12-04, and issue states read 2026-12-08):
 
 ## Open questions
 
-- Whether small lakes should drain (the Plan 4 ruling) or stay infinite (the 2026-12-04 reading). Not confirmed by the
-  user.
+- ~~Whether small lakes should drain~~: answered 2026-12-08 (user): all lakes are infinite now; only ponds drain.
 - #1504 needs a design comment before a spec.
 - Plan 10 W4 fallback (coarser 1 m bricks far from the player) was to be decided with the user before building; no
   ruling found.

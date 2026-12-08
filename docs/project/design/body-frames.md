@@ -123,8 +123,7 @@ later. Known flaky: `frames/build-hold(-pose)` about 10% (#1759).
   count (water.state-owner-answers).
 - The telescope tracking (answer 7) and the Attached frame for seated crew (answer 4) have no step issue found here
   (guess: they fall to F4 and #336).
-- Save format number: the design says v13, the 2026-11-20 implementation plan says format 14 (saves were already 13),
-  and #2074's title says v13. Not resolved here.
+- Save format number: answered 2026-12-08 (user): format 14, as the #667 implementation plan says.
 
 ## Not reached
 

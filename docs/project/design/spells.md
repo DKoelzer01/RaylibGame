@@ -166,7 +166,7 @@ Checked with gh api on 2026-12-08 (task issues stay open because PRs say "Comple
 ## Open questions
 - Whether a `place` effect costs filler (#2578, "Still open"; the research report recommends yes), and "the other open
   decisions in the report" (#2578): the report, build/research-spell-grammar.md, was not reached.
-- #2920: features.md marks it as waiting on Dewey's OK; what is asked is not written in the issue.
+- #2920: approved 2026-12-08 (user), protocol and save change included.
 - The four "Layout?" points on the Spell UI Look page (node width with a param field, pin size, HUD icons, toast glyphs)
   are for UI/UX to decide; no answer recorded.
 - #2916's GUESS values (night = sun below the horizon, ley range 40 m, wet = body's middle in water) go to #2479.

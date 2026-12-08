@@ -107,6 +107,7 @@ GL features and streaming (2026-11-13, stack #287-#293)
 Water (Plan 4, user answers)
 - Sea, rivers and large lakes (> ~1 km^2) are infinite; rivers can be diverted; small lakes/ponds
   are finite once disturbed. The sea can flood a channel dug inland below sea level.
+  *Superseded 2026-12-08 (user): all lakes are infinite now; only ponds drain.*
 - Multi-level (cave) water must work. Buckets AND pipes/pumps. All of F1-F6 before the next playtest.
 - Decided (2026-11-11): F2 is a sparse 3D cell simulation, Terraria-style, 1 m voxels (fill amount
   per cell; down, then sideways; a slow levelling pass for U-bends / cave pressure), surface meshed
@@ -638,3 +639,31 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - One project source of truth: full text in `docs/project/` plus short `project.*` knowledge cards. The knowledge store
   is the current source; GitHub board 5 lags in places, so where they differ the knowledge store wins and the board is
   corrected. Priority: high, but it must not block the local AI stack or the Basalt work.
+
+## Answers to the open questions (user, 2026-12-08 13:55 UTC, PR #3150 thread)
+The user answered questions.md items 1-9 and 12-18 with "Yes to all and/or go with your suggestions", with two
+exceptions (items 7 and 15). Each line is what that yes means, taken from the question or its recommendation.
+- **Team spellbook (#2920):** go, including its network protocol and save change.
+- **Spell canvas (#3033, #3034):** keep the 80% default zoom and the icon buttons.
+- **Local art model (#2456):** the trial is approved: FLUX.1 [schnell], quantized, on the 5060 Ti when the code model is
+  idle, base-colour textures only. Installing it on deweyserver is approved; it still goes through the usual workflow.
+- **Old combat and creature paths (#3015):** delete them once the new combat is playtest-confirmed in develop.
+- **Terrain:** seed 2554 joins the nightly river and surface scenarios (#3013). Fault fissures (#1076): a small share
+  are open-topped (GUESS 15%), on dry ground only, built in step 2 with the rubble floor and chockstones. Native-era
+  underground sites (#1468) are found by exploring only for now; a surface ruin that hints at one is a later step. The
+  placed-overhang amendment (2026-11-29, see Overhangs above) is recorded on #999.
+- **Water:** keep the widened fluid leak band in CI until #2762 (column flow sub-unit carry) lands.
+- **Space hatch and airlock (item 7):** "this needs proper design balancing by Progression". Progression owns the
+  Hatch part's cost and what gates the hatch and airlock; no values are ruled.
+- **Guess values listed on #2479:** accepted as they stand (each stays marked GUESS and revertible after playtest).
+- **Owners for #2685 (kiln smoke) and #2559 (art joint ports):** the coordinator assigns them.
+- **Public Roadmap page:** update it to point at docs/project/roadmap.md (the text is shown to the user before the
+  public page changes).
+- **Board 5:** #2578 and #2769 set to In progress (done 2026-12-08).
+- **Multiplayer transport (#303):** Steam relay, lobbies and invites are still wanted; GameNetworkingSockets by IP is
+  what ships today.
+- **Lakes (item 15):** "all lakes infinite now". Every lake is an infinite source; only ponds drain. This replaces the
+  Plan 4 ruling on small finite lakes.
+- **Body-frames save format:** format 14 (saves were already 13), as the #667 implementation plan says.
+- **Expired known-failure lines (tools/ci/known_failures.txt):** their owners fix, drop or renew them.
+- **claude.ai plan pages:** each gets a one-line banner pointing at docs/project/design/.

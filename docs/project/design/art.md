@@ -113,7 +113,7 @@ Plan 5 (2026-11-12, the earlier art pass; mostly superseded)
 - #2455 engine editor: Designed (features.md), owned by Tools and CI.
 
 ## Open questions
-- #2456 image model trial (features.md "#2456 trial" waiting on Dewey): FLUX.1 [schnell] (Apache-2.0), quantized, on
+- #2456 image model trial (approved by the user 2026-12-08, install included): FLUX.1 [schnell] (Apache-2.0), quantized, on
   the 5060 Ti when the code model is idle, for base-colour textures only; installing it on deweyserver needs Dewey's OK.
 - Export check tools (glTF-Validator, gltfpack) need Dewey's tool permission (Art Pass Plan dependencies).
 - Several tinted materials per draw (suit plus tier accent): asked of Lighting and Graphics; the suit accent shows white

@@ -160,7 +160,8 @@ Plan 10 (#615), behind `RAYLIBGAME_CAVES`:
 4. Karst river caves (#1052, #1056): closed.
 5. Chambers replace noise caverns (#1058, #1061): closed.
 6. Lava tubes (#1063, #1066): closed.
-7. Fault fissures (#1076): open (a `RAYLIBGAME_CAVE_FISSURES` switch exists on staging).
+7. Fault fissures (#1076): open (a `RAYLIBGAME_CAVE_FISSURES` switch exists on staging). Ruled 2026-12-08: a small
+   share are open-topped (GUESS 15%), dry ground only, in step 2. Native-era sites (#1468) are found by exploring only.
 8. Cave water (pools, sumps, rivers): unknown; no step issue found. 9. Formations and materials: unknown.
 10. Look and ambience: partly (shaft lighting #1067 closed; cave audio #1242 closed; sky light through mouths deferred
     to #1765). 11. New World "Caves" slider: unknown. 12. Bats: later. 13. Retire old caves: not done (switch remains).

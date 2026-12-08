@@ -146,8 +146,7 @@ Steps run after Plan 11 F3-F5, each a PR with a test and an A/B switch. States f
 features.md: steps 7-11 wait on frames.
 
 ## Open questions
-- Hatch cost and gate (features.md "waiting on Dewey" for rockets, stations, Luna): what the Hatch part costs and which
-  tier or research gates it.
+- Hatch cost and gate: the user (2026-12-08) gave this to Progression for proper design balancing; no values ruled.
 - Star size and distance are GUESS values (features.md); the angular size of the sun disc depends on them (#1273).
 - #1275 comment (2026-11-30), asked before building: one Airlock and one Hatch part (no seal module yet); leak over time
   later (instant vent as the default); repair a destroyed wall with the existing build/repair tool. The session said it

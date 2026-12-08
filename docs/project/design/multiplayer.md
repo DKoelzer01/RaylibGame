@@ -82,8 +82,8 @@ spell grammar phase 8 (multiplayer parity, #2578). Steam relay, lobbies, invites
 whether still planned).
 
 ## Open questions
-- Whether Steam relay and lobbies are still wanted, or connect by IP on GameNetworkingSockets is the settled transport.
-  The ADR's decided row and the code disagree; no ruling found.
+- ~~Whether Steam relay and lobbies are still wanted~~: answered 2026-12-08 (user): still wanted; GameNetworkingSockets
+  by IP is what ships today.
 - Whether the ADR's proposed 30 Hz sim and 20 Hz snapshots were ever ruled on; the code runs 60 Hz and 30 Hz.
 - Time warp in multiplayer (ADR proposal 6: off at first, later by vote): build state unknown.
 
