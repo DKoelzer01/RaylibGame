@@ -29,6 +29,11 @@ const std::vector<std::string>& PtAct_Handbook();
 bool PtAct_Handbook_Append(const std::string& line);
 // Composed-tool table: task item -> (tool class, head part). False when task is not composed.
 bool PtAct_ComposedLookup(const std::string& task, std::string& cls, std::string& head);
+// (#1449) Non-empty cells of grid with id == id and, when headMaterial is not empty, a copy whose head material
+// (Composed_HeadOf) is headMaterial.
+int PtAct_CountCells(const std::vector<InvSlot>& grid, const std::string& id, const std::string& headMaterial);
+// A head part's material: the text before the first '_' ("stone_pick_head" -> "stone"); no '_' -> the whole string.
+std::string PtAct_HeadMaterial(const std::string& headPart);
 // First cell of grid whose id == id; -1 when none.
 int PtAct_FindCell(const std::vector<InvSlot>& grid, const std::string& id);
 // Formats plan.missing as "id xN" entries joined ", " (std::map order); "" when empty.

@@ -18,11 +18,18 @@
 #include "playerinput.h"
 #include "machineact.h"
 #include "trees.h"
+#include "composed.h"
 #include <sstream>
 #include <cstring>
 #include <string>
 #include <vector>
 #include <map>
+
+// Craft state that PtAct_Begin resets but is set further down (craft section): composed tool class and head material.
+static std::string gCraftCls, gCraftHeadMat;
+// Seconds the action has taken so far, frame dt only: goto, gather and mine never set out.gameSeconds.
+static double gActSeconds = 0.0;
+static bool gActFirst = true;
 
 namespace {
 
@@ -70,6 +77,7 @@ DVec3 gTravelTarget; double gTravelDist = 0.0; int gGotoPhase = 0; // 0 not star
 DVec3 gSpotLocal; std::string gSpotItem; bool gSpotValid = false;
 std::vector<std::string> gGatherDrops; std::vector<int> gGatherBefore; int gGatherNeed = 0;
 double gGatherNoGain = 0.0; std::string gGatherTool; uint64_t gGatherPlantId = 0; int gGatherPhase = 0;
+Vector3 gGatherAt{0,0,0}; Vector3 gGatherNext{0,0,0}; double gGatherLost = 0.0, gGatherTravel = 0.0, gGatherNextDist = 0.0; int gGatherLast = 0;
 
 // Mine action state (PtAct_Begin/Step)
 int gMinePhase = 0; // 0 not started, 1 travelling, 2 digging
@@ -131,6 +139,12 @@ static double PtAct_TravelSeconds(double metres, double walkSpeed) { return walk
 static DVec3 PtAct_StandPoint(const DVec3& from, const DVec3& to) { // 2 m short of `to`, on the line from->to
     const DVec3 d = from - to; const double len = d.length();
     return len <= 2.0 ? to : to + d * (2.0 / len);
+}
+
+static bool PtAct_GatherLost(double& lostSeconds, bool aiming, float chopProgress, double dt, double limit) {
+    if (aiming || chopProgress > 0.0f) { lostSeconds = 0.0; return false; }
+    lostSeconds += dt;
+    return lostSeconds >= limit;
 }
 
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now) { return before != now; }
@@ -207,6 +221,21 @@ std::string PtAct_RecipeText(const Recipe& r) {
     return result;
 }
 
+std::string PtAct_HeadMaterial(const std::string& headPart) {
+    const size_t u = headPart.find('_');
+    return u == std::string::npos ? headPart : headPart.substr(0, u);
+}
+
+int PtAct_CountCells(const std::vector<InvSlot>& grid, const std::string& id, const std::string& headMaterial) {
+    int n = 0;
+    for (const InvSlot& cell : grid) {
+        if (cell.empty() || cell.id != id) continue;
+        if (!headMaterial.empty() && Composed_HeadOf(id, cell.data) != headMaterial) continue;
+        ++n;
+    }
+    return n;
+}
+
 void PtAct_Begin(const PtAction& act) {
     gAct = act;
     gStarted = gDone = false;
@@ -216,18 +245,35 @@ void PtAct_Begin(const PtAction& act) {
     gUseStarted = false; gUseWait = 0; gUseElapsed = 0; gWaitStarted = false; gWaitSawWorking = false; gWaitTotal = 0; gWaitElapsed = 0; gWaitPart = -1; gWaitOut.clear();
     gMetres = 0.0; gGotoPhase = 0;
     gGatherDrops.clear(); gGatherBefore.clear(); gGatherNeed = 0; gGatherNoGain = 0.0; gGatherPhase = 0;
+    gGatherAt = { 0, 0, 0 }; gGatherNext = { 0, 0, 0 }; gGatherLost = 0.0; gGatherTravel = 0.0; gGatherNextDist = 0.0; gGatherLast = 0;
     gMinePhase = 0; gMineDepth = gMineDist = gMineTimer = gMineElapsed = 0; gMineNeed = 0;
     gMineDrops.clear(); gMineBefore.clear(); gMineTool.clear();
+    gCraftCls.clear(); gCraftHeadMat.clear();
+    gActSeconds = 0.0; gActFirst = true;
 }
 
+static bool PtAct_StepInner(Scene& world, PtResult& out);
+
 bool PtAct_Step(Scene& world, PtResult& out) {
+    // The first frame of an action counts no time, so instant verbs (read, note) stay at 0.
+    if (!gActFirst) gActSeconds += GameFrameTime();
+    gActFirst = false;
+    const bool done = PtAct_StepInner(world, out);
+    if (done && out.gameSeconds <= 0.0) out.gameSeconds = gActSeconds;
+    return done;
+}
+
+static bool PtAct_StepInner(Scene& world, PtResult& out) {
     // If already done, return true immediately
     if (gDone) return true;
 
     // First call: start the craft
     if (!gStarted && gAct.verb == "craft") {
         gStarted = true;
-        gBefore = inventory.count(gAct.a);
+        std::string cls, head;
+        const bool composed = PtAct_ComposedLookup(gAct.a, cls, head);
+        // Composed tasks (stone_pickaxe) craft class items one cell at a time (count() never counts them).
+        gBefore = composed ? PtAct_CountCells(inventory.grid(), cls, PtAct_HeadMaterial(head)) : inventory.count(gAct.a);
 
         // Find the recipe index for the craft
         const auto& recipes = itemDB.recipes();
@@ -243,14 +289,14 @@ bool PtAct_Step(Scene& world, PtResult& out) {
 
         // If no match, try composed lookup
         if (idx < 0) {
-            std::string cls, head;
-            if (PtAct_ComposedLookup(gAct.a, cls, head)) {
+            if (composed) {
+                // The class output's recipe that takes the task's head part, not the first class recipe.
                 for (int i = 0; i < (int)recipes.size(); ++i) {
-                    if (recipes[i].output == cls) {
-                        idx = i;
-                        break;
-                    }
+                    bool hasHead = false;
+                    for (const auto& in : recipes[i].inputs) hasHead = hasHead || in.first == head;
+                    if (recipes[i].output == cls && hasHead) { idx = i; break; }
                 }
+                if (idx >= 0) { gCraftCls = cls; gCraftHeadMat = PtAct_HeadMaterial(head); }
             }
         }
 
@@ -350,7 +396,25 @@ bool PtAct_Step(Scene& world, PtResult& out) {
             // A composed task (stone_pickaxe) equips its class (tool_pickaxe); the first carried cell of that id wins.
             std::string want = gAct.a;
             std::string cls, head;
-            if (PtAct_ComposedLookup(gAct.a, cls, head)) want = cls;
+            if (PtAct_ComposedLookup(gAct.a, cls, head)) {
+                // A bronze pickaxe is not a stone pickaxe: the copy's head material must match.
+                const std::string wantHead = PtAct_HeadMaterial(head);
+                int cell = -1;
+                const auto& grid = inventory.grid();
+                for (size_t i = 0; i < grid.size(); ++i)
+                    if (grid[i].id == cls && Composed_HeadOf(cls, grid[i].data) == wantHead) { cell = (int)i; break; }
+                if (cell < 0) {
+                    out.code = "not_carried";
+                } else {
+                    inventory.preferred = cell;
+                    terrainTool.heldTool = cls;
+                    out.ok = true;
+                    out.text = "equipped " + cls;
+                }
+                gScenarioInput = false;
+                gFakeHeld = 0;
+                return true;
+            }
 
             int cell = PtAct_FindCell(inventory.grid(), want);
             if (cell < 0) {
@@ -662,6 +726,7 @@ bool PtAct_Step(Scene& world, PtResult& out) {
     }
 
     if (gAct.verb == "goto") {
+        if (!gBody) { gDone = true; out.code = "none_near"; out.text = "no home body set"; return true; }
         const DVec3 pl = gBody->toLocalD(player.position);
         if (gGotoPhase == 0) { // first frame: resolve the target
             DVec3 target;
@@ -726,15 +791,15 @@ bool PtAct_Step(Scene& world, PtResult& out) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nearest plant " + std::to_string((DVec3(p.base) - pl).length()) + " m away; goto first"; return true;
             }
             const std::string treeLog = tree ? WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log : std::string();
-            gGatherDrops = PtAct_GatherDrops(tree, stone, treeLog); gGatherBefore.clear(); for (const auto& d : gGatherDrops) gGatherBefore.push_back(inventory.count(d)); gGatherNeed = gAct.n; gGatherNoGain = 0.0; gGatherTool = terrainTool.heldTool; gGatherPlantId = p.id; gGatherPhase = 1;
+            gGatherDrops = PtAct_GatherDrops(tree, stone, treeLog); gGatherBefore.clear(); for (const auto& d : gGatherDrops) gGatherBefore.push_back(inventory.count(d)); gGatherNeed = gAct.n; gGatherNoGain = 0.0; gGatherTool = terrainTool.heldTool; gGatherPlantId = p.id; gGatherAt = p.base; gGatherLost = 0.0; gGatherLast = 0; gGatherPhase = 1;
             gScenarioInput = true; gFakeHeld |= 1ull << (int)Act::Primary;
             return false;
         }
         if (gGatherPhase == 1) {
-            gGatherNoGain += GameFrameTime();
             int gained = 0; for (size_t i = 0; i < gGatherDrops.size(); ++i) gained += inventory.count(gGatherDrops[i]) - gGatherBefore[i];
+            if (gained > gGatherLast) { gGatherLast = gained; gGatherNoGain = 0.0; } else gGatherNoGain += GameFrameTime();
             if (gained >= gGatherNeed) {
-                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.gained = gained; out.text = "gathered " + std::to_string(gained) + " of " + gGatherDrops[0]; return true;
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.gained = gained; out.text = "gathered " + std::to_string(gained) + " of " + gGatherDrops[0]; return true;
             }
             if (terrainTool.heldTool != gGatherTool) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "tool_broke"; return true;
@@ -742,18 +807,41 @@ bool PtAct_Step(Scene& world, PtResult& out) {
             if (gGatherNoGain > 120.0) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "timeout"; out.text = "no gain for 120 game s"; return true;
             }
-            const std::string a = gAct.a;
-            const bool tree = a == "tree";
-            const bool stone = a == "stone";
-            Plant p;
-            if (!gBody->trees->nearestPlant(pl.toFloat(), 30.0f, tree, p, stone)) {
-                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 30 m"; return true;
-            }
-            if (p.id != gGatherPlantId) gGatherPlantId = p.id;
-            const Vector3 at = p.base;
+            // Keep aiming at the stored target (chest high) while it is there, not wherever nearestPlant happens to land.
+            const Vector3 upAt = Vector3Normalize(gGatherAt);
+            const Vector3 at = Vector3Add(gGatherAt, Vector3Scale(upAt, 1.0f));
             const Vector3 plF = pl.toFloat();
             const Vector3 eye = Vector3Add(plF, Vector3Scale(Vector3Normalize(plF), 1.6f));
             player.forward = gBody->dirToWorld(Vector3Normalize(Vector3Subtract(at, eye)));
+            uint64_t aimId = 0;
+            const bool aiming = TerrainTool_AimingPlant(&aimId);
+            if (PtAct_GatherLost(gGatherLost, aiming, TerrainTool_ChopProgress(), GameFrameTime(), 1.5)) {
+                // 1.5 s with nothing aimed and nothing being cut: the target is down or unreachable, so look for another.
+                const std::string a = gAct.a;
+                const bool tree = a == "tree";
+                const bool stone = a == "stone";
+                Plant p;
+                if (!gBody->trees->nearestPlant(pl.toFloat(), 30.0f, tree, p, stone)) {
+                    gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 30 m"; return true;
+                }
+                const double d = (DVec3(p.base) - pl).length();
+                if (d <= 3.0) {
+                    gGatherAt = p.base; gGatherLost = 0.0;
+                } else {
+                    gGatherNext = p.base; gGatherNextDist = d; gGatherTravel = PtAct_TravelSeconds(d, player.walkSpeed);
+                    gFakeHeld &= ~(1ull << (int)Act::Primary); gGatherPhase = 2;
+                }
+            }
+            return false;
+        }
+        if (gGatherPhase == 2) {
+            // Charged travel to the next plant, holding the walk toward it the way goto does.
+            gGatherTravel -= GameFrameTime();
+            if (gGatherTravel > 0.0) return false;
+            const DVec3 stand = PtAct_StandPoint(pl, DVec3(gGatherNext));
+            player.placeAt(world, *gBody, (gBody->toWorldD(stand) - world.renderOrigin).toFloat());
+            gMetres += gGatherNextDist; gGatherAt = gGatherNext; gGatherLost = 0.0; gFakeHeld |= 1ull << (int)Act::Primary;
+            gGatherPhase = 1;
             return false;
         }
     }
@@ -875,7 +963,9 @@ bool PtAct_Step(Scene& world, PtResult& out) {
         // Craft complete
         gDone = true;
         out.ok = true;
-        out.gained = inventory.count(gAct.a) - gBefore;
+        // Composed: one cell per unit, counted by class and head material.
+        out.gained = !gCraftCls.empty() ? PtAct_CountCells(inventory.grid(), gCraftCls, gCraftHeadMat) - gBefore
+                                        : inventory.count(gAct.a) - gBefore;
         out.text = "crafted " + gAct.a + " x" + std::to_string(out.gained);
         gScenarioInput = false;
         gFakeHeld = 0;
@@ -1004,6 +1094,33 @@ TEST(PtAct, MineSearchHelpers) {
     EXPECT_EQ(PtAct_MineMaterials("coal"), (std::vector<int>{ 3 }));
     EXPECT_EQ(PtAct_MineMaterials("dirt"), (std::vector<int>{ 1 }));
     EXPECT_TRUE(PtAct_MineMaterials("nonsense").empty());
+}
+
+TEST(PtAct, GatherLost) {
+    double t = 0;
+    EXPECT_FALSE(PtAct_GatherLost(t, true, 0.0f, 0.5, 1.5));
+    EXPECT_EQ(t, 0.0); // aiming: the target is still there
+    EXPECT_FALSE(PtAct_GatherLost(t, false, 0.3f, 0.5, 1.5));
+    EXPECT_EQ(t, 0.0); // being cut: not lost
+    EXPECT_FALSE(PtAct_GatherLost(t, false, 0.0f, 1.0, 1.5));
+    EXPECT_TRUE(PtAct_GatherLost(t, false, 0.0f, 0.5, 1.5));
+    EXPECT_FALSE(PtAct_GatherLost(t, true, 0.0f, 0.1, 1.5));
+    EXPECT_EQ(t, 0.0); // aiming again clears the lost time
+}
+
+TEST(PtAct, HeadMaterial) {
+    EXPECT_EQ(PtAct_HeadMaterial("stone_pick_head"), "stone");
+    EXPECT_EQ(PtAct_HeadMaterial("bronze_pick_head"), "bronze");
+    EXPECT_EQ(PtAct_HeadMaterial("flint"), "flint");
+}
+
+TEST(PtAct, CountCells) {
+    std::vector<InvSlot> g(3);
+    g[0].id = "oak_log"; g[0].centi = 300;
+    g[1].id = "tool_pickaxe"; g[1].centi = 100; g[1].data = "";
+    EXPECT_EQ(PtAct_CountCells(g, "tool_pickaxe", ""), 1);
+    EXPECT_EQ(PtAct_CountCells(g, "oak_log", ""), 1);
+    EXPECT_EQ(PtAct_CountCells(g, "stick", ""), 0);
 }
 
 #endif
