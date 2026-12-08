@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "structplan.h" // (#3159) plan pools
 #include "ruincache.h" // (#2072) cache lines
 #include "cacheopeners.h"
 #include "magicdiscovery.h" // (#1250) First Sight pages only in chests near a ley line
@@ -17,6 +18,7 @@
 #include "gameui.h"
 #include "telescope.h"
 #include "voxel.h"
+#include "envflag.h" // (#3159) RAYLIBGAME_STRUCTURE_PLANS
 #include "world.h"
 #include "worldtypes.h"
 
@@ -58,10 +60,13 @@ struct Set {
     std::string theme;
     Int3 room{ 0, 0, 0 };
     std::vector<std::pair<Int3, std::string>> breakLoot; // (#1641 slice 2c) props that break open for a loot table ("part ... <material> loot <table>"): by the part's origin
+    std::string pool;            // (#3159) plan pool kind: "ruin" | "camp" (plans <kind>); empty = a literal set
+    int plan = -1;               // (#3159) plan this set's site builds (-2: none, RuleWrite); unused for literal sets
 };
 std::vector<Set> sets;
 std::vector<Set> roomSets; // (#1641) dungeon room templates
 bool loaded = false;
+std::vector<std::string> planTexts[2]; // (#3159) .sp plan texts by kind: 0 ruin, 1 camp, sorted by file name
 
 // Sites: one per 512 m tile at most (#164). Near the start (design 2026-11-17): none within kSpawnKeepOut, and two
 // guaranteed sites - a camp and a ruin - between kRingNear and kRingFar (the "ring" sites, tiles kRingTile + 0/1).
@@ -155,6 +160,7 @@ bool LoadSet(const std::string& path, Set& s) {
         else if (cmd == "weight") ss >> s.weight;
         else if (cmd == "bury") ss >> s.bury;
         else if (cmd == "decay") ss >> s.decay;
+        else if (cmd == "plans") { std::string k; ss >> k; if (k == "ruin" || k == "camp") s.pool = k; } // (#3159)
         else if (cmd == "biomes") {
             std::string b;
             static const char* kBiomes[] = { "Ocean", "Jungle", "Savanna", "Desert", "Badlands", "Forest", "Meadow", "Swamp", "Taiga", "Tundra", "Alpine", "Polar" };
@@ -216,7 +222,7 @@ bool LoadSet(const std::string& path, Set& s) {
     }
     fclose(f);
     if (s.kind == "room") return s.room.x >= 4 && s.room.z >= 4; // (#1641) a room template: its props stay where written
-    if (s.parts.empty()) return false;
+    if (s.parts.empty()) { if (s.pool.empty()) return false; return true; } // (#3159) a pool set has no parts
     // Size and lowest corner 0 (footprints, so turned parts count).
     std::vector<std::pair<Int3, CellShape>> fp;
     Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
@@ -246,6 +252,24 @@ void Ensure() {
             if (e.is_regular_file() && e.path().extension() == ".st") files.push_back(e.path().string());
     std::sort(files.begin(), files.end());
     for (const std::string& f : files) { Set s; if (LoadSet(f, s) && s.kind == "room") roomSets.push_back(std::move(s)); }
+    // (#3159) The plan pools: each kind's .sp texts, sorted by file name.
+    static const char* kPlanKinds[2] = { "ruin", "camp" };
+    for (int k = 0; k < 2; ++k) {
+        files.clear();
+        const std::string dir = std::string("resources/structures/plans/") + kPlanKinds[k];
+        if (fs::exists(dir, ec))
+            for (const auto& e : fs::directory_iterator(dir, ec))
+                if (e.is_regular_file() && e.path().extension() == ".sp") files.push_back(e.path().string());
+        std::sort(files.begin(), files.end());
+        for (const std::string& f : files) {
+            FILE* fp = fopen(f.c_str(), "rb");
+            if (!fp) continue;
+            std::string text; char buf[4096]; size_t n;
+            while ((n = fread(buf, 1, sizeof buf, fp)) > 0) text.append(buf, n);
+            fclose(fp);
+            planTexts[k].push_back(std::move(text));
+        }
+    }
 }
 
 // Turning a part a quarter turn about up (plot y): the origin cell turns as a vector (x, y, z) -> (z, y, -x) and the
@@ -296,7 +320,7 @@ uint64_t TileOf(Vector3 dir, float radius, Vector3* centre) {
     return ((uint64_t)face << 48) | ((uint64_t)i << 24) | (uint64_t)j;
 }
 
-struct Site { bool any = false; int set = -1; Vector3 dir{}; int quarters = 0; uint32_t seed = 0; };
+struct Site { bool any = false; int set = -1; int plan = -1; Vector3 dir{}; int quarters = 0; uint32_t seed = 0; }; // plan (#3159): pool set's plan index, -2 = none (RuleWrite), -1 = not a pool
 
 // Metres along the ground between two directions on a body of this radius.
 float GroundDistance(Vector3 a, Vector3 b, float radius) { return acosf(std::clamp(Vector3DotProduct(a, b), -1.0f, 1.0f)) * radius; }
@@ -314,9 +338,9 @@ bool Wet(const PlanetField& pf, Vector3 d) { // the sea, or a river or lake at t
 }
 // Whether a set's footprint suits a spot (#164 design): dry at the centre, the corners and the edge midpoints of the
 // footprint grown by kWaterMargin, and at most kMaxRise between the lowest and highest of the footprint's own points.
-bool SpotOk(const PlanetField& pf, Vector3 dir, const Set& S, const char** why) {
+bool SpotOk(const PlanetField& pf, Vector3 dir, Int3 size, const char** why) {
     Vector3 t1, t2; TangentAxes(dir, t1, t2);
-    const float half = 0.5f * kCellSize * std::max(S.size.x, S.size.z);
+    const float half = 0.5f * kCellSize * std::max(size.x, size.z);
     float lo = 1e9f, hi = -1e9f;
     for (int k = 0; k < 9; ++k) {
         const float u = (float)(k % 3 - 1), v = (float)(k / 3 - 1);
@@ -328,6 +352,13 @@ bool SpotOk(const PlanetField& pf, Vector3 dir, const Set& S, const char** why) 
     if (hi - lo > kMaxRise) { if (why) *why = "too steep"; return false; }
     return true;
 }
+// (#3159) A pool set's footprint before it builds: a fixed guess per kind (56 cells = 28 m for a ruin, 48 = 24 m, the
+// plan validators' caps); a literal set keeps its own size.
+Int3 SiteSize(const Set& S) {
+    if (S.pool == "ruin") return { 56, 56, 56 };
+    if (S.pool == "camp") return { 48, 48, 48 };
+    return S.size;
+}
 // The body's start (where a new game spawns): the keep-out and the ring sites are measured from it.
 Vector3 StartOf(const PlanetField& pf, unsigned int bodySeed) {
     static std::unordered_map<uint64_t, Vector3> cache;
@@ -337,7 +368,15 @@ Vector3 StartOf(const PlanetField& pf, unsigned int bodySeed) {
     return cache[key] = pf.findSpawnDir(bodySeed);
 }
 bool Allows(const Set& st, int biome, const char* kind, bool unguarded = false) {
+    if (!st.pool.empty() && !EnvFlagOr("RAYLIBGAME_STRUCTURE_PLANS", true)) return false; // (#3159) =0 turns plan pools off
     return (!kind || st.kind == kind) && (!unguarded || st.guards.empty()) && (st.biomes.empty() || std::find(st.biomes.begin(), st.biomes.end(), biome) != st.biomes.end());
+}
+// (#3159) The plan a pool set's site builds: one of its kind's .sp texts by the site hash, or -2 (none shipped: the
+// rule-written plan); -1 for a literal set.
+int PickPlan(const Set& st, uint32_t h) {
+    if (st.pool.empty()) return -1;
+    const size_t n = planTexts[st.pool == "ruin" ? 0 : 1].size();
+    return n ? (int)(h % (uint32_t)n) : -2;
 }
 // A set the biome allows (of `kind` if given), by weight; -1 none.
 int PickSet(int biome, const char* kind, uint32_t& h, bool unguarded = false) {
@@ -366,9 +405,9 @@ Site RingSite(const PlanetField& pf, Vector3 start, int k) {
         const Vector3 d = Vector3Normalize(Vector3Add(start, Vector3Add(Vector3Scale(t1, cosf(ang) * dist / pf.radius), Vector3Scale(t2, sinf(ang) * dist / pf.radius))));
         if (Wet(pf, d)) continue;
         const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), kKinds[k], h, true); // no guards this near the start
-        if (set < 0 || !SpotOk(pf, d, sets[set], nullptr)) continue;
+        if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
         if (k == 1) { const Site camp = RingSite(pf, start, 0); if (camp.any && GroundDistance(camp.dir, d, pf.radius) < kSpawnKeepOut) continue; }
-        s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
+        s.any = true; s.set = set; s.plan = PickPlan(sets[set], h); s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
         return cache[key] = s;
     }
     return cache[key] = s;
@@ -390,8 +429,8 @@ Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radiu
         for (int k = 0; k < 2 && !nearRing; ++k) { const Site r = RingSite(pf, start, k); nearRing = r.any && GroundDistance(r.dir, d, radius) < kSpawnKeepOut; }
         if (nearRing) continue;
         const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), nullptr, h);
-        if (set < 0 || !SpotOk(pf, d, sets[set], nullptr)) continue;
-        s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
+        if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
+        s.any = true; s.set = set; s.plan = PickPlan(sets[set], h); s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
         return s;
     }
     return s;
@@ -927,13 +966,48 @@ void PlanDungeon(BuildJob& job, Planetoid& body, const PlanetField& pf, const Pl
 // Build one site (its tile id for the discovery record; world for its guards, null: none): -1 if the spot doesn't
 // suit (water, too steep, someone's plot nearby), else the parts placed.
 int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t tile, const Site& site, bool force) {
-    const Set& S = sets[site.set];
+    const Set& S0 = sets[site.set];
     const float e = pf.elevation(site.dir);
     if (e < 1.0f) { lastSkip = "the sea"; return -1; }
     if (pf.inlandWaterNear(site.dir, 0.0f)) {
         const float w = pf.waterElevation(site.dir);
         if (w != PlanetField::kNoWater && w > e - 0.5f) { lastSkip = "a river or lake"; return -1; }
     }
+    // (#3159) A pool set builds one plan: its .sp text, or the rule-written text when the site has no plan or the
+    // folder is empty. The built set feeds the rest of this function unchanged; a plan that fails to build falls back
+    // to the first literal set of the same kind.
+    Set poolSet;
+    const Set* Sp = &S0;
+    if (!S0.pool.empty()) {
+        const int biome = (int)pf.biomeAt(site.dir, e);
+        const int k = S0.pool == "ruin" ? 0 : 1;
+        const SiteBrief brief = StructPlan_PlaceholderBrief(S0.kind, BiomeName((Biome)biome), site.seed);
+        std::string text = (site.plan >= 0 && site.plan < (int)planTexts[k].size())
+            ? planTexts[k][site.plan] : StructPlan_RuleWrite(brief, site.seed);
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        if (StructPlan_Build(text, brief, site.seed, out, issues)) {
+            poolSet = S0;
+            poolSet.decay = 0.0f; // the plan decays with BuildSite's formula (#3159 phase A)
+            poolSet.parts = std::move(out.parts);
+            for (const auto& t : out.loots) poolSet.loots.push_back({ { t.second.x, t.second.y, t.second.z }, t.first });
+            poolSet.size = out.size;
+            poolSet.bury = out.bury;
+            poolSet.yOffset = 0; // the build already normalised parts to a 0 corner (structplan_detail.cpp:380-391)
+            poolSet.guards.clear();
+            for (const auto& g : out.guards) poolSet.guards.push_back({ g.first, g.second });
+            Sp = &poolSet;
+        } else {
+            for (int i = 0; i < (int)sets.size(); ++i)
+                if (sets[i].kind == S0.kind && sets[i].pool.empty()) {
+                    Site s2 = site; s2.set = i; s2.plan = -1;
+                    return BuildSite(world, body, pf, tile, s2, force);
+                }
+            lastSkip = "the plan did not build";
+            return -1;
+        }
+    }
+    const Set& S = *Sp;
     const Vector3 ground = Vector3Scale(site.dir, pf.radius + e);
     // Steepness over the footprint's corners; the structure stands on the lowest of them.
     const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(site.dir, fabsf(site.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -946,7 +1020,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         lo = std::min(lo, ek); hi = std::max(hi, ek);
     }
     (void)hi; // (the footprint's rise is SpotOk's)
-    if (const char* why = ""; !force && !SpotOk(pf, site.dir, S, &why)) { lastSkip = why; return -1; }
+    if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
     if (!body.plots) body.plots = std::make_unique<PlotSet>();
     if (!force && body.plots->plotFor(ground, 40.0f, false)) { lastSkip = "a build nearby"; return -1; }
     Plot* plot = body.plots->plotFor(ground, 0.0f, true);
@@ -1781,7 +1855,7 @@ bool Structures_TestPlacement(const Planetoid& body, float range, uint64_t& hash
     for (const auto& [tile, s] : found) {
         const Set& S = sets[s.set];
         Vector3 u1, u2; TangentAxes(s.dir, u1, u2);
-        const float half = 0.5f * kCellSize * std::max(S.size.x, S.size.z);
+        const float half = 0.5f * kCellSize * std::max(SiteSize(S).x, SiteSize(S).z);
         float lo = 1e9f, hi = -1e9f; bool dry = true;
         for (int i = 0; i < 25; ++i) {
             const float u = (float)(i % 5 - 2) * 0.5f, v = (float)(i / 5 - 2) * 0.5f;
@@ -1851,3 +1925,28 @@ bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, M
 int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }
 double Structures_LastUpdateMs() { return lastUpdateMs; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(StructurePlans, PoolSetLoads) {
+    const char* path = "structure_plans_pool_test.st";
+    if (FILE* f = fopen(path, "w")) { fputs("name Test pool\nkind ruin\nbiomes any\nweight 1.0\nplans ruin\n", f); fclose(f); }
+    Set s;
+    EXPECT_TRUE(LoadSet(path, s)) << "a 'plans ruin' set with no parts must load";
+    EXPECT_EQ(s.pool, "ruin");
+    EXPECT_TRUE(s.parts.empty());
+    EXPECT_EQ(s.size.x, 1); EXPECT_EQ(s.size.y, 1); EXPECT_EQ(s.size.z, 1);
+    std::remove(path);
+}
+
+TEST(StructurePlans, SiteSizeGuess) {
+    Set ruin; ruin.pool = "ruin";
+    EXPECT_EQ(SiteSize(ruin).x, 56); EXPECT_EQ(SiteSize(ruin).z, 56);
+    Set camp; camp.pool = "camp";
+    EXPECT_EQ(SiteSize(camp).x, 48); EXPECT_EQ(SiteSize(camp).z, 48);
+    Set literal; literal.size = { 7, 3, 5 };
+    EXPECT_EQ(SiteSize(literal).x, 7); EXPECT_EQ(SiteSize(literal).y, 3); EXPECT_EQ(SiteSize(literal).z, 5);
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS
