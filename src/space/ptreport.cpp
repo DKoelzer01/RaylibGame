@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 // One CSV field: quoted (RFC 4180) when the text could otherwise split the field.
@@ -206,6 +209,21 @@ static std::string PtReport_Report(const PtRunLog& log) {
   return s;
 }
 
+// The five report files in dir, each written whole; false as soon as one file cannot be opened.
+bool PtReport_Write(const PtRunLog& log, const std::string& dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  const char* names[5] = { "report.md", "milestones.csv", "turns.jsonl", "stalls.md", "handbook.md" };
+  std::string contents[5] = { PtReport_Report(log), PtReport_Csv(log), PtReport_Jsonl(log), PtReport_Stalls(log), PtReport_Handbook(log) };
+  for (int i = 0; i < 5; ++i) {
+    FILE* f = fopen((std::filesystem::path(dir) / names[i]).string().c_str(), "wb");  // "wb": no CRLF translation on Windows
+    if (!f) return false;
+    fwrite(contents[i].data(), 1, contents[i].size(), f);
+    fclose(f);
+  }
+  return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -330,5 +348,41 @@ TEST(PtReport, Report) {
       "2. Chop a tree for logs: 3 turns, 0 failed actions, 4 calls\n"));
   EXPECT_NE(std::string::npos, s.find("median model ms: 200.0\np95 model ms: 300.0\nbad replies: 1\n"));
   EXPECT_NE(std::string::npos, s.find("## Handbook\n\ncampfire needs logs\n"));
+}
+
+TEST(PtReport, Write) {
+  PtRunLog log;
+  PtMilestone m;
+  m.tier = 0; m.task = "TIER CLOSED"; m.text = "Tier 0 closed";
+  m.doneTurn = 61; m.doneGameMin = 47.0;
+  m.turnsSpent = 61; m.calls = 70; m.failedActions = 11; m.assists = 1;
+  m.walkthroughMin = 60.0;
+  log.milestones = {m};
+  PtStallRec r;
+  r.rule = "repeat_fail"; r.turn = 3;
+  r.task = "craft kiln"; r.tried = "craft kiln x3"; r.assist = "hint"; r.snapshot = "obs";
+  log.stalls = {r};
+  PtTurnLog TL;
+  TL.t.turn = 1; TL.t.gameSeconds = 46.5; TL.modelMs = 1234.5; TL.action = "gather tree 4";
+  log.turns = {TL};
+  log.handbook = {"note"};
+
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "ptreport-write-test";
+  std::filesystem::remove_all(dir);
+  EXPECT_TRUE(PtReport_Write(log, dir.string()));
+  for (const char* name : { "report.md", "milestones.csv", "turns.jsonl", "stalls.md", "handbook.md" })
+    EXPECT_TRUE(std::filesystem::exists(dir / name)) << name;
+
+  std::ifstream report((dir / "report.md").string());
+  const std::string all((std::istreambuf_iterator<char>(report)), std::istreambuf_iterator<char>());
+  EXPECT_NE(std::string::npos, all.find("TIER CLOSED"));
+
+  std::ifstream csv((dir / "milestones.csv").string());
+  std::string first;
+  std::getline(csv, first);
+  EXPECT_EQ("tier,task,text,done_turn,done_game_min,turns_spent,calls,failed_actions,assists,walkthrough_min", first);
+
+  report.close(); csv.close(); // Windows cannot remove a file that is still open
+  std::filesystem::remove_all(dir);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
