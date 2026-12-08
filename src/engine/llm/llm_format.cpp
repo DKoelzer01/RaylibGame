@@ -427,7 +427,7 @@ bool Rbm_Write(const RbmBuild& in, std::vector<uint8_t>* out, std::string* err) 
     for (size_t i = 0; i < in.tensors.size(); ++i) {
         const RbmBuildTensor& t = in.tensors[i];
         uint64_t expectedOffset = i == 0 ? 0 : alignUp(out->size() - dataOffset);
-        if (expectedOffset != out->size() - dataOffset) out->resize(static_cast<size_t>(expectedOffset), 0);
+        if (expectedOffset != out->size() - dataOffset) out->resize(static_cast<size_t>(dataOffset + expectedOffset), 0);
         out->insert(out->end(), t.data.begin(), t.data.end());
     }
     return true;

@@ -189,18 +189,22 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
     for (uint64_t i = 0; i < tensorCount; ++i) {
         GgufTensor e;
         uint32_t nDims = 0, type = 0;
-        if (!r.str(&e.name) || !r.u32(&nDims) || nDims == 0 || nDims > 4 || !r.u32(&type) || !r.u64(&e.offset)) {
+        if (!r.str(&e.name) || !r.u32(&nDims) || nDims == 0 || nDims > 4) {
             if (err) *err = "tensor table";
             return false;
         }
         e.nDims = nDims;
-        e.type = type;
-        for (uint32_t d = 0; d < nDims; ++d) {
+        for (uint32_t d = 0; d < nDims; ++d) {   // GGUF order: name, nDims, dims, type, offset
             if (!r.u64(&e.dims[d]) || e.dims[d] == 0) {
                 if (err) *err = "tensor table";
                 return false;
             }
         }
+        if (!r.u32(&type) || !r.u64(&e.offset)) {
+            if (err) *err = "tensor table";
+            return false;
+        }
+        e.type = type;
         if (type == 0 || type == 1 || type == 8 || type == 12 || type == 14) {   // f32, f16, Q8_0, Q4_K, Q6_K
             uint64_t bytes = 0;
             if (!Rbm_TensorBytes(type, e.dims, nDims, &bytes)) {
