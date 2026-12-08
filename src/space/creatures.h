@@ -40,6 +40,10 @@ enum class Aggro : uint8_t { Passive, Defensive, Territorial, Predator };
 enum class LightPref : uint8_t { None, Avoids, Drawn };
 enum class Habitat : uint8_t { Surface, Night, Cave, Mouth, Dungeon };
 
+// (#3092) Scavenger moves: what the attack picker can choose besides the plain strike.
+enum class MoveKind : uint8_t { Approach, Light, Circle, BackOff, Heavy, Feint, Count };
+const char* Move_Name(MoveKind k);  // "approach","light","circle","back","heavy","feint"
+
 struct CreatureSpec {
     std::string id, faction;
     int factionIdx = -1;
@@ -81,6 +85,9 @@ struct CreatureSpec {
     int corrode = 0;
     // Its attack (the combat steps' timing: telegraphed wind-up, the strike, a cooldown).
     float damage = 8.0f, reach = 1.0f, windUp = 0.5f, cooldown = 1.2f, knockback = 6.0f, poise = 0.0f;
+    // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
+    float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
+    float heavyWind = 1.8f, heavyDamage = 1.7f, feintGap = 0.7f; // heavy: wind-up and damage multipliers; feintGap: min s after a feint before a real wind-up
     DamageType type = DamageType::Blunt;
     bool bite = false;         // a bite (poisons through Status_FromHit)
     Resistances resist;
@@ -111,6 +118,9 @@ struct CreatureSpec {
     // generic lines.
     std::string sayWindup, sayHit;
 };
+
+// (#3092) A species with a move picker: false means the brain runs the old attack code alone.
+inline bool Creature_HasMoves(const CreatureSpec& c) { return c.mvCircle > 0.0f || c.mvBack > 0.0f || c.mvHeavy > 0.0f || c.mvFeint > 0.0f; }
 
 // "id | faction | key=value ..." (see creatures.txt). False with a reason on an unknown key or a bad value.
 bool Creatures_ParseLine(const std::string& line, CreatureSpec& out, std::string* error = nullptr);
@@ -170,6 +180,7 @@ struct BrainInput {
     bool hurt = false; uint64_t hurtBy = 0; Vector3 hurtFrom{}; // hit this step, and by whom
     bool heardNoise = false; Vector3 noiseAt{};
     bool lightNear = false;    // (#1227) a light within its wake range (a carried one, a lamp, a fire)
+    bool targetSwinging = false; // the player's melee swing runs within 6 m
 };
 
 // (#3091) The motor action machine: owns every timer of an attack (wind-up start, wind-up length, strike, cooldown). The brain only asks.
@@ -198,6 +209,22 @@ inline bool Motor_Tick(MotorState& m, double now, float windUp) {
 // The cooldown starts now without a strike (the lurker's drop).
 inline void Motor_StartCooldown(MotorState& m, double now) { m.lastStrike = now; }
 
+struct FightMemory {            // (#3092) what it learned of the player in this fight; decays, reset when the fight ends
+    float swings = 0.0f;        // the player's recent melee swings (+1 each, decays with a 6 s time constant)
+    float avoided = 0.0f;       // 0..1: share of its recent strikes the player dodged or parried
+    bool swingOn = false;       // a swing was in progress last step (a rising edge counts)
+    double lastSwing = -1e9;    // sim time of the last swing start
+};
+enum class StrikeResult { Hit, Dodged, Parried, Blocked };
+inline uint32_t& Move_RngStep(uint32_t& s) { s = s * 1664525u + 1013904223u; return s; }
+inline float Move_Rand01(uint32_t& s) { return (float)(Move_RngStep(s) >> 8) * (1.0f / 16777216.0f); }
+// Weights per MoveKind (index = (int)MoveKind). dist = distance to the target; attackOk = motor ready and any feint gap over.
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count]);
+// Roulette over w with u01 in [0,1); MoveKind::Approach when all weights are 0.
+MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01);
+void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 + 0.4*(Dodged or Parried ? 1 : 0)
+
+constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {
     Mood mood = Mood::Idle;
     float timer = 0.0f;        // s left in idle / wander / alert / retreat / flee
@@ -205,9 +232,12 @@ struct BrainState {
     double angryUntil = -1.0;  // defensive / territorial: after a hit
     uint64_t angryAt = 0;
     MotorState motor;          // (#3091) attack timers
+    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem;
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
 };
+
+inline void Brain_SeedFromId(BrainState& s, uint64_t id) { if (s.rng == kBrainRngDefault) s.rng = (uint32_t)(id * 2654435761ull) | 1u; }
 
 struct BrainOut {
     Mood mood = Mood::Idle;
@@ -218,6 +248,7 @@ struct BrainOut {
     bool windUpStarted = false;// the telegraph (a sound, a toast)
     bool strike = false;       // the attack lands now (if the target is still in reach + 0.4 m)
     uint64_t target = 0;
+    MoveKind moveKind = MoveKind::Approach; bool picked = false, heavy = false, feint = false; int strafe = 0; float windUp = 0.0f; // moveKind: the circle/back-off running, or the attack that just started; picked: a pick this step; feint: a feint broke off this step; strafe -1/0/1
 };
 
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt);

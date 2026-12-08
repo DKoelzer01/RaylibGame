@@ -35,6 +35,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in); // this frame's aim and a
 bool Animals_Aiming();                    // the crosshair is on an animal (the terrain tool holds off)
 int Animals_AimedIndex();                 // the animal under the crosshair, -1 none (#1249: studying by looking)
 std::pair<std::string, std::string> Animals_SpeciesOf(int index); // its species (id, display name); empty if none
+bool Animals_SpeciesStats(const std::string& id, float& health, float& walk, float& run); // (#3093) a species row's health and walk/run speeds (m/s) from animals.txt; false when the species is unknown
 // (#1216) Melee in phases (melee.h): a swing under way (the terrain tool holds off too), its pose for the held tool (phase:
 // 1 wind-up, 2 hit window, 3 recovery; f its progress; charge 0..1 the heavy's extra pull; back: the chained light), the soft
 // lock-on (the view eases toward it; 0 none), hits landed (tests).
@@ -104,6 +105,7 @@ float Animals_DistanceToPlayer(uint64_t netId); // m from the local player; -1: 
 // Every species as (id, display name), in animals.txt order: the Creative tab's spawner (#529).
 std::vector<std::pair<std::string, std::string>> Animals_SpeciesList();
 double Animals_BiteWindUp();            // s from a hostile's warning to its strike (#165)
+int Animals_MovesPicked(int kind);      // (#3092 tests) picks so far per (int)MoveKind
 int Animals_Nearest(Vector3 bodyLocal, float range);          // index or -1
 Vector3 Animals_Position(int index);                           // body-local
 // (#1221) The creature on `body` whose capsule (widened by `radius`) the segment a..b (body-local) passes through first, or
