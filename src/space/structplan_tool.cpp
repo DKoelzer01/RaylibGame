@@ -67,14 +67,16 @@ std::string SpTool_Signature(const StructPlan& p) {
 std::string SpTool_RequestJson(const std::string& model,
                                const std::vector<std::pair<std::string, std::string>>& messages,
                                const std::string& grammar,
-                               unsigned seed) {
+                               unsigned seed,
+                               bool useGrammar) {
     std::string json = "{\"model\":\"" + PtJson_Escape(model) + "\",\"messages\":[";
     for (size_t i = 0; i < messages.size(); ++i) {
         if (i) json += ",";
         json += "{\"role\":\"" + PtJson_Escape(messages[i].first) + "\",\"content\":\"" + PtJson_Escape(messages[i].second) + "\"}";
     }
-    json += "],\"grammar\":\"" + PtJson_Escape(grammar) + "\","
-            "\"temperature\":1.0,\"top_p\":0.95,\"top_k\":20,"
+    json += "]";
+    if (useGrammar) json += ",\"grammar\":\"" + PtJson_Escape(grammar) + "\"";
+    json += ",\"temperature\":1.0,\"top_p\":0.95,\"top_k\":20,"
             "\"seed\":" + std::to_string(seed) + ","
             "\"max_tokens\":800,"
             "\"chat_template_kwargs\":{\"reasoning_effort\":\"off\"},"
@@ -95,7 +97,8 @@ SpToolOutcome SpTool_GenerateOne(const std::string& model,
                                  const std::string& outDir,
                                  const std::string& kind,
                                  const std::string& biome,
-                                 unsigned seed) {
+                                 unsigned seed,
+                                 bool useGrammar) {
     SiteBrief brief = StructPlan_PlaceholderBrief(kind, biome, seed);
 
     // System prompt: read rules file, then append two example writes.
@@ -127,14 +130,16 @@ SpToolOutcome SpTool_GenerateOne(const std::string& model,
 
     std::filesystem::create_directories(outDir);
     std::string bodyFile = outDir + "/req.json";
-    PtLlm_WriteFile(bodyFile, SpTool_RequestJson(model, messages, StructPlan_Grammar(kind), seed));
+    PtLlm_WriteFile(bodyFile, SpTool_RequestJson(model, messages, StructPlan_Grammar(kind), seed, useGrammar));
 
     // First attempt.
     std::string reply, err, content;
     if (!PtLlm_CallAuth(url + "/v1/chat/completions", bodyFile, keyFile, 180, reply, err)) {
+        std::printf("structplan: seed %u: call failed: %s\n", seed, err.c_str());
         return { false, false, "", "call" };
     }
     if (!PtJson_Content(reply, content)) {
+        std::printf("structplan: seed %u: no plan in reply: %.300s\n", seed, reply.c_str());
         return { false, false, "", "json" };
     }
 
@@ -147,12 +152,14 @@ SpToolOutcome SpTool_GenerateOne(const std::string& model,
     messages.push_back({ "assistant", content });
     messages.push_back({ "user", "The plan failed: " + iss[0].validator + ": " + iss[0].message + ". Write the whole plan again, fixed." });
 
-    PtLlm_WriteFile(bodyFile, SpTool_RequestJson(model, messages, StructPlan_Grammar(kind), seed));
+    PtLlm_WriteFile(bodyFile, SpTool_RequestJson(model, messages, StructPlan_Grammar(kind), seed, useGrammar));
 
     if (!PtLlm_CallAuth(url + "/v1/chat/completions", bodyFile, keyFile, 180, reply, err)) {
+        std::printf("structplan: seed %u: call failed: %s\n", seed, err.c_str());
         return { false, true, "", "call" };
     }
     if (!PtJson_Content(reply, content)) {
+        std::printf("structplan: seed %u: no plan in reply: %.300s\n", seed, reply.c_str());
         return { false, true, "", "json" };
     }
 
@@ -167,7 +174,7 @@ SpToolOutcome SpTool_GenerateOne(const std::string& model,
 
 // Plan generation (#3159 phase A) and plan checking, no window:
 //   game.exe --structure-plans [N] [--plan-kind ruin|camp] [--plan-out dir] [--plan-url url] [--plan-key file]
-//            [--plan-seed n] [--plan-model name]
+//            [--plan-seed n] [--plan-model name] [--plan-no-grammar]
 //   game.exe --plan-check <file.sp | dir>
 // -1 when neither flag is present, so main() carries on into the game.
 int StructPlan_ToolMain(int argc, char** argv) {
@@ -181,6 +188,7 @@ int StructPlan_ToolMain(int argc, char** argv) {
 
     // ---- flags ("--flag value"), with their defaults ----
     std::string kind = "ruin", outDir = "build/structplans", url = "http://192.168.4.29:8095", model = "qwen4";
+    bool useGrammar = true;
     std::string checkPath;
     int count = 1;
     unsigned seed = 1;
@@ -207,6 +215,7 @@ int StructPlan_ToolMain(int argc, char** argv) {
         if (a == "--plan-seed") { if (i + 1 >= argc) return missing("--plan-seed"); seed = (unsigned)atoi(argv[++i]); continue; }
         if (a == "--plan-model") { if (i + 1 >= argc) return missing("--plan-model"); model = argv[++i]; continue; }
         if (a == "--plan-check") { if (i + 1 >= argc) return missing("--plan-check"); checkPath = argv[++i]; continue; }
+        if (a == "--plan-no-grammar") { useGrammar = false; continue; }
     }
     if (kind != "ruin" && kind != "camp") { printf("structplan: bad --plan-kind\n"); return 1; }
 
@@ -222,7 +231,7 @@ int StructPlan_ToolMain(int argc, char** argv) {
             ++asked;
             const unsigned s = seed + (unsigned)i;
             const std::string biome = kBiomes[i % 4];
-            const SpToolOutcome o = SpTool_GenerateOne(model, url, keyFile, outDir, kind, biome, s);
+            const SpToolOutcome o = SpTool_GenerateOne(model, url, keyFile, outDir, kind, biome, s, useGrammar);
             if (o.retried) ++retried;
             if (!o.ok) { ++rejected; byValidator[o.rejectValidator]++; continue; }
             StructPlan p;
@@ -386,6 +395,63 @@ TEST(StructPlanTool, CannedReplyAccepted) {
     EXPECT_EQ(1u, n);
     EXPECT_NE(std::string::npos, out.find("accepted 1"));
     EXPECT_NE(std::string::npos, out.find("duplicates 1"));
+
+    SpTool_UnsetLlmCmd();
+}
+
+TEST(StructPlanTool, ServerErrorShown) {
+    const std::string dir = UnitTest::ScratchDir(); // fresh empty temp dir
+
+    // The error body the server sends when the grammar flag is missing.
+    ASSERT_TRUE(PtLlm_WriteFile(dir + "/reply.json", "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"start the server with --gbnf-grammar on\"}}"));
+    ASSERT_TRUE(PtLlm_WriteFile(dir + "/key", "sk-test\n"));
+
+    // type/cat prints the reply file in place of the curl call; Windows paths may carry backslashes.
+#ifdef _WIN32
+    SpTool_SetLlmCmd("type \"" + dir + "/reply.json\"");
+#else
+    SpTool_SetLlmCmd("cat \"" + dir + "/reply.json\"");
+#endif
+
+    // Capture the tool's stdout: the summary line is the assertion below.
+    const std::string capFile = dir + "/cap.txt";
+    const std::string keyFile = dir + "/key";
+    FILE* cap = fopen(capFile.c_str(), "w");
+    ASSERT_NE(cap, nullptr);
+    fflush(stdout);
+#ifdef _WIN32
+    const int saved = _dup(_fileno(stdout));
+    _dup2(_fileno(cap), _fileno(stdout));
+#else
+    const int saved = dup(1);
+    dup2(fileno(cap), 1);
+#endif
+
+    char* av[] = { (char*)"game", (char*)"--structure-plans", (char*)"1", (char*)"--plan-out", (char*)dir.c_str(),
+                   (char*)"--plan-key", (char*)keyFile.c_str(), (char*)"--plan-no-grammar" };
+    const int rc = StructPlan_ToolMain(8, av);
+
+    fflush(stdout);
+#ifdef _WIN32
+    _dup2(saved, _fileno(stdout));
+    _close(saved);
+#else
+    dup2(saved, 1);
+    close(saved);
+#endif
+    fclose(cap);
+
+    std::ifstream capIn(capFile);
+    const std::string out = std::string((std::istreambuf_iterator<char>(capIn)), std::istreambuf_iterator<char>());
+
+    EXPECT_EQ(0, rc);
+    EXPECT_NE(std::string::npos, out.find("no plan in reply"));
+    EXPECT_NE(std::string::npos, out.find("gbnf-grammar"));
+    EXPECT_NE(std::string::npos, out.find("rejected 1"));
+    size_t n = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir))
+        if (e.path().extension() == ".sp") ++n;
+    EXPECT_EQ(0u, n);
 
     SpTool_UnsetLlmCmd();
 }
