@@ -19,7 +19,8 @@
 namespace {
 
 const int kMaxInventory = 24, kMaxNearby = 8, kMaxMachines = 6;
-const int kMaxCanCraft = 12, kMaxNewRecipes = 12, kMaxEvents = 6;
+// 40: the tier-0 list is ~20 items; a smaller cap hid stone_pick_head and the model missed it.
+const int kMaxCanCraft = 40, kMaxNewRecipes = 12, kMaxEvents = 6;
 const size_t kMaxTextLength = 2800;
 
 std::string Join(const std::vector<std::string>& entries, size_t count) {

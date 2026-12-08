@@ -534,6 +534,8 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             out.text = shown > 0 ? text : "none known";
         } else {
             out.code = "unknown";
+            // Name the forms this verb takes instead of dead-ending.
+            out.text = "read knows: recipes, recipe <item>, quests";
         }
         out.ok = out.ok && out.code.empty();
         gScenarioInput = false;

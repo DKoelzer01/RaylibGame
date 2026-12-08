@@ -23,10 +23,12 @@ const std::string& PtPolicy_SystemPrompt() {
         "take campfire - take a machine's output\n"
         "use <machine> <action> - operate a machine (read about it first)\n"
         "wait 60 campfire - wait 60 seconds, or until the machine's output changes\n"
-        "read campfire - read the game's help on a topic\n"
+        "read recipes - list every recipe you know, with its inputs\n"
+        "read recipe stone_pickaxe - the inputs of one recipe\n"
+        "read quests - the task list\n"
         "note campfire needs fuel - write one line into your handbook\n"
         "Reply with up to two lines starting THINK:, then exactly one line starting ACT: with the verb and its arguments.\n"
-        "Rules: one action per reply; no coordinates; use read when unsure; use note for what you learned.";
+        "Rules: one action per reply; no coordinates; use read recipes when unsure what to craft; use note for what you learned.";
     return s;
 }
 
