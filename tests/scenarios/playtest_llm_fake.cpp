@@ -39,7 +39,7 @@ void Begin(ScenarioCtx& c) {
 } // namespace
 
 SCENARIO("playtest/llm-fake") {
-    s.tags = { "playtest" };
+    s.tags = { "playtest", "local" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 120.0;
     s.step("fixture reply, 3 turns", 60.0, [](ScenarioCtx& c) {
