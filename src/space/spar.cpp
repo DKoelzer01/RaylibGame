@@ -552,12 +552,16 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     if (r.walk <= 0.0f) r.walk = w;
     if (r.run <= 0.0f) r.run = ru;
 
+    // (#3248) --gym-cunning overrides the species row's cunning; the cap keeps the picker's weights sane.
+    CreatureSpec spec = *c;
+    if (cfg.cunning >= 0.0f) spec.cunning = std::min(cfg.cunning, 1.0f);
+
     std::vector<GymFight> out;
     out.reserve(r.fights);
     for (int i = 0; i < r.fights; ++i) {
         r.fightNo = i; // the trace rows carry the fight number
         uint32_t fightSeed = r.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
-        out.push_back(Gym_RunFight(*c, r, fightSeed));
+        out.push_back(Gym_RunFight(spec, r, fightSeed));
     }
     return out;
 }
@@ -724,6 +728,8 @@ int Gym_Main(int argc, char** argv) {
             cfg.botLevel = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--gym-group") && i + 1 < argc) {
             cfg.group = std::max(1, atoi(argv[++i]));       // (#3245) 3: a Scavenger group with its thrower
+        } else if (!strcmp(argv[i], "--gym-cunning") && i + 1 < argc) {
+            cfg.cunning = (float)atof(argv[++i]);           // (#3248) overrides the species row's cunning, for the A/B
         } else if (!strcmp(argv[i], "--gym-legacy")) {
             cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
         } else if (!strcmp(argv[i], "--gym-trace") && i + 1 < argc) {
