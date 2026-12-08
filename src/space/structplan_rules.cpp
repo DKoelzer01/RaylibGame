@@ -67,6 +67,42 @@ SiteBrief StructPlan_PlaceholderBrief(const std::string& kind, const std::string
     return brief;
 }
 
+std::string StructPlan_RuleWrite(const SiteBrief& brief, unsigned seed) {
+    // Room count: 2..5 for a ruin, 2..3 otherwise.
+    const int n = 2 + (brief.kind == "ruin" ? (int)(seed % 4) : (int)(seed % 2));
+    // The non-entry rooms cycle the kind's tags from (seed / 4) % 4.
+    static const char* kRuinTags[] = { "hall", "storage", "sleeping", "shrine" };
+    static const char* kCampTags[] = { "hearth", "sleeping", "storage", "hearth" };
+    const char* const* tags = (brief.kind == "ruin") ? kRuinTags : kCampTags;
+    const unsigned start = (seed / 4) % 4;
+
+    std::string out;
+    out += "plan 1\n";
+    out += "name Rule write " + brief.kind + "\n";
+    out += "kind " + brief.kind + "\n";
+    out += "biomes " + brief.biome + "\n";
+    out += "style stone_brick oak_planks\n";
+    // Footprint in cells: n rooms of 8 cells in a row, with one room of slack each way (the layout slides rooms).
+    out += "footprint " + std::to_string(n * 8 + 8) + " 16\n";
+    out += "floors 1\n";
+    out += "roof none\n";
+    out += "story entry \"Built by @builder for the valley folk.\"\n"; // the builder resolves @builder from the brief
+    for (int i = 0; i < n; ++i) {
+        // Room ids are letters from 'a' on; the first room is the entry.
+        const std::string id(1, (char)('a' + i));
+        const std::string tag = (i == 0) ? "entry" : tags[(start + (unsigned)(i - 1)) % 4u];
+        out += "room " + id + " 0 8 8 " + tag + "\n";
+    }
+    out += "link outside a door\n";
+    for (int i = 1; i < n; ++i) {
+        const std::string a(1, (char)('a' + i - 1)), b(1, (char)('a' + i));
+        out += "link " + a + " " + b + " door\n";
+    }
+    if (brief.kind == "ruin") out += "loot a ruin_common\n";
+    if (brief.kind == "camp") out += "loot a camp_supplies\n";
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -98,6 +134,14 @@ TEST(StructPlanRules, PlaceholderBriefFacts) {
         ASSERT_EQ(brief.facts.size(), 3u);
         EXPECT_EQ(brief.facts[0].second, "a scout");
         EXPECT_EQ(brief.facts[2].second, "a survey party");
+    }
+}
+
+TEST(StructPlanRules, RuleWriteValid) {
+  for (const char* kind : { "ruin", "camp" })
+    for (unsigned s = 0; s < 200; ++s) {
+      std::vector<SpIssue> iss;
+      EXPECT_TRUE(StructPlan_ValidateSeeds(StructPlan_RuleWrite(StructPlan_PlaceholderBrief(kind, "Meadow", s), s), iss)) << kind << " " << s << ": " << (iss.empty() ? "" : iss[0].message);
     }
 }
 
