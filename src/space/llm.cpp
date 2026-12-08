@@ -279,27 +279,12 @@ TEST(Llm, DevBackendRoundTrip) {
         if (fired) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    std::string bodyFile;
-    if (const char* c = getenv("RAYLIBGAME_PLAYTEST_LLM_CMD")) bodyFile = c;
-    std::string body;
-    { std::ifstream f("llm_body_1.json"); std::string l; while (std::getline(f, l)) body += l; }
-    std::string ls;
-    { std::ifstream f("llm_test_fixture.json"); std::string l; while (std::getline(f, l)) ls += l; }
-    std::string direct;
-    { FILE* p = popen(bodyFile.c_str(), "r"); if (p) { char b[512]; size_t n; while ((n = fread(b, 1, sizeof b, p)) > 0) direct.append(b, n); pclose(p); } }
-    std::string viaCall;
-    { PtLlmReply rep = PtLlm_Call("http://127.0.0.1:9/v1/chat/completions", "llm_body_1.json", 10); viaCall = rep.body + "|" + rep.error; }
     UnsetEnv("RAYLIBGAME_PLAYTEST_LLM_CMD");
     UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
     std::remove("llm_test_fixture.json");
     EXPECT_TRUE(fired);
     EXPECT_EQ(status, LlmStatus::Ok);
     EXPECT_EQ(text, "hello from fake");
-    EXPECT_EQ(bodyFile, std::string("|CMD|") + bodyFile);
-    EXPECT_EQ(body, std::string("|BODY|") + body);
-    EXPECT_EQ(ls, std::string("|FIX|") + ls);
-    EXPECT_EQ(direct, std::string("|DIRECT|") + direct);
-    EXPECT_EQ(viaCall, std::string("|VIA|") + viaCall);
 }
 
 TEST(Llm, DevBackendFailsWhenCmdFails) {
