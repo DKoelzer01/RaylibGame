@@ -26,6 +26,7 @@ const std::string& PtPolicy_SystemPrompt() {
         "read recipes - list every recipe you know, with its inputs\n"
         "read recipe stone_pickaxe - the inputs of one recipe\n"
         "read quests - the task list\n"
+        "read help - list the game's guide topics; read <topic> or read <item> - read that guide page or item page\n"
         "note campfire needs fuel - write one line into your handbook\n"
         "Reply with up to two lines starting THINK:, then exactly one line starting ACT: with the verb and its arguments.\n"
         "Rules: one action per reply; no coordinates; use read recipes when unsure what to craft; use note for what you learned.";

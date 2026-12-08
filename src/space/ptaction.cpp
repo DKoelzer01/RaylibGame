@@ -19,6 +19,7 @@
 #include "machineact.h"
 #include "trees.h"
 #include "composed.h"
+#include "helpmanual.h"
 #include <sstream>
 #include <cstring>
 #include <algorithm>
@@ -532,10 +533,33 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             if ((int)lines.size() > shown) text += "\n... +" + std::to_string((int)lines.size() - shown) + " more";
             out.ok = true;
             out.text = shown > 0 ? text : "none known";
+        } else if (a == "help") {
+            // The guide titles, so the reader can pick one instead of guessing.
+            std::vector<std::string> titles = HelpManual_TopicTitles();
+            std::string list;
+            for (size_t i = 0; i < titles.size(); ++i) { if (i) list += ", "; list += titles[i]; }
+            out.ok = true;
+            out.text = "guides: " + list;
         } else {
-            out.code = "unknown";
-            // Name the forms this verb takes instead of dead-ending.
-            out.text = "read knows: recipes, recipe <item>, quests";
+            // A guide title (the second word joins the query: "read how to craft") or an item id.
+            std::string q = a;
+            if (!gAct.b.empty()) q += " " + gAct.b;
+            std::string title, text;
+            std::string found;
+            if (HelpManual_TopicText(q, title, text)) {
+                found = title + ": " + text;
+            } else if (!HelpManual_ItemText(a).empty()) {
+                found = HelpManual_ItemText(a);
+            }
+            if (!found.empty()) {
+                out.ok = true;
+                // The reader gets at most 1500 characters of a page, so one long guide cannot crowd out the world.
+                out.text = found.size() > 1500 ? found.substr(0, 1500) + " ... (cut)" : found;
+            } else {
+                out.code = "unknown";
+                // Name the forms this verb takes instead of dead-ending.
+                out.text = "read knows: help, a guide title, an item id, recipes, recipe <item>, quests";
+            }
         }
         out.ok = out.ok && out.code.empty();
         gScenarioInput = false;
