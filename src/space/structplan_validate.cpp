@@ -38,7 +38,7 @@ static Int3 SizeOf(const std::vector<Part>& parts) {
 static void Walkable(const std::map<std::tuple<int,int,int>, int>& occ, Int3 size,
     const std::vector<std::pair<std::string, Int3>>& loots,
     const std::vector<SpLadder>& ladders, std::vector<SpIssue>& out) {
-    // An agent position is a cell where the feet stand: the cell and the 4 above (2 m) empty, and solid below or
+    // An agent position is a cell where the feet stand: the cell and the 3 above empty (4 cells, 2 m: a door gap), and solid below or
     // y == 0; or an empty cell on a ladder (y0..y1+1 within Chebyshev 1 of the column). Moves: 4 neighbours in x/z
     // with a step of -1..+1 cells, and straight up/down while on a ladder. Flood from the ground ring just outside the
     // footprint.
@@ -52,7 +52,7 @@ static void Walkable(const std::map<std::tuple<int,int,int>, int>& occ, Int3 siz
         if (y < 0 || y > size.y + 1 || x < -1 || x > size.x || z < -1 || z > size.z) return false;
         if (solid(x, y, z)) return false;
         if (onLadder(x, y, z)) return true;
-        for (int dy = 1; dy <= 4; ++dy) if (solid(x, y + dy, z)) return false;
+        for (int dy = 1; dy <= 3; ++dy) if (solid(x, y + dy, z)) return false;
         return y == 0 || solid(x, y - 1, z);
     };
 
@@ -271,7 +271,7 @@ TEST(StructPlanValidate, SealedLoot) {
 
 TEST(StructPlanValidate, OpenBoxLootReachable) {
     std::vector<Part> parts = SealedBox();
-    // a door: drop the x == 0 wall blocks at z == 2, 4, all 3 high (an agent needs 5 clear cells: feet + 4)
+    // a door: drop the x == 0 wall blocks at z == 2, 4, all 3 high
     std::vector<Part> open;
     for (const Part& q : parts)
         if (!(q.origin.x == 0 && (q.origin.z == 2 || q.origin.z == 4))) open.push_back(q);
