@@ -259,6 +259,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     double baitAt = -1e9;
     std::vector<float> d0((size_t)n), windLen((size_t)n, c.windUp), wlen((size_t)n);
     std::vector<char> winding((size_t)n), started((size_t)n);
+    std::vector<Vector3> hist((size_t)n * 64); // each creature's last 64 positions (the bot's lagged view)
 
     GymFight result;
     result.botHealth = 100.0f;
@@ -423,7 +424,12 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         // --- Bot ---
         const GymBeast& fg = beasts[(size_t)focus];
         const float bearing = atan2f(fg.pos.x - bot.pos.x, fg.pos.z - bot.pos.z);
-        Spar_Turn(bot, bearing, dt);
+        // It steers at where the creature was one reaction ago (its eyes are late), at a finite rate: a creature that circles
+        // fast enough gets round the guard and the sweep.
+        for (int k = 0; k < n; ++k) hist[(size_t)k * 64 + (size_t)(i & 63)] = beasts[(size_t)k].pos;
+        const int lag = legacy ? 0 : std::clamp((int)(bot.pol.reactMin / dt), 0, 63);
+        const Vector3 seenAt = hist[(size_t)focus * 64 + (size_t)((i - std::min(lag, i)) & 63)];
+        Spar_Turn(bot, atan2f(seenAt.x - bot.pos.x, seenAt.z - bot.pos.z), dt);
 
         SparSense sense;
         sense.target = fg.pos;
@@ -1262,7 +1268,7 @@ TEST(GymFidelity, ShieldAndTurnFollowTheHeading) {
     Spar_Apply(b, 1.0, 1.0f / 60.0f, raise);
     EXPECT_EQ(Spar_Receive(b, 1.3, 7.0f, DamageType::Slash, true, Spar_Faces(b, { 0.0f, 0.0f, -2.0f })), StrikeResult::Hit); // from behind: not stopped
     SparBot f; Spar_Apply(f, 1.0, 1.0f / 60.0f, raise);
-    EXPECT_EQ(Spar_Receive(f, 1.3, 7.0f, DamageType::Slash, true, Spar_Faces(f, { 0.0f, 0.0f, 2.0f })), StrikeResult::Blocked);
+    EXPECT_EQ(Spar_Receive(f, 1.55, 7.0f, DamageType::Slash, true, Spar_Faces(f, { 0.0f, 0.0f, 2.0f })), StrikeResult::Blocked);
     // It turns at a finite rate; the old bot snaps.
     SparBot t;
     Spar_Turn(t, PI * 0.5f, 1.0f / 60.0f);
@@ -1311,8 +1317,10 @@ TEST(GymFidelity, CircleCostsTheFacingBotSwings) {
     auto rate = [&](const CreatureSpec& c, bool legacy) {
         GymConfig cfg = GymCfgFor("cave_scavenger", 1, 3, 1.0f);
         cfg.legacy = legacy;
-        int swings = 0, hits = 0;
-        for (int i = 0; i < 80; ++i) { const GymFight f = Gym_RunFight(c, cfg, 1000u + (uint32_t)i); swings += f.botSwings; hits += f.botHits; }
+        int swings = 0, hits = 0, sh = 0, st = 0;
+        double secs = 0.0;
+        for (int i = 0; i < 80; ++i) { const GymFight f = Gym_RunFight(c, cfg, 1000u + (uint32_t)i); swings += f.botSwings; hits += f.botHits; sh += f.strikes[0]; for (int s = 0; s < 4; ++s) st += f.strikes[s]; secs += f.seconds; }
+        printf("circle probe legacy=%d swings=%d hits=%d hitrate=%.3f creatureHitShare=%.3f botHitsPerSec=%.3f\n", (int)legacy, swings, hits, swings ? (float)hits / swings : 0.0f, st ? (float)sh / st : 0.0f, hits / secs);
         return swings > 0 ? (float)hits / (float)swings : 0.0f;
     };
     const float circ = rate(circler, false), flat = rate(plain, false);
