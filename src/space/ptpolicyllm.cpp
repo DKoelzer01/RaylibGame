@@ -12,7 +12,7 @@ const std::string& PtPolicy_SystemPrompt() {
     static const std::string s =
         "You are a new player of Ringbound, a survival and crafting game on a small planet. Each turn you read what you see and choose ONE action.\n"
         "Verbs, one example each:\n"
-        "goto tree - walk to the nearest tree (also bush, stone, home, or a machine)\n"
+        "goto tree - walk to the nearest tree (also bush, stone, home, a machine, spot, water or clay)\n"
         "gather tree 4 - chop or pick that plant kind until you gained 4 items\n"
         "mine any_stone 8 - dig that block kind with your tool until you gained 8\n"
         "craft stone_pickaxe - craft an item from your inventory\n"
@@ -40,6 +40,7 @@ const char* PtPolicy_Llm::StopReason() const {
 }
 
 bool PtPolicy_Llm::Call(const std::string& user, std::string& content) {
+    promptTokens = completionTokens = 0; // a turn whose call fails must not repeat the last turn's usage
     for (;;) {
         const std::string dir = cfg.outDir.empty() ? std::filesystem::temp_directory_path().string() : cfg.outDir;
         const std::string path = dir + "/req.json";
@@ -49,6 +50,7 @@ bool PtPolicy_Llm::Call(const std::string& user, std::string& content) {
         modelMs += r.ms;
         if (r.ok && PtJson_Content(r.body, content)) {
             fails = 0;
+            PtJson_Usage(r.body, promptTokens, completionTokens);
             return true;
         }
         if (++fails >= cfg.maxFails) {

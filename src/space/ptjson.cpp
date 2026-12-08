@@ -132,6 +132,55 @@ bool PtJson_Content(const std::string& body, std::string& out) {
     return false;
 }
 
+bool PtJson_Usage(const std::string& body, int& promptTokens, int& completionTokens) {
+    bool foundPrompt = false, foundCompletion = false;
+    promptTokens = 0;
+    completionTokens = 0;
+
+    // Scan for "prompt_tokens"
+    const std::string keyP = "\"prompt_tokens\"";
+    size_t pos = body.find(keyP);
+    if (pos != std::string::npos) {
+        size_t i = pos + keyP.size();
+        while (i < body.size() && body[i] == ' ') ++i;
+        if (i < body.size() && body[i] == ':') {
+            ++i;
+            while (i < body.size() && body[i] == ' ') ++i;
+            int val = 0;
+            while (i < body.size() && body[i] >= '0' && body[i] <= '9') {
+                val = val * 10 + (body[i] - '0');
+                ++i;
+            }
+            promptTokens = val;
+            foundPrompt = true;
+        }
+    }
+
+    // Scan for "completion_tokens"
+    const std::string keyC = "\"completion_tokens\"";
+    pos = body.find(keyC);
+    if (pos != std::string::npos) {
+        size_t i = pos + keyC.size();
+        while (i < body.size() && body[i] == ' ') ++i;
+        if (i < body.size() && body[i] == ':') {
+            ++i;
+            while (i < body.size() && body[i] == ' ') ++i;
+            int val = 0;
+            while (i < body.size() && body[i] >= '0' && body[i] <= '9') {
+                val = val * 10 + (body[i] - '0');
+                ++i;
+            }
+            completionTokens = val;
+            foundCompletion = true;
+        }
+    }
+
+    if (foundPrompt && foundCompletion) return true;
+    promptTokens = 0;
+    completionTokens = 0;
+    return false;
+}
+
 std::string PtPrompt_Build(const std::string& handbook, const std::vector<std::string>& turns, const std::string& obsText) {
     std::string prompt;
     prompt += "HANDBOOK (your own notes):\n";
@@ -210,5 +259,18 @@ TEST(PtPrompt, Order) {
     EXPECT_NE(prompt.find("turn 2"), std::string::npos);
     EXPECT_NE(prompt.find("turn 9"), std::string::npos);
     EXPECT_NE(PtPrompt_Build("", turns, "obs").find("(empty)"), std::string::npos);
+}
+
+TEST(PtJson, UsagePresent) {
+    int p = 0, c = 0;
+    ASSERT_TRUE(PtJson_Usage("{\"usage\":{\"prompt_tokens\":123,\"completion_tokens\":45}}", p, c));
+    EXPECT_EQ(p, 123);
+    EXPECT_EQ(c, 45);
+}
+TEST(PtJson, UsageAbsent) {
+    int p = 7, c = 9;
+    EXPECT_FALSE(PtJson_Usage("{\"choices\":[]}", p, c));
+    EXPECT_EQ(p, 0);
+    EXPECT_EQ(c, 0);
 }
 #endif
