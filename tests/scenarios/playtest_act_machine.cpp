@@ -22,10 +22,8 @@ bool Drive(const PtAction& a, PtResult& r, Scene& s) {
 }
 PtResult r;
 int stage = 0;
-DVec3 homeSet{}; // DBG
 // Run the action of this stage; note its result; false while it runs.
 bool RunAct(ScenarioCtx& c, const PtAction& a) {
-    c.note("DBG T=" + std::to_string(c.T) + " from home " + std::to_string((c.body->toLocalD(LocalSession().player.position) - homeSet).length()));
     if (!Drive(a, r, c.world)) return false;
     c.note(a.verb + " " + a.a + " " + a.b + ": ok=" + std::to_string(r.ok) + " code=" + r.code + " text=" + r.text +
            " gained=" + std::to_string(r.gained) + " game s=" + std::to_string(r.gameSeconds));
@@ -35,33 +33,32 @@ bool RunAct(ScenarioCtx& c, const PtAction& a) {
 
 SCENARIO("playtest/act-machine") {
     s.tags = { "playtest", "local" };
-    s.world = ScenarioWorld::Planet; s.seed = 42;
+    s.world = ScenarioWorld::Sandbox;
     s.env = { { "RAYLIBGAME_FACTORY_LOCKSTEP", "1" } };
     s.timeout = 120.0;
-    s.step("home plot and a campfire placed", 15.0, [](ScenarioCtx& c) {
+    s.step("home plot and a campfire placed", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("the place to finish");
-        // Home where the player has come to rest: the sandbox moves the spawn ~38 m in its first seconds.
+        // Home where the player has come to rest: the spawn is lifted ~38 m once in the first seconds (#3133), so wait 3 s still.
         static DVec3 last{}; static double stillSince = 0;
         static bool given = false; if (!given) { given = true; inventory.add("campfire", 1); inventory.add("crucible_mold", 1); inventory.add("oak_log", 2); }
         const DVec3 now = c.body->toLocalD(LocalSession().player.position);
         if ((now - last).length() > 0.05) { last = now; stillSince = c.T; }
-        if (stage == 0 && (c.T < 1.0 || c.T - stillSince < 0.5)) return false;
+        if (stage == 0 && (c.T < 1.0 || c.T - stillSince < 3.0)) return false;
         if (stage == 0) {
             Planetoid* b = c.body;
             if (!b->plots) b->plots = std::make_unique<PlotSet>();
             const Vector3 home = b->toLocalOf(LocalSession().player.position, c.world.renderOrigin);
             // The workshop plot 3 m beside the player (as progression_test.cpp:910-914), not under the player's feet: a
-            // machine placed in the player's own cell pushed the player ~38 m out.
+            // machine must not go into the player's own cell.
             const Vector3 up = Vector3Normalize(home);
             const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
             Plot* plot = b->plots->plotFor(Vector3Add(home, Vector3Scale(side, 3.0f)), 0.0f, true);
             c.check("home plot made", plot != nullptr);
             if (!plot) return true;
-            homeSet = b->toLocalD(LocalSession().player.position);
+            const DVec3 homeSet = b->toLocalD(LocalSession().player.position);
             PtAct_SetHome(b, (int)plot->id, homeSet);
-            stage = 1; static double t0 = 0; (void)t0;
+            stage = 1;
         }
-        { static double tPlot = -1; if (tPlot < 0) tPlot = c.T; { const DVec3 d = c.body->toLocalD(LocalSession().player.position) - homeSet; const double rad = c.body->toLocalD(LocalSession().player.position).length() - homeSet.length(); c.note("DBG pre T=" + std::to_string(c.T) + " from home " + std::to_string(d.length()) + " radial " + std::to_string(rad) + " grounded " + std::to_string(LocalSession().player.grounded)); } if (c.T - tPlot < 0.5) return false; }
         if (!RunAct(c, { "place", "campfire", "", 1 })) return false;
         c.check("place campfire ok", r.ok);
         c.check("the run's machine table names it", !PtAct_Machines().empty() && PtAct_Machines()[0].first == "campfire");
