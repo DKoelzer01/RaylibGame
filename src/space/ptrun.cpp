@@ -171,7 +171,7 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
         } else if (gTurn >= gCfg.maxTurns) {
             log.verdict = "turn_budget";
         } else if (!gPolicy->Next(obs, gAct)) {
-            log.verdict = "policy_done";
+            log.verdict = gPolicy->StopReason();
         } else {
             ++gTurn;
             PtAct_Begin(gAct);
@@ -210,7 +210,11 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     t.verb = gAct.verb;
     t.code = r.ok ? std::string() : r.code;
     t.ok = r.ok;
-    t.parsed = true;
+    t.parsed = gPolicy->LastParsed();
+    if (!t.parsed) {
+        t.ok = false;
+        t.code = "bad_reply";
+    }
     t.tasksDone = PtRun_TasksDone(obs.tasks);
     t.taskProgress = PtRun_TaskProgress(obs.tasks);
     std::ostringstream inv;
@@ -228,7 +232,10 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     entry.obs = PtObs_Text(obs);
     entry.action = PtRun_ActionText(gAct);
     entry.resultText = r.text;
+    entry.reply = gPolicy->LastReply();
+    entry.modelMs = gPolicy->LastModelMs();
     log.turns.push_back(entry);
+    if (!t.parsed) ++log.badReplies;
 
     // The task the stall is about: the first one still open.
     const std::string rule = PtStall_Check(gHistory);

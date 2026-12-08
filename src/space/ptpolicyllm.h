@@ -1,0 +1,34 @@
+#pragma once
+#include <string>
+#include <vector>
+#include "ptpolicy.h"
+
+struct PtLlmConfig {
+    std::string url = "http://127.0.0.1:8080/v1/chat/completions"; // GUESS: the launcher (chunk 15) passes the real one
+    std::string model = "qwen4";
+    std::string outDir;          // req.json is written here; "" = the system temp directory
+    int timeoutS = 120, maxTokens = 400, retryWaitMs = 10000, maxFails = 5;
+};
+
+const std::string& PtPolicy_SystemPrompt(); // the fixed system message
+
+class PtPolicy_Llm : public PtPolicy {
+public:
+    explicit PtPolicy_Llm(PtLlmConfig c);
+    const char* Name() const override { return "llm"; }
+    bool Next(const PtObs& obs, PtAction& out) override;
+    const char* StopReason() const override;
+    bool LastParsed() const override { return parsed; }
+    std::string LastReply() const override { return reply; }
+    double LastModelMs() const override { return modelMs; }
+
+    PtLlmConfig cfg;
+    std::vector<std::string> recent;
+    int fails = 0, calls = 0;
+    bool parsed = true, down = false;
+    std::string reply;
+    double modelMs = 0;
+
+private:
+    bool Call(const std::string& user, std::string& content);
+};
