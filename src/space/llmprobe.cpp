@@ -1,10 +1,9 @@
 // llmprobe.cpp - the memory-interference probe (#3115 step 0b): a streaming dot load, off by default.
 #ifdef _WIN32
 #define NOGDI
-#define NOUSER
+#define WIN32_LEAN_AND_MEAN // not NOUSER: that breaks ole2.h (LPMSG) under w64devkit
 #include <windows.h>
 #undef NOGDI
-#undef NOUSER
 #endif
 #include "llmprobe.h"
 #include "envflag.h"
@@ -23,9 +22,11 @@ int LlmProbe_Dot(const int8_t* w, const int8_t* x, size_t n, bool nta) {
     int32_t sum = 0;
 #ifdef LLMPROBE_NTA
     if (nta) {
-        for (size_t i = 0; i < n; ++i) {
-            if ((i & 63) == 0) _mm_prefetch((const char*)(w + i + 512), _MM_HINT_NTA);
-            sum += (int32_t)w[i] * (int32_t)x[i];
+        // Blocks of 64: the prefetch test leaves the inner loop branch-free, so it stays vectorisable.
+        for (size_t i = 0; i < n; i += 64) {
+            _mm_prefetch((const char*)(w + i + 512), _MM_HINT_NTA);
+            const size_t end = (n - i < 64) ? n : i + 64;
+            for (size_t k = i; k < end; ++k) sum += (int32_t)w[k] * (int32_t)x[k];
         }
         return (int)sum;
     }
@@ -69,6 +70,11 @@ void ProbeThread(long long lo, long long hi) {
 }
 } // namespace
 
+void LlmProbe_Range(long long bytes, int t, long long& lo, long long& hi) {
+    lo = t == 0 ? 0 : bytes / 2;
+    hi = t == 0 ? bytes / 2 : bytes;
+}
+
 void LlmProbe_Start() {
     if (gStarted) return;
     if (!EnvFlag("RAYLIBGAME_LLM_PROBE")) return; // default off: no allocation, no threads, game unchanged
@@ -88,8 +94,11 @@ void LlmProbe_Start() {
     gStop.store(false);
     gT0 = std::chrono::steady_clock::now();
     gStarted = true;
-    gThreads[0] = std::thread(ProbeThread, 0, gHalf);
-    gThreads[1] = std::thread(ProbeThread, gHalf, bytes - gHalf);
+    for (int t = 0; t < 2; ++t) {
+        long long lo = 0, hi = 0;
+        LlmProbe_Range(bytes, t, lo, hi);
+        gThreads[t] = std::thread(ProbeThread, lo, hi);
+    }
 }
 
 void LlmProbe_Stop() {
@@ -120,6 +129,26 @@ TEST(LlmProbe, DotNtaEqualsPlain) {
     for (size_t i = 0; i < n; ++i) plain += (int32_t)w[i] * (int32_t)x[i];
     EXPECT_EQ(LlmProbe_Dot(w.data(), x.data(), n, false), (int)plain);
     EXPECT_EQ(LlmProbe_Dot(w.data(), x.data(), n, true), (int)plain);
+    const size_t n2 = 10000 - 7; // partial last block of 64
+    int64_t plain2 = 0;
+    for (size_t i = 0; i < n2; ++i) plain2 += (int32_t)w[i] * (int32_t)x[i];
+    EXPECT_EQ(LlmProbe_Dot(w.data(), x.data(), n2, true), (int)plain2);
+}
+
+TEST(LlmProbe, RangeSplit) {
+    long long lo = -1, hi = -1;
+    LlmProbe_Range(1000, 0, lo, hi);
+    EXPECT_EQ(lo, 0);
+    EXPECT_EQ(hi, 500);
+    LlmProbe_Range(1000, 1, lo, hi);
+    EXPECT_EQ(lo, 500);
+    EXPECT_EQ(hi, 1000);
+    LlmProbe_Range(1001, 0, lo, hi);
+    EXPECT_EQ(lo, 0);
+    EXPECT_EQ(hi, 500);
+    LlmProbe_Range(1001, 1, lo, hi);
+    EXPECT_EQ(lo, 500);
+    EXPECT_EQ(hi, 1001);
 }
 
 TEST(LlmProbe, DotEmptyIsZero) {
