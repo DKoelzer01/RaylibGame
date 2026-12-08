@@ -172,14 +172,39 @@ struct BrainInput {
     bool lightNear = false;    // (#1227) a light within its wake range (a carried one, a lamp, a fire)
 };
 
+// (#3091) The motor action machine: owns every timer of an attack (wind-up start, wind-up length, strike, cooldown). The brain only asks.
+// Phases: Ready (no wind-up, cooldown over), WindUp, Cooldown (since the last strike). The strike is instantaneous today (no hit window or recovery yet).
+enum class MotorPhase { Ready, WindUp, Cooldown };
+struct MotorState {
+    double windUpAt = -1.0;    // an attack winding up since (-1 none)
+    double lastStrike = -1e9;  // when the last strike landed (or a drop started), for the cooldown
+};
+inline bool Motor_Winding(const MotorState& m) { return m.windUpAt >= 0.0; }
+inline MotorPhase Motor_Phase(const MotorState& m, double now, float cooldown) {
+    if (m.windUpAt >= 0.0) return MotorPhase::WindUp;
+    return now - m.lastStrike > cooldown ? MotorPhase::Ready : MotorPhase::Cooldown;
+}
+inline void Motor_Cancel(MotorState& m) { m.windUpAt = -1.0; }  // a wind-up broken off never lands later
+// Ask for an attack: starts the wind-up when none runs and the cooldown is over. True when the wind-up started now.
+inline bool Motor_RequestAttack(MotorState& m, double now, float cooldown) {
+    if (m.windUpAt < 0.0 && now - m.lastStrike > cooldown) { m.windUpAt = now; return true; }
+    return false;
+}
+// Advance the wind-up: true when it has run `windUp` seconds, the strike lands now (the wind-up ends, the cooldown starts).
+inline bool Motor_Tick(MotorState& m, double now, float windUp) {
+    if (m.windUpAt >= 0.0 && now - m.windUpAt >= windUp) { m.windUpAt = -1.0; m.lastStrike = now; return true; }
+    return false;
+}
+// The cooldown starts now without a strike (the lurker's drop).
+inline void Motor_StartCooldown(MotorState& m, double now) { m.lastStrike = now; }
+
 struct BrainState {
     Mood mood = Mood::Idle;
     float timer = 0.0f;        // s left in idle / wander / alert / retreat / flee
     uint64_t target = 0;       // the one chased or attacked
     double angryUntil = -1.0;  // defensive / territorial: after a hit
     uint64_t angryAt = 0;
-    double windUpAt = -1.0;    // an attack winding up since (-1 none)
-    double lastStrike = -1e9;
+    MotorState motor;          // (#3091) attack timers
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
 };

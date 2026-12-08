@@ -648,7 +648,7 @@ float TypedAmount(Animal& a, const DamageEvent& e) {
         const bool small = std::max(sp.size.x, std::max(sp.size.y, sp.size.z)) * (0.6f + 0.4f * a.age) <= PoiseTune::kSmallSize;
         const PoiseHit ph = Poise_Hit(a.poise, e.poise > 0.0f ? e.poise : e.amount, e.heavy, small);
         amount *= ph.damageScale;
-        if (ph.staggered) { a.windUpAt = -1.0; a.brain.windUpAt = -1.0; }
+        if (ph.staggered) { a.windUpAt = -1.0; Motor_Cancel(a.brain.motor); }
     }
     if (Combat1_On()) {
         amount = Damage_Apply(amount, e.type, ResistOf(a));
@@ -1656,7 +1656,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             // (#1650 slice 2) AI tiers: engaged (near a player, winding up, attacking, just hit) decide every update as before;
             // near ones every kNearPeriod, far ones every kFarPeriod, reusing the last decision between (its one-shot events
             // cleared). The motor below still runs at the creature's step rate.
-            const bool engaged = a.lastDecideAt < 0.0 || pdist < AiTier::kEngagedRange || a.brain.windUpAt >= 0.0 || a.hurtPending ||
+            const bool engaged = a.lastDecideAt < 0.0 || pdist < AiTier::kEngagedRange || Motor_Winding(a.brain.motor) || a.hurtPending ||
                                  a.brain.mood == Mood::Attack || !AiTier::On();
             const double period = engaged ? 0.0 : pdist < AiTier::kNearRange ? AiTier::kNearPeriod : AiTier::kFarPeriod;
             // (#1650) Each creature on its own phase (0.75-1.25 of the period, from its id): a crowd made together decided
@@ -1768,7 +1768,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                                     }
                                     ++lurkerDrops;
                                     a.lastBite = simClock;
-                                    a.brain.lastStrike = simClock; // its cooldown starts with the drop
+                                    Motor_StartCooldown(a.brain.motor, simClock); // its cooldown starts with the drop
                                 }
                             }
                         }

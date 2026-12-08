@@ -328,7 +328,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     // (#1227) A light sleeper: asleep until a light comes near or it is hit; then awake a minute after the last of either.
     if (c.wakeByLight) {
         if (in.lightNear || in.hurt) s.awakeUntil = in.now + 60.0;
-        if (in.now >= s.awakeUntil) { s.mood = Mood::Sleep; s.windUpAt = -1.0; s.target = 0; o.mood = Mood::Sleep; return o; }
+        if (in.now >= s.awakeUntil) { s.mood = Mood::Sleep; Motor_Cancel(s.motor); s.target = 0; o.mood = Mood::Sleep; return o; }
     }
     // Fire: a creature that fears it backs off (3 s away from it).
     if (c.fireScares && in.nearFire) { s.mood = Mood::Flee; s.timer = std::max(s.timer, 3.0f); s.goal = in.fire; }
@@ -336,20 +336,20 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     if (in.hurt) {
         if (c.aggro == Aggro::Passive || (c.retreatAt > 0.0f && in.health01 < c.retreatAt)) {
             s.mood = c.aggro == Aggro::Passive ? Mood::Flee : Mood::Retreat;
-            s.timer = 5.0f; s.goal = in.hurtFrom; s.windUpAt = -1.0;
+            s.timer = 5.0f; s.goal = in.hurtFrom; Motor_Cancel(s.motor);
         } else { s.angryUntil = in.now + c.angryTime; s.angryAt = in.hurtBy; }
     }
     // Fleeing or retreating: away from what it runs from until the timer runs out (no attacks meanwhile).
     if ((s.mood == Mood::Flee || s.mood == Mood::Retreat) && s.timer > 0.0f) {
         s.timer -= dt;
-        s.windUpAt = -1.0;
+        Motor_Cancel(s.motor);
         o.mood = s.mood; o.move = true; o.away = true; o.goal = s.goal; o.speed = 1.0f;
         return o;
     }
     // Something it fears in sight: away from it.
     for (const Percept& p : in.others)
         if (p.seen && ft.stance(c.factionIdx, p.faction) == Stance::Fears && p.dist < Sense_SightRange(c, 1.0f)) {
-            s.mood = Mood::Flee; s.timer = 3.0f; s.goal = p.pos; s.windUpAt = -1.0;
+            s.mood = Mood::Flee; s.timer = 3.0f; s.goal = p.pos; Motor_Cancel(s.motor);
             o.mood = s.mood; o.move = true; o.away = true; o.goal = p.pos; o.speed = 1.0f;
             return o;
         }
@@ -372,7 +372,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         }
     if (!best) {
         s.target = 0;
-        s.windUpAt = -1.0; // a wind-up broken off (the target gone or safe) never lands later
+        Motor_Cancel(s.motor); // a wind-up broken off (the target gone or safe) never lands later
         if (in.heardNoise && c.aggro != Aggro::Passive && !(c.sleepsByDay && in.daylight)) { s.mood = Mood::Alert; s.timer = 6.0f; s.goal = in.noiseAt; }
         if (s.mood == Mood::Alert && s.timer > 0.0f) {
             s.timer -= dt;
@@ -388,12 +388,12 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     o.target = best->id;
     if (best->dist < c.reach) {
         s.mood = Mood::Attack;
-        if (s.windUpAt < 0.0 && in.now - s.lastStrike > c.cooldown) { s.windUpAt = in.now; o.windUpStarted = true; }
+        if (Motor_RequestAttack(s.motor, in.now, c.cooldown)) o.windUpStarted = true;
     } else {
         s.mood = Mood::Chase;
         o.move = true; o.goal = best->pos; o.speed = 1.0f;
     }
-    if (s.windUpAt >= 0.0 && in.now - s.windUpAt >= c.windUp) { s.windUpAt = -1.0; s.lastStrike = in.now; o.strike = true; }
+    if (Motor_Tick(s.motor, in.now, c.windUp)) o.strike = true;
     o.mood = s.mood;
     return o;
 }
@@ -565,6 +565,32 @@ TEST(Creatures, ChaseKeptToChaseRange) {
         EXPECT_EQ(Step(s, c, 0.4, { Player(31.0f) }).mood, Mood::Idle) << aggro;  // given up past the chase range
         EXPECT_EQ(Step(s, c, 0.5, { Player(20.0f) }).mood, Mood::Idle) << aggro;  // and not taken again from there
     }
+}
+
+TEST(Creatures, MotorTimersPinned) {
+    // (#3091) The motor machine on its own: a 0.5 s wind-up, a 1.2 s cooldown after the strike.
+    MotorState m;
+    EXPECT_EQ(Motor_Phase(m, 0.0, 1.2f), MotorPhase::Ready);
+    EXPECT_TRUE(Motor_RequestAttack(m, 1.0, 1.2f)); EXPECT_DOUBLE_EQ(m.windUpAt, 1.0);
+    EXPECT_EQ(Motor_Phase(m, 1.0, 1.2f), MotorPhase::WindUp);
+    EXPECT_FALSE(Motor_RequestAttack(m, 1.1, 1.2f)); EXPECT_DOUBLE_EQ(m.windUpAt, 1.0); // one wind-up at a time
+    EXPECT_FALSE(Motor_Tick(m, 1.4, 0.5f));  // 0.4 s in: not yet
+    EXPECT_TRUE(Motor_Tick(m, 1.5, 0.5f));   // the strike lands at 0.5 s
+    EXPECT_DOUBLE_EQ(m.windUpAt, -1.0); EXPECT_DOUBLE_EQ(m.lastStrike, 1.5);
+    EXPECT_EQ(Motor_Phase(m, 2.0, 1.2f), MotorPhase::Cooldown);
+    EXPECT_FALSE(Motor_RequestAttack(m, 2.7, 1.2f)); // 2.7 - 1.5 = 1.2 is not > 1.2
+    EXPECT_TRUE(Motor_RequestAttack(m, 2.71, 1.2f));
+    // A wind-up broken off never lands later.
+    MotorState w;
+    ASSERT_TRUE(Motor_RequestAttack(w, 1.0, 1.2f));
+    Motor_Cancel(w);
+    EXPECT_DOUBLE_EQ(w.windUpAt, -1.0);
+    EXPECT_FALSE(Motor_Tick(w, 5.0, 0.5f));
+    // The drop: the cooldown starts without a strike.
+    MotorState d;
+    Motor_StartCooldown(d, 5.0);
+    EXPECT_FALSE(Motor_RequestAttack(d, 6.0, 1.2f));
+    EXPECT_TRUE(Motor_RequestAttack(d, 6.3, 1.2f));
 }
 
 TEST(Creatures, NightHunterFireAndDay) {
