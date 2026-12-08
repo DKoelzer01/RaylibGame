@@ -41,6 +41,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   audio and uploads run as in play. A scenario that reads the screen sets `s.needsRender = true` (visual/, light/, perf/ and
   legacy benches count as set); `c.shot` fails under no-render. Water remeshes are wall-clock paced, so a water-mesh check
   sees fewer rebuilds per sim second there (water/diagonal-corner keeps drawing for that, #1773).
+- **Hidden bench window (#3100):** with `RAYLIBGAME_BENCH_HIDDEN=1`, a bench or scenario run creates its window hidden (`FLAG_WINDOW_HIDDEN`, read with `EnvFlag` in src/space/main.cpp) instead of only unfocused, so an AI playtester on the user's PC sees no window; unset, empty, `0`, `false` or `off` = off, and with it off nothing changes.
 - **Deadlines are sim time, minus wall-clock work (#2119, #2335):** no-render runs the sim up to 40x wall time, a loaded
   machine slower than it. A step's deadline (and the run's timeout) doesn't count the frames while the world streams or
   builds or a loading screen runs, for every step. A step that waits on other wall-clock work (real sockets, the factory's
