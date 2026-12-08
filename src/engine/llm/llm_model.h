@@ -1,0 +1,29 @@
+#pragma once
+// LLM forward pass and generation (#3117). Plain C++17, no raylib, no threads.
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "llm/llm_format.h"
+
+enum LlmPath : int { kLlmPathRef = 0, kLlmPathTwin = 1 };
+
+struct LlmMat { const uint8_t* data = nullptr; uint32_t quant = 0; uint64_t rowLen = 0, rows = 0, rowBytes = 0; };
+// a VIEW into the RbmFile buffer; row r at data + r*rowBytes
+
+struct LlmLayer { LlmMat q, k, v, o, gate, up, down; std::vector<float> attnNorm, ffnNorm, qNorm, kNorm, qBias, kBias, vBias; };
+
+struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers; };
+
+struct LlmKv { std::vector<float> k, v; uint32_t len = 0; };
+
+bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
+void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y);
+void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y);
+void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
+void Llm_Softmax(float* v, uint32_t n);
+float Llm_Silu(float x);
+void Llm_KvInit(const LlmModel& m, LlmKv* kv);
+bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut);
+bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast);
+int32_t Llm_Argmax(const float* v, size_t n);
+bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);
