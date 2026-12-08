@@ -1,0 +1,8 @@
+# Building kinds (#3244 E2): enabled_sizes line, then one line per kind. Sizes are area ranges in square metres.
+enabled_sizes small medium
+kind cottage cultures=medieval,native sizes=small:6-10,medium:10-20,large:20-40 storeys=1-2 forms=rectangle,l_shape
+kind hall cultures=medieval,native,steampunk sizes=small:6-10,medium:10-20,large:20-40 storeys=1-2 forms=rectangle,courtyard
+kind hab cultures=colony sizes=small:6-10,medium:10-20,large:20-40 storeys=1-3 forms=rectangle,cylinder
+kind depot cultures=colony,steampunk sizes=small:6-10,medium:10-20,large:20-40 storeys=1-2 forms=rectangle
+kind temple cultures=medieval,native sizes=small:6-10,medium:10-20,large:20-40 storeys=1-2 forms=rectangle,tower
+kind workshop cultures=medieval,colony,steampunk sizes=small:6-10,medium:10-20,large:20-40 storeys=1-2 forms=rectangle,l_shape

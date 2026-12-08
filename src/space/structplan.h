@@ -89,3 +89,44 @@ bool StructPlan_ValidateParts(const std::vector<Part>& parts, const std::vector<
 SiteBrief StructPlan_PlaceholderBrief(const std::string& kind, const std::string& biome, unsigned seed);
 std::string StructPlan_RuleWrite(const SiteBrief& brief, unsigned seed);
 std::string StructPlan_Grammar(const std::string& kind);
+
+// Building generator styles (#3244 E2 C4-C6); loaded by structstyle.cpp.
+struct SpPalette { std::string plinth, wall, trim, floor, roof, glass, accent; }; // build-material item names
+struct BuildingStyle {
+    std::string culture, era, ancestry, construction; // era A|B|C; ancestry native|colony|mixed; construction mass|timber_frame|prefab|log|palisade|tent
+    SpPalette palette;
+    bool localStone = false;
+    int storeyCells = 6;   // cells per storey (1 cell = 0.5 m)
+    int plinthCourses = 1;
+    std::vector<std::pair<std::string, float>> roofs; // name, weight; weights sum to 1
+    float pitch = 0.6f;    // rise per run
+    float overhang = 1.f;  // cells
+    std::string windowFrame;
+    int windowW = 2, windowH = 2, windowSill = 1, windowSpacing = 3;
+    bool windowShutters = false;
+    int doorW = 2, doorH = 3;
+    std::string doorTop = "flat", doorTrim; // doorTop flat|arched|round
+    int columns = 0;
+    std::vector<std::pair<std::string, float>> features, forms; // name, weight
+    std::vector<std::string> kinds, decor;
+    float durabilityBias = 0.f;
+};
+// add StructStyle_Get (defined in structstyle.cpp):
+const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
+
+// Building kinds (#3244 E2 C5); loaded by structstyle.cpp.
+struct SpSizeClass { std::string name; float minArea = 0.f, maxArea = 0.f; }; // area in square metres
+struct StructKind {
+    std::string name;
+    std::vector<std::string> cultures;
+    std::vector<SpSizeClass> sizes; // file order
+    int storeysMin = 1, storeysMax = 1;
+    std::vector<std::string> forms;
+};
+// add both (defined in structstyle.cpp):
+const StructKind* StructKind_Get(const std::string& kind); // nullptr if unknown
+bool StructKind_SizeEnabled(const std::string& sizeClass);  // from the enabled_sizes line
+
+// Building wear (#3244 E2 C6); loaded by structstyle.cpp.
+// add StructWear_Durability (defined in structstyle.cpp):
+float StructWear_Durability(const std::string& material, const std::string& culture);

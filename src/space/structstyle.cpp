@@ -1,0 +1,371 @@
+#include "structplan.h"
+#include "plots.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+// Parse a comma-separated list of name:weight pairs into a vector.
+std::vector<std::pair<std::string, float>> ParseWeights(const std::string& s) {
+    std::vector<std::pair<std::string, float>> result;
+    std::stringstream ss(s);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+        size_t colon = token.find(':');
+        if (colon != std::string::npos) {
+            result.push_back({ token.substr(0, colon), std::atof(token.substr(colon + 1).c_str()) });
+        }
+    }
+    return result;
+}
+
+// Parse a comma-separated list of plain strings.
+std::vector<std::string> ParseStrings(const std::string& s) {
+    std::vector<std::string> result;
+    std::stringstream ss(s);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+        if (!token.empty()) result.push_back(token);
+    }
+    return result;
+}
+
+// Parse pal=role:item,role:item,... into SpPalette.
+SpPalette ParsePalette(const std::string& s) {
+    SpPalette p;
+    std::stringstream ss(s);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+        size_t colon = token.find(':');
+        if (colon == std::string::npos) continue;
+        std::string role = token.substr(0, colon);
+        std::string item = token.substr(colon + 1);
+        if (role == "plinth") p.plinth = item;
+        else if (role == "wall") p.wall = item;
+        else if (role == "trim") p.trim = item;
+        else if (role == "floor") p.floor = item;
+        else if (role == "roof") p.roof = item;
+        else if (role == "glass") p.glass = item;
+        else if (role == "accent") p.accent = item;
+    }
+    return p;
+}
+
+const std::map<std::string, BuildingStyle>& BuildStyles() {
+    static const std::map<std::string, BuildingStyle> styles = []() -> std::map<std::string, BuildingStyle> {
+        std::map<std::string, BuildingStyle> map;
+        FILE* f = fopen("resources/data/building_styles.txt", "r");
+        if (!f) return map;
+        char line[4096];
+        while (fgets(line, sizeof line, f)) {
+            // Strip trailing \r\n
+            line[strcspn(line, "\r\n")] = 0;
+            // Skip comments and blank lines
+            if (line[0] == '#') continue;
+            bool blank = true;
+            for (const char* c = line; *c; ++c) { if (*c != ' ' && *c != '\t') { blank = false; break; } }
+            if (blank) continue;
+
+            // Tokenize on whitespace
+            std::vector<std::string> tokens;
+            std::istringstream iss(line);
+            std::string tok;
+            while (iss >> tok) tokens.push_back(tok);
+            if (tokens.empty()) continue;
+
+            // First token is the culture (map key)
+            std::string culture = tokens[0];
+            BuildingStyle& s = map[culture];
+            s.culture = culture;
+
+            // Parse key=value tokens
+            for (size_t i = 1; i < tokens.size(); ++i) {
+                const std::string& t = tokens[i];
+                size_t eq = t.find('=');
+                if (eq == std::string::npos) continue;
+                std::string key = t.substr(0, eq);
+                std::string val = t.substr(eq + 1);
+
+                if (key == "era") s.era = val;
+                else if (key == "ancestry") s.ancestry = val;
+                else if (key == "construction") s.construction = val;
+                else if (key == "local_stone") s.localStone = (val == "yes");
+                else if (key == "storey") s.storeyCells = std::atoi(val.c_str());
+                else if (key == "plinth_courses") s.plinthCourses = std::atoi(val.c_str());
+                else if (key == "pitch") s.pitch = std::atof(val.c_str());
+                else if (key == "overhang") s.overhang = std::atof(val.c_str());
+                else if (key == "durability_bias") s.durabilityBias = std::atof(val.c_str());
+                else if (key == "win_frame") s.windowFrame = val;
+                else if (key == "win_w") s.windowW = std::atoi(val.c_str());
+                else if (key == "win_h") s.windowH = std::atoi(val.c_str());
+                else if (key == "win_sill") s.windowSill = std::atoi(val.c_str());
+                else if (key == "win_spacing") s.windowSpacing = std::atoi(val.c_str());
+                else if (key == "win_shutters") s.windowShutters = (val == "1");
+                else if (key == "door_w") s.doorW = std::atoi(val.c_str());
+                else if (key == "door_h") s.doorH = std::atoi(val.c_str());
+                else if (key == "door_top") s.doorTop = val;
+                else if (key == "door_trim") s.doorTrim = val;
+                else if (key == "columns") s.columns = std::atoi(val.c_str());
+                else if (key == "pal") s.palette = ParsePalette(val);
+                else if (key == "roofs") s.roofs = ParseWeights(val);
+                else if (key == "features") s.features = ParseWeights(val);
+                else if (key == "forms") s.forms = ParseWeights(val);
+                else if (key == "kinds") s.kinds = ParseStrings(val);
+                else if (key == "decor") s.decor = ParseStrings(val);
+                // Unknown keys ignored
+            }
+        }
+        fclose(f);
+        return map;
+    }();
+    return styles;
+}
+
+} // namespace
+
+const BuildingStyle* StructStyle_Get(const std::string& culture) {
+    const auto& map = BuildStyles();
+    auto it = map.find(culture);
+    if (it == map.end()) return nullptr;
+    return &it->second;
+}
+
+namespace {
+
+// Size classes the generator may pick from; empty when the file is missing.
+const std::vector<std::string>& EnabledSizeClasses() {
+    static const std::vector<std::string> classes = []() -> std::vector<std::string> {
+        std::vector<std::string> result;
+        FILE* f = fopen("resources/data/building_kinds.txt", "r");
+        if (!f) return result;
+        char line[4096];
+        while (fgets(line, sizeof line, f)) {
+            // Strip trailing \r\n
+            line[strcspn(line, "\r\n")] = 0;
+            // Skip comments and blank lines
+            if (line[0] == '#') continue;
+            bool blank = true;
+            for (const char* c = line; *c; ++c) { if (*c != ' ' && *c != '\t') { blank = false; break; } }
+            if (blank) continue;
+
+            std::vector<std::string> tokens;
+            std::istringstream iss(line);
+            std::string tok;
+            while (iss >> tok) tokens.push_back(tok);
+            if (tokens.empty() || tokens[0] != "enabled_sizes") continue;
+
+            // The size classes follow the keyword, space-separated
+            for (size_t i = 1; i < tokens.size(); ++i) result.push_back(tokens[i]);
+        }
+        fclose(f);
+        return result;
+    }();
+    return classes;
+}
+
+const std::map<std::string, StructKind>& BuildKinds() {
+    static const std::map<std::string, StructKind> kinds = []() -> std::map<std::string, StructKind> {
+        std::map<std::string, StructKind> map;
+        FILE* f = fopen("resources/data/building_kinds.txt", "r");
+        if (!f) return map;
+        char line[4096];
+        while (fgets(line, sizeof line, f)) {
+            // Strip trailing \r\n
+            line[strcspn(line, "\r\n")] = 0;
+            // Skip comments and blank lines
+            if (line[0] == '#') continue;
+            bool blank = true;
+            for (const char* c = line; *c; ++c) { if (*c != ' ' && *c != '\t') { blank = false; break; } }
+            if (blank) continue;
+
+            // Tokenize on whitespace
+            std::vector<std::string> tokens;
+            std::istringstream iss(line);
+            std::string tok;
+            while (iss >> tok) tokens.push_back(tok);
+            if (tokens.empty() || tokens[0] != "kind" || tokens.size() < 2) continue;
+
+            // Second token is the kind name (map key)
+            const std::string kind = tokens[1];
+            StructKind& k = map[kind];
+            k.name = kind;
+
+            // Parse key=value tokens
+            for (size_t i = 2; i < tokens.size(); ++i) {
+                const std::string& t = tokens[i];
+                size_t eq = t.find('=');
+                if (eq == std::string::npos) continue;
+                std::string key = t.substr(0, eq);
+                std::string val = t.substr(eq + 1);
+
+                if (key == "cultures") k.cultures = ParseStrings(val);
+                else if (key == "sizes") {
+                    // name:min-max per size class, areas in square metres
+                    std::stringstream ss(val);
+                    std::string token;
+                    while (std::getline(ss, token, ',')) {
+                        size_t colon = token.find(':');
+                        if (colon == std::string::npos) continue;
+                        size_t dash = token.find('-', colon + 1);
+                        if (dash == std::string::npos) continue;
+                        SpSizeClass sc;
+                        sc.name = token.substr(0, colon);
+                        sc.minArea = std::atof(token.substr(colon + 1, dash - colon - 1).c_str());
+                        sc.maxArea = std::atof(token.substr(dash + 1).c_str());
+                        k.sizes.push_back(sc);
+                    }
+                }
+                else if (key == "storeys") {
+                    size_t dash = val.find('-');
+                    if (dash != std::string::npos) {
+                        k.storeysMin = std::atoi(val.substr(0, dash).c_str());
+                        k.storeysMax = std::atoi(val.substr(dash + 1).c_str());
+                    }
+                }
+                else if (key == "forms") k.forms = ParseStrings(val);
+                // Unknown keys ignored
+            }
+        }
+        fclose(f);
+        return map;
+    }();
+    return kinds;
+}
+
+} // namespace
+
+const StructKind* StructKind_Get(const std::string& kind) {
+    const auto& map = BuildKinds();
+    auto it = map.find(kind);
+    if (it == map.end()) return nullptr;
+    return &it->second;
+}
+
+bool StructKind_SizeEnabled(const std::string& sizeClass) {
+    const auto& classes = EnabledSizeClasses();
+    for (const std::string& c : classes) {
+        if (c == sizeClass) return true;
+    }
+    return false;
+}
+
+namespace {
+
+// Building wear (#3244 E2): material durability from building_wear.txt; unlisted materials default to 0.5.
+const std::map<std::string, float>& WearTable() {
+    static const std::map<std::string, float> table = []() -> std::map<std::string, float> {
+        std::map<std::string, float> map;
+        FILE* f = fopen("resources/data/building_wear.txt", "r");
+        if (!f) return map;
+        char line[4096];
+        while (fgets(line, sizeof line, f)) {
+            // Strip trailing \r\n
+            line[strcspn(line, "\r\n")] = 0;
+            // Skip comments and blank lines
+            if (line[0] == '#') continue;
+            bool blank = true;
+            for (const char* c = line; *c; ++c) { if (*c != ' ' && *c != '\t') { blank = false; break; } }
+            if (blank) continue;
+
+            // Two whitespace-separated tokens: material durability (0..1)
+            std::vector<std::string> tokens;
+            std::istringstream iss(line);
+            std::string tok;
+            while (iss >> tok) tokens.push_back(tok);
+            if (tokens.size() < 2) continue;
+
+            map[tokens[0]] = std::atof(tokens[1].c_str());
+        }
+        fclose(f);
+        return map;
+    }();
+    return table;
+}
+
+} // namespace
+
+float StructWear_Durability(const std::string& material, const std::string& culture) {
+    const auto& table = WearTable();
+    auto it = table.find(material);
+    float base = (it != table.end()) ? it->second : 0.5f;
+
+    const BuildingStyle* style = StructStyle_Get(culture);
+    float bias = style ? style->durabilityBias : 0.f;
+
+    float v = base + bias;
+    return v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+
+TEST(StructStyle, LoadsFourCultures) {
+    for (const char* name : { "medieval", "colony", "native", "steampunk" }) {
+        const BuildingStyle* s = StructStyle_Get(name);
+        ASSERT_TRUE(s != nullptr) << "culture " << name << " not found";
+
+        EXPECT_GE(BuildMaterialForItem(s->palette.plinth.c_str()), 0) << name << " plinth";
+        EXPECT_GE(BuildMaterialForItem(s->palette.wall.c_str()), 0) << name << " wall";
+        EXPECT_GE(BuildMaterialForItem(s->palette.trim.c_str()), 0) << name << " trim";
+        EXPECT_GE(BuildMaterialForItem(s->palette.floor.c_str()), 0) << name << " floor";
+        EXPECT_GE(BuildMaterialForItem(s->palette.roof.c_str()), 0) << name << " roof";
+        EXPECT_GE(BuildMaterialForItem(s->palette.glass.c_str()), 0) << name << " glass";
+        EXPECT_GE(BuildMaterialForItem(s->palette.accent.c_str()), 0) << name << " accent";
+
+        float sum = 0.f;
+        for (const auto& rw : s->roofs) sum += rw.second;
+        EXPECT_NEAR(sum, 1.0f, 0.01f) << name << " roof weights";
+    }
+    EXPECT_EQ(StructStyle_Get("no_such_culture"), nullptr);
+}
+
+TEST(StructKinds, SizeClassAreas) {
+    for (const char* name : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(name);
+        ASSERT_TRUE(k != nullptr) << "kind " << name << " not found";
+        ASSERT_EQ(k->sizes.size(), 3u) << name << " size classes";
+
+        for (const SpSizeClass& sc : k->sizes) {
+            if (sc.name == "small") {
+                EXPECT_NEAR(sc.minArea, 6.f, 0.0001f) << name << " small min";
+                EXPECT_NEAR(sc.maxArea, 10.f, 0.0001f) << name << " small max";
+            } else if (sc.name == "medium") {
+                EXPECT_NEAR(sc.minArea, 10.f, 0.0001f) << name << " medium min";
+                EXPECT_NEAR(sc.maxArea, 20.f, 0.0001f) << name << " medium max";
+            } else if (sc.name == "large") {
+                EXPECT_NEAR(sc.minArea, 20.f, 0.0001f) << name << " large min";
+                EXPECT_NEAR(sc.maxArea, 40.f, 0.0001f) << name << " large max";
+            }
+        }
+        EXPECT_TRUE(k->storeysMin >= 1) << name << " storeysMin";
+        EXPECT_TRUE(k->storeysMax >= k->storeysMin) << name << " storeysMax";
+    }
+}
+
+TEST(StructKinds, LargeGatedOff) {
+    EXPECT_TRUE(StructKind_SizeEnabled("small"));
+    EXPECT_TRUE(StructKind_SizeEnabled("medium"));
+    EXPECT_FALSE(StructKind_SizeEnabled("large"));
+    EXPECT_FALSE(StructKind_SizeEnabled("huge"));
+}
+
+TEST(StructWear, DurabilityTable) {
+    EXPECT_NEAR(StructWear_Durability("stone_brick", "medieval"), 0.9f, 0.0001f);
+    EXPECT_NEAR(StructWear_Durability("stone_brick", "colony"), 1.0f, 0.0001f);
+    EXPECT_NEAR(StructWear_Durability("glass", "native"), 0.0f, 0.0001f);
+    EXPECT_NEAR(StructWear_Durability("brick", "native"), 0.7f, 0.0001f);
+    EXPECT_NEAR(StructWear_Durability("diamond_block", "medieval"), 0.5f, 0.0001f);
+    EXPECT_NEAR(StructWear_Durability("stone_brick", "no_such_culture"), 0.9f, 0.0001f);
+}
+
+} // namespace
+
+#endif // RAYLIBGAME_UNIT_TESTS
