@@ -1,11 +1,19 @@
 #pragma once
 #include <string>
+#include <utility>
 #include <vector>
 #include "ptparse.h"
 #include "craftplan.h"
 #include "inventory.h"
 
 class Scene;
+class Planetoid;
+struct DVec3;
+struct Int3;
+void PtAct_SetHome(Planetoid* body, int plot, const DVec3& homeLocal); // body-local metres, never world space
+const std::vector<std::pair<std::string, int>>& PtAct_Machines();      // name -> part index, placement order
+Int3 PtAct_LayoutCell(int k);
+std::string PtAct_MachineName(const std::string& type, int k);
 
 // One action's result. gameSeconds = game time consumed (frame dt, never the wall clock).
 struct PtResult { bool ok = false; std::string code, text; double gameSeconds = 0; int gained = 0; };
@@ -26,3 +34,5 @@ int PtAct_FindCell(const std::vector<InvSlot>& grid, const std::string& id);
 // Formats plan.missing as "id xN" entries joined ", " (std::map order); "" when empty.
 std::string PtAct_MissingText(const CraftPlan& plan);
 std::string PtAct_RecipeText(const Recipe& r);
+std::string PtAct_PickPile(const std::vector<std::pair<int, std::string>>& piles, const std::string& want);
+bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now);
