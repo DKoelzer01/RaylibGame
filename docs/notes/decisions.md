@@ -198,7 +198,7 @@ Rulings 2026-11-23 (user)
   a playtest; an exception to "no Python" for this trainer only); passive animals stay scripted; dumb creatures adapt
   within a fight only, but packs learn over time to avoid areas players occupy (#3094); difficulty also changes reaction
   delay, randomness and aggression; three blind A/B sessions per learned candidate; the LLM runs on the CPU by default,
-  GPU opt-in, weights an optional download; a scripted picker with searched weights counts as the learned backbone (a
+  GPU opt-in, weights ship with the game (corrected 2026-12-08 00:05, see #3104 below); a scripted picker with searched weights counts as the learned backbone (a
   neural policy replaces it only by winning an A/B); pattern fighters and bosses stay partly scripted but adapt, so they
   can't be learned once and farmed (#3095).
   In-game model stack (user, 2026-12-07 22:37, #3103 U1-U8; report
@@ -207,6 +207,19 @@ Rulings 2026-11-23 (user)
   Q6/Q8; training may run on the user's PC at any time until the user says otherwise (slot rules still apply); all text
   input is sanitised against prompt injection (#3105); the model runs in a bespoke in-engine inference runtime modelled on
   llama.cpp and Basalt (CPU AVX2 plus GL compute), not a llama-server child process (#3104, after the #3074 measurement).
+  Inference runtime (user, 2026-12-07 23:58, #3104 U1-U4; plan
+  `Z:\claude-media\notes\research\2026-12-07-in-engine-inference-runtime-plan.md`): one model family; our own runtime,
+  with llama.cpp used offline only and ggml's int8 loops and Unicode tables ported with MIT attribution; the GL path may
+  be dropped. Shipping (user, 2026-12-08 00:05, replaces 23:58 and #3089 Q6 "weights an optional download"): everything
+  we make that the game uses ships in the install (base model, all adapters, policy nets, speech models if adopted);
+  only extras (source files and assets, documentation) are separate downloads. The scripted fallback stays for "off"
+  and for failures.
+  Voice (user, 2026-12-08 00:58, relayed by Game Feature Research; note
+  `Z:\claude-media\notes\research\2026-12-08-voice-npcs-and-proximity-chat.md`): **proximity voice chat between players
+  is in scope** (#3134), reversing the audio plan's (#1003) "voice chat is out of scope"; players may talk to NPCs by
+  voice (#3135), and **NPCs may overhear** players' voice chat and react; player-NPC dialogue should be "quite
+  responsive, akin to modern ai chat bots" (research #3136; its results may change #3104's steps). Speech-to-text and
+  text-to-speech run on the #3104 runtime, not the GPL Piper engine (#3085).
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
