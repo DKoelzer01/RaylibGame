@@ -93,9 +93,9 @@ TEST(StructPlanGrammar, KeywordsAndTables) {
 TEST(StructPlanGrammar, KindParameter) {
     const std::string ruin = StructPlan_Grammar("ruin");
     const std::string camp = StructPlan_Grammar("camp");
-    EXPECT_NE(ruin.find("\"kind ruin\""), std::string::npos);
-    EXPECT_EQ(ruin.find("\"kind camp\""), std::string::npos);
-    EXPECT_NE(camp.find("\"kind camp\""), std::string::npos);
+    EXPECT_NE(ruin.find("kind ::= \"kind ruin\\n\""), std::string::npos);
+    EXPECT_EQ(ruin.find("kind camp"), std::string::npos);
+    EXPECT_NE(camp.find("kind ::= \"kind camp\\n\""), std::string::npos);
     EXPECT_NE(ruin, camp);
 }
 
