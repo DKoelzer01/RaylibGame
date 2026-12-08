@@ -316,6 +316,12 @@ static bool SwampInBake() {
     return on;
 }
 
+bool PlanetField::StillWater() {
+    // =0: ponds as before #2526 (rim re-fit on the runtime ground, circles, the #2039 bank); A/B, runtime only, in no cache key.
+    static const bool on = !(getenv("RAYLIBGAME_STILL_WATER") && getenv("RAYLIBGAME_STILL_WATER")[0] == '0');
+    return on;
+}
+
 // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape pulls the ground down by).
 float PlanetField::swampWeight(float temp, float moist, float h) {
     auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
@@ -559,6 +565,58 @@ namespace {
             for (int y = y0; y <= y1; ++y)
                 for (int x = x0; x <= x1; ++x) f(x, y, z);
     }
+    // #2526: diamond angle in [0,4): 0 at (+x,0), 1 at (0,+y), 2 at (-x,0), 3 at (0,-y); no trig.
+    float PondDiamond(float x, float y) {
+        const float s = fabsf(x) + fabsf(y);
+        if (!(s > 0.0f)) return 0.0f;
+        const float t = fabsf(y) / s;
+        return y >= 0.0f ? (x >= 0.0f ? t : 2.0f - t) : (x < 0.0f ? 2.0f + t : 4.0f - t);
+    }
+    // The unit direction of shore index k (0..15), the inverse of PondDiamond(...) * 4.
+    void PondShoreDir(int k, float& x, float& y) {
+        const float d = k * 0.25f; const int q = (int)d; const float t = d - q;
+        if (q == 0) { x = 1.0f - t; y = t; }
+        else if (q == 1) { x = -t; y = 1.0f - t; }
+        else if (q == 2) { x = -(1.0f - t); y = -t; }
+        else { x = t; y = -(1.0f - t); }
+        const float n = sqrtf(x * x + y * y);
+        x /= n; y /= n;
+    }
+    // The shore radius toward (x, y): linear between the two nearest of 16 radii.
+    float PondShoreAt(const float* shore, float x, float y) {
+        const float a = PondDiamond(x, y) * 4.0f;
+        const int k = std::min((int)a, 15);
+        const float f = a - (float)k;
+        return shore[k] + (shore[(k + 1) & 15] - shore[k]) * f;
+    }
+    constexpr int kPondShoreN = 16;        // GUESS (#2526) shore radii per pond
+    constexpr float kStillMargin = 12.0f;  // GUESS (#2526) m
+    constexpr float kStillFreeboard = 0.3f;// GUESS (#2526) m
+    constexpr float kStillRaise = 1.0f;    // GUESS (#2526) m
+    constexpr float kStillShoreMin = 4.0f; // GUESS (#2526) m
+    constexpr float kStillShoreMax = 58.0f;// GUESS (#2526) m
+    constexpr float kStillStep = 2.0f;     // GUESS (#2526) m
+    // #2526: a pond's shore fitted once on the bake's ground. ground(dir) = m above sea level. shore[16] gets the radius (m)
+    // in each of 16 directions where the ground first reaches `level`; level = min(bakeLevel, lowest ground on the ring at the cap + kStillRaise).
+    template <class G> void FitPondShore(G&& ground, Vector3 centre, float planetRadius, float r, float bakeLevel, float* shore, float& level) {
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(centre, fabsf(centre.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 t2 = Vector3CrossProduct(t1, centre);
+        auto pt = [&](int k, float d) { float x, y; PondShoreDir(k, x, y);
+            return Vector3Normalize(Vector3Add(centre, Vector3Scale(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)), d / planetRadius))); };
+        const float cap = std::min(1.5f * r, kStillShoreMax);
+        float ringMin = 1e30f;
+        for (int k = 0; k < 16; ++k) ringMin = std::min(ringMin, ground(pt(k, cap)));
+        level = std::min(bakeLevel, ringMin + kStillRaise);
+        for (int k = 0; k < 16; ++k) {
+            float gp = ground(centre); shore[k] = cap;
+            for (int i = 1; i <= (int)(cap / kStillStep); ++i) {
+                const float d = kStillStep * i, g = ground(pt(k, d));
+                if (g >= level) { const float f = gp < level ? (level - gp) / (g - gp) : 0.0f; shore[k] = d - kStillStep + kStillStep * f; break; }
+                gp = g;
+            }
+            shore[k] = std::max(shore[k], kStillShoreMin);
+        }
+    }
 }
 
 float PlanetField::riverWeight(const Land& l) const {
@@ -606,6 +664,7 @@ PlanetField::Pond PlanetField::bakePond(int index, int& reason) const {
     Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
     const PlanetErosion* ero = erosion();
     if (!ero || index < 0 || index >= (int)ero->ponds().size()) { reason = 3; return p; }
+    if (StillWater()) return stillPond(index, reason);
     const PlanetErosion::Pond& bp = ero->ponds()[index];
     const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(bp.dir, fabsf(bp.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
     const Vector3 t2 = Vector3CrossProduct(t1, bp.dir);
@@ -631,8 +690,42 @@ PlanetField::Pond PlanetField::bakePond(int index, int& reason) const {
     if (reason == 0) {
         p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
         p.depth = std::clamp(bp.depth, 1.2f, 4.0f);
+        for (float& v : p.shore) v = p.r; p.reach = p.r;
     }
     return p;
+}
+
+// #2526: the pond the bake's ground already carries - its shore is fitted once here, on the bake's own heights, and
+// nothing re-fits it at runtime (the level stands where the ring says it can).
+PlanetField::Pond PlanetField::stillPond(int index, int& reason) const {
+    Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
+    const PlanetErosion* ero = erosion();
+    if (!ero || index < 0 || index >= (int)ero->ponds().size()) { reason = 3; return p; }
+    const PlanetErosion::Pond& bp = ero->ponds()[index];
+    // Ponds stand apart from the network's water: none in a lake's region or by a river.
+    int water = 0; // 0 apart, 1 in a lake's water, 4 on a lake's bank, 5 by a river
+    if (const RiverNetwork* net = rivers()) {
+        float lv, lo;
+        const RiverNetwork::Hit rh = net->nearest(bp.dir, bp.r + 40.0f);
+        water = net->lakeAt(bp.dir, lv, lo) ? (lo < RiverNetwork::kLakeMargin ? 1 : 4)
+              : (rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f) ? 5 : 0;
+    }
+    float level = bp.level;
+    FitPondShore([ero](Vector3 d) { return ero->heightAt(d, 0.0f); }, bp.dir, radius, bp.r, bp.level, p.shore, level);
+    reason = water ? water : !(level > 1.0f) ? 2 : 0;
+    if (reason == 0) {
+        p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
+        p.depth = std::clamp(bp.depth, 1.2f, 4.0f);
+        p.reach = 0.0f; for (float v : p.shore) p.reach = std::max(p.reach, v);
+    }
+    return p;
+}
+
+float PlanetField::pondShore(const Pond& p, Vector3 dir) const {
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(p.dir, fabsf(p.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, p.dir);
+    const Vector3 dv = Vector3Subtract(dir, p.dir);
+    return PondShoreAt(p.shore, Vector3DotProduct(dv, t1), Vector3DotProduct(dv, t2));
 }
 
 PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const {
@@ -675,6 +768,21 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
         else if (reason == 2) ++c.low; else if (reason == 3) ++c.depth;
         if (!p.exists) continue;
         ++c.kept;
+        { // #2526: each kept pond's shore, measured on the terrain itself (16 directions): dry inside, open or too-high bank
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(p.dir, fabsf(p.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+            const Vector3 t2 = Vector3CrossProduct(t1, p.dir);
+            auto at = [&](int k, float dd) { float x, y; PondShoreDir(k, x, y);
+                return Vector3Normalize(Vector3Add(p.dir, Vector3Scale(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)), dd / radius))); };
+            for (int k = 0; k < 16; ++k) {
+                const float s = p.shore[k];
+                if (elevation(at(k, 0.5f * s), 0.0f) >= p.level) ++c.dryInside;
+                const Vector3 bp = at(k, s + 3.0f);
+                const float e = elevation(bp, 0.0f);
+                if (e < p.level) ++c.openBank;
+                c.maxBank = std::max(c.maxBank, e - ero->heightAt(bp, 0.0f));
+                c.shoreSamples += 2;
+            }
+        }
         const float arc = acosf(std::clamp(Vector3DotProduct(d, p.dir), -1.0f, 1.0f)) * radius;
         if (arc <= within) ++c.within;
         if (c.nearest < 0.0f || arc < c.nearest) c.nearest = arc;
@@ -733,6 +841,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
                     if (fabsf(h1 - l.h) < 0.22f * p.r && fabsf(h2 - l.h) < 0.22f * p.r) {
                         p.exists = true;
                         p.level = l.h - 0.3f;
+                        for (float& v : p.shore) v = p.r; p.reach = p.r;
                     }
                 }
             }
@@ -791,6 +900,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
     if (moon) return l.h;
     float h = l.h + l.detail;
     h += biomeShape(dir, h, fp);
+    float keepR = 1.0f, keepD = 1.0f; // the share of l.relief / l.detail still in h (#2526)
     // Rivers of the drainage network: a valley (a floodplain 2.5 channel half-widths across at the
     // water, then sides rising 0.3 m per m) cut into higher ground, low banks where the ground dips
     // below the water, and the channel bed. The valley stays resolved further out than the channel.
@@ -814,7 +924,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         const bool mask = (l.relief != 0.0f || flatFloor) && erosion()->bFace >= 0 && !fixedFade;
         if (l.relief != 0.0f && !mask) {
             const RiverNetwork::Hit rh = netAll->nearest(dir, 160.0f);
-            if (rh.found) h -= l.relief * (1.0f - Smoothstep(rh.halfWidth + 20.0f, rh.halfWidth + 140.0f, rh.dist));
+            if (rh.found) { const float k = Smoothstep(rh.halfWidth + 20.0f, rh.halfWidth + 140.0f, rh.dist); h -= l.relief * (1.0f - k); keepR = k; }
         }
         const float cw = std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f) * Smoothstep(-2.0f, 0.5f, l.h);
         // #1988 (option B): each river's valley along its (meandering) line, down to just above the water.
@@ -846,6 +956,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                     float keep = 1.0f;
                     for (int i = 0; i < nl.n; i++) keep = std::min(keep, PlanetErosion::valleyDetail(nl.v[i].dist, nl.v[i].wet, nl.v[i].shape));
                     h -= (l.relief + (flatFloor ? l.detail : 0.0f)) * (1.0f - keep);
+                    keepR = keep; if (flatFloor) keepD = keep;
                 }
                 if (valleys) {
                     float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
@@ -904,6 +1015,16 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) {
             const Pond p = pondOfCell(x, y, z);
             if (!p.exists) return;
+            if (ero && StillWater()) { // #2526: no detail inside the shore, a bowl under the level, a bank just over it
+                const float dist = Vector3Distance(dir, p.dir) * radius;
+                if (dist >= p.reach + kStillMargin) return;
+                const float s = pondShore(p, dir);
+                const float m = (1.0f - Smoothstep(s, s + kStillMargin, dist)) * pw;
+                h -= (l.relief * keepR + l.detail * keepD) * m; keepR *= 1.0f - m; keepD *= 1.0f - m;
+                if (dist < s) { const float q = dist / s; const float target = p.level + kStillFreeboard - (p.depth + kStillFreeboard) * (1.0f - q * q); if (target < h) h += (target - h) * pw; }
+                else { const float lo = p.level + kStillFreeboard; if (h < lo) h += (lo - h) * (1.0f - Smoothstep(s + 0.4f * kStillMargin, s + kStillMargin, dist)) * pw; }
+                return;
+            }
             const float dist = Vector3Distance(dir, p.dir) * radius;
             // #2039: on option B the ground around a pond is the chunk-time detail over the smooth bake, metres above the
             // routing's level, and the bowl alone left a sheer ring wall: a bank slopes from the water out to kPondBank.
@@ -982,7 +1103,7 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
     if (fp >= 96.0f) return w; // ponds are not resolved (their bowls fade out by here)
     ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) {
         const Pond p = pondOfCell(x, y, z);
-        if (p.exists && Vector3Distance(dir, p.dir) * radius < p.r * 1.05f) w = std::max(w, p.level);
+        if (p.exists && Vector3Distance(dir, p.dir) * radius < pondShore(p, dir) * 1.05f) w = std::max(w, p.level);
     });
     return w;
 }
@@ -1015,7 +1136,7 @@ bool PlanetField::inlandWaterNear(Vector3 dir, float extent, float fp) const {
     ForPondCellsNear({ sx, sy, sz }, kPondReach + extent, [&](int x, int y, int z) {
         if (near) return;
         const Pond p = pondOfCell(x, y, z);
-        if (p.exists && Vector3Distance(dir, p.dir) * radius < p.r * 1.05f + extent) near = true;
+        if (p.exists && Vector3Distance(dir, p.dir) * radius < pondShore(p, dir) * 1.05f + extent) near = true;
     });
     return near;
 }
@@ -1042,7 +1163,7 @@ PlanetField::WaterSource PlanetField::waterSourceAt(Vector3 dir) const {
     }
     ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) {
         const Pond p = pondOfCell(x, y, z);
-        if (!p.exists || p.level <= s.level || Vector3Distance(dir, p.dir) * radius >= p.r * 1.05f) return;
+        if (!p.exists || p.level <= s.level || Vector3Distance(dir, p.dir) * radius >= pondShore(p, dir) * 1.05f) return;
         const uint64_t id = PondId(x, y, z);
         s.kind = 3; s.level = p.level; s.pond = id; s.pondDir = p.dir; s.pondR = p.r;
     });
@@ -3916,7 +4037,8 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
                         const Pond pd = pondOfCell(x, y, z);
                         if (!pd.exists) return;
                         const float dist = Vector3Distance(up, pd.dir) * radius;
-                        if (dist > pd.r * 0.9f && dist < pd.r + 6.0f && e > pd.level - 0.4f)
+                        const float sr = pondShore(pd, up);
+                        if (dist > sr * 0.9f && dist < sr + 6.0f && e > pd.level - 0.4f)
                             pondWet = std::max(pondWet, 1.0f - Smoothstep(0.1f, 0.8f, e - pd.level));
                     });
                 if (pondWet > 0.5f + 0.7f * dither) return VoxelMaterial::Mud;
@@ -5663,6 +5785,61 @@ std::vector<Vector3> PlanetField::bakePondsByDistance(Vector3 dir) const {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+// (#2526) A pond's shore is 16 radii at directions spaced evenly in "diamond angle": the angle round-trips through its
+// unit direction, the radius interpolates linearly between the two nearest radii, and a constant shore stays constant.
+TEST(PondShore, DiamondAngleRoundTripsAndInterpolates) {
+    for (int k = 0; k < 16; ++k) {
+        float x, y; PondShoreDir(k, x, y);
+        EXPECT_NEAR(PondDiamond(x, y) * 4.0f, (float)k, 1e-5f);
+    }
+    float shore[16];
+    for (int k = 0; k < 16; ++k) shore[k] = 10.0f + (float)k;
+    for (int k = 0; k < 16; ++k) {
+        float x, y; PondShoreDir(k, x, y);
+        EXPECT_NEAR(PondShoreAt(shore, x, y), 10.0f + (float)k, 1e-4f);
+    }
+    for (int k = 0; k < 16; ++k) shore[k] = 37.5f;
+    for (int i = 0; i < 64; ++i) {
+        const float x = (float)(i * 37 % 101 - 50), y = (float)(i * 53 % 103 - 51);
+        EXPECT_EQ(PondShoreAt(shore, x, y), 37.5f);
+    }
+    EXPECT_EQ(PondDiamond(0.0f, 0.0f), 0.0f);
+}
+
+// (#2526) The fitted shore follows the bake's ground: it stops where the ground reaches the level, the level never
+// rises above the bake's, and the radii stay inside their bounds.
+TEST(PondShore, FitFollowsTheGroundAndBoundsTheLevel) {
+    const float R = 3000.0f;
+    const Vector3 centre = { 0, 1, 0 };
+    // (a) a bowl: the level is the bake's and the shore sits near the pond's radius.
+    {
+        auto ground = [&](Vector3 dir) { const float dist = Vector3Distance(dir, centre) * R; return 97.0f + 3.0f * (dist / 20.0f) * (dist / 20.0f); };
+        float shore[16], level = 0.0f;
+        FitPondShore(ground, centre, R, 20.0f, 100.0f, shore, level);
+        EXPECT_EQ(level, 100.0f);
+        for (int k = 0; k < 16; ++k) EXPECT_GE(shore[k], 19.0f) << k;
+        for (int k = 0; k < 16; ++k) EXPECT_LE(shore[k], 21.0f) << k;
+    }
+    // (b) the same bowl lowered on one side: the level drops to what that side can hold, and the radii stay bounded.
+    {
+        auto ground = [&](Vector3 dir) { const float dist = Vector3Distance(dir, centre) * R;
+            return dir.x > 0.0f && dist > 6.0f ? 90.0f : 97.0f + 3.0f * (dist / 20.0f) * (dist / 20.0f); };
+        float shore[16], level = 0.0f;
+        FitPondShore(ground, centre, R, 20.0f, 100.0f, shore, level);
+        EXPECT_LE(level, 91.0f);
+        for (int k = 0; k < 16; ++k) EXPECT_GE(shore[k], 4.0f) << k;
+        for (int k = 0; k < 16; ++k) EXPECT_LE(shore[k], 30.0f) << k;
+    }
+    // (c) flat ground: the level is the ring's ground raised, and no direction ever reaches it, so every radius is the cap.
+    {
+        auto ground = [&](Vector3 dir) { const float dist = Vector3Distance(dir, centre) * R; (void)dist; return 50.0f; };
+        float shore[16], level = 0.0f;
+        FitPondShore(ground, centre, R, 12.0f, 55.0f, shore, level);
+        EXPECT_FLOAT_EQ(level, 51.0f);
+        for (int k = 0; k < 16; ++k) EXPECT_FLOAT_EQ(shore[k], 18.0f) << k;
+    }
+}
+
 // (#1905) The CPU terrain the same on every platform: the planet (seed 42, the erosion bake left out) sampled at 24 fixed
 // directions (integer lattice points, normalised: no libm in choosing them), its elevation and the density 2 m above, 3 m
 // below and 40 m below the surface, hashed bit for bit against one golden that the Windows (w64devkit) and Linux (GCC) CI legs

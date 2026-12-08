@@ -506,6 +506,7 @@ the earlier playtest batches is in git history and the closed issues.
 - Placed alcoves at water (the approval comment lists "reverse the no-overhangs-at-rivers rule for placed alcoves only") are NOT recorded as a ruling yet: they conflict with the 2026-11-19 overhang ruling below (noise field, not placed features). Terrain asked the user; record the answer here.
 - Research track: R1 (#2530) after step 4; R2/R3 (#2531, #2532) on the user's go after steps 7 and 6.
 - Still gated: step 9 (#2529, deleting option A) is irreversible: ask again after a step-5 playtest. Boulders in fall aprons wait for Water to confirm. Steps 2 (Fall poolRadius/poolDepth) and 5 (claimPond, lake ids) touch Water's side.
+- Ponds as one rule (step 5b, #2526; Terrain, Fable advisor's plan D1-D8, 2026-12-07; GUESS values on #2479): a pond's shore is 16 radii fitted once from the bake's ground (derived from the bake bytes, not stored: no bake bump); the level is the bake's, bounded by the lowest bake ground on the ring at the shore cap + 1.0 m; no runtime re-fit; "bowl depth" is no longer a reject (lake, lake-bank and river overlap rules stay). Inside the shore the detail is cleared, with a bowl under the level; outside, a bank 0.3 m over it fades to the ground over 12 m: the pond bank is the second place water raises ground (after the river freeboard). `RAYLIBGAME_STILL_WATER=0` runs the old rule. Lakes and plunge pools (5c) are not done.
 - Owner: Terrain. Sub-issues #2522-#2532, #641, #1232.
 
 ## Earlier rulings behind #2516 (recorded 2026-11-29 from Terrain's sources)
