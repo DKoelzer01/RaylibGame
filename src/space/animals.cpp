@@ -738,6 +738,16 @@ std::pair<std::string, std::string> Animals_SpeciesOf(int i) {
     const Species& s = species[animals[i].species];
     return { s.id, s.name };
 }
+bool Animals_SpeciesStats(const std::string& id, float& health, float& walk, float& run) {
+    LoadSpecies();
+    const int i = SpeciesIndex(id);
+    if (i < 0) return false;
+    const Species& s = species[i];
+    health = s.health;
+    walk = s.walk;
+    run = s.run;
+    return true;
+}
 bool Animals_Aiming() { return aimed >= 0 || hitLatch || Animals_MeleeBusy(); }
 int Animals_YoungCount() { int n = 0; for (const Animal& a : animals) n += a.age < 1.0f ? 1 : 0; return n; }
 

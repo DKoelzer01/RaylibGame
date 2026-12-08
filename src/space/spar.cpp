@@ -1,5 +1,6 @@
 // The sparring bot (#3093): see spar.h.
 #include "spar.h"
+#include "animals.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -13,8 +14,8 @@ using namespace SparTune;
 bool Spar_Winded(const SparBot& b, double now) { return now < b.windedUntil; }
 
 MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in) {
-    // Stamina comes back once it has been left alone for kRegenDelay s.
-    if (now - b.staminaUsedAt >= kRegenDelay) b.stamina = std::min(kStaminaMax, b.stamina + kRegenPerSec * dt);
+    // Stamina comes back once it has been left alone for DefenseTune::kStaminaRegenDelay s.
+    if (now - b.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) b.stamina = std::min(DefenseTune::kStaminaMax, b.stamina + DefenseTune::kStaminaRegenPerSec * dt);
     if (b.blocking && now >= b.blockUntil) b.blocking = false; // the shield goes down by itself after the hold
     bool raiseStarted = false, dodgeStarted = false;
     if (in.raise && !b.blocking && b.shield) {
@@ -289,11 +290,20 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     const CreatureSpec* c = Creature_Spec(cfg.creature);
     if (!c) return {};
 
+    // Resolve creature stats from the species data when the config says 0 (take from animals.txt).
+    float h, w, ru;
+    if (!Animals_SpeciesStats(cfg.creature, h, w, ru)) return {};
+
+    GymConfig r = cfg;
+    if (r.creatureHealth <= 0.0f) r.creatureHealth = h;
+    if (r.walk <= 0.0f) r.walk = w;
+    if (r.run <= 0.0f) r.run = ru;
+
     std::vector<GymFight> out;
-    out.reserve(cfg.fights);
-    for (int i = 0; i < cfg.fights; ++i) {
-        uint32_t fightSeed = cfg.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
-        out.push_back(Gym_RunFight(*c, cfg, fightSeed));
+    out.reserve(r.fights);
+    for (int i = 0; i < r.fights; ++i) {
+        uint32_t fightSeed = r.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
+        out.push_back(Gym_RunFight(*c, r, fightSeed));
     }
     return out;
 }
@@ -383,12 +393,14 @@ TEST(Spar, StaminaDrains) {
     Step(b, 1.1, in);
     EXPECT_FLOAT_EQ(b.stamina, 70.0f);                  // 20 for the dodge
     EXPECT_EQ(b.dodges, 1);
-    // Regen waits kRegenDelay s after the last spend: still down at 3.0 s.
+    // Regen waits DefenseTune::kStaminaRegenDelay s (1 s) after the last spend: still down at 2.05 s, back by 2.3 s.
     SparInput none;
-    for (double t = 1.1 + 1.0f / 60.0f; t < 3.0; t += 1.0f / 60.0f) Step(b, t, none);
+    for (double t = 1.1; t <= 2.05; t += 1.0f / 60.0f) Step(b, t, none);
     EXPECT_LE(b.stamina, 70.01f);
+    for (double t = 2.05 + 1.0f / 60.0f; t <= 2.3; t += 1.0f / 60.0f) Step(b, t, none);
+    EXPECT_GT(b.stamina, 70.5f);
     // Then it comes back at 25/s: full again by 6.0 s.
-    for (double t = 3.0 + 1.0f / 60.0f; t <= 6.0; t += 1.0f / 60.0f) Step(b, t, none);
+    for (double t = 2.3 + 1.0f / 60.0f; t <= 6.0; t += 1.0f / 60.0f) Step(b, t, none);
     EXPECT_FLOAT_EQ(b.stamina, 100.0f);
     // Run dry: a swing is refused and says so.
     SparBot dry; dry.stamina = 5.0f;
@@ -397,6 +409,25 @@ TEST(Spar, StaminaDrains) {
     EXPECT_FALSE(s.started);
     EXPECT_TRUE(s.tired);
     EXPECT_EQ(dry.swings, 0);
+}
+
+TEST(Spar, RegenWaitsOneSecond) {
+    // A fresh bot at 100: the swing at 5.0 s takes 10 and leaves 90, and with no input for the next second (to 6.0 s) none
+    // of it comes back.
+    SparBot b;
+    SparInput in; in.swing = true;
+    EXPECT_FLOAT_EQ(Step(b, 5.0, in).cost, 10.0f);       // a sword swing
+    EXPECT_FLOAT_EQ(b.stamina, 90.0f);
+    in.swing = false;
+    SparInput none;
+    for (double t = 5.0 + 1.0f / 60.0f; t < 6.0; t += 1.0f / 60.0f) {
+        Step(b, t, none);
+        EXPECT_FLOAT_EQ(b.stamina, 90.0f);               // the swing's 90 holds: the delay has not passed
+    }
+    // Past the swing's wind-up (5.5 s) the first spend of 10 counts; the regen waits a second after it, so at 6.4 s the
+    // pool is on its way back up.
+    Step(b, 6.4, none);
+    EXPECT_GT(b.stamina, 90.0f);
 }
 
 TEST(Spar, DodgeAvoidsAHit) {
@@ -546,5 +577,17 @@ TEST(Gym, Deterministic) {
         for (int m = 0; m < (int)MoveKind::Count; ++m) if (run1[i].moves[m] != run3[i].moves[m]) { differs = true; break; }
     }
     EXPECT_TRUE(differs);
+}
+
+TEST(Gym, SpeciesStatsFromData) {
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    EXPECT_GT(h, 0.0f);
+    EXPECT_GT(r, w);
+    // An unknown creature gives an empty Gym_RunAll result.
+    GymConfig cfg;
+    cfg.fights = 1;
+    cfg.creature = "no_such_creature";
+    EXPECT_TRUE(Gym_RunAll(cfg).empty());
 }
 #endif

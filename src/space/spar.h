@@ -17,7 +17,8 @@
 #include <vector>
 
 namespace SparTune {
-constexpr float kStaminaMax = 100.0f, kRegenPerSec = 25.0f, kRegenDelay = 2.0f;
+// Stamina comes from DefenseTune (defense.h, shared with combat.cpp), so the bot spends and wins back the player's
+// numbers; only the block cost is a copy of combat.cpp's kBlockCostPerDamage.
 constexpr float kBlockCostPerDamage = 1.5f, kBlockHold = 0.6f, kWalk = 4.0f;
 }
 
@@ -76,7 +77,7 @@ struct GymConfig {
     std::string creature = "cave_scavenger";
     uint32_t seed = 1;
     int fights = 20;
-    float maxSeconds = 90.0f, creatureHealth = 40.0f, walk = 1.3f, run = 4.8f, botBaseDamage = 9.0f;
+    float maxSeconds = 90.0f, creatureHealth = 0.0f, walk = 0.0f, run = 0.0f, botBaseDamage = 9.0f; // 0: take from species row (animals.txt) at Gym_RunAll
     SparPolicy policy;
 };
 
