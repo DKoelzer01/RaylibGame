@@ -613,6 +613,7 @@ void Move_NoteStrike(FightMemory& m, StrikeResult r) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <vector>
 namespace {
 // A small world of factions for the tests (the brain reads Factions(); these tests build specs against it).
 CreatureSpec Thornback() {
@@ -1120,5 +1121,40 @@ TEST(Creatures, FeintNeverStrikes) {
     }
     EXPECT_EQ(strikes, 0);
     EXPECT_GE(feints, 1);
+}
+
+TEST(Creatures, BrainRngSeededPerCreature) { // (#3092)
+    // The seed comes from the creature id, once: ids differ, so a group does not pick in lockstep, and a re-seed is a no-op.
+    BrainState a, b;
+    Brain_SeedFromId(a, 1001);
+    Brain_SeedFromId(b, 1002);
+    EXPECT_NE(a.rng, b.rng);
+    EXPECT_NE(a.rng, kBrainRngDefault);
+    uint32_t seeded = a.rng;
+    Brain_SeedFromId(a, 2002); // already seeded: the id is ignored
+    EXPECT_EQ(a.rng, seeded);
+
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    // Two scavengers with the same spec and inputs over 1500 steps (25 s at 1/60 s): their first 20 picks must differ somewhere.
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
+                                    "mv_light=1 mv_circle=1 mv_back=1 mv_heavy=1 mv_feint=1 feintgap=0.7", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    BrainState s1, s2;
+    Brain_SeedFromId(s1, 1001);
+    Brain_SeedFromId(s2, 1002);
+    std::vector<int> picks1, picks2;
+    double now = 0.0;
+    for (int i = 0; i < 1500; ++i) { // 1/60 s per step
+        BrainOut o1 = Step(s1, c, now, { Player(1.0f) });
+        BrainOut o2 = Step(s2, c, now, { Player(1.0f) });
+        if (o1.picked) picks1.push_back((int)o1.moveKind);
+        if (o2.picked) picks2.push_back((int)o2.moveKind);
+        now += 1.0 / 60.0;
+    }
+    ASSERT_GE(picks1.size(), 20u);
+    ASSERT_GE(picks2.size(), 20u);
+    std::vector<int> first1(picks1.begin(), picks1.begin() + 20), first2(picks2.begin(), picks2.begin() + 20);
+    EXPECT_NE(first1, first2);
 }
 #endif

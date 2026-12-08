@@ -1719,6 +1719,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (n.source & kPlayerPercept) a.heardPlayerAt = simClock; // (#1224) the player made it
                 }
             for (Percept& p : bi.others) if (p.id & kPlayerPercept) p.heard = simClock - a.heardPlayerAt < 4.0;
+            Brain_SeedFromId(a.brain, a.netId); // (#3092) one seed per creature, so a group does not move in lockstep
             bo = Brain_Step(a.brain, *cs, bi, brainDt);
             a.lastBo = bo; a.lastDecideAt = simClock;
             if (bo.picked && bo.moveKind != MoveKind::Approach) {

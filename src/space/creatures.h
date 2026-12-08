@@ -224,6 +224,7 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
 MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01);
 void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 + 0.4*(Dodged or Parried ? 1 : 0)
 
+constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {
     Mood mood = Mood::Idle;
     float timer = 0.0f;        // s left in idle / wander / alert / retreat / flee
@@ -231,10 +232,12 @@ struct BrainState {
     double angryUntil = -1.0;  // defensive / territorial: after a hit
     uint64_t angryAt = 0;
     MotorState motor;          // (#3091) attack timers
-    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = 0x9E3779B9u; FightMemory mem;
+    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem;
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
 };
+
+inline void Brain_SeedFromId(BrainState& s, uint64_t id) { if (s.rng == kBrainRngDefault) s.rng = (uint32_t)(id * 2654435761ull) | 1u; }
 
 struct BrainOut {
     Mood mood = Mood::Idle;
