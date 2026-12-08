@@ -1,0 +1,9 @@
+# structure_rooms.txt: props per room tag: "tag | part count place | ...". part campfire|torch, place centre|wall. No Bed or Shrine in phase A.
+entry | torch 1 wall
+hall | torch 2 wall
+storage | torch 1 wall
+sleeping | torch 1 wall
+hearth | campfire 1 centre | torch 1 wall
+shrine | torch 2 wall
+workshop | campfire 1 centre | torch 1 wall
+empty |
