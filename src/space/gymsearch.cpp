@@ -337,7 +337,8 @@ TEST(GymSearch, WithWeightsClamps) {
     const CreatureSpec* base = Creature_Spec("cave_scavenger");
     ASSERT_NE(base, nullptr);
     double x[5] = { -1.0, 0.5, 9.0, 1.0, 2.0 };
-    CreatureSpec c = GymSearch_WithWeights(*base, x);
+    const CreatureSpec before = *base;
+    CreatureSpec c =GymSearch_WithWeights(*base, x);
     EXPECT_FLOAT_EQ(c.mvLight, 0.0f);
     CreatureSpec off = GymSearch_WithWeights(*base, std::vector<double>{ 3, 0, 0, 0, 0 }.data());
     EXPECT_TRUE(Creature_HasMoves(off)) << "the search never switches the picker off";
@@ -346,11 +347,11 @@ TEST(GymSearch, WithWeightsClamps) {
     EXPECT_FLOAT_EQ(c.mvHeavy, 1.0f);
     EXPECT_FLOAT_EQ(c.mvFeint, 2.0f);
     // The original spec is untouched.
-    EXPECT_FLOAT_EQ(base->mvLight, 1.0f);
-    EXPECT_FLOAT_EQ(base->mvCircle, 0.7f);
-    EXPECT_FLOAT_EQ(base->mvBack, 0.4f);
-    EXPECT_FLOAT_EQ(base->mvHeavy, 0.5f);
-    EXPECT_FLOAT_EQ(base->mvFeint, 0.5f);
+    EXPECT_FLOAT_EQ(base->mvLight, before.mvLight);
+    EXPECT_FLOAT_EQ(base->mvCircle, before.mvCircle);
+    EXPECT_FLOAT_EQ(base->mvBack, before.mvBack);
+    EXPECT_FLOAT_EQ(base->mvHeavy, before.mvHeavy);
+    EXPECT_FLOAT_EQ(base->mvFeint, before.mvFeint);
 }
 
 TEST(GymSearch, Determinism) {
