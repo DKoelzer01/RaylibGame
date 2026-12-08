@@ -104,6 +104,7 @@ float Animals_DistanceToPlayer(uint64_t netId); // m from the local player; -1: 
 // Every species as (id, display name), in animals.txt order: the Creative tab's spawner (#529).
 std::vector<std::pair<std::string, std::string>> Animals_SpeciesList();
 double Animals_BiteWindUp();            // s from a hostile's warning to its strike (#165)
+int Animals_MovesPicked(int kind);      // (#3092 tests) picks so far per (int)MoveKind
 int Animals_Nearest(Vector3 bodyLocal, float range);          // index or -1
 Vector3 Animals_Position(int index);                           // body-local
 // (#1221) The creature on `body` whose capsule (widened by `radius`) the segment a..b (body-local) passes through first, or
