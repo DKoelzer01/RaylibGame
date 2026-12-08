@@ -388,6 +388,9 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
             loot.second.y -= minimum.y;
             loot.second.z -= minimum.z;
         }
+        // Ladders are in cells; doors in bu (2 cells; the wall ring sits on even cells, so the shift is even)
+        for (SpLadder& l : out.ladders) { l.x -= minimum.x; l.z -= minimum.z; l.y -= minimum.y; l.y0 -= minimum.y; l.y1 -= minimum.y; }
+        for (SpDoor& d : out.doors) { d.x -= minimum.x / 2; d.y -= minimum.z / 2; }
     }
 
     return true;

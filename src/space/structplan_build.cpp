@@ -100,11 +100,27 @@ bool StructPlan_BuildShell(const StructPlan& p, const SpLayout& L, SpBuilt& out)
         int lo = 0, hi = 0;    // the overlap along the wall line, bu
         if (aOut || bOut) {
             // Outside: one side of the rect, the whole of that side's length, the gap somewhere along it.
-            const int side = (int)((uint32_t)(Unit(h) * 4) % 4); // 0 -x, 1 +x, 2 -y, 3 +y
+            // 0 -x, 1 +x, 2 -y, 3 +y: a hashed start, then the first side not shared with a placed room on the same
+            // floor (a door there would open into the neighbour's wall, not outside)
+            const int ri = aOut ? bi : ai;
+            const auto shared = [&](int s) {
+                for (int j = 0; j < (int)p.rooms.size(); j++) {
+                    if (j == ri || p.rooms[j].floor != k || !SpPlaced(L.rooms[j])) continue;
+                    const SpRect& R = L.rooms[j];
+                    const bool ovY = std::min(A.y + A.h, R.y + R.h) > std::max(A.y, R.y);
+                    const bool ovX = std::min(A.x + A.w, R.x + R.w) > std::max(A.x, R.x);
+                    if ((s == 0 && R.x + R.w == A.x && ovY) || (s == 1 && R.x == A.x + A.w && ovY) ||
+                        (s == 2 && R.y + R.h == A.y && ovX) || (s == 3 && R.y == A.y + A.h && ovX)) return true;
+                }
+                return false;
+            };
+            int side = (int)((uint32_t)(Unit(h) * 4) % 4);
+            for (int tries = 0; tries < 4 && shared(side); tries++) side = (side + 1) % 4;
             vertical = side == 0 || side == 1;
             const int len = vertical ? A.h : A.w;
             const int start = vertical ? A.y : A.x;
-            const int at = (side == 0 || side == 2) ? start : start + len - 1; // the ring column of that side
+            // the ring column (x for a +-x side) or row (y for a +-y side) of that side: across the along axis
+            const int at = side == 0 ? A.x : side == 1 ? A.x + A.w - 1 : side == 2 ? A.y : A.y + A.h - 1;
             lo = start; hi = start + len;
             const int along = len <= 2 ? start + len / 2 : start + 1 + (int)((uint32_t)(Unit(h) * (uint32_t)(len - 2)) % (uint32_t)(len - 2));
             gx = vertical ? at : along;
