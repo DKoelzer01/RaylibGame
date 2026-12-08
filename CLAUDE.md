@@ -185,6 +185,10 @@ test; add a line when something goes wrong).
   - **Always wait (user, 2026-12-08, #3184):** every direct code_worker call is followed by `code_worker_wait` (minutes=1,
     repeated until the job finishes). Never end a turn while a code_worker job is pending (a coordinator sat idle from
     02:55 to 06:46 on 2026-12-08 after ending a turn with one queued).
+  - **Wait on delegates too (user, 2026-12-08, #3221):** never end a turn while waiting on a delegate. Nothing wakes a
+    session when a delegate finishes: keep checking `delegate_status` (with a background timer between checks) until it
+    reports done, then pick up its result (`delegate_report`, and `code_worker_wait` on the jobs it queued). A coordinator
+    idled from 08:37 to 10:29 on 2026-12-08 on a delegate that had finished at 08:34.
   - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
     spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
     role that reads every diff before `ready`).
