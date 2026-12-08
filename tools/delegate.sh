@@ -31,3 +31,25 @@ case "${DELEGATE_MODEL:-auto}" in
      else echo "delegate $NAME: no Qwen4 free (PC down or gaming; server down or in an A/B); not started"; exit 3; fi ;;
 esac
 echo "$WHERE" > "$RUN/model"
+# delegate-1's MCP config; the token goes from the server straight into the file, never to stdout
+tok=$("$SSH" -o BatchMode=yes deweyserver 'cat ~/mcp-stack/secrets/delegate-1.token')
+[ -n "$tok" ] || { echo "delegate $NAME: no delegate token"; exit 4; }
+( umask 077; printf '{"mcpServers":{"deweyserver":{"type":"http","url":"https://mcp.tail68a71f.ts.net/mcp","headers":{"Authorization":"Bearer %s"}}}}' "$tok" > "$RUN/mcp.json" )
+unset tok
+if [ "$WHERE" = pc ]; then export ANTHROPIC_BASE_URL=http://127.0.0.1:8096 M=qwen4-pc   # direct (no proxy, no Langfuse trace)
+else export ANTHROPIC_BASE_URL=http://192.168.4.29:8099 M=qwen4-shared; fi
+export ANTHROPIC_AUTH_TOKEN="$KEY"
+export ANTHROPIC_MODEL=$M ANTHROPIC_DEFAULT_HAIKU_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_OPUS_MODEL=$M
+# code_worker_wait blocks up to 15 min: the default 300 s MCP timeout cut it off (pilot run 2, kb_propose #11)
+export MCP_TOOL_TIMEOUT=960000
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_LOCAL=1 CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072 CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
+PROMPT="$(cat "$RUN/out/ENVELOPE.md")
+
+You are a delegate: the protocol is docs/delegates/protocol.md and the chunk rules docs/worker-rules.md in this folder;
+read both first. Do the task above with the deweyserver MCP tools (kb_*, code_find/code_body/code_refs/code_grep,
+spec_lint, code_worker, code_worker_status, code_worker_batch). Never guess a name, type or value: look it up. Save each
+chunk's final spec to out/chunks/<chunk>.md, then queue the chunks as ONE code_worker batch named in the envelope (or
+$NAME). Do NOT wait for the jobs: as soon as the batch is queued, write the report to out/REPORT.md in the protocol's
+format (status: queued, every job id, the batch name) and stop. The reviewer collects the batch, reads every diff and
+resubmits a chunk from its saved spec. If code_worker refuses a chunk (for example 4 of your jobs already waiting), list
+it under Not done with its spec file. You cannot push, label or edit the repo: the reviewer applies your batch."
