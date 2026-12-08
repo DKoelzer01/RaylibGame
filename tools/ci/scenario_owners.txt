@@ -9,6 +9,7 @@
 ^(visual|light|fx|render|caves|terrain|worldgen|world|creatures|combat|tools|slides)/ | L&G
 ^(factory|build|machines|research|magic|skills|craft|farm)/ | Progression
 ^(rocket|space)/              | Space
+^playtest/ | Tools
 ^(ui|input|saves|net|audio|player|survival|quests|adventure|hazards)/ | UI/UX
 ^perf/                        | Tools
 ^harness/                     | Tools
