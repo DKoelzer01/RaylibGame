@@ -472,6 +472,54 @@ bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vecto
     vel = Vector3Add(Vector3Scale(flat, speed * cosf(ang)), Vector3Scale(up, speed * sinf(ang)));
     return true;
 }
+
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count]) {
+    for (int i = 0; i < (int)MoveKind::Count; ++i) out[i] = 0.0f;
+    if (dist < c.reach) {
+        if (attackOk) {
+            out[(int)MoveKind::Light] = c.mvLight;
+            out[(int)MoveKind::Heavy] = c.mvHeavy;
+            out[(int)MoveKind::Feint] = c.mvFeint;
+        }
+        out[(int)MoveKind::Circle] = c.mvCircle;
+        out[(int)MoveKind::BackOff] = c.mvBack;
+    } else {
+        out[(int)MoveKind::Approach] = 1.0f;
+        if (dist < 3.5f * c.reach) out[(int)MoveKind::Circle] = c.mvCircle;
+        if (dist < 2.5f * c.reach) out[(int)MoveKind::BackOff] = c.mvBack;
+    }
+    const float av = std::clamp(m.avoided, 0.0f, 1.0f);
+    const float sw = std::min(m.swings, 4.0f) / 4.0f;
+    out[(int)MoveKind::Heavy] *= 1.0f - 0.7f * av;
+    out[(int)MoveKind::Feint] *= 1.0f + 2.0f * av;
+    out[(int)MoveKind::Circle] *= 1.0f + av;
+    out[(int)MoveKind::BackOff] *= 1.0f + 2.0f * sw;
+    out[(int)MoveKind::Heavy] *= 1.0f - 0.7f * sw;
+    out[(int)MoveKind::Circle] *= 1.0f + sw;
+    if (now - m.lastSwing > 5.0) {
+        out[(int)MoveKind::Heavy] *= 1.8f;
+        out[(int)MoveKind::Light] *= 1.3f;
+    }
+}
+
+MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01) {
+    float sum = 0.0f;
+    for (int i = 0; i < (int)MoveKind::Count; ++i) sum += w[i];
+    if (sum <= 0.0f) return MoveKind::Approach;
+    float t = u01 * sum;
+    int lastNonZero = -1;
+    for (int i = 0; i < (int)MoveKind::Count; ++i) {
+        if (w[i] > 0.0f) lastNonZero = i;
+        t -= w[i];
+        if (t < 0.0f) return (MoveKind)i;
+    }
+    return (MoveKind)lastNonZero;
+}
+
+void Move_NoteStrike(FightMemory& m, StrikeResult r) {
+    m.avoided = m.avoided * 0.6f + 0.4f * ((r == StrikeResult::Dodged || r == StrikeResult::Parried) ? 1.0f : 0.0f);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 namespace {
@@ -532,6 +580,80 @@ TEST(Creatures, MoveKeysParse) { // (#3092)
     EXPECT_FALSE(Creature_HasMoves(def));   // no move picker: the old attack code
     EXPECT_FLOAT_EQ(def.mvLight, 1.0f);
     EXPECT_STREQ(Move_Name(MoveKind::BackOff), "back");
+}
+
+TEST(Creatures, MovePickRoulette) {
+    const float w[(int)MoveKind::Count] = {0, 1, 0, 0, 1, 0};
+    EXPECT_EQ(Move_Pick(w, 0.25f), MoveKind::Light);
+    EXPECT_EQ(Move_Pick(w, 0.75f), MoveKind::Heavy);
+    const float zero[(int)MoveKind::Count] = {0, 0, 0, 0, 0, 0};
+    EXPECT_EQ(Move_Pick(zero, 0.5f), MoveKind::Approach);
+}
+
+TEST(Creatures, MoveWeightsMask) {
+    CreatureSpec c;
+    c.reach = 1.6f; c.mvLight = 1.0f; c.mvCircle = 0.7f; c.mvBack = 0.4f; c.mvHeavy = 0.5f; c.mvFeint = 0.5f;
+    FightMemory m; m.lastSwing = 100.0;
+    float w[(int)MoveKind::Count];
+
+    // dist 6.0 (>= 3.5*reach), attackOk true: only Approach nonzero
+    Move_Weights(c, m, 6.0f, true, 100.0, w);
+    EXPECT_GT(w[(int)MoveKind::Approach], 0.0f);
+    for (int i = 0; i < (int)MoveKind::Count; ++i)
+        if (i != (int)MoveKind::Approach) EXPECT_FLOAT_EQ(w[i], 0.0f);
+
+    // dist 1.0, attackOk false: Approach, Light, Heavy, Feint all 0 and Circle, BackOff > 0
+    Move_Weights(c, m, 1.0f, false, 100.0, w);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Approach], 0.0f);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Light], 0.0f);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Heavy], 0.0f);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Feint], 0.0f);
+    EXPECT_GT(w[(int)MoveKind::Circle], 0.0f);
+    EXPECT_GT(w[(int)MoveKind::BackOff], 0.0f);
+
+    // dist 1.0 attackOk true: Light, Heavy, Feint > 0
+    Move_Weights(c, m, 1.0f, true, 100.0, w);
+    EXPECT_GT(w[(int)MoveKind::Light], 0.0f);
+    EXPECT_GT(w[(int)MoveKind::Heavy], 0.0f);
+    EXPECT_GT(w[(int)MoveKind::Feint], 0.0f);
+}
+
+TEST(Creatures, MoveMemoryShiftsMix) {
+    CreatureSpec c;
+    c.reach = 1.6f; c.mvLight = 1.0f; c.mvCircle = 0.7f; c.mvBack = 0.4f; c.mvHeavy = 0.5f; c.mvFeint = 0.5f;
+
+    FightMemory mA;
+    FightMemory mB; mB.avoided = 1.0f; mB.swings = 4.0f; mB.lastSwing = 99.0;
+
+    int heavyA = 0, heavyB = 0, feintA = 0, feintB = 0, backA = 0, backB = 0;
+    uint32_t seedA = 7, seedB = 7;
+    float w[(int)MoveKind::Count];
+    for (int i = 0; i < 2000; ++i) {
+        Move_Weights(c, mA, 1.0f, true, 100.0, w);
+        MoveKind kA = Move_Pick(w, Move_Rand01(seedA));
+        if (kA == MoveKind::Heavy) ++heavyA;
+        if (kA == MoveKind::Feint) ++feintA;
+        if (kA == MoveKind::BackOff) ++backA;
+
+        Move_Weights(c, mB, 1.0f, true, 100.0, w);
+        MoveKind kB = Move_Pick(w, Move_Rand01(seedB));
+        if (kB == MoveKind::Heavy) ++heavyB;
+        if (kB == MoveKind::Feint) ++feintB;
+        if (kB == MoveKind::BackOff) ++backB;
+    }
+    EXPECT_GT(heavyA, 2 * heavyB);
+    EXPECT_GT(feintB, feintA);
+    EXPECT_GT(backB, backA);
+}
+
+TEST(Creatures, MoveNoteStrike) {
+    FightMemory m;
+    Move_NoteStrike(m, StrikeResult::Dodged);
+    EXPECT_NEAR(m.avoided, 0.4f, 1e-4f);
+    Move_NoteStrike(m, StrikeResult::Dodged);
+    EXPECT_NEAR(m.avoided, 0.64f, 1e-4f);
+    Move_NoteStrike(m, StrikeResult::Hit);
+    EXPECT_NEAR(m.avoided, 0.384f, 1e-4f);
 }
 
 TEST(Creatures, FactionTable) {
