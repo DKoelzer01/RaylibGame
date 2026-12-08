@@ -71,6 +71,9 @@ MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in);
 // A hit on the bot (it always faces its attacker): the dodge's invulnerability, then the parry, then the shield's stop.
 StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable);
 SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s);
+// The policy at a bot difficulty level (gym only): level 1 is p as it is, below 1 the bot is slower to answer and swings
+// less. The player-facing rules never use this.
+SparPolicy Spar_PolicyAtLevel(const SparPolicy& p, float level);
 
 // ---- The gym (later chunks define these) ----
 struct GymConfig {
@@ -78,6 +81,7 @@ struct GymConfig {
     uint32_t seed = 1;
     int fights = 20;
     float maxSeconds = 90.0f, creatureHealth = 0.0f, walk = 0.0f, run = 0.0f, botBaseDamage = 9.0f; // 0: take from species row (animals.txt) at Gym_RunAll
+    float botLevel = 1.0f;               // bot difficulty 0..1 (1: the policy as written); only the gym reads it
     SparPolicy policy;
 };
 

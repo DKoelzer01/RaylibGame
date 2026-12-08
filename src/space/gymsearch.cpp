@@ -11,11 +11,14 @@
 #include <vector>
 
 double GymSearch_FightFitness(const GymFight& f, float creatureHp0, float maxSeconds) {
-    double score = 0.0;
-    if (f.winner == 2) score += 2.0;
-    score += (100.0 - std::min(std::max((double)f.botHealth, 0.0), 100.0)) / 100.0;
-    score -= (creatureHp0 - std::min(std::max((double)f.creatureHealth, 0.0), (double)creatureHp0)) / creatureHp0;
+    int attempts = 0;
+    for (int i = 0; i < 5; ++i) attempts += f.strikes[i];
+    if (attempts == 0) return -1.0;
+    double dealt = (100.0 - std::min(std::max((double)f.botHealth, 0.0), 100.0)) / 100.0;
+    double taken = (creatureHp0 - std::min(std::max((double)f.creatureHealth, 0.0), (double)creatureHp0)) / creatureHp0;
+    double score = 2.0 * (f.winner == 2) + 1.0 * dealt - 0.5 * taken;
     if (f.winner == 2) score += 0.5 * (1.0 - f.seconds / maxSeconds);
+    if (f.winner == 0) score -= 0.75; // a timeout (stalling) scores below an engaged loss
     return score;
 }
 
@@ -86,6 +89,7 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
     gymCfg.seed = cfg.seed;
     gymCfg.fights = cfg.fights;
     gymCfg.maxSeconds = cfg.maxSeconds;
+    gymCfg.botLevel = cfg.botLevel;
     if (!GymSearch_Resolve(gymCfg, gymCfg)) return result;
 
     // Base weights from the spec.
@@ -183,9 +187,12 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
 int GymSearch_Main(int argc, char** argv) {
     GymSearchConfig cfg;
     std::string outFile;
+    const char* evalWeights = nullptr;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--gym-search")) {
             if (i + 1 < argc && argv[i + 1][0] != '-') cfg.generations = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-eval") && i + 1 < argc) {
+            evalWeights = argv[++i];
         } else if (!strcmp(argv[i], "--gym-pop") && i + 1 < argc) {
             cfg.pop = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--seed") && i + 1 < argc) {
@@ -196,9 +203,51 @@ int GymSearch_Main(int argc, char** argv) {
             cfg.fights = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--gym-max") && i + 1 < argc) {
             cfg.maxSeconds = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-bot-level") && i + 1 < argc) {
+            cfg.botLevel = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--gym-search-out") && i + 1 < argc) {
             outFile = argv[++i];
         }
+    }
+
+    if (evalWeights) {
+        // Diagnostic: score one explicit weight vector; no search.
+        double x[5];
+        if (sscanf(evalWeights, "%lf,%lf,%lf,%lf,%lf", &x[0], &x[1], &x[2], &x[3], &x[4]) != 5) {
+            printf("usage: --gym-eval mv_light,mv_circle,mv_back,mv_heavy,mv_feint\n");
+            return 1;
+        }
+        const CreatureSpec* spec = Creature_Spec(cfg.creature);
+        if (!spec) {
+            printf("gym-search: unknown creature\n");
+            return 1;
+        }
+        GymConfig g;
+        g.creature = cfg.creature;
+        g.seed = cfg.seed;
+        g.fights = cfg.fights;
+        g.maxSeconds = cfg.maxSeconds;
+        g.botLevel = cfg.botLevel;
+        if (!GymSearch_Resolve(g, g)) return 1;
+        CreatureSpec s = GymSearch_WithWeights(*spec, x);
+        for (int i = 0; i < cfg.fights && i < 8; ++i) {
+            uint32_t fightSeed = cfg.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
+            GymFight f = Gym_RunFight(s, g, fightSeed);
+            printf("gym-eval fight %d winner=%d t=%.2f strikes hit=%d dodged=%d parried=%d blocked=%d missed=%d moves li=%d ci=%d ba=%d he=%d fe=%d botswings=%d bothits=%d bot_hp=%.1f creature_hp=%.1f fit=%.3f\n",
+                   i, f.winner, f.seconds,
+                   f.strikes[0], f.strikes[1], f.strikes[2], f.strikes[3], f.strikes[4],
+                   f.moves[(int)MoveKind::Light], f.moves[(int)MoveKind::Circle], f.moves[(int)MoveKind::BackOff],
+                   f.moves[(int)MoveKind::Heavy], f.moves[(int)MoveKind::Feint],
+                   f.botSwings, f.botHits, f.botHealth, f.creatureHealth,
+                   GymSearch_FightFitness(f, g.creatureHealth, g.maxSeconds));
+        }
+        GymScore gs = GymSearch_Evaluate(s, g, cfg.fights, cfg.seed);
+        printf("gym-eval: fitness=%.4f win=%.3f meanSeconds=%.2f mix ap/li/ci/ba/he/fe = %.3f/%.3f/%.3f/%.3f/%.3f/%.3f\n",
+               gs.fitness, gs.winRate, gs.meanSeconds,
+               gs.moveMix[(int)MoveKind::Approach], gs.moveMix[(int)MoveKind::Light],
+               gs.moveMix[(int)MoveKind::Circle], gs.moveMix[(int)MoveKind::BackOff],
+               gs.moveMix[(int)MoveKind::Heavy], gs.moveMix[(int)MoveKind::Feint]);
+        return 0;
     }
 
     GymSearchResult r = GymSearch_Run(cfg, stdout);
@@ -240,18 +289,44 @@ int GymSearch_Main(int argc, char** argv) {
 #include <gtest/gtest.h>
 
 TEST(GymSearch, FightFitness) {
+    // Win fight with engagement: winner=2, seconds=0, botHealth=0, creatureHealth=50, hp0=50, maxSeconds=90, strikes[0]=1
+    // dealt = (100-0)/100 = 1.0, taken = (50-50)/50 = 0.0
+    // 2.0*1 + 1.0*1.0 - 0.5*0.0 + 0.5*(1 - 0/90) = 2.0 + 1.0 + 0.5 = 3.5
     GymFight win;
     win.winner = 2;
     win.seconds = 0;
     win.botHealth = 0;
     win.creatureHealth = 50.0f;
+    win.strikes[0] = 1;
     EXPECT_NEAR(GymSearch_FightFitness(win, 50.0f, 90.0f), 3.5, 1e-9);
 
+    // Same but no strikes (passive) -> -1.0
+    GymFight passive;
+    passive.winner = 2;
+    passive.seconds = 0;
+    passive.botHealth = 0;
+    passive.creatureHealth = 50.0f;
+    EXPECT_NEAR(GymSearch_FightFitness(passive, 50.0f, 90.0f), -1.0, 1e-9);
+
+    // Engaged loss: winner=1, strikes[0]=2, botHealth=60, creatureHealth=0, hp0=50
+    // dealt = (100-60)/100 = 0.4, taken = (50-0)/50 = 1.0
+    // 0 + 0.4 - 0.5*1.0 = -0.1
     GymFight loss;
     loss.winner = 1;
-    loss.botHealth = 100;
+    loss.strikes[0] = 2;
+    loss.botHealth = 60;
     loss.creatureHealth = 0;
-    EXPECT_NEAR(GymSearch_FightFitness(loss, 50.0f, 90.0f), -1.0, 1e-9);
+    EXPECT_NEAR(GymSearch_FightFitness(loss, 50.0f, 90.0f), -0.1, 1e-9);
+
+    // Engaged timeout: winner=0, strikes[4]=3, botHealth=100, creatureHealth=hp0=50
+    // dealt = (100-100)/100 = 0.0, taken = (50-50)/50 = 0.0
+    // 0 + 0.0 - 0.0 - 0.75 (the timeout penalty) = -0.75: below the engaged loss above
+    GymFight timeout;
+    timeout.winner = 0;
+    timeout.strikes[4] = 3;
+    timeout.botHealth = 100;
+    timeout.creatureHealth = 50;
+    EXPECT_NEAR(GymSearch_FightFitness(timeout, 50.0f, 90.0f), -0.75, 1e-9);
 }
 
 TEST(GymSearch, WithWeightsClamps) {
@@ -289,5 +364,22 @@ TEST(GymSearch, Determinism) {
 
     cfg.creature = "no_such";
     EXPECT_FALSE(GymSearch_Run(cfg, nullptr).ok);
+}
+
+TEST(GymSearch, BotLevelCarried) {
+    GymSearchConfig cfg;
+    cfg.generations = 1;
+    cfg.pop = 4;
+    cfg.fights = 3;
+    cfg.seed = 5;
+    cfg.maxSeconds = 20.0f;
+
+    cfg.botLevel = 1.0f;
+    GymSearchResult a = GymSearch_Run(cfg, nullptr);
+    ASSERT_TRUE(a.ok);
+
+    cfg.botLevel = 0.3f;
+    GymSearchResult b = GymSearch_Run(cfg, nullptr);
+    ASSERT_TRUE(b.ok);
 }
 #endif

@@ -22,6 +22,7 @@ struct GymSearchConfig {
     int generations = 10, pop = 0, fights = 32;
     uint32_t seed = 1;
     float maxSeconds = 90.0f;
+    float botLevel = 1.0f;
 };
 
 struct GymSearchResult {
@@ -32,9 +33,9 @@ struct GymSearchResult {
     int generations = 0;
 };
 
-// Fitness for a single fight: 2*(winner==2) + (100-clamp(botHealth,0,100))/100
-//   - (creatureHp0 - clamp(creatureHealth,0,creatureHp0))/creatureHp0
-//   + (winner==2 ? 0.5*(1 - seconds/maxSeconds) : 0)
+// Fitness for a single fight: attempts = sum(strikes[0..4]); if attempts==0 return -1.0.
+//   dealt = (100 - clamp(botHealth,0,100))/100, taken = (hp0 - clamp(creatureHealth,0,hp0))/hp0
+//   return 2.0*(winner==2) + 1.0*dealt - 0.5*taken + (winner==2 ? 0.5*(1 - seconds/maxSeconds) : 0.0) ; a timeout (winner==0) also -0.75
 double GymSearch_FightFitness(const GymFight& f, float creatureHp0, float maxSeconds);
 
 // Copy base spec; set weights from x = {mvLight,mvCircle,mvBack,mvHeavy,mvFeint}, each clamped to [0,3].

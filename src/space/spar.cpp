@@ -84,6 +84,21 @@ StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type,
     return result;
 }
 
+// The difficulty knob (gym only): level 1 leaves the policy alone, below 1 the bot answers later (the same slack added to
+// both ends of the reaction window, so its spread stays) and dodges, blocks and swings proportionally less.
+SparPolicy Spar_PolicyAtLevel(const SparPolicy& p, float level) {
+    const float L = std::min(1.0f, std::max(0.0f, level));
+    if (L >= 1.0f) return p;
+    SparPolicy q = p;
+    const float extra = (1.0f - L) * 0.6f; // s of slack on the reaction window
+    q.reactMin += extra;
+    q.reactMax += extra;
+    q.pDodge *= L;
+    q.pBlock *= L;
+    q.swingPerSec *= L;
+    return q;
+}
+
 SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s) {
     SparInput out;
 
@@ -155,7 +170,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     bot.pos = { 0.0f, 0.0f, 0.0f };
     bot.rng = fightSeed | 1u;
     bot.baseDamage = cfg.botBaseDamage;
-    bot.pol = cfg.policy;
+    bot.pol = Spar_PolicyAtLevel(cfg.policy, cfg.botLevel);
 
     // Creature setup.
     Vector3 cpos = { 0.0f, 0.0f, 6.0f };
@@ -321,6 +336,8 @@ int Gym_Main(int argc, char** argv) {
             cfg.creature = argv[++i];
         } else if (!strcmp(argv[i], "--gym-max") && i + 1 < argc) {
             cfg.maxSeconds = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-bot-level") && i + 1 < argc) {
+            cfg.botLevel = (float)atof(argv[++i]);
         }
     }
 
@@ -589,5 +606,58 @@ TEST(Gym, SpeciesStatsFromData) {
     cfg.fights = 1;
     cfg.creature = "no_such_creature";
     EXPECT_TRUE(Gym_RunAll(cfg).empty());
+}
+
+TEST(Spar, BotLevelOneIsToday) {
+    SparPolicy p;
+    p.reactMin = 0.15f; p.reactMax = 0.35f; p.pDodge = 0.3f; p.pBlock = 0.5f;
+    p.leadMin = 0.04f; p.leadMax = 0.40f; p.swingPerSec = 2.0f;
+
+    // Level 1 (and anything above it) is the policy as written: today's bot, bit for bit.
+    for (float level : { 1.0f, 1.7f }) {
+        const SparPolicy q = Spar_PolicyAtLevel(p, level);
+        EXPECT_EQ(q.reactMin, p.reactMin);
+        EXPECT_EQ(q.reactMax, p.reactMax);
+        EXPECT_EQ(q.pDodge, p.pDodge);
+        EXPECT_EQ(q.pBlock, p.pBlock);
+        EXPECT_EQ(q.swingPerSec, p.swingPerSec);
+    }
+}
+
+TEST(Spar, BotLevelWeakens) {
+    SparPolicy p;
+    p.reactMin = 0.15f; p.reactMax = 0.35f; p.pDodge = 0.3f; p.pBlock = 0.5f;
+    p.leadMin = 0.04f; p.leadMax = 0.40f; p.swingPerSec = 2.0f;
+
+    // Half level: 0.3 s of slack on both ends of the reaction window, half the odds and half the swing rate.
+    const SparPolicy half = Spar_PolicyAtLevel(p, 0.5f);
+    EXPECT_NEAR(half.reactMin, p.reactMin + 0.3f, 1e-6f);
+    EXPECT_NEAR(half.reactMax, p.reactMax + 0.3f, 1e-6f);
+    EXPECT_NEAR(half.pDodge, 0.5f * p.pDodge, 1e-6f);
+    EXPECT_NEAR(half.pBlock, 0.5f * p.pBlock, 1e-6f);
+    EXPECT_NEAR(half.swingPerSec, 0.5f * p.swingPerSec, 1e-6f);
+
+    // Below 0 behaves as 0: it never swings.
+    const SparPolicy zero = Spar_PolicyAtLevel(p, -3.0f);
+    EXPECT_EQ(zero.swingPerSec, 0.0f);
+}
+
+TEST(Gym, GymLevelOneSameFight) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+
+    GymConfig cfg;
+    cfg.creatureHealth = h; // resolved from the species row, as Gym_RunAll does
+    cfg.walk = w;
+    cfg.run = r;
+
+    const GymFight a = Gym_RunFight(*Creature_Spec("cave_scavenger"), cfg, 77);
+    cfg.botLevel = 1.0f; // explicit: the same as the default
+    const GymFight b = Gym_RunFight(*Creature_Spec("cave_scavenger"), cfg, 77);
+
+    EXPECT_EQ(a.seconds, b.seconds);
+    EXPECT_EQ(a.steps, b.steps);
+    for (int s = 0; s < 5; ++s) EXPECT_EQ(a.strikes[s], b.strikes[s]);
 }
 #endif
