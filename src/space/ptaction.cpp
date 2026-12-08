@@ -57,11 +57,17 @@ double gUseWait = 0, gUseElapsed = 0;
 uint8_t gUseFire = 0;
 double gWaitTotal = 0, gWaitElapsed = 0;
 int gWaitPart = -1;
+bool gWaitSawWorking = false;
 std::vector<std::pair<std::string, int>> gWaitOut;
 
 } // namespace
 
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now) { return before != now; }
+
+bool PtAct_WaitStop(bool& sawWorking, bool workingNow) {
+    if (workingNow) { sawWorking = true; return false; }
+    return sawWorking;
+}
 
 const std::vector<std::string>& PtAct_Handbook() {
     return handbook;
@@ -136,7 +142,7 @@ void PtAct_Begin(const PtAction& act) {
     gWaitLeft = gElapsed = 0;
     gPlaceFrames = 0;
     gInsWait = 0; gTakeWait = 0;
-    gUseStarted = false; gUseWait = 0; gUseElapsed = 0; gWaitStarted = false; gWaitTotal = 0; gWaitElapsed = 0; gWaitPart = -1; gWaitOut.clear();
+    gUseStarted = false; gUseWait = 0; gUseElapsed = 0; gWaitStarted = false; gWaitSawWorking = false; gWaitTotal = 0; gWaitElapsed = 0; gWaitPart = -1; gWaitOut.clear();
 }
 
 bool PtAct_Step(Scene& s, PtResult& out) {
@@ -566,7 +572,7 @@ bool PtAct_Step(Scene& s, PtResult& out) {
     // wait verb: act.a = optional machine name, act.n = seconds to wait
     if (gAct.verb == "wait") {
         if (!gWaitStarted) {
-            gWaitStarted = true; gWaitTotal = (double)gAct.n; gWaitElapsed = 0; gWaitPart = -1; gWaitOut.clear();
+            gWaitStarted = true; gWaitSawWorking = false; gWaitTotal = (double)gAct.n; gWaitElapsed = 0; gWaitPart = -1; gWaitOut.clear();
             if (!gAct.a.empty()) { gWaitPart = PtAct_FindMachine(gAct.a); if (gWaitPart >= 0) gWaitOut = Factory::View(gBody->id, (uint32_t)gPlotId, gWaitPart).outSlots; }
             return false;
         }
@@ -574,7 +580,7 @@ bool PtAct_Step(Scene& s, PtResult& out) {
         if (gWaitPart >= 0) {
             const MachineView v = Factory::View(gBody->id, (uint32_t)gPlotId, gWaitPart);
             if (PtAct_OutChanged(gWaitOut, v.outSlots)) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "the output of " + gAct.a + " changed"; return true; }
-            if (v.status != MachineStatus::Working) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = gAct.a + " stopped working"; return true; }
+            if (PtAct_WaitStop(gWaitSawWorking, v.status == MachineStatus::Working)) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = gAct.a + " stopped working"; return true; }
         }
         if (gWaitElapsed >= gWaitTotal) { out.gameSeconds = gWaitElapsed; gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "waited " + std::to_string(gAct.n) + " s"; return true; }
         return false;
@@ -674,6 +680,15 @@ TEST(PtAct, OutChanged) {
     EXPECT_FALSE(PtAct_OutChanged({ { "a", 1 } }, { { "a", 1 } }));
     EXPECT_TRUE(PtAct_OutChanged({ { "a", 1 } }, { { "a", 2 } }));
     EXPECT_TRUE(PtAct_OutChanged({ { "a", 1 }, { "b", 1 } }, { { "a", 1 } }));
+}
+
+TEST(PtAct, WaitStop) {
+    bool saw = false;
+    EXPECT_FALSE(PtAct_WaitStop(saw, false)); // not started yet: keep waiting
+    EXPECT_FALSE(PtAct_WaitStop(saw, true));
+    EXPECT_TRUE(saw);
+    EXPECT_FALSE(PtAct_WaitStop(saw, true));
+    EXPECT_TRUE(PtAct_WaitStop(saw, false)); // it stopped
 }
 
 #endif

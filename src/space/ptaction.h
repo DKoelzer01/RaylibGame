@@ -36,3 +36,5 @@ std::string PtAct_MissingText(const CraftPlan& plan);
 std::string PtAct_RecipeText(const Recipe& r);
 std::string PtAct_PickPile(const std::vector<std::pair<int, std::string>>& piles, const std::string& want);
 bool PtAct_OutChanged(const std::vector<std::pair<std::string, int>>& before, const std::vector<std::pair<std::string, int>>& now);
+// (#3097) wait <machine>: true once the machine has been seen Working and is no longer Working.
+bool PtAct_WaitStop(bool& sawWorking, bool workingNow);
