@@ -252,6 +252,13 @@ std::string PtAct_HeadMaterial(const std::string& headPart) {
     return u == std::string::npos ? headPart : headPart.substr(0, u);
 }
 
+// Inventory::count skips composed cells (the head lives in cell.data), so a crafted composed
+// tool would always report x0; count those cells by id instead.
+static int PtAct_ItemCount(const std::vector<InvSlot>& grid, const std::string& id) {
+    if (Composed_Is(id)) return PtAct_CountCells(grid, id, "");
+    return inventory.count(id);
+}
+
 int PtAct_CountCells(const std::vector<InvSlot>& grid, const std::string& id, const std::string& headMaterial) {
     int n = 0;
     for (const InvSlot& cell : grid) {
@@ -299,7 +306,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         std::string cls, head;
         const bool composed = PtAct_ComposedLookup(gAct.a, cls, head);
         // Composed tasks (stone_pickaxe) craft class items one cell at a time (count() never counts them).
-        gBefore = composed ? PtAct_CountCells(inventory.grid(), cls, PtAct_HeadMaterial(head)) : inventory.count(gAct.a);
+        gBefore = composed ? PtAct_CountCells(inventory.grid(), cls, PtAct_HeadMaterial(head)) : PtAct_ItemCount(inventory.grid(), gAct.a);
 
         // Find the recipe index for the craft
         const auto& recipes = itemDB.recipes();
@@ -1047,7 +1054,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         out.ok = true;
         // Composed: one cell per unit, counted by class and head material.
         out.gained = !gCraftCls.empty() ? PtAct_CountCells(inventory.grid(), gCraftCls, gCraftHeadMat) - gBefore
-                                        : inventory.count(gAct.a) - gBefore;
+                                        : PtAct_ItemCount(inventory.grid(), gAct.a) - gBefore;
         out.text = "crafted " + gAct.a + " x" + std::to_string(out.gained);
         gScenarioInput = false;
         gFakeHeld = 0;
@@ -1226,6 +1233,14 @@ TEST(PtAct, CountCells) {
     EXPECT_EQ(PtAct_CountCells(g, "tool_pickaxe", ""), 1);
     EXPECT_EQ(PtAct_CountCells(g, "oak_log", ""), 1);
     EXPECT_EQ(PtAct_CountCells(g, "stick", ""), 0);
+}
+
+TEST(PtAct, CraftedComposedCount) {
+    // two composed tool_pickaxe cells: class id in cell.id, head data in cell.data
+    std::vector<InvSlot> g(3);
+    g[0].id = "tool_pickaxe"; g[0].centi = 100; g[0].data = "stone_pick_head";
+    g[1].id = "tool_pickaxe"; g[1].centi = 100; g[1].data = "bronze_pick_head";
+    EXPECT_EQ(PtAct_ItemCount(g, "tool_pickaxe"), 2);
 }
 
 #endif

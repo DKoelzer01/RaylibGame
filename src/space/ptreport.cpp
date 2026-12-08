@@ -133,6 +133,9 @@ static std::string PtReport_Report(const PtRunLog& log) {
   s += "model: " + log.model + "\n";
   s += "turns: " + std::to_string(log.turns.size()) + "\n";
   s += "calls: " + std::to_string(log.calls) + "\n";
+  long long promptTokens = 0, completionTokens = 0;
+  for (const PtTurnLog& TL : log.turns) { promptTokens += TL.promptTokens; completionTokens += TL.completionTokens; }
+  s += "tokens: " + std::to_string(promptTokens) + " prompt / " + std::to_string(completionTokens) + " completion\n";
   s += "wall: " + PtFix1(log.wallS) + " s\n";
   s += "game minutes: " + PtFix1(log.gameMin) + "\n";
   s += "verdict: " + log.verdict + "\n";

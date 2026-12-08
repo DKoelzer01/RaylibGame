@@ -40,6 +40,7 @@ const char* PtPolicy_Llm::StopReason() const {
 }
 
 bool PtPolicy_Llm::Call(const std::string& user, std::string& content) {
+    promptTokens = completionTokens = 0; // a turn whose call fails must not repeat the last turn's usage
     for (;;) {
         const std::string dir = cfg.outDir.empty() ? std::filesystem::temp_directory_path().string() : cfg.outDir;
         const std::string path = dir + "/req.json";
@@ -49,6 +50,7 @@ bool PtPolicy_Llm::Call(const std::string& user, std::string& content) {
         modelMs += r.ms;
         if (r.ok && PtJson_Content(r.body, content)) {
             fails = 0;
+            PtJson_Usage(r.body, promptTokens, completionTokens);
             return true;
         }
         if (++fails >= cfg.maxFails) {

@@ -21,6 +21,8 @@ public:
     bool LastParsed() const override { return parsed; }
     std::string LastReply() const override { return reply; }
     double LastModelMs() const override { return modelMs; }
+    int LastPromptTokens() const { return promptTokens; }
+    int LastCompletionTokens() const { return completionTokens; }
 
     PtLlmConfig cfg;
     std::vector<std::string> recent;
@@ -30,5 +32,6 @@ public:
     double modelMs = 0;
 
 private:
+    int promptTokens = 0, completionTokens = 0;
     bool Call(const std::string& user, std::string& content);
 };

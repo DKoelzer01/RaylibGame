@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "buildcommit.h"
+#include "ptpolicyllm.h"
 
 extern const char* kGameVersion; // "<branch> <commit>", generated at build time by cmake/game_version.cmake (#501)
 
@@ -246,6 +247,10 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     entry.resultText = r.text;
     entry.reply = gPolicy->LastReply();
     entry.modelMs = gPolicy->LastModelMs();
+    if (auto* llm = dynamic_cast<PtPolicy_Llm*>(gPolicy)) {
+        entry.promptTokens = llm->LastPromptTokens();
+        entry.completionTokens = llm->LastCompletionTokens();
+    }
     log.turns.push_back(entry);
     if (!t.parsed) ++log.badReplies;
 
