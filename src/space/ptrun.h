@@ -1,0 +1,40 @@
+#pragma once
+#include <string>
+#include <vector>
+#include "dvec3.h"
+#include "ptpolicy.h"
+#include "ptobserve.h"
+#include "ptaction.h"
+#include "ptstall.h"
+#include "ptreport.h"
+
+class Scene;
+
+// (#3099) One AI playtester run: the policy, the turn budget and where the report goes.
+struct PtRunConfig {
+    int maxTurns = 120;
+    int goalTier = 1;
+    std::string outDir;
+    DVec3 home{};        // home base, body-local metres (the body's frame), never world space
+    std::string commit;
+    int seed = 0;
+};
+
+// Starts a run; the policy is borrowed, not owned.
+void PtRun_Begin(PtPolicy* policy, const PtRunConfig& cfg);
+
+// Every frame; true once the run ended. log.verdict: "PASS" (obs.tier >= goalTier),
+// "turn_budget", "policy_done".
+bool PtRun_Step(Scene& s, PtRunLog& log);
+
+int PtRun_TasksDone(const std::vector<PtTask>& t);
+// Sum of the integers before '/' in each progress ("3/8" -> 3, "" -> 0).
+int PtRun_TaskProgress(const std::vector<PtTask>& t);
+
+// "T3 gather tree 5 -> ok +5 (9 s)"; a failed action: "T3 mine clay 4 -> need_tool (0 s)".
+// b is appended when not empty, n only when != 1.
+std::string PtRun_ResultLine(int turn, const PtAction& a, const PtResult& r);
+
+// Each done task whose text is not yet an ms[].task is appended.
+void PtRun_Milestones(const std::vector<PtTask>& tasks, int tier, int turn, double gameMin,
+                      std::vector<PtMilestone>& ms);

@@ -1,0 +1,101 @@
+#include "ptpolicy.h"
+#include <cctype>
+#include <sstream>
+
+const std::vector<std::string>& PtPolicy_Tier0Script() {
+    // The scripted tier-0 walkthrough (#3099), in order: gather, craft the stone pickaxe, mine, then the campfire.
+    static const std::vector<std::string> script = {
+        "goto tree",
+        "gather tree 5",
+        "goto bush",
+        "gather bush 2",
+        "goto stone",
+        "gather stone 4",
+        "craft stone_pick_head",
+        "craft planks 2",
+        "craft stone_pickaxe",
+        "equip stone_pickaxe",
+        "mine any_stone 16",
+        "mine clay 4",
+        "craft crucible_mold",
+        "craft campfire",
+        "goto home",
+        "place campfire",
+        "insert campfire crucible_mold",
+        "insert campfire any_log fuel",
+        "use campfire light",
+        "wait 300 campfire",
+        "take campfire",
+    };
+    return script;
+}
+
+std::string PtPolicy_Resolve(const std::string& line, const std::vector<std::string>& inventory) {
+    // "craft planks" names no species: the log carried decides it. Every other line passes through unchanged.
+    if (line != "craft planks" && line.compare(0, 13, "craft planks ") != 0) return line;
+    const std::string suffix = line.size() > 12 ? line.substr(12) : std::string(); // " N" or ""
+    for (const std::string& entry : inventory) {
+        std::istringstream iss(entry);
+        std::string token, count;
+        if (!(iss >> token)) continue;
+        if (token.size() < 4 || token.compare(token.size() - 4, 4, "_log") != 0) continue;
+        if (!(iss >> count)) continue;
+        if (!std::isdigit((unsigned char)count[0])) continue;
+        const int k = std::stoi(count);
+        if (k < 1) continue;
+        return "craft " + token.substr(0, token.size() - 4) + "_planks" + suffix;
+    }
+    return ""; // no log carried: nothing to craft
+}
+
+bool PtPolicy_Scripted::Next(const PtObs& obs, PtAction& out) {
+    if (obs.tier >= 1) return false; // the script only walks tier 0
+    // A failed action is retried once, then skipped; index > 0 keeps the first line from being retried.
+    if (lastFailed && !retried && index > 0) { --index; retried = true; } else retried = false;
+    lastFailed = false;
+    const std::vector<std::string>& script = PtPolicy_Tier0Script();
+    while (index < script.size()) {
+        const std::string line = PtPolicy_Resolve(script[index++], obs.inventory);
+        if (line.empty()) continue; // nothing to craft: the step is skipped
+        std::string err;
+        if (PtParse_Action(line, out, err)) return true; // a line that fails to parse is skipped
+    }
+    return false; // the script is done
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(PtPolicy, ScriptParses) {
+    for (const std::string& line : PtPolicy_Tier0Script()) {
+        PtAction a;
+        std::string err;
+        EXPECT_TRUE(PtParse_Action(line, a, err)) << "line: " << line << " err: " << err;
+    }
+}
+
+TEST(PtPolicy, Resolve) {
+    const std::vector<std::string> inv{ "fibre 2", "birch_log 3" };
+    EXPECT_EQ(PtPolicy_Resolve("craft planks 2", inv), "craft birch_planks 2");
+    EXPECT_EQ(PtPolicy_Resolve("craft planks", inv), "craft birch_planks");
+    EXPECT_EQ(PtPolicy_Resolve("craft planks", { "birch_log 0" }), "");
+    EXPECT_EQ(PtPolicy_Resolve("gather tree 5", inv), "gather tree 5");
+}
+
+TEST(PtPolicy, RetryOnce) {
+    PtPolicy_Scripted policy;
+    PtObs obs;
+    PtAction a;
+
+    EXPECT_TRUE(policy.Next(obs, a));
+    EXPECT_EQ(a.verb, "goto"); EXPECT_EQ(a.a, "tree");
+    policy.Result({ false, "", "", 0, 0 });
+    EXPECT_TRUE(policy.Next(obs, a));
+    EXPECT_EQ(a.verb, "goto"); EXPECT_EQ(a.a, "tree");
+    policy.Result({ false, "", "", 0, 0 });
+    EXPECT_TRUE(policy.Next(obs, a));
+    EXPECT_EQ(a.verb, "gather"); EXPECT_EQ(a.a, "tree"); EXPECT_EQ(a.n, 5);
+    obs.tier = 1;
+    EXPECT_FALSE(policy.Next(obs, a));
+}
+#endif

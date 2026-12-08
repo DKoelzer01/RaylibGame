@@ -1,0 +1,29 @@
+#pragma once
+#include <string>
+#include <vector>
+#include "ptparse.h"
+#include "ptaction.h"
+#include "ptobserve.h"
+// (#3099) A playtester policy: picks the next action from the observation.
+struct PtPolicy {
+    virtual ~PtPolicy() = default;
+    virtual const char* Name() const = 0;
+    // The next action; false when the policy has nothing left (the run ends "policy_done").
+    virtual bool Next(const PtObs& obs, PtAction& out) = 0;
+    // The result of the action Next gave last.
+    virtual void Result(const PtResult& r) { (void)r; }
+};
+// The scripted tier-0 walkthrough, one PtParse_Action line each.
+const std::vector<std::string>& PtPolicy_Tier0Script();
+// "craft planks" or "craft planks N": the planks of the first inventory entry "<species>_log K" with K >= 1
+// ("craft birch_planks N"; "" when no log is carried). Every other line is returned unchanged.
+std::string PtPolicy_Resolve(const std::string& line, const std::vector<std::string>& inventory);
+// Walks the script in order; a failed action is retried once, then skipped. Next is false at obs.tier >= 1 or the end.
+class PtPolicy_Scripted : public PtPolicy {
+public:
+    const char* Name() const override { return "scripted"; }
+    bool Next(const PtObs& obs, PtAction& out) override;
+    void Result(const PtResult& r) override { lastFailed = !r.ok; }
+    size_t index = 0;
+    bool retried = false, lastFailed = false;
+};
