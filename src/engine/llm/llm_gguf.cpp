@@ -238,7 +238,7 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
     // already known here and cannot exceed size, so size - dataStart cannot underflow.
     for (const GgufTensor& e : out->tensors) {
         if (!e.supported) continue;
-        if (e.offset > size - dataStart - e.bytes) {
+        if (e.bytes > size - dataStart || e.offset > size - dataStart - e.bytes) {   // the first test keeps the subtraction from wrapping
             if (err) *err = "tensor table";
             return false;
         }
