@@ -636,7 +636,9 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - **Needs** are RimWorld style (beds, meals, safety, rest, mood, leaving; #3189). Towns get the player's tech and
   advance with them (#3190).
 - **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. Rail does not exist yet: a
-  railway system is a Progression design (#3193).
+  railways are part of #159 (Create-style contraptions and vehicles), like the Create mod's trains: #3193, Progression
+  (user, 07:15).
 - **Factory link accepted:** colonists haul to and from item nets and run early machines; colony storage joins the
   network.
-- Open with the user: colonists never complete research or tier milestones themselves (proposed).
+- **Research (user, 07:15):** colonists can research, from a queue the player picks or on their own, but never advance
+  a tier without the player (#3181, #1030).
