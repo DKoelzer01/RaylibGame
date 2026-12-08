@@ -53,3 +53,16 @@ $NAME). Do NOT wait for the jobs: as soon as the batch is queued, write the repo
 format (status: queued, every job id, the batch name) and stop. The reviewer collects the batch, reads every diff and
 resubmits a chunk from its saved spec. If code_worker refuses a chunk (for example 4 of your jobs already waiting), list
 it under Not done with its spec file. You cannot push, label or edit the repo: the reviewer applies your batch."
+start=$(date +%s)
+cd "$RUN" && timeout "${DELEGATE_MINUTES:-0}m" claude -p "$PROMPT" \
+  --autocompact 110000 \
+  --permission-mode dontAsk \
+  --tools "Read,Grep,Glob,Write,Edit" \
+  --allowedTools Read Grep Glob "Write(/out/**)" "Edit(/out/**)" mcp__deweyserver \
+  --strict-mcp-config --mcp-config "$RUN/mcp.json" \
+  --setting-sources "" < /dev/null > "$RUN/delegate.log" 2>&1
+rc=$?
+rm -f "$RUN/mcp.json"
+st=$(grep -m1 -i '^status:' "$RUN/out/REPORT.md" 2>/dev/null)
+echo "delegate $NAME ($WHERE model): exit $rc after $(( ($(date +%s) - start) / 60 )) min; ${st:-no status line}; report: $RUN/out/REPORT.md"
+exit $rc
