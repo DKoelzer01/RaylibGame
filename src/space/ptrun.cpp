@@ -329,4 +329,48 @@ TEST(PtRun, Milestones) {
     PtRun_Milestones(tasks, 0, 9, 5.0, ms);
     EXPECT_EQ(ms.size(), 1u);
 }
+
+TEST(PtRun, TaskKey) {
+    EXPECT_EQ(PtRun_TaskKey("Chop a tree (2/2)"), "Chop a tree");
+    EXPECT_EQ(PtRun_TaskKey("Dig stone (12/16)"), "Dig stone");
+    EXPECT_EQ(PtRun_TaskKey("Craft a pickaxe (Tab)"), "Craft a pickaxe (Tab)");
+    EXPECT_EQ(PtRun_TaskKey("x (2/2) y"), "x (2/2) y");
+    EXPECT_EQ(PtRun_TaskKey(""), "");
+}
+
+TEST(PtRun, CloseTier) {
+    std::vector<PtMilestone> ms;
+    const std::vector<PtTask> prevTasks = { { "A (1/2)", false, "1/2" }, { "B", true, "" } };
+    PtRun_CloseTier(prevTasks, 0, 9, 3.0, ms);
+    ASSERT_EQ(ms.size(), 3u);
+    EXPECT_EQ(ms[0].task, "A");
+    EXPECT_EQ(ms[1].task, "B");
+    EXPECT_EQ(ms[2].task, "TIER CLOSED");
+    for (const PtMilestone& m : ms) {
+        EXPECT_EQ(m.tier, 0);
+        EXPECT_EQ(m.doneTurn, 9);
+    }
+    // A second identical call leaves ms.size() 3.
+    PtRun_CloseTier(prevTasks, 0, 9, 3.0, ms);
+    EXPECT_EQ(ms.size(), 3u);
+}
+
+TEST(PtRun, MilestoneStats) {
+    std::vector<PtMilestone> ms(3);
+    ms[0].doneTurn = 2;
+    ms[1].doneTurn = 5;
+    ms[2].doneTurn = 5;
+    std::vector<PtTurnLog> turns(5);
+    for (int i = 1; i <= 5; ++i) {
+        turns[i - 1].t.turn = i;
+        turns[i - 1].t.ok = (i != 2 && i != 4);
+    }
+    PtRun_MilestoneStats(ms, turns);
+    EXPECT_EQ(ms[0].turnsSpent, 2);
+    EXPECT_EQ(ms[1].turnsSpent, 3);
+    EXPECT_EQ(ms[2].turnsSpent, 0);
+    EXPECT_EQ(ms[0].failedActions, 1);
+    EXPECT_EQ(ms[1].failedActions, 1);
+    EXPECT_EQ(ms[2].failedActions, 0);
+}
 #endif
