@@ -73,12 +73,23 @@ StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type,
 SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s);
 
 // ---- The gym (later chunks define these) ----
+// One fight step as a trace row (read-only: the trace never changes the sim's results).
+struct GymTraceRow {
+    int fight = 0, step = 0;                 // fight number, sim step (60 Hz)
+    float bx = 0, bz = 0, bhead = 0, bhp = 0, bstam = 0, bswing = 0; // bot: arena pos (m), heading atan2f(dx,dz) toward the creature, health, stamina, swing progress 0..1
+    int bphase = 0, bblock = 0, bdodge = 0, bhit = 0; // bot MeleePhase, blocking, inside the dodge, its sweep hit this step
+    float cx = 0, cz = 0, chead = 0, chp = 0, cwind = 0; // creature: pos, heading toward the bot, health, wind-up progress 0..1
+    int cmove = 0, cmotor = 0, cheavy = 0, cfeint = 0, cstun = 0; // BrainState.move (MoveKind), MotorPhase, BrainState.heavy, BrainOut.feint, stunned this step
+    int strike = -1;                         // creature's strike this step: -1 none, 0..3 StrikeResult, 4 missed
+};
+
 struct GymConfig {
     std::string creature = "cave_scavenger";
     uint32_t seed = 1;
     int fights = 20;
     float maxSeconds = 90.0f, creatureHealth = 0.0f, walk = 0.0f, run = 0.0f, botBaseDamage = 9.0f; // 0: take from species row (animals.txt) at Gym_RunAll
     SparPolicy policy;
+    std::vector<GymTraceRow>* trace = nullptr; int traceEvery = 1; int fightNo = 0;
 };
 
 struct GymFight {

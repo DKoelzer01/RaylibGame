@@ -164,6 +164,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     Brain_SeedFromId(bs, (uint64_t)fightSeed | 1ull);
     double stunUntil = -1.0;
     bool hurtFlag = false;
+    float windLen = c.windUp; // the current wind-up length (s), updated when a wind-up starts
 
     GymFight result;
     result.botHealth = 100.0f;
@@ -175,6 +176,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     for (int i = 0; i < maxSteps; ++i) {
         const double now = i * (1.0 / 60.0);
         const float dist = Vector3Distance(bot.pos, cpos);
+        const bool stunned = now < stunUntil; // the trace reads the stun as it stands before the brain runs
 
         // --- Creature brain ---
         BrainOut o;
@@ -235,11 +237,13 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         }
 
         // --- Creature strike ---
+        int strikeCode = -1; // the trace: the strike this step (-1 none, 0..3 StrikeResult, 4 missed)
         if (o.strike) {
             if (dist <= c.reach + 0.4f) {
                 float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f);
                 StrikeResult r = Spar_Receive(bot, now, dmg, c.type, true);
                 ++result.strikes[(int)r];
+                strikeCode = (int)r;
                 Move_NoteStrike(bs.mem, r);
                 if (r == StrikeResult::Parried) {
                     stunUntil = now + 2.0;
@@ -247,6 +251,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 }
             } else {
                 ++result.strikes[4]; // missed out of reach
+                strikeCode = 4;
             }
         }
 
@@ -264,11 +269,49 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         result.botStaminaMin = std::min(result.botStaminaMin, bot.stamina);
 
         // Bot hit on creature.
+        bool botHit = false;
         if (m.sweeping && dist <= bot.weapon.reach && !Melee_Struck(bot.melee, 2)) {
             bot.melee.struck.push_back(2);
             hp -= Damage_Apply(Melee_Damage(bot.baseDamage, bot.melee), bot.weapon.type, c.resist);
             ++result.botHits;
             hurtFlag = true;
+            botHit = true;
+        }
+
+        if (o.windUpStarted) windLen = o.windUp; // trace: the wind-up this step started runs o.windUp from here on (every step, traced or not)
+
+        // Trace row (read-only): every traceEvery steps, plus the last step and either side's last step.
+        if (cfg.trace && (i % std::max(1, cfg.traceEvery) == 0 || i == maxSteps - 1 || hp <= 0.0f || bot.health <= 0.0f)) {
+            GymTraceRow row;
+            row.fight = cfg.fightNo;
+            row.step = i;
+            row.bx = bot.pos.x;
+            row.bz = bot.pos.z;
+            row.bhead = atan2f(cpos.x - bot.pos.x, cpos.z - bot.pos.z); // toward the creature
+            row.bhp = bot.health;
+            row.bstam = bot.stamina;
+            switch (bot.melee.phase) {
+                case MeleePhase::Idle: row.bswing = 0.0f; break;
+                case MeleePhase::WindUp: row.bswing = 0.5f * std::min(1.0f, bot.melee.t / Melee_WindUpTime(bot.melee, bot.weapon)); break;
+                case MeleePhase::Hit: row.bswing = 0.5f + 0.5f * bot.melee.sweep; break;
+                case MeleePhase::Recovery: row.bswing = 1.0f; break;
+            }
+            row.bphase = (int)bot.melee.phase;
+            row.bblock = bot.blocking;
+            row.bdodge = now - bot.dodgeStart < DefenseTune::kDodgeTime;
+            row.bhit = botHit;
+            row.cx = cpos.x;
+            row.cz = cpos.z;
+            row.chead = atan2f(bot.pos.x - cpos.x, bot.pos.z - cpos.z); // toward the bot
+            row.chp = hp;
+            row.cwind = o.strike ? 1.0f : Motor_Winding(bs.motor) ? std::clamp((float)((now - bs.motor.windUpAt) / std::max(0.1f, windLen)), 0.0f, 1.0f) : 0.0f;
+            row.cmove = (int)bs.move;
+            row.cmotor = (int)Motor_Phase(bs.motor, now, c.cooldown);
+            row.cheavy = bs.heavy;
+            row.cfeint = o.feint;
+            row.cstun = stunned;
+            row.strike = strikeCode;
+            cfg.trace->push_back(row);
         }
 
         ++result.steps;
@@ -302,6 +345,7 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     std::vector<GymFight> out;
     out.reserve(r.fights);
     for (int i = 0; i < r.fights; ++i) {
+        r.fightNo = i; // the trace rows carry the fight number
         uint32_t fightSeed = r.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
         out.push_back(Gym_RunFight(*c, r, fightSeed));
     }
@@ -577,6 +621,71 @@ TEST(Gym, Deterministic) {
         for (int m = 0; m < (int)MoveKind::Count; ++m) if (run1[i].moves[m] != run3[i].moves[m]) { differs = true; break; }
     }
     EXPECT_TRUE(differs);
+}
+
+TEST(Gym, TraceDoesNotChangeResults) {
+    GymConfig cfg;
+    cfg.fights = 3;
+    cfg.seed = 7;
+
+    const auto plain = Gym_RunAll(cfg);
+    ASSERT_EQ((int)plain.size(), 3);
+
+    std::vector<GymTraceRow> rows;
+    cfg.trace = &rows;
+    const auto traced = Gym_RunAll(cfg);
+    ASSERT_EQ((int)traced.size(), 3);
+
+    // Tracing only reads: every result field must match the plain run.
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_EQ(traced[k].winner, plain[k].winner);
+        EXPECT_EQ(traced[k].steps, plain[k].steps);
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(traced[k].strikes[s], plain[k].strikes[s]);
+        EXPECT_EQ(traced[k].botSwings, plain[k].botSwings);
+        EXPECT_EQ(traced[k].botHits, plain[k].botHits);
+    }
+
+    // Per fight: one row per step (traceEvery = 1), covering the whole fight.
+    int totalSteps = 0;
+    for (int k = 0; k < 3; ++k) {
+        std::vector<GymTraceRow> v;
+        for (const GymTraceRow& row : rows) if (row.fight == k) v.push_back(row);
+        EXPECT_EQ((int)v.size(), plain[k].steps);
+        EXPECT_EQ(v.front().step, 0);
+        EXPECT_EQ(v.back().step, plain[k].steps - 1);
+        int strikeRows = 0;
+        for (const GymTraceRow& row : v) if (row.strike >= 0) ++strikeRows;
+        int sum = 0;
+        for (int s = 0; s < 5; ++s) sum += plain[k].strikes[s];
+        EXPECT_EQ(strikeRows, sum);
+        totalSteps += plain[k].steps;
+    }
+    EXPECT_EQ((int)rows.size(), totalSteps);
+}
+
+TEST(Gym, TraceEveryN) {
+    GymConfig cfg;
+    cfg.fights = 3;
+    cfg.seed = 7;
+    cfg.traceEvery = 4;
+
+    const auto plain = Gym_RunAll(cfg);
+    ASSERT_EQ((int)plain.size(), 3);
+
+    std::vector<GymTraceRow> rows;
+    cfg.trace = &rows;
+    const auto traced = Gym_RunAll(cfg);
+    ASSERT_EQ((int)traced.size(), 3);
+
+    // Every fourth step (plus the forced last/KO steps): at least steps/4, at most steps/4 + 2 rows per fight.
+    for (int k = 0; k < 3; ++k) {
+        int n = 0;
+        for (const GymTraceRow& row : rows) if (row.fight == k) ++n;
+        EXPECT_GE(n, plain[k].steps / 4);
+        EXPECT_LE(n, plain[k].steps / 4 + 2);
+        EXPECT_EQ(traced[k].winner, plain[k].winner);
+        EXPECT_EQ(traced[k].steps, plain[k].steps);
+    }
 }
 
 TEST(Gym, SpeciesStatsFromData) {
