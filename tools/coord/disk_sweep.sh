@@ -8,7 +8,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 #   2. build variants  build/{gns,o3} unused for 7 days: deleted (a rebuild recreates them)
 #   3. logs         build/logs files older than 3 days, %TEMP%\raylib-capture older than 2 days: deleted
 #   4. worktrees    clean worktrees fully pushed (or merged into staging) that no session uses: `git worktree remove`
-#                   (the old build/wt-prune.sh); active sessions' checkouts and playtest/release ones are protected
+#                   (the old build/wt-prune.sh); a worktree is KEPT (printed "KEEP <path>: <reason>") when its git index or HEAD file changed in the last 48 h, or a running process's command line contains its path; playtest/release ones are protected by the prot regex (#3076)
 # usage: disk_sweep.sh [--do] [--pressure]   (--pressure: act only when C: has less than 20 GB free; CLEAN_BELOW_GB overrides)
 # Never touches build/check (a session's working build), the user's root checkout or ./game.exe.
 set -u
@@ -80,11 +80,25 @@ fi
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null) || root=.
 prot='coordinator-|/worktrees/llm-bench|nogl-ubend-off|prog-|RaylibGame-(art|c9|lod|p10|space|terrain)$|playtest|pt1128|rg-release'
 git -C "$root" worktree list --porcelain | awk '/^worktree /{p=substr($0,10)} /^locked/{print p}' > "${TEMP:-/tmp}/ds-locked.txt"
+# (#3076) live-session guard: command lines of running processes, read once (empty if PowerShell fails: the 48 h rule still applies)
+pcmd="${TEMP:-/tmp}/ds-proccmd.txt"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Select-Object -ExpandProperty CommandLine" 2>/dev/null | tr -d '\r' | tr '\\' '/' > "$pcmd" || : > "$pcmd"
+[ -f "$pcmd" ] || : > "$pcmd"
+now=$(date +%s)
 while read -r p; do
     [ "$p" = "C:/Users/dewey/RaylibGame" ] && continue
     echo "$p" | grep -qE "$prot" && continue
     grep -qxF "$p" "${TEMP:-/tmp}/ds-locked.txt" && continue
     [ -d "$p" ] || continue
+    gd=$(git -C "$p" rev-parse --absolute-git-dir 2>/dev/null)
+    recent=""
+    for f in "$gd/index" "$gd/HEAD"; do
+        [ -f "$f" ] || continue
+        m=$(stat -c %Y "$f" 2>/dev/null) || continue
+        [ $((now - m)) -lt 172800 ] && recent="git index/HEAD changed $(( (now - m) / 3600 )) h ago"
+    done
+    if [ -n "$recent" ]; then echo "KEEP $p: $recent"; continue; fi
+    if [ -s "$pcmd" ] && grep -qiF "$p" "$pcmd"; then echo "KEEP $p: a running process uses it"; continue; fi
     [ -n "$(git -C "$p" status --short 2>/dev/null | grep -vE '^\?\? (log.prev.txt|[A-Za-z0-9_.-]+\.log)$')" ] && continue
     h=$(git -C "$p" rev-parse HEAD 2>/dev/null); br=$(git -C "$p" branch --show-current)
     if git -C "$root" merge-base --is-ancestor "$h" origin/staging 2>/dev/null || { [ -n "$br" ] && [ "$(git -C "$root" rev-parse "origin/$br" 2>/dev/null)" = "$h" ]; }; then
