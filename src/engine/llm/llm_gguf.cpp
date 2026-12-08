@@ -92,6 +92,8 @@ bool Gguf_Parse(const uint8_t* buf, size_t size, GgufFile* out, std::string* err
         return false;
     }
 
+    out->version = version;
+
     // Metadata: kvCount entries { str key, u32 type, value }. Scalars are decoded, arrays are only counted.
     for (uint64_t i = 0; i < kvCount; ++i) {
         GgufKv e;
