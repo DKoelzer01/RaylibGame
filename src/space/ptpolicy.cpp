@@ -23,7 +23,6 @@ const std::vector<std::string>& PtPolicy_Tier0Script() {
         "place campfire",
         "insert campfire crucible_mold",
         "insert campfire any_log fuel",
-        "use campfire light",
         "wait 300 campfire",
         "take campfire",
     };
@@ -34,6 +33,17 @@ std::string PtPolicy_Resolve(const std::string& line, const std::vector<std::str
     // "craft planks" names no species: the log carried decides it. Every other line passes through unchanged.
     if (line != "craft planks" && line.compare(0, 13, "craft planks ") != 0) return line;
     const std::string suffix = line.size() > 12 ? line.substr(12) : std::string(); // " N" or ""
+    // N crafts consume N logs: the count is only given in the suffix ("craft planks" means one craft).
+    int n = 1;
+    if (!suffix.empty()) {
+        std::istringstream iss(suffix);
+        std::string count;
+        if ((iss >> count) && std::isdigit((unsigned char)count[0])) n = std::stoi(count);
+    }
+    // Prefer the first log with enough stock; else fall back to the fullest one, so "craft planks 2" never burns a
+    // lone birch log. The species name is kept from whichever entry wins.
+    std::string species, fallback, fallbackSpecies;
+    int fallbackK = 0;
     for (const std::string& entry : inventory) {
         std::istringstream iss(entry);
         std::string token, count;
@@ -43,9 +53,12 @@ std::string PtPolicy_Resolve(const std::string& line, const std::vector<std::str
         if (!std::isdigit((unsigned char)count[0])) continue;
         const int k = std::stoi(count);
         if (k < 1) continue;
-        return "craft " + token.substr(0, token.size() - 4) + "_planks" + suffix;
+        const std::string s = token.substr(0, token.size() - 4);
+        if (k >= n) return "craft " + s + "_planks" + suffix;
+        if (k > fallbackK) { fallback = s; fallbackK = k; } // ties: the first entry stays
     }
-    return ""; // no log carried: nothing to craft
+    if (fallback.empty()) return ""; // no log carried: nothing to craft
+    return "craft " + fallback + "_planks" + suffix;
 }
 
 bool PtPolicy_Scripted::Next(const PtObs& obs, PtAction& out) {
@@ -79,6 +92,8 @@ TEST(PtPolicy, Resolve) {
     EXPECT_EQ(PtPolicy_Resolve("craft planks 2", inv), "craft birch_planks 2");
     EXPECT_EQ(PtPolicy_Resolve("craft planks", inv), "craft birch_planks");
     EXPECT_EQ(PtPolicy_Resolve("craft planks", { "birch_log 0" }), "");
+    EXPECT_EQ(PtPolicy_Resolve("craft planks 2", { "birch_log 1", "maple_log 5" }), "craft maple_planks 2");
+    EXPECT_EQ(PtPolicy_Resolve("craft planks 3", { "birch_log 1", "maple_log 2" }), "craft maple_planks 3");
     EXPECT_EQ(PtPolicy_Resolve("gather tree 5", inv), "gather tree 5");
 }
 
