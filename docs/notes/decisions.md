@@ -629,3 +629,14 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   every cap.
 - Steps are sub-issues of #3146: track A #3161-#3166, track B #3167 (N1, humanoid bodies, the critical path)-#3171 and
   #3147, track C #3172-#3173, track D #3174-#3180 with #3151; H5 is #3154. Colony management is tracked in #3181.
+
+## Colony management (user, 2026-12-08 07:07, #3181; note `Z:\claude-media\notes\research\2026-12-08-colony-management.md`)
+- **No town-hall block.** Recruitment comes from natural play: a wanderer becomes a companion, then a settler; also
+  hiring residents and buying a town plot (#3188). The game recognises a settlement from what was built (#3189).
+- **Needs** are RimWorld style (beds, meals, safety, rest, mood, leaving; #3189). Towns get the player's tech and
+  advance with them (#3190).
+- **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. Rail does not exist yet: a
+  railway system is a Progression design (#3193).
+- **Factory link accepted:** colonists haul to and from item nets and run early machines; colony storage joins the
+  network.
+- Open with the user: colonists never complete research or tier milestones themselves (proposed).
