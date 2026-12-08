@@ -646,3 +646,16 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   design new blueprints from an instruction (#3199). Town and builder designs may take a while to plan when that looks
   believable and matches the town; effort and style come from the instruction (or the surroundings), and the default
   is modest quality with details. Note `Z:\claude-media\notes\research\2026-12-08-builders-and-blueprints.md`.
+
+## In-game AI integration (user, 2026-12-08 08:01 "Go with all", #3104; plan `Z:\claude-media\notes\research\2026-12-08-ai-integration-plan.md` section 5.1)
+- D1: one 0.8 B-class base for every model class at v1, confirmed by the zero-shot and first-adapter evals before runtime code is tied to a size; 2 B stays a later option for the GPU path and dedicated servers.
+- D2: one shared base now; a from-scratch structured-output model is a study, run only if the evals show a shortfall.
+- D3: dense first, in a form llama.cpp runs (the oracle for goldens, the quantiser, the speed gate). Architectures llama.cpp cannot run (looped, Ark-style) are a separate project with their own PyTorch goldens.
+- D4: a pass line per class: dialogue and orders may cost up to ~3 ms p99 during a conversation; background classes stay under 0.5 ms p99 through a frame-aware throttle.
+- D5: owners: Tools and CI owns the runtime, the converter, `llmrun` and the data and training pipeline; Lighting and Graphics owns the GL path; UI/UX and Adventure owns the game side of `llm.h`.
+- D6: training on the PC, in a container or a self-contained environment outside the repo. Data generation runs at night with Basalt up; Basalt stops for 1-2 h training windows. The server's card stays with code_worker.
+- D7: weights live in a versioned folder on the share, fetched by hash for playtest and release builds, never in git. CI uses a synthetic model.
+- D8: text dialogue first. The speech study runs now; speech is built after #3126 (first trader).
+- D9: the first trader may be a stand-in without a humanoid body, on a simple screen.
+- D10: at Low: CPU only, dialogue and orders on, background classes on rules by default with a switch. Final values after the Low measurements.
+- Training data (user, relayed 08:03): Qwen4 data generation starts per system as soon as that system's design is done, trader dialogue first, on spare Qwen4 capacity (the PC first).
