@@ -1317,14 +1317,11 @@ TEST(GymFidelity, CircleCostsTheFacingBotSwings) {
     auto rate = [&](const CreatureSpec& c, bool legacy) {
         GymConfig cfg = GymCfgFor("cave_scavenger", 1, 3, 1.0f);
         cfg.legacy = legacy;
-        int swings = 0, hits = 0, sh = 0, st = 0;
-        double secs = 0.0;
-        for (int i = 0; i < 80; ++i) { const GymFight f = Gym_RunFight(c, cfg, 1000u + (uint32_t)i); swings += f.botSwings; hits += f.botHits; sh += f.strikes[0]; for (int s = 0; s < 4; ++s) st += f.strikes[s]; secs += f.seconds; }
-        printf("circle probe legacy=%d swings=%d hits=%d hitrate=%.3f creatureHitShare=%.3f botHitsPerSec=%.3f\n", (int)legacy, swings, hits, swings ? (float)hits / swings : 0.0f, st ? (float)sh / st : 0.0f, hits / secs);
+        int sh = 0, st = 0;
+        for (int i = 0; i < 80; ++i) { const GymFight f = Gym_RunFight(c, cfg, 1000u + (uint32_t)i); sh += f.strikes[0]; for (int s = 0; s < 4; ++s) st += f.strikes[s]; }
         return st ? (float)sh / (float)st : 0.0f; // the share of its strikes that land whole
     };
     const float newCirc = rate(circler, false), newFlat = rate(plain, false), oldCirc = rate(circler, true), oldFlat = rate(plain, true);
-    printf("circle gain new=%.3f old=%.3f\n", newCirc - newFlat, oldCirc - oldFlat);
     // Against a bot that turns late and at a finite rate, circling lands more of its strikes (more get round the guard);
     // against the old bot, which always faced it, it gained less.
     EXPECT_GT(newCirc - newFlat, oldCirc - oldFlat + 0.03f);
