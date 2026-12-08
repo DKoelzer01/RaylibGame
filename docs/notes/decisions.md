@@ -198,7 +198,7 @@ Rulings 2026-11-23 (user)
   a playtest; an exception to "no Python" for this trainer only); passive animals stay scripted; dumb creatures adapt
   within a fight only, but packs learn over time to avoid areas players occupy (#3094); difficulty also changes reaction
   delay, randomness and aggression; three blind A/B sessions per learned candidate; the LLM runs on the CPU by default,
-  GPU opt-in, weights an optional download; a scripted picker with searched weights counts as the learned backbone (a
+  GPU opt-in, weights ship with the game (corrected 2026-12-08 00:05, see #3104 below); a scripted picker with searched weights counts as the learned backbone (a
   neural policy replaces it only by winning an A/B); pattern fighters and bosses stay partly scripted but adapt, so they
   can't be learned once and farmed (#3095).
   In-game model stack (user, 2026-12-07 22:37, #3103 U1-U8; report
