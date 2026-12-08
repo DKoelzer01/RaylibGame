@@ -1,6 +1,7 @@
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gguf.h"
+#include "llm/llm_model.h"
 #include "llm/llm_tokenizer.h"
 
 #include <cstdio>
@@ -13,6 +14,7 @@ namespace {
 
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
+    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
@@ -69,6 +71,47 @@ int Info(const std::string& path) {
         for (uint32_t i = 0; i < t.nDims; ++i) std::printf(" %llu", static_cast<unsigned long long>(t.dims[i]));
         std::printf(" %llu\n", static_cast<unsigned long long>(t.bytes));
     }
+    return 0;
+}
+
+int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp) {
+    std::vector<uint8_t> data;
+    std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    RbmFile f;
+    if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmTokenizer tok;
+    if (!Tok_Load(f, &tok, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmModel model;
+    if (!Llm_ModelLoad(f, &model, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    std::vector<int32_t> ids;
+    Tok_Encode(tok, prompt, false, &ids);
+    if (ids.empty()) {
+        std::fprintf(stderr, "llmrun: prompt encodes to empty\n");
+        return 1;
+    }
+    std::vector<int32_t> gen;
+    if (!Llm_Generate(model, lp, ids, maxNew, tok.eos, &gen)) {
+        std::fprintf(stderr, "llmrun: generation failed (prompt too long?)\n");
+        return 1;
+    }
+    std::printf("%s\n", prompt.c_str());
+    std::printf("ids:");
+    for (int32_t id : gen) std::printf(" %d", id);
+    std::printf("\n");
+    std::printf("text: %s\n", Tok_Decode(tok, gen).c_str());
     return 0;
 }
 
@@ -288,6 +331,28 @@ int main(int argc, char** argv) {
             return 2;
         }
         return Info(argv[2]);
+    }
+    if (cmd == "gen") {
+        if (argc < 4 || argc > 6) {
+            Usage();
+            return 2;
+        }
+        uint32_t maxNew = 32;
+        if (argc >= 5) {
+            size_t sz = 0;
+            if (!ParseSize(argv[4], &sz)) {
+                Usage();
+                return 2;
+            }
+            maxNew = static_cast<uint32_t>(sz);
+        }
+        LlmPath lp = kLlmPathTwin;
+        if (argc >= 6) {
+            if (std::strcmp(argv[5], "ref") == 0) lp = kLlmPathRef;
+            else if (std::strcmp(argv[5], "twin") == 0) lp = kLlmPathTwin;
+            else { Usage(); return 2; }
+        }
+        return Gen(argv[2], argv[3], maxNew, lp);
     }
     if (cmd == "tokenize") {
         if (argc != 4 && argc != 5) {
