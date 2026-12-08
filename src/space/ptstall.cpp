@@ -36,21 +36,14 @@ std::string PtStall_Check(const std::vector<PtTurn>& h) {
         }
         if (idle) return "idle";
     }
-    // Rule 6: no_progress - tasksDone and taskProgress stay put over the last 40 turns, or over
-    // the last 20 game minutes (1,200 s) once that window holds at least 2 turns.
-    auto unchanged = [](const std::vector<PtTurn>& v) {
-        for (size_t i = 1; i < v.size(); ++i) {
-            if (v[i].tasksDone != v[0].tasksDone || v[i].taskProgress != v[0].taskProgress) return false;
-        }
-        return true;
-    };
-    bool last40 = n >= 40 && unchanged(std::vector<PtTurn>(h.begin() + (n - 40), h.end()));
-    double cutoff = n >= 1 ? h[n - 1].gameSeconds - 1200.0 : 0.0;
-    std::vector<PtTurn> window;
-    for (size_t i = 0; i < n; ++i) {
-        if (h[i].gameSeconds >= cutoff) window.push_back(h[i]);
+    // Rule 6: no_progress - tasksDone and taskProgress unchanged for 40 turns, or for 20 game minutes
+    // (1,200 s) measured from the turn where they last changed (the first turn of the unchanged run).
+    if (n >= 1) {
+        size_t start = n - 1;
+        while (start > 0 && h[start - 1].tasksDone == h[n - 1].tasksDone &&
+               h[start - 1].taskProgress == h[n - 1].taskProgress) --start;
+        if (n - start >= 40 || h[n - 1].gameSeconds - h[start].gameSeconds >= 1200.0) return "no_progress";
     }
-    if (last40 || (window.size() >= 2 && unchanged(window))) return "no_progress";
     return "";
 }
 
@@ -198,7 +191,7 @@ TEST(PtStall, NoProgressNeedsForty) {
     for (int i = 0; i < 39; ++i) {
         PtTurn t;
         t.turn = i;
-        t.gameSeconds = i * 2000.0;
+        t.gameSeconds = i * 10.0;
         t.tasksDone = 2;
         t.taskProgress = 5;
         t.invKey = "inv" + std::to_string(i);  // a distinct inventory line, so rule 4 cannot fire
@@ -206,6 +199,36 @@ TEST(PtStall, NoProgressNeedsForty) {
         h.push_back(t);
     }
     EXPECT_EQ(std::string(""), PtStall_Check(h));
+}
+
+TEST(PtStall, NoProgressEarlyTurns) {
+    std::vector<PtTurn> h;
+    for (int i = 0; i < 2; ++i) {
+        PtTurn t;
+        t.turn = i;
+        t.gameSeconds = i * 30.0;
+        t.tasksDone = 0;
+        t.taskProgress = 0;
+        t.invKey = "a" + std::to_string(i);
+        t.posKeyX = i;
+        h.push_back(t);
+    }
+    EXPECT_EQ(std::string(""), PtStall_Check(h));
+}
+
+TEST(PtStall, NoProgressLongGap) {
+    std::vector<PtTurn> h;
+    for (int i = 0; i < 39; ++i) {
+        PtTurn t;
+        t.turn = i;
+        t.gameSeconds = i * 2000.0;
+        t.tasksDone = 2;
+        t.taskProgress = 5;
+        t.invKey = "inv" + std::to_string(i);
+        t.posKeyX = i;
+        h.push_back(t);
+    }
+    EXPECT_EQ(std::string("no_progress"), PtStall_Check(h));
 }
 
 TEST(PtStall, CleanFiftyTurns) {
