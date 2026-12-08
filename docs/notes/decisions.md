@@ -198,7 +198,7 @@ Rulings 2026-11-23 (user)
   a playtest; an exception to "no Python" for this trainer only); passive animals stay scripted; dumb creatures adapt
   within a fight only, but packs learn over time to avoid areas players occupy (#3094); difficulty also changes reaction
   delay, randomness and aggression; three blind A/B sessions per learned candidate; the LLM runs on the CPU by default,
-  GPU opt-in, weights an optional download; a scripted picker with searched weights counts as the learned backbone (a
+  GPU opt-in, weights ship with the game (corrected 2026-12-08 00:05, see #3104 below); a scripted picker with searched weights counts as the learned backbone (a
   neural policy replaces it only by winning an A/B); pattern fighters and bosses stay partly scripted but adapt, so they
   can't be learned once and farmed (#3095).
   In-game model stack (user, 2026-12-07 22:37, #3103 U1-U8; report
@@ -207,6 +207,24 @@ Rulings 2026-11-23 (user)
   Q6/Q8; training may run on the user's PC at any time until the user says otherwise (slot rules still apply); all text
   input is sanitised against prompt injection (#3105); the model runs in a bespoke in-engine inference runtime modelled on
   llama.cpp and Basalt (CPU AVX2 plus GL compute), not a llama-server child process (#3104, after the #3074 measurement).
+  Inference runtime (user, 2026-12-07 23:58, #3104 U1-U4; plan
+  `Z:\claude-media\notes\research\2026-12-07-in-engine-inference-runtime-plan.md`): one model family; our own runtime,
+  with llama.cpp used offline only and ggml's int8 loops and Unicode tables ported with MIT attribution; the GL path may
+  be dropped. Shipping (user, 2026-12-08 00:05, replaces 23:58 and #3089 Q6 "weights an optional download"): everything
+  we make that the game uses ships in the install (base model, all adapters, policy nets, speech models if adopted);
+  only extras (source files and assets, documentation) are separate downloads. The scripted fallback stays for "off"
+  and for failures.
+  Voice (user, 2026-12-08 00:58, relayed by Game Feature Research; note
+  `Z:\claude-media\notes\research\2026-12-08-voice-npcs-and-proximity-chat.md`): **proximity voice chat between players
+  is in scope** (#3134), reversing the audio plan's (#1003) "voice chat is out of scope"; players may talk to NPCs by
+  voice (#3135), and **NPCs may overhear** players' voice chat and react; player-NPC dialogue should be "quite
+  responsive, akin to modern ai chat bots" (research #3136; its results may change #3104's steps). Speech-to-text and
+  text-to-speech run on the #3104 runtime, not the GPL Piper engine (#3085).
+  NPC dialogue responsiveness (user, 2026-12-08 01:08, #3136; research
+  `Z:\claude-media\notes\research\2026-12-08-responsive-npc-dialogue-research.md`, work in #3140): a third thread for
+  speech-to-text and text-to-speech is allowed if two threads give audio gaps; **push-to-talk is not aimed at one NPC**:
+  every LLM NPC in earshot hears the line and decides whether to reply (meant for it, or it wants to), with turn-taking
+  when several want to speak; **overhearing is on, with no icon or indicator**.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
@@ -576,3 +594,21 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   select and zoom are still wanted there (its `fixed in open PR` label was removed).
 - **Delegates:** the code_worker budget of a delegate identity is 20 jobs a day, 4 waiting (docs/delegates/allowlist.md).
 - **Stop guard:** off for now (`RAYLIBGAME_STOP_GUARD=0` in the user's settings env), until the user turns it back on.
+
+## AI playtesters (user, 2026-12-08 01:18, #3086 Q1-Q8; plan `Z:\claude-media\notes\ai\2026-12-07-3086-ai-playtester-plan.md`)
+- Long runs get a slot kind `playtester` (up to 3 h), only while the user is away, started by `tools/playtest.sh`,
+  which stops the game the moment the slot is asked back for a user playtest (an exception to the 15-minute hold, as the
+  regression has).
+- The first real runs (M1b) run the game on the PC beside Basalt in a hidden window; move to deweyserver if VRAM is short.
+- M1 may charge travel by time and find clay and ore by oracle; the report labels both. Each run starts with a fresh
+  handbook. On a stall the scaffold may give the scripted next step (assist 2), counted in the report.
+- Hunger and day/night stay on; hostile creatures are off for tiers 0-1 if a switch exists, else on with deaths counted.
+- Tools and CI owns `playtest/` and the `pt*` files; Progression reviews the factory verbs and the scripted recipe order.
+
+## Vision and project source of truth (user, 2026-12-08 ~01:35, relayed by the audit session; `docs/project/`)
+- The ten pillars in `docs/project/vision.md` are confirmed as the main pillars for now.
+- The working title is **Ringbound**, everywhere (plan pages that say Planetoid are out of date).
+- The AI playtesters (#3086) are mainly tooling; they will likely become the backbone of humanoid brain logic.
+- One project source of truth: full text in `docs/project/` plus short `project.*` knowledge cards. The knowledge store
+  is the current source; GitHub board 5 lags in places, so where they differ the knowledge store wins and the board is
+  corrected. Priority: high, but it must not block the local AI stack or the Basalt work.
