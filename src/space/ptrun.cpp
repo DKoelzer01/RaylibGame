@@ -1,8 +1,13 @@
 #include "ptrun.h"
 
 #include <cctype>
+#include <chrono>
 #include <functional>
 #include <sstream>
+
+#include "buildcommit.h"
+
+extern const char* kGameVersion; // "<branch> <commit>", generated at build time by cmake/game_version.cmake (#501)
 
 namespace {
 
@@ -21,6 +26,7 @@ int gAssistTurn = 0;         // the turn that stall was recorded on
 bool gTipGiven = true;       // the tip for gAssistTask was already given
 std::vector<PtTask> gPrevTasks; // the tasks of the last observation, so a tier change can close the previous tier
 int gPrevTier = -1;            // the tier of the last observation; -1 before the first one
+std::chrono::steady_clock::time_point gStartWall; // when the run began, for the report's wall time
 
 // The action's words without its result: "gather tree 5", "insert campfire any_log 3".
 std::string PtRun_ActionText(const PtAction& a) {
@@ -148,6 +154,7 @@ void PtRun_Begin(PtPolicy* policy, const PtRunConfig& cfg) {
     gTipGiven = true;
     gPrevTasks.clear();
     gPrevTier = -1;
+    gStartWall = std::chrono::steady_clock::now();
 }
 
 bool PtRun_Step(Scene& s, PtRunLog& log) {
@@ -182,6 +189,11 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
         log.policy = gPolicy->Name();
         log.seed = gCfg.seed;
         log.commit = gCfg.commit;
+        log.model = gCfg.model.empty() ? std::string("none") : gCfg.model;
+        log.wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - gStartWall).count();
+        log.calls = 0;
+        for (const auto& t : log.turns) if (t.modelMs > 0) ++log.calls;
+        if (log.commit.empty()) log.commit = Build_CommitOf(kGameVersion);
         log.gameMin = gGameS / 60.0;
         log.handbook = PtAct_Handbook();
         if (!gCfg.outDir.empty()) PtReport_Write(log, gCfg.outDir);
@@ -321,6 +333,11 @@ TEST(PtRun, NewStall) {
     EXPECT_TRUE(PtRun_NewStall("loop", lastRule));
     EXPECT_FALSE(PtRun_NewStall("", lastRule));
     EXPECT_TRUE(PtRun_NewStall("loop", lastRule));
+}
+
+TEST(PtRun, ConfigModelDefault) {
+    PtRunConfig c;
+    EXPECT_TRUE(c.model.empty());
 }
 
 TEST(PtRun, Milestones) {

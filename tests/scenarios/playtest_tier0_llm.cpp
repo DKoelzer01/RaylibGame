@@ -71,6 +71,7 @@ SCENARIO("playtest/tier0-llm") {
         cfg.outDir = (std::filesystem::path(dir) / "report").string();
         cfg.home = now;
         cfg.seed = 42;
+        cfg.model = lc.model;
         gPolicy = std::make_unique<PtPolicy_Llm>(lc);
         PtRun_Begin(gPolicy.get(), cfg);
         return true;
