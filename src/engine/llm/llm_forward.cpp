@@ -124,6 +124,122 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     Llm_MatVec(m.head, path, xn.data(), logits->data());
     return true;
 }
+bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens,
+                           std::vector<float>* logitsLast, std::vector<float>* hiddenLast) {
+    const size_t T = tokens.size();
+    if (T == 0 || T > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
+    for (size_t i = 0; i < T; ++i) {
+        if (tokens[i] < 0 || static_cast<uint32_t>(tokens[i]) >= m.vocab) return false;
+    }
+
+    const uint32_t hidden = m.hidden, ffn = m.ffn, headDim = m.headDim;
+    const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * headDim;
+
+    if (hiddenLast) hiddenLast->assign(static_cast<size_t>(m.nLayers) * hidden, 0.0f);
+
+    // Embed all T tokens: H[t] is the dequantised embedding row for tokens[t].
+    std::vector<std::vector<float>> H(T, std::vector<float>(hidden));
+    for (size_t t = 0; t < T; ++t) {
+        Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(tokens[t]) * m.embd.rowBytes,
+                       m.embd.rowLen, H[t].data());
+    }
+
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        const LlmLayer& layer = m.layers[l];
+
+        // Compute Q, K, V for all positions in this layer.
+        std::vector<std::vector<float>> Q(T, std::vector<float>(nHeads * headDim));
+        std::vector<std::vector<float>> K(T, std::vector<float>(kvDim));
+        std::vector<std::vector<float>> V(T, std::vector<float>(kvDim));
+
+        std::vector<float> xn(hidden);
+        for (size_t t = 0; t < T; ++t) {
+            Llm_RmsNorm(H[t].data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
+            Llm_MatVec(layer.q, path, xn.data(), Q[t].data());
+            Llm_MatVec(layer.k, path, xn.data(), K[t].data());
+            Llm_MatVec(layer.v, path, xn.data(), V[t].data());
+
+            // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
+            if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) Q[t][i] += layer.qBias[i];
+            if (!layer.kBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) K[t][i] += layer.kBias[i];
+            if (!layer.vBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) V[t][i] += layer.vBias[i];
+
+            // Q/K norm is per head; RmsNorm must not alias its output, so each head goes through a temp buffer.
+            if (!layer.qNorm.empty()) {
+                std::vector<float> tmp(headDim);
+                for (uint32_t i = 0; i < nHeads; ++i) {
+                    Llm_RmsNorm(Q[t].data() + i * headDim, layer.qNorm.data(), headDim, m.eps, tmp.data());
+                    std::memcpy(Q[t].data() + i * headDim, tmp.data(), headDim * sizeof(float));
+                }
+            }
+            if (!layer.kNorm.empty()) {
+                std::vector<float> tmp(headDim);
+                for (uint32_t i = 0; i < nKvHeads; ++i) {
+                    Llm_RmsNorm(K[t].data() + i * headDim, layer.kNorm.data(), headDim, m.eps, tmp.data());
+                    std::memcpy(K[t].data() + i * headDim, tmp.data(), headDim * sizeof(float));
+                }
+            }
+
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase);
+        }
+
+        // Attention for each position t: query at position t attends over positions 0..t.
+        for (size_t t = 0; t < T; ++t) {
+            std::vector<float> attnOut(nHeads * headDim);
+            std::vector<float> s(t + 1);
+            const float scale = 1.0f / sqrtf(static_cast<float>(headDim));
+            for (uint32_t hq = 0; hq < nHeads; ++hq) {
+                const uint32_t kvh = hq / headsPerKv;
+                const float* qh = Q[t].data() + hq * headDim;
+                for (size_t j = 0; j <= t; ++j) {
+                    const float* kh = K[j].data() + kvh * headDim;
+                    float acc = 0.0f;
+                    for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
+                    s[j] = acc * scale;
+                }
+                Llm_Softmax(s.data(), static_cast<uint32_t>(t + 1));
+                float* out = attnOut.data() + hq * headDim;
+                for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
+                for (size_t j = 0; j <= t; ++j) {
+                    const float* vh = V[j].data() + kvh * headDim;
+                    for (uint32_t d = 0; d < headDim; ++d) out[d] += s[j] * vh[d];
+                }
+            }
+
+            std::vector<float> o(hidden);
+            Llm_MatVec(layer.o, path, attnOut.data(), o.data());
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i];
+        }
+
+        // FFN for each position.
+        for (size_t t = 0; t < T; ++t) {
+            Llm_RmsNorm(H[t].data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
+            std::vector<float> g(ffn), u(ffn), a(ffn);
+            Llm_MatVec(layer.gate, path, xn.data(), g.data());
+            Llm_MatVec(layer.up, path, xn.data(), u.data());
+            for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
+            std::vector<float> dn(hidden);
+            Llm_MatVec(layer.down, path, a.data(), dn.data());
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i];
+        }
+
+        if (hiddenLast) {
+            std::memcpy(hiddenLast->data() + static_cast<size_t>(l) * hidden, H[T - 1].data(), hidden * sizeof(float));
+        }
+    }
+
+    if (logitsLast) {
+        std::vector<float> xn(hidden);
+        Llm_RmsNorm(H[T - 1].data(), m.outNorm.data(), hidden, m.eps, xn.data());
+        logitsLast->resize(m.vocab);
+        Llm_MatVec(m.head, path, xn.data(), logitsLast->data());
+    }
+    return true;
+}
+
 int32_t Llm_Argmax(const float* v, size_t n) {
     // Lowest index wins ties; a NaN can never satisfy `>`, so it never wins.
     int32_t best = -1;
@@ -265,5 +381,27 @@ TEST_F(LlmForward, ForwardRejectsBadToken) {
     EXPECT_FALSE(Llm_ForwardToken(model, kLlmPathRef, &kv, 512, &logits, nullptr));
     EXPECT_FALSE(Llm_ForwardToken(model, kLlmPathRef, &kv, -1, &logits, nullptr));
     EXPECT_EQ(kv.len, 0u);
+}
+
+TEST_F(LlmForward, NoCacheEqualsCache) {
+    const std::vector<int32_t> tokens{259, 264, 10, 300, 7, 42};
+    EXPECT_FALSE(Llm_ForwardSeqNoCache(model, kLlmPathRef, {}, nullptr, nullptr));
+
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        LlmKv kv;
+        Llm_KvInit(model, &kv);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            std::vector<float> cacheLogits, cacheHidden, noCacheLogits, noCacheHidden;
+            ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, tokens[i], &cacheLogits, &cacheHidden)) << "token " << tokens[i];
+            std::vector<int32_t> prefix(tokens.begin(), tokens.begin() + static_cast<long>(i) + 1);
+            ASSERT_TRUE(Llm_ForwardSeqNoCache(model, path, prefix, &noCacheLogits, &noCacheHidden)) << "prefix len " << prefix.size();
+            ASSERT_EQ(cacheLogits.size(), noCacheLogits.size()) << "path " << path << " prefix " << prefix.size();
+            EXPECT_EQ(std::memcmp(cacheLogits.data(), noCacheLogits.data(), cacheLogits.size() * sizeof(float)), 0)
+                << "path " << path << " prefix " << prefix.size();
+            ASSERT_EQ(cacheHidden.size(), noCacheHidden.size()) << "path " << path << " prefix " << prefix.size();
+            EXPECT_EQ(std::memcmp(cacheHidden.data(), noCacheHidden.data(), cacheHidden.size() * sizeof(float)), 0)
+                << "path " << path << " prefix " << prefix.size();
+        }
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
