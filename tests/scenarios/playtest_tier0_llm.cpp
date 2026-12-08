@@ -35,6 +35,15 @@ SCENARIO("playtest/tier0-llm") {
         const DVec3 now = c.body->toLocalD(LocalSession().player.position);
         if ((now - last).length() > 0.05) { last = now; stillSince = c.T; }
         if (c.T < 1.0 || c.T - stillSince < 3.0) return false;
+        Planetoid* b = c.body;
+        if (!b->plots) b->plots = std::make_unique<PlotSet>();
+        const Vector3 home = b->toLocalOf(LocalSession().player.position, c.world.renderOrigin);
+        const Vector3 up = Vector3Normalize(home);
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
+        Plot* plot = b->plots->plotFor(Vector3Add(home, Vector3Scale(side, 3.0f)), 0.0f, true);
+        c.check("home plot made", plot != nullptr);
+        if (!plot) { gSkip = true; return true; } // the failed check stands; step 2 must not run without a policy
+        PtAct_SetHome(b, (int)plot->id, now);
         const char* url = std::getenv("RAYLIBGAME_PLAYTEST_LLM_URL");
         if (!url || url[0] == '\0') {
             c.note("skipped: RAYLIBGAME_PLAYTEST_LLM_URL not set (needs a model server)");
