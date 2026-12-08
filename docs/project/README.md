@@ -9,7 +9,7 @@ the vision, design and status spread over seven places that contradicted each ot
 | vision.md | What the game is, its pillars, what is out of scope | Dewey (confirmed 2026-12-08) |
 | roadmap.md | Current priorities and milestones | The knowledge store is the current source; GitHub board 5 lags in places and is a cross-check |
 | features.md | One row per feature: state, flag, design, issues, open questions | Updated by the PR that changes a feature's state |
-| design/<feature>.md | The design text for each feature, moved here from plan pages, issue bodies and notes | The feature's owning area |
+| design/<feature>.md | The design text for each feature, moved here from plan pages, issue bodies and notes (27 files since 2026-12-08; features.md's Design column links each) | The feature's owning area |
 | decisions.md (docs/notes) | Dewey's rulings, dated | Dewey; superseded lines carry "Superseded by" |
 | questions.md | Everything waiting on Dewey, one list | Replaces the scattered question lists and #2479's unanswered rows |
 | sources.md | Where older material lives and what still needs moving here | The 2026-12-08 audit |

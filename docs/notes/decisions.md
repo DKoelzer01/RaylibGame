@@ -587,6 +587,19 @@ The user took all seven recommendations of build/spec-spell-phase2.md section 10
 6. `touch` finds players, so Touch -> Heal on a friend is legal.
 7. `poison` is Rot and adds 2 burden a cast like any Rot effect.
 
+## Magic pass 2 answers (user, 2026-12-01, #1001 comment; recorded here 2026-12-08)
+
+docs/plans/magic-pass-2.md section 8, Q1-Q9: **all as recommended.**
+- Q1 one feed: jars pour into essence tanks; machines take essence by pipe only (1 jar = 8 measures).
+- Q2 pipe feed from the #1614 cascade. Q3 the altar is a #1429 multiblock, a core and 4 pedestals, no instability in v1.
+- Q4 purification first; weather calling after the first rituals playtest (one call per team per in-game day, rain or clear).
+- Q5 first slice P7, P1, P4, U1, U4, U3; `RAYLIBGAME_MAGIC` goes on by default only after the user playtests it.
+- Q6 three plain focus items in v1. Q7 hold P15 until #1695's tubes are designed; runes are the short hop (the plot or
+  64 m, 1 Aether measure a stack). Q8 electric magic machines follow the #1427 variant rule; mana-driven ones have one
+  form. Q9 the owner split as proposed.
+- The values marked GUESS in that plan (8 measures a jar, 4 pedestals, one call a day, 64 m, 1 measure a stack) stand as
+  defaults until changed. (Step 6 of that plan, spells, was replaced by the spell grammar #2578.)
+
 ## Knowledge-card review rulings (user, 2026-12-04, #2986)
 Questions the area sessions raised while reviewing their knowledge cards; the user took each recommendation unless noted.
 - **Issue references:** a PR that completes an issue says `Completes #N`, never a closing keyword (staging is the default
