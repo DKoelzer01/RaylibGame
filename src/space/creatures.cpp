@@ -1045,4 +1045,80 @@ TEST(Creatures, NoMovesKeepsOldAttack) {
     EXPECT_TRUE(o.strike);
     EXPECT_FALSE(o.picked);
 }
+
+TEST(Creatures, ScavengerMovesAllHappen) {
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    // A scavenger with every move key on: over 4000 steps (0.0 s .. 4000/60 s) each move kind must be picked at least once.
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
+                                    "mv_light=1 mv_circle=1 mv_back=1 mv_heavy=1 mv_feint=1 feintgap=0.7", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    BrainState s;
+    int count[(int)MoveKind::Count] = { 0 };
+    bool struck = false;
+    bool heavyWound = false; double heavyWindAt = 0.0; // the last heavy wind-up start, waiting for its strike
+    double now = 0.0;
+    for (int i = 0; i < 4000; ++i) { // 1/60 s per step
+        BrainOut o = Step(s, c, now, { Player(1.0f) });
+        if (o.picked) count[(int)o.moveKind]++;
+        if (o.strike) struck = true;
+        if (o.windUpStarted && o.heavy) { heavyWound = true; heavyWindAt = now; }
+        else if (heavyWound && o.strike) {
+            // The heavy wind-up (windUp * heavyWind = 0.9 s) must run before its strike lands.
+            EXPECT_GE(now - heavyWindAt, 0.85);
+            heavyWound = false;
+        }
+        now += 1.0 / 60.0;
+    }
+    EXPECT_GE(count[(int)MoveKind::Light], 1);
+    EXPECT_GE(count[(int)MoveKind::Circle], 1);
+    EXPECT_GE(count[(int)MoveKind::BackOff], 1);
+    EXPECT_GE(count[(int)MoveKind::Heavy], 1);
+    EXPECT_GE(count[(int)MoveKind::Feint], 1);
+    EXPECT_TRUE(struck);
+}
+
+TEST(Creatures, FeintGapBeforeRealWindUp) {
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    // After a feint breaks off, no real wind-up may start until the feint gap (0.7 s) has run.
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
+                                    "mv_light=1 mv_circle=1 mv_back=1 mv_heavy=1 mv_feint=1 feintgap=0.7", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    BrainState s;
+    int feints = 0;
+    bool gapped = false; double feintAt = 0.0; // the last feint break-off, waiting for the next real wind-up
+    double now = 0.0;
+    for (int i = 0; i < 4000; ++i) { // 1/60 s per step
+        BrainOut o = Step(s, c, now, { Player(1.0f) });
+        if (o.feint) { feints++; gapped = true; feintAt = now; }
+        else if (gapped && o.windUpStarted && o.moveKind != MoveKind::Feint) {
+            EXPECT_GE(now - feintAt, c.feintGap);
+            gapped = false;
+        }
+        now += 1.0 / 60.0;
+    }
+    EXPECT_GE(feints, 1);
+}
+
+TEST(Creatures, FeintNeverStrikes) {
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    // Feint-only attacks (light off, a trace of circle keeps HasMoves): the feint breaks off, and nothing ever lands.
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
+                                    "mv_light=0 mv_circle=0.01 mv_feint=1 feintgap=0.7", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    ASSERT_TRUE(Creature_HasMoves(c));
+    BrainState s;
+    int strikes = 0, feints = 0;
+    double now = 0.0;
+    for (int i = 0; i < 3000; ++i) { // 1/60 s per step
+        BrainOut o = Step(s, c, now, { Player(1.0f) });
+        if (o.strike) strikes++;
+        if (o.feint) feints++;
+        now += 1.0 / 60.0;
+    }
+    EXPECT_EQ(strikes, 0);
+    EXPECT_GE(feints, 1);
+}
 #endif
