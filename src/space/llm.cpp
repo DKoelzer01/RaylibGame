@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -17,6 +18,18 @@
 // _putenv_s is the native MSVC name; setenv/unsetenv come from <stdlib.h> on POSIX.
 #else
 #include <unistd.h>
+#endif
+// After the other includes: windows.h clashes with raylib's names (hostprocess.cpp), so it stays last here.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dirent.h>
 #endif
 
 // --- internal state -------------------------------------------------------------------
@@ -222,10 +235,36 @@ void Llm_Pump() {
     }
 }
 
-bool Llm_WeightsPresent() { return false; } // stub; defined in a later chunk
+// Whether a weights pack exists under the weights path, without loading anything: the cwd-relative "models" folder
+// (like settings.txt and saves/) holding at least one ".rbm" file, the plan's weights-pack extension.
+bool Llm_WeightsPresent() {
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd; // FindFirstFileA writes the first match here; it must not be null
+    const HANDLE h = FindFirstFileA("models/*.rbm", &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FindClose(h);
+    return true;
+#else
+    DIR* d = opendir("models");
+    if (!d) return false;
+    bool found = false;
+    struct dirent* e;
+    while ((e = readdir(d)) != nullptr) {
+        const size_t n = std::strlen(e->d_name);
+        if (n >= 4 && std::strcmp(e->d_name + (n - 4), ".rbm") == 0) { found = true; break; }
+    }
+    closedir(d);
+    return found;
+#endif
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#ifdef _WIN32
+#include <direct.h> // _mkdir/_rmdir
+#else
+#include <sys/stat.h> // mkdir/rmdir
+#endif
 
 namespace {
 void UnsetScriptedFile() {
@@ -345,5 +384,22 @@ TEST(Llm, DevBackendFailsWhenCmdFails) {
     std::remove("llm_test_fixture.json");
     EXPECT_TRUE(fired);
     EXPECT_EQ(status, LlmStatus::Failed);
+}
+
+TEST(Llm, WeightsDetectedFromModelsDir) {
+#ifdef _WIN32
+    _mkdir("models"); // already there: fine, only a missing folder has to be created
+#else
+    mkdir("models", 0777);
+#endif
+    ASSERT_TRUE(PtLlm_WriteFile("models/test.rbm", "x"));
+    EXPECT_TRUE(Llm_WeightsPresent());
+    std::remove("models/test.rbm");
+#ifdef _WIN32
+    _rmdir("models");
+#else
+    rmdir("models");
+#endif
+    EXPECT_FALSE(Llm_WeightsPresent());
 }
 #endif
