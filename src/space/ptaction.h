@@ -2,6 +2,8 @@
 #include <string>
 #include <vector>
 #include "ptparse.h"
+#include "craftplan.h"
+#include "inventory.h"
 
 class Scene;
 
@@ -19,3 +21,8 @@ const std::vector<std::string>& PtAct_Handbook();
 bool PtAct_Handbook_Append(const std::string& line);
 // Composed-tool table: task item -> (tool class, head part). False when task is not composed.
 bool PtAct_ComposedLookup(const std::string& task, std::string& cls, std::string& head);
+// First cell of grid whose id == id; -1 when none.
+int PtAct_FindCell(const std::vector<InvSlot>& grid, const std::string& id);
+// Formats plan.missing as "id xN" entries joined ", " (std::map order); "" when empty.
+std::string PtAct_MissingText(const CraftPlan& plan);
+std::string PtAct_RecipeText(const Recipe& r);
