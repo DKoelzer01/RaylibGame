@@ -10,6 +10,7 @@
 ^(factory|build|machines|research|magic|skills|craft|farm)/ | Progression
 ^(rocket|space)/              | Space
 ^playtest/ | Tools
+^llm/                         | UI/UX
 ^(ui|input|saves|net|audio|player|survival|quests|adventure|hazards)/ | UI/UX
 ^perf/                        | Tools
 ^harness/                     | Tools
