@@ -190,6 +190,9 @@ Rulings 2026-11-23 (user)
 - Creature sim (#1650): all 5 accepted: 200 active within 300 m / 30 engaged; 2 ms mean / 4 ms p99 on the user's PC; the
   same budget on the host for 4 players far apart, far creatures sent at 2 Hz; far creatures (past ~60 m) may move
   less accurately; slices 2-3 (tiers + threads) before slice 5 (new AI/combat patterns).
+  **Superseded in part (user, 2026-12-07, #3089):** a learned behaviour backbone (trained policies, #3075) replaces
+  behaviour trees and utility AI as the creature decision layer; behaviour trees stay as the fallback. The motor layer
+  (paths, telegraphs, parry windows, hit boxes) stays hand-made; the 2 ms mean / 4 ms p99 budget still holds.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
