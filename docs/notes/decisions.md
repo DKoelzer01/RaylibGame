@@ -214,6 +214,12 @@ Rulings 2026-11-23 (user)
   we make that the game uses ships in the install (base model, all adapters, policy nets, speech models if adopted);
   only extras (source files and assets, documentation) are separate downloads. The scripted fallback stays for "off"
   and for failures.
+  Voice (user, 2026-12-08 00:58, relayed by Game Feature Research; note
+  `Z:\claude-media\notes\research\2026-12-08-voice-npcs-and-proximity-chat.md`): **proximity voice chat between players
+  is in scope** (#3134), reversing the audio plan's (#1003) "voice chat is out of scope"; players may talk to NPCs by
+  voice (#3135), and **NPCs may overhear** players' voice chat and react; player-NPC dialogue should be "quite
+  responsive, akin to modern ai chat bots" (research #3136; its results may change #3104's steps). Speech-to-text and
+  text-to-speech run on the #3104 runtime, not the GPL Piper engine (#3085).
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
