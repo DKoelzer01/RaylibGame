@@ -26,10 +26,14 @@ CreatureSpec GymSearch_WithWeights(const CreatureSpec& base, const double x[5]) 
     CreatureSpec c = base;
     auto clamp = [](double v) -> float { return (float)std::min(std::max(v, 0.0), 3.0); };
     c.mvLight  = clamp(x[0]);
-    c.mvCircle = clamp(x[1]);
-    c.mvBack   = clamp(x[2]);
-    c.mvHeavy  = clamp(x[3]);
-    c.mvFeint  = clamp(x[4]);
+    // Creature_HasMoves() is false when circle, back, heavy and feint are all 0: the brain then skips the picker and
+    // uses the old scripted attack. Floor those four at 0.05 so every candidate is a picker (found by the first search,
+    // which switched the picker off).
+    auto pickerClamp = [&](double v) -> float { return std::max(clamp(v), 0.05f); };
+    c.mvCircle = pickerClamp(x[1]);
+    c.mvBack   = pickerClamp(x[2]);
+    c.mvHeavy  = pickerClamp(x[3]);
+    c.mvFeint  = pickerClamp(x[4]);
     return c;
 }
 
@@ -335,6 +339,8 @@ TEST(GymSearch, WithWeightsClamps) {
     double x[5] = { -1.0, 0.5, 9.0, 1.0, 2.0 };
     CreatureSpec c = GymSearch_WithWeights(*base, x);
     EXPECT_FLOAT_EQ(c.mvLight, 0.0f);
+    CreatureSpec off = GymSearch_WithWeights(*base, std::vector<double>{ 3, 0, 0, 0, 0 }.data());
+    EXPECT_TRUE(Creature_HasMoves(off)) << "the search never switches the picker off";
     EXPECT_FLOAT_EQ(c.mvCircle, 0.5f);
     EXPECT_FLOAT_EQ(c.mvBack, 3.0f);
     EXPECT_FLOAT_EQ(c.mvHeavy, 1.0f);
