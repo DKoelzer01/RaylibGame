@@ -40,6 +40,10 @@ enum class Aggro : uint8_t { Passive, Defensive, Territorial, Predator };
 enum class LightPref : uint8_t { None, Avoids, Drawn };
 enum class Habitat : uint8_t { Surface, Night, Cave, Mouth, Dungeon };
 
+// (#3092) Scavenger moves: what the attack picker can choose besides the plain strike.
+enum class MoveKind : uint8_t { Approach, Light, Circle, BackOff, Heavy, Feint, Count };
+const char* Move_Name(MoveKind k);  // "approach","light","circle","back","heavy","feint"
+
 struct CreatureSpec {
     std::string id, faction;
     int factionIdx = -1;
@@ -81,6 +85,9 @@ struct CreatureSpec {
     int corrode = 0;
     // Its attack (the combat steps' timing: telegraphed wind-up, the strike, a cooldown).
     float damage = 8.0f, reach = 1.0f, windUp = 0.5f, cooldown = 1.2f, knockback = 6.0f, poise = 0.0f;
+    // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
+    float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
+    float heavyWind = 1.8f, heavyDamage = 1.7f, feintGap = 0.7f; // heavy: wind-up and damage multipliers; feintGap: min s after a feint before a real wind-up
     DamageType type = DamageType::Blunt;
     bool bite = false;         // a bite (poisons through Status_FromHit)
     Resistances resist;
@@ -111,6 +118,9 @@ struct CreatureSpec {
     // generic lines.
     std::string sayWindup, sayHit;
 };
+
+// (#3092) A species with a move picker: false means the brain runs the old attack code alone.
+inline bool Creature_HasMoves(const CreatureSpec& c) { return c.mvCircle > 0.0f || c.mvBack > 0.0f || c.mvHeavy > 0.0f || c.mvFeint > 0.0f; }
 
 // "id | faction | key=value ..." (see creatures.txt). False with a reason on an unknown key or a bad value.
 bool Creatures_ParseLine(const std::string& line, CreatureSpec& out, std::string* error = nullptr);

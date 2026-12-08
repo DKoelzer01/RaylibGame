@@ -104,6 +104,18 @@ const FactionTable& Factions() {
 int Faction_Player() { return Factions().find("player"); }
 
 // ---- Species data ----
+const char* Move_Name(MoveKind k) {
+    switch (k) {
+        case MoveKind::Light: return "light";
+        case MoveKind::Circle: return "circle";
+        case MoveKind::BackOff: return "back";
+        case MoveKind::Heavy: return "heavy";
+        case MoveKind::Feint: return "feint";
+        default: break; // Approach (and Count): the plain strike the picker falls back to
+    }
+    return "approach";
+}
+
 bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* error) {
     const auto parts = SplitOn(line, '|');
     if (parts.size() < 2 || parts[0].empty() || parts[1].empty()) { if (error) *error = "needs 'id | faction | key=value ...'"; return false; }
@@ -181,6 +193,14 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "reach") ok = num(c.reach);
         else if (k == "windup") ok = num(c.windUp);
         else if (k == "cooldown") ok = num(c.cooldown);
+        else if (k == "mv_light") ok = num(c.mvLight);
+        else if (k == "mv_circle") ok = num(c.mvCircle);
+        else if (k == "mv_back") ok = num(c.mvBack);
+        else if (k == "mv_heavy") ok = num(c.mvHeavy);
+        else if (k == "mv_feint") ok = num(c.mvFeint);
+        else if (k == "heavywind") ok = num(c.heavyWind);
+        else if (k == "heavydamage") ok = num(c.heavyDamage);
+        else if (k == "feintgap") ok = num(c.feintGap);
         else if (k == "knock") ok = num(c.knockback);
         else if (k == "poise") ok = num(c.poise);
         else if (k == "bite") c.bite = v == "1" || v == "yes";
@@ -493,6 +513,25 @@ TEST(Creatures, ParseAndRejects) {
     EXPECT_FALSE(Creatures_ParseLine("x | beast | speed=3", c, &err));     // unknown key
     EXPECT_FALSE(Creatures_ParseLine("x | beast | aggro=angry", c, &err)); // bad value
     EXPECT_FALSE(Creatures_ParseLine("x", c, &err));                       // no faction
+}
+
+TEST(Creatures, MoveKeysParse) { // (#3092)
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("t_scav | scavenger | aggro=territorial mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.6 "
+                                    "heavywind=2 heavydamage=1.5 feintgap=0.8", c, &err)) << err;
+    EXPECT_FLOAT_EQ(c.mvLight, 1.0f);
+    EXPECT_FLOAT_EQ(c.mvCircle, 0.7f);
+    EXPECT_FLOAT_EQ(c.mvBack, 0.4f);
+    EXPECT_FLOAT_EQ(c.mvHeavy, 0.5f);
+    EXPECT_FLOAT_EQ(c.mvFeint, 0.6f);
+    EXPECT_FLOAT_EQ(c.heavyWind, 2.0f);
+    EXPECT_FLOAT_EQ(c.heavyDamage, 1.5f);
+    EXPECT_FLOAT_EQ(c.feintGap, 0.8f);
+    EXPECT_TRUE(Creature_HasMoves(c));
+    const CreatureSpec def;
+    EXPECT_FALSE(Creature_HasMoves(def));   // no move picker: the old attack code
+    EXPECT_FLOAT_EQ(def.mvLight, 1.0f);
+    EXPECT_STREQ(Move_Name(MoveKind::BackOff), "back");
 }
 
 TEST(Creatures, FactionTable) {
