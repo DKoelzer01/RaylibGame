@@ -51,7 +51,7 @@ const std::string& PtPolicy_SystemPrompt(bool look) {
         "read recipe stone_pickaxe - the inputs of one recipe\n"
         "read quests - the task list\n"
         "read help - list the game's guide topics; read <topic> or read <item> - read that guide page or item page\n"
-        "look - see the game screen as an image (costs no game time; your next reply must be a real action)\n"
+        "look - see the game screen as an image (costs no game time; your next reply must be a real action). Use it when you are unsure what is around you, after a failed action, and about once every 8 turns\n"
         "note campfire needs fuel - write one line into your handbook\n"
         "Reply with up to two lines starting THINK:, then exactly one line starting ACT: with the verb and its arguments.\n"
         "Rules: one action per reply; no coordinates; use read recipes when unsure what to craft; use note for what you learned.";
@@ -226,6 +226,7 @@ TEST(PtPolicyLlm, SystemPromptLook) {
     const std::string& p = PtPolicy_SystemPrompt(true);
     EXPECT_NE(p.find("look - "), std::string::npos);
     EXPECT_EQ(PtPolicy_SystemPrompt(false).find("look - "), std::string::npos);
+    EXPECT_NE(PtPolicy_SystemPrompt(true).find("about once every 8 turns"), std::string::npos);
     const std::string& base = PtPolicy_SystemPrompt(false);
     EXPECT_NE(base.find("ACT:"), std::string::npos);
     EXPECT_NE(base.find("goto "), std::string::npos);
