@@ -31,7 +31,7 @@ struct SparPolicy {
 };
 
 struct SparBot {
-    Vector3 pos{};                            // render space (relative to world.renderOrigin)
+    Vector3 pos{};                            // m, a flat arena frame (y = 0): the gym has no world
     float health = 100.0f, stamina = 100.0f;
     double staminaUsedAt = -1e9, windedUntil = -1.0;
     MeleeState melee;
