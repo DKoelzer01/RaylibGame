@@ -140,49 +140,86 @@ void Llm_Cancel(LlmRequestId id) {
 
 void Llm_Pump() {
     const double now = SteadyNowSec();
+
+    // Move entries to deliver out of g_pending first: a callback may call Llm_Submit or
+    // Llm_Cancel, so it must never run while g_pending is being iterated.
+    std::vector<std::pair<LlmCallback, LlmResult>> ready;
+
     auto it = g_pending.begin();
     while (it != g_pending.end()) {
-        if (it->dev) {
-            bool done = false, ok = false;
-            std::string text, error;
-            double ms = 0.0;
-            {
-                std::lock_guard<std::mutex> lock(it->devState->m);
-                done = it->devState->done;
-                ok = it->devState->ok;
-                text = it->devState->text;
-                error = it->devState->error;
-                ms = it->devState->ms;
-            }
-            if (!done) { ++it; continue; }
-            std::remove(it->devPath.c_str()); // the request body is spent
-            const bool expired = it->deadlineSec != 0.0 && now > it->deadlineSec;
-            if (it->cancelled || expired) { // an expired deadline still delivers Timeout, like the scripted path
-                it = g_pending.erase(it);
-                continue;
-            }
+        if (!it->dev) {
+            // Scripted entry: deliver now.
             LlmResult res;
-            res.status = ok ? LlmStatus::Ok : LlmStatus::Failed;
-            res.text = ok ? text : std::string();
-            res.ms = ms;
-            if (it->cb) it->cb(res);
+            if (it->deadlineSec != 0.0 && now > it->deadlineSec) {
+                res.status = LlmStatus::Timeout;
+                res.text.clear();
+                res.ms = 0.0;
+            } else {
+                res.status = LlmStatus::Ok;
+                res.text = it->text;
+                res.ms = 0.0;
+            }
+            ready.emplace_back(it->cb, std::move(res));
             it = g_pending.erase(it);
             continue;
         }
-        LlmResult res;
-        if (it->deadlineSec != 0.0 && now > it->deadlineSec) {
+
+        // Dev entry: read state under the lock.
+        bool done = false, ok = false;
+        std::string text;
+        double ms = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(it->devState->m);
+            done = it->devState->done;
+            ok = it->devState->ok;
+            text = it->devState->text;
+            ms = it->devState->ms;
+        }
+
+        if (it->cancelled) {
+            // Cancelled: erase only once the thread is done, then remove the request body.
+            if (done) {
+                std::remove(it->devPath.c_str());
+                it = g_pending.erase(it);
+            } else {
+                ++it;
+            }
+            continue;
+        }
+
+        const bool expired = it->deadlineSec != 0.0 && now > it->deadlineSec;
+        if (expired) {
+            // Deadline passed: deliver Timeout now, mark cancelled so the next pump erases silently.
+            LlmResult res;
             res.status = LlmStatus::Timeout;
             res.text.clear();
             res.ms = 0.0;
-        } else {
-            res.status = LlmStatus::Ok;
-            res.text = it->text;
-            res.ms = 0.0;
+            ready.emplace_back(it->cb, std::move(res));
+            it->cancelled = true;
+            ++it;
+            continue;
         }
-        if (it->cb) it->cb(res);
-        ++it;
+
+        if (!done) {
+            // Not done, not expired: keep it.
+            ++it;
+            continue;
+        }
+
+        // Dev entry, done (not cancelled, not expired): deliver now.
+        LlmResult res;
+        res.status = ok ? LlmStatus::Ok : LlmStatus::Failed;
+        res.text = ok ? std::move(text) : std::string();
+        res.ms = ms;
+        ready.emplace_back(it->cb, std::move(res));
+        std::remove(it->devPath.c_str());
+        it = g_pending.erase(it);
     }
-    g_pending.clear();
+
+    // Invoke callbacks after the loop.
+    for (auto& [cb, res] : ready) {
+        if (cb) cb(res);
+    }
 }
 
 bool Llm_WeightsPresent() { return false; } // stub; defined in a later chunk
