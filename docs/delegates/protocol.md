@@ -6,6 +6,8 @@ below, so a script can check them and a person can read them.
 
 ## 1. The envelope (coordinator -> delegate)
 
+Launch a delegate with `tools/delegate.sh <envelope.md> [name]` (run it in the background; DELEGATE_MODEL=auto|pc|server picks the Qwen4, #3108).
+
 ```
 # Task: <one line>
 issue: #N (<title>)            area: <kb area>           base: staging
