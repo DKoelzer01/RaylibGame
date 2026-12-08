@@ -13,7 +13,31 @@ using namespace SparTune;
 
 bool Spar_Winded(const SparBot& b, double now) { return now < b.windedUntil; }
 
+// (#3245) The poise rules are the player's (damage.h, combat.cpp): on unless RAYLIBGAME_COMBAT3=0 or the old bot is asked for.
+static bool PoiseOn(const SparBot& b) { return b.pol.faces && Combat3_On(); }
+static float WrapPi(float a) { while (a > PI) a -= 2.0f * PI; while (a < -PI) a += 2.0f * PI; return a; }
+
+bool Spar_Faces(const SparBot& b, Vector3 from) {
+    if (!b.pol.faces) return true;
+    Vector3 d = Vector3Subtract(from, b.pos);
+    d.y = 0.0f;
+    const float len = Vector3Length(d);
+    if (len < 1e-5f) return true;
+    const float arc = b.shield ? b.shield->arcDeg : 60.0f; // the half-angle of the guard, as combat.cpp's facing()
+    return (d.x * sinf(b.heading) + d.z * cosf(b.heading)) / len >= cosf(arc * DEG2RAD);
+}
+
+void Spar_Turn(SparBot& b, float bearing, float dt) {
+    if (!b.pol.faces) { b.heading = bearing; return; }
+    float rate = b.pol.turnRate;
+    if (b.melee.phase == MeleePhase::Hit) rate = 0.0f;  // the blade is on its way: no steering
+    else if (b.blocking) rate *= 0.5f;                  // the shield up: slow to turn
+    const float m = rate * dt;
+    b.heading = WrapPi(b.heading + std::clamp(WrapPi(bearing - b.heading), -m, m));
+}
+
 MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in) {
+    if (PoiseOn(b)) Poise_Step(b.poise, dt);
     // Stamina comes back once it has been left alone for DefenseTune::kStaminaRegenDelay s.
     if (now - b.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) b.stamina = std::min(DefenseTune::kStaminaMax, b.stamina + DefenseTune::kStaminaRegenPerSec * dt);
     if (b.blocking && now >= b.blockUntil) b.blocking = false; // the shield goes down by itself after the hold
@@ -39,7 +63,10 @@ MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in) {
     mi.block = raiseStarted;
     mi.dodge = dodgeStarted;
     mi.stamina = b.stamina;
+    mi.interrupted = b.interrupt; // a stagger since the last step breaks a wind-up that has no hyper-armour
+    b.interrupt = false;
     const MeleeStep o = Melee_Step(b.melee, b.weapon, mi, dt);
+    b.hyper = PoiseOn(b) && Melee_HyperArmour(b.melee, b.weapon); // as player.cpp: hits don't stagger this wind-up
     if (o.cost > 0.0f) {
         b.stamina = std::max(0.0f, b.stamina - o.cost);
         b.staminaUsedAt = now;
@@ -51,22 +78,24 @@ MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in) {
     float speed = kWalk;
     if (Spar_Winded(b, now)) speed *= DefenseTune::kWindedWalk;
     if (b.blocking && b.shield) speed *= b.shield->raisedWalk;
+    if (PoiseOn(b) && Poise_Staggered(b.poise)) speed *= PoiseTune::kPlayerStaggerSlow;
     Vector3 move = in.move * speed;
     if (now - b.dodgeStart < DefenseTune::kDodgeTime) move = b.dodgeDir * (DefenseTune::kDodgeDistance / DefenseTune::kDodgeTime);
     b.pos = Vector3Add(b.pos, Vector3Scale(move, dt));
     return o;
 }
 
-StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable) {
+StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable, bool facing, float poise, bool heavy) {
     if (now < b.invulnUntil) return StrikeResult::Dodged; // the dodge's invulnerability
-    if (b.blocking && parryable && !b.parryLanded && b.shield && now >= b.blockStartedAt &&
+    const float rawAmount = amount;
+    if (b.blocking && facing && parryable && !b.parryLanded && b.shield && now >= b.blockStartedAt &&
         now - b.blockStartedAt <= b.shield->parryWindow + 1e-6f) {
         b.parryLanded = true; // one parry per raise
         ++b.parries;
         return StrikeResult::Parried; // stopped whole: no damage, no stamina
     }
     StrikeResult result = StrikeResult::Hit;
-    if (b.blocking && b.shield) {
+    if (b.blocking && b.shield && facing) { // the shield stops what comes at its face only (+-arcDeg)
         const float stopped = amount * b.shield->stops;
         const float cost = stopped * kBlockCostPerDamage;
         if (b.stamina >= cost) {
@@ -79,6 +108,13 @@ StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type,
         b.stamina = std::max(0.0f, b.stamina - cost);
         b.staminaUsedAt = now;
         if (b.stamina <= 0.0f) b.windedUntil = now + DefenseTune::kWindedTime;
+    }
+    if (PoiseOn(b)) { // (#3245) combat.cpp: the hit wears the poise (a block takes its share off); broken, the bot staggers
+        const float pmax = Poise_PlayerMax(b.resist.armour);
+        if (b.poise.max != pmax) { const float f = b.poise.max > 0.0f ? b.poise.value / b.poise.max : 1.0f; b.poise.max = pmax; b.poise.value = pmax * f; }
+        float pd = poise > 0.0f ? poise : rawAmount * PoiseTune::kAttackPoisePerDamage;
+        if (result == StrikeResult::Blocked) pd *= 1.0f - (b.shield ? b.shield->stops : 0.0f);
+        if (Poise_Hit(b.poise, pd, heavy, false, b.hyper, PoiseTune::kPlayerStaggerTime).staggered) { ++b.staggers; b.interrupt = true; }
     }
     b.health -= Damage_Apply(amount, type, b.resist);
     return result;
@@ -96,6 +132,7 @@ SparPolicy Spar_PolicyAtLevel(const SparPolicy& p, float level) {
     q.pDodge *= L;
     q.pBlock *= L;
     q.swingPerSec *= L;
+    q.turnRate *= 0.4f + 0.6f * L; // GUESS (#3245): a novice also turns slower
     return q;
 }
 
@@ -120,6 +157,10 @@ SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s) {
         const float lead = b.pol.leadMin + (b.pol.leadMax - b.pol.leadMin) * Move_Rand01(b.rng);
         b.planAt = std::max(b.noticeAt, b.strikeAt - lead);
     }
+
+    // (1b) (#3245) What it sees decides: a wind-up that is gone before the plan is carried out (a feint broken off) drops the
+    // plan. It never reads the creature's intent, only whether a wind-up is still to be seen.
+    if (b.pol.faces && b.plan != 0 && !s.windVisible && !s.windUpStarted) b.plan = 0;
 
     // (2) Execute the plan when the time is right.
     if (b.plan != 0 && now >= b.planAt && now <= b.strikeAt + 0.05) {
@@ -151,8 +192,10 @@ SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s) {
         if (len > 1e-6f) out.move = Vector3Scale(dir, 1.0f / len);
     }
 
-    // (5) Swing when in reach, idle, and no pending plan.
-    if (s.dist <= b.weapon.reach && b.melee.phase == MeleePhase::Idle && b.plan == 0 &&
+    // (5) Swing when in reach, idle, and no pending plan; (#3245) with the target inside the sweep's arc (it cannot cut what is
+    // beside or behind it).
+    const bool aimed = !b.pol.faces || fabsf(s.bearingErr) <= 0.5f * b.weapon.arcDeg * DEG2RAD;
+    if (s.dist <= b.weapon.reach && aimed && b.melee.phase == MeleePhase::Idle && b.plan == 0 &&
         Move_Rand01(b.rng) < b.pol.swingPerSec * dt) {
         out.swing = true;
     }
@@ -162,8 +205,30 @@ SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s) {
 
 // ---- The gym ----
 
+namespace GymTune { // (#3245) the arena's own numbers (GUESS where the game has none: it has no arena)
+constexpr float kEyeY = 1.2f, kCapLow = 0.2f, kCapHigh = 1.2f, kCapR = 0.4f; // the bot's eye; a creature's capsule (m)
+constexpr float kSeparation = 1.0f;                                           // creatures keep this far apart
+constexpr float kStoneSpeed = 16.0f, kStoneHit = 0.9f;                        // a thrown stone (animals.cpp ThrowAt: 16 m/s); how near it must land
+}
+
+float Gym_HitBeast(GymBeast& g, const CreatureSpec& c, float baseDamage, const MeleeState& m, const WeaponSpec& w, bool poiseOn, bool* staggered) {
+    float amount = Melee_Damage(baseDamage, m);
+    if (staggered) *staggered = false;
+    if (poiseOn) { // animals.cpp TypedAmount: the hit wears the poise; broken, the wind-up is cancelled and the next hit is x1.5
+        if (g.poise.max <= 0.0f) Poise_Init(g.poise, Poise_CreatureMax(g.maxHp));
+        const PoiseHit ph = Poise_Hit(g.poise, Melee_Poise(m, w), m.heavy, false);
+        amount *= ph.damageScale;
+        if (ph.staggered) { Motor_Cancel(g.bs.motor); if (staggered) *staggered = true; }
+    }
+    const float dmg = Damage_Apply(amount, w.type, c.resist);
+    g.hp -= dmg;
+    g.hurt = true;
+    return dmg;
+}
+
 GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t fightSeed) {
     const float dt = 1.0f / 60.0f;
+    const bool legacy = cfg.legacy;
 
     // Bot setup.
     SparBot bot;
@@ -171,138 +236,266 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     bot.rng = fightSeed | 1u;
     bot.baseDamage = cfg.botBaseDamage;
     bot.pol = Spar_PolicyAtLevel(cfg.policy, cfg.botLevel);
+    bot.pol.faces = !legacy;
+    bot.heading = 0.0f; // the creatures start along +z
+    const bool poiseOn = !legacy && Combat3_On();
 
-    // Creature setup.
-    Vector3 cpos = { 0.0f, 0.0f, 6.0f };
-    float hp = cfg.creatureHealth;
-    BrainState bs;
-    Brain_SeedFromId(bs, (uint64_t)fightSeed | 1ull);
-    double stunUntil = -1.0;
-    bool hurtFlag = false;
-    float windLen = c.windUp; // the current wind-up length (s), updated when a wind-up starts
+    // Creature setup: one, or a group (the thrower first, as the game spawns it).
+    const int n = std::max(1, cfg.group);
+    const int melee = n - ((n > 1 && c.thrower) ? 1 : 0);
+    std::vector<GymBeast> beasts((size_t)n);
+    for (int k = 0; k < n; ++k) {
+        GymBeast& g = beasts[(size_t)k];
+        g.hp = g.maxHp = cfg.creatureHealth;
+        Brain_SeedFromId(g.bs, ((uint64_t)fightSeed + (uint64_t)k * 7919u) | 1ull);
+        g.thrower = n > 1 && c.thrower && k == 0;
+        if (n == 1) g.pos = { 0.0f, 0.0f, 6.0f };
+        else if (g.thrower) g.pos = { 0.0f, 0.0f, 10.0f };
+        else { const int j = k - (n - melee); g.pos = { ((float)j - 0.5f * (float)(melee - 1)) * 3.0f, 0.0f, 6.0f }; }
+    }
+    struct Stone { double landAt; Vector3 at, from; float dmg; };
+    std::vector<Stone> stones;
+    bool baitFlag = false;
+    double baitAt = -1e9;
+    std::vector<float> d0((size_t)n), windLen((size_t)n, c.windUp), wlen((size_t)n);
+    std::vector<char> winding((size_t)n), started((size_t)n);
+    std::vector<Vector3> hist((size_t)n * 64); // each creature's last 64 positions (the bot's lagged view)
 
     GymFight result;
     result.botHealth = 100.0f;
-    result.creatureHealth = hp;
+    result.creatureHealth = cfg.creatureHealth * (float)n;
     result.botStaminaMin = 100.0f;
 
     const int maxSteps = (int)(cfg.maxSeconds * 60.0f);
 
     for (int i = 0; i < maxSteps; ++i) {
         const double now = i * (1.0 / 60.0);
-        const float dist = Vector3Distance(bot.pos, cpos);
-        const bool stunned = now < stunUntil; // the trace reads the stun as it stands before the brain runs
-
-        // --- Creature brain ---
-        BrainOut o;
-        if (now < stunUntil) {
-            Motor_Cancel(bs.motor);
-            // o stays default
-        } else {
-            BrainInput bi;
-            bi.now = now;
-            bi.health01 = hp / cfg.creatureHealth;
-            bi.daylight = true;
-            bi.self = cpos;
-
-            Percept p;
-            p.id = 1;
-            p.pos = bot.pos;
-            p.dist = dist;
-            p.faction = Faction_Player();
-            p.seen = true;
-            p.heard = true;
-            bi.others = { p };
-
-            if (hurtFlag) {
-                bi.hurt = true;
-                bi.hurtBy = 1;
-                bi.hurtFrom = bot.pos;
-                hurtFlag = false;
-            }
-
-            bi.targetSwinging = (bot.melee.phase != MeleePhase::Idle && dist < 6.0f);
-
-            o = Brain_Step(bs, c, bi, dt);
+        int focus = -1;
+        for (int k = 0; k < n; ++k) {
+            GymBeast& g = beasts[(size_t)k];
+            if (g.hp <= 0.0f) continue;
+            d0[(size_t)k] = Vector3Distance(bot.pos, g.pos);
+            if (focus < 0 || d0[(size_t)k] < d0[(size_t)focus]) focus = k;
         }
+        if (focus < 0) break; // all down (handled below the step)
 
-        // --- Creature movement ---
-        if (o.picked) ++result.moves[(int)o.moveKind];
+        BrainOut o0;
+        bool stunned0 = false;
+        int strikeCode0 = -1; // the trace: the strike this step (-1 none, 0..3 StrikeResult, 4 missed)
+        bool botHit = false;
 
-        if (o.move) {
-            Vector3 dir = Vector3Subtract(bot.pos, cpos);
-            dir.y = 0.0f;
-            float len = Vector3Length(dir);
-            if (len > 1e-6f) dir = Vector3Scale(dir, 1.0f / len);
-            if (o.away) dir = Vector3Scale(dir, -1.0f);
+        // --- The creatures ---
+        for (int k = 0; k < n; ++k) {
+            GymBeast& g = beasts[(size_t)k];
+            if (g.hp <= 0.0f) continue;
+            const float dist = d0[(size_t)k];
+            if (poiseOn) Poise_Step(g.poise, dt);
+            const bool stunned = now < g.stunUntil || (poiseOn && Poise_Staggered(g.poise)); // the trace reads it as it stands before the brain runs
+            if (k == 0) stunned0 = stunned;
+            winding[(size_t)k] = started[(size_t)k] = 0;
 
-            if (o.moveKind == MoveKind::Circle && o.strafe != 0) {
-                Vector3 up = { 0.0f, 1.0f, 0.0f };
-                Vector3 perp = Vector3CrossProduct(dir, up);
-                float plen = Vector3Length(perp);
-                if (plen > 1e-6f) perp = Vector3Scale(perp, 1.0f / plen);
-                dir = Vector3Add(dir, Vector3Scale(perp, (float)o.strafe));
-                len = Vector3Length(dir);
-                if (len > 1e-6f) dir = Vector3Scale(dir, 1.0f / len);
-            }
+            Vector3 away = Vector3Subtract(g.pos, bot.pos);
+            away.y = 0.0f;
+            const float alen = Vector3Length(away);
+            if (alen > 1e-6f) away = Vector3Scale(away, 1.0f / alen);
 
-            float step = o.speed * cfg.run * dt;
-            if (!o.away && dist <= c.reach * 0.9f) step = 0.0f;
-            cpos = Vector3Add(cpos, Vector3Scale(dir, step));
-        }
-
-        // --- Creature strike ---
-        int strikeCode = -1; // the trace: the strike this step (-1 none, 0..3 StrikeResult, 4 missed)
-        if (o.strike) {
-            if (dist <= c.reach + 0.4f) {
-                float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f);
-                StrikeResult r = Spar_Receive(bot, now, dmg, c.type, true);
-                ++result.strikes[(int)r];
-                strikeCode = (int)r;
-                Move_NoteStrike(bs.mem, r);
-                if (r == StrikeResult::Parried) {
-                    stunUntil = now + 2.0;
-                    Motor_Cancel(bs.motor);
-                }
+            BrainOut o;
+            if (stunned) {
+                Motor_Cancel(g.bs.motor); // (a thrower keeps its throw's clock, as animals.cpp does)
+            } else if (g.thrower) {
+                // animals.cpp: too close it backs off, in range it stands and throws, further it closes in. It never melees.
+                if (dist < c.throwMin) { g.pos = Vector3Add(g.pos, Vector3Scale(away, cfg.walk * 1.5f * dt)); g.throwWindAt = -1.0; }
+                else if (dist <= c.throwRange) {
+                    if (g.throwWindAt < 0.0 && now - g.lastThrow > c.throwCooldown) { g.throwWindAt = now; started[(size_t)k] = 1; wlen[(size_t)k] = c.throwWindUp + dist / GymTune::kStoneSpeed * 1.1f; }
+                    if (g.throwWindAt >= 0.0 && now - g.throwWindAt >= c.throwWindUp) {
+                        stones.push_back({ now + dist / GymTune::kStoneSpeed * 1.1f, bot.pos, g.pos, c.throwDamage }); // aimed where the bot stands now
+                        g.throwWindAt = -1.0;
+                        g.lastThrow = now;
+                        ++result.stones;
+                    }
+                } else { g.pos = Vector3Add(g.pos, Vector3Scale(away, -cfg.walk * dt)); g.throwWindAt = -1.0; }
+                winding[(size_t)k] = g.throwWindAt >= 0.0;
             } else {
-                ++result.strikes[4]; // missed out of reach
-                strikeCode = 4;
+                BrainInput bi;
+                bi.now = now;
+                bi.health01 = g.hp / cfg.creatureHealth;
+                bi.daylight = true;
+                bi.self = g.pos;
+
+                Percept p;
+                p.id = 1;
+                p.pos = bot.pos;
+                p.dist = dist;
+                p.faction = Faction_Player();
+                p.seen = true;
+                p.heard = true;
+                bi.others = { p };
+
+                if (g.hurt) {
+                    bi.hurt = true;
+                    bi.hurtBy = 1;
+                    bi.hurtFrom = bot.pos;
+                    g.hurt = false;
+                }
+
+                bi.targetSwinging = (bot.melee.phase != MeleePhase::Idle && dist < 6.0f);
+
+                o = Brain_Step(g.bs, c, bi, dt);
             }
+            if (k == 0) o0 = o;
+            if (o.windUpStarted) { windLen[(size_t)k] = o.windUp; g.windStart = now; started[(size_t)k] = 1; wlen[(size_t)k] = o.windUp; }
+            if (!g.thrower) winding[(size_t)k] = Motor_Winding(g.bs.motor);
+
+            // --- Creature movement ---
+            if (o.picked) ++result.moves[(int)o.moveKind];
+
+            if (o.move) {
+                Vector3 dir = Vector3Subtract(bot.pos, g.pos);
+                dir.y = 0.0f;
+                float len = Vector3Length(dir);
+                if (len > 1e-6f) dir = Vector3Scale(dir, 1.0f / len);
+                if (o.away) dir = Vector3Scale(dir, -1.0f);
+
+                if (o.moveKind == MoveKind::Circle && o.strafe != 0) {
+                    Vector3 up = { 0.0f, 1.0f, 0.0f };
+                    Vector3 perp = Vector3CrossProduct(dir, up);
+                    float plen = Vector3Length(perp);
+                    if (plen > 1e-6f) perp = Vector3Scale(perp, 1.0f / plen);
+                    dir = Vector3Add(dir, Vector3Scale(perp, (float)o.strafe));
+                    len = Vector3Length(dir);
+                    if (len > 1e-6f) dir = Vector3Scale(dir, 1.0f / len);
+                }
+
+                float step = o.speed * cfg.run * dt;
+                if (!o.away && dist <= c.reach * 0.9f) step = 0.0f;
+                g.pos = Vector3Add(g.pos, Vector3Scale(dir, step));
+            }
+
+            // --- Creature strike ---
+            if (o.feint) { // a feint broke off: was the bot already answering it?
+                ++result.feints;
+                if (bot.blockStartedAt >= g.windStart - 1e-9 || bot.dodgeStart >= g.windStart - 1e-9) { ++result.feintsBaited; baitFlag = true; baitAt = now; }
+            }
+            if (o.strike) {
+                int code = 4;
+                if (dist <= c.reach + 0.4f) {
+                    const float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f);
+                    const StrikeResult r = Spar_Receive(bot, now, dmg, c.type, true, Spar_Faces(bot, g.pos), c.poise > 0.0f ? c.poise : -1.0f, o.heavy);
+                    ++result.strikes[(int)r];
+                    code = (int)r;
+                    Move_NoteStrike(g.bs.mem, r);
+                    if (r == StrikeResult::Hit && baitFlag && now - baitAt < 3.0) { ++result.baitPaid; baitFlag = false; }
+                    if (r == StrikeResult::Parried) { // (#1218) the attacker staggers 2 s
+                        if (poiseOn) Poise_Stagger(g.poise, PoiseTune::kParryStaggerTime);
+                        else g.stunUntil = now + 2.0;
+                        Motor_Cancel(g.bs.motor);
+                    }
+                } else {
+                    ++result.strikes[4]; // missed out of reach
+                }
+                if (k == 0) strikeCode0 = code;
+            }
+        }
+
+        // Creatures keep apart.
+        for (int a = 0; a < n; ++a) for (int b = a + 1; b < n; ++b) {
+            GymBeast &ga = beasts[(size_t)a], &gb = beasts[(size_t)b];
+            if (ga.hp <= 0.0f || gb.hp <= 0.0f) continue;
+            Vector3 d = Vector3Subtract(gb.pos, ga.pos);
+            d.y = 0.0f;
+            const float len = Vector3Length(d);
+            if (len < GymTune::kSeparation) {
+                const Vector3 push = len > 1e-5f ? Vector3Scale(d, 0.5f * (GymTune::kSeparation - len) / len) : Vector3{ 0.25f, 0.0f, 0.0f };
+                ga.pos = Vector3Subtract(ga.pos, push);
+                gb.pos = Vector3Add(gb.pos, push);
+            }
+        }
+
+        // Stones in the air.
+        for (size_t s = 0; s < stones.size();) {
+            if (stones[s].landAt > now) { ++s; continue; }
+            if (Vector3Distance(bot.pos, stones[s].at) <= GymTune::kStoneHit) {
+                const StrikeResult r = Spar_Receive(bot, now, stones[s].dmg, DamageType::Blunt, true, Spar_Faces(bot, stones[s].from));
+                if (r == StrikeResult::Hit) ++result.stoneHits;
+            }
+            stones.erase(stones.begin() + (long)s);
         }
 
         // --- Bot ---
+        const GymBeast& fg = beasts[(size_t)focus];
+        const float bearing = atan2f(fg.pos.x - bot.pos.x, fg.pos.z - bot.pos.z);
+        // It steers at where the creature was one reaction ago (its eyes are late), at a finite rate: a creature that circles
+        // fast enough gets round the guard and the sweep.
+        for (int k = 0; k < n; ++k) hist[(size_t)k * 64 + (size_t)(i & 63)] = beasts[(size_t)k].pos;
+        const int lag = legacy ? 0 : std::clamp((int)(bot.pol.reactMin / dt), 0, 63);
+        const Vector3 seenAt = hist[(size_t)focus * 64 + (size_t)((i - std::min(lag, i)) & 63)];
+        Spar_Turn(bot, atan2f(seenAt.x - bot.pos.x, seenAt.z - bot.pos.z), dt);
+
         SparSense sense;
-        sense.target = cpos;
-        sense.dist = dist;
-        sense.windUpStarted = o.windUpStarted;
-        sense.windUp = o.windUp;
+        sense.target = fg.pos;
+        sense.dist = d0[(size_t)focus];
         sense.now = now;
+        sense.bearingErr = WrapPi(bearing - bot.heading);
+        if (legacy) {
+            sense.windUpStarted = started[(size_t)focus] != 0;
+            sense.windUp = wlen[(size_t)focus];
+        } else {
+            // What it can see: the wind-ups in front of it (inside its vision cone), never what the creature means to do.
+            bool any = false;
+            int best = -1;
+            for (int k = 0; k < n; ++k) {
+                const GymBeast& g = beasts[(size_t)k];
+                if (g.hp <= 0.0f) continue;
+                const float off = fabsf(WrapPi(atan2f(g.pos.x - bot.pos.x, g.pos.z - bot.pos.z) - bot.heading));
+                if (off > bot.pol.visionDeg * DEG2RAD) continue;
+                if (winding[(size_t)k]) any = true;
+                if (started[(size_t)k] && (best < 0 || d0[(size_t)k] < d0[(size_t)best])) best = k;
+            }
+            sense.windVisible = any;
+            if (best >= 0) { sense.windUpStarted = true; sense.windUp = wlen[(size_t)best]; }
+        }
 
         SparInput in = Spar_Think(bot, now, dt, sense);
         MeleeStep m = Spar_Apply(bot, now, dt, in);
 
         result.botStaminaMin = std::min(result.botStaminaMin, bot.stamina);
 
-        // Bot hit on creature.
-        bool botHit = false;
-        if (m.sweeping && dist <= bot.weapon.reach && !Melee_Struck(bot.melee, 2)) {
-            bot.melee.struck.push_back(2);
-            hp -= Damage_Apply(Melee_Damage(bot.baseDamage, bot.melee), bot.weapon.type, c.resist);
-            ++result.botHits;
-            hurtFlag = true;
-            botHit = true;
+        // Bot hit on the creatures: inside the sweep's arc and reach (the game's capsule sweep), once per swing each.
+        if (m.sweeping) {
+            for (int k = 0; k < n; ++k) {
+                GymBeast& g = beasts[(size_t)k];
+                const uint64_t id = (uint64_t)k + 2;
+                if (g.hp <= 0.0f || Melee_Struck(bot.melee, id)) continue;
+                bool hit;
+                if (legacy) hit = d0[(size_t)k] <= bot.weapon.reach;
+                else {
+                    const float a0 = Melee_SweepAngle(bot.melee, bot.weapon, m.sweepFrom), a1 = Melee_SweepAngle(bot.melee, bot.weapon, m.sweepTo);
+                    const Vector3 eye = { bot.pos.x, GymTune::kEyeY, bot.pos.z }, fwd = { sinf(bot.heading), 0.0f, cosf(bot.heading) }, up = { 0.0f, 1.0f, 0.0f };
+                    const Vector3 q0 = { g.pos.x, GymTune::kCapLow, g.pos.z }, q1 = { g.pos.x, GymTune::kCapHigh, g.pos.z };
+                    hit = Melee_SweepCapsule(eye, fwd, up, bot.weapon.reach, a0, a1, q0, q1, GymTune::kCapR);
+                }
+                if (!hit) continue;
+                bot.melee.struck.push_back(id);
+                const bool wasWinding = Motor_Winding(g.bs.motor) || g.throwWindAt >= 0.0;
+                bool st = false;
+                Gym_HitBeast(g, c, bot.baseDamage, bot.melee, bot.weapon, poiseOn, &st);
+                if (st) { ++result.creatureStaggers; if (wasWinding) ++result.windsBroken; }
+                ++result.botHits;
+                botHit = true;
+            }
         }
 
-        if (o.windUpStarted) windLen = o.windUp; // trace: the wind-up this step started runs o.windUp from here on (every step, traced or not)
-
-        // Trace row (read-only): every traceEvery steps, plus the last step and either side's last step.
-        if (cfg.trace && (i % std::max(1, cfg.traceEvery) == 0 || i == maxSteps - 1 || hp <= 0.0f || bot.health <= 0.0f)) {
+        // Trace row (read-only; the first creature): every traceEvery steps, plus the last step and either side's last step.
+        const GymBeast& t0 = beasts[0];
+        int alive = 0;
+        for (const GymBeast& g : beasts) if (g.hp > 0.0f) ++alive;
+        if (cfg.trace && (i % std::max(1, cfg.traceEvery) == 0 || i == maxSteps - 1 || alive == 0 || bot.health <= 0.0f)) {
             GymTraceRow row;
             row.fight = cfg.fightNo;
             row.step = i;
             row.bx = bot.pos.x;
             row.bz = bot.pos.z;
-            row.bhead = atan2f(cpos.x - bot.pos.x, cpos.z - bot.pos.z); // toward the creature
+            row.bhead = bot.heading; // where it faces (the old bot: toward the creature)
             row.bhp = bot.health;
             row.bstam = bot.stamina;
             switch (bot.melee.phase) {
@@ -315,31 +508,33 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             row.bblock = bot.blocking;
             row.bdodge = now - bot.dodgeStart < DefenseTune::kDodgeTime;
             row.bhit = botHit;
-            row.cx = cpos.x;
-            row.cz = cpos.z;
-            row.chead = atan2f(bot.pos.x - cpos.x, bot.pos.z - cpos.z); // toward the bot
-            row.chp = hp;
-            row.cwind = o.strike ? 1.0f : Motor_Winding(bs.motor) ? std::clamp((float)((now - bs.motor.windUpAt) / std::max(0.1f, windLen)), 0.0f, 1.0f) : 0.0f;
-            row.cmove = (int)bs.move;
-            row.cmotor = (int)Motor_Phase(bs.motor, now, c.cooldown);
-            row.cheavy = bs.heavy;
-            row.cfeint = o.feint;
-            row.cstun = stunned;
-            row.strike = strikeCode;
+            row.cx = t0.pos.x;
+            row.cz = t0.pos.z;
+            row.chead = atan2f(bot.pos.x - t0.pos.x, bot.pos.z - t0.pos.z); // toward the bot
+            row.chp = t0.hp;
+            row.cwind = o0.strike ? 1.0f : Motor_Winding(t0.bs.motor) ? std::clamp((float)((now - t0.bs.motor.windUpAt) / std::max(0.1f, windLen[0])), 0.0f, 1.0f) : 0.0f;
+            row.cmove = (int)t0.bs.move;
+            row.cmotor = (int)Motor_Phase(t0.bs.motor, now, c.cooldown);
+            row.cheavy = t0.bs.heavy;
+            row.cfeint = o0.feint;
+            row.cstun = stunned0;
+            row.strike = strikeCode0;
             cfg.trace->push_back(row);
         }
 
         ++result.steps;
 
         // Win/loss checks.
-        if (hp <= 0.0f) { result.winner = 1; break; }
+        if (alive == 0) { result.winner = 1; break; }
         if (bot.health <= 0.0f) { result.winner = 2; break; }
     }
 
     result.seconds = result.steps / 60.0;
     result.botSwings = bot.swings;
     result.botHealth = bot.health;
-    result.creatureHealth = hp;
+    result.botStaggers = bot.staggers;
+    result.creatureHealth = 0.0f;
+    for (const GymBeast& g : beasts) { result.creatureHealth += g.hp; if (g.hp > 0.0f) ++result.left; }
 
     return result;
 }
@@ -527,6 +722,10 @@ int Gym_Main(int argc, char** argv) {
             cfg.maxSeconds = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--gym-bot-level") && i + 1 < argc) {
             cfg.botLevel = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-group") && i + 1 < argc) {
+            cfg.group = std::max(1, atoi(argv[++i]));       // (#3245) 3: a Scavenger group with its thrower
+        } else if (!strcmp(argv[i], "--gym-legacy")) {
+            cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
         } else if (!strcmp(argv[i], "--gym-trace") && i + 1 < argc) {
             tracePath = argv[++i];
         } else if (!strcmp(argv[i], "--gym-trace-every") && i + 1 < argc) {
@@ -561,7 +760,7 @@ int Gym_Main(int argc, char** argv) {
         else if (f.winner == 2) ++creatureWins;
         else ++timeouts;
 
-        printf("gym: fight %zu winner=%s t=%.2fs strikes hit=%d dodged=%d parried=%d blocked=%d missed=%d moves approach=%d light=%d circle=%d back=%d heavy=%d feint=%d botswings=%d bothits=%d bot_hp=%.1f creature_hp=%.1f\n",
+        printf("gym: fight %zu winner=%s t=%.2fs strikes hit=%d dodged=%d parried=%d blocked=%d missed=%d moves approach=%d light=%d circle=%d back=%d heavy=%d feint=%d botswings=%d bothits=%d bot_hp=%.1f creature_hp=%.1f staggers_bot=%d staggers_creature=%d broken=%d feints=%d baited=%d paid=%d stones=%d stonehits=%d left=%d\n",
             i,
             winnerStr,
             f.seconds,
@@ -575,7 +774,8 @@ int Gym_Main(int argc, char** argv) {
             f.botSwings,
             f.botHits,
             f.botHealth,
-            f.creatureHealth);
+            f.creatureHealth,
+            f.botStaggers, f.creatureStaggers, f.windsBroken, f.feints, f.feintsBaited, f.baitPaid, f.stones, f.stoneHits, f.left);
     }
 
     double wall = std::chrono::duration<double>(t1 - t0).count();
@@ -991,5 +1191,151 @@ TEST(Gym, TraceSummaryMatchesFight) {
         for (int j = 0; j < 5; ++j) sum += fights[k].strikes[j];
         EXPECT_EQ(s.strikes, sum);
     }
+}
+
+// ---- (#3245) Gym fidelity ----
+namespace {
+GymConfig GymCfgFor(const char* id, int fights, uint32_t seed, float level, int group = 1) {
+    GymConfig cfg;
+    float h = 0, w = 0, r = 0;
+    Animals_SpeciesStats(id, h, w, r);
+    cfg.creature = id; cfg.fights = fights; cfg.seed = seed; cfg.botLevel = level; cfg.group = group;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+    return cfg;
+}
+}
+
+TEST(GymFidelity, HeavyHitInItsWindUpIsCancelled) {
+    const CreatureSpec* c = Creature_Spec("cave_scavenger");
+    ASSERT_NE(c, nullptr);
+    const WeaponSpec two = Weapon_Spec(WeaponClass::TwoHanded), sword = Weapon_Spec(WeaponClass::Sword);
+    GymBeast g;
+    g.hp = g.maxHp = 40.0f; // poise max 5 + 0.4 x 40 = 21
+    g.bs.heavy = true;
+    ASSERT_TRUE(Motor_RequestAttack(g.bs.motor, 10.0, c->cooldown));
+    MeleeState hit; hit.heavy = true;
+    bool st = false;
+    const float first = Gym_HitBeast(g, *c, 9.0f, hit, two, true, &st); // a heavy two-hander: 60 poise damage
+    EXPECT_TRUE(st);
+    EXPECT_FALSE(Motor_Winding(g.bs.motor));                            // its wind-up is gone: the strike never lands
+    EXPECT_TRUE(Poise_Staggered(g.poise));
+    GymBeast plain; plain.hp = plain.maxHp = 40.0f;
+    MeleeState light;
+    const float base = Gym_HitBeast(plain, *c, 9.0f, light, sword, false);
+    const float bonus = Gym_HitBeast(g, *c, 9.0f, light, sword, true);  // the first hit on a staggered creature is x1.5
+    EXPECT_GT(first, 0.0f);
+    EXPECT_NEAR(bonus, base * 1.5f, 0.01f);
+    // Poise off (the old gym): the same hit does not cancel it.
+    GymBeast old;
+    old.hp = old.maxHp = 40.0f;
+    Motor_RequestAttack(old.bs.motor, 10.0, c->cooldown);
+    Gym_HitBeast(old, *c, 9.0f, hit, two, false, &st);
+    EXPECT_FALSE(st);
+    EXPECT_TRUE(Motor_Winding(old.bs.motor));
+    // Lights wear it: three sword hits (10 each) break 21.
+    GymBeast w3;
+    w3.hp = w3.maxHp = 40.0f;
+    int broke = 0;
+    for (int i = 0; i < 3; ++i) { Gym_HitBeast(w3, *c, 9.0f, light, sword, true, &st); if (st) broke = i + 1; }
+    EXPECT_EQ(broke, 3);
+}
+
+TEST(GymFidelity, BotStaggersLikeThePlayer) {
+    SparBot b; // unarmoured: 15 poise; a Scavenger's light hit (7 x 2.5) breaks it
+    SparInput swing; swing.swing = true;
+    Spar_Apply(b, 1.0, 1.0f / 60.0f, swing);
+    ASSERT_EQ(b.melee.phase, MeleePhase::WindUp);
+    EXPECT_EQ(Spar_Receive(b, 1.05, 7.0f, DamageType::Slash, true), StrikeResult::Hit);
+    EXPECT_EQ(b.staggers, 1);
+    Spar_Apply(b, 1.06, 1.0f / 60.0f, SparInput{});
+    EXPECT_EQ(b.melee.phase, MeleePhase::Idle);                        // the wind-up broke
+    // A two-handed wind-up has hyper-armour: the hit wears the poise but does not stagger.
+    SparBot t; t.weapon = Weapon_Spec(WeaponClass::TwoHanded);
+    Spar_Apply(t, 1.0, 1.0f / 60.0f, swing);
+    EXPECT_EQ(Spar_Receive(t, 1.05, 7.0f, DamageType::Slash, true), StrikeResult::Hit);
+    EXPECT_EQ(t.staggers, 0);
+    Spar_Apply(t, 1.06, 1.0f / 60.0f, SparInput{});
+    EXPECT_EQ(t.melee.phase, MeleePhase::WindUp);
+}
+
+TEST(GymFidelity, ShieldAndTurnFollowTheHeading) {
+    SparBot b;
+    EXPECT_TRUE(Spar_Faces(b, { 0.0f, 0.0f, 2.0f }));                  // heading 0 is +z
+    EXPECT_FALSE(Spar_Faces(b, { 0.0f, 0.0f, -2.0f }));                // behind
+    EXPECT_FALSE(Spar_Faces(b, { 2.0f, 0.0f, 0.2f }));                 // 85 degrees off: outside the wooden shield's 60
+    EXPECT_TRUE(Spar_Faces(b, { 1.0f, 0.0f, 1.0f }));                  // 45 degrees: inside
+    SparInput raise; raise.raise = true;
+    Spar_Apply(b, 1.0, 1.0f / 60.0f, raise);
+    EXPECT_EQ(Spar_Receive(b, 1.3, 7.0f, DamageType::Slash, true, Spar_Faces(b, { 0.0f, 0.0f, -2.0f })), StrikeResult::Hit); // from behind: not stopped
+    SparBot f; Spar_Apply(f, 1.0, 1.0f / 60.0f, raise);
+    EXPECT_EQ(Spar_Receive(f, 1.55, 7.0f, DamageType::Slash, true, Spar_Faces(f, { 0.0f, 0.0f, 2.0f })), StrikeResult::Blocked);
+    // It turns at a finite rate; the old bot snaps.
+    SparBot t;
+    Spar_Turn(t, PI * 0.5f, 1.0f / 60.0f);
+    EXPECT_NEAR(t.heading, t.pol.turnRate / 60.0f, 1e-4f);
+    for (int i = 0; i < 59; ++i) Spar_Turn(t, PI * 0.5f, 1.0f / 60.0f);
+    EXPECT_NEAR(t.heading, PI * 0.5f, 1e-4f);
+    SparBot o; o.pol.faces = false;
+    Spar_Turn(o, 1.0f, 1.0f / 60.0f);
+    EXPECT_FLOAT_EQ(o.heading, 1.0f);
+}
+
+TEST(GymFidelity, AWindUpThatVanishesDropsThePlan) {
+    SparBot b; b.pol.pBlock = 1.0f; b.pol.pDodge = 0.0f; b.pol.reactMin = b.pol.reactMax = 0.1f;
+    SparSense s; s.dist = 1.5f; s.target = { 0.0f, 0.0f, 1.5f };
+    s.windUpStarted = true; s.windUp = 0.5f; s.now = 1.0;
+    Spar_Think(b, 1.0, 1.0f / 60.0f, s);
+    ASSERT_NE(b.plan, 0);
+    s.windUpStarted = false; s.windVisible = false; // the creature broke it off (a feint): nothing to see any more
+    Spar_Think(b, 1.2, 1.0f / 60.0f, s);
+    EXPECT_EQ(b.plan, 0);
+    // The same plan with the wind-up still in view is carried out.
+    SparBot c; c.pol = b.pol;
+    s.windUpStarted = true; s.windVisible = true;
+    Spar_Think(c, 1.0, 1.0f / 60.0f, s);
+    s.windUpStarted = false;
+    bool raised = false;
+    for (double t = 1.0; t < 1.5; t += 1.0 / 60.0) raised = raised || Spar_Think(c, t, 1.0f / 60.0f, s).raise;
+    EXPECT_TRUE(raised);
+}
+
+TEST(GymFidelity, AFeintCanBaitABlockOrDodge) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+    int feints = 0, baited = 0;
+    for (const GymFight& f : Gym_RunAll(GymCfgFor("cave_scavenger", 60, 11, 1.0f))) { feints += f.feints; baited += f.feintsBaited; }
+    EXPECT_GT(feints, 0);
+    EXPECT_GE(baited, 1);
+    EXPECT_LT(baited, feints); // and not every feint: a bot that sees the wind-up end in time does not commit
+}
+
+TEST(GymFidelity, CircleCostsTheFacingBotSwings) {
+    const CreatureSpec* base = Creature_Spec("cave_scavenger");
+    ASSERT_NE(base, nullptr);
+    CreatureSpec circler = *base, plain = *base;
+    circler.mvCircle = 3.0f; circler.mvBack = 0.0f; circler.mvHeavy = 0.0f; circler.mvFeint = 0.0f;
+    plain.mvCircle = 0.0f; plain.mvBack = 0.0f; plain.mvHeavy = 0.0f; plain.mvFeint = 0.5f; // still on the move picker, never circling
+    auto rate = [&](const CreatureSpec& c, bool legacy) {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 1, 3, 1.0f);
+        cfg.legacy = legacy;
+        int sh = 0, st = 0;
+        for (int i = 0; i < 80; ++i) { const GymFight f = Gym_RunFight(c, cfg, 1000u + (uint32_t)i); sh += f.strikes[0]; for (int s = 0; s < 4; ++s) st += f.strikes[s]; }
+        return st ? (float)sh / (float)st : 0.0f; // the share of its strikes that land whole
+    };
+    const float newCirc = rate(circler, false), newFlat = rate(plain, false), oldCirc = rate(circler, true), oldFlat = rate(plain, true);
+    // Against a bot that turns late and at a finite rate, circling lands more of its strikes (more get round the guard);
+    // against the old bot, which always faced it, it gained less.
+    EXPECT_GT(newCirc - newFlat, oldCirc - oldFlat + 0.03f);
+}
+
+TEST(GymFidelity, GroupArenaRunsToTheEnd) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+    const std::vector<GymFight> a = Gym_RunAll(GymCfgFor("cave_scavenger", 30, 5, 0.5f, 3));
+    ASSERT_EQ((int)a.size(), 30);
+    int timeouts = 0, stones = 0;
+    for (const GymFight& f : a) { if (f.winner == 0) ++timeouts; stones += f.stones; }
+    EXPECT_EQ(timeouts, 0);
+    EXPECT_GT(stones, 0);                                               // the thrower throws
+    const std::vector<GymFight> b = Gym_RunAll(GymCfgFor("cave_scavenger", 30, 5, 0.5f, 3));
+    for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ(a[i].steps, b[i].steps); EXPECT_EQ(a[i].stoneHits, b[i].stoneHits); }
 }
 #endif
