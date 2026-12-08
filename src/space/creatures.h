@@ -264,7 +264,8 @@ enum class StrikeResult { Hit, Dodged, Parried, Blocked };
 inline uint32_t& Move_RngStep(uint32_t& s) { s = s * 1664525u + 1013904223u; return s; }
 inline float Move_Rand01(uint32_t& s) { return (float)(Move_RngStep(s) >> 8) * (1.0f / 16777216.0f); }
 // Weights per MoveKind (index = (int)MoveKind). dist = distance to the target; attackOk = motor ready and any feint gap over.
-void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count]);
+// sn = what the target shows and what it knows of itself (null, or cunning 0: no effect on the weights).
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn = nullptr);
 // Roulette over w with u01 in [0,1); MoveKind::Approach when all weights are 0.
 MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01);
 void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 + 0.4*(Dodged or Parried ? 1 : 0)

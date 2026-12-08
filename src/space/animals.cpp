@@ -1342,7 +1342,8 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
 }
 } // namespace
 
-namespace { bool PlayerSwinging(); } // (#3092) the player's melee swing runs (defined with the melee state)
+namespace { bool PlayerSwinging(); Senses PlayerSenses(); float SenseReactDelay(); } // (#3092) the player's melee swing runs; (#3248) what they show, and how late they react (defined with the melee state)
+SenseHistory gPlayerSenseHist; // (#3248) the local player's senses, delayed per creature's reaction delay
 
 int Animals_CaveSpawned() { return caveSpawned; }
 bool Animals_Clinging(int i) { return i >= 0 && i < (int)animals.size() && animals[i].clinging; }
@@ -1700,6 +1701,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             bi.peaceful = !threatsOn || Difficulty_ThreatScale() <= 0.0f;
             bi.self = selfPos;
             bi.targetSwinging = sameBody && tg->session == 0 && pdist < 6.0f && PlayerSwinging(); // (#3092) a swing within 6 m: it reads as a threat
+            if (sameBody && tg->session == 0 && pdist < 6.0f) bi.sense = Senses_Delayed(gPlayerSenseHist, PlayerSenses(), simClock, SenseReactDelay()); // (#3248) the local player only: the host has no melee state for a remote one (known stays false)
             Vector3 fire{};
             bi.nearFire = cs->fireScares && NearFire(selfPos, 14.0f, fire);
             bi.fire = fire;
@@ -1718,6 +1720,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 const float d = Vector3Distance(jp, selfPos);
                 if (d > std::min(40.0f, cs->sight)) return;
                 const int fj = AnimalFaction(animals[j]);
+                if (fj == cs->factionIdx && d < 10.0f) ++bi.sense.alliesNear;
                 if (Factions().stance(cs->factionIdx, fj) == Stance::Neutral) return;
                 Percept p; p.id = animals[j].netId; p.pos = jp; p.dist = d; p.faction = fj; p.seen = Sense_Sees(*cs, d, dark ? 0.0f : 1.0f, true);
                 bi.others.push_back(p);
@@ -2322,6 +2325,8 @@ WeaponClass gMeleeClass = WeaponClass::Tools;
 WeaponSpec gMeleeSpec = Weapon_Spec(WeaponClass::Tools); // (#1219) this swing's spec (the held copy's timing)
 int gMeleeHits = 0;                 // hits landed (tests)
 bool PlayerSwinging() { return gMelee.phase != MeleePhase::Idle; } // (#3092) the player's melee swing is running
+Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; return s; } // (#3248) what the local player shows
+float SenseReactDelay() { const float t = Difficulty_ThreatScale(); return t < 1.0f ? 0.25f : t < 1.5f ? 0.18f : 0.12f; } // (#3248) GUESS: 250/180/120 ms by difficulty
 
 
 
