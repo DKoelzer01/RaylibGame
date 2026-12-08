@@ -56,6 +56,8 @@ struct SpBuilt {
     std::vector<std::pair<std::string, int>> guards; // (species, count)
     std::string story;                               // slots resolved
     int repaired = 0;                                // parts removed by support repair (V3)
+    std::vector<SpDoor> doors;     // shell: door/gate gaps (room index, bu coords)
+    std::vector<SpLadder> ladders; // shell: ladder columns (cells)
 };
 
 struct SiteBrief {
