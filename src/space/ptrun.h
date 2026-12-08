@@ -35,6 +35,10 @@ int PtRun_TaskProgress(const std::vector<PtTask>& t);
 // b is appended when not empty, n only when != 1.
 std::string PtRun_ResultLine(int turn, const PtAction& a, const PtResult& r);
 
+// (#3099) true when rule is non-empty and differs from the previous turn's rule, so a stall that holds for several
+// turns is recorded once; lastRule becomes rule.
+bool PtRun_NewStall(const std::string& rule, std::string& lastRule);
+
 // Each done task whose text is not yet an ms[].task is appended.
 void PtRun_Milestones(const std::vector<PtTask>& tasks, int tier, int turn, double gameMin,
                       std::vector<PtMilestone>& ms);

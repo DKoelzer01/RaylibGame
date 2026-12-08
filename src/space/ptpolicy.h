@@ -20,6 +20,8 @@ const std::vector<std::string>& PtPolicy_Tier0Script();
 // first), so the logs really cover the crafts ("craft birch_planks N"; "" when no log has K >= 1). Every other line
 // is returned unchanged.
 std::string PtPolicy_Resolve(const std::string& line, const std::vector<std::string>& inventory);
+// (#3099) assist 2: the scripted action for the first open task; tier 0 only. "" unless obs.tier == 0.
+std::string PtPolicy_Tip(const PtObs& obs);
 // Walks the script in order; a failed action is retried once, then skipped. Next is false at obs.tier >= 1 or the end.
 class PtPolicy_Scripted : public PtPolicy {
 public:

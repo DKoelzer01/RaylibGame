@@ -14,6 +14,10 @@ double gGameS = 0.0;          // cumulative game seconds, the clock PtAct_Step c
 std::string gLast;            // last result line, fed back into the next observation
 PtAction gAct;                // the action in flight
 std::vector<PtTurn> gHistory;
+std::string gLastRule;       // the stall rule of the turn before this one, so a lasting stall is logged once
+std::string gAssistTask;     // the task the last stall was about
+int gAssistTurn = 0;         // the turn that stall was recorded on
+bool gTipGiven = true;       // the tip for gAssistTask was already given
 
 // The action's words without its result: "gather tree 5", "insert campfire any_log 3".
 std::string PtRun_ActionText(const PtAction& a) {
@@ -78,6 +82,12 @@ void PtRun_Milestones(const std::vector<PtTask>& tasks, int tier, int turn, doub
     }
 }
 
+bool PtRun_NewStall(const std::string& rule, std::string& lastRule) {
+    const bool fresh = !rule.empty() && rule != lastRule;
+    lastRule = rule;
+    return fresh;
+}
+
 void PtRun_Begin(PtPolicy* policy, const PtRunConfig& cfg) {
     gPolicy = policy;
     gCfg = cfg;
@@ -87,6 +97,10 @@ void PtRun_Begin(PtPolicy* policy, const PtRunConfig& cfg) {
     gLast.clear();
     gAct = PtAction{};
     gHistory.clear();
+    gLastRule.clear();
+    gAssistTask.clear();
+    gAssistTurn = 0;
+    gTipGiven = true;
 }
 
 bool PtRun_Step(Scene& s, PtRunLog& log) {
@@ -102,6 +116,8 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
         PtRun_Milestones(obs.tasks, obs.tier, gTurn, gGameS / 60.0, log.milestones);
         if (obs.tier >= gCfg.goalTier) {
             log.verdict = "PASS";
+        } else if (log.stalls.size() >= 4) {
+            log.verdict = "stalls"; // 3 stalls were assisted and a 4th came
         } else if (gTurn >= gCfg.maxTurns) {
             log.verdict = "turn_budget";
         } else if (!gPolicy->Next(obs, gAct)) {
@@ -160,16 +176,47 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     entry.resultText = r.text;
     log.turns.push_back(entry);
 
+    // The task the stall is about: the first one still open.
     const std::string rule = PtStall_Check(gHistory);
-    if (!rule.empty()) {
-        PtStallRec rec;
-        rec.rule = rule;
-        rec.turn = gTurn;
-        log.stalls.push_back(rec);
+    std::string openTask;
+    for (const PtTask& task : obs.tasks) {
+        if (!task.done) { openTask = task.text; break; }
     }
 
     gPolicy->Result(r);
     gLast = PtRun_ResultLine(gTurn, gAct, r);
+
+    if (PtRun_NewStall(rule, gLastRule)) {
+        PtStallRec rec;
+        rec.rule = rule;
+        rec.turn = gTurn;
+        rec.task = openTask;
+        rec.tried = PtRun_ActionText(gAct);
+        rec.assist = "hint";
+        rec.snapshot = entry.obs;
+        log.stalls.push_back(rec);
+        // Assist 1: the observation's hint, appended to the result line the next turn sees.
+        gLast += " | STALL " + rule + ": " + obs.hint;
+        gAssistTask = openTask;
+        gAssistTurn = gTurn;
+        gTipGiven = false;
+    } else if (!gTipGiven && !gAssistTask.empty() && gTurn - gAssistTurn >= 20) {
+        // Assist 2: once the hint has had 20 turns and the task is still open, name the scripted action for it.
+        gTipGiven = true;
+        bool stillOpen = false;
+        for (const PtTask& task : obs.tasks) {
+            if (task.text == gAssistTask && !task.done) { stillOpen = true; break; }
+        }
+        if (stillOpen) {
+            const std::string tip = PtPolicy_Tip(obs);
+            if (!tip.empty()) {
+                gLast += " | TIP " + tip;
+                ++log.assists;
+                log.stalls.back().assist = "hint+tip"; // log.stalls is non-empty here: this turn is a fresh stall
+            }
+        }
+    }
+
     gRunning = false;
     return false;
 }
@@ -203,6 +250,16 @@ TEST(PtRun, ResultLine) {
     EXPECT_EQ(PtRun_ResultLine(1, ins, none), "T1 insert campfire any_log 3 -> ok (0 s)");
     PtAction one; one.verb = "goto"; one.a = "home"; one.n = 1;
     EXPECT_EQ(PtRun_ResultLine(2, one, none), "T2 goto home -> ok (0 s)");
+}
+
+TEST(PtRun, NewStall) {
+    std::string lastRule;
+    EXPECT_FALSE(PtRun_NewStall("", lastRule));
+    EXPECT_TRUE(PtRun_NewStall("repeat_fail", lastRule));
+    EXPECT_FALSE(PtRun_NewStall("repeat_fail", lastRule));
+    EXPECT_TRUE(PtRun_NewStall("loop", lastRule));
+    EXPECT_FALSE(PtRun_NewStall("", lastRule));
+    EXPECT_TRUE(PtRun_NewStall("loop", lastRule));
 }
 
 TEST(PtRun, Milestones) {

@@ -61,6 +61,27 @@ std::string PtPolicy_Resolve(const std::string& line, const std::vector<std::str
     return "craft " + fallback + "_planks" + suffix;
 }
 
+std::string PtPolicy_Tip(const PtObs& obs) {
+    // Only tier 0 has a scripted walkthrough; past it the tip table says nothing.
+    if (obs.tier != 0) return "";
+    // k is the index of the first task still open: the one the player is stuck on.
+    int k = -1;
+    for (size_t i = 0; i < obs.tasks.size(); ++i) {
+        if (!obs.tasks[i].done) { k = (int)i; break; }
+    }
+    if (k < 0) return ""; // nothing open: nothing to point at
+    switch (k) {
+        case 0: return "gather tree 5";
+        case 1: return "gather bush 2";
+        case 2: return "gather stone 4";
+        case 3: return "craft stone_pickaxe";
+        case 4: return "mine any_stone 16";
+        case 5: return "place campfire";
+        case 6: return "craft crucible_mold";
+        default: return ""; // the table covers the first seven tasks only
+    }
+}
+
 bool PtPolicy_Scripted::Next(const PtObs& obs, PtAction& out) {
     if (obs.tier >= 1) return false; // the script only walks tier 0
     // A failed action is retried once, then skipped; index > 0 keeps the first line from being retried.
@@ -95,6 +116,19 @@ TEST(PtPolicy, Resolve) {
     EXPECT_EQ(PtPolicy_Resolve("craft planks 2", { "birch_log 1", "maple_log 5" }), "craft maple_planks 2");
     EXPECT_EQ(PtPolicy_Resolve("craft planks 3", { "birch_log 1", "maple_log 2" }), "craft maple_planks 3");
     EXPECT_EQ(PtPolicy_Resolve("gather tree 5", inv), "gather tree 5");
+}
+
+TEST(PtPolicy, Tip) {
+    // Seven tasks, the first two done: the tip names the third, "gather stone 4".
+    PtObs obs;
+    obs.tier = 0;
+    obs.tasks = { { "a", true, "" }, { "b", true, "" }, { "gather stone 4", false, "" }, { "d", false, "" },
+                 { "e", false, "" }, { "f", false, "" }, { "g", false, "" } };
+    EXPECT_EQ(PtPolicy_Tip(obs), "gather stone 4");
+    for (PtTask& t : obs.tasks) t.done = true;
+    EXPECT_EQ(PtPolicy_Tip(obs), "");
+    obs.tier = 1;
+    EXPECT_EQ(PtPolicy_Tip(obs), "");
 }
 
 TEST(PtPolicy, RetryOnce) {
