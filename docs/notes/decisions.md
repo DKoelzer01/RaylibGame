@@ -594,3 +594,13 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   select and zoom are still wanted there (its `fixed in open PR` label was removed).
 - **Delegates:** the code_worker budget of a delegate identity is 20 jobs a day, 4 waiting (docs/delegates/allowlist.md).
 - **Stop guard:** off for now (`RAYLIBGAME_STOP_GUARD=0` in the user's settings env), until the user turns it back on.
+
+## AI playtesters (user, 2026-12-08 01:18, #3086 Q1-Q8; plan `Z:\claude-media\notes\ai\2026-12-07-3086-ai-playtester-plan.md`)
+- Long runs get a slot kind `playtester` (up to 3 h), only while the user is away, started by `tools/playtest.sh`,
+  which stops the game the moment the slot is asked back for a user playtest (an exception to the 15-minute hold, as the
+  regression has).
+- The first real runs (M1b) run the game on the PC beside Basalt in a hidden window; move to deweyserver if VRAM is short.
+- M1 may charge travel by time and find clay and ore by oracle; the report labels both. Each run starts with a fresh
+  handbook. On a stall the scaffold may give the scripted next step (assist 2), counted in the report.
+- Hunger and day/night stay on; hostile creatures are off for tiers 0-1 if a switch exists, else on with deaths counted.
+- Tools and CI owns `playtest/` and the `pt*` files; Progression reviews the factory verbs and the scripted recipe order.
