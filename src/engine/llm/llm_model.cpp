@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -183,6 +185,23 @@ bool LoadVec(const RbmFile& f, const std::string& name, bool optional, uint64_t 
 
 }  // namespace
 
+bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes) {
+    const uint64_t cap = ctx < 4096 ? ctx : 4096;  // cache only ever holds min(ctx, 4096) tokens
+    uint64_t total = 1;
+    if (nLayers != 0 && nLayers > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= nLayers;
+    if (cap != 0 && cap > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= cap;
+    if (kvDim != 0 && kvDim > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= kvDim;
+    if (sizeof(float) > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= sizeof(float);
+    if (2 > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= 2;  // k and v
+    if (bytes) *bytes = total;
+    return total <= (8ull << 30);  // 8 GiB cap
+}
+
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     LlmModel m;
 
@@ -205,6 +224,28 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     if (!GetU64(f, p + "attention.head_count_kv", &nKvHeads, false, nHeads, err)) return false;
     if (!GetU64(f, p + "context_length", &ctx, false, 2048, err)) return false;
 
+    // Hard caps on the meta values before any allocation or cast to uint32.
+    if (ctx > 131072) {
+        if (err) *err = "context_length too large";
+        return false;
+    }
+    if (hidden > 16384) {
+        if (err) *err = "embedding_length too large";
+        return false;
+    }
+    if (ffn > 65536) {
+        if (err) *err = "feed_forward_length too large";
+        return false;
+    }
+    if (nHeads > 256) {
+        if (err) *err = "head_count too large";
+        return false;
+    }
+    if (nKvHeads > 256) {
+        if (err) *err = "head_count_kv too large";
+        return false;
+    }
+
     float eps = 0.0f, ropeBase = 0.0f;
     if (!GetF64(f, p + "attention.layer_norm_rms_epsilon", &eps, 1e-6f, err)) return false;
     if (!GetF64(f, p + "rope.freq_base", &ropeBase, 10000.0f, err)) return false;
@@ -223,6 +264,10 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     }
 
     if (!LoadMat(f, "token_embd.weight", false, &m.embd, err)) return false;
+    if (m.embd.rows > 4194304) {
+        if (err) *err = "vocab too large";
+        return false;
+    }
     if (m.embd.rowLen != hidden) {
         if (err) *err = "token_embd.weight row length does not match embedding_length";
         return false;
@@ -254,12 +299,22 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     // Qwen3 models have headDim != hidden/nHeads, so derive it from layer 0's q rows / nHeads.
     LlmMat q0;
     if (!LoadMat(f, "blk.0.attn_q.weight", false, &q0, err)) return false;
+    if (q0.rows % nHeads != 0) {
+        if (err) *err = "attn_q rows not divisible by head_count";
+        return false;
+    }
     const uint32_t headDim = static_cast<uint32_t>(q0.rows / nHeads);
     if (headDim == 0 || headDim % 2 != 0) {
         if (err) *err = "invalid head dimension";
         return false;
     }
     m.headDim = headDim;
+
+    const uint64_t kvDim = static_cast<uint64_t>(nKvHeads) * headDim;
+    if (!Llm_KvBytesOk(nLayers, ctx, kvDim, nullptr)) {
+        if (err) *err = "KV cache too large";
+        return false;
+    }
 
     m.layers.resize(m.nLayers);
     for (uint32_t l = 0; l < m.nLayers; ++l) {
@@ -378,6 +433,76 @@ TEST(LlmModel, LoadRejectsBadMeta) {
     std::string err3;
     EXPECT_FALSE(Llm_ModelLoad(f2, &model2, &err3));
     EXPECT_FALSE(err3.empty());
+}
+
+TEST(LlmModel, LoadRejectsOversizeMeta) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &buf, &err)) << err;
+
+    // Fresh parse, override one u64 meta, load; the helper returns the err string.
+    auto loadWithMeta = [&](const std::string& key, uint64_t value) -> std::string {
+        RbmFile f;
+        EXPECT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+        bool found = false;
+        for (RbmMeta& m : f.meta) {
+            if (m.key == key) {
+                m.u = value;
+                found = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(found) << "missing meta " << key;
+        LlmModel model;
+        std::string loadErr;
+        EXPECT_FALSE(Llm_ModelLoad(f, &model, &loadErr));
+        return loadErr;
+    };
+
+    EXPECT_NE(loadWithMeta("qwen3.context_length", 131073).find("context_length"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.embedding_length", 16385).find("embedding_length"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.feed_forward_length", 65537).find("feed_forward_length"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.attention.head_count", 257).find("head_count"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.attention.head_count_kv", 257).find("head_count_kv"), std::string::npos);
+    // The vocab cap (4194304 rows) has no unit test: the synthetic model's vocab is fixed.
+    // head_count=3 is within the caps, so it must fail later, on q rows not divisible by 3.
+    // head_count_kv defaults to head_count, so 3 heads would otherwise trip "invalid head
+    // counts" before q0 is loaded; the divisibility check runs after q0 loads.
+    {   // head_count 3 with head_count_kv 3 passes the head-count checks and fails on 64 q rows % 3
+        RbmFile f3;
+        ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f3, &err)) << err;
+        for (RbmMeta& m : f3.meta) {
+            if (m.key == "qwen3.attention.head_count" || m.key == "qwen3.attention.head_count_kv") m.u = 3;
+        }
+        LlmModel model3;
+        std::string err3b;
+        EXPECT_FALSE(Llm_ModelLoad(f3, &model3, &err3b));
+        EXPECT_NE(err3b.find("divisible"), std::string::npos) << err3b;
+    }
+
+    // context_length == 131072 is at the cap, not over it (success is not asserted).
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+    for (RbmMeta& m : f.meta) {
+        if (m.key == "qwen3.context_length") {
+            m.u = 131072;
+            break;
+        }
+    }
+    LlmModel model;
+    std::string capErr;
+    Llm_ModelLoad(f, &model, &capErr);
+    EXPECT_EQ(capErr.find("context_length too large"), std::string::npos);
+}
+
+TEST(LlmModel, KvBytesOk) {
+    uint64_t b = 0;
+    EXPECT_TRUE(Llm_KvBytesOk(2, 128, 32, &b));
+    EXPECT_EQ(b, 2ull * 128 * 32 * sizeof(float) * 2);
+    EXPECT_FALSE(Llm_KvBytesOk(256, 4096, 1ull << 20, &b));
+    EXPECT_FALSE(Llm_KvBytesOk(1ull << 40, 1ull << 40, 1ull << 40, &b));
+    EXPECT_TRUE(Llm_KvBytesOk(1, 10000, 8, &b));
+    EXPECT_EQ(b, 1ull * 4096 * 8 * sizeof(float) * 2);  // ctx capped at 4096
 }
 
 TEST(LlmModel, RmsNormBasic) {

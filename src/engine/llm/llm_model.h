@@ -17,6 +17,7 @@ struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHead
 struct LlmKv { std::vector<float> k, v; uint32_t len = 0; };
 
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
+bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
 void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y);
 void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y);
 void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);

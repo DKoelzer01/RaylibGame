@@ -279,6 +279,7 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
@@ -349,6 +350,21 @@ TEST_F(LlmForward, TwinCloseToRef) {
         maxDiff = std::max(maxDiff, std::fabs(twin[i] - ref[i]));
     }
     EXPECT_LE(maxDiff, 0.1f * maxRef) << "observed ratio " << (maxDiff / maxRef);
+    std::printf("LLM_TWIN_ERR max|twin-ref|/max|ref| = %.6g (max|ref| = %.6g)\n", (double)(maxDiff / maxRef), (double)maxRef);
+
+    // Hidden-state twin-vs-ref error for the same sequence: rerun both paths with a hidden vector.
+    LlmKv refKvH, twinKvH;
+    std::vector<float> refH, twinH;
+    RunSequence(model, kLlmPathRef, {259, 264, 10, 300, 7}, &ref, &refKvH, &refH);
+    RunSequence(model, kLlmPathTwin, {259, 264, 10, 300, 7}, &twin, &twinKvH, &twinH);
+    const size_t hidden = model.hidden;
+    const size_t start = static_cast<size_t>(model.nLayers - 1) * hidden;
+    float maxRefH = 0.0f, maxDiffH = 0.0f;
+    for (size_t i = start; i < refH.size(); ++i) {
+        maxRefH = std::max(maxRefH, std::fabs(refH[i]));
+        maxDiffH = std::max(maxDiffH, std::fabs(twinH[i] - refH[i]));
+    }
+    std::printf("LLM_TWIN_HIDDEN_ERR max|diff|/max|ref| = %.6g\n", (double)(maxDiffH / maxRefH));
 }
 
 TEST_F(LlmForward, GenerateDeterministic) {
