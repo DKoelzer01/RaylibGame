@@ -11,6 +11,10 @@
 //           u64 | (u32 len + bytes) | u64 bits }, then u64 fnv1a64 of the section bytes before it.
 //   tensor table (at tableOffset): nTensors x { u32 nameLen, name bytes, u32 quant, u32 nDims, u64 dims[nDims],
 //           u64 offset, u64 bytes, u64 fnv1a64(tensor data) }, then u64 fnv1a64 of the table bytes before it.
+// A kind-1 (string) meta value is bytes, not text: it may hold binary bytes.
+// The tokenizer is carried as the meta strings "tokenizer.ggml.tokens" and "tokenizer.ggml.merges" (Tok_PackStrings
+// blobs) and "tokenizer.ggml.token_type" (one byte per token), see llm_tokenizer.h. The format version stays 1: the
+// layout is unchanged and the format is unreleased.
 // The file is read into memory whole (never memory-mapped: a page fault cannot be caught under MinGW).
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +24,7 @@
 constexpr uint32_t kRbmVersion = 1;
 constexpr uint64_t kRbmAlign = 64;
 constexpr size_t kRbmHeaderBytes = 64;
-constexpr uint32_t kRbmMaxTensors = 65536, kRbmMaxMeta = 65536, kRbmMaxName = 256, kRbmMaxString = 65536, kRbmMaxDims = 4;
+constexpr uint32_t kRbmMaxTensors = 65536, kRbmMaxMeta = 65536, kRbmMaxName = 256, kRbmMaxString = 1u << 26, kRbmMaxDims = 4;
 constexpr uint64_t kRbmMaxFileBytes = 1ull << 33;   // 8 GiB reader cap
 enum RbmQuant : uint32_t { kRbmF32 = 0, kRbmF16 = 1, kRbmQ8_0 = 8, kRbmQ4_K = 12, kRbmQ6_K = 14 };  // ggml type ids
 enum RbmArch : uint32_t { kRbmArchUnspecified = 0, kRbmArchPlainGqa = 1, kRbmArchHybridDeltaNet = 2 };
