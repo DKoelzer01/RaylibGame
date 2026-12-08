@@ -342,6 +342,95 @@ const char* Mood_Name(Mood m) {
     return n[std::clamp((int)m, 0, 7)];
 }
 
+static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt, const Percept& t, BrainOut o) {
+    // 1. Decay fight memory, track swing rising edge.
+    s.mem.swings *= expf(-dt / 6.0f);
+    s.mem.avoided *= expf(-dt / 20.0f);
+    if (in.targetSwinging && !s.mem.swingOn) { s.mem.swings += 1.0f; s.mem.lastSwing = in.now; }
+    s.mem.swingOn = in.targetSwinging;
+
+    // 2. Wind-up length for the current state.
+    float windLen = s.heavy ? c.windUp * c.heavyWind : c.windUp;
+    o.windUp = windLen;
+    o.heavy = s.heavy;
+
+    // 3. If winding up: check feint break-off or strike.
+    if (Motor_Winding(s.motor)) {
+        if (s.move == MoveKind::Feint && in.now - s.motor.windUpAt >= 0.55f * windLen) {
+            Motor_Cancel(s.motor);
+            s.gapUntil = in.now + c.feintGap;
+            s.move = MoveKind::Approach;
+            o.feint = true;
+        } else if (Motor_Tick(s.motor, in.now, windLen)) {
+            o.strike = true;
+            s.heavy = false;
+            s.move = MoveKind::Approach;
+        }
+        s.mood = o.mood = Mood::Attack;
+        return o;
+    }
+
+    // 4. If running a circle or back-off movement.
+    if (s.move == MoveKind::Circle || s.move == MoveKind::BackOff) {
+        if (in.now < s.moveEnd) {
+            s.mood = o.mood = Mood::Chase;
+            o.move = true;
+            o.goal = t.pos;
+            o.moveKind = s.move;
+            o.away = (s.move == MoveKind::BackOff);
+            o.strafe = (s.move == MoveKind::Circle) ? s.strafe : 0;
+            o.speed = (s.move == MoveKind::Circle) ? 0.6f : 0.7f;
+            return o;
+        }
+        s.move = MoveKind::Approach;
+        s.nextPick = in.now + 0.3f + 0.4f * Move_Rand01(s.rng);
+    }
+
+    // 5. Pick a move when the pick timer is up.
+    if (in.now >= s.nextPick) {
+        bool attackOk = Motor_Phase(s.motor, in.now, c.cooldown) == MotorPhase::Ready && in.now >= s.gapUntil;
+        float w[(int)MoveKind::Count];
+        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w);
+        MoveKind k = Move_Pick(w, Move_Rand01(s.rng));
+
+        if (k == MoveKind::Light || k == MoveKind::Heavy || k == MoveKind::Feint) {
+            s.heavy = (k == MoveKind::Heavy);
+            s.move = (k == MoveKind::Feint) ? MoveKind::Feint : MoveKind::Approach;
+            if (Motor_RequestAttack(s.motor, in.now, c.cooldown)) {
+                o.windUpStarted = o.picked = true;
+                o.moveKind = k;
+                o.windUp = s.heavy ? c.windUp * c.heavyWind : c.windUp;
+                o.heavy = s.heavy;
+            }
+        } else if (k == MoveKind::Circle) {
+            s.move = MoveKind::Circle;
+            s.moveEnd = in.now + 1.0f + 0.8f * Move_Rand01(s.rng);
+            s.strafe = Move_Rand01(s.rng) < 0.5f ? 1 : -1;
+            o.picked = true;
+            o.moveKind = k;
+        } else if (k == MoveKind::BackOff) {
+            s.move = MoveKind::BackOff;
+            s.moveEnd = in.now + 0.8f + 0.4f * Move_Rand01(s.rng);
+            o.picked = true;
+            o.moveKind = k;
+        } else { // Approach
+            s.nextPick = in.now + 0.25f;
+        }
+    }
+
+    // 6. Set mood and movement based on whether we just started a wind-up or are in reach.
+    if (o.windUpStarted || t.dist < c.reach) {
+        s.mood = Mood::Attack;
+    } else {
+        s.mood = Mood::Chase;
+        o.move = true;
+        o.goal = t.pos;
+        o.speed = 1.0f;
+    }
+    o.mood = s.mood;
+    return o;
+}
+
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt) {
     BrainOut o;
     const FactionTable& ft = Factions();
@@ -392,6 +481,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         }
     if (!best) {
         s.target = 0;
+        s.mem = FightMemory{}; s.move = MoveKind::Approach; s.heavy = false;
         Motor_Cancel(s.motor); // a wind-up broken off (the target gone or safe) never lands later
         if (in.heardNoise && c.aggro != Aggro::Passive && !(c.sleepsByDay && in.daylight)) { s.mood = Mood::Alert; s.timer = 6.0f; s.goal = in.noiseAt; }
         if (s.mood == Mood::Alert && s.timer > 0.0f) {
@@ -406,6 +496,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     // Chase, and in reach the telegraphed attack: a wind-up, then the strike (which misses if the target stepped away).
     s.target = best->id;
     o.target = best->id;
+    if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);
     if (best->dist < c.reach) {
         s.mood = Mood::Attack;
         if (Motor_RequestAttack(s.motor, in.now, c.cooldown)) o.windUpStarted = true;
@@ -935,5 +1026,23 @@ TEST(Creatures, SentinelKeys) {
     EXPECT_FLOAT_EQ(c.resist.r[(int)DamageType::Blunt], -0.5f);
     EXPECT_FLOAT_EQ(Damage_Apply(10.0f, DamageType::Blunt, c.resist), 15.0f);
     EXPECT_FALSE(Creatures_ParseLine("x | construct | immune=fire", c, &err));
+}
+
+TEST(Creatures, NoMovesKeepsOldAttack) {
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    // Default spec: territorial, reach 1.6, windUp 0.5, cooldown 1.3, no mv keys (HasMoves = false).
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("plain_beast | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    ASSERT_FALSE(Creature_HasMoves(c));
+    BrainState s;
+    // First step in reach: wind-up starts.
+    BrainOut o = Step(s, c, 0.0, { Player(1.0f) });
+    EXPECT_TRUE(o.windUpStarted);
+    EXPECT_FALSE(o.picked);
+    // Step 0.5 s later: strike lands.
+    o = Step(s, c, 0.5, { Player(1.0f) });
+    EXPECT_TRUE(o.strike);
+    EXPECT_FALSE(o.picked);
 }
 #endif

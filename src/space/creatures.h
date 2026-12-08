@@ -180,6 +180,7 @@ struct BrainInput {
     bool hurt = false; uint64_t hurtBy = 0; Vector3 hurtFrom{}; // hit this step, and by whom
     bool heardNoise = false; Vector3 noiseAt{};
     bool lightNear = false;    // (#1227) a light within its wake range (a carried one, a lamp, a fire)
+    bool targetSwinging = false; // the player's melee swing runs within 6 m
 };
 
 // (#3091) The motor action machine: owns every timer of an attack (wind-up start, wind-up length, strike, cooldown). The brain only asks.
@@ -230,6 +231,7 @@ struct BrainState {
     double angryUntil = -1.0;  // defensive / territorial: after a hit
     uint64_t angryAt = 0;
     MotorState motor;          // (#3091) attack timers
+    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = 0x9E3779B9u; FightMemory mem;
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
 };
@@ -243,6 +245,7 @@ struct BrainOut {
     bool windUpStarted = false;// the telegraph (a sound, a toast)
     bool strike = false;       // the attack lands now (if the target is still in reach + 0.4 m)
     uint64_t target = 0;
+    MoveKind moveKind = MoveKind::Approach; bool picked = false, heavy = false, feint = false; int strafe = 0; float windUp = 0.0f; // moveKind: the circle/back-off running, or the attack that just started; picked: a pick this step; feint: a feint broke off this step; strafe -1/0/1
 };
 
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt);
