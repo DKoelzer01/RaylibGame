@@ -9,7 +9,7 @@ run=$1; gguf=$2; inp=$3; ref=$4
 tmp=$(mktemp -d)
 perl -e '
   local $/; open(I, "<:raw", $ARGV[0]); my $s = <I>; close I;
-  open(O, "<:raw", $ARGV[1]); my @ref = <O>; close O;
+  my @ref = do { local $/ = "\n"; open(O, "<:raw", $ARGV[1]); my @l = <O>; close O; @l };
   my @c = split(/\n__ggml_vocab_test__\n/, $s, -1);
   open(L, ">:raw", "$ARGV[2]/lines.txt"); open(R, ">:raw", "$ARGV[2]/ref.txt"); open(K, ">:raw", "$ARGV[2]/skipped.txt");
   my $i = 0;
