@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -130,42 +131,13 @@ std::vector<Int3> CollectWallCells(const SpRect& R) {
     return cells;
 }
 
+// The cell a storey's contents stand in: the ground floor's 0, above it the cell over the storey's floor slab (y 6k).
+int StoreyFloorY(int k) { return 6 * k + (k > 0 ? 1 : 0); }
+
 } // anonymous namespace
 bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
     const auto& propTable = LoadPropTable();
     uint32_t h = seed;
-
-    // Props per placed room, in plan order.
-    for (int i = 0; i < (int)p.rooms.size(); i++) {
-        const SpRect& R = L.rooms[i];
-        if (!SpPlaced(R)) continue;
-        const int k = p.rooms[i].floor;
-        const int y = 6 * k;
-        const std::string& tag = p.rooms[i].tag;
-        auto it = propTable.find(tag);
-        if (it == propTable.end()) continue; // unknown tag: no props
-
-        const Int3 c = CentreCell(R);
-        for (const RoomProp& rp : it->second.props) {
-            if (rp.part == "campfire") {
-                out.parts.push_back(Part{ PartType::Campfire, { c.x, y, c.z }, 0, 0 });
-            } else if (rp.part == "torch") {
-                // Torch parts on distinct interior cells next to the ring, chosen by seeded Fisher-Yates.
-                std::vector<Int3> candidates = CollectWallCells(R);
-                if (candidates.empty()) continue;
-                // Fisher-Yates shuffle
-                for (int j = (int)candidates.size() - 1; j > 0; j--) {
-                    int idx = (int)((uint32_t)(Unit(h) * (uint32_t)(j + 1)) % (uint32_t)(j + 1));
-                    std::swap(candidates[j], candidates[idx]);
-                }
-                int placed = 0;
-                for (int j = 0; j < (int)candidates.size() && placed < rp.count; j++) {
-                    out.parts.push_back(Part{ PartType::Torch, { candidates[j].x, y, candidates[j].z }, 0, 0 });
-                    placed++;
-                }
-            }
-        }
-    }
 
     // Chests, per loot.
     for (const SpLoot& loot : p.loots) {
@@ -176,7 +148,7 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
         const SpRect& R = L.rooms[roomIdx];
         if (!SpPlaced(R)) continue;
         const int k = p.rooms[roomIdx].floor;
-        const int y = 6 * k;
+        const int y = StoreyFloorY(k);
         const Int3 c = CentreCell(R);
 
         // Door cell: first out.doors with room == roomIdx, else c.
@@ -243,11 +215,61 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
             const SpRect& R = L.rooms[roomIdx];
             if (SpPlaced(R)) {
                 const int k = p.rooms[roomIdx].floor;
-                const int y = 6 * k;
+                const int y = StoreyFloorY(k);
                 const Int3 c = CentreCell(R);
                 const uint8_t mat = (uint8_t)(p.cacheKind == "vault" ? 1 : 0);
                 out.parts.push_back(Part{ PartType::RuinCache, { c.x, y, c.z }, 0, mat });
                 out.loots.push_back({ p.cacheKind, Int3{ c.x, y, c.z } });
+            }
+        }
+    }
+
+    // Props per placed room, in plan order.
+    std::set<std::tuple<int, int, int>> used;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& q : out.parts) {
+        fp.clear();
+        Plot::Footprint(q, fp);
+        for (const auto& c : fp) used.insert({ c.first.x, c.first.y, c.first.z });
+    }
+    auto fits = [&](const Part& q) {
+        fp.clear();
+        Plot::Footprint(q, fp);
+        for (const auto& c : fp) if (used.count({ c.first.x, c.first.y, c.first.z })) return false;
+        for (const auto& c : fp) used.insert({ c.first.x, c.first.y, c.first.z });
+        return true;
+    };
+    for (int i = 0; i < (int)p.rooms.size(); i++) {
+        const SpRect& R = L.rooms[i];
+        if (!SpPlaced(R)) continue;
+        const int k = p.rooms[i].floor;
+        const int y = StoreyFloorY(k);
+        const std::string& tag = p.rooms[i].tag;
+        auto it = propTable.find(tag);
+        if (it == propTable.end()) continue; // unknown tag: no props
+
+        const Int3 c = CentreCell(R);
+        for (const RoomProp& rp : it->second.props) {
+            if (rp.part == "campfire") {
+                Part part{ PartType::Campfire, { c.x, y, c.z }, 0, 0 };
+                if (fits(part)) out.parts.push_back(part);
+            } else if (rp.part == "torch") {
+                // Torch parts on distinct interior cells next to the ring, chosen by seeded Fisher-Yates.
+                std::vector<Int3> candidates = CollectWallCells(R);
+                if (candidates.empty()) continue;
+                // Fisher-Yates shuffle
+                for (int j = (int)candidates.size() - 1; j > 0; j--) {
+                    int idx = (int)((uint32_t)(Unit(h) * (uint32_t)(j + 1)) % (uint32_t)(j + 1));
+                    std::swap(candidates[j], candidates[idx]);
+                }
+                int placed = 0;
+                for (int j = 0; j < (int)candidates.size() && placed < rp.count; j++) {
+                    Part part{ PartType::Torch, { candidates[j].x, y, candidates[j].z }, 0, 0 };
+                    if (fits(part)) {
+                        out.parts.push_back(part);
+                        placed++;
+                    }
+                }
             }
         }
     }
@@ -614,6 +636,42 @@ TEST(StructPlanDetail, BuildEndToEnd) {
     for (const Part& q : out.parts)
         if (q.type == PartType::Block) ++blocks;
     EXPECT_EQ(blocks, 34);
+}
+
+TEST(StructPlanDetail, NoPartsOverlap) {
+    for (const char* kind : { "ruin", "camp" }) {
+        for (unsigned seed = 1; seed <= 40; seed++) {
+            SiteBrief brief = StructPlan_PlaceholderBrief(kind, "Meadow", seed);
+            SpBuilt out;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_Build(StructPlan_RuleWrite(brief, seed), brief, seed, out, issues));
+
+            std::set<std::tuple<int, int, int>> cells;
+            for (const Part& q : out.parts) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(q, fp);
+                for (const auto& c : fp) {
+                    auto cell = std::make_tuple(c.first.x, c.first.y, c.first.z);
+                    if (!cells.insert(cell).second) {
+                        ADD_FAILURE() << kind << " seed " << seed << " cell (" << std::get<0>(cell) << ", "
+                                      << std::get<1>(cell) << ", " << std::get<2>(cell) << ") part " << (int)q.type;
+                        break;
+                    }
+                }
+            }
+
+            for (const auto& loot : out.loots) {
+                bool found = false;
+                for (const Part& q : out.parts) {
+                    if ((q.type == PartType::Chest || q.type == PartType::RuinCache) && q.origin == loot.second) {
+                        found = true;
+                        break;
+                    }
+                }
+                EXPECT_TRUE(found) << kind << " seed " << seed << " loot origin has no chest or cache";
+            }
+        }
+    }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
