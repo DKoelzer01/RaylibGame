@@ -182,6 +182,9 @@ inline bool gScenarioInput = false;
 // (#1105) A scenario places the camera itself (world.camera, e.g. a view of the player from outside, for its recording):
 // while set, the player's first-person view does not overwrite it each frame. Scenarios that set it clear it again.
 inline bool gScenarioCamera = false;
+// (#3237) A scenario draws its own 2D text over the frame (labels, bars; the gym replay's move names): called each frame
+// after the nameplates, only while the HUD draws. Scenarios that set it clear it again.
+inline void (*gScenarioDraw2D)() = nullptr;
 std::string Scenario_BaselineDir(); // RAYLIBGAME_BASELINES, default //DEWEYSERVER/files/claude-media/raylib-baselines
 std::string Scenario_RunDir();      // (#1693) this run's folder (results.json, shots/): where saves/golden-write puts golden-v<N>/
 
