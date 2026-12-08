@@ -251,7 +251,10 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     m.eps = eps;
     m.ropeBase = ropeBase;
 
-    const uint32_t headDim = static_cast<uint32_t>(m.embd.rowLen / nHeads);
+    // Qwen3 models have headDim != hidden/nHeads, so derive it from layer 0's q rows / nHeads.
+    LlmMat q0;
+    if (!LoadMat(f, "blk.0.attn_q.weight", false, &q0, err)) return false;
+    const uint32_t headDim = static_cast<uint32_t>(q0.rows / nHeads);
     if (headDim == 0 || headDim % 2 != 0) {
         if (err) *err = "invalid head dimension";
         return false;
@@ -342,6 +345,15 @@ TEST(LlmModel, LoadSynth) {
     EXPECT_EQ(model.layers[1].down.quant, 12u);
     EXPECT_EQ(model.outNorm.size(), 64u);
     EXPECT_TRUE(model.layers[0].qNorm.empty());
+}
+
+TEST(LlmModel, LoadRejectsBadMeta) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &buf, &err)) << err;
+
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
 
     for (RbmMeta& m : f.meta) {
         if (m.key == "qwen3.block_count") {
@@ -349,20 +361,22 @@ TEST(LlmModel, LoadSynth) {
             break;
         }
     }
-    LlmModel bad;
+    LlmModel model;
     std::string err2;
-    EXPECT_FALSE(Llm_ModelLoad(f, &bad, &err2));
+    EXPECT_FALSE(Llm_ModelLoad(f, &model, &err2));
     EXPECT_FALSE(err2.empty());
 
-    for (RbmMeta& m : f.meta) {
+    RbmFile f2;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f2, &err)) << err;
+    for (RbmMeta& m : f2.meta) {
         if (m.key == "qwen3.attention.head_count") {
             m.u = 3;
             break;
         }
     }
-    LlmModel bad2;
+    LlmModel model2;
     std::string err3;
-    EXPECT_FALSE(Llm_ModelLoad(f, &bad2, &err3));
+    EXPECT_FALSE(Llm_ModelLoad(f2, &model2, &err3));
     EXPECT_FALSE(err3.empty());
 }
 

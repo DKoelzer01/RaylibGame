@@ -1,0 +1,269 @@
+#include "llm/llm_model.h"
+#include "llm/llm_quant.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <vector>
+
+// Positions of layer l, position p inside the cache: one contiguous block of kvDim floats per (layer, position), so
+// the whole cache is nLayers*cap*kvDim floats and cap is recovered from its size.
+static size_t KvOffset(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t p) {
+    const uint32_t kvDim = m.nKvHeads * m.headDim;
+    const uint32_t cap = static_cast<uint32_t>(kv.k.size()) / (m.nLayers * kvDim);
+    return (static_cast<size_t>(l) * cap + p) * kvDim;
+}
+
+void Llm_KvInit(const LlmModel& m, LlmKv* kv) {
+    const uint32_t kvDim = m.nKvHeads * m.headDim;
+    // A cache longer than the model context is never read, so the budget stays flat at 4096 positions per layer.
+    const uint32_t cap = m.ctx < 4096u ? m.ctx : 4096u;
+    const size_t n = static_cast<size_t>(m.nLayers) * cap * kvDim;
+    kv->k.assign(n, 0.0f);
+    kv->v.assign(n, 0.0f);
+    kv->len = 0;
+}
+
+bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
+                      std::vector<float>* logits, std::vector<float>* hiddenOut) {
+    const uint32_t hidden = m.hidden, ffn = m.ffn, headDim = m.headDim;
+    const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * headDim;
+    const uint32_t cap = static_cast<uint32_t>(kv->k.size()) / (static_cast<size_t>(m.nLayers) * kvDim);
+    const uint32_t pos = kv->len;
+
+    if (pos >= cap || token < 0 || static_cast<uint32_t>(token) >= m.vocab) return false;  // logits untouched
+
+    if (hiddenOut) hiddenOut->assign(static_cast<size_t>(m.nLayers) * hidden, 0.0f);
+
+    // The token id becomes the first residual state: the dequantised embedding row `token`.
+    std::vector<float> h(hidden), xn(hidden), q(nHeads * headDim), k(kvDim), v(kvDim);
+    Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(token) * m.embd.rowBytes, m.embd.rowLen, h.data());
+
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        const LlmLayer& layer = m.layers[l];
+
+        Llm_RmsNorm(h.data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
+        Llm_MatVec(layer.q, path, xn.data(), q.data());
+        Llm_MatVec(layer.k, path, xn.data(), k.data());
+        Llm_MatVec(layer.v, path, xn.data(), v.data());
+
+        // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
+        if (!layer.qBias.empty()) for (uint32_t i = 0; i < q.size(); ++i) q[i] += layer.qBias[i];
+        if (!layer.kBias.empty()) for (uint32_t i = 0; i < k.size(); ++i) k[i] += layer.kBias[i];
+        if (!layer.vBias.empty()) for (uint32_t i = 0; i < v.size(); ++i) v[i] += layer.vBias[i];
+
+        // Q/K norm is per head; RmsNorm must not alias its output, so each head goes through a temp buffer.
+        if (!layer.qNorm.empty()) {
+            std::vector<float> tmp(headDim);
+            for (uint32_t i = 0; i < nHeads; ++i) {
+                Llm_RmsNorm(q.data() + i * headDim, layer.qNorm.data(), headDim, m.eps, tmp.data());
+                std::memcpy(q.data() + i * headDim, tmp.data(), headDim * sizeof(float));
+            }
+        }
+        if (!layer.kNorm.empty()) {
+            std::vector<float> tmp(headDim);
+            for (uint32_t i = 0; i < nKvHeads; ++i) {
+                Llm_RmsNorm(k.data() + i * headDim, layer.kNorm.data(), headDim, m.eps, tmp.data());
+                std::memcpy(k.data() + i * headDim, tmp.data(), headDim * sizeof(float));
+            }
+        }
+
+        for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * headDim, headDim, pos, m.ropeBase);
+        for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * headDim, headDim, pos, m.ropeBase);
+
+        // Cache this position before attending: the query attends over positions 0..pos inclusive.
+        const size_t off = KvOffset(m, *kv, l, pos);
+        std::memcpy(kv->k.data() + off, k.data(), kvDim * sizeof(float));
+        std::memcpy(kv->v.data() + off, v.data(), kvDim * sizeof(float));
+
+        // Grouped-query attention: two query heads share one cached key/value head.
+        std::vector<float> attnOut(nHeads * headDim), s(pos + 1);
+        const float scale = 1.0f / sqrtf(static_cast<float>(headDim));
+        for (uint32_t hq = 0; hq < nHeads; ++hq) {
+            const uint32_t kvh = hq / headsPerKv;
+            const float* qh = q.data() + hq * headDim;
+            for (uint32_t t = 0; t <= pos; ++t) {
+                const float* kh = kv->k.data() + KvOffset(m, *kv, l, t) + kvh * headDim;
+                float acc = 0.0f;
+                for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
+                s[t] = acc * scale;
+            }
+            Llm_Softmax(s.data(), pos + 1);
+            float* out = attnOut.data() + hq * headDim;
+            for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
+            for (uint32_t t = 0; t <= pos; ++t) {
+                const float* vh = kv->v.data() + KvOffset(m, *kv, l, t) + kvh * headDim;
+                for (uint32_t d = 0; d < headDim; ++d) out[d] += s[t] * vh[d];
+            }
+        }
+
+        std::vector<float> o(hidden);
+        Llm_MatVec(layer.o, path, attnOut.data(), o.data());
+        for (uint32_t i = 0; i < hidden; ++i) h[i] += o[i];
+
+        Llm_RmsNorm(h.data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
+        std::vector<float> g(ffn), u(ffn), a(ffn);
+        Llm_MatVec(layer.gate, path, xn.data(), g.data());
+        Llm_MatVec(layer.up, path, xn.data(), u.data());
+        for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
+        std::vector<float> dn(hidden);
+        Llm_MatVec(layer.down, path, a.data(), dn.data());
+        for (uint32_t i = 0; i < hidden; ++i) h[i] += dn[i];
+
+        if (hiddenOut) {
+            std::memcpy(hiddenOut->data() + static_cast<size_t>(l) * hidden, h.data(), hidden * sizeof(float));
+        }
+    }
+
+    kv->len++;
+    Llm_RmsNorm(h.data(), m.outNorm.data(), hidden, m.eps, xn.data());
+    logits->resize(m.vocab);
+    Llm_MatVec(m.head, path, xn.data(), logits->data());
+    return true;
+}
+int32_t Llm_Argmax(const float* v, size_t n) {
+    // Lowest index wins ties; a NaN can never satisfy `>`, so it never wins.
+    int32_t best = -1;
+    float bestVal = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        if (best < 0 || v[i] > bestVal) {
+            bestVal = v[i];
+            best = static_cast<int32_t>(i);
+        }
+    }
+    return best;
+}
+
+bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
+                  int32_t stopId, std::vector<int32_t>* out) {
+    out->clear();
+    if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
+
+    LlmKv kv;
+    Llm_KvInit(m, &kv);
+
+    std::vector<float> logits;
+    for (size_t i = 0; i < prompt.size(); ++i) {
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr)) return false;
+    }
+
+    for (uint32_t i = 0; i < maxNew; ++i) {
+        const int32_t next = Llm_Argmax(logits.data(), logits.size());
+        if (next == stopId) break;
+        out->push_back(next);
+        if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr)) return false;
+    }
+    return true;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <cmath>
+#include <cstring>
+#include "llm/llm_convert.h"
+#include "llm/llm_format.h"
+
+namespace {
+
+// The synthetic model: 2 layers, hidden 64, ffn 256, vocab 512, ctx 128, 4 query heads over 2 kv heads, headDim 16.
+// `buf` and `f` must outlive the model: LlmMat is a view into the .rbm bytes.
+class LlmForward : public ::testing::Test {
+ protected:
+    void SetUp() override {
+        std::string err;
+        ASSERT_TRUE(Synth_Rbm(1, &buf, &err)) << err;
+        ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &file, &err)) << err;
+        ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    }
+
+    std::vector<uint8_t> buf;
+    RbmFile file;
+    LlmModel model;
+};
+
+// The fixture sequence, run to the end on both paths: shapes, cache length and finite logits.
+void RunSequence(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens,
+                 std::vector<float>* logits, LlmKv* kv, std::vector<float>* hidden) {
+    Llm_KvInit(m, kv);
+    for (int32_t t : tokens) {
+        ASSERT_TRUE(Llm_ForwardToken(m, path, kv, t, logits, hidden)) << "token " << t;
+    }
+}
+
+}  // namespace
+
+TEST_F(LlmForward, ForwardShapesBothPaths) {
+    const std::vector<int32_t> tokens{259, 264, 10, 300, 7};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        LlmKv kv;
+        std::vector<float> logits, hidden;
+        RunSequence(model, path, tokens, &logits, &kv, &hidden);
+        EXPECT_EQ(logits.size(), 512u) << "path " << path;
+        EXPECT_EQ(hidden.size(), 128u) << "path " << path;
+        EXPECT_EQ(kv.len, 5u) << "path " << path;
+        for (float x : logits) EXPECT_TRUE(std::isfinite(x)) << "path " << path;
+    }
+}
+
+TEST_F(LlmForward, ForwardIsDeterministic) {
+    const std::vector<int32_t> tokens{259, 264, 10, 300, 7};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        LlmKv kvA, kvB;
+        std::vector<float> a, b;
+        RunSequence(model, path, tokens, &a, &kvA, nullptr);
+        RunSequence(model, path, tokens, &b, &kvB, nullptr);
+        ASSERT_EQ(a.size(), b.size()) << "path " << path;
+        EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)), 0) << "path " << path;
+    }
+}
+
+TEST_F(LlmForward, TwinCloseToRef) {
+    LlmKv refKv, twinKv;
+    std::vector<float> ref, twin;
+    RunSequence(model, kLlmPathRef, {259, 264, 10, 300, 7}, &ref, &refKv, nullptr);
+    RunSequence(model, kLlmPathTwin, {259, 264, 10, 300, 7}, &twin, &twinKv, nullptr);
+
+    float maxRef = 0.0f, maxDiff = 0.0f;
+    for (size_t i = 0; i < ref.size(); ++i) {
+        maxRef = std::max(maxRef, std::fabs(ref[i]));
+        maxDiff = std::max(maxDiff, std::fabs(twin[i] - ref[i]));
+    }
+    EXPECT_LE(maxDiff, 0.1f * maxRef) << "observed ratio " << (maxDiff / maxRef);
+}
+
+TEST_F(LlmForward, GenerateDeterministic) {
+    const std::vector<int32_t> prompt{259, 264};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        std::vector<int32_t> a, b;
+        ASSERT_TRUE(Llm_Generate(model, path, prompt, 8, -1, &a)) << "path " << path;
+        ASSERT_TRUE(Llm_Generate(model, path, prompt, 8, -1, &b)) << "path " << path;
+        EXPECT_EQ(a.size(), 8u) << "path " << path;
+        for (int32_t id : a) EXPECT_GE(id, 0) << "path " << path;
+        for (int32_t id : a) EXPECT_LT(id, 512) << "path " << path;
+        EXPECT_EQ(a, b) << "path " << path;
+    }
+}
+
+TEST_F(LlmForward, GenerateStopsAtStopId) {
+    std::vector<int32_t> probe;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, {259, 264}, 1, -1, &probe));
+    ASSERT_EQ(probe.size(), 1u);
+
+    std::vector<int32_t> out;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, {259, 264}, 8, probe[0], &out));
+    EXPECT_TRUE(out.empty());
+}
+
+TEST_F(LlmForward, ForwardRejectsBadToken) {
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    std::vector<float> logits;
+    EXPECT_FALSE(Llm_ForwardToken(model, kLlmPathRef, &kv, 512, &logits, nullptr));
+    EXPECT_FALSE(Llm_ForwardToken(model, kLlmPathRef, &kv, -1, &logits, nullptr));
+    EXPECT_EQ(kv.len, 0u);
+}
+#endif // RAYLIBGAME_UNIT_TESTS
