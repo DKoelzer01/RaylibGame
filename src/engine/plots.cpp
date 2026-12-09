@@ -1521,6 +1521,9 @@ bool Plot::removeBelt(int id) {
     return true;
 }
 
+// (#3289 P11) a guard against a corrupt save; the catalog's slots are 8
+constexpr int kFreeStoreMaxCells = 64;
+
 uint32_t Plot::addFree(FreeObj o) {
     o.id = nextFreeId++;
     freeObjs.push_back(o);
@@ -1618,14 +1621,25 @@ void PlotSet::save(FILE* f) const {
                     o.pos[0], o.pos[1], o.pos[2],
                     (int)o.rot[0], (int)o.rot[1], (int)o.rot[2],
                     o.anchor.x, o.anchor.y, o.anchor.z);
-        // (#3289 P11) the stored cells of this plot's free objects: one line per occupied cell, in object order.
+        // (#3289 P11) the stored cells of this plot's free objects: one header line with count, then one line per occupied cell.
+        int fstoreCount = 0;
         for (const auto& o : p->freeObjs) {
             const auto sit = p->freeStore.find(o.id);
             if (sit == p->freeStore.end()) continue;
             for (int c = 0; c < (int)sit->second.size(); ++c) {
                 const InvSlot& s = sit->second[(size_t)c];
                 if (s.empty()) continue;
-                fprintf(f, "fstore %u %d %s %lld %.3f\n", o.id, c, s.id.c_str(), (long long)s.centi, s.heat);
+                ++fstoreCount;
+            }
+        }
+        fprintf(f, "fstore %d\n", fstoreCount);
+        for (const auto& o : p->freeObjs) {
+            const auto sit = p->freeStore.find(o.id);
+            if (sit == p->freeStore.end()) continue;
+            for (int c = 0; c < (int)sit->second.size(); ++c) {
+                const InvSlot& s = sit->second[(size_t)c];
+                if (s.empty()) continue;
+                fprintf(f, "%u %d %s %lld %.3f\n", o.id, c, s.id.c_str(), (long long)s.centi, s.heat);
             }
         }
     }
@@ -1726,21 +1740,14 @@ bool PlotSet::load(FILE* f) {
                 if (oid > largestId) largestId = oid;
             }
             p->nextFreeId = std::max(savedNextFree, largestId + 1);
-            // (#3289 P11) "fstore <id> <cell> <itemId> <centi> <heat>" lines, one per occupied cell, until the
-            // next plot's line or the end of the file. An older save simply has none.
-            for (;;) {
-                char tok[16] = {};
-                const int got = fscanf(f, " %15s", tok);
-                if (got == EOF) break;
-                if (got != 1) return false;
-                if (strcmp(tok, "fstore") != 0) {
-                    for (int i = (int)strlen(tok) - 1; i >= 0; --i) ungetc((unsigned char)tok[i], f); // not ours: the outer loop reads it
-                    break;
-                }
+            // (#3289 P11) "fstore <count>" header followed by exactly count lines of "<id> <cell> <itemId> <centi> <heat>"
+            int fstoreCount = 0;
+            if (fscanf(f, " fstore %d", &fstoreCount) != 1) return false;
+            for (int k = 0; k < fstoreCount; ++k) {
                 unsigned int sid = 0; int cell = 0;
                 char item[64] = {}; long long centi = 0; float heat = 0.0f;
                 if (fscanf(f, " %u %d %63s %lld %f", &sid, &cell, item, &centi, &heat) != 5) return false;
-                if (cell < 0) continue;
+                if (cell < 0 || cell >= kFreeStoreMaxCells) continue; // a guard against a corrupt save
                 const auto fit = std::find_if(p->freeObjs.begin(), p->freeObjs.end(), [sid](const FreeObj& o) { return o.id == sid; });
                 if (fit == p->freeObjs.end()) continue; // an id this plot does not have: ignore the line
                 auto& cells = p->freeStore[sid];
@@ -2186,32 +2193,48 @@ TEST(PlotFree, StoreSaveLoad) {
     InvSlot b; b.id = "copper_ingot"; b.centi = 350; b.heat = 0.25f;
     ASSERT_TRUE(plot->storePut(1, 0, a, 8));
     ASSERT_TRUE(plot->storePut(2, 3, b, 8));
+    // A second plot with no free objects exercises the header with count 0
+    auto plot2 = std::make_unique<Plot>();
+    plot2->id = 2; plot2->origin = DVec3(100.0, 0.0, 0.0);
+    plot2->up = { 1, 0, 0 }; plot2->east = { 0, 1, 0 }; plot2->north = { 0, 0, 1 };
+    Part part; part.type = PartType::Cube; part.origin = { 0, 0, 0 }; part.orient = 0; part.material = 0;
+    plot2->place(part);
     PlotSet set;
     set.plots.push_back(std::move(plot));
+    set.plots.push_back(std::move(plot2));
     const char* path = "plot_fstore_test.tmp";
     FILE* f = fopen(path, "w");
     ASSERT_NE(f, nullptr);
     set.save(f);
     fclose(f);
-    f = fopen(path, "r"); // the file still starts with plots8 and holds one fstore line per stack, in object order
+    f = fopen(path, "r"); // the file still starts with plots8 and holds one fstore header line, then data lines
     ASSERT_NE(f, nullptr);
     char tag[16] = {}; int n = 0;
     ASSERT_EQ(fscanf(f, " %15s %d", tag, &n), 2);
     EXPECT_STREQ(tag, "plots8");
+    // Read lines to find the "fstore 2\n" header line, then read the next two lines
     char line[256] = {};
-    std::vector<std::string> fstore;
-    while (fgets(line, sizeof line, f)) if (strncmp(line, "fstore ", 7) == 0) fstore.push_back(line);
+    bool foundHeader = false;
+    std::string data1, data2;
+    while (fgets(line, sizeof line, f)) {
+        if (!foundHeader) {
+            if (strcmp(line, "fstore 2\n") == 0) foundHeader = true;
+        } else {
+            if (data1.empty()) data1 = line;
+            else { data2 = line; break; }
+        }
+    }
     fclose(f);
-    ASSERT_EQ(fstore.size(), 2u);
-    EXPECT_EQ(fstore[0], "fstore 1 0 iron_plate 25000 0.000\n");
-    EXPECT_EQ(fstore[1], "fstore 2 3 copper_ingot 350 0.250\n");
+    ASSERT_TRUE(foundHeader) << "expected 'fstore 2\\n' header line";
+    EXPECT_EQ(data1, "1 0 iron_plate 25000 0.000\n");
+    EXPECT_EQ(data2, "2 3 copper_ingot 350 0.250\n");
     PlotSet back;
     f = fopen(path, "r");
     ASSERT_NE(f, nullptr);
     ASSERT_TRUE(back.load(f));
     fclose(f);
     std::remove(path);
-    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(back.plots.size(), 2u);
     ASSERT_EQ(back.plots[0]->freeObjs.size(), 2u);
     const auto& st = back.plots[0]->freeStore;
     ASSERT_EQ(st.count(1u), 1u);
