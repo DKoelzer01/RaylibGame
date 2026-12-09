@@ -1,0 +1,7 @@
+# Planner goal lines (#3204, civilization plan 3.7). Output: a string of at most 3 `goal <kind> <target> <weight> <days>` lines and an optional `say <text>`; ctx: {"kinds":[],"targets":[],"current":[{kind,target,weight}]}.
+# eval_set planner-v0 is a GUESS.
+id: goal_lines
+grammar: pending-3121
+validator: goal_lines_v1
+fallback: ""
+eval_set: planner-v0
