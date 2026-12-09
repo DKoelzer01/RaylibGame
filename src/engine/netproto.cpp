@@ -117,7 +117,7 @@ bool NetRead(NetReader& r, MsgWelcome& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) m.bodies.push_back(r.str(1024));
     m.fingerprint = r.u64(); m.serverTick = r.u32(); m.worldTime = r.f64(); m.worldgen = r.str(4096); m.sandbox = r.boolean(); m.motd = r.str(200);
     m.settings.difficulty = r.u8(); m.settings.pvp = r.boolean(); m.settings.claims = r.boolean(); m.settings.maxPlayers = r.u8();
-    if (m.settings.difficulty > 2) r.ok = false;
+    if (m.settings.difficulty > 3) r.ok = false; // (#3278) 3 = easy, appended after hard; a host sends 0..3
     m.bakeHash = r.u64(); m.bakeBytes = r.varu();
     if (m.bakeBytes > kBakeMaxBytes) r.ok = false;
     return Done(r);
@@ -1733,5 +1733,11 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;
     EXPECT_TRUE(RoundTrip(q, qBack)) << "the till request (kind Till) reaches the server";
+    MsgWelcome wel; wel.session = 1; wel.settings = { 3, false, false, 8 }; // (#3278) easy, the largest difficulty a host sends
+    MsgWelcome welBack;
+    EXPECT_TRUE(RoundTrip(wel, welBack)) << "a Welcome of an Easy world reaches the client";
+    EXPECT_EQ(welBack.settings.difficulty, 3);
+    wel.settings.difficulty = 4;
+    EXPECT_FALSE(RoundTrip(wel, welBack)) << "a difficulty nobody sends is still refused";
 }
 #endif
