@@ -1213,9 +1213,15 @@ void Structures_BenchPlace(Planetoid& body, int nParts) {
     plot->rebuildNow(pf);
     const auto r1 = std::chrono::steady_clock::now();
     const double remeshMs = std::chrono::duration<double, std::milli>(r1 - r0).count();
-    FILE* tf = tmpfile(); // the save bytes: Structures_Save + the plot set's save for this site
-    Structures_Save(tf); body.plots->save(tf); fflush(tf);
-    const long saveBytes = ftell(tf); fclose(tf);
+    // The save bytes: Structures_Save + the plot set's save for this site. Windows' tmpfile() wants the drive root and
+    // returns null without admin rights, so fall back to a named file in the working directory.
+    const char* kSaveTmp = "structure_bench_save.tmp";
+    FILE* tf = tmpfile();
+    const bool named = !tf;
+    if (named) tf = fopen(kSaveTmp, "w+b");
+    long saveBytes = -1;
+    if (tf) { Structures_Save(tf); body.plots->save(tf); fflush(tf); saveBytes = ftell(tf); fclose(tf); }
+    if (named) remove(kSaveTmp);
     printf("bench: structure-place parts=%d frames=%d runjob_ms_per_100=%.3f runjob_p95_ms=%.3f remesh_ms=%.3f save_bytes=%ld fold_wait_frames=%d done=%d\n",
            nParts, frames, totalMs * 100.0 / nParts, p95, remeshMs, saveBytes, foldFrames, done ? 1 : 0);
 }
