@@ -10,7 +10,8 @@ bool AiSchema_Load(const std::string& id, AiSchema* out, std::string* err);
 bool AiSchema_Validate(const std::string& validatorId, const AiJson& output, const AiJson& ctx, std::string* reason);
 // The fallback (JSON text) must parse and pass the schema's validator with an empty object as ctx.
 bool AiSchema_FallbackValid(const AiSchema& s, std::string* reason);
-// One JSONL line {"ctx":{...},"out":<value>} ("ctx" optional = {}); true if it parses and validates; else reason.
+// One JSONL line {"ctx":{...},"out":<value>} ("ctx" optional = {}); out is any JSON value. For trade_reply_v1 the
+// reply text must also match the compiled grammar for the line's ctx; true if it parses, validates and matches; else reason.
 bool AiSchema_CheckLine(const AiSchema& s, const std::string& line, std::string* reason);
 // Every non-blank line of text (CR stripped). Appends one line per input line to *report: "<n>: OK" or "<n>: <reason>"
 // (n counts from 1, blank lines counted but not reported). Returns the number of failing lines.
