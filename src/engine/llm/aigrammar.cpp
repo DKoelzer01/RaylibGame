@@ -646,13 +646,13 @@ TEST(AiGrammarFuzz, HeaderFirst) {
 TEST(AiGrammarFuzz, RejectsInvalid) {
     Rig rig;
     ASSERT_TRUE(Make("trade_reply", kTradeCtx, &rig));
-    // A price of 135 is over the egg band (99..134): after "price":13 only '4' and '}' keep a deal alive, '5' does not.
+    // A price of 135 is over the egg band (99..134): after "price":13 the digits 0-4 keep a deal alive, '5' does not.
     std::vector<int> set;
     const std::string pricePrefix = std::string(R"({"act":"offer","mood":"warm","say":["hi"],"deal":{"side":"sell","item":"egg","qty":2,"price":13)");
     ASSERT_TRUE((FeedBytes(rig, pricePrefix, &set)));
     EXPECT_FALSE(ByteAllowed(rig, set, '5'));
     EXPECT_TRUE(ByteAllowed(rig, set, '4'));
-    EXPECT_TRUE(ByteAllowed(rig, set, '}'));
+    EXPECT_FALSE(ByteAllowed(rig, set, '}'));   // 13 alone is under the band (99..134)
     // After side "sell" only the sell entry (egg) fits: 'e' continues it, 's' (shears is a buy entry) and 'a' do not.
     ASSERT_TRUE((FeedBytes(rig, std::string(R"({"act":"offer","mood":"warm","say":["hi"],"deal":{"side":"sell","item":)") + std::string(1, '"'), &set)));
     EXPECT_FALSE(ByteAllowed(rig, set, 'a'));
