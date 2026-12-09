@@ -323,6 +323,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         if (!ok) return fail("bad value for " + k + ": '" + v + "'");
         return true;
     };
+    bool cunningAnyDifficulty = false; // (#3280) a cunning@<difficulty>= override above 0 counts for the default mind on every difficulty
     std::vector<std::pair<std::string, std::string>> overrides; // key@difficulty tokens for `difficulty`
     while (ws >> tok) {
         const size_t eq = tok.find('=');
@@ -336,10 +337,11 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         if (d < 0) return fail("unknown difficulty '" + suffix + "' in '" + k + "' (peaceful, normal, hard)");
         CreatureSpec scratch; // every override is checked, whichever difficulty it is for
         if (!apply(scratch, key, v)) return false;
+        if (key == "cunning" && scratch.cunning > 0.0f) cunningAnyDifficulty = true;
         if (d == difficulty) overrides.push_back({ key, v });
     }
     for (const auto& o : overrides) if (!apply(c, o.first, o.second)) return false;
-    if (!c.mindSet) c.mind = c.cunning > 0.0f ? Mind::Cunning2 : Mind::Beast;
+    if (!c.mindSet) c.mind = (c.cunning > 0.0f || cunningAnyDifficulty) ? Mind::Cunning2 : Mind::Beast;
     return true;
 }
 
@@ -1142,6 +1144,146 @@ TEST(Creatures, MindKeyParse) {
     EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Cunning1), 0.6f);
     EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Cunning2), 1.0f);
     EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Intelligent), 1.0f);
+}
+
+// (#3280) One row per mind test: the spec's keys before `extra`, so every test of the group reads the same creature.
+static CreatureSpec MindRow(const char* extra) {
+    CreatureSpec c; std::string err;
+    EXPECT_TRUE(Creatures_ParseLine(std::string("m | scavenger | aggro=territorial reach=1.6 mv_light=1 mv_circle=1 mv_back=1 mv_heavy=1 mv_feint=1 ") + extra, c, &err)) << err;
+    return c;
+}
+
+// (#3280) What each mind level lets the picker see of the target and remember of the fight.
+TEST(Creatures, MindMasks) {
+    Senses in; in.known = true; in.phase = 2; in.heavy = true; in.guardUp = true; in.winded = true;
+    in.weaponClass = 3; in.weaponReach = 2.8f; in.weaponArcDeg = 20.0f; in.health01 = 0.5f; in.alliesNear = 2;
+    const FightMemory mem{ 3.0f, 0.5f, false, 5.0, 0.2f }; // swings, avoided, swingOn, lastSwing (s), efficacy
+
+    Senses b = Mind_Senses(Mind::Beast, in), i = Mind_Senses(Mind::Instinct, in), c1 = Mind_Senses(Mind::Cunning1, in);
+    Senses c2 = Mind_Senses(Mind::Cunning2, in), g = Mind_Senses(Mind::Intelligent, in);
+    EXPECT_FALSE(b.known); EXPECT_EQ(b.phase, 0); EXPECT_FALSE(b.guardUp); EXPECT_FLOAT_EQ(b.weaponReach, 0.0f);
+    EXPECT_FALSE(i.known); EXPECT_EQ(i.phase, 0); EXPECT_FALSE(i.guardUp); EXPECT_FLOAT_EQ(i.weaponReach, 0.0f);
+    EXPECT_TRUE(c1.known); EXPECT_EQ(c1.phase, 2); EXPECT_TRUE(c1.heavy); EXPECT_TRUE(c1.guardUp); EXPECT_TRUE(c1.winded);
+    EXPECT_FLOAT_EQ(c1.weaponReach, 2.8f); EXPECT_EQ(c1.alliesNear, 2); // the rest of what it sees stays
+    EXPECT_EQ(c1.weaponClass, 0); EXPECT_FLOAT_EQ(c1.weaponArcDeg, 0.0f); // but not the weapon's class or arc
+    EXPECT_EQ(c2.known, in.known); EXPECT_EQ(c2.phase, in.phase); EXPECT_EQ(c2.heavy, in.heavy); EXPECT_EQ(c2.guardUp, in.guardUp);
+    EXPECT_EQ(c2.winded, in.winded); EXPECT_EQ(c2.weaponClass, in.weaponClass); EXPECT_FLOAT_EQ(c2.weaponReach, in.weaponReach);
+    EXPECT_FLOAT_EQ(c2.weaponArcDeg, in.weaponArcDeg); EXPECT_FLOAT_EQ(c2.health01, in.health01); EXPECT_EQ(c2.alliesNear, in.alliesNear);
+    EXPECT_EQ(g.known, in.known); EXPECT_EQ(g.phase, in.phase); EXPECT_EQ(g.heavy, in.heavy); EXPECT_EQ(g.guardUp, in.guardUp);
+    EXPECT_EQ(g.winded, in.winded); EXPECT_EQ(g.weaponClass, in.weaponClass); EXPECT_FLOAT_EQ(g.weaponReach, in.weaponReach);
+    EXPECT_FLOAT_EQ(g.weaponArcDeg, in.weaponArcDeg); EXPECT_FLOAT_EQ(g.health01, in.health01); EXPECT_EQ(g.alliesNear, in.alliesNear);
+
+    const FightMemory mb = Mind_Memory(Mind::Beast, mem); // a beast remembers nothing of the fight
+    EXPECT_EQ(mb.swings, 0.0f); EXPECT_FLOAT_EQ(mb.avoided, 0.0f); EXPECT_FLOAT_EQ(mb.efficacy, 1.0f); EXPECT_FLOAT_EQ(mb.lastSwing, -1e9);
+    for (Mind m : { Mind::Instinct, Mind::Cunning1, Mind::Cunning2, Mind::Intelligent }) {
+        const FightMemory k = Mind_Memory(m, mem);
+        EXPECT_EQ(k.swings, mem.swings) << Mind_Name(m);
+        EXPECT_FLOAT_EQ(k.avoided, mem.avoided) << Mind_Name(m);
+        EXPECT_EQ(k.swingOn, mem.swingOn) << Mind_Name(m);
+        EXPECT_FLOAT_EQ(k.lastSwing, mem.lastSwing) << Mind_Name(m);
+        EXPECT_FLOAT_EQ(k.efficacy, mem.efficacy) << Mind_Name(m);
+    }
+}
+
+// (#3280) The cunning knob moves the effective cunning only inside the mind level's cap: beast and instinct ignore it.
+TEST(Creatures, MindCapsPersonalityKnob) {
+    Senses sn; sn.known = true; sn.phase = 3; // the target's swing is spent: punish it
+    Knobs kn; kn.cunning = 1.0f;
+    FightMemory mem; mem.lastSwing = 100.0; // just swung: no calm bonus on light
+    const char* rows[] = { "cunning=1 mind=beast", "cunning=1 mind=instinct", "cunning=1 mind=cunning1", "cunning=1 mind=cunning2", "cunning=0 mind=intelligent" };
+    const float want[] = { 1.0f, 1.0f, 1.6f, 2.0f, 2.0f }; // cunning1 is capped at 0.6: 1 + 0.6 * (2 - 1)
+    for (int r = 0; r < 5; ++r) {
+        const CreatureSpec c = MindRow(rows[r]);
+        float w[(int)MoveKind::Count];
+        Move_Weights(c, mem, 0.5f, true, 100.0, w, &sn, &kn);
+        EXPECT_NEAR(w[(int)MoveKind::Light], want[r], 1e-4f) << rows[r];
+        Move_Weights(c, mem, 0.5f, true, 100.0, w, nullptr, &kn); // nothing seen: the knob alone changes nothing
+        EXPECT_FLOAT_EQ(w[(int)MoveKind::Light], 1.0f) << rows[r];
+    }
+}
+
+// (#3280) The mind level masks only what a lower one may not see: the scavenger's own picks stay as they were.
+TEST(Creatures, MindCunning2WeightsUnchanged) {
+    const CreatureSpec c = MindRow("cunning=0.7"); // no mind= key: cunning > 0 is Cunning2
+    FightMemory mem; mem.swings = 2.0f; mem.avoided = 0.5f; mem.efficacy = 1.0f; mem.lastSwing = 90.0;
+    for (int phase = 0; phase <= 3; ++phase)
+        for (int guard = 0; guard <= 1; ++guard)
+            for (int winded = 0; winded <= 1; ++winded)
+                for (float health : { 1.0f, 0.2f })
+                    for (int allies = 0; allies <= 2; ++allies)
+                        for (float reach : { 0.0f, 2.8f })
+                            for (float dist : { 0.8f, 2.5f, 5.0f }) {
+                                Senses sn; sn.known = true; sn.phase = (uint8_t)phase; sn.guardUp = guard != 0; sn.winded = winded != 0;
+                                sn.health01 = health; sn.alliesNear = allies; sn.weaponReach = reach;
+                                const Senses masked = Mind_Senses(c.mind, sn);
+                                float a[(int)MoveKind::Count], b[(int)MoveKind::Count];
+                                Move_Weights(c, mem, dist, true, 100.0, a, &sn, nullptr);
+                                Move_Weights(c, Mind_Memory(c.mind, mem), dist, true, 100.0, b, &masked, nullptr);
+                                // Pins that the Scavenger's picks do not change.
+                                for (int i = 0; i < (int)MoveKind::Count; ++i)
+                                    EXPECT_EQ(a[i], b[i]) << "phase " << phase << " guard " << guard << " winded " << winded << " health " << health
+                                                          << " allies " << allies << " reach " << reach << " dist " << dist << " " << Move_Name((MoveKind)i);
+                            }
+}
+
+// (#3280) Its own hits that do little (armour, a shield) pull the strikes back and the back-off out; a beast forgets them.
+TEST(Creatures, MindOwnHitEfficacy) {
+    const CreatureSpec c = MindRow("cunning=0.7");
+    FightMemory mem; mem.lastSwing = 100.0; // just swung: no calm bonus on light
+    float wBase[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, mem, 0.5f, true, 100.0, wBase, nullptr, nullptr); // efficacy 1: every hit got through
+
+    FightMemory edge; edge.lastSwing = 100.0; edge.efficacy = 0.3f; // at effLow: no effect at all
+    Move_Weights(c, edge, 0.5f, true, 100.0, w, nullptr, nullptr);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(w[i], wBase[i]) << Move_Name((MoveKind)i);
+
+    FightMemory half; half.lastSwing = 100.0; half.efficacy = 0.15f; // t = 0.5: half way to the full pull
+    Move_Weights(c, half, 0.5f, true, 100.0, w, nullptr, nullptr);
+    EXPECT_NEAR(w[(int)MoveKind::BackOff], wBase[(int)MoveKind::BackOff] * 1.75f, 1e-4f);
+    EXPECT_NEAR(w[(int)MoveKind::Light], wBase[(int)MoveKind::Light] * 0.75f, 1e-4f);
+    EXPECT_NEAR(w[(int)MoveKind::Heavy], wBase[(int)MoveKind::Heavy] * 0.75f, 1e-4f);
+    EXPECT_NEAR(w[(int)MoveKind::Feint], wBase[(int)MoveKind::Feint] * 0.75f, 1e-4f);
+    EXPECT_EQ(w[(int)MoveKind::Circle], wBase[(int)MoveKind::Circle]); // circling is no strike
+
+    FightMemory none; none.lastSwing = 100.0; none.efficacy = 0.0f; // nothing of its damage got through
+    Move_Weights(c, none, 0.5f, true, 100.0, w, nullptr, nullptr);
+    EXPECT_NEAR(w[(int)MoveKind::BackOff], wBase[(int)MoveKind::BackOff] * 2.5f, 1e-4f);
+    EXPECT_NEAR(w[(int)MoveKind::Light], wBase[(int)MoveKind::Light] * 0.5f, 1e-4f);
+
+    const CreatureSpec beast = MindRow("cunning=0.7 mind=beast"); // a beast keeps no efficacy of its own
+    FightMemory beastMem = Mind_Memory(beast.mind, none); beastMem.lastSwing = 100.0; // the zeroed memory would bring the calm bonus back
+    Move_Weights(beast, beastMem, 0.5f, true, 100.0, w, nullptr, nullptr);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(w[i], wBase[i]) << Move_Name((MoveKind)i);
+
+    FightMemory h; // dealt / raw, an EMA of 0.6 / 0.4
+    Move_NoteHit(h, 0.0f, 10.0f);
+    Move_NoteHit(h, 0.0f, 10.0f);
+    EXPECT_GE(h.efficacy, 0.3f); // 0.36
+    Move_NoteHit(h, 0.0f, 10.0f);
+    EXPECT_LT(h.efficacy, 0.3f); // 0.216
+    Move_NoteHit(h, 5.0f, 0.0f); // no raw damage: no change
+    EXPECT_FLOAT_EQ(h.efficacy, 0.216f);
+    Move_NoteHit(h, 10.0f, 10.0f);
+    EXPECT_NEAR(h.efficacy, 0.5296f, 1e-4f);
+}
+
+TEST(Creatures, MindDefaultSameOnEveryDifficulty) { // (#3280)
+    CreatureSpec c; std::string err;
+    const std::string row = "d | beast | aggro=territorial mv_circle=1 cunning=0 cunning@normal=0.4 cunning@hard=0.7";
+    for (int d : { -1, 0, 1, 2 }) {
+        ASSERT_TRUE(Creatures_ParseLine(row, c, &err, d)) << err;
+        EXPECT_EQ(c.mind, Mind::Cunning2) << "difficulty " << d;
+    }
+    const std::string zero = "e | beast | cunning=0 cunning@hard=0";
+    for (int d : { -1, 0, 1, 2 }) {
+        ASSERT_TRUE(Creatures_ParseLine(zero, c, &err, d)) << err;
+        EXPECT_EQ(c.mind, Mind::Beast) << "difficulty " << d;
+    }
+    const std::string explicitMind = "f | beast | mind=beast cunning@hard=0.7";
+    for (int d : { -1, 0, 1, 2 }) {
+        ASSERT_TRUE(Creatures_ParseLine(explicitMind, c, &err, d)) << err;
+        EXPECT_EQ(c.mind, Mind::Beast) << "difficulty " << d;
+    }
 }
 
 TEST(Creatures, MoveKeysParse) { // (#3092)
