@@ -1,4 +1,4 @@
-// Grammar for constrained decoding of trade_reply_v1 and goal_lines_v1.
+// Grammar for constrained decoding: trade_reply_v1 is the 3-line trader text (act mood, say, deal), goal_lines_v1 the goal lines.
 #include "llm/aigrammar.h"
 #include <algorithm>
 #include <map>
@@ -175,8 +175,10 @@ bool AiGrammar_TradeText(const AiJson& ctx, std::string* text, std::string* err)
         return false;
     }
 
+    // One kept entry per usable item: the id, the side, the stock and the price band the deal line may name.
+    struct TradeEntry { std::string side, id; long long qty, lo, hi; };
+    std::vector<TradeEntry> usable;
     const AiJson* items = ctx.Get("items");
-    std::vector<const AiJson*> usable;
     if (items && items->kind == AiJson::Arr) {
         for (const AiJson& entry : items->arr) {
             if (entry.kind != AiJson::Obj) continue;
@@ -185,15 +187,31 @@ bool AiGrammar_TradeText(const AiJson& ctx, std::string* text, std::string* err)
             const AiJson* qty = entry.Get("qty");
             const AiJson* lo = entry.Get("lo");
             const AiJson* hi = entry.Get("hi");
+            // The id is a bare item name: 2..32 chars, first lower-case letter, rest lower-case letters, digits or '_'.
             if (!id || id->kind != AiJson::Str) continue;
-            if (!ValidItemId(id->s)) continue;
+            if (id->s.size() < 2 || id->s.size() > 32) continue;
+            if (id->s[0] < 'a' || id->s[0] > 'z') continue;
+            bool bad = false;
+            for (size_t k = 1; k < id->s.size(); ++k) {
+                char c = id->s[k];
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) { bad = true; break; }
+            }
+            if (bad) continue;
             if (!side || side->kind != AiJson::Str) continue;
             if (side->s != "sell" && side->s != "buy") continue;
             if (!qty || !ValidInt(*qty)) continue;
             if (!lo || !lo->IsInt() || lo->n < 1 || lo->n > 999999999) continue;
             if (!hi || !hi->IsInt() || hi->n < 1 || hi->n > 999999999) continue;
             if (lo->n > hi->n) continue;
-            usable.push_back(&entry);
+            // The deal line caps the quantity at 999 and the price at 99999 copper; a band above that is out of reach.
+            TradeEntry e;
+            e.side = side->s;
+            e.id = id->s;
+            e.qty = std::min(static_cast<long long>(qty->n), 999LL);
+            e.lo = static_cast<long long>(lo->n);
+            e.hi = std::min(static_cast<long long>(hi->n), 99999LL);
+            if (e.lo > e.hi) continue;
+            usable.push_back(e);
         }
     }
 
@@ -202,50 +220,31 @@ bool AiGrammar_TradeText(const AiJson& ctx, std::string* text, std::string* err)
     // Build grammar text line by line, separated by "\n".
     std::string g;
 
-    // root: drop accept alternative when no usable entries.
+    // root: the deal branch only when at least one entry is kept.
     if (hasUsable) {
-        g += "root ::= \"{\\\"act\\\":\\\"\" ( \"accept\\\"\" restd | acts \"\\\"\" rest ) \"}\"";
+        g += "root ::= nodeal | dealt";
     } else {
-        g += "root ::= \"{\\\"act\\\":\\\"\" acts \"\\\"\" rest \"}\"";
+        g += "root ::= nodeal";
     }
 
-    g += "\nacts ::= \"greet\"|\"offer\"|\"counter\"|\"refuse\"|\"inform\"|\"warn\"|\"ask\"|\"chat\"|\"deflect\"|\"end\"";
+    g += "\nnodeal ::= nact \" \" mood \"\\n\" say \"\\n-\\n\"";
+    if (hasUsable) g += "\ndealt ::= dact \" \" mood \"\\n\" say \"\\n\" dealnn \"\\n\"";
 
-    g += "\nhead ::= \",\\\"mood\\\":\\\"\" (\"warm\"|\"flat\"|\"wry\"|\"stern\"|\"wary\"|\"glad\") \"\\\",\\\"say\\\":[\" clause (\",\" clause)? \"],\\\"deal\\\":\"";
+    g += "\nnact ::= \"greet\"|\"refuse\"|\"inform\"|\"warn\"|\"ask\"|\"chat\"|\"deflect\"|\"end\"";
+    if (hasUsable) g += "\ndact ::= \"offer\"|\"counter\"|\"accept\"";
 
-    if (hasUsable) {
-        g += "\nrest ::= head (\"null\" | dealnn)";
-        g += "\nrestd ::= head dealnn";
-    } else {
-        g += "\nrest ::= head \"null\"";
-    }
-
-    g += "\nclause ::= \"\\\"\" n p{0,59} \"\\\"\"";
-    g += "\nn ::= [!#-\\x5b\\x5d-\\x7b\\x7d-~]";
-    g += "\np ::= [ !#-\\x5b\\x5d-\\x7b\\x7d-~]";
+    g += "\nmood ::= \"warm\"|\"flat\"|\"wry\"|\"stern\"|\"wary\"|\"glad\"";
+    g += "\nsay ::= clause (\"|\" clause (\"|\" clause)?)?";
+    // A clause is 2..70 bytes: the first one a letter or an apostrophe, the rest letters, spaces and sentence punctuation.
+    g += "\nclause ::= [A-Za-z'] [A-Za-z ,.;!?'" "\\x2d" "]{1,69}";
 
     if (hasUsable) {
         g += "\ndealnn ::=";
         for (size_t i = 0; i < usable.size(); ++i) {
-            const AiJson* entry = usable[i];
-            const AiJson* id = entry->Get("id");
-            const AiJson* side = entry->Get("side");
-            const AiJson* qty = entry->Get("qty");
-            const AiJson* lo = entry->Get("lo");
-            const AiJson* hi = entry->Get("hi");
-
-            std::string sideStr = side->s;
-            std::string idStr = id->s;
-            long long qtyVal = static_cast<long long>(qty->n);
-            long long loVal = static_cast<long long>(lo->n);
-            long long hiVal = static_cast<long long>(hi->n);
-
-            std::string range = "<" + std::to_string(loVal) + "-" + std::to_string(hiVal) + ">";
-            if (i > 0) {
-                g += " |";
-            }
-            g += " ( \"{\\\"side\\\":\\\"" + sideStr + "\\\",\\\"item\\\":\\\"" + idStr
-                 + "\\\",\\\"qty\\\":\" <1-" + std::to_string(qtyVal) + "> \",\\\"price\\\":\" " + range + " \"}\" )";
+            const TradeEntry& e = usable[i];
+            if (i > 0) g += " | ";
+            g += "( \"" + e.side + " " + e.id + " \" <1-" + std::to_string(e.qty) + "> \" \" <"
+                 + std::to_string(e.lo) + "-" + std::to_string(e.hi) + "> )";
         }
     }
 
@@ -318,7 +317,9 @@ bool AiGrammar_Compile(const AiSchema& s, const AiJson& ctx, LlmGrammar* out, st
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <set>
+#include <string>
 #include "llm/llm_gmask.h"
 #include "llm/llm_sampler.h"
 #include "llm/aischema.h"
@@ -422,8 +423,10 @@ TEST(AiGrammarTrade, MatchesValidTrade) {
     LlmGrammar g;
     ASSERT_TRUE(Gram_CompileText(text, "root", &g, &err)) << err;
 
-    EXPECT_TRUE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":["Two eggs, one silver twenty."],"deal":{"side":"sell","item":"egg","qty":2,"price":120}})"));
-    EXPECT_TRUE(Gram_Matches(g, R"({"act":"chat","mood":"warm","say":["Two eggs, one silver twenty."],"deal":null})"));
+    EXPECT_TRUE(Gram_Matches(g, "offer warm\nTwo eggs, one silver twenty.\nsell egg 2 120\n"));
+    EXPECT_TRUE(Gram_Matches(g, "chat warm\nTwo eggs, one silver twenty.\n-\n"));
+    EXPECT_TRUE(Gram_Matches(g, "accept glad\nDone.|Fine.|Good.\nbuy shears 4 148\n"));
+    EXPECT_TRUE(Gram_Matches(g, "counter wry\nHm.\nsell egg 32 134\n"));
 }
 
 TEST(AiGrammarTrade, RejectsInvalidTrade) {
@@ -437,17 +440,69 @@ TEST(AiGrammarTrade, RejectsInvalidTrade) {
     LlmGrammar g;
     ASSERT_TRUE(Gram_CompileText(text, "root", &g, &err)) << err;
 
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":["Two eggs"],"deal":{"side":"sell","item":"egg","qty":2,"price":135}})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":["Two eggs"],"deal":{"side":"sell","item":"egg","qty":33,"price":120}})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":["Two eggs"],"deal":{"side":"sell","item":"dragon","qty":2,"price":120}})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":["Two eggs"],"deal":{"side":"buy","item":"egg","qty":2,"price":120}})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"accept","mood":"warm","say":["Two eggs"],"deal":null})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"deal":{"side":"sell","item":"egg","qty":2,"price":120},"act":"offer","mood":"warm","say":["Two eggs"]})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":["Two | eggs"],"deal":{"side":"sell","item":"egg","qty":2,"price":120}})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":[""],"deal":{"side":"sell","item":"egg","qty":2,"price":120}})"));
-    std::string longClause(61, 'x');
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":[")" + longClause + R"("],"deal":{"side":"sell","item":"egg","qty":2,"price":120}})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"offer","mood":"warm","say":["a","b","c"],"deal":{"side":"sell","item":"egg","qty":2,"price":120}})"));
+    // The egg band is 99..134 copper over 1..32 in stock.
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\nsell egg 2 135\n"));
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\nsell egg 33 120\n"));
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\nsell dragon 2 120\n"));
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\nbuy egg 2 120\n"));
+    // "accept" is a deal act: it needs a deal line, and a deal line needs a deal act.
+    EXPECT_FALSE(Gram_Matches(g, "accept warm\nHm.\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "chat warm\nHm.\nsell egg 2 120\n"));
+    // The last line always ends with a newline.
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\nsell egg 2 120"));
+    EXPECT_FALSE(Gram_Matches(g, "chat warm\nHm.|Hm.|Hm.|Hm.\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "chat warm\n\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "chat warm\n" + std::string("A") + std::string(70, 'a') + "\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "chat warm\nTwo 5 eggs\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\nsell egg 0 120\n"));
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nHm.\nsell egg 2 0\n"));
+    EXPECT_FALSE(Gram_Matches(g, "Offer warm\nHm.\n-\n"));
+}
+
+// The grammar and the validator must agree on every reply: the same text passes both or fails both.
+TEST(AiGrammarTrade, AgreesWithValidator) {
+    AiJson ctx;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse(kTradeCtx, &ctx, &err)) << err;
+
+    std::string text;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &text, &err)) << err;
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText(text, "root", &g, &err)) << err;
+
+    const struct { std::string text; bool ok; } cases[] = {
+        {"offer warm\nTwo eggs, one silver twenty.\nsell egg 2 120\n", true},
+        {"chat flat\nHm.\n-\n", true},
+        {"counter stern\nNo.|Maybe, maybe not.|Fine!\nbuy shears 4 148\n", true},
+        {"accept glad\nDone.\nsell egg 32 99\n", true},
+        {"warn wary\nIt's all I have.\n-\n", true},
+        {"offer warm\nHm.\nsell egg 2 135\n", false},      // 135 is over the egg band (99..134)
+        {"offer warm\nHm.\nsell egg 33 120\n", false},     // 33 is over the stock (32)
+        {"offer warm\nHm.\nsell dragon 2 120\n", false},   // dragon is not in the table
+        {"offer warm\nHm.\nbuy egg 2 120\n", false},       // egg is a sell entry
+        {"offer warm\nHm.\nsell egg 0 120\n", false},      // the quantity starts at 1
+        {"offer warm\nHm.\nsell egg 1000 120\n", false},   // the quantity is at most 3 digits
+        {"offer warm\nHm.\nsell egg 2 100000\n", false},   // the price is at most 5 digits
+        {"offer warm\nHm.\n-\n", false},                   // a deal act needs a deal line
+        {"chat flat\nHm.\nsell egg 2 120\n", false},       // a non-deal act needs "-"
+        {"chat flat\nHm.\n-", false},                      // the last line always ends with a newline
+        {"chat flat\nOne.|Two.|Three.|Four.\n-\n", false},  // at most 3 clauses
+        {"chat flat\n\n-\n", false},                       // a clause is never empty
+        {"chat flat\n" + std::string("A") + std::string(70, 'a') + "\n-\n", false},  // a clause is at most 70 bytes
+        {"chat flat\nTwo eggs for 5.\n-\n", false},        // a clause carries no digits
+        {"Chat flat\nHm.\n-\n", false},                    // the act is lower-case
+        {"chat angry\nHm.\n-\n", false},                   // angry is not a mood
+    };
+    for (const auto& c : cases) {
+        EXPECT_EQ(Gram_Matches(g, c.text), c.ok) << c.text;
+        AiJson out;
+        out.kind = AiJson::Str;
+        out.s = c.text;
+        std::string why;
+        EXPECT_EQ(AiSchema_Validate("trade_reply_v1", out, ctx, &why), c.ok) << c.text << ": " << why;
+    }
 }
 
 TEST(AiGrammarTrade, EmptyContext) {
@@ -461,9 +516,10 @@ TEST(AiGrammarTrade, EmptyContext) {
     LlmGrammar g;
     ASSERT_TRUE(Gram_CompileText(text, "root", &g, &err)) << err;
 
-    EXPECT_TRUE(Gram_Matches(g, R"({"act":"chat","mood":"warm","say":["Two eggs"],"deal":null})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"accept","mood":"warm","say":["Two eggs"],"deal":null})"));
-    EXPECT_FALSE(Gram_Matches(g, R"({"act":"chat","mood":"warm","say":["Two eggs"],"deal":{"side":"sell","item":"egg","qty":2,"price":120}})"));
+    EXPECT_TRUE(Gram_Matches(g, "chat warm\nTwo eggs.\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "accept warm\nTwo eggs.\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "offer warm\nTwo eggs.\n-\n"));
+    EXPECT_FALSE(Gram_Matches(g, "chat warm\nTwo eggs.\nsell egg 2 120\n"));
 }
 TEST(AiGrammarGoal, MatchesSpecifiedGoalLines) {
     AiJson ctx;
@@ -519,8 +575,9 @@ TEST(AiGrammarDispatch, CompilesKnownIds) {
         ASSERT_TRUE(AiGrammar_Compile(s, ctx, &g, &err)) << id << ": " << err;
         // goal_lines' fallback is the empty string, so the grammar must accept it.
         if (s.id == "goal_lines") EXPECT_TRUE(Gram_Matches(g, "")) << id;
+        // trade_reply's fallback is the 3-line text the grammar must accept.
         if (s.id == "trade_reply")
-            EXPECT_TRUE(Gram_Matches(g, R"({"act":"chat","mood":"flat","say":["Not today, friend."],"deal":null})")) << id;
+            EXPECT_TRUE(Gram_Matches(g, "deflect flat\nNot today, friend.\n-\n")) << id;
     }
 }
 
@@ -542,22 +599,16 @@ TEST(AiGrammarFuzz, TradeValid) {
     for (uint64_t seed = 1; seed <= 200; ++seed) {
         std::string text;
         ASSERT_TRUE(Gen(rig, seed, 1.0f, &text)) << "seed " << seed;
+        // The text is the reply: 3 lines, the last one closed by its newline.
+        ASSERT_FALSE(text.empty()) << "seed " << seed;
+        ASSERT_EQ(text.back(), '\n') << "seed " << seed << " text: " << text;
+        ASSERT_EQ(std::count(text.begin(), text.end(), '\n'), 3) << "seed " << seed << " text: " << text;
         AiJson out;
-        std::string err;
-        ASSERT_TRUE(AiJson_Parse(text, &out, &err)) << "seed " << seed << ": " << err << " text: " << text;
+        out.kind = AiJson::Str;
+        out.s = text;
         std::string reason;
         ASSERT_TRUE(AiSchema_Validate("trade_reply_v1", out, rig.ctx, &reason))
             << "seed " << seed << ": " << reason << " text: " << text;
-        // The grammar fixes the key order: act, mood, say, deal.
-        size_t ia = text.find("\"act\""), im = text.find("\"mood\"");
-        size_t is = text.find("\"say\""), id = text.find("\"deal\"");
-        ASSERT_NE(ia, std::string::npos) << text;
-        ASSERT_NE(im, std::string::npos) << text;
-        ASSERT_NE(is, std::string::npos) << text;
-        ASSERT_NE(id, std::string::npos) << text;
-        ASSERT_LT(ia, im) << text;
-        ASSERT_LT(im, is) << text;
-        ASSERT_LT(is, id) << text;
     }
 }
 
@@ -604,8 +655,8 @@ TEST(AiGrammarFuzz, Determinism) {
         std::string text;
         ASSERT_TRUE(Gen(trade, seed, 0.0f, &text)) << "seed " << seed;
         AiJson out;
-        std::string err;
-        ASSERT_TRUE(AiJson_Parse(text, &out, &err)) << "seed " << seed << ": " << err << " text: " << text;
+        out.kind = AiJson::Str;
+        out.s = text;
         std::string reason;
         ASSERT_TRUE(AiSchema_Validate("trade_reply_v1", out, trade.ctx, &reason))
             << "seed " << seed << ": " << reason << " text: " << text;
@@ -619,42 +670,34 @@ TEST(AiGrammarFuzz, HeaderFirst) {
     Rig rig;
     ASSERT_TRUE(Make("trade_reply", kTradeCtx, &rig));
     std::vector<int> set;
-    ASSERT_TRUE(FeedBytes(rig, R"({"act":"offer","mood":"warm")", &set));
-    // After the mood the only single-byte token allowed is the ',' before "say".
+    ASSERT_TRUE(FeedBytes(rig, "offer warm", &set));
+    // After the mood the only single-byte token allowed is the '\n' that closes the header line.
     for (int c = 0; c < 256; ++c) {
         bool allowed = ByteAllowed(rig, set, static_cast<char>(c));
-        if (c == ',') EXPECT_TRUE(allowed) << "byte " << c;
+        if (c == '\n') EXPECT_TRUE(allowed) << "byte " << c;
         else EXPECT_FALSE(allowed) << "byte " << c;
     }
-    // After the ',' only '"' (the start of the "say" key).
+    // After the '\n' the clause starts: letters and the apostrophe only.
     std::vector<int> next;
-    ASSERT_TRUE(GMask_Advance(rig.g, rig.t, set, rig.t.byteId[','], &next));
+    ASSERT_TRUE(GMask_Advance(rig.g, rig.t, set, rig.t.byteId['\n'], &next));
     for (int c = 0; c < 256; ++c) {
         bool allowed = ByteAllowed(rig, next, static_cast<char>(c));
-        if (c == '"') EXPECT_TRUE(allowed) << "byte " << c;
-        else EXPECT_FALSE(allowed) << "byte " << c;
-    }
-    // After the '"' only 's': the next key is "say", never "deal".
-    ASSERT_TRUE(GMask_Advance(rig.g, rig.t, next, rig.t.byteId['"'], &next));
-    for (int c = 0; c < 256; ++c) {
-        bool allowed = ByteAllowed(rig, next, static_cast<char>(c));
-        if (c == 's') EXPECT_TRUE(allowed) << "byte " << c;
-        else EXPECT_FALSE(allowed) << "byte " << c;
+        bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '\'';
+        EXPECT_EQ(allowed, letter) << "byte " << c;
     }
 }
 
 TEST(AiGrammarFuzz, RejectsInvalid) {
     Rig rig;
     ASSERT_TRUE(Make("trade_reply", kTradeCtx, &rig));
-    // A price of 135 is over the egg band (99..134): after "price":13 the digits 0-4 keep a deal alive, '5' does not.
+    // A price of 135 is over the egg band (99..134): after "...sell egg 2 13" the digits 0-4 keep a deal alive, '5' does not.
     std::vector<int> set;
-    const std::string pricePrefix = std::string(R"({"act":"offer","mood":"warm","say":["hi"],"deal":{"side":"sell","item":"egg","qty":2,"price":13)");
-    ASSERT_TRUE((FeedBytes(rig, pricePrefix, &set)));
+    ASSERT_TRUE((FeedBytes(rig, "offer warm\nhi\nsell egg 2 13", &set)));
     EXPECT_FALSE(ByteAllowed(rig, set, '5'));
     EXPECT_TRUE(ByteAllowed(rig, set, '4'));
-    EXPECT_FALSE(ByteAllowed(rig, set, '}'));   // 13 alone is under the band (99..134)
+    EXPECT_FALSE(ByteAllowed(rig, set, '\n'));   // 13 alone is under the band (99..134)
     // After side "sell" only the sell entry (egg) fits: 'e' continues it, 's' (shears is a buy entry) and 'a' do not.
-    ASSERT_TRUE((FeedBytes(rig, std::string(R"({"act":"offer","mood":"warm","say":["hi"],"deal":{"side":"sell","item":)") + std::string(1, '"'), &set)));
+    ASSERT_TRUE((FeedBytes(rig, "offer warm\nhi\nsell ", &set)));
     EXPECT_FALSE(ByteAllowed(rig, set, 'a'));
     EXPECT_TRUE(ByteAllowed(rig, set, 'e'));
     EXPECT_FALSE(ByteAllowed(rig, set, 's'));
