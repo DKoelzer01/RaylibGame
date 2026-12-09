@@ -105,8 +105,9 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     const uint8_t doorTrimM = (uint8_t)std::max(0, BuildMaterialForItem(st->doorTrim.c_str()));
     const uint8_t roofM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.roof.c_str()));
     const int levels = st->storeyCells / 2; // Block courses per storey; a Block is 2x2x2 cells
-    // Wall bus: every edge bu of every placed room, deduped. One wall per shared line: an edge bu
-    // is skipped only when EVERY outward step it has lands inside a placed room j < i, same floor.
+    // Wall bus: every edge bu of every placed room, deduped. One wall per shared line: a corner always
+    // builds; a non-corner edge bu is skipped only when its outward bu lies in a placed room j != i on the
+    // same floor and is either a corner of that room or belongs to a lower-indexed room.
     std::set<std::pair<int, std::pair<int, int>>> wallSet; // (floor, bx, by)
     std::set<std::array<int, 4>> gaps; // {k, bx, by, lv}: cells to clear (module openings; C20 adds door gaps)
     for (size_t i = 0; i < L.rooms.size(); ++i) {
@@ -115,21 +116,26 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         const int k = p.rooms[i].floor;
         for (int bx = R.x; bx < R.x + R.w; ++bx)
             for (int by = R.y; by < R.y + R.h; ++by) {
-                if (bx != R.x && bx != R.x + R.w - 1 && by != R.y && by != R.y + R.h - 1) continue;
-                int steps[4][2]; int nsteps = 0;
-                if (bx == R.x) { steps[nsteps][0] = -1; steps[nsteps][1] = 0; ++nsteps; }
-                if (bx == R.x + R.w - 1) { steps[nsteps][0] = 1; steps[nsteps][1] = 0; ++nsteps; }
-                if (by == R.y) { steps[nsteps][0] = 0; steps[nsteps][1] = -1; ++nsteps; }
-                if (by == R.y + R.h - 1) { steps[nsteps][0] = 0; steps[nsteps][1] = 1; ++nsteps; }
-                bool shared = true;
-                for (int s = 0; s < nsteps; ++s) {
-                    bool inLower = false;
-                    for (size_t j = 0; j < L.rooms.size(); ++j)
-                        if ((int)j < (int)i && p.rooms[j].floor == k && SpPlaced(L.rooms[j])
-                            && SpCellIn(L.rooms[j], bx + steps[s][0], by + steps[s][1])) { inLower = true; break; }
-                    if (!inLower) { shared = false; break; }
+                const bool onLeft = bx == R.x, onRight = bx == R.x + R.w - 1;
+                const bool onTop = by == R.y, onBottom = by == R.y + R.h - 1;
+                if (!onLeft && !onRight && !onTop && !onBottom) continue;
+                const int nsteps = (int)onLeft + (int)onRight + (int)onTop + (int)onBottom;
+                if (nsteps > 1) { // corner bu of room i: two edges hold
+                    wallSet.insert({ k, { bx, by } });
+                    continue;
                 }
-                if (!shared) wallSet.insert({ k, { bx, by } });
+                const int dx = onLeft ? -1 : onRight ? 1 : 0;
+                const int dy = onTop ? -1 : onBottom ? 1 : 0;
+                const int nx = bx + dx, ny = by + dy;
+                bool skip = false;
+                for (size_t j = 0; j < L.rooms.size(); ++j) {
+                    if ((int)j == (int)i || p.rooms[j].floor != k || !SpPlaced(L.rooms[j])) continue;
+                    if (!SpCellIn(L.rooms[j], nx, ny)) continue;
+                    const SpRect& O = L.rooms[j];
+                    const bool corner = (nx == O.x || nx == O.x + O.w - 1) && (ny == O.y || ny == O.y + O.h - 1);
+                    if (corner || (int)j < (int)i) { skip = true; break; }
+                }
+                if (!skip) wallSet.insert({ k, { bx, by } });
             }
     }
     for (size_t v = 0; v < m.volumes.size(); ++v) {
@@ -240,20 +246,22 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             const bool ok = onX ? (ay > R.y && ay < R.y + R.h - 1) : (ax > R.x && ax < R.x + R.w - 1);
             if (ok) { gbx[n] = ax; gby[n] = ay; ++n; }
         }
+        int tx[2], ty[2];
         for (int j = 0; j < n; ++j) {
-            wallSet.insert({ k, { gbx[j], gby[j] } }); // ensure door bu is emitted even on shared walls
             for (int lv = 0; lv < dl; ++lv) {
                 gaps.insert({ k, gbx[j], gby[j], lv });
                 gaps.insert({ k, gbx[j] + cx, gby[j] + cy, lv });
             }
-            if (st->doorTop == "flat") flatSet.insert({ k, gbx[j], gby[j] });
-            else archSet.insert({ k, gbx[j], gby[j], SpOrientX(onX ? Int3{ 0, 0, 1 } : Int3{ 1, 0, 0 }) });
+            const bool inWall = wallSet.count({ k, { gbx[j], gby[j] } }) != 0;
+            tx[j] = inWall ? gbx[j] : gbx[j] + cx;
+            ty[j] = inWall ? gby[j] : gby[j] + cy;
+            if (st->doorTop == "flat") flatSet.insert({ k, tx[j], ty[j] });
+            else archSet.insert({ k, tx[j], ty[j], SpOrientX(onX ? Int3{ 0, 0, 1 } : Int3{ 1, 0, 0 }) });
         }
-        const int jx[2] = { gbx[0] - sx, gbx[n - 1] + sx };
-        const int jy[2] = { gby[0] - sy, gby[n - 1] + sy };
+        const int jx[2] = { tx[0] - sx, tx[n - 1] + sx };
+        const int jy[2] = { ty[0] - sy, ty[n - 1] + sy };
         for (int j = 0; j < 2; ++j) {
-            const bool inSide = onX ? (jy[j] >= R.y && jy[j] < R.y + R.h) : (jx[j] >= R.x && jx[j] < R.x + R.w);
-            if (!inSide) continue;
+            if (wallSet.count({ k, { jx[j], jy[j] } }) == 0) continue;
             for (int lv = 0; lv < dl; ++lv)
                 if (!(k == 0 && lv < st->plinthCourses)) jambSet.insert({ k, jx[j], jy[j], lv });
         }
@@ -321,7 +329,7 @@ TEST(StructShell, Skeleton) {
                         SpBuilt out;
                         ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
                         ASSERT_EQ(out.roles.size(), out.parts.size());
-                        ASSERT_TRUE(out.parts.empty());
+                        ASSERT_FALSE(out.parts.empty()); // every plan gets at least its walls
                         ASSERT_EQ(out.doors.size(), doors.size());
                         EXPECT_EQ(out.size.x, 2 * m.w);
                         EXPECT_EQ(out.size.y, p.storeys * st->storeyCells + 2);
@@ -538,25 +546,110 @@ TEST(StructShell, DoorFrameTrim) {
                         const int dl = std::min(levels - 1, (st->doorH + 1) / 2);
                         const uint8_t trimM = (uint8_t)std::max(0, BuildMaterialForItem(st->doorTrim.c_str()));
                         for (const SpDoor& d : doors) {
+                            const SpRect& R = L.rooms[d.room];
                             const int base = p.rooms[d.room].floor * st->storeyCells;
+                            const bool onX = (d.x == R.x || d.x == R.x + R.w - 1);
+                            const int ax = onX ? (d.x == R.x ? -1 : 1) : 0;
+                            const int ay = onX ? 0 : (d.y == R.y ? -1 : 1);
                             const std::vector<SpDoor> one{ d };
                             for (const std::array<int, 3>& g : SpDoorGapBUs(p, L, one, gw)) {
+                                const Int3 gap{ 2 * g[1], base, 2 * g[2] };
+                                const Int3 across{ 2 * (g[1] + ax), base, 2 * (g[2] + ay) };
                                 for (int lv = 0; lv < dl; ++lv) { // gap cells hold no part below the top
-                                    const Int3 cell{ 2 * g[1], base + 2 * lv, 2 * g[2] };
+                                    const Int3 cell{ gap.x, base + 2 * lv, gap.z };
+                                    const Int3 cell2{ across.x, base + 2 * lv, across.z };
                                     const bool occupied = std::any_of(out.parts.begin(), out.parts.end(),
-                                                                      [&](const Part& q) { return q.origin == cell; });
+                                                                      [&](const Part& q) { return q.origin == cell || q.origin == cell2; });
                                     EXPECT_FALSE(occupied) << " bu " << g[1] << "," << g[2] << " lv " << lv;
                                 }
-                                const Int3 top{ 2 * g[1], base + 2 * dl, 2 * g[2] };
+                                const Int3 top{ gap.x, base + 2 * dl, gap.z };
+                                const Int3 top2{ across.x, base + 2 * dl, across.z };
                                 bool arch = false, flat = false;
                                 for (size_t q = 0; q < out.parts.size(); ++q) {
-                                    if (!(out.parts[q].origin == top)) continue;
+                                    if (!(out.parts[q].origin == top || out.parts[q].origin == top2)) continue;
                                     if (out.parts[q].type == PartType::Arch) arch = true;
                                     if (out.parts[q].type == PartType::Block && out.parts[q].material == trimM
                                         && out.roles[q] == SpRole::Trim) flat = true;
                                 }
                                 if (st->doorTop == "flat") EXPECT_TRUE(flat);
                                 else EXPECT_TRUE(arch) << " arch top " << g[1] << "," << g[2];
+                            }
+                        }
+                    }
+        }
+    }
+}
+TEST(StructShell, SharedWallOnce) {
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName);
+        ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            const BuildingStyle* st = StructStyle_Get(culture);
+            if (st == nullptr) continue;
+            for (const char* size : { "small", "medium" })
+                for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
+                    for (unsigned seed = 0; seed < 200; ++seed) {
+                        SiteBrief brief;
+                        brief.building = kindName; brief.culture = culture; brief.size = size; brief.storeys = storeys;
+                        StructPlan p; std::string err;
+                        ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+                        const SpMass m = StructPlan_Mass(p, seed);
+                        const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+                        std::vector<SpDoor> doors; std::vector<SpIssue> issues;
+                        StructPlan_DoorsV2(p, m, L, doors, issues);
+                        SpBuilt out;
+                        ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+                        ASSERT_EQ(out.roles.size(), out.parts.size());
+                        std::vector<Part> parts = out.parts;
+                        std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) {
+                            if (a.type != b.type) return (int)a.type < (int)b.type;
+                            if (a.origin.x != b.origin.x) return a.origin.x < b.origin.x;
+                            if (a.origin.y != b.origin.y) return a.origin.y < b.origin.y;
+                            return a.origin.z < b.origin.z;
+                        });
+                        for (size_t i = 1; i < parts.size(); ++i) {
+                            EXPECT_FALSE(parts[i].type == parts[i - 1].type
+                                         && parts[i].origin.x == parts[i - 1].origin.x
+                                         && parts[i].origin.y == parts[i - 1].origin.y
+                                         && parts[i].origin.z == parts[i - 1].origin.z)
+                                << " duplicate type " << (int)parts[i].type << " at "
+                                << parts[i].origin.x << "," << parts[i].origin.y << "," << parts[i].origin.z;
+                        }
+                        const int levels = st->storeyCells / 2;
+                        for (size_t i = 0; i < L.rooms.size(); ++i) {
+                            const SpRect& A = L.rooms[i];
+                            if (!SpPlaced(A)) continue;
+                            const int kA = p.rooms[i].floor;
+                            for (size_t j = i + 1; j < L.rooms.size(); ++j) {
+                                const SpRect& B = L.rooms[j];
+                                if (!SpPlaced(B) || p.rooms[j].floor != kA) continue;
+                                int t0 = 0, t1 = 0;
+                                if (A.x + A.w == B.x) { t0 = std::max(A.y, B.y); t1 = std::min(A.y + A.h, B.y + B.h); }
+                                else if (B.x + B.w == A.x) { t0 = std::max(A.y, B.y); t1 = std::min(A.y + A.h, B.y + B.h); }
+                                else if (A.y + A.h == B.y) { t0 = std::max(A.x, B.x); t1 = std::min(A.x + A.w, B.x + B.w); }
+                                else if (B.y + B.h == A.y) { t0 = std::max(A.x, B.x); t1 = std::min(A.x + A.w, B.x + B.w); }
+                                else continue;
+                                for (int t = t0; t < t1; ++t) {
+                                    int fax = 0, fay = 0, fbxf = 0, fbyf = 0;
+                                    if (A.x + A.w == B.x) { fax = A.x + A.w - 1; fay = t; fbxf = B.x; fbyf = t; }
+                                    else if (B.x + B.w == A.x) { fax = A.x; fay = t; fbxf = B.x + B.w - 1; fbyf = t; }
+                                    else if (A.y + A.h == B.y) { fax = t; fay = A.y + A.h - 1; fbxf = t; fbyf = B.y; }
+                                    else { fax = t; fay = A.y; fbxf = t; fbyf = B.y + B.h - 1; }
+                                    const int y = kA * st->storeyCells + 2 * (levels - 1);
+                                    const Int3 pa{ 2 * fax, y, 2 * fay };
+                                    const Int3 pb{ 2 * fbxf, y, 2 * fbyf };
+                                    int count = 0;
+                                    for (const Part& part : out.parts)
+                                        if (part.origin == pa || part.origin == pb) ++count;
+                                    const bool cornerA = (fax == A.x || fax == A.x + A.w - 1) && (fay == A.y || fay == A.y + A.h - 1);
+                                    const bool cornerB = (fbxf == B.x || fbxf == B.x + B.w - 1) && (fbyf == B.y || fbyf == B.y + B.h - 1);
+                                    if (cornerA && cornerB) EXPECT_GE(count, 1);
+                                    else EXPECT_EQ(count, 1);
+                                    if ((cornerA && cornerB ? count < 1 : count != 1)) {
+                                        ADD_FAILURE() << " rooms " << i << "," << j << " floor " << kA << " t " << t
+                                                      << " seed " << seed;
+                                    }
+                                }
                             }
                         }
                     }
