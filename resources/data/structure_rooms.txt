@@ -1,10 +1,10 @@
-# structure_rooms.txt: props per room tag: "tag [culture] | part count place | ...". part campfire|torch, place centre|wall. No Bed or Shrine in phase A. A line without a culture applies to every culture that has no line of its own.
+# structure_rooms.txt: props per room tag: "tag [culture] | part count place | ...". part campfire|torch|decor, place centre|wall. No Bed or Shrine in phase A. A line without a culture applies to every culture that has no line of its own.
 entry | torch 1 wall
-hall | torch 2 wall
-storage | torch 1 wall
+hall | torch 2 wall | decor 2 wall
+storage | torch 1 wall | decor 2 wall
 sleeping | torch 1 wall
 hearth | campfire 1 centre | torch 1 wall
-shrine | torch 2 wall
-shrine native | torch 3 wall
-workshop | campfire 1 centre | torch 1 wall
+shrine | torch 2 wall | decor 1 centre
+shrine native | torch 3 wall | decor 1 centre
+workshop | campfire 1 centre | torch 1 wall | decor 2 wall
 empty |

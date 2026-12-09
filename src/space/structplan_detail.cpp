@@ -1,4 +1,5 @@
 #include "structplan.h"
+#include "decor.h" // (#3244 E11 C30) the decor catalog the "decor" props draw from
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -160,7 +161,124 @@ std::vector<Int3> CollectWallCells(const SpRect& R) {
 // The cell a storey's contents stand in: the ground floor's 0, above it the cell over the storey's floor slab (y 6k).
 int StoreyFloorY(int k) { return 6 * k + (k > 0 ? 1 : 0); }
 
+// (#3244 E11 C30) The v2 props: the room's interior bus (the bu ring one inside the walls) on the room's storey floor,
+// seeded so the same plan and seed always place the same props.
+struct SpBusCell { int bx, by; };
+
+// The lowest cell y the prop stands in: the lowest of [y0, y0+4) whose own cell is free and whose cell below is
+// taken (y0 = 0 counts as taken, the ground).
+int FloorYOf(const std::set<std::tuple<int, int, int>>& used, int bx, int by, int y0) {
+    for (int y = y0; y < y0 + 4; ++y) {
+        if (used.count(std::make_tuple(2 * bx, y, 2 * by))) continue;
+        if (y == 0 || used.count(std::make_tuple(2 * bx, y - 1, 2 * by))) return y;
+    }
+    return -1;
+}
+
+// A catalog entry of the culture, or nullptr when the culture has none.
+const DecorEntry* CultureDecor(const std::string& culture, uint32_t& s) {
+    std::vector<int> idx;
+    for (int j = 0; j < Decor_Count(); ++j) {
+        const DecorEntry* e = Decor_Get(j);
+        if (e == nullptr) continue;
+        for (const std::string& c : e->cultures)
+            if (c == culture) { idx.push_back(j); break; }
+    }
+    if (idx.empty()) return nullptr;
+    const int pick = idx[(size_t)((uint32_t)(Unit(s) * (uint32_t)idx.size()) % (uint32_t)idx.size())];
+    return Decor_Get(pick);
+}
+
 } // anonymous namespace
+
+void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
+    uint32_t s = (uint32_t)seed ^ 0x9709u; // (#3244 E11 C30) the props' own stream: the shell's draws never move a prop
+    // Occupied cells: every part the shell already built.
+    std::set<std::tuple<int, int, int>> used;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    auto addCells = [&used, &fp](const Part& q) {
+        fp.clear();
+        Plot::Footprint(q, fp);
+        for (const auto& c : fp) used.insert(std::make_tuple(c.first.x, c.first.y, c.first.z));
+    };
+    for (const Part& q : out.parts) addCells(q);
+    // A part fits when none of its cells is taken; placing it takes them.
+    auto fits = [&](const Part& q) {
+        fp.clear();
+        Plot::Footprint(q, fp);
+        for (const auto& c : fp) if (used.count(std::make_tuple(c.first.x, c.first.y, c.first.z))) return false;
+        for (const auto& c : fp) used.insert(std::make_tuple(c.first.x, c.first.y, c.first.z));
+        return true;
+    };
+    const BuildingStyle* st = StructStyle_Get(brief.culture);
+    const int storeyCells = st != nullptr ? st->storeyCells : 6; // cells per storey (1 cell = 0.5 m)
+    for (int i = 0; i < (int)p.rooms.size(); ++i) {
+        if (!SpPlaced(L.rooms[i])) continue;
+        const SpRect& R = L.rooms[i];
+        const PropEntry* entry = FindRoomProps(brief.culture, p.rooms[i].tag);
+        if (entry == nullptr) continue;
+        // The interior bus: the bu one inside the wall ring.
+        std::vector<SpBusCell> bus;
+        for (int by = R.y + 1; by <= R.y + R.h - 2; ++by)
+            for (int bx = R.x + 1; bx <= R.x + R.w - 2; ++bx)
+                bus.push_back(SpBusCell{ bx, by });
+        if (bus.empty()) continue;
+        const int y0 = p.rooms[i].floor * storeyCells;
+        // The floor height of each bu; a bu with none is dropped.
+        std::vector<SpBusCell> floorBus;
+        std::vector<int> floorY;
+        for (const SpBusCell& b : bus) {
+            const int y = FloorYOf(used, b.bx, b.by, y0);
+            if (y < 0) continue;
+            floorBus.push_back(b);
+            floorY.push_back(y);
+        }
+        if (floorBus.empty()) continue;
+        for (const RoomProp& rp : entry->props) {
+            // Candidate order: a seeded Fisher-Yates of the room's interior bus; "centre" props try the bu nearest
+            // the room centre first, "wall" props only the bus along the room's outer bu ring.
+            std::vector<size_t> order(floorBus.size());
+            for (size_t j = 0; j < order.size(); ++j) order[j] = j;
+            for (size_t j = order.size() - 1; j > 0; --j) {
+                const size_t k = (size_t)((uint32_t)(Unit(s) * (uint32_t)(j + 1)) % (uint32_t)(j + 1));
+                std::swap(order[j], order[k]);
+            }
+            const double cx = R.x + 0.5 * R.w, cy = R.y + 0.5 * R.h; // the room centre in bu
+            std::vector<size_t> cand;
+            for (size_t j : order) {
+                const SpBusCell& b = floorBus[j];
+                if (rp.place == "wall" && !(b.bx == R.x + 1 || b.bx == R.x + R.w - 2 || b.by == R.y + 1 || b.by == R.y + R.h - 2))
+                    continue;
+                cand.push_back(j);
+            }
+            if (rp.place == "centre")
+                std::stable_sort(cand.begin(), cand.end(), [&](size_t a, size_t b) {
+                    const double da = (floorBus[a].bx - cx) * (floorBus[a].bx - cx) + (floorBus[a].by - cy) * (floorBus[a].by - cy);
+                    const double db = (floorBus[b].bx - cx) * (floorBus[b].bx - cx) + (floorBus[b].by - cy) * (floorBus[b].by - cy);
+                    return da < db;
+                });
+            int placed = 0;
+            for (size_t j : cand) {
+                if (placed >= rp.count) break;
+                const SpBusCell& b = floorBus[j];
+                const int y = floorY[j];
+                Part part{ PartType::Block, { 2 * b.bx, y, 2 * b.by }, 0, 0 };
+                if (rp.part == "torch") part.type = PartType::Torch;
+                else if (rp.part == "campfire") part.type = PartType::Campfire;
+                else if (rp.part == "decor") {
+                    const DecorEntry* e = CultureDecor(brief.culture, s);
+                    if (e == nullptr) break; // the culture has no decor of its own
+                    part.type = e->tall ? PartType::DecorTall : PartType::Decor;
+                    part.material = (uint8_t)(Decor_Find(e->name.c_str()));
+                } else continue; // an unknown part name changes nothing
+                if (!fits(part)) continue;
+                out.parts.push_back(part);
+                out.roles.push_back(SpRole::Prop);
+                ++placed;
+            }
+        }
+    }
+}
 bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
     uint32_t h = seed;
 
@@ -572,7 +690,7 @@ TEST(StructPlanDetail, PropsAndStory) {
 TEST(StructPlanDetail, PropsByCulture) {
     const PropEntry* n = FindRoomProps("native", "shrine");
     ASSERT_NE(n, nullptr);
-    ASSERT_EQ(n->props.size(), 1u);
+    ASSERT_EQ(n->props.size(), 2u); // torch 3 wall, decor 1 centre
     EXPECT_EQ(n->props[0].count, 3);
     const PropEntry* m = FindRoomProps("medieval", "shrine");
     ASSERT_NE(m, nullptr);
@@ -707,6 +825,47 @@ TEST(StructPlanDetail, NoPartsOverlap) {
                 EXPECT_TRUE(found) << kind << " seed " << seed << " loot origin has no chest or cache";
             }
         }
+    }
+}
+
+TEST(StructPlanDetail, DecorPlacedV2) {
+    // (#3244 E11 C30) Every culture's own building gets decor from its own catalog entries, and no two parts share a cell.
+    const std::pair<const char*, const char*> cases[] = { { "medieval", "hall" }, { "native", "hall" }, { "steampunk", "hall" }, { "colony", "hab" } };
+    for (const auto& cse : cases) {
+        int total = 0;
+        for (unsigned seed = 1; seed <= 20; ++seed) {
+            SiteBrief brief;
+            brief.building = cse.second;
+            brief.culture = cse.first;
+            brief.size = "medium";
+            brief.storeys = 1;
+            brief.wear = 0.f;
+            SpBuilt out;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << cse.first << " seed " << seed;
+            ASSERT_EQ(out.roles.size(), out.parts.size());
+            std::set<std::tuple<int, int, int>> cells;
+            for (size_t j = 0; j < out.parts.size(); ++j) {
+                if (out.roles[j] == SpRole::Prop
+                    && (out.parts[j].type == PartType::Decor || out.parts[j].type == PartType::DecorTall)) {
+                    ++total;
+                    const DecorEntry* e = Decor_Get(out.parts[j].material);
+                    ASSERT_NE(e, nullptr) << cse.first << " seed " << seed;
+                    bool own = false;
+                    for (const std::string& c : e->cultures) if (c == cse.first) own = true;
+                    EXPECT_TRUE(own) << cse.first << " seed " << seed << " decor " << e->name;
+                }
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[j], fp);
+                for (const auto& c : fp) {
+                    const auto key = std::make_tuple(c.first.x, c.first.y, c.first.z);
+                    EXPECT_TRUE(cells.insert(key).second)
+                        << cse.first << " seed " << seed << " cell (" << c.first.x << ", " << c.first.y << ", "
+                        << c.first.z << ") part " << (int)out.parts[j].type;
+                }
+            }
+        }
+        EXPECT_GT(total, 0) << cse.first;
     }
 }
 

@@ -9,7 +9,7 @@
 #include "plots.h" // Part, Int3, BuildMaterialCount, GetBuildMaterial
 
 enum class SpLinkType : uint8_t { Door, Open, Gate, Ladder };
-enum class SpRole : uint8_t { Wall, Plinth, Trim, Window, Door, Floor, Roof, Column };
+enum class SpRole : uint8_t { Wall, Plinth, Trim, Window, Door, Floor, Roof, Column, Prop };
 
 struct SpRoom { std::string id; int floor = 0; int w = 0, h = 0; std::string tag; char sizeClass = 0; }; // 0 = a v1 room, 'S' 'M' 'L' = a v2 room
 struct SpLink { std::string a, b; SpLinkType type = SpLinkType::Door; }; // a or b may be "outside"
@@ -90,6 +90,7 @@ SpLayout StructPlan_Layout(const StructPlan& p, unsigned seed, const SpLimits& L
 std::string StructPlan_Ascii(const StructPlan& p, const SpLayout& L, int floor);
 bool StructPlan_BuildShell(const StructPlan& p, const SpLayout& L, SpBuilt& out);
 bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out);
+void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out);
 bool StructPlan_Build(const std::string& text, const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues);
 bool StructPlan_Validate(const SpBuilt& b, const SiteBrief& brief, const std::string& kind, std::vector<SpIssue>& out);
 bool StructPlan_ValidateSeeds(const std::string& text, std::vector<SpIssue>& out);
