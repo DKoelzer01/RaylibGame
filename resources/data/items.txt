@@ -82,6 +82,22 @@ stone_pickaxe    | Stone pickaxe    | tool | 140,135,130 | Mines stone, ice and 
 stone_shovel     | Stone shovel     | tool | 150,130,110 | Digs dirt, sand, gravel and snow faster and wider than bare hands.
 stone_axe        | Stone axe        | tool | 150,120,100 | Fells trees in half the swings.
 wooden_shield    | Wooden shield    | tool | 160,115, 70 | Put it in the off-hand cell (inventory) and hold RMB to block: stops three quarters of a hit from the front, for stamina.
+hide_helm | Hide helm | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Head piece, Hide set.
+hide_cuirass | Hide cuirass | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Chest piece, Hide set.
+hide_greaves | Hide greaves | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Legs piece, Hide set.
+hide_boots | Hide boots | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Feet piece, Hide set.
+bronze_helm | Bronze helm | tool | 190,130,60 | Armour: wear it over the suit (Inventory, You panel). Head piece, Bronze set.
+bronze_cuirass | Bronze cuirass | tool | 190,130,60 | Armour: wear it over the suit (Inventory, You panel). Chest piece, Bronze set.
+bronze_greaves | Bronze greaves | tool | 190,130,60 | Armour: wear it over the suit (Inventory, You panel). Legs piece, Bronze set.
+bronze_boots | Bronze boots | tool | 190,130,60 | Armour: wear it over the suit (Inventory, You panel). Feet piece, Bronze set.
+iron_helm | Iron helm | tool | 140,140,150 | Armour: wear it over the suit (Inventory, You panel). Head piece, Iron set.
+iron_cuirass | Iron cuirass | tool | 140,140,150 | Armour: wear it over the suit (Inventory, You panel). Chest piece, Iron set.
+iron_greaves | Iron greaves | tool | 140,140,150 | Armour: wear it over the suit (Inventory, You panel). Legs piece, Iron set.
+iron_boots | Iron boots | tool | 140,140,150 | Armour: wear it over the suit (Inventory, You panel). Feet piece, Iron set.
+steel_helm | Steel helm | tool | 175,185,200 | Armour: wear it over the suit (Inventory, You panel). Head piece, Steel set.
+steel_cuirass | Steel cuirass | tool | 175,185,200 | Armour: wear it over the suit (Inventory, You panel). Chest piece, Steel set.
+steel_greaves | Steel greaves | tool | 175,185,200 | Armour: wear it over the suit (Inventory, You panel). Legs piece, Steel set.
+steel_boots | Steel boots | tool | 175,185,200 | Armour: wear it over the suit (Inventory, You panel). Feet piece, Steel set.
 iron_pickaxe     | Iron pickaxe     | tool | 175,170,175 | Mines bauxite too; a bigger bite than stone.
 crowbar          | Crowbar          | tool | 120,118,124 | Pries open a sealed vault in a ruin (hold E on it). Kept after use.
 iron_shovel      | Iron shovel      | tool | 175,165,155 | A wider, faster shovel.

@@ -1,0 +1,21 @@
+# Armour pieces worn over the suit (#1220). id | slot | set tier armour weight(kg) poise resist
+# slot: head chest legs feet. armour: flat points subtracted after the resistances (damage.h). resist: type:share, summed over the worn pieces and capped at 0.95 per type.
+# poise: extra max poise on top of Poise_PlayerMax(flat armour). weight: kg, sets the load class (light < 15 kg, medium < 25, else heavy; the held weapon counts).
+# ALL NUMBERS ARE GUESSES (#1220 first slice): a full hide set stops about half of a typical hit; pieces share a set total as head 15%, chest 40%, legs 30%, feet 15%.
+# Set totals: hide flat 1, 6 kg, blunt .45 slash .30 pierce .35 heat .10 cold .30 | bronze flat 2, 16 kg, blunt .20 slash .45 pierce .35 heat .10 | iron flat 3, 22 kg, .25 .55 .45 .15 | steel flat 4, 26 kg, .30 .60 .55 .15.
+hide_helm | head | set=hide tier=0 armour=0.150 weight=0.90 poise=0.00 resist=blunt:0.068,slash:0.045,pierce:0.052,heat:0.015,cold:0.045
+hide_cuirass | chest | set=hide tier=0 armour=0.400 weight=2.40 poise=0.00 resist=blunt:0.180,slash:0.120,pierce:0.140,heat:0.040,cold:0.120
+hide_greaves | legs | set=hide tier=0 armour=0.300 weight=1.80 poise=0.00 resist=blunt:0.135,slash:0.090,pierce:0.105,heat:0.030,cold:0.090
+hide_boots | feet | set=hide tier=0 armour=0.150 weight=0.90 poise=0.00 resist=blunt:0.068,slash:0.045,pierce:0.052,heat:0.015,cold:0.045
+bronze_helm | head | set=bronze tier=1 armour=0.300 weight=2.40 poise=0.45 resist=blunt:0.030,slash:0.068,pierce:0.052,heat:0.015
+bronze_cuirass | chest | set=bronze tier=1 armour=0.800 weight=6.40 poise=1.20 resist=blunt:0.080,slash:0.180,pierce:0.140,heat:0.040
+bronze_greaves | legs | set=bronze tier=1 armour=0.600 weight=4.80 poise=0.90 resist=blunt:0.060,slash:0.135,pierce:0.105,heat:0.030
+bronze_boots | feet | set=bronze tier=1 armour=0.300 weight=2.40 poise=0.45 resist=blunt:0.030,slash:0.068,pierce:0.052,heat:0.015
+iron_helm | head | set=iron tier=2 armour=0.450 weight=3.30 poise=0.90 resist=blunt:0.037,slash:0.083,pierce:0.068,heat:0.022
+iron_cuirass | chest | set=iron tier=2 armour=1.200 weight=8.80 poise=2.40 resist=blunt:0.100,slash:0.220,pierce:0.180,heat:0.060
+iron_greaves | legs | set=iron tier=2 armour=0.900 weight=6.60 poise=1.80 resist=blunt:0.075,slash:0.165,pierce:0.135,heat:0.045
+iron_boots | feet | set=iron tier=2 armour=0.450 weight=3.30 poise=0.90 resist=blunt:0.037,slash:0.083,pierce:0.068,heat:0.022
+steel_helm | head | set=steel tier=3 armour=0.600 weight=3.90 poise=1.50 resist=blunt:0.045,slash:0.090,pierce:0.083,heat:0.022
+steel_cuirass | chest | set=steel tier=3 armour=1.600 weight=10.40 poise=4.00 resist=blunt:0.120,slash:0.240,pierce:0.220,heat:0.060
+steel_greaves | legs | set=steel tier=3 armour=1.200 weight=7.80 poise=3.00 resist=blunt:0.090,slash:0.180,pierce:0.165,heat:0.045
+steel_boots | feet | set=steel tier=3 armour=0.600 weight=3.90 poise=1.50 resist=blunt:0.045,slash:0.090,pierce:0.083,heat:0.022
