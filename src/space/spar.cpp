@@ -1416,16 +1416,17 @@ TEST(Gym, SquadTokenCapHolds) {
 TEST(Gym, SquadOffIdentical) {
     const CreatureSpec* real = Creature_Spec("cave_scavenger");
     ASSERT_NE(real, nullptr);
-    CreatureSpec flanker = *real;
+    CreatureSpec off = *real; off.squad = false;
+    CreatureSpec flanker = off;
     flanker.squadTokens = 1; flanker.squadFlankCircle = 9.0f; // inert while squad is false
     float h = 0, w = 0, r = 0;
     ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
     GymConfig cfg;
     cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
     cfg.group = 3;
-    // Squad off (the species row): the flanker's knobs change no fight.
+    // Squad off (forced here): the flanker's knobs change no fight.
     for (uint32_t seed : { 11u, 22u, 33u }) {
-        const GymFight a = Gym_RunFight(*real, cfg, seed);
+        const GymFight a = Gym_RunFight(off, cfg, seed);
         const GymFight b = Gym_RunFight(flanker, cfg, seed);
         ASSERT_EQ(a.steps, b.steps) << "seed " << seed;
         EXPECT_EQ(a.seconds, b.seconds) << "seed " << seed;
