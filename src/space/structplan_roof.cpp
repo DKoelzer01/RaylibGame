@@ -60,10 +60,10 @@ struct RoofAxes {
     Int3 World(int a, int y, int c) const { return alongX ? Int3{ a, y, c } : Int3{ c, y, a }; }
 };
 
-// A Slope2 whose 2x2x2 box starts at (a, y, c) in roof axes, facing dc (-1 or +1) across the span (its low side).
-void AddSlope(SpBuilt& out, Seen& seen, const RoofAxes& R, int a, int y, int c, int dc, uint8_t mat) {
-    const uint8_t o = R.alongX ? SlopeOrientFacing(0, dc) : SlopeOrientFacing(dc, 0);
-    const Int3 origin = PlaceInBox(PartType::Slope2, o, R.World(a, y, c));
+// A Slope2 whose 2x2x2 box starts at boxMin (world cells), facing (dx, dz) in the world (its low side).
+void AddSlopeFacing(SpBuilt& out, Seen& seen, Int3 boxMin, int dx, int dz, uint8_t mat) {
+    const uint8_t o = SlopeOrientFacing(dx, dz);
+    const Int3 origin = PlaceInBox(PartType::Slope2, o, boxMin);
     if (AddPart(out, seen, PartType::Slope2, origin, o, mat)) return;
     // A turned Slope2's origin lies in the next box, so it can meet the origin of a neighbouring volume's Slope2: the
     // same wedge then goes in as single cells (Cube for the whole cells, Slope for the cut ones: the same planes).
@@ -75,9 +75,40 @@ void AddSlope(SpBuilt& out, Seen& seen, const RoofAxes& R, int a, int y, int c, 
     }
 }
 
-void FlatStub(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM) {
+// A Slope2 whose 2x2x2 box starts at (a, y, c) in roof axes, facing dc (-1 or +1) across the span (its low side).
+void AddSlope(SpBuilt& out, Seen& seen, const RoofAxes& R, int a, int y, int c, int dc, uint8_t mat) {
+    AddSlopeFacing(out, seen, R.World(a, y, c), R.alongX ? 0 : dc, R.alongX ? dc : 0, mat);
+}
+
+// A Slope2 facing (dx, dz) whose 2x2x2 box starts at world cell (x, y, z): the hip rings place slopes this way.
+void AddSlopeXZ(SpBuilt& out, Seen& seen, int x, int y, int z, int dx, int dz, uint8_t mat) {
+    AddSlopeFacing(out, seen, Int3{ x, y, z }, dx, dz, mat);
+}
+
+// Flat roof: a Slab2 over every column at y = b, plus a parapet ring -- one Block (wall material) over every perimeter
+// column at y = b + 1. AddPart skips a column a neighbouring volume already holds.
+void Flat(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM) {
     for (int i = 0; i < V.w; ++i)
-        for (int j = 0; j < V.h; ++j) AddPart(out, seen, PartType::Slab2, Int3{ 2 * V.x + 2 * i, b, 2 * V.y + 2 * j }, 0, roofM);
+        for (int j = 0; j < V.h; ++j) {
+            const Int3 at{ 2 * V.x + 2 * i, b, 2 * V.y + 2 * j };
+            AddPart(out, seen, PartType::Slab2, at, 0, roofM);
+            if (i == 0 || i == V.w - 1 || j == 0 || j == V.h - 1) AddPart(out, seen, PartType::Block, Int3{ at.x, b + 1, at.z }, 0, wallM);
+        }
+}
+
+// Sawtooth roof: teeth along the ridge axis a. Across the span c in steps of 4 cells (2 bu): a Slope2 at (a, b, c)
+// facing dc = -1, then a Block of glass at (a, b, c + 2) -- the vertical glass face, no Pane2. An odd span's leftover
+// 2-cell strip at the end of the span gets a Slab2 at y = b.
+void Sawtooth(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t glassM) {
+    const RoofAxes R(V);
+    const int cEnd = R.c0 + 2 * R.s;
+    for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
+        for (int c = R.c0; c + 4 <= cEnd; c += 4) {
+            AddSlope(out, seen, R, a, b, c, -1, roofM);
+            AddPart(out, seen, PartType::Block, R.World(a, b, c + 2), 0, glassM);
+        }
+        if (R.s % 2 == 1) AddPart(out, seen, PartType::Slab2, R.World(a, b, cEnd - 2), 0, roofM);
+    }
 }
 
 // Slope rows rise from both eaves to the ridge over the full length; an odd span gets a Slab2 ridge row. Each gable
@@ -114,6 +145,33 @@ void Shed(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM) {
     }
 }
 
+// Hip (and cone): stepped rings. Ring k covers the 2x2 columns i in [k, V.w-1-k], j in [k, V.h-1-k] at y = b + 2k;
+// every perimeter column gets a Slope2 facing outward. A corner column takes the facing of the row that runs along
+// the longer side (that row runs the full width; the other row skips the corners). A ring 1 column wide in one
+// dimension is a ridge row of Slab2. Rings climb while both dimensions stay >= 1 column.
+void Hip(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM) {
+    for (int k = 0; V.w - 2 * k >= 1 && V.h - 2 * k >= 1; ++k) {
+        const int i0 = k, i1 = V.w - 1 - k, j0 = k, j1 = V.h - 1 - k;
+        const int y = b + 2 * k;
+        const auto xOf = [&](int i) { return 2 * V.x + 2 * i; };
+        const auto zOf = [&](int j) { return 2 * V.y + 2 * j; };
+        if (i1 == i0 || j1 == j0) { // Ridge row: one column wide.
+            for (int i = i0; i <= i1; ++i)
+                for (int j = j0; j <= j1; ++j) AddPart(out, seen, PartType::Slab2, Int3{ xOf(i), y, zOf(j) }, 0, roofM);
+            continue;
+        }
+        const bool nsLong = (i1 - i0) >= (j1 - j0); // Corners go with the longer side's row.
+        for (int i = (nsLong ? i0 : i0 + 1); i <= (nsLong ? i1 : i1 - 1); ++i) {
+            AddSlopeXZ(out, seen, xOf(i), y, zOf(j0), 0, -1, roofM);
+            AddSlopeXZ(out, seen, xOf(i), y, zOf(j1), 0, 1, roofM);
+        }
+        for (int j = (nsLong ? j0 + 1 : j0); j <= (nsLong ? j1 - 1 : j1); ++j) {
+            AddSlopeXZ(out, seen, xOf(i0), y, zOf(j), -1, 0, roofM);
+            AddSlopeXZ(out, seen, xOf(i1), y, zOf(j), 1, 0, roofM);
+        }
+    }
+}
+
 // 1 + the highest footprint cell of the Wall-role parts inside V's cells; -1 if there are none.
 int WallTopBase(const SpBuilt& out, const SpRect& V) {
     int top = -1;
@@ -134,6 +192,7 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
     (void)seed;
     const uint8_t roofM = RoofMaterial(st, false);
     const uint8_t wallM = RoofMaterial(st, true);
+    const uint8_t glassM = (uint8_t)std::max(0, BuildMaterialForItem(st.palette.glass.c_str()));
     // Roof bases from the walls, before any roof part is added.
     std::vector<int> base(m.volumes.size(), 0);
     for (size_t v = 0; v < m.volumes.size(); ++v) {
@@ -152,8 +211,10 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
         if (s > 12 && (kind == "gable" || kind == "hip" || kind == "cone")) kind = "flat";
         if (s < 2) kind = "flat";
         if (kind == "shed") Shed(out, seen, V, b, roofM);
-        else if (kind == "flat") FlatStub(out, seen, V, b, roofM);
-        else Gable(out, seen, V, b, roofM, wallM); // gable; hip, cone and sawtooth fall back to gable for now
+        else if (kind == "flat") Flat(out, seen, V, b, roofM, wallM);
+        else if (kind == "sawtooth") Sawtooth(out, seen, V, b, roofM, glassM);
+        else if (kind == "hip" || kind == "cone") Hip(out, seen, V, b, roofM);
+        else Gable(out, seen, V, b, roofM, wallM); // gable
     }
 }
 
@@ -287,12 +348,87 @@ TEST(StructRoof, ShedCoversTop) {
     CheckRoof(out, st->storeyCells, 16, 12);
 }
 
-// Deeper than wide (the ridge runs along z), odd spans (a Slab2 ridge row): gable and shed still cover the top, and no
+// Flat covers the top with Slab2 plus a parapet ring of Blocks one cell up; sawtooth tiles the span with Slope2 teeth
+// and glass Blocks. Both cover every column with no shared cell; flat's parapet has one Block per perimeter column.
+TEST(StructRoof, FlatAndSawtoothCover) {
+    const BuildingStyle* st = CottageStyle();
+    ASSERT_TRUE(st != nullptr);
+    for (const char* kind : { "flat", "sawtooth" }) {
+        StructPlan p;
+        p.building = "cottage";
+        p.culture = st->culture;
+        p.storeys = 1;
+        p.roofV2 = kind;
+        SpMass m;
+        m.volumes = { { 0, 0, 8, 6 } };
+        m.w = 8;
+        m.h = 6;
+        m.storeys = { 1 };
+        m.kinds = { "main" };
+        SpBuilt out;
+        StructPlan_BuildRoofV2(p, m, *st, 0, out);
+        SCOPED_TRACE(std::string(kind));
+        CheckRoof(out, st->storeyCells, 16, 12);
+        CheckNoSharedCells(out);
+        if (std::string(kind) == "flat") {
+            int blocks = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.roles[i] == SpRole::Roof && out.parts[i].type == PartType::Block) ++blocks;
+            EXPECT_GE(blocks, 2 * (8 + 6) - 4); // the parapet ring: 24 perimeter columns of the 8x6 bu volume
+        }
+    }
+}
+
+// Hip: stepped rings of outward-facing Slope2 cover every column of an 8x6 bu volume, each ring 2 cells above the
+// last; no two roof parts share a cell.
+TEST(StructRoof, HipCoversTop) {
+    const BuildingStyle* st = CottageStyle();
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "hip";
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 6 } };
+    m.w = 8;
+    m.h = 6;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 16, 12);
+    CheckNoSharedCells(out);
+}
+
+// Span rule: a gable over a volume wider and deeper than 12 bu becomes flat, so no roof part starts more than 2
+// cells above the base (flat's parapet ring sits at b + 1).
+TEST(StructRoof, SpanRuleCapsHeight) {
+    const BuildingStyle* st = CottageStyle();
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "gable";
+    SpMass m;
+    m.volumes = { { 0, 0, 16, 14 } };
+    m.w = 16;
+    m.h = 14;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    for (size_t i = 0; i < out.parts.size(); ++i)
+        if (out.roles[i] == SpRole::Roof) EXPECT_LE(out.parts[i].origin.y, st->storeyCells + 2);
+}
+
+// Deeper than wide (the ridge runs along z), odd spans (a Slab2 ridge row): every kind still covers the top, and no
 // two roof parts share a cell.
 TEST(StructRoof, OddSpanAlongZ) {
     const BuildingStyle* st = CottageStyle();
     ASSERT_TRUE(st != nullptr);
-    for (const char* kind : { "gable", "shed", "hip", "flat" })
+    for (const char* kind : { "gable", "shed", "hip", "flat", "sawtooth", "cone" })
         for (std::array<int, 2> wh : { std::array<int, 2>{ 5, 9 }, std::array<int, 2>{ 7, 4 }, std::array<int, 2>{ 2, 3 }, std::array<int, 2>{ 3, 3 } }) {
             StructPlan p;
             p.building = "cottage";
