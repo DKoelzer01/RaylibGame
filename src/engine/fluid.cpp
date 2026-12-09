@@ -3571,6 +3571,7 @@ TEST(FluidReclassify, ReclassifyWithNoChangeKeepsEveryCellBitIdentical) {
     for (int pass = 0; pass < 2; ++pass) {
         EXPECT_EQ(rig.Reclassify(PlaneGround(5.25f), false), 0);
         EXPECT_EQ(rig.Owed(), 0) << "pass " << pass;
+        EXPECT_EQ(rig.Water(), total) << "DIAG pass " << pass << " solid " << std::count_if(b->flags.begin(), b->flags.end(), [](uint8_t f) { return (f & kSolid) != 0; }) << " keep " << b->keepFill << " ready " << b->ready;
         EXPECT_TRUE(b->fill == fill) << "pass " << pass;
         EXPECT_TRUE(b->flags == flags) << "pass " << pass;
         EXPECT_TRUE(b->shut == shut) << "pass " << pass;
