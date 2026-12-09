@@ -8,6 +8,7 @@
 #include "net.h"
 #include "world.h"
 #include "player.h"
+#include "plots.h"
 #include <algorithm>
 #include <raymath.h>
 #include <cmath>
@@ -44,12 +45,41 @@ namespace {
     }
     float OnStat(const char* stat) { return (float)Skills_Stat(LocalSession().skills, stat); }
     double wearCarry = 0.0;
+    double stationDist = -1.0, nextStationScan = 0.0; // (#3376) m to the nearest camp/bed/bench, -1 for none; next scan's sim time
+}
+
+bool SkillPlay_IsStationPart(PartType t) {
+    return t == PartType::Campfire || t == PartType::Bed || t == PartType::ResearchTable ||
+           t == PartType::Furnace || t == PartType::Kiln || t == PartType::Anvil;
+}
+
+// (#3376) m from the local player to the nearest station part on any body they can build on; -1 when there is none.
+double SkillPlay_StationDistance(Scene& world) {
+    double best = -1.0;
+    for (auto& o : world.objects) {
+        Planetoid* body = dynamic_cast<Planetoid*>(o.get());
+        if (!body || !body->plots) continue;
+        const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
+        for (auto& plot : body->plots->plots) {
+            for (size_t i = 0; i < plot->parts.size(); ++i) {
+                const Part& part = plot->parts[i];
+                if (!SkillPlay_IsStationPart(part.type)) continue;
+                const Int3 c = part.origin;
+                const Vector3 at = plot->toBody({ (c.x + 1) * kCellSize, (c.y + 1) * kCellSize, (c.z + 1) * kCellSize });
+                const double d = Vector3Distance(at, me);
+                if (best < 0.0 || d < best) best = d;
+            }
+        }
+    }
+    return best;
 }
 
 void SkillPlay_Init() {
     Skills_Load();
     gSkillEvent = OnEvent;
     gSkillStat = OnStat;
+    // (#3376) Why: the Skills tab and the host ask each frame, the scan runs 4x a second.
+    gSkillNearestStation = []() { return stationDist; };
 }
 
 int SkillPlay_WearStrokes(const std::string& toolId, int strokes) {
@@ -72,6 +102,10 @@ void SkillPlay_Step(Scene& world, float dt) {
     static double walked = 0.0, nightFor = 0.0;
     static bool night = false;
     Player& p = LocalSession().player;
+    // (#3376) The nearest station, scanned 4x a second (the Skills tab asks every frame); a sim clock that went back
+    // means a new world or a load, so the scan starts over.
+    if (SimTime() < nextStationScan - 1.0) nextStationScan = 0.0;
+    if (SimTime() >= nextStationScan) { nextStationScan = SimTime() + 0.25; stationDist = SkillPlay_StationDistance(world); }
     if (LocalSession().survival.dead) { nightFor = 0.0; night = false; return; } // (a death breaks the night)
     if (p.grounded && !p.flyMode) {
         const Vector3 flat = Vector3Subtract(p.velocity, Vector3Scale(p.up, Vector3DotProduct(p.velocity, p.up)));
