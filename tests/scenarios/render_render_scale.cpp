@@ -100,6 +100,10 @@ void Evaluate(ScenarioCtx& c, const Phase& ph) {
     int rw = 0, rh = 0, xw = 0, xh = 0;
     SceneTarget_RenderSize(rw, rh);
     SceneTarget_OutputSize(xw, xh);
+    if (rw == 0 && rh == 0) { // a headless run draws nothing: no scene target, no shaders (the PC and the runner's GPU tier check it)
+        c.note(n + ": no scene target (headless, nothing drawn): checks skipped");
+        return;
+    }
     c.eq(n + ": scene width", rw, wantW);
     c.eq(n + ": scene height", rh, wantH);
     c.eq(n + ": output width", xw, ow);
