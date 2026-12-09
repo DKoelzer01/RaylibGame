@@ -340,6 +340,14 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
 
                 bi.targetSwinging = (bot.melee.phase != MeleePhase::Idle && dist < 6.0f);
 
+                // (#3248) What the creature sees of the bot (visible state, late by cfg.senseDelay) and its allies near.
+                Senses cur; cur.known = true;
+                cur.phase = (uint8_t)bot.melee.phase; cur.heavy = bot.melee.heavy;
+                cur.guardUp = bot.blocking; cur.winded = Spar_Winded(bot, now);
+                cur.weaponClass = (uint8_t)WeaponClass::Sword; cur.weaponReach = bot.weapon.reach; cur.weaponArcDeg = bot.weapon.arcDeg;
+                bi.sense = Senses_Delayed(g.sh, cur, now, cfg.senseDelay);
+                for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && Vector3Distance(beasts[(size_t)j].pos, g.pos) < 10.0f) ++bi.sense.alliesNear;
+
                 o = Brain_Step(g.bs, c, bi, dt);
             }
             if (k == 0) o0 = o;
@@ -1003,6 +1011,47 @@ TEST(Gym, Deterministic) {
         for (int s = 0; s < 5; ++s) if (run1[i].strikes[s] != run3[i].strikes[s]) { differs = true; break; }
         if (differs) break;
         for (int m = 0; m < (int)MoveKind::Count; ++m) if (run1[i].moves[m] != run3[i].moves[m]) { differs = true; break; }
+    }
+    EXPECT_TRUE(differs);
+}
+
+TEST(Gym, CunningSensesAreFilled) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+
+    GymConfig cfg;
+    cfg.fights = 12;
+    cfg.seed = 11;
+    cfg.group = 1;
+
+    cfg.cunning = 0.0f;
+    const auto a = Gym_RunAll(cfg);
+    const auto a2 = Gym_RunAll(cfg);
+    cfg.cunning = -1.0f; // the data row: cave_scavenger has cunning=0
+    const auto d = Gym_RunAll(cfg);
+
+    ASSERT_EQ((int)a.size(), 12);
+    ASSERT_EQ((int)a2.size(), 12);
+    ASSERT_EQ((int)d.size(), 12);
+
+    // The override and the data row agree: the same fights, step for step and move for move.
+    for (int i = 0; i < 12; ++i) {
+        EXPECT_EQ(a[i].winner, a2[i].winner);
+        EXPECT_EQ(a[i].steps, a2[i].steps);
+        for (int m = 0; m < (int)MoveKind::Count; ++m) EXPECT_EQ(a[i].moves[m], a2[i].moves[m]);
+
+        EXPECT_EQ(a[i].winner, d[i].winner);
+        EXPECT_EQ(a[i].steps, d[i].steps);
+        for (int m = 0; m < (int)MoveKind::Count; ++m) EXPECT_EQ(a[i].moves[m], d[i].moves[m]);
+    }
+
+    // A cunning creature reads the bot: at least one fight differs.
+    cfg.cunning = 1.0f;
+    const auto b = Gym_RunAll(cfg);
+    ASSERT_EQ((int)b.size(), 12);
+    bool differs = false;
+    for (int i = 0; i < 12 && !differs; ++i) {
+        if (a[i].winner != b[i].winner || a[i].steps != b[i].steps) { differs = true; break; }
+        for (int m = 0; m < (int)MoveKind::Count; ++m) if (a[i].moves[m] != b[i].moves[m]) { differs = true; break; }
     }
     EXPECT_TRUE(differs);
 }
