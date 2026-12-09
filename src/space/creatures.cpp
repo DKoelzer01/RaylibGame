@@ -32,7 +32,7 @@ std::string ReadFile(const char* path) {
 bool ToFloat(const std::string& v, float& out) { char* end = nullptr; out = strtof(v.c_str(), &end); return end && end != v.c_str() && *end == '\0'; }
 } // namespace
 
-extern int worldDifficulty; // survival.cpp: 0 peaceful (= easy), 1 normal, 2 hard
+extern int worldDifficulty; // survival.cpp: 0 peaceful, 1 normal, 2 hard
 
 // ---- Factions ----
 int FactionTable::find(const std::string& name) const {
@@ -327,7 +327,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         if (at == std::string::npos) { if (!apply(c, k, v)) return false; continue; }
         const std::string suffix = k.substr(at + 1), key = k.substr(0, at);
         const int d = Difficulty_Index(suffix);
-        if (d < 0) return fail("unknown difficulty '" + suffix + "' in '" + k + "' (easy, normal, hard)");
+        if (d < 0) return fail("unknown difficulty '" + suffix + "' in '" + k + "' (peaceful, normal, hard)");
         CreatureSpec scratch; // every override is checked, whichever difficulty it is for
         if (!apply(scratch, key, v)) return false;
         if (d == difficulty) overrides.push_back({ key, v });
@@ -336,9 +336,9 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
     return true;
 }
 
-// (#3265) Per-difficulty tuning (difficulty.txt): easy = the Peaceful world, normal, hard.
+// (#3265) Per-difficulty tuning (difficulty.txt): peaceful = the Peaceful world, normal, hard.
 int Difficulty_Index(const std::string& name) {
-    if (name == "easy") return 0;
+    if (name == "peaceful") return 0;
     if (name == "normal") return 1;
     if (name == "hard") return 2;
     return -1;
@@ -2011,13 +2011,13 @@ TEST(Creatures, DifficultyNoOverridesIdentical) {
     const char* row = "dz | beast | aggro=territorial damage=9 cooldown=1.3 sight=20 hearing=11 cunning=0.4 "
                       "mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5 mt_circlerange=4 cn_windback=3 squadtokens=3";
     std::string err;
-    CreatureSpec base, easy, normal, hard;
+    CreatureSpec base, peaceful, normal, hard;
     ASSERT_TRUE(Creatures_ParseLine(row, base, &err, -1)) << err;
-    ASSERT_TRUE(Creatures_ParseLine(row, easy, &err, 0)) << err;
+    ASSERT_TRUE(Creatures_ParseLine(row, peaceful, &err, 0)) << err;
     ASSERT_TRUE(Creatures_ParseLine(row, normal, &err, 1)) << err;
     ASSERT_TRUE(Creatures_ParseLine(row, hard, &err, 2)) << err;
     const std::vector<float> baseD = DiffDigest(base);
-    EXPECT_EQ(DiffDigest(easy), baseD);
+    EXPECT_EQ(DiffDigest(peaceful), baseD);
     EXPECT_EQ(DiffDigest(normal), baseD);
     EXPECT_EQ(DiffDigest(hard), baseD);
 
@@ -2035,7 +2035,7 @@ TEST(Creatures, DifficultyNoOverridesIdentical) {
 
 // (#3265) An override changes only its own difficulty; it may come before the plain key.
 TEST(Creatures, DifficultyOverrideChangesOnlyItsDifficulty) {
-    const char* row = "dz | beast | cunning@hard=0.9 cunning=0.2 mv_heavy=0.5 mv_heavy@easy=0.1 mt_backrange@normal=3.0";
+    const char* row = "dz | beast | cunning@hard=0.9 cunning=0.2 mv_heavy=0.5 mv_heavy@peaceful=0.1 mt_backrange@normal=3.0";
     std::string err;
     CreatureSpec c;
     ASSERT_TRUE(Creatures_ParseLine(row, c, &err, -1)) << err;
@@ -2062,16 +2062,17 @@ TEST(Creatures, DifficultyRejectsUnknownSuffixAndBadOverrides) {
     CreatureSpec c;
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@insane=0.5", c, &err, 0));
     EXPECT_NE(err.find("insane"), std::string::npos) << err;
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@easy=0.5", c, &err, 0));
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@=0.5", c, &err, 0));
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@Hard=0.5", c, &err, 0));
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@hard=2", c, &err, 0));
     EXPECT_FALSE(Creatures_ParseLine("x | beast | speed@hard=1", c, &err, 0));
     EXPECT_TRUE(Creatures_ParseLine("x | beast | cunning@hard=0.5", c, &err, 0)) << err;
     EXPECT_EQ(Difficulty_Index("hard"), 2);
-    EXPECT_EQ(Difficulty_Index("easy"), 0);
+    EXPECT_EQ(Difficulty_Index("peaceful"), 0);
     EXPECT_EQ(Difficulty_Index("normal"), 1);
     EXPECT_EQ(Difficulty_Index("Hard"), -1);
-    EXPECT_EQ(Difficulty_Index("peaceful"), -1);
+    EXPECT_EQ(Difficulty_Index("easy"), -1);
 }
 
 // (#3265) The shipped reaction delays and the table's defaults; a table line touches only its own difficulty.

@@ -678,7 +678,7 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     GymConfig r = cfg;
     r.difficulty = -1;
     r.senseDelay = Difficulty_ReactDelay(worldDifficulty);
-    r.threatScale = worldDifficulty == 0 ? 1.0f : Difficulty_ThreatScale(); // Peaceful's 0 means no hostiles: the gym's easy fights at normal damage
+    r.threatScale = worldDifficulty == 0 ? 1.0f : Difficulty_ThreatScale(); // Peaceful's 0 means no hostiles: the gym's peaceful fights at normal damage
     std::vector<GymFight> out = GymRunAllAt(r);
     worldDifficulty = saved;
     return out;
@@ -865,8 +865,8 @@ int Gym_Main(int argc, char** argv) {
                 cfg.knobsSet = true;
             }
         } else if (!strcmp(argv[i], "--gym-difficulty") && i + 1 < argc) {
-            cfg.difficulty = Difficulty_Index(argv[++i]);   // (#3265) easy / normal / hard
-            if (cfg.difficulty < 0) { printf("gym: unknown difficulty (easy, normal, hard)\n"); return 1; }
+            cfg.difficulty = Difficulty_Index(argv[++i]);   // (#3265) peaceful / normal / hard
+            if (cfg.difficulty < 0) { printf("gym: unknown difficulty (peaceful, normal, hard)\n"); return 1; }
         } else if (!strcmp(argv[i], "--gym-legacy")) {
             cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
         } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {

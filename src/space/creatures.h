@@ -181,16 +181,16 @@ struct CreatureSpec {
 inline bool Creature_HasMoves(const CreatureSpec& c) { return c.mvCircle > 0.0f || c.mvBack > 0.0f || c.mvHeavy > 0.0f || c.mvFeint > 0.0f; }
 
 // "id | faction | key=value ..." (see creatures.txt). False with a reason on an unknown key or a bad value.
-// difficulty -1: key@easy|normal|hard= tokens are checked but not applied; 0/1/2: those for that difficulty are applied after all plain tokens
+// difficulty -1: key@peaceful|normal|hard= tokens are checked but not applied; 0/1/2: those for that difficulty are applied after all plain tokens
 bool Creatures_ParseLine(const std::string& line, CreatureSpec& out, std::string* error = nullptr, int difficulty = -1);
 const CreatureSpec* Creature_Spec(const std::string& speciesId); // resources/data/creatures.txt; nullptr: a plain animal
 const std::vector<CreatureSpec>& Creature_All();
 bool Creatures_TestAdd(const std::string& line, std::string* error = nullptr); // tests: add or replace a row
 bool Creatures_On(); // RAYLIBGAME_CREATURES=0: the old hostile/night animal code (A/B)
 
-// (#3265) Difficulty index = worldDifficulty: 0 easy (the Peaceful world), 1 normal, 2 hard.
+// (#3265) Difficulty index = worldDifficulty: 0 peaceful, 1 normal, 2 hard.
 constexpr int kDifficulties = 3;
-int Difficulty_Index(const std::string& name);       // 0..2 for exactly the lowercase names easy, normal, hard, else -1
+int Difficulty_Index(const std::string& name);       // 0..2 for exactly the lowercase names peaceful, normal, hard, else -1
 struct DifficultyTune { float react = 0.18f; float sight = 1.0f, hearing = 1.0f, cooldown = 1.0f; }; // react: s a creature sees its target's melee phase late; the others multiply every creature row
 struct DifficultyTable { DifficultyTune t[kDifficulties]; DifficultyTable() { t[0].react = 0.25f; t[1].react = 0.18f; t[2].react = 0.12f; } };
 bool Difficulty_ParseTable(const std::string& text, DifficultyTable& out, std::string* error = nullptr);
