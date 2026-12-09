@@ -635,6 +635,29 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     if (cfg.cunning >= 0.0f) spec.cunning = std::min(cfg.cunning, 1.0f);
     if (cfg.squad >= 0) spec.squad = cfg.squad != 0; // (#3252)
     if (cfg.squadTokens > 0) spec.squadTokens = cfg.squadTokens;
+    // (#3253) --gym-set key=value,... overrides single fields of the species row for this run only: the data files never change.
+    for (size_t at = 0; at < cfg.setSpec.size(); ) {
+        const size_t to = cfg.setSpec.find(',', at);
+        const size_t end = to == std::string::npos ? cfg.setSpec.size() : to;
+        const std::string item = cfg.setSpec.substr(at, end - at);
+        const size_t eq = item.find('=');
+        const std::string key = item.substr(0, eq);
+        const float v = eq == std::string::npos ? 0.0f : (float)atof(item.substr(eq + 1).c_str());
+        if (key == "mv_light") spec.mvLight = v;
+        else if (key == "mv_circle") spec.mvCircle = v;
+        else if (key == "mv_back") spec.mvBack = v;
+        else if (key == "mv_heavy") spec.mvHeavy = v;
+        else if (key == "mv_feint") spec.mvFeint = v;
+        else if (key == "heavywind") spec.heavyWind = v;
+        else if (key == "heavydamage") spec.heavyDamage = v;
+        else if (key == "cooldown") spec.cooldown = v;
+        else if (key == "windup") spec.windUp = v;
+        else if (key == "damage") spec.damage = v;
+        else if (key == "feintgap") spec.feintGap = v;
+        else { printf("gym: unknown --gym-set key '%s'\n", key.c_str()); return {}; }
+        if (to == std::string::npos) break;
+        at = to + 1;
+    }
     if (!cfg.knobsSet && !cfg.personality.empty() && !Personality_Find(spec, cfg.personality)) return {};
 
     std::vector<GymFight> out;
@@ -816,6 +839,8 @@ int Gym_Main(int argc, char** argv) {
             cfg.squad = atoi(argv[++i]) != 0 ? 1 : 0;      // (#3252) 0/1 overrides the species row's squad
         } else if (!strcmp(argv[i], "--gym-squad-tokens") && i + 1 < argc) {
             cfg.squadTokens = std::max(0, atoi(argv[++i])); // (#3252)
+        } else if (!strcmp(argv[i], "--gym-set") && i + 1 < argc) {
+            cfg.setSpec = argv[++i];                        // (#3253) key=value,... overrides of the species row, gym only
         } else if (!strcmp(argv[i], "--gym-personality") && i + 1 < argc) {
             cfg.personality = argv[++i];                    // (#3249) forces this preset of the species
         } else if (!strcmp(argv[i], "--gym-knobs") && i + 1 < argc) {
