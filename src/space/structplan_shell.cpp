@@ -487,7 +487,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     auto tryAdd = [&](PartType type, Int3 cell, uint8_t orient, uint8_t mat, SpRole role, int k) {
         if (occ.count({ cell.x, cell.y, cell.z })) return;
         for (size_t v = 0; v < m.volumes.size(); ++v)
-            if (m.storeys[v] > k && SpCellIn(m.volumes[v], cell.x / 2, cell.z / 2)) return;
+            if (SpCellIn(m.volumes[v], cell.x / 2, cell.z / 2)) return; // any volume: a lower wing's roof comes later
         add(Part{ type, cell, orient, mat }, role);
         occ.insert({ cell.x, cell.y, cell.z });
     };
