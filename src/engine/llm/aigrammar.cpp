@@ -296,6 +296,26 @@ bool AiGrammar_GoalText(const AiJson& ctx, std::string* text, std::string* err) 
     return true;
 }
 
+// Dispatch by grammar id: the two builders above, else false ("unknown grammar <id>").
+bool AiGrammar_Text(const AiSchema& s, const AiJson& ctx, std::string* text, std::string* err) {
+    if (err) err->clear();
+    if (s.grammar == "trade_reply_v1") return AiGrammar_TradeText(ctx, text, err);
+    if (s.grammar == "goal_lines_v1") return AiGrammar_GoalText(ctx, text, err);
+    if (err) *err = "unknown grammar " + s.grammar;
+    return false;
+}
+
+// Text then compile, rule `root`; a compile failure names the grammar the text came from.
+bool AiGrammar_Compile(const AiSchema& s, const AiJson& ctx, LlmGrammar* out, std::string* err) {
+    std::string text;
+    if (!AiGrammar_Text(s, ctx, &text, err)) return false;
+    if (!Gram_CompileText(text, "root", out, err)) {
+        if (err) *err = "grammar " + s.grammar + ": " + *err;
+        return false;
+    }
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -392,5 +412,35 @@ TEST(AiGrammarGoal, RejectsTooManyKinds) {
     std::string text;
     EXPECT_FALSE(AiGrammar_GoalText(ctx, &text, &err));
     EXPECT_NE(err.find("too many"), std::string::npos) << err;
+}
+
+TEST(AiGrammarDispatch, CompilesKnownIds) {
+    const char* const ids[] = {"trade_reply", "goal_lines"};
+    for (const char* id : ids) {
+        AiSchema s;
+        std::string err;
+        ASSERT_TRUE(AiSchema_Load(id, &s, &err)) << id << ": " << err;
+        AiJson ctx;
+        ASSERT_TRUE(AiJson_Parse("{}", &ctx, &err)) << err;
+
+        LlmGrammar g;
+        ASSERT_TRUE(AiGrammar_Compile(s, ctx, &g, &err)) << id << ": " << err;
+        // goal_lines' fallback is the empty string, so the grammar must accept it.
+        if (s.id == "goal_lines") EXPECT_TRUE(Gram_Matches(g, "")) << id;
+        if (s.id == "trade_reply")
+            EXPECT_TRUE(Gram_Matches(g, R"({"act":"chat","mood":"flat","say":["Not today, friend."],"deal":null})")) << id;
+    }
+}
+
+TEST(AiGrammarDispatch, UnknownGrammarId) {
+    AiSchema s;
+    s.grammar = "nope";
+    AiJson ctx;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse("{}", &ctx, &err)) << err;
+
+    LlmGrammar g;
+    EXPECT_FALSE(AiGrammar_Compile(s, ctx, &g, &err));
+    EXPECT_NE(err.find("unknown grammar"), std::string::npos) << err;
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

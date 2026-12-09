@@ -159,7 +159,7 @@ TEST(AiSchema, LoadKnownIds) {
         std::string err;
         ASSERT_TRUE(AiSchema_Load(id, &s, &err)) << id << ": " << err;
         EXPECT_EQ(s.id, id);
-        EXPECT_EQ(s.grammar, "pending-3121");
+        EXPECT_EQ(s.grammar, std::string(id) + "_v1");
         std::string why;
         EXPECT_TRUE(AiSchema_FallbackValid(s, &why)) << id << ": " << why;
     }
