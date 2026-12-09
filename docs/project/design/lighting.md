@@ -23,9 +23,8 @@ lights stay true point lights. Quality settings (anti-aliasing, a render level) 
 ## Design
 
 Sun and sky
-- Sun shadows use two cascades, near +-32 m and far +-200 m, 2048 each, with bilinear PCF and normal offset.
-  shadow.glsl is shared and uses hardware compare. Grass casts no shadow. Terrain shadows past the far cascade (#138)
-  are done.
+- Sun shadows use three cascades, near +-32 m, far +-200 m and wide +-2,000 m (#138; terrain and parts only), 2048
+  each, with bilinear PCF and normal offset. shadow.glsl is shared and uses hardware compare. Grass casts no shadow.
 - Sky light (architecture.md): `fragSky` from depth below the surface times a short-ray openness probe. Night light is
   the moonlit-sky ambient alone (moonlight scale 0.06). Within 40 m of the surface, cave mouths and shafts get at
   least 0.6 x (1 - depth/40 m) of their open sky.
@@ -51,7 +50,8 @@ Graphics tracker (#128)
 - Done: hemisphere ambient (#130), HDR and auto-exposure (#131), AO (#132), depth prepass (#133), GPU culling and Hi-Z
   (#134), reverse-Z (#135), far terrain shadows (#138), Forward+ (#139), bloom (#140), alpha-to-coverage (#141),
   atmospheric scattering (#142).
-- Open: octahedral impostors for far trees (#136), screen-space contact shadows (#137). TAA is not planned.
+- Open: octahedral impostors for far trees (#136), screen-space contact shadows (#137). TAA for low-end machines, with a
+  render-scale option, is planned under #1924 (user, 2026-12-09; it replaces "TAA is not planned"). Not built yet.
 - Plan 6 GPU terrain (#143) and PBR detail maps (#151) are also under #128.
 
 Quality settings
@@ -73,6 +73,9 @@ Quality settings
 - decisions.md: reverse-Z (#135) and the terrain arena (#144) shipped with off switches; the Plan 11 rendering track
   (#1703) covers body-local shadows, particles and creatures; terrain cost (#1610) item 3 was dropped; staggering the
   far cascade was rejected.
+- 2026-12-09 (miplands research #3331): build a sky-visibility and enclosure volume as the design for #1765; bounce
+  light (#1013) and point-light shadows from the same volume (#1576) follow only if captures of it convince. Add TAA
+  for low-end machines together with a render-scale option (#1924); this overrides the earlier "TAA is not planned".
 
 ## Build status and steps
 

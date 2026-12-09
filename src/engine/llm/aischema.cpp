@@ -1,4 +1,5 @@
 #include "llm/aischema.h"
+#include "llm/aigrammar.h"
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -113,7 +114,15 @@ bool AiSchema_CheckLine(const AiSchema& s, const std::string& line, std::string*
         if (given->kind != AiJson::Obj) { Fail(reason, "ctx is not an object"); return false; }
         ctx = *given;
     }
-    return AiSchema_Validate(s.validator, *out, ctx, reason);
+    bool ok = AiSchema_Validate(s.validator, *out, ctx, reason);
+    if (!ok) return false;
+    if (s.grammar == "trade_reply_v1" && out->kind == AiJson::Str) {
+        LlmGrammar g;
+        std::string gerr;
+        if (!AiGrammar_Compile(s, ctx, &g, &gerr)) { Fail(reason, "grammar: " + gerr); return false; }
+        if (!Gram_Matches(g, out->s)) { Fail(reason, "grammar: no match"); return false; }
+    }
+    return true;
 }
 
 // Every line of text (one trailing CR stripped); blank lines count in n but are not reported. Returns the failing count.
@@ -149,7 +158,6 @@ const char* const kGoodText =
 // trade_reply_v1 with a sell entry for egg: 32 in stock, price band 99..134 copper.
 const char* const kTradeCtx =
     R"({"ctx":{"items":[{"id":"egg","side":"sell","qty":32,"lo":99,"hi":134}]})";
-const char* const kTradeSay = R"(,"say":["Two eggs, one silver twenty."]}})";
 }  // namespace
 
 TEST(AiSchema, LoadKnownIds) {
@@ -193,10 +201,10 @@ TEST(AiSchema, CheckLineTradeReply) {
     std::string err;
     ASSERT_TRUE(AiSchema_Load("trade_reply", &s, &err)) << err;
     std::string reason;
-    const std::string good = std::string(kTradeCtx) + R"(,"out":{"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":120})" + kTradeSay;
+    const std::string good = std::string(kTradeCtx) + R"(,"out":"offer warm\nTwo eggs, one silver twenty.\nsell egg 2 120\n"})";
     EXPECT_TRUE(AiSchema_CheckLine(s, good, &reason)) << reason;
     // price 200 is over the entry's band (99..134 copper)
-    const std::string over = std::string(kTradeCtx) + R"(,"out":{"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":200})" + kTradeSay;
+    const std::string over = std::string(kTradeCtx) + R"(,"out":"offer warm\nTwo eggs, one silver twenty.\nsell egg 2 200\n"})";
     EXPECT_FALSE(AiSchema_CheckLine(s, over, &reason));
     EXPECT_NE(reason.find("band"), std::string::npos) << reason;
     // not JSON at all: the reason says so before the validator runs
@@ -220,11 +228,35 @@ TEST(AiSchema, CheckTextCountsFailingLines) {
     AiSchema s;
     std::string err;
     ASSERT_TRUE(AiSchema_Load("trade_reply", &s, &err)) << err;
-    const std::string good = std::string(kTradeCtx) + R"(,"out":{"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":120})" + kTradeSay;
+    const std::string good = std::string(kTradeCtx) + R"(,"out":"offer warm\nTwo eggs, one silver twenty.\nsell egg 2 120\n"})";
     const std::string text = good + "\n\n{}";   // line 1 valid, line 2 blank, line 3 an object with no out
     std::string report;
     EXPECT_EQ(AiSchema_CheckText(s, text, &report), 1);
     EXPECT_NE(report.find("1: OK"), std::string::npos) << report;
     EXPECT_NE(report.find("3: "), std::string::npos) << report;
+}
+
+TEST(AiSchema, TraderEvalFallbacksPass) {
+    AiSchema s;
+    std::string err;
+    ASSERT_TRUE(AiSchema_Load("trade_reply", &s, &err)) << err;
+    FILE* f = fopen("resources/ai/evals/trader-v1.fallback.jsonl", "rb");
+    ASSERT_TRUE(f != nullptr);
+    std::string text;
+    char buf[4096];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, got);
+    fclose(f);
+    std::string report;
+    EXPECT_EQ(AiSchema_CheckText(s, text, &report), 0) << report;
+    int oks = 0;
+    size_t pos = 0;
+    while (pos < report.size()) {
+        size_t nl = report.find('\n', pos);
+        std::string line = nl == std::string::npos ? report.substr(pos) : report.substr(pos, nl - pos);
+        pos = nl == std::string::npos ? report.size() : nl + 1;
+        if (line.size() >= 4 && line.compare(line.size() - 4, 4, ": OK") == 0) ++oks;
+    }
+    EXPECT_EQ(oks, 200);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
