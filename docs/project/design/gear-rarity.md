@@ -1,0 +1,84 @@
+# Gear rarity and affixes (the loot layer)
+
+State: Designed (2026-12-09). Area: lighting (combat and items); the anvil and stations with progression.
+Tracking: #3329 (gear rarity and affixes), parent #166 (armour and weapons); #3330 (armour first slice, being reworked to
+composed armour); #1446 (per-item instance data), #1449 (composed items), #1613 (anvil forging).
+
+Sources (2026-12-09):
+- The user's rulings in the session of 2026-12-09, recorded on #3329 (four comments) and in docs/notes/decisions.md
+  "Gear, skills and endgame (user, 2026-12-09)"
+- Affix table draft: Z:\claude-media\notes\gear\2026-12-09-affix-table-draft.md (the full table with ranges)
+- design/combat-and-gear.md (the composed base layer this builds on)
+
+## What it is
+An ARPG / Minecraft Apotheosis-style loot layer over the composed gear: weapons, armour, tools and shields roll a rarity
+and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, never level-gated: the material tier
+(T0-T7, the factory ladder) is the item's tier and caps how strong its affixes roll.
+
+## Design
+### Two ladders
+- **Material tier** (T0 hide/stone .. T7 composite): base stats from the parts and anvil quality (as built for tools),
+  and the cap on affix ranges.
+- **Rarity**: Common, Uncommon, Rare, Epic, Mythic, Ancient (six, Apotheosis-like). Colours GUESS grey, green, blue,
+  purple, orange, red.
+- Power curve: a Mythic of tier N is about a Common of tier N+1.5; the factory stays the spine, a great find carries you
+  about a tier and a half.
+
+### Affixes
+- Count by rarity: Common 0, Uncommon 1, Rare 2, Epic 3, Mythic 4, Ancient 4 plus a fixed special effect (implicit).
+- Each affix has a range at T0 and at T7 (linear between); the item's tier picks the range and the rarity raises the
+  floor of the roll: Common-Uncommon 0-50%, Rare 20-70%, Epic 40-85%, Mythic 60-100%, Ancient 85-110%.
+- No prefix/suffix split: exclusive groups (one added element, one of each resistance) and the rarity counts keep items
+  sane. Some affixes have a minimum rarity (leech Rare+, all resistances Epic+).
+- Data: `resources/data/affixes.txt` (id, item kinds, group, min rarity, weight, T0 range, T7 range, text). First draft
+  of ~41 affixes in the affix table note: weapons (damage %, flat added heat/cold/energy, attack speed, crit chance and
+  crit damage, bleed and poison on hit, poise damage, stamina cost, leech, armour penetration, reach, damage to elites,
+  durability, ranged draw/projectile/ammo/weak spot), armour (flat armour, one resistance, all resistances, max health,
+  poise, stamina regen, status resistance, thorns, health regen, weight, dodge cost, temperature comfort, oxygen),
+  shields (block, parry window, block stamina, bash), tools (speed, yield, area, skill XP).
+- Elemental damage is flat added; conversion may come later as a keystone.
+- Crits exist only as affix stats (and a small base crit on knives).
+- Gear boosts skills: +1 rank to a named perk (Epic+), and an Ancient implicit can count a named keystone as slotted.
+- Resistances count toward the ~95% per-type cap (#166).
+
+### Sources and odds
+- Loot from POIs (tier fixed at worldgen), creatures (tier, elites), depth, the body (planet < moon < ring), bosses and
+  trials (design/endgame.md).
+- Rarity odds = the source's table x difficulty (a bump on Hard) x combat level (the sum of the combat skill levels,
+  design/skills.md): GUESS each Rare+ weight x (1 + 0.02 x combat level), capped x3; very rare early, a reasonable chase
+  mid to late game. Trials add +10% per challenge tier. Odds only; nothing is gated by level.
+- Loot is rolled per player (multiplayer): each player who contributed rolls their own drop with their own odds.
+- Ancient: endgame sources (moon and ring vaults, bosses, the deep underground, high trial guardians) and the T6-T7
+  reforge with Ancient essence.
+- Elite creatures (yes): a small chance per spawn, higher in high-tier POIs and on Hard, a visible tell; 8 modifiers
+  first (Frenzied, Armoured, Venomous, Vampiric, Shielded, Splitting, Volatile, Tracker); better drops.
+
+### Crafting loop
+- Crafted gear starts plain; a crafting bench adds one chosen affix for rarity materials (shards salvaged from loot).
+- Salvage: an item breaks into shards of its rarity. A reforging station (T2-T3) rerolls or raises rarity; raising
+  needs shards of the next rarity; stations for higher shards sit at higher factory tiers.
+- Moving up a material tier: a station transfers an item's affixes onto a new higher-tier base for shards; the values
+  re-roll inside the new tier's range (keep the affixes, not the numbers).
+- Sockets: Common-Rare 0-1, Epic 1-2, Mythic-Ancient 2-3; a socketing station adds one up to the rarity's cap. Gems as
+  in #166 (armour gems give the matching resistance; gem weapons split 80/20).
+- Wear: at 0 durability the item gives no stats until repaired; affixes are never lost.
+- Uniques (fixed affixes and an effect) and sets: later, as boss and trial drops.
+
+### Engineering
+- Rarity, affixes and rolls live in the per-copy item data (#1446). One stat-block function per item kind (weapons as
+  today's Composed_Stats; armour `ArmourStats(parts, quality)`, #3330 rework) that affixes add to; the damage path stays
+  one function.
+- Multiplayer sends the copy data; a protocol number if the instance data's wire form changes.
+
+## Build order (one PR each; after the #3330 armour rework)
+1. Item copy data + rarity + affix table + stat block + tooltips (rarity colours, compare with worn).
+2. Loot rolls in POI chests and creature drops (per player).
+3. Salvage + crafting-bench affix.
+4. Reforging station, affix transfer, socketing station.
+5. Elite creatures.
+6. Crits.
+7. Later: uniques and sets.
+
+## Open questions
+- Affix numbers: tune after a combat sim against creature tiers and the 1.5-tier curve.
+- Rarity colours (GUESS).

@@ -1,0 +1,78 @@
+# Skills (use-based XP, long trees, keystone loadouts)
+
+State: Building for the first slices (8 skills with short trees shipped: #883, #919, #920); the overhaul below is
+Designed (2026-12-09). Area: lighting for the combat skills, progression for gathering and crafting, ui-ux for the
+Skills tab; route through the coordinator.
+Tracking: #167 (skills: use-based XP and perk trees); feeds #3329 (rarity odds use the combat level).
+
+Sources (2026-12-09):
+- The user's rulings in the session of 2026-12-09, recorded on #167 (six comments) and in docs/notes/decisions.md
+  "Gear, skills and endgame (user, 2026-12-09)"; the 2026-11-18 skills rulings (skills.txt header)
+- Drafts with every node: Z:\claude-media\notes\skills\2026-12-09-skills-overhaul.md (framework),
+  2026-12-09-combat-trees-draft.md (9 combat trees), 2026-12-09-noncombat-trees-draft.md (gathering, crafting, movement)
+
+## What it is
+Like Icarus, but with longer trees and a grind that stays relevant all game. Skills level by doing; each level gives a
+point in that skill's tree. Skills never gate tech: tiers and quests gate what can be built, skills make you better at it.
+Endgame combat stays hard and rewarding, and build choices (keystones, gear, weapon families) make play styles differ.
+
+## Design
+### XP and levels
+- RuneScape XP curve: XP to level L = floor(1/4 x sum over n = 1..L-1 of floor(n + 300 x 2^(n/7))). Level 50 =
+  101,333 XP; 92 = 6.5M (half of 99); 99 = 13,034,431. Level 99 is a soft max: levelling goes on without end.
+- Pace: 60-100 hours of focused play to 99 in one skill; the existing XP-rate world setting speeds it up.
+- XP scales with the target's tier and the difficulty, not the action count (GUESS: x1.8 a creature tier, elites x3,
+  challenge tier bonus; targets more than 2 tiers below your gear give 10%). Gathering XP by the resource's tier.
+- Death keeps costing some XP toward the next level (2026-11-18 rule).
+
+### Trees
+- Six tiers, open at skill level 1, 15, 30, 50, 75, 99 (tier 1 at level 1, so points can always be spent).
+- Rank budget: each tier holds more ranks than the points earned while it is the newest open tier (GUESS ~25, 25, 35,
+  40, 40, 10 ranks; ~175 finite ranks a tree, ~75 still open at 99), so you choose what to stack, can keep stacking
+  early perks later, and late levels have a place to go.
+- Tiers 1-3: passive stats and weapon-family moves. Tiers 4-6: keystones (an upside and a real drawback) and abilities.
+  Level 99 opens the skill's signature capstone and a cosmetic mark.
+- Past 99: each level gives a point for infinite perks with greatly diminished returns: bonus = max x (1 - 0.97^n)
+  (GUESS), several per skill; the XP cost also doubles every 7 levels.
+- Synergy perks need two skills at 30+ (e.g. spear and shield).
+- Abilities cost stamina (or power) and have a cooldown; one per held weapon, bound from the family's learned abilities.
+- Respec: the craftable item (2026-11-18), refunding points inside one skill.
+
+### Choice cost: uncapped + loadout
+- XP and perks are uncapped (one character can learn everything over time), but keystones work only while slotted.
+- Two pools: a combat loadout and a work loadout; each has 2 slots plus 1 for each skill at 99 in its group, no maximum.
+  At most one keystone per skill family. Swapped at a camp, bed or bench, never mid-fight.
+- Gear can add a perk rank (Epic+) or count a keystone as slotted (an Ancient implicit) (design/gear-rarity.md).
+
+### The skills (23)
+- Combat, by weapon family: Blades, Blunt, Polearms, Knives and Unarmed, Shields, Armour (light, medium, heavy
+  branches), Bows, Firearms, Thrown. Magic schools later (#1001). **Combat level** = the sum of the combat skill
+  levels; it raises loot rarity odds (#3329).
+- Gathering: Excavation (Mining and Digging merged; existing XP and perks map into it), Woodcutting, Foraging, Farming,
+  Fishing (new), Husbandry (new: taming, breeding, a companion).
+- Crafting: Smithing (new: anvil quality, salvage, reforging costs, sockets), Cooking (new), Alchemy (new; coordinate
+  with progression's magic crafting), Building, Engineering (new: machine speed and power, never gates a machine).
+- Movement and survival: Athletics, Survival, Piloting (new; coordinate with space).
+- Example keystones (all in the drafts): Blades Duellist (parries refund all stamina; plain blocks give no protection) or
+  Reaver (heavies bleed and heal; no parry); Excavation Vein Miner (breaks a whole vein; wear x3, stamina x2) or Surgeon;
+  Smithing Masterwork (quality to 120%; double the strikes) or Mass Forge.
+
+### Endgame scaling (with design/endgame.md)
+- Enemies scale by place (planet < moon < ring, depth, POI tier, elites), plus endless challenge tiers inside trials.
+- Per-player scaling, full (GW2-style): outside high-tier POIs a player's damage dealt and taken is scaled to a matched
+  player for their own combat level and gear, so a low-level friend can join late, take part and earn loot. A POI's
+  tier is a floor: high-tier POIs stay deadly. The server owns the scaling numbers.
+
+## Build order (one PR each; combat first, then every other tree)
+1. Framework: six tiers, keystone pools and slots, infinite perks, the RuneScape curve, target-tier XP; skills.txt format
+   additions; save migration (Mining + Digging -> Excavation).
+2. Melee and defence skills (Blades, Blunt, Polearms, Knives and Unarmed, Shields, Armour), their XP events, combat level.
+3. Ranged skills (Bows, Firearms, Thrown; with #1221).
+4. Per-player scaling and per-player loot (with #3329 slice 2).
+5. Challenge tiers (trials, design/endgame.md).
+6. Gathering and crafting trees, new skills (Fishing, Husbandry, Smithing, Cooking, Alchemy, Engineering, Piloting).
+7. Synergy perks; Magic schools with #1001.
+
+## Open questions
+- All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
+- Alchemy and Piloting trees: confirm with progression and space before building.

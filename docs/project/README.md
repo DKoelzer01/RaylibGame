@@ -21,6 +21,9 @@ the vision, design and status spread over seven places that contradicted each ot
 
 ## Upkeep
 - A PR that changes a feature's state updates its features.md row in the same PR.
+- An implementation PR also updates its feature's design file where the build differs from or settles the design, and
+  the knowledge cards for the files it changes (`kb_for_paths`; edit the card in the PR or `kb_propose` a new fact),
+  listed in the PR body under "Docs and knowledge" (user, 2026-12-09).
 - A decisions PR marks each ruling it replaces with "Superseded by <date>".
 - New questions for Dewey go in questions.md; answered ones move into decisions.md.
 - Where the knowledge store and the board disagree, the knowledge store wins; fix the board.
