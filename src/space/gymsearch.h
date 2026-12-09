@@ -22,6 +22,7 @@ struct GymBands {
     double pressureLo = 0.20, pressureHi = 0.40;  // share of the bot's health removed per fight (D2)
     double secondsLo = 12.0, secondsHi = 30.0;    // fight length (D2)
     double winMax = 0.10;                         // creature win-rate ceiling, lone Scavenger (D2)
+    double winMin = 0.0;  // creature win-rate floor (0: none; the group band, D2)
     double shareFloor = 0.08, shareCeil = 0.45;   // each move's share of picks (GUESS)
     double passiveWeight = 2.0, timeoutWeight = 1.0, limitPenalty = 0.25; // GUESS
 };
@@ -38,6 +39,7 @@ struct GymAggregate {   // what the fights of one candidate add up to
 double GymSearch_BandScore(const GymAggregate& a, const GymBands& b);
 // limitPenalty per weight of x[5] on a search limit: x[0] <= 0 or x[i>=1] <= 0.05 (the floors of GymSearch_WithWeights), or any x >= 3.0 (1e-9 tolerance).
 double GymSearch_LimitPenalty(const double x[5], const GymBands& b);
+GymBands GymSearch_GroupBands();
 
 struct GymSearchConfig {
     std::string creature = "cave_scavenger";
@@ -46,7 +48,8 @@ struct GymSearchConfig {
     float maxSeconds = 90.0f;
     float botLevel = 1.0f;
     uint8_t rosterTiers = 0; // (#3246) bit per SparTier; 0: the single bot level
-    bool group = false; // 3 v 1 bands: needs the 3 v 1 arena (#3245), not built yet
+    bool group = false; // 3 v 1 (the group bands: a creature win of 25-40% vs the Mid tier)
+    int mapEvals = 0; int grid = 5; int mapMode = 2; float worstWeight = 0.5f; std::string archiveOut; // (#3251) mapEvals>0: MAP-Elites; mapMode 0 single, 1 group, 2 joint
 };
 
 struct GymSearchResult {
@@ -73,7 +76,23 @@ bool GymSearch_Resolve(const GymConfig& in, GymConfig& out);
 bool GymSearch_Configs(const GymSearchConfig& cfg, GymConfig& train, GymConfig& held);
 
 // Run `fights` gym fights; fitness and moveMix are means over fights, winRate = share with winner==2.
-GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed);
+GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed, const GymBands& bands = GymBands{});
+
+struct GymRosterScore {
+    GymScore all;
+    double style[(int)SparStyle::Count] = {};
+    int styleFights[(int)SparStyle::Count] = {};
+    double mean = 0, worst = 0, fitness = 0;
+};
+
+// The band score of each style's fights (the aggregate of that style's fights, as GymSearch_Evaluate scores a run);
+// mean = mean over the styles that had fights; worst = the smallest of them; fitness = mean - worstWeight * (mean - worst).
+// With no roster (every fight style -1) there is one bucket: mean = worst = all.fitness.
+GymRosterScore GymSearch_EvaluateRoster(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed, const GymBands& bands, double worstWeight);
+
+// The pure part: n values with counts; styles with count 0 are skipped (all skipped: mean = worst = fitness = 0).
+// Writes mean and worst, returns fitness as above.
+double GymSearch_RosterCombine(const double style[], const int count[], int n, double worstWeight, double& mean, double& worst);
 
 // Full CMA-ES search. log may be null.
 GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log);

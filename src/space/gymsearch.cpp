@@ -26,6 +26,7 @@ double GymSearch_BandScore(const GymAggregate& a, const GymBands& b) {
 
     // Win rate ceiling
     if (a.winRate > b.winMax) penalty += (a.winRate - b.winMax) / b.winMax;
+    if (b.winMin > 0.0 && a.winRate < b.winMin) penalty += (b.winMin - a.winRate) / b.winMin;
 
     // Penalties for timeouts and passivity
     penalty += b.timeoutWeight * a.timeoutRate;
@@ -67,6 +68,17 @@ double GymSearch_LimitPenalty(const double x[5], const GymBands& b) {
     }
 
     return penalty;
+}
+
+GymBands GymSearch_GroupBands() {
+    GymBands b;
+    b.pressureLo = 0.0;
+    b.pressureHi = 1.0;
+    b.secondsLo = 0.0;
+    b.secondsHi = 1e9;
+    b.winMin = 0.25;
+    b.winMax = 0.40;
+    return b;
 }
 
 // One fight's band score (a diagnostic): -1.0 when no strike was attempted (sum of strikes[0..4] is 0); else GymSearch_BandScore of a one-fight GymAggregate with dealt=(100-clamp(botHealth,0,100))/100, seconds=f.seconds, winRate=(winner==2), timeoutRate=(winner==0), passiveRate=0, mix all 0 (so no variety term), default GymBands. creatureHp0 and maxSeconds are unused ((void) them).
@@ -137,27 +149,29 @@ bool GymSearch_Configs(const GymSearchConfig& cfg, GymConfig& train, GymConfig& 
     base.maxSeconds = cfg.maxSeconds;
     base.botLevel = cfg.botLevel;
     base.rosterTiers = cfg.rosterTiers;
+    base.group = cfg.group ? 3 : 1;
+    if (cfg.group && cfg.rosterTiers == 0) base.rosterTiers = 2; // the Mid tier bit, 1 << (int)SparTier::Mid
 
     if (!GymSearch_Resolve(base, train)) return false;
     held = train;
 
-    train.rosterTiers = cfg.rosterTiers;
+    train.rosterTiers = base.rosterTiers;
     train.rosterSet = 0;
-    held.rosterTiers = cfg.rosterTiers;
+    held.rosterTiers = base.rosterTiers;
     held.rosterSet = 1;
     return true;
 }
 
-GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed) {
+static GymScore ScoreFights(const CreatureSpec& spec, const std::vector<GymFight>& fights, const GymBands& bands) {
     GymScore gs;
-    gs.fights = fights;
+    gs.fights = fights.size();
+    if (fights.empty()) return gs;
+
     double totalDealt = 0.0, totalSeconds = 0.0;
     int creatureWins = 0, timeouts = 0, passives = 0;
     long long totalMoves = 0;
 
-    for (int i = 0; i < fights; ++i) {
-        uint32_t fightSeed = seed * 2654435761u + (uint32_t)i * 40503u + 1u;
-        GymFight f = Gym_RunFight(spec, resolved, fightSeed);
+    for (const GymFight& f : fights) {
         totalDealt += (100.0 - std::min(std::max((double)f.botHealth, 0.0), 100.0)) / 100.0;
         totalSeconds += f.seconds;
         if (f.winner == 2) ++creatureWins;
@@ -171,11 +185,12 @@ GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved,
         }
     }
 
-    gs.meanSeconds = totalSeconds / fights;
-    gs.winRate = (double)creatureWins / fights;
-    gs.dealt = totalDealt / fights;
-    gs.timeoutRate = (double)timeouts / fights;
-    gs.passiveRate = (double)passives / fights;
+    int n = fights.size();
+    gs.meanSeconds = totalSeconds / n;
+    gs.winRate = (double)creatureWins / n;
+    gs.dealt = totalDealt / n;
+    gs.timeoutRate = (double)timeouts / n;
+    gs.passiveRate = (double)passives / n;
     if (totalMoves > 0) {
         for (int m = 0; m < (int)MoveKind::Count; ++m) {
             gs.moveMix[m] /= (double)totalMoves;
@@ -196,17 +211,90 @@ GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved,
     agg.has[(int)MoveKind::BackOff] = spec.mvBack > 0.0f;
     agg.has[(int)MoveKind::Heavy] = spec.mvHeavy > 0.0f;
     agg.has[(int)MoveKind::Feint] = spec.mvFeint > 0.0f;
-    gs.fitness = GymSearch_BandScore(agg, GymBands{});
+    gs.fitness = GymSearch_BandScore(agg, bands);
     return gs;
+}
+
+GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed, const GymBands& bands) {
+    std::vector<GymFight> run(fights);
+    for (int i = 0; i < fights; ++i) {
+        uint32_t fightSeed = seed * 2654435761u + (uint32_t)i * 40503u + 1u;
+        run[i] = Gym_RunFight(spec, resolved, fightSeed);
+    }
+    return ScoreFights(spec, run, bands);
+}
+
+double GymSearch_RosterCombine(const double style[], const int count[], int n, double worstWeight, double& mean, double& worst) {
+    double sum = 0.0;
+    int valid = 0;
+    worst = 1e300;
+
+    for (int i = 0; i < n; ++i) {
+        if (count[i] > 0) {
+            sum += style[i];
+            if (style[i] < worst) worst = style[i];
+            ++valid;
+        }
+    }
+
+    if (valid == 0) {
+        mean = worst = 0.0;
+        return 0.0;
+    }
+
+    mean = sum / valid;
+    return mean - worstWeight * (mean - worst);
+}
+
+GymRosterScore GymSearch_EvaluateRoster(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed, const GymBands& bands, double worstWeight) {
+    GymRosterScore rs;
+    std::vector<std::vector<GymFight>> byStyle((int)SparStyle::Count);
+    std::vector<GymFight> all(fights);
+
+    for (int i = 0; i < fights; ++i) {
+        uint32_t fightSeed = seed * 2654435761u + (uint32_t)i * 40503u + 1u;
+        GymFight f = Gym_RunFight(spec, resolved, fightSeed);
+        all[i] = f;
+        if (f.style >= 0 && f.style < (int)SparStyle::Count) {
+            byStyle[f.style].push_back(f);
+        }
+    }
+
+    rs.all = ScoreFights(spec, all, bands);
+
+    bool anyStyle = false;
+    for (int s = 0; s < (int)SparStyle::Count; ++s) {
+        if (!byStyle[s].empty()) {
+            anyStyle = true;
+            break;
+        }
+    }
+
+    if (!anyStyle) {
+        rs.mean = rs.worst = rs.fitness = rs.all.fitness;
+    } else {
+        double styleScores[(int)SparStyle::Count] = {};
+        int styleCounts[(int)SparStyle::Count] = {};
+        for (int s = 0; s < (int)SparStyle::Count; ++s) {
+            styleCounts[s] = byStyle[s].size();
+            if (styleCounts[s] > 0) {
+                GymScore gs = ScoreFights(spec, byStyle[s], bands);
+                styleScores[s] = gs.fitness;
+            }
+        }
+        rs.fitness = GymSearch_RosterCombine(styleScores, styleCounts, (int)SparStyle::Count, worstWeight, rs.mean, rs.worst);
+        for (int s = 0; s < (int)SparStyle::Count; ++s) {
+            rs.style[s] = styleScores[s];
+            rs.styleFights[s] = styleCounts[s];
+        }
+    }
+
+    return rs;
 }
 
 GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
     auto t0 = std::chrono::steady_clock::now();
     GymSearchResult result;
-    if (cfg.group) {
-        if (log) fprintf(log, "gym-search: group mode needs the 3 v 1 arena (#3245)\n");
-        return result;
-    }
 
     // Look up spec.
     const CreatureSpec* spec = Creature_Spec(cfg.creature);
@@ -215,6 +303,8 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
     // Resolve gym config.
     GymConfig gymCfg, heldCfg;
     if (!GymSearch_Configs(cfg, gymCfg, heldCfg)) return result;
+
+    const GymBands bands = cfg.group ? GymSearch_GroupBands() : GymBands{};
 
     // Base weights from the spec.
     double baseW[5] = { (double)spec->mvLight, (double)spec->mvCircle, (double)spec->mvBack,
@@ -226,8 +316,8 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
     uint32_t heldSeed = cfg.seed * 2246822519u + 0x9E3779B1u;
 
     CreatureSpec baseSpec = *spec;
-    result.baseTrain = GymSearch_Evaluate(baseSpec, gymCfg, cfg.fights, trainSeed);
-    result.baseHeld = GymSearch_Evaluate(baseSpec, heldCfg, cfg.fights, heldSeed);
+    result.baseTrain = GymSearch_Evaluate(baseSpec, gymCfg, cfg.fights, trainSeed, bands);
+    result.baseHeld = GymSearch_Evaluate(baseSpec, heldCfg, cfg.fights, heldSeed, bands);
 
     if (log) {
         fprintf(log, "gym-search base fitness=%.4f win=%.3f\n", result.baseTrain.fitness, result.baseTrain.winRate);
@@ -260,7 +350,7 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
             double x[5];
             for (int i = 0; i < 5; ++i) x[i] = candidates[k][i];
             CreatureSpec candidate = GymSearch_WithWeights(*spec, x);
-            GymScore gs = GymSearch_Evaluate(candidate, gymCfg, cfg.fights, trainSeed);
+            GymScore gs = GymSearch_Evaluate(candidate, gymCfg, cfg.fights, trainSeed, bands);
             // The band score alone rewards collapsing onto one move; a candidate on a search limit is pushed back down.
             double pen = GymSearch_LimitPenalty(x, GymBands{});
             double fit = gs.fitness - pen;
@@ -280,7 +370,7 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
         CreatureSpec bestCandidate = GymSearch_WithWeights(*spec, genBestRaw);
         double genBestX[5] = { (double)bestCandidate.mvLight, (double)bestCandidate.mvCircle, (double)bestCandidate.mvBack,
                                (double)bestCandidate.mvHeavy, (double)bestCandidate.mvFeint };
-        GymScore genBestHeld = GymSearch_Evaluate(bestCandidate, heldCfg, cfg.fights, heldSeed);
+        GymScore genBestHeld = GymSearch_Evaluate(bestCandidate, heldCfg, cfg.fights, heldSeed, bands);
 
         // Mean fitness over population.
         double meanFitness = 0.0;
@@ -392,8 +482,7 @@ int GymSearch_Main(int argc, char** argv) {
 
     GymSearchResult r = GymSearch_Run(cfg, stdout);
     if (!r.ok) {
-        if (cfg.group) printf("gym-search: group mode unavailable\n");
-        else printf("gym-search: unknown creature '%s'\n", cfg.creature.c_str());
+        printf("gym-search: unknown creature '%s'\n", cfg.creature.c_str());
         return 1;
     }
 
@@ -684,9 +773,111 @@ TEST(GymSearch, EvaluateBands) {
     EXPECT_NEAR(gs.fitness, GymSearch_BandScore(a, GymBands{}), 1e-9);
 }
 
-TEST(GymSearch, GroupModeNotBuilt) {
+TEST(GymSearch, GroupModeRuns) {
     GymSearchConfig cfg;
     cfg.group = true;
-    EXPECT_FALSE(GymSearch_Run(cfg, nullptr).ok);
+    cfg.generations = 1;
+    cfg.pop = 4;
+    cfg.fights = 2;
+    cfg.seed = 5;
+    cfg.maxSeconds = 20.0f;
+
+    GymSearchResult r = GymSearch_Run(cfg, nullptr);
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(r.bestTrain.fights, 2);
+}
+
+TEST(GymSearch, GroupBands) {
+    GymBands b = GymSearch_GroupBands();
+
+    GymAggregate a;
+    a.dealt = 0.3;
+    a.seconds = 20;
+    a.winRate = 0.3;
+    a.mix[0] = 0.0;
+    a.mix[1] = 0.2;
+    a.mix[2] = 0.2;
+    a.mix[3] = 0.2;
+    a.mix[4] = 0.2;
+    a.mix[5] = 0.2;
+    EXPECT_NEAR(GymSearch_BandScore(a, b), 1.0, 1e-9);
+
+    a.winRate = 0.1;
+    EXPECT_NEAR(GymSearch_BandScore(a, b), 1.0 - (0.25 - 0.1) / 0.25, 1e-9);
+
+    a.winRate = 0.5;
+    EXPECT_NEAR(GymSearch_BandScore(a, b), 1.0 - (0.5 - 0.4) / 0.4, 1e-9);
+}
+
+TEST(GymSearch, GroupConfigs) {
+    GymSearchConfig cfg;
+    cfg.group = true;
+    GymConfig t, h;
+    ASSERT_TRUE(GymSearch_Configs(cfg, t, h));
+    EXPECT_EQ(t.group, 3);
+    EXPECT_EQ(h.group, 3);
+    EXPECT_EQ(t.rosterTiers, 2);
+
+    cfg.group = false;
+    ASSERT_TRUE(GymSearch_Configs(cfg, t, h));
+    EXPECT_EQ(t.group, 1);
+}
+
+TEST(GymSearch, RosterCombine) {
+    double styles[3] = {0.8, 0.4, 0.6};
+    int counts[3] = {3, 2, 0};
+    double mean, worst;
+
+    double fit = GymSearch_RosterCombine(styles, counts, 3, 0.5, mean, worst);
+    EXPECT_NEAR(mean, 0.6, 1e-9);
+    EXPECT_NEAR(worst, 0.4, 1e-9);
+    EXPECT_NEAR(fit, 0.5, 1e-9);
+
+    fit = GymSearch_RosterCombine(styles, counts, 3, 0.0, mean, worst);
+    EXPECT_NEAR(mean, 0.6, 1e-9);
+    EXPECT_NEAR(worst, 0.4, 1e-9);
+    EXPECT_NEAR(fit, 0.6, 1e-9);
+
+    int zeroCounts[3] = {0, 0, 0};
+    fit = GymSearch_RosterCombine(styles, zeroCounts, 3, 0.5, mean, worst);
+    EXPECT_NEAR(mean, 0.0, 1e-9);
+    EXPECT_NEAR(worst, 0.0, 1e-9);
+    EXPECT_NEAR(fit, 0.0, 1e-9);
+}
+
+TEST(GymSearch, RosterEvaluate) {
+    const CreatureSpec* spec = Creature_Spec("cave_scavenger");
+    ASSERT_NE(spec, nullptr);
+
+    GymConfig g;
+    g.creature = "cave_scavenger";
+    g.maxSeconds = 20.0f;
+    g.rosterTiers = 4;
+    g.rosterSet = 0;
+    g.seed = 3;
+    ASSERT_TRUE(GymSearch_Resolve(g, g));
+
+    int fights = 8;
+    uint32_t seed = 3;
+    GymBands bands;
+    double w = 0.5;
+
+    GymRosterScore rs1 = GymSearch_EvaluateRoster(*spec, g, fights, seed, bands, w);
+    GymRosterScore rs2 = GymSearch_EvaluateRoster(*spec, g, fights, seed, bands, w);
+
+    int sumFights = 0;
+    for (int i = 0; i < (int)SparStyle::Count; ++i) {
+        sumFights += rs1.styleFights[i];
+    }
+    EXPECT_EQ(sumFights, fights);
+
+    double mean, worst;
+    double expectedFit = GymSearch_RosterCombine(rs1.style, rs1.styleFights, (int)SparStyle::Count, w, mean, worst);
+    EXPECT_NEAR(rs1.fitness, expectedFit, 1e-12);
+
+    EXPECT_EQ(rs1.fitness, rs2.fitness);
+
+    GymScore gs = GymSearch_Evaluate(*spec, g, fights, seed, bands);
+    EXPECT_NEAR(rs1.all.fitness, gs.fitness, 1e-12);
 }
 #endif
