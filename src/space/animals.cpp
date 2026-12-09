@@ -2891,6 +2891,26 @@ static AvatarState HumanoidOf(const Animal& a, const Species& s, const Planetoid
     av.actionPhase = winding ? (float)std::min(1.0, (simClock - std::max(a.windUpAt, a.throwWindAt)) / (a.windUpAt >= a.throwWindAt ? std::max(0.1, a.windLen * 1.2) : 0.6)) : 0.0f; // (#3092) the arm rise follows the melee wind-up's length
     av.suitColor = s.body;
     av.model = "creature:" + s.id; // (#2863) its own model on the avatar's rig if models.txt has one (the shade), else the suit
+    // (#3240) The whole-body combat pose, read from its state (nothing here changes it): the wind-up as the arm above, then
+    // the strike's hit window (0.12 s from the bite) and the recovery (0.45 s); a hit taken (poise's clock), from which side;
+    // a stagger; a cautious personality's low guard while it hunts. GUESS: the strike and recovery lengths, heavy = a wind-up
+    // over 0.7 s (the sim has no recovery phase yet, #3091).
+    if (a.windUpAt >= 0.0) {
+        av.combat = 1;
+        av.combatT = (float)std::clamp((simClock - a.windUpAt) / std::max(0.1, a.windLen * 1.2), 0.0, 1.0);
+        av.heavy = a.windLen > 0.7f;
+    } else if (a.lastBite >= 0.0 && simClock - a.lastBite < 0.57) {
+        const double since = simClock - a.lastBite;
+        av.combat = since < 0.12 ? 2 : 3;
+        av.combatT = (float)(since < 0.12 ? since / 0.12 : (since - 0.12) / 0.45);
+    }
+    if (a.poise.sinceHit < 1.0f) {
+        av.hitAge = a.poise.sinceHit;
+        const Vector3 from = Vector3Subtract(a.hurtFrom, v.at.toFloat());
+        if (Vector3LengthSqr(from) > 1e-4f) av.hitSide = std::clamp(Vector3DotProduct(Vector3Normalize(from), v.lr), -1.0f, 1.0f);
+    }
+    if (a.poise.stagger > 0.0f) av.stagger = std::min(1.0f, a.poise.stagger / 0.3f);
+    if (a.state == State::Hunt && Creature_Personality(s.id, a.netId).tellStance == "stance_cautious") av.wary = 1.0f;
     return av;
 }
 

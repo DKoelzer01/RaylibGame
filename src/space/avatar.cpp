@@ -1,9 +1,12 @@
 #include "avatar.h"
+#include "animcurves.h"
 #include "artdraw.h"
+#include "creaturelegs.h"
 #include "artregistry.h"
 #include "foci.h"
 #include "instancebatch.h"
 #include "inventory.h"
+#include "legik.h"
 #include "magic.h"
 #include "tools.h"
 #include "viewmodel.h"
@@ -27,6 +30,7 @@ namespace {
     struct Anim {
         float gait = 0.0f; double last = -1.0; float speed = 0.0f;
         float crouchW = 0.0f, airW = 0.0f; double airSince = -1.0; // (#2452) the .glb's eased crouch and jump weights
+        float fightW = 0.0f; double fightAt = -1e9;                 // (#3240) the fighting stance, eased in and held 1.2 s after
     };
     std::unordered_map<uint32_t, Anim> anims;
 
@@ -47,8 +51,79 @@ namespace {
         an.airW += ((airborne ? 1.0f : 0.0f) - an.airW) * ease;
         if (airborne && an.airSince < 0.0) an.airSince = now;
         if (!airborne) an.airSince = -1.0;
+        const bool fighting = a.combat != 0 || a.guard || a.stagger > 0.05f || a.wary > 0.05f || (a.hitAge >= 0.0f && a.hitAge < 1.0f) || (a.parryAge >= 0.0f && a.parryAge < 1.0f);
+        if (fighting) an.fightAt = now;
+        an.fightW += ((now - an.fightAt < 1.2 && !airborne && !a.swimming && !a.flying ? 1.0f : 0.0f) - an.fightW) * std::clamp(dt / 0.25f, 0.0f, 1.0f);
         return an;
     }
+
+    // (#3240) The whole-body combat pose: what the attack phases, a guard, a parry, a hit taken and a stagger do to the figure,
+    // shared by the code body (DrawBody) and the .glb (Avatar_SubmitArt). Angles in degrees, in the avatar's frame (x right,
+    // y up, z forward), as DrawBody turns its joints: twist + turns the weapon (right) shoulder back; lean + forward; side +
+    // tips toward the right; head + looks down, headTwist turns it back toward the foe. Every phase starts where the last
+    // ended, so the figure never jumps. All numbers are GUESS (tuned on the gym-replay captures).
+    struct CombatPose {
+        float twist = 0.0f, lean = 0.0f, side = 0.0f, drop = 0.0f, head = 0.0f, headTwist = 0.0f;
+        bool arm = false; float shoulder = 0.0f, elbow = 0.0f;   // the right arm, when the fight drives it
+        float guardW = 0.0f, lShoulder = 0.0f, lElbow = 0.0f;   // the left arm raised (a guard), by its weight
+        float stance = 0.0f;                                     // 0..1 the feet apart, the left one forward
+    };
+    CombatPose CombatOf(const AvatarState& a, double now) {
+        CombatPose p;
+        static const bool on = !(getenv("RAYLIBGAME_COMBAT_POSE") && getenv("RAYLIBGAME_COMBAT_POSE")[0] == '0'); // =0: the old arm-only swing (A/B)
+        if (!on) return p;
+        const float deep = a.heavy ? 1.4f : 1.0f;
+        // The wind-up's peak (the weight back, the chest turned away, the weapon drawn high) and the strike's end (turned
+        // through past square, the weight forward, the arm low): the strike runs from one to the other on an overshooting
+        // curve (it passes its mark, then settles), the recovery eases back to the ready pose.
+        const float wTwist = 30.0f * deep, wLean = -7.0f * deep, wDrop = 0.05f * deep, wSh = 155.0f, wEl = 75.0f;
+        const float sTwist = -20.0f, sLean = 16.0f, sDrop = 0.10f, sSh = 10.0f, sEl = 8.0f;
+        const float readySh = a.held.empty() ? 0.0f : 35.0f, readyEl = a.held.empty() ? 15.0f : 55.0f;
+        const float t = std::clamp(a.combatT, 0.0f, 1.0f);
+        auto lerp = [](float x, float y, float k) { return x + (y - x) * k; };
+        if (a.combat == 1) {        // wind-up: slow at first, then gathering
+            const float w = anim::Smooth(t), up = anim::EaseOutCubic(t);
+            p.twist = wTwist * w; p.lean = wLean * w; p.drop = wDrop * w;
+            p.arm = true; p.shoulder = lerp(readySh, wSh, up); p.elbow = lerp(readyEl, wEl, up);
+            p.stance = 1.0f;
+        } else if (a.combat == 2) { // the strike: fast, past its mark
+            const float s = anim::EaseOutBack(t, 2.2f);
+            p.twist = lerp(wTwist, sTwist, s); p.lean = lerp(wLean, sLean, s); p.drop = lerp(wDrop, sDrop, std::min(s, 1.0f));
+            p.arm = true; p.shoulder = lerp(wSh, sSh, s); p.elbow = lerp(wEl, sEl, s);
+            p.stance = 1.0f;
+        } else if (a.combat == 3) { // recovery: back to ready
+            const float r = anim::Smooth(t);
+            p.twist = sTwist * (1.0f - r); p.lean = sLean * (1.0f - r); p.drop = sDrop * (1.0f - r);
+            p.arm = true; p.shoulder = lerp(sSh, readySh, r); p.elbow = lerp(sEl, readyEl, r);
+            p.stance = 1.0f;
+        }
+        if (a.guard) { p.guardW = 1.0f; p.twist -= 8.0f; p.drop += 0.05f; p.stance = 1.0f; }
+        if (a.wary > 0.0f) { // the cautious tell: low and hunched, the guard half up
+            p.drop += 0.14f * a.wary; p.lean += 10.0f * a.wary; p.head -= 6.0f * a.wary;
+            p.guardW = std::max(p.guardW, 0.6f * a.wary); p.stance = std::max(p.stance, a.wary);
+        }
+        p.lShoulder = 75.0f; p.lElbow = 100.0f;
+        if (a.parryAge >= 0.0f && a.parryAge < 1.0f) { // a parry: the guard snaps out to meet the blow
+            const float k = anim::Pulse(a.parryAge, 0.05f, 0.10f);
+            p.guardW = std::max(p.guardW, anim::Pulse(a.parryAge, 0.04f, 0.30f));
+            p.lShoulder += 30.0f * k; p.lElbow -= 30.0f * k; p.twist -= 14.0f * k; p.lean -= 5.0f * k;
+        }
+        if (a.hitAge >= 0.0f && a.hitAge < 1.0f) { // a hit taken: knocked back and away from the blow, then a wobble back
+            const float k = anim::Pulse(a.hitAge, 0.04f, 0.12f) + 0.35f * anim::Damped(a.hitAge, 2.5f, 5.0f);
+            p.lean -= 16.0f * k; p.side -= 10.0f * a.hitSide * k; p.twist += 10.0f * a.hitSide * k; p.head -= 12.0f * k;
+        }
+        if (a.stagger > 0.0f) { // staggered: sunk and hunched, swaying, the weapon arm hanging
+            const float s = std::clamp(a.stagger, 0.0f, 1.0f);
+            p.drop += 0.10f * s; p.lean += 14.0f * s; p.head += 14.0f * s;
+            p.side += 7.0f * sinf((float)now * 2.6f) * s;
+            if (!p.arm) { p.arm = true; p.shoulder = lerp(readySh, -5.0f, s); p.elbow = lerp(readyEl, 10.0f, s); }
+            p.guardW *= 1.0f - s;
+        }
+        p.headTwist = -0.7f * p.twist; // the eyes stay on the foe
+        return p;
+    }
+    // How much of the planted fighting stance to use: none on the move (the walk owns the legs then), eased.
+    float StanceW(const Anim& an) { return an.fightW * std::clamp(1.0f - an.speed / 1.2f, 0.0f, 1.0f); }
 
     // (#2452) Avatars drawn by the .glb this frame (Avatar_SubmitArt): where each one's right hand is (render space), by
     // session, for Avatar_Draw3D to draw the held item there (and not the code body). An entry is used once.
@@ -117,7 +192,8 @@ namespace {
     }
 
     // The humanoid in its own frame (x right, y up, z forward; feet at the origin). gait: radians; stride 0..1.
-    void DrawBody(const AvatarState& a, float gait, float stride, bool lowDetail) {
+    // (#3240) cp: the combat pose; sw: how much of its planted stance to use (StanceW).
+    void DrawBody(const AvatarState& a, float gait, float stride, bool lowDetail, const CombatPose& cp, float sw) {
         const Color kSuit = SuitOf(a), kSuitDark = SuitDarkOf(a); // (#341) the picked colour, else the defaults
         const Color accent = TierAccent(a.suitTier);
         const bool crouch = a.posture == Player::Posture::Crouch, prone = a.posture == Player::Posture::Prone || a.swimming;
@@ -127,9 +203,10 @@ namespace {
         if (prone) { rlTranslatef(0, 0.18f, -0.75f); rlRotatef(90.0f, 1, 0, 0); }
         // Flying: leaning into the motion.
         if (a.flying) rlRotatef(std::min(35.0f, stride * 35.0f), 1, 0, 0);
-        const float hipDrop = crouch ? 0.32f : 0.0f;
+        const bool fightLegs = sw > 0.01f && !crouch && !prone && !airborne && !a.flying;
+        const float hipDrop = crouch ? 0.32f : fightLegs ? cp.drop * sw : 0.0f;
         const float hipY = kHip - hipDrop;
-        const float lean = crouch ? 22.0f : stride * 10.0f;           // forward lean (deg): running, crouching
+        const float lean = (crouch ? 22.0f : stride * 10.0f) + (prone ? 0.0f : cp.lean); // forward lean (deg): running, crouching, a blow
         if (lowDetail) { // far away: a body, a head and two legs (a few boxes)
             Box({ 0, hipY * 0.5f, 0 }, { 0.3f, hipY, 0.2f }, kSuitDark);
             Box({ 0, hipY + kTorso * 0.5f, 0 }, { 0.44f, kTorso, 0.26f }, kSuit);
@@ -147,6 +224,14 @@ namespace {
             if (airborne) { hipAng = 35.0f + 10.0f * side; knee = 60.0f; }
             if (a.flying) { hipAng = -8.0f + 6.0f * side; knee = 12.0f; }
             if (a.swimming) { hipAng = 14.0f * sinf(gait * 2.0f + (s ? PI : 0.0f)); knee = 10.0f; } // a flutter kick
+            if (fightLegs) { // (#3240) planted: the left foot forward, the right back, the knees taking the drop (two-bone IK)
+                const float z = (s == 0 ? -0.16f : 0.18f) * cp.stance;
+                const legik::TwoBone b = legik::SolveTwoBone({ 0, hipY, 0 }, { 0, 0.02f, z }, kThigh, kShin, { 0, 0, 1 });
+                const float th = atan2f(b.knee.z, hipY - b.knee.y) * RAD2DEG;             // the thigh forward of straight down
+                const float sh = atan2f(b.foot.z - b.knee.z, b.knee.y - b.foot.y) * RAD2DEG; // the shin's
+                hipAng += (th - hipAng) * sw;
+                knee += (std::max(0.0f, th - sh) - knee) * sw;
+            }
             rlPushMatrix();
             rlTranslatef(side * kHipHalf, hipY, 0);
             rlRotatef(-hipAng, 1, 0, 0);
@@ -160,6 +245,7 @@ namespace {
         // Torso from the hips, leaning; the arms and head ride on it.
         rlPushMatrix();
         rlTranslatef(0, hipY, 0);
+        if (!prone) { rlRotatef(cp.twist, 0, 1, 0); rlRotatef(-cp.side, 0, 0, 1); } // (#3240) the chest turned and tipped by the fight
         rlRotatef(lean, 1, 0, 0);
         Box({ 0, 0.06f, 0 }, { 0.34f, 0.16f, 0.22f }, kSuitDark);                   // belt and hips
         Box({ 0, kTorso * 0.55f, 0 }, { 0.42f, kTorso * 0.8f, 0.26f }, kSuit);      // chest
@@ -172,7 +258,8 @@ namespace {
         // Head: the helmet with its visor, turned up or down with the look.
         rlPushMatrix();
         rlTranslatef(0, kTorso + 0.02f, 0);
-        rlRotatef(-std::clamp(a.lookPitch * RAD2DEG, -60.0f, 60.0f) - (prone ? 60.0f : 0.0f), 1, 0, 0);
+        if (!prone) rlRotatef(cp.headTwist, 0, 1, 0);
+        rlRotatef(-std::clamp(a.lookPitch * RAD2DEG, -60.0f, 60.0f) - (prone ? 60.0f : 0.0f) + (prone ? 0.0f : cp.head - cp.lean * 0.6f), 1, 0, 0);
         Box({ 0, 0.15f, 0 }, { 0.27f, 0.29f, 0.29f }, kSuit);
         Box({ 0, 0.16f, 0.13f }, { 0.21f, 0.13f, 0.04f }, kVisor);
         Box({ 0, 0.30f, -0.02f }, { 0.12f, 0.03f, 0.18f }, accent);
@@ -191,7 +278,11 @@ namespace {
             if (a.swimming) { shoulder = 90.0f + 60.0f * sinf(gait + (s ? PI : 0.0f)); elbow = 15.0f; } // strokes
             if (prone && !a.swimming) { shoulder = 150.0f; elbow = 20.0f; }              // arms ahead, on the ground
             if (right && !a.held.empty() && a.action == 0 && !a.swimming && !prone) { shoulder = 35.0f; elbow = 55.0f; } // holding it ready
-            if (right && a.action > 0) { // a swing: raised back, then down through the stroke
+            if (!right && cp.guardW > 0.0f && !a.swimming && !prone) { // (#3240) the guard arm
+                shoulder += (cp.lShoulder - shoulder) * cp.guardW; elbow += (cp.lElbow - elbow) * cp.guardW; spread += 10.0f * cp.guardW;
+            }
+            if (right && cp.arm && !a.swimming && !prone) { shoulder = cp.shoulder; elbow = cp.elbow; } // (#3240) the attack drives it
+            else if (right && a.action > 0) { // a swing: raised back, then down through the stroke
                 const float p = std::clamp(a.actionPhase, 0.0f, 1.0f);
                 const float up = p < 0.35f ? p / 0.35f : 1.0f - (p - 0.35f) / 0.65f;
                 shoulder = (a.action == 3 ? 60.0f : 30.0f) + up * (a.action == 2 ? 110.0f : 130.0f);
@@ -261,7 +352,7 @@ AvatarState Avatar_FromPlayer(const Player& p, uint32_t session) {
 // the same rules; one without it wears the player's. Its materials need not be the suit's: an absent one is not tinted.
 void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
     if (avatars.empty()) return;
-    struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, prone, swim, fly, head, upperR, foreR, handR, suit, accent, trim; };
+    struct Rig { uint64_t gen = 0; int idle, walk, run, crouch, jump, swing, prone, swim, fly, head, upperR, foreR, handR, suit, accent, trim, spine, upperL, foreL; };
     static std::unordered_map<std::string, Rig> rigs; // by models.txt id
     const double now = GameClock();
     static art::Pose pose, other, mix;
@@ -279,7 +370,7 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             rig = { m.generation, clip("idle"), clip("walk"), clip("run"), clip("crouch"), clip("jump"), clip("swing"),
                     clip("prone"), clip("swim"), clip("fly"),
                     m.nodeIndex("head"), m.nodeIndex("upperarm_R"), m.nodeIndex("forearm_R"), m.nodeIndex("hand_R"), m.materialIndex("suit"),
-                    m.materialIndex("accent"), m.materialIndex("trim") };
+                    m.materialIndex("accent"), m.materialIndex("trim"), m.nodeIndex("spine"), m.nodeIndex("upperarm_L"), m.nodeIndex("forearm_L") };
         }
         const bool lying = a.posture == Player::Posture::Prone || a.swimming; // DrawBody's "prone"
         const int special = a.swimming ? rig.swim : lying ? rig.prone : a.flying ? rig.fly : -2; // -2: on foot
@@ -320,14 +411,49 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             Quaternion& r = pose.local[node].r;
             r = QuaternionNormalize(QuaternionMultiply(QuaternionMultiply(QuaternionMultiply(QuaternionInvert(p), q), p), r));
         };
-        if (a.action > 0 && rig.swing >= 0) { // the right arm only
+        // (#3240) The same turn about any axis of the avatar's frame (x right, y up, z forward), carried into the model's axes
+        // through the placement (an export may stand on another up axis).
+        const Matrix pinv = MatrixInvert(entry->placement());
+        const Vector3 po = Vector3Transform({ 0, 0, 0 }, pinv);
+        auto turnAbout = [&](int node, Vector3 axis, float deg) {
+            if (node < 0 || fabsf(deg) < 0.01f) return;
+            art::NodeGlobals(m, pose, globals.data());
+            const int parent = m.nodes[node].parent;
+            const Quaternion p = parent >= 0 ? QuaternionNormalize(QuaternionFromMatrix(globals[parent])) : QuaternionIdentity();
+            const Quaternion q = QuaternionFromAxisAngle(Vector3Normalize(Vector3Subtract(Vector3Transform(axis, pinv), po)), deg * DEG2RAD);
+            Quaternion& r = pose.local[node].r;
+            r = QuaternionNormalize(QuaternionMultiply(QuaternionMultiply(QuaternionMultiply(QuaternionInvert(p), q), p), r));
+        };
+        const CombatPose cp = lying || a.flying ? CombatPose{} : CombatOf(a, now);
+        if (cp.arm) { // the attack drives the right arm (DrawBody's shoulder and elbow)
+            turn(rig.upperR, -cp.shoulder);
+            turn(rig.foreR, -cp.elbow);
+        } else if (a.action > 0 && rig.swing >= 0) { // the right arm only
             sample(rig.swing, std::clamp(a.actionPhase, 0.0f, 1.0f) * m.clips[rig.swing].duration, false, other);
             for (int n : { rig.upperR, rig.foreR, rig.handR }) if (n >= 0) pose.local[n] = other.local[n];
         } else if (!a.held.empty() && !lying) {
             turn(rig.upperR, -35.0f);
             turn(rig.foreR, -55.0f);
         }
-        turn(rig.head, -std::clamp(a.lookPitch * RAD2DEG, -60.0f, 60.0f));
+        if (cp.guardW > 0.0f) { turn(rig.upperL, -cp.lShoulder * cp.guardW); turn(rig.foreL, -cp.lElbow * cp.guardW); }
+        // The chest after the arms (they ride on it): turned, tipped, leaned; then the head back toward the foe.
+        turnAbout(rig.spine, { 0, 1, 0 }, cp.twist);
+        turnAbout(rig.spine, { 0, 0, 1 }, cp.side);
+        turnAbout(rig.spine, { 1, 0, 0 }, -cp.lean);
+        turnAbout(rig.head, { 0, 1, 0 }, cp.headTwist);
+        turn(rig.head, -std::clamp(a.lookPitch * RAD2DEG, -60.0f, 60.0f) - cp.head + cp.lean * 0.6f);
+        // Planted feet (#3088's solver): the left foot forward, the right back, the knees taking the drop.
+        const float sw = lying || a.flying || an.crouchW > 0.5f || an.airW > 0.1f ? 0.0f : StanceW(an);
+        float dropNow = 0.0f;
+        legs::Layout lay;
+        if (sw > 0.01f && legs::RigLayout(m, entry->placement(), lay)) {
+            dropNow = cp.drop * sw;
+            legs::Result res;
+            res.weight = sw;
+            for (int i = 0; i < lay.n; ++i)
+                res.foot[i] = { lay.hip[i].x, lay.sole[i] + dropNow, lay.hip[i].z + (lay.side[i] < 0 ? 0.18f : -0.16f) * cp.stance };
+            legs::ApplyToRig(m, entry->placement(), res, pose);
+        }
         ArtTint tint; // the suit in the picked colour, the chest stripe and crest in the tier's accent (as DrawBody)
         const Color suit = SuitOf(a), accent = TierAccent(a.suitTier);
         tint.add(rig.suit, Linear(suit.r), Linear(suit.g), Linear(suit.b));
@@ -339,6 +465,7 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
         Matrix figure = MatrixIdentity();
         if (lying) figure = MatrixMultiply(MatrixRotateX(90.0f * DEG2RAD), MatrixTranslate(0.0f, 0.18f, -0.75f));
         else if (a.flying) figure = MatrixRotateX(std::min(35.0f, std::clamp(an.speed / 6.0f, 0.0f, 1.0f) * 35.0f) * DEG2RAD);
+        else if (dropNow > 0.0f) figure = MatrixTranslate(0.0f, -dropNow, 0.0f); // (#3240) the weight sunk into the stance
         const Matrix toRender = MatrixMultiply(MatrixMultiply(entry->placement(), figure), obj);
         ArtDraw_Submit(model, toRender, tint, &pose);
         if (rig.handR >= 0 && rig.foreR >= 0) {
@@ -422,7 +549,7 @@ void Avatar_Draw3D(Scene& world, const std::vector<AvatarState>& avatars) {
             rlDrawRenderBatchActive();
             DrawModel(gltfModel, { 0, 0, 0 }, gltfScale, WHITE);
         } else {
-            DrawBody(a, an.gait, stride, dist > 60.0f);
+            DrawBody(a, an.gait, stride, dist > 60.0f, CombatOf(a, now), StanceW(an));
         }
         rlPopMatrix();
     }
