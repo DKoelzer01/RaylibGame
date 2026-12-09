@@ -1864,11 +1864,6 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(ang)), Vector3Scale(t2, sinf(ang)));
         Site s; s.any = true; s.set = ruinSet; s.plan = -1; s.quarters = i & 3; s.seed = h;
         s.dir = Vector3Normalize(Vector3Add(up, Vector3Scale(side, dist / pf->radius)));
-        const Vector3 ground = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
-        const Vector3 hillAt = Vector3Add(ground, Vector3Add(Vector3Scale(Vector3Normalize(Vector3CrossProduct(side, s.dir)), 7.0f), Vector3Scale(s.dir, -1.0f)));
-        TerrainEdit hill{ hillAt, 4.5f, 0.0f };
-        hill.fill = true;
-        ApplyTerrainEdit(body, hill);
         const size_t p0 = pending.size();
         forcedBuilt = &built;
         const int placed = BuildSite(&world, body, *pf, kRingTile + 500 + (uint64_t)i, s, true);
