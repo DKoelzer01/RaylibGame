@@ -42,7 +42,10 @@ export ANTHROPIC_AUTH_TOKEN="$KEY"
 export ANTHROPIC_MODEL=$M ANTHROPIC_DEFAULT_HAIKU_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_OPUS_MODEL=$M
 # code_worker_wait blocks up to 15 min: the default 300 s MCP timeout cut it off (pilot run 2, kb_propose #11)
 export MCP_TOOL_TIMEOUT=960000
-export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_LOCAL=1 CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072 CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384
+# Reply and thinking caps (user 12-09): 16384 matched llm-small's default and long delegate replies slowed every
+# other caller overnight (about 170 requests over a minute, all during delegate runs). Undo: set them back.
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_LOCAL=1 CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072 CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192
+export MAX_THINKING_TOKENS=2048
 PROMPT="$(cat "$RUN/out/ENVELOPE.md")
 
 You are a delegate: the protocol is docs/protocol.md and the chunk rules docs/worker-rules.md in this folder;
