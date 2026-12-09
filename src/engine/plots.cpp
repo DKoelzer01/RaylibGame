@@ -77,6 +77,8 @@ constexpr const char* kPartSaveNames[] = {
     "TransmutationCircle", // (#2391)
     "TransmutationChamberLv", "TransmutationChamberMv", // (#2392)
     "Hatch", "Airlock", // (#1275)
+    // (#3244)
+    "Slab2", "Slope2", "Corner2", "Pane2", "Panel2", "Stair", "Arch", "Column", "WindowFrame", "Decor", "DecorTall",
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -220,6 +222,17 @@ const char* PartName(PartType t) {
         case PartType::SteamEngine: return "steam engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric motor";
+        case PartType::Slab2: return "Slab 2x2";
+        case PartType::Slope2: return "Slope 2x2";
+        case PartType::Corner2: return "Corner 2x2";
+        case PartType::Pane2: return "Pane 1 m";
+        case PartType::Panel2: return "Panel 1 m";
+        case PartType::Stair: return "Stair";
+        case PartType::Arch: return "Arch";
+        case PartType::Column: return "Column";
+        case PartType::WindowFrame: return "Window frame";
+        case PartType::Decor: return "Decor";
+        case PartType::DecorTall: return "Decor (tall)";
         default: return "?";
     }
 }
@@ -661,6 +674,59 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             for (int z = 0; z < n; ++z) out.push_back({ { 0, 0, z }, full });
             break;
         }
+        case PartType::Slab2: { // (#3244 E1) the lower half of a 2 x 2 footprint (Slab over x,z)
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 0.5f;
+            for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, s });
+            break;
+        }
+        case PartType::Slope2: { // (#3244 E1) the wedge y+z<=2 over the 2 x 2 x 2, rising toward -z like Slope
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 1 }; s.d[0] = 1.0f; // the cut cells keep the local planes
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, 0 }, full }); // the bottom front row is whole
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 1, 0 }, s }); // the top front row is cut
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, 1 }, s }); // the bottom back row is cut
+            break;
+        }
+        case PartType::Corner2: { // (#3244 E1) Corner's planes at double extent (part-space y+z<=2, x+y<=2)
+            CellShape xy; xy.full = false; xy.planes = 1; xy.n[0] = { 1, 1, 0 }; xy.d[0] = 1.0f; // cut by x+y<=2 alone
+            CellShape yz; yz.full = false; yz.planes = 1; yz.n[0] = { 0, 1, 1 }; yz.d[0] = 1.0f; // cut by y+z<=2 alone
+            CellShape both; both.full = false; both.planes = 2; both.n[0] = { 0, 1, 1 }; both.d[0] = 1.0f; both.n[1] = { 1, 1, 0 }; both.d[1] = 1.0f; // both
+            out.push_back({ { 0, 0, 0 }, full }); // the corner cell itself is whole
+            out.push_back({ { 1, 0, 0 }, xy });
+            out.push_back({ { 0, 1, 0 }, both });
+            out.push_back({ { 0, 0, 1 }, yz });
+            out.push_back({ { 1, 0, 1 }, both });
+            break;
+        }
+        case PartType::Pane2: { // (#3244 E1) a 1 m thin board through the middle in z (Pane, 1 x 2 in x,y)
+            CellShape s; s.full = false; s.planes = 2; s.n[0] = { 0, 0, 1 }; s.d[0] = 0.56f; s.n[1] = { 0, 0, -1 }; s.d[1] = -0.44f;
+            for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, 0 }, s });
+            break;
+        }
+        case PartType::Panel2: { // (#3244 E1) Panel's half thickness against the z=0 face (1 x 2 in x,y)
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 0, 1 }; s.d[0] = 0.5f;
+            for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, 0 }, s });
+            break;
+        }
+        case PartType::Stair: { // (#3244 E1) the bottom 2 x 2 layer plus the top back half
+            for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, full });
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 1, 1 }, full });
+            break;
+        }
+        case PartType::Arch: // (#3244 E1) the two top corner cells, spanning x at the front
+            out.push_back({ { 0, 1, 0 }, full }); out.push_back({ { 1, 1, 0 }, full });
+            break;
+        case PartType::Column: // (#3244 E1) the 2 x 2 x 2 column
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::WindowFrame: // (#3244 E1) the 2 x 2 x 2 frame
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::Decor: // (#3244 E1) the 2 x 2 x 2 decor block
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::DecorTall: // (#3244 E1) 2 x 4 x 2 (y up to 3)
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 4; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
         default: break;
     }
 }
@@ -1858,5 +1924,60 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_EQ(PartPalette_MapWith(shifted, 4), PartType::Count);
     EXPECT_EQ(PartPalette_MapWith({}, (int)PartType::Chest), PartType::Chest); // no palette: identity
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
+}
+
+TEST(PlotsNewParts, SaveNamesRoundTrip) {
+    EXPECT_EQ((int)PartType::DecorTall, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 11);
+    for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
+}
+TEST(PlotsNewParts, NewShapes) {
+    EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
+    EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
+    EXPECT_EQ(kShapeCount, 17);
+}
+
+// (#3244 E1) The new parts' cells: PartCells is file-local, so they are reached through a part's footprint.
+TEST(PlotsNewParts, BigShapeCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    // 1. Slab2: 2 x 2 cells, each the lower half
+    cells = cellsOf(PartType::Slab2);
+    ASSERT_EQ(cells.size(), 4u);
+
+    // 2. Slope: one cell, its cut plane
+    cells = cellsOf(PartType::Slope);
+    ASSERT_EQ(cells.size(), 1u);
+    const CellShape slopePlane = cells[0].second;
+
+    // 3. Slope2: the 2 x 2 x 2 wedge minus the top back cell: 2 full, 4 cut on Slope's plane
+    cells = cellsOf(PartType::Slope2);
+    ASSERT_EQ(cells.size(), 6u);
+    int full = 0, cut = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        else ++cut;
+    }
+    EXPECT_EQ(full, 2);
+    EXPECT_EQ(cut, 4);
+    for (const auto& c : cells) {
+        if (c.second.full) continue;
+        EXPECT_EQ(c.second.planes, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_FLOAT_EQ(c.second.d[0], 1.0f) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_FLOAT_EQ(c.second.n[0].x, slopePlane.n[0].x) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_EQ(c.second.n[0].y, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_EQ(c.second.n[0].z, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+    }
+
+    // 4. Sizes
+    EXPECT_EQ(cellsOf(PartType::Stair).size(), 6u);
+    EXPECT_EQ(cellsOf(PartType::Arch).size(), 2u);
+    EXPECT_EQ(cellsOf(PartType::Column).size(), 8u);
+    EXPECT_EQ(cellsOf(PartType::Decor).size(), 8u);
+    EXPECT_EQ(cellsOf(PartType::DecorTall).size(), 16u);
 }
 #endif
