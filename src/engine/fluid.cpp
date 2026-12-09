@@ -559,10 +559,10 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                 const int tf = std::max(0, (int)tg - sh); // the generated level is a height: the ground under it holds no water (#454)
                 b.target[i] = (fl & kSource) ? (uint8_t)tf : 0;
                 if (b.keepFill) { if (solid) b.fill[i] = 0; else if (fl & kSource) b.fill[i] = (uint8_t)tf; else b.fill[i] = (uint8_t)std::min((int)b.fill[i], 255 - sh); }
+                else b.fill[i] = solid ? 0 : (uint8_t)tf;
                 // (#3394) What the cell gave up is listed, to be pushed into the cells beside it; a source's water is not (the
                 // source is infinite: it holds its level again).
                 if (b.keepFill && oldFill > b.fill[i] && !(oldFl & kSource)) b.lost.push_back({ (uint16_t)i, (uint8_t)(oldFill - b.fill[i]), (uint8_t)CellKind(oldFl) });
-                else b.fill[i] = solid ? 0 : (uint8_t)tf;
             }
         }
     // Kept (loaded or reclassified) bricks pull their pond neighbours in too (#382 review): ensure() is a no-op for those
@@ -3571,7 +3571,7 @@ TEST(FluidReclassify, ReclassifyWithNoChangeKeepsEveryCellBitIdentical) {
     for (int pass = 0; pass < 2; ++pass) {
         EXPECT_EQ(rig.Reclassify(PlaneGround(5.25f), false), 0);
         EXPECT_EQ(rig.Owed(), 0) << "pass " << pass;
-        EXPECT_EQ(rig.Water(), total) << "DIAG pass " << pass << " solid " << std::count_if(b->flags.begin(), b->flags.end(), [](uint8_t f) { return (f & kSolid) != 0; }) << " keep " << b->keepFill << " ready " << b->ready;
+        EXPECT_EQ(rig.Water(), total) << "pass " << pass;
         EXPECT_TRUE(b->fill == fill) << "pass " << pass;
         EXPECT_TRUE(b->flags == flags) << "pass " << pass;
         EXPECT_TRUE(b->shut == shut) << "pass " << pass;
