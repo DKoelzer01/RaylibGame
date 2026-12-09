@@ -1983,20 +1983,20 @@ static void ArmourSlotUI(int slot, float cell) {
     ImGui::PushID(2000 + slot);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const std::string worn = survival.worn.id[slot];
+    const std::string wornData = survival.worn.data[slot];
     const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
     const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn) && !gNetClient;
     if (click) {
-        const ArmourSpec* held = cursorStack.empty() ? nullptr : Armour_Find(cursorStack.id);
-        if (held && held->slot == (ArmourSlot)slot) {
-            const std::string id = cursorStack.id;
+        if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
+            const std::string id = cursorStack.id, data = cursorStack.data;
             ReturnCursorStack();
-            if (Armour_Wear(survival.worn, inventory, id)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+            if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
         }
         else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
     }
     const bool hover = ImGui::IsItemHovered();
     dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
-    if (!worn.empty()) DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y + cell * 0.12f), cell * 0.64f, worn);
+    if (!worn.empty()) DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y + cell * 0.12f), cell * 0.64f, ItemIcons_Key(worn, wornData));
     else { // (the slot's name, its first letter uppercased, in place of the module slots' "+")
         const std::string letter = ArmourSlot_Name((ArmourSlot)slot);
         const std::string cap = letter.empty() ? letter : std::string(1, (char)toupper((unsigned char)letter[0])) + letter.substr(1);
@@ -2007,9 +2007,7 @@ static void ArmourSlotUI(int slot, float cell) {
     if (hover) {
         if (gNetClient) ImGui::SetTooltip("Armour is not available in joined games yet");
         else if (!worn.empty()) {
-            const ArmourSpec* spec = Armour_Find(worn);
-            const ItemDef* d = itemDB.find(worn);
-            ImGui::SetTooltip("%s\n%s\nClick: take it off", d ? d->name.c_str() : worn.c_str(), spec ? Armour_Text(*spec).c_str() : "");
+            ImGui::SetTooltip("%s\nClick: take it off", Armour_Text(worn, wornData).c_str());
         }
         else {
             const std::string letter = ArmourSlot_Name((ArmourSlot)slot);

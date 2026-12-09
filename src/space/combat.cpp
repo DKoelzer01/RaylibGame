@@ -71,7 +71,7 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
     float weaponKg = 0.0f;
     if (const ComposedClass* cc = Composed_Class(h.id)) {
-        if (!cc->weaponClass.empty()) weaponKg = Composed_Stats(h.id, h.data).weight;
+        if (cc->role == "weapon" || cc->role == "both") weaponKg = Composed_Stats(h.id, h.data).weight; // (#1220) only real weapons weigh
     }
     Combat_RefreshArmour(sv, weaponKg);
     // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
@@ -215,6 +215,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     sv.lastHitAt = SimTime();
     sv.lastHitStrength = std::min(1.0f, amount / 20.0f);
     r.dealt = amount;
+    if (r.dealt > 0.0f && e.kind != DamageKind::Other) Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
     r.killed = sv.health <= 0.0f; // Survival_Update turns this into a death on its next step
     if (push > 0.0f && Vector3LengthSqr(away) > 0.0f && !p.flyMode)
         p.pendingPush = Vector3Add(p.pendingPush, Vector3Add(Vector3Scale(away, push), Vector3Scale(p.up, kKnockLift)));
@@ -1051,45 +1052,46 @@ TEST(Combat, AGraveOnTheMapSaysWhenItOpensToOthers) {
 }
 
 TEST(Combat, ArmourReducesAHit) {
-    ASSERT_TRUE(Armour_LoadText(
-        "t_helm | head | set=t armour=0.4 poise=2 weight=5 resist=blunt:0.3\n"
-        "t_chest | chest | set=t armour=0.6 poise=3 weight=12 resist=blunt:0.1\n"));
+    ASSERT_TRUE(Armour_Load());
     SurvivalState sv;
     Player p;
-    sv.worn.id[0] = "t_helm";
-    sv.worn.id[1] = "t_chest";
+    Armour_Dress(sv.worn, "bronze");
     Combat_RefreshArmour(sv, 0.0f);
-    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
     const DamageResult r = Combat_DamageFor(sv, p, e);
-    EXPECT_NEAR(r.dealt, 5.0f, 0.01f);
+    EXPECT_NEAR(r.dealt, 10.0f * (1.0f - 0.45f) - 2.0f, 0.05f);
 }
 
 TEST(Combat, ArmourAddsPoiseAndLoad) {
-    ASSERT_TRUE(Armour_LoadText(
-        "t_helm | head | set=t armour=0.4 poise=2 weight=5 resist=blunt:0.3\n"
-        "t_chest | chest | set=t armour=0.6 poise=3 weight=12 resist=blunt:0.1\n"));
+    ASSERT_TRUE(Armour_Load());
     SurvivalState sv;
     Player p;
-    sv.worn.id[0] = "t_helm";
-    sv.worn.id[1] = "t_chest";
+    Armour_Dress(sv.worn, "bronze");
     Combat_RefreshArmour(sv, 4.0f);
-    EXPECT_NEAR(sv.loadKg, 21.0f, 0.01f);
+    EXPECT_NEAR(sv.loadKg, 16.0f + 4.0f, 0.1f);
     EXPECT_EQ(sv.loadClass, LoadClass::Medium);
     EXPECT_NEAR(sv.staminaScale, 1.25f, 0.01f);
 
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
     Combat_DamageFor(sv, p, e);
-    EXPECT_NEAR(sv.poise.max, Poise_PlayerMax(1.0f) + 5.0f, 0.01f);
+    EXPECT_NEAR(sv.poise.max, Poise_PlayerMax(2.0f) + 3.0f, 0.05f);
 }
 
-TEST(Combat, ArmourUnarmouredTakesFullHit) {
-    ASSERT_TRUE(Armour_LoadText(
-        "t_helm | head | set=t armour=0.4 poise=2 weight=5 resist=blunt:0.3\n"
-        "t_chest | chest | set=t armour=0.6 poise=3 weight=12 resist=blunt:0.1\n"));
+TEST(Combat, ArmourWearsOnHitsAndBreaks) {
+    ASSERT_TRUE(Armour_Load());
     SurvivalState sv;
     Player p;
+    Armour_Dress(sv.worn, "leather");
+    for (int i = 0; i < kArmourSlots; ++i) // one stroke from breaking
+        sv.worn.data[i] = ItemData::SetInt(sv.worn.data[i], "w", ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).durability - 1);
+    Combat_RefreshArmour(sv, 0.0f);
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
     const DamageResult r = Combat_DamageFor(sv, p, e);
-    EXPECT_NEAR(r.dealt, 10.0f, 0.01f);
+    EXPECT_LT(r.dealt, 10.0f);
+    for (int i = 0; i < kArmourSlots; ++i) EXPECT_TRUE(ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken());
+    sv.health = 100.0f;
+    Combat_RefreshArmour(sv, 0.0f);
+    const DamageResult r2 = Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(r2.dealt, 10.0f, 0.01f);
 }
 #endif
