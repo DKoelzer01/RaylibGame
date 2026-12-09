@@ -2,6 +2,7 @@
 #include "spar.h"
 #include "animals.h"
 #include "sparroster.h"
+#include "survival.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -458,7 +459,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             if (o.strike) {
                 int code = 4;
                 if (dist <= c.reach + 0.4f) {
-                    const float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f);
+                    const float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f) * cfg.threatScale;
                     const StrikeResult r = Spar_Receive(bot, now, dmg, c.type, true, Spar_Faces(bot, g.pos), c.poise > 0.0f ? c.poise : -1.0f, o.heavy);
                     ++result.strikes[(int)r];
                     code = (int)r;
@@ -500,7 +501,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         for (size_t s = 0; s < stones.size();) {
             if (stones[s].landAt > now) { ++s; continue; }
             if (Vector3Distance(bot.pos, stones[s].at) <= GymTune::kStoneHit) {
-                const StrikeResult r = Spar_Receive(bot, now, stones[s].dmg, DamageType::Blunt, true, Spar_Faces(bot, stones[s].from));
+                const StrikeResult r = Spar_Receive(bot, now, stones[s].dmg * cfg.threatScale, DamageType::Blunt, true, Spar_Faces(bot, stones[s].from));
                 if (r == StrikeResult::Hit) ++result.stoneHits;
             }
             stones.erase(stones.begin() + (long)s);
@@ -625,7 +626,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     return result;
 }
 
-std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
+static std::vector<GymFight> GymRunAllAt(const GymConfig& cfg) {
     const CreatureSpec* c = Creature_Spec(cfg.creature);
     if (!c) return {};
 
@@ -675,6 +676,19 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
         uint32_t fightSeed = r.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
         out.push_back(Gym_RunFight(spec, r, fightSeed));
     }
+    return out;
+}
+
+std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
+    if (cfg.difficulty < 0) return GymRunAllAt(cfg);
+    const int saved = worldDifficulty;
+    worldDifficulty = std::clamp(cfg.difficulty, 0, kDifficulties - 1); // Creature_Spec resolves its rows for this
+    GymConfig r = cfg;
+    r.difficulty = -1;
+    r.senseDelay = Difficulty_ReactDelay(worldDifficulty);
+    r.threatScale = worldDifficulty == 0 ? 1.0f : Difficulty_ThreatScale(); // Peaceful's 0 means no hostiles: the gym's peaceful fights at normal damage
+    std::vector<GymFight> out = GymRunAllAt(r);
+    worldDifficulty = saved;
     return out;
 }
 
@@ -869,6 +883,9 @@ int Gym_Main(int argc, char** argv) {
                 cfg.knobs = Knobs{ std::clamp(a, 0.0f, 1.0f), std::clamp(ca, 0.0f, 1.0f), std::clamp(pa, 0.0f, 1.0f), std::clamp(cu, 0.0f, 1.0f) };
                 cfg.knobsSet = true;
             }
+        } else if (!strcmp(argv[i], "--gym-difficulty") && i + 1 < argc) {
+            cfg.difficulty = Difficulty_Index(argv[++i]);   // (#3265) peaceful / normal / hard
+            if (cfg.difficulty < 0) { printf("gym: unknown difficulty (peaceful, normal, hard)\n"); return 1; }
         } else if (!strcmp(argv[i], "--gym-legacy")) {
             cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
         } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {
@@ -1249,8 +1266,10 @@ TEST(Gym, CunningSensesAreFilled) {
     cfg.cunning = 0.0f;
     const auto a = Gym_RunAll(cfg);
     const auto a2 = Gym_RunAll(cfg);
-    cfg.cunning = -1.0f; // the data row: cave_scavenger has cunning=0
+    cfg.cunning = -1.0f; // the data row: cave_scavenger has cunning=0 on peaceful (0.4 normal, 0.7 hard: #3265)
+    cfg.difficulty = 0;
     const auto d = Gym_RunAll(cfg);
+    cfg.difficulty = -1;
 
     ASSERT_EQ((int)a.size(), 12);
     ASSERT_EQ((int)a2.size(), 12);
@@ -1701,6 +1720,43 @@ TEST(GymFidelity, GroupArenaRunsToTheEnd) {
     EXPECT_GT(stones, 0);                                               // the thrower throws
     const std::vector<GymFight> b = Gym_RunAll(GymCfgFor("cave_scavenger", 30, 5, 0.5f, 3));
     for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ(a[i].steps, b[i].steps); EXPECT_EQ(a[i].stoneHits, b[i].stoneHits); }
+}
+
+// (#3265) Normal is the difficulty the gym was tuned at: asking for it changes nothing.
+TEST(GymFidelity, DifficultyNormalIsTheDefault) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+    const std::vector<GymFight> a = Gym_RunAll(GymCfgFor("cave_scavenger", 12, 7, 1.0f, 3));
+    GymConfig cfg2 = GymCfgFor("cave_scavenger", 12, 7, 1.0f, 3);
+    cfg2.difficulty = 1;
+    const std::vector<GymFight> b = Gym_RunAll(cfg2);
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(a[i].winner, b[i].winner);
+        EXPECT_EQ(a[i].steps, b[i].steps);
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(a[i].strikes[s], b[i].strikes[s]);
+        EXPECT_EQ(a[i].botHealth, b[i].botHealth);
+    }
+}
+
+// (#3265) Hard hits harder (x1.5 and a shorter reaction delay); the world's difficulty is put back after each run.
+TEST(GymFidelity, DifficultyHardHitsHarderAndRestoresTheWorld) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+    const int before = worldDifficulty;
+    GymConfig cfg = GymCfgFor("cave_scavenger", 40, 9, 1.0f);
+    cfg.difficulty = 1;
+    const std::vector<GymFight> normal = Gym_RunAll(cfg);
+    EXPECT_EQ(worldDifficulty, before);
+    cfg.difficulty = 2;
+    const std::vector<GymFight> hard = Gym_RunAll(cfg);
+    EXPECT_EQ(worldDifficulty, before);
+    ASSERT_EQ(normal.size(), 40u);
+    ASSERT_EQ(hard.size(), 40u);
+    float normalHp = 0.0f, hardHp = 0.0f;
+    for (size_t i = 0; i < normal.size(); ++i) { normalHp += normal[i].botHealth; hardHp += hard[i].botHealth; }
+    EXPECT_LT(hardHp, normalHp);
+    cfg.difficulty = 0;
+    EXPECT_EQ(Gym_RunAll(cfg).size(), 40u);
+    EXPECT_EQ(worldDifficulty, before);
 }
 
 // ---- (#3246) The gym's roster draws ----
