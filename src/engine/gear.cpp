@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 float GearMods::get(const std::string& id) const {
@@ -326,6 +327,97 @@ std::vector<GearLine> Gear_AffixLines(const std::string& cls, const std::string&
     return lines;
 }
 
+// ---- Gear_Roll and Gear_RollForTest ----
+
+std::string Gear_Roll(const std::string& cls, const std::string& data, int rarity, GearRng& rng) {
+    rarity = std::clamp(rarity, 0, 5);
+    if (rarity == 0) return data; // rarity 0 returns data unchanged (no r key)
+
+    std::vector<std::string> pool = Gear_EligibleIds(cls, data, rarity);
+    std::vector<std::string> affixList;
+
+    const int count = GearTune::kCount[rarity];
+    for (int i = 0; i < count && !pool.empty(); ++i) {
+        // Pick a row by weight
+        const double d = rng.next();
+        int total = 0;
+        for (const std::string& id : pool) {
+            const GearRow* row = Gear_Row(id);
+            if (row) total += row->weight;
+        }
+        const int target = (int)(d * total);
+        int cumulative = 0;
+        size_t picked = pool.size() - 1; // default to last row
+        for (size_t j = 0; j < pool.size(); ++j) {
+            const GearRow* row = Gear_Row(pool[j]);
+            cumulative += row ? row->weight : 0;
+            if (cumulative > target) {
+                picked = j;
+                break;
+            }
+        }
+
+        // Compute value
+        const double r = rng.next();
+        const float lo_f = GearTune::kFloor[rarity];
+        const float hi_f = GearTune::kCap[rarity];
+        const double u = (double)lo_f + (double)(hi_f - lo_f) * r;
+        const GearRow* pickedRow = Gear_Row(pool[picked]);
+        float lo = 0, hi = 0;
+        if (pickedRow) Gear_Range(*pickedRow, Gear_TierOf(cls, data), lo, hi);
+        const double value = (double)lo + (double)(hi - lo) * u;
+        const int milli = (int)lround(value * 1000.0);
+
+        // Append id:milli
+        affixList.push_back(pool[picked] + ":" + std::to_string(milli));
+
+        // Erase the picked row and every row with the same group (unless group is "-")
+        const std::string pickedGroup = pickedRow ? pickedRow->group : std::string();
+        std::vector<std::string> newPool;
+        for (size_t j = 0; j < pool.size(); ++j) {
+            if (j == picked) continue;
+            if (pickedGroup != "-") {
+                const GearRow* row = Gear_Row(pool[j]);
+                if (row && row->group == pickedGroup) continue;
+            }
+            newPool.push_back(pool[j]);
+        }
+        pool = std::move(newPool);
+    }
+
+    // Join affix list with ','
+    std::string list;
+    for (size_t i = 0; i < affixList.size(); ++i) {
+        if (i > 0) list += ",";
+        list += affixList[i];
+    }
+
+    std::string result = ItemData::Set(data, "r", std::to_string(rarity));
+    result = ItemData::Set(result, "a", list);
+    return result;
+}
+
+namespace {
+// SplitMix64 PRNG for deterministic test rolls.
+struct SplitMix64 : GearRng {
+    uint64_t state;
+    explicit SplitMix64(uint64_t seed) : state(seed) {}
+    double next() override {
+        state += 0x9E3779B97F4A7C15ULL;
+        uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        z ^= z >> 31;
+        return (double)(z >> 11) * (1.0 / 9007199254740992.0);
+    }
+};
+} // namespace
+
+std::string Gear_RollForTest(const std::string& cls, const std::string& data, int rarity, uint64_t seed) {
+    SplitMix64 rng(seed);
+    return Gear_Roll(cls, data, rarity, rng);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3351): rarity and affixes of an item copy ----
 #include "unit_helpers.h"
@@ -573,6 +665,151 @@ TEST(Gear, HeaderAndAffixLines) {
         ASSERT_EQ(lines.size(), 2u);
         EXPECT_EQ(lines[0].text, "+0.5 armour");
         EXPECT_EQ(lines[1].text, "+2.4% slash resistance");
+    }
+}
+
+// ---- Roll tests ----
+
+namespace {
+// A test-only RNG that returns a fixed sequence of values, then 0.0.
+struct ScriptedRng : GearRng {
+    std::vector<double> values;
+    size_t idx = 0;
+    explicit ScriptedRng(std::vector<double> v) : values(std::move(v)) {}
+    double next() override {
+        if (idx < values.size()) return values[idx++];
+        return 0.0;
+    }
+};
+} // namespace
+
+TEST(Gear, ScriptedRollSword) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    // rarity 2, draws: 0.0 (pick), 0.6 (value), 0.99 (pick), 0.0 (value)
+    ScriptedRng rng({0.0, 0.6, 0.99, 0.0});
+    const std::string result = Gear_Roll("weapon_sword", sword, 2, rng);
+    EXPECT_EQ(Gear_RarityOf(result), 2);
+    const std::vector<GearAffix> affixes = Gear_AffixesOf(result);
+    ASSERT_EQ(affixes.size(), 2u);
+    EXPECT_EQ(affixes[0].id, "dmg_pct");
+    EXPECT_EQ(affixes[0].milli, 111);
+    EXPECT_EQ(affixes[1].id, "durability");
+    EXPECT_EQ(affixes[1].milli, 183);
+    EXPECT_EQ(ItemData::Get(result, "a"), "dmg_pct:111,durability:183") << "one comma between entries";
+    // h,g,b equal the input's
+    EXPECT_EQ(ItemData::Get(result, "h"), ItemData::Get(sword, "h"));
+    EXPECT_EQ(ItemData::Get(result, "g"), ItemData::Get(sword, "g"));
+    EXPECT_EQ(ItemData::Get(result, "b"), ItemData::Get(sword, "b"));
+}
+
+TEST(Gear, ScriptedRollArmourMythic) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string chest = Composed_MakeData("bronze", "fibre", "bronze");
+    // rarity 4, every draw 0.0: picks first eligible each time (group exclusion removes same-group)
+    ScriptedRng rng({0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    const std::string result = Gear_Roll("armour_chest", chest, 4, rng);
+    const std::vector<GearAffix> affixes = Gear_AffixesOf(result);
+    ASSERT_EQ(affixes.size(), 4u);
+    EXPECT_EQ(affixes[0].id, "flat_armour");
+    EXPECT_EQ(affixes[0].milli, 2143);
+    EXPECT_EQ(affixes[1].id, "res_blunt");
+    EXPECT_EQ(affixes[1].milli, 65);
+    EXPECT_EQ(affixes[2].id, "res_slash");
+    EXPECT_EQ(affixes[2].milli, 65);
+    EXPECT_EQ(affixes[3].id, "res_pierce");
+    EXPECT_EQ(affixes[3].milli, 65);
+}
+
+TEST(Gear, GroupsAreExclusive) {
+    ASSERT_TRUE(Composed_Load());
+    GearTablesGuard g;
+    ASSERT_TRUE(Gear_LoadText(
+        "a | weapon | g | 0 | 10 | 1 | 1 | 1-2 | 1-2 | a\n"
+        "b | weapon | g | 0 | 10 | 1 | 1 | 1-2 | 1-2 | b\n"
+        "c | weapon | - | 0 | 10 | 1 | 1 | 1-2 | 1-2 | c\n", ""));
+    const std::string sword = Composed_MakeData("bronze");
+    // seeds 1..50, rarity 4: exactly 2 affixes, never both a and b
+    for (uint64_t seed = 1; seed <= 50; ++seed) {
+        const std::string result = Gear_RollForTest("weapon_sword", sword, 4, seed);
+        const std::vector<GearAffix> affixes = Gear_AffixesOf(result);
+        EXPECT_EQ(affixes.size(), 2u) << "seed " << seed;
+        bool hasA = false, hasB = false;
+        for (const GearAffix& a : affixes) {
+            if (a.id == "a") hasA = true;
+            if (a.id == "b") hasB = true;
+        }
+        EXPECT_FALSE(hasA && hasB) << "seed " << seed << " has both a and b";
+    }
+    // With only row a: rarity 4 gives exactly 1 affix
+    ASSERT_TRUE(Gear_LoadText(
+        "a | weapon | g | 0 | 10 | 1 | 1 | 1-2 | 1-2 | a\n", ""));
+    for (uint64_t seed = 1; seed <= 50; ++seed) {
+        const std::string result = Gear_RollForTest("weapon_sword", sword, 4, seed);
+        const std::vector<GearAffix> affixes = Gear_AffixesOf(result);
+        EXPECT_EQ(affixes.size(), 1u) << "seed " << seed;
+    }
+}
+
+TEST(Gear, FloorsAndCapsHold) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const int expectedCounts[] = { 1, 2, 3, 4, 4 }; // rarity 1..5
+    for (int rarity = 1; rarity <= 5; ++rarity) {
+        for (uint64_t seed = 1; seed <= 200; ++seed) {
+            const std::string result = Gear_RollForTest("weapon_sword", sword, rarity, seed);
+            const std::vector<GearAffix> affixes = Gear_AffixesOf(result);
+            EXPECT_EQ((int)affixes.size(), expectedCounts[rarity - 1]) << "rarity " << rarity << " seed " << seed;
+            // no id twice
+            std::vector<std::string> ids;
+            for (const GearAffix& a : affixes) ids.push_back(a.id);
+            for (size_t i = 0; i < ids.size(); ++i)
+                for (size_t j = i + 1; j < ids.size(); ++j)
+                    EXPECT_NE(ids[i], ids[j]) << "duplicate id in rarity " << rarity << " seed " << seed;
+            // each value in range
+            const int tier = Gear_TierOf("weapon_sword", sword);
+            for (const GearAffix& a : affixes) {
+                const GearRow* row = Gear_Row(a.id);
+                ASSERT_NE(row, nullptr);
+                float lo = 0, hi = 0;
+                Gear_Range(*row, tier, lo, hi);
+                const double v = (double)a.milli / 1000.0;
+                const double minV = (double)lo + (double)GearTune::kFloor[rarity] * (double)(hi - lo) - 0.0006;
+                const double maxV = (double)lo + (double)GearTune::kCap[rarity] * (double)(hi - lo) + 0.0006;
+                EXPECT_GE(v, minV) << a.id << " rarity " << rarity << " seed " << seed;
+                EXPECT_LE(v, maxV) << a.id << " rarity " << rarity << " seed " << seed;
+            }
+        }
+    }
+    // rarity 0 returns the data unchanged
+    EXPECT_EQ(Gear_RollForTest("weapon_sword", sword, 0, 42), sword);
+}
+
+TEST(Gear, SeededRollIsDeterministic) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    // same args twice give the same string
+    const std::string r1 = Gear_RollForTest("weapon_sword", sword, 3, 7);
+    const std::string r2 = Gear_RollForTest("weapon_sword", sword, 3, 7);
+    EXPECT_EQ(r1, r2);
+    // seeds 1..10 of rarity-4 chest give at least 2 different strings
+    const std::string chest = Composed_MakeData("bronze", "fibre", "bronze");
+    std::set<std::string> results;
+    for (uint64_t seed = 1; seed <= 10; ++seed)
+        results.insert(Gear_RollForTest("armour_chest", chest, 4, seed));
+    EXPECT_GE(results.size(), 2u);
+    // ItemData::Valid(result)
+    EXPECT_TRUE(ItemData::Valid(r1));
+    // the worst-case record (a steel chest with the longest keys) of rarity 4 and 5, seeds 1..200: Valid and size() <= 200
+    std::string steelChest = Composed_MakeData("steel", "fibre", "steel", 130);
+    steelChest = ItemData::SetInt(steelChest, "w", 99999);
+    steelChest = ItemData::Set(steelChest, "j", "ruby,sapphire");
+    for (int rarity = 4; rarity <= 5; ++rarity) {
+        for (uint64_t seed = 1; seed <= 200; ++seed) {
+            const std::string result = Gear_RollForTest("armour_chest", steelChest, rarity, seed);
+            EXPECT_TRUE(ItemData::Valid(result)) << "rarity " << rarity << " seed " << seed;
+            EXPECT_LE(result.size(), 200u) << "rarity " << rarity << " seed " << seed;
+        }
     }
 }
 #endif
