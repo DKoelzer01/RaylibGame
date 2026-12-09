@@ -1323,23 +1323,33 @@ void TreeSystem::onEdit(Vector3 c, float r, std::shared_ptr<const TerrainDeltas>
 
 void TreeSystem::onEdits(const std::vector<Vector4>& spheres, std::shared_ptr<const TerrainDeltas> snapshot) {
     edits = std::move(snapshot);
-    // (#3256) An edit that removes the ground under a plant's root makes it fall: collect first (remove
-    // mutates the tiles), then remove each and, for a tree with a drop wired, drop its log.
-    std::vector<Plant> felled;
-    for (auto& kv : tiles)
-        for (const Plant& p : kv.second.plants)
-            if (TreeUndermined(*field, *edits, p)) felled.push_back(p);
-    for (const Plant& p : felled) {
-        remove(p.id);
-        if (p.tree() && gTreeFelled && fellBody)
-            gTreeFelled(*fellBody, p.id, p.base, WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log);
-    }
     if (spheres.empty()) return;
     // Their bounding sphere first (a structure site's hundreds of cuts lie within a few tiles).
     Vector3 lo = { spheres[0].x, spheres[0].y, spheres[0].z }, hi = lo;
     for (const Vector4& s : spheres) { lo = Vector3Min(lo, { s.x - s.w, s.y - s.w, s.z - s.w }); hi = Vector3Max(hi, { s.x + s.w, s.y + s.w, s.z + s.w }); }
     const Vector3 bc = Vector3Scale(Vector3Add(lo, hi), 0.5f);
     const float br = 0.5f * Vector3Distance(lo, hi);
+    // (#3256) An edit that removes the ground under a plant's root makes it fall: collect first (remove
+    // mutates the tiles), then remove each and, for a tree with a drop wired, drop its log. Only the tiles the
+    // edits can reach are sampled.
+    std::vector<Plant> felled;
+    for (auto& kv : tiles) {
+        const Vector3 tc = kv.second.centre.x != 0.0f || kv.second.centre.y != 0.0f || kv.second.centre.z != 0.0f
+                               ? kv.second.centre : Vector3Scale(TreeTileCentreDir(kv.first, radius), radius);
+        if (Vector3Distance(tc, bc) >= br + kTreeTileSize) continue;
+        for (const Plant& p : kv.second.plants) {
+            for (const Vector4& s : spheres)
+                if (Vector3Distance(p.base, { s.x, s.y, s.z }) < s.w + 4.0f) { // 4 m: the deepest root probe
+                    if (TreeUndermined(*field, *edits, p)) felled.push_back(p);
+                    break;
+                }
+        }
+    }
+    for (const Plant& p : felled) {
+        remove(p.id);
+        if (p.tree() && gTreeFelled && fellBody)
+            gTreeFelled(*fellBody, p.id, p.base, WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log);
+    }
     for (auto& kv : tiles) {
         const Vector3 tc = kv.second.centre.x != 0.0f || kv.second.centre.y != 0.0f || kv.second.centre.z != 0.0f
                                ? kv.second.centre : Vector3Scale(TreeTileCentreDir(kv.first, radius), radius);
@@ -2103,7 +2113,7 @@ TEST(Trees, EditsThatDigOutARootUndermineThePlant) {
     PlanetField f(42u, 60000.0f, false);
     const TerrainDeltas none;
     const float R = f.radius;
-    // Search a direction whose ground point is generated-solid 1 m and 4 m below it (temporary code).
+    // A direction whose ground point is generated-solid 1 m and 4 m below it.
     Vector3 dir{ 0, 0, 0 };
     Vector3 base{ 0, 0, 0 };
     bool found = false;
