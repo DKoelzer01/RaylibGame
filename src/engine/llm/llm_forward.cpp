@@ -320,6 +320,82 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
     return true;
 }
 
+bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
+                          const LlmTokenizer& tok, const GTrie& trie, const GFlatTrie& flat, const LlmGrammar& g,
+                          GDfa* dfa, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished,
+                          std::vector<double>* maskMs, bool* fellBack) {
+    out->clear();
+    if (finished != nullptr) *finished = false;
+    if (fellBack != nullptr) *fellBack = false;
+    if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
+    if (trie.vocab > static_cast<int>(m.vocab)) return false;
+
+    if (dfa->g != &g || dfa->sets.empty()) GDfa_Init(g, dfa);
+    LlmKv kv;
+    Llm_KvInit(m, &kv);
+
+    std::vector<float> logits;
+    for (size_t i = 0; i < prompt.size(); ++i) {
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr)) return false;
+    }
+
+    int32_t st = dfa->start;
+    bool nfa = false;
+    std::vector<int> set;
+    std::vector<uint8_t> allowed;
+    for (uint32_t i = 0; i < maxNew; ++i) {
+        const auto maskBegin = std::chrono::steady_clock::now();
+        const uint8_t* mask = nullptr;
+        if (!nfa) {
+            mask = GDfa_Mask(dfa, flat, st, logits.size());
+            if (mask == nullptr) {
+                nfa = true;
+                set = dfa->sets[st];
+                if (fellBack != nullptr) *fellBack = true;
+            }
+        }
+        if (nfa) {
+            GMask_Compute(g, trie, set, &allowed);
+            allowed.resize(logits.size(), 0);
+            mask = allowed.data();
+        }
+        const auto maskEnd = std::chrono::steady_clock::now();
+        if (maskMs != nullptr) {
+            maskMs->push_back(std::chrono::duration<double, std::milli>(maskEnd - maskBegin).count());
+        }
+        const int32_t next = Samp_Pick(sampler, logits.data(), static_cast<int>(logits.size()), mask);
+        if (next < 0) return false;
+        if (next == tok.eos) {
+            if (finished != nullptr) *finished = true;
+            break;
+        }
+        if (!nfa) {
+            int32_t nxt = -1;
+            const int32_t adv = GDfa_Advance(dfa, tok, st, next, &nxt);
+            if (adv == 1) {
+                st = nxt;
+            } else if (adv == 0) {
+                return false;
+            } else {
+                nfa = true;
+                set = dfa->sets[st];
+                if (fellBack != nullptr) *fellBack = true;
+                std::vector<int> nxtSet;
+                if (!GMask_Advance(g, tok, set, next, &nxtSet)) return false;
+                set.swap(nxtSet);
+            }
+        } else {
+            std::vector<int> nxt;
+            if (!GMask_Advance(g, tok, set, next, &nxt)) return false;
+            set.swap(nxt);
+        }
+        out->push_back(next);
+        if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr)) return false;
+    }
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <cmath>
@@ -530,5 +606,102 @@ TEST_F(LlmForward, MaskedMaxNewStopsUnfinished) {
     ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 3, tok, trie, g, &sampler, &out, &finished, nullptr)) << err;
     EXPECT_EQ(out.size(), 3u);
     EXPECT_FALSE(finished);
+}
+
+TEST_F(LlmForward, MaskedDfaSameAsNfa) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    GFlatTrie flat;
+    GMask_Flatten(trie, &flat);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+    GDfa dfa;
+    for (uint64_t seed = 0; seed <= 4; ++seed) {
+        LlmSampler nfaSampler, dfaSampler;
+        if (seed > 0) {
+            Samp_Seed(&nfaSampler, seed);
+            Samp_Seed(&dfaSampler, seed);
+            nfaSampler.temperature = 0.8f;
+            nfaSampler.topK = 5;
+            dfaSampler.temperature = 0.8f;
+            dfaSampler.topK = 5;
+        }
+        std::vector<int32_t> nfaOut, dfaOut;
+        bool nfaFinished = false, dfaFinished = false, fellBack = false;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &nfaSampler, &nfaOut, &nfaFinished, nullptr)) << "seed " << seed;
+        ASSERT_TRUE(Llm_GenerateMaskedDfa(model, kLlmPathRef, prompt, 16, tok, trie, flat, g, &dfa, &dfaSampler, &dfaOut, &dfaFinished, nullptr, &fellBack)) << "seed " << seed;
+        EXPECT_EQ(dfaOut, nfaOut) << "seed " << seed;
+        EXPECT_EQ(dfaFinished, nfaFinished) << "seed " << seed;
+    }
+}
+
+TEST_F(LlmForward, MaskedDfaFallback) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    GFlatTrie flat;
+    GMask_Flatten(trie, &flat);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+    LlmSampler nfaSampler, dfaSampler;
+    Samp_Seed(&nfaSampler, 1);
+    Samp_Seed(&dfaSampler, 1);
+    nfaSampler.temperature = 0.8f;
+    nfaSampler.topK = 5;
+    dfaSampler.temperature = 0.8f;
+    dfaSampler.topK = 5;
+
+    std::vector<int32_t> nfaOut, dfaOut;
+    bool nfaFinished = false, dfaFinished = false, fellBack = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &nfaSampler, &nfaOut, &nfaFinished, nullptr)) << err;
+
+    GDfa dfa;
+    dfa.maxStates = 3;
+    ASSERT_TRUE(Llm_GenerateMaskedDfa(model, kLlmPathRef, prompt, 16, tok, trie, flat, g, &dfa, &dfaSampler, &dfaOut, &dfaFinished, nullptr, &fellBack)) << err;
+    EXPECT_EQ(dfaOut, nfaOut);
+    EXPECT_TRUE(fellBack);
+}
+
+TEST_F(LlmForward, MaskedDfaWarmReuse) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    GFlatTrie flat;
+    GMask_Flatten(trie, &flat);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+    GDfa dfa;
+    std::vector<int32_t> first, second;
+    bool firstFinished = false, secondFinished = false, fellBack = false;
+
+    LlmSampler firstSampler, secondSampler;
+    Samp_Seed(&firstSampler, 1);
+    Samp_Seed(&secondSampler, 1);
+    firstSampler.temperature = 0.8f;
+    firstSampler.topK = 5;
+    secondSampler.temperature = 0.8f;
+    secondSampler.topK = 5;
+
+    ASSERT_TRUE(Llm_GenerateMaskedDfa(model, kLlmPathRef, prompt, 16, tok, trie, flat, g, &dfa, &firstSampler, &first, &firstFinished, nullptr, &fellBack)) << err;
+    ASSERT_TRUE(Llm_GenerateMaskedDfa(model, kLlmPathRef, prompt, 16, tok, trie, flat, g, &dfa, &secondSampler, &second, &secondFinished, nullptr, &fellBack)) << err;
+    EXPECT_EQ(second, first);
+    EXPECT_FALSE(fellBack);
+    EXPECT_GT(dfa.memoHits, 0u);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
