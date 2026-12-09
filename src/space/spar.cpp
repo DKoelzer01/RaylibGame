@@ -354,7 +354,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         }
         if (focus < 0) break; // all down (handled below the step)
 
-        if (c.squad && n > 1) {
+        if (Squad_On(c) && n > 1) {
             for (int k = 0; k < n; ++k) {
                 mates[(size_t)k] = { ids[(size_t)k], beasts[(size_t)k].thrower, beasts[(size_t)k].hp > 0.0f };
             }
@@ -371,7 +371,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             GymBeast& g = beasts[(size_t)k];
             if (g.hp <= 0.0f) continue;
             bool denied = false;
-            if (c.squad && n > 1) {
+            if (Squad_On(c) && n > 1) {
                 int busy = 0;
                 for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && busyOf(j)) ++busy;
                 denied = !Squad_TokenFree(c.squadTokens, busy);
@@ -410,7 +410,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 bi.health01 = g.hp / cfg.creatureHealth;
                 bi.daylight = true;
                 bi.self = g.pos;
-                if (c.squad && n > 1) {
+                if (Squad_On(c) && n > 1) {
                     bi.role = roles[(size_t)k];
                     bi.attackDenied = denied;
                 }

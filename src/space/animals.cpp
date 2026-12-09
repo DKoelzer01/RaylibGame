@@ -1732,20 +1732,21 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 const Vector3 jp = animals[j].pos.toFloat();
                 const float d = Vector3Distance(jp, selfPos);
                 if (d > std::min(40.0f, cs->sight)) return;
-                if (cs->squad && a.group && animals[j].group == a.group && animals[j].health > 0.0f) squadMates.push_back(j);
+                if (Squad_On(*cs) && a.group && animals[j].group == a.group && animals[j].health > 0.0f) squadMates.push_back(j);
                 const int fj = AnimalFaction(animals[j]);
                 if (fj == cs->factionIdx && d < 10.0f) ++bi.sense.alliesNear;
                 if (Factions().stance(cs->factionIdx, fj) == Stance::Neutral) return;
                 Percept p; p.id = animals[j].netId; p.pos = jp; p.dist = d; p.faction = fj; p.seen = Sense_Sees(*cs, d, dark ? 0.0f : 1.0f, true);
                 bi.others.push_back(p);
             });
-            if (cs->squad && a.group) { // (#3252) roles from the group's ids, and the attack tokens (the thrower's wind-up counts)
-                std::vector<SquadMate> mates; mates.push_back({ a.netId, a.thrower, true });
+            if (Squad_On(*cs) && a.group) { // (#3252) roles from the group's ids, and the attack tokens (the thrower's wind-up counts)
+                std::vector<SquadMate> mates; int self = 0; // (#3252 finding 10) one table per group: all living members, in or out of sight, so every member reads the same roles
+                for (size_t j = 0; j < animals.size(); ++j) { const Animal& o = animals[j]; if (j != i && (o.group != a.group || o.body != a.body || o.health <= 0.0f)) continue; if (j == i) self = (int)mates.size(); mates.push_back({ o.netId, o.thrower, true }); }
                 int busy = 0;
-                for (int j : squadMates) { const Animal& o = animals[j]; mates.push_back({ o.netId, o.thrower, true }); if (o.thrower ? o.throwWindAt >= 0.0 : Squad_Busy(o.brain.motor, simClock, cs->cooldown)) ++busy; }
+                for (int j : squadMates) { const Animal& o = animals[j]; if (o.thrower ? o.throwWindAt >= 0.0 : Squad_Busy(o.brain.motor, simClock, cs->cooldown)) ++busy; }
                 std::vector<SquadRole> roles(mates.size());
                 Squad_Assign(mates.data(), (int)mates.size(), roles.data());
-                bi.role = roles[0]; bi.attackDenied = !Squad_TokenFree(cs->squadTokens, busy);
+                bi.role = roles[(size_t)self]; bi.attackDenied = !Squad_TokenFree(cs->squadTokens, busy);
             }
             a.squadDenied = bi.attackDenied;
             if (a.hurtPending) { bi.hurt = true; bi.hurtBy = a.hurtBy; bi.hurtFrom = (a.hurtBy & kPlayerPercept) ? tgLocal : a.hurtFrom; a.hurtPending = false; }
