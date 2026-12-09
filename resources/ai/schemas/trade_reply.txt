@@ -1,6 +1,6 @@
 # Trader reply (#3204). Output: {"act","mood","deal":null|{side,item,qty,price},"say":[clauses]}; ctx: {"items":[{id,side,qty,lo,hi}]}.
 id: trade_reply
-grammar: pending-3121
+grammar: trade_reply_v1
 validator: trade_reply_v1
 fallback: {"act":"deflect","mood":"flat","deal":null,"say":["Not today, friend."]}
 eval_set: trader-v1
