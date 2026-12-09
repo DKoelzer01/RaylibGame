@@ -223,6 +223,7 @@ public:
     bool freeFits(const FreeObj& o, const float box[3], float tol = 0.02f) const;
     std::vector<FreeObj> freeDropped; // (#3289 P10) objects removed with the part under them by the last successful remove()
     std::unordered_map<uint32_t, std::vector<InvSlot>> freeStore; // (#3289 P11) free object id -> its cells (storage kinds only)
+    uint32_t storeVersion = 0; // (#3289 P11b) moved by storePut / storeTake (not freeVersion: a stored item rebuilds no mesh or light)
     std::vector<InvSlot> freeSpilled; // (#3289 P11) contents of storage objects removed by the last successful remove() / removeFree()
 
     // Plot space <-> body-local.

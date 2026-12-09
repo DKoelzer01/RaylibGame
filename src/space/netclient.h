@@ -200,6 +200,12 @@ uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const 
 // (#3289 P8) Ask the server to place free object `o` on `plot` (removeId 0; o.id is ignored) or to pick up free object
 // removeId. Returns its seq (0: not sent). It comes back as a PlotEdit (FreeAdd / FreeRemove) to everyone, or a PartRefused.
 uint32_t NetClient_RequestFree(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct FreeObj& o, uint32_t removeId);
+// (#3289 P11b) Ask the server to put `centi` of `item` into free storage object freeId's `cell` (put; cell < 0: wherever it
+// fits) or to take `centi` (0: all) of `cell` (cell < 0: of `item` from any cell). Returns its seq (0: not sent). The server
+// answers everyone with a StoreCell PlotEdit per changed cell, the requester with inventory deltas, or a PartRefused.
+uint32_t NetClient_RequestStore(NetClient& c, const class Planetoid& body, const class Plot& plot, uint32_t freeId, bool put, int cell, const std::string& item, int64_t centi);
+// A StoreCell PlotEdit applied to a plot as a client applies it (the cell set to the server's stack). False: not applied.
+bool NetClient_ApplyStoreEdit(class Plot& plot, const MsgPlotEdit& e);
 // A BeltAdd or BeltRemove PlotEdit applied to a plot as a client applies it (the server's belt id kept). False: nothing changed.
 bool NetClient_ApplyBeltEdit(class Plot& plot, const MsgPlotEdit& e);
 // Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server

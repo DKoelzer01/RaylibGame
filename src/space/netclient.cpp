@@ -30,6 +30,7 @@
 #include "voxel.h"
 #include "erosion.h"
 #include "plots.h"
+#include "freestore.h" // (#3289 P11b) StoreCell edits
 #include "buildtool.h"
 #include "multiblock.h"
 #include "player.h"
@@ -233,6 +234,8 @@ namespace {
                         o.anchor.x = e.free.anchor[0]; o.anchor.y = e.free.anchor[1]; o.anchor.z = e.free.anchor[2];
                         plot->addFreeWithId(o);
                     }
+                } else if (e.op == NetPartOp::StoreCell) { // (#3289 P11b) a free storage object's cell, as the server has it now
+                    NetClient_ApplyStoreEdit(*plot, e);
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
@@ -899,6 +902,26 @@ uint32_t NetClient_RequestFree(NetClient& c, const Planetoid& body, const Plot& 
     }
     SendMsg(c, q);
     return q.seq;
+}
+
+uint32_t NetClient_RequestStore(NetClient& c, const Planetoid& body, const Plot& plot, uint32_t freeId, bool put, int cell, const std::string& item, int64_t centi) {
+    if (c.state != NetClient::State::Joined || freeId == 0) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.body = body.netId; q.plot = plot.id;
+    q.op = put ? NetPartOp::StorePut : NetPartOp::StoreTake;
+    q.free.id = freeId;
+    q.store.cell = cell < 0 ? kNetStoreAny : (uint8_t)std::min(cell, (int)kNetStoreCellsMax - 1);
+    q.store.item = item;
+    q.store.centi = (uint32_t)std::clamp<int64_t>(centi, 0, kNetStoreCentiMax);
+    SendMsg(c, q);
+    return q.seq;
+}
+
+bool NetClient_ApplyStoreEdit(Plot& plot, const MsgPlotEdit& e) {
+    if (e.op != NetPartOp::StoreCell) return false;
+    InvSlot s;
+    if (!e.store.item.empty() && e.store.centi > 0) { s.id = e.store.item; s.centi = e.store.centi; }
+    return FreeStore_SetCell(plot, e.free.id, e.store.cell, s);
 }
 
 uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& plot, int partIndex, bool formed) {

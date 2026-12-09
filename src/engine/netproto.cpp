@@ -479,6 +479,19 @@ static void ReadFree(NetReader& r, NetPartOp op, NetFree& f) {
     for (int16_t& v : f.rot) { const int64_t s = r.vari(); if (s < -32768 || s > 32767) r.ok = false; v = (int16_t)s; }
     for (int32_t& v : f.anchor) { const int64_t s = r.vari(); if (std::llabs(s) > 8000000) r.ok = false; v = (int32_t)s; }
 }
+// (#3289 P11b) A free storage object's cell: the object's id, the cell, the item and its hundredths.
+static bool IsStoreOp(NetPartOp op) { return op == NetPartOp::StorePut || op == NetPartOp::StoreTake || op == NetPartOp::StoreCell; }
+static void WriteStore(NetWriter& w, const NetFree& f, const NetStore& s) { w.varu(f.id); w.u8(s.cell); w.str(s.item); w.varu(s.centi); }
+static void ReadStore(NetReader& r, NetPartOp op, NetFree& f, NetStore& s) {
+    const uint64_t id = r.varu(); if (id == 0 || id > 0xFFFFFFFFull) r.ok = false; f.id = (uint32_t)id;
+    s.cell = r.u8();
+    if (s.cell >= kNetStoreCellsMax && !(s.cell == kNetStoreAny && op != NetPartOp::StoreCell)) r.ok = false; // a cell (Any: requests)
+    s.item = r.str(48);
+    const uint64_t centi = r.varu(); if (centi > kNetStoreCentiMax) r.ok = false; s.centi = (uint32_t)centi;
+    if (op == NetPartOp::StorePut && (s.item.empty() || s.centi == 0)) r.ok = false;            // something to put
+    if (op == NetPartOp::StoreTake && s.cell == kNetStoreAny && s.item.empty()) r.ok = false;   // by item: which
+    if (op == NetPartOp::StoreCell && s.item.empty() != (s.centi == 0)) r.ok = false;           // empty, or a stack
+}
 static void ReadAnchor(NetReader& r, float a[3]) { a[0] = r.f32(); a[1] = r.f32(); a[2] = r.f32(); for (int i = 0; i < 3; ++i) if (!(std::fabs(a[i]) < 1e8f)) r.ok = false; }
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
@@ -486,12 +499,13 @@ void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     if (m.op == NetPartOp::Place) { if (m.plot == 0) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); } WritePart(w, m.part); }
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else if (IsFreeOp(m.op)) WriteFree(w, m.op, m.free);
+    else if (IsStoreOp(m.op)) WriteStore(w, m.free, m.store);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPartRequest& m) {
     m.seq = r.u32();
     const uint8_t op = r.u8();
-    if (op >= (uint8_t)NetPartOp::Count || op == (uint8_t)NetPartOp::NewPlot) r.ok = false; // (NewPlot: the server's, never asked for)
+    if (op >= (uint8_t)NetPartOp::Count || op == (uint8_t)NetPartOp::NewPlot || op == (uint8_t)NetPartOp::StoreCell) r.ok = false; // (NewPlot, StoreCell: the server's, never asked for)
     m.op = (NetPartOp)op; m.body = r.varu();
     const uint64_t plot = r.varu();
     if (plot > 0xFFFFFFFFull) r.ok = false;
@@ -499,6 +513,7 @@ bool NetRead(NetReader& r, MsgPartRequest& m) {
     if (m.op == NetPartOp::Place) { if (m.plot == 0) ReadAnchor(r, m.anchor); ReadPart(r, m.part); }
     else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
     else if (IsFreeOp(m.op)) { if (m.plot == 0) r.ok = false; ReadFree(r, m.op, m.free); } // (#3289) into a plot there is
+    else if (IsStoreOp(m.op)) { if (m.plot == 0) r.ok = false; ReadStore(r, m.op, m.free, m.store); } // (#3289 P11b)
     else {
         const uint64_t i = r.varu();
         if (i > 0xFFFFFFFFull || m.plot == 0) r.ok = false;
@@ -522,6 +537,7 @@ void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     else if (m.op == NetPartOp::Place) WritePart(w, m.part);
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else if (IsFreeOp(m.op)) WriteFree(w, m.op, m.free);
+    else if (IsStoreOp(m.op)) WriteStore(w, m.free, m.store);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPlotEdit& m) {
@@ -529,6 +545,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     m.session = (uint32_t)s; m.seq = r.u32();
     const uint8_t op = r.u8();
     if (op >= (uint8_t)NetPartOp::Count || s > 0xFFFFFFFFull) r.ok = false;
+    if (op == (uint8_t)NetPartOp::StorePut || op == (uint8_t)NetPartOp::StoreTake) r.ok = false; // (#3289 P11b) requests only: the server answers StoreCell
     m.op = (NetPartOp)op; m.body = r.varu();
     const uint64_t plot = r.varu();
     if (plot == 0 || plot > 0xFFFFFFFFull) r.ok = false;
@@ -537,6 +554,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
     else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
     else if (IsFreeOp(m.op)) ReadFree(r, m.op, m.free);
+    else if (IsStoreOp(m.op)) ReadStore(r, m.op, m.free, m.store);
     else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; } }
     return Done(r);
 }
@@ -1790,5 +1808,69 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;
     EXPECT_TRUE(RoundTrip(q, qBack)) << "the till request (kind Till) reaches the server";
+    // (#3289 P11b) a free storage object: the last cell a crate has (7) and a full stack (8192 units), both ways
+    MsgPartRequest put; put.seq = 1; put.op = NetPartOp::StorePut; put.body = 1; put.plot = 3; put.free.id = 0xFFFFFFFFu;
+    put.store.cell = 7; put.store.item = "iron_plate"; put.store.centi = 819200;
+    MsgPartRequest putBack;
+    EXPECT_TRUE(RoundTrip(put, putBack)) << "a put into a crate's last cell, a full stack";
+    EXPECT_EQ(putBack.store.centi, 819200u);
+    MsgPlotEdit cellEdit; cellEdit.session = 2; cellEdit.seq = 1; cellEdit.op = NetPartOp::StoreCell; cellEdit.body = 1; cellEdit.plot = 3;
+    cellEdit.free.id = 0xFFFFFFFFu; cellEdit.store.cell = kNetStoreCellsMax - 1; cellEdit.store.item = "iron_plate"; cellEdit.store.centi = kNetStoreCentiMax;
+    MsgPlotEdit cellBack;
+    EXPECT_TRUE(RoundTrip(cellEdit, cellBack)) << "the largest cell and amount a StoreCell may carry";
+}
+
+TEST(NetProto, FreeStoreOpsRoundTrip) { // (#3289 P11b)
+    MsgPartRequest q, back; q.seq = 5; q.op = NetPartOp::StorePut; q.body = 2; q.plot = 9; q.free.id = 37;
+    q.store.cell = 3; q.store.item = "stone"; q.store.centi = 600;
+    ASSERT_TRUE(RoundTrip(q, back));
+    EXPECT_EQ(back.op, NetPartOp::StorePut);
+    EXPECT_EQ(back.free.id, 37u);
+    EXPECT_EQ(back.store.cell, 3);
+    EXPECT_EQ(back.store.item, "stone");
+    EXPECT_EQ(back.store.centi, 600u);
+    q.store.cell = kNetStoreAny;
+    EXPECT_TRUE(RoundTrip(q, back)) << "a put wherever it fits";
+    EXPECT_EQ(back.store.cell, kNetStoreAny);
+    MsgPartRequest t = q; t.op = NetPartOp::StoreTake; t.store.cell = 0; t.store.item.clear(); t.store.centi = 0;
+    EXPECT_TRUE(RoundTrip(t, back)) << "a whole cell taken";
+    EXPECT_EQ(back.op, NetPartOp::StoreTake);
+    t.store.cell = kNetStoreAny; t.store.item = "stone"; t.store.centi = 100;
+    EXPECT_TRUE(RoundTrip(t, back)) << "one stone from any cell";
+    // refused
+    MsgPartRequest bad = q; bad.store.centi = 0;
+    EXPECT_FALSE(RoundTrip(bad, back)) << "a put of nothing";
+    bad = q; bad.store.item.clear();
+    EXPECT_FALSE(RoundTrip(bad, back)) << "a put of no item";
+    bad = q; bad.store.cell = kNetStoreCellsMax;
+    EXPECT_FALSE(RoundTrip(bad, back)) << "a cell past the bound";
+    bad = q; bad.store.centi = kNetStoreCentiMax + 1;
+    EXPECT_FALSE(RoundTrip(bad, back)) << "more than any cell holds";
+    bad = q; bad.free.id = 0;
+    EXPECT_FALSE(RoundTrip(bad, back)) << "no object";
+    bad = q; bad.plot = 0;
+    EXPECT_FALSE(RoundTrip(bad, back)) << "a store is in a plot there is";
+    bad = t; bad.store.item.clear();
+    EXPECT_FALSE(RoundTrip(bad, back)) << "a take from any cell names its item";
+    bad = q; bad.op = NetPartOp::StoreCell;
+    EXPECT_FALSE(RoundTrip(bad, back)) << "StoreCell is the server's";
+    // the server's answer
+    MsgPlotEdit e, eBack; e.session = 2; e.seq = 5; e.op = NetPartOp::StoreCell; e.body = 2; e.plot = 9; e.free.id = 37;
+    e.store.cell = 3; e.store.item = "stone"; e.store.centi = 650;
+    ASSERT_TRUE(RoundTrip(e, eBack));
+    EXPECT_EQ(eBack.op, NetPartOp::StoreCell);
+    EXPECT_EQ(eBack.free.id, 37u);
+    EXPECT_EQ(eBack.store.cell, 3);
+    EXPECT_EQ(eBack.store.item, "stone");
+    EXPECT_EQ(eBack.store.centi, 650u);
+    e.store.item.clear(); e.store.centi = 0;
+    EXPECT_TRUE(RoundTrip(e, eBack)) << "a cell emptied";
+    EXPECT_TRUE(eBack.store.item.empty());
+    MsgPlotEdit eBad = e; eBad.store.centi = 5;
+    EXPECT_FALSE(RoundTrip(eBad, eBack)) << "an amount of no item";
+    eBad = e; eBad.store.cell = kNetStoreAny;
+    EXPECT_FALSE(RoundTrip(eBad, eBack)) << "a StoreCell names its cell";
+    eBad = e; eBad.op = NetPartOp::StorePut; eBad.store.item = "stone"; eBad.store.centi = 100;
+    EXPECT_FALSE(RoundTrip(eBad, eBack)) << "StorePut is a request, never an edit";
 }
 #endif

@@ -1715,7 +1715,7 @@ bool Plot::storePut(uint32_t freeId, int cell, const InvSlot& s, int maxSlots) {
     auto& cells = freeStore[freeId];
     if ((int)cells.size() < maxSlots) cells.resize((size_t)maxSlots);
     cells[(size_t)cell] = s;
-    ++freeVersion;
+    ++storeVersion; // (#3289 P11b: not freeVersion, which rebuilds the plot's free meshes and light sources)
     return true;
 }
 
@@ -1724,7 +1724,7 @@ InvSlot Plot::storeTake(uint32_t freeId, int cell) {
     if (sit == freeStore.end() || cell < 0 || cell >= (int)sit->second.size() || sit->second[(size_t)cell].empty()) return InvSlot{};
     const InvSlot s = sit->second[(size_t)cell];
     sit->second[(size_t)cell] = InvSlot{};
-    ++freeVersion;
+    ++storeVersion;
     return s;
 }
 
@@ -2347,6 +2347,8 @@ TEST(PlotFree, StorePutTakeSpill) {
     EXPECT_TRUE(p.storeTake(id, 0).empty()) << "cell 0 is empty now";
     EXPECT_TRUE(p.storeTake(id, 5).empty()) << "an empty cell gives an empty InvSlot";
     EXPECT_TRUE(p.storeTake(id + 777, 0).empty()) << "unknown id";
+    EXPECT_EQ(p.freeVersion, 1u) << "(#3289 P11b) stored items move storeVersion only: no free mesh or light rebuild";
+    EXPECT_EQ(p.storeVersion, 3u) << "two puts and one take changed cells";
     const uint32_t fv = p.freeVersion;
     ASSERT_TRUE(p.removeFree(id));
     ASSERT_EQ(p.freeSpilled.size(), 1u) << "only cell 7 held a stack";

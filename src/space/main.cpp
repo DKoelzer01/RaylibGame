@@ -110,6 +110,7 @@
 #include "beltmodels.h" // (#2053)
 #include "belttool.h"   // (#2054) gBeltToolNetEdit
 #include "freetool.h"   // (#3289 P8) gFreeToolNetEdit
+#include "freestore.h"  // (#3289 P11b) gFreeStoreRequest
 #include "freecatalog.h" // (#3289) the free-placed object kinds
 #include "gpucompute.h"
 #include "terraingpu.h"
@@ -14663,7 +14664,7 @@ int main(int argc, char** argv)
                     NetClient_Disconnect(gJoin);
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
-                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gBeltToolNetEdit = nullptr; gFreeToolNetEdit = nullptr;
+                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gBeltToolNetEdit = nullptr; gFreeToolNetEdit = nullptr; gFreeStoreRequest = nullptr;
                 gPlantRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
             };
@@ -14888,7 +14889,13 @@ int main(int argc, char** argv)
                         gBeltToolNetEdit = [](Planetoid& body, Plot& plot, const ConduitRun& run, int removeId) { NetClient_RequestBelt(*gNetClient, body, plot, run, removeId); };
                     if (!gFreeToolNetEdit) // (#3289 P8) the free-object mode asks it to place and pick up free objects
                         gFreeToolNetEdit = [](Planetoid& body, Plot& plot, const FreeObj& o, uint32_t removeId) { NetClient_RequestFree(*gNetClient, body, plot, o, removeId); };
-                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; gFreeToolNetEdit = nullptr; }
+                    if (!gFreeStoreRequest) // (#3289 P11b) a free storage object's cells: moved by the server
+                        gFreeStoreRequest = [](uint64_t bodyId, uint32_t plotId, uint32_t freeId, int op, int cell, const std::string& item, int64_t centi) {
+                            Planetoid* b = Planetoid::find(bodyId);
+                            Plot* pl = b && b->plots ? b->plots->byId(plotId) : nullptr;
+                            if (pl) NetClient_RequestStore(*gNetClient, *b, *pl, freeId, op == 0, cell, item, centi);
+                        };
+                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; gFreeToolNetEdit = nullptr; gFreeStoreRequest = nullptr; }
                 if (avatarSelf) { // RAYLIBGAME_AVATAR_SELF=1: yourself, 3 m ahead and facing you (a mirror)
                     AvatarState a = Avatar_FromPlayer(player, 0);
                     const Vector3 ahead = a.facing;
