@@ -171,6 +171,7 @@ struct Brick {
     int statSolid = 0; // solid cells (all solid: nothing to run, #669)
     int slot = -1;                  // GPU mode: its place in the GPU brick pool (-1: none yet)
     std::vector<FluidKernel::Vec4> faces; // CPU mode: the face flows as applied (#654: momentum between ticks; empty: at rest)
+    std::vector<int16_t> carry;           // CPU mode (#2762, FLUID_CARRY): the column pairs' sub-unit carries between ticks, 4 a cell as Grid::carry (empty: none)
     std::vector<int32_t> press;           // the pressure pass (#1168): each cell's head between ticks (CPU), or while its GPU slot is given back (empty: none)
     std::vector<int16_t> colFlow;         // the drawn current (#677): per column (x + 16 y) its flow along east, north (cm/s); empty: none yet
     std::vector<int16_t> drawnFlow; int flowStep = -100000; // the current the chunks last drew, and when (#677: a steady stream's levels never change, so it redraws on its flow)
@@ -558,7 +559,7 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
     // water, so a drained brick never borders the generated pond (a wall of water at the brick face).
     b.ready = true;
     b.upload = true; // GPU mode: the classified brick goes up whole
-    b.faces.clear(); // CPU mode: a (re)classified brick starts at rest (#654)
+    b.faces.clear(); b.carry.clear(); // CPU mode: a (re)classified brick starts at rest (#654)
     b.press.clear(); // and without heads (#1168: both modes; the GPU upload then gives its slot none)
     b.keepFill = false;
     b.active = true; b.idle = 0; b.changed = true;
@@ -603,6 +604,7 @@ void Touch(Brick* b) { if (b->settled) ++wakeTouch; b->active = true; b->idle = 
 void CpuTick(int n); // CPU mode: the GPU's step on the CPU (#654), below
 // The pressure pass (#1168, CPU-only opt-in for now). Read on first use, not at static init: a scenario's s.env is set in main().
 static bool PressureOn() { static const bool on = FluidKernel::Params{}.pressure; return on; }
+bool CarryOn() { static const bool on = EnvFlag("FLUID_CARRY"); return on; } // #2762: the same switch as FluidKernel::Params::carry
 // Whether a neighbour (on face fc of a brick whose water moved) needs waking and running (#669): not a brick of solid rock
 // (water never enters it) nor a dry brick above (water rises into it only through sources, pours or levelling, which wake
 // it). Under and over a big pool they were most of every dispatch.
@@ -1262,7 +1264,7 @@ void RunJob() {
                     if (maxd <= 2 * kSettleDiff && flowing && volumeHeld && gpuMode && !lockstep) b.steady = true; // a moving surface wobbles more than a still one
                     else if (maxd <= kSettleDiff && volumeHeld) {
                         b.active = false; b.idle = kSleepSteps + 1; b.settled = true; b.steady = false; out.settledNow = true;
-                        b.faces.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
+                        b.faces.clear(); b.carry.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
                     }
                     else b.steady = false;
                     b.check = b.fill; b.checkStep = stepCount; b.winTicks = b.winFlow = 0; b.winColN = 0; std::fill(b.winCol.begin(), b.winCol.end(), 0); b.checkVol = b.statVolume + b.statOther;
@@ -1520,7 +1522,7 @@ std::mutex flowMx;
 
 constexpr unsigned kCellsPerBrick = (unsigned)B3;
 constexpr unsigned kFacePBytes = 8, kFaceNBytes = 16; // half-precision face flows a cell (#675; were 16 and 32)
-constexpr unsigned kColBytes = 20;                    // the column flow's scratch a cell (#680: delta, demand, capacity, codes)
+constexpr unsigned kColBytes = 28;                    // the column flow's scratch a cell (#680: delta, demand, capacity, codes; #2762: the pairs' carries)
 
 bool GpuInit() {
     if (G.init) return G.ok;
@@ -1588,6 +1590,13 @@ void GpuGrow(int need) {
     G.nbrDirty = true;
 }
 
+// #2762: a slot's column scratch holds its pairs' carries between substeps: zero the whole record (delta, demand, capacity and codes are rewritten every substep).
+void GpuZeroCarry(int slot) {
+    if (!CarryOn() || !G.colOn || slot < 0) return;
+    static const std::vector<unsigned> noCol((size_t)kCellsPerBrick * kColBytes / 4, 0u);
+    G.col.upload(noCol.data(), kCellsPerBrick * kColBytes, slot * kCellsPerBrick * kColBytes);
+}
+
 void GpuUploadBrick(const Brick& b) {
     static std::vector<unsigned> packed(kCellsPerBrick);
     for (int i = 0; i < B3; ++i) packed[i] = b.fill[i] | ((unsigned)b.flags[i] << 8) | ((unsigned)b.target[i] << 16) | ((unsigned)b.shut[i] << 24); // shut in bits 24-31 (#454)
@@ -1595,6 +1604,7 @@ void GpuUploadBrick(const Brick& b) {
     G.b.upload(packed.data(), kCellsPerBrick * 4, b.slot * kCellsPerBrick * 4);
     static const std::vector<float> noFlow((size_t)kCellsPerBrick * 4, 0.0f); // a (re)classified brick starts at rest (#642)
     G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, b.slot * kCellsPerBrick * kFacePBytes);
+    GpuZeroCarry(b.slot);
     if (PressureOn()) { // (#1168) the heads it had when its slot was given back (as the CPU keeps them), else none
         static const std::vector<int32_t> none(kCellsPerBrick, 0);
         G.press.upload(b.press.size() == (size_t)kCellsPerBrick ? b.press.data() : none.data(), kCellsPerBrick * 4, b.slot * kCellsPerBrick * 4);
@@ -1930,7 +1940,7 @@ void GpuTick(int n) {
                 Brick& br = *kv.second;
                 if (!br.zeroFaces) continue;
                 br.zeroFaces = false;
-                if (br.slot >= 0) G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, br.slot * kCellsPerBrick * kFacePBytes);
+                if (br.slot >= 0) { G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, br.slot * kCellsPerBrick * kFacePBytes); GpuZeroCarry(br.slot); }
             }
     }
     // 4. The bricks to run: the awake ones and their neighbours (flux only between bricks both in the set).
@@ -1978,6 +1988,7 @@ void GpuTick(int n) {
     }
     static const bool advectOn = !EnvFlag("FLUID_NOADVECT");
     G.step.setInt("columns", G.colOn ? 1 : 0); // the column-pair flow (#680): its passes in fluid_step.comp
+    G.step.setInt("carryOn", (G.colOn && CarryOn()) ? 1 : 0); // #2762: the sub-unit carry
     G.step.setInt("advect", advectOn ? 1 : 0);
     if (G.colOn) G.col.bind(13);
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP"); // tests: specks kept (water accounting, #454)
@@ -2131,6 +2142,10 @@ void CpuTick(int n) {
         std::copy(c, c + B3, &g.b[(size_t)i * B3]);
         if (b->faces.size() == (size_t)B3) std::copy(b->faces.begin(), b->faces.end(), &g.faceP[(size_t)i * B3]);
         else std::fill(&g.faceP[(size_t)i * B3], &g.faceP[(size_t)i * B3] + B3, FluidKernel::Vec4{});
+        if (CarryOn()) { // #2762: the pairs' carries, as the faces
+            int16_t* dst = &g.carry[(size_t)i * B3 * 4];
+            if (b->carry.size() == (size_t)B3 * 4) std::copy(b->carry.begin(), b->carry.end(), dst); else std::fill(dst, dst + (size_t)B3 * 4, (int16_t)0);
+        }
         if (PressureOn()) { // (#1168) the heads, as the faces; a brick new to the sim starts at none (the first substep fills them)
             if (b->press.size() == (size_t)B3) std::copy(b->press.begin(), b->press.end(), &g.pr[(size_t)i * B3]);
             else std::fill(&g.pr[(size_t)i * B3], &g.pr[(size_t)i * B3] + B3, 0);
@@ -2168,6 +2183,7 @@ void CpuTick(int n) {
     ParallelSlots(processedCount, [&](int i) {
         Brick* br = slots[i];
         br->faces.assign(&g.faceP[(size_t)i * B3], &g.faceP[(size_t)i * B3] + B3);
+        if (CarryOn()) br->carry.assign(&g.carry[(size_t)i * B3 * 4], &g.carry[(size_t)i * B3 * 4] + (size_t)B3 * 4);
         if (PressureOn()) br->press.assign(&g.pr[(size_t)i * B3], &g.pr[(size_t)i * B3] + B3); // (#1168)
         { // the skip's history for the next tick (#747): this tick's last two substeps' wet groups
             const uint32_t* m = &g.gmask[(size_t)i * 6];
@@ -2209,7 +2225,7 @@ void CpuTick(int n) {
             }
     }
     FlushEnsures(); // the missing bricks asked for, in one fixed order (#982)
-    for (int i = 0; i < processedCount; ++i) if (!slots[i]->active) slots[i]->faces.clear(); // asleep: no momentum (#855, GpuTick)
+    for (int i = 0; i < processedCount; ++i) if (!slots[i]->active) { slots[i]->faces.clear(); slots[i]->carry.clear(); } // asleep: no momentum (#855, GpuTick)
     for (Brick* b : slots) b->cpuSlot = -1;
 }
 
