@@ -5,6 +5,8 @@
 #include "machinetiers.h"
 #include "multiblock.h"
 #include "translucent.h"
+#include "freecatalog.h"
+#include "freegeom.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -969,6 +971,23 @@ void Plot::rebuildDirty(const PlanetField* field) {
     for (auto& kv : byDirty) buildSection(kv.first, sections[kv.first], kv.second, field);
 }
 
+// A section mesh in the parts' vertex format (parts.vs): positions and normals, colour (alpha = pattern), texcoord = buried.
+static void UploadPartsMesh(Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
+    if (p.empty()) return;
+    m.vertexCount = (int)(p.size() / 3);
+    m.triangleCount = m.vertexCount / 3;
+    m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
+    m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
+    m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
+    m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
+    memcpy(m.vertices, p.data(), p.size() * sizeof(float));
+    memcpy(m.normals, n.data(), n.size() * sizeof(float));
+    memcpy(m.colors, cl.data(), cl.size());
+    memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
+    GpuMemTag gm672_("parts"); // VRAM accounting (#302)
+    UploadMesh(&m, false);
+}
+
 void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
     if (s.mesh.vaoId) UnloadMesh(s.mesh);
     if (s.glass.vaoId) UnloadMesh(s.glass);
@@ -1164,21 +1183,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     }
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
-    auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
-        if (p.empty()) return;
-        m.vertexCount = (int)(p.size() / 3);
-        m.triangleCount = m.vertexCount / 3;
-        m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
-        m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
-        m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
-        m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
-        memcpy(m.vertices, p.data(), p.size() * sizeof(float));
-        memcpy(m.normals, n.data(), n.size() * sizeof(float));
-        memcpy(m.colors, cl.data(), cl.size());
-        memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
-        GpuMemTag gm672_("parts"); // VRAM accounting (#302)
-        UploadMesh(&m, false);
-    };
+    const auto upload = UploadPartsMesh;
     if (glassRanges.empty()) { upload(s.mesh, pos, nrm, col, sky); return; }
     std::vector<float> op, on, os, gp, gn, gs;
     std::vector<unsigned char> oc, gc;
@@ -1204,6 +1209,7 @@ Plot::~Plot() {
         if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
         if (kv.second.glass.vaoId) UnloadMesh(kv.second.glass);
     }
+    for (auto& kv : freeSections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
 }
 
 int Plot::meshTriangles() const {
@@ -1259,6 +1265,8 @@ static Texture2D PartTiles() {
     return tex;
 }
 
+namespace { FreeDrawStats gFreeStats; } // (#3289 P7) FreeDraw_Stats
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
@@ -1299,6 +1307,18 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             });
         }
     }
+    // (#3289 P7) Free objects: their section meshes, lit as the parts are (same shader, same section matrix built in double).
+    if (freeBuiltVersion != freeVersion) rebuildFree(dynamic_cast<const PlanetField*>(body.field.get()));
+    for (auto& kv : freeSections) {
+        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        // An object belongs to the section its centre is in and reaches up to ~1 m out of it (the largest catalog box).
+        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f + 1.0f)) continue;
+        DrawMesh(kv.second.mesh, material, model);
+        if (ctx.drawCalls) ++*ctx.drawCalls;
+        ++gFreeStats.drawCalls;
+        gFreeStats.trianglesDrawn += kv.second.mesh.triangleCount;
+    }
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
@@ -1306,6 +1326,111 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         if (kv.second.mesh.vaoId) DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
     }
+    // (#3289 P7) Free objects cast into the near cascade only (the design study: small decor; ~3 cm texels).
+    if (ctx.shadowCascade != 0) return;
+    if (freeBuiltVersion != freeVersion) rebuildFree(dynamic_cast<const PlanetField*>(body.field.get()));
+    const float half = kSectionCells * kCellSize * 0.5f;
+    for (auto& kv : freeSections) {
+        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+        if (ctx.frustum && !ctx.frustum->sphereVisible(Vector3Transform({ half, half, half }, model), half * 1.7321f + 1.0f)) continue;
+        DrawMesh(kv.second.mesh, depth, model);
+        ++gFreeStats.depthCalls;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// (#3289 P7) Free objects: meshes
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+// The shape a free object draws as, in its own frame (metres, centred on its position): for version 1 its catalog box as
+// six quads with outward normals. A per-kind .glb (art work, later) replaces this one function.
+void FreeKindShape(const FreeKind& k, std::vector<std::array<Vector3, 4>>& quads, std::vector<Vector3>& normals) {
+    quads.clear();
+    normals.clear();
+    for (int f = 0; f < 6; ++f) {
+        const std::vector<Vector3> unit = CubeFace(f); // the unit cube [0, 1]^3
+        std::array<Vector3, 4> q;
+        for (int i = 0; i < 4; ++i) q[i] = { (unit[i].x - 0.5f) * k.box[0], (unit[i].y - 0.5f) * k.box[1], (unit[i].z - 0.5f) * k.box[2] };
+        quads.push_back(q);
+        normals.push_back(kFaceN[f]);
+    }
+}
+
+// Its colour, with the parts' surface pattern id (parts.fs) in alpha. GUESS colours until the art pass gives models.
+Color FreeKindLook(const FreeKind& k) {
+    struct Look { const char* name; Color c; };
+    static const Look kLooks[] = {
+        { "crate", { 150, 108, 64, PatPlanks } },  { "barrel", { 118, 80, 48, PatPlanks } }, { "lantern", { 64, 64, 70, PatMetal } },
+        { "candle", { 236, 228, 204, PatConcrete } }, { "table", { 136, 96, 58, PatPlanks } }, { "book_pile", { 132, 42, 38, PatConcrete } },
+    };
+    for (const Look& l : kLooks) if (k.name == l.name) return l.c;
+    return { 168, 166, 158, PatConcrete };
+}
+
+// v turned by the unit quaternion q (x, y, z, w).
+Vector3 QRotate(const float q[4], Vector3 v) {
+    const Vector3 u = { q[0], q[1], q[2] };
+    const Vector3 t = Vector3Scale(Vector3CrossProduct(u, v), 2.0f);
+    return Vector3Add(Vector3Add(v, Vector3Scale(t, q[3])), Vector3CrossProduct(u, t));
+}
+}
+
+const FreeDrawStats& FreeDraw_Stats() { return gFreeStats; }
+
+void Plot::rebuildFree(const PlanetField* field) {
+    const bool had = !freeSections.empty();
+    for (auto& kv : freeSections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
+    freeSections.clear();
+    freeBuiltVersion = freeVersion;
+    if (freeObjs.empty()) { if (had) ++gFreeStats.rebuilds; return; }
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Buf { std::vector<float> pos, nrm, sky; std::vector<unsigned char> col; int objects = 0; };
+    std::unordered_map<Int3, Buf> bufs;
+    std::vector<std::array<Vector3, 4>> quads;
+    std::vector<Vector3> normals;
+    std::vector<Vector3> poly(4);
+    const float sec = kSectionCells * kCellSize;
+    for (const FreeObj& o : freeObjs) {
+        const FreeKind* k = FreeCatalog_Get(o.kind);
+        if (!k) continue;
+        const Vector3 c = { o.pos[0] / 128.0f, o.pos[1] / 128.0f, o.pos[2] / 128.0f }; // plot metres
+        const Int3 key = SectionOf(cellAt(c));
+        Buf& b = bufs[key];
+        const Vector3 rel = { c.x - key.x * sec, c.y - key.y * sec, c.z - key.z * sec }; // section-local, as parts.vs wants
+        float q[4];
+        FreeRot_Decode(o.rot, q);
+        // Sky exposure at the centre, the parts' rule (#216): buried objects take no sky ambient.
+        float cellSky = 1.0f;
+        if (field) {
+            const Vector3 bc = toBody(c);
+            const float len = Vector3Length(bc);
+            if (len > 1.0f) field->materialSky(bc, 1.0f, 1.0f, Vector3Scale(bc, 1.0f / len), cellSky);
+        }
+        const Color base = FreeKindLook(*k);
+        FreeKindShape(*k, quads, normals);
+        for (size_t i = 0; i < quads.size(); ++i) {
+            const Vector3 n = QRotate(q, normals[i]);
+            for (int j = 0; j < 4; ++j) poly[j] = Vector3Scale(Vector3Add(rel, QRotate(q, quads[i][j])), 1.0f / kCellSize); // EmitPoly works in cells
+            const float shade = 0.85f + 0.15f * n.y; // the parts' face shades: top 1, sides 0.85, bottom 0.7
+            const Color fc = { (unsigned char)(base.r * shade), (unsigned char)(base.g * shade), (unsigned char)(base.b * shade), base.a };
+            const size_t before = b.pos.size() / 3;
+            EmitPoly(poly, n, { 0, 0, 0 }, fc, b.pos, b.nrm, b.col);
+            for (size_t v = before; v < b.pos.size() / 3; ++v) { b.sky.push_back(1.0f - cellSky); b.sky.push_back(1.0f - cellSky); }
+        }
+        ++b.objects;
+        ++gFreeStats.objectsBuilt;
+    }
+    for (auto& kv : bufs) {
+        FreeSection& fs = freeSections[kv.first];
+        UploadPartsMesh(fs.mesh, kv.second.pos, kv.second.nrm, kv.second.col, kv.second.sky);
+        fs.objects = kv.second.objects;
+        if (!fs.mesh.vaoId) { freeSections.erase(kv.first); continue; }
+        ++gFreeStats.sectionsBuilt;
+    }
+    ++gFreeStats.rebuilds;
+    gFreeStats.buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 // ---------------------------------------------------------------------------------------------

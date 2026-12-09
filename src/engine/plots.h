@@ -175,6 +175,18 @@ struct FreeObj {
 // (#3289 P6) a plot holds at most this many free objects; the host refuses a FreeAdd beyond it
 constexpr uint32_t kFreeMaxPerPlot = 4096;
 
+// (#3289 P7) Free-object drawing, counted since the start (main thread; tests read differences).
+struct FreeDrawStats {
+    long long rebuilds = 0;      // plots whose free meshes were rebuilt (freeVersion moved)
+    long long sectionsBuilt = 0; // section meshes uploaded by those rebuilds
+    long long objectsBuilt = 0;  // objects meshed by them
+    double buildMs = 0.0;        // CPU time of the rebuilds
+    long long drawCalls = 0;     // lit-pass section draws
+    long long depthCalls = 0;    // shadow draws (the near cascade only)
+    long long trianglesDrawn = 0; // lit-pass triangles
+};
+const FreeDrawStats& FreeDraw_Stats();
+
 class Plot {
 public:
     uint32_t id = 0;
@@ -279,6 +291,12 @@ private:
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
     struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
     std::unordered_map<Int3, Section> sections;
+    // (#3289 P7) Free objects, meshed per plot section (the section their centre is in) in the parts' vertex format and drawn
+    // with the parts shader; all rebuilt when freeVersion moves. Empty for a plot without free objects: nothing drawn.
+    struct FreeSection { Mesh mesh{}; int objects = 0; };
+    std::unordered_map<Int3, FreeSection> freeSections;
+    uint32_t freeBuiltVersion = 0xFFFFFFFFu; // the freeVersion the meshes show (never matches at first: a loaded plot builds once)
+    void rebuildFree(const PlanetField* field);
     int livePartCount = 0;
     void markDirty(Int3 cell);
     // Every dirty section in one pass over the cells. `field` (the body's, when it is a planet) gives each
