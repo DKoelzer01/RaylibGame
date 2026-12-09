@@ -8819,7 +8819,10 @@ int main(int argc, char** argv)
                         if (ft > 3.0) { damMaxU = std::max(damMaxU, su); damMinD = std::min(damMinD, sd < -1e8f ? damLvD - damDepth : sd); }
                         static double lastPrint = 0.0, spillT = -1.0, stallT = -1.0, bypassT = -1.0;
                         static float stallLevel = -1e9f;
+                        static int calStage = 0; static double calFt0 = 0.0; static long long calTick = -1000000; static float calPoured = 0.0f, calSum = 0.0f; static int calN = 0; static float calQ[3] = { 0, 0, 0 }, calH[3] = { 0, 0, 0 };
+                        static float baseSum = 0.0f; static int baseN = 0; // the head before any extra inflow (m, sampled over the last 10 fluid s before the verdict)
                         if (spillT < 0.0 && su >= damCrest && sd > -1e8f && sd >= damMinD + 0.05f) spillT = ft; // spills = the pool over the crest AND water arrived below the wall (>= 0.05 m over its drained level, #2205)
+                        if (spillT >= 0.0 && ft > spillT + 15.0 && su > -1e8f && calStage == 0) { baseSum += su; ++baseN; }
                         // Around the dam (#666, user: 'until it overtops or goes around the dam'): the pool rose, then held under the
                         // crest for 45 s while the springs kept feeding it - the water leaves another way. That fails (#2205: the weir was not tested) and ends the test.
                         if (ft > 20.0 && su > -1e8f) {
@@ -8834,7 +8837,47 @@ int main(int argc, char** argv)
                                    Fluid::DebugCell(*p, at(damUp, damLvU - 0.3f)).c_str());
                         }
                         if (t > 10.0 && t < 10.1) TakeScreenshot("bench_dam.png");
-                        if ((spillT >= 0.0 && ft > spillT + 25.0) || bypassT >= 0.0 || ft > 400.0 || t > 540.0) { // fluid-time deadline 400 s; the wall time is a safety cap (GUESS 540 s)
+                        const bool verdictDue = (spillT >= 0.0 && ft > spillT + 25.0) || bypassT >= 0.0 || ft > 400.0 || t > 540.0; // fluid-time deadline 400 s; the wall time is a safety cap (GUESS 540 s)
+                        // Calibrate the weir before the verdict: the settled head over the crest at three inflows (the natural one, then
+                        // two more made by pouring upstream of the sample column), so the measured q = a L H^b can be compared with the
+                        // textbook a / L = 1.7. A point needs the pool over the crest and no bypass; past 330 s the verdict runs as before.
+                        if (verdictDue && calStage < 3) {
+                            if (bypassT >= 0.0 || spillT < 0.0 || (calStage == 0 && t > 330.0) || baseN == 0) calStage = 3; // nothing to calibrate: the verdict runs as before
+                            else if (calStage == 0) {
+                                const float weirQ0 = Fluid::ReleasedNaturalFlow();
+                                calQ[0] = weirQ0; calH[0] = baseSum / baseN - damCrest; // the head the natural inflow holds
+                                calStage = 1; calFt0 = ft; calPoured = 0.0f; calSum = 0.0f; calN = 0; calTick = -1000000;
+                            } else {
+                                // Stages 1 and 2: extra inflow k = calStage times the natural flow, poured 30 m upstream of the sample column.
+                                const long long tk = Fluid::GetStats().ticks;
+                                const Vector3 damPour = off(damDir, damDown, -30.0f);
+                                const float sp = surfaceAt(damPour, damLvU);
+                                if (tk - calTick >= 8) { calTick = tk; calPoured += Fluid::Pour(*p, at(damPour, sp > -1e8f ? sp + 0.2f : damLvU - 0.3f), (float)calStage * calQ[0] * 0.2f); }
+                                if (ft - calFt0 >= 6.0 && su > -1e8f) { calSum += su; ++calN; } // the settled head: the last 4 of the 10 fluid s
+                                if (ft - calFt0 >= 10.0) {
+                                    calQ[calStage] = calQ[0] + calPoured / (float)(ft - calFt0); // m^3/s: the natural flow plus the poured one
+                                    calH[calStage] = (calN ? calSum / calN : damMaxU) - damCrest;
+                                    printf("bench: dam: weir calibration point %d: inflow %.2f m^3/s (natural %.2f + poured), settled head %.2f m over the crest (%d samples)\n", calStage, calQ[calStage], calQ[0], calH[calStage], calN);
+                                    if (calStage == 1) { calStage = 2; calFt0 = ft; calPoured = 0.0f; calSum = 0.0f; calN = 0; calTick = -1000000; }
+                                    else {
+                                        // Least squares of ln(q) = ln(a) + b ln(H) over the points that stand over the crest.
+                                        int n = 0; float sx = 0.0f, sy = 0.0f, sxx = 0.0f, sxy = 0.0f;
+                                        for (int i = 0; i < 3; ++i) if (calH[i] > 0.02f) {
+                                            const float lx = logf(calH[i]), ly = logf(calQ[i]);
+                                            sx += lx; sy += ly; sxx += lx * lx; sxy += lx * ly; ++n;
+                                        }
+                                        const float den = (float)n * sxx - sx * sx;
+                                        if (n >= 2 && den > 1e-6f) {
+                                            const float b = ((float)n * sxy - sx * sy) / den, a = expf((sy - b * sx) / (float)n);
+                                            printf("bench: dam: weir calibration fit: q = %.2f * H^%.2f over a %.1f m crest (a / L = %.2f per m; the bench's textbook value 1.7); heads %.2f / %.2f / %.2f m at %.2f / %.2f / %.2f m^3/s\n",
+                                                   a, b, std::max(damSpillL, 1.0f), a / std::max(damSpillL, 1.0f), calH[0], calH[1], calH[2], calQ[0], calQ[1], calQ[2]);
+                                        } else printf("bench: dam: weir calibration fit: not enough points over the crest\n");
+                                        calStage = 3;
+                                    }
+                                }
+                            }
+                        }
+                        if (verdictDue && calStage >= 3) {
                             damLateD = sd < -1e8f ? damLvD - damDepth : sd;
                             TakeScreenshot("bench_dam_end.png");
                             const int released = Fluid::ReleasedReaches();
