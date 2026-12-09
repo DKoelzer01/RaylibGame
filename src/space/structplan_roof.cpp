@@ -124,12 +124,13 @@ void AddSlopeXZ(SpBuilt& out, Seen& seen, int x, int y, int z, int dx, int dz, u
 
 // Flat roof: a Slab2 over every column at y = b, plus a parapet ring -- one Block (wall material) over every perimeter
 // column at y = b + 1. AddPart skips a column a neighbouring volume already holds.
-void Flat(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM) {
+void Flat(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, bool crenel = false) {
     for (int i = 0; i < V.w; ++i)
         for (int j = 0; j < V.h; ++j) {
             const Int3 at{ 2 * V.x + 2 * i, b, 2 * V.y + 2 * j };
             AddPart(out, seen, PartType::Slab2, at, 0, roofM);
-            if (i == 0 || i == V.w - 1 || j == 0 || j == V.h - 1) AddPart(out, seen, PartType::Block, Int3{ at.x, b + 1, at.z }, 0, wallM);
+            const bool perimeter = (i == 0 || i == V.w - 1 || j == 0 || j == V.h - 1);
+            if (perimeter && (!crenel || (i + j) % 2 == 0)) AddPart(out, seen, PartType::Block, Int3{ at.x, b + 1, at.z }, 0, wallM);
         }
 }
 
@@ -150,22 +151,27 @@ void Sawtooth(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, u
 
 // Slope rows rise from both eaves to the ridge over the full length; an odd span gets a Slab2 ridge row. Each gable
 // end (the first and last 2-cell column along a) is a Block triangle under the slopes, in the wall material.
-void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM) {
+// maxRows caps the slope rows (1 << 20 = uncapped): past them a flat Slab2 deck takes over, as the shed does.
+void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int maxRows = 1 << 20) {
     const RoofAxes R(V);
-    const int rows = R.s / 2;
+    const int rows = std::min(R.s / 2, maxRows);
     const int cFar = R.c0 + 2 * R.s;
     for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
         for (int r = 0; r < rows; ++r) {
             AddSlope(out, seen, R, a, b + 2 * r, R.c0 + 2 * r, -1, roofM);
             AddSlope(out, seen, R, a, b + 2 * r, cFar - 2 * r - 2, 1, roofM);
         }
-        if (R.s % 2 == 1) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows, R.c0 + 2 * rows), 0, roofM);
+        if (rows == R.s / 2 && R.s % 2 == 1) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows, R.c0 + 2 * rows), 0, roofM);
+        if (rows < R.s / 2)
+            for (int c = R.c0 + 2 * rows; c < cFar - 2 * rows; c += 2) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows - 1, c), 0, roofM);
     }
     // Under the slope at bu row r (from the near eave) the cells y in [b, b+2r) are free: r Blocks; the middle row of
-    // an odd span has rows Blocks under its ridge slab.
+    // an odd span has rows Blocks under its ridge slab. Under the deck the slope tops out at b + 2*rows - 2, so
+    // rows - 1 Blocks reach up to it.
     for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
         for (int r = 0; r < R.s; ++r) {
-            const int n = std::min(r, R.s - 1 - r);
+            int n = std::min(r, R.s - 1 - r);
+            if (rows < R.s / 2) n = std::min(n, rows - 1);
             for (int k = 0; k < n; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, wallM);
         }
         if (R.aLen == 2) break; // one column: both ends are the same
@@ -271,15 +277,17 @@ struct RoofPiece { std::string kind; SpRect r; int dy = 0; }; // dy: cells above
     // Aliases: the style's vocabulary maps onto the builder's kinds.
     if (kind == "dome") kind = "cone";
     else if (kind == "pyramid") kind = "hip";
-    else if (kind == "none" || kind == "barrel") kind = "flat";
-    if (kind != "gable" && kind != "shed" && kind != "hip" && kind != "cone" && kind != "flat" && kind != "sawtooth") kind = "gable";
+    else if (kind == "barrel") kind = "gable_deck";
+    else if (kind == "none") kind = "flat";
+    if (kind != "gable" && kind != "shed" && kind != "hip" && kind != "cone" && kind != "flat" && kind != "sawtooth" && kind != "gable_deck" && kind != "flat_crenel") kind = "gable";
     // A tower wears a cone (or a flat when the style has neither).
     if (volKind == "tower") {
-        kind = StyleHasRoof(st, "cone") || StyleHasRoof(st, "dome") ? "cone" : "flat";
+        kind = StyleHasRoof(st, "cone") || StyleHasRoof(st, "dome") ? "cone" : "flat_crenel";
         return { { kind, V, 0 } };
     }
     if (s < 2) return { { "flat", V, 0 } };
-    if (kind == "flat" || kind == "sawtooth") return { { kind, V, 0 } };
+    if (kind == "flat" || kind == "sawtooth" || kind == "flat_crenel") return { { kind, V, 0 } };
+    if (kind == "gable_deck") return { { kind, V, 0 } }; // no cap, no split: the deck handles any span
     if (kind == "cone") {
         if (s > RoofSpanCap(st, "cone")) kind = "hip";
         else return { { "cone", V, 0 } };
@@ -341,6 +349,8 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
             else if (pc.kind == "flat") Flat(out, seen, pc.r, b, roofM, wallM);
             else if (pc.kind == "sawtooth") Sawtooth(out, seen, pc.r, b, roofM, glassM);
             else if (pc.kind == "hip" || pc.kind == "cone") Hip(out, seen, pc.r, b, roofM);
+            else if (pc.kind == "gable_deck") Gable(out, seen, pc.r, b, roofM, wallM, 1);
+            else if (pc.kind == "flat_crenel") Flat(out, seen, pc.r, b, roofM, wallM, true);
             else if (RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM);
             else Gable(out, seen, pc.r, b, roofM, wallM); // gable
         }
@@ -995,11 +1005,11 @@ TEST(StructRoof, RoofPlanPieces) {
         ASSERT_EQ(p.size(), 1u);
         EXPECT_EQ(p[0].kind, "flat");
     }
-    // Colony barrel -> flat.
+    // Colony barrel -> gable deck.
     {
         const std::vector<RoofPiece> p = RoofPlan("barrel", SpRect{ 0, 0, 12, 8 }, *colony, "main");
         ASSERT_EQ(p.size(), 1u);
-        EXPECT_EQ(p[0].kind, "flat");
+        EXPECT_EQ(p[0].kind, "gable_deck");
     }
     // Medieval tower: the style has cone -> one cone on the whole volume.
     {
@@ -1013,12 +1023,59 @@ TEST(StructRoof, RoofPlanPieces) {
         ASSERT_EQ(p.size(), 1u);
         EXPECT_EQ(p[0].kind, "cone");
     }
-    // Colony tower: no cone or dome -> flat.
+    // Colony tower: no cone or dome -> flat with crenellations.
     {
         const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 5, 5 }, *colony, "tower");
         ASSERT_EQ(p.size(), 1u);
-        EXPECT_EQ(p[0].kind, "flat");
+        EXPECT_EQ(p[0].kind, "flat_crenel");
     }
+}
+
+// (#3244 E1) Gable deck (barrel roof) and flat crenellations (tower roof).
+TEST(StructRoof, GableDeckAndCrenel) {
+    const BuildingStyle* st = StructStyle_Get("colony");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "barrel";
+    SpMass m;
+    m.volumes = { { 0, 0, 12, 8 } };
+    m.w = 12;
+    m.h = 8;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 24, 16);
+    CheckNoSharedCells(out);
+    int roofTop = 0;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        if (out.roles[i] != SpRole::Roof) continue;
+        fp.clear();
+        Plot::Footprint(out.parts[i], fp);
+        for (const auto& c : fp) roofTop = std::max(roofTop, c.first.y + 1);
+    }
+    EXPECT_LE(roofTop - st->storeyCells, 2);
+
+    // Colony tower: a crenellated flat roof -- one parapet Block per even perimeter column.
+    p.roofV2 = "flat";
+    m.volumes = { { 0, 0, 5, 5 } };
+    m.w = 5;
+    m.h = 5;
+    m.kinds = { "tower" };
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    int crenels = 0;
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 5; ++j)
+            if ((i == 0 || i == 4 || j == 0 || j == 4) && (i + j) % 2 == 0) ++crenels;
+    int blocks = 0;
+    for (const Part& part : out.parts) if (part.type == PartType::Block) ++blocks;
+    EXPECT_EQ(blocks, crenels);
+    CheckRoof(out, st->storeyCells, 10, 10);
 }
 
 // (#3244 R2) No v2 building's roof rises more than 7 m (GUESS) above its tallest wall: the span caps keep a wide
