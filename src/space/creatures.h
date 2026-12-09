@@ -56,6 +56,7 @@ struct MoveTune {
     float circleSpeed = 0.6f, backSpeed = 0.7f;
     float repickMin = 0.3f, repickVar = 0.4f, approachRepick = 0.25f; // s to the next pick
     float feintBreak = 0.55f;                                       // share of the wind-up a feint breaks at
+    float effLow = 0.3f, effBack = 2.5f, effAttack = 0.5f, effDecay = 20.0f; // (#3280) own-hit efficacy under effLow: back-off x effBack and attacks x effAttack at efficacy 0 (linear in between); efficacy recovers to 1 with time constant effDecay s
 };
 // (#3248) What cunning species do with what they see (keys cn_<field lowercase>). Each value is the weight multiplier at cunning=1; 1 = no effect.
 struct CunningTune {
@@ -94,6 +95,7 @@ inline float Knob_M(float k) { return 2.0f * (k - 0.5f); }               // exac
 inline float Knob_Mul(float k, float strength) { return k == 0.5f ? 1.0f : exp2f(Knob_M(k) * strength); } // exactly 1 at 0.5
 // One named personality of a species: knobs, its share of the species, and its tell (resolved, not drawn yet: art and audio wire it).
 struct Personality { std::string name = "default"; float share = 1.0f; Knobs k; std::string tellStance, tellSound; };
+enum class Mind : uint8_t { Beast, Instinct, Cunning1, Cunning2, Intelligent }; // (#3280) what a creature may sense and remember
 struct CreatureSpec {
     std::string id, faction;
     std::string rowLine; // (#3265) the row text this was parsed from (re-resolved when the difficulty changes)
@@ -145,6 +147,7 @@ struct CreatureSpec {
     // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
     float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)
+    Mind mind = Mind::Cunning2; bool mindSet = false; // (#3280) the struct default is Cunning2 so specs built by hand keep today's behaviour; Creatures_ParseLine sets it: the mind= key, else Cunning2 when cunning>0 and Beast otherwise
     std::vector<Personality> personalities; // (#3249) empty = one implicit "default" at neutral knobs
     float heavyWind = 1.8f, heavyDamage = 1.7f, feintGap = 0.7f; // heavy: wind-up and damage multipliers; feintGap: min s after a feint before a real wind-up
     DamageType type = DamageType::Blunt;
@@ -300,6 +303,7 @@ struct FightMemory {            // (#3092) what it learned of the player in this
     float avoided = 0.0f;       // 0..1: share of its recent strikes the player dodged or parried
     bool swingOn = false;       // a swing was in progress last step (a rising edge counts)
     double lastSwing = -1e9;    // sim time of the last swing start
+    float efficacy = 1.0f;     // (#3280) 0..1: share of its own hits' raw damage that got through (EMA); 1 = unknown or full
 };
 enum class StrikeResult { Hit, Dodged, Parried, Blocked };
 inline uint32_t& Move_RngStep(uint32_t& s) { s = s * 1664525u + 1013904223u; return s; }
@@ -335,6 +339,13 @@ void Move_SquadAdjust(const CreatureSpec& c, SquadRole role, bool denied, float 
 int Creatures_ForceMove(const std::string& species); // RAYLIBGAME_FORCE_MOVE=<species>:<move> or =<move> (every species): the MoveKind, else -1
 
 void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 + 0.4*(Dodged or Parried ? 1 : 0)
+
+const char* Mind_Name(Mind m);                    // "beast","instinct","cunning1","cunning2","intelligent"
+bool Mind_FromName(const std::string& s, Mind& out); // exact names; false otherwise
+float Mind_CunningCap(Mind m);                    // 0, 0, 0.6, 1, 1 (the personality knob moves cunning only inside it)
+Senses Mind_Senses(Mind m, const Senses& s);      // Beast, Instinct: Senses{}; Cunning1: s with weaponClass=0 and weaponArcDeg=0; Cunning2, Intelligent: s
+FightMemory Mind_Memory(Mind m, const FightMemory& mem); // Beast: FightMemory{} (zeroed); others: mem
+void Move_NoteHit(FightMemory& m, float dealt, float raw); // raw <= 0: no change; else efficacy = efficacy*0.6 + 0.4*clamp(dealt/raw,0,1)
 
 constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {
