@@ -11,7 +11,8 @@
 // cube-sphere grid of 64 m tiles. A tile is built on a worker from the seed alone: 4 m cells, a
 // low-frequency forest field decides trees and bushes, and a candidate survives on grass or dirt,
 // above the beach and below the tree line, on gentle slopes, with solid ground underfoot and open
-// air above (terrain edits included). Same seed, same forests; nothing is stored.
+// air above. Existence is the generated world's; terrain edits hide or re-seat a plant, never
+// create one (#3256). Same seed, same forests; nothing is stored.
 //
 // Drawing: per body, one instance buffer per variant over all loaded tiles, rebuilt (a few times a
 // second at most) when tiles arrive or leave, positioned relative to an anchor near the camera.

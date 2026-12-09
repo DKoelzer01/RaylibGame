@@ -992,7 +992,9 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
         const Vector3 cd = FaceDir(key.face, a0 + 0.5f * da, b0 + 0.5f * da);
         out.centre = Vector3Scale(cd, R + std::max(0.0f, f.elevation(cd, 16.0f)));
     }
+    // A plant exists where the generated world is solid; edits only hide or re-seat it (#3256).
     auto solid = [&](Vector3 p) { return f.density(p, &edits) >= ISO_LEVEL; };
+    auto solidG = [&](Vector3 p) { return f.density(p, nullptr) >= ISO_LEVEL; };
     auto di = std::make_shared<TreeTileInstances>();
     for (int ci = 0; ci < kCells; ++ci)
         for (int cj = 0; cj < kCells; ++cj) {
@@ -1041,12 +1043,16 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             if (!onIsland && (e < 4.0f || e > (tree ? (krummholzLine ? 1100.0f : 900.0f) : stone ? 1300.0f : 1100.0f))) { if (st) ++st->elevation; continue; }   // beach / sea, above the tree line
             Vector3 normal = dir;
             Vector3 ground = Vector3Scale(dir, R + e);
+            // The ground walk, on the generated world first (#3256): the counters say why the generated ground has
+            // no plant.
+            Vector3 groundGen = Vector3Scale(dir, R + e);
             if (onIsland) {
                 // The island's real top (hills, terraces): the first solid going down; no trees on its cliffs.
                 bool found = false;
                 for (float hh = 6.0f; hh > -10.0f && !found; hh -= 0.25f)
                     if (solid(Vector3Scale(dir, R + e + hh))) { ground = Vector3Scale(dir, R + e + hh + 0.1f); found = true; }
                 if (!found) { if (st) ++st->noGround; continue; }
+                groundGen = ground;
             } else {
                 // Slope from the height a few metres away.
                 const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -1059,11 +1065,28 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
                 if (slope > (tree ? 0.12f : stone ? 0.3f : 0.2f)) { if (st) ++st->slope; continue; }
                 // The drawn surface is the density field (3D band, crags, tors), up to metres off the height map
                 // (#34: bushes and stones floated or sank). Walk down from 3 m above it to the first solid sample,
-                // at the footprint the finest chunks mesh with, and interpolate the crossing.
-                auto dens = [&](float hh) { return f.density(Vector3Scale(dir, R + e + hh), &edits, 1.0f); };
-                float prevH = 3.0f, prevD = dens(prevH);
+                // at the footprint the finest chunks mesh with, and interpolate the crossing. The generated walk
+                // decides existence (#3256); the edited walk below only re-seats the plant.
+                auto densG = [&](float hh) { return f.density(Vector3Scale(dir, R + e + hh), nullptr, 1.0f); };
+                float prevH = 3.0f, prevD = densG(prevH);
                 if (prevD >= ISO_LEVEL) { if (st) ++st->buried; continue; }                    // buried under an overhang or a tor
                 bool found = false;
+                for (float hh = 2.75f; hh >= -4.0f; hh -= 0.25f) {
+                    const float d = densG(hh);
+                    if (d >= ISO_LEVEL) {
+                        const float t = (ISO_LEVEL - prevD) / std::max(d - prevD, 1e-6f); // air above (prevD < ISO), solid here
+                        groundGen = Vector3Scale(dir, R + e + prevH + (hh - prevH) * t);
+                        found = true;
+                        break;
+                    }
+                    prevH = hh; prevD = d;
+                }
+                if (!found) { if (st) ++st->noGround; continue; }
+                // Re-seat on the edited surface: a buried or missing cell hides the plant, counted or not.
+                auto dens = [&](float hh) { return f.density(Vector3Scale(dir, R + e + hh), &edits, 1.0f); };
+                prevH = 3.0f; prevD = dens(prevH);
+                if (prevD >= ISO_LEVEL) continue;
+                found = false;
                 for (float hh = 2.75f; hh >= -4.0f; hh -= 0.25f) {
                     const float d = dens(hh);
                     if (d >= ISO_LEVEL) {
@@ -1074,7 +1097,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
                     }
                     prevH = hh; prevD = d;
                 }
-                if (!found) { if (st) ++st->noGround; continue; }
+                if (!found) continue;
             }
             // Never under inland water (#189): a pond the fluid simulation took over, a lake or river bed - asked of the
             // generated water itself, not through the bed's material (the strata, #587, put trees in a taken-over pond).
@@ -1088,9 +1111,12 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             // (Krummholz, #1995: a variant growing it roots its trees in the alpine gravel too.)
             const bool rooted = m == VoxelMaterial::Grass || m == VoxelMaterial::Regolith || (tree && krummholzLine && m == VoxelMaterial::Gravel);
             if (stone ? (m == VoxelMaterial::Snow || m == VoxelMaterial::Ice || m == VoxelMaterial::Ore) : !rooted) { if (st) ++st->material; continue; }
-            // Solid ground underfoot and open air above (caves, ravines, edits).
-            if (!solid(Vector3Subtract(ground, Vector3Scale(dir, 1.0f))) || !solid(Vector3Subtract(ground, Vector3Scale(dir, 4.0f)))) { if (st) ++st->underfoot; continue; }
-            if (solid(Vector3Add(ground, Vector3Scale(dir, 1.5f))) || (tree && solid(Vector3Add(ground, Vector3Scale(dir, 6.0f))))) { if (st) ++st->cramped; continue; }
+            // Solid ground underfoot and open air above, judged on the generated world (#3256: edits cannot create one).
+            if (!solidG(Vector3Subtract(groundGen, Vector3Scale(dir, 1.0f))) || !solidG(Vector3Subtract(groundGen, Vector3Scale(dir, 4.0f)))) { if (st) ++st->underfoot; continue; }
+            if (solidG(Vector3Add(groundGen, Vector3Scale(dir, 1.5f))) || (tree && solidG(Vector3Add(groundGen, Vector3Scale(dir, 6.0f))))) { if (st) ++st->cramped; continue; }
+            // The edits may only hide it: mined out from underfoot, closed in overhead, or a tree's head gone.
+            if (!solid(Vector3Subtract(ground, Vector3Scale(dir, 1.0f))) || !solid(Vector3Subtract(ground, Vector3Scale(dir, 4.0f))) ||
+                solid(Vector3Add(ground, Vector3Scale(dir, 1.5f))) || (tree && solid(Vector3Add(ground, Vector3Scale(dir, 6.0f))))) continue;
             int v;
             float scale;
             if (tree) {
@@ -1895,6 +1921,32 @@ TEST(Trees, ClearingReachesATileStillBuilding) {
     EXPECT_FALSE(TreeClearingReaches(key, building, R, Vector3Scale(at, -1.0f), 20.0f)); // the far side of the planet
     TreeTile built; built.ready = true; built.centre = at;
     EXPECT_TRUE(TreeClearingReaches(key, built, R, at, 5.0f));
+}
+
+// (#3256) Plant existence is the generated world's: a rock mined away re-seats the tile but never adds a plant.
+TEST(Trees, EditedBuildNeverAddsAPlant) {
+    PlanetField f(42u, 60000.0f, false);
+    const TerrainDeltas none;
+    // Pinned (#3256): a tile key and a rock point ~2 m above its ground, inside a tor or a boulder.
+    const TreeTileKey key{ 0, 1, 0 };
+    const Vector3 rock{ 36092.9453f, -32598.9902f, -35677.2031f };
+    const PlantRemovals noRemovals;
+    const std::vector<Vector4> noClearings;
+    TreeTile before, after;
+    TreeScatterStats stats;
+    BuildTile(f, none, noRemovals, noClearings, 0.0, 42u, key, before, &stats);
+    EXPECT_GT(stats.candidates, 0); // the tile has candidates the generated world rejects
+    TerrainDeltasBuilder b(none);
+    TerrainEdit carve{}; carve.carve = true; carve.center = rock; carve.radius = 6.0f;
+    b.apply(carve, f);
+    const auto carved = b.finish();
+    EXPECT_LT(f.density(rock, carved.get(), 1.0f), ISO_LEVEL); // the carve leaves air where the rock stood
+    BuildTile(f, *carved, noRemovals, noClearings, 0.0, 42u, key, after);
+    for (const Plant& p : after.plants) {
+        bool known = false;
+        for (const Plant& q : before.plants) known |= q.id == p.id;
+        EXPECT_TRUE(known) << "mining the rock must not make a plant appear (#3256): id " << p.id;
+    }
 }
 
 // (#1995) Every mesh is built; a variant's forms are different trees; each species grows with its size class (sapling <
