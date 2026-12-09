@@ -1,6 +1,7 @@
 // (#3244 E12 C32) Wear: monotone keyed removal by role, durability and height; design note §5.1
 // wall-line parts (wall, trim, window, door) follow a smooth top profile (C33)
 // roofs fall in seeded patches that grow with w; floors under a hole fail twice as easily (C34)
+// (#3244 E13 C35) openings go first (design note §5.2); kept materials weather (design note §10)
 #include "structplan.h"
 #include "decor.h"
 
@@ -28,6 +29,14 @@ uint32_t fmix32(uint32_t h) {
 uint32_t Hash(uint64_t x) {
     x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
     return (uint32_t)x;
+}
+
+// (#3244 E13 C35) The per-part draw, salted per wear step: the same chain as the per-part draw in the else branch below.
+float KeyedUnit(unsigned seed, uint32_t salt, const Part& p) {
+    uint32_t h = Hash((uint64_t)(seed ^ salt) * 0x9e3779b97f4a7c15ull);
+    for (int key : { p.origin.x, p.origin.y, p.origin.z, (int)p.type })
+        h = fmix32(h ^ ((uint32_t)key * 0x9e3779b1u));
+    return (h >> 8) * (1.0f / 16777216.0f); // 0..1
 }
 
 // (C33) The wall-top profile needs a value that varies slowly along a wall line, so it is drawn from a lattice of
@@ -60,6 +69,7 @@ float WearRate(SpRole role) {
         case SpRole::Floor: return 1.0f;
         case SpRole::Roof: return 1.4f;
         case SpRole::Column: return 0.5f;
+        case SpRole::Prop: return 1.0f; // (C30) props weather like the default
     }
     return 1.0f;
 }
@@ -178,8 +188,31 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
             drop = u < f;
         }
 
+        // (C35) Design note §5.2, doors and gates at 0.05-0.2, panes at 0.1-0.35.
+        if (role == SpRole::Door && w > 0.05f + 0.15f * KeyedUnit(seed, 0x0d00u, p)) drop = true;
+        if (role == SpRole::Window && w > 0.10f + 0.25f * KeyedUnit(seed, 0x0d01u, p)) drop = true;
+
         if (!drop) {
-            keptParts.push_back(p);
+            Part q = p;
+            // (C35) Design note §10 C35 swaps, GUESS bands.
+            // Only shapes are built from a material: a torch, chest or cache keeps its own material byte.
+            if (IsShape(q.type) && q.material < BuildMaterialCount()) {
+                std::string item = GetBuildMaterial(q.material).item;
+                const float u = KeyedUnit(seed, 0x5a40u, q);
+                if (item.size() >= 8 && item.compare(item.size() - 8, 8, "_plaster") == 0 && w > 0.15f + 0.30f * u)
+                    item = "stone_brick";
+                if (item == "stone_brick" && w > 0.25f + 0.40f * u)
+                    item = "mossy_stone_brick";
+                if (item == "iron_plate" && w > 0.15f + 0.30f * u)
+                    item = "rusted_iron_plate";
+                if (item == "marble_brick" && w > 0.30f + 0.40f * u)
+                    item = "cracked_marble";
+                if (item != GetBuildMaterial(q.material).item) {
+                    const int m = BuildMaterialForItem(item.c_str());
+                    if (m >= 0) q.material = (uint8_t)m;
+                }
+            }
+            keptParts.push_back(q);
             keptRoles.push_back(role);
         }
     }
@@ -394,5 +427,109 @@ TEST(StructWear, RoofCoverageBands) {
     printf("roof coverage w=%.2f %.3f\n", 0.15, avg015);
     printf("roof coverage w=%.2f %.3f\n", 0.45, avg045);
     printf("roof coverage w=%.2f %.3f\n", 0.70, avg070);
+}
+
+TEST(StructWear, OpeningsGoFirst) {
+    struct Case { const char* culture; const char* building; };
+    const Case cases[] = {
+        { "medieval", "hall" },
+        { "native", "hall" },
+        { "steampunk", "hall" },
+        { "colony", "hab" },
+    };
+
+    size_t sumWindows0 = 0;
+    for (const Case& c : cases) {
+        for (unsigned seed = 1; seed <= 10; ++seed) {
+            SiteBrief brief;
+            brief.building = c.building;
+            brief.culture = c.culture;
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            brief.wear = 0.f;
+            SpBuilt base;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, base, iss)) << c.culture << " seed " << seed;
+            for (size_t i = 0; i < base.parts.size(); ++i)
+                if (base.roles[i] == SpRole::Window) ++sumWindows0;
+
+            brief.wear = 0.4f;
+            SpBuilt worn;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, worn, iss)) << c.culture << " seed " << seed;
+            size_t openings = 0;
+            for (size_t i = 0; i < worn.parts.size(); ++i)
+                if (worn.roles[i] == SpRole::Window || worn.roles[i] == SpRole::Door) ++openings;
+            EXPECT_EQ(openings, 0u) << c.culture << " seed " << seed;
+        }
+    }
+    EXPECT_GT(sumWindows0, 0u);
+}
+
+TEST(StructWear, SwapsByBand) {
+    struct Case { const char* culture; const char* building; };
+    const Case cases[] = {
+        { "medieval", "hall" },
+        { "native", "hall" },
+        { "steampunk", "hall" },
+        { "colony", "hab" },
+    };
+
+    for (const Case& c : cases) {
+        for (unsigned seed = 1; seed <= 10; ++seed) {
+            SiteBrief brief;
+            brief.building = c.building;
+            brief.culture = c.culture;
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            auto countItems = [](const SpBuilt& b, const std::vector<std::string>& items) {
+                size_t n = 0;
+                for (size_t i = 0; i < b.parts.size(); ++i) {
+                    const Part& p = b.parts[i];
+                    if (!IsShape(p.type) || p.material >= BuildMaterialCount()) continue;
+                    const std::string item = GetBuildMaterial(p.material).item;
+                    for (const std::string& want : items) if (item == want) { ++n; break; }
+                }
+                return n;
+            };
+            auto hasItem = [](const SpBuilt& b, const std::string& item) {
+                for (size_t i = 0; i < b.parts.size(); ++i) {
+                    const Part& p = b.parts[i];
+                    if (!IsShape(p.type) || p.material >= BuildMaterialCount()) continue;
+                    if (GetBuildMaterial(p.material).item == item) return true;
+                }
+                return false;
+            };
+
+            brief.wear = 0.f;
+            SpBuilt base;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, base, iss)) << c.culture << " seed " << seed;
+
+            brief.wear = 0.1f;
+            SpBuilt worn01;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, worn01, iss)) << c.culture << " seed " << seed;
+            const std::vector<std::string> weathered01 = { "mossy_stone_brick", "rusted_iron_plate", "cracked_marble" };
+            const size_t n01 = countItems(worn01, weathered01);
+            const size_t n00 = countItems(base, weathered01);
+            EXPECT_LE(n01, n00) << c.culture << " seed " << seed;
+            for (const std::string& item : weathered01)
+                if (n01 > 0 && !hasItem(base, item))
+                    FAIL() << c.culture << " seed " << seed << " item " << item << " appears at wear 0.1";
+
+            brief.wear = 0.7f;
+            SpBuilt worn07;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, worn07, iss)) << c.culture << " seed " << seed;
+            for (size_t i = 0; i < worn07.parts.size(); ++i) {
+                const Part& p = worn07.parts[i];
+                if (!IsShape(p.type) || p.material >= BuildMaterialCount()) continue;
+                const std::string item = GetBuildMaterial(p.material).item;
+                const bool plaster = item.size() >= 8 && item.compare(item.size() - 8, 8, "_plaster") == 0;
+                if (item == "stone_brick" || item == "iron_plate" || item == "marble_brick" || plaster)
+                    FAIL() << c.culture << " seed " << seed << " item " << item;
+            }
+        }
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
