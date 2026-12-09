@@ -1416,6 +1416,74 @@ TEST(Gym, CunningSensesAreFilled) {
     EXPECT_TRUE(differs);
 }
 
+TEST(Gym, StyleSwitchSwapsTheBotMidFight) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+
+    GymConfig cfg;
+    cfg.creature = "cave_scavenger";
+    cfg.cunning = 1.0f;
+    cfg.fights = 6;
+    cfg.seed = 7;
+    cfg.maxSeconds = 40.0f;
+    cfg.styleSwitch = 4.0f; // s: the bot is a blocker until then, a dodger after
+
+    const auto run1 = Gym_RunAll(cfg);
+    const auto run2 = Gym_RunAll(cfg);
+
+    ASSERT_EQ((int)run1.size(), 6);
+    ASSERT_EQ((int)run2.size(), 6);
+
+    // The switch changes the sim, so it must still be deterministic: the two runs agree fight by fight.
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(run1[i].winner, run2[i].winner);
+        EXPECT_EQ(run1[i].seconds, run2[i].seconds);
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(run1[i].strikes[s], run2[i].strikes[s]);
+    }
+
+    // Past the switch time the fight reached it; a fight ending before it never did; the switch does run.
+    bool anySwitched = false;
+    for (int i = 0; i < 6; ++i) {
+        if (run1[i].seconds > 4.5) EXPECT_TRUE(run1[i].switched) << "fight " << i;
+        if (run1[i].seconds < 3.5) EXPECT_FALSE(run1[i].switched) << "fight " << i;
+        if (run1[i].switched) anySwitched = true;
+    }
+    EXPECT_TRUE(anySwitched);
+
+    // styleSwitch = 0: today's policy, no fight switches.
+    cfg.styleSwitch = 0.0f;
+    const auto off = Gym_RunAll(cfg);
+    ASSERT_EQ((int)off.size(), 6);
+    for (int i = 0; i < 6; ++i) EXPECT_FALSE(off[i].switched) << "fight " << i;
+}
+
+TEST(Gym, HabitsSwitchOnlyChangesCunningFights) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+
+    const bool prev = Creatures_Habits();
+
+    GymConfig cfg;
+    cfg.creature = "cave_scavenger";
+    cfg.cunning = 0.0f;
+    cfg.fights = 4;
+    cfg.seed = 7;
+    cfg.maxSeconds = 40.0f;
+
+    Creatures_SetHabits(false);
+    const auto off = Gym_RunAll(cfg);
+    Creatures_SetHabits(true);
+    const auto on = Gym_RunAll(cfg);
+    Creatures_SetHabits(prev); // the asserts must see the world as it was
+
+    ASSERT_EQ((int)off.size(), 4);
+    ASSERT_EQ((int)on.size(), 4);
+
+    // With cunning = 0 the picker reads no habits: the A/B flag changes nothing.
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(off[i].winner, on[i].winner) << "fight " << i;
+        EXPECT_EQ(off[i].seconds, on[i].seconds) << "fight " << i;
+    }
+}
+
 TEST(Gym, TraceDoesNotChangeResults) {
     GymConfig cfg;
     cfg.fights = 3;

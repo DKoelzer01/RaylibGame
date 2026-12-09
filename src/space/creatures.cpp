@@ -1385,6 +1385,112 @@ TEST(Creatures, MindOwnHitEfficacy) {
     EXPECT_NEAR(h.efficacy, 0.5296f, 1e-4f);
 }
 
+// (#3281) A target that blocks a lot: feint and heavy up, light down, each shift within x1.5 / x0.67.
+TEST(Creatures, HabitBlockerRaisesFeintAndHeavy) {
+    const CreatureSpec c = MindRow("cunning=1 mind=cunning2");
+    FightMemory mem; mem.lastSwing = 100.0; // just swung: no calm bonus on light
+    Senses sn; sn.known = true;
+    float wBase[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, mem, 0.5f, true, 100.0, wBase, &sn, nullptr);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(mem, StrikeResult::Blocked); // 8 blocks: full confidence
+    Move_Weights(c, mem, 0.5f, true, 100.0, w, &sn, nullptr);
+    EXPECT_GT(w[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.0f);
+    EXPECT_LE(w[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.5f);
+    EXPECT_GT(w[(int)MoveKind::Heavy] / wBase[(int)MoveKind::Heavy], 1.0f);
+    EXPECT_LE(w[(int)MoveKind::Heavy] / wBase[(int)MoveKind::Heavy], 1.5f);
+    EXPECT_GE(w[(int)MoveKind::Light] / wBase[(int)MoveKind::Light], 0.67f);
+    EXPECT_LT(w[(int)MoveKind::Light] / wBase[(int)MoveKind::Light], 1.0f);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) if (wBase[i] > 0.0f) {
+        EXPECT_GE(w[i] / wBase[i], 0.67f) << Move_Name((MoveKind)i);
+        EXPECT_LE(w[i] / wBase[i], 1.5f) << Move_Name((MoveKind)i);
+    }
+    PickTrace tr;
+    Move_Weights(c, mem, 0.5f, true, 100.0, w, &sn, nullptr, &tr);
+    bool found = false;
+    for (int i = 0; i < tr.n; ++i) if (std::strcmp(tr.st[i].tag, "habit_block") == 0) found = true;
+    EXPECT_TRUE(found) << "the trace holds no habit_block step";
+}
+
+// (#3281) The shares follow the answers; the counts fade with tau 20 s.
+TEST(Creatures, HabitDecaysWhenTheStyleChanges) {
+    FightMemory m; m.lastSwing = 100.0;
+    for (int i = 0; i < 10; ++i) Move_NoteStrike(m, StrikeResult::Blocked);
+    EXPECT_GT(m.blockS, 0.9f);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Hit);
+    EXPECT_LT(m.blockS, 0.1f);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Dodged);
+    EXPECT_GT(m.dodgeS, 0.9f);
+    EXPECT_LT(m.blockS, 0.05f);
+    EXPECT_GT(m.defN, 20.0f); // about 26 answers so far
+    Habit_Decay(m, 200.0f);   // 200 s = 10 time constants
+    EXPECT_LT(m.defN, 0.01f);
+}
+
+// (#3281) Beast and instinct get no shift; instinct keeps its old memory shifts.
+TEST(Creatures, HabitBeastAndInstinctGetNoShift) {
+    FightMemory m; m.lastSwing = 100.0;
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Blocked);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Dodged);
+    for (int i = 0; i < 4; ++i) Move_NoteSwing(m, true, 3.0f);
+    m.lastSwing = 100.0; // just swung: no calm bonus on light
+    Senses sn; sn.known = true;
+
+    const CreatureSpec beast = MindRow("cunning=1 mind=beast"); // a beast's memory is zeroed
+    FightMemory fresh; fresh.lastSwing = 100.0;
+    float a[(int)MoveKind::Count], b[(int)MoveKind::Count];
+    Move_Weights(beast, Mind_Memory(beast.mind, m), 0.5f, true, 100.0, a, &sn, nullptr);
+    Move_Weights(beast, Mind_Memory(beast.mind, fresh), 0.5f, true, 100.0, b, &sn, nullptr);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(a[i], b[i]) << Move_Name((MoveKind)i);
+
+    const CreatureSpec ins = MindRow("cunning=1 mind=instinct"); // the old memory shifts stay
+    const bool prev = Creatures_Habits();
+    Creatures_SetHabits(true);
+    Move_Weights(ins, m, 0.5f, true, 100.0, a, &sn, nullptr);
+    Creatures_SetHabits(false);
+    Move_Weights(ins, m, 0.5f, true, 100.0, b, &sn, nullptr);
+    Creatures_SetHabits(prev);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(a[i], b[i]) << Move_Name((MoveKind)i);
+
+    const CreatureSpec c2 = MindRow("cunning=1 mind=cunning2"); // the habit model does move the mix
+    Creatures_SetHabits(true);
+    Move_Weights(c2, m, 0.5f, true, 100.0, a, &sn, nullptr);
+    Creatures_SetHabits(false);
+    Move_Weights(c2, m, 0.5f, true, 100.0, b, &sn, nullptr);
+    Creatures_SetHabits(prev);
+    bool differs = false;
+    for (int i = 0; i < (int)MoveKind::Count; ++i) if (a[i] != b[i]) differs = true;
+    EXPECT_TRUE(differs) << "the habit model moved no weight at all";
+}
+
+// (#3281) A block followed by a swing within 1.2 s: light down, circle up; the window closes on its own.
+TEST(Creatures, HabitAfterBlockAndTrace) {
+    const CreatureSpec c = MindRow("cunning=1 mind=cunning2");
+    Senses sn; sn.known = true; sn.guardUp = true;
+    FightMemory m; m.lastSwing = 100.0;
+    Move_NoteStrike(m, StrikeResult::Blocked);
+    Move_NoteSwing(m, false, 2.0f);
+    EXPECT_GT(m.afterBlockS, 0.0f);
+    EXPECT_EQ(m.blockWatch, 0.0f);
+    FightMemory m2; m2.lastSwing = 100.0;
+    Move_NoteStrike(m2, StrikeResult::Blocked);
+    Habit_Decay(m2, 2.0f); // no swing within the 1.2 s window
+    EXPECT_EQ(m2.blockWatch, 0.0f);
+    EXPECT_EQ(m2.afterBlockS, 0.0f);
+    for (int i = 0; i < 4; ++i) { // 5 blocks, each followed by a swing
+        Move_NoteStrike(m, StrikeResult::Blocked);
+        Move_NoteSwing(m, false, 2.0f);
+    }
+    FightMemory base; base.lastSwing = 100.0;
+    float wBase[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, base, 0.5f, true, 100.0, wBase, &sn, nullptr);
+    PickTrace tr;
+    Move_Weights(c, m, 0.5f, true, 100.0, w, &sn, nullptr, &tr);
+    EXPECT_LT(w[(int)MoveKind::Light], wBase[(int)MoveKind::Light]);
+    bool found = false;
+    for (int i = 0; i < tr.n; ++i) if (std::strcmp(tr.st[i].tag, "habit_afterblock") == 0) found = true;
+    EXPECT_TRUE(found) << "the trace holds no habit_afterblock step";
+}
+
 TEST(Creatures, MindDefaultSameOnEveryDifficulty) { // (#3280)
     CreatureSpec c; std::string err;
     const std::string row = "d | beast | aggro=territorial mv_circle=1 cunning=0 cunning@normal=0.4 cunning@hard=0.7";
