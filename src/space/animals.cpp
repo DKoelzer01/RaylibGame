@@ -945,12 +945,22 @@ ProjNext CreatureShotEvent(const ProjHit& h) {
     return ProjNext::Stop;
 }
 
-void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage, uint64_t owner, bool spear, float speed = 16.0f, bool dart = false) {
+void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage, uint64_t owner, bool spear, float speed = 16.0f, bool dart = false, Vector3 targetVel = { 0, 0, 0 }, uint32_t* aimRng = nullptr) {
     Planetoid* b = nullptr;
     for (Planetoid* p : Planetoid::All()) if (p->name == body) { b = p; break; }
     if (!b) return;
     Vector3 vel;
-    Throw_Aim(from, target, Vector3Normalize(from), speed, 9.81f * Fluid::GravityScale(*b), vel); // (the pull it will fly under)
+    // (#3296) A creature that aims (aimRng given) leads a moving target and then errs by its difficulty's sigma; without one
+    // (a beast, an instinct) the shot goes straight at the point, as before.
+    const float g = 9.81f * Fluid::GravityScale(*b); // m/s^2 under this body's gravity
+    const Vector3 up = Vector3Normalize(from);
+    Vector3 aimAt = aimRng ? Throw_Lead(from, target, targetVel, up, speed, g) : target;
+    Throw_Aim(from, aimAt, up, speed, g, vel); // (the pull it will fly under)
+    if (aimRng) {
+        float yaw, pitch;
+        Aim_Error(*aimRng, Aim_SigmaDeg(worldDifficulty), yaw, pitch);
+        vel = Aim_Apply(vel, up, yaw, pitch);
+    }
     ProjSpawn s;
     s.body = b->netId; s.pos = DVec3(from); s.vel = vel; s.kind = dart ? ProjKind::Dart : spear ? ProjKind::Spear : ProjKind::Stone;
     s.owner = owner; s.damage = damage; s.listener = 0;
@@ -1482,6 +1492,18 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         targets.push_back({ here, playerLocal, 0, !survival.dead && !player.flyMode && !Rocket_Boarded(), Hotbar_HeldFood(), lit });
     }
     for (const AnimalTarget& t : gAnimalTargets) if (Planetoid* b = Planetoid::findNet(t.body)) targets.push_back({ b, t.local, t.session, t.vulnerable, t.held, IsCarriedLight(t.held) }); // (remote: the main hand only)
+    // (#3296) Each target's velocity, from its body-local (surface-relative) position between updates: what a thrower leads.
+    struct TgtMotion { Vector3 pos{}, vel{}; double t = -1e9; };
+    static std::map<uint32_t, TgtMotion> tgtMotion;
+    for (const Tgt& t : targets) {
+        TgtMotion& m = tgtMotion[t.session];
+        const double dt = simClock - m.t;
+        if (dt >= 0.01) {
+            Vector3 v = (dt < 0.5) ? Vector3Scale(Vector3Subtract(t.local, m.pos), (float)(1.0 / dt)) : Vector3{ 0, 0, 0 };
+            m.vel = Vector3Length(v) < 30.0f ? v : Vector3{ 0, 0, 0 }; // (m/s: a teleport, a respawn, reads as standing still)
+            m.pos = t.local; m.t = simClock;
+        }
+    }
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     // Light sources near the players (placed ones refreshed every second; carried ones every step): night hunters keep away.
     static std::vector<Vector3> placedLights;
@@ -1942,8 +1964,32 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (a.throwWindAt >= 0.0 && simClock - a.throwWindAt >= cs->throwWindUp) {
                         const Vector3 throwAt = a.pos.toFloat();
                         const Vector3 aup = Vector3Normalize(throwAt), tup = Vector3Normalize(tgLocal);
-                        ThrowAt(a.body, Vector3Add(throwAt, Vector3Scale(aup, cs->dart ? 1.1f : 1.6f)), Vector3Add(tgLocal, Vector3Scale(tup, 1.1f)), cs->throwDamage, a.netId, false, cs->dart ? cs->dartSpeed : 16.0f, cs->dart);
-                        a.throwWindAt = -1.0; a.lastThrow = simClock;
+                        const Vector3 from = Vector3Add(throwAt, Vector3Scale(aup, cs->dart ? 1.1f : 1.6f)); // (the muzzle)
+                        const Vector3 to = Vector3Add(tgLocal, Vector3Scale(tup, 1.1f)); // (its chest)
+                        const float speed = cs->dart ? cs->dartSpeed : 16.0f;
+                        // (#3296) A creature that aims checks the line first: rock in the way, or an ally standing in it, makes it
+                        // hold the throw and try again in 0.5 s.
+                        const bool smart = Mind_CunningCap(cs->mind) > 0.0f;
+                        bool blocked = false;
+                        if (smart) {
+                            const bool clear = Throw_LineClear(from, to, [&](Vector3 p) { return body->densityAt(p); }, ISO_LEVEL);
+                            std::vector<Vector3> allies;
+                            for (size_t k = 0; k < animals.size(); ++k) {
+                                const Animal& o = animals[k];
+                                if (o.body == a.body && o.health > 0.0f && k != i && AnimalFaction(o) == cs->factionIdx &&
+                                    Vector3Distance(o.pos.toFloat(), from) < 45.0f) { // (m: near enough to be in the way)
+                                    allies.push_back(Vector3Add(o.pos.toFloat(), Vector3Scale(Vector3Normalize(o.pos.toFloat()), 1.0f))); // (its centre)
+                                }
+                            }
+                            blocked = !clear || Throw_AllyInLine(from, to, allies, 0.8f); // (m: a body radius)
+                        }
+                        if (blocked) {
+                            a.throwWindAt = -1.0; a.lastThrow = simClock - cs->throwCooldown + 0.5; // (retry in 0.5 s)
+                        } else {
+                            if (smart) ThrowAt(a.body, from, to, cs->throwDamage, a.netId, false, speed, cs->dart, tgtMotion[tg->session].vel, &a.brain.rng);
+                            else ThrowAt(a.body, from, to, cs->throwDamage, a.netId, false, speed, cs->dart);
+                            a.throwWindAt = -1.0; a.lastThrow = simClock;
+                        }
                     }
                 } else a.throwWindAt = -1.0;
             }

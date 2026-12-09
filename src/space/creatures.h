@@ -415,6 +415,13 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
 // (#1225) A creature's throw: the launch velocity (body-local) from `from` to land on `to`, at `speed` m/s under gravity `g` along
 // -up (the flatter of the two arcs). False when out of reach at that speed (vel is then the 45-degree lob toward it).
 bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vector3& vel);
+// (#3296) The aim model. Throw_Lead: the point to aim at so a shot at `speed` under gravity g along -up meets a target at `to` moving at targetVel (body-local, per second): two refinements of t = flat distance / flat speed of the Throw_Aim arc, point = to + targetVel * t.
+Vector3 Throw_Lead(Vector3 from, Vector3 to, Vector3 targetVel, Vector3 up, float speed, float g);
+float Aim_SigmaDeg(int difficulty); // GUESS: 1-sigma aim error: 3 (Easy) 6, 1 (Normal) 3.5, 2 (Hard) 2, anything else (0 Peaceful) 0
+void Aim_Error(uint32_t& rng, float sigmaDeg, float& yawRad, float& pitchRad); // two Gaussian draws (Box-Muller from Move_Rand01(rng); u1 clamped to >= 1e-6), each * sigmaDeg in radians
+Vector3 Aim_Apply(Vector3 vel, Vector3 up, float yawRad, float pitchRad); // rotate vel: yaw about `up`, then pitch about the horizontal axis cross(up, vel dir) (if vel is within 1e-3 of parallel to up, skip the pitch); length kept
+bool Throw_LineClear(Vector3 from, Vector3 to, const std::function<float(Vector3)>& density, float iso); // false when density(p) >= iso at any sample p = from + (to-from)*t, t in [0.04,0.96], one sample per metre (at least 3, at most 48)
+bool Throw_AllyInLine(Vector3 from, Vector3 to, const std::vector<Vector3>& allies, float radius); // true when an ally centre is within `radius` of the segment from->to AND its projection parameter along it is in (0, 0.9) (before the target)
 
 // ---- Spawning (#1223) ----
 // A place a creature could appear: a cave floor (body-local) with what it is (the segment kind: 0 passage, 1 mouth, 3 chamber,
