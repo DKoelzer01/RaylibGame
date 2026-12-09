@@ -6,6 +6,7 @@
 #include <vector>
 #include "llm/llm_format.h"
 #include "llm/llm_gmask.h"
+#include "llm/llm_quant.h"
 #include "llm/llm_sampler.h"
 
 enum LlmPath : int { kLlmPathRef = 0, kLlmPathTwin = 1 };
@@ -18,13 +19,15 @@ struct LlmLayer { LlmMat q, k, v, o, gate, up, down; std::vector<float> attnNorm
 struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers; };
 
 // A read-only shared prefix (persona tokens), built once: slabs hold nLayers * len * kvDim floats, layer stride = len.
-struct LlmKvPrefix { std::vector<float> k, v; uint32_t len = 0; uint64_t key = 0; };
+// When q8 the f32 slabs are empty and kq/vq hold the same rows as Q8_0 blocks (layer stride len*kvDim/32 blocks).
+struct LlmKvPrefix { std::vector<float> k, v; std::vector<LlmQ8Block> kq, vq; bool q8 = false; uint32_t len = 0; uint64_t key = 0; };
 // len = ABSOLUTE position count (prefix->len + positions in the own slab); position t < prefix->len lives in the prefix.
-struct LlmKv { std::vector<float> k, v; uint32_t len = 0; std::shared_ptr<const LlmKvPrefix> prefix; };
+// cap = positions the own slab holds; q8 as above, so k/v are empty and kq/vq carry the rows.
+struct LlmKv { std::vector<float> k, v; std::vector<LlmQ8Block> kq, vq; bool q8 = false; uint32_t len = 0; uint32_t cap = 0; std::shared_ptr<const LlmKvPrefix> prefix; };
 
 struct LlmAdapter;  // llm/llm_lora.h; only a pointer crosses this header.
 
-bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens, LlmKvPrefix* out);
+bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens, LlmKvPrefix* out, bool q8 = false);
 
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
@@ -33,7 +36,7 @@ void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y
 void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
-void Llm_KvInit(const LlmModel& m, LlmKv* kv);
+void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8 = false);
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr);
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
 int32_t Llm_Argmax(const float* v, size_t n);
