@@ -1591,6 +1591,8 @@ int GameUI_TestTabsTruncated() { return screenTabsTruncated; }
 // perk tree on the right in its six tiers (opening at levels 1, 15, 30, 50, 75 and 99), each perk with its ranks and what
 // one rank does; Learn spends the skill's points. A retraining manual takes back every point of one tree (Q1).
 static int skillSelected = 0;
+static float gSkillsTestScroll = -1.0f;
+void GameUI_TestSkillsScroll(float y) { gSkillsTestScroll = y; }
 static void DrawSkills() {
     SkillState& st = LocalSession().skills;
     const auto& all = Skills_All();
@@ -1618,6 +1620,7 @@ static void DrawSkills() {
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("skilltree", ImVec2(0.0f, 0.0f), true);
+    if (gSkillsTestScroll >= 0.0f) ImGui::SetScrollY(gSkillsTestScroll);
     const SkillDef& d = all[skillSelected];
     const double xp = st.xp.count(d.id) ? st.xp.at(d.id) : 0.0;
     const int level = Skills_LevelOf(xp);

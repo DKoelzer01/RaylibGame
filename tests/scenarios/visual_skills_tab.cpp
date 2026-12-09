@@ -62,8 +62,17 @@ SCENARIO("visual/skills-tab") {
         c.shot("skills_tab", 100.0);
         return true;
     });
+    for (float y : { 330.0f, 660.0f, 1e9f })
+        s.step("scroll", 5.0, [y](ScenarioCtx& c) {
+            GameUI_TestSkillsScroll(y);
+            c.waitingFor("0.4 s at the scroll");
+            if (c.t < 0.4) return false;
+            c.shot(y > 1e8f ? "skills_loadouts" : y > 500.0f ? "skills_tiers_5_6" : "skills_tiers_3_4", 100.0);
+            return true;
+        });
     s.step("restore", 5.0, [](ScenarioCtx&) {
         GameUI_ShowTab("Inventory");
+        GameUI_TestSkillsScroll(-1.0f);
         gSkillNearestStation = nullptr;
         LocalSession().skills = gSaved;
         Skills_Load("resources/data/skills.txt");
