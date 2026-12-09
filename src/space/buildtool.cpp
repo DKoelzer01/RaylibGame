@@ -610,6 +610,8 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
             if (fk && !terrainTool.creative) inventory.add(fk->item.c_str(), 1);
         }
         hitPlot->freeDropped.clear();
+        for (const InvSlot& s : hitPlot->freeSpilled) if (!terrainTool.creative && !s.empty()) inventory.addAmount(s.id, s.amount(), s.heat); // (#3289 P11) the dropped objects' stored cells
+        hitPlot->freeSpilled.clear();
 
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
     }

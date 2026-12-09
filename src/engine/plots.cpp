@@ -806,6 +806,11 @@ bool Plot::remove(int idx) {
         for (const auto& c : fp) if (freeObjs[i].anchor == c.first) { rests = true; break; }
         if (!rests) { ++i; continue; }
         freeDropped.push_back(freeObjs[i]);
+        const auto sit = freeStore.find(freeObjs[i].id); // (#3289 P11) the object's cells spill with it
+        if (sit != freeStore.end()) {
+            for (const InvSlot& s : sit->second) if (!s.empty()) freeSpilled.push_back(s);
+            freeStore.erase(sit);
+        }
         freeObjs.erase(freeObjs.begin() + (long)i);
     }
     if (freeObjs.size() != kept0) ++freeVersion;
@@ -1526,6 +1531,11 @@ uint32_t Plot::addFree(FreeObj o) {
 bool Plot::removeFree(uint32_t id) {
     const auto it = std::find_if(freeObjs.begin(), freeObjs.end(), [id](const FreeObj& f) { return f.id == id; });
     if (it == freeObjs.end()) return false;
+    const auto sit = freeStore.find(id); // (#3289 P11) the object's cells spill with it
+    if (sit != freeStore.end()) {
+        for (const InvSlot& s : sit->second) if (!s.empty()) freeSpilled.push_back(s);
+        freeStore.erase(sit);
+    }
     freeObjs.erase(it);
     ++freeVersion;
     return true;
@@ -1538,6 +1548,28 @@ uint32_t Plot::addFreeWithId(FreeObj o) {
     if (o.id >= nextFreeId) nextFreeId = o.id + 1;
     ++freeVersion;
     return o.id;
+}
+
+bool Plot::storePut(uint32_t freeId, int cell, const InvSlot& s, int maxSlots) {
+    if (s.hasData()) return false; // (#3289 P11) a record does not fit the save's plain stack lines
+    const auto fit = std::find_if(freeObjs.begin(), freeObjs.end(), [freeId](const FreeObj& f) { return f.id == freeId; });
+    if (fit == freeObjs.end() || cell < 0 || cell >= maxSlots) return false; // no such object, or cell outside [0, maxSlots)
+    const auto sit = freeStore.find(freeId);
+    if (sit != freeStore.end() && cell < (int)sit->second.size() && !sit->second[(size_t)cell].empty()) return false; // cell not empty
+    auto& cells = freeStore[freeId];
+    if ((int)cells.size() < maxSlots) cells.resize((size_t)maxSlots);
+    cells[(size_t)cell] = s;
+    ++freeVersion;
+    return true;
+}
+
+InvSlot Plot::storeTake(uint32_t freeId, int cell) {
+    const auto sit = freeStore.find(freeId);
+    if (sit == freeStore.end() || cell < 0 || cell >= (int)sit->second.size() || sit->second[(size_t)cell].empty()) return InvSlot{};
+    const InvSlot s = sit->second[(size_t)cell];
+    sit->second[(size_t)cell] = InvSlot{};
+    ++freeVersion;
+    return s;
 }
 
 Plot* PlotSet::byId(uint32_t id) {
@@ -1586,6 +1618,16 @@ void PlotSet::save(FILE* f) const {
                     o.pos[0], o.pos[1], o.pos[2],
                     (int)o.rot[0], (int)o.rot[1], (int)o.rot[2],
                     o.anchor.x, o.anchor.y, o.anchor.z);
+        // (#3289 P11) the stored cells of this plot's free objects: one line per occupied cell, in object order.
+        for (const auto& o : p->freeObjs) {
+            const auto sit = p->freeStore.find(o.id);
+            if (sit == p->freeStore.end()) continue;
+            for (int c = 0; c < (int)sit->second.size(); ++c) {
+                const InvSlot& s = sit->second[(size_t)c];
+                if (s.empty()) continue;
+                fprintf(f, "fstore %u %d %s %lld %.3f\n", o.id, c, s.id.c_str(), (long long)s.centi, s.heat);
+            }
+        }
     }
 }
 
@@ -1684,6 +1726,28 @@ bool PlotSet::load(FILE* f) {
                 if (oid > largestId) largestId = oid;
             }
             p->nextFreeId = std::max(savedNextFree, largestId + 1);
+            // (#3289 P11) "fstore <id> <cell> <itemId> <centi> <heat>" lines, one per occupied cell, until the
+            // next plot's line or the end of the file. An older save simply has none.
+            for (;;) {
+                char tok[16] = {};
+                const int got = fscanf(f, " %15s", tok);
+                if (got == EOF) break;
+                if (got != 1) return false;
+                if (strcmp(tok, "fstore") != 0) {
+                    for (int i = (int)strlen(tok) - 1; i >= 0; --i) ungetc((unsigned char)tok[i], f); // not ours: the outer loop reads it
+                    break;
+                }
+                unsigned int sid = 0; int cell = 0;
+                char item[64] = {}; long long centi = 0; float heat = 0.0f;
+                if (fscanf(f, " %u %d %63s %lld %f", &sid, &cell, item, &centi, &heat) != 5) return false;
+                if (cell < 0) continue;
+                const auto fit = std::find_if(p->freeObjs.begin(), p->freeObjs.end(), [sid](const FreeObj& o) { return o.id == sid; });
+                if (fit == p->freeObjs.end()) continue; // an id this plot does not have: ignore the line
+                auto& cells = p->freeStore[sid];
+                if ((int)cells.size() <= cell) cells.resize((size_t)cell + 1); // maxSlots is the catalog's, not saved
+                InvSlot s; s.id = item; s.centi = centi; s.heat = heat;
+                cells[(size_t)cell] = s;
+            }
         }
         Multiblock_Recheck(*p); // a definition that changed between versions loads unformed (also sorts and dedupes)
         nextId = std::max(nextId, id + 1);
@@ -2065,5 +2129,101 @@ TEST(PlotFree, DropOnAnchorRemoved) {
     EXPECT_EQ(p.freeDropped[0].id, 1u);
     EXPECT_TRUE(p.freeDropped[0].anchor == (Int3{ 3, 4, 5 }));
     EXPECT_EQ(p.freeVersion, fv0 + 4u);
+}
+
+// (#3289 P11) a storage object holds its cells; removal spills them for the caller.
+TEST(PlotFree, StorePutTakeSpill) {
+    Plot p;
+    const uint32_t id = p.addFree(FreeObj{});
+    ASSERT_EQ(id, 1u);
+    InvSlot a; a.id = "iron_plate"; a.centi = 25000;
+    InvSlot b; b.id = "copper_ingot"; b.centi = 300; b.heat = 0.5f;
+    EXPECT_TRUE(p.storePut(id, 0, a, 8));
+    EXPECT_TRUE(p.storePut(id, 7, b, 8));
+    EXPECT_FALSE(p.storePut(id, 8, a, 8)) << "cell 8 is outside [0, 8)";
+    EXPECT_FALSE(p.storePut(id + 777, 0, a, 8)) << "no object has that id";
+    EXPECT_FALSE(p.storePut(id, 0, b, 8)) << "cell 0 holds a stack";
+    InvSlot tool; tool.id = "hammer"; tool.centi = 100; tool.data = "{\"x\":1}";
+    EXPECT_FALSE(p.storePut(id, 1, tool, 8)) << "a stack with a record is refused";
+    const InvSlot got = p.storeTake(id, 0);
+    EXPECT_EQ(got.id, "iron_plate");
+    EXPECT_EQ(got.centi, 25000);
+    EXPECT_TRUE(p.storeTake(id, 0).empty()) << "cell 0 is empty now";
+    EXPECT_TRUE(p.storeTake(id, 5).empty()) << "an empty cell gives an empty InvSlot";
+    EXPECT_TRUE(p.storeTake(id + 777, 0).empty()) << "unknown id";
+    const uint32_t fv = p.freeVersion;
+    ASSERT_TRUE(p.removeFree(id));
+    ASSERT_EQ(p.freeSpilled.size(), 1u) << "only cell 7 held a stack";
+    EXPECT_EQ(p.freeSpilled[0].id, "copper_ingot");
+    EXPECT_EQ(p.freeSpilled[0].centi, 300);
+    EXPECT_FLOAT_EQ(p.freeSpilled[0].heat, 0.5f);
+    EXPECT_EQ(p.freeStore.count(id), 0u) << "the removed object's entry is gone";
+    EXPECT_EQ(p.freeVersion, fv + 1u);
+    // the P10 drop path spills too: an object on the removed part takes its cells with it
+    Plot q;
+    Part blk{ PartType::Block, { 2, 3, 4 }, (uint8_t)0, 0 }; // as PlotFree.DropOnAnchorRemoved
+    ASSERT_EQ(q.place(blk), 0);
+    FreeObj onIt; onIt.kind = 0; onIt.anchor = { 3, 4, 5 };
+    const uint32_t oid = q.addFree(onIt);
+    InvSlot c; c.id = "stone"; c.centi = 700;
+    ASSERT_TRUE(q.storePut(oid, 2, c, 8));
+    ASSERT_TRUE(q.remove(0));
+    ASSERT_EQ(q.freeSpilled.size(), 1u);
+    EXPECT_EQ(q.freeSpilled[0].id, "stone");
+    EXPECT_EQ(q.freeStore.count(oid), 0u);
+}
+
+// (#3289 P11) stored cells survive a save/load round trip; the tag stays plots8.
+TEST(PlotFree, StoreSaveLoad) {
+    auto plot = std::make_unique<Plot>();
+    plot->id = 1; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    FreeObj x; x.kind = 0; x.pos[0] = 16;
+    ASSERT_EQ(plot->addFree(x), 1u);
+    FreeObj y; y.kind = 2; y.pos[2] = -8;
+    ASSERT_EQ(plot->addFree(y), 2u);
+    InvSlot a; a.id = "iron_plate"; a.centi = 25000;
+    InvSlot b; b.id = "copper_ingot"; b.centi = 350; b.heat = 0.25f;
+    ASSERT_TRUE(plot->storePut(1, 0, a, 8));
+    ASSERT_TRUE(plot->storePut(2, 3, b, 8));
+    PlotSet set;
+    set.plots.push_back(std::move(plot));
+    const char* path = "plot_fstore_test.tmp";
+    FILE* f = fopen(path, "w");
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    fclose(f);
+    f = fopen(path, "r"); // the file still starts with plots8 and holds one fstore line per stack, in object order
+    ASSERT_NE(f, nullptr);
+    char tag[16] = {}; int n = 0;
+    ASSERT_EQ(fscanf(f, " %15s %d", tag, &n), 2);
+    EXPECT_STREQ(tag, "plots8");
+    char line[256] = {};
+    std::vector<std::string> fstore;
+    while (fgets(line, sizeof line, f)) if (strncmp(line, "fstore ", 7) == 0) fstore.push_back(line);
+    fclose(f);
+    ASSERT_EQ(fstore.size(), 2u);
+    EXPECT_EQ(fstore[0], "fstore 1 0 iron_plate 25000 0.000\n");
+    EXPECT_EQ(fstore[1], "fstore 2 3 copper_ingot 350 0.250\n");
+    PlotSet back;
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    std::remove(path);
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(back.plots[0]->freeObjs.size(), 2u);
+    const auto& st = back.plots[0]->freeStore;
+    ASSERT_EQ(st.count(1u), 1u);
+    ASSERT_EQ(st.at(1u).size(), 1u) << "grown to the highest saved cell (0), not to maxSlots";
+    EXPECT_EQ(st.at(1u)[0].id, "iron_plate");
+    EXPECT_EQ(st.at(1u)[0].centi, 25000);
+    ASSERT_EQ(st.count(2u), 1u);
+    ASSERT_EQ(st.at(2u).size(), 4u) << "cells 0..2 empty up to the saved cell 3";
+    EXPECT_TRUE(st.at(2u)[0].empty());
+    EXPECT_EQ(st.at(2u)[3].id, "copper_ingot");
+    EXPECT_EQ(st.at(2u)[3].centi, 350);
+    EXPECT_NEAR(st.at(2u)[3].heat, 0.25f, 1e-3f);
+    EXPECT_EQ(back.plots[0]->nextFreeId, 3u);
 }
 #endif

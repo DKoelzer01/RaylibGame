@@ -226,7 +226,7 @@ namespace {
                 } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove) { // (#2054) the server's belt layout
                     NetClient_ApplyBeltEdit(*plot, e);
                 } else if (e.op == NetPartOp::FreeAdd || e.op == NetPartOp::FreeRemove) { // (#3289 P6) the server's free objects
-                    if (e.op == NetPartOp::FreeRemove) plot->removeFree(e.free.id);
+                    if (e.op == NetPartOp::FreeRemove) { plot->removeFree(e.free.id); plot->freeSpilled.clear(); } // (#3289 P11)
                     else if (e.free.id != 0) {
                         FreeObj o; o.id = e.free.id; o.kind = e.free.kind;
                         for (int i = 0; i < 3; ++i) { o.pos[i] = e.free.pos[i]; o.rot[i] = e.free.rot[i]; }
@@ -239,6 +239,7 @@ namespace {
                 } else {
                     plot->remove((int)e.partIndex);
                     plot->freeDropped.clear(); // (#3289 P10) clients do not refund: the host's inventory sync covers it
+                    plot->freeSpilled.clear(); // (#3289 P11) the dropped objects' cells too
                 }
                 return;
             }

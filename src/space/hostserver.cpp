@@ -2275,6 +2275,8 @@ namespace {
             fk = FreeCatalog_Get(it->kind); // the refund's item, read before the object goes
             if (!plot->removeFree(q.free.id)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
             if (fk && !rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.add(fk->item, 1); }
+            for (const InvSlot& s : plot->freeSpilled) if (!rm.creative && !s.empty()) { before.emplace(s.id, rm.inventory.amount(s.id)); rm.inventory.addAmount(s.id, s.amount(), s.heat); } // (#3289 P11) the object's stored cells
+            plot->freeSpilled.clear();
             out.free.id = q.free.id;
         } else {
             const Vector3 at = plot->toBody({ q.free.pos[0] / 128.0f, q.free.pos[1] / 128.0f, q.free.pos[2] / 128.0f }); // 1/128 m units
@@ -2348,6 +2350,8 @@ namespace {
                 if (fk && !rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.add(fk->item, 1); }
             }
             plot->freeDropped.clear();
+            for (const InvSlot& s : plot->freeSpilled) if (!rm.creative && !s.empty()) { before.emplace(s.id, rm.inventory.amount(s.id)); rm.inventory.addAmount(s.id, s.amount(), s.heat); } // (#3289 P11) the dropped objects' stored cells too
+            plot->freeSpilled.clear();
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
