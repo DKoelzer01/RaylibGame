@@ -357,6 +357,72 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
     }
 }
 
+// (#3244 D1) 1-cell Slope eaves (role Roof) hanging outside the pitched roofs: one Slope per eave cell, at y = b - 1
+// (the cell under the roof base), on the free cells beside the footprint. Nothing when st.overhang < 1.
+void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out) {
+    if (st.overhang < 1.f) return;
+    const uint8_t roofM = RoofMaterial(st, false);
+    // Roof bases from the walls, before any eave part is added (as BuildRoofV2 does).
+    std::vector<int> base(m.volumes.size(), 0);
+    for (size_t v = 0; v < m.volumes.size(); ++v) {
+        if (m.kinds[v] == "porch") continue;
+        const int wb = WallTopBase(out, m.volumes[v]);
+        base[v] = wb >= 0 ? wb : m.storeys[v] * st.storeyCells;
+    }
+    // Occupancy: every cell of every existing part, so an eave never lands on a built cell.
+    std::set<std::array<int, 3>> occupied;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& part : out.parts) {
+        fp.clear();
+        Plot::Footprint(part, fp);
+        for (const auto& c : fp) occupied.insert({ c.first.x, c.first.y, c.first.z });
+    }
+    // One eave cell at world (x, y, z) facing (dx, dz): skipped when it lies inside a volume rect or on a taken cell.
+    auto addEave = [&](int x, int y, int z, int dx, int dz) {
+        for (const SpRect& V : m.volumes)
+            if (x >= 2 * V.x && x < 2 * (V.x + V.w) && z >= 2 * V.y && z < 2 * (V.y + V.h)) return;
+        if (!occupied.insert({ x, y, z }).second) return;
+        const uint8_t o = SlopeOrientFacing(dx, dz);
+        out.parts.push_back(Part{ PartType::Slope, PlaceInBox(PartType::Slope, o, Int3{ x, y, z }), o, roofM });
+        out.roles.push_back(SpRole::Roof);
+    };
+    for (size_t v = 0; v < m.volumes.size(); ++v) {
+        if (m.kinds[v] == "porch") continue;
+        const SpRect V = m.volumes[v];
+        for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
+            const int b = base[v] + pc.dy;
+            const RoofAxes R(pc.r);
+            if (pc.kind == "gable" || pc.kind == "gable_deck") {
+                if (pc.kind == "gable" && RoofIsLow(st, pc.r)) continue;
+                // The two eave rows: the near cell before the span and the far cell past it, facing across it.
+                for (int a = R.a0; a < R.a0 + R.aLen; ++a) {
+                    const Int3 near = R.World(a, b - 1, R.c0 - 1);
+                    const Int3 far = R.World(a, b - 1, R.c0 + 2 * R.s);
+                    addEave(near.x, near.y, near.z, R.alongX ? 0 : -1, R.alongX ? -1 : 0);
+                    addEave(far.x, far.y, far.z, R.alongX ? 0 : 1, R.alongX ? 1 : 0);
+                }
+            } else if (pc.kind == "shed") {
+                // Only the near eave: the far side rises to the ridge.
+                for (int a = R.a0; a < R.a0 + R.aLen; ++a) {
+                    const Int3 at = R.World(a, b - 1, R.c0 - 1);
+                    addEave(at.x, b - 1, at.z, R.alongX ? 0 : -1, R.alongX ? -1 : 0);
+                }
+            } else if (pc.kind == "hip") {
+                // The four sides, corner cells left out.
+                for (int i = 2 * pc.r.x; i < 2 * (pc.r.x + pc.r.w); ++i) {
+                    addEave(i, b - 1, 2 * pc.r.y - 1, 0, -1);
+                    addEave(i, b - 1, 2 * (pc.r.y + pc.r.h), 0, 1);
+                }
+                for (int j = 2 * pc.r.y; j < 2 * (pc.r.y + pc.r.h); ++j) {
+                    addEave(2 * pc.r.x - 1, b - 1, j, -1, 0);
+                    addEave(2 * (pc.r.x + pc.r.w), b - 1, j, 1, 0);
+                }
+            }
+            // cone, flat, flat_crenel, sawtooth: no eaves.
+        }
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -1149,5 +1215,56 @@ TEST(StructRoof, RoofKindsRiseCapped) {
             }
         }
     }
+}
+
+// (#3244 D1) The eaves: one Slope per eave cell outside the footprint, at the cell under the roof base, role Roof.
+TEST(StructRoof, EavesOverhang) {
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "gable";
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 4 } };
+    m.w = 8;
+    m.h = 4;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    StructPlan_EavesV2(p, m, *st, out);
+    // 2 sides x 16 cells: one Slope eave per cell along the 8 bu of both eaves.
+    size_t eaves = 0;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        if (out.parts[i].type != PartType::Slope) continue;
+        ++eaves;
+        EXPECT_EQ(out.roles[i], SpRole::Roof);
+        fp.clear();
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        EXPECT_EQ(fp[0].first.y, st->storeyCells - 1); // the cell under the roof base
+        EXPECT_GE(fp[0].first.x, 0);
+        EXPECT_LT(fp[0].first.x, 16);
+        EXPECT_TRUE(fp[0].first.z < 0 || fp[0].first.z >= 8) << fp[0].first.x << "," << fp[0].first.z; // outside the volume
+    }
+    EXPECT_EQ(eaves, 32);
+
+    // Colony (overhang 0): no eave parts at all.
+    st = StructStyle_Get("colony");
+    ASSERT_TRUE(st != nullptr);
+    p.culture = st->culture;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    size_t before = 0;
+    for (const Part& part : out.parts)
+        if (part.type == PartType::Slope) ++before;
+    StructPlan_EavesV2(p, m, *st, out);
+    size_t after = 0;
+    for (const Part& part : out.parts)
+        if (part.type == PartType::Slope) ++after;
+    EXPECT_EQ(after, before);
 }
 #endif

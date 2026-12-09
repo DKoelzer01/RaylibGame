@@ -434,6 +434,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     out.doors = doors;
     out.size = { 2 * m.w, p.storeys * st->storeyCells + 2, 2 * m.h };
     StructPlan_BuildRoofV2(p, m, *st, 0, out); // (#3244 E9)
+    StructPlan_EavesV2(p, m, *st, out);
     return true;
 }
 
@@ -557,10 +558,10 @@ TEST(StructShell, BuildV2Padded) {
                         }
                     }
                     const std::string where = std::string(kindName) + " " + culture + " " + size + " seed " + std::to_string(seed);
-                    EXPECT_GE(minX, 2) << where;
-                    EXPECT_GE(minZ, 2) << where;
-                    EXPECT_LE(maxX, out.size.x - 3) << where;
-                    EXPECT_LE(maxZ, out.size.z - 3) << where;
+                    EXPECT_GE(minX, 1) << where; // eaves hang 1 cell out of the shell (D1)
+                    EXPECT_GE(minZ, 1) << where;
+                    EXPECT_LE(maxX, out.size.x - 2) << where;
+                    EXPECT_LE(maxZ, out.size.z - 2) << where;
                 }
         }
     }
