@@ -269,7 +269,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     bot.baseDamage = cfg.botBaseDamage;
     // (#3246) A roster draw decides the cell this fight runs against; no roster asks for the level's policy as it is.
     SparRosterEntry rosterEntry;
-    const bool rostered = cfg.rosterTiers != 0;
+    const bool rostered = cfg.rosterTiers != 0 && cfg.kitMode == 0; // (#3282) a kit replaces the roster: its shield rule is applied once, by Gym_KitEquip
     if (rostered) {
         const SparRosterEntry e = cfg.rosterFixed ? *cfg.rosterFixed : SparRoster_Draw(fightSeed, cfg.rosterTiers, cfg.rosterSet);
         rosterEntry = e;
@@ -478,7 +478,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                     ++result.strikes[(int)r];
                     code = (int)r;
                     Move_NoteStrike(g.bs.mem, r);
-                    if (kitOn && (r == StrikeResult::Hit || r == StrikeResult::Blocked)) { Move_NoteHit(g.bs.mem, hp0 - bot.health, dmg); ++result.hitsNoted; if (k == 0) result.efficacyMin = std::min(result.efficacyMin, g.bs.mem.efficacy); } // (#3282) own-hit efficacy, as animals.cpp does for a hit that landed or was blocked
+                    if (!legacy && (r == StrikeResult::Hit || r == StrikeResult::Blocked)) { Move_NoteHit(g.bs.mem, hp0 - bot.health, dmg); ++result.hitsNoted; if (k == 0) result.efficacyMin = std::min(result.efficacyMin, g.bs.mem.efficacy); } // (#3282) own-hit efficacy, as animals.cpp does for a hit that landed or was blocked
                     if (r == StrikeResult::Hit && baitFlag && now - baitAt < 3.0) { ++result.baitPaid; baitFlag = false; }
                     if (r == StrikeResult::Parried) { // (#1218) the attacker staggers 2 s
                         if (poiseOn) Poise_Stagger(g.poise, PoiseTune::kParryStaggerTime);
@@ -967,6 +967,8 @@ int Gym_Main(int argc, char** argv) {
             report = true;                              // (#3246) print the roster report and stop
         }
     }
+
+    if (!report && cfg.rosterTiers != 0 && cfg.kitMode != 0) { printf("gym: --gym-roster and --gym-kits are exclusive (a kit replaces the roster)\n"); return 1; }
 
     if (report) return SparRoster_Report(cfg.creature, cfg.group, cfg.fights, cfg.seed, cfg.rosterTiers ? cfg.rosterTiers : 15, cfg.rosterSet, stdout);
 
@@ -1953,7 +1955,6 @@ TEST(GymKitFight, KitRecordedPerFightFromTheSeed) {
         ASSERT_EQ(fights.size(), 5u);
         for (const GymFight& f : fights) {
             EXPECT_FALSE(f.gymKitOn);
-            EXPECT_FLOAT_EQ(f.efficacy, 1.0f);
         }
     }
 }
@@ -1989,6 +1990,34 @@ TEST(GymKitFight, EfficacyBacksOffUnderArmour) {
     }
 }
 
+TEST(GymKitFight, EfficacyFedWithoutKit) {
+    // kitMode=0, not legacy: efficacy is fed without a kit
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 30, 3, 1.0f);
+        cfg.kitMode = 0;
+        cfg.legacy = false;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 30u);
+        bool found = false;
+        for (const GymFight& f : fights) {
+            if (f.hitsNoted > 0 && f.efficacyMin < 1.0f) { found = true; break; }
+        }
+        EXPECT_TRUE(found) << "some fight should have hitsNoted > 0 and efficacyMin < 1.0f";
+    }
+    // kitMode=0, legacy: efficacy is not fed
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 30, 3, 1.0f);
+        cfg.kitMode = 0;
+        cfg.legacy = true;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 30u);
+        for (const GymFight& f : fights) {
+            EXPECT_EQ(f.hitsNoted, 0);
+            EXPECT_FLOAT_EQ(f.efficacyMin, 1.0f);
+        }
+    }
+}
+
 // (#3282) The gym bot shoots its ranged kit: headless, a simple model.
 TEST(GymKitFight, ShootersShoot) {
     auto runWith = [&](uint8_t ranged) {
@@ -2013,6 +2042,21 @@ TEST(GymKitFight, ShootersShoot) {
     {
         const auto r = runWith(1); // sling
         EXPECT_GT(r.first, 0);
+    }
+}
+
+// (#3282) A kit replaces the roster: with both on, the roster is ignored.
+TEST(GymKitFight, KitReplacesRoster) {
+    const GymKit k{ WeaponClass::Knife, false, 0.0f, 0 };
+    GymConfig cfg = GymCfgFor("cave_scavenger", 6, 3, 1.0f);
+    cfg.rosterTiers = 15;
+    cfg.kitMode = 3;
+    cfg.kitFixed = &k;
+    const std::vector<GymFight> fights = Gym_RunAll(cfg);
+    ASSERT_EQ(fights.size(), 6u);
+    for (const GymFight& f : fights) {
+        EXPECT_TRUE(f.gymKitOn);
+        EXPECT_LT(f.style, 0) << "the roster is ignored when a kit is on";
     }
 }
 #endif
