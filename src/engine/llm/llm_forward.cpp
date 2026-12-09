@@ -2,6 +2,7 @@
 #include "llm/llm_quant.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -276,6 +277,49 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
     return true;
 }
 
+bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
+                        const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
+                        std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs) {
+    out->clear();
+    if (finished != nullptr) *finished = false;
+    if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
+    if (trie.vocab > static_cast<int>(m.vocab)) return false;
+
+    LlmKv kv;
+    Llm_KvInit(m, &kv);
+
+    std::vector<float> logits;
+    for (size_t i = 0; i < prompt.size(); ++i) {
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr)) return false;
+    }
+
+    std::vector<int> set;
+    Gram_Start(g, &set);
+    std::vector<uint8_t> allowed;
+    for (uint32_t i = 0; i < maxNew; ++i) {
+        const auto maskBegin = std::chrono::steady_clock::now();
+        GMask_Compute(g, trie, set, &allowed);
+        const auto maskEnd = std::chrono::steady_clock::now();
+        if (maskMs != nullptr) {
+            maskMs->push_back(std::chrono::duration<double, std::milli>(maskEnd - maskBegin).count());
+        }
+        allowed.resize(logits.size(), 0);
+        const int32_t next = Samp_Pick(sampler, logits.data(), static_cast<int>(logits.size()), allowed.data());
+        if (next < 0) return false;
+        if (next == tok.eos) {
+            if (finished != nullptr) *finished = true;
+            break;
+        }
+        std::vector<int> nxt;
+        if (!GMask_Advance(g, tok, set, next, &nxt)) return false;
+        set.swap(nxt);
+        out->push_back(next);
+        if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr)) return false;
+    }
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <cmath>
@@ -283,6 +327,8 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 #include <cstring>
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
+#include "llm/llm_grammar.h"
+#include "llm/llm_tokenizer.h"
 
 namespace {
 
@@ -419,5 +465,70 @@ TEST_F(LlmForward, NoCacheEqualsCache) {
                 << "path " << path << " prefix " << prefix.size();
         }
     }
+}
+TEST_F(LlmForward, MaskedGreedyStaysInGrammar) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+    LlmSampler sampler;
+    std::vector<int32_t> out;
+    std::vector<double> maskMs;
+    bool finished = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &out, &finished, &maskMs)) << err;
+    EXPECT_TRUE(finished);
+    ASSERT_GE(out.size(), 1u);
+    EXPECT_TRUE(Gram_Matches(g, Tok_Decode(tok, out))) << Tok_Decode(tok, out);
+    for (int32_t id : out) EXPECT_NE(id, tok.eos);
+    EXPECT_EQ(maskMs.size(), out.size() + 1u);
+}
+
+TEST_F(LlmForward, MaskedSampledStaysInGrammar) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+    for (uint64_t seed = 1; seed <= 4; ++seed) {
+        LlmSampler sampler;
+        Samp_Seed(&sampler, seed);
+        sampler.temperature = 0.8f;
+        sampler.topK = 5;
+        std::vector<int32_t> out;
+        bool finished = false;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &out, &finished, nullptr)) << "seed " << seed;
+        EXPECT_TRUE(finished) << "seed " << seed;
+        EXPECT_TRUE(Gram_Matches(g, Tok_Decode(tok, out))) << "seed " << seed << " " << Tok_Decode(tok, out);
+    }
+}
+
+TEST_F(LlmForward, MaskedMaxNewStopsUnfinished) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{20}", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+    LlmSampler sampler;
+    std::vector<int32_t> out;
+    bool finished = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 3, tok, trie, g, &sampler, &out, &finished, nullptr)) << err;
+    EXPECT_EQ(out.size(), 3u);
+    EXPECT_FALSE(finished);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

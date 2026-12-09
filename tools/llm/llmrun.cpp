@@ -1,3 +1,4 @@
+#include "llm/aigrammar.h"
 #include "llm/aischema.h"
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
@@ -5,6 +6,8 @@
 #include "llm/llm_model.h"
 #include "llm/llm_tokenizer.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,9 +18,10 @@ namespace {
 
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
-    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin]\n");
+    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
+    std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
 }
@@ -76,7 +80,8 @@ int Info(const std::string& path) {
     return 0;
 }
 
-int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp) {
+int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp,
+        const std::string* grammarId, const std::string* ctxJson) {
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
@@ -104,6 +109,46 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
         std::fprintf(stderr, "llmrun: prompt encodes to empty\n");
         return 1;
     }
+
+    if (grammarId) {
+        // Masked generation path
+        AiSchema schema;
+        if (!AiSchema_Load(*grammarId, &schema, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        std::string ctxText = ctxJson ? *ctxJson : "{}";
+        AiJson ctx;
+        if (!AiJson_Parse(ctxText, &ctx, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        LlmGrammar g;
+        if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        GTrie trie;
+        GMask_BuildTrie(tok, &trie);
+        LlmSampler sampler;
+        Samp_Seed(&sampler, 0);  // greedy (temperature <= 0 by default)
+
+        std::vector<int32_t> gen;
+        bool finished = false;
+        if (!Llm_GenerateMasked(model, lp, ids, maxNew, tok, trie, g, &sampler, &gen, &finished, nullptr)) {
+            std::fprintf(stderr, "llmrun: generation failed (prompt too long?)\n");
+            return 1;
+        }
+        std::printf("%s\n", prompt.c_str());
+        std::printf("ids:");
+        for (int32_t id : gen) std::printf(" %d", id);
+        std::printf("\n");
+        std::printf("text: %s\n", Tok_Decode(tok, gen).c_str());
+        std::printf("finished: %d\n", finished ? 1 : 0);
+        return 0;
+    }
+
+    // Unmasked generation path (unchanged)
     std::vector<int32_t> gen;
     if (!Llm_Generate(model, lp, ids, maxNew, tok.eos, &gen)) {
         std::fprintf(stderr, "llmrun: generation failed (prompt too long?)\n");
@@ -170,37 +215,24 @@ int Fuzz(size_t n) {
     return 0;
 }
 
-int Tokenize(const std::string& modelPath, const std::string& linesPath, bool parseSpecial) {
-    // --- load tokenizer ---
-    LlmTokenizer tok;
-    std::string err;
-
+bool LoadTokenizer(const std::string& modelPath, LlmTokenizer* tok, std::string* err) {
     // Determine model type by extension
     bool isRbm = modelPath.size() >= 4 && modelPath.compare(modelPath.size() - 4, 4, ".rbm") == 0;
     bool isGguf = modelPath.size() >= 5 && modelPath.compare(modelPath.size() - 5, 5, ".gguf") == 0;
 
     if (isRbm) {
         std::vector<uint8_t> data;
-        if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
+        if (!Rbm_ReadFile(modelPath.c_str(), &data, err)) return false;
         RbmFile f;
-        if (!Rbm_Parse(data.data(), data.size(), false, &f, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
-        if (!Tok_Load(f, &tok, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
+        if (!Rbm_Parse(data.data(), data.size(), false, &f, err)) return false;
+        if (!Tok_Load(f, tok, err)) return false;
     } else if (isGguf) {
         // Read at most the first 128 MiB with fopen/fread (bounded read, never the whole file)
         constexpr size_t kMaxGgufRead = 128u * 1024u * 1024u;  // 128 MiB
         std::FILE* fp = std::fopen(modelPath.c_str(), "rb");
         if (!fp) {
-            std::fprintf(stderr, "llmrun: cannot open %s\n", modelPath.c_str());
-            return 1;
+            *err = "cannot open " + modelPath;
+            return false;
         }
         std::vector<uint8_t> buf(kMaxGgufRead);
         size_t n = std::fread(buf.data(), 1, kMaxGgufRead, fp);
@@ -208,16 +240,13 @@ int Tokenize(const std::string& modelPath, const std::string& linesPath, bool pa
         buf.resize(n);
 
         GgufFile g;
-        if (!Gguf_Parse(buf.data(), n, &g, &err, true)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
+        if (!Gguf_Parse(buf.data(), n, &g, err, true)) return false;
 
         // tokenizer.ggml.tokens (required)
         const GgufKv* kvTokens = Gguf_FindKv(g, "tokenizer.ggml.tokens");
         if (!kvTokens) {
-            std::fprintf(stderr, "llmrun: missing tokenizer.ggml.tokens\n");
-            return 1;
+            *err = "missing tokenizer.ggml.tokens";
+            return false;
         }
         const std::vector<std::string>& tokens = kvTokens->strs;
 
@@ -248,12 +277,19 @@ int Tokenize(const std::string& modelPath, const std::string& linesPath, bool pa
         const GgufKv* kvPad = Gguf_FindKv(g, "tokenizer.ggml.padding_token_id");
         if (kvPad) pad = static_cast<int32_t>(kvPad->u);
 
-        if (!Tok_FromParts(tokens, merges, types, pre, bos, eos, pad, &tok, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
+        if (!Tok_FromParts(tokens, merges, types, pre, bos, eos, pad, tok, err)) return false;
     } else {
-        std::fprintf(stderr, "llmrun: model must be .rbm or .gguf\n");
+        *err = "model must be .rbm or .gguf";
+        return false;
+    }
+    return true;
+}
+
+int Tokenize(const std::string& modelPath, const std::string& linesPath, bool parseSpecial) {
+    LlmTokenizer tok;
+    std::string err;
+    if (!LoadTokenizer(modelPath, &tok, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
         return 1;
     }
 
@@ -346,6 +382,95 @@ int Check(const std::string& schemaId, const std::string& path) {
     return failures == 0 ? 0 : 1;
 }
 
+// Benchmark GMask_Compute over a grammar walk: deterministic token selection, timing per step.
+int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t steps, const std::string& ctxJson) {
+    LlmTokenizer tok;
+    std::string err;
+    if (!LoadTokenizer(modelPath, &tok, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+
+    // Time trie build
+    auto tBuild = std::chrono::steady_clock::now();
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    auto tBuildEnd = std::chrono::steady_clock::now();
+    double buildMs = std::chrono::duration<double, std::milli>(tBuildEnd - tBuild).count();
+
+    AiSchema schema;
+    if (!AiSchema_Load(schemaId, &schema, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    AiJson ctx;
+    if (!AiJson_Parse(ctxJson, &ctx, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmGrammar g;
+    if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+
+    std::vector<int> set;
+    Gram_Start(g, &set);
+
+    std::vector<double> times;
+    times.reserve(steps);
+
+    for (size_t step = 0; step < steps; ++step) {
+        std::vector<uint8_t> allowed;
+        auto t0 = std::chrono::steady_clock::now();
+        GMask_Compute(g, trie, set, &allowed);
+        auto t1 = std::chrono::steady_clock::now();
+        times.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+
+        // Collect allowed non-eos token ids in id order
+        std::vector<int> candidates;
+        for (int i = 0; i < static_cast<int>(allowed.size()); ++i) {
+            if (allowed[i] && i != tok.eos) {
+                candidates.push_back(i);
+            }
+        }
+        // Stop when no token or only eos is allowed
+        if (candidates.empty()) break;
+
+        // Deterministic pick: (step*7919 mod count)-th allowed non-eos token id in id order
+        size_t count = candidates.size();
+        size_t pick = (step * 7919u) % count;
+        int32_t chosenId = static_cast<int32_t>(candidates[pick]);
+
+        std::vector<int> nextSet;
+        if (!GMask_Advance(g, tok, set, chosenId, &nextSet)) {
+            break;  // should not happen for an allowed token
+        }
+        set = std::move(nextSet);
+    }
+
+    // Print results
+    size_t S = times.size();
+    std::printf("vocab %d trie_nodes %zu build_ms %.3f\n", trie.vocab, trie.nodes.size(), buildMs);
+
+    if (S == 0) {
+        std::printf("mask steps 0 mean_ms 0 p50_ms 0 p95_ms 0 max_ms 0\n");
+        return 0;
+    }
+
+    std::sort(times.begin(), times.end());
+    double sum = 0;
+    for (double t : times) sum += t;
+    double mean = sum / static_cast<double>(S);
+    double p50 = times[static_cast<size_t>(0.50 * static_cast<double>(S - 1))];
+    double p95 = times[static_cast<size_t>(0.95 * static_cast<double>(S - 1))];
+    double maxMs = times[S - 1];
+
+    std::printf("mask steps %zu mean_ms %.3f p50_ms %.3f p95_ms %.3f max_ms %.3f\n",
+                S, mean, p50, p95, maxMs);
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -362,26 +487,46 @@ int main(int argc, char** argv) {
         return Info(argv[2]);
     }
     if (cmd == "gen") {
-        if (argc < 4 || argc > 6) {
+        if (argc < 4) {
             Usage();
             return 2;
         }
         uint32_t maxNew = 32;
-        if (argc >= 5) {
-            size_t sz = 0;
-            if (!ParseSize(argv[4], &sz)) {
-                Usage();
-                return 2;
-            }
-            maxNew = static_cast<uint32_t>(sz);
-        }
         LlmPath lp = kLlmPathTwin;
-        if (argc >= 6) {
-            if (std::strcmp(argv[5], "ref") == 0) lp = kLlmPathRef;
-            else if (std::strcmp(argv[5], "twin") == 0) lp = kLlmPathTwin;
-            else { Usage(); return 2; }
+        const std::string* grammarId = nullptr;
+        const std::string* ctxJson = nullptr;
+        std::string grammarIdStore;
+        std::string ctxJsonStore;
+
+        int i = 4;
+        while (i < argc) {
+            if (std::strcmp(argv[i], "--grammar") == 0) {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                grammarIdStore = argv[i + 1];
+                grammarId = &grammarIdStore;
+                i += 2;
+            } else if (std::strcmp(argv[i], "--ctx") == 0) {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                ctxJsonStore = argv[i + 1];
+                ctxJson = &ctxJsonStore;
+                i += 2;
+            } else {
+                // Positional args: maxNew then path (ref|twin)
+                if (i == 4) {
+                    size_t sz = 0;
+                    if (!ParseSize(argv[i], &sz)) { Usage(); return 2; }
+                    maxNew = static_cast<uint32_t>(sz);
+                } else if (i == 5) {
+                    if (std::strcmp(argv[i], "ref") == 0) lp = kLlmPathRef;
+                    else if (std::strcmp(argv[i], "twin") == 0) lp = kLlmPathTwin;
+                    else { Usage(); return 2; }
+                } else {
+                    Usage(); return 2;
+                }
+                ++i;
+            }
         }
-        return Gen(argv[2], argv[3], maxNew, lp);
+        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson);
     }
     if (cmd == "tokenize") {
         if (argc != 4 && argc != 5) {
@@ -419,6 +564,21 @@ int main(int argc, char** argv) {
             return 2;
         }
         return Check(argv[2], argv[3]);
+    }
+    if (cmd == "maskbench") {
+        if (argc < 4 || argc > 6) {
+            Usage();
+            return 2;
+        }
+        size_t steps = 64;
+        if (argc >= 5) {
+            if (!ParseSize(argv[4], &steps)) { Usage(); return 2; }
+        }
+        static const std::string kDefaultCtx =
+            "{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134},"
+            "{\"id\":\"shears\",\"side\":\"buy\",\"qty\":4,\"lo\":148,\"hi\":229}]}";
+        std::string ctxJson = (argc >= 6) ? argv[5] : kDefaultCtx;
+        return MaskBench(argv[2], argv[3], steps, ctxJson);
     }
     Usage();
     return 2;
