@@ -1,6 +1,7 @@
 // The sparring bot (#3093): see spar.h.
 #include "spar.h"
 #include "animals.h"
+#include "sparroster.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -63,6 +64,7 @@ MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in) {
     mi.block = raiseStarted;
     mi.dodge = dodgeStarted;
     mi.stamina = b.stamina;
+    mi.held = in.heavy;
     mi.interrupted = b.interrupt; // a stagger since the last step breaks a wind-up that has no hyper-armour
     b.interrupt = false;
     const MeleeStep o = Melee_Step(b.melee, b.weapon, mi, dt);
@@ -86,12 +88,13 @@ MeleeStep Spar_Apply(SparBot& b, double now, float dt, const SparInput& in) {
 }
 
 StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type, bool parryable, bool facing, float poise, bool heavy) {
-    if (now < b.invulnUntil) return StrikeResult::Dodged; // the dodge's invulnerability
+    if (now < b.invulnUntil) { b.lastDefAt = now; return StrikeResult::Dodged; } // the dodge's invulnerability
     const float rawAmount = amount;
     if (b.blocking && facing && parryable && !b.parryLanded && b.shield && now >= b.blockStartedAt &&
         now - b.blockStartedAt <= b.shield->parryWindow + 1e-6f) {
         b.parryLanded = true; // one parry per raise
         ++b.parries;
+        b.lastDefAt = now;
         return StrikeResult::Parried; // stopped whole: no damage, no stamina
     }
     StrikeResult result = StrikeResult::Hit;
@@ -102,6 +105,7 @@ StrikeResult Spar_Receive(SparBot& b, double now, float amount, DamageType type,
             amount -= stopped;
             result = StrikeResult::Blocked;
             ++b.blocks;
+            b.lastDefAt = now;
         } else {
             b.blocking = false; // the guard breaks: the rest lands whole
         }
@@ -156,6 +160,7 @@ SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s) {
 
         const float lead = b.pol.leadMin + (b.pol.leadMax - b.pol.leadMin) * Move_Rand01(b.rng);
         b.planAt = std::max(b.noticeAt, b.strikeAt - lead);
+        if (b.pol.timingErr > 0.0f) b.planAt = std::max(b.noticeAt, b.planAt + (Move_Rand01(b.rng) - 0.5f) * 2.0f * b.pol.timingErr);
     }
 
     // (1b) (#3245) What it sees decides: a wind-up that is gone before the plan is carried out (a feint broken off) drops the
@@ -184,21 +189,41 @@ SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s) {
     // (3) Expire the plan if we missed the window.
     if (now > b.strikeAt + 0.05) b.plan = 0;
 
-    // (4) Movement toward target when out of close range.
-    if (s.dist > b.weapon.reach * 0.8f) {
+    // (4) Movement toward target when out of close range. A kiter (pol.spacing > 0) keeps that fraction of the weapon's reach
+    // and backs off rather than crowds in.
+    if (b.pol.spacing > 0.0f) {
+        const float ideal = b.pol.spacing * b.weapon.reach;
+        Vector3 dir = Vector3Subtract(s.target, b.pos);
+        dir.y = 0.0f;
+        const float len = Vector3Length(dir);
+        if (len > 1e-6f) {
+            const Vector3 unit = Vector3Scale(dir, 1.0f / len);
+            if (s.dist > ideal + 0.3f) out.move = unit;
+            else if (s.dist < ideal - 0.3f) out.move = Vector3Scale(unit, -1.0f);
+        }
+    } else if (s.dist > b.weapon.reach * 0.8f) {
         Vector3 dir = Vector3Subtract(s.target, b.pos);
         dir.y = 0.0f;
         float len = Vector3Length(dir);
         if (len > 1e-6f) out.move = Vector3Scale(dir, 1.0f / len);
     }
 
-    // (5) Swing when in reach, idle, and no pending plan; (#3245) with the target inside the sweep's arc (it cannot cut what is
-    // beside or behind it).
+    // (5) Swing when in reach, idle, no pending plan and enough stamina left for the floor it sets; (#3245) with the target
+    // inside the sweep's arc (it cannot cut what is beside or behind it). A swing it means to answer a hit with goes faster.
     const bool aimed = !b.pol.faces || fabsf(s.bearingErr) <= 0.5f * b.weapon.arcDeg * DEG2RAD;
-    if (s.dist <= b.weapon.reach && aimed && b.melee.phase == MeleePhase::Idle && b.plan == 0 &&
-        Move_Rand01(b.rng) < b.pol.swingPerSec * dt) {
-        out.swing = true;
+    if (s.dist <= b.weapon.reach && aimed && b.melee.phase == MeleePhase::Idle && b.plan == 0 && b.stamina >= b.pol.staminaFloor) {
+        float rate = b.pol.swingPerSec;
+        if (b.pol.counterBoost != 1.0f && now - b.lastDefAt <= 1.0) rate *= b.pol.counterBoost;
+        if (Move_Rand01(b.rng) < rate * dt) {
+            out.swing = true;
+            b.holdHeavy = b.pol.heavyOdds > 0.0f && Move_Rand01(b.rng) < b.pol.heavyOdds;
+            out.heavy = b.holdHeavy;
+        }
     }
+
+    // A swing held into a heavy stays held while its wind-up runs; a light one that is over drops the plan for it.
+    if (b.holdHeavy && b.melee.phase == MeleePhase::WindUp) out.heavy = true;
+    if (b.melee.phase == MeleePhase::Idle && !out.swing) b.holdHeavy = false;
 
     return out;
 }
@@ -235,7 +260,17 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     bot.pos = { 0.0f, 0.0f, 0.0f };
     bot.rng = fightSeed | 1u;
     bot.baseDamage = cfg.botBaseDamage;
-    bot.pol = Spar_PolicyAtLevel(cfg.policy, cfg.botLevel);
+    // (#3246) A roster draw decides the cell this fight runs against; no roster asks for the level's policy as it is.
+    SparRosterEntry rosterEntry;
+    const bool rostered = cfg.rosterTiers != 0;
+    if (rostered) {
+        const SparRosterEntry e = cfg.rosterFixed ? *cfg.rosterFixed : SparRoster_Draw(fightSeed, cfg.rosterTiers, cfg.rosterSet);
+        rosterEntry = e;
+        bot.pol = SparRoster_Policy(e, fightSeed);
+        SparRoster_Equip(bot, e, cfg.botBaseDamage);
+    } else {
+        bot.pol = Spar_PolicyAtLevel(cfg.policy, cfg.botLevel);
+    }
     bot.pol.faces = !legacy;
     bot.heading = 0.0f; // the creatures start along +z
     const bool poiseOn = !legacy && Combat3_On();
@@ -262,6 +297,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     std::vector<Vector3> hist((size_t)n * 64); // each creature's last 64 positions (the bot's lagged view)
 
     GymFight result;
+    if (rostered) { result.style = (int)rosterEntry.style; result.tier = (int)rosterEntry.tier; result.kit = (int)rosterEntry.kit; }
     result.botHealth = 100.0f;
     result.creatureHealth = cfg.creatureHealth * (float)n;
     result.botStaminaMin = 100.0f;
@@ -723,6 +759,7 @@ GymTraceSummary Gym_TraceSummarise(const std::vector<GymTraceRow>& rows, int fig
 int Gym_Main(int argc, char** argv) {
     GymConfig cfg;
     std::string tracePath;
+    bool report = false;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--gym")) {
             if (i + 1 < argc && argv[i + 1][0] != '-') cfg.fights = atoi(argv[++i]); // --gym N
@@ -740,12 +777,25 @@ int Gym_Main(int argc, char** argv) {
             cfg.cunning = (float)atof(argv[++i]);           // (#3248) overrides the species row's cunning, for the A/B
         } else if (!strcmp(argv[i], "--gym-legacy")) {
             cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
+        } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {
+            cfg.rosterTiers = SparRoster_ParseTiers(argv[++i]); // (#3246) the tiers to draw from
+            if (cfg.rosterTiers == 0) { printf("gym: unknown tier list\n"); return 1; }
+        } else if (!strcmp(argv[i], "--gym-roster-set") && i + 1 < argc) {
+            const char* set = argv[++i];                      // (#3246) which styles the draw picks from
+            if (!strcmp(set, "train")) cfg.rosterSet = 0;
+            else if (!strcmp(set, "held")) cfg.rosterSet = 1;
+            else if (!strcmp(set, "all")) cfg.rosterSet = 2;
+            else { printf("gym: unknown roster set\n"); return 1; }
         } else if (!strcmp(argv[i], "--gym-trace") && i + 1 < argc) {
             tracePath = argv[++i];
         } else if (!strcmp(argv[i], "--gym-trace-every") && i + 1 < argc) {
             cfg.traceEvery = std::max(1, atoi(argv[++i]));
+        } else if (!strcmp(argv[i], "--gym-roster-report")) {
+            report = true;                              // (#3246) print the roster report and stop
         }
     }
+
+    if (report) return SparRoster_Report(cfg.creature, cfg.group, cfg.fights, cfg.seed, cfg.rosterTiers ? cfg.rosterTiers : 15, cfg.rosterSet, stdout);
 
     std::vector<GymTraceRow> rows;
     if (!tracePath.empty()) cfg.trace = &rows;
@@ -774,7 +824,7 @@ int Gym_Main(int argc, char** argv) {
         else if (f.winner == 2) ++creatureWins;
         else ++timeouts;
 
-        printf("gym: fight %zu winner=%s t=%.2fs strikes hit=%d dodged=%d parried=%d blocked=%d missed=%d moves approach=%d light=%d circle=%d back=%d heavy=%d feint=%d botswings=%d bothits=%d bot_hp=%.1f creature_hp=%.1f staggers_bot=%d staggers_creature=%d broken=%d feints=%d baited=%d paid=%d stones=%d stonehits=%d left=%d\n",
+        printf("gym: fight %zu winner=%s t=%.2fs strikes hit=%d dodged=%d parried=%d blocked=%d missed=%d moves approach=%d light=%d circle=%d back=%d heavy=%d feint=%d botswings=%d bothits=%d bot_hp=%.1f creature_hp=%.1f staggers_bot=%d staggers_creature=%d broken=%d feints=%d baited=%d paid=%d stones=%d stonehits=%d left=%d",
             i,
             winnerStr,
             f.seconds,
@@ -790,6 +840,9 @@ int Gym_Main(int argc, char** argv) {
             f.botHealth,
             f.creatureHealth,
             f.botStaggers, f.creatureStaggers, f.windsBroken, f.feints, f.feintsBaited, f.baitPaid, f.stones, f.stoneHits, f.left);
+        // (#3246) The cell the roster drew for this fight, when the gym ran one.
+        if (f.style >= 0) printf(" style=%s tier=%s kit=%s", SparStyle_Name((SparStyle)f.style), SparTier_Name((SparTier)f.tier), SparKit_Name((SparKit)f.kit));
+        printf("\n");
     }
 
     double wall = std::chrono::duration<double>(t1 - t0).count();
@@ -812,6 +865,7 @@ int Gym_Main(int argc, char** argv) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <set>
 
 namespace {
 // One step with the given orders (the sim runs at 60 Hz).
@@ -961,6 +1015,81 @@ TEST(Spar, ThinkReactsToAWindUp) {
     }
     EXPECT_EQ(dodgeCount, 1);
     EXPECT_EQ(raiseCount, 0);
+}
+
+TEST(Spar, HeavyOddsOneHoldsAHeavy) {
+    // Every swing is held (heavyOdds 1), so the 2 s of swings must produce heavies.
+    SparBot b;
+    b.pol.heavyOdds = 1.0f;
+    b.pol.swingPerSec = 60.0f;
+    b.pol.faces = false;
+    b.rng = 5;
+    b.pos = { 0.0f, 0.0f, 0.0f };
+    SparSense s;
+    s.target = { 0.0f, 0.0f, 1.5f };
+    s.dist = 1.5f;
+    for (int i = 0; i < 240; ++i) {
+        const double t = i * (1.0 / 60.0);
+        s.now = t;
+        Spar_Apply(b, t, 1.0f / 60.0f, Spar_Think(b, t, 1.0f / 60.0f, s));
+    }
+    EXPECT_GT(b.melee.heavies, 0);
+}
+
+TEST(Spar, StaminaFloorHoldsTheSwing) {
+    // Same bot and same seed; only the floor differs. The pool is held at 10 stamina - a swing keeps draining it - so a floor
+    // of 20 holds all 300 steps, and a floor of 0 lets the 60/s rate take them.
+    auto swingsWith = [](float floor, int steps) {
+        SparBot b;
+        b.pol.staminaFloor = floor;
+        b.pol.swingPerSec = 60.0f;
+        b.rng = 5;
+        SparSense s;
+        s.target = { 0.0f, 0.0f, 1.5f };
+        s.dist = 1.5f;
+        for (int i = 0; i < steps; ++i) {
+            const double t = i * (1.0 / 60.0);
+            s.now = t;
+            b.stamina = 10.0f;
+            Spar_Apply(b, t, 1.0f / 60.0f, Spar_Think(b, t, 1.0f / 60.0f, s));
+        }
+        return b.swings;
+    };
+    EXPECT_EQ(swingsWith(20.0f, 300), 0);
+    EXPECT_GT(swingsWith(0.0f, 300), 0);
+}
+
+TEST(Spar, KiterBacksOff) {
+    // 0.9 of the sword's 2.0 m reach is 1.8 m; at 0.5 m it is too close, so it walks away from the target (+z).
+    SparBot b;
+    b.pol.spacing = 0.9f;
+    b.pol.faces = false;
+    b.pos = { 0.0f, 0.0f, 0.0f };
+    SparSense s;
+    s.target = { 0.0f, 0.0f, 0.5f };
+    s.dist = 0.5f;
+    EXPECT_LT(Spar_Think(b, 1.0, 1.0f / 60.0f, s).move.z, 0.0f);
+}
+
+TEST(Spar, TimingErrSpreadsThePlan) {
+    // 200 wind-ups at the same instant: the answer is carried out at different times, never before it has noticed.
+    float lo = 1e9f, hi = -1e9f;
+    for (uint32_t seed = 1; seed <= 200; ++seed) {
+        SparBot b;
+        b.pol.timingErr = 0.2f;
+        b.rng = seed;
+        SparSense s;
+        s.target = { 0.0f, 0.0f, 1.5f };
+        s.dist = 1.5f;
+        s.windUpStarted = true;
+        s.windUp = 1.0f;
+        s.now = 1.0;
+        Spar_Think(b, 1.0, 1.0f / 60.0f, s);
+        lo = std::min(lo, (float)b.planAt);
+        hi = std::max(hi, (float)b.planAt);
+        EXPECT_GE(b.planAt, b.noticeAt);
+    }
+    EXPECT_GT(hi - lo, 0.1f);
 }
 
 TEST(Gym, Deterministic) {
@@ -1392,5 +1521,78 @@ TEST(GymFidelity, GroupArenaRunsToTheEnd) {
     EXPECT_GT(stones, 0);                                               // the thrower throws
     const std::vector<GymFight> b = Gym_RunAll(GymCfgFor("cave_scavenger", 30, 5, 0.5f, 3));
     for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ(a[i].steps, b[i].steps); EXPECT_EQ(a[i].stoneHits, b[i].stoneHits); }
+}
+
+// ---- (#3246) The gym's roster draws ----
+TEST(GymRoster, DrawnPerFightFromTheSeed) {
+    // The cave scavenger's stats as the species data gives them (as GymCfgFor reads them).
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    auto cfgFor = [&](int set) {
+        GymConfig cfg;
+        cfg.creature = "cave_scavenger"; cfg.fights = 40; cfg.seed = 5;
+        cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+        cfg.rosterTiers = 15; cfg.rosterSet = set;
+        return cfg;
+    };
+
+    const std::vector<GymFight> a = Gym_RunAll(cfgFor(0));
+    ASSERT_EQ((int)a.size(), 40);
+    const std::vector<GymFight> b = Gym_RunAll(cfgFor(0));
+
+    std::set<std::tuple<int, int, int>> cells;
+    for (int i = 0; i < 40; ++i) {
+        EXPECT_GE(a[i].style, 0); EXPECT_GE(a[i].tier, 0); EXPECT_GE(a[i].kit, 0);
+        EXPECT_EQ(a[i].style, b[i].style); EXPECT_EQ(a[i].tier, b[i].tier); EXPECT_EQ(a[i].kit, b[i].kit);
+        EXPECT_EQ(a[i].winner, b[i].winner);
+        cells.insert(std::make_tuple(a[i].style, a[i].tier, a[i].kit));
+        // The training set never draws the styles held out of it.
+        EXPECT_NE((SparStyle)a[i].style, SparStyle::Kiter);
+        EXPECT_NE((SparStyle)a[i].style, SparStyle::Counter);
+    }
+    EXPECT_GE((int)cells.size(), 3);
+
+    // The held-out set draws from the held-out styles only.
+    for (const GymFight& f : Gym_RunAll(cfgFor(1))) {
+        EXPECT_TRUE(f.style == (int)SparStyle::Kiter || f.style == (int)SparStyle::Counter);
+    }
+}
+
+TEST(GymRoster, NoRosterIsToday) {
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    auto cfgFor = [&h, &w, &r](bool setTheField) {
+        GymConfig cfg;
+        cfg.creature = "cave_scavenger"; cfg.fights = 20; cfg.seed = 7;
+        cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+        if (setTheField) cfg.rosterTiers = 0; // the field set, the roster off
+        return cfg;
+    };
+
+    const std::vector<GymFight> a = Gym_RunAll(cfgFor(true));
+    const std::vector<GymFight> b = Gym_RunAll(cfgFor(false));
+    ASSERT_EQ((int)a.size(), (int)b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(a[i].style, -1); EXPECT_EQ(a[i].tier, -1); EXPECT_EQ(a[i].kit, -1);
+        EXPECT_EQ(a[i].winner, b[i].winner);
+        EXPECT_EQ(a[i].steps, b[i].steps);
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(a[i].strikes[s], b[i].strikes[s]);
+    }
+}
+
+TEST(GymRoster, FixedEntryRunsEveryFight) {
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    const SparRosterEntry fixed{ SparStyle::Turtle, SparTier::Mid, SparKit::Spear };
+    GymConfig cfg;
+    cfg.creature = "cave_scavenger"; cfg.fights = 6; cfg.seed = 11;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+    cfg.rosterTiers = 15; cfg.rosterFixed = &fixed;
+
+    for (const GymFight& f : Gym_RunAll(cfg)) {
+        EXPECT_EQ(f.style, (int)SparStyle::Turtle);
+        EXPECT_EQ(f.tier, (int)SparTier::Mid);
+        EXPECT_EQ(f.kit, (int)SparKit::Spear);
+    }
 }
 #endif
