@@ -150,7 +150,7 @@ SCENARIO("render/render-scale") {
         const long f = c.frame - st.start;
         if (f < kSettle) return false;
         if (f == kSettle) { Evaluate(c, ph); return false; }
-        st.ms += GetFrameTime() * 1000.0; ++st.timed;
+        st.ms += GetFrameTime() * 1000.0; ++st.timed; // wall-clock: the metric is the frame's wall time at each scale (reported only)
         if (st.timed < kTimed) return false;
         c.metric(std::string(ph.name) + ": mean frame time (sandbox)", st.ms / st.timed, "ms");
         st.start = 0;
