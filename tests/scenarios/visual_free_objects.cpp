@@ -45,7 +45,7 @@ bool Window(ScenarioCtx& c, bool start, int n, double& outMs) {
     // wall-clock: frame time is what this light check measures; the frames' count, not the clock, ends the window.
     if (start) { frames0 = c.frame; wall0 = std::chrono::steady_clock::now(); return false; }
     if (c.frame - frames0 < n) return false;
-    outMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count() / (double)(c.frame - frames0);
+    outMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count() / (double)(c.frame - frames0); // wall-clock: a frame-time metric
     return true;
 }
 }
