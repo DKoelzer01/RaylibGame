@@ -315,6 +315,15 @@ struct FightMemory {            // (#3092) what it learned of the player in this
     bool swingOn = false;       // a swing was in progress last step (a rising edge counts)
     double lastSwing = -1e9;    // sim time of the last swing start
     float efficacy = 1.0f;     // (#3280) 0..1: share of its own hits' raw damage that got through (EMA); 1 = unknown or full
+    float defN = 0.0f;        // (#3281) its own strikes the player answered, recently (+1 each, time decay tau 20 s): confidence
+    float blockS = 0.0f, parryS = 0.0f, dodgeS = 0.0f; // 0..1 shares of those strikes the player blocked / parried / dodged (EMA 0.7/0.3 per strike). The side of a dodge is not known: no left/right.
+    float atkN = 0.0f;        // the player's swings seen recently (+1 each, tau 20 s)
+    float heavyS = 0.0f;      // 0..1 share of those swings that were heavy (EMA 0.7/0.3)
+    float rangeEma = 0.0f;    // m: EMA 0.7/0.3 of the distance at the start of the player's swings (first swing sets it)
+    float afterBlockS = 0.0f; // 0..1 share of the player's blocks followed by a swing within 1.2 s (EMA 0.7/0.3)
+    float blkN = 0.0f;        // blocks watched recently (+1 each, tau 20 s)
+    float blockWatch = 0.0f;  // s left in which a swing counts as 'after the block just made' (0: none)
+    bool seenSwing = false;   // a swing was visible in Senses last step (rising edge counts)
 };
 enum class StrikeResult { Hit, Dodged, Parried, Blocked };
 inline uint32_t& Move_RngStep(uint32_t& s) { s = s * 1664525u + 1013904223u; return s; }
@@ -361,6 +370,10 @@ FightMemory Mind_Memory(Mind m, const FightMemory& mem); // Beast: FightMemory{}
 void Move_NoteHit(FightMemory& m, float dealt, float raw); // raw <= 0: no change; else efficacy = efficacy*0.6 + 0.4*clamp(dealt/raw,0,1)
 // (#3290) One bite's outcome into the creature's memory: Move_NoteStrike(Parried, Dodged, Blocked, else Hit, in that priority), then Move_NoteHit(dealt, raw) unless parried or dodged. The local and the remote player path both call it.
 void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, float dealt, float raw);
+void Move_NoteSwing(FightMemory& m, bool heavy, float dist); // (#3281) a player swing seen: atkN += 1; heavyS = heavyS*0.7 + 0.3*(heavy?1:0); rangeEma = (atkN before the add < 0.5 ? dist : rangeEma*0.7 + 0.3*dist); if blockWatch > 0: afterBlockS = afterBlockS*0.7 + 0.3, blockWatch = 0
+void Habit_Decay(FightMemory& m, float dt); // (#3281) defN, atkN, blkN *= expf(-dt/20); if blockWatch > 0: blockWatch -= dt; when it reaches <= 0: blockWatch = 0 and afterBlockS *= 0.7 (no swing came)
+bool Creatures_Habits(); // (#3281) true unless env RAYLIBGAME_HABITS is set to 0, false or off; read once, cached
+void Creatures_SetHabits(bool on); // overrides it (the gym A/B flag)
 
 constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {

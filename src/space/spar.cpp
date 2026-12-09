@@ -292,6 +292,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     }
     if (kitOn) Gym_KitEquip(bot, kit, cfg.botBaseDamage);
     bot.pol.faces = !legacy;
+    if (cfg.styleSwitch > 0.0f) { bot.pol.pBlock = 0.9f; bot.pol.pDodge = 0.05f; } // (#3281) start as a blocker
     bot.heading = 0.0f; // the creatures start along +z
     const bool poiseOn = !legacy && Combat3_On();
 
@@ -344,6 +345,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
 
     for (int i = 0; i < maxSteps; ++i) {
         const double now = i * (1.0 / 60.0);
+        if (cfg.styleSwitch > 0.0f && !result.switched && now >= (double)cfg.styleSwitch) { bot.pol.pBlock = 0.05f; bot.pol.pDodge = 0.9f; result.switched = true; } // (#3281) swap to a dodger
         auto busyOf = [&](int j) { const GymBeast& m = beasts[(size_t)j]; return m.thrower ? m.throwWindAt >= 0.0 : Squad_Busy(m.bs.motor, now, c.cooldown); };
         int focus = -1;
         for (int k = 0; k < n; ++k) {
@@ -985,6 +987,10 @@ int Gym_Main(int argc, char** argv) {
             cfg.traceEvery = std::max(1, atoi(argv[++i]));
         } else if (!strcmp(argv[i], "--gym-kit-on-roster")) {
             cfg.kitOnRoster = true; cfg.kitMelee = true; // (#3251) a kit on top of the roster (style and tier from the roster, gear from the kit), melee only, as the search runs it
+        } else if (!strcmp(argv[i], "--gym-style-switch") && i + 1 < argc) {
+            cfg.styleSwitch = (float)atof(argv[++i]);       // (#3281) the bot switches style at this sim time (s)
+        } else if (!strcmp(argv[i], "--gym-no-habits")) {
+            Creatures_SetHabits(false);                     // (#3281) A/B switch: disable the habit model
         } else if (!strcmp(argv[i], "--gym-roster-report")) {
             report = true;                              // (#3246) print the roster report and stop
         }
@@ -1040,6 +1046,7 @@ int Gym_Main(int argc, char** argv) {
         // (#3246) The cell the roster drew for this fight, when the gym ran one.
         if (f.style >= 0) printf(" style=%s tier=%s kit=%s", SparStyle_Name((SparStyle)f.style), SparTier_Name((SparTier)f.tier), SparKit_Name((SparKit)f.kit));
         if (f.gymKitOn) printf(" gymkit=%s eff=%.2f effmin=%.2f noted=%d shots=%d shothits=%d", Gym_KitName(f.gymKit).c_str(), f.efficacy, f.efficacyMin, f.hitsNoted, f.botShots, f.botShotHits);
+        if (f.switched) printf(" switched=1"); // (#3281)
         printf("\n");
     }
 
@@ -1048,6 +1055,20 @@ int Gym_Main(int argc, char** argv) {
 
     printf("gym: %zu fights bot=%d creature=%d timeout=%d sim=%.1fs wall=%.3fs speed=%.0fx\n",
         fights.size(), botWins, creatureWins, timeouts, totalSim, wall, speed);
+
+    // (#3281) Style-switch summary
+    if (cfg.styleSwitch > 0.0f) {
+        int reached = 0, creatureWon = 0, botWon = 0;
+        for (const GymFight& f : fights) {
+            if (f.switched) {
+                ++reached;
+                if (f.winner == 2) ++creatureWon;
+                else if (f.winner == 1) ++botWon;
+            }
+        }
+        printf("gym: style-switch at=%.1fs reached=%d creature_won=%d bot_won=%d\n",
+            cfg.styleSwitch, reached, creatureWon, botWon);
+    }
 
     if (!tracePath.empty()) {
         if (Gym_TraceWrite(tracePath.c_str(), rows)) {
@@ -1393,6 +1414,74 @@ TEST(Gym, CunningSensesAreFilled) {
         for (int m = 0; m < (int)MoveKind::Count; ++m) if (a[i].moves[m] != b[i].moves[m]) { differs = true; break; }
     }
     EXPECT_TRUE(differs);
+}
+
+TEST(Gym, StyleSwitchSwapsTheBotMidFight) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+
+    GymConfig cfg;
+    cfg.creature = "cave_scavenger";
+    cfg.cunning = 1.0f;
+    cfg.fights = 6;
+    cfg.seed = 7;
+    cfg.maxSeconds = 40.0f;
+    cfg.styleSwitch = 4.0f; // s: the bot is a blocker until then, a dodger after
+
+    const auto run1 = Gym_RunAll(cfg);
+    const auto run2 = Gym_RunAll(cfg);
+
+    ASSERT_EQ((int)run1.size(), 6);
+    ASSERT_EQ((int)run2.size(), 6);
+
+    // The switch changes the sim, so it must still be deterministic: the two runs agree fight by fight.
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(run1[i].winner, run2[i].winner);
+        EXPECT_EQ(run1[i].seconds, run2[i].seconds);
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(run1[i].strikes[s], run2[i].strikes[s]);
+    }
+
+    // Past the switch time the fight reached it; a fight ending before it never did; the switch does run.
+    bool anySwitched = false;
+    for (int i = 0; i < 6; ++i) {
+        if (run1[i].seconds > 4.5) EXPECT_TRUE(run1[i].switched) << "fight " << i;
+        if (run1[i].seconds < 3.5) EXPECT_FALSE(run1[i].switched) << "fight " << i;
+        if (run1[i].switched) anySwitched = true;
+    }
+    EXPECT_TRUE(anySwitched);
+
+    // styleSwitch = 0: today's policy, no fight switches.
+    cfg.styleSwitch = 0.0f;
+    const auto off = Gym_RunAll(cfg);
+    ASSERT_EQ((int)off.size(), 6);
+    for (int i = 0; i < 6; ++i) EXPECT_FALSE(off[i].switched) << "fight " << i;
+}
+
+TEST(Gym, HabitsSwitchOnlyChangesCunningFights) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+
+    const bool prev = Creatures_Habits();
+
+    GymConfig cfg;
+    cfg.creature = "cave_scavenger";
+    cfg.cunning = 0.0f;
+    cfg.fights = 4;
+    cfg.seed = 7;
+    cfg.maxSeconds = 40.0f;
+
+    Creatures_SetHabits(false);
+    const auto off = Gym_RunAll(cfg);
+    Creatures_SetHabits(true);
+    const auto on = Gym_RunAll(cfg);
+    Creatures_SetHabits(prev); // the asserts must see the world as it was
+
+    ASSERT_EQ((int)off.size(), 4);
+    ASSERT_EQ((int)on.size(), 4);
+
+    // With cunning = 0 the picker reads no habits: the A/B flag changes nothing.
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(off[i].winner, on[i].winner) << "fight " << i;
+        EXPECT_EQ(off[i].seconds, on[i].seconds) << "fight " << i;
+    }
 }
 
 TEST(Gym, TraceDoesNotChangeResults) {

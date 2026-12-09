@@ -5,6 +5,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -575,8 +576,12 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
     s.mem.swings *= expf(-dt / c.mt.swingDecay);
     s.mem.avoided *= expf(-dt / c.mt.avoidDecay);
     s.mem.efficacy = 1.0f - (1.0f - s.mem.efficacy) * expf(-dt / c.mt.effDecay); // (#3280) recovers to 1; exactly 1 stays 1
+    Habit_Decay(s.mem, dt); // (#3281) the habit counts fade with tau 20 s; the block window closes on its own
     if (in.targetSwinging && !s.mem.swingOn) { s.mem.swings += 1.0f; s.mem.lastSwing = in.now; }
     s.mem.swingOn = in.targetSwinging;
+    const bool seen = in.sense.known && (in.sense.phase == 1 || in.sense.phase == 2); // (#3281) a swing was visible this step
+    if (seen && !s.mem.seenSwing) Move_NoteSwing(s.mem, in.sense.heavy, t.dist);
+    s.mem.seenSwing = seen;
 
     // 2. Wind-up length for the current state.
     float windLen = s.heavy ? c.windUp * c.heavyWind : c.windUp;
@@ -852,6 +857,54 @@ bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vecto
     return true;
 }
 
+// (#3281) Habits: a shift never exceeds x1.5 or x0.67.
+static constexpr float kHabitUp = 0.5f, kHabitDown = 0.33f;
+
+// (#3281) What the target's habits do to the mix: k is the share of the full shift, 0..1 = cun * conf(n) * share.
+static void Habit_Shifts(const CreatureSpec& c, const FightMemory& m, const Senses& sn, float cun, float out[(int)MoveKind::Count], PickTrace* tr) {
+    cun = std::clamp(cun, 0.0f, 1.0f);
+    // (#3281) Shifts on the same move compound; the cap is per move, so they collect in acc first.
+    float acc[(int)MoveKind::Count];
+    for (float& a : acc) a = 1.0f;
+    auto conf = [](float n) { return std::min(1.0f, n / 4.0f); }; // 4 answers or swings = full confidence
+    auto up = [&](MoveKind mv, const char* tag, const char* why, float k) {
+        const float f = 1.0f + kHabitUp * k;
+        acc[(int)mv] *= f;
+        if (tr) tr->add(tag, why, mv, f);
+    };
+    auto dn = [&](MoveKind mv, const char* tag, const char* why, float k) {
+        const float f = 1.0f - kHabitDown * k;
+        acc[(int)mv] *= f;
+        if (tr) tr->add(tag, why, mv, f);
+    };
+    const float kb = cun * conf(m.defN) * m.blockS; // it blocks a lot
+    if (kb > 0.0f) { up(MoveKind::Feint, "habit_block", "target blocks a lot", kb); up(MoveKind::Heavy, "habit_block", "target blocks a lot", kb); dn(MoveKind::Light, "habit_block", "target blocks a lot", kb); }
+    const float kd = cun * conf(m.defN) * m.dodgeS; // it dodges a lot
+    if (kd > 0.0f) { up(MoveKind::Light, "habit_dodge", "target dodges a lot", kd); dn(MoveKind::Heavy, "habit_dodge", "target dodges a lot", kd); }
+    const float kp = cun * conf(m.defN) * m.parryS; // it parries a lot
+    if (kp > 0.0f) { up(MoveKind::Feint, "habit_parry", "target parries a lot", kp); dn(MoveKind::Heavy, "habit_parry", "target parries a lot", kp); }
+    if (sn.known && sn.guardUp) {
+        const float ka = cun * conf(m.blkN) * m.afterBlockS; // it strikes after a block
+        if (ka > 0.0f) { dn(MoveKind::Light, "habit_afterblock", "target strikes after a block", ka); up(MoveKind::Circle, "habit_afterblock", "target strikes after a block", ka); }
+    }
+    const float kh = cun * conf(m.atkN) * m.heavyS; // it favours heavies
+    if (kh > 0.0f) up(MoveKind::Circle, "habit_heavy", "target favours heavies", kh);
+    const float kl = cun * conf(m.atkN) * (1.0f - m.heavyS); // it favours lights
+    if (kl > 0.0f) dn(MoveKind::Heavy, "habit_light", "target favours lights", kl);
+    const float kr = cun * conf(m.atkN); // the range it fights at
+    if (kr > 0.0f) {
+        if (m.rangeEma > 1.2f * c.reach) up(MoveKind::Approach, "habit_far", "target fights from afar", kr);
+        else if (m.atkN > 0.0f && m.rangeEma < 0.7f * c.reach) up(MoveKind::BackOff, "habit_near", "target fights up close", kr);
+    }
+    // (#3281) The cap is per move: scale the compounded shifts once, and remember the correction.
+    const float lo = 1.0f - kHabitDown, hi = 1.0f + kHabitUp;
+    for (int i = 0; i < (int)MoveKind::Count; ++i) {
+        const float cl = std::clamp(acc[i], lo, hi);
+        if (tr && cl != acc[i]) tr->add("habit_cap", "habit shifts capped", (MoveKind)i, cl / acc[i]);
+        out[i] *= cl;
+    }
+}
+
 void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn, const Knobs* kn, PickTrace* tr) {
     const Knobs kk = kn ? *kn : Knobs{};
     // (#3267) Same multiply, same order; the trace only remembers it.
@@ -931,6 +984,7 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
             mul(MoveKind::Light, mix(c.cn.allyAttack), "cn_allyattack", "allies near");
             mul(MoveKind::Heavy, mix(c.cn.allyAttack), "cn_allyattack", "allies near");
         }
+        if (Creatures_Habits()) Habit_Shifts(c, m, *sn, cun, out, tr); // (#3281) what the target's habits do to the mix
     }
     // (#3249) The personality's last word on the mix: aggression pushes into strikes, caution and aggression pull back.
     const float aggr = Knob_Mul(kk.aggression, 1.0f), aggrBack = Knob_Mul(kk.aggression, -0.5f);
@@ -1016,6 +1070,41 @@ int Move_Reason(char* buf, int cap, const float w[(int)MoveKind::Count], MoveKin
 
 void Move_NoteStrike(FightMemory& m, StrikeResult r) {
     m.avoided = m.avoided * 0.6f + 0.4f * ((r == StrikeResult::Dodged || r == StrikeResult::Parried) ? 1.0f : 0.0f);
+    m.defN += 1.0f; // (#3281) the player answered this strike: confidence in its own strikes
+    m.blockS = m.blockS * 0.7f + 0.3f * (r == StrikeResult::Blocked ? 1.0f : 0.0f);
+    m.parryS = m.parryS * 0.7f + 0.3f * (r == StrikeResult::Parried ? 1.0f : 0.0f);
+    m.dodgeS = m.dodgeS * 0.7f + 0.3f * (r == StrikeResult::Dodged ? 1.0f : 0.0f);
+    if (r == StrikeResult::Blocked) { m.blkN += 1.0f; m.blockWatch = 1.2f; } // s: a swing within this window counts as after the block
+}
+
+// (#3281) Habits: on unless the env says 0, false or off; read once, cached; SetHabits overrides for the gym A/B.
+static std::atomic<int> gHabits{-1}; // -1 unread, 0 off, 1 on
+bool Creatures_Habits() {
+    int v = gHabits.load(std::memory_order_relaxed);
+    if (v < 0) {
+        const char* e = getenv("RAYLIBGAME_HABITS");
+        v = (e && (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off"))) ? 0 : 1;
+        gHabits.store(v, std::memory_order_relaxed);
+    }
+    return v != 0;
+}
+void Creatures_SetHabits(bool on) { gHabits.store(on ? 1 : 0, std::memory_order_relaxed); }
+
+void Move_NoteSwing(FightMemory& m, bool heavy, float dist) { // (#3281) a player swing seen
+    const bool first = m.atkN < 0.5f; // atkN before the add: the first swing sets the range
+    m.atkN += 1.0f;
+    m.heavyS = m.heavyS * 0.7f + 0.3f * (heavy ? 1.0f : 0.0f);
+    m.rangeEma = first ? dist : m.rangeEma * 0.7f + 0.3f * dist;
+    if (m.blockWatch > 0.0f) { m.afterBlockS = m.afterBlockS * 0.7f + 0.3f; m.blockWatch = 0.0f; }
+}
+
+void Habit_Decay(FightMemory& m, float dt) { // (#3281) the counts fade with tau 20 s; the block window closes on its own
+    const float k = expf(-dt / 20.0f);
+    m.defN *= k; m.atkN *= k; m.blkN *= k;
+    if (m.blockWatch > 0.0f) {
+        m.blockWatch -= dt;
+        if (m.blockWatch <= 0.0f) { m.blockWatch = 0.0f; m.afterBlockS *= 0.7f; } // no swing came
+    }
 }
 
 const char* Mind_Name(Mind m) {
@@ -1304,6 +1393,145 @@ TEST(Creatures, MindOwnHitEfficacy) {
     EXPECT_FLOAT_EQ(h.efficacy, 0.216f);
     Move_NoteHit(h, 10.0f, 10.0f);
     EXPECT_NEAR(h.efficacy, 0.5296f, 1e-4f);
+}
+
+// (#3281) A target that blocks a lot: feint and heavy up, light down, each shift within x1.5 / x0.67.
+TEST(Creatures, HabitBlockerRaisesFeintAndHeavy) {
+    const CreatureSpec c = MindRow("cunning=1 mind=cunning2");
+    FightMemory mem; mem.lastSwing = 100.0; // just swung: no calm bonus on light
+    Senses sn; sn.known = true;
+    float wBase[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, mem, 0.5f, true, 100.0, wBase, &sn, nullptr);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(mem, StrikeResult::Blocked); // 8 blocks: full confidence
+    Move_Weights(c, mem, 0.5f, true, 100.0, w, &sn, nullptr);
+    EXPECT_GT(w[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.0f);
+    EXPECT_LE(w[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.5f);
+    EXPECT_GT(w[(int)MoveKind::Heavy] / wBase[(int)MoveKind::Heavy], 1.0f);
+    EXPECT_LE(w[(int)MoveKind::Heavy] / wBase[(int)MoveKind::Heavy], 1.5f);
+    EXPECT_GE(w[(int)MoveKind::Light] / wBase[(int)MoveKind::Light], 0.67f);
+    EXPECT_LT(w[(int)MoveKind::Light] / wBase[(int)MoveKind::Light], 1.0f);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) if (wBase[i] > 0.0f) {
+        EXPECT_GE(w[i] / wBase[i], 0.67f) << Move_Name((MoveKind)i);
+        EXPECT_LE(w[i] / wBase[i], 1.5f) << Move_Name((MoveKind)i);
+    }
+    PickTrace tr;
+    Move_Weights(c, mem, 0.5f, true, 100.0, w, &sn, nullptr, &tr);
+    bool found = false;
+    for (int i = 0; i < tr.n; ++i) if (std::strcmp(tr.st[i].tag, "habit_block") == 0) found = true;
+    EXPECT_TRUE(found) << "the trace holds no habit_block step";
+}
+
+// (#3281) The shares follow the answers; the counts fade with tau 20 s.
+TEST(Creatures, HabitDecaysWhenTheStyleChanges) {
+    FightMemory m; m.lastSwing = 100.0;
+    for (int i = 0; i < 10; ++i) Move_NoteStrike(m, StrikeResult::Blocked);
+    EXPECT_GT(m.blockS, 0.9f);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Hit);
+    EXPECT_LT(m.blockS, 0.1f);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Dodged);
+    EXPECT_GT(m.dodgeS, 0.9f);
+    EXPECT_LT(m.blockS, 0.05f);
+    EXPECT_GT(m.defN, 20.0f); // about 26 answers so far
+    Habit_Decay(m, 200.0f);   // 200 s = 10 time constants
+    EXPECT_LT(m.defN, 0.01f);
+}
+
+// (#3281) Beast and instinct get no shift; instinct keeps its old memory shifts.
+TEST(Creatures, HabitBeastAndInstinctGetNoShift) {
+    FightMemory m; m.lastSwing = 100.0;
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Blocked);
+    for (int i = 0; i < 8; ++i) Move_NoteStrike(m, StrikeResult::Dodged);
+    for (int i = 0; i < 4; ++i) Move_NoteSwing(m, true, 3.0f);
+    m.lastSwing = 100.0; // just swung: no calm bonus on light
+    Senses sn; sn.known = true;
+
+    const CreatureSpec beast = MindRow("cunning=1 mind=beast"); // a beast's memory is zeroed
+    FightMemory fresh; fresh.lastSwing = 100.0;
+    float a[(int)MoveKind::Count], b[(int)MoveKind::Count];
+    Move_Weights(beast, Mind_Memory(beast.mind, m), 0.5f, true, 100.0, a, &sn, nullptr);
+    Move_Weights(beast, Mind_Memory(beast.mind, fresh), 0.5f, true, 100.0, b, &sn, nullptr);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(a[i], b[i]) << Move_Name((MoveKind)i);
+
+    const CreatureSpec ins = MindRow("cunning=1 mind=instinct"); // the old memory shifts stay
+    const bool prev = Creatures_Habits();
+    Creatures_SetHabits(true);
+    Move_Weights(ins, m, 0.5f, true, 100.0, a, &sn, nullptr);
+    Creatures_SetHabits(false);
+    Move_Weights(ins, m, 0.5f, true, 100.0, b, &sn, nullptr);
+    Creatures_SetHabits(prev);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(a[i], b[i]) << Move_Name((MoveKind)i);
+
+    const CreatureSpec c2 = MindRow("cunning=1 mind=cunning2"); // the habit model does move the mix
+    Creatures_SetHabits(true);
+    Move_Weights(c2, m, 0.5f, true, 100.0, a, &sn, nullptr);
+    Creatures_SetHabits(false);
+    Move_Weights(c2, m, 0.5f, true, 100.0, b, &sn, nullptr);
+    Creatures_SetHabits(prev);
+    bool differs = false;
+    for (int i = 0; i < (int)MoveKind::Count; ++i) if (a[i] != b[i]) differs = true;
+    EXPECT_TRUE(differs) << "the habit model moved no weight at all";
+}
+
+// (#3281) A block followed by a swing within 1.2 s: light down, circle up; the window closes on its own.
+TEST(Creatures, HabitAfterBlockAndTrace) {
+    const CreatureSpec c = MindRow("cunning=1 mind=cunning2");
+    Senses sn; sn.known = true; sn.guardUp = true;
+    FightMemory m; m.lastSwing = 100.0;
+    Move_NoteStrike(m, StrikeResult::Blocked);
+    Move_NoteSwing(m, false, 2.0f);
+    EXPECT_GT(m.afterBlockS, 0.0f);
+    EXPECT_EQ(m.blockWatch, 0.0f);
+    FightMemory m2; m2.lastSwing = 100.0;
+    Move_NoteStrike(m2, StrikeResult::Blocked);
+    Habit_Decay(m2, 2.0f); // no swing within the 1.2 s window
+    EXPECT_EQ(m2.blockWatch, 0.0f);
+    EXPECT_EQ(m2.afterBlockS, 0.0f);
+    for (int i = 0; i < 4; ++i) { // 5 blocks, each followed by a swing
+        Move_NoteStrike(m, StrikeResult::Blocked);
+        Move_NoteSwing(m, false, 2.0f);
+    }
+    FightMemory base; base.lastSwing = 100.0;
+    float wBase[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, base, 0.5f, true, 100.0, wBase, &sn, nullptr);
+    PickTrace tr;
+    Move_Weights(c, m, 0.5f, true, 100.0, w, &sn, nullptr, &tr);
+    EXPECT_LT(w[(int)MoveKind::Light], wBase[(int)MoveKind::Light]);
+    bool found = false;
+    for (int i = 0; i < tr.n; ++i) if (std::strcmp(tr.st[i].tag, "habit_afterblock") == 0) found = true;
+    EXPECT_TRUE(found) << "the trace holds no habit_afterblock step";
+}
+
+// (#3281) Shifts on the same move compound but the cap is per move: the total stays within x1.5 / x0.67.
+TEST(Creatures, HabitShiftsCapPerMove) {
+    const CreatureSpec c = MindRow("cunning=1 mind=cunning2");
+    Senses sn; sn.known = true; sn.guardUp = true;
+    FightMemory m; m.lastSwing = 100.0;
+    m.afterBlockS = 1.0f; m.blkN = 8.0f; m.heavyS = 1.0f; m.atkN = 8.0f; // light down, circle up twice (afterblock + heavy)
+    FightMemory base; base.lastSwing = 100.0; // a fresh memory: no habit shift
+    float wBase[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, base, 0.5f, true, 100.0, wBase, &sn, nullptr);
+    PickTrace tr;
+    Move_Weights(c, m, 0.5f, true, 100.0, w, &sn, nullptr, &tr);
+    EXPECT_GT(w[(int)MoveKind::Circle] / wBase[(int)MoveKind::Circle], 1.0f);
+    EXPECT_LE(w[(int)MoveKind::Circle] / wBase[(int)MoveKind::Circle], 1.5f + 1e-4f);
+    bool capped = false;
+    for (int i = 0; i < tr.n; ++i) if (std::strcmp(tr.st[i].tag, "habit_cap") == 0) capped = true;
+    EXPECT_TRUE(capped) << "the trace holds no habit_cap step";
+
+    FightMemory m2; m2.lastSwing = 100.0;
+    m2.defN = 8.0f; m2.blockS = 0.5f; m2.parryS = 0.5f; // feint up twice (block + parry), heavy down twice (parry + light)
+    float w2[(int)MoveKind::Count];
+    Move_Weights(c, m2, 0.5f, true, 100.0, w2, &sn, nullptr);
+    EXPECT_GT(w2[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.0f);
+    EXPECT_LE(w2[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.5f + 1e-4f);
+    EXPECT_GE(w2[(int)MoveKind::Heavy] / wBase[(int)MoveKind::Heavy], 0.67f - 1e-4f);
+
+    for (int i = 0; i < (int)MoveKind::Count; ++i) if (wBase[i] > 0.0f) {
+        EXPECT_GE(w[i] / wBase[i], 0.67f - 1e-4f) << Move_Name((MoveKind)i);
+        EXPECT_LE(w[i] / wBase[i], 1.5f + 1e-4f) << Move_Name((MoveKind)i);
+        EXPECT_GE(w2[i] / wBase[i], 0.67f - 1e-4f) << Move_Name((MoveKind)i);
+        EXPECT_LE(w2[i] / wBase[i], 1.5f + 1e-4f) << Move_Name((MoveKind)i);
+    }
 }
 
 TEST(Creatures, MindDefaultSameOnEveryDifficulty) { // (#3280)
