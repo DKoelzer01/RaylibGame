@@ -1161,6 +1161,51 @@ void FillLoot(Planetoid& body, const PendingLoot& L) {
 
 } // namespace
 
+// Bench (#3244 E8): the cost of placing a big building - a synthetic site near the spawn, through the real site path.
+void Structures_BenchPlace(Planetoid& body, int nParts) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) { printf("bench: structure-place: no planet\n"); return; }
+    if (nParts < 1) nParts = 1;
+    if (!body.plots) body.plots = std::make_unique<PlotSet>();
+    const Vector3 home = pf->findSpawnDir(body.seed);
+    Plot* plot = body.plots->plotFor(Vector3Scale(home, pf->radius + pf->elevation(home)), 0.0f, true);
+    if (!plot) { printf("bench: structure-place: no plot\n"); return; }
+    BuildJob job; job.body = body.id; job.plot = plot->id; job.seed = 4242u;
+    // The grid: 50% Block walls, 30% Slab2 floors, 20% Slope2 roof; 2 cells per part, 2 apart, so no footprints overlap.
+    const int nBlock = nParts / 2, nSlab = nParts * 3 / 10, nSlope = nParts - nBlock - nSlab, cols = 32;
+    int slot = 0;
+    auto add = [&](PartType t) { job.parts.push_back({ Part{ t, { 2 * (slot % cols), 0, 2 * (slot / cols) }, 0, 0 }, "" }); ++slot; };
+    for (int i = 0; i < nBlock; ++i) add(PartType::Block);
+    for (int i = 0; i < nSlab; ++i) add(PartType::Slab2);
+    for (int i = 0; i < nSlope; ++i) add(PartType::Slope2);
+    // The real path: one RunJob call per simulated frame with the site's own budget, until done (the cap guards a stuck fold).
+    double totalMs = 0; std::vector<double> callMs; int frames = 0; bool done = false;
+    while (!done && frames < 100000) {
+        const auto t0 = std::chrono::steady_clock::now();
+        done = RunJob(body, job, kJobBudgetMs, true);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        totalMs += ms; callMs.push_back(ms); ++frames;
+    }
+    std::sort(callMs.begin(), callMs.end());
+    const double p95 = callMs[std::min<size_t>(callMs.size() - 1, (size_t)(callMs.size() * 0.95))];
+    // The remesh after the last part: rebuildDirty is private, draw is the only public synchronous trigger. The first
+    // draw is a warm-up (section models, parts_tiles.png) so it is not timed; the timed one includes the mesh pass.
+    plot->remeshAll();
+    BeginDrawing(); plot->draw(body, RenderContext{}, Shader{}); EndDrawing();
+    plot->remeshAll();
+    BeginDrawing();
+    const auto r0 = std::chrono::steady_clock::now();
+    plot->draw(body, RenderContext{}, Shader{});
+    const auto r1 = std::chrono::steady_clock::now();
+    EndDrawing();
+    const double remeshMs = std::chrono::duration<double, std::milli>(r1 - r0).count();
+    FILE* tf = tmpfile(); // the save bytes: Structures_Save + the plot set's save for this site
+    Structures_Save(tf); body.plots->save(tf); fflush(tf);
+    const long saveBytes = ftell(tf); fclose(tf);
+    printf("bench: structure-place parts=%d frames=%d runjob_ms_per_100=%.3f runjob_p95_ms=%.3f remesh_ms=%.3f save_bytes=%ld\n",
+           nParts, frames, totalMs * 100.0 / nParts, p95, remeshMs, saveBytes);
+}
+
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out) {
     for (size_t i = 0; i < breakables.size(); ++i) {
         const Breakable& b = breakables[i];

@@ -24,6 +24,9 @@ struct Part;
 void Structures_Update(Scene& world);   // once a second is plenty; cheap when nothing is near
 void Structures_Reset();                // a new or loaded world
 void Structures_SetEnabled(bool on);    // tests: off, no sites are built (--test-build counts every part on the planet)
+// Bench (#3244 E8): place nParts synthetic parts (50% Block, 30% Slab2, 20% Slope2) on a fresh plot near the spawn
+// through the real site path (RunJob, one call per simulated frame); prints one "bench: structure-place ..." line.
+void Structures_BenchPlace(Planetoid& body, int nParts);
 void Structures_Save(FILE* f);
 bool Structures_LoadLine(const char* tok, FILE* f);
 int Structures_SetCount();              // sets loaded (tests)
