@@ -50,6 +50,7 @@ struct SpRect { int x = 0, y = 0, w = 0, h = 0; };                   // layout r
 struct SpDoor { int room = 0; int x = 0, y = 0; };                   // shell: gap cell on a shared wall
 struct SpLadder { int room = 0; int x = 0, y = 0, z = 0; int y0 = 0, y1 = 0; }; // column y0..y1 (cells)
 struct SpLayout { std::vector<SpRect> rooms; };                      // same order as StructPlan::rooms
+struct SpMass { std::vector<SpRect> volumes; int w = 0, h = 0; std::string form; }; // bu; volumes cover the footprint, no overlap; w,h = bounding box
 
 struct SpBuilt {
     std::vector<Part> parts;                         // built parts (material = BuildMaterial index)
@@ -95,6 +96,10 @@ SiteBrief StructPlan_PlaceholderBrief(const std::string& kind, const std::string
 std::string StructPlan_RuleWrite(const SiteBrief& brief, unsigned seed);
 std::string StructPlan_RuleWriteV2(const SiteBrief& brief, unsigned seed);
 std::string StructPlan_Grammar(const std::string& kind);
+// C15-C17 structplan_mass.cpp (#3244 E6): plan v2 massing, BSP room layout, doors.
+SpMass StructPlan_Mass(const StructPlan& p, unsigned seed);
+SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned seed);
+int StructPlan_DoorsV2(const StructPlan& p, const SpLayout& L, std::vector<SpDoor>& doors, std::vector<SpIssue>& issues); // returns repairs made
 
 // Building generator styles (#3244 E2 C4-C6); loaded by structstyle.cpp.
 struct SpPalette { std::string plinth, wall, trim, floor, roof, glass, accent; }; // build-material item names
