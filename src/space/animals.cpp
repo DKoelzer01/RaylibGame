@@ -1757,12 +1757,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             for (Percept& p : bi.others) if (p.id & kPlayerPercept) p.heard = simClock - a.heardPlayerAt < 4.0;
             Brain_SeedFromId(a.brain, a.netId); // (#3092) one seed per creature, so a group does not move in lockstep
             Brain_SeedPersonality(a.brain, *cs, a.netId); // (#3249) the individual's knobs, from its id (never saved)
+            a.brain.forceMove = (int8_t)Creatures_ForceMove(s.id); // (#3267) debug: RAYLIBGAME_FORCE_MOVE
             bo = Brain_Step(a.brain, *cs, bi, brainDt);
             a.lastBo = bo; a.lastDecideAt = simClock;
             if (bo.picked && bo.moveKind != MoveKind::Approach) {
                 ++gMovesPicked[(int)bo.moveKind]; // (#3092 tests)
                 FightLog(simClock, s.id, a.netId, bo.moveKind, pdist, a.brain.mem, a.health / s.health); // (#3092 tests)
             }
+            if (bo.picked && Creatures_Reasons()) printf("creature %s %llu: pick %s\n", s.id.c_str(), (unsigned long long)a.netId, a.brain.reason); // (#3267) why (RAYLIBGAME_CREATURE_LOG)
             } else { bo = a.lastBo; bo.windUpStarted = bo.strike = false; bo.feint = bo.picked = false; ++gAiReused; } // (#1650) between decisions
             if (bo.mood == Mood::Idle && Rand01(a.rng) < step / 12.0f) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos); // (#1363) an idle call now and then (~12 s)
             if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { const Percept* pp = nullptr; for (const Percept& q : bi.others) if (q.id & kPlayerPercept) pp = &q;

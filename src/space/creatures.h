@@ -290,6 +290,12 @@ struct FightMemory {            // (#3092) what it learned of the player in this
 enum class StrikeResult { Hit, Dodged, Parried, Blocked };
 inline uint32_t& Move_RngStep(uint32_t& s) { s = s * 1664525u + 1013904223u; return s; }
 inline float Move_Rand01(uint32_t& s) { return (float)(Move_RngStep(s) >> 8) * (1.0f / 16777216.0f); }
+// (#3267) Why a pick went the way it did. Observation only: no weight or roll reads it. No allocation (fixed array, string literals).
+struct PickStep { const char* tag; const char* why; uint8_t move; float f; }; // factor f applied to the weight of MoveKind `move`
+struct PickTrace {
+    PickStep st[48]; int n = 0;
+    void add(const char* tag, const char* why, MoveKind m, float f) { if (n < 48 && f != 1.0f) st[n++] = { tag, why, (uint8_t)m, f }; }
+};
 // Weights per MoveKind (index = (int)MoveKind). dist = distance to the target; attackOk = motor ready and any feint gap over.
 // sn = what the target shows and what it knows of itself (null, or cunning 0: no effect on the weights).
 // kn = the individual's personality (null, or all 0.5: no effect on the weights). With m = Knob_M(knob):
@@ -298,9 +304,22 @@ inline float Move_Rand01(uint32_t& s) { return (float)(Move_RngStep(s) >> 8) * (
 //            retreat health retreatAt + 0.15m (clamped 0.05..0.9, only when retreatAt > 0).
 //   patience: mt.calmAfter x 2^m; circleLen, circleVar, backLen, backVar, repickMin, repickVar, approachRepick x 2^m.
 //   cunning: effective cunning = clamp(spec cunning + m, 0, 1).
-void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn = nullptr, const Knobs* kn = nullptr);
+// tr = null (no reason built) or where to remember each factor, for Move_Reason only; it never feeds the weights.
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn = nullptr, const Knobs* kn = nullptr, PickTrace* tr = nullptr);
 // Roulette over w with u01 in [0,1); MoveKind::Approach when all weights are 0.
 MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01);
+// "heavy w=1.2 [light 0.9 circle 0.7] tip=cn_recoverattack x2 (target recovering)": the chosen move and its weight w[chosen], up to 2 other
+// moves with the highest weight above 0 (descending), then the tip. tip = the PickStep with the largest score: for a step on the chosen move
+// with f>1 score = ln(f); for a step on another move with f<1 score = -ln(max(f,1e-6)); other steps score 0; first wins a tie; no score > 0
+// prints "tip=none". Format: snprintf "%s w=%.2g [%s %.2g %s %.2g] tip=%s x%.2g (%s)" (the bracket lists only moves that exist; empty
+// bracket "[]" when none). Writes at most cap bytes, always terminated; returns the length.
+int Move_Reason(char* buf, int cap, const float w[(int)MoveKind::Count], MoveKind chosen, const PickTrace& tr);
+bool Move_FromName(const char* name, MoveKind& out); // inverse of Move_Name (exact names)
+bool Creatures_Reasons();            // true when pick reasons are built (RAYLIBGAME_CREATURE_LOG set, or Creatures_SetReasons(true))
+void Creatures_SetReasons(bool on);
+void Move_SquadAdjust(const CreatureSpec& c, SquadRole role, bool denied, float dist, float w[(int)MoveKind::Count], PickTrace* tr = nullptr); // (#3252) roles and tokens on the weights
+int Creatures_ForceMove(const std::string& species); // RAYLIBGAME_FORCE_MOVE=<species>:<move> or =<move> (every species): the MoveKind, else -1
+
 void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 + 0.4*(Dodged or Parried ? 1 : 0)
 
 constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
@@ -315,6 +334,7 @@ struct BrainState {
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
     Knobs knobs; bool personaSet = false; // (#3249) from the creature's id, never saved
+    int8_t forceMove = -1; char reason[160] = {}; // (#3267) forceMove: a MoveKind the picker is made to choose (-1 none; debug, never saved); reason: why the last pick went so (empty unless Creatures_Reasons())
 };
 
 inline void Brain_SeedFromId(BrainState& s, uint64_t id) { if (s.rng == kBrainRngDefault) s.rng = (uint32_t)(id * 2654435761ull) | 1u; }
