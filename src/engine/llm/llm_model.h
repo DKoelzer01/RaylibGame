@@ -19,6 +19,8 @@ struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHead
 
 struct LlmKv { std::vector<float> k, v; uint32_t len = 0; };
 
+struct LlmAdapter;  // llm/llm_lora.h; only a pointer crosses this header.
+
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
 void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y);
@@ -27,8 +29,8 @@ void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
 void Llm_KvInit(const LlmModel& m, LlmKv* kv);
-bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut);
-bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast);
+bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr);
+bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);
 // Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed.

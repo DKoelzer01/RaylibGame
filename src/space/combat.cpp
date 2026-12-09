@@ -1062,6 +1062,20 @@ TEST(Combat, ArmourReducesAHit) {
     EXPECT_NEAR(r.dealt, 10.0f * (1.0f - 0.45f) - 2.0f, 0.05f);
 }
 
+TEST(Combat, RareArmourReducesAHit) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "bronze");
+    sv.worn.data[1] = ItemData::Set(ItemData::Set(Armour_DefaultData("bronze"), "r", "2"), "a", "res_slash:60,flat_armour:1200");
+    Combat_RefreshArmour(sv, 0.0f);
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(r.dealt, 10.0f * (1.0f - 0.474f) - 2.48f, 0.05f);
+    EXPECT_LT(r.dealt, 10.0f * (1.0f - 0.45f) - 2.0f);
+}
+
+
 TEST(Combat, ArmourAddsPoiseAndLoad) {
     ASSERT_TRUE(Armour_Load());
     SurvivalState sv;
