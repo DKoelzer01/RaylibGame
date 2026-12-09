@@ -403,6 +403,16 @@ namespace {
         { "peridot_block", "Peridot", { 140, 190, 40, 255 } },
         { "obsidian_block", "Obsidian", { 30, 26, 36, 255 } },
         { "diamond_block", "Diamond", { 220, 236, 244, 255 } },
+        // (#3244 E5) Nine more building materials, appended (parts save the index).
+        { "slate", "Slate", { 88, 94, 104, 255 } },
+        { "thatch", "Thatch", { 214, 186, 110, 255 } },
+        { "mossy_stone_brick", "Mossy stone brick", { 118, 130, 108, 255 } },
+        { "rusted_iron_plate", "Rusted iron plate", { 150, 92, 60, 255 } },
+        { "vines", "Vines", { 62, 104, 54, 255 } },
+        { "brass", "Brass", { 206, 168, 84, 255 } },
+        { "composite_panel", "Composite panel", { 226, 224, 216, 255 } },
+        { "glow_crystal", "Glow crystal", { 110, 220, 230, 255 } },
+        { "cracked_marble", "Cracked marble", { 210, 208, 204, 255 } },
     };
 }
 int BuildMaterialCount() { return (int)(sizeof(kBuildMaterials) / sizeof(kBuildMaterials[0])); }
@@ -528,6 +538,14 @@ static unsigned char ItemPattern(const std::string& item) {
     if (item == "ice") return PatIce;
     if (item == "coal") return PatCoal;
     if (item == "lamp") return PatLamp;
+    // (#3244 E5) The nine appended building materials.
+    if (item == "slate") return PatPolished;
+    if (item == "thatch" || item == "vines") return PatPlanks;
+    if (item == "mossy_stone_brick") return PatStone;
+    if (item == "rusted_iron_plate" || item == "brass") return PatMetal;
+    if (item == "composite_panel") return PatConcrete;
+    if (item == "glow_crystal") return PatGem;
+    if (item == "cracked_marble") return PatMarble;
     return PatConcrete;
 }
 
@@ -1726,6 +1744,7 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1098): stone buildings need bricks; loose ground and raw stone are terrain only ----
 #include "unit_helpers.h"
+#include "inventory.h"
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
 // of the 6 faces of a block, in each of the 24 orientations, sits flush - every cell in front of the face, the nearest ones
@@ -1860,6 +1879,35 @@ TEST(BuildMaterials, OldSlotsKeepTheirIndexAndBecomeBricks) {
     EXPECT_EQ(pat("marble_brick"), PatMarble);
     EXPECT_EQ(pat("granite_brick"), PatPolished);
     EXPECT_EQ(PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, 40 }), PatBrick);
+}
+
+TEST(BuildMaterials, NewItemsKnown) {
+    // (#3244 E5) Each appended building material is a known item with at least one recipe producing it.
+    UnitTest::EnsureItemDB();
+    const char* added[9] = { "slate", "thatch", "mossy_stone_brick", "rusted_iron_plate", "vines",
+                             "brass", "composite_panel", "glow_crystal", "cracked_marble" };
+    for (const char* id : added) {
+        EXPECT_NE(itemDB.find(id), nullptr) << id << " missing from items.txt";
+        bool made = false;
+        for (const Recipe& r : itemDB.recipes()) if (r.output == id) made = true;
+        EXPECT_TRUE(made) << "no recipe produces " << id;
+    }
+}
+
+TEST(BuildMaterials, AppendedKeepOldIndices) {
+    // (#3244 E5) The table grew by exactly 9 (46 -> 55); old slots keep their names (saves store the index).
+    EXPECT_EQ(BuildMaterialCount(), 55);
+    EXPECT_STREQ(GetBuildMaterial(0).item, "stone_brick");
+    EXPECT_STREQ(GetBuildMaterial(45).item, "diamond_block");
+    const std::pair<const char*, unsigned char> want[9] = {
+        { "slate", PatPolished }, { "thatch", PatPlanks }, { "mossy_stone_brick", PatStone },
+        { "rusted_iron_plate", PatMetal }, { "vines", PatPlanks }, { "brass", PatMetal },
+        { "composite_panel", PatConcrete }, { "glow_crystal", PatGem }, { "cracked_marble", PatMarble } };
+    auto pat = [](const char* item) { return PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, (uint8_t)BuildMaterialForItem(item) }); };
+    for (const auto& w : want) {
+        EXPECT_GE(BuildMaterialForItem(w.first), 0) << w.first;
+        EXPECT_EQ(pat(w.first), w.second) << w.first;
+    }
 }
 
 // (#1735 PR 3) A plot's belts: added with the next free id (an invalid run refused), removed by id, saved (plots7) and loaded;

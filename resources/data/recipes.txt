@@ -154,6 +154,16 @@ basalt_brick 1       = basalt 2
 sandstone_brick 1    = sandstone 2
 limestone_brick 1    = limestone 2
 marble_brick 1       = marble 2
+# (#3244 E5) Building materials from other materials. GUESS (#3244), Progression to tune.
+slate 1 = basalt_brick 1
+thatch 1 = fibre 2
+mossy_stone_brick 1 = stone_brick 1
+rusted_iron_plate 1 = iron_plate 1
+vines 1 = fibre 1
+brass 1 = iron_plate 1, copper_plate 1
+composite_panel 1 = iron_plate 1, glass 1
+glow_crystal 1 = quartz_block 1
+cracked_marble 1 = marble_brick 1
 # Decoration (M22): dyes, plaster, stained glass, lamps, gem blocks.
 white_dye 2          = limestone 1
 black_dye 2          = charcoal 1
