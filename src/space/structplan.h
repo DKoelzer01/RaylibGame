@@ -121,6 +121,9 @@ struct BuildingStyle {
     std::vector<std::pair<std::string, float>> roofs; // name, weight; weights sum to 1
     float pitch = 0.6f;    // rise per run
     float overhang = 1.f;  // cells
+    std::vector<std::pair<std::string, float>> roofSpan; // roof kind -> widest span in bu (m) one roof of that kind covers
+    int roofRidges = 1;                 // at most this many parallel pieces when a gable or hip is split
+    std::string roofWide = "flat";      // what a volume wider than the caps gets: flat | sawtooth | dome_on_flat
     std::string windowFrame;
     int windowW = 2, windowH = 2, windowSill = 1, windowSpacing = 3;
     bool windowShutters = false;

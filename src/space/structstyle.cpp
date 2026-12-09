@@ -115,6 +115,9 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "stairs") s.stairs = (val == "yes");
                 else if (key == "pal") s.palette = ParsePalette(val);
                 else if (key == "roofs") s.roofs = ParseWeights(val);
+                else if (key == "roof_span") s.roofSpan = ParseWeights(val);
+                else if (key == "roof_ridges") s.roofRidges = std::atoi(val.c_str());
+                else if (key == "roof_wide") s.roofWide = val;
                 else if (key == "features") s.features = ParseWeights(val);
                 else if (key == "extras") s.extras = ParseWeights(val);
                 else if (key == "forms") s.forms = ParseWeights(val);
@@ -399,6 +402,33 @@ TEST(StructStyle, StairsKey) {
     ASSERT_TRUE(steampunk != nullptr); ASSERT_TRUE(colony != nullptr);
     EXPECT_TRUE(medieval->stairs); EXPECT_TRUE(native->stairs);
     EXPECT_TRUE(steampunk->stairs); EXPECT_FALSE(colony->stairs);
+}
+
+TEST(StructStyle, RoofSpanKeys) {
+    // Find one roof kind's widest span in the vector; -1 when the key is absent.
+    auto spanOf = [](const BuildingStyle* s, const std::string& kind) {
+        for (const auto& rs : s->roofSpan) if (rs.first == kind) return rs.second;
+        return -1.f;
+    };
+
+    const BuildingStyle* medieval = StructStyle_Get("medieval");
+    const BuildingStyle* steampunk = StructStyle_Get("steampunk");
+    const BuildingStyle* colony = StructStyle_Get("colony");
+    const BuildingStyle* native = StructStyle_Get("native");
+    ASSERT_TRUE(medieval != nullptr); ASSERT_TRUE(steampunk != nullptr);
+    ASSERT_TRUE(colony != nullptr); ASSERT_TRUE(native != nullptr);
+
+    EXPECT_FLOAT_EQ(spanOf(medieval, "gable"), 8.f);
+    EXPECT_FLOAT_EQ(spanOf(medieval, "hip"), 10.f);
+    EXPECT_EQ(medieval->roofRidges, 3);
+    EXPECT_EQ(medieval->roofWide, "flat");
+
+    EXPECT_EQ(steampunk->roofRidges, 2);
+    EXPECT_EQ(steampunk->roofWide, "sawtooth");
+
+    EXPECT_FLOAT_EQ(spanOf(colony, "shed"), 2.f);
+
+    EXPECT_EQ(native->roofWide, "dome_on_flat");
 }
 
 } // namespace
