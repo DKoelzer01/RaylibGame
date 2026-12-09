@@ -4,6 +4,7 @@
 #include "worldtypes.h"
 #include "machinetiers.h"
 #include "multiblock.h"
+#include "decor.h"
 #include "translucent.h"
 
 #include <raymath.h>
@@ -242,6 +243,9 @@ int PartCostCount(PartType t) {
         case PartType::Beam2: return 2; // beams are placed as single cubes (#200): one item a cell, as a cube
         case PartType::Beam4: return 4;
         case PartType::Beam8: return 8;
+        case PartType::Slab2: return 2; case PartType::Slope2: return 4; case PartType::Corner2: return 3; // (#3244 E3) guessed
+        case PartType::Pane2: return 1; case PartType::Panel2: return 2; case PartType::Stair: return 4;
+        case PartType::Arch: return 2; case PartType::Column: return 4; case PartType::WindowFrame: return 2;
         default: return 1; // cube, slope, corner; connectors and machines: one of their own item
     }
 }
@@ -340,6 +344,7 @@ const char* PartCostItem(PartType t) {
             const char* id = Multiblock_PartItem(t, 0);
             return *id ? id : "stone_brick";
         }
+        case PartType::Pane2: return "glass"; // (#3244 E3) guessed
         default: { const char* m = PartMachineName(t); return m ? m : "stone_brick"; } // shapes: material 0 (#1090: was concrete)
     }
 }
@@ -407,7 +412,12 @@ int BuildMaterialForItem(const char* item) {
     return -1;
 }
 const char* PartItem(const Part& p) {
-    if (IsShape(p.type)) return GetBuildMaterial(p.material).item;
+    if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
+        return GetBuildMaterial(p.material).item;
+    if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item; stone brick when out of range
+        const DecorEntry* e = (p.material < Decor_Count()) ? Decor_Get((int)p.material) : nullptr;
+        return e ? e->item.c_str() : "stone_brick";
+    }
     if (IsMultiblockPart(p.type)) { const char* id = Multiblock_PartItem(p.type, p.material); if (*id) return id; } // (#1429)
     if (p.material > 0 && IsMachine(p.type)) { // (#1427 L7a) a tiered machine's variant: its step in the material
         static std::mutex m;
@@ -501,26 +511,32 @@ enum PartPattern : unsigned char {
     PatGem, PatLog, PatClay, PatIce, PatCoal, PatLamp, PatMarble, PatLadder, // PatLadder (#1105): rails and rungs, the rest cut away (parts.fs)
     PatMachine = 20, PatConveyor, PatCable, PatFarmland, PatHull
 };
+static unsigned char ItemPattern(const std::string& item) {
+    auto ends = [&](const char* s) { const size_t n = strlen(s); return item.size() >= n && item.compare(item.size() - n, n, s) == 0; };
+    if (ends("_planks")) return PatPlanks;
+    if (ends("_log")) return PatLog;
+    if (ends("_plaster")) return PatPlaster;
+    if (ends("_glass") || item == "glass") return PatGlass;
+    if (ends("_block")) return PatGem;
+    if (item == "stone_brick") return PatStone;
+    if (item == "iron_plate") return PatMetal;
+    if (item == "heat_shield_tile") return PatTiles;
+    if (item == "brick") return PatBrick;
+    // #1098: dressed stone keeps each rock's old look (dirt and clay parts became stone brick and brick)
+    if (item == "marble_brick" || item == "limestone_brick") return PatMarble;
+    if (item == "granite_brick" || item == "basalt_brick" || item == "sandstone_brick") return PatPolished;
+    if (item == "ice") return PatIce;
+    if (item == "coal") return PatCoal;
+    if (item == "lamp") return PatLamp;
+    return PatConcrete;
+}
+
 static unsigned char PartPatternOf(const Part& p) {
-    if (IsShape(p.type)) {
-        const std::string item = GetBuildMaterial(p.material).item;
-        auto ends = [&](const char* s) { const size_t n = strlen(s); return item.size() >= n && item.compare(item.size() - n, n, s) == 0; };
-        if (ends("_planks")) return PatPlanks;
-        if (ends("_log")) return PatLog;
-        if (ends("_plaster")) return PatPlaster;
-        if (ends("_glass") || item == "glass") return PatGlass;
-        if (ends("_block")) return PatGem;
-        if (item == "stone_brick") return PatStone;
-        if (item == "iron_plate") return PatMetal;
-        if (item == "heat_shield_tile") return PatTiles;
-        if (item == "brick") return PatBrick;
-        // #1098: dressed stone keeps each rock's old look (dirt and clay parts became stone brick and brick)
-        if (item == "marble_brick" || item == "limestone_brick") return PatMarble;
-        if (item == "granite_brick" || item == "basalt_brick" || item == "sandstone_brick") return PatPolished;
-        if (item == "ice") return PatIce;
-        if (item == "coal") return PatCoal;
-        if (item == "lamp") return PatLamp;
-        return PatConcrete;
+    if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
+        return ItemPattern(GetBuildMaterial(p.material).item);
+    if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item picks the pattern
+        const DecorEntry* e = (p.material < Decor_Count()) ? Decor_Get((int)p.material) : nullptr;
+        return e ? ItemPattern(e->item) : PatConcrete;
     }
     switch (p.type) {
         case PartType::Chest: case PartType::Fence: case PartType::Gate: return PatPlanks;
@@ -1979,5 +1995,43 @@ TEST(PlotsNewParts, BigShapeCells) {
     EXPECT_EQ(cellsOf(PartType::Column).size(), 8u);
     EXPECT_EQ(cellsOf(PartType::Decor).size(), 8u);
     EXPECT_EQ(cellsOf(PartType::DecorTall).size(), 16u);
+}
+
+// (#3244 E3) The 11 new part types' costs: guessed counts, Pane2 the glass item, the rest stone brick.
+TEST(PlotsNewParts, Costs) {
+    // 1. PartCostCount
+    EXPECT_EQ(PartCostCount(PartType::Slab2), 2);
+    EXPECT_EQ(PartCostCount(PartType::Slope2), 4);
+    EXPECT_EQ(PartCostCount(PartType::Corner2), 3);
+    EXPECT_EQ(PartCostCount(PartType::Pane2), 1);
+    EXPECT_EQ(PartCostCount(PartType::Panel2), 2);
+    EXPECT_EQ(PartCostCount(PartType::Stair), 4);
+    EXPECT_EQ(PartCostCount(PartType::Arch), 2);
+    EXPECT_EQ(PartCostCount(PartType::Column), 4);
+    EXPECT_EQ(PartCostCount(PartType::WindowFrame), 2);
+    EXPECT_EQ(PartCostCount(PartType::Decor), 1);
+    EXPECT_EQ(PartCostCount(PartType::DecorTall), 1);
+
+    // 2. PartCostItem
+    EXPECT_STREQ(PartCostItem(PartType::Pane2), "glass");
+    EXPECT_STREQ(PartCostItem(PartType::Arch), "stone_brick");
+
+    // 3. PartItem: Column from its material (2 = iron_plate); Decor from the catalog (0 = oak_planks, 8 = iron_plate)
+    EXPECT_STREQ(PartItem(Part{ PartType::Column, { 0, 0, 0 }, (uint8_t)0, 2 }), "iron_plate");
+    EXPECT_STREQ(PartItem(Part{ PartType::Decor, { 0, 0, 0 }, (uint8_t)0, 0 }), "oak_planks");
+    EXPECT_STREQ(PartItem(Part{ PartType::DecorTall, { 0, 0, 0 }, (uint8_t)0, 8 }), "iron_plate");
+    EXPECT_STREQ(PartItem(Part{ PartType::Decor, { 0, 0, 0 }, (uint8_t)0, 200 }), "stone_brick"); // out of range
+}
+
+// (#3244 E3) The five non-shape types draw as their material, not as machine parts.
+TEST(PlotsNewParts, DecorPattern) {
+    const auto pat = [](PartType t, int material) { return PartPatternOf(Part{ t, { 0, 0, 0 }, (uint8_t)0, (uint8_t)material }); };
+    EXPECT_EQ(pat(PartType::Arch, 6), PatPlanks);        // kBuildMaterials[6] = oak_planks
+    EXPECT_EQ(pat(PartType::WindowFrame, 3), PatGlass); // glass
+    EXPECT_EQ(pat(PartType::Decor, 0), PatPlanks);      // catalog index 0 = table = oak_planks
+    EXPECT_EQ(pat(PartType::DecorTall, 8), PatMetal);   // catalog index 8 = cargo_container = iron_plate
+    EXPECT_EQ(pat(PartType::Decor, 200), PatConcrete);  // out of range: no entry to read
+    for (PartType t : { PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall })
+        EXPECT_NE(pat(t, 0), PatMachine) << "type " << (int)t;
 }
 #endif
