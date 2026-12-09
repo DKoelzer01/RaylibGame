@@ -88,10 +88,10 @@ void AddSlopeLow(SpBuilt& out, Seen& seen, const RoofAxes& R, int a, int y, int 
     AddPart(out, seen, PartType::SlopeLow, PlaceInBox(PartType::SlopeLow, o, R.World(a, y, c)), o, mat);
 }
 
-// Does the style's low pitch fit this volume's span? At least st.roofLow bu (0 = never) and a multiple of 4.
+// Does the style's low pitch fit this volume's span? At least st.roofLow bu (0 = never) and 4 or more (a span of 4q + k gets a k-column flat deck).
 bool RoofIsLow(const BuildingStyle& st, const SpRect& V) {
     const int s = std::min(V.w, V.h);
-    return st.roofLow > 0 && s >= st.roofLow && s % 4 == 0;
+    return st.roofLow > 0 && s >= std::max(4, st.roofLow);
 }
 
 // Low-pitch gable: rows of SlopeLow (run 4 cells) rise from both eaves over the full length; the gable ends close the
@@ -105,6 +105,8 @@ void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, u
             AddSlopeLow(out, seen, R, a, b + 2 * r, R.c0 + 4 * r, -1, roofM);
             AddSlopeLow(out, seen, R, a, b + 2 * r, cFar - 4 * r - 4, 1, roofM);
         }
+        // A span of 4q + k bu keeps a flat ridge deck of k Slab2 columns between the two slope stacks (manual edit, #3244: more low roofs).
+        for (int c = R.c0 + 4 * q; c < cFar - 4 * q; c += 2) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * q, c), 0, roofM);
     }
     for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
         for (int j = 0; j < R.s; ++j) {
@@ -495,12 +497,34 @@ TEST(StructRoof, GableLowCovers) {
     EXPECT_EQ(low, 32);
     EXPECT_EQ(slope2, 0);
 
-    m.volumes = { { 0, 0, 8, 6 } }; // span 6 is not a multiple of 4: the regular gable
+    m.volumes = { { 0, 0, 8, 6 } }; // span 6 = 4 + 2: one wedge row a side plus a flat ridge deck
     m.w = 8;
     m.h = 6;
     out = SpBuilt();
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     CheckRoof(out, st->storeyCells, 2 * 8, 2 * 6);
+    CheckNoSharedCells(out);
+    low = 0;
+    for (const Part& part : out.parts) if (part.type == PartType::SlopeLow) ++low;
+    EXPECT_EQ(low, 16);
+
+    m.volumes = { { 0, 0, 8, 5 } }; // span 5 = 4 + 1: one deck column
+    m.w = 8;
+    m.h = 5;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 5);
+    CheckNoSharedCells(out);
+    low = 0;
+    for (const Part& part : out.parts) if (part.type == PartType::SlopeLow) ++low;
+    EXPECT_EQ(low, 16);
+
+    m.volumes = { { 0, 0, 8, 4 } }; // under medieval's roof_low 5: the regular gable
+    m.w = 8;
+    m.h = 4;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 4);
     CheckNoSharedCells(out);
     low = slope2 = 0;
     for (const Part& part : out.parts) {

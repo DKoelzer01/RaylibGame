@@ -440,7 +440,7 @@ TEST(StructStyle, RoofLowKey) {
     ASSERT_TRUE(medieval != nullptr); ASSERT_TRUE(steampunk != nullptr);
     ASSERT_TRUE(colony != nullptr); ASSERT_TRUE(native != nullptr);
 
-    EXPECT_EQ(medieval->roofLow, 8);
+    EXPECT_EQ(medieval->roofLow, 5);
     EXPECT_EQ(steampunk->roofLow, 4);
     EXPECT_EQ(colony->roofLow, 4);
     EXPECT_EQ(native->roofLow, 0);

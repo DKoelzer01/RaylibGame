@@ -1873,6 +1873,8 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         if (placed < 0 || !plot || plot->parts.empty()) continue;
         StructurePlanResult r;
         r.set = std::string(kindName) + "/" + brief.culture + TextFormat(" w%.2f", brief.wear);
+        { int low = 0; for (const Part& bp : built.parts) if (bp.type == PartType::SlopeLow) ++low; // (#3244) low-pitch roof wedges in the building
+          r.set += TextFormat(" low-roof-wedges=%d", low); }
         r.plan = i;
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };

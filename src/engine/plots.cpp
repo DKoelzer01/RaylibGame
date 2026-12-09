@@ -766,12 +766,12 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::DecorTall: // (#3244 E1) 2 x 4 x 2 (y up to 3)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 4; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
-        case PartType::SlopeLow: { // wedge y + z/2 <= 2 over part-space x 0..1, y 0..1, z 1..4 (the z offset keeps a near and a far wedge from sharing an origin), rising toward -z
+        case PartType::SlopeLow: { // wedge y + z/2 <= 2 over part-space x 0..1, y 0..1, z -2..1 (centred on the origin so the turned-round wedge has the same origin z: a near and a far wedge never share an origin), rising toward -z
             auto cut = [](float d) { CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0.5f }; s.d[0] = d; return s; };
             for (int x = 0; x < 2; ++x) {
-                out.push_back({ { x, 0, 1 }, full }); out.push_back({ { x, 1, 1 }, cut(1.0f) });
-                out.push_back({ { x, 0, 2 }, full }); out.push_back({ { x, 1, 2 }, cut(0.5f) });
-                out.push_back({ { x, 0, 3 }, cut(1.0f) }); out.push_back({ { x, 0, 4 }, cut(0.5f) });
+                out.push_back({ { x, 0, -2 }, full }); out.push_back({ { x, 1, -2 }, cut(1.0f) });
+                out.push_back({ { x, 0, -1 }, full }); out.push_back({ { x, 1, -1 }, cut(0.5f) });
+                out.push_back({ { x, 0, 0 }, cut(1.0f) }); out.push_back({ { x, 0, 1 }, cut(0.5f) });
             }
             break; }
         case PartType::Brace: { // the strip |Y - X| <= 0.5 over the 2 x 2 x 1 box (part space), from low-left to up-right
@@ -2091,7 +2091,7 @@ TEST(PlotsNewParts, SlopeLowCells) {
         maxZ = std::max(maxZ, c.first.z);
     }
     EXPECT_EQ(maxY, 1);
-    EXPECT_EQ(maxZ, 4);
+    EXPECT_EQ(maxZ, 1);
     EXPECT_EQ(PartCostCount(PartType::SlopeLow), 6);
 }
 
