@@ -747,6 +747,25 @@ TEST(GymSearch, WithWeightsShares) {
     EXPECT_FLOAT_EQ(base->mvFeint, before.mvFeint);
 }
 
+TEST(GymSearch, WeightFloorsKeepThePicker) {
+    // (#3264) Each of the four non-light weights stays above 0 for every candidate, so no candidate runs the picker-less plain-strike path.
+    const CreatureSpec* base = Creature_Spec("cave_scavenger");
+    ASSERT_NE(base, nullptr);
+    for (int i = 1; i < 5; ++i) {
+        double x[5] = { 3.0, 0.0, 0.0, 0.0, 0.0 };
+        x[i] = 0.0; // all four non-light at the floor
+        const CreatureSpec c = GymSearch_WithWeights(*base, x);
+        EXPECT_GT(c.mvCircle, 0.0f);
+        EXPECT_GT(c.mvBack, 0.0f);
+        EXPECT_GT(c.mvHeavy, 0.0f);
+        EXPECT_GT(c.mvFeint, 0.0f);
+        EXPECT_TRUE(Creature_HasMoves(c));
+    }
+    const double neg[5] = { -5.0, -5.0, -5.0, -5.0, -5.0 };
+    const CreatureSpec n = GymSearch_WithWeights(*base, neg);
+    EXPECT_GT(n.mvCircle, 0.0f); EXPECT_GT(n.mvBack, 0.0f); EXPECT_GT(n.mvHeavy, 0.0f); EXPECT_GT(n.mvFeint, 0.0f);
+}
+
 TEST(GymSearch, Determinism) {
     GymSearchConfig cfg;
     cfg.generations = 2;

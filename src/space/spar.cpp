@@ -293,6 +293,10 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         else if (g.thrower) g.pos = { 0.0f, 0.0f, 10.0f };
         else { const int j = k - (n - melee); g.pos = { ((float)j - 0.5f * (float)(melee - 1)) * 3.0f, 0.0f, 6.0f }; }
     }
+    std::vector<uint64_t> ids((size_t)n);
+    for (int k = 0; k < n; ++k) ids[(size_t)k] = ((uint64_t)fightSeed + (uint64_t)k * 7919u) | 1ull;
+    std::vector<SquadRole> roles((size_t)n, SquadRole::None);
+    std::vector<SquadMate> mates((size_t)n);
     struct Stone { double landAt; Vector3 at, from; float dmg; };
     std::vector<Stone> stones;
     bool baitFlag = false;
@@ -311,6 +315,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
 
     for (int i = 0; i < maxSteps; ++i) {
         const double now = i * (1.0 / 60.0);
+        auto busyOf = [&](int j) { const GymBeast& m = beasts[(size_t)j]; return m.thrower ? m.throwWindAt >= 0.0 : Squad_Busy(m.bs.motor, now, c.cooldown); };
         int focus = -1;
         for (int k = 0; k < n; ++k) {
             GymBeast& g = beasts[(size_t)k];
@@ -319,6 +324,13 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             if (focus < 0 || d0[(size_t)k] < d0[(size_t)focus]) focus = k;
         }
         if (focus < 0) break; // all down (handled below the step)
+
+        if (c.squad && n > 1) {
+            for (int k = 0; k < n; ++k) {
+                mates[(size_t)k] = { ids[(size_t)k], beasts[(size_t)k].thrower, beasts[(size_t)k].hp > 0.0f };
+            }
+            Squad_Assign(mates.data(), n, roles.data());
+        }
 
         BrainOut o0;
         bool stunned0 = false;
@@ -329,6 +341,12 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         for (int k = 0; k < n; ++k) {
             GymBeast& g = beasts[(size_t)k];
             if (g.hp <= 0.0f) continue;
+            bool denied = false;
+            if (c.squad && n > 1) {
+                int busy = 0;
+                for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && busyOf(j)) ++busy;
+                denied = !Squad_TokenFree(c.squadTokens, busy);
+            }
             const float dist = d0[(size_t)k];
             if (poiseOn) Poise_Step(g.poise, dt);
             const bool stunned = now < g.stunUntil || (poiseOn && Poise_Staggered(g.poise)); // the trace reads it as it stands before the brain runs
@@ -345,9 +363,10 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 Motor_Cancel(g.bs.motor); // (a thrower keeps its throw's clock, as animals.cpp does)
             } else if (g.thrower) {
                 // animals.cpp: too close it backs off, in range it stands and throws, further it closes in. It never melees.
-                if (dist < c.throwMin) { g.pos = Vector3Add(g.pos, Vector3Scale(away, cfg.walk * 1.5f * dt)); g.throwWindAt = -1.0; }
-                else if (dist <= c.throwRange) {
-                    if (g.throwWindAt < 0.0 && now - g.lastThrow > c.throwCooldown) { g.throwWindAt = now; started[(size_t)k] = 1; wlen[(size_t)k] = c.throwWindUp + dist / GymTune::kStoneSpeed * 1.1f; }
+                const ThrowerAct act = Squad_ThrowerAct(c, dist);
+                if (act == ThrowerAct::Retreat) { g.pos = Vector3Add(g.pos, Vector3Scale(away, cfg.walk * 1.5f * dt)); g.throwWindAt = -1.0; }
+                else if (act == ThrowerAct::Throw) {
+                    if (g.throwWindAt < 0.0 && now - g.lastThrow > c.throwCooldown && !denied) { g.throwWindAt = now; started[(size_t)k] = 1; wlen[(size_t)k] = c.throwWindUp + dist / GymTune::kStoneSpeed * 1.1f; }
                     if (g.throwWindAt >= 0.0 && now - g.throwWindAt >= c.throwWindUp) {
                         stones.push_back({ now + dist / GymTune::kStoneSpeed * 1.1f, bot.pos, g.pos, c.throwDamage }); // aimed where the bot stands now
                         g.throwWindAt = -1.0;
@@ -362,6 +381,10 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 bi.health01 = g.hp / cfg.creatureHealth;
                 bi.daylight = true;
                 bi.self = g.pos;
+                if (c.squad && n > 1) {
+                    bi.role = roles[(size_t)k];
+                    bi.attackDenied = denied;
+                }
 
                 Percept p;
                 p.id = 1;
@@ -392,7 +415,8 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 o = Brain_Step(g.bs, c, bi, dt);
             }
             if (k == 0) o0 = o;
-            if (o.windUpStarted) { windLen[(size_t)k] = o.windUp; g.windStart = now; started[(size_t)k] = 1; wlen[(size_t)k] = o.windUp; }
+            // (#3264) The picker-less brain leaves o.windUp at 0: fall back to the species wind-up so the bot sees a real telegraph.
+            if (o.windUpStarted) { const float wl = o.windUp > 0.0f ? o.windUp : c.windUp; windLen[(size_t)k] = wl; g.windStart = now; started[(size_t)k] = 1; wlen[(size_t)k] = wl; }
             if (!g.thrower) winding[(size_t)k] = Motor_Winding(g.bs.motor);
 
             // --- Creature movement ---
@@ -444,6 +468,12 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 }
                 if (k == 0) strikeCode0 = code;
             }
+        }
+
+        if (n > 1) {
+            int busyNow = 0;
+            for (int j = 0; j < n; ++j) if (beasts[(size_t)j].hp > 0.0f && busyOf(j)) ++busyNow;
+            result.peakBusy = std::max(result.peakBusy, busyNow);
         }
 
         // Creatures keep apart.
@@ -604,6 +634,8 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     // (#3248) --gym-cunning overrides the species row's cunning; the cap keeps the picker's weights sane.
     CreatureSpec spec = *c;
     if (cfg.cunning >= 0.0f) spec.cunning = std::min(cfg.cunning, 1.0f);
+    if (cfg.squad >= 0) spec.squad = cfg.squad != 0; // (#3252)
+    if (cfg.squadTokens > 0) spec.squadTokens = cfg.squadTokens;
     // (#3253) --gym-set key=value,... overrides single fields of the species row for this run only: the data files never change.
     for (size_t at = 0; at < cfg.setSpec.size(); ) {
         const size_t to = cfg.setSpec.find(',', at);
@@ -804,6 +836,10 @@ int Gym_Main(int argc, char** argv) {
             cfg.group = std::max(1, atoi(argv[++i]));       // (#3245) 3: a Scavenger group with its thrower
         } else if (!strcmp(argv[i], "--gym-cunning") && i + 1 < argc) {
             cfg.cunning = (float)atof(argv[++i]);           // (#3248) overrides the species row's cunning, for the A/B
+        } else if (!strcmp(argv[i], "--gym-squad") && i + 1 < argc) {
+            cfg.squad = atoi(argv[++i]) != 0 ? 1 : 0;      // (#3252) 0/1 overrides the species row's squad
+        } else if (!strcmp(argv[i], "--gym-squad-tokens") && i + 1 < argc) {
+            cfg.squadTokens = std::max(0, atoi(argv[++i])); // (#3252)
         } else if (!strcmp(argv[i], "--gym-set") && i + 1 < argc) {
             cfg.setSpec = argv[++i];                        // (#3253) key=value,... overrides of the species row, gym only
         } else if (!strcmp(argv[i], "--gym-personality") && i + 1 < argc) {
@@ -1355,6 +1391,52 @@ TEST(Gym, GymLevelOneSameFight) {
     for (int s = 0; s < 5; ++s) EXPECT_EQ(a.strikes[s], b.strikes[s]);
 }
 
+// ---- (#3252) Squad attack tokens ----
+TEST(Gym, SquadTokenCapHolds) {
+    const CreatureSpec* real = Creature_Spec("cave_scavenger");
+    ASSERT_NE(real, nullptr);
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    GymConfig cfg;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+    cfg.group = 3;
+
+    for (int tokens : { 1, 2 }) {
+        CreatureSpec spec = *real;
+        spec.squad = true; spec.squadTokens = tokens;
+        int busy = 0; // the most of the 3 members ever in an attack at one step
+        for (uint32_t seed = 1; seed <= 30; ++seed) {
+            const GymFight f = Gym_RunFight(spec, cfg, seed);
+            EXPECT_LE(f.peakBusy, tokens) << "tokens " << tokens << " seed " << seed;
+            busy = std::max(busy, f.peakBusy);
+        }
+        EXPECT_GE(busy, 1); // the group did attack
+    }
+}
+
+TEST(Gym, SquadOffIdentical) {
+    const CreatureSpec* real = Creature_Spec("cave_scavenger");
+    ASSERT_NE(real, nullptr);
+    CreatureSpec off = *real; off.squad = false;
+    CreatureSpec flanker = off;
+    flanker.squadTokens = 1; flanker.squadFlankCircle = 9.0f; // inert while squad is false
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    GymConfig cfg;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+    cfg.group = 3;
+    // Squad off (forced here): the flanker's knobs change no fight.
+    for (uint32_t seed : { 11u, 22u, 33u }) {
+        const GymFight a = Gym_RunFight(off, cfg, seed);
+        const GymFight b = Gym_RunFight(flanker, cfg, seed);
+        ASSERT_EQ(a.steps, b.steps) << "seed " << seed;
+        EXPECT_EQ(a.seconds, b.seconds) << "seed " << seed;
+        for (int m = 0; m < (int)MoveKind::Count; ++m) EXPECT_EQ(a.moves[m], b.moves[m]) << "seed " << seed << " move " << m;
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(a.strikes[s], b.strikes[s]) << "seed " << seed << " strike " << s;
+        EXPECT_EQ(a.stones, b.stones) << "seed " << seed;
+    }
+}
+
 // ---- (#3249) Personality knobs in the gym ----
 TEST(Gym, PersonalityDefaultIdentical) {
     const CreatureSpec* real = Creature_Spec("cave_scavenger");
@@ -1673,5 +1755,25 @@ TEST(GymRoster, FixedEntryRunsEveryFight) {
         EXPECT_EQ(f.tier, (int)SparTier::Mid);
         EXPECT_EQ(f.kit, (int)SparKit::Spear);
     }
+}
+
+TEST(GymFidelity, PlainStrikeIsDefended) {
+    // (#3264) A creature with no move picker (the four non-light weights 0) strikes the plain way; the bot defends it like a light attack.
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    const SparRosterEntry fixed{ SparStyle::Turtle, SparTier::Competent, SparKit::SwordShield }; // SwordShield: the only kit with a shield, so blocks and parries can happen
+    GymConfig cfg;
+    cfg.creature = "cave_scavenger"; cfg.fights = 40; cfg.seed = 11;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+    cfg.rosterTiers = 15; cfg.rosterFixed = &fixed;
+    cfg.setSpec = "mv_light=1,mv_circle=0,mv_back=0,mv_heavy=0,mv_feint=0";
+    int blocked = 0, parried = 0, total = 0;
+    for (const GymFight& f : Gym_RunAll(cfg)) {
+        blocked += f.strikes[(int)StrikeResult::Blocked];
+        parried += f.strikes[(int)StrikeResult::Parried];
+        for (int s = 0; s < 5; ++s) total += f.strikes[s];
+    }
+    EXPECT_GT(total, 20);
+    EXPECT_GT(blocked + parried, 0) << "the bot defends plain strikes";
 }
 #endif
