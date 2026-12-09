@@ -1283,6 +1283,18 @@ TreeSystem::~TreeSystem() {
     if (cmdBuf) glDeleteBuffers(1, &cmdBuf);
 }
 
+// (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
+// density (nullptr deltas) is solid 1 m and 4 m below the root (p.base - p.up*d, d = 1 m / 4 m) but the
+// edited world (&edits) is not at one of them: the plant has lost its footing and must not float.
+bool TreeUndermined(const PlanetField& f, const TerrainDeltas& edits, const Plant& p) {
+    constexpr float kDepths[2] = { 1.0f, 4.0f }; // m below the root
+    for (float d : kDepths) {
+        const Vector3 q = Vector3Subtract(p.base, Vector3Scale(p.up, d));
+        if (f.density(q, nullptr) >= ISO_LEVEL && f.density(q, &edits) < ISO_LEVEL) return true;
+    }
+    return false;
+}
+
 void TreeSystem::request(const TreeTileKey& key, TreeTile& tile, float priority) {
     const uint32_t version = ++tile.version;
     tile.pending = true;
@@ -1311,6 +1323,17 @@ void TreeSystem::onEdit(Vector3 c, float r, std::shared_ptr<const TerrainDeltas>
 
 void TreeSystem::onEdits(const std::vector<Vector4>& spheres, std::shared_ptr<const TerrainDeltas> snapshot) {
     edits = std::move(snapshot);
+    // (#3256) An edit that removes the ground under a plant's root makes it fall: collect first (remove
+    // mutates the tiles), then remove each and, for a tree with a drop wired, drop its log.
+    std::vector<Plant> felled;
+    for (auto& kv : tiles)
+        for (const Plant& p : kv.second.plants)
+            if (TreeUndermined(*field, *edits, p)) felled.push_back(p);
+    for (const Plant& p : felled) {
+        remove(p.id);
+        if (p.tree() && gTreeFelled && fellBody)
+            gTreeFelled(*fellBody, p.id, p.base, WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log);
+    }
     if (spheres.empty()) return;
     // Their bounding sphere first (a structure site's hundreds of cuts lie within a few tiles).
     Vector3 lo = { spheres[0].x, spheres[0].y, spheres[0].z }, hi = lo;
@@ -1330,6 +1353,7 @@ void TreeSystem::onEdits(const std::vector<Vector4>& spheres, std::shared_ptr<co
 }
 
 void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
+    fellBody = &body;
     if (body.edits != edits) {
         // Edits replaced without onEdit (a load): rebuild every tile against them.
         edits = body.edits;
@@ -2071,5 +2095,36 @@ TEST(Trees, SpeciesDataFile) {
     EXPECT_FALSE(WoodSpecies_Parse("species oak\n  texture bumpy\n", d, &err));
     EXPECT_FALSE(WoodSpecies_Parse("species oak\n  size 1 2\n", d, &err));      // extra
     EXPECT_NE(err.find("trees.txt:2"), std::string::npos) << err;
+}
+
+// (#3256) An edit that removes the ground under a plant's root makes it fall: TreeUndermined is false
+// on the generated world and true once a carve leaves air at one of the two root depths.
+TEST(Trees, EditsThatDigOutARootUndermineThePlant) {
+    PlanetField f(42u, 60000.0f, false);
+    const TerrainDeltas none;
+    const float R = f.radius;
+    // Search a direction whose ground point is generated-solid 1 m and 4 m below it (temporary code).
+    Vector3 dir{ 0, 0, 0 };
+    Vector3 base{ 0, 0, 0 };
+    bool found = false;
+    for (int i = 0; i < 360 && !found; ++i)
+        for (int j = 0; j < 180 && !found; ++j) {
+            const float a = -PI + (i + 0.5f) * (2.0f * PI / 360.0f);
+            const float b = -0.5f * PI + (j + 0.5f) * (PI / 180.0f);
+            const Vector3 d = { cosf(b) * cosf(a), sinf(b), cosf(b) * sinf(a) };
+            const Vector3 bs = Vector3Scale(d, R + f.elevation(d));
+            if (f.density(Vector3Subtract(bs, Vector3Scale(d, 1.0f)), nullptr) >= ISO_LEVEL &&
+                f.density(Vector3Subtract(bs, Vector3Scale(d, 4.0f)), nullptr) >= ISO_LEVEL) {
+                dir = d; base = bs; found = true;
+            }
+        }
+    ASSERT_TRUE(found) << "no solid-root direction on this planet";
+    Plant p{}; p.base = base; p.up = dir; p.variant = 0;
+    EXPECT_FALSE(TreeUndermined(f, none, p));
+    TerrainDeltasBuilder b(none);
+    TerrainEdit e{}; e.carve = true; e.radius = 3.0f;
+    e.center = Vector3Subtract(base, Vector3Scale(dir, 2.5f));
+    b.apply(e, f);
+    EXPECT_TRUE(TreeUndermined(f, *b.finish(), p));
 }
 #endif

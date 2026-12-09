@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -126,6 +127,14 @@ struct PlantHit {
 };
 using PlantRemovals = std::unordered_map<uint64_t, double>; // id -> world time it was removed
 
+// (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
+// density (nullptr deltas) is solid 1 m and 4 m below the root (p.base - p.up*d, d = 1 m / 4 m) but the
+// edited world (&edits) is not at one of them: the plant has lost its footing and must not float.
+bool TreeUndermined(const PlanetField& f, const TerrainDeltas& edits, const Plant& p);
+// (#3256) The game (src/space) sets this to drop what a felled plant drops (1 log of its species for a
+// tree); unset, a plant is only removed. Never set for bushes or stones (they drop nothing).
+inline std::function<void(const Planetoid& body, uint64_t plantId, const Vector3& root, const std::string& logItem)> gTreeFelled;
+
 // A trunk for collision, in body-local space (metres).
 struct Trunk {
     Vector3 base;
@@ -213,6 +222,7 @@ private:
     float radius;
     std::unordered_map<TreeTileKey, TreeTile, TreeTileKeyHash> tiles;
     std::shared_ptr<const TerrainDeltas> edits; // the body's edits as last seen (tiles built with them)
+    Planetoid* fellBody = nullptr;              // (#3256) last update's body: the felled drop targets it
     std::shared_ptr<const PlantRemovals> removed; // copy-on-write, shared with tile builds
     std::shared_ptr<const std::vector<Vector4>> clearings; // xyz centre, w radius (body-local)
 
