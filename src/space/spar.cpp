@@ -271,7 +271,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     if (rostered) {
         const SparRosterEntry e = cfg.rosterFixed ? *cfg.rosterFixed : SparRoster_Draw(fightSeed, cfg.rosterTiers, cfg.rosterSet);
         rosterEntry = e;
-        bot.pol = SparRoster_Policy(e, fightSeed);
+        bot.pol = SparRoster_Policy(e, fightSeed ^ 0x5BD1E995u); // (#3251) its own stream: the jitter must not repeat the fight's other draws
         SparRoster_Equip(bot, e, cfg.botBaseDamage);
     } else {
         bot.pol = Spar_PolicyAtLevel(cfg.policy, cfg.botLevel);
