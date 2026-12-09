@@ -748,3 +748,16 @@ question with options; GUESS numbers in the designs are not rulings.
   base defence raids scaling with base value.
 - **Upkeep (user, 11:47):** as these get implemented, every PR also updates the docs (its design file, features.md) and
   the knowledge store (the cards for the files it changes).
+
+## Miplands research answers (user, 2026-12-09 12:09 CST, #3331; report `Z:\claude-media\notes\research\2026-12-09-miplands-comparison.md`)
+
+- **Cave lighting (#1765):** build the sky-visibility and enclosure volume (the report's idea 1) now, as the design for
+  #1765. Bounce light and point-light shadows from the same volume (idea 7; #1013, #1576) follow only if it looks
+  convincing in captures.
+- **TAA (#1924):** add TAA for low-end machines, with a render-scale option. Supersedes "TAA is not planned"
+  (`docs/project/design/lighting.md`, graphics tracker #128).
+- **Lakes and water (#2526):** a design spike on what to adopt from miplands, the water sim especially (ours has many
+  rough edges). Design notes first; no sim code until the notes are reviewed.
+- **Cheap test ideas:** adopt them (steady-frame and teardown tests #3336, shader checks #3335, picture checks for
+  invalid pixels, flicker and speckle under #1016).
+- All of it as reversible work: branches and PRs; pilot 2 merges.
