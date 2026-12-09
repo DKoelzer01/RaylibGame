@@ -1,5 +1,6 @@
 // (#3244 E12 C32) Wear: monotone keyed removal by role, durability and height; design note §5.1
 // wall-line parts (wall, trim, window, door) follow a smooth top profile (C33)
+// roofs fall in seeded patches that grow with w; floors under a hole fail twice as easily (C34)
 #include "structplan.h"
 #include "decor.h"
 
@@ -7,8 +8,10 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -87,6 +90,59 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
     keptParts.reserve(out.parts.size());
     keptRoles.reserve(out.roles.size());
 
+    // (C34) Roofs fail in seeded patches that grow with w, not per part.
+    int xmin = 0, xmax = 0, zmin = 0, zmax = 0;
+    bool hasRoof = false;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        if (out.roles[i] != SpRole::Roof) continue;
+        const Int3& o = out.parts[i].origin;
+        if (!hasRoof) {
+            xmin = xmax = o.x;
+            zmin = zmax = o.z;
+            hasRoof = true;
+        } else {
+            xmin = std::min(xmin, o.x);
+            xmax = std::max(xmax, o.x);
+            zmin = std::min(zmin, o.z);
+            zmax = std::max(zmax, o.z);
+        }
+    }
+
+    struct Patch { float cx, cz, v; };
+    std::vector<Patch> patches;
+    float E = 0.0f;
+    const float kPatchR = 1.05f; // GUESS: patch radius at w 1, as a fraction of the roof half-extent E (before / d)
+    if (hasRoof) {
+        const int width = xmax - xmin + 1;
+        const int depth = zmax - zmin + 1;
+        E = 0.5f * std::max(width, depth);
+        for (int i = 0; i < 5; ++i) {
+            const float cx = xmin + width * Lattice(seed ^ 0x700f, i, 1);
+            const float cz = zmin + depth * Lattice(seed ^ 0x700f, i, 2);
+            const float v = Lattice(seed ^ 0x700f, i, 3);
+            patches.push_back({ cx, cz, v });
+        }
+    }
+
+    // A roof part falls inside a patch, or once w passes 0.45 where a slow noise over its column says the roof has
+    // caved in: by w 0.7 the whole roof is down (design note §5.2: "at w >= 0.55 only the gable stubs stand";
+    // A3 roof coverage <= 10% at 0.7). Both terms grow with w, so wear stays monotone.
+    auto roofFalls = [&](const Part& p, float d) {
+        for (const Patch& patch : patches) {
+            const float radius = kPatchR * E * w * (0.5f + 0.5f * patch.v) / d;
+            const float dx = p.origin.x + 0.5f - patch.cx;
+            const float dz = p.origin.z + 0.5f - patch.cz;
+            if (dx * dx + dz * dz < radius * radius) return true;
+        }
+        const float cave = std::clamp((w - 0.45f) / 0.25f, 0.f, 1.f);
+        return ValueNoise(seed ^ 0xca7eu, p.origin.x / 4.0f, p.origin.z / 4.0f) < cave;
+    };
+    std::set<std::pair<int, int>> holes;
+    if (hasRoof)
+        for (size_t i = 0; i < out.parts.size(); ++i)
+            if (out.roles[i] == SpRole::Roof && roofFalls(out.parts[i], 0.4f + 1.6f * StructWear_Durability(WearItem(out.parts[i]), brief.culture)))
+                holes.insert({ out.parts[i].origin.x / 2, out.parts[i].origin.z / 2 });
+
     for (size_t i = 0; i < out.parts.size(); ++i) {
         const Part& p = out.parts[i];
         const SpRole role = out.roles[i];
@@ -98,10 +154,13 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         // (glass 0.4, plaster 0.6, stone 1.5): map it there (GUESS scale; at 0..1 w 0.4 left only plinths).
         const float d = 0.4f + 1.6f * StructWear_Durability(item, brief.culture);
 
-        const float f = std::clamp(w * rate / d * height, 0.f, 1.f);
+        float f = std::clamp(w * rate / d * height, 0.f, 1.f);
 
         bool drop = false;
-        if (role == SpRole::Wall || role == SpRole::Trim || role == SpRole::Window || role == SpRole::Door) {
+        if (role == SpRole::Roof) {
+            // (C34) The roof falls in patches and caves in past w 0.45; the per-part draw u is not used.
+            drop = roofFalls(p, d);
+        } else if (role == SpRole::Wall || role == SpRole::Trim || role == SpRole::Window || role == SpRole::Door) {
             // (C33) The wall line is cut by one smooth top profile: s grows with w (monotone), and the noise over the
             // wall-column lattice (3 bu a step) makes the cut follow the wall instead of pitting it part by part.
             const float s = w * rate / d;
@@ -115,6 +174,7 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
             for (int key : { p.origin.x, p.origin.y, p.origin.z, (int)p.type })
                 h = fmix32(h ^ ((uint32_t)key * 0x9e3779b1u));
             const float u = (h >> 8) * (1.0f / 16777216.0f);
+            if (role == SpRole::Floor && holes.count({ p.origin.x / 2, p.origin.z / 2 })) f = 2.0f * f;
             drop = u < f;
         }
 
@@ -270,5 +330,69 @@ TEST(StructWear, WallColumnsHaveNoGaps) {
     }
 
     EXPECT_TRUE(sawPartialColumn);
+}
+
+// (C34) Roof patches grow with wear; floors under a hole fail twice as easily.
+TEST(StructWear, RoofCoverageBands) {
+    struct Case { const char* building; const char* culture; };
+    const Case cases[] = {
+        { "hall", "medieval" },
+        { "hab", "colony" },
+        { "temple", "native" },
+        { "depot", "steampunk" },
+    };
+
+    double sum015 = 0.0, sum045 = 0.0, sum070 = 0.0;
+    int count = 0;
+
+    for (const Case& c : cases) {
+        for (unsigned seed = 1; seed <= 12; ++seed) {
+            SiteBrief brief;
+            brief.building = c.building;
+            brief.culture = c.culture;
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            brief.wear = 0.f;
+            SpBuilt base;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, base, iss));
+            size_t roof0 = 0;
+            for (size_t i = 0; i < base.parts.size(); ++i)
+                if (base.roles[i] == SpRole::Roof) ++roof0;
+            if (roof0 == 0) continue;
+
+            double cov015 = 0.0, cov045 = 0.0, cov070 = 0.0;
+            const std::pair<float, double*> bands[] = { { 0.15f, &cov015 }, { 0.45f, &cov045 }, { 0.70f, &cov070 } };
+            for (const auto& band : bands) {
+                brief.wear = band.first;
+                SpBuilt out;
+                ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss));
+                size_t roof = 0;
+                for (size_t i = 0; i < out.parts.size(); ++i)
+                    if (out.roles[i] == SpRole::Roof) ++roof;
+                *band.second = (double)roof / roof0;
+            }
+
+            sum015 += cov015;
+            sum045 += cov045;
+            sum070 += cov070;
+            ++count;
+        }
+    }
+
+    ASSERT_GT(count, 0);
+    const double avg015 = sum015 / count;
+    const double avg045 = sum045 / count;
+    const double avg070 = sum070 / count;
+
+    EXPECT_GE(avg015, 0.85);
+    EXPECT_GE(avg045, 0.30);
+    EXPECT_LE(avg045, 0.80);
+    EXPECT_LE(avg070, 0.10);
+
+    printf("roof coverage w=%.2f %.3f\n", 0.15, avg015);
+    printf("roof coverage w=%.2f %.3f\n", 0.45, avg045);
+    printf("roof coverage w=%.2f %.3f\n", 0.70, avg070);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
