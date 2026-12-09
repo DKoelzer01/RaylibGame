@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -182,13 +183,16 @@ GymKit Gym_KitDraw(uint32_t seed, int mode) {
     h ^= h >> 13;
 
     const WeaponClass weapons[] = { WeaponClass::Knife, WeaponClass::Sword, WeaponClass::Axe, WeaponClass::Mace, WeaponClass::Spear, WeaponClass::TwoHanded };
-    // GUESS (#3251, ML coordinator decision on #2479): the game has no player armour items yet and most players wear nothing today, so the draw is zero twice, then 1 and 2. A larger armour made the Scavenger's 7 damage do almost nothing (taken 8% at armour 0, 1% at armour 6). It takes real values once player armour items exist.
-    const float armours[] = { 0.0f, 0.0f, 1.0f, 2.0f };
+    static const uint8_t kArmourSets[] = { 0, 0, 1, 2 }; // none, none, hide, bronze (the old 0,0,1,2 draw, now the data's sets)
 
     GymKit k;
     k.weapon = weapons[h % 6];
     k.shield = ((h >> 8) & 1) && k.weapon != WeaponClass::Spear && k.weapon != WeaponClass::TwoHanded;
-    k.armour = armours[(h >> 12) & 3];
+    k.armourSet = kArmourSets[(h >> 12) & 3];
+    if (k.armourSet > 0) {
+        const std::vector<std::string> sets = Armour_Sets();
+        if (k.armourSet <= sets.size()) k.armour = std::round(Armour_SetResist(sets[k.armourSet - 1]).armour * 100.0f) / 100.0f;
+    }
     k.ranged = (uint8_t)((h >> 16) % 3);
 
     if (mode == 1) {
@@ -215,6 +219,10 @@ void Gym_KitEquip(SparBot& b, const GymKit& k, float baseDamage) {
     b.weapon = Weapon_Spec(k.weapon);
     b.shield = k.shield ? Shield_Of("wooden_shield") : nullptr;
     b.resist.armour = k.armour;
+    if (k.armourSet > 0) {
+        const std::vector<std::string> sets = Armour_Sets();
+        if (k.armourSet <= sets.size()) b.resist = Armour_SetResist(sets[k.armourSet - 1]);
+    }
     b.baseDamage = baseDamage;
 
     if (!k.shield) {
@@ -615,7 +623,25 @@ TEST(GymKit, DrawIsDeterministic) {
     }
 }
 
+TEST(GymKit, ArmourComesFromTheData) {
+    ASSERT_TRUE(Armour_Load()); // other tests swap the table for their own rows
+    for (uint32_t seed = 1; seed <= 500; ++seed) {
+        for (int mode = 1; mode <= 3; ++mode) {
+            const GymKit k = Gym_KitDraw(seed, mode);
+            if (k.armourSet == 1) EXPECT_FLOAT_EQ(k.armour, 1.0f);
+            else if (k.armourSet == 2) EXPECT_FLOAT_EQ(k.armour, 2.0f);
+            else EXPECT_FLOAT_EQ(k.armour, 0.0f);
+        }
+    }
+    SparBot b;
+    Gym_KitEquip(b, GymKit{ WeaponClass::Sword, false, 2.0f, 0, 2 }, 9.0f);
+    EXPECT_NEAR(b.resist.armour, 2.0f, 0.01f);
+    EXPECT_NEAR(b.resist.r[(int)DamageType::Slash], 0.45f, 0.01f);
+    EXPECT_NEAR(b.resist.r[(int)DamageType::Blunt], 0.20f, 0.01f);
+}
+
 TEST(GymKit, DrawArmourIsCapped) {
+    ASSERT_TRUE(Armour_Load()); // other tests swap the table for their own rows
     int zero = 0, one = 0, two = 0;
     for (uint32_t seed = 1; seed <= 2000; ++seed) {
         for (int mode = 1; mode <= 3; ++mode) {

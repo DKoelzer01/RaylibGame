@@ -3,7 +3,9 @@
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gguf.h"
+#include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
+#include "llm/llm_pool.h"
 #include "llm/llm_tokenizer.h"
 
 #include <algorithm>
@@ -22,6 +24,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson]\n");
+    std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
 }
@@ -471,6 +474,166 @@ int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t 
     return 0;
 }
 
+// Benchmark mat-vec throughput for a Qwen3-1.7B-class decode token across 28 layers.
+int Bench(const char* qname, int threads, int tokens) {
+    if (threads < 1 || tokens < 1) { std::fprintf(stderr, "llmrun bench: threads and tokens must be >= 1\n"); return 2; }
+    // Determine quant id, block elems, block bytes
+    uint32_t quant;
+    uint64_t blockElems, blockBytes;
+    if (std::strcmp(qname, "q8") == 0) {
+        quant = 8; blockElems = 32; blockBytes = 34;
+    } else if (std::strcmp(qname, "q6k") == 0) {
+        quant = 14; blockElems = 256; blockBytes = 210;
+    } else if (std::strcmp(qname, "q4k") == 0) {
+        quant = 12; blockElems = 256; blockBytes = 144;
+    } else {
+        std::fprintf(stderr, "llmrun bench: unknown quant '%s'\n", qname);
+        return 1;
+    }
+
+    // Shapes for one layer: (rows, rowLen)
+    struct Shape { uint64_t rows, rowLen; };
+    const Shape layerShapes[] = {
+        {2048, 2048},   // q
+        {1024, 2048},   // k
+        {1024, 2048},   // v
+        {2048, 2048},   // o
+        {6144, 2048},   // gate
+        {6144, 2048},   // up
+        {2048, 6144},   // down
+    };
+    const Shape headShape = {151936, 2048};
+    const int numLayers = 28;
+
+    // Helper to compute rowBytes
+    auto calcRowBytes = [&](uint64_t rowLen) -> uint64_t {
+        return rowLen / blockElems * blockBytes;
+    };
+
+    // Xorshift64 state for filling weight data
+    uint64_t rngState = 0xDEADBEEF12345678ULL;
+
+    // Allocate all weight matrices (one vector per matrix so a token streams the whole model)
+    struct WeightMat {
+        std::vector<uint8_t> data;
+        LlmMat mat;
+    };
+
+    // Per-layer weights: 7 matrices each, plus 1 head
+    std::vector<WeightMat> allWeights;
+    uint64_t totalWeightBytes = 0;
+
+    auto fillWeight = [&](uint64_t rows, uint64_t rowLen) -> WeightMat {
+        uint64_t rb = calcRowBytes(rowLen);
+        WeightMat wm;
+        wm.mat.rows = rows;
+        wm.mat.rowLen = rowLen;
+        wm.mat.rowBytes = rb;
+        wm.mat.quant = quant;
+        wm.data.resize(rows * rb);
+        // Fill with Xorshift64
+        for (size_t i = 0; i < wm.data.size(); i += 8) {
+            uint64_t r = Xorshift64(&rngState);
+            size_t remaining = wm.data.size() - i;
+            size_t copyN = remaining < 8 ? remaining : 8;
+            std::memcpy(wm.data.data() + i, &r, copyN);
+        }
+        // Overwrite f16 scale bytes with 0x2400 little-endian (bytes: 0x00, 0x24)
+        // Determine scale byte offsets per quant
+        uint64_t scaleOff = 0, scaleLen = 0;
+        if (quant == 8) { scaleOff = 0; scaleLen = 2; }       // Q8_0: bytes 0-1
+        else if (quant == 14) { scaleOff = 208; scaleLen = 2; } // Q6_K: bytes 208-209
+        else if (quant == 12) { scaleOff = 0; scaleLen = 4; }  // Q4_K: bytes 0-3
+        // 0x2400 LE = 0x00, 0x24
+        uint8_t scaleBytes[4] = {0x00, 0x24, 0x00, 0x24};
+        uint64_t numBlocks = (rowLen / blockElems) * rows;
+        for (uint64_t b = 0; b < numBlocks; b++) {
+            uint8_t* blockPtr = wm.data.data() + b * blockBytes + scaleOff;
+            std::memcpy(blockPtr, scaleBytes, scaleLen);
+        }
+        wm.mat.data = wm.data.data();
+        totalWeightBytes += wm.data.size();
+        return wm;
+    };
+
+    // Allocate all layer weights
+    for (int L = 0; L < numLayers; L++) {
+        for (const Shape& s : layerShapes) {
+            allWeights.push_back(fillWeight(s.rows, s.rowLen));
+        }
+    }
+    // Head weight
+    allWeights.push_back(fillWeight(headShape.rows, headShape.rowLen));
+
+    // Input buffers: one per distinct rowLen
+    // Distinct rowLens: 2048, 6144
+    std::vector<float> xBuf2048(2048);
+    std::vector<float> xBuf6144(6144);
+    for (uint64_t i = 0; i < 2048; i++) xBuf2048[i] = ((i * 37) % 101) / 50.0f - 1.0f;
+    for (uint64_t i = 0; i < 6144; i++) xBuf6144[i] = ((i * 37) % 101) / 50.0f - 1.0f;
+
+    // Output buffer: max rows across all matrices (151936 for head)
+    std::vector<float> yBuf(151936);
+
+    // Start pool
+    LlmPool pool;
+    pool.Start(threads);
+    pool.SetPriority(kLlmPrioBelowNormal);
+
+    // Run one token: for each layer do q,k,v,o,gate,up,down then head
+    auto runToken = [&]() {
+        int wIdx = 0;
+        for (int L = 0; L < numLayers; L++) {
+            // q: rows=2048, rowLen=2048
+            Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf2048.data(), yBuf.data()); wIdx++;
+            // k: rows=1024, rowLen=2048
+            Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf2048.data(), yBuf.data()); wIdx++;
+            // v: rows=1024, rowLen=2048
+            Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf2048.data(), yBuf.data()); wIdx++;
+            // o: rows=2048, rowLen=2048
+            Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf2048.data(), yBuf.data()); wIdx++;
+            // gate: rows=6144, rowLen=2048
+            Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf2048.data(), yBuf.data()); wIdx++;
+            // up: rows=6144, rowLen=2048
+            Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf2048.data(), yBuf.data()); wIdx++;
+            // down: rows=2048, rowLen=6144
+            Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf6144.data(), yBuf.data()); wIdx++;
+        }
+        // head: rows=151936, rowLen=2048
+        Llm_MatVecPool(&pool, allWeights[wIdx].mat, xBuf2048.data(), yBuf.data());
+    };
+
+    // Warm-up
+    runToken();
+
+    // Timed tokens
+    auto t0 = std::chrono::steady_clock::now();
+    for (int t = 0; t < tokens; t++) {
+        runToken();
+    }
+    auto t1 = std::chrono::steady_clock::now();
+
+    pool.Stop();
+
+    double elapsed = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    double msPerToken = elapsed / tokens;
+    double tokensPerSec = tokens / (elapsed / 1000.0);
+    double gbPerSec = (static_cast<double>(totalWeightBytes) / (1024.0 * 1024.0 * 1024.0)) / (msPerToken / 1000.0);
+
+    // ISA name
+    const char* isaName = "scalar";
+    LlmIsa isa = Llm_IsaActive();
+    if (isa == kLlmIsaAvx2) isaName = "avx2";
+    else if (isa == kLlmIsaAvx512) isaName = "avx512";
+
+    std::printf("bench quant=%s isa=%s threads=%d weights=%.2fMB ms/token=%.3f tokens/s=%.2f GB/s=%.2f\n",
+                qname, isaName, threads,
+                static_cast<double>(totalWeightBytes) / (1024.0 * 1024.0),
+                msPerToken, tokensPerSec, gbPerSec);
+
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -557,6 +720,15 @@ int main(int argc, char** argv) {
             return 2;
         }
         return Fuzz(n);
+    }
+    if (cmd == "bench") {
+        if (argc < 4 || argc > 5) {
+            Usage();
+            return 2;
+        }
+        int thr = std::atoi(argv[3]);
+        int tok = (argc == 5) ? std::atoi(argv[4]) : 8;
+        return Bench(argv[2], thr, tok);
     }
     if (cmd == "check") {
         if (argc != 4) {

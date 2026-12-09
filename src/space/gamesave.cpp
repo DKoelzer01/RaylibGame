@@ -125,6 +125,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         HelpManual_Save(f);
         Nav_Save(f);
         Suit_Save(f);
+        Armour_Save(f, t.sv.worn); // (#1220)
         ToolWear_Save(f);
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
@@ -165,6 +166,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (HelpManual_LoadLine(tok, f)) return true;
         if (Nav_LoadLine(tok, f)) return true;
         if (Suit_LoadLine(tok, f)) return true;
+        if (Armour_LoadLine(tok, f, t.sv.worn)) return true; // (#1220)
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
         if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0) { // (#883) the rest of the line is the skill's or perk's
@@ -484,6 +486,7 @@ void GameSave_Register() {
         Ambience_Reset();
         Station_Reset();
         Suit_Reset();
+        survival.worn = ArmourWorn{}; // (#1220) the record's armour_worn line puts it back
         ToolWear_Reset();
         LocalSession().skills = SkillState{}; // (#883)
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
