@@ -397,6 +397,86 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         }
     }
 
+    // (#3244 E16) Vines on worn outer walls (design note 5.4): green plaster climbs the outside of a wall that has
+    // stood long enough to wear (from w 0.35), never a cell inside the building.
+    if (w >= 0.35f) {
+        // Every cell the parts that still stand take, and the x/z box they span: a wall face outside that box is
+        // outside the building, so a vine there hangs on the outside.
+        std::set<std::tuple<int, int, int>> occ;
+        int oxmin = 0, oxmax = 0, ozmin = 0, ozmax = 0;
+        for (const Part& p : out.parts) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(p, fp);
+            for (const auto& cell : fp) {
+                const std::tuple<int, int, int> c{ cell.first.x, cell.first.y, cell.first.z };
+                occ.insert(c);
+                oxmin = std::min(oxmin, cell.first.x); oxmax = std::max(oxmax, cell.first.x);
+                ozmin = std::min(ozmin, cell.first.z); ozmax = std::max(ozmax, cell.first.z);
+            }
+        }
+        const int mat = BuildMaterialForItem("green_plaster");
+        if (mat >= 0 && !occ.empty()) {
+            // A wall cell one step outward, with nothing of the building further out along the same line.
+            static const int kDir[4][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+            std::vector<std::pair<int, int>> cands; // (wall part index, direction index)
+            std::vector<Int3> candCell;             // the outward cell of each candidate
+            for (int i = 0; i < (int)out.parts.size(); ++i) {
+                if (out.roles[i] != SpRole::Wall || out.parts[i].type != PartType::Block) continue;
+                const Int3& o = out.parts[i].origin;
+                if (o.y < 0 || o.y >= 8) continue;
+                for (int d = 0; d < 4; ++d) {
+                    const Int3 c{ o.x + kDir[d][0], o.y, o.z + kDir[d][2] };
+                    if (occ.count(std::make_tuple(c.x, c.y, c.z))) continue;
+                    bool outside = true;
+                    for (int k = 1; k <= 64; ++k) { // walk out until the building's x/z box ends
+                        const int x = c.x + k * kDir[d][0], z = c.z + k * kDir[d][2];
+                        if (x < oxmin || x > oxmax || z < ozmin || z > ozmax) break;
+                        if (occ.count(std::make_tuple(x, o.y, z))) { outside = false; break; }
+                    }
+                    if (outside) { cands.push_back({ i, d }); candCell.push_back(c); }
+                }
+            }
+            // The share of the outward faces that climb grows with w: none at w 0.35, all of them at w 1.
+            int n = (int)std::lround(0.3f * cands.size() * (w - 0.35f) / 0.65f);
+            if (n < 1) n = 1;
+            if (n > (int)cands.size()) n = (int)cands.size();
+            std::vector<std::pair<float, int>> order;
+            order.reserve(cands.size());
+            for (size_t k = 0; k < cands.size(); ++k)
+                order.push_back({ KeyedUnit(seed, 0x71e5u + (uint32_t)cands[k].second, out.parts[cands[k].first]), (int)k });
+            std::sort(order.begin(), order.end());
+            int placed = 0;
+            for (const auto& pick : order) {
+                if (placed >= n) break;
+                const int d = cands[pick.second].second;
+                const Int3 c = candCell[pick.second];
+                if (occ.count(std::make_tuple(c.x, c.y, c.z))) continue;
+                // The panel faces away from the wall it hangs on: the first orientation whose local +x is -d.
+                const Int3 away{ -kDir[d][0], 0, -kDir[d][2] };
+                int orient = 0;
+                for (int oi = 0; oi < 24; ++oi) {
+                    const int* m = Orientation(oi);
+                    if (m[0] == away.x && m[3] == away.y && m[6] == away.z) { orient = oi; break; }
+                }
+                const Part vine{ PartType::Panel, c, (uint8_t)orient, (uint8_t)mat };
+                std::vector<std::pair<Int3, CellShape>> vfp;
+                Plot::Footprint(vine, vfp);
+                bool hits = false;
+                for (const auto& cell : vfp)
+                    if (occ.count(std::make_tuple(cell.first.x, cell.first.y, cell.first.z))) { hits = true; break; }
+                // The wall cell the panel leans on must still stand.
+                const Int3 wallCell{ c.x + away.x, c.y, c.z + away.z };
+                if (!occ.count(std::make_tuple(wallCell.x, wallCell.y, wallCell.z))) hits = true;
+                if (hits) continue;
+                for (const auto& cell : vfp)
+                    occ.insert(std::make_tuple(cell.first.x, cell.first.y, cell.first.z));
+                out.parts.push_back(vine);
+                out.roles.push_back(SpRole::Trim);
+                ++placed;
+            }
+        }
+    }
+
     // (#3244 E13 C36b) Worn sites get earth mounds (design note §5.4 milestone 1): soil piles up over the footprint the
     // building used to stand on, drawn over the bounding box of the parts that still stand.
     if (!out.parts.empty()) {
@@ -457,6 +537,7 @@ TEST(StructWear, MonotoneSweep) {
             std::set<std::tuple<int, int, int, int, int>> keys;
             for (size_t i = 0; i < out.parts.size(); ++i) {
                 if (out.roles[i] == SpRole::Rubble) continue;
+                if (out.parts[i].type == PartType::Panel && out.parts[i].material == BuildMaterialForItem("green_plaster")) continue; // (#3244 E16) vines grow, they are not worn away
                 keys.insert(std::make_tuple((int)out.parts[i].type,
                                            out.parts[i].origin.x,
                                            out.parts[i].origin.y,
@@ -690,6 +771,7 @@ TEST(StructWear, SwapsByBand) {
                 const Part& p = worn07.parts[i];
                 if (!IsShape(p.type) || p.material >= BuildMaterialCount()) continue;
                 const std::string item = GetBuildMaterial(p.material).item;
+                if (p.type == PartType::Panel && item == "green_plaster") continue; // (#3244 E16) a vine, not a wall material
                 const bool plaster = item.size() >= 8 && item.compare(item.size() - 8, 8, "_plaster") == 0;
                 if (item == "stone_brick" || item == "iron_plate" || item == "marble_brick" || plaster)
                     FAIL() << c.culture << " seed " << seed << " item " << item;
@@ -888,5 +970,56 @@ TEST(StructWear, MoundsGrowWithWear) {
         EXPECT_LT(counts[3], counts[4]) << "seed " << seed;
     }
     EXPECT_GT(sum05, 0u);
+}
+
+// (#3244 E16) Vines on worn outer walls (design note 5.4): none on an unworn wall, some on a worn one, and every
+// vine hangs on a wall it can reach.
+TEST(StructWear, VinesGrowOnWornWalls) {
+    size_t sum02 = 0, sum05 = 0, sum08 = 0;
+    const int green = BuildMaterialForItem("green_plaster");
+    for (unsigned seed = 1; seed <= 8; ++seed) {
+        const float wears[] = { 0.2f, 0.5f, 0.8f };
+        size_t counts[3] = { 0, 0, 0 };
+        for (int k = 0; k < 3; ++k) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "medieval";
+            brief.size = "medium";
+            brief.storeys = 1;
+            brief.wear = wears[k];
+
+            SpBuilt out;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss)) << "seed " << seed << " w " << wears[k];
+            ASSERT_EQ(out.roles.size(), out.parts.size());
+            size_t vines = 0;
+            for (size_t vi = 0; vi < out.parts.size(); ++vi) {
+                const Part& q = out.parts[vi];
+                if (q.type != PartType::Panel || q.material != green) continue;
+                ++vines;
+                if (k != 2) continue;
+                const int* m = Orientation(q.orient);
+                const Int3 facing{ m[0], m[3], m[6] };
+                const Int3 cell{ q.origin.x + facing.x, q.origin.y + facing.y, q.origin.z + facing.z };
+                bool held = false;
+                for (size_t j = 0; j < out.parts.size() && !held; ++j) {
+                    if (j == vi) continue;
+                    std::vector<std::pair<Int3, CellShape>> fp;
+                    Plot::Footprint(out.parts[j], fp);
+                    for (const auto& c : fp)
+                        if (c.first.x == cell.x && c.first.y == cell.y && c.first.z == cell.z) { held = true; break; }
+                    if (held) break;
+                }
+                EXPECT_TRUE(held) << "seed " << seed << " vine at " << cell.x << "," << cell.y << "," << cell.z;
+            }
+            counts[k] = vines;
+        }
+        EXPECT_EQ(counts[0], 0u) << "seed " << seed;
+        sum02 += counts[0];
+        sum05 += counts[1];
+        sum08 += counts[2];
+    }
+    EXPECT_GT(sum05, 0u);
+    EXPECT_GT(sum08, 0u);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
