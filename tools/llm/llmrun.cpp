@@ -2,6 +2,7 @@
 #include "llm/aischema.h"
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
+#include "llm/llm_gdfa.h"
 #include "llm/llm_gguf.h"
 #include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
@@ -23,7 +24,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
-    std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson]\n");
+    std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
@@ -36,6 +37,13 @@ uint64_t Xorshift64(uint64_t* state) {
     x ^= x << 17;
     *state = x;
     return x;
+}
+
+// SplitMix64 finalizer: one 64-bit mix step (z is the state, returns the mixed value).
+uint64_t SplitMix64Mix(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
 }
 
 bool ParseSize(const char* s, size_t* out) {
@@ -385,8 +393,15 @@ int Check(const std::string& schemaId, const std::string& path) {
     return failures == 0 ? 0 : 1;
 }
 
-// Benchmark GMask_Compute over a grammar walk: deterministic token selection, timing per step.
-int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t steps, const std::string& ctxJson) {
+// Benchmark mask computation (NFA or DFA) over a grammar walk.
+// Parameters:
+//   impl = "nfa" | "dfa": NFA (GMask_Compute) or DFA (GDfa_Mask).
+//   walk = "mid" | "hash": how to choose the next token from allowed candidates.
+//         mid = deterministic (step * 7919 mod count) index.
+//         hash = splitmix64 hash of (step * 131071 + id), pick candidate with max hash.
+// The first pass records chosen token ids; subsequent passes replay them.
+int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t steps,
+              const std::string& ctxJson, const std::string& impl, const std::string& walk) {
     LlmTokenizer tok;
     std::string err;
     if (!LoadTokenizer(modelPath, &tok, &err)) {
@@ -400,6 +415,13 @@ int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t 
     GMask_BuildTrie(tok, &trie);
     auto tBuildEnd = std::chrono::steady_clock::now();
     double buildMs = std::chrono::duration<double, std::milli>(tBuildEnd - tBuild).count();
+
+    // Time trie flatten (for DFA)
+    GFlatTrie flat;
+    auto tFlat = std::chrono::steady_clock::now();
+    GMask_Flatten(trie, &flat);
+    auto tFlatEnd = std::chrono::steady_clock::now();
+    double flatMs = std::chrono::duration<double, std::milli>(tFlatEnd - tFlat).count();
 
     AiSchema schema;
     if (!AiSchema_Load(schemaId, &schema, &err)) {
@@ -417,60 +439,199 @@ int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t 
         return 1;
     }
 
-    std::vector<int> set;
-    Gram_Start(g, &set);
+    std::printf("vocab %d trie_nodes %zu build_ms %.3f flatten_ms %.3f\n", trie.vocab, trie.nodes.size(), buildMs, flatMs);
 
-    std::vector<double> times;
-    times.reserve(steps);
+    bool isNfa = (impl == "nfa");
+    bool isMidWalk = (walk == "mid");
 
-    for (size_t step = 0; step < steps; ++step) {
-        std::vector<uint8_t> allowed;
-        auto t0 = std::chrono::steady_clock::now();
-        GMask_Compute(g, trie, set, &allowed);
-        auto t1 = std::chrono::steady_clock::now();
-        times.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+    // For replay: record the chosen token id at each step.
+    std::vector<int32_t> chosenIds;
+    chosenIds.reserve(steps);
 
-        // Collect allowed non-eos token ids in id order
+    // Helper: compute candidates from a mask (size = trie.vocab), return ascending non-eos ids.
+    auto candidatesFromMask = [&](const uint8_t* mask) {
         std::vector<int> candidates;
-        for (int i = 0; i < static_cast<int>(allowed.size()); ++i) {
-            if (allowed[i] && i != tok.eos) {
-                candidates.push_back(i);
-            }
+        for (int i = 0; i < trie.vocab; ++i) {
+            if (mask[i] && i != tok.eos) candidates.push_back(i);
         }
-        // Stop when no token or only eos is allowed
-        if (candidates.empty()) break;
+        return candidates;
+    };
 
-        // Deterministic pick: (step*7919 mod count)-th allowed non-eos token id in id order
+    // Helper: choose next token id from candidates using the walk strategy.
+    auto chooseWalk = [&](size_t step, const std::vector<int>& candidates) -> int32_t {
         size_t count = candidates.size();
-        size_t pick = (step * 7919u) % count;
-        int32_t chosenId = static_cast<int32_t>(candidates[pick]);
-
-        std::vector<int> nextSet;
-        if (!GMask_Advance(g, tok, set, chosenId, &nextSet)) {
-            break;  // should not happen for an allowed token
+        if (count == 0) return -1;
+        if (isMidWalk) {
+            size_t pick = (step * 7919u) % count;
+            return static_cast<int32_t>(candidates[pick]);
+        } else {
+            // hash: pick the candidate with the largest splitmix64(step * 131071 + id)
+            uint64_t bestHash = 0;
+            int32_t bestId = candidates[0];
+            for (int id : candidates) {
+                uint64_t h = SplitMix64Mix(static_cast<uint64_t>(step) * 131071ULL + static_cast<uint64_t>(id));
+                if (h > bestHash) {
+                    bestHash = h;
+                    bestId = id;
+                }
+            }
+            return bestId;
         }
-        set = std::move(nextSet);
-    }
+    };
 
-    // Print results
-    size_t S = times.size();
-    std::printf("vocab %d trie_nodes %zu build_ms %.3f\n", trie.vocab, trie.nodes.size(), buildMs);
+    // Helper: print a timing summary line.
+    auto printSummary = [&](const char* label, std::vector<double>& times) {
+        size_t S = times.size();
+        if (S == 0) {
+            std::printf("%s steps 0 mean_ms 0 p50_ms 0 p95_ms 0 max_ms 0\n", label);
+            return;
+        }
+        std::sort(times.begin(), times.end());
+        double sum = 0;
+        for (double t : times) sum += t;
+        double mean = sum / static_cast<double>(S);
+        double p50 = times[static_cast<size_t>(0.50 * static_cast<double>(S - 1))];
+        double p95 = times[static_cast<size_t>(0.95 * static_cast<double>(S - 1))];
+        double maxMs = times[S - 1];
+        std::printf("%s steps %zu mean_ms %.3f p50_ms %.3f p95_ms %.3f max_ms %.3f\n",
+                    label, S, mean, p50, p95, maxMs);
+    };
 
-    if (S == 0) {
-        std::printf("mask steps 0 mean_ms 0 p50_ms 0 p95_ms 0 max_ms 0\n");
+    if (isNfa) {
+        // NFA: one pass exactly as today (GMask_Compute / GMask_Advance).
+        std::vector<int> set;
+        Gram_Start(g, &set);
+
+        std::vector<double> times;
+        times.reserve(steps);
+
+        for (size_t step = 0; step < steps; ++step) {
+            std::vector<uint8_t> allowed;
+            auto t0 = std::chrono::steady_clock::now();
+            GMask_Compute(g, trie, set, &allowed);
+            auto t1 = std::chrono::steady_clock::now();
+            times.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+
+            // Collect allowed non-eos token ids in id order (ascending).
+            std::vector<int> candidates;
+            for (int i = 0; i < static_cast<int>(allowed.size()); ++i) {
+                if (allowed[i] && i != tok.eos) {
+                    candidates.push_back(i);
+                }
+            }
+            if (candidates.empty()) break;
+
+            int32_t chosenId = chooseWalk(step, candidates);
+            chosenIds.push_back(chosenId);
+
+            std::vector<int> nextSet;
+            if (!GMask_Advance(g, tok, set, chosenId, &nextSet)) {
+                break;
+            }
+            set = std::move(nextSet);
+        }
+
+        printSummary("mask", times);
         return 0;
     }
 
-    std::sort(times.begin(), times.end());
-    double sum = 0;
-    for (double t : times) sum += t;
-    double mean = sum / static_cast<double>(S);
-    double p50 = times[static_cast<size_t>(0.50 * static_cast<double>(S - 1))];
-    double p95 = times[static_cast<size_t>(0.95 * static_cast<double>(S - 1))];
-    double maxMs = times[S - 1];
+    // DFA path.
+    // Pass 1 (cold): fresh DFA, times include the lazy fill; drive the walk with GDfa_Mask and GDfa_Advance.
+    GDfa d;
+    GDfa_Init(g, &d);
+    d.memoCap = 0;  // memo off for cold pass
 
-    std::printf("mask steps %zu mean_ms %.3f p50_ms %.3f p95_ms %.3f max_ms %.3f\n",
-                S, mean, p50, p95, maxMs);
+    std::vector<double> coldTimes;
+    coldTimes.reserve(steps);
+
+    int32_t s = d.start;
+    for (size_t step = 0; step < steps; ++step) {
+        auto t0 = std::chrono::steady_clock::now();
+        const uint8_t* mask = GDfa_Mask(&d, flat, s, static_cast<size_t>(trie.vocab));
+        auto t1 = std::chrono::steady_clock::now();
+        if (!mask) break;  // overflow
+        coldTimes.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+
+        std::vector<int> candidates = candidatesFromMask(mask);
+        if (candidates.empty()) break;
+
+        int32_t chosenId = chooseWalk(step, candidates);
+        chosenIds.push_back(chosenId);
+
+        int32_t nextS = -1;
+        int32_t adv = GDfa_Advance(&d, tok, s, chosenId, &nextS);
+        if (adv != 1) break;
+        s = nextS;
+    }
+
+    printSummary("mask", coldTimes);
+
+    // Pass 2 (warm): same DFA d, replay the recorded ids, timing mask calls only.
+    {
+        std::vector<double> warmTimes;
+        warmTimes.reserve(chosenIds.size());
+
+        int32_t replayS = d.start;
+        for (int32_t id : chosenIds) {
+            auto t0 = std::chrono::steady_clock::now();
+            const uint8_t* mask = GDfa_Mask(&d, flat, replayS, static_cast<size_t>(trie.vocab));
+            auto t1 = std::chrono::steady_clock::now();
+            if (!mask) break;
+            warmTimes.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+
+            int32_t nextS = -1;
+            int32_t adv = GDfa_Advance(&d, tok, replayS, id, &nextS);
+            if (adv != 1) break;
+            replayS = nextS;
+        }
+
+        printSummary("warm", warmTimes);
+    }
+
+    // Pass 3 (memo): set memoCap = 64, replay once untimed to fill the memo, then replay timed.
+    {
+        d.memoCap = 64;
+
+        // First replay: untimed, to fill the memo.
+        {
+            int32_t replayS = d.start;
+            for (int32_t id : chosenIds) {
+                const uint8_t* mask = GDfa_Mask(&d, flat, replayS, static_cast<size_t>(trie.vocab));
+                if (!mask) break;
+                int32_t nextS = -1;
+                int32_t adv = GDfa_Advance(&d, tok, replayS, id, &nextS);
+                if (adv != 1) break;
+                replayS = nextS;
+            }
+        }
+
+        // Second replay: timed.
+        {
+            std::vector<double> memoTimes;
+            memoTimes.reserve(chosenIds.size());
+
+            int32_t replayS = d.start;
+            for (int32_t id : chosenIds) {
+                auto t0 = std::chrono::steady_clock::now();
+                const uint8_t* mask = GDfa_Mask(&d, flat, replayS, static_cast<size_t>(trie.vocab));
+                auto t1 = std::chrono::steady_clock::now();
+                if (!mask) break;
+                memoTimes.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+
+                int32_t nextS = -1;
+                int32_t adv = GDfa_Advance(&d, tok, replayS, id, &nextS);
+                if (adv != 1) break;
+                replayS = nextS;
+            }
+
+            printSummary("memo", memoTimes);
+        }
+    }
+
+    // Print DFA stats.
+    std::printf("dfa_states %zu trans_filled %zu memo_hits %zu memo_misses %zu\n",
+                d.sets.size(), d.transFilled, d.memoHits, d.memoMisses);
+
     return 0;
 }
 
@@ -738,19 +899,52 @@ int main(int argc, char** argv) {
         return Check(argv[2], argv[3]);
     }
     if (cmd == "maskbench") {
-        if (argc < 4 || argc > 6) {
+        if (argc < 4) {
             Usage();
             return 2;
         }
         size_t steps = 64;
-        if (argc >= 5) {
-            if (!ParseSize(argv[4], &steps)) { Usage(); return 2; }
+        std::string impl = "dfa";  // default
+        std::string walk = "mid";  // default
+
+        // Count positional arguments (non-flags and their values)
+        std::vector<std::string> positionals;
+        int i = 4;
+        while (i < argc) {
+            std::string arg = argv[i];
+            if (arg == "--impl") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                impl = argv[i + 1];
+                if (impl != "nfa" && impl != "dfa") { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--walk") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                walk = argv[i + 1];
+                if (walk != "mid" && walk != "hash") { Usage(); return 2; }
+                i += 2;
+            } else if (arg.find("--") == 0) {
+                // Unknown flag
+                Usage();
+                return 2;
+            } else {
+                positionals.push_back(arg);
+                ++i;
+            }
         }
+
+        // Parse positionals: steps (optional), ctxjson (optional)
         static const std::string kDefaultCtx =
             "{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134},"
             "{\"id\":\"shears\",\"side\":\"buy\",\"qty\":4,\"lo\":148,\"hi\":229}]}";
-        std::string ctxJson = (argc >= 6) ? argv[5] : kDefaultCtx;
-        return MaskBench(argv[2], argv[3], steps, ctxJson);
+        std::string ctxJson = kDefaultCtx;
+        if (!positionals.empty()) {
+            if (!ParseSize(positionals[0].c_str(), &steps)) { Usage(); return 2; }
+        }
+        if (positionals.size() >= 2) {
+            ctxJson = positionals[1];
+        }
+
+        return MaskBench(argv[2], argv[3], steps, ctxJson, impl, walk);
     }
     Usage();
     return 2;
