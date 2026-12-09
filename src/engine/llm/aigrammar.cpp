@@ -394,11 +394,3 @@ TEST(AiGrammarGoal, RejectsTooManyKinds) {
     EXPECT_NE(err.find("too many"), std::string::npos) << err;
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
-#ifdef RAYLIBGAME_UNIT_TESTS
-TEST(AiGrammarGoal, TmpDump) {
-    AiJson ctx; std::string err, text;
-    AiJson_Parse(R"({"kinds":["a","b"],"targets":["x"],"current":[]})", &ctx, &err);
-    AiGrammar_GoalText(ctx, &text, &err);
-    printf("%s\n", text.c_str());
-}
-#endif
