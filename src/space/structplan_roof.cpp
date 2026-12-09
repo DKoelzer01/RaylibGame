@@ -135,14 +135,31 @@ void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint
     }
 }
 
-// One slope plane rising from the c0 eave, at most 12 cells; past that a Slab2 deck at the top.
-void Shed(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM) {
+// One slope plane rising from the c0 eave, at most 12 cells; past that a Slab2 deck at the top. Both ends and the high
+// side are closed with wall-material Blocks, as the gable ends are: without them you see into the building under the roof.
+void Shed(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM) {
     const RoofAxes R(V);
     const int rows = std::min(R.s, 6);
     for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
         for (int r = 0; r < rows; ++r) AddSlope(out, seen, R, a, b + 2 * r, R.c0 + 2 * r, -1, roofM);
         for (int r = rows; r < R.s; ++r) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows - 1, R.c0 + 2 * r), 0, roofM);
     }
+    // Under the slope at row r (from the c0 eave) the cells y in [b, b+2r) are free: r Blocks. Under the deck the slope
+    // tops out at b + 2*rows - 2, so rows - 1 Blocks reach up to it.
+    for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
+        for (int r = 0; r < rows; ++r)
+            for (int k = 0; k < r; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, wallM);
+        for (int r = rows; r < R.s; ++r)
+            for (int k = 0; k < rows - 1; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, wallM);
+        if (R.aLen == 2) break; // one column: both ends are the same
+    }
+    // The high side (the last span column): the top slope's cut cell leaves the cells y in [b, b + 2*(rows - 1)) open, so
+    // the whole length gets a wall there. With a deck the deck's far edge column takes the same wall.
+    for (int a = R.a0; a < R.a0 + R.aLen; a += 2)
+        for (int k = 0; k < rows - 1; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * (rows - 1)), 0, wallM);
+    if (R.s > rows)
+        for (int a = R.a0; a < R.a0 + R.aLen; a += 2)
+            for (int k = 0; k < rows - 1; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * (R.s - 1)), 0, wallM);
 }
 
 // Hip (and cone): stepped rings. Ring k covers the 2x2 columns i in [k, V.w-1-k], j in [k, V.h-1-k] at y = b + 2k;
@@ -210,7 +227,7 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
         if (kind != "gable" && kind != "shed" && kind != "hip" && kind != "cone" && kind != "flat" && kind != "sawtooth") kind = "gable";
         if (s > 12 && (kind == "gable" || kind == "hip" || kind == "cone")) kind = "flat";
         if (s < 2) kind = "flat";
-        if (kind == "shed") Shed(out, seen, V, b, roofM);
+        if (kind == "shed") Shed(out, seen, V, b, roofM, wallM);
         else if (kind == "flat") Flat(out, seen, V, b, roofM, wallM);
         else if (kind == "sawtooth") Sawtooth(out, seen, V, b, roofM, glassM);
         else if (kind == "hip" || kind == "cone") Hip(out, seen, V, b, roofM);
@@ -346,6 +363,53 @@ TEST(StructRoof, ShedCoversTop) {
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     CheckRoof(out, st->storeyCells, 16, 12);
+}
+
+// The shed closes the gap under its high side: every cell column of the far 2-cell span column, up to the top slope, is
+// held by a Roof-role part (the end walls and the high-side wall), so nothing shows into the building from outside.
+TEST(StructRoof, ShedClosedUnderHighSide) {
+    const StructKind* k = StructKind_Get("cottage");
+    ASSERT_TRUE(k != nullptr);
+    const BuildingStyle* st = nullptr;
+    for (const std::string& culture : k->cultures) {
+        st = StructStyle_Get(culture);
+        if (st != nullptr) break;
+    }
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "shed";
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 6 } };
+    m.w = 8;
+    m.h = 6;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 16, 12);
+    CheckNoSharedCells(out);
+    // Roof axes as the builder sees them: a along the longer side, c across it.
+    const SpRect& V = m.volumes[0];
+    const bool alongX = V.w >= V.h;
+    const int a0 = 2 * (alongX ? V.x : V.y);
+    const int aLen = 2 * (alongX ? V.w : V.h);
+    const int c0 = 2 * (alongX ? V.y : V.x);
+    const int s = alongX ? V.h : V.w;
+    const int b = st->storeyCells;
+    std::set<std::array<int, 3>> held;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        if (out.roles[i] != SpRole::Roof) continue;
+        fp.clear();
+        Plot::Footprint(out.parts[i], fp);
+        for (const auto& c : fp) held.insert({ c.first.x, c.first.y, c.first.z });
+    }
+    for (int a = a0; a < a0 + aLen; a += 2)
+        for (int c = c0 + 2 * (s - 1); c < c0 + 2 * s; ++c)
+            for (int y = b; y < b + 2 * (s - 1); ++y) EXPECT_EQ(held.count({ a, y, c }), 1u) << a << "," << y << "," << c;
 }
 
 // Flat covers the top with Slab2 plus a parapet ring of Blocks one cell up; sawtooth tiles the span with Slope2 teeth
