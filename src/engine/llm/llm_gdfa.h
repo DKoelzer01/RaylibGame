@@ -26,13 +26,25 @@ struct GDfa {
     std::unordered_map<uint64_t, std::vector<int32_t>> intern;  // set hash -> state ids with that hash
     std::vector<int32_t> trans;          // state*256+byte: kGDfaUnknown, kGDfaDead or the next state
     std::vector<uint8_t> accepting;      // per state: Gram_Accepting
+    std::vector<uint8_t> mask;           // scratch for GDfa_Mask
+    std::vector<int32_t> stackNode, stackState;  // scratch for GDfa_Mask: the walk's (node, state) stack
+    struct Memo {
+        int32_t state = -1;
+        size_t len = 0;
+        uint64_t stamp = 0;
+        std::vector<uint8_t> mask;
+    };
+    size_t memoCap = 64;  // 0 = off
+    std::vector<Memo> memo;
+    uint64_t memoClock = 0;
+    size_t memoHits = 0, memoMisses = 0;
     int32_t start = -1;
     size_t maxStates = 20000;
     bool overflow = false;               // a new state was refused because sets.size() >= maxStates
     size_t transFilled = 0;              // trans entries computed so far
 };
-// reset sets/intern/trans/accepting/overflow/transFilled (keep maxStates); d->g=&g; intern Gram_Start's set as state 0
-// even if maxStates is 1; start=0
+// reset sets/intern/trans/accepting/overflow/transFilled/memo/memoClock/memoHits/memoMisses (keep maxStates and memoCap);
+// d->g=&g; intern Gram_Start's set as state 0 even if maxStates is 1; start=0
 void GDfa_Init(const LlmGrammar& g, GDfa* d);
 // existing state id, or a new one; kGDfaOverflow (and d->overflow=true) when new and sets.size() >= maxStates.
 // New state: push set, 256 x kGDfaUnknown into trans, accepting flag = Gram_Accepting
@@ -46,3 +58,8 @@ bool GDfa_Accepting(const GDfa& d, int32_t s);
 // ok only if the state accepts; id out of range, type not 1 or 6, or empty raw -> 0; else GDfa_Step every byte of t.raw[id];
 // a dead step -> 0; an overflow step -> -1.
 int32_t GDfa_Advance(GDfa* d, const LlmTokenizer& t, int32_t s, int32_t id, int32_t* out);
+// Allowed-token mask for DFA state s; size maskLen (>= ft.vocab, else nullptr). Bit-identical to GMask_Compute on
+// sets[s] for ids < ft.vocab (eos set only if 0 <= eos < vocab and the state accepts); ids >= vocab are 0. nullptr if a
+// step overflows (d->overflow set). With memoCap > 0, per-(state, maskLen) masks are memoised with LRU eviction; a
+// returned pointer is valid until the next GDfa_Mask call on d.
+const uint8_t* GDfa_Mask(GDfa* d, const GFlatTrie& ft, int32_t s, size_t maskLen);
