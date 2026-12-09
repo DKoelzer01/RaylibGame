@@ -1458,7 +1458,7 @@ int main(int argc, char** argv)
         InitWindow(winW, winH, windowTitle(playNewSeconds > 0.0 ? "play-new" : playLoadSeconds > 0.0 ? "play-load" : "bench").c_str()); // #520
         FramePacer_SetTarget(std::max(0, benchFps)); SetFrameTarget(std::max(0, benchFps)); // --fps N caps it (frame-rate-dependence checks); 0 = uncapped
     }
-    if (vramReport && IsWindowReady()) GpuMem_Install(); // --vram (#302): count GPU allocations per subsystem from here on
+    if ((vramReport || EnvFlag("RAYLIBGAME_GPUMEM")) && IsWindowReady()) GpuMem_Install(); // --vram (#302): count GPU allocations per subsystem from here on; RAYLIBGAME_GPUMEM=1 (#3336): the same for a scenario that reads GpuMem_Stats()
     // A long world-generation step (the erosion bake, #362) runs on a thread; meanwhile draw the loading screen with its
     // progress, so the window stays responsive. From inside a frame (the debug menu's Regenerate) just wait.
     gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
