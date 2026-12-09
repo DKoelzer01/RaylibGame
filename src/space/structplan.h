@@ -142,6 +142,7 @@ struct BuildingStyle {
 const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
 void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) 1-cell Slope eaves (role Roof) outside the pitched roofs
+void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D4) chimney / smokestack from p.features (role Column)
 
 // Building kinds (#3244 E2 C5); loaded by structstyle.cpp.
 struct SpSizeClass { std::string name; float minSide = 0.f, maxSide = 0.f; }; // footprint side length in metres (longer side)
