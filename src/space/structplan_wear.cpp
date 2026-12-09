@@ -1,8 +1,10 @@
 // (#3244 E12 C32) Wear: monotone keyed removal by role, durability and height; design note §5.1
+// wall-line parts (wall, trim, window, door) follow a smooth top profile (C33)
 #include "structplan.h"
 #include "decor.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -23,6 +25,26 @@ uint32_t fmix32(uint32_t h) {
 uint32_t Hash(uint64_t x) {
     x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
     return (uint32_t)x;
+}
+
+// (C33) The wall-top profile needs a value that varies slowly along a wall line, so it is drawn from a lattice of
+// hashed corners (one lattice step per 3 bu = 6 cells) instead of the per-part draw u, which would pit the wall.
+float Lattice(unsigned seed, int ix, int iz) {
+    uint32_t h = Hash((uint64_t)seed * 0x9e3779b97f4a7c15ull ^ 0x5157ull);
+    for (int key : { ix, iz })
+        h = fmix32(h ^ ((uint32_t)key * 0x9e3779b1u));
+    return (h >> 8) * (1.0f / 16777216.0f); // 0..1
+}
+
+// (C33) Bilinear value noise over the lattice, smoothstep-eased: 0..1.
+float ValueNoise(unsigned seed, float x, float z) {
+    const int ix = (int)std::floor(x), iz = (int)std::floor(z);
+    const float fx = x - ix, fz = z - iz;
+    const float tx = fx * fx * (3.f - 2.f * fx);
+    const float tz = fz * fz * (3.f - 2.f * fz);
+    const float a = Lattice(seed, ix, iz), b = Lattice(seed, ix + 1, iz);
+    const float c = Lattice(seed, ix, iz + 1), d = Lattice(seed, ix + 1, iz + 1);
+    return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz;
 }
 
 float WearRate(SpRole role) {
@@ -78,13 +100,25 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
 
         const float f = std::clamp(w * rate / d * height, 0.f, 1.f);
 
-        // Chain each key through the mixer so (1,2,3) and (3,2,1) draw different numbers.
-        uint32_t h = Hash((uint64_t)seed * 0x9e3779b97f4a7c15ull);
-        for (int key : { p.origin.x, p.origin.y, p.origin.z, (int)p.type })
-            h = fmix32(h ^ ((uint32_t)key * 0x9e3779b1u));
-        const float u = (h >> 8) * (1.0f / 16777216.0f);
+        bool drop = false;
+        if (role == SpRole::Wall || role == SpRole::Trim || role == SpRole::Window || role == SpRole::Door) {
+            // (C33) The wall line is cut by one smooth top profile: s grows with w (monotone), and the noise over the
+            // wall-column lattice (3 bu a step) makes the cut follow the wall instead of pitting it part by part.
+            const float s = w * rate / d;
+            const int bx = p.origin.x >= 0 ? p.origin.x / 2 : (p.origin.x - 1) / 2;
+            const int bz = p.origin.z >= 0 ? p.origin.z / 2 : (p.origin.z - 1) / 2;
+            const float n = ValueNoise(seed, bx / 3.0f, bz / 3.0f); // 0..1
+            drop = (1.0f - rise(p)) < s * (0.4f + 0.8f * n);
+        } else {
+            // Chain each key through the mixer so (1,2,3) and (3,2,1) draw different numbers.
+            uint32_t h = Hash((uint64_t)seed * 0x9e3779b97f4a7c15ull);
+            for (int key : { p.origin.x, p.origin.y, p.origin.z, (int)p.type })
+                h = fmix32(h ^ ((uint32_t)key * 0x9e3779b1u));
+            const float u = (h >> 8) * (1.0f / 16777216.0f);
+            drop = u < f;
+        }
 
-        if (u >= f) {
+        if (!drop) {
             keptParts.push_back(p);
             keptRoles.push_back(role);
         }
@@ -188,5 +222,53 @@ TEST(StructWear, MonotoneSweep) {
 
         ASSERT_LT(keys80.size(), keys0.size());
     }
+}
+
+// (C33) A wall column that survives wear keeps its lower blocks: the profile lowers the top, it never pits the wall.
+TEST(StructWear, WallColumnsHaveNoGaps) {
+    bool sawPartialColumn = false;
+
+    for (unsigned seed = 1; seed <= 10; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 2;
+
+        std::map<std::pair<int, int>, std::vector<int>> cols0, colsHalf;
+        for (float w : { 0.f, 0.5f }) {
+            brief.wear = w;
+            SpBuilt out;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss));
+
+            auto& cols = w == 0.f ? cols0 : colsHalf;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                if (out.roles[i] != SpRole::Wall || out.parts[i].type != PartType::Block) continue;
+                cols[{ out.parts[i].origin.x, out.parts[i].origin.z }].push_back(out.parts[i].origin.y);
+            }
+        }
+        for (auto& kv : cols0) std::sort(kv.second.begin(), kv.second.end());
+        for (auto& kv : colsHalf) std::sort(kv.second.begin(), kv.second.end());
+
+        for (const auto& kv : cols0) {
+            const auto kept = colsHalf.find(kv.first);
+            const size_t m = kept == colsHalf.end() ? 0 : kept->second.size();
+            if (m > kv.second.size()) {
+                ADD_FAILURE() << "seed " << seed << " column " << kv.first.first << "," << kv.first.second
+                              << " has a gap";
+                continue;
+            }
+            for (size_t i = 0; i < m; ++i)
+                if (kept->second[i] != kv.second[i]) {
+                    ADD_FAILURE() << "seed " << seed << " column " << kv.first.first << "," << kv.first.second
+                                  << " has a gap";
+                    break;
+                }
+            if (m > 0 && m < kv.second.size()) sawPartialColumn = true;
+        }
+    }
+
+    EXPECT_TRUE(sawPartialColumn);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
