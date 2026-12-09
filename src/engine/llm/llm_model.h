@@ -1,6 +1,7 @@
 #pragma once
 // LLM forward pass and generation (#3117). Plain C++17, no raylib, no threads.
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include "llm/llm_format.h"
@@ -16,9 +17,14 @@ struct LlmLayer { LlmMat q, k, v, o, gate, up, down; std::vector<float> attnNorm
 
 struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers; };
 
-struct LlmKv { std::vector<float> k, v; uint32_t len = 0; };
+// A read-only shared prefix (persona tokens), built once: slabs hold nLayers * len * kvDim floats, layer stride = len.
+struct LlmKvPrefix { std::vector<float> k, v; uint32_t len = 0; uint64_t key = 0; };
+// len = ABSOLUTE position count (prefix->len + positions in the own slab); position t < prefix->len lives in the prefix.
+struct LlmKv { std::vector<float> k, v; uint32_t len = 0; std::shared_ptr<const LlmKvPrefix> prefix; };
 
 struct LlmAdapter;  // llm/llm_lora.h; only a pointer crosses this header.
+
+bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens, LlmKvPrefix* out);
 
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
