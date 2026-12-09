@@ -36,14 +36,14 @@ constexpr int kPhaseCount = (int)(sizeof(kPhases) / sizeof(kPhases[0]));
 
 struct St { int phase = 0; long start = 0; double ms = 0.0; Image ref{}; int timed = 0; } st;
 
-// The checkerboard's place: top centre, clear of the minimap, the hotbar and the bars.
-int CheckX() { return GetScreenWidth() / 2 - kCheck / 2; }
-const int kCheckY = 2;
+// The checkerboard's place: left edge, mid height, clear of the compass, minimap, hotbar and bars.
+int CheckX() { return 6; }
+int CheckY() { return GetScreenHeight() / 2 - kCheck / 2; }
 void DrawChecker() {
-    DrawRectangle(CheckX(), kCheckY, kCheck, kCheck, BLACK);
+    DrawRectangle(CheckX(), CheckY(), kCheck, kCheck, BLACK);
     for (int j = 0; j < kCheck; ++j)
         for (int i = 0; i < kCheck; ++i)
-            if (((i + j) & 1) == 0) DrawRectangle(CheckX() + i, kCheckY + j, 1, 1, WHITE);
+            if (((i + j) & 1) == 0) DrawRectangle(CheckX() + i, CheckY() + j, 1, 1, WHITE);
 }
 
 // The view: from 1.7 m over the start, looking 3 m ahead and down at the grass.
@@ -65,7 +65,7 @@ double BlockDiff(const Image& a, const Image& b) {
     for (int by = 0; by < kBy; ++by)
         for (int bx = 0; bx < kBx; ++bx) {
             const int x0 = bx * a.width / kBx, x1 = (bx + 1) * a.width / kBx, y0 = by * a.height / kBy, y1 = (by + 1) * a.height / kBy;
-            if (y0 < kCheckY + kCheck && x1 > CheckX() && x0 < CheckX() + kCheck) continue; // the checkerboard's blocks
+            if (y0 < CheckY() + kCheck && y1 > CheckY() && x1 > CheckX() && x0 < CheckX() + kCheck) continue; // the checkerboard's blocks
             double sa[3] = {}, sb[3] = {}; int n = 0;
             for (int y = y0; y < y1; y += 2)
                 for (int x = x0; x < x1; x += 2) {
@@ -81,12 +81,12 @@ double BlockDiff(const Image& a, const Image& b) {
 
 // How many of the checkerboard's pixels are not what was drawn (0: the UI is native).
 int CheckerErrors(const Image& im) {
-    if (!im.data || im.width < CheckX() + kCheck || im.height < kCheckY + kCheck) return kCheck * kCheck;
+    if (!im.data || im.width < CheckX() + kCheck || im.height < CheckY() + kCheck) return kCheck * kCheck;
     const Color* p = (const Color*)im.data;
     int bad = 0;
     for (int j = 0; j < kCheck; ++j)
         for (int i = 0; i < kCheck; ++i) {
-            const Color px = p[(size_t)(kCheckY + j) * im.width + CheckX() + i];
+            const Color px = p[(size_t)(CheckY() + j) * im.width + CheckX() + i];
             const unsigned char want = ((i + j) & 1) == 0 ? 255 : 0;
             if (px.r != want || px.g != want || px.b != want) ++bad;
         }
