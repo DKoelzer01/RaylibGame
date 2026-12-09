@@ -8666,10 +8666,14 @@ int main(int argc, char** argv)
                         static long long fillTick = -1000000, fillStart = -1; static float poured = 0.0f;
                         const long long tk = Fluid::GetStats().ticks;
                         if (fillStart < 0) fillStart = tk;
-                        const float target = damCrest - 0.3f, su0 = surfaceAt(damUp, damLvU);
+                        const float target = damCrest - 0.3f;
+                        // Pour 30 m further upstream than the sample column, so the fresh water column does not feed the sample.
+                        const Vector3 damPour = off(damDir, damDown, -30.0f);
+                        const float sp = surfaceAt(damPour, damLvU);
+                        const float su0 = surfaceAt(damUp, damLvU);
                         world.camera.position = p->toWorld(at(off(damDir, damDown, 14.0f), damCrest + 3.5f)); world.camera.target = p->toWorld(at(off(damDir, damDown, -20.0f), damLevel));
                         world.camera.up = p->dirToWorld(damDir); player.position = world.renderOrigin + world.camera.position;
-                        if (tk - fillTick >= 8) { fillTick = tk; poured += Fluid::Pour(*p, at(damUp, su0 > -1e8f ? su0 + 0.2f : damLvU - 0.3f), 15.0f); }
+                        if (tk - fillTick >= 8) { fillTick = tk; poured += Fluid::Pour(*p, at(damPour, sp > -1e8f ? sp + 0.2f : damLvU - 0.3f), 15.0f); }
                         const double fillFt = (double)(tk - fillStart) * 0.025;
                         if (su0 >= target || fillFt > 200.0 || GetTime() - damT0 > 300.0) {
                             printf("bench: dam: pre-fill: upstream surface %.2f m (target %.2f m = crest - 0.3), %.0f m^3 poured, %.0f fluid s, %.0f wall s\n", su0, target, poured, fillFt, GetTime() - damT0);
