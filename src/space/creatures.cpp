@@ -32,6 +32,8 @@ std::string ReadFile(const char* path) {
 bool ToFloat(const std::string& v, float& out) { char* end = nullptr; out = strtof(v.c_str(), &end); return end && end != v.c_str() && *end == '\0'; }
 } // namespace
 
+extern int worldDifficulty; // survival.cpp: 0 peaceful (= easy), 1 normal, 2 hard
+
 // ---- Factions ----
 int FactionTable::find(const std::string& name) const {
     for (size_t i = 0; i < names.size(); ++i) if (names[i] == name) return (int)i;
@@ -116,21 +118,19 @@ const char* Move_Name(MoveKind k) {
     return "approach";
 }
 
-bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* error) {
+bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* error, int difficulty) {
     const auto parts = SplitOn(line, '|');
     if (parts.size() < 2 || parts[0].empty() || parts[1].empty()) { if (error) *error = "needs 'id | faction | key=value ...'"; return false; }
     c = CreatureSpec{};
     c.id = parts[0];
     c.faction = parts[1];
+    c.rowLine = line;
     auto fail = [&](const std::string& why) { if (error) *error = c.id + ": " + why; return false; };
     std::string rest;
     for (size_t k = 2; k < parts.size(); ++k) rest += parts[k] + " ";
     std::istringstream ws(rest);
     std::string tok;
-    while (ws >> tok) {
-        const size_t eq = tok.find('=');
-        if (eq == std::string::npos) return fail("'" + tok + "' is not key=value");
-        const std::string k = tok.substr(0, eq), v = tok.substr(eq + 1);
+    auto apply = [&](CreatureSpec& c, const std::string& k, const std::string& v) -> bool {
         float f = 0.0f;
         auto num = [&](float& dst) { if (!ToFloat(v, f)) return false; dst = f; return true; };
         bool ok = true;
@@ -316,8 +316,85 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
             for (int e = 0; e < 5; ++e) if (k.substr(6) == kNames[e]) { c.sounds[e] = v; ok = true; }
         } else return fail("unknown key '" + k + "'");
         if (!ok) return fail("bad value for " + k + ": '" + v + "'");
+        return true;
+    };
+    std::vector<std::pair<std::string, std::string>> overrides; // key@difficulty tokens for `difficulty`
+    while (ws >> tok) {
+        const size_t eq = tok.find('=');
+        if (eq == std::string::npos) return fail("'" + tok + "' is not key=value");
+        const std::string k = tok.substr(0, eq), v = tok.substr(eq + 1);
+        const size_t at = k.find('@');
+        if (at == std::string::npos) { if (!apply(c, k, v)) return false; continue; }
+        const std::string suffix = k.substr(at + 1), key = k.substr(0, at);
+        const int d = Difficulty_Index(suffix);
+        if (d < 0) return fail("unknown difficulty '" + suffix + "' in '" + k + "' (easy, normal, hard)");
+        CreatureSpec scratch; // every override is checked, whichever difficulty it is for
+        if (!apply(scratch, key, v)) return false;
+        if (d == difficulty) overrides.push_back({ key, v });
+    }
+    for (const auto& o : overrides) if (!apply(c, o.first, o.second)) return false;
+    return true;
+}
+
+// (#3265) Per-difficulty tuning (difficulty.txt): easy = the Peaceful world, normal, hard.
+int Difficulty_Index(const std::string& name) {
+    if (name == "easy") return 0;
+    if (name == "normal") return 1;
+    if (name == "hard") return 2;
+    return -1;
+}
+
+bool Difficulty_ParseTable(const std::string& text, DifficultyTable& out, std::string* error) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        const auto parts = SplitOn(line, '|');
+        if (parts.size() != 2) { if (error) *error = "needs 'difficulty | key=value ...'"; return false; }
+        const int d = Difficulty_Index(parts[0]);
+        if (d < 0) { if (error) *error = "unknown difficulty '" + parts[0] + "'"; return false; }
+        std::istringstream ws(parts[1]);
+        std::string tok;
+        while (ws >> tok) {
+            const size_t eq = tok.find('=');
+            if (eq == std::string::npos) { if (error) *error = parts[0] + ": unknown key '" + tok + "'"; return false; }
+            const std::string k = tok.substr(0, eq), v = tok.substr(eq + 1);
+            float f = 0.0f;
+            if (!ToFloat(v, f)) { if (error) *error = parts[0] + ": bad value for " + k + ": '" + v + "'"; return false; }
+            if (k == "react") { if (f < 0.0f) { if (error) *error = parts[0] + ": bad value for " + k + ": '" + v + "'"; return false; } out.t[d].react = f; }
+            else if (k == "sight" || k == "hearing" || k == "cooldown") {
+                if (f <= 0.0f) { if (error) *error = parts[0] + ": bad value for " + k + ": '" + v + "'"; return false; }
+                if (k == "sight") out.t[d].sight = f; else if (k == "hearing") out.t[d].hearing = f; else out.t[d].cooldown = f;
+            } else { if (error) *error = parts[0] + ": unknown key '" + k + "'"; return false; }
+        }
     }
     return true;
+}
+
+const DifficultyTable& Difficulty_Table() {
+    static DifficultyTable t;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        std::string err;
+        if (!Difficulty_ParseTable(ReadFile("resources/data/difficulty.txt"), t, &err)) {
+            fprintf(stderr, "difficulty.txt: %s\n", err.c_str());
+            t = DifficultyTable{}; // a bad line: the defaults, not half a table
+        }
+    }
+    return t;
+}
+
+const DifficultyTune& Difficulty_Tune(int d) { return Difficulty_Table().t[std::clamp(d, 0, kDifficulties - 1)]; }
+
+float Difficulty_ReactDelay(int d) { return Difficulty_Tune(d).react; }
+
+void Difficulty_Apply(CreatureSpec& c, int d) {
+    const DifficultyTune& t = Difficulty_Tune(d);
+    c.sight *= t.sight;
+    c.hearing *= t.hearing;
+    c.cooldown *= t.cooldown;
 }
 
 bool Creatures_On() {
@@ -325,21 +402,34 @@ bool Creatures_On() {
     return on;
 }
 
+static int gResolvedFor = -1; // (#3265) the difficulty AllMut()'s rows are resolved for
 static std::vector<CreatureSpec>& AllMut() {
     static std::vector<CreatureSpec> all;
     static bool loaded = false;
+    const int d = std::clamp(worldDifficulty, 0, kDifficulties - 1);
     if (!loaded) {
         loaded = true;
+        gResolvedFor = d;
         std::istringstream in(ReadFile("resources/data/creatures.txt"));
         std::string line;
         while (std::getline(in, line)) {
             const std::string t = Trim(line);
             if (t.empty() || t[0] == '#') continue;
             CreatureSpec c; std::string err;
-            if (!Creatures_ParseLine(t, c, &err)) { fprintf(stderr, "creatures.txt: %s\n", err.c_str()); continue; }
+            if (!Creatures_ParseLine(t, c, &err, d)) { fprintf(stderr, "creatures.txt: %s\n", err.c_str()); continue; }
+            Difficulty_Apply(c, d);
             c.factionIdx = Factions().find(c.faction);
             if (c.factionIdx < 0) fprintf(stderr, "creatures.txt: %s: faction '%s' is not in factions.txt\n", c.id.c_str(), c.faction.c_str());
             all.push_back(c);
+        }
+    } else if (gResolvedFor != d) { // the world's difficulty changed: re-resolve each row from its text, in place (pointers stay valid)
+        gResolvedFor = d;
+        for (CreatureSpec& o : all) {
+            CreatureSpec c; std::string err;
+            if (o.rowLine.empty() || !Creatures_ParseLine(o.rowLine, c, &err, d)) continue;
+            Difficulty_Apply(c, d);
+            c.factionIdx = o.factionIdx;
+            o = c;
         }
     }
     return all;
@@ -348,11 +438,13 @@ static std::vector<CreatureSpec>& AllMut() {
 const std::vector<CreatureSpec>& Creature_All() { return AllMut(); }
 
 bool Creatures_TestAdd(const std::string& line, std::string* error) {
+    std::vector<CreatureSpec>& all = AllMut(); // resolves for the current difficulty first
     CreatureSpec c;
-    if (!Creatures_ParseLine(line, c, error)) return false;
+    if (!Creatures_ParseLine(line, c, error, gResolvedFor)) return false;
+    Difficulty_Apply(c, gResolvedFor);
     c.factionIdx = Factions().find(c.faction);
-    for (CreatureSpec& o : AllMut()) if (o.id == c.id) { o = c; return true; }
-    AllMut().push_back(c);
+    for (CreatureSpec& o : all) if (o.id == c.id) { o = c; return true; }
+    all.push_back(c);
     return true;
 }
 
@@ -1889,6 +1981,142 @@ TEST(Creatures, SquadOffIdentical) {
         EXPECT_EQ(o1.picked, o2.picked);
         EXPECT_EQ(o1.moveKind, o2.moveKind);
         EXPECT_EQ(o1.strafe, o2.strafe);
+    }
+}
+
+namespace {
+// (#3265) Every tunable the difficulty may touch, plus the picker weights at three distances: one digest per row.
+std::vector<float> DiffDigest(const CreatureSpec& c) {
+    std::vector<float> d;
+    d.push_back(c.sight); d.push_back(c.darkSight); d.push_back(c.hearing);
+    d.push_back(c.aggroRange); d.push_back(c.chaseRange); d.push_back(c.damage);
+    d.push_back(c.windUp); d.push_back(c.cooldown);
+    d.push_back(c.mvLight); d.push_back(c.mvCircle); d.push_back(c.mvBack); d.push_back(c.mvHeavy); d.push_back(c.mvFeint);
+    d.push_back(c.cunning); d.push_back((float)c.squadTokens);
+    d.push_back(c.mt.circleRange); d.push_back(c.mt.backRange); d.push_back(c.mt.avoidHeavy); d.push_back(c.mt.calmAfter);
+    d.push_back(c.cn.recoverAttack); d.push_back(c.cn.windBack); d.push_back(c.cn.hurtBelow);
+    d.push_back(c.heavyWind); d.push_back(c.heavyDamage); d.push_back(c.feintGap);
+    for (float dist : {1.0f, 2.0f, 3.0f}) {
+        FightMemory m;
+        float w[(int)MoveKind::Count];
+        Move_Weights(c, m, dist, true, 10.0, w);
+        for (float x : w) d.push_back(x);
+    }
+    return d;
+}
+}
+
+// (#3265) A row without key@difficulty tokens resolves the same whatever the world difficulty is.
+TEST(Creatures, DifficultyNoOverridesIdentical) {
+    const char* row = "dz | beast | aggro=territorial damage=9 cooldown=1.3 sight=20 hearing=11 cunning=0.4 "
+                      "mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5 mt_circlerange=4 cn_windback=3 squadtokens=3";
+    std::string err;
+    CreatureSpec base, easy, normal, hard;
+    ASSERT_TRUE(Creatures_ParseLine(row, base, &err, -1)) << err;
+    ASSERT_TRUE(Creatures_ParseLine(row, easy, &err, 0)) << err;
+    ASSERT_TRUE(Creatures_ParseLine(row, normal, &err, 1)) << err;
+    ASSERT_TRUE(Creatures_ParseLine(row, hard, &err, 2)) << err;
+    const std::vector<float> baseD = DiffDigest(base);
+    EXPECT_EQ(DiffDigest(easy), baseD);
+    EXPECT_EQ(DiffDigest(normal), baseD);
+    EXPECT_EQ(DiffDigest(hard), baseD);
+
+    const std::vector<CreatureSpec>& all = Creature_All();
+    if (all.empty()) GTEST_SKIP() << "creatures.txt not found";
+    for (const CreatureSpec& c : all) {
+        const std::vector<float> plain = DiffDigest(c); // parsed from the shipped row at difficulty -1
+        for (int d = 0; d < kDifficulties; ++d) {
+            CreatureSpec r;
+            ASSERT_TRUE(Creatures_ParseLine(c.rowLine, r, &err, d)) << c.id << ": " << err;
+            EXPECT_EQ(DiffDigest(r), plain) << c.id << " difficulty " << d;
+        }
+    }
+}
+
+// (#3265) An override changes only its own difficulty; it may come before the plain key.
+TEST(Creatures, DifficultyOverrideChangesOnlyItsDifficulty) {
+    const char* row = "dz | beast | cunning@hard=0.9 cunning=0.2 mv_heavy=0.5 mv_heavy@easy=0.1 mt_backrange@normal=3.0";
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine(row, c, &err, -1)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.2f);
+    EXPECT_FLOAT_EQ(c.mvHeavy, 0.5f);
+    EXPECT_FLOAT_EQ(c.mt.backRange, 2.5f); // the default
+    ASSERT_TRUE(Creatures_ParseLine(row, c, &err, 0)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.2f);
+    EXPECT_FLOAT_EQ(c.mvHeavy, 0.1f);
+    EXPECT_FLOAT_EQ(c.mt.backRange, 2.5f);
+    ASSERT_TRUE(Creatures_ParseLine(row, c, &err, 1)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.2f);
+    EXPECT_FLOAT_EQ(c.mvHeavy, 0.5f);
+    EXPECT_FLOAT_EQ(c.mt.backRange, 3.0f);
+    ASSERT_TRUE(Creatures_ParseLine(row, c, &err, 2)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.9f);
+    EXPECT_FLOAT_EQ(c.mvHeavy, 0.5f);
+    EXPECT_FLOAT_EQ(c.mt.backRange, 2.5f);
+}
+
+// (#3265) Only the three lowercase names, only known keys, and a bad value is rejected even for another difficulty.
+TEST(Creatures, DifficultyRejectsUnknownSuffixAndBadOverrides) {
+    std::string err;
+    CreatureSpec c;
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@insane=0.5", c, &err, 0));
+    EXPECT_NE(err.find("insane"), std::string::npos) << err;
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@=0.5", c, &err, 0));
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@Hard=0.5", c, &err, 0));
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@hard=2", c, &err, 0));
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | speed@hard=1", c, &err, 0));
+    EXPECT_TRUE(Creatures_ParseLine("x | beast | cunning@hard=0.5", c, &err, 0)) << err;
+    EXPECT_EQ(Difficulty_Index("hard"), 2);
+    EXPECT_EQ(Difficulty_Index("easy"), 0);
+    EXPECT_EQ(Difficulty_Index("normal"), 1);
+    EXPECT_EQ(Difficulty_Index("Hard"), -1);
+    EXPECT_EQ(Difficulty_Index("peaceful"), -1);
+}
+
+// (#3265) The shipped reaction delays and the table's defaults; a table line touches only its own difficulty.
+TEST(Creatures, DifficultyTableDefaultsMatchToday) {
+    const DifficultyTable t;
+    EXPECT_FLOAT_EQ(t.t[0].react, 0.25f);
+    EXPECT_FLOAT_EQ(t.t[1].react, 0.18f);
+    EXPECT_FLOAT_EQ(t.t[2].react, 0.12f);
+    for (int d = 0; d < kDifficulties; ++d) {
+        EXPECT_FLOAT_EQ(t.t[d].sight, 1.0f);
+        EXPECT_FLOAT_EQ(t.t[d].hearing, 1.0f);
+        EXPECT_FLOAT_EQ(t.t[d].cooldown, 1.0f);
+    }
+    EXPECT_FLOAT_EQ(Difficulty_ReactDelay(0), 0.25f);
+    EXPECT_FLOAT_EQ(Difficulty_ReactDelay(1), 0.18f);
+    EXPECT_FLOAT_EQ(Difficulty_ReactDelay(2), 0.12f);
+    EXPECT_FLOAT_EQ(Difficulty_ReactDelay(7), Difficulty_ReactDelay(2)); // clamped to hard
+    for (int d = 0; d < kDifficulties; ++d) {
+        const CreatureSpec c;
+        const float sight = c.sight, hearing = c.hearing, cooldown = c.cooldown;
+        CreatureSpec r = c;
+        Difficulty_Apply(r, d);
+        EXPECT_FLOAT_EQ(r.sight, sight) << "difficulty " << d;
+        EXPECT_FLOAT_EQ(r.hearing, hearing) << "difficulty " << d;
+        EXPECT_FLOAT_EQ(r.cooldown, cooldown) << "difficulty " << d;
+    }
+
+    std::string err;
+    DifficultyTable u;
+    ASSERT_TRUE(Difficulty_ParseTable("hard | react=0.1 sight=1.2 hearing=1.1 cooldown=0.9", u, &err)) << err;
+    EXPECT_FLOAT_EQ(u.t[2].react, 0.1f);
+    EXPECT_FLOAT_EQ(u.t[2].sight, 1.2f);
+    EXPECT_FLOAT_EQ(u.t[2].hearing, 1.1f);
+    EXPECT_FLOAT_EQ(u.t[2].cooldown, 0.9f);
+    EXPECT_FLOAT_EQ(u.t[0].react, t.t[0].react);
+    EXPECT_FLOAT_EQ(u.t[0].sight, t.t[0].sight);
+    EXPECT_FLOAT_EQ(u.t[0].hearing, t.t[0].hearing);
+    EXPECT_FLOAT_EQ(u.t[0].cooldown, t.t[0].cooldown);
+    EXPECT_FLOAT_EQ(u.t[1].react, t.t[1].react);
+    EXPECT_FLOAT_EQ(u.t[1].sight, t.t[1].sight);
+    EXPECT_FLOAT_EQ(u.t[1].hearing, t.t[1].hearing);
+    EXPECT_FLOAT_EQ(u.t[1].cooldown, t.t[1].cooldown);
+    for (const char* bad : { "insane | react=1", "hard | speed=2", "hard | react=-1", "hard | sight=0", "hard", "hard | react" }) {
+        DifficultyTable v;
+        EXPECT_FALSE(Difficulty_ParseTable(bad, v, &err)) << bad;
     }
 }
 #endif

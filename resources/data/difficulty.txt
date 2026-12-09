@@ -1,0 +1,7 @@
+# (#3265) Per-difficulty creature tuning: difficulty | key=value ...   (easy = the Peaceful world, normal, hard)
+# react: seconds a creature sees its target's melee phase and guard late (the old SenseReactDelay values, 250 / 180 / 120 ms).
+# sight, hearing, cooldown: multipliers on every creature row's sight, hearing and attack cooldown (1 = unchanged).
+# One creature row can also override any of its own keys per difficulty: <key>@easy= / @normal= / @hard= in creatures.txt.
+easy   | react=0.25 sight=1 hearing=1 cooldown=1
+normal | react=0.18 sight=1 hearing=1 cooldown=1
+hard   | react=0.12 sight=1 hearing=1 cooldown=1
