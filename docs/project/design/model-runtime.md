@@ -54,6 +54,15 @@ Serving:
   overhead, guess).
 - Grammar-constrained sampling: a GBNF-like action-schema grammar compiled to per-token masks; seeded temperature,
   top-k/top-p. Every NPC reply must match a schema.
+  Trader reply wire format (user ruling 2026-12-09, #3327; not JSON, about 3x fewer tokens): three text lines and a
+  final newline. Line 1 `<act> <mood>`; line 2 one to three speech clauses joined by `|`, each matching
+  `^[A-Za-z'][A-Za-z ,.;!?'-]{1,69}$`; line 3 `-` or `<sell|buy> <item> <qty> <price>` matching
+  `^(sell|buy) ([a-z][a-z0-9_]{1,31}) ([1-9][0-9]{0,2}) ([1-9][0-9]{0,4})$`. The acts offer, counter and accept need
+  the deal line, every other act needs `-`. The limits are the datagen validator's (deweyserver datagen/trader);
+  the game accepts exactly what it accepts. Code: `Ai_ParseTradeText` / `Ai_RenderTradeText` / `Ai_ValidateTradeReply`
+  (src/engine/llm/aivalidate_trade.cpp) and `AiGrammar_TradeText` (aigrammar.cpp); the reply travels as an `AiJson` Str,
+  the object `{act, mood, deal, say}` is what parse returns. `llmrun check trade_reply <file.jsonl>` validates and
+  also runs the compiled grammar over each line's `out`.
 
 Game API: `llm.h`, async with callbacks on the main thread; a settings stub (off, CPU, GPU); weights detection; a
 scripted fallback for "off" and failures, so NPC features can start before the runtime exists. A dev-only backend

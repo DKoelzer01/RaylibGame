@@ -1,6 +1,6 @@
-# Trader reply (#3204). Output: {"act","mood","deal":null|{side,item,qty,price},"say":[clauses]}; ctx: {"items":[{id,side,qty,lo,hi}]}.
+# Trader reply (#3204, #3327). Output: a string of 3 lines: `<act> <mood>`, 1-3 speech clauses joined by `|`, then `-` or `<sell|buy> <item> <qty> <price>`, final newline; offer, counter, accept need the deal line; ctx: {"items":[{id,side,qty,lo,hi}]}.
 id: trade_reply
 grammar: trade_reply_v1
 validator: trade_reply_v1
-fallback: {"act":"deflect","mood":"flat","deal":null,"say":["Not today, friend."]}
+fallback: "deflect flat\nNot today, friend.\n-\n"
 eval_set: trader-v1
