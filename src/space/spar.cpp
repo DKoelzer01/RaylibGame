@@ -794,7 +794,7 @@ bool Gym_TraceRead(const char* path, std::vector<GymTraceRow>& rows) {
             return false;
         }
 
-        if (withReason) r.reason = *cur; // (#3267) the rest of the line, the pick's reason (may be empty)
+        if (withReason) r.reason = cur; // (#3267) the rest of the line, the pick's reason (may be empty)
 
         rows.push_back(r);
     }

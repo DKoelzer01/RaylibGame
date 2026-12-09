@@ -865,6 +865,7 @@ int Move_Reason(char* buf, int cap, const float w[(int)MoveKind::Count], MoveKin
     for (int j = 0; j < 2; ++j) if (other[j] >= 0) {
         const char* nm = Move_Name((MoveKind)other[j]);
         char num[16]; snprintf(num, sizeof num, " %.2g", w[other[j]]);
+        if (br[0] != '\0') strncat(br, " ", sizeof br - strlen(br) - 1); // (#3267) the second entry needs its own space
         strncat(br, nm, sizeof br - strlen(br) - 1); strncat(br, num, sizeof br - strlen(br) - 1);
     }
     // The tip: the step that pushed hardest in the direction of the pick.
@@ -1519,6 +1520,15 @@ TEST(Creatures, PickReasonBrainIdentical) {
     ASSERT_GT(picksForced, 0) << "no pick at all in 900 steps: nothing forced";
 
     Creatures_SetReasons(prev);
+}
+
+// (#3267) The bracket lists the two runners-up, each on its own: name, weight, then a space before the next.
+TEST(Creatures, PickReasonBracketSpaced) {
+    float w[(int)MoveKind::Count] = { 0, 1.0f, 0.7f, 0.5f, 2.0f, 0 };
+    PickTrace tr;
+    char buf[160];
+    Move_Reason(buf, 160, w, MoveKind::Heavy, tr);
+    EXPECT_STREQ(buf, "heavy w=2 [light 1 circle 0.7] tip=none x0 ()");
 }
 
 TEST(Creatures, MoveNoteStrike) {
