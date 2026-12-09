@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -88,6 +89,14 @@ struct SenseHistory {
     int count = 0, next = 0;   // ring: the newest is e[(next + 31) % 32]
 };
 Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float delay);
+// (#3290) One SenseHistory per target (keyed by session id), so one player's delayed samples never reach another's creature.
+// A slot untouched for 30 s of `now` is dropped (the session left).
+struct SenseBook {
+    struct Slot { SenseHistory hist; double touched = 0.0; };
+    std::map<uint32_t, Slot> slots;
+    SenseHistory& For(uint32_t session, double now); // creates the slot, marks it touched, drops OTHER slots with touched < now - 30
+    int Size() const { return (int)slots.size(); }
+};
 // (#3290) A creature builds Senses only for the local player within this range (animals.cpp); the gym (spar.cpp) uses the same rule.
 constexpr float kSenseRange = 6.0f;
 
@@ -348,6 +357,8 @@ float Mind_CunningCap(Mind m);                    // 0, 0, 0.6, 1, 1 (the person
 Senses Mind_Senses(Mind m, const Senses& s);      // Beast, Instinct: Senses{}; Cunning1: s with weaponClass=0 and weaponArcDeg=0; Cunning2, Intelligent: s
 FightMemory Mind_Memory(Mind m, const FightMemory& mem); // Beast: FightMemory{} (zeroed); others: mem
 void Move_NoteHit(FightMemory& m, float dealt, float raw); // raw <= 0: no change; else efficacy = efficacy*0.6 + 0.4*clamp(dealt/raw,0,1)
+// (#3290) One bite's outcome into the creature's memory: Move_NoteStrike(Parried, Dodged, Blocked, else Hit, in that priority), then Move_NoteHit(dealt, raw) unless parried or dodged. The local and the remote player path both call it.
+void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, float dealt, float raw);
 
 constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {

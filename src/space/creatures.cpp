@@ -182,8 +182,11 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
             else if (v == "0" || v == "no") c.ranged = false;
             else {
                 const Launcher* l = Launcher_Find(v);
-                if (!l) ok = false;
-                else {
+                if (!l) {
+                    // Unknown launcher id: keep the row with ranged off rather than failing it.
+                    TraceLog(LOG_ERROR, "creatures.txt: creature '%s' names unknown launcher ranged=%s; kept with ranged off", c.id.c_str(), v.c_str());
+                    c.ranged = false;
+                } else {
                     c.launcher = v;
                     c.throwDamage = l->shotDamage;
                     c.throwMin = l->rangeMin;
@@ -1098,6 +1101,22 @@ Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float dela
     return Senses{}; // nothing old enough yet: the creature knows nothing
 }
 
+SenseHistory& SenseBook::For(uint32_t session, double now) {
+    Slot& s = slots[session];
+    s.touched = now;
+    // Drop the slots of sessions that left: untouched for 30 s of `now`.
+    for (auto it = slots.begin(); it != slots.end(); ) {
+        if (it->first != session && it->second.touched < now - 30.0) it = slots.erase(it);
+        else ++it;
+    }
+    return s.hist;
+}
+
+void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, float dealt, float raw) {
+    Move_NoteStrike(m, parried ? StrikeResult::Parried : dodged ? StrikeResult::Dodged : blocked ? StrikeResult::Blocked : StrikeResult::Hit);
+    if (!parried && !dodged) Move_NoteHit(m, dealt, raw);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <vector>
@@ -1927,6 +1946,38 @@ TEST(Creatures, SenseDelayHoldsReaction) {
     EXPECT_TRUE(Senses_Delayed(h2, cur, 1.0, 0.0f).guardUp);
 }
 
+TEST(Creatures, SenseBookKeepsTargetsApart) {
+    // Two sessions feeding the same book: each sees only its own guard.
+    SenseBook b;
+    Senses A; A.known = true; A.guardUp = true;
+    Senses B; B.known = true; B.guardUp = false;
+    Senses r1, r2;
+    for (int i = 0; i <= 50; ++i) {
+        const double now = i * 0.01; // s
+        r1 = Senses_Delayed(b.For(1, now), A, now, 0.25f);
+        r2 = Senses_Delayed(b.For(2, now), B, now, 0.25f);
+    }
+    EXPECT_TRUE(r1.guardUp);
+    EXPECT_FALSE(r2.guardUp);
+    EXPECT_TRUE(r2.known);
+    EXPECT_EQ(b.Size(), 2);
+    b.For(2, 100.0); // session 1 untouched for 30 s: dropped
+    EXPECT_EQ(b.Size(), 1);
+}
+
+TEST(Creatures, NoteBiteMatchesStrikePlusHit) {
+    FightMemory m, m2;
+    for (int i = 0; i < 2; ++i) Move_NoteBite(m, false, false, false, 0.0f, 10.0f);
+    for (int i = 0; i < 2; ++i) { Move_NoteStrike(m2, StrikeResult::Hit); Move_NoteHit(m2, 0.0f, 10.0f); }
+    EXPECT_FLOAT_EQ(m.efficacy, m2.efficacy);
+    EXPECT_FLOAT_EQ(m.avoided, m2.avoided);
+    EXPECT_NEAR(m.efficacy, 0.36f, 1e-4f);
+    const float e0 = m.efficacy;
+    Move_NoteBite(m, true, false, false, 5.0f, 10.0f); // parried: no hit noted
+    EXPECT_FLOAT_EQ(m.efficacy, e0);
+    EXPECT_GT(m.avoided, 0.0f);
+}
+
 TEST(Creatures, FactionTable) {
     FactionTable t; std::string err;
     ASSERT_TRUE(Factions_Parse("# test\nbeast | hostile: player, livestock\nlivestock | fears: beast\nscavenger | hostile: lurker | friendly: player\n", t, &err)) << err;
@@ -2239,9 +2290,17 @@ TEST(Creatures, RangedKeyTakesItsNumbersFromTheLauncherRow) {
     EXPECT_TRUE(c.ranged);
     EXPECT_EQ(c.launcher, "");
 
-    // An unknown launcher id is an error.
-    EXPECT_FALSE(Creatures_ParseLine("w | construct | ranged=no_such_launcher", c, &err));
-    EXPECT_FALSE(err.empty());
+    // An unknown launcher id keeps the row with ranged off (logged, not fatal).
+    ASSERT_TRUE(Creatures_ParseLine("w | construct | ranged=no_such_launcher", c, &err)) << err;
+    EXPECT_FALSE(c.ranged);
+    EXPECT_EQ(c.launcher, "");
+}
+
+TEST(Creatures, UnknownLauncherKeepsCreatureRangedOff) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("v | scavenger | ranged=nonexistent_launcher_row", c, &err)) << err;
+    EXPECT_FALSE(c.ranged);
+    EXPECT_EQ(c.launcher, "");
 }
 
 TEST(Creatures, TheShippedSentinelAndScavengerRowsKeepTheirOldThrowNumbers) {

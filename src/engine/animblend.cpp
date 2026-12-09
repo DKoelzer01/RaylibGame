@@ -13,6 +13,7 @@ namespace animblend {
 namespace {
 constexpr float kMinBlend = 0.005f;  // shortest settle time (s) allowed: a 0 s cross-fade would ask for an infinite rate
 constexpr float kOmegaK = 5.83f;     // frequency x settle time: what makes the settle time mean the same at any w
+constexpr float kMaxGap = 0.5f;      // a frame gap (s) longer than this re-primes: the jump is too big to ease from
 } // namespace
 
 float OmegaFor(float blend) {
@@ -29,6 +30,20 @@ void DecayStep(float& x, float& v, float w, float dt) {
 
 void Update(Inertializer& s, const float target[kChannels], float dt, const Transition* events, int nEvents,
             float out[kChannels]) {
+    bool bad = !std::isfinite(dt); // a non-finite target or step must never reach the pose
+    for (int i = 0; i < kChannels && !bad; ++i) bad = !std::isfinite(target[i]);
+    if (bad) { // hold the last pose: the state is cleared, so the next finite frame starts clean
+        for (int i = 0; i < kChannels; ++i) {
+            if (!std::isfinite(s.x[i])) s.x[i] = 0.0f;
+            if (!std::isfinite(s.v[i])) s.v[i] = 0.0f;
+            if (!std::isfinite(s.prev[i])) s.prev[i] = 0.0f;
+            if (!std::isfinite(s.prevVel[i])) s.prevVel[i] = 0.0f;
+            out[i] = s.primed ? s.prev[i] : 0.0f;
+        }
+        return;
+    }
+    if (dt > kMaxGap) s.primed = false; // a long gap (s): this frame snaps to the target instead of easing a huge jump
+
     if (!s.primed) { // the first frame: already at the target, with no measured speed to carry into the next one
         for (int i = 0; i < kChannels; ++i) {
             out[i] = s.prev[i] = target[i];
@@ -60,6 +75,7 @@ void Update(Inertializer& s, const float target[kChannels], float dt, const Tran
             const float cap = we * fabsf(x);       // the fastest the new settle time can still cover that jump
             s.x[i] = x;
             s.v[i] = std::clamp(v, -cap, cap);
+            DecayStep(s.x[i], s.v[i], we, dt); // the rebuilt jump still moves this frame: an event every frame must not freeze it
         }
     }
 
@@ -229,7 +245,8 @@ TEST(AnimBlend, JumpIsContinuous) {
     target[0] = 100.0f; // a jump of 100 units in one frame
     const Transition event{0.08f, true};
     Update(s, target, kDt, &event, 1, out);
-    EXPECT_NEAR(out[0], before, 1e-4f) << "the first frame of a jump is still where it was";
+    EXPECT_LT(fabsf(out[0] - before), 60.0f) << "the first frame of a jump moves, but not by a snap";
+    EXPECT_GT(out[0], before) << "the event frame still travels towards the target";
 
     float prev = out[0];
     for (int i = 0; i < 30; ++i) {
@@ -238,6 +255,56 @@ TEST(AnimBlend, JumpIsContinuous) {
         prev = out[0];
     }
     EXPECT_LT(fabsf(out[0] - 100.0f), 2.0f) << "0.5 s on, it has reached the target";
+}
+
+TEST(AnimBlend, EventEveryFrameStillMoves) {
+    Inertializer s;
+    float target[kChannels] = {};
+    float out[kChannels] = {};
+
+    Update(s, target, kDt, nullptr, 0, out); // primes at 0
+    target[0] = 100.0f;
+    const Transition event{0.08f, true};
+
+    float prev = out[0];
+    for (int frame = 1; frame <= 20; ++frame) {
+        Update(s, target, kDt, &event, 1, out);
+        if (out[0] < 100.0f) EXPECT_GT(out[0], prev) << "frame " << frame << " stalled on the event";
+        prev = out[0];
+    }
+    EXPECT_GT(out[0], 50.0f) << "20 event frames on, the jump is well on its way";
+}
+
+TEST(AnimBlend, NanTargetLeavesFinitePose) {
+    Inertializer s;
+    float target[kChannels] = {};
+    float out[kChannels] = {};
+
+    Update(s, target, kDt, nullptr, 0, out); // primes at 0
+    target[0] = NAN;
+    Update(s, target, kDt, nullptr, 0, out);
+    for (int i = 0; i < kChannels; ++i) EXPECT_TRUE(std::isfinite(out[i])) << "channel " << i << " went non-finite";
+
+    for (int frame = 1; frame <= 120; ++frame) {
+        for (int i = 0; i < kChannels; ++i) target[i] = sinf(i * 0.1f) + i;
+        Update(s, target, kDt, nullptr, 0, out);
+        for (int i = 0; i < kChannels; ++i) ASSERT_NEAR(out[i], target[i], 1e-3f) << "frame " << frame << " channel " << i;
+    }
+}
+
+TEST(AnimBlend, GapReprimes) {
+    Inertializer s;
+    float target[kChannels] = {};
+    float out[kChannels] = {};
+
+    Update(s, target, kDt, nullptr, 0, out); // primes at 0
+    for (int i = 0; i < kChannels; ++i) target[i] = 50.0f;
+    const Transition event{0.3f, true};
+    Update(s, target, 1.0f, &event, 1, out); // a 1 s gap re-primes: the event is ignored, the target taken exactly
+    for (int i = 0; i < kChannels; ++i) EXPECT_NEAR(out[i], 50.0f, 1e-5f) << "channel " << i;
+
+    Update(s, target, kDt, nullptr, 0, out);
+    for (int i = 0; i < kChannels; ++i) EXPECT_NEAR(out[i], 50.0f, 1e-4f) << "channel " << i;
 }
 
 TEST(AnimBlend, NonInterruptKeepsLongerBlend) {

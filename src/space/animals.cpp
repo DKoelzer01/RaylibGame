@@ -1346,7 +1346,7 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
 } // namespace
 
 namespace { bool PlayerSwinging(); Senses PlayerSenses(); float SenseReactDelay(); } // (#3092) the player's melee swing runs; (#3248) what they show, and how late they react (defined with the melee state)
-SenseHistory gPlayerSenseHist; // (#3248) the local player's senses, delayed per creature's reaction delay
+SenseBook gSenseBook; // (#3290) one delayed-sense history per target session (was one global history for the local player)
 
 int Animals_CaveSpawned() { return caveSpawned; }
 bool Animals_Clinging(int i) { return i >= 0 && i < (int)animals.size() && animals[i].clinging; }
@@ -1713,7 +1713,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             bi.peaceful = !threatsOn || Difficulty_ThreatScale() <= 0.0f;
             bi.self = selfPos;
             bi.targetSwinging = sameBody && tg->session == 0 && pdist < 6.0f && PlayerSwinging(); // (#3092) a swing within 6 m: it reads as a threat
-            if (sameBody && tg->session == 0 && pdist < kSenseRange) bi.sense = Senses_Delayed(gPlayerSenseHist, PlayerSenses(), simClock, SenseReactDelay()); // (#3248) the local player only: the host has no melee state for a remote one (known stays false)
+            if (sameBody && pdist < kSenseRange) { SenseHistory& sh = gSenseBook.For(tg->session, simClock); bi.sense = Senses_Delayed(sh, tg->session == 0 ? PlayerSenses() : Senses{}, simClock, SenseReactDelay()); } // (#3248, #3290) a history per target; the host has no melee state for a remote player, so its Senses stay known=false (phase, guard, winded, weapon unknown) until the pose byte; the creature's own health01 comes from BrainInput
             Vector3 fire{};
             bi.nearFire = cs->fireScares && NearFire(selfPos, 14.0f, fire);
             bi.fire = fire;
@@ -1990,11 +1990,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
                     if (!atPlayer) creatureHits.push_back({ animals[preyIdx].netId, a.netId, curPos, e }); // (#1223) applied after the loop
                     else if (tg->session != 0) { // (#334) a remote player: its client applies the hit (shield, health), the server the shove
-                        if (gAnimalDamageRemote) gAnimalDamageRemote(tg->session, e);
+                        if (gAnimalDamageRemote) { const RemoteHit rh = gAnimalDamageRemote(tg->session, e); if (rh.known && cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, rh.parried, rh.dodged, rh.blocked, rh.dealt, e.amount); } // (#3290) the same strike and efficacy memory as against the local player
                     } else {
                         const DamageResult r = Combat_Damage(LocalSession(), e);
-                        if (cs && Creature_HasMoves(*cs)) Move_NoteStrike(a.brain.mem, r.parried ? StrikeResult::Parried : r.dodged ? StrikeResult::Dodged : r.blocked ? StrikeResult::Blocked : StrikeResult::Hit); // (#3092) what it met, so the next pick learns
-                        if (cs && Creature_HasMoves(*cs) && !r.parried && !r.dodged) Move_NoteHit(a.brain.mem, r.dealt, e.amount); // (#3280) own-hit efficacy: dealt / raw of a hit that landed or was blocked (dodges and parries are already avoided)
+                        if (cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, r.parried, r.dodged, r.blocked, r.dealt, e.amount); // (#3092, #3280, #3290) what it met and its own-hit efficacy
                         if (cs && cs->corrode > 0 && !r.dodged && !r.parried && ToolOf(terrainTool.heldTool).type != ToolType::Hands) { // (#1226) its touch eats the tool
                             ToolWear_OnStroke(terrainTool.heldTool, cs->corrode);
                             GameUI_Toast(TextFormat("The %s corrodes your %s", s.name.c_str(), terrainTool.heldTool.c_str()));
