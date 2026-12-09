@@ -708,6 +708,57 @@ TEST(GymSearch, BandAggregate) {
     EXPECT_NEAR(GymSearch_BandScore(a4, b), 1.0, 1e-9);
 }
 
+TEST(GymSearch, SlowEvasiveScoresWorseThanFast) {
+    // Two GymAggregate with the same winRate 0.05, dealt 0.3, seconds 20 and mix (0,.2,.2,.2,.2,.2):
+    // `fast` with dps 0.015, `slow` with dps 0.004; default GymBands b.
+    GymAggregate fast;
+    fast.dealt = 0.3;
+    fast.seconds = 20;
+    fast.winRate = 0.05;
+    fast.mix[0] = 0.0;
+    fast.mix[1] = 0.2;
+    fast.mix[2] = 0.2;
+    fast.mix[3] = 0.2;
+    fast.mix[4] = 0.2;
+    fast.mix[5] = 0.2;
+    fast.dps = 0.015;
+
+    GymAggregate slow = fast;
+    slow.dps = 0.004;
+
+    GymBands b;
+    EXPECT_NEAR(GymSearch_BandScore(fast, b), 1.0, 1e-9);
+    EXPECT_LT(GymSearch_BandScore(slow, b), GymSearch_BandScore(fast, b));
+    EXPECT_NEAR(GymSearch_BandScore(slow, b), 1.0 - (0.010 - 0.004) / 0.010, 1e-9);
+
+    // A third aggregate equal to fast but dps -1 scores 1.0 within 1e-9.
+    GymAggregate noDps = fast;
+    noDps.dps = -1;
+    EXPECT_NEAR(GymSearch_BandScore(noDps, b), 1.0, 1e-9);
+}
+
+TEST(GymSearch, GroupBandsPunishASlowFight) {
+    // b = GymSearch_GroupBands(); aggregate dealt 0.7, seconds 55, winRate 0.30, mix (0,.2,.2,.2,.2,.2), dps 0.005
+    GymAggregate agg;
+    agg.dealt = 0.7;
+    agg.seconds = 55;
+    agg.winRate = 0.30;
+    agg.mix[0] = 0.0;
+    agg.mix[1] = 0.2;
+    agg.mix[2] = 0.2;
+    agg.mix[3] = 0.2;
+    agg.mix[4] = 0.2;
+    agg.mix[5] = 0.2;
+    agg.dps = 0.005;
+
+    GymBands b = GymSearch_GroupBands();
+    EXPECT_NEAR(GymSearch_BandScore(agg, b), 1.0 - (0.015 - 0.005) / 0.015, 1e-9);
+
+    // same aggregate with dps 0.02 -> EXPECT_NEAR(score, 1.0, 1e-9).
+    agg.dps = 0.02;
+    EXPECT_NEAR(GymSearch_BandScore(agg, b), 1.0, 1e-9);
+}
+
 TEST(GymSearch, LimitPenalty) {
     GymBands b;
 
