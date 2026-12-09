@@ -157,8 +157,10 @@ test; add a line when something goes wrong).
     restart or config change of the Qwen4 servers (llm-small, this PC's :8096) to the other first and waits for its go.
   - **Subagents:** a coordinator starts a one-off Sonnet subagent per task, with a brief (goal, known, constraints,
     escalate when) and, for the first subagent in an area, the old topic session's `build/session-handoff.md` to read.
-    At most **2 active subagents per coordinator**: deweyserver's delegate and code_worker capacity and this PC's one
-    machine slot are the limit, not sessions. A subagent never merges, never labels `ready`, never restarts a server; it
+    At most **2 active code subagents per coordinator**: deweyserver's delegate and code_worker capacity, the one GPU
+    runner and this PC's one machine slot are the limit, not sessions. **Plus one design-only subagent (user,
+    2026-12-09, #3347):** design notes, reviews and research; it writes no code, queues no delegate or code_worker jobs,
+    runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
     opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
     code_worker job it starts, reviews every diff, and puts its results in the PR, the issue or
     `Z:\claude-media\notes\` (its final message is lost when it ends); delegate results it did not review go back to its
