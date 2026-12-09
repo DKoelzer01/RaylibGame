@@ -657,3 +657,143 @@ void Avatar_DrawPreview(Scene& world, const AvatarState& a, RenderTexture2D& tar
     world.camera = saved;
     EndTextureMode();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+float Sh(const CombatPose& p) { return p.arm ? p.shoulder : 35.0f; }
+} // namespace
+
+TEST(AvatarCombatBlend, OffIsCombatOf) {
+    // Run the scenario calling both BlendCombat(on=false) and CombatOf each frame; every float field and arm must match.
+    const float dt = 1.0f / 60.0f;
+    double now = 10.0;
+    AvatarState a;
+    a.held = "torch";
+    Anim an;
+
+    for (int i = 0; i < 50; ++i) {
+        if (i < 20) {
+            a.combat = 1;
+            a.combatT = 0.9f * i / 19;
+        } else {
+            a.combat = 0;
+            a.combatT = 0.0f;
+            a.hitAge = (i - 20) * dt;
+            a.hitSide = 0.5f;
+        }
+        CombatPose blended = BlendCombat(an, a, now, dt, false);
+        CombatPose raw = CombatOf(a, now);
+
+        EXPECT_FLOAT_EQ(blended.twist, raw.twist);
+        EXPECT_FLOAT_EQ(blended.lean, raw.lean);
+        EXPECT_FLOAT_EQ(blended.side, raw.side);
+        EXPECT_FLOAT_EQ(blended.drop, raw.drop);
+        EXPECT_FLOAT_EQ(blended.head, raw.head);
+        EXPECT_FLOAT_EQ(blended.headTwist, raw.headTwist);
+        EXPECT_FLOAT_EQ(blended.shoulder, raw.shoulder);
+        EXPECT_FLOAT_EQ(blended.elbow, raw.elbow);
+        EXPECT_FLOAT_EQ(blended.guardW, raw.guardW);
+        EXPECT_FLOAT_EQ(blended.lShoulder, raw.lShoulder);
+        EXPECT_FLOAT_EQ(blended.lElbow, raw.lElbow);
+        EXPECT_FLOAT_EQ(blended.stance, raw.stance);
+        EXPECT_EQ(blended.arm, raw.arm);
+
+        now += dt;
+    }
+}
+
+TEST(AvatarCombatBlend, AHitCuttingTheWindUpIsContinuous) {
+    // Run the scenario twice: once with on=false, once with on=true. Off: the shoulder jump at frame 19->20 is > 60 degrees.
+    // On: every frame-to-frame shoulder change is < 0.5 * that off jump, the change at frame 19->20 is < 1 degree,
+    // and by frame 49 |Sh - 35| < 2.
+    const float dt = 1.0f / 60.0f;
+
+    auto runScenario = [&](bool on) -> std::vector<float> {
+        double now = 10.0;
+        AvatarState a;
+        a.held = "torch";
+        Anim an;
+        std::vector<float> shoulders(50);
+        for (int i = 0; i < 50; ++i) {
+            if (i < 20) {
+                a.combat = 1;
+                a.combatT = 0.9f * i / 19;
+            } else {
+                a.combat = 0;
+                a.combatT = 0.0f;
+                a.hitAge = (i - 20) * dt;
+                a.hitSide = 0.5f;
+            }
+            CombatPose p = BlendCombat(an, a, now, dt, on);
+            shoulders[i] = Sh(p);
+            now += dt;
+        }
+        return shoulders;
+    };
+
+    std::vector<float> off = runScenario(false);
+    std::vector<float> on = runScenario(true);
+
+    // Off: the shoulder change from frame 19 to 20 is > 60 degrees (the snap this fixes)
+    float offJump = fabsf(off[20] - off[19]);
+    EXPECT_GT(offJump, 60.0f);
+
+    // On: every frame-to-frame shoulder change is < 0.5 * that off jump
+    for (int i = 1; i < 50; ++i) {
+        float change = fabsf(on[i] - on[i - 1]);
+        EXPECT_LT(change, 0.5f * offJump);
+    }
+
+    // On: the change at frame 19->20 is < 1 degree
+    float onJump = fabsf(on[20] - on[19]);
+    EXPECT_LT(onJump, 1.0f);
+
+    // On: by frame 49 |Sh - 35| < 2
+    EXPECT_LT(fabsf(on[49] - 35.0f), 2.0f);
+}
+
+TEST(AvatarCombatBlend, GuardFades) {
+    // a.held = "torch", combat 0; 10 frames guard false, then 30 frames guard true, BlendCombat on=true:
+    // guardW is never above the previous frame's + 0.5, it is < 0.5 on the first guard frame, and > 0.95 by the last frame.
+    const float dt = 1.0f / 60.0f;
+    double now = 10.0;
+    AvatarState a;
+    a.held = "torch";
+    a.combat = 0;
+    a.combatT = 0.0f;
+    Anim an;
+
+    float prevGuardW = 0.0f;
+
+    for (int i = 0; i < 40; ++i) {
+        a.guard = (i >= 10);
+        CombatPose p = BlendCombat(an, a, now, dt, true);
+
+        // guardW is never above the previous frame's + 0.5
+        EXPECT_LE(p.guardW, prevGuardW + 0.5f);
+
+        if (i == 10) {
+            // first guard frame: guardW < 0.5
+            EXPECT_LT(p.guardW, 0.5f);
+        }
+
+        prevGuardW = p.guardW;
+        now += dt;
+    }
+
+    // by the last frame (i=39): guardW > 0.95
+    // Re-run to get the last frame's value
+    double now2 = 10.0;
+    Anim an2;
+    float lastGuardW = 0.0f;
+    for (int i = 0; i < 40; ++i) {
+        a.guard = (i >= 10);
+        CombatPose p = BlendCombat(an2, a, now2, dt, true);
+        lastGuardW = p.guardW;
+        now2 += dt;
+    }
+    EXPECT_GT(lastGuardW, 0.95f);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

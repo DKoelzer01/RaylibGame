@@ -259,4 +259,61 @@ TEST(AnimBlend, NonInterruptKeepsLongerBlend) {
     Update(s, target, kDt, &cut, 1, out);
     EXPECT_EQ(s.blend, 0.08f) << "an interrupt takes its own blend outright";
 }
+
+TEST(AnimBlendTable, ParsesRowsAndDefault) {
+    Table t;
+    ASSERT_TRUE(ParseTable("default 0.2 0\n# c\n\nhit 0.06 1 # x\n", t));
+    EXPECT_NEAR(t.fallback.blend, 0.2f, 1e-6f);
+    const Transition hit = Lookup(t, "hit");
+    EXPECT_NEAR(hit.blend, 0.06f, 1e-6f);
+    EXPECT_TRUE(hit.interrupt);
+    EXPECT_NEAR(Lookup(t, "nope").blend, 0.2f, 1e-6f);
+    EXPECT_EQ(t.rows.size(), 1u);
+}
+
+TEST(AnimBlendTable, RejectsBadLines) {
+    const char* bad[] = {
+        "hit 0.06\n",
+        "hit abc 1\n",
+        "hit 0 1\n",
+        "hit 0.1 2\n",
+    };
+    for (const char* text : bad) {
+        Table t;
+        t.rows["keep"] = {0.3f, false};
+        std::string err;
+        EXPECT_FALSE(ParseTable(text, t, &err)) << "accepted: " << text;
+        EXPECT_NE(err.find("line 1"), std::string::npos) << "err: " << err;
+        EXPECT_EQ(t.rows.count("keep"), 1u) << "rejected line changed the table";
+    }
+}
+
+TEST(AnimBlendTable, GameFileMatchesBuiltin) {
+    std::ifstream f("resources/data/anim_transitions.txt");
+    ASSERT_TRUE(f.is_open());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    Table t;
+    ASSERT_TRUE(ParseTable(ss.str(), t));
+
+    const Table b = BuiltinTable();
+    EXPECT_EQ(t.rows.size(), b.rows.size());
+    EXPECT_GT(t.rows.size(), 10u);
+    for (const auto& [key, row] : b.rows) {
+        ASSERT_EQ(t.rows.count(key), 1u) << "builtin row missing from file: " << key;
+        EXPECT_NEAR(t.rows[key].blend, row.blend, 1e-6f) << key;
+        EXPECT_EQ(t.rows[key].interrupt, row.interrupt) << key;
+    }
+    EXPECT_NEAR(t.fallback.blend, b.fallback.blend, 1e-6f);
+    EXPECT_EQ(t.fallback.interrupt, b.fallback.interrupt);
+
+    EXPECT_NEAR(Lookup(t, "windup->idle").blend, 0.08f, 1e-6f);
+    EXPECT_TRUE(Lookup(t, "windup->idle").interrupt);
+    EXPECT_NEAR(Lookup(t, "guard_on").blend, 0.12f, 1e-6f);
+    EXPECT_NEAR(Lookup(t, "guard_off").blend, 0.15f, 1e-6f);
+    EXPECT_NEAR(Lookup(t, "recovery->idle").blend, 0.20f, 1e-6f);
+    EXPECT_NEAR(Lookup(t, "stagger_on").blend, 0.06f, 1e-6f);
+
+    EXPECT_EQ(GameTable().rows.size(), b.rows.size());
+}
 #endif
