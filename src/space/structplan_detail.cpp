@@ -295,6 +295,35 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
             }
         }
     }
+    // (#3244 E13 C37) v2 loot chests: one chest in the storage room, or the first hall when the plan has no storage room.
+    bool hasStorage = false;
+    for (const SpRoom& r : p.rooms) if (r.tag == "storage") { hasStorage = true; break; }
+    for (int i = 0; i < (int)p.rooms.size(); ++i) {
+        if (!SpPlaced(L.rooms[i])) continue;
+        if (hasStorage) {
+            if (p.rooms[i].tag != "storage") continue;
+        } else {
+            if (p.rooms[i].tag != "hall") continue;
+            hasStorage = true; // only the first hall gets the chest
+        }
+        const SpRect& R = L.rooms[i];
+        const int y0 = p.rooms[i].floor * storeyCells;
+        const std::string table = (brief.culture == "colony" || brief.culture == "steampunk") ? "crash_tech" : "ruin_common";
+        bool placed = false;
+        for (int by = R.y + 1; by <= R.y + R.h - 2 && !placed; ++by) {
+            for (int bx = R.x + 1; bx <= R.x + R.w - 2 && !placed; ++bx) {
+                if (keepClear.count({ bx, by })) continue;
+                const int y = FloorYOf(used, bx, by, y0);
+                if (y < 0) continue;
+                Part part{ PartType::Chest, { 2 * bx, y, 2 * by }, 0, 0 };
+                if (!fits(part)) continue;
+                out.parts.push_back(part);
+                out.roles.push_back(SpRole::Prop);
+                out.loots.push_back({ table, part.origin });
+                placed = true;
+            }
+        }
+    }
 }
 bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
     uint32_t h = seed;
@@ -907,6 +936,35 @@ TEST(StructPlanDetail, PropsKeepWaysClear) {
                     ADD_FAILURE() << "seed " << seed << " prop at " << origin.x << "," << origin.z << " blocks a door";
             }
         }
+    }
+}
+
+TEST(StructPlanDetail, ChestsInStorageV2) {
+    // (#3244 E13 C37) Every v2 loot is a chest at its cell, with the culture's table.
+    const std::pair<const char*, const char*> cases[] = { { "medieval", "hall" }, { "native", "hall" }, { "steampunk", "hall" }, { "colony", "hab" } };
+    for (const auto& cse : cases) {
+        int total = 0;
+        for (unsigned seed = 1; seed <= 10; ++seed) {
+            SiteBrief brief;
+            brief.building = cse.second;
+            brief.culture = cse.first;
+            brief.size = "medium";
+            brief.storeys = 1;
+            brief.wear = 0.f;
+            SpBuilt out;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << cse.first << " seed " << seed;
+            const std::string want = (cse.first == std::string("colony") || cse.first == std::string("steampunk")) ? "crash_tech" : "ruin_common";
+            for (const auto& loot : out.loots) {
+                bool found = false;
+                for (const Part& q : out.parts)
+                    if (q.type == PartType::Chest && q.origin == loot.second) found = true;
+                EXPECT_TRUE(found) << cse.first << " seed " << seed << " loot origin has no chest";
+                EXPECT_EQ(loot.first, want) << cse.first << " seed " << seed;
+            }
+            total += (int)out.loots.size();
+        }
+        EXPECT_GT(total, 0) << cse.first;
     }
 }
 
