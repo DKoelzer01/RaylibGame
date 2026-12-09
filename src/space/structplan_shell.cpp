@@ -437,6 +437,35 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     return true;
 }
 
+// (#3244 D0) Room around a building: `cells` of space for eaves, shutters, buttresses and balconies that hang over
+// the footprint edge. Moves every built cell and marker in from the plot corner and widens the size box to match.
+static void SpPad(SpBuilt& out, int cells) {
+    for (Part& part : out.parts) {
+        part.origin.x += cells;
+        part.origin.z += cells;
+    }
+    for (auto& loot : out.loots) {
+        loot.second.x += cells;
+        loot.second.z += cells;
+    }
+    for (SpLadder& ladder : out.ladders) {
+        ladder.x += cells;
+        ladder.z += cells;
+    }
+    for (auto& mound : out.mounds) {
+        mound.first.x += cells;
+        mound.first.z += cells;
+    }
+    for (SpDoor& door : out.doors) { // bu coords: 1 bu = 2 cells
+        door.x += cells / 2;
+        door.y += cells / 2;
+    }
+    out.size.x += 2 * cells;
+    out.size.z += 2 * cells;
+}
+
+constexpr int kBuildPad = 2; // (#3244 D0) cells of room around a building
+
 bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues) {
     // (#3244 E15) The v2 chain the gallery drives, roofs included (BuildShellV2 adds them).
     const std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -451,6 +480,7 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
     if (ok) {
         StructPlan_PropsV2(p, L, seed, brief, out); // (#3244 E11 C30) the room props on the built shell
         StructPlan_Wear(out, brief, seed);
+        SpPad(out, kBuildPad); // (#3244 D0) after wear: the wear rubble and vines keep the pad too
     }
     return ok;
 }
@@ -502,6 +532,37 @@ TEST(StructShell, BuildV2AllKinds) {
         ASSERT_TRUE(StructPlan_BuildV2(brief, 3u, out, issues)) << kindName;
         ASSERT_FALSE(out.parts.empty()) << kindName;
         ASSERT_EQ(out.roles.size(), out.parts.size()) << kindName;
+    }
+}
+TEST(StructShell, BuildV2Padded) {
+    // (#3244 D0) The pad leaves room around the footprint: every built cell stays at least kBuildPad cells in from
+    // the plot corner and 2 * kBuildPad cells clear of the far size edge (without the pad the shell starts at cell 0).
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            if (StructStyle_Get(culture) == nullptr) continue;
+            for (const char* size : { "small", "medium" })
+                for (unsigned seed = 0; seed < 20; ++seed) {
+                    SiteBrief brief;
+                    brief.building = kindName; brief.culture = culture; brief.size = size; brief.storeys = k->storeysMin;
+                    SpBuilt out; std::vector<SpIssue> issues;
+                    if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
+                    int minX = 1 << 30, minZ = 1 << 30, maxX = -(1 << 30), maxZ = -(1 << 30);
+                    for (const Part& part : out.parts) {
+                        std::vector<std::pair<Int3, CellShape>> fp;
+                        Plot::Footprint(part, fp);
+                        for (const auto& c : fp) {
+                            minX = std::min(minX, c.first.x); maxX = std::max(maxX, c.first.x);
+                            minZ = std::min(minZ, c.first.z); maxZ = std::max(maxZ, c.first.z);
+                        }
+                    }
+                    const std::string where = std::string(kindName) + " " + culture + " " + size + " seed " + std::to_string(seed);
+                    EXPECT_GE(minX, 2) << where;
+                    EXPECT_GE(minZ, 2) << where;
+                    EXPECT_LE(maxX, out.size.x - 3) << where;
+                    EXPECT_LE(maxZ, out.size.z - 3) << where;
+                }
+        }
     }
 }
 TEST(StructShell, PlinthMaterial) {
