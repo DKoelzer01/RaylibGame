@@ -945,6 +945,111 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
     EXPECT_GT(inLater, 0u) << "and crossed into the next brick";
 }
 
+// Characterises #2762: a pair planning under 1 unit a substep moves nothing. Passes on staging today; PR 1's carry replaces it with a draining twin.
+TEST(FluidKernel, ThinSheetOnASlopeStalls) {
+    Params p = WaterParams();
+    p.columns = true;
+    Grid g = DamBreak(3, true);
+    // Bed falls 5 %: b(X) = 650 - (int)(12.75*X + 0.5) (12.75 units/cell), X = 0..47 (3 bricks)
+    for (int s = 0; s < 3; ++s) {
+        for (int x = 0; x < 16; ++x) {
+            const int X = s * 16 + x;
+            const int b = 650 - (int)(12.75 * X + 0.5);
+            const int q = b / 255;
+            const int r = b % 255;
+            for (int y = 0; y < 16; ++y) {
+                // rows z=0..q-1 solid
+                for (int z = 0; z < q; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+                // bed cell z=q: r>240 -> solid (snap to a full row), else ground share r
+                if (r > 240) {
+                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(0, kSolidFlag);
+                } else {
+                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(0) | ((uint32_t)r << 24);
+                }
+                // above: Cell(0)
+                for (int z = q + 1; z < 16; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0);
+            }
+        }
+    }
+    // Water columns X=0..31: 18 units (r>240 -> Cell(18) at z=q+1, else fill 18 in the bed cell); dry X=32..47: none
+    for (int s = 0; s < 2; ++s) { // X=0..31 covers bricks 0 and 1
+        for (int x = 0; x < 16; ++x) {
+            const int X = s * 16 + x;
+            const int b = 650 - (int)(12.75 * X + 0.5);
+            const int q = b / 255;
+            const int r = b % 255;
+            for (int y = 0; y < 16; ++y) {
+                if (r > 240) {
+                    g.a[(size_t)s * 4096 + Idx(x, y, q + 1)] = Cell(18);
+                } else {
+                    // fill 18 in the bed cell (which already has ground share r)
+                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(18) | ((uint32_t)r << 24);
+                }
+            }
+        }
+    }
+    // The wall at x=0 is the domain edge (nbr = -1); add no wall cells.
+    g.b = g.a;
+    const std::vector<uint32_t> start = g.a;
+    RunSubsteps(g, p, 600); // 5 s
+    // (1) the fill sum over brick 2 (X>=32, all y, z) of g.a[2*4096+Idx(x,y,z)] & 255u is 0
+    uint64_t fillBrick2 = 0;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z)
+        fillBrick2 += g.a[2 * 4096 + Idx(x, y, z)] & 255u;
+    EXPECT_EQ(fillBrick2, 0u) << "water reached brick 2";
+    // (2) every fill (c & 255u) equals its start value (flags may change)
+    for (size_t i = 0; i < g.a.size(); ++i) {
+        EXPECT_EQ(g.a[i] & 255u, start[i] & 255u) << "cell " << i << " changed fill";
+    }
+}
+
+// Measures, does not gate (#2762): a 0.2 % bed's per-pair head difference is 0 or 1 unit, under the dH >= 2 gate, so nothing is planned.
+TEST(FluidKernel, GentleChannelDischarge) {
+    Params p = WaterParams();
+    p.columns = true;
+    Grid g = DamBreak(4, true);
+    // Bed falls 0.2 %: b(X) = 1052 - (int)(0.51*X + 0.5) (0.51 units/cell), X = 0..63 (4 bricks)
+    // b is 1020..1052: q=4, r = b-1020 in 0..32 (no snap)
+    for (int s = 0; s < 4; ++s) {
+        for (int x = 0; x < 16; ++x) {
+            const int X = s * 16 + x;
+            const int b = 1052 - (int)(0.51 * X + 0.5);
+            const int q = b / 255; // always 4
+            const int r = b - 1020; // 0..32
+            for (int y = 0; y < 16; ++y) {
+                // rows z=0..q-1 solid
+                for (int z = 0; z < q; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+                // bed cell z=q with ground share r
+                g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(0) | ((uint32_t)r << 24);
+                // Water 1 m = 1,020 units on every column: z=4 fill 255-r, z=5..7 fill 255, z=8 fill r (r=0 -> Cell(0))
+                g.a[(size_t)s * 4096 + Idx(x, y, 4)] = Cell((uint32_t)(255 - r));
+                for (int z = 5; z < 8; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(255);
+                if (r == 0) {
+                    g.a[(size_t)s * 4096 + Idx(x, y, 8)] = Cell(0);
+                } else {
+                    g.a[(size_t)s * 4096 + Idx(x, y, 8)] = Cell((uint32_t)r);
+                }
+                // above: Cell(0)
+                for (int z = 9; z < 16; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0);
+            }
+        }
+    }
+    g.b = g.a;
+    const uint64_t before = TotalFill(g);
+    // Save the slot-3 fill sum
+    uint64_t slot3Before = 0;
+    for (size_t i = 3 * 4096; i < 4 * 4096; ++i) slot3Before += g.a[i] & 255u;
+    RunSubsteps(g, p, 1200); // 10 s
+    // units_crossed = slot-3 sum after - before (brick 3's only lateral exchange is the brick-2/3 plane)
+    uint64_t slot3After = 0;
+    for (size_t i = 3 * 4096; i < 4 * 4096; ++i) slot3After += g.a[i] & 255u;
+    const long long units_crossed = (long long)slot3After - (long long)slot3Before;
+    RecordProperty("units_crossed", units_crossed);
+    printf("units crossed brick 2 -> brick 3: %lld\n", units_crossed);
+    // Assert only EXPECT_EQ(TotalFill(g), before); — conservation (closed ends)
+    EXPECT_EQ(TotalFill(g), before);
+}
+
 // Water flows by its body's gravity (#1942): the same dam break at Luna's scale (0.98 / 5.9 m/s^2) moves less water past the
 // dam in the first half second, about sqrt(scale) as much (a gravity wave's flux goes as sqrt(g)), and keeps every unit.
 TEST(FluidKernel, FlowScalesWithBodyGravity) {
