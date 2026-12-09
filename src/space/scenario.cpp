@@ -350,6 +350,16 @@ void SetEnv(const std::string& k, const std::string& v) {
 std::vector<std::string> gArgStore;
 std::vector<char*> gArgPtrs;
 
+// (#3186) rc == -2 with the child's start-time RUNNING record: replace it with the TIMEOUT record.
+// Empty input keeps the old ERROR record.
+std::string ChildRecord(const std::string& resultsJson, int rc, double secs, const std::string& name) {
+    const bool running = resultsJson.find("\"verdict\": \"RUNNING\"") != std::string::npos;
+    if (!resultsJson.empty() && !(rc == -2 && running)) return resultsJson;
+    return "{\"schema\": 1, \"scenario\": \"" + JsonEsc(name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
+        (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
+        "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+}
+
 int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, const std::vector<std::string>& pass) {
     const std::string exe = ScenarioProc_Exe();
     std::error_code ec;
@@ -372,13 +382,13 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         const std::string dir = outDir + "/" + safe;
         std::string j;
         if (FILE* f = fopen((dir + "/results.json").c_str(), "rb")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) j.append(b, n); fclose(f); }
-        const bool ok = j.find("\"verdict\": \"PASS\"") != std::string::npos;
-        if (j.empty()) {
-            // No results: the process died or was ended before the scenario finished (a crash, a hang in loading).
-            j = "{\"schema\": 1, \"scenario\": \"" + JsonEsc(d.name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
-                (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
-                "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+        const std::string rec = ChildRecord(j, rc, secs, d.name);
+        if (rec != j) { // write the replaced record back to the per-scenario dir
+            fs::create_directories(dir, ec);
+            if (FILE* f = fopen((dir + "/results.json").c_str(), "wb")) { fwrite(rec.data(), 1, rec.size(), f); fclose(f); }
         }
+        j = rec;
+        const bool ok = j.find("\"verdict\": \"PASS\"") != std::string::npos; // from the final record
         while (!j.empty() && (j.back() == '\n' || j.back() == ' ')) j.pop_back();
         combined += (first ? "\n" : ",\n") + j;
         first = false;
@@ -1037,5 +1047,18 @@ TEST(Scenario, ReplaceFileOverwrites) {
     fclose(f);
     EXPECT_STREQ(buf, "new");
     fs::remove_all(dir, ec);
+}
+
+TEST(ScenarioChild, RecordReplacesRunningAfterCapKill) {
+    const std::string running = "{\n  \"verdict\": \"RUNNING\"\n}\n";
+    const std::string pass = "{\n  \"verdict\": \"PASS\"\n}\n";
+    const std::string cap = ChildRecord(running, -2, 123.0, "magic/burden-shade");
+    EXPECT_NE(cap.find("\"verdict\": \"TIMEOUT\""), std::string::npos);
+    EXPECT_NE(cap.find("ended after"), std::string::npos);
+    EXPECT_EQ(ChildRecord(pass, -2, 123.0, "caves/sinkhole"), pass);
+    EXPECT_EQ(ChildRecord(running, 3, 5.0, "magic/burden-shade"), running);
+    const std::string err = ChildRecord("", 1, 5.0, "caves/sinkhole");
+    EXPECT_NE(err.find("\"verdict\": \"ERROR\""), std::string::npos);
+    EXPECT_NE(err.find("no results.json (exit code 1)"), std::string::npos);
 }
 #endif

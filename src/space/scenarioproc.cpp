@@ -31,12 +31,13 @@ int ScenarioProc_Pid() { return (int)GetCurrentProcessId(); }
 #else
 #include <unistd.h>
 #include <climits>
+// -k 30 (s): SIGKILL 30 s after SIGTERM so a GPU-hung child cannot outlive the cap (#3186); 124 = TERM, 137 = KILL.
 int ScenarioProc_Run(const std::string& cmdline, double timeoutSec) {
-    const std::string c = timeoutSec > 0.0 ? "timeout " + std::to_string((int)timeoutSec) + " " + cmdline : cmdline;
+    const std::string c = timeoutSec > 0.0 ? "timeout -k 30 " + std::to_string((int)timeoutSec) + " " + cmdline : cmdline;
     const int r = std::system(c.c_str());
     if (r == -1) return -1;
     const int code = (r >> 8) & 255;
-    return code == 124 ? -2 : code;
+    return code == 124 || code == 137 ? -2 : code;
 }
 std::string ScenarioProc_Exe() {
     char buf[PATH_MAX] = {};
