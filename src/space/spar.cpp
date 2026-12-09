@@ -977,12 +977,14 @@ int Gym_Main(int argc, char** argv) {
             tracePath = argv[++i];
         } else if (!strcmp(argv[i], "--gym-trace-every") && i + 1 < argc) {
             cfg.traceEvery = std::max(1, atoi(argv[++i]));
+        } else if (!strcmp(argv[i], "--gym-kit-on-roster")) {
+            cfg.kitOnRoster = true; cfg.kitMelee = true; // (#3251) a kit on top of the roster (style and tier from the roster, gear from the kit), melee only, as the search runs it
         } else if (!strcmp(argv[i], "--gym-roster-report")) {
             report = true;                              // (#3246) print the roster report and stop
         }
     }
 
-    if (!report && cfg.rosterTiers != 0 && cfg.kitMode != 0) { printf("gym: --gym-roster and --gym-kits are exclusive (a kit replaces the roster)\n"); return 1; }
+    if (!report && !cfg.kitOnRoster && cfg.rosterTiers != 0 && cfg.kitMode != 0) { printf("gym: --gym-roster and --gym-kits are exclusive (a kit replaces the roster)\n"); return 1; }
 
     if (report) return SparRoster_Report(cfg.creature, cfg.group, cfg.fights, cfg.seed, cfg.rosterTiers ? cfg.rosterTiers : 15, cfg.rosterSet, stdout);
 
