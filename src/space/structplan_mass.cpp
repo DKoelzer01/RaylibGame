@@ -440,12 +440,20 @@ int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, 
         for (int nb : adj[queue[head]])
             if (!reachable[nb]) { reachable[nb] = true; queue.push_back(nb); }
 
-    // 3. Exterior door (room r, R = L.rooms[r], f = p.rooms[r].floor): the first side (bottom, right, top, left)
-    // with at least one contiguous exterior cell (its outward neighbour lies in no other room rect of floor f).
+    // 3. Exterior door (room r, R = L.rooms[r], f = p.rooms[r].floor): on the first side (bottom, right, top, left)
+    // whose exterior cells (outward neighbour in no other room rect of floor f and in no module volume) hold a run
+    // of gw cells clear of the corners, the door goes in the middle of the longest such run; a corner cell would
+    // seal the room's own wall, and a closed module (bay/annex/tower) in front of the door seals the building.
+    int gw = 1;
+    if (const BuildingStyle* sty = StructStyle_Get(p.culture)) gw = std::max(1, (sty->doorW + 1) / 2);
     auto exteriorDoor = [&](int r) {
         const SpRect& R = L.rooms[r];
         const int f = p.rooms[r].floor;
-        for (int side = 0; side < 4; ++side) {
+        struct SpFallback { int side = -1, mid = 0; }; // the first side with any eligible cell, for the issue below
+        SpFallback fb;
+        for (int pass = 0; pass < 12; ++pass) { // pass 0-3: a door gw wide on side `pass`; 4-7: a 1-cell door; 8-11: a 1-cell door at a corner too (a 2 bu room)
+            const int side = pass & 3;
+            const int need = pass < 4 ? gw : 1;
             std::vector<int> cells; // boundary cell coords along the side, in side order
             const int span = (side == 0 || side == 2) ? R.w : R.h;
             for (int t = 0; t < span; ++t) {
@@ -459,18 +467,47 @@ int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, 
                     if ((int)j != r && p.rooms[j].floor == f && SpCellIn(L.rooms[j], nx, ny)) { inRoom = true; break; }
                 bool inModule = false;
                 for (size_t v = 0; v < m.volumes.size(); ++v)
-                    if (!SpIsFormKind(m.kinds[v]) && SpCellIn(m.volumes[v], nx, ny)) { inModule = true; break; }
+                    if (!SpIsFormKind(m.kinds[v]) && m.kinds[v] != "porch" && SpCellIn(m.volumes[v], nx, ny)) { inModule = true; break; } // a porch has no walls: the door may open onto it
                 if (!inRoom && !inModule) cells.push_back(side == 0 || side == 2 ? bx : by);
             }
             if (cells.empty()) continue;
-            const int mid = (cells.front() + cells.back()) / 2;
+            if (fb.side < 0) { fb.side = side; fb.mid = (cells.front() + cells.back()) / 2; }
+            // The corner cells of the side carry no wall of their own (two edges hold there), so the door needs a
+            // run of gw cells between them; the shell widens a wide door toward +x/+y from its cell.
+            const int cLo = (side == 0 || side == 2) ? R.x : R.y;
+            const int cHi = (side == 0 || side == 2) ? R.x + R.w - 1 : R.y + R.h - 1;
+            std::vector<int> ok;
+            for (int c : cells) if (pass >= 8 || (c != cLo && c != cHi)) ok.push_back(c);
+            std::sort(ok.begin(), ok.end());
+            // The longest run of consecutive cells of at least gw: a tie takes the lower start, so the same
+            // (plan, seed) always gives the same door.
+            int bestLo = -1, bestLen = 0;
+            for (size_t i = 0; i < ok.size();) {
+                size_t j = i;
+                while (j + 1 < ok.size() && ok[j + 1] == ok[j] + 1) ++j; // the run of consecutive cells from i
+                const int len = (int)(j - i + 1);
+                if (len >= need && len > bestLen) { bestLen = len; bestLo = ok[i]; }
+                i = j + 1;
+            }
+            if (bestLo < 0) continue; // no clear run on this side: the next one
+            const int c = bestLo + (bestLen - need) / 2;
             int x = 0, y = 0;
-            if (side == 0) { x = mid; y = R.y; }
-            else if (side == 1) { x = R.x + R.w - 1; y = mid; }
-            else if (side == 2) { x = mid; y = R.y + R.h - 1; }
-            else { x = R.x; y = mid; }
+            if (side == 0) { x = c; y = R.y; }
+            else if (side == 1) { x = R.x + R.w - 1; y = c; }
+            else if (side == 2) { x = c; y = R.y + R.h - 1; }
+            else { x = R.x; y = c; }
             doors.push_back(SpDoor{ r, x, y });
             return;
+        }
+        // No side gave a door: the old middle of the first side with any eligible cell, and the reason reported.
+        if (fb.side >= 0) {
+            int x = 0, y = 0;
+            if (fb.side == 0) { x = fb.mid; y = R.y; }
+            else if (fb.side == 1) { x = R.x + R.w - 1; y = fb.mid; }
+            else if (fb.side == 2) { x = fb.mid; y = R.y + R.h - 1; }
+            else { x = R.x; y = fb.mid; }
+            doors.push_back(SpDoor{ r, x, y });
+            issues.push_back({ "V1", "room " + p.rooms[r].id + ": no clear exterior wall for the entry" });
         }
     };
     for (int r : extRoom)
@@ -832,7 +869,7 @@ TEST(StructLayout, AllRoomsReachable200Seeds) {
             std::vector<SpDoor> doors;
             std::vector<SpIssue> issues;
             const int repairs = StructPlan_DoorsV2(p, m, L, doors, issues);
-            EXPECT_TRUE(issues.empty()) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
+            EXPECT_TRUE(issues.empty()) << kindName << " " << culture << " " << size << " " << storeys << " " << seed << " " << (issues.empty() ? std::string() : issues[0].message);
             EXPECT_LE(repairs, 3) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             for (const SpDoor& d : doors) {
               ASSERT_GE(d.room, 0) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
@@ -869,6 +906,65 @@ TEST(StructLayout, AllRoomsReachable200Seeds) {
                 if (inRoom || !inVolume || inModule) ++good;
               }
               EXPECT_GE(good, 1) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(StructLayout, EntryOpensOutside) {
+  for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+    const StructKind* k = StructKind_Get(kindName);
+    ASSERT_TRUE(k != nullptr) << kindName;
+    for (const std::string& culture : k->cultures) {
+      const BuildingStyle* st = StructStyle_Get(culture);
+      if (st == nullptr) continue;
+      for (const char* size : { "small", "medium" }) {
+        for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
+          for (unsigned seed = 0; seed < 200; ++seed) {
+            SiteBrief brief;
+            brief.building = kindName;
+            brief.culture = culture;
+            brief.size = size;
+            brief.storeys = storeys;
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+            const SpMass m = StructPlan_Mass(p, seed);
+            const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            StructPlan_DoorsV2(p, m, L, doors, issues);
+            const std::string at = std::string(kindName) + " " + culture + " " + size + " " + std::to_string(storeys)
+                                 + " seed " + std::to_string(seed);
+            if (!issues.empty()) continue; // a plan the doors already reported on is not judged here
+            for (size_t li = 0; li < p.links.size(); ++li) {
+              int r = -1;
+              if (p.links[li].a == "outside") r = SpRoomIdx(p, p.links[li].b);
+              else if (p.links[li].b == "outside") r = SpRoomIdx(p, p.links[li].a);
+              if (r < 0) continue;
+              const SpRect& R = L.rooms[r];
+              int open = 0; // entry doors that step out into free space, not into the building's own shell
+              for (const SpDoor& d : doors) {
+                if (d.room != r) continue;
+                const bool onBottom = (d.y == R.y), onTop = (d.y == R.y + R.h - 1);
+                const bool onLeft = (d.x == R.x), onRight = (d.x == R.x + R.w - 1);
+                if (!(onBottom || onTop || onLeft || onRight)) continue;
+                const int nx = onBottom ? d.x : onTop ? d.x : onLeft ? d.x - 1 : d.x + 1;
+                const int ny = onBottom ? d.y - 1 : onTop ? d.y + 1 : onLeft ? d.y : d.y;
+                // A porch outside the entry is still outside; a bay/annex/tower in front of it seals the building.
+                bool intoPorch = false;
+                for (size_t v = 0; v < m.volumes.size(); ++v)
+                  if (m.kinds[v] == "porch" && SpCellIn(m.volumes[v], nx, ny)) { intoPorch = true; break; }
+                if (intoPorch) { ++open; continue; }
+                bool blocked = false;
+                for (size_t v = 0; v < m.volumes.size(); ++v)
+                  if (!SpIsFormKind(m.kinds[v]) && SpCellIn(m.volumes[v], nx, ny)) { blocked = true; break; }
+                if (!blocked) ++open;
+              }
+              EXPECT_GE(open, 1) << at;
             }
           }
         }
