@@ -1521,6 +1521,15 @@ bool Plot::removeFree(uint32_t id) {
     return true;
 }
 
+uint32_t Plot::addFreeWithId(FreeObj o) {
+    if (o.id == 0) return 0; // no id: not the server's (as NetClient_ApplyBeltEdit refuses a belt edit with id 0)
+    for (const FreeObj& f : freeObjs) if (f.id == o.id) return 0; // that id already exists: do nothing
+    freeObjs.push_back(o); // keeps o.id
+    if (o.id >= nextFreeId) nextFreeId = o.id + 1;
+    ++freeVersion;
+    return o.id;
+}
+
 Plot* PlotSet::byId(uint32_t id) {
     for (auto& p : plots) if (p->id == id) return p.get();
     return nullptr;
@@ -1993,5 +2002,37 @@ TEST(PlotFree, SaveLoadRoundTrip) {
     EXPECT_EQ(got1.pos[2], 3);
 
     EXPECT_EQ(back.plots[0]->nextFreeId, 4u);
+}
+
+// #3289 P6: a client applying the server's FreeAdd keeps the server's ids.
+TEST(PlotFree, ClientApplyKeepsServerIds) {
+    Plot p;
+    const uint32_t v0 = p.version;
+
+    FreeObj a; a.id = 10; a.kind = 2; a.pos[0] = 16; a.pos[2] = 300; a.rot[1] = -200; a.anchor = { 1, 2, 3 };
+    EXPECT_EQ(p.addFreeWithId(a), 10u);
+    ASSERT_EQ(p.freeObjs.size(), 1u);
+    EXPECT_EQ(p.freeObjs[0].id, 10u);
+    EXPECT_EQ((unsigned)p.freeObjs[0].kind, 2u);
+    EXPECT_EQ(p.freeObjs[0].pos[0], 16);
+    EXPECT_EQ(p.freeObjs[0].pos[1], 0);
+    EXPECT_EQ(p.freeObjs[0].pos[2], 300);
+    EXPECT_EQ((int)p.freeObjs[0].rot[1], -200);
+    EXPECT_TRUE(p.freeObjs[0].anchor == (Int3{ 1, 2, 3 }));
+
+    EXPECT_EQ(p.addFreeWithId(a), 0u) << "the same id twice"; // nothing added
+    EXPECT_EQ(p.freeObjs.size(), 1u);
+
+    FreeObj b; b.id = 0;
+    EXPECT_EQ(p.addFreeWithId(b), 0u);
+    EXPECT_EQ(p.freeObjs.size(), 1u);
+
+    FreeObj c; c.id = 3; c.kind = 7;
+    EXPECT_EQ(p.addFreeWithId(c), 3u);
+    EXPECT_EQ(p.freeObjs.size(), 2u);
+
+    EXPECT_EQ(p.nextFreeId, 11u) << "max(1, 10 + 1); adding id 3 did not lower it";
+    EXPECT_EQ(p.freeVersion, 2u) << "two accepts";
+    EXPECT_EQ(p.version, v0) << "the factory resync version untouched";
 }
 #endif

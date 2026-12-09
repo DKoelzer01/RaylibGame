@@ -171,6 +171,9 @@ struct FreeObj {
     Int3 anchor = { 0, 0, 0 };    // the cell it rests on
 };
 
+// (#3289 P6) a plot holds at most this many free objects; the host refuses a FreeAdd beyond it
+constexpr uint32_t kFreeMaxPerPlot = 4096;
+
 class Plot {
 public:
     uint32_t id = 0;
@@ -199,6 +202,7 @@ public:
     uint32_t nextFreeId = 1;
     uint32_t addFree(FreeObj o);   // o.id = nextFreeId++, append, ++freeVersion, return the id
     bool removeFree(uint32_t id);  // erase by id, ++freeVersion; false if absent
+    uint32_t addFreeWithId(FreeObj o); // a client applying the server's FreeAdd: keeps o.id, returns it, or 0
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;

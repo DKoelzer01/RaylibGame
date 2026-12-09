@@ -461,12 +461,31 @@ static void ReadBelt(NetReader& r, NetPartOp op, NetBelt& b) {
         v = (int32_t)s;
     }
 }
+// (#3289) A free object: its id; FreeAdd also its kind, position, rotation and anchor cell.
+static bool IsFreeOp(NetPartOp op) { return op == NetPartOp::FreeAdd || op == NetPartOp::FreeRemove; }
+static void WriteFree(NetWriter& w, NetPartOp op, const NetFree& f) {
+    w.varu(f.id);
+    if (op != NetPartOp::FreeAdd) return;
+    w.varu(f.kind);
+    for (int i = 0; i < 3; ++i) w.vari(f.pos[i]);
+    for (int i = 0; i < 3; ++i) w.vari(f.rot[i]);
+    for (int i = 0; i < 3; ++i) w.vari(f.anchor[i]);
+}
+static void ReadFree(NetReader& r, NetPartOp op, NetFree& f) {
+    const uint64_t id = r.varu(); if (id > 0xFFFFFFFFull) r.ok = false; f.id = (uint32_t)id;
+    if (op != NetPartOp::FreeAdd) return;
+    const uint64_t kind = r.varu(); if (kind > 0xFFFF) r.ok = false; f.kind = (uint16_t)kind;
+    for (int32_t& v : f.pos) { const int64_t s = r.vari(); if (std::llabs(s) > 8000000) r.ok = false; v = (int32_t)s; } // 1/128 m units: the belt slot bound
+    for (int16_t& v : f.rot) { const int64_t s = r.vari(); if (s < -32768 || s > 32767) r.ok = false; v = (int16_t)s; }
+    for (int32_t& v : f.anchor) { const int64_t s = r.vari(); if (std::llabs(s) > 8000000) r.ok = false; v = (int32_t)s; }
+}
 static void ReadAnchor(NetReader& r, float a[3]) { a[0] = r.f32(); a[1] = r.f32(); a[2] = r.f32(); for (int i = 0; i < 3; ++i) if (!(std::fabs(a[i]) < 1e8f)) r.ok = false; }
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
     w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::Place) { if (m.plot == 0) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); } WritePart(w, m.part); }
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else if (IsFreeOp(m.op)) WriteFree(w, m.op, m.free);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPartRequest& m) {
@@ -479,6 +498,7 @@ bool NetRead(NetReader& r, MsgPartRequest& m) {
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::Place) { if (m.plot == 0) ReadAnchor(r, m.anchor); ReadPart(r, m.part); }
     else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
+    else if (IsFreeOp(m.op)) { if (m.plot == 0) r.ok = false; ReadFree(r, m.op, m.free); } // (#3289) into a plot there is
     else {
         const uint64_t i = r.varu();
         if (i > 0xFFFFFFFFull || m.plot == 0) r.ok = false;
@@ -501,6 +521,7 @@ void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     if (m.op == NetPartOp::NewPlot) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); }
     else if (m.op == NetPartOp::Place) WritePart(w, m.part);
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else if (IsFreeOp(m.op)) WriteFree(w, m.op, m.free);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPlotEdit& m) {
@@ -515,6 +536,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     if (m.op == NetPartOp::NewPlot) ReadAnchor(r, m.anchor);
     else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
     else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
+    else if (IsFreeOp(m.op)) ReadFree(r, m.op, m.free);
     else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; } }
     return Done(r);
 }
@@ -1698,6 +1720,41 @@ TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
     EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
     q.plot = 9; q.op = NetPartOp::NewPlot;
     EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
+TEST(NetProto, FreeOpsRoundTrip) { // (#3289)
+    MsgPartRequest q, back; q.seq = 1; q.op = NetPartOp::FreeAdd; q.body = 2; q.plot = 9;
+    q.free = { 0, 5, { 16, -8, 300 }, { 100, -200, 300 }, { 1, 2, 3 } };
+    EXPECT_TRUE(RoundTrip(q, back));
+    EXPECT_EQ(back.op, NetPartOp::FreeAdd);
+    EXPECT_EQ(back.free.id, 0u);
+    EXPECT_EQ(back.free.kind, (uint16_t)5);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(back.free.pos[i], q.free.pos[i]);
+        EXPECT_EQ(back.free.rot[i], q.free.rot[i]);
+        EXPECT_EQ(back.free.anchor[i], q.free.anchor[i]);
+    }
+    MsgPlotEdit e, eBack; e.session = 2; e.seq = 4; e.op = NetPartOp::FreeAdd; e.body = 2; e.plot = 9;
+    e.free = { 37, 5, { 16, -8, 300 }, { 100, -200, 300 }, { 1, 2, 3 } };
+    EXPECT_TRUE(RoundTrip(e, eBack));
+    EXPECT_EQ(eBack.free.id, 37u);
+    EXPECT_EQ(eBack.free.kind, (uint16_t)5);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(eBack.free.pos[i], e.free.pos[i]);
+        EXPECT_EQ(eBack.free.rot[i], e.free.rot[i]);
+        EXPECT_EQ(eBack.free.anchor[i], e.free.anchor[i]);
+    }
+    MsgPartRequest r2, r2Back; r2.seq = 1; r2.op = NetPartOp::FreeRemove; r2.body = 2; r2.plot = 9; r2.free = NetFree{}; r2.free.id = 37;
+    EXPECT_TRUE(RoundTrip(r2, r2Back));
+    EXPECT_EQ(r2Back.free.id, 37u);
+    EXPECT_EQ(r2Back.free.kind, (uint16_t)0) << "the wire carries the id only";
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(r2Back.free.pos[i], 0);
+        EXPECT_EQ(r2Back.free.rot[i], 0);
+        EXPECT_EQ(r2Back.free.anchor[i], 0);
+    }
+    q.op = NetPartOp::FreeAdd; q.plot = 0;
+    EXPECT_FALSE(RoundTrip(q, back)) << "a free object goes into a plot there is";
 }
 
 TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {

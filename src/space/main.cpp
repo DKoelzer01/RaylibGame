@@ -109,6 +109,7 @@
 #include "artsubmit.h"
 #include "beltmodels.h" // (#2053)
 #include "belttool.h"   // (#2054) gBeltToolNetEdit
+#include "freecatalog.h" // (#3289) the free-placed object kinds
 #include "gpucompute.h"
 #include "terraingpu.h"
 #include "erosion.h"
@@ -1522,6 +1523,7 @@ int main(int argc, char** argv)
     if (Magic_Enabled()) Alchemy_Install(); // (#1254) essences, phials and potions as items, the distillery and cauldron recipes (before the factory loads its tables)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
     Fluid::LoadKinds("resources/data/fluids.txt"); // water, crude oil, ... (fluid.h)
+    FreeCatalog_Load("resources/data/free_objects.txt"); // (#3289) the free-placed object kinds (append-only indices)
     ItemIcons_Init(); // one painted icon per item (itemicons.h)
     if (Magic_Enabled()) SpellIcons_Init(); // (#2779) the spell UI's ink icons (spellicons.h)
     GameUI_InitPickupFeed(); // "+N item" in the bottom right (#208)

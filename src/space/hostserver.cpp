@@ -31,6 +31,7 @@
 #include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "plots.h"
+#include "freecatalog.h" // (#3289) FreeCatalog_Get, the kind's item
 #include "machinetiers.h"
 #include "factory.h"
 #include "gamerng.h"
@@ -2258,6 +2259,42 @@ namespace {
         SendInventoryDeltas(conn, rm.inventory, before);
         ++partsApplied;
     }
+    void OnFreeRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
+        const FreeKind* fk = q.op == NetPartOp::FreeAdd ? FreeCatalog_Get(q.free.kind) : nullptr;
+        if (q.op == NetPartOp::FreeAdd && !fk) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
+        if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
+        std::map<std::string, double> before;
+        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = q.op; out.body = q.body; out.plot = plot->id;
+        if (q.op == NetPartOp::FreeRemove) {
+            const auto it = std::find_if(plot->freeObjs.begin(), plot->freeObjs.end(), [&](const FreeObj& f) { return f.id == q.free.id; });
+            if (q.free.id == 0 || it == plot->freeObjs.end()) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            const Vector3 at = plot->toBody({ it->pos[0] / 128.0f, it->pos[1] / 128.0f, it->pos[2] / 128.0f }); // the object's own place: a FreeRemove carries the id only
+            if (!InBuildReach(world, rm, q.body, at, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+            fk = FreeCatalog_Get(it->kind); // the refund's item, read before the object goes
+            if (!plot->removeFree(q.free.id)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (fk && !rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.add(fk->item, 1); }
+            out.free.id = q.free.id;
+        } else {
+            const Vector3 at = plot->toBody({ q.free.pos[0] / 128.0f, q.free.pos[1] / 128.0f, q.free.pos[2] / 128.0f }); // 1/128 m units
+            if (!InBuildReach(world, rm, q.body, at, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+            if (plot->freeObjs.size() >= kFreeMaxPerPlot) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+            if (!rm.creative && rm.inventory.count(fk->item.c_str()) < 1) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
+            FreeObj o; o.kind = q.free.kind;
+            for (int i = 0; i < 3; ++i) { o.pos[i] = q.free.pos[i]; o.rot[i] = q.free.rot[i]; }
+            o.anchor.x = q.free.anchor[0]; o.anchor.y = q.free.anchor[1]; o.anchor.z = q.free.anchor[2];
+            const uint32_t id = plot->addFree(o);
+            if (id == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+            if (!rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.remove(fk->item.c_str(), 1); }
+            out.free = q.free; out.free.id = id;
+        }
+        SendToJoined(out);
+        rm.partTokens -= 1.0;
+        SendInventoryDeltas(conn, rm.inventory, before);
+        ++partsApplied;
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
@@ -2268,6 +2305,7 @@ namespace {
         if (rm.partTokens < 0.999) { RefusePart(conn, q.seq, NetPartRefusal::Rate); return; }
         std::map<std::string, double> before;
         if (q.op == NetPartOp::BeltAdd || q.op == NetPartOp::BeltRemove) { OnBeltRequest(world, conn, session, rm, *p, q); return; }
+        if (q.op == NetPartOp::FreeAdd || q.op == NetPartOp::FreeRemove) { OnFreeRequest(world, conn, session, rm, *p, q); return; }
         if (q.op == NetPartOp::Form) { // (#1429 PR 3) the wrench on a multiblock controller: the server validates and tells everyone
             Plot* plot = p->plots ? p->plots->byId(q.plot) : nullptr;
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }

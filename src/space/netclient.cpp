@@ -225,6 +225,14 @@ namespace {
                     BuildTool_ApplyPart(*p, *plot, part);
                 } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove) { // (#2054) the server's belt layout
                     NetClient_ApplyBeltEdit(*plot, e);
+                } else if (e.op == NetPartOp::FreeAdd || e.op == NetPartOp::FreeRemove) { // (#3289 P6) the server's free objects
+                    if (e.op == NetPartOp::FreeRemove) plot->removeFree(e.free.id);
+                    else if (e.free.id != 0) {
+                        FreeObj o; o.id = e.free.id; o.kind = e.free.kind;
+                        for (int i = 0; i < 3; ++i) { o.pos[i] = e.free.pos[i]; o.rot[i] = e.free.rot[i]; }
+                        o.anchor.x = e.free.anchor[0]; o.anchor.y = e.free.anchor[1]; o.anchor.z = e.free.anchor[2];
+                        plot->addFreeWithId(o);
+                    }
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
