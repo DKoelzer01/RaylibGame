@@ -60,7 +60,7 @@ struct GameSettings {
     int tonemap = 1;                // #131: the HDR curve, as the Graphics tab lists them: 0 Clip, 1 Knee (the default: today's look), 2 ACES
     int antiAliasing = 2;           // (#1610) 0 Off, 1 FXAA, 2 MSAA 2x (the default, user 2026-11-23), 3 MSAA 4x (the scene; Low turns it off, #302)
     float brightness = 0.0f;        // (#1166) an exposure offset in stops, -1..+1 (0: as tuned): nights darker or brighter
-    int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights)
+    int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights), 3 easy (hostiles on, threat x0.6, hunger x0.8)
     std::string logLevel;           // settings.txt "log_level trace|debug|info|warn|error|fatal|off" (#514; --log-level wins); empty: the build default
     std::string captureDir;         // (#2263) settings.txt "capture_dir <folder>" (one word, no spaces): where F10 and F2 captures go; empty: the default order (recorder.cpp)
     // Multiplayer (#341): what the Host and Join pages last used (passwords are never kept).

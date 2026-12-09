@@ -968,8 +968,8 @@ int Gym_Main(int argc, char** argv) {
                 cfg.knobsSet = true;
             }
         } else if (!strcmp(argv[i], "--gym-difficulty") && i + 1 < argc) {
-            cfg.difficulty = Difficulty_Index(argv[++i]);   // (#3265) peaceful / normal / hard
-            if (cfg.difficulty < 0) { printf("gym: unknown difficulty (peaceful, normal, hard)\n"); return 1; }
+            cfg.difficulty = Difficulty_Index(argv[++i]);   // (#3265, #3278) peaceful / easy / normal / hard
+            if (cfg.difficulty < 0) { printf("gym: unknown difficulty (peaceful, easy, normal, hard)\n"); return 1; }
         } else if (!strcmp(argv[i], "--gym-legacy")) {
             cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
         } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {

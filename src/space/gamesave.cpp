@@ -522,7 +522,7 @@ void GameSave_Register() {
             if (Events_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
             if (Station_LoadLine(tok, f)) continue;
-            if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, 2); continue; }
+            if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
@@ -848,6 +848,51 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     EXPECT_EQ(inventory.count("iron_ingot"), 7);
     EXPECT_FLOAT_EQ(survival.health, 63.0f);
     EXPECT_FLOAT_EQ(survival.food, 41.0f);
+}
+
+// (#3278) Every difficulty saves under its own number and loads back unchanged (easy is 3, appended after hard); a save from before
+// easy (0, 1, 2 or no line) keeps its difficulty, and an out-of-range number clamps to 0..3.
+TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
+    const int saved = worldDifficulty;
+    for (int d = 0; d <= kDifficultyMax; ++d) {
+        worldDifficulty = d;
+        const std::string w = WriteExtras();
+        EXPECT_EQ(Lines(w, ("difficulty " + std::to_string(d)).c_str()), 1) << "difficulty " << d;
+        worldDifficulty = (d + 1) % (kDifficultyMax + 1);
+        ReadExtras(w);
+        EXPECT_EQ(worldDifficulty, d);
+    }
+    for (int d = 0; d < 3; ++d) { // a pre-easy save
+        worldDifficulty = d == 0 ? 3 : 0; // anything but d
+        ReadExtras("difficulty " + std::to_string(d) + "\nend_extras\n");
+        EXPECT_EQ(worldDifficulty, d) << "an old save's " << d;
+    }
+    ReadExtras("difficulty 9\nend_extras\n");
+    EXPECT_EQ(worldDifficulty, kDifficultyMax);
+    ReadExtras("difficulty -4\nend_extras\n");
+    EXPECT_EQ(worldDifficulty, 0);
+    worldDifficulty = saved;
+}
+
+TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
+    const int saved = worldDifficulty;
+    const float hunger[] = {0.6f, 1.0f, 1.25f, 0.8f};
+    const float threat[] = {0.0f, 1.0f, 1.5f, 0.6f};
+    for (int d = 0; d <= 3; ++d) {
+        worldDifficulty = d;
+        EXPECT_FLOAT_EQ(Difficulty_HungerScale(), hunger[d]) << d;
+        EXPECT_FLOAT_EQ(Difficulty_ThreatScale(), threat[d]) << d;
+    }
+    EXPECT_STREQ(Difficulty_Name(0), "Peaceful");
+    EXPECT_STREQ(Difficulty_Name(1), "Normal");
+    EXPECT_STREQ(Difficulty_Name(2), "Hard");
+    EXPECT_STREQ(Difficulty_Name(3), "Easy");
+    const int expected[] = {0, 3, 1, 2};
+    for (int k = 0; k <= 3; ++k) {
+        EXPECT_EQ(Difficulty_MenuOrder(k), expected[k]);
+        EXPECT_EQ(Difficulty_MenuSlot(expected[k]), k);
+    }
+    worldDifficulty = saved;
 }
 
 // (#1693) Versions: this build opens 13 only; a newer build's save and one from before 13 are refused, each with its message.
