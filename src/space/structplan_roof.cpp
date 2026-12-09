@@ -205,6 +205,80 @@ int WallTopBase(const SpBuilt& out, const SpRect& V) {
     }
     return top < 0 ? -1 : top + 1;
 }
+
+// One planned roof piece: kind, footprint in bu, and dy cells above the volume's roof base.
+struct RoofPiece { std::string kind; SpRect r; int dy = 0; }; // dy: cells above the volume's roof base
+
+// Does the style's roof list hold kind?
+[[maybe_unused]] bool StyleHasRoof(const BuildingStyle& st, const std::string& kind) {
+    for (const auto& rw : st.roofs) if (rw.first == kind) return true;
+    return false;
+}
+
+// The widest span in bu one roof of kind covers: st.roofSpan when the style lists the kind, else the default.
+[[maybe_unused]] int RoofSpanCap(const BuildingStyle& st, const std::string& kind) {
+    for (const auto& rs : st.roofSpan) if (rs.first == kind) return (int)rs.second;
+    if (kind == "gable") return 8;
+    if (kind == "hip") return 10;
+    if (kind == "cone") return 6;
+    if (kind == "shed") return 3;
+    if (kind == "dome") return 10;
+    if (kind == "pyramid") return 12;
+    return 1000;
+}
+
+// The roof pieces one volume gets: aliases and the style's caps and ridges pick the kinds, splitting a too-wide
+// gable or hip into strips of the long side. Pure: no output, integer maths only.
+[[maybe_unused]] std::vector<RoofPiece> RoofPlan(std::string kind, const SpRect& V, const BuildingStyle& st, const std::string& volKind) {
+    const int s = std::min(V.w, V.h);
+    // Aliases: the style's vocabulary maps onto the builder's kinds.
+    if (kind == "dome") kind = "cone";
+    else if (kind == "pyramid") kind = "hip";
+    else if (kind == "none" || kind == "barrel") kind = "flat";
+    if (kind != "gable" && kind != "shed" && kind != "hip" && kind != "cone" && kind != "flat" && kind != "sawtooth") kind = "gable";
+    // A tower wears a cone (or a flat when the style has neither).
+    if (volKind == "tower") {
+        kind = StyleHasRoof(st, "cone") || StyleHasRoof(st, "dome") ? "cone" : "flat";
+        return { { kind, V, 0 } };
+    }
+    if (s < 2) return { { "flat", V, 0 } };
+    if (kind == "flat" || kind == "sawtooth") return { { kind, V, 0 } };
+    if (kind == "cone") {
+        if (s > RoofSpanCap(st, "cone")) kind = "hip";
+        else return { { "cone", V, 0 } };
+    }
+    if (kind == "shed" && s > RoofSpanCap(st, "shed")) {
+        if (StyleHasRoof(st, "sawtooth")) return { { "sawtooth", V, 0 } };
+        if (StyleHasRoof(st, "gable")) kind = "gable";
+        else return { { "flat", V, 0 } };
+    }
+    if (kind == "gable" || kind == "hip") {
+        const int cap = RoofSpanCap(st, kind);
+        if (s <= cap) return { { kind, V, 0 } };
+        const int n = (s + cap - 1) / cap; // strips needed at the cap
+        if (n <= st.roofRidges) {
+            // Split the short side into n strips, each the full long side: the first s % n strips take one cell more.
+            const int alongX = V.w <= V.h; // the short side is w: strips run along x when w <= h
+            const int base = s / n, extra = s % n;
+            std::vector<RoofPiece> pieces;
+            int at = 0;
+            for (int i = 0; i < n; ++i) {
+                const int w = base + (i < extra ? 1 : 0);
+                pieces.push_back({ kind, alongX ? SpRect{ V.x + at, V.y, w, V.h } : SpRect{ V.x, V.y + at, V.w, w }, 0 });
+                at += w;
+            }
+            return pieces;
+        }
+    }
+    // Too wide to split: the style's wide roof.
+    if (st.roofWide == "sawtooth") return { { "sawtooth", V, 0 } };
+    if (st.roofWide == "dome_on_flat") {
+        const int q = std::min(RoofSpanCap(st, "dome"), s - 2);
+        if (q >= 2) return { { "flat", V, 0 }, { "cone", SpRect{ V.x + (V.w - q) / 2, V.y + (V.h - q) / 2, q, q }, 1 } };
+        return { { "flat", V, 0 } };
+    }
+    return { { "flat", V, 0 } };
+}
 } // namespace
 
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out) {
@@ -223,17 +297,15 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
     for (size_t v = 0; v < m.volumes.size(); ++v) {
         if (m.kinds[v] == "porch") continue;
         const SpRect V = m.volumes[v];
-        const int s = std::min(V.w, V.h);
-        const int b = base[v];
-        std::string kind = p.roofV2;
-        if (kind != "gable" && kind != "shed" && kind != "hip" && kind != "cone" && kind != "flat" && kind != "sawtooth") kind = "gable";
-        if (s > 12 && (kind == "gable" || kind == "hip" || kind == "cone")) kind = "flat";
-        if (s < 2) kind = "flat";
-        if (kind == "shed") Shed(out, seen, V, b, roofM, wallM);
-        else if (kind == "flat") Flat(out, seen, V, b, roofM, wallM);
-        else if (kind == "sawtooth") Sawtooth(out, seen, V, b, roofM, glassM);
-        else if (kind == "hip" || kind == "cone") Hip(out, seen, V, b, roofM);
-        else Gable(out, seen, V, b, roofM, wallM); // gable
+        // (#3244 R2) The span caps per roof kind (style data) decide the pieces: split ridges, sawtooth, flat or a dome on flat.
+        for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
+            const int b = base[v] + pc.dy;
+            if (pc.kind == "shed") Shed(out, seen, pc.r, b, roofM, wallM);
+            else if (pc.kind == "flat") Flat(out, seen, pc.r, b, roofM, wallM);
+            else if (pc.kind == "sawtooth") Sawtooth(out, seen, pc.r, b, roofM, glassM);
+            else if (pc.kind == "hip" || pc.kind == "cone") Hip(out, seen, pc.r, b, roofM);
+            else Gable(out, seen, pc.r, b, roofM, wallM); // gable
+        }
     }
 }
 
@@ -384,14 +456,14 @@ TEST(StructRoof, ShedClosedUnderHighSide) {
     p.storeys = 1;
     p.roofV2 = "shed";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes = { { 0, 0, 8, 2 } }; // (#3244 R2) span 2: within every culture's shed cap; a wider shed becomes sawtooth or gable
     m.w = 8;
-    m.h = 6;
+    m.h = 2;
     m.storeys = { 1 };
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-    CheckRoof(out, st->storeyCells, 16, 12);
+    CheckRoof(out, st->storeyCells, 16, 4);
     CheckNoSharedCells(out);
     // Roof axes as the builder sees them: a along the longer side, c across it.
     const SpRect& V = m.volumes[0];
@@ -616,7 +688,7 @@ TEST(StructRoof, SpanRuleCapsHeight) {
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     for (size_t i = 0; i < out.parts.size(); ++i)
-        if (out.roles[i] == SpRole::Roof) { EXPECT_LE(out.parts[i].origin.y, st->storeyCells + 2); }
+        if (out.roles[i] == SpRole::Roof) { EXPECT_LE(out.parts[i].origin.y, st->storeyCells + 6); } // (#3244 R2) two 7 bu strips: 3 slope rows, not flat
 }
 
 // Deeper than wide (the ridge runs along z), odd spans (a Slab2 ridge row): every kind still covers the top, and no
@@ -736,6 +808,129 @@ TEST(StructRoof, RoofAboveWalls) {
                         EXPECT_EQ((int)covered.size(), 4 * V.w * V.h) << kindName << " " << culture << " seed " << seed << " vol " << v;
                     }
                 }
+        }
+    }
+}
+
+// RoofPlan's pieces per style and volume: aliases, caps, ridge splits and the wide roofs.
+TEST(StructRoof, RoofPlanPieces) {
+    const BuildingStyle* medieval = StructStyle_Get("medieval");
+    const BuildingStyle* steampunk = StructStyle_Get("steampunk");
+    const BuildingStyle* colony = StructStyle_Get("colony");
+    const BuildingStyle* native = StructStyle_Get("native");
+    ASSERT_TRUE(medieval != nullptr); ASSERT_TRUE(steampunk != nullptr);
+    ASSERT_TRUE(colony != nullptr); ASSERT_TRUE(native != nullptr);
+
+    // Medieval gable on a 16x14 volume: span 14 > cap 8, 2 ridges allowed -> two 16x7 strips along x.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 16, 14 }, *medieval, "main");
+        ASSERT_EQ(p.size(), 2u);
+        EXPECT_EQ(p[0].kind, "gable"); EXPECT_EQ(p[1].kind, "gable");
+        EXPECT_EQ(p[0].r.x, 0); EXPECT_EQ(p[0].r.y, 0); EXPECT_EQ(p[0].r.w, 16); EXPECT_EQ(p[0].r.h, 7); EXPECT_EQ(p[0].dy, 0);
+        EXPECT_EQ(p[1].r.x, 0); EXPECT_EQ(p[1].r.y, 7); EXPECT_EQ(p[1].r.w, 16); EXPECT_EQ(p[1].r.h, 7); EXPECT_EQ(p[1].dy, 0);
+    }
+    // Within the cap: one piece.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 10, 8 }, *medieval, "main");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "gable");
+    }
+    // Hip cap 10: span 12 -> 2 hips of 6x12 (strips split the short side w).
+    {
+        const std::vector<RoofPiece> p = RoofPlan("hip", SpRect{ 0, 0, 20, 12 }, *medieval, "main");
+        ASSERT_EQ(p.size(), 2u);
+        EXPECT_EQ(p[0].kind, "hip"); EXPECT_EQ(p[0].r.w, 20); EXPECT_EQ(p[0].r.h, 6);
+        EXPECT_EQ(p[1].kind, "hip"); EXPECT_EQ(p[1].r.w, 20); EXPECT_EQ(p[1].r.h, 6);
+    }
+    // Steampunk gable cap 8: span 12 -> 2 pieces 6x12 (strips split the short side w).
+    {
+        const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 18, 12 }, *steampunk, "main");
+        ASSERT_EQ(p.size(), 2u);
+        EXPECT_EQ(p[0].r.w, 18); EXPECT_EQ(p[0].r.h, 6);
+        EXPECT_EQ(p[1].r.w, 18); EXPECT_EQ(p[1].r.h, 6);
+    }
+    // Span 20 needs 3 ridges, steampunk allows 2 -> its wide roof is sawtooth.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 20, 20 }, *steampunk, "main");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "sawtooth");
+    }
+    // Shed cap 3: span 8 -> the style's sawtooth.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("shed", SpRect{ 0, 0, 10, 8 }, *steampunk, "main");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "sawtooth");
+    }
+    // Native dome_on_flat: flat plus a cone of q = min(10, 12) = 10 centred, one cell up.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("dome", SpRect{ 0, 0, 14, 14 }, *native, "main");
+        ASSERT_EQ(p.size(), 2u);
+        EXPECT_EQ(p[0].kind, "flat"); EXPECT_EQ(p[0].r.x, 0); EXPECT_EQ(p[0].r.y, 0); EXPECT_EQ(p[0].r.w, 14); EXPECT_EQ(p[0].r.h, 14); EXPECT_EQ(p[0].dy, 0);
+        EXPECT_EQ(p[1].kind, "cone"); EXPECT_EQ(p[1].r.x, 2); EXPECT_EQ(p[1].r.y, 2); EXPECT_EQ(p[1].r.w, 10); EXPECT_EQ(p[1].r.h, 10); EXPECT_EQ(p[1].dy, 1);
+    }
+    // Native none -> flat.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("none", SpRect{ 0, 0, 8, 8 }, *native, "main");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "flat");
+    }
+    // Colony barrel -> flat.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("barrel", SpRect{ 0, 0, 12, 8 }, *colony, "main");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "flat");
+    }
+    // Medieval tower: the style has cone -> one cone on the whole volume.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 5, 5 }, *medieval, "tower");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "cone");
+    }
+    // Native tower: the style holds dome (aliased to cone) -> one cone on the whole volume.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 5, 5 }, *native, "tower");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "cone");
+    }
+    // Colony tower: no cone or dome -> flat.
+    {
+        const std::vector<RoofPiece> p = RoofPlan("gable", SpRect{ 0, 0, 5, 5 }, *colony, "tower");
+        ASSERT_EQ(p.size(), 1u);
+        EXPECT_EQ(p[0].kind, "flat");
+    }
+}
+
+// (#3244 R2) No v2 building's roof rises more than 7 m (GUESS) above its tallest wall: the span caps keep a wide
+// building from carrying a massive sloped roof (a 16 bu gable used to rise 8 m).
+TEST(StructRoof, RoofRiseCapped) {
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName);
+        ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            if (StructStyle_Get(culture) == nullptr) continue;
+            for (const char* size : { "small", "medium" }) {
+                for (unsigned seed = 0; seed < 20; ++seed) {
+                    SiteBrief brief;
+                    brief.building = kindName;
+                    brief.culture = culture;
+                    brief.size = size;
+                    brief.storeys = k->storeysMin;
+                    SpBuilt out;
+                    std::vector<SpIssue> iss;
+                    if (!StructPlan_BuildV2(brief, seed, out, iss)) continue;
+                    int wallTop = 0, roofTop = 0;
+                    std::vector<std::pair<Int3, CellShape>> fp;
+                    for (size_t i = 0; i < out.parts.size(); ++i) {
+                        fp.clear();
+                        Plot::Footprint(out.parts[i], fp);
+                        for (const auto& c : fp) {
+                            if (out.roles[i] == SpRole::Wall) wallTop = std::max(wallTop, c.first.y + 1);
+                            if (out.roles[i] == SpRole::Roof) roofTop = std::max(roofTop, c.first.y + 1);
+                        }
+                    }
+                    EXPECT_LE(roofTop - wallTop, 14) << kindName << " " << culture << " " << size << " seed " << seed;
+                }
+            }
         }
     }
 }
