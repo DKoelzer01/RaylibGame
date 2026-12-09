@@ -172,7 +172,11 @@ namespace {
     // Once a frame per avatar (after Animate), whichever of the art submit and the draw comes first.
     CombatPose CombatNow(Anim& an, const AvatarState& a, double now) {
         static const bool on = !(getenv("RAYLIBGAME_ANIM_BLEND") && getenv("RAYLIBGAME_ANIM_BLEND")[0] == '0'); // =0: no transitions (A/B)
-        if (an.blendAt != now) { an.blended = BlendCombat(an, a, now, an.dt, on); an.blendAt = now; }
+        if (an.blendAt != now) {
+            const float gap = an.blendAt >= 0.0 ? (float)(now - an.blendAt) : an.dt; // the real gap (s) since the last blend, not the clamped frame
+            an.blended = BlendCombat(an, a, now, std::max(an.dt, gap), on);
+            an.blendAt = now;
+        }
         return an.blended;
     }
     // How much of the planted fighting stance to use: none on the move (the walk owns the legs then), eased.
@@ -706,8 +710,8 @@ TEST(AvatarCombatBlend, OffIsCombatOf) {
 
 TEST(AvatarCombatBlend, AHitCuttingTheWindUpIsContinuous) {
     // Run the scenario twice: once with on=false, once with on=true. Off: the shoulder jump at frame 19->20 is > 60 degrees.
-    // On: every frame-to-frame shoulder change is < 0.5 * that off jump, the change at frame 19->20 is < 1 degree,
-    // and by frame 49 |Sh - 35| < 2.
+    // On: every frame-to-frame shoulder change is < 0.5 * that off jump, the change at frame 19->20 is under a third of
+    // the snap (one frame of travel, not a freeze), and by frame 49 |Sh - 35| < 2.
     const float dt = 1.0f / 60.0f;
 
     auto runScenario = [&](bool on) -> std::vector<float> {
@@ -746,9 +750,9 @@ TEST(AvatarCombatBlend, AHitCuttingTheWindUpIsContinuous) {
         EXPECT_LT(change, 0.5f * offJump);
     }
 
-    // On: the change at frame 19->20 is < 1 degree
+    // On: the change at frame 19->20 is under a third of the snap: the event frame moves one frame of travel
     float onJump = fabsf(on[20] - on[19]);
-    EXPECT_LT(onJump, 1.0f);
+    EXPECT_LT(onJump, 0.35f * offJump);
 
     // On: by frame 49 |Sh - 35| < 2
     EXPECT_LT(fabsf(on[49] - 35.0f), 2.0f);
