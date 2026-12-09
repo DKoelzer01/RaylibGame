@@ -139,12 +139,14 @@ static void Supported(const std::map<std::tuple<int,int,int>, int>& occ,
 static void Budget(const std::vector<Part>& parts,
     const std::vector<std::pair<std::string, Int3>>& loots,
     const std::vector<std::pair<std::string, int>>& guards,
-    const std::string& kind, std::vector<SpIssue>& out) {
-    int lim = (kind == "ruin") ? 360 : 160;
+    const std::string& kind, const std::string& size, std::vector<SpIssue>& out) {
+    int lim = (kind == "ruin") ? 360 : 160;            // v1 plans (no size class)
+    if (size == "small") lim = 800;                    // v2 size classes (#3244, user 2026-12-09)
+    else if (size == "medium") lim = 1600;
     int n = (int)parts.size();
 
     if (n > lim)
-        out.push_back({"V5", "budget: " + std::to_string(n) + " parts over " + std::to_string(lim) + " for " + kind});
+        out.push_back({"V5", "budget: " + std::to_string(n) + " parts over " + std::to_string(lim) + " for " + (size.empty() ? kind : size)});
 
     int chests = 0, torches = 0;
     for (const auto& p : parts) {
@@ -177,12 +179,11 @@ bool StructPlan_ValidateParts(const std::vector<Part>& parts,
     Walkable(occ, size, loots, ladders, out);
     Supported(occ, parts, out);
     std::vector<std::pair<std::string, int>> guards; // empty
-    Budget(parts, loots, guards, kind, out);
+    Budget(parts, loots, guards, kind, "", out);
     return out.size() == before;
 }
 
 bool StructPlan_Validate(const SpBuilt& b, const SiteBrief& brief, const std::string& kind, std::vector<SpIssue>& out) {
-    (void)brief; // the runtime site check (SpotOk) is separate; the brief only matters once V4 reads its size
     const size_t before = out.size();
     const auto occ = BuildOcc(b.parts);
     Walkable(occ, b.size, b.loots, b.ladders, out);
@@ -196,7 +197,7 @@ bool StructPlan_Validate(const SpBuilt& b, const SiteBrief& brief, const std::st
     if (b.size.x > lim || b.size.z > lim)
         out.push_back({ "V4", "fits: footprint " + std::to_string(b.size.x) + "x" + std::to_string(b.size.z) + " over " + std::to_string(lim) });
     if (b.size.y > 20) out.push_back({ "V4", "fits: height " + std::to_string(b.size.y) + " over 20" });
-    Budget(b.parts, b.loots, b.guards, kind, out);
+    Budget(b.parts, b.loots, b.guards, kind, brief.size, out);
     return out.size() == before;
 }
 
@@ -288,5 +289,61 @@ TEST(StructPlanValidate, ExamplePasses) {
     StructPlan_Validate(b, brief, "ruin", iss);
     for (const SpIssue& i : iss) ADD_FAILURE() << i.validator << ": " << i.message;
     EXPECT_TRUE(StructPlan_ValidateSeeds(kLoot, iss));
+}
+
+TEST(StructPlanValidate, BudgetBySizeClass) {
+    auto countV5 = [](const std::vector<SpIssue>& iss) {
+        int n = 0;
+        for (const auto& i : iss)
+            if (i.validator == "V5" && i.message.find("parts over") != std::string::npos) ++n;
+        return n;
+    };
+    auto makeParts = [](int count) {
+        std::vector<Part> parts;
+        for (int i = 0; i < count; ++i)
+            parts.push_back({ PartType::Block, Int3{ 2 * (i % 40), 0, 2 * (i / 40) }, 0, 0 });
+        return parts;
+    };
+
+    // size "small": limit 800
+    {
+        SiteBrief brief; brief.size = "small";
+        SpBuilt b; b.parts = makeParts(700); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 0);
+    }
+    {
+        SiteBrief brief; brief.size = "small";
+        SpBuilt b; b.parts = makeParts(900); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 1);
+    }
+
+    // size "medium": limit 1600
+    {
+        SiteBrief brief; brief.size = "medium";
+        SpBuilt b; b.parts = makeParts(1500); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 0);
+    }
+    {
+        SiteBrief brief; brief.size = "medium";
+        SpBuilt b; b.parts = makeParts(1700); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 1);
+    }
+
+    // v1 (size ""): old 360 limit for ruin
+    {
+        SiteBrief brief; brief.size = "";
+        SpBuilt b; b.parts = makeParts(400); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 1);
+    }
 }
 #endif
