@@ -124,6 +124,11 @@ struct CreatureSpec {
     int group = 1;
     bool thrower = false, thief = false, torch = false;
     float throwDamage = 6.0f, throwMin = 5.0f, throwRange = 14.0f, throwWindUp = 0.6f, throwCooldown = 2.8f;
+    // (#3252) squad=1: roles (thrower / front / flanker) and attack tokens for a group. Off (0) for every species unless its row says so.
+    bool squad = false;
+    int squadTokens = 2;                       // at most this many group members in an attack (wind-up or recovery) at once
+    float squadFlankCircle = 3.0f, squadFlankAttack = 0.4f; // a flanker: circle weight x, attack weights (light, heavy, feint) x
+    float squadBackMargin = 2.0f;              // the thrower backs off under throwMin + this
     // (#1228) ranged=1: every one of its kind shoots (not just a group's thrower) - darts (dart=1: pierce, fast and flat) at
     // dartSpeed m/s; immune=bleed,poison: those effects never take.
     bool ranged = false, dart = false, immuneBleed = false, immunePoison = false;
@@ -220,6 +225,16 @@ struct Percept {
     bool vulnerable = true;    // a player inside a cockpit is not
 };
 
+enum class SquadRole : uint8_t { None, Thrower, Front, Flanker };
+const char* Squad_RoleName(SquadRole r); // "none","thrower","front","flanker"
+struct SquadMate { uint64_t id = 0; bool thrower = false; bool alive = true; };
+// Roles for a group (n mates incl. the caller). out[i] belongs to mates[i]. Dead -> None; the alive mate with thrower=true -> Thrower (only the first such); the other alive mates sorted by id ascending get Front, Flanker, Front, Flanker... Deterministic from the ids alone.
+void Squad_Assign(const SquadMate* mates, int n, SquadRole* out);
+enum class ThrowerAct : uint8_t { Retreat, Throw, Close };
+// What a thrower does at distance dist from its target: Retreat when dist < throwMin (+ squadBackMargin when c.squad), Throw up to throwRange, else Close.
+ThrowerAct Squad_ThrowerAct(const CreatureSpec& c, float dist);
+inline bool Squad_TokenFree(int tokens, int busyOthers) { return busyOthers < tokens; }
+
 struct BrainInput {
     double now = 0.0;
     float health01 = 1.0f;
@@ -234,6 +249,8 @@ struct BrainInput {
     bool lightNear = false;    // (#1227) a light within its wake range (a carried one, a lamp, a fire)
     bool targetSwinging = false; // the player's melee swing runs within 6 m
     Senses sense; // (#3248)
+    SquadRole role = SquadRole::None; // (#3252) from Squad_Assign; used only when the species has squad=1
+    bool attackDenied = false;        // (#3252) no attack token free: it may not start an attack (used only when squad=1)
 };
 
 // (#3091) The motor action machine: owns every timer of an attack (wind-up start, wind-up length, strike, cooldown). The brain only asks.
@@ -261,6 +278,8 @@ inline bool Motor_Tick(MotorState& m, double now, float windUp) {
 }
 // The cooldown starts now without a strike (the lurker's drop).
 inline void Motor_StartCooldown(MotorState& m, double now) { m.lastStrike = now; }
+// (#3252) A member holds an attack token from the wind-up through the end of its cooldown.
+inline bool Squad_Busy(const MotorState& m, double now, float cooldown) { return Motor_Phase(m, now, cooldown) != MotorPhase::Ready; }
 
 struct FightMemory {            // (#3092) what it learned of the player in this fight; decays, reset when the fight ends
     float swings = 0.0f;        // the player's recent melee swings (+1 each, decays with a 6 s time constant)

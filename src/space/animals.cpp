@@ -197,6 +197,7 @@ struct Animal {
     BrainOut lastBo;             // (#1650) that decision, reused until the next
     bool thrower = false;        // (#1225) the group's thrower: keeps its distance and throws
     double throwWindAt = -1.0, lastThrow = -1e9; // (#1225) a throw winding up since (simClock), the last throw
+    bool squadDenied = false; // (#3252) no attack token was free at its last decision (squad species only)
     std::vector<InvSlot> carried; // (#1225) what a thief took (dropped when it falls)
     std::string ore;             // (#1226) an ooze: the ore it ate (its colour, its drop); set from where it lives
     int generation = 0;          // (#1226) an ooze: 0 whole, 1-2 split off
@@ -1357,6 +1358,15 @@ int Animals_Generation(int i) { return i >= 0 && i < (int)animals.size() ? anima
 const std::string& Animals_Ore(int i) { static const std::string none; return i >= 0 && i < (int)animals.size() ? animals[i].ore : none; }
 bool Animals_Thrower(int i) { return i >= 0 && i < (int)animals.size() && animals[i].thrower; }
 void Animals_TestSetGroup(int i, uint64_t group, bool thrower) { if (i >= 0 && i < (int)animals.size()) { animals[i].group = group; animals[i].thrower = thrower; } }
+int Animals_SquadBusy(uint64_t group) { // (#3252 tests) the members of this group in an attack now (a thrower: throw wind-up; else wind-up through cooldown)
+    int busy = 0;
+    for (const Animal& a : animals) {
+        if (a.group != group || a.health <= 0.0f) continue;
+        const CreatureSpec* cs = Creature_Spec(species[a.species].id);
+        if (a.thrower ? a.throwWindAt >= 0.0 : Squad_Busy(a.brain.motor, simClock, cs ? cs->cooldown : 1.2f)) ++busy;
+    }
+    return busy;
+}
 void Animals_TestProvokeAll(int part, int parts) { for (size_t i = 0; i < animals.size(); ++i) if (parts <= 1 || (int)(i % (size_t)parts) == part) { Animal& a = animals[i]; a.hurtPending = true; a.hurtBy = kPlayerPercept; a.angryUntil = simClock + 30.0; } } // (#1649; #1650: one part of them a call)
 float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].heading : 0.0f; } // (#1717)
 void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
@@ -1714,17 +1724,28 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 p.vulnerable = tg->vulnerable;
                 bi.others.push_back(p);
             }
+            std::vector<int> squadMates;
             AiGrid::Near(a, [&](int j) { // other creatures it has a stance toward, within its sight (#1650: the 40 m cells around it)
                 if (j == (int)i || animals[j].body != a.body) return;
                 const Vector3 jp = animals[j].pos.toFloat();
                 const float d = Vector3Distance(jp, selfPos);
                 if (d > std::min(40.0f, cs->sight)) return;
+                if (cs->squad && a.group && animals[j].group == a.group && animals[j].health > 0.0f) squadMates.push_back(j);
                 const int fj = AnimalFaction(animals[j]);
                 if (fj == cs->factionIdx && d < 10.0f) ++bi.sense.alliesNear;
                 if (Factions().stance(cs->factionIdx, fj) == Stance::Neutral) return;
                 Percept p; p.id = animals[j].netId; p.pos = jp; p.dist = d; p.faction = fj; p.seen = Sense_Sees(*cs, d, dark ? 0.0f : 1.0f, true);
                 bi.others.push_back(p);
             });
+            if (cs->squad && a.group) { // (#3252) roles from the group's ids, and the attack tokens (the thrower's wind-up counts)
+                std::vector<SquadMate> mates; mates.push_back({ a.netId, a.thrower, true });
+                int busy = 0;
+                for (int j : squadMates) { const Animal& o = animals[j]; mates.push_back({ o.netId, o.thrower, true }); if (o.thrower ? o.throwWindAt >= 0.0 : Squad_Busy(o.brain.motor, simClock, cs->cooldown)) ++busy; }
+                std::vector<SquadRole> roles(mates.size());
+                Squad_Assign(mates.data(), (int)mates.size(), roles.data());
+                bi.role = roles[0]; bi.attackDenied = !Squad_TokenFree(cs->squadTokens, busy);
+            }
+            a.squadDenied = bi.attackDenied;
             if (a.hurtPending) { bi.hurt = true; bi.hurtBy = a.hurtBy; bi.hurtFrom = (a.hurtBy & kPlayerPercept) ? tgLocal : a.hurtFrom; a.hurtPending = false; }
             for (const NoiseEvent& n : Noise_Recent(simClock))
                 if (n.body == body->id && n.source != a.netId && Sense_Hears(*cs, Vector3Distance(n.pos, selfPos), n.loudness)) {
@@ -1903,10 +1924,11 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (goingTo) { a.state = State::Walk; windUp = strike = false; }
             else if (ranged) {
                 windUp = strike = false;
-                if (pdist < cs->throwMin) { toward = Vector3Subtract(a.pos.toFloat(), tgLocal); speed = s.walk * 1.5f; a.throwWindAt = -1.0; }
-                else if (pdist <= cs->throwRange) {
+                const ThrowerAct act = Squad_ThrowerAct(*cs, pdist);
+                if (act == ThrowerAct::Retreat) { toward = Vector3Subtract(a.pos.toFloat(), tgLocal); speed = s.walk * 1.5f; a.throwWindAt = -1.0; }
+                else if (act == ThrowerAct::Throw) {
                     speed = 0.0f;
-                    if (a.throwWindAt < 0.0 && simClock - a.lastThrow > cs->throwCooldown) {
+                    if (a.throwWindAt < 0.0 && simClock - a.lastThrow > cs->throwCooldown && !a.squadDenied) {
                         a.throwWindAt = simClock;
                         FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, a.pos.toFloat());
                         if (tg->session == 0) GameUI_Toast(TextFormat(cs->dart ? "The %s charges up!" : "The %s winds up a throw!", s.name.c_str())); // (#1228: a sentinel's charge)
