@@ -2287,6 +2287,7 @@ namespace {
             FreeObj o; o.kind = q.free.kind;
             for (int i = 0; i < 3; ++i) { o.pos[i] = q.free.pos[i]; o.rot[i] = q.free.rot[i]; }
             o.anchor.x = q.free.anchor[0]; o.anchor.y = q.free.anchor[1]; o.anchor.z = q.free.anchor[2];
+            if (!plot->freeFits(o, fk->box)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3289 P8) into a solid cell
             const uint32_t id = plot->addFree(o);
             if (id == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
             if (!rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.remove(fk->item.c_str(), 1); }

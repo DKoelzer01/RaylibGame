@@ -218,6 +218,9 @@ public:
     bool storePut(uint32_t freeId, int cell, const InvSlot& s, int maxSlots); // (#3289 P11) false if refused
     InvSlot storeTake(uint32_t freeId, int cell); // (#3289 P11) the cell's stack, emptied; empty InvSlot if none
     uint32_t addFreeWithId(FreeObj o); // a client applying the server's FreeAdd: keeps o.id, returns it, or 0
+    // (#3289 P8) The placement rule shared by single player and the server: the object's box (full extents `box`, m, at its
+    // decoded position and rotation) enters no occupied cell by more than tol (m). Every part cell counts as a full cube.
+    bool freeFits(const FreeObj& o, const float box[3], float tol = 0.02f) const;
     std::vector<FreeObj> freeDropped; // (#3289 P10) objects removed with the part under them by the last successful remove()
     std::unordered_map<uint32_t, std::vector<InvSlot>> freeStore; // (#3289 P11) free object id -> its cells (storage kinds only)
     std::vector<InvSlot> freeSpilled; // (#3289 P11) contents of storage objects removed by the last successful remove() / removeFree()

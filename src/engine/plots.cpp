@@ -1680,6 +1680,32 @@ uint32_t Plot::addFreeWithId(FreeObj o) {
     return o.id;
 }
 
+bool Plot::freeFits(const FreeObj& o, const float box[3], float tol) const {
+    const float c[3] = { o.pos[0] / 128.0f, o.pos[1] / 128.0f, o.pos[2] / 128.0f }; // plot metres
+    const float h[3] = { 0.5f * box[0], 0.5f * box[1], 0.5f * box[2] };
+    float q[4];
+    FreeRot_Decode(o.rot, q);
+    // The cells the box's axis-aligned bounds touch (each axis' reach is the box's extent along it), then the exact test.
+    Int3 lo, hi;
+    int* los[3] = { &lo.x, &lo.y, &lo.z };
+    int* his[3] = { &hi.x, &hi.y, &hi.z };
+    for (int i = 0; i < 3; ++i) {
+        const float axis[3] = { i == 0 ? 1.0f : 0.0f, i == 1 ? 1.0f : 0.0f, i == 2 ? 1.0f : 0.0f };
+        const float r = FreeBox_Extent(h, q, axis);
+        *los[i] = (int)floorf((c[i] - r) / kCellSize);
+        *his[i] = (int)floorf((c[i] + r) / kCellSize);
+    }
+    for (int x = lo.x; x <= hi.x; ++x)
+        for (int y = lo.y; y <= hi.y; ++y)
+            for (int z = lo.z; z <= hi.z; ++z) {
+                if (cells.find({ x, y, z }) == cells.end()) continue;
+                const float clo[3] = { x * kCellSize, y * kCellSize, z * kCellSize };
+                const float chi[3] = { (x + 1) * kCellSize, (y + 1) * kCellSize, (z + 1) * kCellSize };
+                if (FreeBox_OverlapsAabb(c, h, q, clo, chi, tol)) return false;
+            }
+    return true;
+}
+
 bool Plot::storePut(uint32_t freeId, int cell, const InvSlot& s, int maxSlots) {
     if (s.hasData()) return false; // (#3289 P11) a record does not fit the save's plain stack lines
     const auto fit = std::find_if(freeObjs.begin(), freeObjs.end(), [freeId](const FreeObj& f) { return f.id == freeId; });

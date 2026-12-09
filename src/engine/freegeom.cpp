@@ -73,6 +73,40 @@ bool FreeBox_Ray(const float c[3], const float h[3], const float q[4], const flo
     return true;
 }
 
+float FreeBox_Extent(const float h[3], const float q[4], const float n[3]) {
+    float nl[3];
+    RotVecInv(q, n, nl); // n in box space: the support is the sum over the box's axes
+    return h[0] * std::fabs(nl[0]) + h[1] * std::fabs(nl[1]) + h[2] * std::fabs(nl[2]);
+}
+
+bool FreeBox_OverlapsAabb(const float c[3], const float h[3], const float q[4], const float lo[3], const float hi[3], float tol) {
+    float a[3][3]; // the box's axes (world)
+    for (int i = 0; i < 3; ++i) {
+        const float e[3] = { i == 0 ? 1.0f : 0.0f, i == 1 ? 1.0f : 0.0f, i == 2 ? 1.0f : 0.0f };
+        RotVec(q, e, a[i]);
+    }
+    const float ha[3] = { std::fmax(0.0f, h[0] - tol), std::fmax(0.0f, h[1] - tol), std::fmax(0.0f, h[2] - tol) };
+    const float hb[3] = { 0.5f * (hi[0] - lo[0]), 0.5f * (hi[1] - lo[1]), 0.5f * (hi[2] - lo[2]) };
+    const float d[3] = { 0.5f * (lo[0] + hi[0]) - c[0], 0.5f * (lo[1] + hi[1]) - c[1], 0.5f * (lo[2] + hi[2]) - c[2] };
+    auto separated = [&](const float L[3]) {
+        const float len2 = L[0] * L[0] + L[1] * L[1] + L[2] * L[2];
+        if (len2 < 1e-10f) return false; // a cross product of parallel axes: no axis
+        float rA = 0.0f;
+        for (int i = 0; i < 3; ++i) rA += ha[i] * std::fabs(a[i][0] * L[0] + a[i][1] * L[1] + a[i][2] * L[2]);
+        const float rB = hb[0] * std::fabs(L[0]) + hb[1] * std::fabs(L[1]) + hb[2] * std::fabs(L[2]);
+        return std::fabs(d[0] * L[0] + d[1] * L[1] + d[2] * L[2]) >= rA + rB; // touching faces do not overlap
+    };
+    for (int j = 0; j < 3; ++j) { const float e[3] = { j == 0 ? 1.0f : 0.0f, j == 1 ? 1.0f : 0.0f, j == 2 ? 1.0f : 0.0f }; if (separated(e)) return false; }
+    for (int i = 0; i < 3; ++i) if (separated(a[i])) return false;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            const float e[3] = { j == 0 ? 1.0f : 0.0f, j == 1 ? 1.0f : 0.0f, j == 2 ? 1.0f : 0.0f };
+            const float L[3] = { a[i][1] * e[2] - a[i][2] * e[1], a[i][2] * e[0] - a[i][0] * e[2], a[i][0] * e[1] - a[i][1] * e[0] };
+            if (separated(L)) return false;
+        }
+    return true;
+}
+
 void FreeRot_Decode(const int16_t r[3], float q[4]) {
     q[0] = r[0] / 32767.0f;
     q[1] = r[1] / 32767.0f;
@@ -124,6 +158,25 @@ TEST(FreeGeom, RayPicksNearest) {
 
     const float o2[3] = { -3.0f, 5.0f, 0.0f };
     EXPECT_FALSE(FreeBox_Ray(c, h, q, o2, d, 10.0f, t)) << "passes 4.5 m above the box";
+}
+
+TEST(FreeGeom, ExtentAndCellOverlap) { // (#3289 P8) the placement's support and its solid-cell rule (2 cm tolerance)
+    const float h[3] = { 0.5f, 0.5f, 0.5f }, q[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const float up[3] = { 0.0f, 1.0f, 0.0f }, x[3] = { 1.0f, 0.0f, 0.0f };
+    EXPECT_NEAR(FreeBox_Extent(h, q, up), 0.5f, 1e-5f);
+    const float qy[4] = { 0.0f, 0.3826834f, 0.0f, 0.9238795f }; // yaw 45 degrees: a corner faces +x
+    EXPECT_NEAR(FreeBox_Extent(h, qy, x), 0.7071068f, 1e-4f);
+    EXPECT_NEAR(FreeBox_Extent(h, qy, up), 0.5f, 1e-4f) << "a yaw keeps the height";
+
+    const float lo[3] = { -0.5f, -0.5f, -0.5f }, hi[3] = { 0.5f, 0.0f, 0.5f }; // a slab under y = 0
+    const float resting[3] = { 0.0f, 0.5f, 0.0f }, sunk1cm[3] = { 0.0f, 0.49f, 0.0f }, sunk5cm[3] = { 0.0f, 0.45f, 0.0f };
+    EXPECT_FALSE(FreeBox_OverlapsAabb(resting, h, q, lo, hi, 0.02f)) << "resting on the top face";
+    EXPECT_FALSE(FreeBox_OverlapsAabb(sunk1cm, h, q, lo, hi, 0.02f)) << "1 cm in: within the tolerance";
+    EXPECT_TRUE(FreeBox_OverlapsAabb(sunk5cm, h, q, lo, hi, 0.02f)) << "5 cm in: refused";
+    const float beside[3] = { 1.25f, 0.0f, 0.0f };
+    EXPECT_FALSE(FreeBox_OverlapsAabb(beside, h, qy, lo, hi, 0.02f)) << "yawed 45, its corner 0.71 m from its centre: clear of x = 0.5";
+    const float near[3] = { 1.1f, 0.0f, 0.0f };
+    EXPECT_TRUE(FreeBox_OverlapsAabb(near, h, qy, lo, hi, 0.02f)) << "the corner (less the tolerance) reaches x = 0.42";
 }
 
 TEST(FreeGeom, RotRoundTrip) {
