@@ -31,6 +31,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1178,13 +1179,19 @@ void Structures_BenchPlace(Planetoid& body, int nParts) {
     for (int i = 0; i < nBlock; ++i) add(PartType::Block);
     for (int i = 0; i < nSlab; ++i) add(PartType::Slab2);
     for (int i = 0; i < nSlope; ++i) add(PartType::Slope2);
-    // The real path: one RunJob call per simulated frame with the site's own budget, until done (the cap guards a stuck fold).
-    double totalMs = 0; std::vector<double> callMs; int frames = 0; bool done = false;
-    while (!done && frames < 100000) {
+    // The real path: one RunJob call per simulated 60 Hz frame with the site's own budget, until done (the cap guards a stuck fold).
+    // Sleep the rest of each 16.667 ms frame so the async terrain folds' workers get real time to finish.
+    double totalMs = 0; std::vector<double> callMs; int frames = 0; int foldFrames = 0; bool done = false;
+    const double kFrameMs = 1000.0 / 60.0;
+    while (!done && frames < 7200) {
+        const auto frameStart = std::chrono::steady_clock::now();
         const auto t0 = std::chrono::steady_clock::now();
         done = RunJob(body, job, kJobBudgetMs, true);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         totalMs += ms; callMs.push_back(ms); ++frames;
+        if (!done && lastPlaced == 0) ++foldFrames;
+        const double frameMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameStart).count();
+        if (frameMs < kFrameMs) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(kFrameMs - frameMs));
     }
     std::sort(callMs.begin(), callMs.end());
     const double p95 = callMs[std::min<size_t>(callMs.size() - 1, (size_t)(callMs.size() * 0.95))];
@@ -1199,8 +1206,8 @@ void Structures_BenchPlace(Planetoid& body, int nParts) {
     FILE* tf = tmpfile(); // the save bytes: Structures_Save + the plot set's save for this site
     Structures_Save(tf); body.plots->save(tf); fflush(tf);
     const long saveBytes = ftell(tf); fclose(tf);
-    printf("bench: structure-place parts=%d frames=%d runjob_ms_per_100=%.3f runjob_p95_ms=%.3f remesh_ms=%.3f save_bytes=%ld\n",
-           nParts, frames, totalMs * 100.0 / nParts, p95, remeshMs, saveBytes);
+    printf("bench: structure-place parts=%d frames=%d runjob_ms_per_100=%.3f runjob_p95_ms=%.3f remesh_ms=%.3f save_bytes=%ld fold_wait_frames=%d done=%d\n",
+           nParts, frames, totalMs * 100.0 / nParts, p95, remeshMs, saveBytes, foldFrames, done ? 1 : 0);
 }
 
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out) {
