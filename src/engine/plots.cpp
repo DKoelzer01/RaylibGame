@@ -1534,7 +1534,7 @@ int PlotSet::partCount() const {
 
 void PlotSet::save(FILE* f) const {
     int live = 0;
-    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty()) ++live;
+    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->freeObjs.empty()) ++live;
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -1542,9 +1542,10 @@ void PlotSet::save(FILE* f) const {
     // plots6 (#1429 PR 3): plots5 plus a "formed <n> <part index>..." line after the wear line (the multiblock controllers whose structure is formed).
     // plots7 (#1735 PR 3): plots6 plus a "belts <n>" line after the formed line and n belt runs, one per line, in the conduit
     // save format ("run <id> belt <material> <size> <points> x y z ...").
-    fprintf(f, "plots7 %d\n", live);
+    // plots8 (#3289 P3): plots7 plus a "free <n> <nextFreeId>" line and n free-object lines after the belt runs.
+    fprintf(f, "plots8 %d\n", live);
     for (const auto& p : plots) {
-        if (p->partCount() == 0 && p->belts.empty()) continue;
+        if (p->partCount() == 0 && p->belts.empty() && p->freeObjs.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
@@ -1560,6 +1561,12 @@ void PlotSet::save(FILE* f) const {
         fprintf(f, "\n");
         fprintf(f, "belts %d\n", (int)p->belts.size());
         fputs(Conduit_SaveRuns(p->belts).c_str(), f);
+        fprintf(f, "free %d %u\n", (int)p->freeObjs.size(), p->nextFreeId);
+        for (const auto& o : p->freeObjs)
+            fprintf(f, "%u %u %d %d %d %d %d %d %d %d %d\n", o.id, (unsigned)o.kind,
+                    o.pos[0], o.pos[1], o.pos[2],
+                    (int)o.rot[0], (int)o.rot[1], (int)o.rot[2],
+                    o.anchor.x, o.anchor.y, o.anchor.z);
     }
 }
 
@@ -1567,8 +1574,9 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0)) return false;
-    const bool hasBelts = strcmp(tag, "plots7") == 0;               // (#1735 PR 3)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots8") != 0)) return false;
+    const bool hasBelts = strcmp(tag, "plots7") == 0 || strcmp(tag, "plots8") == 0;               // (#1735 PR 3)
+    const bool hasFree = strcmp(tag, "plots8") == 0;                                              // (#3289 P3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
     const bool wear = strcmp(tag, "plots5") == 0 || hasFormed;
     const bool materials = strcmp(tag, "plots") != 0, hasFuel = strcmp(tag, "plots3") == 0 || strcmp(tag, "plots4") == 0 || wear;
@@ -1635,6 +1643,28 @@ bool PlotSet::load(FILE* f) {
             for (ConduitRun& r : runs)
                 if (r.kind == ConduitKind::Belt && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+        }
+        if (hasFree) { // (#3289 P3) free-placed objects
+            int nf = 0;
+            unsigned int savedNextFree = 0;
+            if (fscanf(f, " free %d %u", &nf, &savedNextFree) != 2 || nf < 0) return false;
+            uint32_t largestId = 0;
+            for (int k = 0; k < nf; ++k) {
+                unsigned int oid = 0; unsigned int kind = 0;
+                int px = 0, py = 0, pz = 0;
+                int r0 = 0, r1 = 0, r2 = 0;
+                int ax = 0, ay = 0, az = 0;
+                if (fscanf(f, " %u %u %d %d %d %d %d %d %d %d %d", &oid, &kind, &px, &py, &pz, &r0, &r1, &r2, &ax, &ay, &az) != 11) return false;
+                FreeObj o;
+                o.id = oid;
+                o.kind = (uint16_t)kind;
+                o.pos[0] = px; o.pos[1] = py; o.pos[2] = pz;
+                o.rot[0] = (int16_t)r0; o.rot[1] = (int16_t)r1; o.rot[2] = (int16_t)r2;
+                o.anchor = { ax, ay, az };
+                p->freeObjs.push_back(o);
+                if (oid > largestId) largestId = oid;
+            }
+            p->nextFreeId = std::max(savedNextFree, largestId + 1);
         }
         Multiblock_Recheck(*p); // a definition that changed between versions loads unformed (also sorts and dedupes)
         nextId = std::max(nextId, id + 1);
@@ -1894,5 +1924,74 @@ TEST(PlotFree, AddRemoveIds) {
     EXPECT_FALSE(p.removeFree(2));
     EXPECT_EQ(p.freeVersion, 4u) << "3 adds + 1 remove";
     EXPECT_EQ(p.version, v0) << "must not touch the factory resync version";
+}
+
+// #3289 P3: free objects survive a save/load round trip.
+TEST(PlotFree, SaveLoadRoundTrip) {
+    auto plot = std::make_unique<Plot>();
+    plot->id = 1; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+
+    FreeObj x; x.kind = 2; x.pos[0] = 16; x.pos[1] = -8; x.pos[2] = 300;
+    x.rot[0] = 100; x.rot[1] = -200; x.rot[2] = 300; x.anchor = { 1, 2, 3 };
+    EXPECT_EQ(plot->addFree(x), 1u);
+
+    FreeObj y; // kind 5, zeros
+    y.kind = 5;
+    EXPECT_EQ(plot->addFree(y), 2u);
+
+    EXPECT_TRUE(plot->removeFree(2));
+
+    FreeObj z; z.kind = 7; z.pos[0] = 1; z.pos[1] = 2; z.pos[2] = 3;
+    EXPECT_EQ(plot->addFree(z), 3u);
+
+    PlotSet set;
+    set.plots.push_back(std::move(plot));
+    const char* path = "plot_free_test.tmp";
+    FILE* f = fopen(path, "w");
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    fclose(f);
+
+    // file starts with plots8
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    char tag[16] = {};
+    int n = 0;
+    ASSERT_EQ(fscanf(f, " %15s %d", tag, &n), 2);
+    EXPECT_STREQ(tag, "plots8");
+    fclose(f);
+
+    PlotSet back;
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    std::remove(path);
+
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(back.plots[0]->freeObjs.size(), 2u);
+
+    // [0] id 1 with x's kind/pos/rot/anchor
+    const FreeObj& got0 = back.plots[0]->freeObjs[0];
+    EXPECT_EQ(got0.id, 1u);
+    EXPECT_EQ((unsigned)got0.kind, 2u);
+    EXPECT_EQ(got0.pos[0], 16);
+    EXPECT_EQ(got0.pos[1], -8);
+    EXPECT_EQ(got0.pos[2], 300);
+    EXPECT_EQ((int)got0.rot[0], 100);
+    EXPECT_EQ((int)got0.rot[1], -200);
+    EXPECT_EQ((int)got0.rot[2], 300);
+    EXPECT_TRUE(got0.anchor == (Int3{ 1, 2, 3 }));
+
+    // [1] id 3 with kind 7 and pos {1,2,3}
+    const FreeObj& got1 = back.plots[0]->freeObjs[1];
+    EXPECT_EQ(got1.id, 3u);
+    EXPECT_EQ((unsigned)got1.kind, 7u);
+    EXPECT_EQ(got1.pos[0], 1);
+    EXPECT_EQ(got1.pos[1], 2);
+    EXPECT_EQ(got1.pos[2], 3);
+
+    EXPECT_EQ(back.plots[0]->nextFreeId, 4u);
 }
 #endif
