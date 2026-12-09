@@ -486,9 +486,15 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     }
     auto tryAdd = [&](PartType type, Int3 cell, uint8_t orient, uint8_t mat, SpRole role, int k) {
         if (occ.count({ cell.x, cell.y, cell.z })) return;
+        const int cbx = cell.x >= 0 ? cell.x / 2 : -((1 - cell.x) / 2), cbz = cell.z >= 0 ? cell.z / 2 : -((1 - cell.z) / 2); // floor division: cells at -1 are outside bu 0
         for (size_t v = 0; v < m.volumes.size(); ++v)
-            if (SpCellIn(m.volumes[v], cell.x / 2, cell.z / 2)) return; // any volume: a lower wing's roof comes later
-        add(Part{ type, cell, orient, mat }, role);
+            if (SpCellIn(m.volumes[v], cbx, cbz)) return; // any volume: a lower wing's roof comes later
+        // A turned part's footprint cell is not at its origin: put the footprint's min corner on `cell`.
+        std::vector<std::pair<Int3, CellShape>> pfp;
+        Plot::Footprint(Part{ type, { 0, 0, 0 }, orient, mat }, pfp);
+        Int3 mn = pfp[0].first;
+        for (const auto& c : pfp) mn = { std::min(mn.x, c.first.x), std::min(mn.y, c.first.y), std::min(mn.z, c.first.z) };
+        add(Part{ type, { cell.x - mn.x, cell.y - mn.y, cell.z - mn.z }, orient, mat }, role);
         occ.insert({ cell.x, cell.y, cell.z });
     };
     for (const auto& w : windowSet) { // sorted iteration: deterministic emission order
