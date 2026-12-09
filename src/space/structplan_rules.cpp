@@ -1,12 +1,33 @@
 #include "structplan.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
+
+// Same pair as the other structplan files: a hash to seed the stream and one uniform draw from it.
+uint32_t Hash(uint64_t x) {
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
+    return (uint32_t)x;
+}
+float Unit(uint32_t& s) { s = Hash(s + 0x9e3779b97f4a7c15ull); return (s >> 8) * (1.0f / 16777216.0f); }
+
+// Weighted pick over a style's name/weight list; weights are relative, only their sum matters.
+std::string SpPick(const std::vector<std::pair<std::string, float>>& list, uint32_t& rng) {
+    float total = 0.f;
+    for (const auto& e : list) total += e.second;
+    float r = Unit(rng) * total;
+    for (const auto& e : list) {
+        r -= e.second;
+        if (r < 0.f) return e.first;
+    }
+    return list.back().first;
+}
 
 // Facts indexed by (kind, slot) in file order.
 using FactKey = std::pair<std::string, std::string>; // (kind, slot)
@@ -103,6 +124,83 @@ std::string StructPlan_RuleWrite(const SiteBrief& brief, unsigned seed) {
     return out;
 }
 
+std::string StructPlan_RuleWriteV2(const SiteBrief& brief, unsigned seed) {
+    uint32_t rng = Hash(seed);
+    const StructKind* k = StructKind_Get(brief.building);
+    const BuildingStyle* st = StructStyle_Get(brief.culture);
+    // Storeys from the brief, kept inside the kind's range so the checks accept the plan.
+    int storeys = 1;
+    if (k) storeys = std::min(std::max(brief.storeys, k->storeysMin), k->storeysMax);
+
+    // Rooms as (tag, size class); the first room is the entry for its kind.
+    std::vector<std::pair<std::string, char>> rooms;
+    if (brief.building == "cottage") {
+        rooms.push_back({ "entry", 'S' });
+        rooms.push_back({ "hearth", 'S' });
+        rooms.push_back({ "sleeping", 'M' });
+    } else if (brief.building == "hall") {
+        rooms.push_back({ "hall", 'L' });
+        const int extra = 1 + (int)(seed % 3); // 1..3 filler rooms, alternating storage and sleeping
+        for (int i = 0; i < extra; ++i) rooms.push_back({ (i % 2 == 0) ? "storage" : "sleeping", 'M' });
+    } else if (brief.building == "temple") {
+        rooms.push_back({ "hall", 'L' });
+        rooms.push_back({ "shrine", 'M' });
+    } else if (brief.building == "hab") {
+        rooms.push_back({ "entry", 'M' });
+        const int extra = 2 + (int)(seed % 3); // 2..4 filler rooms, cycling sleeping, storage, hearth
+        static const char* kHabTags[] = { "sleeping", "storage", "hearth" };
+        for (int i = 0; i < extra; ++i) rooms.push_back({ kHabTags[i % 3], (i % 3 == 1) ? 'S' : 'M' });
+    } else if (brief.building == "depot") {
+        rooms.push_back({ "hall", 'L' });
+        rooms.push_back({ "storage", 'M' });
+    } else if (brief.building == "workshop") {
+        rooms.push_back({ "hall", 'L' });
+        rooms.push_back({ "workshop", 'M' });
+        rooms.push_back({ "storage", 'M' });
+    } else {
+        rooms.push_back({ "entry", 'M' });
+        rooms.push_back({ "sleeping", 'M' });
+    }
+
+    // Two storeys with at least two rooms split the rooms in half: from index N/2 up goes to floor 1.
+    const int n = (int)rooms.size();
+    const int split = (storeys >= 2 && n >= 2) ? n / 2 : n;
+    std::vector<int> floors(n, 0);
+    for (int i = split; i < n; ++i) floors[i] = 1;
+
+    std::string out;
+    out += "plan 2\n";
+    out += "name Rule write v2 " + brief.building + "\n";
+    out += "building " + brief.building + "\n";
+    out += "culture " + brief.culture + "\n";
+    out += "size " + brief.size + "\n";
+    out += "storeys " + std::to_string(storeys) + "\n";
+    if (st) {
+        // The style's own form and roof; a line is left out when the style has no such list.
+        if (!st->forms.empty()) out += "form " + SpPick(st->forms, rng) + "\n";
+        if (!st->roofs.empty()) out += "roof " + SpPick(st->roofs, rng) + "\n";
+        // Up to 5 features, each kept with a half chance.
+        int want = (int)(Unit(rng) * 5.f);
+        if (want > (int)st->features.size()) want = (int)st->features.size();
+        int written = 0;
+        for (const auto& f : st->features) {
+            if (written >= want) break;
+            if (Unit(rng) < 0.5f) { out += "feature " + f.first + "\n"; ++written; }
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        out += "room r" + std::to_string(i + 1) + " " + rooms[i].first + " "
+             + std::string(1, rooms[i].second) + " " + std::to_string(floors[i]) + "\n";
+    }
+    out += "link outside r1 door\n";
+    for (int i = 1; i < n; ++i) {
+        const bool sameFloor = floors[i] == floors[i - 1];
+        out += "link r" + std::to_string(i) + " r" + std::to_string(i + 1) + " "
+             + (sameFloor ? "open" : "stair") + "\n";
+    }
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -143,6 +241,37 @@ TEST(StructPlanRules, RuleWriteValid) {
       std::vector<SpIssue> iss;
       EXPECT_TRUE(StructPlan_ValidateSeeds(StructPlan_RuleWrite(StructPlan_PlaceholderBrief(kind, "Meadow", s), s), iss)) << kind << " " << s << ": " << (iss.empty() ? "" : iss[0].message);
     }
+}
+
+TEST(StructPlanRules, RuleWriteV2PassesCheck200Seeds) {
+  for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+    const StructKind* k = StructKind_Get(kindName);
+    ASSERT_TRUE(k != nullptr) << kindName;
+    for (const std::string& culture : k->cultures) {
+      const BuildingStyle* st = StructStyle_Get(culture);
+      if (st == nullptr) continue;
+      for (const char* size : { "small", "medium" }) {
+        for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
+          for (unsigned seed = 0; seed < 200; ++seed) {
+            SiteBrief brief;
+            brief.building = kindName;
+            brief.culture = culture;
+            brief.size = size;
+            brief.storeys = storeys;
+            const std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err)) << err;
+            std::vector<SpIssue> issues;
+            StructPlan_CheckPlan(p, issues);
+            EXPECT_TRUE(issues.empty()) << kindName << " " << culture << " " << size << " "
+              << storeys << " " << seed << ": " << (issues.empty() ? "" : issues[0].message);
+            EXPECT_EQ(StructPlan_RuleWriteV2(brief, seed), text); // same brief and seed, same text
+          }
+        }
+      }
+    }
+  }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

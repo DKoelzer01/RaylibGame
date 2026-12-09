@@ -10,7 +10,7 @@
 
 enum class SpLinkType : uint8_t { Door, Open, Gate, Ladder };
 
-struct SpRoom { std::string id; int floor = 0; int w = 0, h = 0; std::string tag; };
+struct SpRoom { std::string id; int floor = 0; int w = 0, h = 0; std::string tag; char sizeClass = 0; }; // 0 = a v1 room, 'S' 'M' 'L' = a v2 room
 struct SpLink { std::string a, b; SpLinkType type = SpLinkType::Door; }; // a or b may be "outside"
 struct SpDamage { std::string room, kind, fact; float f = 0.f; }; // kind collapsed|burnt|looted; fact "@slot" or ""
 struct SpLoot { std::string room, table; }; // table = a name from resources/data/loot.txt
@@ -33,6 +33,9 @@ struct StructPlan {
     std::string cacheRoom, cacheKind;  // "" = no cache; cacheKind "small" | "vault"
     std::vector<SpGuard> guards;
     std::vector<SpHook> hooks;
+    std::string building, culture, size, form, roofV2;  // v2 only; roofV2 holds the style's roof name
+    int storeys = 1;                                   // v2 storey count (v1 uses floors)
+    std::vector<std::string> features;                 // v2, 0..4 names
 };
 bool operator==(const StructPlan& a, const StructPlan& b); // defined in structplan.cpp (C2)
 
@@ -61,8 +64,10 @@ struct SpBuilt {
 };
 
 struct SiteBrief {
-    std::string kind, culture, era, purpose, builder, age, biome;
+    std::string kind, culture, era, purpose, builder, age, biome, building, size;
     int partBudget = 0;
+    int storeys = 1;
+    float wear = 0.f;
     std::vector<std::pair<std::string, std::string>> facts; // (@slot, text)
 };
 
@@ -88,6 +93,7 @@ bool StructPlan_ValidateSeeds(const std::string& text, std::vector<SpIssue>& out
 bool StructPlan_ValidateParts(const std::vector<Part>& parts, const std::vector<std::pair<std::string, Int3>>& loots, const std::string& kind, std::vector<SpIssue>& out);
 SiteBrief StructPlan_PlaceholderBrief(const std::string& kind, const std::string& biome, unsigned seed);
 std::string StructPlan_RuleWrite(const SiteBrief& brief, unsigned seed);
+std::string StructPlan_RuleWriteV2(const SiteBrief& brief, unsigned seed);
 std::string StructPlan_Grammar(const std::string& kind);
 
 // Building generator styles (#3244 E2 C4-C6); loaded by structstyle.cpp.

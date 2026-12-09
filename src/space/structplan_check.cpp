@@ -55,6 +55,139 @@ bool InList(const std::vector<std::string>& list, const std::string& s) {
     return false;
 }
 
+void SpCheckV2(const StructPlan& p, std::vector<SpIssue>& out);
+
+void SpCheckV2(const StructPlan& p, std::vector<SpIssue>& out) {
+    // Building must exist in building_kinds.txt
+    const StructKind* k = StructKind_Get(p.building);
+    if (!k) {
+        out.push_back({ "V2", "building " + p.building + " is not in building_kinds.txt" });
+        return;
+    }
+
+    // Culture must exist in building_styles.txt
+    const BuildingStyle* st = StructStyle_Get(p.culture);
+    if (!st) {
+        out.push_back({ "V2", "culture " + p.culture + " is not in building_styles.txt" });
+        return;
+    }
+
+    // Culture must be listed for the building kind
+    if (!InList(k->cultures, p.culture)) {
+        out.push_back({ "V2", "culture " + p.culture + " is not listed for building " + p.building });
+    }
+
+    // Storeys must be within kind's range
+    if (p.storeys < k->storeysMin || p.storeys > k->storeysMax) {
+        out.push_back({ "V2", "storeys " + std::to_string(p.storeys) + " is outside "
+            + std::to_string(k->storeysMin) + ".." + std::to_string(k->storeysMax)
+            + " for " + p.building });
+    }
+
+    // Size must be enabled
+    if (!StructKind_SizeEnabled(p.size)) {
+        out.push_back({ "V2", "size " + p.size + " is not enabled" });
+    }
+
+    // Form must be a form of the culture's style (skip when list is empty)
+    if (!st->forms.empty()) {
+        bool found = false;
+        for (const auto& f : st->forms) { if (f.first == p.form) { found = true; break; } }
+        if (!found) out.push_back({ "V2", "form " + p.form + " is not a form of " + p.culture });
+    }
+
+    // Roof must be a roof of the culture's style (skip when list is empty)
+    if (!st->roofs.empty()) {
+        bool found = false;
+        for (const auto& r : st->roofs) { if (r.first == p.roofV2) { found = true; break; } }
+        if (!found) out.push_back({ "V2", "roof " + p.roofV2 + " is not a roof of " + p.culture });
+    }
+
+    // Each feature must be a feature of the culture's style (skip when list is empty)
+    if (!st->features.empty()) {
+        for (const auto& feat : p.features) {
+            bool found = false;
+            for (const auto& f : st->features) { if (f.first == feat) { found = true; break; } }
+            if (!found) out.push_back({ "V2", "feature " + feat + " is not a feature of " + p.culture });
+        }
+    }
+
+    // Room count: 1 to 12
+    if (p.rooms.empty() || (int)p.rooms.size() > 12) {
+        out.push_back({ "V2", "a v2 plan needs 1 to 12 rooms, got " + std::to_string((int)p.rooms.size()) });
+    }
+
+    // Room ids must be "r" + sequential number; floor check
+    for (size_t i = 0; i < p.rooms.size(); ++i) {
+        const std::string expected = "r" + std::to_string(i + 1);
+        if (p.rooms[i].id != expected) {
+            out.push_back({ "V2", "room " + p.rooms[i].id + " must be " + expected + ", in order" });
+        }
+        if (p.rooms[i].floor >= p.storeys) {
+            out.push_back({ "V2", "room " + p.rooms[i].id + " is on floor "
+                + std::to_string(p.rooms[i].floor) + ", the plan has "
+                + std::to_string(p.storeys) + " storeys" });
+        }
+    }
+
+    // Build set of room ids for reference checks
+    std::vector<std::string> roomIds;
+    for (const auto& room : p.rooms) roomIds.push_back(room.id);
+
+    auto roomExists = [&](const std::string& id) -> bool {
+        return InList(roomIds, id);
+    };
+
+    // Link end references: neither "outside" nor a valid room id
+    for (const auto& link : p.links) {
+        if (link.a != "outside" && !roomExists(link.a)) {
+            out.push_back({ "V2", "room " + link.a + " does not exist" });
+        }
+        if (link.b != "outside" && !roomExists(link.b)) {
+            out.push_back({ "V2", "room " + link.b + " does not exist" });
+        }
+    }
+
+    // Reachability: BFS from "outside" (same model as v1 V1)
+    {
+        bool hasOutside = false;
+        for (const auto& link : p.links) {
+            if (link.a == "outside" || link.b == "outside") { hasOutside = true; break; }
+        }
+        if (hasOutside) {
+            std::vector<std::string> reached;
+            for (const auto& link : p.links) {
+                if (link.a == "outside" && roomExists(link.b)) {
+                    if (!InList(reached, link.b)) reached.push_back(link.b);
+                }
+                if (link.b == "outside" && roomExists(link.a)) {
+                    if (!InList(reached, link.a)) reached.push_back(link.a);
+                }
+            }
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (const auto& link : p.links) {
+                    bool aReached = InList(reached, link.a);
+                    bool bReached = InList(reached, link.b);
+                    if (aReached && !bReached && roomExists(link.b)) {
+                        reached.push_back(link.b);
+                        changed = true;
+                    } else if (bReached && !aReached && roomExists(link.a)) {
+                        reached.push_back(link.a);
+                        changed = true;
+                    }
+                }
+            }
+            for (const auto& room : p.rooms) {
+                if (!InList(reached, room.id)) {
+                    out.push_back({ "V2", "connected: room " + room.id + " is not reachable from outside" });
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 const SpVocab& StructPlan_Vocab() {
@@ -62,6 +195,8 @@ const SpVocab& StructPlan_Vocab() {
 }
 
 void StructPlan_CheckPlan(const StructPlan& p, std::vector<SpIssue>& out) {
+    if (p.version == 2) { SpCheckV2(p, out); return; }
+
     const SpVocab& vocab = StructPlan_Vocab();
 
     // --- V0 ---
@@ -352,6 +487,120 @@ TEST(StructPlanCheck, ExamplePlan) {
     std::vector<SpIssue> issues;
     StructPlan_CheckPlan(p, issues);
     EXPECT_TRUE(issues.empty());
+}
+
+TEST(StructPlanCheck, V2Refs) {
+    // Scan kinds for the first whose culture has a style with at least one form, roof, feature.
+    const char* kindNames[] = { "cottage", "hall", "hab", "depot", "temple", "workshop" };
+    std::string kind, culture, form, roof, feature;
+    int storeys = 1;
+    for (const char* kn : kindNames) {
+        const StructKind* k = StructKind_Get(kn);
+        if (!k) continue;
+        for (const auto& c : k->cultures) {
+            const BuildingStyle* st = StructStyle_Get(c);
+            if (!st) continue;
+            kind = kn;
+            culture = c;
+            storeys = k->storeysMin;
+            form = st->forms.empty() ? "" : st->forms[0].first;
+            roof = st->roofs.empty() ? "" : st->roofs[0].first;
+            feature = st->features.empty() ? "" : st->features[0].first;
+            break;
+        }
+        if (!kind.empty()) break;
+    }
+    ASSERT_FALSE(kind.empty());
+
+    // Build the base v2 plan text from the data (never hardcoded style names).
+    auto buildText = [&](const std::string& extra) -> std::string {
+        std::string t = "plan 2\n";
+        t += "name Test v2 plan\n";
+        t += "building " + kind + "\n";
+        t += "culture " + culture + "\n";
+        t += "size small\n";
+        t += "storeys " + std::to_string(storeys) + "\n";
+        if (!form.empty()) t += "form " + form + "\n";
+        if (!roof.empty()) t += "roof " + roof + "\n";
+        if (!feature.empty()) t += "feature " + feature + "\n";
+        t += "room r1 hall L 0\n";
+        t += "room r2 shrine M 0\n";
+        t += "link outside r1 door\n";
+        t += "link r1 r2 open\n";
+        t += extra;
+        return t;
+    };
+
+    // Baseline: 0 issues
+    {
+        const std::string text = buildText("");
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err)) << err;
+        std::vector<SpIssue> issues;
+        StructPlan_CheckPlan(p, issues);
+        EXPECT_EQ(issues.size(), 0u) << "baseline should have 0 issues";
+    }
+
+    // Bad roof: replace the roof line with "roof nosuchroof"
+    {
+        std::string text = buildText("");
+        // Replace the roof line (find it and replace)
+        size_t pos = text.find("roof ");
+        if (pos != std::string::npos) {
+            size_t end = text.find('\n', pos);
+            text = text.substr(0, pos) + "roof nosuchroof\n" + text.substr(end + 1);
+        } else {
+            // No roof line existed; add one
+            text += "roof nosuchroof\n";
+        }
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err)) << err;
+        std::vector<SpIssue> issues;
+        StructPlan_CheckPlan(p, issues);
+        ASSERT_EQ(issues.size(), 1u);
+        EXPECT_EQ(issues[0].validator, "V2");
+    }
+
+    // Room on floor >= storeys: add "room r3 shrine M <storeys>" and "link r1 r3 open"
+    {
+        const std::string text = buildText(
+            "room r3 shrine M " + std::to_string(storeys) + "\n"
+            "link r1 r3 open\n"
+        );
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err)) << err;
+        std::vector<SpIssue> issues;
+        StructPlan_CheckPlan(p, issues);
+        ASSERT_EQ(issues.size(), 1u);
+        EXPECT_EQ(issues[0].validator, "V2");
+    }
+
+    // Link to nonexistent room: add "link r1 zz open"
+    {
+        const std::string text = buildText("link r1 zz open\n");
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err)) << err;
+        std::vector<SpIssue> issues;
+        StructPlan_CheckPlan(p, issues);
+        ASSERT_EQ(issues.size(), 1u);
+        EXPECT_EQ(issues[0].validator, "V2");
+    }
+
+    // Unreachable room: add "room r3 shrine M 0" with no link to it
+    {
+        const std::string text = buildText("room r3 shrine M 0\n");
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err)) << err;
+        std::vector<SpIssue> issues;
+        StructPlan_CheckPlan(p, issues);
+        ASSERT_EQ(issues.size(), 1u);
+        EXPECT_EQ(issues[0].validator, "V2");
+    }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

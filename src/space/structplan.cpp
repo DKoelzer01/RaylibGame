@@ -82,8 +82,77 @@ bool StructPlan_Parse(const std::string& text, StructPlan& out, std::string& err
         if (word == "plan") {
             if (seen) return fail(n, "unknown keyword " + word); // the header comes first, once
             seen = true;
-            if (SpTrim(rest) != "1") return fail(n, "expected \"plan 1\"");
+            const std::string v = SpTrim(rest);
+            if (v != "1" && v != "2") return fail(n, "expected \"plan 1\"");
+            out.version = (v == "2") ? 2 : 1;
             continue;
+        }
+        if (out.version == 2) { // plan 2: intent only (no footprint, no cell sizes); every line handled here
+            if (word == "name") { out.name = SpTrim(rest); continue; } // the whole rest of the line, spaces included
+            if (word == "building" || word == "culture" || word == "size" || word == "form") {
+                if (w.size() != 1) return fail(n, "bad " + word);
+                if (word == "building") out.building = w[0];
+                else if (word == "culture") out.culture = w[0];
+                else if (word == "size") out.size = w[0];
+                else out.form = w[0];
+                continue;
+            }
+            if (word == "feature") {
+                if (w.size() != 1) return fail(n, "bad " + word);
+                out.features.push_back(w[0]);
+                continue;
+            }
+            if (word == "storeys") {
+                if (w.size() != 1 || !SpInt(w[0], out.storeys)) return fail(n, "bad " + word);
+                continue;
+            }
+            if (word == "roof") {
+                if (w.size() != 1) return fail(n, "bad " + word);
+                out.roofV2 = w[0];
+                continue;
+            }
+            if (word == "story") {
+                std::string story;
+                if (w.empty() || !SpQuoted(rest, story)) return fail(n, "bad " + word);
+                out.story = story;
+                continue;
+            }
+            if (word == "room") {
+                if (w.size() != 4) return fail(n, "bad " + word);
+                if (w[2].size() != 1 || (w[2][0] != 'S' && w[2][0] != 'M' && w[2][0] != 'L')) return fail(n, "bad " + word);
+                SpRoom room;
+                room.id = w[0];
+                room.tag = w[1];
+                room.sizeClass = w[2][0];
+                if (!SpInt(w[3], room.floor)) return fail(n, "bad " + word);
+                out.rooms.push_back(room);
+                continue;
+            }
+            if (word == "link") {
+                if (w.size() != 3) return fail(n, "bad " + word);
+                SpLinkType type;
+                if (w[2] == "door") type = SpLinkType::Door;
+                else if (w[2] == "open") type = SpLinkType::Open;
+                else if (w[2] == "stair") type = SpLinkType::Ladder;
+                else return fail(n, "bad " + word);
+                SpLink link;
+                link.a = w[0]; link.b = w[1]; link.type = type;
+                out.links.push_back(link);
+                continue;
+            }
+            if (word == "damage") {
+                if (w.size() != 3 && w.size() != 4) return fail(n, "bad " + word);
+                SpDamage damage;
+                damage.room = w[0]; damage.kind = w[1];
+                if (!SpFloat(w[2], damage.f)) return fail(n, "bad " + word);
+                if (w.size() == 4) { // the 4th word is the resolved fact, "fact=<text>"
+                    if (w[3].rfind("fact=", 0) != 0) return fail(n, "bad " + word);
+                    damage.fact = w[3].substr(5);
+                }
+                out.damages.push_back(damage);
+                continue;
+            }
+            return fail(n, "unknown keyword " + word);
         }
         if (word == "name") { out.name = SpTrim(rest); continue; } // the whole rest of the line, spaces included
         if (word == "kind") { if (w.empty()) return fail(n, "bad " + word); out.kind = w[0]; continue; }
@@ -195,7 +264,7 @@ bool StructPlan_Parse(const std::string& text, StructPlan& out, std::string& err
 namespace {
 
 bool SpRoomEq(const SpRoom& a, const SpRoom& b) {
-    return std::tie(a.id, a.floor, a.w, a.h, a.tag) == std::tie(b.id, b.floor, b.w, b.h, b.tag);
+    return std::tie(a.id, a.floor, a.w, a.h, a.tag, a.sizeClass) == std::tie(b.id, b.floor, b.w, b.h, b.tag, b.sizeClass);
 }
 
 bool SpLinkEq(const SpLink& a, const SpLink& b) {
@@ -232,10 +301,12 @@ bool SpVecEq(const std::vector<T>& a, const std::vector<T>& b, EqFn eq) {
 bool operator==(const StructPlan& a, const StructPlan& b) {
     if (std::tie(a.version, a.name, a.kind, a.biomes, a.wallMat, a.floorMat,
                  a.footW, a.footH, a.floors, a.roof, a.purpose, a.story,
-                 a.decay, a.bury, a.cacheRoom, a.cacheKind)
+                 a.decay, a.bury, a.cacheRoom, a.cacheKind,
+                 a.building, a.culture, a.size, a.form, a.roofV2, a.storeys, a.features)
         != std::tie(b.version, b.name, b.kind, b.biomes, b.wallMat, b.floorMat,
                     b.footW, b.footH, b.floors, b.roof, b.purpose, b.story,
-                    b.decay, b.bury, b.cacheRoom, b.cacheKind))
+                    b.decay, b.bury, b.cacheRoom, b.cacheKind,
+                    b.building, b.culture, b.size, b.form, b.roofV2, b.storeys, b.features))
         return false;
     if (!SpVecEq(a.rooms, b.rooms, SpRoomEq)) return false;
     if (!SpVecEq(a.links, b.links, SpLinkEq)) return false;
@@ -248,6 +319,39 @@ bool operator==(const StructPlan& a, const StructPlan& b) {
 
 std::string StructPlan_Write(const StructPlan& p) {
     std::string out;
+    if (p.version == 2) { // plan 2: intent only; the v1 footprint, cell sizes and style line are not written
+        out += "plan 2\n";
+        out += "name " + p.name + "\n";
+        out += "building " + p.building + "\n";
+        out += "culture " + p.culture + "\n";
+        out += "size " + p.size + "\n";
+        out += "storeys " + std::to_string(p.storeys) + "\n";
+        out += "form " + p.form + "\n";
+        out += "roof " + p.roofV2 + "\n";
+        for (const auto& f : p.features) out += "feature " + f + "\n";
+        for (const auto& r : p.rooms) {
+            out += "room " + r.id + " " + r.tag + " " + std::string(1, r.sizeClass) + " " + std::to_string(r.floor) + "\n";
+        }
+        for (const auto& l : p.links) {
+            const char* typeStr = "door";
+            switch (l.type) {
+                case SpLinkType::Door:   typeStr = "door"; break;
+                case SpLinkType::Open:   typeStr = "open"; break;
+                case SpLinkType::Gate:   typeStr = "gate"; break;
+                case SpLinkType::Ladder: typeStr = "stair"; break;
+            }
+            out += "link " + l.a + " " + l.b + " " + typeStr + "\n";
+        }
+        if (!p.story.empty()) out += "story \"" + p.story + "\"\n";
+        for (const auto& d : p.damages) {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%g", d.f); // "%g" keeps the value exact, so Write->Parse is lossless
+            out += "damage " + d.room + " " + d.kind + " " + buf;
+            if (!d.fact.empty()) out += " fact=" + d.fact;
+            out += "\n";
+        }
+        return out;
+    }
     out += "plan 1\n";
     out += "name " + p.name + "\n";
     out += "kind " + p.kind + "\n";
@@ -424,6 +528,48 @@ TEST(StructPlan, FloatsRoundTrip) {
     std::string text = StructPlan_Write(p);
     StructPlan p2;
     ASSERT_TRUE(StructPlan_Parse(text, p2, err));
+    EXPECT_EQ(p2, p);
+}
+
+// Plan 2 (intent only): no footprint, no cell sizes; rooms carry a size class letter.
+namespace {
+const char* kExampleV2 =
+    "plan 2\n"
+    "name The Salt Chapel\n"
+    "building temple\n"
+    "culture medieval\n"
+    "size medium\n"
+    "storeys 2\n"
+    "form rectangle\n"
+    "roof gable\n"
+    "feature chimney\n"
+    "room r1 hall L 0\n"
+    "room r2 shrine M 0\n"
+    "link outside r1 door\n"
+    "link r1 r2 open\n"
+    "story \"Abandoned after the flood.\"\n"
+    "damage r2 collapsed 0.4\n";
+} // namespace
+
+TEST(StructPlan, ParseV2RoundTrip) {
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(kExampleV2, p, err));
+    EXPECT_EQ(err, "");
+    EXPECT_EQ(p.version, 2);
+    ASSERT_EQ(p.rooms.size(), 2u);
+    EXPECT_EQ(p.rooms[0].tag, "hall");
+    EXPECT_EQ(p.rooms[0].floor, 0);
+    EXPECT_EQ(p.rooms[1].tag, "shrine");
+    EXPECT_EQ(p.rooms[1].floor, 0);
+    ASSERT_EQ(p.links.size(), 2u);
+    EXPECT_EQ(p.links[0].type, SpLinkType::Door);
+    EXPECT_EQ(p.links[1].type, SpLinkType::Open);
+
+    std::string text = StructPlan_Write(p);
+    StructPlan p2;
+    ASSERT_TRUE(StructPlan_Parse(text, p2, err));
+    EXPECT_EQ(err, "");
     EXPECT_EQ(p2, p);
 }
 
