@@ -32,7 +32,7 @@ std::string ReadFile(const char* path) {
 bool ToFloat(const std::string& v, float& out) { char* end = nullptr; out = strtof(v.c_str(), &end); return end && end != v.c_str() && *end == '\0'; }
 } // namespace
 
-extern int worldDifficulty; // survival.cpp: 0 peaceful, 1 normal, 2 hard
+extern int worldDifficulty; // survival.cpp: 0 peaceful, 1 normal, 2 hard, 3 easy
 
 // ---- Factions ----
 int FactionTable::find(const std::string& name) const {
@@ -334,7 +334,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         const std::string suffix = k.substr(at + 1), key = k.substr(0, at);
         if (key == "mind") return fail("mind has no per-difficulty override: it is the same on every difficulty");
         const int d = Difficulty_Index(suffix);
-        if (d < 0) return fail("unknown difficulty '" + suffix + "' in '" + k + "' (peaceful, normal, hard)");
+        if (d < 0) return fail("unknown difficulty '" + suffix + "' in '" + k + "' (peaceful, easy, normal, hard)");
         CreatureSpec scratch; // every override is checked, whichever difficulty it is for
         if (!apply(scratch, key, v)) return false;
         if (key == "cunning" && scratch.cunning > 0.0f) cunningAnyDifficulty = true;
@@ -350,6 +350,7 @@ int Difficulty_Index(const std::string& name) {
     if (name == "peaceful") return 0;
     if (name == "normal") return 1;
     if (name == "hard") return 2;
+    if (name == "easy") return 3;
     return -1;
 }
 
@@ -2576,7 +2577,8 @@ TEST(Creatures, DifficultyRejectsUnknownSuffixAndBadOverrides) {
     CreatureSpec c;
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@insane=0.5", c, &err, 0));
     EXPECT_NE(err.find("insane"), std::string::npos) << err;
-    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@easy=0.5", c, &err, 0));
+    EXPECT_TRUE(Creatures_ParseLine("x | beast | cunning@easy=0.5", c, &err, 0)) << err;
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | mind@easy=cunning2", c, &err, 0));
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@=0.5", c, &err, 0));
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@Hard=0.5", c, &err, 0));
     EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning@hard=2", c, &err, 0));
@@ -2586,7 +2588,8 @@ TEST(Creatures, DifficultyRejectsUnknownSuffixAndBadOverrides) {
     EXPECT_EQ(Difficulty_Index("peaceful"), 0);
     EXPECT_EQ(Difficulty_Index("normal"), 1);
     EXPECT_EQ(Difficulty_Index("Hard"), -1);
-    EXPECT_EQ(Difficulty_Index("easy"), -1);
+    EXPECT_EQ(Difficulty_Index("easy"), 3);
+    EXPECT_EQ(Difficulty_Index("Easy"), -1);
 }
 
 // (#3265) The shipped reaction delays and the table's defaults; a table line touches only its own difficulty.
@@ -2595,6 +2598,7 @@ TEST(Creatures, DifficultyTableDefaultsMatchToday) {
     EXPECT_FLOAT_EQ(t.t[0].react, 0.25f);
     EXPECT_FLOAT_EQ(t.t[1].react, 0.18f);
     EXPECT_FLOAT_EQ(t.t[2].react, 0.12f);
+    EXPECT_FLOAT_EQ(t.t[3].react, 0.30f);
     for (int d = 0; d < kDifficulties; ++d) {
         EXPECT_FLOAT_EQ(t.t[d].sight, 1.0f);
         EXPECT_FLOAT_EQ(t.t[d].hearing, 1.0f);
@@ -2603,7 +2607,8 @@ TEST(Creatures, DifficultyTableDefaultsMatchToday) {
     EXPECT_FLOAT_EQ(Difficulty_ReactDelay(0), 0.25f);
     EXPECT_FLOAT_EQ(Difficulty_ReactDelay(1), 0.18f);
     EXPECT_FLOAT_EQ(Difficulty_ReactDelay(2), 0.12f);
-    EXPECT_FLOAT_EQ(Difficulty_ReactDelay(7), Difficulty_ReactDelay(2)); // clamped to hard
+    EXPECT_FLOAT_EQ(Difficulty_ReactDelay(3), 0.30f);
+    EXPECT_FLOAT_EQ(Difficulty_ReactDelay(7), Difficulty_ReactDelay(3)); // clamped to easy
     for (int d = 0; d < kDifficulties; ++d) {
         const CreatureSpec c;
         const float sight = c.sight, hearing = c.hearing, cooldown = c.cooldown;
@@ -2611,7 +2616,7 @@ TEST(Creatures, DifficultyTableDefaultsMatchToday) {
         Difficulty_Apply(r, d);
         EXPECT_FLOAT_EQ(r.sight, sight) << "difficulty " << d;
         EXPECT_FLOAT_EQ(r.hearing, hearing) << "difficulty " << d;
-        EXPECT_FLOAT_EQ(r.cooldown, cooldown) << "difficulty " << d;
+        EXPECT_FLOAT_EQ(r.cooldown, cooldown * Difficulty_Tune(d).cooldown) << "difficulty " << d; // (#3278) easy's is x1.2
     }
 
     std::string err;
