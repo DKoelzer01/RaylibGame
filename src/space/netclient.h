@@ -197,6 +197,9 @@ uint32_t NetClient_RequestForm(NetClient& c, const class Planetoid& body, const 
 // (#2054) Ask the server to lay a belt run (removeId 0) or take up belt removeId. Returns its seq (0: not sent). It comes
 // back as a PlotEdit (BeltAdd / BeltRemove) to everyone, or a PartRefused (and a chat line when the run doesn't fit).
 uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct ConduitRun& run, int removeId);
+// (#3289 P8) Ask the server to place free object `o` on `plot` (removeId 0; o.id is ignored) or to pick up free object
+// removeId. Returns its seq (0: not sent). It comes back as a PlotEdit (FreeAdd / FreeRemove) to everyone, or a PartRefused.
+uint32_t NetClient_RequestFree(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct FreeObj& o, uint32_t removeId);
 // A BeltAdd or BeltRemove PlotEdit applied to a plot as a client applies it (the server's belt id kept). False: nothing changed.
 bool NetClient_ApplyBeltEdit(class Plot& plot, const MsgPlotEdit& e);
 // Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server

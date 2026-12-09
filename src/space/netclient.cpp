@@ -887,6 +887,20 @@ uint32_t NetClient_RequestBelt(NetClient& c, const Planetoid& body, const Plot& 
     return q.seq;
 }
 
+uint32_t NetClient_RequestFree(NetClient& c, const Planetoid& body, const Plot& plot, const FreeObj& o, uint32_t removeId) {
+    if (c.state != NetClient::State::Joined) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.body = body.netId; q.plot = plot.id;
+    if (removeId != 0) { q.op = NetPartOp::FreeRemove; q.free.id = removeId; }
+    else {
+        q.op = NetPartOp::FreeAdd; q.free.kind = o.kind; // (id 0: the server gives it one)
+        for (int i = 0; i < 3; ++i) { q.free.pos[i] = o.pos[i]; q.free.rot[i] = o.rot[i]; }
+        q.free.anchor[0] = o.anchor.x; q.free.anchor[1] = o.anchor.y; q.free.anchor[2] = o.anchor.z;
+    }
+    SendMsg(c, q);
+    return q.seq;
+}
+
 uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& plot, int partIndex, bool formed) {
     if (c.state != NetClient::State::Joined || partIndex < 0) return 0;
     MsgPartRequest q;

@@ -24,6 +24,7 @@
 #include "alchemy.h" // (#1254) phials on vessels, the run on their panel
 #include "structures.h" // (#1641 slice 2c) breakable props
 #include "freecatalog.h" // (#3289) FreeCatalog_Get, the dropped object's item
+#include "freetool.h"    // (#3289 P8) the free-object mode, picking free objects up
 #include "blueprint.h"
 #include <deque>
 #include "claims.h"
@@ -534,6 +535,7 @@ namespace {
     int breakPart = -1;
     float breakHeld = 0.0f;
     bool breakAiming = false;
+    uint32_t breakFree = 0; // (#3289 P8) the free object being held on (its plot: breakPlot), 0 none
 }
 
 float BuildTool_BreakProgress() { return breakAiming && breakHeld > 0.0f ? std::min(1.0f, breakHeld / BreakHold()) : 0.0f; }
@@ -568,6 +570,31 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
         Int3 c, f; float d;
         if (pl->raycast(lo, ld, best, c, f, d)) { best = d; hitPlot = pl.get(); hitCell = c; }
     }
+    // (#3289 P8) A free object in front of the part (or with none behind it): the same hold picks it up, refunding its item.
+    FreeTool_SetPickAim(nullptr, 0);
+    Plot* freePlot = nullptr;
+    uint32_t freeId = 0;
+    float freeDist = 0.0f;
+    if (FreeTool_Pick(*body, lo, ld, best, freePlot, freeId, freeDist)) {
+        TerrainHit th;
+        if (RaycastTerrain(world, Ray{ world.camera.position, dir }, freeDist * body->scale, th) && th.planetoid == body && th.distance < freeDist * body->scale) {
+            breakHeld = 0.0f; breakPart = -1; breakFree = 0; return;
+        }
+        breakAiming = true;
+        FreeTool_SetPickAim(freePlot, freeId);
+        if (!gPrimaryLatch.allows(in.down(Act::Primary))) { breakHeld = std::min(breakHeld, 0.0f); breakPart = -1; breakFree = 0; return; }
+        if (freePlot != breakPlot || breakFree != freeId) { breakPlot = freePlot; breakFree = freeId; breakPart = -1; breakHeld = std::max(breakHeld, 0.0f); }
+        breakHeld += GameFrameTime();
+        if (breakHeld < BreakHold()) return;
+        if (gFreeToolNetEdit) gFreeToolNetEdit(*body, *freePlot, FreeObj{}, freeId); // joined: the server removes and refunds it
+        else FreeTool_Remove(*freePlot, freeId);
+        Audio_Play(Sfx::Dig, 0.5f, 1.3f);
+        breakFree = 0;
+        breakHeld = -0.15f;
+        gPrimaryLatch.consume(); // (#895) the next one needs a new press
+        return;
+    }
+    breakFree = 0;
     if (!hitPlot) { breakHeld = 0.0f; breakPart = -1; return; }
     TerrainHit th;
     if (RaycastTerrain(world, Ray{ world.camera.position, dir }, best, th) && th.planetoid == body && th.distance < best * body->scale) { breakHeld = 0.0f; breakPart = -1; return; }
@@ -672,7 +699,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (in.hit(Act::BuildMode)) {
         buildTool.active = !buildTool.active;
         buildTool.orientManual = false; // parts face you again (#196)
-        GameUI_Toast(buildTool.active ? "Build mode: Ctrl+wheel shape, parts face you (R/V rotate by hand), RMB place, hold LMB remove, B save blueprint, N blueprints (G to leave)" : "Build mode off");
+        GameUI_Toast(buildTool.active ? "Build mode: Ctrl+wheel shape (past the last: free objects), parts face you (R/V rotate by hand), RMB place, hold LMB remove, B save blueprint, N blueprints (G to leave)" : "Build mode off");
     }
     if (buildTool.part != buildTool.autoPart) { buildTool.autoPart = buildTool.part; buildTool.orientManual = false; } // another part: automatic facing
     aim = Aim{};
@@ -683,11 +710,19 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         // The wheel picks the shape (any shape from the selected material); machines come from the hotbar.
         const bool modWheel = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // #227: the plain wheel scrolls the hotbar
         if (modWheel && IsShape((PartType)buildTool.part) && wheel != 0.0f) { // Ctrl/Alt + wheel: step through kShapes
+            // (#3289 P8) then the free-object kinds (free_objects.txt), then round to the shapes again
+            const int kinds = FreeCatalog_Count(), total = kShapeCount + kinds;
             int k = 0;
-            for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) k = i;
-            k = (k + (wheel > 0 ? 1 : kShapeCount - 1)) % kShapeCount;
-            buildTool.part = (int)kShapes[k];
+            if (buildTool.freeKind >= 0 && buildTool.freeKind < kinds) k = kShapeCount + buildTool.freeKind;
+            else for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) k = i;
+            k = (k + (wheel > 0 ? 1 : total - 1)) % total;
+            if (k < kShapeCount) { buildTool.part = (int)kShapes[k]; buildTool.freeKind = -1; }
+            else buildTool.freeKind = k - kShapeCount;
         }
+    }
+    if (!IsShape((PartType)buildTool.part)) buildTool.freeKind = -1; // (#3289 P8) a machine from the hotbar: parts again
+    if (FreeTool_On()) { FreeTool_Update(world, in); return; }       // (#3289 P8) free objects: their own aim, keys and RMB
+    if (in.enabled) {
         if (in.hit(Act::Rotate) || in.hit(Act::Flip)) {
             if (!buildTool.orientManual) GameUI_Toast("Rotating by hand (parts face you again with the next part, or G)");
             buildTool.orientManual = true; // the orientation sticks from now on (#196); it starts from the automatic one shown
@@ -869,6 +904,8 @@ void BuildTool_Draw3D(Scene& world) {
     DrawStructureGhosts(world); // (#1429 PR 5) in build mode or out: the parts go in with the build tool
     BeltTool_Draw3D(world);     // (#2054) the conveyor in build mode: the belts laid and the run being dragged
     if (BeltTool_On()) return;
+    FreeTool_Draw3D(world);     // (#3289 P8) the free object's ghost, and the one LMB would pick up
+    if (FreeTool_On()) return;
     if (!buildTool.active || !aim.body) return;
     Planetoid& body = *aim.body;
     const Plot* frame = aim.plot;
@@ -973,6 +1010,7 @@ void BuildTool_DrawHUD() {
     DrawLine(cx - 8, cy, cx + 8, cy, RAYWHITE);
     DrawLine(cx, cy - 8, cx, cy + 8, RAYWHITE);
     if (BeltTool_On()) { BeltTool_DrawHUD(); return; } // (#2054)
+    if (FreeTool_On()) { FreeTool_DrawHUD(); return; } // (#3289 P8)
     const Part p{ t, { 0, 0, 0 }, 0, (uint8_t)(IsMachine(t) || IsMultiblockPart(t) ? buildTool.variant : buildTool.material) };
     const char* item = PartItem(p);
     const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : PartName(t);
@@ -1518,7 +1556,7 @@ void Machine_DrawHUD() {
 }
 
 // The world is going (#902): the aim points into its bodies and plots.
-void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); }
+void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); FreeTool_ForgetWorld(); breakPlot = nullptr; breakFree = 0; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
