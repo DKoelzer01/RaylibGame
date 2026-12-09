@@ -11,7 +11,7 @@ supersedes: [lighting.inv-player-damage-entry]
 verified: 2026-12-04 eff4e2e0 Lighting and Graphics
 status: reviewed
 ---
-**One event type.** Every hit is a `DamageEvent` (combat.h): `amount`, `kind {Melee, Bite, Projectile, Other}`, `hasSource` + `source` (world `DVec3`), `knockback`, `sourceId`, `type`, `status`, `poise`, `faction`, `parryable`, `hitWindow` (0.15 s, GUESS), `heavy`, `fromBehind`, `fromFront`.
+**One event type.** Every hit is a `DamageEvent` (combat.h): `amount`, `kind {Melee, Bite, Projectile, Other}`, `hasSource` + `source` (world `DVec3`), `knockback`, `sourceId`, `type`, `status`, `poise`, `faction`, `parryable`, `hitWindow` (0.15 s, GUESS), `heavy`, `fromBehind`, `fromFront`, and (#3368) the optional second component `extraAmount` / `extraType` (added elemental damage; 0 = none, no status of its own). `Damage_ApplyEvent` resists each component on its own type; a block takes the same share off both, poise damage defaults to their sum, `dealt` is the sum.
 
 **Invariant: one entry for hits on players.** `Combat_Damage(PlayerSession&, const DamageEvent&)` is the only way a hit lands on a player; it forwards to `Combat_DamageFor(SurvivalState&, Player&, e)`, which a server calls for remote players. Nothing else lowers a player's health for an attack. A hazard that skips it ignores shields and armour, cannot be parried or dodged, never staggers, and gives no knockback. Creatures take hits through `Animals_HitEvent(index, e, dealtOut)`. Drains that are not attacks (air, hunger) are survival's.
 
@@ -20,7 +20,7 @@ status: reviewed
 2. Dodge: with invulnerability time left and `kind != Other`, the hit passes (`dodged`).
 3. Parry: `parryable`, `kind != Other`, facing the source inside the shield's arc, and the tap's window overlapping `[t - hitWindow, t]` on `SimTime()`: stopped whole, no stamina cost (`parried`); one parry per tap.
 4. Block: while blocking and facing, the shield's share is taken off and knockback is x0.4, for 1.5 stamina per point stopped; without the stamina the guard breaks and the hit lands whole.
-5. `Combat1_On()`: energy x2 in water, then `Damage_Apply` (resistance, armour, floor), then `Status_Apply(Status_FromHit(...))`.
+5. `Combat1_On()`: energy x2 in water, then `Damage_ApplyEvent` (each component: resistance, armour, floor), then `Status_Apply(Status_FromHit(...))`.
 6. `Combat3_On()`: poise damage (`e.poise`, else amount x 2.5; reduced by a block); a break sets `staggered`.
 7. Health is lowered; `killed` is set when it reaches 0 (the death itself happens in `Survival_Update`'s next step, then `Combat_OnDeath`).
 8. Knockback goes into `Player::pendingPush`, away from the source plus a 2 m/s lift.
