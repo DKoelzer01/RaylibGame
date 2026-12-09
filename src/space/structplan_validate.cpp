@@ -171,7 +171,7 @@ static void Budget(const std::vector<Part>& parts,
 }
 bool StructPlan_ValidateParts(const std::vector<Part>& parts,
     const std::vector<std::pair<std::string, Int3>>& loots, const std::string& kind,
-    std::vector<SpIssue>& out) {
+    std::vector<SpIssue>& out, const std::string& sizeClass) {
     size_t before = out.size();
     Int3 size = SizeOf(parts);
     auto occ = BuildOcc(parts);
@@ -179,7 +179,7 @@ bool StructPlan_ValidateParts(const std::vector<Part>& parts,
     Walkable(occ, size, loots, ladders, out);
     Supported(occ, parts, out);
     std::vector<std::pair<std::string, int>> guards; // empty
-    Budget(parts, loots, guards, kind, "", out);
+    Budget(parts, loots, guards, kind, sizeClass, out);
     return out.size() == before;
 }
 

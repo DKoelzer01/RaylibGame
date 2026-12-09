@@ -1878,7 +1878,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
         for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
         std::vector<SpIssue> vissues;
-        StructPlan_ValidateParts(local, loots, kd->name, vissues);
+        StructPlan_ValidateParts(local, loots, kd->name, vissues, brief.size);
         for (const SpIssue& q : vissues) r.issues.push_back(q.validator + ": " + q.message);
         out.push_back(r);
     }

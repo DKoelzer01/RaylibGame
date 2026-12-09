@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -104,6 +105,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     const uint8_t trimM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.trim.c_str()));
     const uint8_t doorTrimM = (uint8_t)std::max(0, BuildMaterialForItem(st->doorTrim.c_str()));
     const uint8_t roofM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.roof.c_str()));
+    const uint8_t floorM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.floor.c_str()));
     const int levels = st->storeyCells / 2; // Block courses per storey; a Block is 2x2x2 cells
     // Wall bus: every edge bu of every placed room, deduped. One wall per shared line: a corner always
     // builds; a non-corner edge bu is skipped only when its outward bu lies in a placed room j != i on the
@@ -299,6 +301,30 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 for (int cz = 0; cz < 2; ++cz)
                     add(Part{ PartType::Cube, { 2 * bx + cx, yTop, 2 * by + cz }, 0, wallM }, SpRole::Wall);
         }
+    }
+    // (#3244 E10 C26) Upper floors: Slab2 per room cell on floor k >= 1, minus stairwell holes.
+    for (size_t i = 0; i < L.rooms.size(); ++i) {
+        if (!SpPlaced(L.rooms[i])) continue;
+        const int k = p.rooms[i].floor;
+        if (k < 1) continue;
+        const SpRect& R = L.rooms[i];
+        const int base = k * st->storeyCells;
+        // Stairwell hole (GUESS rule)
+        std::set<std::pair<int, int>> holes;
+        if (R.w >= 3 && R.h >= 4) {
+            holes.insert({ R.x + 1, R.y + 1 });
+            holes.insert({ R.x + 1, R.y + 2 });
+        } else if (R.w >= 3 && R.h >= 3) {
+            holes.insert({ R.x + 1, R.y + 1 });
+        }
+        for (int bx = R.x; bx < R.x + R.w; ++bx)
+            for (int by = R.y; by < R.y + R.h; ++by) {
+                if (wallSet.count({ k, { bx, by } })) continue;
+                if (holes.count({ bx, by })) continue;
+                add(Part{ PartType::Slab2, { 2 * bx, base, 2 * by }, 0, floorM }, SpRole::Floor);
+            }
+        if (!holes.empty())
+            out.ladders.push_back(SpLadder{ (int)i, 2 * (R.x + 1), 0, 2 * (R.y + 1), base - st->storeyCells, base });
     }
     out.doors = doors;
     out.size = { 2 * m.w, p.storeys * st->storeyCells + 2, 2 * m.h };
@@ -588,8 +614,9 @@ TEST(StructShell, DoorFrameTrim) {
                                 for (int lv = 0; lv < dl; ++lv) { // gap cells hold no part below the top
                                     const Int3 cell{ gap.x, base + 2 * lv, gap.z };
                                     const Int3 cell2{ across.x, base + 2 * lv, across.z };
-                                    const bool occupied = std::any_of(out.parts.begin(), out.parts.end(),
-                                                                      [&](const Part& q) { return q.origin == cell || q.origin == cell2; });
+                                    bool occupied = false; // an upper floor's slab under the across bu is the walk surface (E10)
+                                    for (size_t q = 0; q < out.parts.size() && !occupied; ++q)
+                                        occupied = out.roles[q] != SpRole::Floor && (out.parts[q].origin == cell || out.parts[q].origin == cell2);
                                     EXPECT_FALSE(occupied) << " bu " << g[1] << "," << g[2] << " lv " << lv;
                                 }
                                 const Int3 top{ gap.x, base + 2 * dl, gap.z };
@@ -685,5 +712,41 @@ TEST(StructShell, SharedWallOnce) {
                     }
         }
     }
+}
+TEST(StructShell, Slab2Floors) {
+    int totalFloor = 0, totalLadders = 0;
+    for (unsigned seed = 1; seed <= 20; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 2;
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << " seed=" << seed;
+        // Count Floor parts and verify type/origin.y
+        int floorCount = 0;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            if (out.roles[j] != SpRole::Floor) continue;
+            ++floorCount;
+            EXPECT_EQ(out.parts[j].type, PartType::Slab2) << " seed=" << seed << " j=" << j;
+            EXPECT_EQ(out.parts[j].origin.y, 6) << " seed=" << seed << " j=" << j;
+        }
+        totalFloor += floorCount;
+        totalLadders += (int)out.ladders.size();
+        // No two parts share a cell: collect cells for Floor parts and check against all others
+        std::set<std::tuple<int, int, int>> allCells;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            std::vector<std::pair<Int3, CellShape>> cells;
+            Plot::Footprint(out.parts[j], cells);
+            for (const auto& c : cells) {
+                auto key = std::make_tuple(c.first.x, c.first.y, c.first.z);
+                EXPECT_TRUE(allCells.insert(key).second)
+                    << " seed=" << seed << " duplicate cell (" << c.first.x << "," << c.first.y << "," << c.first.z << ")";
+            }
+        }
+    }
+    EXPECT_GT(totalFloor, 0);
+    EXPECT_GT(totalLadders, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

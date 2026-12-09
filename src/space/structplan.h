@@ -93,7 +93,8 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
 bool StructPlan_Build(const std::string& text, const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues);
 bool StructPlan_Validate(const SpBuilt& b, const SiteBrief& brief, const std::string& kind, std::vector<SpIssue>& out);
 bool StructPlan_ValidateSeeds(const std::string& text, std::vector<SpIssue>& out);
-bool StructPlan_ValidateParts(const std::vector<Part>& parts, const std::vector<std::pair<std::string, Int3>>& loots, const std::string& kind, std::vector<SpIssue>& out);
+bool StructPlan_ValidateParts(const std::vector<Part>& parts, const std::vector<std::pair<std::string, Int3>>& loots, const std::string& kind, std::vector<SpIssue>& out,
+                              const std::string& sizeClass = ""); // a v2 size class for the V5 budget, "" for v1
 SiteBrief StructPlan_PlaceholderBrief(const std::string& kind, const std::string& biome, unsigned seed);
 std::string StructPlan_RuleWrite(const SiteBrief& brief, unsigned seed);
 std::string StructPlan_RuleWriteV2(const SiteBrief& brief, unsigned seed);
