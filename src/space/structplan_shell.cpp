@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 #include <tuple>
@@ -155,6 +156,24 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             for (int c = 0; c < 2; ++c)
                 for (int lv = 0; lv < levels; ++lv)
                     add(Part{ PartType::Column, { 2 * ax[c], 2 * lv, 2 * ay[c] }, 0, trimM }, SpRole::Column);
+            // (#3244 E10 C28) the style's column spacing (native 4, steampunk 2; 0 = corners only)
+            if (st->columns > 0) {
+                if (side <= 1) {
+                    for (int s = 1; ax[0] + s * st->columns < ax[1]; ++s) {
+                        const int bx = ax[0] + s * st->columns;
+                        const int by = ay[0];
+                        for (int lv = 0; lv < levels; ++lv)
+                            add(Part{ PartType::Column, { 2 * bx, 2 * lv, 2 * by }, 0, trimM }, SpRole::Column);
+                    }
+                } else {
+                    for (int s = 1; ay[0] + s * st->columns < ay[1]; ++s) {
+                        const int by = ay[0] + s * st->columns;
+                        const int bx = ax[0];
+                        for (int lv = 0; lv < levels; ++lv)
+                            add(Part{ PartType::Column, { 2 * bx, 2 * lv, 2 * by }, 0, trimM }, SpRole::Column);
+                    }
+                }
+            }
             for (int bx = V.x; bx < V.x + V.w; ++bx)
                 for (int by = V.y; by < V.y + V.h; ++by)
                     for (int o = 0; o < 4; ++o)
@@ -857,5 +876,39 @@ TEST(StructPlanValidate, StairsWalkable) {
         }
         EXPECT_GT(stairSeeds, 0) << culture;
     }
+}
+TEST(StructShell, ColumnsSupportPorch) {
+    int seedsWithMid = 0;
+    for (unsigned seed = 1; seed <= 60; ++seed) {
+        SiteBrief brief;
+        brief.building = "temple";
+        brief.culture = "native";
+        brief.size = "medium";
+        brief.storeys = 1;
+        SpBuilt out;
+        std::vector<SpIssue> iss;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss));
+        // Collect distinct (origin.x, origin.z) of parts with role SpRole::Column
+        std::set<std::pair<int, int>> colXZ;
+        for (size_t i = 0; i < out.parts.size(); ++i)
+            if (out.roles[i] == SpRole::Column)
+                colXZ.insert({ out.parts[i].origin.x, out.parts[i].origin.z });
+        // A seed counts when some line holds 3 or more (3+ share same x, or 3+ share same z)
+        bool hasMid = false;
+        {
+            std::map<int, int> xCount, zCount;
+            for (const auto& p : colXZ) { ++xCount[p.first]; ++zCount[p.second]; }
+            for (const auto& kv : xCount) if (kv.second >= 3) { hasMid = true; break; }
+            if (!hasMid)
+                for (const auto& kv : zCount) if (kv.second >= 3) { hasMid = true; break; }
+        }
+        if (hasMid) ++seedsWithMid;
+        std::vector<SpIssue> v;
+        StructPlan_Validate(out, brief, "ruin", v);
+        for (const SpIssue& issue : v)
+            if (issue.validator == "V3")
+                ADD_FAILURE() << "seed " << seed << ": " << issue.message;
+    }
+    EXPECT_GT(seedsWithMid, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
