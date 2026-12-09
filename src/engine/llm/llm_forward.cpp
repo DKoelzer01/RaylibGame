@@ -612,4 +612,142 @@ TEST_F(LlmForward, LoraZeroBIsIdentity) {
         EXPECT_EQ(std::memcmp(plainSeq.data(), adSeq.data(), plainSeq.size() * sizeof(float)), 0) << "path " << path;
     }
 }
+
+TEST_F(LlmForward, LoraMatchesMergedF32) {
+    const std::vector<int32_t> tokens{259, 264, 10, 300, 7};
+    const uint32_t hidden = model.hidden, ffn = model.ffn;
+    const uint32_t qDim = model.nHeads * model.headDim, kvDim = model.nKvHeads * model.headDim;
+
+    // A is rank x in, B is out x rank, f32 rows (quant 0), rowBytes = rowLen*4. Buffers live until the test ends.
+    std::vector<std::vector<float>> aBufs, bBufs;
+    LlmAdapter adapter;
+    adapter.rank = 2;
+    adapter.scale = 0.5f;
+    adapter.layers.resize(model.nLayers);
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden},
+                                     {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+        for (uint32_t slot = 0; slot < 7; ++slot) {
+            const uint32_t in = dims[slot][0], out = dims[slot][1];
+            aBufs.emplace_back(static_cast<size_t>(adapter.rank) * in, 0.0f);
+            bBufs.emplace_back(static_cast<size_t>(out) * adapter.rank, 0.0f);
+            for (size_t i = 0; i < aBufs.back().size(); ++i)
+                aBufs.back()[i] = 0.02f * (static_cast<float>((i * 3) % 5) - 2.0f);
+            for (size_t i = 0; i < bBufs.back().size(); ++i)
+                bBufs.back()[i] = 0.03f * (static_cast<float>((i * 7) % 4) - 1.0f);
+
+            LlmMat a;
+            a.data = reinterpret_cast<const uint8_t*>(aBufs.back().data());
+            a.quant = 0;
+            a.rowLen = in;
+            a.rows = adapter.rank;
+            a.rowBytes = static_cast<uint64_t>(in) * 4;
+            LlmMat b;
+            b.data = reinterpret_cast<const uint8_t*>(bBufs.back().data());
+            b.quant = 0;
+            b.rowLen = adapter.rank;
+            b.rows = out;
+            b.rowBytes = static_cast<uint64_t>(adapter.rank) * 4;
+            adapter.layers[l][slot].a = a;
+            adapter.layers[l][slot].b = b;
+            adapter.layers[l][slot].present = true;
+        }
+    }
+
+    // Build merged model mm with W' = dequantised W + 0.5f * (B*A) for each layer and slot.
+    LlmModel mm = model;
+    std::vector<std::vector<float>> mergedBufs;
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden},
+                                     {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+        const LlmMat* orig[7] = {&mm.layers[l].q, &mm.layers[l].k, &mm.layers[l].v, &mm.layers[l].o,
+                                 &mm.layers[l].gate, &mm.layers[l].up, &mm.layers[l].down};
+        for (uint32_t slot = 0; slot < 7; ++slot) {
+            const uint32_t in = dims[slot][0], out = dims[slot][1];
+            const LlmMat& w = *orig[slot];
+            const LlmMat& a = adapter.layers[l][slot].a;
+            const LlmMat& b = adapter.layers[l][slot].b;
+
+            // Dequantise W row by row, then add 0.5f * (B*A).
+            mergedBufs.emplace_back(static_cast<size_t>(out) * in, 0.0f);
+            float* merged = mergedBufs.back().data();
+            std::vector<float> wRow(in), aRow(in), baRow(in);
+            for (uint64_t r = 0; r < w.rows; ++r) {
+                // Dequantise row r of W.
+                Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, wRow.data());
+                
+                // Compute B*A: baRow[c] = sum over k<2 of B[r][k] * A[k][c].
+                for (uint32_t c = 0; c < in; ++c) baRow[c] = 0.0f;
+                for (uint32_t k = 0; k < adapter.rank; ++k) {
+                    float bVal = reinterpret_cast<const float*>(b.data)[r * b.rowLen + k];
+                    for (uint32_t c = 0; c < in; ++c) {
+                        float aVal = reinterpret_cast<const float*>(a.data)[k * a.rowLen + c];
+                        baRow[c] += bVal * aVal;
+                    }
+                }
+                
+                // merged[r][c] = wRow[c] + 0.5f * baRow[c].
+                for (uint32_t c = 0; c < in; ++c) {
+                    merged[r * in + c] = wRow[c] + adapter.scale * baRow[c];
+                }
+            }
+
+            // Replace the LlmMat in mm with an f32 view of the merged buffer.
+            LlmMat mergedMat;
+            mergedMat.data = reinterpret_cast<const uint8_t*>(merged);
+            mergedMat.quant = 0;
+            mergedMat.rowLen = in;
+            mergedMat.rows = out;
+            mergedMat.rowBytes = static_cast<uint64_t>(in) * 4;
+            
+            // Assign to the correct slot in mm.layers[l].
+            switch (slot) {
+                case 0: mm.layers[l].q = mergedMat; break;
+                case 1: mm.layers[l].k = mergedMat; break;
+                case 2: mm.layers[l].v = mergedMat; break;
+                case 3: mm.layers[l].o = mergedMat; break;
+                case 4: mm.layers[l].gate = mergedMat; break;
+                case 5: mm.layers[l].up = mergedMat; break;
+                case 6: mm.layers[l].down = mergedMat; break;
+            }
+        }
+    }
+
+    // Run both (model, adapter) and (mm, nullptr) on the same tokens sequence and compare.
+    // Each run uses a fresh KV cache.
+    LlmKv kvAdapter, kvMerged, kvNoAdapter;
+    std::vector<float> logitsAdapter, logitsMerged, logitsNoAdapter;
+    
+    Llm_KvInit(model, &kvAdapter);
+    Llm_KvInit(mm, &kvMerged);
+    Llm_KvInit(model, &kvNoAdapter);
+    
+    for (int32_t t : tokens) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvAdapter, t, &logitsAdapter, nullptr, &adapter))
+            << "token " << t << " with adapter";
+        ASSERT_TRUE(Llm_ForwardToken(mm, kLlmPathRef, &kvMerged, t, &logitsMerged, nullptr, nullptr))
+            << "token " << t << " with merged model";
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvNoAdapter, t, &logitsNoAdapter, nullptr, nullptr))
+            << "token " << t << " without adapter";
+    }
+    
+    ASSERT_EQ(logitsAdapter.size(), logitsMerged.size());
+    ASSERT_EQ(logitsAdapter.size(), logitsNoAdapter.size());
+    
+    // Check that adapter and merged model produce similar results.
+    float maxDiffMerged = 0.0f;
+    for (size_t i = 0; i < logitsAdapter.size(); ++i) {
+        float diff = std::abs(logitsAdapter[i] - logitsMerged[i]);
+        if (diff > maxDiffMerged) maxDiffMerged = diff;
+    }
+    EXPECT_LE(maxDiffMerged, 1e-3f) << "adapter vs merged";
+    
+    // Check that adapter produces different results from no adapter.
+    float maxDiffNoAdapter = 0.0f;
+    for (size_t i = 0; i < logitsAdapter.size(); ++i) {
+        float diff = std::abs(logitsAdapter[i] - logitsNoAdapter[i]);
+        if (diff > maxDiffNoAdapter) maxDiffNoAdapter = diff;
+    }
+    EXPECT_GT(maxDiffNoAdapter, 1e-4f) << "adapter vs no adapter";
+}
 #endif // RAYLIBGAME_UNIT_TESTS
