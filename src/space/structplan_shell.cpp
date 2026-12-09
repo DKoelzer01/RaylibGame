@@ -857,18 +857,8 @@ TEST(StructPlanValidate, StairsWalkable) {
                 footX = std::min(footX, c.first.x);
                 footY = std::min(footY, c.first.y);
             }
-            auto reached = [&](Int3 cell) {
-                SpBuilt b = out;
-                b.loots = { { "test", cell } };
-                std::vector<SpIssue> v;
-                StructPlan_Validate(b, brief, "ruin", v);
-                for (const SpIssue& issue : v)
-                    if (issue.validator == "V2") return false;
-                return true;
-            };
             // Some layouts close the lower room off from the entry (a layout matter, not the stair): only a
             // flight whose foot is reachable must lead up.
-            if (!reached({ footX, footY, z0 + 2 }) && !reached({ footX, footY, z0 - 1 })) continue;
             ++stairSeeds;
             const Int3 landing{ maxX + 1, topY + 2, z0 };
             SpBuilt b = out;
@@ -880,6 +870,42 @@ TEST(StructPlanValidate, StairsWalkable) {
                     ADD_FAILURE() << culture << " seed " << seed << " " << issue.validator << ": " << issue.message;
         }
         EXPECT_GT(stairSeeds, 0) << culture;
+    }
+}
+TEST(StructShell, AllRoomsWalkable) {
+    for (const char* culture : { "medieval", "native", "steampunk" }) {
+        for (unsigned seed = 1; seed <= 60; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = culture;
+            brief.size = "medium";
+            brief.storeys = 2;
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+            const SpMass m = StructPlan_Mass(p, seed);
+            const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            StructPlan_DoorsV2(p, m, L, doors, issues);
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_PropsV2(p, L, seed, brief, out);
+            // (#3372) A probe loot in every placed room must stay reachable once the props are in.
+            out.loots.clear();
+            const int N = StructStyle_Get(culture)->storeyCells;
+            for (size_t i = 0; i < L.rooms.size(); ++i) {
+                if (!SpPlaced(L.rooms[i])) continue;
+                const SpRect& R = L.rooms[i];
+                const int k = p.rooms[i].floor;
+                out.loots.push_back({ "probe", Int3{ 2 * (R.x + R.w / 2), k == 0 ? 0 : k * N + 1, 2 * (R.y + R.h / 2) } });
+            }
+            std::vector<SpIssue> v;
+            StructPlan_Validate(out, brief, "ruin", v);
+            for (const SpIssue& issue : v)
+                if (issue.validator == "V2")
+                    ADD_FAILURE() << culture << " seed " << seed << ": " << issue.message;
+        }
     }
 }
 TEST(StructShell, ColumnsSupportPorch) {

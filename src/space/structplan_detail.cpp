@@ -226,6 +226,47 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
         for (const auto& c : fp) used.insert(std::make_tuple(c.first.x, c.first.y, c.first.z));
         return true;
     };
+    // (#3372) The number of 4-connected components of the room's free interior bus: a prop or chest that raises
+    // it cuts the room in two and can shut a lower room off from the rest.
+    auto comps = [&](const SpRect& R, int sy) -> int {
+        std::set<std::pair<int, int>> seen;
+        std::vector<std::pair<int, int>> stack;
+        int n = 0;
+        for (int by = R.y + 1; by <= R.y + R.h - 2; ++by) {
+            for (int bx = R.x + 1; bx <= R.x + R.w - 2; ++bx) {
+                if (seen.count({ bx, by })) continue;
+                bool free = true;
+                for (int dy = 0; dy <= 1 && free; ++dy)
+                    for (int cz = 0; cz <= 1 && free; ++cz)
+                        for (int cx = 0; cx <= 1; ++cx)
+                            if (used.count(std::make_tuple(2 * bx + cx, sy + dy, 2 * by + cz))) { free = false; break; }
+                if (!free) continue;
+                ++n;
+                stack.push_back({ bx, by });
+                seen.insert({ bx, by });
+                while (!stack.empty()) {
+                    const std::pair<int, int> c = stack.back();
+                    stack.pop_back();
+                    const int dx[4] = { 1, -1, 0, 0 };
+                    const int dz[4] = { 0, 0, 1, -1 };
+                    for (int d = 0; d < 4; ++d) {
+                        const int nx = c.first + dx[d], nz = c.second + dz[d];
+                        if (nx < R.x + 1 || nx > R.x + R.w - 2 || nz < R.y + 1 || nz > R.y + R.h - 2) continue;
+                        if (seen.count({ nx, nz })) continue;
+                        bool nfree = true;
+                        for (int dy = 0; dy <= 1 && nfree; ++dy)
+                            for (int cz = 0; cz <= 1 && nfree; ++cz)
+                                for (int cx = 0; cx <= 1; ++cx)
+                                    if (used.count(std::make_tuple(2 * nx + cx, sy + dy, 2 * nz + cz))) { nfree = false; break; }
+                        if (!nfree) continue;
+                        seen.insert({ nx, nz });
+                        stack.push_back({ nx, nz });
+                    }
+                }
+            }
+        }
+        return n;
+    };
     const BuildingStyle* st = StructStyle_Get(brief.culture);
     const int storeyCells = st != nullptr ? st->storeyCells : 6; // cells per storey (1 cell = 0.5 m)
     for (int i = 0; i < (int)p.rooms.size(); ++i) {
@@ -240,6 +281,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                 bus.push_back(SpBusCell{ bx, by });
         if (bus.empty()) continue;
         const int y0 = p.rooms[i].floor * storeyCells;
+        const int sy = p.rooms[i].floor >= 1 ? y0 + 1 : 0;
         // The floor height of each bu; a bu with none is dropped.
         std::vector<SpBusCell> floorBus;
         std::vector<int> floorY;
@@ -288,7 +330,12 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                     part.type = e->tall ? PartType::DecorTall : PartType::Decor;
                     part.material = (uint8_t)(Decor_Find(e->name.c_str()));
                 } else continue; // an unknown part name changes nothing
+                const int before = comps(R, sy);
                 if (!fits(part)) continue;
+                if (comps(R, sy) > before) { // (#3372) the prop would split the room's free bus: drop it
+                    for (const auto& c : fp) used.erase(std::make_tuple(c.first.x, c.first.y, c.first.z));
+                    continue;
+                }
                 out.parts.push_back(part);
                 out.roles.push_back(SpRole::Prop);
                 ++placed;
@@ -308,6 +355,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
         }
         const SpRect& R = L.rooms[i];
         const int y0 = p.rooms[i].floor * storeyCells;
+        const int sy = p.rooms[i].floor >= 1 ? y0 + 1 : 0;
         const std::string table = (brief.culture == "colony" || brief.culture == "steampunk") ? "crash_tech" : "ruin_common";
         bool placed = false;
         for (int by = R.y + 1; by <= R.y + R.h - 2 && !placed; ++by) {
@@ -316,7 +364,12 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                 const int y = FloorYOf(used, bx, by, y0);
                 if (y < 0) continue;
                 Part part{ PartType::Chest, { 2 * bx, y, 2 * by }, 0, 0 };
+                const int before = comps(R, sy);
                 if (!fits(part)) continue;
+                if (comps(R, sy) > before) { // (#3372) the chest would split the room's free bus: drop it
+                    for (const auto& c : fp) used.erase(std::make_tuple(c.first.x, c.first.y, c.first.z));
+                    continue;
+                }
                 out.parts.push_back(part);
                 out.roles.push_back(SpRole::Prop);
                 out.loots.push_back({ table, part.origin });
