@@ -198,6 +198,44 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "mv_back") ok = num(c.mvBack);
         else if (k == "mv_heavy") ok = num(c.mvHeavy);
         else if (k == "mv_feint") ok = num(c.mvFeint);
+        else if (k == "cunning") ok = num(c.cunning) && c.cunning >= 0.0f && c.cunning <= 1.0f;
+        else if (k == "mt_circlerange") ok = num(c.mt.circleRange);
+        else if (k == "mt_backrange") ok = num(c.mt.backRange);
+        else if (k == "mt_avoidheavy") ok = num(c.mt.avoidHeavy);
+        else if (k == "mt_avoidfeint") ok = num(c.mt.avoidFeint);
+        else if (k == "mt_avoidcircle") ok = num(c.mt.avoidCircle);
+        else if (k == "mt_swingback") ok = num(c.mt.swingBack);
+        else if (k == "mt_swingheavy") ok = num(c.mt.swingHeavy);
+        else if (k == "mt_swingcircle") ok = num(c.mt.swingCircle);
+        else if (k == "mt_calmafter") ok = num(c.mt.calmAfter);
+        else if (k == "mt_calmheavy") ok = num(c.mt.calmHeavy);
+        else if (k == "mt_calmlight") ok = num(c.mt.calmLight);
+        else if (k == "mt_swingdecay") ok = num(c.mt.swingDecay);
+        else if (k == "mt_avoiddecay") ok = num(c.mt.avoidDecay);
+        else if (k == "mt_circlelen") ok = num(c.mt.circleLen);
+        else if (k == "mt_circlevar") ok = num(c.mt.circleVar);
+        else if (k == "mt_backlen") ok = num(c.mt.backLen);
+        else if (k == "mt_backvar") ok = num(c.mt.backVar);
+        else if (k == "mt_circlespeed") ok = num(c.mt.circleSpeed);
+        else if (k == "mt_backspeed") ok = num(c.mt.backSpeed);
+        else if (k == "mt_repickmin") ok = num(c.mt.repickMin);
+        else if (k == "mt_repickvar") ok = num(c.mt.repickVar);
+        else if (k == "mt_approachrepick") ok = num(c.mt.approachRepick);
+        else if (k == "mt_feintbreak") ok = num(c.mt.feintBreak);
+        else if (k == "cn_recoverattack") ok = num(c.cn.recoverAttack);
+        else if (k == "cn_windback") ok = num(c.cn.windBack);
+        else if (k == "cn_windattack") ok = num(c.cn.windAttack);
+        else if (k == "cn_guardfeint") ok = num(c.cn.guardFeint);
+        else if (k == "cn_guardcircle") ok = num(c.cn.guardCircle);
+        else if (k == "cn_guardlight") ok = num(c.cn.guardLight);
+        else if (k == "cn_guardheavy") ok = num(c.cn.guardHeavy);
+        else if (k == "cn_windedattack") ok = num(c.cn.windedAttack);
+        else if (k == "cn_outreachback") ok = num(c.cn.outreachBack);
+        else if (k == "cn_outreachcircle") ok = num(c.cn.outreachCircle);
+        else if (k == "cn_hurtbelow") ok = num(c.cn.hurtBelow);
+        else if (k == "cn_hurtback") ok = num(c.cn.hurtBack);
+        else if (k == "cn_hurtattack") ok = num(c.cn.hurtAttack);
+        else if (k == "cn_allyattack") ok = num(c.cn.allyAttack);
         else if (k == "heavywind") ok = num(c.heavyWind);
         else if (k == "heavydamage") ok = num(c.heavyDamage);
         else if (k == "feintgap") ok = num(c.feintGap);
@@ -344,8 +382,8 @@ const char* Mood_Name(Mood m) {
 
 static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt, const Percept& t, BrainOut o) {
     // 1. Decay fight memory, track swing rising edge.
-    s.mem.swings *= expf(-dt / 6.0f);
-    s.mem.avoided *= expf(-dt / 20.0f);
+    s.mem.swings *= expf(-dt / c.mt.swingDecay);
+    s.mem.avoided *= expf(-dt / c.mt.avoidDecay);
     if (in.targetSwinging && !s.mem.swingOn) { s.mem.swings += 1.0f; s.mem.lastSwing = in.now; }
     s.mem.swingOn = in.targetSwinging;
 
@@ -356,7 +394,7 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
 
     // 3. If winding up: check feint break-off or strike.
     if (Motor_Winding(s.motor)) {
-        if (s.move == MoveKind::Feint && in.now - s.motor.windUpAt >= 0.55f * windLen) {
+        if (s.move == MoveKind::Feint && in.now - s.motor.windUpAt >= c.mt.feintBreak * windLen) {
             Motor_Cancel(s.motor);
             s.gapUntil = in.now + c.feintGap;
             s.move = MoveKind::Approach;
@@ -379,18 +417,19 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
             o.moveKind = s.move;
             o.away = (s.move == MoveKind::BackOff);
             o.strafe = (s.move == MoveKind::Circle) ? s.strafe : 0;
-            o.speed = (s.move == MoveKind::Circle) ? 0.6f : 0.7f;
+            o.speed = (s.move == MoveKind::Circle) ? c.mt.circleSpeed : c.mt.backSpeed;
             return o;
         }
         s.move = MoveKind::Approach;
-        s.nextPick = in.now + 0.3f + 0.4f * Move_Rand01(s.rng);
+        s.nextPick = in.now + c.mt.repickMin + c.mt.repickVar * Move_Rand01(s.rng);
     }
 
     // 5. Pick a move when the pick timer is up.
     if (in.now >= s.nextPick) {
         bool attackOk = Motor_Phase(s.motor, in.now, c.cooldown) == MotorPhase::Ready && in.now >= s.gapUntil;
         float w[(int)MoveKind::Count];
-        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w);
+        Senses sn = in.sense; sn.health01 = in.health01; // (#3248) what it knows of itself comes from the brain input
+        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w, &sn);
         MoveKind k = Move_Pick(w, Move_Rand01(s.rng));
 
         if (k == MoveKind::Light || k == MoveKind::Heavy || k == MoveKind::Feint) {
@@ -404,17 +443,17 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
             }
         } else if (k == MoveKind::Circle) {
             s.move = MoveKind::Circle;
-            s.moveEnd = in.now + 1.0f + 0.8f * Move_Rand01(s.rng);
+            s.moveEnd = in.now + c.mt.circleLen + c.mt.circleVar * Move_Rand01(s.rng);
             s.strafe = Move_Rand01(s.rng) < 0.5f ? 1 : -1;
             o.picked = true;
             o.moveKind = k;
         } else if (k == MoveKind::BackOff) {
             s.move = MoveKind::BackOff;
-            s.moveEnd = in.now + 0.8f + 0.4f * Move_Rand01(s.rng);
+            s.moveEnd = in.now + c.mt.backLen + c.mt.backVar * Move_Rand01(s.rng);
             o.picked = true;
             o.moveKind = k;
         } else { // Approach
-            s.nextPick = in.now + 0.25f;
+            s.nextPick = in.now + c.mt.approachRepick;
         }
     }
 
@@ -564,7 +603,7 @@ bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vecto
     return true;
 }
 
-void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count]) {
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn) {
     for (int i = 0; i < (int)MoveKind::Count; ++i) out[i] = 0.0f;
     if (dist < c.reach) {
         if (attackOk) {
@@ -576,20 +615,58 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
         out[(int)MoveKind::BackOff] = c.mvBack;
     } else {
         out[(int)MoveKind::Approach] = 1.0f;
-        if (dist < 3.5f * c.reach) out[(int)MoveKind::Circle] = c.mvCircle;
-        if (dist < 2.5f * c.reach) out[(int)MoveKind::BackOff] = c.mvBack;
+        if (dist < c.mt.circleRange * c.reach) out[(int)MoveKind::Circle] = c.mvCircle;
+        if (dist < c.mt.backRange * c.reach) out[(int)MoveKind::BackOff] = c.mvBack;
     }
     const float av = std::clamp(m.avoided, 0.0f, 1.0f);
     const float sw = std::min(m.swings, 4.0f) / 4.0f;
-    out[(int)MoveKind::Heavy] *= 1.0f - 0.7f * av;
-    out[(int)MoveKind::Feint] *= 1.0f + 2.0f * av;
-    out[(int)MoveKind::Circle] *= 1.0f + av;
-    out[(int)MoveKind::BackOff] *= 1.0f + 2.0f * sw;
-    out[(int)MoveKind::Heavy] *= 1.0f - 0.7f * sw;
-    out[(int)MoveKind::Circle] *= 1.0f + sw;
-    if (now - m.lastSwing > 5.0) {
-        out[(int)MoveKind::Heavy] *= 1.8f;
-        out[(int)MoveKind::Light] *= 1.3f;
+    out[(int)MoveKind::Heavy] *= 1.0f - c.mt.avoidHeavy * av;
+    out[(int)MoveKind::Feint] *= 1.0f + c.mt.avoidFeint * av;
+    out[(int)MoveKind::Circle] *= 1.0f + c.mt.avoidCircle * av;
+    out[(int)MoveKind::BackOff] *= 1.0f + c.mt.swingBack * sw;
+    out[(int)MoveKind::Heavy] *= 1.0f - c.mt.swingHeavy * sw;
+    out[(int)MoveKind::Circle] *= 1.0f + c.mt.swingCircle * sw;
+    if (now - m.lastSwing > (double)c.mt.calmAfter) {
+        out[(int)MoveKind::Heavy] *= c.mt.calmHeavy;
+        out[(int)MoveKind::Light] *= c.mt.calmLight;
+    }
+    // (#3248) What it sees of the target and of itself: each gain is the multiplier at cunning 1, blended by c.cunning.
+    if (c.cunning > 0.0f && sn) {
+        auto mix = [&](float g) { return 1.0f + c.cunning * (g - 1.0f); };
+        if (sn->known) {
+            if (sn->phase == 3) { // the target's swing is spent: punish it
+                out[(int)MoveKind::Light] *= mix(c.cn.recoverAttack);
+                out[(int)MoveKind::Heavy] *= mix(c.cn.recoverAttack);
+            } else if (sn->phase == 1 || sn->phase == 2) { // winding up or hitting: back off, strike less
+                out[(int)MoveKind::BackOff] *= mix(c.cn.windBack);
+                out[(int)MoveKind::Light] *= mix(c.cn.windAttack);
+                out[(int)MoveKind::Heavy] *= mix(c.cn.windAttack);
+            }
+            if (sn->guardUp) { // behind its guard: feints and circles pay, plain strikes less
+                out[(int)MoveKind::Feint] *= mix(c.cn.guardFeint);
+                out[(int)MoveKind::Circle] *= mix(c.cn.guardCircle);
+                out[(int)MoveKind::Light] *= mix(c.cn.guardLight);
+                out[(int)MoveKind::Heavy] *= mix(c.cn.guardHeavy);
+            }
+            if (sn->winded) {
+                out[(int)MoveKind::Light] *= mix(c.cn.windedAttack);
+                out[(int)MoveKind::Heavy] *= mix(c.cn.windedAttack);
+            }
+            if (sn->weaponReach > 0.0f && dist < sn->weaponReach && dist >= c.reach) { // its weapon reaches, ours does not
+                out[(int)MoveKind::BackOff] *= mix(c.cn.outreachBack);
+                out[(int)MoveKind::Circle] *= mix(c.cn.outreachCircle);
+            }
+        }
+        if (sn->health01 < c.cn.hurtBelow) { // hurt: keep away, strike less
+            out[(int)MoveKind::BackOff] *= mix(c.cn.hurtBack);
+            out[(int)MoveKind::Light] *= mix(c.cn.hurtAttack);
+            out[(int)MoveKind::Heavy] *= mix(c.cn.hurtAttack);
+        }
+        const int allies = std::min(sn->alliesNear, 2); // numbers help
+        for (int i = 0; i < allies; ++i) {
+            out[(int)MoveKind::Light] *= mix(c.cn.allyAttack);
+            out[(int)MoveKind::Heavy] *= mix(c.cn.allyAttack);
+        }
     }
 }
 
@@ -609,6 +686,21 @@ MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01) {
 
 void Move_NoteStrike(FightMemory& m, StrikeResult r) {
     m.avoided = m.avoided * 0.6f + 0.4f * ((r == StrikeResult::Dodged || r == StrikeResult::Parried) ? 1.0f : 0.0f);
+}
+
+Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float delay) {
+    // Push the current senses unless the newest entry already carries this same `now` (many creatures in a step push once).
+    if (h.count == 0 || now > h.e[(h.next + 31) % 32].t) {
+        h.e[h.next] = SenseHistory::Entry{ now, cur };
+        h.next = (h.next + 1) % 32;
+        h.count = std::min(h.count + 1, 32);
+    }
+    // Walk back from the newest entry over the ring and return the newest sample at least `delay` s old.
+    for (int i = 0; i < h.count; ++i) {
+        const SenseHistory::Entry& en = h.e[(h.next + 31 - i) % 32];
+        if (en.t <= now - delay) return en.s;
+    }
+    return Senses{}; // nothing old enough yet: the creature knows nothing
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -672,6 +764,29 @@ TEST(Creatures, MoveKeysParse) { // (#3092)
     EXPECT_FALSE(Creature_HasMoves(def));   // no move picker: the old attack code
     EXPECT_FLOAT_EQ(def.mvLight, 1.0f);
     EXPECT_STREQ(Move_Name(MoveKind::BackOff), "back");
+}
+
+TEST(Creatures, PickerTunableKeys) { // (#3248)
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | cunning=0.7 mt_circlerange=5 mt_swingdecay=9 mt_feintbreak=0.4 "
+                                    "cn_recoverattack=3 cn_hurtbelow=0.25", c, &err)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.7f);
+    EXPECT_FLOAT_EQ(c.mt.circleRange, 5.0f);
+    EXPECT_FLOAT_EQ(c.mt.swingDecay, 9.0f);
+    EXPECT_FLOAT_EQ(c.mt.feintBreak, 0.4f);
+    EXPECT_FLOAT_EQ(c.cn.recoverAttack, 3.0f);
+    EXPECT_FLOAT_EQ(c.cn.hurtBelow, 0.25f);
+    ASSERT_TRUE(Creatures_ParseLine("x | beast", c, &err)) << err;
+    EXPECT_FLOAT_EQ(c.cunning, 0.0f);
+    EXPECT_FLOAT_EQ(c.mt.circleRange, 3.5f);
+    EXPECT_FLOAT_EQ(c.mt.backRange, 2.5f);
+    EXPECT_FLOAT_EQ(c.mt.swingDecay, 6.0f);
+    EXPECT_FLOAT_EQ(c.mt.avoidDecay, 20.0f);
+    EXPECT_FLOAT_EQ(c.mt.calmHeavy, 1.8f);
+    EXPECT_FLOAT_EQ(c.cn.recoverAttack, 2.0f);
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning=1.5", c, &err));
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | cunning=-0.1", c, &err));
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | mt_nosuch=1", c, &err));
 }
 
 TEST(Creatures, MovePickRoulette) {
@@ -738,6 +853,147 @@ TEST(Creatures, MoveMemoryShiftsMix) {
     EXPECT_GT(backB, backA);
 }
 
+// (#3248) cunning 0 is a beast: the senses it sees change nothing.
+TEST(Creatures, CunningZeroIsBeast) {
+    CreatureSpec c;
+    c.reach = 1.6f; c.mvLight = 1.0f; c.mvCircle = 0.7f; c.mvBack = 0.4f; c.mvHeavy = 0.5f; c.mvFeint = 0.5f;
+    c.cunning = 0.0f;
+
+    Senses sn; sn.known = true; sn.phase = 1; sn.guardUp = true; sn.winded = true;
+    sn.weaponReach = 2.8f; sn.health01 = 0.1f; sn.alliesNear = 3;
+
+    FightMemory m; m.lastSwing = 100.0;
+    const float dists[] = {1.0f, 2.0f, 4.0f};
+    float a[(int)MoveKind::Count], b[(int)MoveKind::Count];
+    for (float dist : dists) {
+        for (bool attackOk : {true, false}) {
+            Move_Weights(c, m, dist, attackOk, 100.0, a);
+            Move_Weights(c, m, dist, attackOk, 100.0, b, &sn);
+            for (int i = 0; i < (int)MoveKind::Count; ++i)
+                EXPECT_EQ(a[i], b[i]) << "dist " << dist << " attackOk " << attackOk << " move " << Move_Name((MoveKind)i);
+        }
+    }
+}
+
+// (#3248) A cunning creature reads the target's state and its own health into the picker.
+TEST(Creatures, CunningSensesShiftWeights) {
+    CreatureSpec c;
+    c.reach = 1.6f; c.mvLight = 1.0f; c.mvCircle = 0.7f; c.mvBack = 0.4f; c.mvHeavy = 0.5f; c.mvFeint = 0.5f;
+    c.cunning = 1.0f;
+
+    FightMemory m; m.lastSwing = 100.0;
+    float base[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, m, 1.0f, true, 100.0, base);
+
+    Senses sn; sn.known = true; // otherwise idle: nothing of the target to read
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(w[i], base[i]);
+
+    sn.phase = 3; // its swing is spent
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    EXPECT_GT(w[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+    EXPECT_GT(w[(int)MoveKind::Heavy], base[(int)MoveKind::Heavy]);
+
+    sn.phase = 1; // winding up
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    EXPECT_GT(w[(int)MoveKind::BackOff], base[(int)MoveKind::BackOff]);
+    EXPECT_LT(w[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+
+    sn.phase = 0; sn.guardUp = true; // behind its guard
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    EXPECT_GT(w[(int)MoveKind::Feint], base[(int)MoveKind::Feint]);
+    EXPECT_LT(w[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+
+    sn.guardUp = false; sn.winded = true;
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    EXPECT_GT(w[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+
+    sn.winded = false; sn.health01 = 0.2f; // hurt
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    EXPECT_GT(w[(int)MoveKind::BackOff], base[(int)MoveKind::BackOff]);
+    EXPECT_LT(w[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+
+    sn.health01 = 1.0f; sn.alliesNear = 2; // not alone
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    EXPECT_GT(w[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+
+    sn.known = false; sn.phase = 3; sn.health01 = 1.0f; sn.alliesNear = 0; // what it does not know of, it does not act on
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn);
+    EXPECT_EQ(w[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+
+    // Inside the target's weapon reach but outside its own: back off more.
+    Senses reach; reach.known = true; reach.weaponReach = 2.8f;
+    float far[(int)MoveKind::Count];
+    Move_Weights(c, m, 2.0f, true, 100.0, far);
+    Move_Weights(c, m, 2.0f, true, 100.0, w, &reach);
+    EXPECT_GT(w[(int)MoveKind::BackOff], far[(int)MoveKind::BackOff]);
+}
+
+// (#3248) The old Move_Weights body with the literals, to check the MoveTune defaults behave identically.
+void RefWeights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count]) {
+    for (int i = 0; i < (int)MoveKind::Count; ++i) out[i] = 0.0f;
+    if (dist < c.reach) {
+        if (attackOk) {
+            out[(int)MoveKind::Light] = c.mvLight;
+            out[(int)MoveKind::Heavy] = c.mvHeavy;
+            out[(int)MoveKind::Feint] = c.mvFeint;
+        }
+        out[(int)MoveKind::Circle] = c.mvCircle;
+        out[(int)MoveKind::BackOff] = c.mvBack;
+    } else {
+        out[(int)MoveKind::Approach] = 1.0f;
+        if (dist < 3.5f * c.reach) out[(int)MoveKind::Circle] = c.mvCircle;
+        if (dist < 2.5f * c.reach) out[(int)MoveKind::BackOff] = c.mvBack;
+    }
+    const float av = std::clamp(m.avoided, 0.0f, 1.0f);
+    const float sw = std::min(m.swings, 4.0f) / 4.0f;
+    out[(int)MoveKind::Heavy] *= 1.0f - 0.7f * av;
+    out[(int)MoveKind::Feint] *= 1.0f + 2.0f * av;
+    out[(int)MoveKind::Circle] *= 1.0f + av;
+    out[(int)MoveKind::BackOff] *= 1.0f + 2.0f * sw;
+    out[(int)MoveKind::Heavy] *= 1.0f - 0.7f * sw;
+    out[(int)MoveKind::Circle] *= 1.0f + sw;
+    if (now - m.lastSwing > 5.0) {
+        out[(int)MoveKind::Heavy] *= 1.8f;
+        out[(int)MoveKind::Light] *= 1.3f;
+    }
+}
+
+TEST(Creatures, PickerLiteralsAsData) { // (#3248)
+    CreatureSpec c;
+    c.reach = 1.6f; c.mvLight = 1.0f; c.mvCircle = 0.7f; c.mvBack = 0.4f; c.mvHeavy = 0.5f; c.mvFeint = 0.5f;
+
+    const float dists[] = {0.5f, 1.0f, 1.6f, 2.5f, 4.0f, 5.0f, 6.0f, 9.0f};
+    const float sws[] = {0.0f, 1.0f, 3.0f, 5.0f};
+    const float avs[] = {0.0f, 0.5f, 1.0f, 0.2f};
+    const double nows[] = {100.0, 103.0, 110.0};
+    float w[(int)MoveKind::Count], ref[(int)MoveKind::Count];
+
+    for (float dist : dists) {
+        for (bool attackOk : {true, false}) {
+            for (int p = 0; p < 4; ++p) {
+                const float sw = sws[p], av = avs[p];
+                for (double now : nows) {
+                    FightMemory m; m.swings = sw; m.avoided = av; m.lastSwing = 100.0;
+                    Move_Weights(c, m, dist, attackOk, now, w);
+                    RefWeights(c, m, dist, attackOk, now, ref);
+                    for (int i = 0; i < (int)MoveKind::Count; ++i)
+                        EXPECT_EQ(w[i], ref[i]) << "dist " << dist << " attackOk " << attackOk
+                                                << " swings " << sw << " avoided " << av << " now " << now;
+                }
+            }
+        }
+    }
+
+    // Default circle range 3.5 * 1.6 = 5.6: at 7.0 no circle; a wider range allows one.
+    FightMemory m; m.lastSwing = 100.0;
+    Move_Weights(c, m, 7.0f, false, 100.0, w);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Circle], 0.0f);
+    c.mt.circleRange = 6.0f;
+    Move_Weights(c, m, 7.0f, false, 100.0, w);
+    EXPECT_GT(w[(int)MoveKind::Circle], 0.0f);
+}
+
 TEST(Creatures, MoveNoteStrike) {
     FightMemory m;
     Move_NoteStrike(m, StrikeResult::Dodged);
@@ -746,6 +1002,31 @@ TEST(Creatures, MoveNoteStrike) {
     EXPECT_NEAR(m.avoided, 0.64f, 1e-4f);
     Move_NoteStrike(m, StrikeResult::Hit);
     EXPECT_NEAR(m.avoided, 0.384f, 1e-4f);
+}
+
+TEST(Creatures, SenseDelayHoldsReaction) {
+    // A guard raised at 0.2 s must not be reacted to until 0.45 s (0.25 s reaction delay).
+    SenseHistory h;
+    Senses seen[4];
+    int which = 0;
+    for (int i = 0; i <= 50; ++i) {
+        const double now = i * 0.01; // s
+        Senses cur; cur.known = true; cur.guardUp = now >= 0.2 - 1e-9;
+        const Senses r = Senses_Delayed(h, cur, now, 0.25f);
+        if (i == 10) seen[which++] = r;
+        else if (i == 30) seen[which++] = r;
+        else if (i == 43) seen[which++] = r;
+        else if (i == 47) seen[which++] = r;
+    }
+    EXPECT_FALSE(seen[0].known); // 0.10 s: the whole history is younger than the delay
+    EXPECT_TRUE(seen[1].known);  // 0.30 s
+    EXPECT_FALSE(seen[1].guardUp); // sees 0.05 s, before the guard at 0.2 s
+    EXPECT_FALSE(seen[2].guardUp); // 0.43 s sees 0.18 s, still before the guard
+    EXPECT_TRUE(seen[3].guardUp);  // 0.47 s sees 0.22 s, past the guard
+    // Zero delay: the current senses come straight back.
+    SenseHistory h2;
+    Senses cur; cur.known = true; cur.guardUp = true;
+    EXPECT_TRUE(Senses_Delayed(h2, cur, 1.0, 0.0f).guardUp);
 }
 
 TEST(Creatures, FactionTable) {

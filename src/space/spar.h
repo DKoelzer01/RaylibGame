@@ -114,6 +114,8 @@ struct GymConfig {
     float maxSeconds = 90.0f, creatureHealth = 0.0f, walk = 0.0f, run = 0.0f, botBaseDamage = 9.0f; // 0: take from species row (animals.txt) at Gym_RunAll
     float botLevel = 1.0f;               // bot difficulty 0..1 (1: the policy as written); only the gym reads it
     int group = 1;                       // (#3245) creatures in the fight: 3 = a Scavenger group (the thrower first, if the species has one)
+    float cunning = -1.0f;      // (#3248) >= 0: overrides the species row's cunning (the A/B of the picker's senses); -1 keeps the data
+    float senseDelay = 0.18f;   // (#3248) s the creatures see the bot's phase and guard late (the game's normal difficulty)
     bool legacy = false;                 // (#3245) the old gym: no poise or stagger, the bot always faces, no sweep arc, a feint is read to the end
     SparPolicy policy;
     std::vector<GymTraceRow>* trace = nullptr; int traceEvery = 1; int fightNo = 0;
@@ -138,6 +140,7 @@ struct GymBeast {
     Vector3 pos{};
     float hp = 0.0f, maxHp = 0.0f;
     BrainState bs;
+    SenseHistory sh; // (#3248) the bot's senses as this creature sees them (delayed)
     PoiseState poise;
     bool thrower = false, hurt = false;
     double stunUntil = -1.0, throwWindAt = -1.0, lastThrow = -1e9, windStart = -1e9; // stunUntil: the old gym's parry stun
