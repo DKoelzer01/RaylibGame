@@ -415,7 +415,8 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 o = Brain_Step(g.bs, c, bi, dt);
             }
             if (k == 0) o0 = o;
-            if (o.windUpStarted) { windLen[(size_t)k] = o.windUp; g.windStart = now; started[(size_t)k] = 1; wlen[(size_t)k] = o.windUp; }
+            // (#3264) The picker-less brain leaves o.windUp at 0: fall back to the species wind-up so the bot sees a real telegraph.
+            if (o.windUpStarted) { const float wl = o.windUp > 0.0f ? o.windUp : c.windUp; windLen[(size_t)k] = wl; g.windStart = now; started[(size_t)k] = 1; wlen[(size_t)k] = wl; }
             if (!g.thrower) winding[(size_t)k] = Motor_Winding(g.bs.motor);
 
             // --- Creature movement ---
@@ -1754,5 +1755,25 @@ TEST(GymRoster, FixedEntryRunsEveryFight) {
         EXPECT_EQ(f.tier, (int)SparTier::Mid);
         EXPECT_EQ(f.kit, (int)SparKit::Spear);
     }
+}
+
+TEST(GymFidelity, PlainStrikeIsDefended) {
+    // (#3264) A creature with no move picker (the four non-light weights 0) strikes the plain way; the bot defends it like a light attack.
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    const SparRosterEntry fixed{ SparStyle::Turtle, SparTier::Competent, SparKit::SwordShield }; // SwordShield: the only kit with a shield, so blocks and parries can happen
+    GymConfig cfg;
+    cfg.creature = "cave_scavenger"; cfg.fights = 40; cfg.seed = 11;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+    cfg.rosterTiers = 15; cfg.rosterFixed = &fixed;
+    cfg.setSpec = "mv_light=1,mv_circle=0,mv_back=0,mv_heavy=0,mv_feint=0";
+    int blocked = 0, parried = 0, total = 0;
+    for (const GymFight& f : Gym_RunAll(cfg)) {
+        blocked += f.strikes[(int)StrikeResult::Blocked];
+        parried += f.strikes[(int)StrikeResult::Parried];
+        for (int s = 0; s < 5; ++s) total += f.strikes[s];
+    }
+    EXPECT_GT(total, 20);
+    EXPECT_GT(blocked + parried, 0) << "the bot defends plain strikes";
 }
 #endif
