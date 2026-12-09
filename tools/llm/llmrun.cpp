@@ -352,6 +352,7 @@ int Check(const std::string& schemaId, const std::string& path) {
 
 // Benchmark mat-vec throughput for a Qwen3-1.7B-class decode token across 28 layers.
 int Bench(const char* qname, int threads, int tokens) {
+    if (threads < 1 || tokens < 1) { std::fprintf(stderr, "llmrun bench: threads and tokens must be >= 1\n"); return 2; }
     // Determine quant id, block elems, block bytes
     uint32_t quant;
     uint64_t blockElems, blockBytes;

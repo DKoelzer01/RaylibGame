@@ -147,9 +147,23 @@ Numbers (2026-12-09, this PC, -O3, quiet slot, 3 timed tokens after a warm-up, t
 | Q8_0 | 2 | 13.8 | 17.4 | 19.8 |
 | Q6_K (1.35 GB) | 1 | 0.97 | 15.5 | 21.0 |
 | Q6_K | 2 | 1.84 | 19.0 | 21.1 |
-The llama.cpp comparison is not measured yet: no llama.cpp CPU binary and no matching small Qwen GGUF exist here (the
-llama.cpp builds on deweyserver are CUDA servers; `rbmconvert --synthetic` makes only tiny models). Two threads scale
-poorly (about 30 GB/s reached); the Q8_0 kernel does one horizontal integer sum per block and is the next thing to tune.
+Two threads scale poorly (about 30 GB/s reached); the Q8_0 kernel does one horizontal integer sum per block and is the
+next thing to tune.
+
+llama.cpp baseline (2026-12-09, user OK 12:12; same PC, quiet slot, release b13104 `bin-win-cpu-x64`, its zen4 CPU
+backend, `llama-bench -p 0 -n 64 -r 3`, tg64 tokens/s of the whole decode). Models: Qwen3-1.7B Q8_0 from
+Qwen/Qwen3-1.7B-GGUF, Qwen3-1.7B Q6_K from unsloth/Qwen3-1.7B-GGUF, kept in `build/llm-baseline/models/`
+(SHA256 Q8_0 `061b54da...cb1a`, Q6_K `6a9cadec...207a`). Ours is the AVX-512 matvec-only bench above, so the ratio is an
+upper bound on our relative speed (attention at a short context is small, but our real forward pass is not measured; the
+step 4 loader was not tried on this GGUF):
+| quant | threads | llama.cpp tg64 | ours (matvec) | ratio |
+|---|---|---|---|---|
+| Q8_0 | 1 | 22.9 | 17.1 | 0.75 |
+| Q8_0 | 2 | 24.9 | 19.8 | 0.80 |
+| Q6_K | 1 | 25.5 | 21.0 | 0.82 |
+| Q6_K | 2 | 30.1 | 21.1 | 0.70 |
+llama.cpp itself saturates at 4 threads: Q8_0 27.0 (4) and 26.8 (8); Q6_K 31.4 (4) and 29.1 (8). This is a baseline, not
+a gate (ruling 2026-12-09): the bespoke runtime continues whatever the ratio.
 
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the

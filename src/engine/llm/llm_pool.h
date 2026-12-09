@@ -41,8 +41,8 @@ private:
 
     void workerLoop();
     void applyPriority();
-    void runChunk(uint64_t begin);
-    void pullAndRun(uint64_t rows);
+    void runChunk(Job& j, uint64_t begin);
+    void pullAndRun(Job& j);
     void waitRows();
     void retireJob();
 

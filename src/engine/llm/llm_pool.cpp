@@ -69,26 +69,26 @@ void LlmPool::applyPriority() {
     SetThreadPriority(GetCurrentThread(), value);
 #else
     const int nice = priority == kLlmPrioLowest ? 10 : 0;
+    // Linux: without privilege setpriority cannot lower the nice value again, so Lowest -> BelowNormal is one-way for a worker thread.
     (void)setpriority(PRIO_PROCESS, 0, nice);
 #endif
 }
 
-void LlmPool::runChunk(uint64_t begin) {
-    Job& currentJob = *job;
-    const uint64_t end = std::min(begin + currentJob.chunk, currentJob.rows);
-    currentJob.fn(currentJob.ctx, begin, end);
-    const uint64_t finished = currentJob.finishedRows.fetch_add(end - begin, std::memory_order_release) + (end - begin);
-    if (finished == currentJob.rows) {
+void LlmPool::runChunk(Job& j, uint64_t begin) {
+    const uint64_t end = std::min(begin + j.chunk, j.rows);
+    j.fn(j.ctx, begin, end);
+    const uint64_t finished = j.finishedRows.fetch_add(end - begin, std::memory_order_release) + (end - begin);
+    if (finished == j.rows) {
         std::lock_guard<std::mutex> lock(mutex);
         doneCv.notify_all();
     }
 }
 
-void LlmPool::pullAndRun(uint64_t rows) {
+void LlmPool::pullAndRun(Job& j) {
     for (;;) {
-        const uint64_t begin = job->next.fetch_add(job->chunk, std::memory_order_relaxed);
-        if (begin >= rows) break;
-        runChunk(begin);
+        const uint64_t begin = j.next.fetch_add(j.chunk, std::memory_order_relaxed);
+        if (begin >= j.rows) break;
+        runChunk(j, begin);
     }
 }
 
@@ -99,21 +99,25 @@ void LlmPool::workerLoop() {
         seen = generation;
     }
     for (;;) {
+        // The job pointer is only read here, under the mutex, so retireJob can clear it without a data race.
+        Job* j = nullptr;
         {
             std::unique_lock<std::mutex> lock(mutex);
             cv.wait(lock, [this, &seen] { return stopping || generation != seen; });
             if (stopping) return;
             seen = generation;
+            if (jobActive.load(std::memory_order_acquire) && job) { j = job; ++activeWorkers; }
         }
 
         applyPriority();
-        activeWorkers.fetch_add(1, std::memory_order_acq_rel);
-        if (jobActive.load(std::memory_order_acquire)) pullAndRun(job->rows);
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            activeWorkers.fetch_sub(1, std::memory_order_acq_rel);
+        if (j != nullptr) {
+            pullAndRun(*j);
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                --activeWorkers;
+            }
+            doneCv.notify_all();
         }
-        doneCv.notify_all();
     }
 }
 
@@ -167,7 +171,8 @@ void LlmPool::ParallelRows(uint64_t rows, uint64_t chunk, void (*fn)(void*, uint
     }
     cv.notify_all();
 
-    pullAndRun(rows);
+    // Lock-free pull: the job stays alive and jobActive stays true until retireJob, so no mutex is needed here.
+    pullAndRun(currentJob);
     waitRows();
     retireJob();
 }
@@ -273,6 +278,15 @@ TEST(LlmPool, ManyBarriers) {
         expected += 63 * 64 / 2;
     }
     EXPECT_EQ(sum.load(), expected);
+    pool.Stop();
+}
+
+TEST(LlmPool, StressTinyJobs) {
+    LlmPool pool;
+    ASSERT_TRUE(pool.Start(4));
+    std::atomic<uint64_t> sum{ 0 };
+    for (int call = 0; call < 20000; ++call) pool.ParallelRows(3, 1, SumRows, &sum);
+    EXPECT_EQ(sum.load(), static_cast<uint64_t>(20000) * 3);
     pool.Stop();
 }
 
