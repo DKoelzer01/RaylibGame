@@ -257,6 +257,12 @@ float Gym_HitBeast(GymBeast& g, const CreatureSpec& c, float baseDamage, const M
     return dmg;
 }
 
+// (#3283) The class of the bot's weapon, for what the creature sees: the WeaponSpec carries the table's name (unique per class).
+static WeaponClass SparBot_Class(const SparBot& b) {
+    for (int k = 0; k < (int)WeaponClass::Count; ++k) if (!strcmp(Weapon_Spec((WeaponClass)k).name, b.weapon.name)) return (WeaponClass)k;
+    return WeaponClass::Sword;
+}
+
 GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t fightSeed) {
     const float dt = 1.0f / 60.0f;
     const bool legacy = cfg.legacy;
@@ -439,7 +445,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 Senses cur; cur.known = true;
                 cur.phase = (uint8_t)bot.melee.phase; cur.heavy = bot.melee.heavy;
                 cur.guardUp = bot.blocking; cur.winded = Spar_Winded(bot, now);
-                cur.weaponClass = (uint8_t)WeaponClass::Sword; cur.weaponReach = bot.weapon.reach; cur.weaponArcDeg = bot.weapon.arcDeg;
+                cur.weaponClass = (uint8_t)SparBot_Class(bot); cur.weaponReach = bot.weapon.reach; cur.weaponArcDeg = bot.weapon.arcDeg; cur.shield = bot.shield != nullptr; // (#3283) the bot's real kit
                 bi.sense = GymSensesFor(g.sh, cur, now, cfg.senseDelay, dist, legacy);
                 for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && Vector3Distance(beasts[(size_t)j].pos, g.pos) < 10.0f) ++bi.sense.alliesNear;
 
@@ -991,6 +997,8 @@ int Gym_Main(int argc, char** argv) {
             cfg.styleSwitch = (float)atof(argv[++i]);       // (#3281) the bot switches style at this sim time (s)
         } else if (!strcmp(argv[i], "--gym-no-habits")) {
             Creatures_SetHabits(false);                     // (#3281) A/B switch: disable the habit model
+        } else if (!strcmp(argv[i], "--gym-no-weaponrules")) {
+            Creatures_SetWeaponRules(false);                // (#3283) A/B switch: no counter-play per weapon class
         } else if (!strcmp(argv[i], "--gym-roster-report")) {
             report = true;                              // (#3246) print the roster report and stop
         }
@@ -1055,6 +1063,25 @@ int Gym_Main(int argc, char** argv) {
 
     printf("gym: %zu fights bot=%d creature=%d timeout=%d sim=%.1fs wall=%.3fs speed=%.0fx\n",
         fights.size(), botWins, creatureWins, timeouts, totalSim, wall, speed);
+
+    // (#3283) Per weapon class of the bot's kit (kits only): fights, creature wins, mean fight length, damage the bot took and the creature's dps on it.
+    {
+        struct Row { int n = 0, cWin = 0, bWin = 0; double secs = 0.0, taken = 0.0; };
+        Row rows[(int)WeaponClass::Count];
+        bool any = false;
+        for (const GymFight& f : fights) {
+            if (!f.gymKitOn) continue;
+            any = true;
+            Row& r = rows[std::clamp((int)f.gymKit.weapon, 0, (int)WeaponClass::Count - 1)];
+            ++r.n; r.secs += f.seconds; r.taken += std::max(0.0f, 100.0f - f.botHealth);
+            if (f.winner == 2) ++r.cWin; else if (f.winner == 1) ++r.bWin;
+        }
+        if (any) for (int k = 0; k < (int)WeaponClass::Count; ++k) {
+            const Row& r = rows[k];
+            if (r.n == 0) continue;
+            printf("gym: weapon %s n=%d creature_win=%.2f bot_win=%.2f len=%.2fs taken=%.1f dps=%.2f\n", Weapon_Spec((WeaponClass)k).name, r.n, (double)r.cWin / r.n, (double)r.bWin / r.n, r.secs / r.n, r.taken / r.n, r.secs > 0.0 ? r.taken / r.secs : 0.0);
+        }
+    }
 
     // (#3281) Style-switch summary
     if (cfg.styleSwitch > 0.0f) {
@@ -2078,6 +2105,17 @@ TEST(GymKitFight, KitRecordedPerFightFromTheSeed) {
             EXPECT_FALSE(f.gymKitOn);
         }
     }
+}
+
+TEST(GymKitFight, SensesCarryTheKitClass) {
+    for (WeaponClass wc : { WeaponClass::Spear, WeaponClass::TwoHanded, WeaponClass::Knife, WeaponClass::Mace, WeaponClass::Sword, WeaponClass::Axe }) {
+        SparBot b;
+        Gym_KitEquip(b, GymKit{ wc, false, 0.0f, 0 }, 9.0f);
+        EXPECT_EQ(SparBot_Class(b), wc);
+    }
+    SparBot b;
+    Gym_KitEquip(b, GymKit{ WeaponClass::Sword, true, 0.0f, 0 }, 9.0f);
+    EXPECT_TRUE(b.shield != nullptr);
 }
 
 TEST(GymKitFight, EfficacyBacksOffUnderArmour) {

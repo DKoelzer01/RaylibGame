@@ -289,6 +289,15 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "cn_hurtback") ok = num(c.cn.hurtBack);
         else if (k == "cn_hurtattack") ok = num(c.cn.hurtAttack);
         else if (k == "cn_allyattack") ok = num(c.cn.allyAttack);
+        else if (k == "cn_spearcircle") ok = num(c.cn.spearCircle);
+        else if (k == "cn_spearclose") ok = num(c.cn.spearClose);
+        else if (k == "cn_knifeback") ok = num(c.cn.knifeBack);
+        else if (k == "cn_knifelight") ok = num(c.cn.knifeLight);
+        else if (k == "cn_knifeedge") ok = num(c.cn.knifeEdge);
+        else if (k == "cn_twohandfeint") ok = num(c.cn.twoHandFeint);
+        else if (k == "cn_twohandpunish") ok = num(c.cn.twoHandPunish);
+        else if (k == "cn_shieldcircle") ok = num(c.cn.shieldCircle);
+        else if (k == "cn_shieldheavy") ok = num(c.cn.shieldHeavy);
         else if (k == "heavywind") ok = num(c.heavyWind);
         else if (k == "heavydamage") ok = num(c.heavyDamage);
         else if (k == "feintgap") ok = num(c.feintGap);
@@ -905,6 +914,27 @@ static void Habit_Shifts(const CreatureSpec& c, const FightMemory& m, const Sens
     }
 }
 
+// (#3283) Counter-play per player weapon class, each rule one reason; mix gain = 1 + cun * (g - 1) as the other cn.* terms. cun is already inside the mind level's cap. Needs the weapon sense: a class of 0 (Tools; Cunning1 masks it) and no shield mean no rule.
+static void Weapon_Shifts(const CreatureSpec& c, const Senses& sn, float dist, float cun, float out[(int)MoveKind::Count], PickTrace* tr) {
+    if (!sn.known) return;
+    constexpr uint8_t kKnife = 1, kSpear = 5, kTwoHanded = 6; // WeaponClass values (melee.h)
+    auto mul = [&](MoveKind k, float g, const char* tag, const char* why) { const float f = 1.0f + cun * (g - 1.0f); out[(int)k] *= f; if (tr) tr->add(tag, why, k, f); };
+    if (sn.weaponClass == kSpear) {
+        if (sn.weaponReach > 0.0f && dist < sn.weaponReach) mul(MoveKind::Circle, c.cn.spearCircle, "cn_spearcircle", "target's spear: leave its arc");
+        if (dist >= c.reach) mul(MoveKind::Approach, c.cn.spearClose, "cn_spearclose", "target's spear: close inside its reach");
+    } else if (sn.weaponClass == kKnife) {
+        if (dist < c.cn.knifeEdge * c.reach) mul(MoveKind::BackOff, c.cn.knifeBack, "cn_knifeback", "target's knife: stay at our reach edge");
+        else if (dist < c.reach) mul(MoveKind::Light, c.cn.knifeLight, "cn_knifelight", "target's knife: strike from our reach edge");
+    } else if (sn.weaponClass == kTwoHanded) {
+        if (sn.phase == 0) mul(MoveKind::Feint, c.cn.twoHandFeint, "cn_twohandfeint", "target's two-hander: bait the swing");
+        else if (sn.phase == 3) { mul(MoveKind::Light, c.cn.twoHandPunish, "cn_twohandpunish", "target's two-hander recovering"); mul(MoveKind::Heavy, c.cn.twoHandPunish, "cn_twohandpunish", "target's two-hander recovering"); }
+    }
+    if (sn.shield) { // any weapon class (also 0: only Cunning1 masks it, and it clears shield)
+        mul(MoveKind::Circle, c.cn.shieldCircle, "cn_shieldcircle", "target holds a shield: circle to its open side");
+        mul(MoveKind::Heavy, c.cn.shieldHeavy, "cn_shieldheavy", "target holds a shield: guard-break");
+    }
+}
+
 void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn, const Knobs* kn, PickTrace* tr) {
     const Knobs kk = kn ? *kn : Knobs{};
     // (#3267) Same multiply, same order; the trace only remembers it.
@@ -985,6 +1015,7 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
             mul(MoveKind::Heavy, mix(c.cn.allyAttack), "cn_allyattack", "allies near");
         }
         if (Creatures_Habits()) Habit_Shifts(c, m, *sn, cun, out, tr); // (#3281) what the target's habits do to the mix
+        if (Creatures_WeaponRules()) Weapon_Shifts(c, *sn, dist, cun, out, tr); // (#3283) counter-play per player weapon class
     }
     // (#3249) The personality's last word on the mix: aggression pushes into strikes, caution and aggression pull back.
     const float aggr = Knob_Mul(kk.aggression, 1.0f), aggrBack = Knob_Mul(kk.aggression, -0.5f);
@@ -1090,6 +1121,19 @@ bool Creatures_Habits() {
 }
 void Creatures_SetHabits(bool on) { gHabits.store(on ? 1 : 0, std::memory_order_relaxed); }
 
+// (#3283) Weapon rules: on unless the env says 0, false or off; read once, cached; SetWeaponRules overrides for the gym A/B.
+static std::atomic<int> gWeaponRules{-1}; // -1 unread, 0 off, 1 on
+bool Creatures_WeaponRules() {
+    int v = gWeaponRules.load(std::memory_order_relaxed);
+    if (v < 0) {
+        const char* e = getenv("RAYLIBGAME_WEAPONRULES");
+        v = (e && (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off"))) ? 0 : 1;
+        gWeaponRules.store(v, std::memory_order_relaxed);
+    }
+    return v != 0;
+}
+void Creatures_SetWeaponRules(bool on) { gWeaponRules.store(on ? 1 : 0, std::memory_order_relaxed); }
+
 void Move_NoteSwing(FightMemory& m, bool heavy, float dist) { // (#3281) a player swing seen
     const bool first = m.atkN < 0.5f; // atkN before the add: the first swing sets the range
     m.atkN += 1.0f;
@@ -1147,6 +1191,7 @@ Senses Mind_Senses(Mind m, const Senses& s) {
             Senses out = s;
             out.weaponClass = 0;
             out.weaponArcDeg = 0.0f;
+            out.shield = false; // (#3283) no weapon sense: it does not see a shield either
             return out;
         }
         case Mind::Cunning2:
@@ -1328,6 +1373,140 @@ TEST(Creatures, MindCapsPersonalityKnob) {
         Move_Weights(c, mem, 0.5f, true, 100.0, w, nullptr, &kn); // nothing seen: the knob alone changes nothing
         EXPECT_FLOAT_EQ(w[(int)MoveKind::Light], 1.0f) << rows[r];
     }
+}
+
+// (#3283) Weapon rules shift move weights based on weapon class, reach, phase, and shield.
+TEST(Creatures, WeaponRulesShiftWeights) {
+    auto ratio = [](const CreatureSpec& c, Senses s, float dist, MoveKind k) -> std::pair<float,float> {
+        s.known = true;
+        s = Mind_Senses(c.mind, s);
+        FightMemory mem; mem.lastSwing = 100.0;
+        float wOff[(int)MoveKind::Count], wOn[(int)MoveKind::Count];
+        Creatures_SetWeaponRules(false);
+        Move_Weights(c, mem, dist, true, 100.0, wOff, &s);
+        Creatures_SetWeaponRules(true);
+        Move_Weights(c, mem, dist, true, 100.0, wOn, &s);
+        return { wOff[(int)k], wOn[(int)k] };
+    };
+
+    CreatureSpec cc = MindRow("cunning=1 mind=cunning2");
+
+    // spear: class 5, reach 2.5, phase 0, dist 2.0
+    {
+        Senses s; s.weaponClass = 5; s.weaponReach = 2.5f; s.phase = 0;
+        auto [off, on] = ratio(cc, s, 2.0f, MoveKind::Circle);
+        EXPECT_NEAR(on / off, 1.8f, 1e-4f);
+        auto [off2, on2] = ratio(cc, s, 2.0f, MoveKind::Approach);
+        EXPECT_NEAR(on2 / off2, 1.6f, 1e-4f);
+    }
+    // knife: class 1, dist 0.5 -> BackOff ratio 1.8
+    {
+        Senses s; s.weaponClass = 1;
+        auto [off, on] = ratio(cc, s, 0.5f, MoveKind::BackOff);
+        EXPECT_NEAR(on / off, 1.8f, 1e-4f);
+    }
+    // knife: class 1, dist 1.3 -> Light ratio 1.4
+    {
+        Senses s; s.weaponClass = 1;
+        auto [off, on] = ratio(cc, s, 1.3f, MoveKind::Light);
+        EXPECT_NEAR(on / off, 1.4f, 1e-4f);
+    }
+    // two-handed: class 6, phase 0, dist 1.0 -> Feint ratio 1.8
+    {
+        Senses s; s.weaponClass = 6; s.phase = 0;
+        auto [off, on] = ratio(cc, s, 1.0f, MoveKind::Feint);
+        EXPECT_NEAR(on / off, 1.8f, 1e-4f);
+    }
+    // two-handed: class 6, phase 3, dist 1.0 -> Light ratio 1.6
+    {
+        Senses s; s.weaponClass = 6; s.phase = 3;
+        auto [off, on] = ratio(cc, s, 1.0f, MoveKind::Light);
+        EXPECT_NEAR(on / off, 1.6f, 1e-4f);
+    }
+    // shield: class 0, shield=true, dist 1.0 -> Circle 1.6, Heavy 1.5
+    {
+        Senses s; s.weaponClass = 0; s.shield = true;
+        auto [off, on] = ratio(cc, s, 1.0f, MoveKind::Circle);
+        EXPECT_NEAR(on / off, 1.6f, 1e-4f);
+        auto [off2, on2] = ratio(cc, s, 1.0f, MoveKind::Heavy);
+        EXPECT_NEAR(on2 / off2, 1.5f, 1e-4f);
+    }
+    // half cunning: spear dist 2.0 -> Circle ratio 1.4 (1 + 0.5 * 0.8)
+    {
+        CreatureSpec half = MindRow("cunning=0.5 mind=cunning2");
+        Senses s; s.weaponClass = 5; s.weaponReach = 2.5f; s.phase = 0;
+        auto [off, on] = ratio(half, s, 2.0f, MoveKind::Circle);
+        EXPECT_NEAR(on / off, 1.4f, 1e-4f);
+    }
+
+    Creatures_SetWeaponRules(true);
+}
+
+// (#3283) Weapon rules need the weapon sense: Cunning1 masks weaponClass and shield.
+TEST(Creatures, WeaponRulesNeedTheWeaponSense) {
+    auto ratio = [](const CreatureSpec& c, Senses s, float dist, MoveKind k) -> std::pair<float,float> {
+        s.known = true;
+        s = Mind_Senses(c.mind, s);
+        FightMemory mem; mem.lastSwing = 100.0;
+        float wOff[(int)MoveKind::Count], wOn[(int)MoveKind::Count];
+        Creatures_SetWeaponRules(false);
+        Move_Weights(c, mem, dist, true, 100.0, wOff, &s);
+        Creatures_SetWeaponRules(true);
+        Move_Weights(c, mem, dist, true, 100.0, wOn, &s);
+        return { wOff[(int)k], wOn[(int)k] };
+    };
+
+    CreatureSpec c = MindRow("cunning=1 mind=cunning1");
+
+    // (class 5 reach 2.5 dist 2.0)
+    {
+        Senses s; s.weaponClass = 5; s.weaponReach = 2.5f; s.phase = 0;
+        for (int k = 0; k < (int)MoveKind::Count; ++k) {
+            auto [off, on] = ratio(c, s, 2.0f, (MoveKind)k);
+            float r = (off == 0.0f && on == 0.0f) ? 1.0f : on / off;
+            EXPECT_FLOAT_EQ(r, 1.0f) << "MoveKind " << k;
+        }
+    }
+    // (class 1 dist 0.5)
+    {
+        Senses s; s.weaponClass = 1;
+        for (int k = 0; k < (int)MoveKind::Count; ++k) {
+            auto [off, on] = ratio(c, s, 0.5f, (MoveKind)k);
+            float r = (off == 0.0f && on == 0.0f) ? 1.0f : on / off;
+            EXPECT_FLOAT_EQ(r, 1.0f) << "MoveKind " << k;
+        }
+    }
+    // (class 6 phase 3 dist 1.0)
+    {
+        Senses s; s.weaponClass = 6; s.phase = 3;
+        for (int k = 0; k < (int)MoveKind::Count; ++k) {
+            auto [off, on] = ratio(c, s, 1.0f, (MoveKind)k);
+            float r = (off == 0.0f && on == 0.0f) ? 1.0f : on / off;
+            EXPECT_FLOAT_EQ(r, 1.0f) << "MoveKind " << k;
+        }
+    }
+    // (class 0 shield=true dist 1.0)
+    {
+        Senses s; s.weaponClass = 0; s.shield = true;
+        for (int k = 0; k < (int)MoveKind::Count; ++k) {
+            auto [off, on] = ratio(c, s, 1.0f, (MoveKind)k);
+            float r = (off == 0.0f && on == 0.0f) ? 1.0f : on / off;
+            EXPECT_FLOAT_EQ(r, 1.0f) << "MoveKind " << k;
+        }
+    }
+}
+
+// (#3283) Creatures_ParseLine parses cn_ keys for weapon-class tuning.
+TEST(Creatures, WeaponRulesParse) {
+    CreatureSpec c; std::string err;
+    EXPECT_TRUE(Creatures_ParseLine(std::string("m | scavenger | aggro=territorial reach=1.6 mv_light=1 mv_circle=1 mv_back=1 mv_heavy=1 mv_feint=1 cn_spearcircle=3 cn_shieldheavy=2.5 cn_knifeedge=0.4"), c, &err)) << err;
+    EXPECT_FLOAT_EQ(c.cn.spearCircle, 3.0f);
+    EXPECT_FLOAT_EQ(c.cn.shieldHeavy, 2.5f);
+    EXPECT_FLOAT_EQ(c.cn.knifeEdge, 0.4f);
+
+    CreatureSpec d; std::string err2;
+    EXPECT_TRUE(Creatures_ParseLine(std::string("m | scavenger | aggro=territorial reach=1.6 mv_light=1 mv_circle=1 mv_back=1 mv_heavy=1 mv_feint=1"), d, &err2)) << err2;
+    EXPECT_FLOAT_EQ(d.cn.twoHandFeint, 1.8f);
 }
 
 // (#3280) The mind level masks only what a lower one may not see: the scavenger's own picks stay as they were.
