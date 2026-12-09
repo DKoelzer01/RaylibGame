@@ -116,6 +116,7 @@ struct GymTraceRow {
     float cx = 0, cz = 0, chead = 0, chp = 0, cwind = 0; // creature: pos, heading toward the bot, health, wind-up progress 0..1
     int cmove = 0, cmotor = 0, cheavy = 0, cfeint = 0, cstun = 0; // BrainState.move (MoveKind), MotorPhase, BrainState.heavy, BrainOut.feint, stunned this step
     int strike = -1;                         // creature's strike this step: -1 none, 0..3 StrikeResult, 4 missed
+    std::string reason; // (#3267) why the creature's last pick since the previous row went so (empty: no pick)
 };
 
 struct GymConfig {
@@ -136,6 +137,7 @@ struct GymConfig {
     const SparRosterEntry* rosterFixed = nullptr; // (#3246) a report cell: every fight runs this entry (rosterTiers must be non-zero)
     SparPolicy policy;
     std::vector<GymTraceRow>* trace = nullptr; int traceEvery = 1; int fightNo = 0;
+    int forceMove = -1; // (#3267) a MoveKind every creature is made to pick (--gym-force-move <name>); -1 none
 };
 
 struct GymFight {

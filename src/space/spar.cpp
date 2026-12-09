@@ -255,6 +255,10 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     const float dt = 1.0f / 60.0f;
     const bool legacy = cfg.legacy;
 
+    // (#3267) Reasons are built for the trace only (observation: no weight or roll reads them), and put back as they were.
+    struct ReasonScope { bool prev; explicit ReasonScope(bool on) : prev(Creatures_Reasons()) { if (on) Creatures_SetReasons(true); } ~ReasonScope() { Creatures_SetReasons(prev); } } reasonScope(cfg.trace != nullptr);
+    std::string pendingReason; // (#3267) the first creature's last reason, waiting for the next row
+
     // Bot setup.
     SparBot bot;
     bot.pos = { 0.0f, 0.0f, 0.0f };
@@ -289,6 +293,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             if (const Personality* p = Personality_Find(c, cfg.personality)) { g.bs.knobs = p->k; g.bs.personaSet = true; }
         } else Brain_SeedPersonality(g.bs, c, ((uint64_t)fightSeed + (uint64_t)k * 7919u) | 1ull);
         g.thrower = n > 1 && c.thrower && k == 0;
+        g.bs.forceMove = (int8_t)cfg.forceMove; // (#3267) every creature is made to pick this move (-1: free)
         if (n == 1) g.pos = { 0.0f, 0.0f, 6.0f };
         else if (g.thrower) g.pos = { 0.0f, 0.0f, 10.0f };
         else { const int j = k - (n - melee); g.pos = { ((float)j - 0.5f * (float)(melee - 1)) * 3.0f, 0.0f, 6.0f }; }
@@ -413,6 +418,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && Vector3Distance(beasts[(size_t)j].pos, g.pos) < 10.0f) ++bi.sense.alliesNear;
 
                 o = Brain_Step(g.bs, c, bi, dt);
+                if (k == 0 && o.picked && cfg.trace) pendingReason = g.bs.reason; // (#3267) the first creature's pick reason
             }
             if (k == 0) o0 = o;
             // (#3264) The picker-less brain leaves o.windUp at 0: fall back to the species wind-up so the bot sees a real telegraph.
@@ -598,6 +604,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             row.cfeint = o0.feint;
             row.cstun = stunned0;
             row.strike = strikeCode0;
+            row.reason = std::move(pendingReason); pendingReason.clear(); // (#3267) the pick's reason since the previous row
             cfg.trace->push_back(row);
         }
 
@@ -673,7 +680,8 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
 
 // ---- Trace CSV IO ----
 
-static const char* kTraceHeader = "fight,step,bx,bz,bhead,bhp,bstam,bswing,bphase,bblock,bdodge,bhit,cx,cz,chead,chp,cwind,cmove,cmotor,cheavy,cfeint,cstun,strike";
+static const char* kTraceHeader = "fight,step,bx,bz,bhead,bhp,bstam,bswing,bphase,bblock,bdodge,bhit,cx,cz,chead,chp,cwind,cmove,cmotor,cheavy,cfeint,cstun,strike,reason";
+static const char* kTraceHeaderOld = "fight,step,bx,bz,bhead,bhp,bstam,bswing,bphase,bblock,bdodge,bhit,cx,cz,chead,chp,cwind,cmove,cmotor,cheavy,cfeint,cstun,strike"; // (#3267) before the reason column
 
 bool Gym_TraceWrite(const char* path, const std::vector<GymTraceRow>& rows) {
     FILE* f = fopen(path, "w");
@@ -681,13 +689,16 @@ bool Gym_TraceWrite(const char* path, const std::vector<GymTraceRow>& rows) {
 
     fprintf(f, "%s\n", kTraceHeader);
     for (const GymTraceRow& r : rows) {
-        fprintf(f, "%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%d,%d,%d,%d,%d,%d\n",
+        // (#3267) The reason is free text: ',' would open a field and '\n' would end the row, so both go as ';'.
+        std::string reason = r.reason;
+        for (char& ch : reason) if (ch == ',' || ch == '\n') ch = ';';
+        fprintf(f, "%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%d,%d,%d,%d,%d,%d,%s\n",
             r.fight, r.step,
             r.bx, r.bz, r.bhead, r.bhp, r.bstam, r.bswing,
             r.bphase, r.bblock, r.bdodge, r.bhit,
             r.cx, r.cz, r.chead, r.chp, r.cwind,
             r.cmove, r.cmotor, r.cheavy, r.cfeint, r.cstun,
-            r.strike);
+            r.strike, reason.c_str());
     }
 
     fclose(f);
@@ -711,11 +722,12 @@ bool Gym_TraceRead(const char* path, std::vector<GymTraceRow>& rows) {
     size_t len = strlen(p);
     while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r')) p[--len] = '\0';
 
-    if (strcmp(p, kTraceHeader) != 0) {
+    if (strcmp(p, kTraceHeader) != 0 && strcmp(p, kTraceHeaderOld) != 0) { // (#3267) a file without the reason column still reads
         fclose(f);
         rows.clear();
         return false;
     }
+    const bool withReason = strcmp(p, kTraceHeader) == 0;
 
     // Helper to parse one field: strtod/strtol, then require ',' except for last field which must be end of string.
     auto parseField = [&](char** ptr, bool isLast, bool isInt, void* out) -> bool {
@@ -750,7 +762,7 @@ bool Gym_TraceRead(const char* path, std::vector<GymTraceRow>& rows) {
         GymTraceRow r;
         char* cur = buf;
 
-        // 23 fields in header order
+        // 23 fields in header order, plus the reason with the new header (#3267)
         bool ok = true;
         ok = ok && parseField(&cur, false, true, &r.fight);
         ok = ok && parseField(&cur, false, true, &r.step);
@@ -774,13 +786,15 @@ bool Gym_TraceRead(const char* path, std::vector<GymTraceRow>& rows) {
         ok = ok && parseField(&cur, false, true, &r.cheavy);
         ok = ok && parseField(&cur, false, true, &r.cfeint);
         ok = ok && parseField(&cur, false, true, &r.cstun);
-        ok = ok && parseField(&cur, true, true, &r.strike);
+        ok = ok && parseField(&cur, !withReason, true, &r.strike);
 
         if (!ok) {
             fclose(f);
             rows.clear();
             return false;
         }
+
+        if (withReason) r.reason = cur; // (#3267) the rest of the line, the pick's reason (may be empty)
 
         rows.push_back(r);
     }
@@ -842,6 +856,10 @@ int Gym_Main(int argc, char** argv) {
             cfg.squadTokens = std::max(0, atoi(argv[++i])); // (#3252)
         } else if (!strcmp(argv[i], "--gym-set") && i + 1 < argc) {
             cfg.setSpec = argv[++i];                        // (#3253) key=value,... overrides of the species row, gym only
+        } else if (!strcmp(argv[i], "--gym-force-move") && i + 1 < argc) {
+            MoveKind fk;                                    // (#3267) every creature is made to pick this move
+            if (!Move_FromName(argv[++i], fk)) { printf("gym: unknown move '%s'\n", argv[i]); return 1; }
+            cfg.forceMove = (int)fk;
         } else if (!strcmp(argv[i], "--gym-personality") && i + 1 < argc) {
             cfg.personality = argv[++i];                    // (#3249) forces this preset of the species
         } else if (!strcmp(argv[i], "--gym-knobs") && i + 1 < argc) {
@@ -1502,6 +1520,7 @@ TEST(Gym, TraceRoundTrip) {
         EXPECT_EQ(back[i].fight, rows[i].fight);
         EXPECT_EQ(back[i].step, rows[i].step);
         EXPECT_EQ(back[i].strike, rows[i].strike);
+        EXPECT_EQ(back[i].reason, rows[i].reason); // (#3267)
         EXPECT_EQ(back[i].cmove, rows[i].cmove);
         EXPECT_EQ(back[i].cmotor, rows[i].cmotor);
         EXPECT_EQ(back[i].bphase, rows[i].bphase);

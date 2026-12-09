@@ -424,6 +424,29 @@ ThrowerAct Squad_ThrowerAct(const CreatureSpec& c, float dist) {
     return ThrowerAct::Close;
 }
 
+// (#3252) What the squad adds to the weights: a flanker circles more and attacks less; with no attack token free the
+// attacks go and, in close, it circles instead (the hold). Same arithmetic as the old inline block; tr only remembers it.
+void Move_SquadAdjust(const CreatureSpec& c, SquadRole role, bool denied, float dist, float w[(int)MoveKind::Count], PickTrace* tr) {
+    if (!c.squad || role == SquadRole::None) return;
+    const int L = (int)MoveKind::Light, H = (int)MoveKind::Heavy, F = (int)MoveKind::Feint, C = (int)MoveKind::Circle;
+    if (role == SquadRole::Flanker) {
+        w[C] *= c.squadFlankCircle; if (tr) tr->add("squad_flankcircle", "flanker", MoveKind::Circle, c.squadFlankCircle);
+        w[L] *= c.squadFlankAttack; w[H] *= c.squadFlankAttack; w[F] *= c.squadFlankAttack;
+        if (tr) { tr->add("squad_flankattack", "flanker", MoveKind::Light, c.squadFlankAttack); tr->add("squad_flankattack", "flanker", MoveKind::Heavy, c.squadFlankAttack); tr->add("squad_flankattack", "flanker", MoveKind::Feint, c.squadFlankAttack); }
+    }
+    if (denied) { // no token: the attacks are out; in close it circles instead
+        for (int k : { L, H, F }) if (w[k] > 0.0f) {
+            if (tr) tr->add("squad_token", "attack token denied", (MoveKind)k, 0.0f);
+            w[k] = 0.0f;
+        }
+        if (dist <= c.reach * c.mt.circleRange) {
+            const float old = w[C];
+            w[C] = std::max(w[C], 1.0f);
+            if (tr && w[C] != old) tr->add("squad_token", "attack token denied", MoveKind::Circle, old > 0.0f ? w[C] / old : 1000.0f);
+        }
+    }
+}
+
 static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt, const Percept& t, BrainOut o) {
     // 1. Decay fight memory, track swing rising edge.
     s.mem.swings *= expf(-dt / c.mt.swingDecay);
@@ -474,13 +497,16 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
         bool attackOk = Motor_Phase(s.motor, in.now, c.cooldown) == MotorPhase::Ready && in.now >= s.gapUntil;
         float w[(int)MoveKind::Count];
         Senses sn = in.sense; sn.health01 = in.health01; // (#3248) what it knows of itself comes from the brain input
-        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w, &sn, &s.knobs);
-        if (c.squad && in.role != SquadRole::None) { // (#3252) squad roles and attack tokens
-            const int L = (int)MoveKind::Light, H = (int)MoveKind::Heavy, F = (int)MoveKind::Feint, C = (int)MoveKind::Circle;
-            if (in.role == SquadRole::Flanker) { w[C] *= c.squadFlankCircle; w[L] *= c.squadFlankAttack; w[H] *= c.squadFlankAttack; w[F] *= c.squadFlankAttack; }
-            if (in.attackDenied) { w[L] = w[H] = w[F] = 0.0f; if (t.dist <= c.reach * c.mt.circleRange) w[C] = std::max(w[C], 1.0f); } // hold: circle in close
-        }
-        MoveKind k = Move_Pick(w, Move_Rand01(s.rng));
+        PickTrace tr; PickTrace* tp = Creatures_Reasons() ? &tr : nullptr;
+        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w, &sn, &s.knobs, tp);
+        Move_SquadAdjust(c, in.role, in.attackDenied, t.dist, w, tp); // (#3252) squad roles and attack tokens
+        MoveKind k = Move_Pick(w, Move_Rand01(s.rng)); // the roll is always drawn, so a forced pick keeps the same sequence
+        const MoveKind rolled = k;
+        if (s.forceMove >= 0) k = (MoveKind)s.forceMove;
+        if (tp) {
+            if (s.forceMove >= 0) snprintf(s.reason, sizeof s.reason, "%s forced (roll gave %s)", Move_Name(k), Move_Name(rolled));
+            else Move_Reason(s.reason, (int)sizeof s.reason, w, k, tr);
+        } else s.reason[0] = 0;
 
         if (k == MoveKind::Light || k == MoveKind::Heavy || k == MoveKind::Feint) {
             s.heavy = (k == MoveKind::Heavy);
@@ -701,8 +727,10 @@ bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vecto
     return true;
 }
 
-void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn, const Knobs* kn) {
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn, const Knobs* kn, PickTrace* tr) {
     const Knobs kk = kn ? *kn : Knobs{};
+    // (#3267) Same multiply, same order; the trace only remembers it.
+    auto mul = [&](MoveKind k, float f, const char* tag, const char* why) { out[(int)k] *= f; if (tr) tr->add(tag, why, k, f); };
     for (int i = 0; i < (int)MoveKind::Count; ++i) out[i] = 0.0f;
     if (dist < c.reach) {
         if (attackOk) {
@@ -720,16 +748,16 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
     }
     const float av = std::clamp(m.avoided, 0.0f, 1.0f);
     const float sw = std::min(m.swings, 4.0f) / 4.0f;
-    out[(int)MoveKind::Heavy] *= 1.0f - c.mt.avoidHeavy * av;
-    out[(int)MoveKind::Feint] *= 1.0f + c.mt.avoidFeint * av;
-    out[(int)MoveKind::Circle] *= 1.0f + c.mt.avoidCircle * av;
-    out[(int)MoveKind::BackOff] *= 1.0f + c.mt.swingBack * sw;
-    out[(int)MoveKind::Heavy] *= 1.0f - c.mt.swingHeavy * sw;
-    out[(int)MoveKind::Circle] *= 1.0f + c.mt.swingCircle * sw;
+    mul(MoveKind::Heavy, 1.0f - c.mt.avoidHeavy * av, "mt_avoidheavy", "target dodged or parried");
+    mul(MoveKind::Feint, 1.0f + c.mt.avoidFeint * av, "mt_avoidfeint", "target dodged or parried");
+    mul(MoveKind::Circle, 1.0f + c.mt.avoidCircle * av, "mt_avoidcircle", "target dodged or parried");
+    mul(MoveKind::BackOff, 1.0f + c.mt.swingBack * sw, "mt_swingback", "target swings a lot");
+    mul(MoveKind::Heavy, 1.0f - c.mt.swingHeavy * sw, "mt_swingheavy", "target swings a lot");
+    mul(MoveKind::Circle, 1.0f + c.mt.swingCircle * sw, "mt_swingcircle", "target swings a lot");
     // (#3249) An impatient one waits less for the target's swing to run down.
     if (now - m.lastSwing > (double)(c.mt.calmAfter * Knob_Mul(kk.patience, 1.0f))) {
-        out[(int)MoveKind::Heavy] *= c.mt.calmHeavy;
-        out[(int)MoveKind::Light] *= c.mt.calmLight;
+        mul(MoveKind::Heavy, c.mt.calmHeavy, "mt_calmheavy", "target's swing ran down");
+        mul(MoveKind::Light, c.mt.calmLight, "mt_calmlight", "target's swing ran down");
     }
     // (#3248) What it sees of the target and of itself: each gain is the multiplier at cunning 1, blended by c.cunning.
     // (#3249) The cunning knob moves the effective cunning (a beast can learn to read a target, a schemer less).
@@ -738,48 +766,48 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
         auto mix = [&](float g) { return 1.0f + cun * (g - 1.0f); };
         if (sn->known) {
             if (sn->phase == 3) { // the target's swing is spent: punish it
-                out[(int)MoveKind::Light] *= mix(c.cn.recoverAttack);
-                out[(int)MoveKind::Heavy] *= mix(c.cn.recoverAttack);
+                mul(MoveKind::Light, mix(c.cn.recoverAttack), "cn_recoverattack", "target recovering");
+                mul(MoveKind::Heavy, mix(c.cn.recoverAttack), "cn_recoverattack", "target recovering");
             } else if (sn->phase == 1 || sn->phase == 2) { // winding up or hitting: back off, strike less
-                out[(int)MoveKind::BackOff] *= mix(c.cn.windBack);
-                out[(int)MoveKind::Light] *= mix(c.cn.windAttack);
-                out[(int)MoveKind::Heavy] *= mix(c.cn.windAttack);
+                mul(MoveKind::BackOff, mix(c.cn.windBack), "cn_windback", "target winding up");
+                mul(MoveKind::Light, mix(c.cn.windAttack), "cn_windattack", "target winding up");
+                mul(MoveKind::Heavy, mix(c.cn.windAttack), "cn_windattack", "target winding up");
             }
             if (sn->guardUp) { // behind its guard: feints and circles pay, plain strikes less
-                out[(int)MoveKind::Feint] *= mix(c.cn.guardFeint);
-                out[(int)MoveKind::Circle] *= mix(c.cn.guardCircle);
-                out[(int)MoveKind::Light] *= mix(c.cn.guardLight);
-                out[(int)MoveKind::Heavy] *= mix(c.cn.guardHeavy);
+                mul(MoveKind::Feint, mix(c.cn.guardFeint), "cn_guardfeint", "target guarding");
+                mul(MoveKind::Circle, mix(c.cn.guardCircle), "cn_guardcircle", "target guarding");
+                mul(MoveKind::Light, mix(c.cn.guardLight), "cn_guardlight", "target guarding");
+                mul(MoveKind::Heavy, mix(c.cn.guardHeavy), "cn_guardheavy", "target guarding");
             }
             if (sn->winded) {
-                out[(int)MoveKind::Light] *= mix(c.cn.windedAttack);
-                out[(int)MoveKind::Heavy] *= mix(c.cn.windedAttack);
+                mul(MoveKind::Light, mix(c.cn.windedAttack), "cn_windedattack", "target winded");
+                mul(MoveKind::Heavy, mix(c.cn.windedAttack), "cn_windedattack", "target winded");
             }
             if (sn->weaponReach > 0.0f && dist < sn->weaponReach && dist >= c.reach) { // its weapon reaches, ours does not
-                out[(int)MoveKind::BackOff] *= mix(c.cn.outreachBack);
-                out[(int)MoveKind::Circle] *= mix(c.cn.outreachCircle);
+                mul(MoveKind::BackOff, mix(c.cn.outreachBack), "cn_outreachback", "target outreaches us");
+                mul(MoveKind::Circle, mix(c.cn.outreachCircle), "cn_outreachcircle", "target outreaches us");
             }
         }
         if (sn->health01 < c.cn.hurtBelow) { // hurt: keep away, strike less
-            out[(int)MoveKind::BackOff] *= mix(c.cn.hurtBack);
-            out[(int)MoveKind::Light] *= mix(c.cn.hurtAttack);
-            out[(int)MoveKind::Heavy] *= mix(c.cn.hurtAttack);
+            mul(MoveKind::BackOff, mix(c.cn.hurtBack), "cn_hurtback", "it is hurt");
+            mul(MoveKind::Light, mix(c.cn.hurtAttack), "cn_hurtattack", "it is hurt");
+            mul(MoveKind::Heavy, mix(c.cn.hurtAttack), "cn_hurtattack", "it is hurt");
         }
         const int allies = std::min(sn->alliesNear, 2); // numbers help
         for (int i = 0; i < allies; ++i) {
-            out[(int)MoveKind::Light] *= mix(c.cn.allyAttack);
-            out[(int)MoveKind::Heavy] *= mix(c.cn.allyAttack);
+            mul(MoveKind::Light, mix(c.cn.allyAttack), "cn_allyattack", "allies near");
+            mul(MoveKind::Heavy, mix(c.cn.allyAttack), "cn_allyattack", "allies near");
         }
     }
     // (#3249) The personality's last word on the mix: aggression pushes into strikes, caution and aggression pull back.
     const float aggr = Knob_Mul(kk.aggression, 1.0f), aggrBack = Knob_Mul(kk.aggression, -0.5f);
-    out[(int)MoveKind::Light] *= aggr;
-    out[(int)MoveKind::Heavy] *= aggr;
-    out[(int)MoveKind::Feint] *= aggr;
-    out[(int)MoveKind::Circle] *= aggrBack;
-    out[(int)MoveKind::BackOff] *= aggrBack;
-    out[(int)MoveKind::BackOff] *= Knob_Mul(kk.caution, 1.5f);
-    out[(int)MoveKind::Circle] *= Knob_Mul(kk.caution, 0.5f);
+    mul(MoveKind::Light, aggr, "aggression", "personality");
+    mul(MoveKind::Heavy, aggr, "aggression", "personality");
+    mul(MoveKind::Feint, aggr, "aggression", "personality");
+    mul(MoveKind::Circle, aggrBack, "aggression", "personality");
+    mul(MoveKind::BackOff, aggrBack, "aggression", "personality");
+    mul(MoveKind::BackOff, Knob_Mul(kk.caution, 1.5f), "caution", "personality");
+    mul(MoveKind::Circle, Knob_Mul(kk.caution, 0.5f), "caution", "personality");
 }
 
 MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01) {
@@ -794,6 +822,63 @@ MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01) {
         if (t < 0.0f) return (MoveKind)i;
     }
     return (MoveKind)lastNonZero;
+}
+
+static bool gReasons = getenv("RAYLIBGAME_CREATURE_LOG") != nullptr; // (#3267) built only when someone wants to read them
+bool Creatures_Reasons() { return gReasons; }
+void Creatures_SetReasons(bool on) { gReasons = on; }
+
+bool Move_FromName(const char* name, MoveKind& out) {
+    for (int k = 0; k < (int)MoveKind::Count; ++k)
+        if (std::strcmp(name, Move_Name((MoveKind)k)) == 0) { out = (MoveKind)k; return true; }
+    return false;
+}
+
+// (#3267) Debug only: "species:move" forces that species, "move" every one. Parsed once; an unknown move disables it.
+int Creatures_ForceMove(const std::string& species) {
+    static const std::pair<std::string, int> rule = [] {
+        const char* text = getenv("RAYLIBGAME_FORCE_MOVE");
+        if (!text || !text[0]) return std::pair<std::string, int>(std::string(), -1); // unset: nothing forced
+        const std::string v = text;
+        const size_t sep = v.find(':');
+        const std::string sp = sep == std::string::npos ? std::string() : v.substr(0, sep);
+        const std::string nm = sep == std::string::npos ? v : v.substr(sep + 1);
+        MoveKind k = MoveKind::Approach;
+        if (!Move_FromName(nm.c_str(), k)) { printf("creatures: RAYLIBGAME_FORCE_MOVE: unknown move '%s'\n", nm.c_str()); return std::pair<std::string, int>(sp, -1); }
+        return std::pair<std::string, int>(sp, (int)k);
+    }();
+    if (rule.second < 0) return -1;
+    return rule.first.empty() || rule.first == species ? rule.second : -1; // an empty species part: every species
+}
+
+int Move_Reason(char* buf, int cap, const float w[(int)MoveKind::Count], MoveKind chosen, const PickTrace& tr) {
+    if (!buf || cap <= 0) return 0;
+    // The bracket: up to 2 other moves with the highest weight above 0, descending; first wins a tie.
+    int other[2] = { -1, -1 };
+    for (int i = 0; i < (int)MoveKind::Count; ++i) {
+        if (i == (int)chosen || !(w[i] > 0.0f)) continue;
+        int at = -1;
+        if (other[0] < 0) at = 0; else if (other[1] < 0) at = 1; else if (w[i] > w[other[0]]) at = 0; else if (w[i] > w[other[1]]) at = 1;
+        if (at >= 0) other[at] = i;
+    }
+    char br[64] = ""; // "light 0.9 circle 0.7": the two names and weights, at most
+    for (int j = 0; j < 2; ++j) if (other[j] >= 0) {
+        const char* nm = Move_Name((MoveKind)other[j]);
+        char num[16]; snprintf(num, sizeof num, " %.2g", w[other[j]]);
+        if (br[0] != '\0') strncat(br, " ", sizeof br - strlen(br) - 1); // (#3267) the second entry needs its own space
+        strncat(br, nm, sizeof br - strlen(br) - 1); strncat(br, num, sizeof br - strlen(br) - 1);
+    }
+    // The tip: the step that pushed hardest in the direction of the pick.
+    int tip = -1; float best = 0.0f;
+    for (int i = 0; i < tr.n; ++i) {
+        const PickStep& s = tr.st[i];
+        const float sc = (int)s.move == (int)chosen ? (s.f > 1.0f ? logf(s.f) : 0.0f)
+                                                    : (s.f < 1.0f ? -logf(std::max(s.f, 1e-6f)) : 0.0f);
+        if (sc > 0.0f && sc > best) { best = sc; tip = i; } // first wins a tie; nothing above 0 prints none
+    }
+    const int n = snprintf(buf, (size_t)cap, "%s w=%.2g [%s] tip=%s x%.2g (%s)", Move_Name(chosen), w[(int)chosen], br,
+                           tip >= 0 ? tr.st[tip].tag : "none", tip >= 0 ? tr.st[tip].f : 0.0f, tip >= 0 ? tr.st[tip].why : "");
+    return n;
 }
 
 void Move_NoteStrike(FightMemory& m, StrikeResult r) {
@@ -1290,6 +1375,160 @@ TEST(Creatures, PickerLiteralsAsData) { // (#3248)
     c.mt.circleRange = 6.0f;
     Move_Weights(c, m, 7.0f, false, 100.0, w);
     EXPECT_GT(w[(int)MoveKind::Circle], 0.0f);
+}
+
+// (#3267) A cunning beast that sees the target recovering: the pick tip is the recovery bonus on the chosen move.
+TEST(Creatures, PickReasonTipRecovering) {
+    CreatureSpec c = KnobSpec();
+    c.cunning = 1.0f;
+    FightMemory m; m.lastSwing = 100.0;
+    Senses sn; sn.known = true; sn.phase = 3; // the target's swing is spent: punish it
+    float w[(int)MoveKind::Count];
+    PickTrace tr;
+    Move_Weights(c, m, 1.0f, true, 100.0, w, &sn, nullptr, &tr);
+    char buf[160];
+    Move_Reason(buf, 160, w, MoveKind::Light, tr);
+    EXPECT_EQ(std::strstr(buf, "light w="), buf);
+    EXPECT_NE(std::strstr(buf, "tip=cn_recoverattack"), nullptr) << buf;
+    EXPECT_NE(std::strstr(buf, "(target recovering)"), nullptr) << buf;
+}
+
+// (#3267) A squad member with no attack token free: the attacks go to 0, it circles in close, and the tip is the token.
+TEST(Creatures, PickReasonTipToken) {
+    CreatureSpec c = KnobSpec();
+    c.squad = true;
+    FightMemory m; m.lastSwing = 100.0;
+    float w[(int)MoveKind::Count];
+    PickTrace tr;
+    Move_Weights(c, m, 1.0f, true, 100.0, w, nullptr, nullptr, &tr);
+    Move_SquadAdjust(c, SquadRole::Front, true, 1.0f, w, &tr);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Light], 0.0f);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Heavy], 0.0f);
+    EXPECT_FLOAT_EQ(w[(int)MoveKind::Feint], 0.0f);
+    EXPECT_GE(w[(int)MoveKind::Circle], 1.0f);
+    char buf[160];
+    Move_Reason(buf, 160, w, MoveKind::Circle, tr);
+    EXPECT_EQ(std::strstr(buf, "circle w="), buf) << buf;
+    EXPECT_NE(std::strstr(buf, "tip=squad_token"), nullptr) << buf;
+}
+
+// (#3267) The personality's last word is the tip; with no knobs at all there is no tip.
+TEST(Creatures, PickReasonTipAggression) {
+    CreatureSpec c = KnobSpec();
+    const Knobs k = Knob(1.0f); // aggression high
+    FightMemory m; m.lastSwing = 100.0;
+    float w[(int)MoveKind::Count];
+    PickTrace tr;
+    Move_Weights(c, m, 1.0f, true, 100.0, w, nullptr, &k, &tr);
+    char buf[160];
+    Move_Reason(buf, 160, w, MoveKind::Light, tr);
+    EXPECT_NE(std::strstr(buf, "tip=aggression"), nullptr) << buf;
+
+    const Knobs neutral; // no knob is set: no factor at all
+    float w2[(int)MoveKind::Count];
+    PickTrace tr2;
+    Move_Weights(c, m, 1.0f, true, 100.0, w2, nullptr, &neutral, &tr2);
+    Move_Reason(buf, 160, w2, MoveKind::Light, tr2);
+    EXPECT_NE(std::strstr(buf, "tip=none"), nullptr) << buf;
+}
+
+// (#3267) The trace is observation only: with and without one, every weight is the same.
+TEST(Creatures, PickReasonNoTraceSameWeights) {
+    CreatureSpec c = KnobSpec();
+    c.cunning = 1.0f;
+    FightMemory m; m.lastSwing = 100.0;
+    Senses sn; sn.known = true; sn.phase = 3;
+    const Knobs k = Knob(1.0f, 0.2f);
+    float with[(int)MoveKind::Count], without[(int)MoveKind::Count];
+    PickTrace tr;
+    Move_Weights(c, m, 1.0f, true, 100.0, with, &sn, &k, &tr);
+    Move_Weights(c, m, 1.0f, true, 100.0, without, &sn, &k);
+    ASSERT_GT(tr.n, 0) << "the trace must have steps to be worth comparing";
+    for (int i = 0; i < (int)MoveKind::Count; ++i)
+        EXPECT_EQ(with[i], without[i]) << Move_Name((MoveKind)i);
+}
+
+// (#3267) The inverse of Move_Name over the exact names; anything else is rejected.
+TEST(Creatures, PickReasonFromName) {
+    MoveKind k = MoveKind::Approach;
+    ASSERT_TRUE(Move_FromName("heavy", k));
+    EXPECT_EQ(k, MoveKind::Heavy);
+    ASSERT_TRUE(Move_FromName("back", k));
+    EXPECT_EQ(k, MoveKind::BackOff);
+    EXPECT_FALSE(Move_FromName("nope", k));
+}
+
+// (#3267) Building pick reasons changes no weight, roll or output: 900 steps (15 s at 1/60 s) twice, step by step identical.
+TEST(Creatures, PickReasonBrainIdentical) {
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("thornback | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 "
+                                    "damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5",
+                                    c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+
+    struct Rec { Mood mood; bool move; MoveKind moveKind; bool picked, strike, windUpStarted, heavy; };
+    const int steps = 900;
+    auto run = [&](BrainState& s, std::vector<Rec>& recs) {
+        recs.clear();
+        for (int i = 0; i < steps; ++i) {
+            BrainOut o = Step(s, c, i / 60.0, { Player(1.2f) });
+            recs.push_back({ o.mood, o.move, o.moveKind, o.picked, o.strike, o.windUpStarted, o.heavy });
+        }
+    };
+
+    const bool prev = Creatures_Reasons();
+    Creatures_SetReasons(false);
+    BrainState off; std::vector<Rec> recOff;
+    run(off, recOff);
+    ASSERT_EQ(recOff.size(), (size_t)steps);
+    int picksOff = 0;
+    for (const Rec& r : recOff) if (r.picked) ++picksOff;
+    Creatures_SetReasons(true);
+    BrainState on; std::vector<Rec> recOn;
+    run(on, recOn);
+    ASSERT_EQ(recOn.size(), (size_t)steps);
+    ASSERT_GT(picksOff, 0) << "no pick at all in 900 steps: nothing to compare";
+    for (int i = 0; i < steps; ++i) {
+        EXPECT_EQ(recOff[i].mood, recOn[i].mood) << "step " << i;
+        EXPECT_EQ(recOff[i].move, recOn[i].move) << "step " << i;
+        EXPECT_EQ(recOff[i].moveKind, recOn[i].moveKind) << "step " << i;
+        EXPECT_EQ(recOff[i].picked, recOn[i].picked) << "step " << i;
+        EXPECT_EQ(recOff[i].strike, recOn[i].strike) << "step " << i;
+        EXPECT_EQ(recOff[i].windUpStarted, recOn[i].windUpStarted) << "step " << i;
+        EXPECT_EQ(recOff[i].heavy, recOn[i].heavy) << "step " << i;
+    }
+    // Only the picked steps say why. Between picks the on run keeps the reason of the last pick (it writes nothing else);
+    // the off run keeps that same reason out, so its field stays empty until the first pick.
+    for (int i = 0; i < steps; ++i) {
+        if (!recOff[i].picked) continue;
+        EXPECT_NE(on.reason[0], 0) << "step " << i; // every pick says why
+        EXPECT_EQ(off.reason[0], 0) << "step " << i; // reasons off: nothing is written
+    }
+    EXPECT_EQ(off.rng, on.rng) << "the roll sequence must be the same either way";
+
+    // A forced move: every pick goes the forced way and says it was forced.
+    BrainState f; std::vector<Rec> recF;
+    f.forceMove = (int8_t)MoveKind::Heavy;
+    run(f, recF);
+    int picksForced = 0;
+    for (int i = 0; i < steps; ++i) if (recF[i].picked) {
+        ++picksForced;
+        EXPECT_EQ(recF[i].moveKind, MoveKind::Heavy) << "step " << i;
+        EXPECT_NE(std::strstr(f.reason, "forced"), nullptr) << "step " << i;
+    }
+    ASSERT_GT(picksForced, 0) << "no pick at all in 900 steps: nothing forced";
+
+    Creatures_SetReasons(prev);
+}
+
+// (#3267) The bracket lists the two runners-up, each on its own: name, weight, then a space before the next.
+TEST(Creatures, PickReasonBracketSpaced) {
+    float w[(int)MoveKind::Count] = { 0, 1.0f, 0.7f, 0.5f, 2.0f, 0 };
+    PickTrace tr;
+    char buf[160];
+    Move_Reason(buf, 160, w, MoveKind::Heavy, tr);
+    EXPECT_STREQ(buf, "heavy w=2 [light 1 circle 0.7] tip=none x0 ()");
 }
 
 TEST(Creatures, MoveNoteStrike) {
