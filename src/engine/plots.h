@@ -203,6 +203,7 @@ public:
     uint32_t addFree(FreeObj o);   // o.id = nextFreeId++, append, ++freeVersion, return the id
     bool removeFree(uint32_t id);  // erase by id, ++freeVersion; false if absent
     uint32_t addFreeWithId(FreeObj o); // a client applying the server's FreeAdd: keeps o.id, returns it, or 0
+    std::vector<FreeObj> freeDropped; // (#3289 P10) objects removed with the part under them since the caller last took them
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;

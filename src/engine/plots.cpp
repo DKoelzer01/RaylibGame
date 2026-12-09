@@ -799,6 +799,16 @@ bool Plot::remove(int idx) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(parts[idx], fp);
     for (const auto& c : fp) { cells.erase(c.first); markDirty(c.first); changedCells.push_back(c.first); }
+    // (#3289 P10) objects resting on the removed part's cells drop with it: into freeDropped for the caller to refund
+    const size_t kept0 = freeObjs.size();
+    for (size_t i = 0; i < freeObjs.size();) {
+        bool rests = false;
+        for (const auto& c : fp) if (freeObjs[i].anchor == c.first) { rests = true; break; }
+        if (!rests) { ++i; continue; }
+        freeDropped.push_back(freeObjs[i]);
+        freeObjs.erase(freeObjs.begin() + (long)i);
+    }
+    if (freeObjs.size() != kept0) ++freeVersion;
     rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
     parts[idx].type = PartType::Count;
     damage.erase(idx);
@@ -2034,5 +2044,26 @@ TEST(PlotFree, ClientApplyKeepsServerIds) {
     EXPECT_EQ(p.nextFreeId, 11u) << "max(1, 10 + 1); adding id 3 did not lower it";
     EXPECT_EQ(p.freeVersion, 2u) << "two accepts";
     EXPECT_EQ(p.version, v0) << "the factory resync version untouched";
+}
+
+TEST(PlotFree, DropOnAnchorRemoved) {
+    Plot p;
+    const uint32_t fv0 = p.freeVersion;
+    Part b{ PartType::Block, { 2, 3, 4 }, (uint8_t)0, 0 }; // 2x2x2
+    ASSERT_EQ(p.place(b), 0);
+    FreeObj onIt; onIt.kind = 0; onIt.anchor = { 3, 4, 5 }; // a Block footprint cell
+    FreeObj away; away.kind = 1; away.anchor = { 7, 7, 7 };
+    FreeObj away2; away2.kind = 2; away2.anchor = { 8, 8, 8 };
+    EXPECT_EQ(p.addFree(onIt), 1u);
+    EXPECT_EQ(p.addFree(away), 2u);
+    EXPECT_EQ(p.addFree(away2), 3u);
+    EXPECT_TRUE(p.remove(0));
+    ASSERT_EQ(p.freeObjs.size(), 2u);
+    EXPECT_EQ(p.freeObjs[0].id, 2u);
+    EXPECT_EQ(p.freeObjs[1].id, 3u);
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 1u);
+    EXPECT_TRUE(p.freeDropped[0].anchor == (Int3{ 3, 4, 5 }));
+    EXPECT_EQ(p.freeVersion, fv0 + 4u);
 }
 #endif

@@ -23,6 +23,7 @@
 #include "factory.h"
 #include "alchemy.h" // (#1254) phials on vessels, the run on their panel
 #include "structures.h" // (#1641 slice 2c) breakable props
+#include "freecatalog.h" // (#3289) FreeCatalog_Get, the dropped object's item
 #include "blueprint.h"
 #include <deque>
 #include "claims.h"
@@ -603,6 +604,13 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
             for (const auto& [item, n] : drops) { inventory.add(item.c_str(), n); what += std::string(what.empty() ? "" : ", ") + std::to_string(n) + " " + item; }
             if (!drops.empty()) GameUI_Toast(("It breaks open: " + what).c_str());
         }
+        // (#3289 P10) the free objects that rested on the part drop with it: refund their items
+        for (const FreeObj& o : hitPlot->freeDropped) {
+            const FreeKind* fk = FreeCatalog_Get(o.kind);
+            if (fk && !terrainTool.creative) inventory.add(fk->item.c_str(), 1);
+        }
+        hitPlot->freeDropped.clear();
+
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
     }
     breakPart = -1;

@@ -2342,6 +2342,12 @@ namespace {
             if (bannerClaim && bannerTeam != TeamOfSession(session) && !IsOpSession(session)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             if (IsMachine(plot->parts[q.partIndex].type)) plot->refundTo = session; // (#854) its contents go to this player (the factory's next layout)
             if (!plot->remove((int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            // (#3289 P10) the free objects that rested on the part drop with it: refund their items to the remover
+            for (const FreeObj& o : plot->freeDropped) {
+                const FreeKind* fk = FreeCatalog_Get(o.kind);
+                if (fk && !rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.add(fk->item, 1); }
+            }
+            plot->freeDropped.clear();
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {

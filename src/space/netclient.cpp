@@ -236,7 +236,10 @@ namespace {
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
-                } else plot->remove((int)e.partIndex);
+                } else {
+                    plot->remove((int)e.partIndex);
+                    plot->freeDropped.clear(); // (#3289 P10) clients do not refund: the host's inventory sync covers it
+                }
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
