@@ -16,6 +16,8 @@
 #include "ranged.h"
 #include "foci.h"
 #include "magic.h"
+#include "composed.h"
+#include "armour.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -41,6 +43,15 @@ static void PickUpGraves(PlayerSession& s);
 static bool IsShield(const std::string& id) { return Combat4_On() ? Shield_Of(id) != nullptr : id == "wooden_shield"; }
 static const ShieldSpec& ShieldFor(const std::string& id) { static const ShieldSpec* round = Shield_Of("wooden_shield"); const ShieldSpec* s = Shield_Of(id); return s ? *s : *round; }
 
+void Combat_RefreshArmour(SurvivalState& sv, float weaponKg) {
+    const ArmourTotals t = Armour_Totals(sv.worn);
+    sv.resist = t.res;
+    sv.armourPoise = t.poise;
+    sv.loadKg = t.weight + std::max(0.0f, weaponKg);
+    sv.loadClass = Armour_LoadClassOf(sv.loadKg);
+    sv.staminaScale = Armour_StaminaScale(sv.loadClass);
+}
+
 // Does RMB already do something with what is in the main hand? Then it keeps doing that, and a shield in the off
 // hand does not block: food and feed (eat, #201), fillers (place), buckets, shovels and hoes (till), torches and
 // snares (set down), a focus (it casts, #2596).
@@ -57,6 +68,12 @@ static bool RmbUsedByHand(const PlayerSession& s) {
 
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     SurvivalState& sv = s.survival;
+    const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
+    float weaponKg = 0.0f;
+    if (const ComposedClass* cc = Composed_Class(h.id)) {
+        if (!cc->weaponClass.empty()) weaponKg = Composed_Stats(h.id, h.data).weight;
+    }
+    Combat_RefreshArmour(sv, weaponKg);
     // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
     s.terrainTool.rmbBlocks = IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
     if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; }
@@ -99,7 +116,7 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     if (Combat4_On() && !sv.dead) {
         Player& p = s.player;
         const bool moving = in.down(Act::Forward) || in.down(Act::Back) || in.down(Act::Left) || in.down(Act::Right);
-        if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt); sv.staminaUsedAt = SimTime(); }
+        if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt * sv.staminaScale); sv.staminaUsedAt = SimTime(); }
         if (sv.stamina <= 0.0f && !sv.staminaEmpty) sv.windedLeft = DefenseTune::kWindedTime;
         sv.staminaEmpty = sv.stamina <= 0.0f;
         if (sv.windedLeft > 0.0f) { sv.windedLeft = std::max(0.0f, sv.windedLeft - dt); p.statusSpeed *= DefenseTune::kWindedWalk; }
@@ -110,13 +127,13 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
         int dir = -1;
         if (gDoubleTapDodge) for (int k = 0; k < 4 && dir < 0; ++k) if (in.hit(kDirs[k])) dir = sv.taps.press(k, SimTime());
         if (dir < 0 && in.hit(Act::Dodge)) { dir = 1; for (int k = 0; k < 4; ++k) if (in.down(kDirs[k])) { dir = k; break; } }
-        if (dir >= 0 && p.grounded && !p.flyMode && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina) {
+        if (dir >= 0 && p.grounded && !p.flyMode && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale) {
             const Vector3 flat = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
             const Vector3 side = Vector3CrossProduct(flat, p.up); // the walk's right
             const Vector3 dirs[4] = { flat, Vector3Negate(flat), Vector3Negate(side), side };
             p.dodgeDir = dirs[dir]; p.dodgeLeft = DefenseTune::kDodgeTime; p.dodgeSpeed = DefenseTune::kDodgeDistance / DefenseTune::kDodgeTime;
             sv.dodgeInvuln = DefenseTune::kDodgeInvuln;
-            sv.stamina -= DefenseTune::kDodgeStamina; sv.staminaUsedAt = SimTime();
+            sv.stamina -= DefenseTune::kDodgeStamina * sv.staminaScale; sv.staminaUsedAt = SimTime();
             ++sv.dodges;
         }
     }
@@ -130,6 +147,7 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) { return Comb
 DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
+    if (&sv != &LocalSession().survival) Combat_RefreshArmour(sv, 0.0f); // (#1220) a server's remote player never runs Combat_Step
     // (#1218) A dodge's invulnerability: the hit passes through.
     if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
@@ -163,7 +181,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     if (sv.blocking && facing()) {
         {
             const float stopped = amount * (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
-            const float cost = stopped * kBlockCostPerDamage;
+            const float cost = stopped * kBlockCostPerDamage * sv.staminaScale;
             if (sv.stamina >= cost) {
                 amount -= stopped;
                 push *= kBlockedKnockback;
@@ -185,7 +203,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     // (#1217) Poise from armour: the hit wears it (a block takes its share off), and broken the player staggers (a short slow,
     // a melee wind-up broken) unless a heavy or two-handed wind-up holds it (hyper-armour).
     if (Combat3_On()) {
-        const float pmax = Poise_PlayerMax(sv.resist.armour);
+        const float pmax = Poise_PlayerMax(sv.resist.armour) + sv.armourPoise;
         if (sv.poise.max != pmax) { const float f = sv.poise.max > 0.0f ? sv.poise.value / sv.poise.max : 1.0f; sv.poise.max = pmax; sv.poise.value = pmax * f; }
         float pd = e.poise > 0.0f ? e.poise : e.amount * PoiseTune::kAttackPoisePerDamage;
         if (r.blocked) pd *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
@@ -1030,5 +1048,48 @@ TEST(Combat, AGraveOnTheMapSaysWhenItOpensToOthers) {
     EXPECT_FALSE(Combat_GraveMark("terra", "Copper hill", label)) << "a plain waypoint";
     EXPECT_FALSE(Combat_GraveMark("luna", "Grave 3", label)) << "on another body";
     Combat_Reset();
+}
+
+TEST(Combat, ArmourReducesAHit) {
+    ASSERT_TRUE(Armour_LoadText(
+        "t_helm | head | set=t armour=0.4 poise=2 weight=5 resist=blunt:0.3\n"
+        "t_chest | chest | set=t armour=0.6 poise=3 weight=12 resist=blunt:0.1\n"));
+    SurvivalState sv;
+    Player p;
+    sv.worn.id[0] = "t_helm";
+    sv.worn.id[1] = "t_chest";
+    Combat_RefreshArmour(sv, 0.0f);
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(r.dealt, 5.0f, 0.01f);
+}
+
+TEST(Combat, ArmourAddsPoiseAndLoad) {
+    ASSERT_TRUE(Armour_LoadText(
+        "t_helm | head | set=t armour=0.4 poise=2 weight=5 resist=blunt:0.3\n"
+        "t_chest | chest | set=t armour=0.6 poise=3 weight=12 resist=blunt:0.1\n"));
+    SurvivalState sv;
+    Player p;
+    sv.worn.id[0] = "t_helm";
+    sv.worn.id[1] = "t_chest";
+    Combat_RefreshArmour(sv, 4.0f);
+    EXPECT_NEAR(sv.loadKg, 21.0f, 0.01f);
+    EXPECT_EQ(sv.loadClass, LoadClass::Medium);
+    EXPECT_NEAR(sv.staminaScale, 1.25f, 0.01f);
+
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
+    Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(sv.poise.max, Poise_PlayerMax(1.0f) + 5.0f, 0.01f);
+}
+
+TEST(Combat, ArmourUnarmouredTakesFullHit) {
+    ASSERT_TRUE(Armour_LoadText(
+        "t_helm | head | set=t armour=0.4 poise=2 weight=5 resist=blunt:0.3\n"
+        "t_chest | chest | set=t armour=0.6 poise=3 weight=12 resist=blunt:0.1\n"));
+    SurvivalState sv;
+    Player p;
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(r.dealt, 10.0f, 0.01f);
 }
 #endif

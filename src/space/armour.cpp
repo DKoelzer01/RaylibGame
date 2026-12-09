@@ -1,8 +1,10 @@
 // Armour worn over the suit (#1220): see armour.h.
 #include "armour.h"
+#include "inventory.h"
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -172,6 +174,94 @@ float Armour_StaminaScale(LoadClass c) {
     return 1.0f;
 }
 
+bool Armour_Wear(ArmourWorn& w, Inventory& inv, const std::string& id) {
+    const ArmourSpec* spec = Armour_Find(id);
+    if (!spec) return false;
+    if (inv.count(id) < 1) return false;
+    // Remove the item from inventory FIRST, then swap if needed
+    inv.remove(id, 1);
+    const int slot = (int)spec->slot;
+    // If slot is occupied, return old item to inventory
+    if (!w.id[slot].empty()) {
+        inv.add(w.id[slot], 1);
+    }
+    w.id[slot] = id;
+    return true;
+}
+
+bool Armour_TakeOff(ArmourWorn& w, Inventory& inv, ArmourSlot slot) {
+    const int i = (int)slot;
+    if (w.id[i].empty()) return false;
+    inv.add(w.id[i], 1);
+    w.id[i].clear();
+    return true;
+}
+
+void Armour_Save(FILE* f, const ArmourWorn& w) {
+    // Check if all slots are empty
+    bool allEmpty = true;
+    for (int i = 0; i < kArmourSlots; ++i) {
+        if (!w.id[i].empty()) { allEmpty = false; break; }
+    }
+    if (allEmpty) return;
+    // Write the line: armour_worn <head> <chest> <legs> <feet>
+    fprintf(f, "armour_worn");
+    for (int i = 0; i < kArmourSlots; ++i) {
+        fprintf(f, " %s", w.id[i].empty() ? "-" : w.id[i].c_str());
+    }
+    fprintf(f, "\n");
+}
+
+bool Armour_LoadLine(const char* tok, FILE* f, ArmourWorn& w) {
+    if (std::strcmp(tok, "armour_worn") != 0) return false;
+    char buf[64];
+    // Read four words
+    for (int i = 0; i < kArmourSlots; ++i) {
+        if (fscanf(f, " %63s", buf) != 1) break;
+        if (std::strcmp(buf, "-") == 0) {
+            w.id[i].clear();
+            continue;
+        }
+        const ArmourSpec* spec = Armour_Find(buf);
+        if (!spec) {
+            w.id[i].clear();
+            continue;
+        }
+        // Check that the spec's slot matches this position
+        if ((int)spec->slot != i) {
+            w.id[i].clear();
+            continue;
+        }
+        w.id[i] = buf;
+    }
+    return true;
+}
+
+std::string Armour_Text(const ArmourSpec& s) {
+    std::ostringstream out;
+    // First line: "<Slot> armour, <set> set (tier N)\n"
+    out << ArmourSlot_Name(s.slot) << " armour, " << s.set << " set (tier " << s.tier << ")\n";
+    // Second line: "Armour %.1f  Poise +%.1f  Weight %.1f kg\n"
+    char buf[256];
+    snprintf(buf, sizeof(buf), "Armour %.1f  Poise +%.1f  Weight %.1f kg\n", s.armour, s.poise, s.weight);
+    out << buf;
+    // Third line: list nonzero resists or "none"
+    bool hasResist = false;
+    out << "Resists: ";
+    for (int i = 0; i < (int)DamageType::Count; ++i) {
+        if (s.res[i] != 0.0f) {
+            if (hasResist) out << ", ";
+            char pct[32];
+            snprintf(pct, sizeof(pct), "%.0f", s.res[i] * 100.0f);
+            out << DamageType_Name((DamageType)i) << " " << pct << "%";
+            hasResist = true;
+        }
+    }
+    if (!hasResist) out << "none";
+    out << "\n";
+    return out.str();
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -225,5 +315,83 @@ TEST(Armour, LoadClassBoundaries) {
     EXPECT_FLOAT_EQ(Armour_StaminaScale(LoadClass::Light), 1.0f);
     EXPECT_FLOAT_EQ(Armour_StaminaScale(LoadClass::Medium), ArmourTune::kStaminaMedium);
     EXPECT_FLOAT_EQ(Armour_StaminaScale(LoadClass::Heavy), ArmourTune::kStaminaHeavy);
+}
+
+TEST(Armour, WearSwapsAndTakesOff) {
+    ASSERT_TRUE(Armour_LoadText(
+        "t_helm | head | set=t armour=1 weight=1\n"
+        "t_helm2 | head | set=t armour=2 weight=1\n"
+        "t_chest | chest | set=t armour=1 weight=1\n"));
+    Inventory inv;
+    inv.add("t_helm", 1);
+    inv.add("t_helm2", 1);
+    ArmourWorn w;
+    // Wear t_helm: should succeed
+    EXPECT_TRUE(Armour_Wear(w, inv, "t_helm"));
+    EXPECT_EQ(inv.count("t_helm"), 0);
+    EXPECT_EQ(w.id[(int)ArmourSlot::Head], "t_helm");
+    // Wear t_helm2: should swap, putting t_helm back in inventory
+    EXPECT_TRUE(Armour_Wear(w, inv, "t_helm2"));
+    EXPECT_EQ(inv.count("t_helm"), 1);
+    EXPECT_EQ(w.id[(int)ArmourSlot::Head], "t_helm2");
+    // Take off chest: should fail (empty)
+    EXPECT_FALSE(Armour_TakeOff(w, inv, ArmourSlot::Chest));
+    // Take off head: should succeed
+    EXPECT_TRUE(Armour_TakeOff(w, inv, ArmourSlot::Head));
+    EXPECT_EQ(inv.count("t_helm2"), 1);
+    // Wear "nope": should fail (not in table)
+    EXPECT_FALSE(Armour_Wear(w, inv, "nope"));
+    // Wear "t_chest" (not in bag): should fail
+    EXPECT_FALSE(Armour_Wear(w, inv, "t_chest"));
+}
+
+TEST(Armour, SaveLoadRoundTrips) {
+    ASSERT_TRUE(Armour_LoadText(
+        "t_helm | head | set=t armour=1 weight=1\n"
+        "t_helm2 | head | set=t armour=2 weight=1\n"
+        "t_chest | chest | set=t armour=1 weight=1\n"));
+    // Test 1: Save with head t_helm and chest t_chest, then load
+    {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        ArmourWorn w;
+        w.id[(int)ArmourSlot::Head] = "t_helm";
+        w.id[(int)ArmourSlot::Chest] = "t_chest";
+        Armour_Save(f, w);
+        rewind(f);
+        char tok[64];
+        ASSERT_EQ(fscanf(f, "%63s", tok), 1);
+        ArmourWorn w2;
+        EXPECT_TRUE(Armour_LoadLine(tok, f, w2));
+        EXPECT_EQ(w2.id[(int)ArmourSlot::Head], "t_helm");
+        EXPECT_EQ(w2.id[(int)ArmourSlot::Chest], "t_chest");
+        EXPECT_EQ(w2.id[(int)ArmourSlot::Legs], "");
+        EXPECT_EQ(w2.id[(int)ArmourSlot::Feet], "");
+        fclose(f);
+    }
+    // Test 2: Save with all empty slots: should write nothing
+    {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        ArmourWorn w;
+        Armour_Save(f, w);
+        ASSERT_EQ(ftell(f), 0);
+        fclose(f);
+    }
+    // Test 3: Load line with chest id in head position: should stay empty
+    {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        fprintf(f, "armour_worn t_chest - - -\n");
+        rewind(f);
+        char tok[64];
+        ASSERT_EQ(fscanf(f, "%63s", tok), 1);
+        ArmourWorn w;
+        EXPECT_TRUE(Armour_LoadLine(tok, f, w));
+        // t_chest is a chest slot, but position 0 is head, so it should stay empty
+        EXPECT_EQ(w.id[(int)ArmourSlot::Head], "");
+        EXPECT_EQ(w.id[(int)ArmourSlot::Chest], "");
+        fclose(f);
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
