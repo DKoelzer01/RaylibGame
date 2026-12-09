@@ -1,5 +1,6 @@
 // Creature framework (#1223): see creatures.h.
 #include "creatures.h"
+#include "rangedweapons.h"
 #include "underground.h"
 
 #include <raymath.h>
@@ -176,7 +177,25 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "group") { float n = 1.0f; ok = num(n); c.group = std::max(1, (int)n); }
         else if (k == "thrower") c.thrower = v == "1" || v == "yes";
         else if (k == "thief") c.thief = v == "1" || v == "yes";
-        else if (k == "ranged") c.ranged = v == "1" || v == "yes";
+        else if (k == "ranged") {
+            if (v == "1" || v == "yes") c.ranged = true;
+            else if (v == "0" || v == "no") c.ranged = false;
+            else {
+                const Launcher* l = Launcher_Find(v);
+                if (!l) ok = false;
+                else {
+                    c.launcher = v;
+                    c.throwDamage = l->shotDamage;
+                    c.throwMin = l->rangeMin;
+                    c.throwRange = l->rangeMax;
+                    c.throwWindUp = l->windUp;
+                    c.throwCooldown = l->rate;
+                    c.dart = l->kind == "dart";
+                    if (l->speedFull > 0.0f) c.dartSpeed = l->speedFull;
+                    if (l->cls == LauncherClass::Turret) c.ranged = true;
+                }
+            }
+        }
         else if (k == "dart") c.dart = v == "1" || v == "yes";
         else if (k == "dartspeed") ok = num(c.dartSpeed);
         else if (k == "immune") { for (const std::string& s : SplitOn(v, ',')) { if (s == "bleed") c.immuneBleed = true; else if (s == "poison") c.immunePoison = true; else ok = false; } }
@@ -1937,6 +1956,65 @@ TEST(Creatures, SentinelKeys) {
     EXPECT_FLOAT_EQ(c.resist.r[(int)DamageType::Blunt], -0.5f);
     EXPECT_FLOAT_EQ(Damage_Apply(10.0f, DamageType::Blunt, c.resist), 15.0f);
     EXPECT_FALSE(Creatures_ParseLine("x | construct | immune=fire", c, &err));
+}
+
+TEST(Creatures, RangedKeyTakesItsNumbersFromTheLauncherRow) {
+    CreatureSpec c; std::string err;
+    // A named launcher fills the throw fields from its row.
+    ASSERT_TRUE(Creatures_ParseLine("s | construct | ranged=sentinel_dart", c, &err)) << err;
+    EXPECT_TRUE(c.ranged); EXPECT_TRUE(c.dart);
+    EXPECT_FLOAT_EQ(c.dartSpeed, 28.0f);
+    EXPECT_FLOAT_EQ(c.throwDamage, 7.0f);
+    EXPECT_FLOAT_EQ(c.throwMin, 0.0f);
+    EXPECT_FLOAT_EQ(c.throwRange, 22.0f);
+    EXPECT_FLOAT_EQ(c.throwWindUp, 1.2f);
+    EXPECT_FLOAT_EQ(c.throwCooldown, 2.5f);
+    EXPECT_EQ(c.launcher, "sentinel_dart");
+
+    // A thrower with a named launcher keeps its own non-ranged state but gets the throw numbers.
+    ASSERT_TRUE(Creatures_ParseLine("t | scavenger | thrower=1 ranged=scav_stone", c, &err)) << err;
+    EXPECT_FALSE(c.ranged); EXPECT_FALSE(c.dart);
+    EXPECT_FLOAT_EQ(c.throwDamage, 6.0f);
+    EXPECT_FLOAT_EQ(c.throwMin, 5.0f);
+    EXPECT_FLOAT_EQ(c.throwRange, 14.0f);
+    EXPECT_FLOAT_EQ(c.throwWindUp, 0.6f);
+    EXPECT_FLOAT_EQ(c.throwCooldown, 2.8f);
+
+    // A later key overrides the launcher's throwDamage.
+    ASSERT_TRUE(Creatures_ParseLine("u | scavenger | ranged=scav_stone throw=9", c, &err)) << err;
+    EXPECT_FLOAT_EQ(c.throwDamage, 9.0f);
+
+    // ranged=1 without a launcher name sets the flag but leaves the launcher empty.
+    ASSERT_TRUE(Creatures_ParseLine("v | construct | ranged=1", c, &err)) << err;
+    EXPECT_TRUE(c.ranged);
+    EXPECT_EQ(c.launcher, "");
+
+    // An unknown launcher id is an error.
+    EXPECT_FALSE(Creatures_ParseLine("w | construct | ranged=no_such_launcher", c, &err));
+    EXPECT_FALSE(err.empty());
+}
+
+TEST(Creatures, TheShippedSentinelAndScavengerRowsKeepTheirOldThrowNumbers) {
+    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) GTEST_SKIP() << "factions.txt not found";
+    const CreatureSpec* s = Creature_Spec("ruin_sentinel");
+    ASSERT_NE(s, nullptr);
+    EXPECT_TRUE(s->ranged); EXPECT_TRUE(s->dart);
+    EXPECT_FLOAT_EQ(s->dartSpeed, 28.0f);
+    EXPECT_FLOAT_EQ(s->throwDamage, 7.0f);
+    EXPECT_FLOAT_EQ(s->throwMin, 0.0f);
+    EXPECT_FLOAT_EQ(s->throwRange, 22.0f);
+    EXPECT_FLOAT_EQ(s->throwWindUp, 1.2f);
+    EXPECT_FLOAT_EQ(s->throwCooldown, 2.5f);
+
+    const CreatureSpec* v = Creature_Spec("cave_scavenger");
+    ASSERT_NE(v, nullptr);
+    EXPECT_TRUE(v->thrower); EXPECT_FALSE(v->ranged); EXPECT_FALSE(v->dart);
+    EXPECT_FLOAT_EQ(v->throwDamage, 6.0f);
+    EXPECT_FLOAT_EQ(v->throwMin, 5.0f);
+    EXPECT_FLOAT_EQ(v->throwRange, 14.0f);
+    EXPECT_FLOAT_EQ(v->throwWindUp, 0.6f);
+    EXPECT_FLOAT_EQ(v->throwCooldown, 2.8f);
+    EXPECT_EQ(v->launcher, "scav_stone");
 }
 
 TEST(Creatures, NoMovesKeepsOldAttack) {
