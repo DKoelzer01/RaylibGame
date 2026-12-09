@@ -30,8 +30,9 @@ struct PropEntry {
     std::vector<RoomProp> props;
 };
 
-const std::map<std::string, PropEntry>& LoadPropTable() {
-    static std::map<std::string, PropEntry> table;
+// Keyed (culture, tag): a culture line wins over the "any" line of the same tag.
+const std::map<std::pair<std::string, std::string>, PropEntry>& LoadPropTable() {
+    static std::map<std::pair<std::string, std::string>, PropEntry> table;
     static bool loaded = false;
     if (loaded) return table;
     loaded = true;
@@ -60,7 +61,22 @@ const std::map<std::string, PropEntry>& LoadPropTable() {
             pos = next + 1;
         }
         if (fields.empty() || fields[0].empty()) continue;
-        std::string tag = fields[0];
+        // First field "tag [culture]": word 0 is the tag, word 1 the culture (no culture: every culture).
+        std::vector<std::string> head;
+        {
+            std::string w;
+            for (char c : fields[0]) {
+                if (c == ' ' || c == '\t') {
+                    if (!w.empty()) { head.push_back(w); w.clear(); }
+                } else {
+                    w += c;
+                }
+            }
+            if (!w.empty()) head.push_back(w);
+        }
+        if (head.empty()) continue;
+        const std::string tag = head[0];
+        const std::string culture = head.size() > 1 ? head[1] : std::string("any");
         PropEntry entry;
         for (size_t i = 1; i < fields.size(); i++) {
             if (fields[i].empty()) continue;
@@ -85,10 +101,20 @@ const std::map<std::string, PropEntry>& LoadPropTable() {
                 entry.props.push_back(rp);
             }
         }
-        table[tag] = entry;
+        table[{ culture, tag }] = entry;
     }
     fclose(f);
     return table;
+}
+
+// The culture's own line for the tag, else the line without a culture, else nothing.
+const PropEntry* FindRoomProps(const std::string& culture, const std::string& tag) {
+    const auto& table = LoadPropTable();
+    auto it = table.find({ culture, tag });
+    if (it != table.end()) return &it->second;
+    it = table.find({ "any", tag });
+    if (it != table.end()) return &it->second;
+    return nullptr;
 }
 
 bool SpPlaced(const SpRect& r) { return r.w > 0 && r.h > 0; }
@@ -136,7 +162,6 @@ int StoreyFloorY(int k) { return 6 * k + (k > 0 ? 1 : 0); }
 
 } // anonymous namespace
 bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
-    const auto& propTable = LoadPropTable();
     uint32_t h = seed;
 
     // Chests, per loot.
@@ -245,11 +270,11 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
         const int k = p.rooms[i].floor;
         const int y = StoreyFloorY(k);
         const std::string& tag = p.rooms[i].tag;
-        auto it = propTable.find(tag);
-        if (it == propTable.end()) continue; // unknown tag: no props
+        const PropEntry* entry = FindRoomProps(brief.culture, tag);
+        if (!entry) continue; // unknown tag or culture: no props
 
         const Int3 c = CentreCell(R);
-        for (const RoomProp& rp : it->second.props) {
+        for (const RoomProp& rp : entry->props) {
             if (rp.part == "campfire") {
                 Part part{ PartType::Campfire, { c.x, y, c.z }, 0, 0 };
                 if (fits(part)) out.parts.push_back(part);
@@ -542,6 +567,17 @@ TEST(StructPlanDetail, PropsAndStory) {
     EXPECT_EQ(out.size.x, 16);
     EXPECT_EQ(out.size.y, 6);
     EXPECT_EQ(out.size.z, 8);
+}
+
+TEST(StructPlanDetail, PropsByCulture) {
+    const PropEntry* n = FindRoomProps("native", "shrine");
+    ASSERT_NE(n, nullptr);
+    ASSERT_EQ(n->props.size(), 1u);
+    EXPECT_EQ(n->props[0].count, 3);
+    const PropEntry* m = FindRoomProps("medieval", "shrine");
+    ASSERT_NE(m, nullptr);
+    EXPECT_EQ(m->props[0].count, 2);
+    EXPECT_EQ(FindRoomProps("native", "no_such_tag"), nullptr);
 }
 
 TEST(StructPlanDetail, CollapsedRemovesTop) {
