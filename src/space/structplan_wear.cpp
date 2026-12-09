@@ -72,7 +72,9 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         const float height = 0.35f + 1.3f * rise(p);
         const float rate = WearRate(role);
         const std::string item = WearItem(p);
-        const float d = std::max(0.05f, StructWear_Durability(item, brief.culture));
+        // building_wear.txt is 0..1 (glass 0.1, plaster 0.2, stone 0.9); the design note §5.1 rule wants 0.4..2+
+        // (glass 0.4, plaster 0.6, stone 1.5): map it there (GUESS scale; at 0..1 w 0.4 left only plinths).
+        const float d = 0.4f + 1.6f * StructWear_Durability(item, brief.culture);
 
         const float f = std::clamp(w * rate / d * height, 0.f, 1.f);
 

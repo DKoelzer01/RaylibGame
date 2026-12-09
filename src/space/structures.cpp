@@ -1838,6 +1838,8 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         SiteBrief brief;
         brief.building = kindName; brief.culture = cultures[(i / 6) % (int)cultures.size()];
         brief.size = i < 6 ? "small" : "medium"; brief.storeys = kd->storeysMin;
+        static const float kGalleryWear[] = { 0.f, 0.4f, 0.85f }; // (#3244 E12) design R6: wear 0 / 0.4 / 0.85, every kind shown at two
+        brief.wear = kGalleryWear[(i + i / 6) % 3];
         const uint32_t h = Hash((uint64_t)(i + 1));
         SpBuilt built; std::vector<SpIssue> iss;
         if (!StructPlan_BuildV2(brief, h, built, iss)) continue;
@@ -1859,7 +1861,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         Plot* plot = placed >= 0 && body.plots ? body.plots->byId(lastSitePlot) : nullptr;
         if (placed < 0 || !plot || plot->parts.empty()) continue;
         StructurePlanResult r;
-        r.set = std::string(kindName) + "/" + brief.culture;
+        r.set = std::string(kindName) + "/" + brief.culture + TextFormat(" w%.2f", brief.wear);
         r.plan = i;
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
