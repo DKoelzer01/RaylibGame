@@ -83,18 +83,18 @@ const char* const kBuiltin =
     "strike->recovery 0.06 0\n"
     "recovery->idle 0.20 0\n"
     "recovery->windup 0.08 1\n"
-    "strike->idle 0.12 1\n"
-    "windup->idle 0.08 1\n"
-    "windup->recovery 0.08 1\n"
+    "strike->idle 0.15 1\n"
+    "windup->idle 0.15 1\n"
+    "windup->recovery 0.12 1\n"
     "strike->windup 0.06 1\n"
     "guard_on 0.12 0\n"
     "guard_off 0.15 0\n"
     "wary_on 0.25 0\n"
     "wary_off 0.25 0\n"
-    "stagger_on 0.06 1\n"
+    "stagger_on 0.12 1\n"
     "stagger_off 0.25 0\n"
-    "hit 0.06 1\n"
-    "parry 0.05 1\n";
+    "hit 0.10 1\n"
+    "parry 0.08 1\n";
 } // namespace
 
 bool ParseTable(const std::string& text, Table& out, std::string* err) {
@@ -307,12 +307,12 @@ TEST(AnimBlendTable, GameFileMatchesBuiltin) {
     EXPECT_NEAR(t.fallback.blend, b.fallback.blend, 1e-6f);
     EXPECT_EQ(t.fallback.interrupt, b.fallback.interrupt);
 
-    EXPECT_NEAR(Lookup(t, "windup->idle").blend, 0.08f, 1e-6f);
+    EXPECT_NEAR(Lookup(t, "windup->idle").blend, 0.15f, 1e-6f);
     EXPECT_TRUE(Lookup(t, "windup->idle").interrupt);
     EXPECT_NEAR(Lookup(t, "guard_on").blend, 0.12f, 1e-6f);
     EXPECT_NEAR(Lookup(t, "guard_off").blend, 0.15f, 1e-6f);
     EXPECT_NEAR(Lookup(t, "recovery->idle").blend, 0.20f, 1e-6f);
-    EXPECT_NEAR(Lookup(t, "stagger_on").blend, 0.06f, 1e-6f);
+    EXPECT_NEAR(Lookup(t, "stagger_on").blend, 0.12f, 1e-6f);
 
     EXPECT_EQ(GameTable().rows.size(), b.rows.size());
 }
