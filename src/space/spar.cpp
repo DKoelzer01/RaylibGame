@@ -292,6 +292,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     }
     if (kitOn) Gym_KitEquip(bot, kit, cfg.botBaseDamage);
     bot.pol.faces = !legacy;
+    if (cfg.styleSwitch > 0.0f) { bot.pol.pBlock = 0.9f; bot.pol.pDodge = 0.05f; } // (#3281) start as a blocker
     bot.heading = 0.0f; // the creatures start along +z
     const bool poiseOn = !legacy && Combat3_On();
 
@@ -344,6 +345,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
 
     for (int i = 0; i < maxSteps; ++i) {
         const double now = i * (1.0 / 60.0);
+        if (cfg.styleSwitch > 0.0f && !result.switched && now >= (double)cfg.styleSwitch) { bot.pol.pBlock = 0.05f; bot.pol.pDodge = 0.9f; result.switched = true; } // (#3281) swap to a dodger
         auto busyOf = [&](int j) { const GymBeast& m = beasts[(size_t)j]; return m.thrower ? m.throwWindAt >= 0.0 : Squad_Busy(m.bs.motor, now, c.cooldown); };
         int focus = -1;
         for (int k = 0; k < n; ++k) {
@@ -985,6 +987,10 @@ int Gym_Main(int argc, char** argv) {
             cfg.traceEvery = std::max(1, atoi(argv[++i]));
         } else if (!strcmp(argv[i], "--gym-kit-on-roster")) {
             cfg.kitOnRoster = true; cfg.kitMelee = true; // (#3251) a kit on top of the roster (style and tier from the roster, gear from the kit), melee only, as the search runs it
+        } else if (!strcmp(argv[i], "--gym-style-switch") && i + 1 < argc) {
+            cfg.styleSwitch = (float)atof(argv[++i]);       // (#3281) the bot switches style at this sim time (s)
+        } else if (!strcmp(argv[i], "--gym-no-habits")) {
+            Creatures_SetHabits(false);                     // (#3281) A/B switch: disable the habit model
         } else if (!strcmp(argv[i], "--gym-roster-report")) {
             report = true;                              // (#3246) print the roster report and stop
         }
@@ -1040,6 +1046,7 @@ int Gym_Main(int argc, char** argv) {
         // (#3246) The cell the roster drew for this fight, when the gym ran one.
         if (f.style >= 0) printf(" style=%s tier=%s kit=%s", SparStyle_Name((SparStyle)f.style), SparTier_Name((SparTier)f.tier), SparKit_Name((SparKit)f.kit));
         if (f.gymKitOn) printf(" gymkit=%s eff=%.2f effmin=%.2f noted=%d shots=%d shothits=%d", Gym_KitName(f.gymKit).c_str(), f.efficacy, f.efficacyMin, f.hitsNoted, f.botShots, f.botShotHits);
+        if (f.switched) printf(" switched=1"); // (#3281)
         printf("\n");
     }
 
@@ -1048,6 +1055,20 @@ int Gym_Main(int argc, char** argv) {
 
     printf("gym: %zu fights bot=%d creature=%d timeout=%d sim=%.1fs wall=%.3fs speed=%.0fx\n",
         fights.size(), botWins, creatureWins, timeouts, totalSim, wall, speed);
+
+    // (#3281) Style-switch summary
+    if (cfg.styleSwitch > 0.0f) {
+        int reached = 0, creatureWon = 0, botWon = 0;
+        for (const GymFight& f : fights) {
+            if (f.switched) {
+                ++reached;
+                if (f.winner == 2) ++creatureWon;
+                else if (f.winner == 1) ++botWon;
+            }
+        }
+        printf("gym: style-switch at=%.1fs reached=%d creature_won=%d bot_won=%d\n",
+            cfg.styleSwitch, reached, creatureWon, botWon);
+    }
 
     if (!tracePath.empty()) {
         if (Gym_TraceWrite(tracePath.c_str(), rows)) {

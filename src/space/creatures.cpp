@@ -5,6 +5,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -575,8 +576,12 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
     s.mem.swings *= expf(-dt / c.mt.swingDecay);
     s.mem.avoided *= expf(-dt / c.mt.avoidDecay);
     s.mem.efficacy = 1.0f - (1.0f - s.mem.efficacy) * expf(-dt / c.mt.effDecay); // (#3280) recovers to 1; exactly 1 stays 1
+    Habit_Decay(s.mem, dt); // (#3281) the habit counts fade with tau 20 s; the block window closes on its own
     if (in.targetSwinging && !s.mem.swingOn) { s.mem.swings += 1.0f; s.mem.lastSwing = in.now; }
     s.mem.swingOn = in.targetSwinging;
+    const bool seen = in.sense.known && (in.sense.phase == 1 || in.sense.phase == 2); // (#3281) a swing was visible this step
+    if (seen && !s.mem.seenSwing) Move_NoteSwing(s.mem, in.sense.heavy, t.dist);
+    s.mem.seenSwing = seen;
 
     // 2. Wind-up length for the current state.
     float windLen = s.heavy ? c.windUp * c.heavyWind : c.windUp;
@@ -852,6 +857,44 @@ bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vecto
     return true;
 }
 
+// (#3281) Habits: a shift never exceeds x1.5 or x0.67.
+static constexpr float kHabitUp = 0.5f, kHabitDown = 0.33f;
+
+// (#3281) What the target's habits do to the mix: k is the share of the full shift, 0..1 = cun * conf(n) * share.
+static void Habit_Shifts(const CreatureSpec& c, const FightMemory& m, const Senses& sn, float cun, float out[(int)MoveKind::Count], PickTrace* tr) {
+    cun = std::clamp(cun, 0.0f, 1.0f);
+    auto conf = [](float n) { return std::min(1.0f, n / 4.0f); }; // 4 answers or swings = full confidence
+    auto up = [&](MoveKind mv, const char* tag, const char* why, float k) {
+        const float f = 1.0f + kHabitUp * k;
+        out[(int)mv] *= f;
+        if (tr) tr->add(tag, why, mv, f);
+    };
+    auto dn = [&](MoveKind mv, const char* tag, const char* why, float k) {
+        const float f = 1.0f - kHabitDown * k;
+        out[(int)mv] *= f;
+        if (tr) tr->add(tag, why, mv, f);
+    };
+    const float kb = cun * conf(m.defN) * m.blockS; // it blocks a lot
+    if (kb > 0.0f) { up(MoveKind::Feint, "habit_block", "target blocks a lot", kb); up(MoveKind::Heavy, "habit_block", "target blocks a lot", kb); dn(MoveKind::Light, "habit_block", "target blocks a lot", kb); }
+    const float kd = cun * conf(m.defN) * m.dodgeS; // it dodges a lot
+    if (kd > 0.0f) { up(MoveKind::Light, "habit_dodge", "target dodges a lot", kd); dn(MoveKind::Heavy, "habit_dodge", "target dodges a lot", kd); }
+    const float kp = cun * conf(m.defN) * m.parryS; // it parries a lot
+    if (kp > 0.0f) { up(MoveKind::Feint, "habit_parry", "target parries a lot", kp); dn(MoveKind::Heavy, "habit_parry", "target parries a lot", kp); }
+    if (sn.known && sn.guardUp) {
+        const float ka = cun * conf(m.blkN) * m.afterBlockS; // it strikes after a block
+        if (ka > 0.0f) { dn(MoveKind::Light, "habit_afterblock", "target strikes after a block", ka); up(MoveKind::Circle, "habit_afterblock", "target strikes after a block", ka); }
+    }
+    const float kh = cun * conf(m.atkN) * m.heavyS; // it favours heavies
+    if (kh > 0.0f) up(MoveKind::Circle, "habit_heavy", "target favours heavies", kh);
+    const float kl = cun * conf(m.atkN) * (1.0f - m.heavyS); // it favours lights
+    if (kl > 0.0f) dn(MoveKind::Heavy, "habit_light", "target favours lights", kl);
+    const float kr = cun * conf(m.atkN); // the range it fights at
+    if (kr > 0.0f) {
+        if (m.rangeEma > 1.2f * c.reach) up(MoveKind::Approach, "habit_far", "target fights from afar", kr);
+        else if (m.atkN > 0.0f && m.rangeEma < 0.7f * c.reach) up(MoveKind::BackOff, "habit_near", "target fights up close", kr);
+    }
+}
+
 void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn, const Knobs* kn, PickTrace* tr) {
     const Knobs kk = kn ? *kn : Knobs{};
     // (#3267) Same multiply, same order; the trace only remembers it.
@@ -931,6 +974,7 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
             mul(MoveKind::Light, mix(c.cn.allyAttack), "cn_allyattack", "allies near");
             mul(MoveKind::Heavy, mix(c.cn.allyAttack), "cn_allyattack", "allies near");
         }
+        if (Creatures_Habits()) Habit_Shifts(c, m, *sn, cun, out, tr); // (#3281) what the target's habits do to the mix
     }
     // (#3249) The personality's last word on the mix: aggression pushes into strikes, caution and aggression pull back.
     const float aggr = Knob_Mul(kk.aggression, 1.0f), aggrBack = Knob_Mul(kk.aggression, -0.5f);
@@ -1016,6 +1060,41 @@ int Move_Reason(char* buf, int cap, const float w[(int)MoveKind::Count], MoveKin
 
 void Move_NoteStrike(FightMemory& m, StrikeResult r) {
     m.avoided = m.avoided * 0.6f + 0.4f * ((r == StrikeResult::Dodged || r == StrikeResult::Parried) ? 1.0f : 0.0f);
+    m.defN += 1.0f; // (#3281) the player answered this strike: confidence in its own strikes
+    m.blockS = m.blockS * 0.7f + 0.3f * (r == StrikeResult::Blocked ? 1.0f : 0.0f);
+    m.parryS = m.parryS * 0.7f + 0.3f * (r == StrikeResult::Parried ? 1.0f : 0.0f);
+    m.dodgeS = m.dodgeS * 0.7f + 0.3f * (r == StrikeResult::Dodged ? 1.0f : 0.0f);
+    if (r == StrikeResult::Blocked) { m.blkN += 1.0f; m.blockWatch = 1.2f; } // s: a swing within this window counts as after the block
+}
+
+// (#3281) Habits: on unless the env says 0, false or off; read once, cached; SetHabits overrides for the gym A/B.
+static std::atomic<int> gHabits{-1}; // -1 unread, 0 off, 1 on
+bool Creatures_Habits() {
+    int v = gHabits.load(std::memory_order_relaxed);
+    if (v < 0) {
+        const char* e = getenv("RAYLIBGAME_HABITS");
+        v = (e && (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off"))) ? 0 : 1;
+        gHabits.store(v, std::memory_order_relaxed);
+    }
+    return v != 0;
+}
+void Creatures_SetHabits(bool on) { gHabits.store(on ? 1 : 0, std::memory_order_relaxed); }
+
+void Move_NoteSwing(FightMemory& m, bool heavy, float dist) { // (#3281) a player swing seen
+    const bool first = m.atkN < 0.5f; // atkN before the add: the first swing sets the range
+    m.atkN += 1.0f;
+    m.heavyS = m.heavyS * 0.7f + 0.3f * (heavy ? 1.0f : 0.0f);
+    m.rangeEma = first ? dist : m.rangeEma * 0.7f + 0.3f * dist;
+    if (m.blockWatch > 0.0f) { m.afterBlockS = m.afterBlockS * 0.7f + 0.3f; m.blockWatch = 0.0f; }
+}
+
+void Habit_Decay(FightMemory& m, float dt) { // (#3281) the counts fade with tau 20 s; the block window closes on its own
+    const float k = expf(-dt / 20.0f);
+    m.defN *= k; m.atkN *= k; m.blkN *= k;
+    if (m.blockWatch > 0.0f) {
+        m.blockWatch -= dt;
+        if (m.blockWatch <= 0.0f) { m.blockWatch = 0.0f; m.afterBlockS *= 0.7f; } // no swing came
+    }
 }
 
 const char* Mind_Name(Mind m) {
