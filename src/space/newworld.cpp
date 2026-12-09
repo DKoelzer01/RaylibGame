@@ -342,7 +342,7 @@ NewWorldChoice NewWorld_Draw() {
     {   // Difficulty (#526): chosen here once; the world keeps it (no setting changes it later). Its label in the row: above
         // it, it ran into the note.
         const int fs = (int)(rowH * 0.5f);
-        const float bx = px + pw * 0.25f, bw = pw * 0.125f;
+        const float bx = px + pw * 0.23f, bw = pw * 0.135f;
         DrawText("Difficulty", (int)px, (int)(y + (rowH - fs) * 0.5f), fs, kText);
         for (int k = 0; k < 4; ++k) {
             const int dv = Difficulty_MenuOrder(k); // severity order: peaceful, easy, normal, hard (#3278)

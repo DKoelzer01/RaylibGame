@@ -857,7 +857,7 @@ TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
     for (int d = 0; d <= kDifficultyMax; ++d) {
         worldDifficulty = d;
         const std::string w = WriteExtras();
-        EXPECT_EQ(Lines(w, ("difficulty " + std::to_string(d) + "\n").c_str()), 1) << "difficulty " << d;
+        EXPECT_EQ(Lines(w, ("difficulty " + std::to_string(d)).c_str()), 1) << "difficulty " << d;
         worldDifficulty = (d + 1) % (kDifficultyMax + 1);
         ReadExtras(w);
         EXPECT_EQ(worldDifficulty, d);
@@ -871,6 +871,27 @@ TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
     EXPECT_EQ(worldDifficulty, kDifficultyMax);
     ReadExtras("difficulty -4\nend_extras\n");
     EXPECT_EQ(worldDifficulty, 0);
+    worldDifficulty = saved;
+}
+
+TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
+    const int saved = worldDifficulty;
+    const float hunger[] = {0.6f, 1.0f, 1.25f, 0.8f};
+    const float threat[] = {0.0f, 1.0f, 1.5f, 0.6f};
+    for (int d = 0; d <= 3; ++d) {
+        worldDifficulty = d;
+        EXPECT_FLOAT_EQ(Difficulty_HungerScale(), hunger[d]) << d;
+        EXPECT_FLOAT_EQ(Difficulty_ThreatScale(), threat[d]) << d;
+    }
+    EXPECT_STREQ(Difficulty_Name(0), "Peaceful");
+    EXPECT_STREQ(Difficulty_Name(1), "Normal");
+    EXPECT_STREQ(Difficulty_Name(2), "Hard");
+    EXPECT_STREQ(Difficulty_Name(3), "Easy");
+    const int expected[] = {0, 3, 1, 2};
+    for (int k = 0; k <= 3; ++k) {
+        EXPECT_EQ(Difficulty_MenuOrder(k), expected[k]);
+        EXPECT_EQ(Difficulty_MenuSlot(expected[k]), k);
+    }
     worldDifficulty = saved;
 }
 

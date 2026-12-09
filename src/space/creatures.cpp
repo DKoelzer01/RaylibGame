@@ -2639,4 +2639,36 @@ TEST(Creatures, DifficultyTableDefaultsMatchToday) {
         EXPECT_FALSE(Difficulty_ParseTable(bad, v, &err)) << bad;
     }
 }
+
+TEST(Creatures, DifficultyEasyOverridesAndTable) { // (#3278)
+    std::string err;
+    const char* row = "dz | beast | cunning=0.5 damage=4 damage@easy=2";
+    CreatureSpec easy, normal;
+    ASSERT_TRUE(Creatures_ParseLine(row, easy, &err, 3)) << err;
+    EXPECT_FLOAT_EQ(easy.damage, 2.0f);
+    EXPECT_FLOAT_EQ(easy.cunning, 0.5f);
+    ASSERT_TRUE(Creatures_ParseLine(row, normal, &err, 1)) << err;
+    EXPECT_FLOAT_EQ(normal.damage, 4.0f);
+
+    // Mind is the same on every difficulty (rule R4).
+    for (int d = 0; d < kDifficulties; ++d) {
+        CreatureSpec c;
+        ASSERT_TRUE(Creatures_ParseLine("dz | beast | cunning=0.5", c, &err, d)) << err;
+        EXPECT_EQ(c.mind, normal.mind) << "difficulty " << d;
+    }
+
+    DifficultyTable u;
+    ASSERT_TRUE(Difficulty_ParseTable("easy | react=0.4 cooldown=1.2", u, &err)) << err;
+    EXPECT_FLOAT_EQ(u.t[3].react, 0.4f);
+    EXPECT_FLOAT_EQ(u.t[3].cooldown, 1.2f);
+    EXPECT_FLOAT_EQ(u.t[3].sight, 1.0f);
+    EXPECT_FLOAT_EQ(u.t[1].react, DifficultyTable().t[1].react);
+
+    if (Creature_All().empty()) GTEST_SKIP() << "creatures.txt not found";
+    EXPECT_FLOAT_EQ(Difficulty_Tune(3).react, 0.30f);
+    EXPECT_FLOAT_EQ(Difficulty_Tune(3).sight, 1.0f);
+    EXPECT_FLOAT_EQ(Difficulty_Tune(3).hearing, 1.0f);
+    EXPECT_FLOAT_EQ(Difficulty_Tune(3).cooldown, 1.2f);
+    EXPECT_FLOAT_EQ(Difficulty_Tune(1).cooldown, 1.0f);
+}
 #endif
