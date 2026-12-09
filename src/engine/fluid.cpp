@@ -25,6 +25,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -1889,6 +1890,8 @@ void GpuTick(int n) {
     // 3. The CPU's deltas (summed per cell).
     if (!gpuDeltas.empty()) {
         struct D { unsigned cell; int delta; unsigned kind; unsigned pad; };
+        // std430 block Deltas (resources/compute/fluid_delta.comp): struct Delta { uint cell; int delta; uint kind; uint pad; }, uploaded to G.deltas.
+        static_assert(sizeof(D) == 16 && offsetof(D, cell) == 0 && offsetof(D, delta) == 4 && offsetof(D, kind) == 8 && offsetof(D, pad) == 12, "std430 Delta: fluid_delta.comp");
         // Summed per cell by a sort (#669: a hash map of a big pool's levelling nudges took ~10 ms a tick).
         static std::vector<D> raw;
         raw.clear();

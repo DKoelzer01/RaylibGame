@@ -35,7 +35,7 @@ DEFAULT | tag:world
 ^resources/data/(machines|machine_recipes|recipes|recipe_unlocks|items|tiers|alchemy|materials) | tag:factory,tag:craft
 ^src/(engine|space)/(plots|buildtool|blueprint|terraintool)\.(h|cpp)$ | tag:factory,tag:world
 # Creatures and combat.
-^src/(engine|space)/(creatures|animals|creaturesounds|ai[a-z_]*)\.(h|cpp)$|^resources/data/(creatures|animals|factions|loot) | tag:creatures
+^src/(engine|space)/(creatures|animals|creaturesounds|spar|ai[a-z_]*)\.(h|cpp)$|^resources/data/(creatures|animals|factions|loot) | tag:creatures
 ^src/(engine|space)/(combat|melee|damage|defense|dungeontraps|weapons?)\.(h|cpp)$ | tag:combat,tag:creatures
 # Skills, research, progression.
 ^src/(engine|space)/(skills|research[a-z]*|progression[a-z]*|questbook|quests)\.(h|cpp)$|^resources/data/(skills|research|quests) | tag:skills,tag:craft

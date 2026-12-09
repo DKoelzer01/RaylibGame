@@ -1,3 +1,4 @@
+# Retired 2026-12-08: kept for history; what is next is in docs/project/roadmap.md (see docs/queues/README.md).
 # UI/UX and Adventure queue (#2466): first is next (groomed by pilot 2 coordinator 2026-12-07)
 #3050 spell-join-gated: PR #3052 ready, check the book among those the join sends
 #2578 spell grammar: phase 3D PR #2916 ready; phase 4 aim preview #2918, starter quest #2921

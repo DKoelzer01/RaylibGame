@@ -27,8 +27,6 @@
 #include <vector>
 
 // Tunables (#165 first slice; the numbers agreed on the issue).
-static constexpr float kStaminaRegenPerSec = 25.0f;   // after kRegenDelay of not spending
-static constexpr double kRegenDelay = 1.0;            // s
 static constexpr float kBlockCostPerDamage = 1.5f;    // stamina per health point a block stops
 static constexpr float kBlockArcCos = 0.5f;           // a block covers +-60 deg around the view (level)
 static constexpr float kShieldBlockFraction = 0.75f;  // share of the damage a shield stops
@@ -81,7 +79,7 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6);
     if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
     // Stamina comes back a second after the last spend.
-    if (SimTime() - sv.staminaUsedAt >= kRegenDelay) sv.stamina = std::min(100.0f, sv.stamina + kStaminaRegenPerSec * dt);
+    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt);
     // (#1215) Status effects: their damage over time, and chill's slow (frozen: no moving) on the walk speed.
     if (Combat1_On() && !sv.dead) {
         if (sv.status.interrupted) ++sv.shocks; // (#1216) seen by the melee wind-up before Status_Step clears it
@@ -206,7 +204,8 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
 }
 
 // Death losses by difficulty (#165). Peaceful and normal keep the inventory with a small loss; hard leaves all of it in
-// a grave at the death spot. Graves are world state (any player who died), kept until emptied, and saved.
+// a grave at the death spot. Easy (#3278) loses like normal, without a grave. Graves are world state (any player who
+// died), kept until emptied, and saved.
 struct Grave {
     std::string body;
     DVec3 local{};                   // feet at death, body-local (double: planet scale)
@@ -260,7 +259,7 @@ void Combat_OnDeath(PlayerSession& s) { Combat_OnDeathFor(s.inventory, &s.toolWe
 bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, const std::string& owner, DeathDrops mode, bool local) {
     auto& cells = inv.grid();
     if (mode == DeathDrops::Keep) { if (local) GameUI_Toast("You kept everything you carried"); return false; }
-    if ((mode == DeathDrops::Grave || worldDifficulty >= 2) && p.nearest) {
+    if ((mode == DeathDrops::Grave || worldDifficulty == 2) && p.nearest) {
         Grave g;
         g.body = p.nearest->name;
         g.local = p.nearest->toLocalD(p.position);
@@ -296,7 +295,7 @@ bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, con
         if (k == ItemKind::Tool) {
             const int max = ToolDurability(ToolOf(c.id));
             if (max > 0 && wear) { int& u = wear->used[c.id]; u = std::min(u + max / 10, max - 1); }
-        } else if (k == ItemKind::Resource && worldDifficulty >= 1) {
+        } else if (k == ItemKind::Resource && worldDifficulty != 0) {
             const int64_t units = (int64_t)(c.amount() * 0.1);
             if (units > 0) { c.centi -= units * 100; lost += (int)units; }
         }
@@ -796,7 +795,7 @@ bool Combat_TestFrame(Scene& world) {
         check(pushBlocked < 0.7f * pushPlain, "a block takes most of the push");
         const double since = now - sv.staminaUsedAt;
         printf("bench: combat: stamina %.2f s after the block: %.1f\n", since, sv.stamina);
-        if (since < kRegenDelay) check(std::fabs(sv.stamina - 77.5f) < 0.01f, "no stamina back in the first second");
+        if (since < DefenseTune::kStaminaRegenDelay) check(std::fabs(sv.stamina - 77.5f) < 0.01f, "no stamina back in the first second");
         else printf("bench: combat: (a slow frame: the first-second check is past, skipped)\n");
         step = 5;
         return false;
@@ -804,7 +803,7 @@ bool Combat_TestFrame(Scene& world) {
     case 5: { // regen 25 a second after the first second (checked against the time that really passed)
         const double since = now - sv.staminaUsedAt;
         if (since < 1.6) return false;
-        const float expect = std::min(100.0f, 77.5f + 25.0f * (float)(since - kRegenDelay));
+        const float expect = std::min(100.0f, 77.5f + 25.0f * (float)(since - DefenseTune::kStaminaRegenDelay));
         printf("bench: combat: stamina %.2f s after the block: %.1f (expected %.1f)\n", since, sv.stamina, expect);
         check(std::fabs(sv.stamina - expect) < 1.0f, "then 25 stamina a second");
         step = 6;

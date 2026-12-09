@@ -16,3 +16,4 @@ invariants, gotchas, contracts and dead ends for the files a change touches.
 | art | asset pipeline, models, textures, budgets | Art |
 | tools-and-ci | CI, runner, merge bot, hooks, coordination scripts, the editor | Tools and CI |
 | infrastructure | deweyserver, local models, MCP, code_worker, benches | Deweyserver Infrastructure |
+| project | pointers to the project source of truth in docs/project/: vision, feature registry, where to read what | Coordinator |

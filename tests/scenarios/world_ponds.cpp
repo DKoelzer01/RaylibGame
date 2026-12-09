@@ -9,6 +9,7 @@
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
+#include <cstdlib>
 
 namespace {
 struct State {
@@ -46,6 +47,17 @@ SCENARIO("world/ponds") {
         // and 414 (820 and 575 bake ponds); the check is ~70% of the lower. Ponds near the spawn are the dedicated pond
         // feature's job (#1965 item 3), reported above meanwhile.
         c.gt("bake hollows showing water", n.wet, 290);
+        // #2526: with the still-water rule (default) no pond is rejected for its bowl, every shore point is wet inside and
+        // walled outside. RAYLIBGAME_STILL_WATER=0 runs the old rule (the numbers of the note above).
+        const char* sw = getenv("RAYLIBGAME_STILL_WATER");
+        const bool still = !(sw && sw[0] == '0');
+        if (still) {
+            c.eq("pond rejects: bowl depth", n.depth, 0);
+            c.eq("pond shore: dry inside", n.dryInside, 0);
+            c.eq("pond shore: open bank", n.openBank, 0);
+            // Report only: seed 42 measured 5.98 m (dunes? biomeShape is not in the bake ground), over the plan's 2 m GUESS; follow-up (#2526).
+            c.metric("pond bank over the bake ground, most", n.maxBank, "m");
+        }
         S.wet = n.wet > 0;
         if (S.wet) {
             S.up = n.nearestWetDir;

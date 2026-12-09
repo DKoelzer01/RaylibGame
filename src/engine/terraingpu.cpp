@@ -10,6 +10,7 @@
 #include <raylib.h>
 #include <algorithm>
 #include <cstdlib>
+#include <cstddef>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -19,7 +20,8 @@
 
 namespace {
     struct BlockGpu { float o[4], n[4], t1[4], t2[4], s[4]; int a[4], b[4], c[4]; }; // terrain_density.comp Block (c: #615 cave segments)
-    static_assert(sizeof(BlockGpu) == 128, "std430 Block");
+    // std430 block Blocks (resources/compute/terrain_density.comp): struct Block { vec4 o, n, t1, t2, s; ivec4 a, b, c; }, eight 16-byte rows.
+    static_assert(sizeof(BlockGpu) == 128 && offsetof(BlockGpu, o) == 0 && offsetof(BlockGpu, n) == 16 && offsetof(BlockGpu, t1) == 32 && offsetof(BlockGpu, t2) == 48 && offsetof(BlockGpu, s) == 64 && offsetof(BlockGpu, a) == 80 && offsetof(BlockGpu, b) == 96 && offsetof(BlockGpu, c) == 112, "std430 Block: terrain_density.comp");
 
     constexpr int kMaxBlocks = 32;          // per batch
     constexpr int kSlots = 2;               // batches in flight

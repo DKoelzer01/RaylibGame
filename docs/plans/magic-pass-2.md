@@ -8,6 +8,13 @@ logistics are Progression's; spells, rituals and the adventure side are UI/UX an
 
 Values marked GUESS are starting points for the user to confirm. Open questions are in section 8.
 
+> **Out of date in two places (noted 2026-12-08).** (1) Step 6, Spells: the plan below (a `spells.txt` of shapes, effects
+> and modifiers, U2-U8) was replaced by the spell grammar, #2578 (rulings 2026-11-30 in docs/notes/decisions.md), with
+> phases 1-3 and part of phase 4 on staging; see docs/project/design/spells.md. (2) The ladder: the `ladder` branch was merged
+> into staging and retired on 2026-11-29 (PR #2381, merge ladder into staging), so the "after #2381" gates and the
+> PartType warning in sections 4-6 no longer hold; everything on `ladder` is on staging. The rest of this pass is
+> condensed in docs/project/design/magic-crafting.md; the section 8 questions are tracked in docs/project/questions.md.
+
 ## 1. What exists now (staging, aa16fccf)
 
 All of it is behind `RAYLIBGAME_MAGIC=1` (`Magic_Enabled()`, src/space/magic.cpp:73); off by default.
@@ -21,7 +28,7 @@ All of it is behind `RAYLIBGAME_MAGIC=1` (`Magic_Enabled()`, src/space/magic.cpp
 | 5 Siphon, jars, dynamo, research table | #1252 (siphons and jars), #1327 (research table) | merged | `magicmachines.*`; PartTypes ResearchTable, ManaSiphon, ManaDynamo |
 | 7 Alchemy v1: distillery, tank, cauldron, phials, 6 potions | #1254 (alchemy v1) | merged | `alchemy.*`, `potions.*`, `alchemy.txt`; PartTypes Distillery, EssenceTank, Cauldron |
 | 8a Strain and burden model, cures, late pages | #1255 (strain and burden) | merged | `burden.*` |
-| 6 Spells | #1253 (spell grammar v1) | not started | - |
+| 6 Spells | #1253 (spell grammar v1) | not started (replaced by the spell grammar #2578, phases 1-3 and part of 4 on staging by 2026-12-08) | - |
 | 9 Altar, transmutation | #1256 (altar and transmutation) | not started | tome page `transmutation` exists, nothing behind it |
 | 10 Wards, sending runes, machine integration | #1257 (wards and integration) | not started | research node `sending_runes` exists |
 | 11 Generators, more spells, Arcane skill, MP | #1258 (generators and more) | not started | - |

@@ -1,9 +1,12 @@
 # RaylibGame - notes for Claude
 
-C++ raylib 5.5 planetoid survival game. `src/engine` (static lib), `src/space` -> game.exe, `src/fantasy` (parked; only
+C++ raylib 5.5 planet survival and automation game, working title Ringbound. `src/engine` (static lib), `src/space` -> game.exe, `src/fantasy` (parked; only
 in git history). Work lands in the permanent `staging` branch through PRs (the `ladder` branch was merged into staging and
 deleted on 2026-11-29, #2381); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
 `m84-integration` on 2026-11-26, #1870.) Several agent sessions work in parallel under a coordinator.
+
+**Project source of truth (user, 2026-12-08):** what the game is (vision, working title Ringbound), what is built, what is
+next and what waits on the user live in `docs/project/`. Read `docs/project/README.md` before planning work.
 
 **Local mode (claude-local, `CLAUDE_LOCAL=1`, #2929):** a session the user runs on the local model skips the code_worker
 rule (code_worker is paused in local mode: edit files directly), the machine slot and the stop guard (their hooks let it
@@ -24,7 +27,8 @@ through). Every other rule here applies. A local model knows less and guesses mo
 This file is the core rules. Detail lives in `docs/notes/` - read the file for your area before you start:
 `testing.md` (benches, scenarios, profiler, regression, runner), `architecture.md` (subsystem notes: erosion, sky, HDR,
 multiplayer, caves, streaming, fluids...), `decisions.md` (the user's rulings by area and date - check before changing
-a behaviour the user decided), `plans.md` (every plan doc and its history), `board.md` (board commands and field ids),
+a behaviour the user decided), `plans.md` (retired 2026-12-08: the plan docs' history; each feature's design is now in
+`docs/project/design/<feature>.md`), `board.md` (board commands and field ids),
 `incidents.md` (mistakes we made and the patterns behind them - read its "Recurring patterns" before debugging a red
 test; add a line when something goes wrong).
 
@@ -100,6 +104,8 @@ test; add a line when something goes wrong).
 - **The camera shows what a test tests**, and follows it. **Sim benches use `--sandbox`.** A bench camera inside terrain
   looks like a rendering bug (#1428); #1442 flags it. Fix benches, not features (jump, turn, lift the camera).
 - Gate every run on the build's exit code (`cmake --build ... > log && game.exe ...`).
+- **A green exit code is not a pass (#3224):** a sandbox run once returned 0 with a test failing. Before pushing or
+  labelling, check the log for `FAILED` (and the PASSED count against the tests that ran), not only the exit code.
 - **Keep output out of context (#1874):** run builds, tests, benches and sandbox jobs through `tools/quiet.sh -- <cmd>`
   (errors, FAIL lines, a PASS count and the log path; full log in `build/logs/`; it keeps the exit code). Before asking
   for review or labelling a PR `ready`, run `tools/ci/prereview.sh` (scope, size, line endings, debug leftovers,
@@ -140,6 +146,27 @@ test; add a line when something goes wrong).
 
 ## Sessions and coordination (user, 2026-11-19 on)
 
+- **How work runs now (user, 2026-12-08, #3224):** the user -> duet (the user's Claude chat; optional) -> the
+  coordinators -> one-off Sonnet topic subagents -> delegates (local model, write specs) -> code_worker (local model,
+  writes code and tests). The old permanent topic sessions are archived; the areas named below are still the ownership
+  map. `docs/queues/` (retired 2026-12-08) and the stop guard (off since 2026-12-04) no longer describe how work runs;
+  what is next comes from `docs/project/roadmap.md`.
+  - **Two coordinators:** **Pilot 2** (merges, promotion staging -> develop -> main, the board, everything not listed
+    next) and **RaylibGame Local Work** (the AI/ML stream: the model runtime #3104, #3105, training data, the creature
+    and humanoid minds, the Qwen4 serving stack). Each sets board Status only on its own issues. Either announces a
+    restart or config change of the Qwen4 servers (llm-small, this PC's :8096) to the other first and waits for its go.
+  - **Subagents:** a coordinator starts a one-off Sonnet subagent per task, with a brief (goal, known, constraints,
+    escalate when) and, for the first subagent in an area, the old topic session's `build/session-handoff.md` to read.
+    At most **2 active code subagents per coordinator**: deweyserver's delegate and code_worker capacity, the one GPU
+    runner and this PC's one machine slot are the limit, not sessions. **Plus one design-only subagent (user,
+    2026-12-09, #3347):** design notes, reviews and research; it writes no code, queues no delegate or code_worker jobs,
+    runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
+    opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
+    code_worker job it starts, reviews every diff, and puts its results in the PR, the issue or
+    `Z:\claude-media\notes\` (its final message is lost when it ends); delegate results it did not review go back to its
+    coordinator, listed in its report.
+  - **A coordinator restarts only when none of its own subagents is running.** Its handoff lists running subagents,
+    delegates and code_worker jobs, and says to re-create its self-check timer (CronCreate) after the restart.
 - Sessions: **Lighting and Graphics** (rendering, streaming, combat #1215-#1222, creatures, item data #1446, composed
   tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
   scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
@@ -171,6 +198,15 @@ test; add a line when something goes wrong).
     Pin every value, name, input and the test in the spec; for files over ~1,000 lines give the function, its line range
     and the insertion point; test+fix chunks set `must_fail_on_base=true`. Build and test in the sandbox
     (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
+  - **Delegates first (user, 2026-12-08, #3184):** prefer a Qwen4 delegate (`delegate_request`, `tools/delegate.sh`) for
+    writes; call code_worker directly only for what a delegate can't take.
+  - **Always wait (user, 2026-12-08, #3184):** every direct code_worker call is followed by `code_worker_wait` (minutes=1,
+    repeated until the job finishes). Never end a turn while a code_worker job is pending (a coordinator sat idle from
+    02:55 to 06:46 on 2026-12-08 after ending a turn with one queued).
+  - **Wait on delegates too (user, 2026-12-08, #3221):** never end a turn while waiting on a delegate. Nothing wakes a
+    session when a delegate finishes: keep checking `delegate_status` (with a background timer between checks) until it
+    reports done, then pick up its result (`delegate_report`, and `code_worker_wait` on the jobs it queued). A coordinator
+    idled from 08:37 to 10:29 on 2026-12-08 on a delegate that had finished at 08:34.
   - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
     spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
     role that reads every diff before `ready`).
@@ -211,7 +247,8 @@ test; add a line when something goes wrong).
   your queue is done or blocked, and say which and on what.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
-  Roadmap: https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA (read or written only when the user asks).
+  Roadmap: `docs/project/roadmap.md` (the older Work Queue page https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA is
+  read or written only when the user asks).
 
 ## GitHub issues (required before starting work)
 
@@ -233,6 +270,8 @@ test; add a line when something goes wrong).
 
 ## Current plans (all links: docs/notes/plans.md)
 
+- Since 2026-12-08 each feature's design text is in `docs/project/design/<feature>.md` (condensed from the pages below,
+  with sources); its state is in `docs/project/features.md`. The pages below are kept for history and detail.
 - Plan 11 body frames (#667, P1, Water): https://claude.ai/artifact/2nJjsd4cSHYP6rj4UAnxSK - behind `RAYLIBGAME_FRAMES=1`.
 - Factory and Progression (ladder #1271, research #1030, factory #997): https://claude.ai/artifact/F68hF9Yd8aXM4J9KLeGPCn.
 - Combat (#1215-#1222): https://claude.ai/artifact/EH4w7X5sJ6YS6Hm9vMJ3XJ; creatures, Plan 12: https://claude.ai/artifact/BAuGD4A613nu9LZyuDvjPG.

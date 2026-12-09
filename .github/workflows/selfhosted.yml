@@ -170,7 +170,9 @@ jobs:
       && !(needs.plan.outputs.tier == 'affected' && needs.plan.outputs.gpu == 'false' && needs.plan.outputs.scenarios == '' && needs.plan.outputs.server != 'true') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
-    timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 210 || 120 }}
+    # (2026-12-08) +60 each while the runner's GPU is the 2080 SUPER on a PCIe Gen2 x1 riser: scenarios take ~2.4x as long
+    # (caves/* ~3x); back to 210/120 with the scenario steps' 60 when the runner has an x16 slot (EPYC board, ~2 weeks).
+    timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 270 || 180 }}
     outputs: # (#2219) the `passed` job: a run red only on known failures still passes
       new: ${{ steps.marks.outputs.new }}
       known: ${{ steps.marks.outputs.known }}
@@ -303,7 +305,7 @@ jobs:
       - name: Affected scenarios only (a PR's run, #1871)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AFFECTED != 'ALL' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
-        timeout-minutes: 60
+        timeout-minutes: 120 # (2026-12-08) was 60: the 2080 SUPER on a Gen2 x1 riser (see the job's timeout)
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
@@ -329,7 +331,7 @@ jobs:
       - name: Headless scenarios, parts 1 and 2 at the same time (#1768)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AFFECTED == 'ALL' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
-        timeout-minutes: 60
+        timeout-minutes: 120 # (2026-12-08) was 60: the 2080 SUPER on a Gen2 x1 riser (see the job's timeout)
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
