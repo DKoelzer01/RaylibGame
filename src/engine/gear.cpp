@@ -1,7 +1,13 @@
 #include "gear.h"
+#include "composed.h"
 #include "itemdata.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <cctype>
+#include <fstream>
+#include <sstream>
 
 float GearMods::get(const std::string& id) const {
     const auto it = v.find(id);
@@ -59,6 +65,181 @@ std::vector<GearAffix> Gear_AffixesOf(const std::string& data) {
     return out;
 }
 
+namespace {
+// The affix table (resources/data/affixes.txt, file order is the roll's tie-break) and the tier of each part material
+// (resources/data/gear_tiers.txt). Loaded once from the data files, or swapped by a test through Gear_LoadText.
+std::vector<GearRow> gRows;
+std::map<std::string, int> gTiers;
+bool gLoaded = false;
+
+std::string Trim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && isspace((unsigned char)s[a])) ++a;
+    while (b > a && isspace((unsigned char)s[b - 1])) --b;
+    return s.substr(a, b - a);
+}
+std::vector<std::string> Split(const std::string& s, char ch) {
+    std::vector<std::string> out; std::string cur;
+    for (char c : s) { if (c == ch) { out.push_back(Trim(cur)); cur.clear(); } else cur += c; }
+    out.push_back(Trim(cur));
+    return out;
+}
+// A whole integer: strtol leaves `*end == '\0'`, so "10kg" is no integer.
+bool ToInt(const std::string& v, long& out) {
+    char* end = nullptr;
+    const long n = strtol(v.c_str(), &end, 10);
+    if (!end || end == v.c_str() || *end != '\0') return false;
+    out = n;
+    return true;
+}
+// A whole number: strtof leaves `*end == '\0'`, so "0.05x" is no number.
+bool ToFloat(const std::string& v, float& out) {
+    char* end = nullptr;
+    const float f = strtof(v.c_str(), &end);
+    if (!end || end == v.c_str() || *end != '\0') return false;
+    out = f;
+    return true;
+}
+// A kind a row may name: which class of item it lands on.
+bool IsKind(const std::string& k) {
+    static const char* kinds[] = { "weapon", "tool", "armour", "head", "chest", "legs", "feet", "shield", "ranged" };
+    for (const char* k2 : kinds) if (k == k2) return true;
+    return false;
+}
+void EnsureLoaded() { if (!gLoaded) Gear_Load(); }
+}
+
+bool Gear_LoadText(const std::string& affixText, const std::string& tierText) {
+    std::vector<GearRow> rows;
+    std::map<std::string, int> tiers;
+    {
+        std::istringstream in(affixText);
+        std::string line;
+        while (std::getline(in, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto p = Split(line, '|');
+            if (p.size() != 10) return false; // id | kinds | group | minr | weight | live | scale | t0 lo-hi | t7 lo-hi | text
+            GearRow r;
+            r.id = p[0];
+            if (r.id.empty() || r.id.size() > 24) return false;
+            for (char c : r.id) if (!islower((unsigned char)c) && c != '_') return false; // [a-z_]+, ASCII only
+            for (const GearRow& o : rows) if (o.id == r.id) return false;                  // one row per id
+            const auto kinds = Split(p[1], ',');
+            for (const std::string& k : kinds) { if (k.empty() || !IsKind(k)) return false; r.kinds.push_back(k); }
+            if (r.kinds.empty()) return false; // kinds empty
+            r.group = p[2]; // as written, '-' too
+            long n = 0;
+            if (!ToInt(p[3], n) || n < 0 || n > 5) return false; // min rarity
+            r.minRarity = (int)n;
+            if (!ToInt(p[4], n) || n <= 0) return false;         // roll weight
+            r.weight = (int)n;
+            if (!ToInt(p[5], n) || (n != 0 && n != 1)) return false; // live: 0 or 1
+            r.live = n == 1;
+            if (!ToFloat(p[6], r.scale) || !(r.scale > 0.0f)) return false;
+            // A range is 'lo-hi' at the first '-': both halves fully parsed, lo >= 0 and lo <= hi.
+            for (int t = 0; t < 2; ++t) {
+                const std::string range = t == 0 ? p[7] : p[8];
+                const size_t dash = range.find('-');
+                if (dash == std::string::npos) return false;
+                float lo = 0, hi = 0;
+                if (!ToFloat(range.substr(0, dash), lo) || !ToFloat(range.substr(dash + 1), hi)) return false;
+                if (lo < 0.0f || lo > hi) return false;
+                if (t == 0) { r.lo0 = lo; r.hi0 = hi; } else { r.lo7 = lo; r.hi7 = hi; }
+            }
+            r.text = p[9]; // the file's own text column holds '|'-free text
+            if (r.text.empty()) return false;
+            rows.push_back(r);
+        }
+    }
+    {
+        std::istringstream in(tierText);
+        std::string line;
+        while (std::getline(in, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto p = Split(line, '|');
+            if (p.size() != 2) return false; // material | tier
+            long n = 0;
+            if (!ToInt(p[1], n) || n < 0 || n > 7) return false; // the factory ladder T0..T7
+            tiers[p[0]] = (int)n;
+        }
+    }
+    gRows = std::move(rows); // every line was good: swap the tables in
+    gTiers = std::move(tiers);
+    gLoaded = true;
+    return true;
+}
+
+bool Gear_Load(const char* affixes, const char* tiers) {
+    std::string affixText, tierText;
+    {
+        std::ifstream f(affixes, std::ios::binary);
+        if (!f) return false;
+        std::stringstream ss; ss << f.rdbuf();
+        affixText = ss.str();
+    }
+    {
+        std::ifstream f(tiers, std::ios::binary);
+        if (!f) return false;
+        std::stringstream ss; ss << f.rdbuf();
+        tierText = ss.str();
+    }
+    return Gear_LoadText(affixText, tierText);
+}
+
+const std::vector<GearRow>& Gear_Rows() { EnsureLoaded(); return gRows; }
+const GearRow* Gear_Row(const std::string& id) {
+    EnsureLoaded();
+    for (const GearRow& r : gRows) if (r.id == id) return &r;
+    return nullptr;
+}
+int Gear_TierOfMaterial(const std::string& material) {
+    EnsureLoaded();
+    const auto it = gTiers.find(material);
+    return it == gTiers.end() ? 0 : it->second;
+}
+int Gear_TierOf(const std::string& cls, const std::string& data) {
+    (void)cls;
+    return Gear_TierOfMaterial(ItemData::Get(data, "h"));
+}
+
+void Gear_Range(const GearRow& r, int tier, float& lo, float& hi) {
+    const int t = std::clamp(tier, 0, 7);
+    const float f = t / 7.0f; // the fraction of the ladder the tier sits at
+    lo = r.lo0 + (r.lo7 - r.lo0) * f;
+    hi = r.hi0 + (r.hi7 - r.hi0) * f;
+}
+
+std::vector<std::string> Gear_KindsOf(const std::string& cls) {
+    std::vector<std::string> out;
+    const ComposedClass* c = Composed_Class(cls);
+    if (!c) return out;
+    if (c->role == "weapon") out.push_back("weapon");
+    else if (c->role == "tool") out.push_back("tool");
+    else if (c->role == "both") { out.push_back("weapon"); out.push_back("tool"); }
+    else if (c->role == "armour") { // armour plus its slot: armour_chest -> chest
+        out.push_back("armour");
+        const std::string prefix = "armour_";
+        out.push_back(cls.compare(0, prefix.size(), prefix) == 0 ? cls.substr(prefix.size()) : cls);
+    }
+    return out;
+}
+
+std::vector<std::string> Gear_EligibleIds(const std::string& cls, const std::string& data, int rarity) {
+    (void)data;
+    std::vector<std::string> out;
+    const std::vector<std::string> kinds = Gear_KindsOf(cls);
+    for (const GearRow& r : Gear_Rows()) { // file order: the roll's tie-break
+        if (!r.live || r.minRarity > rarity) continue;
+        bool mine = false;
+        for (const std::string& k : r.kinds)
+            for (const std::string& want : kinds) if (k == want) mine = true;
+        if (mine) out.push_back(r.id);
+    }
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3351): rarity and affixes of an item copy ----
 #include "unit_helpers.h"
@@ -97,5 +278,80 @@ TEST(Gear, RarityNamesAndColours) {
     int sum = 0;
     for (int i = 0; i < GearTune::kRarities; ++i) sum += GearTune::kCount[i];
     EXPECT_EQ(sum, 0 + 1 + 2 + 3 + 4 + 4);
+}
+
+namespace {
+struct GearTablesGuard { // the default tables back after a test swaps them through Gear_LoadText
+    ~GearTablesGuard() { Gear_Load(); }
+};
+}
+
+TEST(Gear, DefaultFilesLoad) {
+    ASSERT_TRUE(Composed_Load());
+    GearTablesGuard g;
+    ASSERT_TRUE(Gear_Load());
+    const std::vector<GearRow>& rows = Gear_Rows();
+    ASSERT_EQ(rows.size(), 50u);
+    int live = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].live) ++live;
+        EXPECT_LE(rows[i].lo0, rows[i].hi0) << rows[i].id;
+        EXPECT_LE(rows[i].lo7, rows[i].hi7) << rows[i].id;
+        for (size_t j = i + 1; j < rows.size(); ++j) EXPECT_NE(rows[i].id, rows[j].id) << "ids are unique";
+    }
+    EXPECT_EQ(live, 14);
+    EXPECT_EQ(rows.back().id, "durability") << "durability stays last: file order is the roll's tie-break";
+    ASSERT_NE(Gear_Row("res_all"), nullptr);
+    EXPECT_EQ(Gear_Row("res_all")->minRarity, 3);
+    ASSERT_NE(Gear_Row("leech"), nullptr);
+    EXPECT_EQ(Gear_Row("leech")->minRarity, 2);
+    // A bad line leaves the tables as they were: no half-swapped table.
+    EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", ""));
+    EXPECT_EQ(Gear_Rows().size(), 50u);
+    EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2\n", "")) << "nine columns";
+    EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\nx | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", "")) << "one row per id";
+    EXPECT_EQ(Gear_Rows().size(), 50u) << "the rejected rows left the table alone";
+    // A valid row with no tier rows swaps the tables in.
+    EXPECT_TRUE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 1-2 | 1-2 | t\n", "")) << "no tier rows is fine";
+    EXPECT_EQ(Gear_Rows().size(), 1u) << "the good row replaced the table";
+}
+
+TEST(Gear, Tiers) {
+    ASSERT_TRUE(Composed_Load());
+    EXPECT_EQ(Gear_TierOf("weapon_sword", Composed_MakeData("bronze")), 1);
+    EXPECT_EQ(Gear_TierOf("weapon_sword", Composed_MakeData("steel")), 3);
+    EXPECT_EQ(Gear_TierOf("weapon_sword", Composed_MakeData("titanium")), 6);
+    EXPECT_EQ(Gear_TierOf("armour_chest", Composed_MakeData("leather", "fibre", "leather")), 0);
+    EXPECT_EQ(Gear_TierOfMaterial("unobtainium"), 0) << "an unknown material is the lowest tier";
+}
+
+TEST(Gear, RangeInterpolates) {
+    const GearRow* r = Gear_Row("dmg_pct");
+    ASSERT_NE(r, nullptr);
+    float lo = 0, hi = 0;
+    Gear_Range(*r, 0, lo, hi);
+    EXPECT_NEAR(lo, 0.05f, 1e-5f);
+    EXPECT_NEAR(hi, 0.10f, 1e-5f);
+    Gear_Range(*r, 7, lo, hi);
+    EXPECT_NEAR(lo, 0.25f, 1e-5f);
+    EXPECT_NEAR(hi, 0.40f, 1e-5f);
+    Gear_Range(*r, 1, lo, hi); // a seventh of the way up the ladder
+    EXPECT_NEAR(lo, 0.0785714f, 1e-5f);
+    EXPECT_NEAR(hi, 0.1428571f, 1e-5f);
+    Gear_Range(*r, 3, lo, hi);
+    EXPECT_NEAR(lo, 0.1357143f, 1e-5f);
+    EXPECT_NEAR(hi, 0.2285714f, 1e-5f);
+}
+
+TEST(Gear, EligibleByKindAndRarity) {
+    ASSERT_TRUE(Composed_Load());
+    const std::vector<std::string> sword = { "dmg_pct", "atk_speed", "poise_dmg", "stamina_cost", "durability" };
+    EXPECT_EQ(Gear_EligibleIds("weapon_sword", Composed_MakeData("bronze"), 2), sword);
+    const std::vector<std::string> chest = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "lighter", "durability" };
+    EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 2), chest);
+    const std::vector<std::string> chest3 = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "res_all", "lighter", "durability" };
+    EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 3), chest3);
+    EXPECT_EQ(Gear_EligibleIds("tool_pickaxe", Composed_MakeData("bronze"), 2), std::vector<std::string>{ "durability" });
+    EXPECT_EQ(Gear_EligibleIds("tool_axe", Composed_MakeData("bronze"), 2), sword) << "an axe is a weapon and a tool";
 }
 #endif
