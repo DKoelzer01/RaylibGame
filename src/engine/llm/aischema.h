@@ -15,5 +15,10 @@ bool AiSchema_CheckLine(const AiSchema& s, const std::string& line, std::string*
 // Every non-blank line of text (CR stripped). Appends one line per input line to *report: "<n>: OK" or "<n>: <reason>"
 // (n counts from 1, blank lines counted but not reported). Returns the number of failing lines.
 int AiSchema_CheckText(const AiSchema& s, const std::string& text, std::string* report);
+// `out` is an AiJson Str holding the reply text.
 bool Ai_ValidateTradeReply(const AiJson& out, const AiJson& ctx, std::string* reason);
 bool Ai_ValidateGoalLines(const AiJson& out, const AiJson& ctx, std::string* reason);
+// Trader reply text (#3327): "<act> <mood>\n<clause>[|<clause>[|<clause>]]\n<deal line or ->\n". Parse into {act,mood,deal,say} (deal Null or Obj {side,item,qty,price} with Num qty/price; say Arr of Str); false + *reason (may be null) on any break.
+bool Ai_ParseTradeText(const std::string& text, AiJson* out, std::string* reason);
+// Inverse of parse for an object of that shape; "" when a field is missing or of the wrong kind.
+std::string Ai_RenderTradeText(const AiJson& obj);

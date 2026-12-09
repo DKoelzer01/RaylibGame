@@ -3,47 +3,54 @@
 namespace {
 // Short reason for *reason (it may be null: callers that only branch on the bool pass nullptr).
 void Fail(std::string* reason, const char* text) { if (reason) *reason = text; }
-bool InList(const char* v, const char* const* list, int n) {
-    for (int i = 0; i < n; ++i) if (v == std::string(list[i])) return true;
-    return false;
-}
 const char* const kActs[] = {"greet","offer","counter","accept","refuse","inform","warn","ask","chat","deflect","end"};
 const char* const kMoods[] = {"warm","flat","wry","stern","wary","glad"};
-const char* const kSides[] = {"sell","buy"};
-// Trim of the spaces a speech clause may be padded with; the result is what the byte budget counts.
-size_t TrimLen(const std::string& s) {
-    size_t b = 0, e = s.size();
-    while (b < e && (s[b]==' '||s[b]=='\t')) ++b;
-    while (e > b && (s[e-1]==' '||s[e-1]=='\t')) --e;
-    return e - b;
+
+// Split on sep, keeping empty pieces: "a,,b" -> {"a","","b"}.
+std::vector<std::string> Split(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (true) {
+        size_t pos = s.find(sep, start);
+        if (pos == std::string::npos) {
+            out.push_back(s.substr(start));
+            break;
+        }
+        out.push_back(s.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return out;
 }
-// One speech clause: non-empty after trim, no '|' (the clause separator) and no control char (<0x20).
-bool ClauseOk(const std::string& s) {
-    if (TrimLen(s) == 0) return false;
-    for (unsigned char c : s) if (c=='|' || c<0x20) return false;
+bool InArr(const std::string& v, const char* const* list, int n) {
+    for (int i = 0; i < n; ++i) if (v == list[i]) return true;
+    return false;
+}
+// item: 2..32 chars, first [a-z], rest [a-z0-9_].
+bool ItemOk(const std::string& s) {
+    if (s.size() < 2 || s.size() > 32) return false;
+    if (s[0] < 'a' || s[0] > 'z') return false;
+    for (size_t i = 1; i < s.size(); ++i) {
+        char c = s[i];
+        if ((c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_') return false;
+    }
     return true;
 }
-// say: 1..4 clauses, <=120 bytes in total (the dataset's longest speech bucket is 90-120).
-bool SayOk(const AiJson& say) {
-    if (say.kind != AiJson::Arr || say.arr.size() < 1 || say.arr.size() > 4) return false;
-    size_t bytes = 0;
-    for (const AiJson& c : say.arr) {
-        if (c.kind != AiJson::Str || !ClauseOk(c.s)) return false;
-        bytes += TrimLen(c.s);
-    }
-    return bytes <= 120;
+// DigitsOk: 1..maxDigits digits, first 1-9.
+bool DigitsOk(const std::string& s, int maxDigits) {
+    if (s.empty() || static_cast<int>(s.size()) > maxDigits) return false;
+    if (s[0] < '1' || s[0] > '9') return false;
+    for (size_t i = 1; i < s.size(); ++i) if (s[i] < '0' || s[i] > '9') return false;
+    return true;
 }
-// deal: null, or an object with exactly side, item, qty, price (side in {sell,buy}, item a string, qty/price int >= 1).
-bool DealOk(const AiJson& d) {
-    if (d.kind == AiJson::Null) return true;
-    if (d.kind != AiJson::Obj || d.arr.size() != 4) return false;
-    const AiJson* side = d.Get("side"); const AiJson* item = d.Get("item");
-    const AiJson* qty = d.Get("qty"); const AiJson* price = d.Get("price");
-    if (!side || !item || !qty || !price) return false;
-    if (side->kind != AiJson::Str || !InList(side->s.c_str(), kSides, 2)) return false;
-    if (item->kind != AiJson::Str) return false;
-    if (!qty->IsInt() || qty->n < 1) return false;
-    if (!price->IsInt() || price->n < 1) return false;
+// One speech clause: 2..70 chars, first [A-Za-z'], rest [A-Za-z ,.;!?'-].
+bool ClauseOk(const std::string& s) {
+    if (s.size() < 2 || s.size() > 70) return false;
+    if (!((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z') || s[0] == '\'')) return false;
+    for (size_t i = 1; i < s.size(); ++i) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ' ' || c == ',' || c == '.' ||
+              c == ';' || c == '!' || c == '?' || c == '\'' || c == '-')) return false;
+    }
     return true;
 }
 enum EntryHit { EntryMissing, EntryWrongSide, EntryFound };
@@ -64,24 +71,102 @@ EntryHit FindEntry(const AiJson& ctx, const std::string& id, const std::string& 
 }
 }  // namespace
 
-// trade_reply_v1 (#3204): the trader's reply. Checks the shape the grammar allows and, for a deal, that the numbers
-// fit the trader's own table (ctx.items) so the sim can settle it without further checks.
+// Parse the 3-line reply text into {act,mood,deal,say}; false + *reason on any break.
+bool Ai_ParseTradeText(const std::string& text, AiJson* out, std::string* reason) {
+    if (text.empty() || text.back() != '\n') { Fail(reason, "no final newline"); return false; }
+    std::string body = text.substr(0, text.size() - 1);
+    std::vector<std::string> lines = Split(body, '\n');
+    if (lines.size() != 3) { Fail(reason, "need 3 lines"); return false; }
+
+    std::vector<std::string> header = Split(lines[0], ' ');
+    if (header.size() != 2) { Fail(reason, "bad header"); return false; }
+    if (!InArr(header[0], kActs, 11)) { Fail(reason, "bad act"); return false; }
+    if (!InArr(header[1], kMoods, 6)) { Fail(reason, "bad mood"); return false; }
+
+    const bool dealAct = header[0] == "offer" || header[0] == "counter" || header[0] == "accept";
+    AiJson deal;
+    if (dealAct) {
+        std::vector<std::string> d = Split(lines[2], ' ');
+        if (d.size() != 4 || d[0] != "sell" && d[0] != "buy" || !ItemOk(d[1]) ||
+            !DigitsOk(d[2], 3) || !DigitsOk(d[3], 5)) {
+            Fail(reason, "bad deal line");
+            return false;
+        }
+        deal.kind = AiJson::Obj;
+        deal.keys = {"side", "item", "qty", "price"};
+        deal.arr = {AiJson(), AiJson(), AiJson(), AiJson()};
+        deal.arr[0].kind = AiJson::Str; deal.arr[0].s = d[0];
+        deal.arr[1].kind = AiJson::Str; deal.arr[1].s = d[1];
+        deal.arr[2].kind = AiJson::Num; deal.arr[2].n = std::stoll(d[2]);
+        deal.arr[3].kind = AiJson::Num; deal.arr[3].n = std::stoll(d[3]);
+    } else if (lines[2] != "-") {
+        Fail(reason, "deal on a non-deal act");
+        return false;
+    }
+
+    std::vector<std::string> clauses = Split(lines[1], '|');
+    if (clauses.size() > 3) { Fail(reason, "too many clauses"); return false; }
+    AiJson say;
+    say.kind = AiJson::Arr;
+    for (const std::string& c : clauses) {
+        if (!ClauseOk(c)) { Fail(reason, "bad clause"); return false; }
+        AiJson v;
+        v.kind = AiJson::Str;
+        v.s = c;
+        say.arr.push_back(v);
+    }
+
+    if (out) {
+        out->kind = AiJson::Obj;
+        out->keys = {"act", "mood", "deal", "say"};
+        out->arr = {AiJson(), AiJson(), deal, say};
+        out->arr[0].kind = AiJson::Str; out->arr[0].s = header[0];
+        out->arr[1].kind = AiJson::Str; out->arr[1].s = header[1];
+    }
+    return true;
+}
+
+// Render an object of the parsed shape; "" when a field is missing or of the wrong kind.
+std::string Ai_RenderTradeText(const AiJson& obj) {
+    const AiJson* act = obj.Get("act");
+    const AiJson* mood = obj.Get("mood");
+    const AiJson* deal = obj.Get("deal");
+    const AiJson* say = obj.Get("say");
+    if (!act || act->kind != AiJson::Str || !mood || mood->kind != AiJson::Str || !deal || !say ||
+        say->kind != AiJson::Arr) return "";
+
+    std::string text = act->s + " " + mood->s + "\n";
+    for (size_t i = 0; i < say->arr.size(); ++i) {
+        if (say->arr[i].kind != AiJson::Str) return "";
+        if (i) text += "|";
+        text += say->arr[i].s;
+    }
+    text += "\n";
+
+    if (deal->kind == AiJson::Null) {
+        text += "-\n";
+        return text;
+    }
+    if (deal->kind != AiJson::Obj) return "";
+    const AiJson* side = deal->Get("side");
+    const AiJson* item = deal->Get("item");
+    const AiJson* qty = deal->Get("qty");
+    const AiJson* price = deal->Get("price");
+    if (!side || side->kind != AiJson::Str || !item || item->kind != AiJson::Str ||
+        !qty || qty->kind != AiJson::Num || !price || price->kind != AiJson::Num) return "";
+    text += side->s + " " + item->s + " " + std::to_string((long long)qty->n) + " " +
+            std::to_string((long long)price->n) + "\n";
+    return text;
+}
+
+// trade_reply_v1 (#3327): the trader's reply text. Parse it, then for a deal check that the numbers fit the
+// trader's own table (ctx.items) so the sim can settle it without further checks.
 bool Ai_ValidateTradeReply(const AiJson& out, const AiJson& ctx, std::string* reason) {
-    if (out.kind != AiJson::Obj) { Fail(reason, "not an object"); return false; }
-    for (const std::string& k : out.keys)  // exactly the four keys: no extras, none missing
-        if (k != "act" && k != "mood" && k != "deal" && k != "say") { Fail(reason, ("unknown key " + k).c_str()); return false; }
-    const AiJson* act = out.Get("act"); const AiJson* mood = out.Get("mood");
-    const AiJson* deal = out.Get("deal"); const AiJson* say = out.Get("say");
-    if (!act) { Fail(reason, "missing act"); return false; }
-    if (!mood) { Fail(reason, "missing mood"); return false; }
-    if (!deal) { Fail(reason, "missing deal"); return false; }
-    if (!say) { Fail(reason, "missing say"); return false; }
-    if (act->kind != AiJson::Str || !InList(act->s.c_str(), kActs, 11)) { Fail(reason, "bad act"); return false; }
-    if (mood->kind != AiJson::Str || !InList(mood->s.c_str(), kMoods, 6)) { Fail(reason, "bad mood"); return false; }
-    if (!SayOk(*say)) { Fail(reason, "bad say"); return false; }
-    if (!DealOk(*deal)) { Fail(reason, "bad deal"); return false; }
-    if (act->s == "accept" && deal->kind == AiJson::Null) { Fail(reason, "accept needs a deal"); return false; }
-    if (deal->kind == AiJson::Null) return true;  // a null deal needs no ctx
+    if (out.kind != AiJson::Str) { Fail(reason, "not a string"); return false; }
+    AiJson obj;
+    if (!Ai_ParseTradeText(out.s, &obj, reason)) return false;
+    const AiJson* deal = obj.Get("deal");
+    if (deal->kind == AiJson::Null) return true;
     const AiJson* item = deal->Get("item"); const AiJson* side = deal->Get("side");
     const AiJson* qty = deal->Get("qty"); const AiJson* price = deal->Get("price");
     const AiJson* e = nullptr;
@@ -102,16 +187,16 @@ bool Ai_ValidateTradeReply(const AiJson& out, const AiJson& ctx, std::string* re
 const char* const kCtx =
     R"({"items":[{"id":"shears","side":"buy","qty":4,"lo":148,"hi":229},{"id":"egg","side":"sell","qty":32,"lo":99,"hi":134}]})";
 // The base reply: sell 2 eggs at 120 copper (inside the band, under the stock), one speech clause.
-const char* const kOut =
-    R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":120},"say":["Two eggs, one silver twenty."]})";
+const char* const kOut = "offer warm\nTwo eggs, one silver twenty.\nsell egg 2 120\n";
 
-// Parse both texts and run the validator on them; false + *why on failure (a bad test input is a failure too).
 // The name cannot be Run: inside a TEST body it would hide ::testing::Test::Run().
-static bool RunReply(const char* outJson, const char* ctxJson, std::string* why) {
-    AiJson out, ctx;
+static bool RunReply(const char* text, const char* ctxJson, std::string* why) {
+    AiJson out;
+    out.kind = AiJson::Str;
+    out.s = text;
+    AiJson ctx;
     std::string err;
-    if (!AiJson_Parse(outJson, &out, &err)) { *why = "out does not parse: " + err; return false; }
-    if (!AiJson_Parse(ctxJson, &ctx, &err)) { *why = "ctx does not parse: " + err; return false; }
+    if (!AiJson_Parse(ctxJson, &ctx, &err)) { *why = "ctx does not parse"; return false; }
     return Ai_ValidateTradeReply(out, ctx, why);
 }
 
@@ -127,97 +212,161 @@ TEST(AiTradeReply, Base) {
 
 TEST(AiTradeReply, NullDealChatNeedsNoCtx) {
     std::string why;
-    ASSERT_TRUE(RunReply(R"({"act":"chat","mood":"flat","deal":null,"say":["Hm."]})", "{}", &why)) << why;
+    ASSERT_TRUE(RunReply("chat flat\nHm.\n-\n", "{}", &why)) << why;
 }
 
 TEST(AiTradeReply, PriceOverBand) {
     std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":135},"say":["Hm."]})",
-                     kCtx, &why));
+    EXPECT_FALSE(RunReply("offer warm\nHm.\nsell egg 2 135\n", kCtx, &why));
     ExpectReason(why, "band");
 }
 
 TEST(AiTradeReply, PriceAtBandEdges) {
     std::string why;
-    ASSERT_TRUE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":99},"say":["Hm."]})",
-                    kCtx, &why)) << why;
-    ASSERT_TRUE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":134},"say":["Hm."]})",
-                    kCtx, &why)) << why;
+    ASSERT_TRUE(RunReply("offer warm\nHm.\nsell egg 2 99\n", kCtx, &why)) << why;
+    ASSERT_TRUE(RunReply("offer warm\nHm.\nsell egg 2 134\n", kCtx, &why)) << why;
 }
 
 TEST(AiTradeReply, ItemNotInTable) {
     std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"dragon","qty":2,"price":120},"say":["Hm."]})",
-                     kCtx, &why));
+    EXPECT_FALSE(RunReply("offer warm\nHm.\nsell dragon 2 120\n", kCtx, &why));
     ExpectReason(why, "table");
 }
 
 TEST(AiTradeReply, SideNotOffered) {
     std::string why;
     // egg is only sold by the trader: buying it from him is not on his table.
-    EXPECT_FALSE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"buy","item":"egg","qty":2,"price":120},"say":["Hm."]})",
-                     kCtx, &why));
+    EXPECT_FALSE(RunReply("offer warm\nHm.\nbuy egg 2 120\n", kCtx, &why));
 }
 
 TEST(AiTradeReply, QtyOverStock) {
     std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":33,"price":120},"say":["Hm."]})",
-                     kCtx, &why));
+    EXPECT_FALSE(RunReply("offer warm\nHm.\nsell egg 33 120\n", kCtx, &why));
 }
 
 TEST(AiTradeReply, AcceptNeedsDeal) {
     std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"accept","mood":"flat","deal":null,"say":["Hm."]})", kCtx, &why));
+    EXPECT_FALSE(RunReply("accept flat\nHm.\n-\n", kCtx, &why));
 }
 
 TEST(AiTradeReply, BadAct) {
     std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"shout","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":120},"say":["Hm."]})",
-                     kCtx, &why));
+    EXPECT_FALSE(RunReply("shout warm\nHm.\n-\n", kCtx, &why));
 }
 
 TEST(AiTradeReply, BadMood) {
     std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"offer","mood":"angry","deal":{"side":"sell","item":"egg","qty":2,"price":120},"say":["Hm."]})",
-                     kCtx, &why));
+    EXPECT_FALSE(RunReply("offer angry\nHm.\nsell egg 2 120\n", kCtx, &why));
 }
 
-TEST(AiTradeReply, SayClauseWithPipe) {
+TEST(AiTradeReply, NotAString) {
     std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"chat","mood":"flat","deal":null,"say":["Hm|hm."]})", "{}", &why));
+    AiJson out;
+    out.kind = AiJson::Obj;
+    AiJson ctx;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse(kCtx, &ctx, &err));
+    EXPECT_FALSE(Ai_ValidateTradeReply(out, ctx, &why));
+    ExpectReason(why, "not a string");
 }
 
-TEST(AiTradeReply, SayTooManyClauses) {
-    std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"chat","mood":"flat","deal":null,"say":["a","b","c","d","e"]})", "{}", &why));
+// Helper: "" when Ai_ParseTradeText succeeds, else the reason string.
+static std::string ParseWhy(const std::string& text) {
+    AiJson obj;
+    std::string reason;
+    Ai_ParseTradeText(text, &obj, &reason);
+    return reason;
 }
 
-TEST(AiTradeReply, SayOverByteBudget) {
-    std::string why;
-    // Four clauses of 31 'a' bytes each: 124 bytes in total, over the 120-byte budget; 30 each (120) passes.
-    const std::string c31 = "\"" + std::string(31, 'a') + "\"";
-    const std::string c30 = "\"" + std::string(30, 'a') + "\"";
-    const std::string head = R"({"act":"chat","mood":"flat","deal":null,"say":[)";
-    const std::string over = head + c31 + "," + c31 + "," + c31 + "," + c31 + "]}";
-    const std::string fits = head + c30 + "," + c30 + "," + c30 + "," + c30 + "]}";
-    EXPECT_FALSE(RunReply(over.c_str(), "{}", &why));
-    EXPECT_TRUE(RunReply(fits.c_str(), "{}", &why)) << why;
+TEST(AiTradeText, RoundTrip) {
+    const char* texts[] = {
+        "offer warm\nTwo eggs, one silver twenty.\nsell egg 2 120\n",
+        "chat flat\nHm.\n-\n",
+        "counter stern\nNo.|Maybe, maybe not.|Fine!\nbuy shears 4 148\n",
+        "accept glad\nDone.\nsell egg 999 99999\n"
+    };
+    for (const char* text : texts) {
+        AiJson obj;
+        std::string reason;
+        ASSERT_TRUE(Ai_ParseTradeText(text, &obj, &reason)) << reason;
+        EXPECT_EQ(Ai_RenderTradeText(obj), text) << "text: " << text;
+    }
+    // Extra checks on the first text.
+    AiJson obj;
+    std::string reason;
+    ASSERT_TRUE(Ai_ParseTradeText(texts[0], &obj, &reason));
+    const AiJson* act = obj.Get("act");
+    ASSERT_NE(act, nullptr);
+    EXPECT_EQ(act->s, "offer");
+    const AiJson* mood = obj.Get("mood");
+    ASSERT_NE(mood, nullptr);
+    EXPECT_EQ(mood->s, "warm");
+    const AiJson* deal = obj.Get("deal");
+    ASSERT_NE(deal, nullptr);
+    const AiJson* qty = deal->Get("qty");
+    ASSERT_NE(qty, nullptr);
+    EXPECT_EQ(qty->n, 2.0);
+    const AiJson* price = deal->Get("price");
+    ASSERT_NE(price, nullptr);
+    EXPECT_EQ(price->n, 120.0);
+    const AiJson* say = obj.Get("say");
+    ASSERT_NE(say, nullptr);
+    EXPECT_EQ(say->arr.size(), 1u);
 }
 
-TEST(AiTradeReply, ExtraKey) {
-    std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":120},"say":["Hm."],"note":"x"})",
-                     kCtx, &why));
+TEST(AiTradeText, Accepts) {
+    // A clause of exactly 70 chars ("A" + 69 'a').
+    std::string clause70 = "A" + std::string(69, 'a');
+    EXPECT_EQ(ParseWhy("offer warm\n" + clause70 + "\nsell egg 2 120\n"), "");
+    // 3 clauses.
+    EXPECT_EQ(ParseWhy("offer warm\nHm.|Ha.|Hi.\nsell egg 2 120\n"), "");
+    // item "ab" and a 32-char id ("a" + 31 'b').
+    EXPECT_EQ(ParseWhy("offer warm\nHm.\nsell ab 2 120\n"), "");
+    std::string id32 = "a" + std::string(31, 'b');
+    EXPECT_EQ(ParseWhy("offer warm\nHm.\nsell " + id32 + " 2 120\n"), "");
+    // qty 1 price 1.
+    EXPECT_EQ(ParseWhy("offer warm\nHm.\nsell egg 1 1\n"), "");
+    // qty 999 price 99999.
+    EXPECT_EQ(ParseWhy("offer warm\nHm.\nsell egg 999 99999\n"), "");
 }
 
-TEST(AiTradeReply, NotAnObject) {
-    std::string why;
-    EXPECT_FALSE(RunReply("\"just words\"", kCtx, &why));
-}
-
-TEST(AiTradeReply, PriceNotAnInteger) {
-    std::string why;
-    EXPECT_FALSE(RunReply(R"({"act":"offer","mood":"warm","deal":{"side":"sell","item":"egg","qty":2,"price":120.5},"say":["Hm."]})",
-                     kCtx, &why));
+TEST(AiTradeText, Rejects) {
+    // No final newline.
+    EXPECT_NE(ParseWhy("chat flat\nHm.\n-").find("no final newline"), std::string::npos);
+    // Need 3 lines.
+    EXPECT_NE(ParseWhy("chat flat\nHm.\n-\n-\n").find("need 3 lines"), std::string::npos);
+    // 0 clauses (empty clause after split).
+    EXPECT_NE(ParseWhy("chat flat\n\n-\n").find("bad clause"), std::string::npos);
+    // Too many clauses.
+    EXPECT_NE(ParseWhy("chat flat\nOne.|Two.|Three.|Four.\n-\n").find("too many clauses"), std::string::npos);
+    // Clause of 71 chars ("A" + 70 'a').
+    std::string clause71 = "A" + std::string(70, 'a');
+    EXPECT_NE(ParseWhy("chat flat\n" + clause71 + "\n-\n").find("bad clause"), std::string::npos);
+    // Clause with digit.
+    EXPECT_NE(ParseWhy("chat flat\nTwo eggs for 5.\n-\n").find("bad clause"), std::string::npos);
+    // Clauses starting with space, period, or containing quote.
+    EXPECT_NE(ParseWhy("chat flat\n Hm.\n-\n").find("bad clause"), std::string::npos);
+    EXPECT_NE(ParseWhy("chat flat\n.Hm\n-\n").find("bad clause"), std::string::npos);
+    EXPECT_NE(ParseWhy("chat flat\nHm\"\n-\n").find("bad clause"), std::string::npos);
+    // Non-deal act with deal line.
+    EXPECT_NE(ParseWhy("chat flat\nHm.\nsell egg 2 120\n").find("non-deal"), std::string::npos);
+    // Deal act with bad deal line "Hm.".
+    EXPECT_NE(ParseWhy("offer warm\nHm.\n-\n").find("bad deal line"), std::string::npos);
+    // Various bad deal lines for act offer.
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell egg 0 120\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell egg 1000 120\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell egg 2 100000\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell egg 2 0\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell egg 02 120\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell e 2 120\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell Egg 2 120\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\ntrade egg 2 120\n").find("bad deal line"), std::string::npos);
+    EXPECT_NE(ParseWhy("offer warm\nHm.\nsell egg 2  120\n").find("bad deal line"), std::string::npos);
+    // Bad act.
+    EXPECT_NE(ParseWhy("Offer warm\nHm.\n-\n").find("bad act"), std::string::npos);
+    // Bad mood.
+    EXPECT_NE(ParseWhy("offer angry\nHm.\nsell egg 2 120\n").find("bad mood"), std::string::npos);
+    // Bad header (two spaces).
+    EXPECT_NE(ParseWhy("offer  warm\nHm.\nsell egg 2 120\n").find("bad header"), std::string::npos);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
