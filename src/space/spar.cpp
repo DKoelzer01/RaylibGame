@@ -641,7 +641,7 @@ static std::vector<GymFight> GymRunAllAt(const GymConfig& cfg) {
 
     // (#3248) --gym-cunning overrides the species row's cunning; the cap keeps the picker's weights sane.
     CreatureSpec spec = *c;
-    if (cfg.cunning >= 0.0f) spec.cunning = std::min(cfg.cunning, 1.0f);
+    if (cfg.cunning >= 0.0f) { spec.cunning = std::min(cfg.cunning, 1.0f); if (spec.cunning > 0.0f && spec.mind < Mind::Cunning2) spec.mind = Mind::Cunning2; } // (#3280) the override means a cunning mind
     if (cfg.squad >= 0) spec.squad = cfg.squad != 0; // (#3252)
     if (cfg.squadTokens > 0) spec.squadTokens = cfg.squadTokens;
     // (#3253) --gym-set key=value,... overrides single fields of the species row for this run only: the data files never change.

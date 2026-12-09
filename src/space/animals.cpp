@@ -1993,6 +1993,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     } else {
                         const DamageResult r = Combat_Damage(LocalSession(), e);
                         if (cs && Creature_HasMoves(*cs)) Move_NoteStrike(a.brain.mem, r.parried ? StrikeResult::Parried : r.dodged ? StrikeResult::Dodged : r.blocked ? StrikeResult::Blocked : StrikeResult::Hit); // (#3092) what it met, so the next pick learns
+                        if (cs && Creature_HasMoves(*cs) && !r.parried && !r.dodged) Move_NoteHit(a.brain.mem, r.dealt, e.amount); // (#3280) own-hit efficacy: dealt / raw of a hit that landed or was blocked (dodges and parries are already avoided)
                         if (cs && cs->corrode > 0 && !r.dodged && !r.parried && ToolOf(terrainTool.heldTool).type != ToolType::Hands) { // (#1226) its touch eats the tool
                             ToolWear_OnStroke(terrainTool.heldTool, cs->corrode);
                             GameUI_Toast(TextFormat("The %s corrodes your %s", s.name.c_str(), terrainTool.heldTool.c_str()));

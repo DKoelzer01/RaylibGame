@@ -550,6 +550,7 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
     // 1. Decay fight memory, track swing rising edge.
     s.mem.swings *= expf(-dt / c.mt.swingDecay);
     s.mem.avoided *= expf(-dt / c.mt.avoidDecay);
+    s.mem.efficacy = 1.0f - (1.0f - s.mem.efficacy) * expf(-dt / c.mt.effDecay); // (#3280) recovers to 1; exactly 1 stays 1
     if (in.targetSwinging && !s.mem.swingOn) { s.mem.swings += 1.0f; s.mem.lastSwing = in.now; }
     s.mem.swingOn = in.targetSwinging;
 
@@ -595,9 +596,10 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
     if (in.now >= s.nextPick) {
         bool attackOk = Motor_Phase(s.motor, in.now, c.cooldown) == MotorPhase::Ready && in.now >= s.gapUntil;
         float w[(int)MoveKind::Count];
-        Senses sn = in.sense; sn.health01 = in.health01; // (#3248) what it knows of itself comes from the brain input
+        Senses sn = Mind_Senses(c.mind, in.sense); sn.health01 = in.health01; // (#3280) the mind level decides which senses the picker gets; (#3248) what it knows of itself comes from the brain input
         PickTrace tr; PickTrace* tp = Creatures_Reasons() ? &tr : nullptr;
-        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w, &sn, &s.knobs, tp);
+        const FightMemory mem = Mind_Memory(c.mind, s.mem); // (#3280) a beast gets a zeroed memory (s.mem itself is still kept)
+        Move_Weights(c, mem, t.dist, attackOk, in.now, w, &sn, &s.knobs, tp);
         Move_SquadAdjust(c, in.role, in.attackDenied, t.dist, w, tp); // (#3252) squad roles and attack tokens
         MoveKind k = Move_Pick(w, Move_Rand01(s.rng)); // the roll is always drawn, so a forced pick keeps the same sequence
         const MoveKind rolled = k;
@@ -858,9 +860,17 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
         mul(MoveKind::Heavy, c.mt.calmHeavy, "mt_calmheavy", "target's swing ran down");
         mul(MoveKind::Light, c.mt.calmLight, "mt_calmlight", "target's swing ran down");
     }
+    // (#3280) Its own hits do little (armour, a shield): back off and strike less. t is 0 at effLow and 1 at efficacy 0; no effect at or above effLow.
+    if (m.efficacy < c.mt.effLow && c.mt.effLow > 0.0f) {
+        const float t = std::clamp((c.mt.effLow - m.efficacy) / c.mt.effLow, 0.0f, 1.0f);
+        mul(MoveKind::BackOff, 1.0f + t * (c.mt.effBack - 1.0f), "mt_effback", "its hits do little");
+        mul(MoveKind::Light, 1.0f + t * (c.mt.effAttack - 1.0f), "mt_effattack", "its hits do little");
+        mul(MoveKind::Heavy, 1.0f + t * (c.mt.effAttack - 1.0f), "mt_effattack", "its hits do little");
+        mul(MoveKind::Feint, 1.0f + t * (c.mt.effAttack - 1.0f), "mt_effattack", "its hits do little");
+    }
     // (#3248) What it sees of the target and of itself: each gain is the multiplier at cunning 1, blended by c.cunning.
-    // (#3249) The cunning knob moves the effective cunning (a beast can learn to read a target, a schemer less).
-    const float cun = std::clamp(c.cunning + Knob_M(kk.cunning), 0.0f, 1.0f);
+    // (#3249) The cunning knob moves the effective cunning, inside the cap of the creature's mind level (#3280).
+    const float cun = std::clamp(c.cunning + Knob_M(kk.cunning), 0.0f, Mind_CunningCap(c.mind)); // (#3280) the mind level caps cunning; the knob moves it only inside the cap
     if (cun > 0.0f && sn) {
         auto mix = [&](float g) { return 1.0f + cun * (g - 1.0f); };
         if (sn->known) {
@@ -1240,11 +1250,11 @@ TEST(Creatures, MoveMemoryShiftsMix) {
     EXPECT_GT(backB, backA);
 }
 
-// (#3249) The spec's knob creature: territorial, 12 m range, retreat at 0.4 health, 1.8 m reach, all five moves.
+// (#3249) The spec's knob creature: territorial, 12 m range, retreat at 0.4 health, 1.8 m reach, all five moves; mind=cunning2 so the personality knob and a set cunning act (#3280).
 CreatureSpec KnobSpec() {
     CreatureSpec c; std::string err;
     EXPECT_TRUE(Creatures_ParseLine("x | beast | aggro=territorial range=12 retreat=0.4 reach=1.8 mv_light=1 mv_circle=0.7 mv_back=0.4 "
-                                    "mv_heavy=0.5 mv_feint=0.5", c, &err)) << err;
+                                    "mv_heavy=0.5 mv_feint=0.5 mind=cunning2", c, &err)) << err;
     c.factionIdx = Factions().find(c.faction);
     return c;
 }
