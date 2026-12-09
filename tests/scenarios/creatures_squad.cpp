@@ -16,6 +16,7 @@
 
 namespace {
 struct St { Vector3 stand{}; uint64_t net[3] = {}; int thrown0 = 0; int peakBusy = 0; int attackSteps = 0; } S;
+struct St2 { uint64_t net = 0; bool winding = false; double windSeen = 0.0; } T2;
 
 Vector3 FeetLocal(ScenarioCtx& c) { return c.body->toLocal((player.position - c.world.renderOrigin).toFloat()); }
 int Idx(int k) { return Animals_FindNet(S.net[k]); }
@@ -79,6 +80,52 @@ SCENARIO("creatures/arena-squad") {
         c.gt("steps with someone in an attack", S.attackSteps, 20);
         c.gt("stones thrown", Animals_ProjectilesThrown() - S.thrown0, 0.5);
         survival.health = 100.0f;
+        return true;
+    });
+}
+
+// creatures/thrower-flee-token (#3304): a lone thrower, 12 m off, winds up a throw; while it flees (mid wind-up) the squad
+//   attack token it held is freed, so Animals_SquadBusy reads 0 again.
+SCENARIO("creatures/thrower-flee-token") {
+    s.tags = { "creatures" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 90.0;
+    s.args = { "--day" };
+
+    s.step("settle", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play and an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        Animals_SetNaturalSpawns(false); Animals_SetThreats(true); worldDifficulty = 1;
+        player.flyMode = false;
+        player.spawnOn(c.world, *c.body, c.spawnDirWorld());
+        return true;
+    });
+    s.step("a lone thrower, 12 m off", 5.0, [](ScenarioCtx& c) {
+        if (c.t < 0.5) return false;
+        const Vector3 feet = FeetLocal(c), flat = Flat(c);
+        const int before = Animals_Count();
+        Animals_Spawn(c.world, *c.body, "cave_scavenger", Ground(c, feet, flat, 12.0f), 1, false, 0.01f);
+        if (Animals_Count() <= before) { c.fail("no scavenger"); return true; }
+        T2.net = Animals_NetId(Animals_Count() - 1);
+        Animals_TestSetGroup(Animals_FindNet(T2.net), T2.net, true);
+        survival.health = 100.0f;
+        return true;
+    });
+    s.step("it winds up a throw", 20.0, [](ScenarioCtx& c) {
+        survival.health = std::max(survival.health, 40.0f); survival.dead = false;
+        const int b = Animals_SquadBusy(T2.net);
+        c.waitingFor("the thrower's wind-up");
+        if (b < 1) return false;
+        const int i = Animals_FindNet(T2.net);
+        Animals_TestFlee(i, FeetLocal(c), 8.0f); // it flees from the player's spot for 8 s, mid wind-up
+        T2.windSeen = c.t;
+        return true;
+    });
+    s.step("fleeing, it frees the token", 6.0, [](ScenarioCtx& c) {
+        survival.health = std::max(survival.health, 40.0f); survival.dead = false;
+        if (c.t < 1.5) return false;
+        c.check("the thrower is alive", Animals_FindNet(T2.net) >= 0);
+        c.lt("busy while it flees", Animals_SquadBusy(T2.net), 0.5);
         return true;
     });
 }
