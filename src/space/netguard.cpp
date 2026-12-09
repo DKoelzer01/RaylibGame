@@ -165,6 +165,6 @@ TEST(NetGuardCast, MalformedIsAViolationAndServerKindsAreRefused) {
 
 TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_LE((int)NetMsg::Count, kGuardKinds - 8);
-    EXPECT_EQ((int)NetMsg::SpellFx, 64);
+    EXPECT_EQ((int)NetMsg::SkillSlot, 65);
 }
 #endif
