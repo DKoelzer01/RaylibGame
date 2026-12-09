@@ -88,6 +88,8 @@ struct SenseHistory {
     int count = 0, next = 0;   // ring: the newest is e[(next + 31) % 32]
 };
 Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float delay);
+// (#3290) A creature builds Senses only for the local player within this range (animals.cpp); the gym (spar.cpp) uses the same rule.
+constexpr float kSenseRange = 6.0f;
 
 // (#3249) Per-individual knobs, each 0..1, 0.5 = neutral (no effect). m = Knob_M(k) in [-1,1].
 struct Knobs { float aggression = 0.5f, caution = 0.5f, patience = 0.5f, cunning = 0.5f; };

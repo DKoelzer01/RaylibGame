@@ -1713,7 +1713,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             bi.peaceful = !threatsOn || Difficulty_ThreatScale() <= 0.0f;
             bi.self = selfPos;
             bi.targetSwinging = sameBody && tg->session == 0 && pdist < 6.0f && PlayerSwinging(); // (#3092) a swing within 6 m: it reads as a threat
-            if (sameBody && tg->session == 0 && pdist < 6.0f) bi.sense = Senses_Delayed(gPlayerSenseHist, PlayerSenses(), simClock, SenseReactDelay()); // (#3248) the local player only: the host has no melee state for a remote one (known stays false)
+            if (sameBody && tg->session == 0 && pdist < kSenseRange) bi.sense = Senses_Delayed(gPlayerSenseHist, PlayerSenses(), simClock, SenseReactDelay()); // (#3248) the local player only: the host has no melee state for a remote one (known stays false)
             Vector3 fire{};
             bi.nearFire = cs->fireScares && NearFire(selfPos, 14.0f, fire);
             bi.fire = fire;
@@ -1890,6 +1890,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             else hunting = (pdist < 12.0f || now < a.angryUntil) && pdist < 30.0f && !playerSafe;
         }
         if (!hunting) a.windUpAt = -1.0; // a wind-up broken off (the prey gone or safe) never lands later
+        if (!ranged) a.throwWindAt = -1.0; // (#3304) a throw wind-up broken off (fled, lost the prey, went for a pile) frees the squad attack token; the busy tests (Animals_SquadBusy, the token count) read throwWindAt >= 0
         const Vector3 curPos = a.pos.toFloat(); // where it stands for the rest of the step (a.pos changes only when it moves, at the end)
         if (hunting) {
             a.state = State::Hunt;
