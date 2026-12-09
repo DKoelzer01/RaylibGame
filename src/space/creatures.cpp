@@ -863,15 +863,18 @@ static constexpr float kHabitUp = 0.5f, kHabitDown = 0.33f;
 // (#3281) What the target's habits do to the mix: k is the share of the full shift, 0..1 = cun * conf(n) * share.
 static void Habit_Shifts(const CreatureSpec& c, const FightMemory& m, const Senses& sn, float cun, float out[(int)MoveKind::Count], PickTrace* tr) {
     cun = std::clamp(cun, 0.0f, 1.0f);
+    // (#3281) Shifts on the same move compound; the cap is per move, so they collect in acc first.
+    float acc[(int)MoveKind::Count];
+    for (float& a : acc) a = 1.0f;
     auto conf = [](float n) { return std::min(1.0f, n / 4.0f); }; // 4 answers or swings = full confidence
     auto up = [&](MoveKind mv, const char* tag, const char* why, float k) {
         const float f = 1.0f + kHabitUp * k;
-        out[(int)mv] *= f;
+        acc[(int)mv] *= f;
         if (tr) tr->add(tag, why, mv, f);
     };
     auto dn = [&](MoveKind mv, const char* tag, const char* why, float k) {
         const float f = 1.0f - kHabitDown * k;
-        out[(int)mv] *= f;
+        acc[(int)mv] *= f;
         if (tr) tr->add(tag, why, mv, f);
     };
     const float kb = cun * conf(m.defN) * m.blockS; // it blocks a lot
@@ -892,6 +895,13 @@ static void Habit_Shifts(const CreatureSpec& c, const FightMemory& m, const Sens
     if (kr > 0.0f) {
         if (m.rangeEma > 1.2f * c.reach) up(MoveKind::Approach, "habit_far", "target fights from afar", kr);
         else if (m.atkN > 0.0f && m.rangeEma < 0.7f * c.reach) up(MoveKind::BackOff, "habit_near", "target fights up close", kr);
+    }
+    // (#3281) The cap is per move: scale the compounded shifts once, and remember the correction.
+    const float lo = 1.0f - kHabitDown, hi = 1.0f + kHabitUp;
+    for (int i = 0; i < (int)MoveKind::Count; ++i) {
+        const float cl = std::clamp(acc[i], lo, hi);
+        if (tr && cl != acc[i]) tr->add("habit_cap", "habit shifts capped", (MoveKind)i, cl / acc[i]);
+        out[i] *= cl;
     }
 }
 
@@ -1489,6 +1499,39 @@ TEST(Creatures, HabitAfterBlockAndTrace) {
     bool found = false;
     for (int i = 0; i < tr.n; ++i) if (std::strcmp(tr.st[i].tag, "habit_afterblock") == 0) found = true;
     EXPECT_TRUE(found) << "the trace holds no habit_afterblock step";
+}
+
+// (#3281) Shifts on the same move compound but the cap is per move: the total stays within x1.5 / x0.67.
+TEST(Creatures, HabitShiftsCapPerMove) {
+    const CreatureSpec c = MindRow("cunning=1 mind=cunning2");
+    Senses sn; sn.known = true; sn.guardUp = true;
+    FightMemory m; m.lastSwing = 100.0;
+    m.afterBlockS = 1.0f; m.blkN = 8.0f; m.heavyS = 1.0f; m.atkN = 8.0f; // light down, circle up twice (afterblock + heavy)
+    FightMemory base; base.lastSwing = 100.0; // a fresh memory: no habit shift
+    float wBase[(int)MoveKind::Count], w[(int)MoveKind::Count];
+    Move_Weights(c, base, 0.5f, true, 100.0, wBase, &sn, nullptr);
+    PickTrace tr;
+    Move_Weights(c, m, 0.5f, true, 100.0, w, &sn, nullptr, &tr);
+    EXPECT_GT(w[(int)MoveKind::Circle] / wBase[(int)MoveKind::Circle], 1.0f);
+    EXPECT_LE(w[(int)MoveKind::Circle] / wBase[(int)MoveKind::Circle], 1.5f + 1e-4f);
+    bool capped = false;
+    for (int i = 0; i < tr.n; ++i) if (std::strcmp(tr.st[i].tag, "habit_cap") == 0) capped = true;
+    EXPECT_TRUE(capped) << "the trace holds no habit_cap step";
+
+    FightMemory m2; m2.lastSwing = 100.0;
+    m2.defN = 8.0f; m2.blockS = 0.5f; m2.parryS = 0.5f; // feint up twice (block + parry), heavy down twice (parry + light)
+    float w2[(int)MoveKind::Count];
+    Move_Weights(c, m2, 0.5f, true, 100.0, w2, &sn, nullptr);
+    EXPECT_GT(w2[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.0f);
+    EXPECT_LE(w2[(int)MoveKind::Feint] / wBase[(int)MoveKind::Feint], 1.5f + 1e-4f);
+    EXPECT_GE(w2[(int)MoveKind::Heavy] / wBase[(int)MoveKind::Heavy], 0.67f - 1e-4f);
+
+    for (int i = 0; i < (int)MoveKind::Count; ++i) if (wBase[i] > 0.0f) {
+        EXPECT_GE(w[i] / wBase[i], 0.67f - 1e-4f) << Move_Name((MoveKind)i);
+        EXPECT_LE(w[i] / wBase[i], 1.5f + 1e-4f) << Move_Name((MoveKind)i);
+        EXPECT_GE(w2[i] / wBase[i], 0.67f - 1e-4f) << Move_Name((MoveKind)i);
+        EXPECT_LE(w2[i] / wBase[i], 1.5f + 1e-4f) << Move_Name((MoveKind)i);
+    }
 }
 
 TEST(Creatures, MindDefaultSameOnEveryDifficulty) { // (#3280)
