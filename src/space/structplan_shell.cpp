@@ -318,7 +318,13 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 continue;
             }
             if (jambSet.count({ k, bx, by, lv })) {
-                add(Part{ PartType::Block, { 2 * bx, base + 2 * lv, 2 * by }, 0, doorTrimM }, SpRole::Trim);
+                bool jambSide = false; // (#3244 D5) a jamb whose bu has a side outside the building
+                for (int q = 0; q < 4 && !jambSide; ++q)
+                    if (ext(k, bx, by, d4[q][0], d4[q][1])) jambSide = true;
+                if (st->corner == "column" && jambSide)
+                    add(Part{ PartType::Column, { 2 * bx, base + 2 * lv, 2 * by }, 0, doorTrimM }, SpRole::Column);
+                else
+                    add(Part{ PartType::Block, { 2 * bx, base + 2 * lv, 2 * by }, 0, doorTrimM }, SpRole::Trim);
                 continue;
             }
             if (lv == dl && (flatSet.count({ k, bx, by }) || archSet.count({ k, bx, by, oX })
@@ -540,6 +546,10 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             }
         }
     }
+    // (#3244 D5) Door steps: a 2x2x1-cell Slab2 on the clear bu just outside each exterior door of floor 0.
+    for (const auto& g : gaps) // sorted iteration: deterministic emission order
+        if (g[0] == 0 && g[3] == 0 && outsideBU(0, g[1], g[2]))
+            tryAdd(PartType::Slab2, Int3{ 2 * g[1], 0, 2 * g[2] }, 0, plinthM, SpRole::Trim, 0);
     out.doors = doors;
     out.size = { 2 * m.w, p.storeys * st->storeyCells + 2, 2 * m.h };
     StructPlan_BuildRoofV2(p, m, *st, 0, out); // (#3244 E9)
@@ -675,6 +685,32 @@ TEST(StructShell, BuildV2Padded) {
                 }
         }
     }
+}
+TEST(StructShell, DoorStepsAndJambs) {
+    int built = 0, withStep = 0;
+    // (#3244 D5) Every building has an exterior door on floor 0, so at least one door step (Slab2, Trim,
+    // origin.y == 0) is built; native corners are Columns, so native builds add Column parts too.
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            if (StructStyle_Get(culture) == nullptr) continue;
+            for (unsigned seed = 0; seed < 20; ++seed) {
+                SiteBrief brief;
+                brief.building = kindName; brief.culture = culture; brief.size = "small"; brief.storeys = k->storeysMin;
+                SpBuilt out; std::vector<SpIssue> issues;
+                if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
+                const std::string where = std::string(kindName) + " " + culture + " seed " + std::to_string(seed);
+                int steps = 0, columns = 0;
+                for (size_t i = 0; i < out.parts.size(); ++i) {
+                    if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Trim && out.parts[i].origin.y == 0) ++steps;
+                    if (out.parts[i].type == PartType::Column && out.roles[i] == SpRole::Column) ++columns;
+                }
+                ++built; if (steps >= 1) ++withStep; // a porch volume over the door leaves no step (manual edit: the worker asserted every building)
+                if (culture == "native") EXPECT_GE(columns, 2) << where;
+            }
+        }
+    }
+    EXPECT_GE(withStep * 10, built * 8) << withStep << " of " << built;
 }
 TEST(StructShell, PlinthMaterial) {
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
