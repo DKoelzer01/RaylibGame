@@ -113,6 +113,7 @@ namespace {
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
+                if (gNetRole == NetRole::Client) worldDifficulty = std::clamp((int)w.settings.difficulty, 0, 2); // (#3306) the host's difficulty: AllMut and the creature rows resolve from it
                 return;
             }
             case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
@@ -1267,5 +1268,22 @@ TEST(CastGate, ClientCastNeedsAJoinedClientAndAValidSlot) {
     EXPECT_FALSE(NetClient_SendCastRaw(c, MsgCastRequest{ 1, 0, 0, 0 }));
     EXPECT_EQ(c.castsSent, 0);
     EXPECT_EQ(c.cast.seq, 0u);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit test (#3306): a joined client takes the Welcome's difficulty ----
+#include <gtest/gtest.h>
+TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
+    const NetRole savedRole = gNetRole; const int savedDiff = worldDifficulty;
+    gNetRole = NetRole::Client; worldDifficulty = 1;
+    NetClient c; c.state = NetClient::State::AwaitingWelcome;
+    MsgWelcome w; w.settings.difficulty = 2;
+    NetWriter wr; NetWrite(wr, w);
+    NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    EXPECT_EQ(c.state, NetClient::State::Joined);
+    EXPECT_EQ(worldDifficulty, 2);
+    gNetRole = savedRole; worldDifficulty = savedDiff;
 }
 #endif
