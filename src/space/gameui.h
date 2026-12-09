@@ -57,5 +57,9 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
 void GameUI_OpenContainer(uint64_t body, uint32_t plot, int part, int partType);
 bool GameUI_ContainerOpen();
 void GameUI_CloseContainer();
+// (#3289 P11b) A free storage object (crate, barrel; RMB on it): the chest's screen over its cells (freestore.h).
+void GameUI_OpenFreeStore(uint64_t body, uint32_t plot, uint32_t freeId);
+uint32_t GameUI_OpenFreeStoreId(); // the free storage object shown (0: none, or a part's screen)
+InvSlot GameUI_TestContainerClick(int slot, int cell, bool shift); // (tests) a click on a storage slot (cell < 0) or inventory cell; the cursor after
 
 #endif

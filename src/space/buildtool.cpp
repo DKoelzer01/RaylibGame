@@ -25,6 +25,7 @@
 #include "structures.h" // (#1641 slice 2c) breakable props
 #include "freecatalog.h" // (#3289) FreeCatalog_Get, the dropped object's item
 #include "freetool.h"    // (#3289 P8) the free-object mode, picking free objects up
+#include "freestore.h"   // (#3289 P11b) RMB opens a free storage object
 #include "blueprint.h"
 #include <deque>
 #include "claims.h"
@@ -1028,6 +1029,7 @@ void BuildTool_DrawHUD() {
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
+    struct FreeStoreAim { uint64_t body = 0; uint32_t plot = 0, id = 0; } freeStoreAim; // (#3289 P11b) a free storage object, aimed (id 0: none)
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
     double crankAt = -10.0; // (#1269) the last frame a hand crank was turned (GetTime)
@@ -1055,7 +1057,9 @@ namespace {
 // look-only rotation parts (shafts, cogs, gauges) do nothing on RMB, so the held item's RMB may fire at them (a block placed
 // against a shaft). In build mode RMB places parts instead, and no interactable takes it.
 bool AimTakesRmb() {
-    if (buildTool.active || machineAim.part < 0) return false;
+    if (buildTool.active) return false;
+    if (freeStoreAim.id != 0) return true; // (#3289 P11b) RMB opens a crate or barrel
+    if (machineAim.part < 0) return false;
     if (machineAim.type == PartType::Cable) return false;
     return !(IsRotationPart(machineAim.type) && !IsMachine(machineAim.type));
 }
@@ -1106,6 +1110,7 @@ namespace {
 void MachineInteract(Scene& world, const PlayerInput& in) {
     machineAim = MachineAim{};
     farmAim = FarmAim{};
+    freeStoreAim = FreeStoreAim{};
     Planetoid* body = player.nearest;
     if (!body || player.flyMode) return;
     Vector3 dir, ld; DVec3 lo;
@@ -1129,6 +1134,25 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             best = dd;
             machineAim = { body->id, pl->id, dp, pl->parts[dp].type };
         }
+    }
+    // (#3289 P11b) A free storage object (crate, barrel) nearer than any machine and not behind the ground: RMB (outside build
+    // mode) opens its cells in the chest screen.
+    if (body->plots) {
+        Plot* fp = nullptr;
+        uint32_t fid = 0;
+        float fd = 0.0f;
+        TerrainHit fth;
+        if (FreeTool_Pick(*body, lo, ld, best, fp, fid, fd) && FreeStore_Slots(*fp, fid) > 0
+            && !(RaycastTerrain(world, Ray{ world.camera.position, dir }, fd * body->scale, fth) && fth.planetoid == body && fth.distance < fd * body->scale))
+            freeStoreAim = { body->id, fp->id, fid };
+    }
+    if (freeStoreAim.id != 0) {
+        machineAim = MachineAim{};
+        if (in.enabled && !buildTool.active && in.hit(Act::Secondary)) {
+            GameUI_OpenFreeStore(freeStoreAim.body, freeStoreAim.plot, freeStoreAim.id);
+            Audio_Play(Sfx::Pickup, 0.3f, 1.0f);
+        }
+        return;
     }
     // Farmland (#1085): tilled ground, or a crop on it, nearer than any machine. I plants seeds you carry there, O harvests
     // the crop there.
