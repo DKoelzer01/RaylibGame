@@ -83,6 +83,7 @@ enum class PartType : uint8_t {
     Slab2, Slope2, Corner2, Pane2, Panel2, Stair,                   // (#3244 E1) structure pieces of the bigger sizes
     Arch, Column, WindowFrame, Decor, DecorTall,                    // (#3244 E1) decoration: shapes, not a structure (built by hand, not from a material)
     SlopeLow,   // (#3244 R4) low roof wedge: 2 wide, 2 high, 4 long (rise 1 per 2 run), material shape
+    Brace,   // (#3244 P4) diagonal board in a 2 x 2 (x,y) box, 1 cell deep (z), material shape
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -103,7 +104,7 @@ struct Part;
 extern bool (*gPartArtModelOf)(const Part& p);
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
 inline bool IsBeam(PartType t) { return t == PartType::Beam2 || t == PartType::Beam4 || t == PartType::Beam8; } // a placement mode now: a line of cubes (#200)
-inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post) || (t >= PartType::Slab2 && t <= PartType::Stair) || t == PartType::SlopeLow; } // structure: built from a material
+inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post) || (t >= PartType::Slab2 && t <= PartType::Stair) || t == PartType::SlopeLow || t == PartType::Brace; } // structure: built from a material
 // The shapes in the build wheel's order (the detail shapes of M21 after the beams).
 constexpr PartType kShapes[] = { PartType::Cube, PartType::Block, PartType::Slope, PartType::Corner, PartType::Beam2, PartType::Beam4, PartType::Beam8,
                                  PartType::Slab, PartType::Panel, PartType::Pane, PartType::Post,

@@ -81,6 +81,7 @@ constexpr const char* kPartSaveNames[] = {
     // (#3244)
     "Slab2", "Slope2", "Corner2", "Pane2", "Panel2", "Stair", "Arch", "Column", "WindowFrame", "Decor", "DecorTall",
     "SlopeLow", // (#3244 R4)
+    "Brace", // (#3244 P4)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -236,6 +237,7 @@ const char* PartName(PartType t) {
         case PartType::Decor: return "Decor";
         case PartType::DecorTall: return "Decor (tall)";
         case PartType::SlopeLow: return "Slope 2:1";
+        case PartType::Brace: return "Brace";
         default: return "?";
     }
 }
@@ -764,13 +766,20 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::DecorTall: // (#3244 E1) 2 x 4 x 2 (y up to 3)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 4; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
-        case PartType::SlopeLow: { // wedge y + z/2 <= 2 over part-space x 0..1, y 0..1, z 0..3, rising toward -z
+        case PartType::SlopeLow: { // wedge y + z/2 <= 2 over part-space x 0..1, y 0..1, z 1..4 (the z offset keeps a near and a far wedge from sharing an origin), rising toward -z
             auto cut = [](float d) { CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0.5f }; s.d[0] = d; return s; };
             for (int x = 0; x < 2; ++x) {
-                out.push_back({ { x, 0, 0 }, full }); out.push_back({ { x, 1, 0 }, cut(1.0f) });
-                out.push_back({ { x, 0, 1 }, full }); out.push_back({ { x, 1, 1 }, cut(0.5f) });
-                out.push_back({ { x, 0, 2 }, cut(1.0f) }); out.push_back({ { x, 0, 3 }, cut(0.5f) });
+                out.push_back({ { x, 0, 1 }, full }); out.push_back({ { x, 1, 1 }, cut(1.0f) });
+                out.push_back({ { x, 0, 2 }, full }); out.push_back({ { x, 1, 2 }, cut(0.5f) });
+                out.push_back({ { x, 0, 3 }, cut(1.0f) }); out.push_back({ { x, 0, 4 }, cut(0.5f) });
             }
+            break; }
+        case PartType::Brace: { // the strip |Y - X| <= 0.5 over the 2 x 2 x 1 box (part space), from low-left to up-right
+            CellShape both; both.full = false; both.planes = 2; both.n[0] = { -1, 1, 0 }; both.d[0] = 0.5f; both.n[1] = { 1, -1, 0 }; both.d[1] = 0.5f;
+            CellShape upper; upper.full = false; upper.planes = 1; upper.n[0] = { -1, 1, 0 }; upper.d[0] = -0.5f; // cell (x 0, y 1)
+            CellShape lower; lower.full = false; lower.planes = 1; lower.n[0] = { 1, -1, 0 }; lower.d[0] = -0.5f; // cell (x 1, y 0)
+            out.push_back({ { 0, 0, 0 }, both }); out.push_back({ { 1, 1, 0 }, both });
+            out.push_back({ { 0, 1, 0 }, upper }); out.push_back({ { 1, 0, 0 }, lower });
             break; }
         default: break;
     }
@@ -2002,13 +2011,14 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 }
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
-    EXPECT_EQ((int)PartType::SlopeLow, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 12);
+    EXPECT_EQ((int)PartType::Brace, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 13);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
     EXPECT_TRUE(IsShape(PartType::SlopeLow));
+    EXPECT_TRUE(IsShape(PartType::Brace));
     EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
     EXPECT_EQ(kShapeCount, 17);
 }
@@ -2081,8 +2091,36 @@ TEST(PlotsNewParts, SlopeLowCells) {
         maxZ = std::max(maxZ, c.first.z);
     }
     EXPECT_EQ(maxY, 1);
-    EXPECT_EQ(maxZ, 3);
+    EXPECT_EQ(maxZ, 4);
     EXPECT_EQ(PartCostCount(PartType::SlopeLow), 6);
+}
+
+// (#3244 P4) Brace: the diagonal board in the 2 x 2 x 1 box, 4 cells on the |Y - X| <= 0.5 strip.
+TEST(PlotsNewParts, BraceCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::Brace);
+    ASSERT_EQ(cells.size(), 4u);
+    int full = 0, twoPlanes = 0, onePlane = 0;
+    int maxX = 0, maxY = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        if (c.second.planes == 2) ++twoPlanes;
+        if (c.second.planes == 1) ++onePlane;
+        EXPECT_EQ(c.first.z, 0) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        maxX = std::max(maxX, c.first.x);
+        maxY = std::max(maxY, c.first.y);
+    }
+    EXPECT_EQ(full, 0);
+    EXPECT_EQ(twoPlanes, 2);
+    EXPECT_EQ(onePlane, 2);
+    EXPECT_EQ(maxX, 1);
+    EXPECT_EQ(maxY, 1);
+    EXPECT_EQ(PartCostCount(PartType::Brace), 1);
 }
 
 // (#3244 E3) The 11 new part types' costs: guessed counts, Pane2 the glass item, the rest stone brick.
