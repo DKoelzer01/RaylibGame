@@ -72,8 +72,9 @@ or on by default.
 Gates and stop points:
 - Step 0 / 0b: if the frame cost cannot meet the pass line, report and fall back to the 0.8 B default or no live model.
 - Step 4: must match llama.cpp per layer within two spec rounds, or the work stops.
-- Step 5: the bespoke CPU path must reach at least 0.8x llama.cpp's tokens/s on the same model, quant and threads, or
-  the runtime work stops.
+- Step 5: the bespoke CPU path's tokens/s is compared with llama.cpp's on the same model, quant and threads as a
+  baseline only. The earlier "0.8x or stop" gate was lifted by the user on 2026-12-09 (see Decisions): the game must
+  never need a separate program beside it, so the runtime goes ahead whatever the ratio.
 
 Tests: per-layer golden against llama.cpp reference logits (tolerance bands; synthetic model in CI, a real 0.8 B
 golden on the runner); tokenizer golden; adapter golden against `llama.cpp --lora`; CPU/GPU parity like the terrain
@@ -103,6 +104,8 @@ refusing out-of-rules requests such as prompt injection), versioned model files 
   fallback stays for "off" and failures. This replaces U4 (23:58), the plan's "optional pack the player places" and
   #3089 Q6 "weights an optional download". Note: the #3116 body still carries the older "others may be accessory
   downloads" wording; the 00:05 ruling wins.
+- 2026-12-09 10:35 (user, #3120): the llama.cpp tokens/s comparison is a baseline for comparison, not a stop point. The
+  shipped game never requires a separate program beside it, so the bespoke runtime continues whatever the ratio.
 - 2026-12-08 01:08 (user, #3136): responsiveness features become step 7d (#3140); see voice-and-npc-dialogue.md.
 
 ## Build status and steps
@@ -116,8 +119,8 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 | 2 | `.rbm` format, GGUF reader, rbmconvert, llmrun skeleton | #3117 | core, M | 0 | open |
 | 3 | Tokenizer | #3118 | core, M | 2 | open |
 | 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | open |
-| 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; 0.8x speed gate | #3120 | core, M | 4 | open |
-| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | open |
+| 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; llama.cpp comparison (baseline, not a gate) | #3120 | core, M | 4 | kernels, dispatch, pool, `llmrun bench` in review (see "Step 5 status") |
+| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | compiler, masks, sampler and the masked decode loop in review (see "Step 6 status") |
 | 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | open |
 | 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | open |
 | 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | open |
@@ -132,6 +135,60 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 6.48 ms; on 107 FPS / 9.33 ms (+44%, 28 GB/s); on with NTA prefetch 137 FPS / 7.30 ms (+13%); on with a 20 ms pause per
 pass 115 FPS / 8.73 ms. NTA prefetch removes about 70% of the cost. Single runs, no p99 yet; repeats, p99, NTA plus duty
 cycling and a token-rate-matched pass rate come next.
+
+## Step 5 status (#3120)
+Code (src/engine/llm/): `llm_kernels.h` (dispatch API), `llm_k_avx2.cpp` and `llm_k_avx512.cpp` (Q8_0, Q6_K, Q4_K dot
+kernels; ggml's sign/abs + maddubs technique, MIT, with a VNNI `vpdpbusd` form), `llm_dispatch.cpp` (CPUID via
+`__builtin_cpu_supports`; `RAYLIBGAME_LLM_ISA=scalar|avx2|avx512` caps it), `llm_pool.*` (`LlmPool`: the caller plus
+threads-1 workers pull row chunks from an atomic counter; priority per request kind, below normal or lowest;
+`Llm_MatVecPool`), `llm_ktest.h` (shared test helper). Kernels use per-function `target` attributes, not per-file
+`-mavx2`, so no AVX code can leak into a shared inline function, and only unaligned loads, so the MinGW stack-alignment
+problem does not arise (no workaround flag was needed). Every kernel is bit-exact against the scalar twin `Llm_DotRowQ`
+(integer sums are exact; the float step is the twin's); `LlmKernelAvx2.*`, `LlmKernelAvx512.*` and `LlmDispatch.*` pass
+on this PC's Zen 5 (MinGW, -O3) and the AVX2 ones in the Linux sandbox. `Llm_MatVec` (twin path) already uses the
+dispatch. `llmrun bench <q8|q6k|q4k> <threads> [tokens]` streams the weights of a Qwen3-1.7B-class model (28 layers,
+7 matrices each, plus the 151936-row head; matvecs only, no attention) once per token.
+
+Numbers (2026-12-09, this PC, -O3, quiet slot, 3 timed tokens after a warm-up, tokens/s of the matvecs):
+| quant | threads | scalar | AVX2 | AVX-512 VNNI |
+|---|---|---|---|---|
+| Q8_0 (1.74 GB) | 1 | 8.9 | 16.2 | 17.1 |
+| Q8_0 | 2 | 13.8 | 17.4 | 19.8 |
+| Q6_K (1.35 GB) | 1 | 0.97 | 15.5 | 21.0 |
+| Q6_K | 2 | 1.84 | 19.0 | 21.1 |
+Two threads scale poorly (about 30 GB/s reached); the Q8_0 kernel does one horizontal integer sum per block and is the
+next thing to tune.
+
+llama.cpp baseline (2026-12-09, user OK 12:12; same PC, quiet slot, release b13104 `bin-win-cpu-x64`, its zen4 CPU
+backend, `llama-bench -p 0 -n 64 -r 3`, tg64 tokens/s of the whole decode). Models: Qwen3-1.7B Q8_0 from
+Qwen/Qwen3-1.7B-GGUF, Qwen3-1.7B Q6_K from unsloth/Qwen3-1.7B-GGUF, kept in `build/llm-baseline/models/`
+(SHA256 Q8_0 `061b54da...cb1a`, Q6_K `6a9cadec...207a`). Ours is the AVX-512 matvec-only bench above, so the ratio is an
+upper bound on our relative speed (attention at a short context is small, but our real forward pass is not measured; the
+step 4 loader was not tried on this GGUF):
+| quant | threads | llama.cpp tg64 | ours (matvec) | ratio |
+|---|---|---|---|---|
+| Q8_0 | 1 | 22.9 | 17.1 | 0.75 |
+| Q8_0 | 2 | 24.9 | 19.8 | 0.80 |
+| Q6_K | 1 | 25.5 | 21.0 | 0.82 |
+| Q6_K | 2 | 30.1 | 21.1 | 0.70 |
+llama.cpp itself saturates at 4 threads: Q8_0 27.0 (4) and 26.8 (8); Q6_K 31.4 (4) and 29.1 (8). This is a baseline, not
+a gate (ruling 2026-12-09): the bespoke runtime continues whatever the ratio.
+
+## Step 6 status (#3121, #3327)
+Code (src/engine/llm/): `llm_grammar.*` (GBNF-like text to a byte NFA), `llm_gmask.*` (token trie, `GMask_Compute`,
+`GMask_Advance`), `llm_sampler.*` (seeded greedy/top-k/top-p over the allowed tokens), `aigrammar.*` (the trade and goal
+grammars built from a ctx), and now `Llm_GenerateMasked` (`llm_forward.cpp`): per step it computes the mask for the current
+NFA set, `Samp_Pick`s among the allowed ids, advances the set by the token's bytes, and stops on eos (which the mask only
+allows when the grammar accepts) or at maxNew. The grammar is a per-request argument (`llmrun gen <model.rbm> "<prompt>"
+[maxNew] [ref|twin] --grammar <schemaId> [--ctx <json>]`). Tests: `LlmForward.MaskedGreedyStaysInGrammar`,
+`MaskedSampledStaysInGrammar`, `MaskedMaxNewStopsUnfinished` (synthetic model and fixture vocab: the output matches the
+grammar and the decode ends on eos). `llmrun check` already runs the compiled grammar on each trade reply (PR #3338).
+
+Mask cost (`llmrun maskbench <model.gguf> trade_reply 200`, 2026-12-09, this PC, -O3, quiet slot, real Qwen3 vocab of
+151,936 ids and 333,010 trie nodes, trade grammar with a two-item table, a 56-step walk of the grammar): trie build 34-36
+ms once; `GMask_Compute` mean 20.0-21.8 ms per token (three Q8_0 runs; Q6_K 20.3), p50 26-30 ms, p95 42-45 ms, max 46 ms.
+That is far over the 2 ms/token line and about a third of a token's matvec time (17-21 tokens/s): tracked in #3369
+(grammar mask costs ~21 ms per token on the real vocab). Not optimised in this step.
 
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the

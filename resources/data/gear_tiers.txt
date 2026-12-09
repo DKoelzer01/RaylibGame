@@ -1,0 +1,17 @@
+# Gear tier (T0-T7, the factory ladder) of a part material; affix ranges interpolate from it (#3351). part_materials.txt's own tier is the tool tier 0-4. material | tier. GUESS except T0 hide/stone, T1 bronze, T2 iron, T3 steel, T6 titanium.
+stone | 0
+flint | 0
+bone | 0
+wood | 0
+fibre | 0
+leather | 0
+lead | 1
+zinc | 1
+bronze | 1
+iron | 2
+nickel | 2
+silver | 2
+steel | 3
+chromium | 4
+titanium | 6
+tungsten | 6

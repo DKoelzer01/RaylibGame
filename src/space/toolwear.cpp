@@ -28,7 +28,8 @@ namespace {
     bool ComposedRepairCost(const std::string& head, std::string& item, int& count) {
         static const std::map<std::string, std::pair<const char*, int>> k = {
             { "stone", { "stone", 2 } }, { "flint", { "flint", 1 } }, { "bone", { "bone", 1 } }, { "bronze", { "bronze_ingot", 1 } },
-            { "iron", { "iron_ingot", 1 } }, { "steel", { "steel_ingot", 1 } }, { "titanium", { "titanium_ingot", 1 } } };
+            { "iron", { "iron_ingot", 1 } }, { "steel", { "steel_ingot", 1 } }, { "titanium", { "titanium_ingot", 1 } },
+            { "leather", { "hide", 1 } } };
         auto it = k.find(head);
         if (it == k.end()) return false;
         item = it->second.first; count = it->second.second;
@@ -159,6 +160,7 @@ bool ToolWear_LoadLine(const char* tok, FILE* f) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1449): a composed tool wears in its own record and breaks at its own durability ----
 #include "unit_helpers.h"
+#include "armour.h"
 
 TEST(ToolWear, ComposedToolsWearInTheirOwnRecord) {
     UnitTest::EnsureItemDB();
@@ -184,5 +186,44 @@ TEST(ToolWear, ComposedToolsWearInTheirOwnRecord) {
     EXPECT_EQ(ItemData::GetInt(inventory.grid()[iron].data, "w", 0), 10);
     inventory.clear(); inventory.preferred = -1;
     gToolDataOf = nullptr;
+}
+
+TEST(ToolWear, ArmourRepairsLikeATool) {
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Armour_Load();
+    inventory.clear();
+    const std::string d = ItemData::SetInt(Armour_DefaultData("iron"), "w", ArmourStatsOf("armour_chest", Armour_DefaultData("iron")).durability);
+    inventory.addInstance("armour_chest", d);
+    inventory.add("iron_ingot", 1);
+    ASSERT_TRUE(ArmourStatsOf("armour_chest", d).broken());
+    std::string item; int n = 0;
+    ASSERT_TRUE(ToolWear_RepairCost("armour_chest", item, n));
+    EXPECT_EQ(item, "iron_ingot");
+    EXPECT_EQ(n, 1);
+    EXPECT_TRUE(ToolWear_Repair("armour_chest"));
+    // find the repaired copy in the bag (its data changed after repair)
+    int cell = -1;
+    for (int i = 0; i < Inventory::kCells; ++i)
+        if (inventory.grid()[i].id == "armour_chest" && inventory.grid()[i].hasData()) { cell = i; break; }
+    ASSERT_GE(cell, 0);
+    EXPECT_EQ(ItemData::GetInt(inventory.grid()[cell].data, "w", 0), 0);
+    EXPECT_FALSE(ArmourStatsOf("armour_chest", inventory.grid()[cell].data).broken());
+    EXPECT_EQ(inventory.count("iron_ingot"), 0);
+    inventory.clear();
+}
+
+TEST(ToolWear, LeatherArmourCostsHide) {
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Armour_Load();
+    inventory.clear();
+    const std::string d = Armour_DefaultData("leather");
+    inventory.addInstance("armour_chest", d);
+    std::string item; int n = 0;
+    ASSERT_TRUE(ToolWear_RepairCost("armour_chest", item, n));
+    EXPECT_EQ(item, "hide");
+    EXPECT_EQ(n, 1);
+    inventory.clear();
 }
 #endif

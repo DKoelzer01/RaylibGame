@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 #include "llm/llm_format.h"
+#include "llm/llm_gmask.h"
+#include "llm/llm_sampler.h"
 
 enum LlmPath : int { kLlmPathRef = 0, kLlmPathTwin = 1 };
 
@@ -28,3 +30,5 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);
+// Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed.
+bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs);

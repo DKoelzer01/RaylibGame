@@ -33,6 +33,7 @@
 #include "imgui.h"
 #include <string>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "buildtool.h"
@@ -58,6 +59,7 @@
 
 namespace {
     int gTestHoverCell = -1; // (#1449) GameUI_TestHover: a cell shown as hovered (its tooltip), for scenarios
+    int gTestHoverArmour = -1; // (#1220) GameUI_TestHoverArmour: an armour slot shown as hovered (its tooltip), for scenarios
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
@@ -696,6 +698,7 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
 
 static void CursorSink(const std::string& id, int count, float heat, const std::string& data);
 void GameUI_TestHover(int cell) { gTestHoverCell = cell; }
+void GameUI_TestHoverArmour(int slot) { gTestHoverArmour = slot; }
 
 // (#1219 tests) A left click on inventory cell `cell` holding `held` on the cursor, through the slot rules; the cursor after it.
 InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell) {
@@ -755,6 +758,18 @@ bool GameUI_TestCursorStack() {
     return ok;
 }
 
+#include "geartip.h"
+// (#3351) One coloured tooltip line (a GearLine's colour is 0xRRGGBB).
+static void GearTipText(const GearLine& l) {
+    ImGui::TextColored(ImVec4(((l.rgb >> 16) & 255) / 255.0f, ((l.rgb >> 8) & 255) / 255.0f, (l.rgb & 255) / 255.0f, 1.0f), "%s", l.text.c_str());
+}
+// A composed copy or armour piece whose wear has used up its durability: its affixes are off.
+static bool GearWornOut(const std::string& id, const std::string& data) {
+    if (Armour_SlotOfClass(id) >= 0) return ArmourStatsOf(id, data).broken();
+    const ComposedStats cs = Composed_Stats(id, data);
+    return cs.valid && cs.wear >= cs.durability;
+}
+
 // The grid (#192): click a cell to pick its stack up onto the cursor, click a cell to put it down (merging the same item,
 // swapping another); right-click takes half, or with a stack held puts one down; Shift+click moves a stack between the grid
 // and the hotbar. Hover and press 1-0 to put the item on the hotbar. With a container open a click sends the stack into it.
@@ -786,9 +801,24 @@ static void DrawCell(int i, float cw, float cell) {
         }
         if (hover && cursorStack.empty()) {
             const std::string parts = Composed_PartsText(s.id, s.data); // (#1449) its own parts, quality, sockets, wear
-            if (!parts.empty())
-                ImGui::SetTooltip("%s  (%s)\n%s\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", own.c_str(), KindName(KindOf(s.id)), parts.c_str(),
-                                  d ? d->description.c_str() : "", GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+            if (!parts.empty()) {
+                // (#3351) coloured lines: the rarity header, the parts (an armour piece: its stat text), the rolled affixes, the compare lines
+                const int slot = Armour_SlotOfClass(s.id);
+                std::string otherId, otherData; // what it would replace: the worn piece of its slot, or the hotbar's selected weapon or tool
+                if (slot >= 0) { otherId = survival.worn.id[slot]; otherData = survival.worn.data[slot]; }
+                else if (inventory.preferred >= Inventory::kGrid && inventory.preferred < Inventory::kSlots && inventory.preferred != i) {
+                    otherId = grid[inventory.preferred].id; otherData = grid[inventory.preferred].data;
+                }
+                ImGui::BeginTooltip();
+                if (Gear_RarityOf(s.data) > 0) GearTipText(Gear_HeaderLine(own, s.data));
+                else ImGui::Text("%s  (%s)", own.c_str(), KindName(KindOf(s.id)));
+                ImGui::Text("%s", (slot >= 0 ? Armour_Text(s.id, s.data) : parts).c_str());
+                for (const GearLine& l : Gear_AffixLines(s.id, s.data, !GearWornOut(s.id, s.data))) GearTipText(l);
+                for (const GearLine& l : GearTip_Lines(s.id, s.data, otherId, otherData)) GearTipText(l);
+                ImGui::Text("%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", d ? d->description.c_str() : "",
+                            GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+                ImGui::EndTooltip();
+            }
             else
                 ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)", d ? d->name.c_str() : s.id.c_str(),
                                   KindName(KindOf(s.id)), s.amount(), StackLimit(s.id), d ? d->description.c_str() : "",
@@ -797,7 +827,9 @@ static void DrawCell(int i, float cw, float cell) {
     }
     DrawDragShare(dl, &playerGrid, i, p, q);
     if (hotbar) CellText(dl, CellFontSize(cell), ImVec2(p.x + 3, p.y + 1), IM_COL32(150, 150, 150, 255), TextFormat("%d", (i - Inventory::kGrid + 1) % 10));
-    const ImU32 edge = hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 72, 78, 255);
+    const int rarity = s.empty() ? 0 : Gear_RarityOf(s.data); // (#3351) a copy above Common has its rarity's colour as its edge
+    const unsigned rgb = Gear_RarityColour(rarity);
+    const ImU32 edge = hover ? IM_COL32(200, 200, 200, 255) : rarity > 0 ? IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255) : IM_COL32(70, 72, 78, 255);
     dl->AddRect(p, q, edge, 4.0f, 0, 1.0f);
     ImGui::PopID();
 }
@@ -1976,6 +2008,52 @@ static void ModuleSlot(int i, float cell) {
     ImGui::PopID();
 }
 
+// An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
+// empty-handed, a click takes it off. Joined games do not replicate armour yet, so the clicks do nothing there.
+static void ArmourSlotUI(int slot, float cell) {
+    ImGui::PushID(2000 + slot);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const std::string worn = survival.worn.id[slot];
+    const std::string wornData = survival.worn.data[slot];
+    const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
+    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn) && !gNetClient;
+    if (click) {
+        if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
+            const std::string id = cursorStack.id, data = cursorStack.data;
+            ReturnCursorStack();
+            if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+        }
+        else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+    }
+    const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
+    dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
+    if (!worn.empty()) DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y + cell * 0.12f), cell * 0.64f, ItemIcons_Key(worn, wornData));
+    else { // (the slot's name, its first letter uppercased, in place of the module slots' "+")
+        const std::string letter = ArmourSlot_Name((ArmourSlot)slot);
+        const std::string cap = letter.empty() ? letter : std::string(1, (char)toupper((unsigned char)letter[0])) + letter.substr(1);
+        const ImVec2 sz = ImGui::CalcTextSize(cap.c_str());
+        dl->AddText(ImVec2(p.x + (cell - sz.x) * 0.5f, p.y + (cell - sz.y) * 0.5f), IM_COL32(110, 120, 140, 255), cap.c_str());
+    }
+    dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 76, 90, 255), 4.0f, 0, 1.0f);
+    if (hover) {
+        if (gNetClient) ImGui::SetTooltip("Armour is not available in joined games yet");
+        else if (!worn.empty()) {
+            ImGui::BeginTooltip(); // (#3351) the rarity header and the affixes in colour
+            if (Gear_RarityOf(wornData) > 0) GearTipText(Gear_HeaderLine(Composed_DisplayName(worn, wornData), wornData));
+            ImGui::Text("%s", Armour_Text(worn, wornData).c_str());
+            for (const GearLine& l : Gear_AffixLines(worn, wornData, !GearWornOut(worn, wornData))) GearTipText(l);
+            ImGui::Text("Click: take it off");
+            ImGui::EndTooltip();
+        }
+        else {
+            const std::string letter = ArmourSlot_Name((ArmourSlot)slot);
+            const std::string cap = letter.empty() ? letter : std::string(1, (char)toupper((unsigned char)letter[0])) + letter.substr(1);
+            ImGui::SetTooltip("%s armour slot: pick up a piece and click here", cap.c_str());
+        }
+    }
+    ImGui::PopID();
+}
+
 // The turning player preview (#822). An InvisibleButton takes the mouse and the image is drawn over it (#892: as a plain
 // ImGui::Image it took no input, so IsItemActive was never true and dragging never turned the player). Dragging turns it
 // 0.012 rad a pixel.
@@ -2008,6 +2086,8 @@ static void DrawYou() {
     int fitted = 0; for (const std::string& m : Suit_Modules()) fitted += m.empty() ? 0 : 1;
     ImGui::TextDisabled("Modules %d/%d", fitted, slots);
     for (int i = 0; i < slots; ++i) { if (i % modCols) ImGui::SameLine(0.0f, 4.0f); ModuleSlot(i, cell); }
+    ImGui::TextDisabled("Armour");
+    for (int a = 0; a < kArmourSlots; ++a) { if (a % modCols) ImGui::SameLine(0.0f, 4.0f); ArmourSlotUI(a, cell); }
     if (ImGui::SmallButton("Spare parts")) ImGui::OpenPopup("##spares");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Spare suits and modules you carry: wear or fit them");
     if (ImGui::BeginPopup("##spares")) { Suit_DrawCarried(); ImGui::EndPopup(); }
@@ -2051,7 +2131,9 @@ static void DrawStats() {
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
         { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
-        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
+        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" },
+        { "Armour", TextFormat("%.1f", survival.resist.armour) },
+        { "Load", TextFormat("%s %.0f kg", LoadClass_Name(survival.loadClass), survival.loadKg) } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.
     const int nRows = (int)(sizeof(rows) / sizeof(rows[0]));
