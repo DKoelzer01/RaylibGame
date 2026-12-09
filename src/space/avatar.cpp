@@ -156,8 +156,12 @@ namespace {
         if (a.parryAge >= 0.0f && (an.lastParry < 0.0f || a.parryAge < an.lastParry)) ev[n++] = animblend::Lookup(table, "parry");
         an.lastCombat = a.combat; an.lastGuard = a.guard; an.lastWary = wary; an.lastStagger = stag;
         an.lastHit = a.hitAge; an.lastParry = a.parryAge;
+        // Several changes in one frame (a hit that cuts the wind-up short) are one transition: the longest of their times,
+        // cutting a running blend short if any of them may.
+        animblend::Transition one{ 0.0f, false };
+        for (int i = 0; i < n; ++i) { one.blend = std::max(one.blend, ev[i].blend); one.interrupt = one.interrupt || ev[i].interrupt; }
         float o[animblend::kChannels];
-        animblend::Update(an.blend, target, dt, ev, n, o);
+        animblend::Update(an.blend, target, dt, &one, n > 0 ? 1 : 0, o);
         CombatPose b;
         b.twist = o[0]; b.lean = o[1]; b.side = o[2]; b.drop = o[3]; b.head = o[4]; b.headTwist = o[5];
         b.arm = p.arm || fabsf(an.blend.x[6]) > 0.5f || fabsf(an.blend.x[7]) > 0.5f; // still settling from the fight's arm
