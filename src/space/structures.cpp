@@ -9,6 +9,7 @@
 #include "inventory.h"
 #include "player.h"
 #include "plots.h"
+#include "decor.h" // (#3244 E11 C31) the decor catalog a placed wreck or crate breaks open into
 #include "scene.h"
 #include "trees.h"
 #include "undergroundsites.h"
@@ -1121,7 +1122,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     for (Part p : parts) {
         const bool chest = p.type == PartType::Chest;
         const float rise = (p.origin.y + 0.5f) / topY;
-        if (!chest && p.type != PartType::RuinCache && Unit(h) < S.decay * (0.35f + 1.3f * rise)) continue;   // decay: more near the top
+        // (#3244 E11 C31) A wreck or crate that breaks open for its table is placed whole: it never decays away first.
+        const bool keep = chest || p.type == PartType::RuinCache || !Decor_PartBreakTable(p).empty();
+        if (!keep && Unit(h) < S.decay * (0.35f + 1.3f * rise)) continue;   // decay: more near the top
         p.origin = { p.origin.x + shift.x, p.origin.y + shift.y, p.origin.z + shift.z };
         if (IsShape(p.type)) p.material = (uint8_t)BiomeStone(p.material, biome);
         std::string table;
@@ -1132,6 +1135,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
                 // The chest's origin is its cell after turning (Turned moved the origin the same way).
                 if (at.x == p.origin.x && at.y == p.origin.y && at.z == p.origin.z) { table = L.table; break; }
             }
+        if (!chest) if (const std::string bt = Decor_PartBreakTable(p); !bt.empty() && lootTables.count(bt)) table = "break:" + bt; // (#3244 E11 C31) a wreck or crate breaks open for its table
         job.parts.push_back({ p, table });
     }
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };

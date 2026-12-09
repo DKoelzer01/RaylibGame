@@ -1,5 +1,7 @@
 #include "decor.h"
 
+#include "plots.h" // PartType, Part: the placed decor part Decor_PartBreakTable reads
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -92,6 +94,12 @@ int Decor_Find(const std::string& name) {
     auto it = index.find(name);
     if (it == index.end()) return -1;
     return it->second;
+}
+
+std::string Decor_PartBreakTable(const Part& p) {
+    if (p.type != PartType::Decor && p.type != PartType::DecorTall) return "";
+    const DecorEntry* e = Decor_Get(p.material);
+    return e == nullptr ? std::string() : e->breakTable;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

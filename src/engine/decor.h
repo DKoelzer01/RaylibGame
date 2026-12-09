@@ -15,5 +15,8 @@ struct DecorEntry {
 int Decor_Count();
 const DecorEntry* Decor_Get(int index); // nullptr when out of range
 int Decor_Find(const std::string& name); // 0-based file-order index, -1 when absent
+struct Part; // plots.h: the placed part whose decor entry is looked up
+// The loot table a placed Decor part breaks open into (decor.txt break=), or "" for any other part or an entry without one.
+std::string Decor_PartBreakTable(const Part& p);
 
 #endif // DECOR_H

@@ -13,3 +13,6 @@ hauler_cargo  | iron_plate 4-10 | basic_circuit 1-3 0.6 | power_cell 1-3 0.6 | g
 dungeon_rare  | quartz 2-5 | amethyst 1-2 0.6 | ruby 1-1 0.35 | sapphire 1-1 0.35 | emerald 1-1 0.35 | iron_pickaxe 1-1 0.3 | power_cell 1-3 0.5 | ancient_relic 1-1 0.15 | first_sight_page 1-1 0.3 | ruin_schematic 1-1 0.5
 mine_cache    | coal 3-8 | iron_ore 2-6 0.8 | copper_ore 2-5 0.6 | torch 2-5 | rope 1-3 0.6 | iron_pickaxe 1-1 0.15 | power_cell 1-1 0.3
 dungeon_key   | dungeon_key 1-1 | coal 2-6 | iron_ingot 1-4 | copper_ingot 1-3 0.7 | rope 1-3 0.6 | torch 2-5 | bread 1-3 0.5 | flax_seeds 2-4 0.4 | quartz 1-2 0.25 | iron_pickaxe 1-1 0.08 | first_sight_page 1-1 0.12
+# (#3244 E11 C31) Decor props that break open (decor.txt break=): machine wrecks give scrap only, never a working machine. GUESS counts, Progression tunes.
+machine_scrap | iron_plate 2-5 | cable 1-4 0.7 | mechanism 1-1 0.35 | basic_circuit 1-1 0.15
+crate_loot    | rope 1-2 0.6 | torch 1-3 0.6 | bread 1-2 0.5 | iron_plate 1-3 0.5

@@ -910,4 +910,45 @@ TEST(StructPlanDetail, PropsKeepWaysClear) {
     }
 }
 
+TEST(StructPlanDetail, MachineWreckScrapOnly) {
+    // (#3244 E11 C31) Machine wrecks break open for scrap only: no working machine stands among them, and a wreck is
+    // the only part that breaks into machine_scrap.
+    const std::pair<const char*, const char*> cases[] = { { "steampunk", "workshop" }, { "colony", "hab" } };
+    for (const auto& cse : cases) {
+        int wrecks = 0;
+        for (unsigned seed = 1; seed <= 30; ++seed) {
+            SiteBrief brief;
+            brief.building = cse.second;
+            brief.culture = cse.first;
+            brief.size = "medium";
+            brief.storeys = 1;
+            brief.wear = 0.f;
+            SpBuilt out;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << cse.first << " seed " << seed;
+            for (size_t j = 0; j < out.parts.size(); ++j) {
+                const Part& part = out.parts[j];
+                // A loot chest and a cold campfire count as machines (IsMachine) and are meant to be there.
+                EXPECT_FALSE(IsMachine(part.type) && part.type != PartType::Chest && part.type != PartType::Campfire) << cse.first << " seed " << seed << " part " << (int)part.type;
+                if (Decor_PartBreakTable(part) == "machine_scrap") ++wrecks;
+            }
+        }
+        EXPECT_GT(wrecks, 0) << cse.first;
+    }
+    // Medieval has no wreck entries of its own: no part there breaks into machine_scrap.
+    for (unsigned seed = 1; seed <= 30; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 1;
+        brief.wear = 0.f;
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << "medieval seed " << seed;
+        for (size_t j = 0; j < out.parts.size(); ++j)
+            EXPECT_NE(Decor_PartBreakTable(out.parts[j]), "machine_scrap") << "medieval seed " << seed;
+    }
+}
+
 #endif // RAYLIBGAME_UNIT_TESTS
