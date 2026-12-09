@@ -16,3 +16,4 @@ dungeon_key   | dungeon_key 1-1 | coal 2-6 | iron_ingot 1-4 | copper_ingot 1-3 0
 # (#3244 E11 C31) Decor props that break open (decor.txt break=): machine wrecks give scrap only, never a working machine. GUESS counts, Progression tunes.
 machine_scrap | iron_plate 2-5 | cable 1-4 0.7 | mechanism 1-1 0.35 | basic_circuit 1-1 0.15
 crate_loot    | rope 1-2 0.6 | torch 1-3 0.6 | bread 1-2 0.5 | iron_plate 1-3 0.5
+ruin_scraps   | coal 1-3 | rope 1-1 0.4 | torch 1-2 0.4 | iron_ingot 1-1 0.25 | copper_ingot 1-1 0.2

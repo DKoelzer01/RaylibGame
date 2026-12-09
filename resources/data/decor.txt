@@ -22,3 +22,4 @@ decor boiler_wreck tall=0 item=iron_plate count=2 model=- break=machine_scrap cu
 decor generator_wreck tall=0 item=iron_plate count=2 model=- break=machine_scrap cultures=colony,steampunk
 decor engine_wreck tall=1 item=iron_plate count=2 model=- break=machine_scrap cultures=colony,steampunk
 decor lab_bench_wreck tall=0 item=iron_plate count=2 model=- break=machine_scrap cultures=colony,steampunk
+decor rubble_pile tall=0 item=stone_brick count=1 model=- break=ruin_scraps cultures=ruin

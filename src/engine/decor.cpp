@@ -110,7 +110,7 @@ std::string Decor_PartBreakTable(const Part& p) {
 // (#3244 E3) The catalog loads, every entry names a real item, and the wreck tables resolve.
 TEST(Decor, CatalogItems) {
     UnitTest::EnsureItemDB();
-    ASSERT_EQ(Decor_Count(), 24);
+    ASSERT_EQ(Decor_Count(), 25);
     for (int i = 0; i < Decor_Count(); ++i) {
         const DecorEntry* e = Decor_Get(i);
         ASSERT_NE(e, nullptr) << "index " << i;

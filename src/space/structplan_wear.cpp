@@ -194,6 +194,10 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         // (C35) Design note §5.2, doors and gates at 0.05-0.2, panes at 0.1-0.35.
         if (role == SpRole::Door && w > 0.05f + 0.15f * KeyedUnit(seed, 0x0d00u, p)) drop = true;
         if (role == SpRole::Window && w > 0.10f + 0.25f * KeyedUnit(seed, 0x0d01u, p)) drop = true;
+        // (#3244 E13 C37) Loot falls with wear: a chest stays with chance (1-w)^1.5 (a keyed draw, so monotone in w)
+        // and none stands past w 0.85 (design note R5).
+        if (p.type == PartType::Chest && !drop)
+            drop = (w > 0.85f) || KeyedUnit(seed, 0x10a7u, p) >= std::pow(1.0f - w, 1.5f);
 
         if (!drop) {
             Part q = p;
@@ -340,6 +344,55 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
                 out.roles.push_back(SpRole::Rubble);
                 ++placed;
                 break;
+            }
+        }
+    }
+
+    // (#3244 E13 C37) Loot falls with wear: what a fallen chest or cache held is gone. Only a loot part that still
+    // stands keeps its entry, so no loot is left lying where nothing can be looted any more.
+    {
+        std::set<std::tuple<int, int, int>> lootCells;
+        for (size_t i = 0; i < out.parts.size(); ++i)
+            if (out.parts[i].type == PartType::Chest || out.parts[i].type == PartType::RuinCache)
+                lootCells.insert(std::make_tuple(out.parts[i].origin.x, out.parts[i].origin.y, out.parts[i].origin.z));
+        std::vector<std::pair<std::string, Int3>> keptLoots;
+        for (const auto& loot : out.loots)
+            if (lootCells.count(std::make_tuple(loot.second.x, loot.second.y, loot.second.z)))
+                keptLoots.push_back(loot);
+        out.loots.swap(keptLoots);
+    }
+
+    // (#3244 E13 C37) Foundations keep only scraps (design note R5): past w 0.85 the rubble on the ground turns into
+    // piles of ruin scrap, 2..5 of them, each where no other part stands.
+    if (w > 0.85f) {
+        const int idx = Decor_Find("rubble_pile");
+        if (idx >= 0) {
+            int want = 2 + (int)(KeyedUnit(seed, 0x5c4au, Part{}) * 4.f);
+            if (want > 5) want = 5;
+            int placed = 0;
+            for (int i = 0; i < (int)out.parts.size() && placed < want; ++i) {
+                if (out.roles[i] != SpRole::Rubble) continue;
+                Part pile = out.parts[i];
+                pile.type = PartType::Decor;
+                pile.material = (uint8_t)idx;
+                pile.orient = 0;
+                // The cells every other part takes: the pile may only stand where nothing else is.
+                std::set<std::tuple<int, int, int>> taken;
+                for (int j = 0; j < (int)out.parts.size(); ++j) {
+                    if (j == i) continue;
+                    std::vector<std::pair<Int3, CellShape>> fp;
+                    Plot::Footprint(out.parts[j], fp);
+                    for (const auto& cell : fp)
+                        taken.insert(std::make_tuple(cell.first.x, cell.first.y, cell.first.z));
+                }
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(pile, fp);
+                bool free = true;
+                for (const auto& cell : fp)
+                    if (taken.count(std::make_tuple(cell.first.x, cell.first.y, cell.first.z))) { free = false; break; }
+                if (!free) continue;
+                out.parts[i] = pile; // the role stays Rubble: the pile lies where the rubble fell
+                ++placed;
             }
         }
     }
@@ -693,5 +746,84 @@ TEST(StructWear, RubbleCapAndDoorways) {
     }
 
     EXPECT_GT(sumRubble05, 0);
+}
+
+// (#3244 E13 C37) Loot falls with wear: the loot count only goes down, and every entry still lies at a chest or cache.
+TEST(StructWear, LootFallsWithWear) {
+    struct Case { const char* building; const char* culture; };
+    const Case cases[] = {
+        { "hall", "medieval" },
+        { "hall", "native" },
+        { "hall", "steampunk" },
+        { "hab", "colony" },
+    };
+
+    for (const Case& c : cases) {
+        size_t s0 = 0, s03 = 0, s06 = 0, s09 = 0;
+        for (unsigned seed = 1; seed <= 20; ++seed) {
+            const float wears[] = { 0.f, 0.3f, 0.6f, 0.9f };
+            size_t* sums[] = { &s0, &s03, &s06, &s09 };
+            for (int k = 0; k < 4; ++k) {
+                SiteBrief brief;
+                brief.building = c.building;
+                brief.culture = c.culture;
+                brief.size = "medium";
+                brief.storeys = 1;
+                brief.wear = wears[k];
+
+                SpBuilt out;
+                std::vector<SpIssue> iss;
+                ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss)) << c.culture << " seed " << seed << " w " << wears[k];
+                *sums[k] += out.loots.size();
+                for (const auto& loot : out.loots) {
+                    bool found = false;
+                    for (const Part& q : out.parts)
+                        if ((q.type == PartType::Chest || q.type == PartType::RuinCache) && q.origin == loot.second)
+                            found = true;
+                    EXPECT_TRUE(found) << c.culture << " seed " << seed << " w " << wears[k] << " loot at "
+                                       << loot.second.x << "," << loot.second.y << "," << loot.second.z << " has no chest or cache";
+                }
+            }
+        }
+        EXPECT_GE(s0, s03) << c.culture;
+        EXPECT_GE(s03, s06) << c.culture;
+        EXPECT_GT(s0, 0u) << c.culture;
+        EXPECT_EQ(s09, 0u) << c.culture;
+    }
+}
+
+// (#3244 E13 C37) Foundations keep only scraps (design note R5): at w 0.95 no chest stands, and the piles of ruin
+// scrap stay a handful per build.
+TEST(StructWear, ScrapsAtFoundations) {
+    struct Case { const char* building; const char* culture; };
+    const Case cases[] = {
+        { "hall", "medieval" },
+        { "hall", "native" },
+        { "hall", "steampunk" },
+        { "hab", "colony" },
+    };
+
+    int total = 0;
+    for (const Case& c : cases) {
+        for (unsigned seed = 1; seed <= 10; ++seed) {
+            SiteBrief brief;
+            brief.building = c.building;
+            brief.culture = c.culture;
+            brief.size = "medium";
+            brief.storeys = 1;
+            brief.wear = 0.95f;
+
+            SpBuilt out;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss)) << c.culture << " seed " << seed;
+            for (const Part& q : out.parts) EXPECT_NE(q.type, PartType::Chest) << c.culture << " seed " << seed;
+            int scraps = 0;
+            for (const Part& q : out.parts)
+                if (Decor_PartBreakTable(q) == "ruin_scraps") ++scraps;
+            EXPECT_LE(scraps, 5) << c.culture << " seed " << seed;
+            total += scraps;
+        }
+    }
+    EXPECT_GT(total, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
