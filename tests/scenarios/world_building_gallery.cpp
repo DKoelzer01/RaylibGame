@@ -5,6 +5,7 @@
 #include "scenario.h"
 #include "player.h"
 #include "structures.h"
+#include "trees.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
@@ -30,12 +31,15 @@ SCENARIO("world/building-gallery") {
             c.note(TextFormat("gallery %s parts %d ground %d issues %d", r.set.c_str(), r.parts, r.groundInside, (int)r.issues.size()));
             for (const std::string& q : r.issues) c.note("  issue " + q);
         }
+        // (#3244) no tree between the camera (12 m up, 22 m to the side) and a building: a 28 m clearing round each one
+        if (c.body->trees) for (const StructurePlanResult& r : gGallery) c.body->trees->addClearing(r.centerLocal, 28.0f);
         c.check("at least 10 of the 12 built", gGallery.size() >= 10, TextFormat("%d built", (int)gGallery.size()));
         return true;
     });
     s.step("walk-by: 2.0 s of sim at each building, one grab each", 200.0, [](ScenarioCtx& c) {
         if (gVisit >= (int)gGallery.size()) return true;
         if (gVisitT < 0.0) { // arriving: frame the building, start its 2.0 s
+            if (!WorldIdle()) { c.waitingFor("the cleared tree tiles to rebuild"); return false; }
             const StructurePlanResult& r = gGallery[gVisit];
             const Vector3 up = Vector3Normalize(r.centerLocal);
             const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
