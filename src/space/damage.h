@@ -42,6 +42,8 @@ struct Resistances {
 
 // The damage a hit of `amount` of `type` does through `res` (the 10% floor; ignoresArmour: poison).
 float Damage_Apply(float amount, DamageType type, const Resistances& res, bool ignoresArmour = false);
+// (#3368) A hit with a second component (added elemental damage): each part goes through the resistances on its own type, the sum is the damage. extra <= 0: exactly Damage_Apply(amount, type, res, ignoresArmour).
+float Damage_ApplyEvent(float amount, DamageType type, float extra, DamageType extraType, const Resistances& res, bool ignoresArmour = false);
 
 struct StatusState {
     float burn = 0.0f;                 // seconds left

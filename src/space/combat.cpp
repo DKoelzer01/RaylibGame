@@ -151,6 +151,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     // (#1218) A dodge's invulnerability: the hit passes through.
     if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
+    float extra = e.extraAmount;
     // Away from the source, level with the ground where the player stands.
     Vector3 away = { 0, 0, 0 };
     if (e.hasSource) {
@@ -184,6 +185,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
             const float cost = stopped * kBlockCostPerDamage * sv.staminaScale;
             if (sv.stamina >= cost) {
                 amount -= stopped;
+                extra *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction); // the shield stops the same share of the added part
                 push *= kBlockedKnockback;
                 r.blocked = true;
             } else {
@@ -197,15 +199,16 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     }
     if (Combat1_On()) { // (#1215) the hit's type through the target's resistances and armour (the 10% floor), then its effect
         if (e.type == DamageType::Energy && p.inWater) amount *= StatusTune::kShockWaterFactor; // shock: x2 in water
-        amount = Damage_Apply(amount, e.type, sv.resist);
+        if (e.extraType == DamageType::Energy && p.inWater) extra *= StatusTune::kShockWaterFactor;
+        amount = Damage_ApplyEvent(amount, e.type, extra, e.extraType, sv.resist);
         Status_Apply(sv.status, Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite));
-    }
+    } else amount += extra; // (#3368) combat 1 off: the added part still lands, unresisted, as the primary does
     // (#1217) Poise from armour: the hit wears it (a block takes its share off), and broken the player staggers (a short slow,
     // a melee wind-up broken) unless a heavy or two-handed wind-up holds it (hyper-armour).
     if (Combat3_On()) {
         const float pmax = Poise_PlayerMax(sv.resist.armour) + sv.armourPoise;
         if (sv.poise.max != pmax) { const float f = sv.poise.max > 0.0f ? sv.poise.value / sv.poise.max : 1.0f; sv.poise.max = pmax; sv.poise.value = pmax * f; }
-        float pd = e.poise > 0.0f ? e.poise : e.amount * PoiseTune::kAttackPoisePerDamage;
+        float pd = e.poise > 0.0f ? e.poise : (e.amount + e.extraAmount) * PoiseTune::kAttackPoisePerDamage;
         if (r.blocked) pd *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
         if (Poise_Hit(sv.poise, pd, e.heavy, false, sv.hyperArmour, PoiseTune::kPlayerStaggerTime).staggered) { ++sv.staggers; r.staggered = true; }
     }
@@ -1060,6 +1063,23 @@ TEST(Combat, ArmourReducesAHit) {
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
     const DamageResult r = Combat_DamageFor(sv, p, e);
     EXPECT_NEAR(r.dealt, 10.0f * (1.0f - 0.45f) - 2.0f, 0.05f);
+}
+
+// (#3368) The added part goes through its own type's resistances and lands on top of the primary's.
+TEST(Combat, SecondComponentIsSummedIntoDealt) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "bronze");
+    Combat_RefreshArmour(sv, 0.0f);
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
+    e.extraAmount = 4.0f; e.extraType = DamageType::Heat;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    const float expect = Damage_Apply(10.0f, DamageType::Slash, sv.resist) + Damage_Apply(4.0f, DamageType::Heat, sv.resist);
+    EXPECT_NEAR(r.dealt, expect, 0.01f);
+    EXPECT_NEAR(sv.hitDamageTaken, expect, 0.01f);
+    DamageEvent plain; plain.amount = 10.0f; plain.type = DamageType::Slash; plain.kind = DamageKind::Melee;
+    EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
 }
 
 TEST(Combat, RareArmourReducesAHit) {
