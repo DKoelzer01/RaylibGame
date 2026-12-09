@@ -189,9 +189,9 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
     return true;
 }
 
-// The host has no held item to look up: the struct defaults are the player rows' cooldown and stamina cost.
-double Ranged_Cooldown() { return (double)Launcher{}.rate; }
-float Ranged_StaminaCost() { return Launcher{}.stamina; }
+// The player's held item decides the cooldown and the stamina cost; what is not a launcher falls back to the struct defaults.
+double Ranged_Cooldown(const std::string& held) { const Launcher* l = Launcher_ForItem(held); return (double)(l ? l->rate : Launcher{}.rate); }
+float Ranged_StaminaCost(const std::string& held) { const Launcher* l = Launcher_ForItem(held); return l ? l->stamina : Launcher{}.stamina; }
 int Ranged_RemoteHits() { return gRemoteHits; }
 
 uint32_t Ranged_Spawn(const ProjSpawn& s) {
@@ -357,5 +357,19 @@ TEST(ShotPredictor, AShotTheServerNeverSendsEndsAfterTheWaitAMatchedOneIsKept) {
     p.Expire(10.0 + ShotPredictor::kKeep + 1.0, end);
     EXPECT_TRUE(end.empty()) << "a matched one is dropped from the list, not ended (its flight ends on its own)";
     EXPECT_TRUE(p.shots.empty());
+}
+
+// ---- Unit tests: the host's cooldown and stamina cost come from the held item's launcher row ----
+TEST(Launcher, HostCooldownUsesHeldRow) {
+    Launcher* sling = const_cast<Launcher*>(Launcher_Find("sling"));
+    ASSERT_NE(sling, nullptr);
+    const float oldRate = sling->rate, oldStamina = sling->stamina;
+    struct Restore { Launcher* l; float rate, stamina; ~Restore() { l->rate = rate; l->stamina = stamina; } } restore{ sling, oldRate, oldStamina };
+    sling->rate = 1.5f;
+    sling->stamina = 11.0f;
+    EXPECT_DOUBLE_EQ(Ranged_Cooldown("weapon_sling"), 1.5);
+    EXPECT_FLOAT_EQ(Ranged_StaminaCost("weapon_sling"), 11.0f);
+    EXPECT_DOUBLE_EQ(Ranged_Cooldown("no_such_item"), (double)Launcher{}.rate) << "not a launcher: the struct defaults";
+    EXPECT_FLOAT_EQ(Ranged_StaminaCost("no_such_item"), Launcher{}.stamina);
 }
 #endif

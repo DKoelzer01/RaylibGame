@@ -1337,10 +1337,10 @@ namespace {
         const DVec3 feet = ps.local;
         const DVec3 eye = feet + Vector3Scale(Vector3Normalize(feet.toFloat()), 1.6f);
         if ((f.pos - eye).length() * b->scale > kFireReach) { refuse(TextFormat("%.1f m from the eye", (f.pos - eye).length() * b->scale)); return; }
-        double& last = lastFire[session];
-        if (GetTime() - last < Ranged_Cooldown() * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
-        if (rm.survival.stamina < Ranged_StaminaCost()) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         const std::string held = HeldItem(session); // (#1868) only if the player has it
+        double& last = lastFire[session];
+        if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
+        if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
         if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
             refuse(why + " (holds '" + held + "')");
@@ -1350,7 +1350,7 @@ namespace {
         last = GetTime();
         if (s.itemData.empty()) // (a composed spear's record leaves through the instance journal instead)
             if (const uint32_t conn = ConnOf(session)) SendInventoryDeltas(conn, rm.inventory, { { s.item, rm.inventory.amount(s.item) + 1.0 } });
-        rm.survival.stamina = std::max(0.0f, rm.survival.stamina - Ranged_StaminaCost());
+        rm.survival.stamina = std::max(0.0f, rm.survival.stamina - Ranged_StaminaCost(held));
         rm.survival.staminaUsedAt = SimTime();
         Ranged_Spawn(s);
         ++firesMade;
