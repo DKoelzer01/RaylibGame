@@ -126,6 +126,7 @@ struct GymConfig {
     float botLevel = 1.0f;               // bot difficulty 0..1 (1: the policy as written); only the gym reads it
     int group = 1;                       // (#3245) creatures in the fight: 3 = a Scavenger group (the thrower first, if the species has one)
     float cunning = -1.0f;      // (#3248) >= 0: overrides the species row's cunning (the A/B of the picker's senses); -1 keeps the data
+    int squad = -1; int squadTokens = 0; // (#3252) squad: -1 keeps the species row, 0/1 overrides CreatureSpec::squad; squadTokens > 0 overrides squadTokens (the A/B of the roles)
     std::string personality; // (#3249) force this preset of the species ("" = pick from the creature id as the game does)
     bool knobsSet = false; Knobs knobs; // (#3249) force these knobs (candidate presets in the search / A-B); wins over personality
     float senseDelay = 0.18f;   // (#3248) s the creatures see the bot's phase and guard late (the game's normal difficulty)
@@ -149,6 +150,7 @@ struct GymFight {
     // had already answered (a block or dodge begun during the wind-up: baited), real strikes that then landed whole (paid),
     // stones thrown and the ones that hit, creatures left standing.
     int botStaggers = 0, creatureStaggers = 0, windsBroken = 0, feints = 0, feintsBaited = 0, baitPaid = 0, stones = 0, stoneHits = 0, left = 0;
+    int peakBusy = 0; // (#3252) most group members in an attack (wind-up through cooldown, a throw's wind-up) at the same step
 };
 
 // (#3245) One creature of a gym fight, with the game's poise (animals.cpp TypedAmount): a bot hit wears it, broken it staggers.

@@ -189,6 +189,11 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "throwrange") ok = num(c.throwRange);
         else if (k == "throwwindup") ok = num(c.throwWindUp);
         else if (k == "throwcooldown") ok = num(c.throwCooldown);
+        else if (k == "squad") c.squad = v == "1" || v == "yes";
+        else if (k == "squadtokens") { float n = 2.0f; ok = num(n) && n >= 1.0f; c.squadTokens = (int)n; }
+        else if (k == "squadflankcircle") ok = num(c.squadFlankCircle);
+        else if (k == "squadflankattack") ok = num(c.squadFlankAttack);
+        else if (k == "squadbackmargin") ok = num(c.squadBackMargin);
         else if (k == "damage") ok = num(c.damage);
         else if (k == "reach") ok = num(c.reach);
         else if (k == "windup") ok = num(c.windUp);
@@ -400,6 +405,25 @@ const char* Mood_Name(Mood m) {
     return n[std::clamp((int)m, 0, 7)];
 }
 
+const char* Squad_RoleName(SquadRole r) { static const char* n[] = { "none", "thrower", "front", "flanker" }; return n[std::clamp((int)r, 0, 3)]; }
+void Squad_Assign(const SquadMate* mates, int n, SquadRole* out) {
+    for (int i = 0; i < n; i++) out[i] = SquadRole::None;
+    bool threw = false;
+    for (int i = 0; i < n; i++) {
+        if (mates[i].alive && mates[i].thrower && !threw) { out[i] = SquadRole::Thrower; threw = true; }
+    }
+    std::vector<int> rest;
+    for (int i = 0; i < n; i++) if (mates[i].alive && out[i] == SquadRole::None) rest.push_back(i);
+    std::sort(rest.begin(), rest.end(), [&](int a, int b) { return mates[a].id < mates[b].id; }); // ids differ: deterministic
+    for (int j = 0; j < (int)rest.size(); j++) out[rest[j]] = (j % 2 == 0) ? SquadRole::Front : SquadRole::Flanker;
+}
+ThrowerAct Squad_ThrowerAct(const CreatureSpec& c, float dist) {
+    const float lo = c.throwMin + (c.squad ? c.squadBackMargin : 0.0f);
+    if (dist < lo) return ThrowerAct::Retreat;
+    if (dist <= c.throwRange) return ThrowerAct::Throw;
+    return ThrowerAct::Close;
+}
+
 static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt, const Percept& t, BrainOut o) {
     // 1. Decay fight memory, track swing rising edge.
     s.mem.swings *= expf(-dt / c.mt.swingDecay);
@@ -451,6 +475,11 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
         float w[(int)MoveKind::Count];
         Senses sn = in.sense; sn.health01 = in.health01; // (#3248) what it knows of itself comes from the brain input
         Move_Weights(c, s.mem, t.dist, attackOk, in.now, w, &sn, &s.knobs);
+        if (c.squad && in.role != SquadRole::None) { // (#3252) squad roles and attack tokens
+            const int L = (int)MoveKind::Light, H = (int)MoveKind::Heavy, F = (int)MoveKind::Feint, C = (int)MoveKind::Circle;
+            if (in.role == SquadRole::Flanker) { w[C] *= c.squadFlankCircle; w[L] *= c.squadFlankAttack; w[H] *= c.squadFlankAttack; w[F] *= c.squadFlankAttack; }
+            if (in.attackDenied) { w[L] = w[H] = w[F] = 0.0f; if (t.dist <= c.reach * c.mt.circleRange) w[C] = std::max(w[C], 1.0f); } // hold: circle in close
+        }
         MoveKind k = Move_Pick(w, Move_Rand01(s.rng));
 
         if (k == MoveKind::Light || k == MoveKind::Heavy || k == MoveKind::Feint) {
@@ -562,7 +591,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);
     if (best->dist < c.reach) {
         s.mood = Mood::Attack;
-        if (Motor_RequestAttack(s.motor, in.now, c.cooldown)) o.windUpStarted = true;
+        if (!(c.squad && in.attackDenied) && Motor_RequestAttack(s.motor, in.now, c.cooldown)) o.windUpStarted = true;
     } else {
         s.mood = Mood::Chase;
         o.move = true; o.goal = best->pos; o.speed = 1.0f;
@@ -1706,5 +1735,160 @@ TEST(Creatures, BrainRngSeededPerCreature) { // (#3092)
     ASSERT_GE(picks2.size(), 20u);
     std::vector<int> first1(picks1.begin(), picks1.begin() + 20), first2(picks2.begin(), picks2.begin() + 20);
     EXPECT_NE(first1, first2);
+}
+
+// (#3252) Squad roles: deterministic from the ids alone (the first thrower, then Front/Flanker by id).
+TEST(Creatures, SquadAssignDeterministic) {
+    SquadMate mates[] = { { 50, true, true }, { 9, false, true }, { 31, false, true } };
+    SquadRole roles[3];
+    Squad_Assign(mates, 3, roles);
+    EXPECT_EQ(roles[0], SquadRole::Thrower);
+    EXPECT_EQ(roles[1], SquadRole::Front);
+    EXPECT_EQ(roles[2], SquadRole::Flanker);
+
+    // Same ids in another order: each id gets the same role.
+    SquadMate mates2[] = { { 31, false, true }, { 9, false, true }, { 50, true, true } };
+    SquadRole roles2[3];
+    Squad_Assign(mates2, 3, roles2);
+    EXPECT_EQ(roles2[0], SquadRole::Flanker);
+    EXPECT_EQ(roles2[1], SquadRole::Front);
+    EXPECT_EQ(roles2[2], SquadRole::Thrower);
+
+    // With the id-9 mate dead: it gets None, and 31 becomes Front.
+    mates[1].alive = false;
+    Squad_Assign(mates, 3, roles);
+    EXPECT_EQ(roles[0], SquadRole::Thrower);
+    EXPECT_EQ(roles[1], SquadRole::None);
+    EXPECT_EQ(roles[2], SquadRole::Front);
+}
+
+// (#3252) Squad keys parse to the spec fields; absent keys keep the defaults.
+TEST(Creatures, SquadParseKeys) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("squad_test | beast | squad=1 squadtokens=3 squadflankcircle=4 squadflankattack=0.2 squadbackmargin=1.5", c, &err)) << err;
+    EXPECT_TRUE(c.squad);
+    EXPECT_EQ(c.squadTokens, 3);
+    EXPECT_FLOAT_EQ(c.squadFlankCircle, 4.0f);
+    EXPECT_FLOAT_EQ(c.squadFlankAttack, 0.2f);
+    EXPECT_FLOAT_EQ(c.squadBackMargin, 1.5f);
+
+    CreatureSpec def;
+    ASSERT_TRUE(Creatures_ParseLine("no_squad | beast", def, &err)) << err;
+    EXPECT_FALSE(def.squad);
+    EXPECT_EQ(def.squadTokens, 2);
+}
+
+// (#3252) Thrower distance: backs off under throwMin (+ squadBackMargin when squad=1), throws up to throwRange.
+TEST(Creatures, SquadThrowerBacksOff) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("thrower_test | beast | throwmin=5 throwrange=14", c, &err)) << err;
+    EXPECT_EQ(Squad_ThrowerAct(c, 4.9f), ThrowerAct::Retreat);
+    EXPECT_EQ(Squad_ThrowerAct(c, 5.5f), ThrowerAct::Throw);
+    EXPECT_EQ(Squad_ThrowerAct(c, 14.5f), ThrowerAct::Close);
+
+    CreatureSpec sq = c;
+    sq.squad = true;
+    sq.squadBackMargin = 2.0f;
+    EXPECT_EQ(Squad_ThrowerAct(sq, 6.9f), ThrowerAct::Retreat);
+    EXPECT_EQ(Squad_ThrowerAct(sq, 7.5f), ThrowerAct::Throw);
+}
+
+// (#3252) Attack token cap: with 2 tokens, at most 2 members are busy at once; without the cap it reaches 3.
+TEST(Creatures, SquadTokenCapHolds) {
+    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) GTEST_SKIP() << "factions.txt not found";
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("squad_scav | scavenger | aggro=territorial range=16 chase=30 reach=1.6 windup=0.5 cooldown=1.3 "
+                                    "mv_light=1 mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5 heavywind=1.8 heavydamage=1.7 feintgap=0.7 "
+                                    "squad=1 squadtokens=2", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+
+    BrainState bs[3];
+    for (int i = 0; i < 3; ++i) Brain_SeedFromId(bs[i], i + 1);
+    SquadMate mates[] = { { 1, false, true }, { 2, false, true }, { 3, false, true } };
+    SquadRole roles[3];
+    Squad_Assign(mates, 3, roles);
+
+    // Run with the token cap.
+    int peakBusy = 0;
+    bool anyWindUp = false;
+    double now = 0.0;
+    for (int step = 0; step < 60 * 40; ++step) {
+        now = step / 60.0;
+        for (int k = 0; k < 3; ++k) {
+            int busy = 0;
+            for (int j = 0; j < 3; ++j) if (j != k && Squad_Busy(bs[j].motor, now, c.cooldown)) ++busy;
+            BrainInput in;
+            in.now = now;
+            in.others = { Player(1.2f) };
+            in.others[0].heard = true;
+            in.role = roles[k];
+            in.attackDenied = !Squad_TokenFree(2, busy);
+            BrainOut o = Brain_Step(bs[k], c, in, 1.0f / 60.0f);
+            if (o.windUpStarted) anyWindUp = true;
+        }
+        int busyNow = 0;
+        for (int k = 0; k < 3; ++k) if (Squad_Busy(bs[k].motor, now, c.cooldown)) ++busyNow;
+        peakBusy = std::max(peakBusy, busyNow);
+        EXPECT_LE(busyNow, 2);
+    }
+    EXPECT_TRUE(anyWindUp);
+    EXPECT_LE(peakBusy, 2);
+
+    // Rerun without the cap: peak busy should reach 3.
+    for (int i = 0; i < 3; ++i) bs[i] = BrainState{};
+    for (int i = 0; i < 3; ++i) Brain_SeedFromId(bs[i], i + 1);
+    peakBusy = 0;
+    now = 0.0;
+    for (int step = 0; step < 60 * 40; ++step) {
+        now = step / 60.0;
+        for (int k = 0; k < 3; ++k) {
+            BrainInput in;
+            in.now = now;
+            in.others = { Player(1.2f) };
+            in.others[0].heard = true;
+            in.role = roles[k];
+            in.attackDenied = false;
+            Brain_Step(bs[k], c, in, 1.0f / 60.0f);
+        }
+        int busyNow = 0;
+        for (int k = 0; k < 3; ++k) if (Squad_Busy(bs[k].motor, now, c.cooldown)) ++busyNow;
+        peakBusy = std::max(peakBusy, busyNow);
+    }
+    EXPECT_GE(peakBusy, 3);
+}
+
+// (#3252) Squad=0: the squad role and attackDenied fields change nothing.
+TEST(Creatures, SquadOffIdentical) {
+    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) GTEST_SKIP() << "factions.txt not found";
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("no_squad_scav | scavenger | aggro=territorial range=16 chase=30 reach=1.6 windup=0.5 cooldown=1.3 "
+                                    "mv_light=1 mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5 heavywind=1.8 heavydamage=1.7 feintgap=0.7", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+
+    BrainState s1, s2;
+    Brain_SeedFromId(s1, 1);
+    Brain_SeedFromId(s2, 1);
+
+    double now = 0.0;
+    for (int step = 0; step < 1200; ++step) {
+        now = step / 60.0;
+        BrainInput in1, in2;
+        in1.now = in2.now = now;
+        in1.others = in2.others = { Player(1.2f) };
+        in1.others[0].heard = true;
+        in2.others[0].heard = true;
+        in1.role = SquadRole::Flanker;
+        in1.attackDenied = true;
+
+        BrainOut o1 = Brain_Step(s1, c, in1, 1.0f / 60.0f);
+        BrainOut o2 = Brain_Step(s2, c, in2, 1.0f / 60.0f);
+
+        EXPECT_EQ(o1.mood, o2.mood);
+        EXPECT_EQ(o1.windUpStarted, o2.windUpStarted);
+        EXPECT_EQ(o1.strike, o2.strike);
+        EXPECT_EQ(o1.picked, o2.picked);
+        EXPECT_EQ(o1.moveKind, o2.moveKind);
+        EXPECT_EQ(o1.strafe, o2.strafe);
+    }
 }
 #endif
