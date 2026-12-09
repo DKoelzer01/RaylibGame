@@ -6,7 +6,7 @@ use: eval material only, never a training target (AI integration plan 2.5)
 
 # trader-v1 eval set (#3210)
 
-`trader-v1.jsonl`: 200 cases, one JSON object per line. `trader-v1.fallback.jsonl`: the same `id` and `ctx` with `out` = the
+`trader-v1.jsonl`: 200 cases, one JSON object per line. `trader-v1.fallback.jsonl`: the same `ctx` (line n = case n; the check format allows no id key) with `out` = the
 `trade_reply` schema's fallback; `llmrun check trade_reply resources/ai/evals/trader-v1.fallback.jsonl` proves every ctx
 is well formed (the validator needs `ctx.items`).
 
