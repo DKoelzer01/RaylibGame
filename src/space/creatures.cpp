@@ -199,6 +199,26 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "mv_heavy") ok = num(c.mvHeavy);
         else if (k == "mv_feint") ok = num(c.mvFeint);
         else if (k == "cunning") ok = num(c.cunning) && c.cunning >= 0.0f && c.cunning <= 1.0f;
+        else if (k == "pers") { // (#3249) name:share:aggression:caution:patience:cunning[:stance/sound]
+            const auto f = SplitOn(v, ':');
+            Personality p;
+            if (f.size() < 6 || f.size() > 7 || f[0].empty()) ok = false;
+            else {
+                p.name = f[0];
+                float share, aggr, ca, pa, cu;
+                if (!ToFloat(f[1], share) || !ToFloat(f[2], aggr) || !ToFloat(f[3], ca) || !ToFloat(f[4], pa) || !ToFloat(f[5], cu)) ok = false;
+                else if (share <= 0.0f || aggr < 0.0f || aggr > 1.0f || ca < 0.0f || ca > 1.0f || pa < 0.0f || pa > 1.0f || cu < 0.0f || cu > 1.0f) ok = false;
+                else {
+                    p.share = share; p.k.aggression = aggr; p.k.caution = ca; p.k.patience = pa; p.k.cunning = cu;
+                    if (f.size() == 7) {
+                        const size_t slash = f[6].find('/');
+                        if (slash == std::string::npos) ok = false;
+                        else { p.tellStance = f[6].substr(0, slash); p.tellSound = f[6].substr(slash + 1); }
+                    }
+                }
+            }
+            if (ok) c.personalities.push_back(p); // one per pers= key; a bad value only sets ok (the other keys fall through)
+        }
         else if (k == "mt_circlerange") ok = num(c.mt.circleRange);
         else if (k == "mt_backrange") ok = num(c.mt.backRange);
         else if (k == "mt_avoidheavy") ok = num(c.mt.avoidHeavy);
@@ -548,6 +568,51 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     return o;
 }
 
+// ---- Personality (#3249) ----
+int Personality_Index(const CreatureSpec& c, uint64_t id) {
+    const int n = (int)c.personalities.size();
+    if (n <= 1) return 0;
+    float total = 0.0f;
+    for (const Personality& p : c.personalities) total += p.share;
+    if (total <= 0.0f) return 0;
+    // Splitmix64 over the id, then u in [0, total): the same id always lands on the same preset.
+    uint64_t z = id + 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    const float u = (float)(z >> 40) * (1.0f / 16777216.0f) * total;
+    float acc = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        acc += c.personalities[i].share;
+        if (u < acc) return i;
+    }
+    return n - 1;
+}
+
+const Personality& Creature_Personality(const CreatureSpec& c, uint64_t id) {
+    if (c.personalities.empty()) {
+        static const Personality kNeutral; // neutral knobs, the whole share, no tell
+        return kNeutral;
+    }
+    return c.personalities[Personality_Index(c, id)];
+}
+
+const Personality& Creature_Personality(const std::string& species, uint64_t id) {
+    const CreatureSpec* c = Creature_Spec(species);
+    return c ? Creature_Personality(*c, id) : Creature_Personality(CreatureSpec{}, id);
+}
+
+const Personality* Personality_Find(const CreatureSpec& c, const std::string& name) {
+    for (const Personality& p : c.personalities) if (p.name == name) return &p;
+    return nullptr;
+}
+
+void Brain_SeedPersonality(BrainState& s, const CreatureSpec& c, uint64_t id) {
+    if (s.personaSet) return;
+    s.personaSet = true;
+    s.knobs = Creature_Personality(c, id).k;
+}
+
 
 // ---- Spawning (#1223) ----
 bool Spawn_Fits(const CreatureSpec& c, const SpawnSite& s) {
@@ -851,6 +916,87 @@ TEST(Creatures, MoveMemoryShiftsMix) {
     EXPECT_GT(heavyA, 2 * heavyB);
     EXPECT_GT(feintB, feintA);
     EXPECT_GT(backB, backA);
+}
+
+TEST(Creatures, PersonalityParse) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | aggro=territorial pers=a:0.5:0.9:0.1:0.5:0.5:stance_bold/snarl "
+                                    "pers=b:0.5:0.2:0.8:0.5:0.5", c, &err)) << err;
+    ASSERT_EQ(c.personalities.size(), 2u);
+    EXPECT_EQ(c.personalities[0].name, "a");
+    EXPECT_FLOAT_EQ(c.personalities[0].share, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.aggression, 0.9f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.caution, 0.1f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.patience, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.cunning, 0.5f);
+    EXPECT_EQ(c.personalities[0].tellStance, "stance_bold");
+    EXPECT_EQ(c.personalities[0].tellSound, "snarl");
+    EXPECT_EQ(c.personalities[1].name, "b");
+    EXPECT_FLOAT_EQ(c.personalities[1].share, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.aggression, 0.2f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.caution, 0.8f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.patience, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.cunning, 0.5f);
+    EXPECT_EQ(c.personalities[1].tellStance, "");
+    EXPECT_EQ(c.personalities[1].tellSound, "");
+
+    CreatureSpec zero;   // share must be > 0
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0:0.5:0.5:0.5:0.5", zero, &err));
+    CreatureSpec over;   // a knob outside 0..1
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0.5:1.5:0.5:0.5:0.5", over, &err));
+    CreatureSpec short5; // only 5 fields
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5", short5, &err));
+    CreatureSpec noSlash; // a 7th field without '/'
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5:0.5:stance_bold", noSlash, &err));
+}
+
+TEST(Creatures, PersonalityPickDeterministic) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5:0.5 pers=b:0.5:0.5:0.5:0.5:0.5", c, &err)) << err;
+    for (uint64_t id : { 1ull, 7ull, 1001ull, 123456789ull })
+        EXPECT_EQ(Personality_Index(c, id), Personality_Index(c, id));
+
+    CreatureSpec none; // 0 presets
+    CreatureSpec one;  // 1 preset
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:1:0.5:0.5:0.5:0.5", one, &err)) << err;
+    for (uint64_t id = 0; id < 100; ++id) {
+        EXPECT_EQ(Personality_Index(none, id), 0);
+        EXPECT_EQ(Personality_Index(one, id), 0);
+    }
+}
+
+TEST(Creatures, PersonalityPickShares) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5:0.5 pers=b:0.3:0.5:0.5:0.5:0.5 pers=c:0.2:0.5:0.5:0.5:0.5", c, &err)) << err;
+    int count[3] = { 0, 0, 0 };
+    for (uint64_t id = 1; id <= 20000; ++id) ++count[Personality_Index(c, id)];
+    const float shares[3] = { 0.5f, 0.3f, 0.2f };
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(count[i], shares[i] * 20000.0f, 0.03f * 20000.0f) << "preset " << i;
+}
+
+TEST(Creatures, PersonalitySeedOnce) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:0.5:0.9:0.1:0.5:0.5 pers=b:0.5:0.2:0.8:0.5:0.5", c, &err)) << err;
+    const int ia = Personality_Index(c, 1001), ib = Personality_Index(c, 2002);
+    ASSERT_NE(ia, ib) << "the two ids must pick different presets for this test";
+    BrainState s;
+    Brain_SeedPersonality(s, c, 1001);
+    EXPECT_TRUE(s.personaSet);
+    EXPECT_FLOAT_EQ(s.knobs.aggression, c.personalities[ia].k.aggression);
+    EXPECT_FLOAT_EQ(s.knobs.caution, c.personalities[ia].k.caution);
+    EXPECT_FLOAT_EQ(s.knobs.patience, c.personalities[ia].k.patience);
+    EXPECT_FLOAT_EQ(s.knobs.cunning, c.personalities[ia].k.cunning);
+    const Knobs first = s.knobs;
+    Brain_SeedPersonality(s, c, 2002); // already set: another id changes nothing
+    EXPECT_FLOAT_EQ(s.knobs.aggression, first.aggression);
+    EXPECT_FLOAT_EQ(s.knobs.caution, first.caution);
+    EXPECT_FLOAT_EQ(s.knobs.patience, first.patience);
+    EXPECT_FLOAT_EQ(s.knobs.cunning, first.cunning);
 }
 
 // (#3248) cunning 0 is a beast: the senses it sees change nothing.
