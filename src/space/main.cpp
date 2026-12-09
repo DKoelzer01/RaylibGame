@@ -2231,6 +2231,14 @@ int main(int argc, char** argv)
             caveWetStats(pf, pf->findSpawnDir(p->seed), R, D, step);
             return 0;
         }
+    // #3244 E8: --structure-bench <parts>: time placing a synthetic site through the real RunJob path (needs --bench 1).
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--structure-bench" && i + 1 < argc) {
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            if (!p) { printf("bench: structure-place: no planet\n"); return 1; }
+            Structures_BenchPlace(*p, atoi(argv[i + 1]));
+            return 0;
+        }
     for (int i = 1; i < argc; ++i) // (the loop's body is the one if below: --ore-stats has its own loop above)
         if (std::string(argv[i]) == "--cave-stats" && i + 1 < argc) {
             // (#615 step 1) The caves within R m of the start: columns every 2 m, samples every 0.5 m from 14 m over the

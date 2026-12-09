@@ -221,6 +221,7 @@ public:
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
     ~Plot();
 
     // Collision: push a sphere (body-local centre, radius in m) out of parts; returns true and the

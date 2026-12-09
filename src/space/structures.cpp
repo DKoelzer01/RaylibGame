@@ -1188,16 +1188,13 @@ void Structures_BenchPlace(Planetoid& body, int nParts) {
     }
     std::sort(callMs.begin(), callMs.end());
     const double p95 = callMs[std::min<size_t>(callMs.size() - 1, (size_t)(callMs.size() * 0.95))];
-    // The remesh after the last part: rebuildDirty is private, draw is the only public synchronous trigger. The first
-    // draw is a warm-up (section models, parts_tiles.png) so it is not timed; the timed one includes the mesh pass.
+    // The remesh after the last part: rebuildNow is the synchronous mesh pass every dirty section gets at its next draw.
+    // The first pass is a warm-up (section models, parts_tiles.png) so it is not timed; the timed one includes the mesh pass.
+    plot->remeshAll(); plot->rebuildNow(pf);
     plot->remeshAll();
-    BeginDrawing(); plot->draw(body, RenderContext{}, Shader{}); EndDrawing();
-    plot->remeshAll();
-    BeginDrawing();
     const auto r0 = std::chrono::steady_clock::now();
-    plot->draw(body, RenderContext{}, Shader{});
+    plot->rebuildNow(pf);
     const auto r1 = std::chrono::steady_clock::now();
-    EndDrawing();
     const double remeshMs = std::chrono::duration<double, std::milli>(r1 - r0).count();
     FILE* tf = tmpfile(); // the save bytes: Structures_Save + the plot set's save for this site
     Structures_Save(tf); body.plots->save(tf); fflush(tf);
