@@ -11,20 +11,32 @@
 #include <functional>
 #include <memory>
 
+// Shared state for the view lambdas: namespace level so every lambda reads st/Pt without a capture.
+namespace picture_views {
+struct State {
+    Vector3 home{}, ax{}, ay{}, up{}, sea{}, at{}, out{};
+    float r0 = 0.0f;
+    bool shore = false, mouth = false;
+    PictureLimits lim;
+};
+inline State st;
+inline Vector3 Pt(float x, float y, float h) {
+    return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(st.home, st.r0),
+                                                              Vector3Scale(st.ax, x)),
+                                                   Vector3Scale(st.ay, y))), st.r0 + h);
+}
+}
+
 inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
-    struct State {
-        Vector3 home{}, ax{}, ay{}, up{}, sea{}, at{}, out{};
-        float r0 = 0.0f;
-        bool shore = false, mouth = false;
-    };
-    static State st;
+    using namespace picture_views;
+    st.lim = lim;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of play and an idle world");
         return c.T >= 2.0 && WorldIdle();
     });
 
-    s.step("locate", 1.0, [](ScenarioCtx& c) {
+    s.step("locate", 1.0, [cave](ScenarioCtx& c) {
         st.home = c.field->findSpawnDir(c.body->seed);
         st.ax = Vector3Normalize(Vector3CrossProduct(st.home, { 0, 1, 0 }));
         st.ay = Vector3CrossProduct(st.ax, st.home);
@@ -57,13 +69,7 @@ inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
         return true;
     });
 
-    auto pt = [](float x, float y, float h) {
-        return Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(st.home, st.r0),
-                                                      Vector3Scale(st.ax, x)),
-                                           Vector3Scale(st.ay, y))) * (st.r0 + h);
-    };
-
-    auto AddView = [&](const std::string& name, std::function<void(ScenarioCtx&)> cam) {
+    auto AddView = [&s](const std::string& name, std::function<void(ScenarioCtx&)> cam) {
         auto idleAt = std::make_shared<double>(-1.0);
         s.step(name + ": settle", 60.0, [cam, idleAt](ScenarioCtx& c) {
             cam(c);
@@ -73,12 +79,12 @@ inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
         });
         s.step(name + ": picture", 30.0, [cam, name](ScenarioCtx& c) {
             cam(c);
-            return c.pictureCheck(name, lim);
+            return c.pictureCheck(name, st.lim);
         });
     };
 
     AddView("surface", [](ScenarioCtx& c) {
-        c.camera(pt(0, 0, 1.7), pt(80, 0, 1.7), st.home);
+        c.camera(Pt(0, 0, 1.7f), Pt(80, 0, 1.7f), st.home);
     });
 
     AddView("water", [](ScenarioCtx& c) {
@@ -87,12 +93,12 @@ inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
         const float e = std::max(0.0f, c.field->elevation(up));
         const Vector3 eye = Vector3Scale(up, R + e + 1.7f);
         const Vector3 outT = Vector3Normalize(Vector3Subtract(st.sea, up));
-        const Vector3 target = Vector3Normalize(Vector3Add(Vector3Scale(up, R), Vector3Scale(outT, 600.0f))) * R;
+        const Vector3 target = Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(up, R), Vector3Scale(outT, 600.0f))), R);
         c.camera(eye, target, up);
     });
 
     if (cave) {
-        AddView("cave", [](ScenarioCtx&) {
+        AddView("cave", [](ScenarioCtx& c) {
             const Vector3 in = Vector3Scale(st.out, -1.0f);
             const Vector3 eye = Vector3Add(st.at, Vector3Scale(in, 8.0f));
             const Vector3 target = Vector3Add(st.at, Vector3Scale(in, 20.0f));
