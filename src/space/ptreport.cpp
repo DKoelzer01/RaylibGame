@@ -133,6 +133,9 @@ static std::string PtReport_Report(const PtRunLog& log) {
   s += "model: " + log.model + "\n";
   s += "turns: " + std::to_string(log.turns.size()) + "\n";
   s += "calls: " + std::to_string(log.calls) + "\n";
+  long long promptTokens = 0, completionTokens = 0;
+  for (const PtTurnLog& TL : log.turns) { promptTokens += TL.promptTokens; completionTokens += TL.completionTokens; }
+  s += "tokens: " + std::to_string(promptTokens) + " prompt / " + std::to_string(completionTokens) + " completion\n";
   s += "wall: " + PtFix1(log.wallS) + " s\n";
   s += "game minutes: " + PtFix1(log.gameMin) + "\n";
   s += "verdict: " + log.verdict + "\n";
@@ -338,7 +341,7 @@ TEST(PtReport, Report) {
 
   const std::string s = PtReport_Report(log);
   EXPECT_NE(std::string::npos, s.find(
-      "commit: abc1234\nseed: 42\npolicy: scripted\nmodel: none\nturns: 3\ncalls: 70\n"
+      "commit: abc1234\nseed: 42\npolicy: scripted\nmodel: none\nturns: 3\ncalls: 70\ntokens: 0 prompt / 0 completion\n"
       "wall: 3600.0 s\ngame minutes: 47.0\nverdict: PASS\n"));
   EXPECT_NE(std::string::npos, s.find("| 0 | TIER CLOSED | 47.0 | 61 | 11 | 1 |"));
   EXPECT_NE(std::string::npos, s.find("| repeat_fail | 3 | craft kiln | craft kiln x3 | hint |"));

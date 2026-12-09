@@ -4,6 +4,7 @@
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
+#include "textsafe.h"
 #include "tome.h"
 #include "spellhost.h"
 #include "focusbooks.h"
@@ -1252,18 +1253,20 @@ namespace {
                 else { DamageEvent e; e.amount = 10.0f; Animals_HitEvent(i, e); if (Animals_FindNet(net) < 0) { fell = true; printf("host: creature: fell (bites on players %d)\n", animalBites); } else printf("host: creature: health %.0f\n", Animals_HealthOf(i)); }
             }
         }
-        if (!gAnimalDamageRemote) gAnimalDamageRemote = [](uint32_t session, const DamageEvent& e) {
+        if (!gAnimalDamageRemote) gAnimalDamageRemote = [](uint32_t session, const DamageEvent& e) -> RemoteHit {
             auto rit = remotes.find(session);
-            if (rit == remotes.end()) return;
+            if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
             rit->second.survival.blocking = Host_BlocksWith(rit->second.lastHeld, HeldItem(session)); // (its held input; its stamina is simulated here too; #2596: a held focus casts, never blocks)
-            Combat_DamageFor(rit->second.survival, pl, e); // (#337: the server's copy takes the damage and the shove)
+            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e); // (#337: the server's copy takes the damage and the shove)
+            RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
             const uint32_t conn = ConnOf(session);
-            if (!conn || !pl.nearest) return;
+            if (!conn || !pl.nearest) return rh;
             MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
             m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
             SendMsg(conn, m);
             ++animalBites;
+            return rh;
         };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
@@ -1336,10 +1339,10 @@ namespace {
         const DVec3 feet = ps.local;
         const DVec3 eye = feet + Vector3Scale(Vector3Normalize(feet.toFloat()), 1.6f);
         if ((f.pos - eye).length() * b->scale > kFireReach) { refuse(TextFormat("%.1f m from the eye", (f.pos - eye).length() * b->scale)); return; }
-        double& last = lastFire[session];
-        if (GetTime() - last < Ranged_Cooldown() * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
-        if (rm.survival.stamina < Ranged_StaminaCost()) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         const std::string held = HeldItem(session); // (#1868) only if the player has it
+        double& last = lastFire[session];
+        if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
+        if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
         if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
             refuse(why + " (holds '" + held + "')");
@@ -1349,7 +1352,7 @@ namespace {
         last = GetTime();
         if (s.itemData.empty()) // (a composed spear's record leaves through the instance journal instead)
             if (const uint32_t conn = ConnOf(session)) SendInventoryDeltas(conn, rm.inventory, { { s.item, rm.inventory.amount(s.item) + 1.0 } });
-        rm.survival.stamina = std::max(0.0f, rm.survival.stamina - Ranged_StaminaCost());
+        rm.survival.stamina = std::max(0.0f, rm.survival.stamina - Ranged_StaminaCost(held));
         rm.survival.staminaUsedAt = SimTime();
         Ranged_Spawn(s);
         ++firesMade;
@@ -1505,6 +1508,8 @@ namespace {
     bool NameAcceptable(const std::string& n) {
         if (n.empty() || n.size() > 24 || n.front() == ' ' || n.back() == ' ') return false;
         for (unsigned char ch : n) if (ch < 0x20 || ch == 0x7F) return false; // (UTF-8 bytes >= 0x80 are fine: names in any script)
+        if (TextSafe_Sanitize(n, TextKind::Name) != n) return false; // (#3105) invisible, bidi or foldable characters, doubled spaces
+        if (TextSafe_HasProfanity(n)) return false; // (#3105) the host's filter (on by default)
         return true;
     }
     bool SameName(const std::string& a, const std::string& b) {
@@ -1833,8 +1838,9 @@ namespace {
         }
     }
     std::string CleanChat(std::string t) {
-        for (char& ch : t) if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7F) ch = ' ';
-        return t;
+        const bool command = !t.empty() && t[0] == '/';
+        t = TextSafe_Sanitize(t, TextKind::Chat); // (#3105) control and invisible characters out, folded, capped
+        return command ? t : TextSafe_FilterProfanity(t); // a /command line keeps its words (its handler checks them)
     }
     // (#349) connections: at most kMaxPerAddress from one address at once (loopback exempt: the host's own machine and the
     // tests), and a connection must say Hello within kHelloSeconds.
@@ -1865,7 +1871,7 @@ namespace {
         // (#349) a name is 1-24 bytes, no control characters, no leading or trailing space (it goes into logs, the audit log,
         // nameplates and chat: a newline in it would forge lines). Names are one identity whatever their case (the admin lists
         // compare without case: "ALICE" got alice's op role in a session of its own).
-        if (!NameAcceptable(h.name)) { Refuse(conn, NetReject::Malformed, "names are 1-24 characters, no control characters or edge spaces"); return; }
+        if (!NameAcceptable(h.name)) { Refuse(conn, NetReject::Malformed, "names are 1-24 characters: no control or invisible characters, no edge spaces, no filtered words"); return; }
         // (#346) a player is their id; a name is theirs on this server once they've played under it: another id asking for
         // it is refused (not renamed), while the same id may come back under a new name.
         if (!PlayerId_Valid(h.uuid)) { Refuse(conn, NetReject::Malformed, "no player id"); return; }
@@ -1885,7 +1891,7 @@ namespace {
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
-        w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, 2); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
+        w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, kDifficultyMax); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
         BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
         SendMsg(conn, w);
@@ -1912,10 +1918,10 @@ namespace {
         if (eventHook) eventHook("join", s->id, h.name + " from " + Net_RemoteAddress(conn)); // (#345 audit)
         if (!hadRecord) { // (#804) a new player's starting kit, as single player's (the client's own inventory follows this one); (#346) never again for one with a record
             Host_Give(s->id, "telescope", 1);
-            if (worldDifficulty < 2) Host_Give(s->id, "map", 1); // hard: find your own way
+            if (worldDifficulty != 2) Host_Give(s->id, "map", 1); // hard: find your own way
             if (worldDifficulty == 0) Host_Give(s->id, "berries", 6);
         }
-        if (const char* d = getenv("RAYLIBGAME_HOST_DIFFICULTY")) worldDifficulty = std::clamp(atoi(d), 0, 2); // tests (#338): e.g. peaceful, no night threats
+        if (const char* d = getenv("RAYLIBGAME_HOST_DIFFICULTY")) worldDifficulty = std::clamp(atoi(d), 0, kDifficultyMax); // tests (#338): e.g. peaceful, no night threats; 3 = easy
         if (const char* hunger = getenv("RAYLIBGAME_HOST_HUNGER")) remotes[s->id].survival.food = (float)atof(hunger); // tests (#337): a hungry joiner
         if (const char* give = getenv("RAYLIBGAME_HOST_GIVE")) { // tests (#337): "item count[,item count...]" to each player as they join
             for (const char* g = give; g && *g; ) {
@@ -3056,6 +3062,7 @@ namespace {
 
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
+    TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas

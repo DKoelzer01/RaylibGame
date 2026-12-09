@@ -1,6 +1,8 @@
 #include "ptpolicy.h"
+#include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <utility>
 
 const std::vector<std::string>& PtPolicy_Tier0Script() {
     // The scripted tier-0 walkthrough (#3099), in order: gather, craft the stone pickaxe, mine, then the campfire.
@@ -97,6 +99,47 @@ bool PtPolicy_Scripted::Next(const PtObs& obs, PtAction& out) {
     return false; // the script is done
 }
 
+bool PtPolicy_ReplyAction(const std::string& reply, PtAction& out, std::string& err) {
+    // Split on '\n', dropping a trailing '\r' (CRLF replies).
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start <= reply.size()) {
+        const size_t nl = reply.find('\n', start);
+        std::string line = reply.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+    // The last ACT: line wins: scan backward for the first line whose trimmed start, lowercased, begins with "act:".
+    for (size_t i = lines.size(); i > 0; --i) {
+        const std::string& line = lines[i - 1];
+        size_t p = 0;
+        while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+        const std::string head = line.substr(p, 4);
+        std::string lower = head;
+        for (auto& c : lower) c = (char)std::tolower((unsigned char)c);
+        if (lower == "act:") return PtParse_Action(line, out, err);
+    }
+    err = "no_act";
+    return false;
+}
+
+bool PtPolicy_Replay::Next(const PtObs& obs, PtAction& out) {
+    (void)obs;
+    if (index >= replies.size()) return false; // every recorded reply was played
+    reply = replies[index++];
+    std::string err;
+    // A bare line without "ACT:" also counts.
+    parsed = PtPolicy_ReplyAction(reply, out, err) || PtParse_Action(reply, out, err);
+    if (!parsed) {
+        out = PtAction{};
+        out.verb = "wait";
+        out.n = 1; // a bad reply costs one game second
+    }
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -146,5 +189,36 @@ TEST(PtPolicy, RetryOnce) {
     EXPECT_EQ(a.verb, "gather"); EXPECT_EQ(a.a, "tree"); EXPECT_EQ(a.n, 5);
     obs.tier = 1;
     EXPECT_FALSE(policy.Next(obs, a));
+}
+
+TEST(PtPolicy, ReplyAction) {
+    PtAction a;
+    std::string err;
+    EXPECT_TRUE(PtPolicy_ReplyAction("THINK: need wood\nACT: gather tree 4", a, err)) << err;
+    EXPECT_EQ(a.verb, "gather"); EXPECT_EQ(a.a, "tree"); EXPECT_EQ(a.n, 4);
+    EXPECT_TRUE(PtPolicy_ReplyAction("ACT: goto tree\nACT: craft campfire\r\n", a, err)) << err;
+    EXPECT_EQ(a.verb, "craft");
+    EXPECT_TRUE(PtPolicy_ReplyAction("  act: eat berries", a, err)) << err;
+    EXPECT_EQ(a.verb, "eat");
+    EXPECT_FALSE(PtPolicy_ReplyAction("I will chop a tree", a, err));
+    EXPECT_EQ(err, "no_act");
+    EXPECT_FALSE(PtPolicy_ReplyAction("ACT: fly moon", a, err));
+    EXPECT_NE(err, "no_act");
+}
+
+TEST(PtPolicy, Replay) {
+    PtPolicy_Replay p({ "ACT: goto tree", "nonsense words", "craft campfire" });
+    PtObs obs;
+    PtAction a;
+    EXPECT_EQ(p.Name(), std::string("replay"));
+    EXPECT_TRUE(p.Next(obs, a));
+    EXPECT_EQ(a.verb, "goto"); EXPECT_TRUE(p.LastParsed());
+    EXPECT_TRUE(p.Next(obs, a));
+    EXPECT_EQ(a.verb, "wait"); EXPECT_EQ(a.n, 1);
+    EXPECT_FALSE(p.LastParsed()); EXPECT_EQ(p.LastReply(), "nonsense words");
+    EXPECT_TRUE(p.Next(obs, a));
+    EXPECT_EQ(a.verb, "craft"); EXPECT_TRUE(p.LastParsed());
+    EXPECT_FALSE(p.Next(obs, a));
+    EXPECT_STREQ(p.StopReason(), "policy_done");
 }
 #endif

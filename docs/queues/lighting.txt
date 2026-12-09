@@ -1,3 +1,4 @@
+# Retired 2026-12-08: kept for history; what is next is in docs/project/roadmap.md (see docs/queues/README.md).
 # Lighting and Graphics queue (#2466): first is next
 #2619 sling and bow (#1221 PR 2b): CI red (InventoryTest hafting), fix and push
 #2624 magic/burden-shade fails on the runner (no baseline for its shot)

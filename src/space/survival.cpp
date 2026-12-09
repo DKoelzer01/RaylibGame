@@ -43,9 +43,17 @@
 
 // (survival: the local PlayerSession's, src/space/playersession.cpp, #313)
 int worldDifficulty = 1;
-float Difficulty_HungerScale() { return worldDifficulty == 0 ? 0.6f : worldDifficulty == 2 ? 1.25f : 1.0f; }
-float Difficulty_ThreatScale() { return worldDifficulty == 0 ? 0.0f : worldDifficulty == 2 ? 1.5f : 1.0f; }
-const char* Difficulty_Name(int d) { return d == 0 ? "Peaceful" : d == 2 ? "Hard" : "Normal"; }
+float Difficulty_HungerScale() { return worldDifficulty == 0 ? 0.6f : worldDifficulty == 3 ? 0.8f : worldDifficulty == 2 ? 1.25f : 1.0f; }
+float Difficulty_ThreatScale() { return worldDifficulty == 0 ? 0.0f : worldDifficulty == 3 ? 0.6f : worldDifficulty == 2 ? 1.5f : 1.0f; }
+const char* Difficulty_Name(int d) { return d == 0 ? "Peaceful" : d == 3 ? "Easy" : d == 2 ? "Hard" : "Normal"; }
+const char* Difficulty_Blurb(int d) {
+    return d == 0 ? "No hostile creatures, slower hunger, extra food to start."
+         : d == 3 ? "Hostiles appear but hit softer and react slowly; gentler hunger."
+         : d == 2 ? "No Map to start, hungrier, fiercer nights and sharper creatures."
+         : "The intended game.";
+}
+int Difficulty_MenuOrder(int slot) { static const int map[] = {0, 3, 1, 2}; return slot >= 0 && slot <= 3 ? map[slot] : 1; }
+int Difficulty_MenuSlot(int d) { return d == 0 ? 0 : d == 3 ? 1 : d == 1 ? 2 : d == 2 ? 3 : 2; }
 
 // ---------------------------------------------------------------------------------------------
 // Food (resources/data/foods.txt: item | food | note) and the air temperature

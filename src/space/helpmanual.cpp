@@ -257,3 +257,106 @@ bool HelpManual_LoadLine(const char* tok, FILE* f) {
     return true;
 }
 const std::string& HelpManual_PageItem() { return page.item; }
+
+// (#3201) Plain text of the same pages DrawItemPage/DrawTab draw, in the same order, so a reader outside the window
+// sees what a player sees. Ids, not display names, in the lists: the ids are what a save and the data files name.
+std::vector<std::string> HelpManual_TopicTitles() {
+    if (!loaded) Load();
+    std::vector<std::string> out;
+    for (const Topic& t : topics) out.push_back(t.title);
+    return out;
+}
+
+bool HelpManual_TopicText(const std::string& query, std::string& title, std::string& text) {
+    if (!loaded) Load();
+    std::string q = Lower(query);
+    for (char& c : q) if (c == '_') c = ' '; // the caller's ids read as words
+    int first = -1;
+    for (int i = 0; i < (int)topics.size(); ++i) { // an exact title wins over a title that merely contains the query
+        if (Lower(topics[i].title) == q) { title = topics[i].title; text = topics[i].text; return true; }
+        if (first < 0 && Contains(topics[i].title, q)) first = i;
+    }
+    if (first < 0) return false;
+    title = topics[first].title; text = topics[first].text;
+    return true;
+}
+
+std::string HelpManual_ItemText(const std::string& id) {
+    if (!loaded) Load();
+    const ItemDef* d = itemDB.find(id);
+    if (!d) return "";
+    if (!Visible(id)) return "Not discovered yet.";
+    std::vector<std::string> lines;
+    lines.push_back(d->name + " (" + (d->kind == ItemKind::Tool ? "tool" : d->kind == ItemKind::Block ? "block" : "resource")
+                    + ", " + std::to_string(StackLimit(id)) + " per slot)");
+    lines.push_back(d->description);
+    std::string made; // "Made by hand"
+    for (const Recipe& r : itemDB.recipes()) {
+        if (r.output != id) continue;
+        std::string s = "Made by hand:";
+        for (size_t i = 0; i < r.inputs.size(); ++i) { if (i) s += ", "; s += r.inputs[i].first + " x" + std::to_string(r.inputs[i].second); }
+        s += " -> " + r.output + " x" + std::to_string(r.outputCount);
+        made += made.empty() ? "" : "\n";
+        made += s;
+    }
+    if (!made.empty()) lines.push_back(made);
+    std::string machineMade; // "Made in <machine>"
+    for (const auto& r : Factory::RecipeList()) {
+        bool makes = false;
+        for (const auto& o : r.out) makes |= o.first == id;
+        for (const auto& o : r.chance) makes |= o.first == id;
+        if (!makes) continue;
+        std::string s = "Made in " + MachineItem(r.machine) + ":";
+        for (size_t i = 0; i < r.in.size(); ++i) { if (i) s += ", "; s += r.in[i].first + " x" + std::to_string(r.in[i].second); }
+        s += " ->";
+        for (size_t i = 0; i < r.out.size(); ++i) { if (i) s += ", "; s += r.out[i].first + " x" + std::to_string(r.out[i].second); }
+        s += " (" + std::to_string(r.ticks / 20.0f) + " s)";
+        machineMade += machineMade.empty() ? "" : "\n";
+        machineMade += s;
+    }
+    if (!machineMade.empty()) lines.push_back(machineMade);
+    std::vector<std::string> handUses, machineUses, fuelFor; // "Used by hand in", "Used in machines", "Fuel for"
+    for (const Recipe& r : itemDB.recipes()) {
+        bool uses = false;
+        for (const auto& in : r.inputs) uses |= ItemMatches(in.first, id);
+        if (uses && std::find(handUses.begin(), handUses.end(), r.output) == handUses.end()) handUses.push_back(r.output);
+    }
+    for (const auto& r : Factory::RecipeList()) {
+        bool uses = false;
+        for (const auto& in : r.in) uses |= in.first == id;
+        if (!uses) continue;
+        const std::string m = MachineItem(r.machine);
+        if (std::find(machineUses.begin(), machineUses.end(), m) == machineUses.end()) machineUses.push_back(m);
+    }
+    for (int t = 0; t < (int)PartType::Count; ++t) {
+        if (!PartMachineName((PartType)t)) continue;
+        const std::vector<std::string> fuels = Factory::FuelsOf((PartType)t);
+        if (std::find(fuels.begin(), fuels.end(), id) == fuels.end()) continue;
+        const std::string m = MachineItem((PartType)t);
+        if (std::find(fuelFor.begin(), fuelFor.end(), m) == fuelFor.end()) fuelFor.push_back(m);
+    }
+    auto join = [](const std::vector<std::string>& v) { std::string s; for (size_t i = 0; i < v.size(); ++i) { if (i) s += ", "; s += v[i]; } return s; };
+    if (!handUses.empty()) lines.push_back("Used by hand in: " + join(handUses));
+    if (!machineUses.empty()) lines.push_back("Used in machines: " + join(machineUses));
+    if (!fuelFor.empty()) lines.push_back("Fuel for: " + join(fuelFor));
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) { if (i) out += "\n"; out += lines[i]; }
+    return out;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(HelpManual, TextApi) {
+    if (itemDB.find("campfire") == nullptr) ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    std::vector<std::string> titles = HelpManual_TopicTitles();
+    EXPECT_NE(std::find(titles.begin(), titles.end(), std::string("Controls")), titles.end());
+    std::string t, x;
+    ASSERT_TRUE(HelpManual_TopicText("controls", t, x));
+    EXPECT_EQ(t, "Controls");
+    EXPECT_FALSE(x.empty());
+    EXPECT_FALSE(HelpManual_TopicText("no such guide zz", t, x));
+    EXPECT_EQ(HelpManual_ItemText("no_such_item_zz"), "");
+    EXPECT_NE(HelpManual_ItemText("campfire").find("Made by hand:"), std::string::npos);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

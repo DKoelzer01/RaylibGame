@@ -19,6 +19,7 @@
 #include "machineact.h"
 #include "trees.h"
 #include "composed.h"
+#include "helpmanual.h"
 #include <sstream>
 #include <cstring>
 #include <algorithm>
@@ -111,12 +112,27 @@ static Vector3 PtAct_Offset(Vector3 up, float radius, float east, float north) {
 }
 // Ring sample count, progression_test.cpp:207 (DigClay): 1 at r < 1 m, else 64.
 static int PtAct_RingSamples(float r) { return r < 1.0f ? 1 : 64; }
+// The water surface along d as a radius from the body's centre: sea level where the ground lies below the sea,
+// else the inland water's surface (waterElevation is a height above sea level, so radius + it), or kNoWater where
+// there is none. Moons and sandboxes have no sea level, so only inland water.
+static float PtAct_WaterLevel(const PlanetField& field, const Vector3& d) {
+    const float sea = field.seaLevelRadius();
+    if (sea > 0.0f && field.elevation(d) < 0.0f) return sea;
+    const float w = field.waterElevation(d);
+    return w <= PlanetField::kNoWater ? PlanetField::kNoWater : field.radius + w;
+}
+// goto's unknown-target text: the targets it can travel to, as one sentence.
+static std::string PtAct_GotoUnknown(const std::string& item) {
+    return "goto cannot travel to " + item + ": valid targets are tree, bush, stone, home, machine, spot, water, clay";
+}
+// These items are searched with the shallow DigClay rings (a surface skin), not the 10-90 m FindOre grid.
+static bool PtAct_ShallowSearch(const std::string& item) { return item == "clay" || item == "dirt"; }
 // Item name -> VoxelMaterial enum values (voxel.h:79-81: Rock=0 Regolith=1 Ice=2 Ore=3 Sand=4
 // Gravel=5 Grass=6 Snow=7 Clay=8 Granite=9 Basalt=10 Sandstone=11 Limestone=12 Marble=13).
 // Ore kinds pinned from progression_test.cpp:236; any_stone list from inventory.cpp:233.
 static std::vector<int> PtAct_MineMaterials(const std::string& item) {
     if (item == "stone") return { 0 };
-    if (item == "dirt") return { 1 };
+    if (item == "dirt") return { 1, 6 }; // Regolith + Grass: grassland topsoil is a grass skin
     if (item == "sand") return { 4 };
     if (item == "gravel") return { 5 };
     if (item == "clay") return { 8 };
@@ -251,6 +267,13 @@ std::string PtAct_HeadMaterial(const std::string& headPart) {
     return u == std::string::npos ? headPart : headPart.substr(0, u);
 }
 
+// Inventory::count skips composed cells (the head lives in cell.data), so a crafted composed
+// tool would always report x0; count those cells by id instead.
+static int PtAct_ItemCount(const std::vector<InvSlot>& grid, const std::string& id) {
+    if (Composed_Is(id)) return PtAct_CountCells(grid, id, "");
+    return inventory.count(id);
+}
+
 int PtAct_CountCells(const std::vector<InvSlot>& grid, const std::string& id, const std::string& headMaterial) {
     int n = 0;
     for (const InvSlot& cell : grid) {
@@ -298,7 +321,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         std::string cls, head;
         const bool composed = PtAct_ComposedLookup(gAct.a, cls, head);
         // Composed tasks (stone_pickaxe) craft class items one cell at a time (count() never counts them).
-        gBefore = composed ? PtAct_CountCells(inventory.grid(), cls, PtAct_HeadMaterial(head)) : inventory.count(gAct.a);
+        gBefore = composed ? PtAct_CountCells(inventory.grid(), cls, PtAct_HeadMaterial(head)) : PtAct_ItemCount(inventory.grid(), gAct.a);
 
         // Find the recipe index for the craft
         const auto& recipes = itemDB.recipes();
@@ -499,6 +522,8 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             }
             if (idx < 0) {
                 out.code = "unknown";
+                // Point at the whole list instead of dead-ending on one missing output.
+                out.text = "no recipe makes " + gAct.b + "; try read recipes";
             } else {
                 const auto& r = recipes[idx];
                 if (!RecipeBook_Known(r)) {
@@ -508,8 +533,55 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                     out.text = PtAct_RecipeText(r);
                 }
             }
+        } else if (a == "recipes") {
+            // Every known, unlocked recipe in itemDB order; an output already listed is skipped.
+            const auto& recipes = itemDB.recipes();
+            std::vector<std::string> lines;
+            std::set<std::string> listed;
+            for (const auto& r : recipes) {
+                if (!RecipeBook_Known(r)) continue;
+                if (!RecipeBook_LockReason(r).empty()) continue;
+                if (!listed.insert(r.output).second) continue;
+                lines.push_back(PtAct_RecipeText(r));
+            }
+            int shown = 0;
+            std::string text;
+            for (const auto& line : lines) {
+                if (shown == 40) break;
+                if (shown > 0) text += "\n";
+                text += line;
+                ++shown;
+            }
+            if ((int)lines.size() > shown) text += "\n... +" + std::to_string((int)lines.size() - shown) + " more";
+            out.ok = true;
+            out.text = shown > 0 ? text : "none known";
+        } else if (a == "help") {
+            // The guide titles, so the reader can pick one instead of guessing.
+            std::vector<std::string> titles = HelpManual_TopicTitles();
+            std::string list;
+            for (size_t i = 0; i < titles.size(); ++i) { if (i) list += ", "; list += titles[i]; }
+            out.ok = true;
+            out.text = "guides: " + list;
         } else {
-            out.code = "unknown";
+            // A guide title (the second word joins the query: "read how to craft") or an item id.
+            std::string q = a;
+            if (!gAct.b.empty()) q += " " + gAct.b;
+            std::string title, text;
+            std::string found;
+            if (HelpManual_TopicText(q, title, text)) {
+                found = title + ": " + text;
+            } else if (!HelpManual_ItemText(a).empty()) {
+                found = HelpManual_ItemText(a);
+            }
+            if (!found.empty()) {
+                out.ok = true;
+                // The reader gets at most 1500 characters of a page, so one long guide cannot crowd out the world.
+                out.text = found.size() > 1500 ? found.substr(0, 1500) + " ... (cut)" : found;
+            } else {
+                out.code = "unknown";
+                // Name the forms this verb takes instead of dead-ending.
+                out.text = "read knows: help, a guide title, an item id, recipes, recipe <item>, quests";
+            }
         }
         out.ok = out.ok && out.code.empty();
         gScenarioInput = false;
@@ -770,8 +842,40 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             } else if (gAct.a == "spot") {
                 std::string item;
                 if (!PtAct_GetSpot(target, item)) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "mine has found no spot yet"; return true; }
+            } else if (gAct.a == "water" || gAct.a == "clay") {
+                const auto* field = dynamic_cast<const PlanetField*>(gBody->field.get());
+                if (!field) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "no " + gAct.a + " within 600 m"; return true; }
+                // The same rings as the mine's shallow search: r 0..600 m by 4 m, 64 samples a ring,
+                // centred on the player's standing direction.
+                const Vector3 up = Vector3Normalize(pl.toFloat());
+                const float radius = field->radius; // sea level, body-local metres
+                const auto surf = [&](const Vector3& d) {
+                    return Vector3Scale(d, radius + field->elevation(d)); // the surface point along d, metres from the centre
+                };
+                Vector3 hit{ 0, 0, 0 };
+                bool found = false;
+                for (int r = 0; r < 600 && !found; r += 4) {
+                    for (int a = 0; a < PtAct_RingSamples((float)r) && !found; ++a) {
+                        const float ang = a * 2.0f * (float)PI / 64.0f; // 64 steps a ring, as DigClay
+                        const Vector3 d = PtAct_Offset(up, radius, cosf(ang) * (float)r, sinf(ang) * (float)r);
+                        const Vector3 s = surf(d);
+                        if (gAct.a == "water") {
+                            const float w = PtAct_WaterLevel(*field, d);
+                            if (w <= PlanetField::kNoWater) continue; // no water here
+                            hit = Vector3Scale(d, w); found = true;
+                        } else {
+                            for (double depth : { 0.8, 1.5, 2.2 }) { // metres below the surface: clay is a thin skin
+                                const Vector3 p = Vector3Subtract(s, Vector3Scale(d, (float)depth));
+                                if (field->material(p, field->baseDensity(p)) != VoxelMaterial::Clay) continue;
+                                hit = p; found = true; break;
+                            }
+                        }
+                    }
+                }
+                if (!found) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "no " + gAct.a + " within 600 m"; return true; }
+                target = DVec3(hit);
             } else {
-                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "unknown_target"; out.text = "goto cannot travel to " + gAct.a; return true;
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "unknown_target"; out.text = PtAct_GotoUnknown(gAct.a); return true;
             }
             const double dist = (target - pl).length();
             if (dist <= 3.0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "already within 3 m of " + gAct.a; return true; }
@@ -810,7 +914,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             const bool stone = a == "stone";
             Plant p;
             if (!gBody->trees->nearestPlant(pl.toFloat(), 4.0f, tree, p, stone)) {
-                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "no plant within 4 m; goto first"; return true;
+                gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nothing to gather within 4 m; goto first"; return true;
             }
             if ((DVec3(p.base) - pl).length() > 4.0) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nearest plant " + std::to_string((DVec3(p.base) - pl).length()) + " m away; goto first"; return true;
@@ -902,10 +1006,10 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             Vector3 dig{ 0, 0, 0 }, surfP{ 0, 0, 0 };
             double digDepth = 0.0;
             bool found = false;
-            const bool clay = mats.size() == 1 && mats[0] == (int)VoxelMaterial::Clay;
+            const bool shallow = PtAct_ShallowSearch(gAct.a);
             const bool ore = mats.size() == 1 && mats[0] == (int)VoxelMaterial::Ore;
-            if (clay) {
-                // DigClay rings: r 0..600 m by 4 m, 64 samples a ring, clay within 2.2 m of the surface
+            if (shallow) {
+                // DigClay rings: r 0..600 m by 4 m, 64 samples a ring, clay and dirt (grass/topsoil) are thin skins near the surface
                 for (int r = 0; r < 600 && !found; r += 4) {
                     for (int a = 0; a < PtAct_RingSamples((float)r) && !found; ++a) {
                         const float ang = a * 2.0f * (float)PI / 64.0f; // 64 steps a ring, as DigClay
@@ -915,7 +1019,10 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                             const Vector3 p = Vector3Subtract(s, Vector3Scale(d, (float)depth));
                             const float base = field->baseDensity(p);
                             if (base < ISO_LEVEL) continue;      // open air: nothing to dig
-                            if (field->material(p, base) != VoxelMaterial::Clay) continue;
+                            const VoxelMaterial m = field->material(p, base);
+                            bool wanted = false;
+                            for (int want : mats) wanted = wanted || m == (VoxelMaterial)want;
+                            if (!wanted) continue;
                             dig = p; surfP = s; digDepth = depth; found = true; break;
                         }
                     }
@@ -997,7 +1104,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         out.ok = true;
         // Composed: one cell per unit, counted by class and head material.
         out.gained = !gCraftCls.empty() ? PtAct_CountCells(inventory.grid(), gCraftCls, gCraftHeadMat) - gBefore
-                                        : inventory.count(gAct.a) - gBefore;
+                                        : PtAct_ItemCount(inventory.grid(), gAct.a) - gBefore;
         out.text = "crafted " + gAct.a + " x" + std::to_string(out.gained);
         gScenarioInput = false;
         gFakeHeld = 0;
@@ -1132,8 +1239,15 @@ TEST(PtAct, MineSearchHelpers) {
     EXPECT_EQ(PtAct_MineMaterials("any_stone"), (std::vector<int>{ 0, 9, 10, 11, 12, 13 }));
     EXPECT_EQ(PtAct_MineMaterials("clay"), (std::vector<int>{ 8 }));
     EXPECT_EQ(PtAct_MineMaterials("coal"), (std::vector<int>{ 3 }));
-    EXPECT_EQ(PtAct_MineMaterials("dirt"), (std::vector<int>{ 1 }));
+    EXPECT_EQ(PtAct_MineMaterials("dirt"), (std::vector<int>{ 1, 6 }));
     EXPECT_TRUE(PtAct_MineMaterials("nonsense").empty());
+}
+
+TEST(PtAct, DirtShallowSearch) {
+    EXPECT_TRUE(PtAct_ShallowSearch("dirt")); // topsoil is a surface skin: searched shallow
+    EXPECT_TRUE(PtAct_ShallowSearch("clay"));
+    EXPECT_FALSE(PtAct_ShallowSearch("stone"));
+    EXPECT_FALSE(PtAct_ShallowSearch("sand"));
 }
 
 TEST(PtAct, GatherLost) {
@@ -1176,6 +1290,25 @@ TEST(PtAct, CountCells) {
     EXPECT_EQ(PtAct_CountCells(g, "tool_pickaxe", ""), 1);
     EXPECT_EQ(PtAct_CountCells(g, "oak_log", ""), 1);
     EXPECT_EQ(PtAct_CountCells(g, "stick", ""), 0);
+}
+
+TEST(PtAct, CraftedComposedCount) {
+    // two composed tool_pickaxe cells: class id in cell.id, head data in cell.data
+    std::vector<InvSlot> g(3);
+    g[0].id = "tool_pickaxe"; g[0].centi = 100; g[0].data = "stone_pick_head";
+    g[1].id = "tool_pickaxe"; g[1].centi = 100; g[1].data = "bronze_pick_head";
+    EXPECT_EQ(PtAct_ItemCount(g, "tool_pickaxe"), 2);
+}
+
+TEST(PtAct, GotoUnknownTarget) {
+    EXPECT_EQ(PtAct_GotoUnknown("lava"),
+              "goto cannot travel to lava: valid targets are tree, bush, stone, home, machine, spot, water, clay");
+}
+
+TEST(PtAct, GotoWaterLevelMoon) {
+    // moon: waterElevation returns kNoWater
+    PlanetField f(42u, 32000.0f, true);
+    EXPECT_FLOAT_EQ(PtAct_WaterLevel(f, Vector3Normalize(Vector3{ 1.0f, 0.0f, 0.0f })), PlanetField::kNoWater);
 }
 
 #endif

@@ -52,4 +52,12 @@ world stays up. Run `run_server.bat` next to `game.exe`, or `game.exe --server s
 - The server needs the game's `resources\` folder next to `game.exe`, and opens a hidden window: Windows still needs a
   GPU driver with OpenGL 4.3 to generate the world.
 
-A Linux build and a Pterodactyl egg are separate work (`tools/pterodactyl/`).
+## Dedicated server (Linux and Pterodactyl)
+
+The native Linux dedicated server exists (updated 2026-12-08): `tools/build_linux.sh` makes
+`raylibgame-server-linux-x86_64.tar.gz`, and it runs as `./game --server server.cfg` with the same `server.cfg`, console
+commands and save layout as above. It needs no X11 or Wayland: it opens an OpenGL 4.3 context through EGL (the egg's README lists
+the GPU options). A Pterodactyl egg for it is in `tools/pterodactyl/`
+(`egg-raylibgame-linux.json`; read its README for the image, install, config and GPU runtime). The egg is not deployed:
+importing it on deweyserver's panel needs Dewey's OK. The design summary for multiplayer is
+`docs/project/design/multiplayer.md`.

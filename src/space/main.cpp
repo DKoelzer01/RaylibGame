@@ -160,6 +160,8 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "music.h"
 #include "creaturesounds.h"
 #include "subtitles.h"
+#include "spar.h"
+#include "gymsearch.h"
 
 // Avatars drawn this frame (#328): remote players (the net client fills them, #327), bench avatars, and the
 // RAYLIBGAME_AVATAR_SELF=1 debug figure. Rebuilt each frame before drawScene.
@@ -478,7 +480,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     // The starting kit by difficulty (a save restores its own inventory and difficulty).
     if (reset) { worldDifficulty = settings.difficulty; worldXpRate = settings.xpRate; } // (xp: #883)
     if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
-    if (inventory.count("map") == 0 && worldDifficulty < 2) inventory.add("map", 1); // hard: find your own way
+    if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1); // hard: find your own way
     if (reset && worldDifficulty == 0) inventory.add("berries", 6);
 }
 
@@ -628,6 +630,8 @@ int main(int argc, char** argv)
     // --seed-survey COUNT FIRSTSEED OUTDIR [THREADS] [SUBSET] (#532): how alike different seeds' start planets are. No window.
     if (argc >= 5 && std::string(argv[1]) == "--seed-survey") return SeedSurvey_Run(argc, argv);
     if (argc >= 2 && std::string(argv[1]) == "--test-netproto") return NetProto_Test() ? 0 : 1; // the wire protocol (#320): no window, no world
+    if (argc >= 2 && std::string(argv[1]) == "--gym") return Gym_Main(argc, argv); // (#3093) headless bot-vs-creature fights: no window, no world
+    if (argc >= 2 && std::string(argv[1]) == "--gym-search") return GymSearch_Main(argc, argv); // (#3215) headless CMA-ES search of the picker weights: no window, no world
     if (argc >= 2 && std::string(argv[1]) == "--test-claims") return Claims_SelfTest() ? 0 : 1; // (#343) the claim rules: no window, no world
     if (argc >= 2 && std::string(argv[1]) == "--test-surface-velocity") return SurfaceVelocity_SelfTest() ? 0 : 1; // (#872): no window, no world
     if (argc >= 3 && std::string(argv[1]) == "--port-free") { const bool f = HostProcess_PortFree(atoi(argv[2])); printf("port %s: %s\n", argv[2], f ? "free" : "in use"); return f ? 0 : 1; } // (#341)
@@ -1621,6 +1625,10 @@ int main(int argc, char** argv)
     }
     GameSave_Register();
     gSaveNoticeHook = [](const std::string& note) { GameUI_Toast(note.c_str()); }; // (#1693) a save upgraded on load: one toast
+    gTreeFelled = [](const Planetoid& body, uint64_t, const Vector3& root, const std::string& logItem) { // (#3256) a tree whose root ground was dug out falls: one log at its root (not the chop yield), so digging doesn't clear forests for free
+        if (gNetClient || logItem.empty()) return; // a server's client: the server drops it (its pile reaches us like any drop)
+        Combat_DropFor(body.name, DVec3(root), InvSlot{ logItem, 100 }, std::string());
+    };
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
@@ -1657,7 +1665,7 @@ int main(int argc, char** argv)
         player.flyMode = false;
         if (start) { player.spawnOn(world, *start, StartSpawnDir(*start)); Nav_SetStart(start->name, StartSpawnDir(*start)); }
         if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
-        if (inventory.count("map") == 0 && worldDifficulty < 2) inventory.add("map", 1);
+        if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1);
         if (worldDifficulty == 0) inventory.add("berries", 6);
     });
     GameSave_SetServerSpawnHook([&world] { // (#2157) a dedicated server's player: at the start, as on a new world
@@ -14902,6 +14910,7 @@ int main(int argc, char** argv)
                 if (Recorder_Active()) ClipTelemetry_DrawTag();       // a recorded frame says so ("CLIPPED")
                 player.recordFly(world); // after the fly camera's input (in drawScene): the pose to carry next frame
                 if (!noHud && !gHeadless && !gNoRender) Viewmodel_Draw(world);   // the hands, over the world
+                if (gScenarioDraw2D && !gHeadless && !gNoRender) gScenarioDraw2D(); // (#3237) a scenario's own labels: in every recording, with or without the HUD
                 if (Recorder_WantsFrame(false)) { rlDrawRenderBatchActive(); Recorder_Capture(); } // --record-hud 0: before the UI
                 if (!noHud && !gHeadless && !gNoRender) { // --no-hud: clean shots (the menu slides, #386); --headless: nothing (#311); no-render (#2130)
                 Avatar_DrawNameplates(world, gAvatars);

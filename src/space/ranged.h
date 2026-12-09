@@ -55,8 +55,8 @@ extern std::function<void(uint32_t session, int creature, const DamageEvent& e)>
 bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t body, const DVec3& from, Vector3 dir, float draw,
                      uint64_t owner, ProjSpawn& out, std::string& why);
 uint32_t Ranged_Spawn(const ProjSpawn& s); // flies it (and on a host, to the clients too)
-double Ranged_Cooldown();                  // s between shots
-float Ranged_StaminaCost();                // a shot's stamina
+double Ranged_Cooldown(const std::string& held); // s between shots (held's launcher row; the Launcher{} defaults when it is not a launcher)
+float Ranged_StaminaCost(const std::string& held); // a shot's stamina (held's launcher row; the Launcher{} defaults when it is not a launcher)
 int Ranged_RemoteHits();                   // (tests) joined players' shots that hit a creature
 
 bool Combat7_On();

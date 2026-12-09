@@ -9,7 +9,7 @@ the vision, design and status spread over seven places that contradicted each ot
 | vision.md | What the game is, its pillars, what is out of scope | Dewey (confirmed 2026-12-08) |
 | roadmap.md | Current priorities and milestones | The knowledge store is the current source; GitHub board 5 lags in places and is a cross-check |
 | features.md | One row per feature: state, flag, design, issues, open questions | Updated by the PR that changes a feature's state |
-| design/<feature>.md | The design text for each feature, moved here from plan pages, issue bodies and notes | The feature's owning area |
+| design/<feature>.md | The design text for each feature, moved here from plan pages, issue bodies and notes (27 files since 2026-12-08; features.md's Design column links each) | The feature's owning area |
 | decisions.md (docs/notes) | Dewey's rulings, dated | Dewey; superseded lines carry "Superseded by" |
 | questions.md | Everything waiting on Dewey, one list | Replaces the scattered question lists and #2479's unanswered rows |
 | sources.md | Where older material lives and what still needs moving here | The 2026-12-08 audit |
@@ -21,6 +21,9 @@ the vision, design and status spread over seven places that contradicted each ot
 
 ## Upkeep
 - A PR that changes a feature's state updates its features.md row in the same PR.
+- An implementation PR also updates its feature's design file where the build differs from or settles the design, and
+  the knowledge cards for the files it changes (`kb_for_paths`; edit the card in the PR or `kb_propose` a new fact),
+  listed in the PR body under "Docs and knowledge" (user, 2026-12-09).
 - A decisions PR marks each ruling it replaces with "Superseded by <date>".
 - New questions for Dewey go in questions.md; answered ones move into decisions.md.
 - Where the knowledge store and the board disagree, the knowledge store wins; fix the board.

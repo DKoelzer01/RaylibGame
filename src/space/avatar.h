@@ -33,6 +33,17 @@ struct AvatarState {
     int suitTier = 0;                     // suit upgrades show as accent colours
     Color suitColor{ 0, 0, 0, 0 };        // the colour the player picked when joining (#341); alpha 0: the default suit
     std::string model;                    // (#2863) the .glb on the avatar's rig (models.txt id): "" or missing = "avatar:player"
+    // (#3240) The whole-body combat pose, visual only: filled where it is drawn (humanoid creatures from their own state, the
+    // gym replay from its trace); never sent or saved. combat 0 leaves the plain `action` arm swing.
+    int combat = 0;                       // 0 none, 1 wind-up, 2 strike (the hit window), 3 recovery
+    float combatT = 0.0f;                 // 0..1 within that phase
+    bool heavy = false;                   // a heavy attack: a deeper wind-up
+    bool guard = false;                   // a raised guard (a block)
+    float hitAge = -1.0f;                 // s since it was hit (-1: not lately)
+    float hitSide = 0.0f;                 // where that hit came from: -1 its left .. 1 its right (0 the front)
+    float parryAge = -1.0f;               // s since it parried (-1: not lately)
+    float stagger = 0.0f;                 // 0..1 staggered or stunned
+    float wary = 0.0f;                    // 0..1 a low, cautious guard (a personality's stance tell; 0 none)
 };
 
 // Draw inside the 3D pass, before InstanceBatch_Flush (the boxes go through the instance batch).

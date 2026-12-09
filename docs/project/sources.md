@@ -1,6 +1,26 @@
 # Where older material lives, and what to move here
 
-## Material to move into docs/project/design/ (one file per feature, own words, with a status header)
+## Phase 2 (2026-12-08): done and left
+Done on branch project-docs-phase2:
+- Design text: 27 files in design/ (one per feature), condensed from the plan pages, the issue bodies listed below and
+  the repo notes; each file names its sources and what it could not reach. features.md's Design column points to them.
+- Retired with a banner (nothing deleted): docs/notes/plans.md, docs/queues/ (README and the area files), the README
+  overview (rewritten from vision.md).
+- Stale files: decisions.md superseded lines marked; the #999 placed-alcove amendment and the magic pass 2 answers
+  recorded; CLAUDE.md (how work runs, plans, roadmap link; its own commit); docs/multiplayer.md (as-built note);
+  docs/hosting.md (Linux server and egg); docs/plans/magic-pass-2.md (step 6 and the ladder).
+Left:
+- The share notes (Z:\claude-media\notes\research, ai, terrain, water, kb) could not be read from the cloud session
+  that did phase 2; the design files summarise them from issues and cards and name them under "Not reached". A session
+  on the PC or deweyserver should fold in what they add.
+- The four worktree-only spell and surface files below are still only in worktrees: copy them to the share or the repo.
+- External pages (the plan pages, Master Plan, the public Roadmap page): not edited; questions.md items 12 and 18.
+- tools/ci/known_failures.txt: the six expired lines are left to their owners (questions.md item 17).
+- CLAUDE.md's Models line: #2297 and #2328 are still open, so "once #2297 and #2328 are merged" is not done yet (the
+  line below was wrong); left as is.
+- Knowledge cards: refreshed state cards proposed through kb_propose (see the PR); none written directly.
+
+## Material to move into docs/project/design/ (one file per feature, own words, with a status header) - done 2026-12-08 except the share notes and worktree files
 - Plan pages on claude.ai: Plans 2-13, Factory and Progression, Combat, Magic, Audio, Overhangs, Underground Overhaul,
   Biome variants, Translucency, Spell UI look, Art pass. Most have no build status; features.md now carries it.
 - Design text written into issue bodies (plans.md list of 2026-11-23): #1650, #1740, #166, #1694, #1695, #1696, #1613,
@@ -11,12 +31,11 @@
   build/spec-spell-phase1.md, build/spec-spell-phase2.md, build/plan-spell-phases-2-7.md.
 
 ## Pages and files to retire or point here
-- docs/notes/plans.md: replace with a pointer to this folder.
-- docs/queues/*.txt and docs/queues/README.md: most first lines are merged; the stop hook that read them is off since
-  2026-12-04. Retire or point here.
+- ~~docs/notes/plans.md: replace with a pointer to this folder.~~ Banner added 2026-12-08.
+- ~~docs/queues/*.txt and docs/queues/README.md~~: retired with a banner 2026-12-08 (areas.txt left as it is: the hook's map).
 - Master Plan page (says it is the source of truth; status board predates combat, magic and audio designs).
 - Roadmap page (public, old T0-T10 ladder, voice chat "Maybe").
-- README.md (game description as of 2026-11-11): rewrite its overview from vision.md.
+- ~~README.md (game description as of 2026-11-11): rewrite its overview from vision.md.~~ Done 2026-12-08.
 
 ## Edits needed to existing files
 - decisions.md: mark superseded: Plan 11 P0 (P1 since 11-27); m84 and ladder flow (11-24, 11-28; ladder retired 11-29);

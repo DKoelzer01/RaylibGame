@@ -31,8 +31,10 @@
 #      and its change against BASE. Reads git objects only: no LFS download. Errors fail the job.
 #  14. The engine/game boundary (tools/ci/engine_boundary.sh, #2457): no file under src/engine includes src/space, src/editor
 #      or src/fantasy (by path, or a bare name that exists only there); its planted-include tests run too. An error.
+#  15. Shader text rules (tools/ci/shader_lint.sh, #3335): no plain sampler2D shadow map, no #include of a missing file, no #version above 430, no
+#      ungated #extension, no fastmath pragma, no legacy GLSL names. An error on a line added against BASE, else a warning; its own tests run too.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8 and 12). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 14 and 15). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -439,6 +441,20 @@ if [ "$eb_trc" -ne 0 ]; then
 fi
 sum ""; sum "**Engine/game boundary (check 14):** $(printf '%s\n' "$eb_out" | grep '^boundary:' | sed 's/^boundary: //')"
 [ "$eb_rc" -ne 0 ] && errors=$((errors + 1))
+
+# ---- 15. (#3335) shader text rules: hosted CI has no GL, so GLSL mistakes are found by text; its own tests ----
+sl_out=$("$BASH" tools/ci/shader_lint.sh "$BASE")
+sl_rc=$?
+printf '%s\n' "$sl_out" | grep -E '^::'
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then sl_t=""; sl_trc=0; else
+sl_t=$("$BASH" tools/ci/shader_lint.tests.sh 2>&1); sl_trc=$?
+fi
+if [ "$sl_trc" -ne 0 ]; then
+    printf '%s\n' "$sl_t" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/shader_lint.sh::shader lint test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**Shader text rules (check 15):** $(printf '%s\n' "$sl_out" | grep '^shader_lint:' | sed 's/^shader_lint: //')"
+[ "$sl_rc" -ne 0 ] && errors=$((errors + 1))
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

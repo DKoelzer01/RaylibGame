@@ -1,8 +1,14 @@
 #include "ptrun.h"
 
 #include <cctype>
+#include <chrono>
 #include <functional>
 #include <sstream>
+
+#include "buildcommit.h"
+#include "ptpolicyllm.h"
+
+extern const char* kGameVersion; // "<branch> <commit>", generated at build time by cmake/game_version.cmake (#501)
 
 namespace {
 
@@ -21,6 +27,7 @@ int gAssistTurn = 0;         // the turn that stall was recorded on
 bool gTipGiven = true;       // the tip for gAssistTask was already given
 std::vector<PtTask> gPrevTasks; // the tasks of the last observation, so a tier change can close the previous tier
 int gPrevTier = -1;            // the tier of the last observation; -1 before the first one
+std::chrono::steady_clock::time_point gStartWall; // when the run began, for the report's wall time
 
 // The action's words without its result: "gather tree 5", "insert campfire any_log 3".
 std::string PtRun_ActionText(const PtAction& a) {
@@ -148,6 +155,7 @@ void PtRun_Begin(PtPolicy* policy, const PtRunConfig& cfg) {
     gTipGiven = true;
     gPrevTasks.clear();
     gPrevTier = -1;
+    gStartWall = std::chrono::steady_clock::now();
 }
 
 bool PtRun_Step(Scene& s, PtRunLog& log) {
@@ -171,7 +179,7 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
         } else if (gTurn >= gCfg.maxTurns) {
             log.verdict = "turn_budget";
         } else if (!gPolicy->Next(obs, gAct)) {
-            log.verdict = "policy_done";
+            log.verdict = gPolicy->StopReason();
         } else {
             ++gTurn;
             PtAct_Begin(gAct);
@@ -182,6 +190,11 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
         log.policy = gPolicy->Name();
         log.seed = gCfg.seed;
         log.commit = gCfg.commit;
+        log.model = gCfg.model.empty() ? std::string("none") : gCfg.model;
+        log.wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - gStartWall).count();
+        log.calls = 0;
+        for (const auto& t : log.turns) if (t.modelMs > 0) ++log.calls;
+        if (log.commit.empty()) log.commit = Build_CommitOf(kGameVersion);
         log.gameMin = gGameS / 60.0;
         log.handbook = PtAct_Handbook();
         if (!gCfg.outDir.empty()) PtReport_Write(log, gCfg.outDir);
@@ -210,7 +223,11 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     t.verb = gAct.verb;
     t.code = r.ok ? std::string() : r.code;
     t.ok = r.ok;
-    t.parsed = true;
+    t.parsed = gPolicy->LastParsed();
+    if (!t.parsed) {
+        t.ok = false;
+        t.code = "bad_reply";
+    }
     t.tasksDone = PtRun_TasksDone(obs.tasks);
     t.taskProgress = PtRun_TaskProgress(obs.tasks);
     std::ostringstream inv;
@@ -228,7 +245,14 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     entry.obs = PtObs_Text(obs);
     entry.action = PtRun_ActionText(gAct);
     entry.resultText = r.text;
+    entry.reply = gPolicy->LastReply();
+    entry.modelMs = gPolicy->LastModelMs();
+    if (auto* llm = dynamic_cast<PtPolicy_Llm*>(gPolicy)) {
+        entry.promptTokens = llm->LastPromptTokens();
+        entry.completionTokens = llm->LastCompletionTokens();
+    }
     log.turns.push_back(entry);
+    if (!t.parsed) ++log.badReplies;
 
     // The task the stall is about: the first one still open.
     const std::string rule = PtStall_Check(gHistory);
@@ -314,6 +338,11 @@ TEST(PtRun, NewStall) {
     EXPECT_TRUE(PtRun_NewStall("loop", lastRule));
     EXPECT_FALSE(PtRun_NewStall("", lastRule));
     EXPECT_TRUE(PtRun_NewStall("loop", lastRule));
+}
+
+TEST(PtRun, ConfigModelDefault) {
+    PtRunConfig c;
+    EXPECT_TRUE(c.model.empty());
 }
 
 TEST(PtRun, Milestones) {

@@ -70,10 +70,18 @@ std::string PtJson_Escape(const std::string& s) {
     return out;
 }
 
-std::string PtJson_ChatRequest(const std::string& model, const std::string& system, const std::string& user, int maxTokens) {
-    return "{\"model\":\"" + PtJson_Escape(model) + "\",\"messages\":[{\"role\":\"system\",\"content\":\"" +
-        PtJson_Escape(system) + "\"},{\"role\":\"user\",\"content\":\"" + PtJson_Escape(user) +
-        "\"}],\"max_tokens\":" + std::to_string(maxTokens) + ",\"stream\":false}";
+std::string PtJson_ChatRequest(const std::string& model, const std::string& system, const std::string& user, int maxTokens, const std::string& imageB64) {
+    std::string result = "{\"model\":\"" + PtJson_Escape(model) + "\",\"messages\":[{\"role\":\"system\",\"content\":\"" +
+        PtJson_Escape(system) + "\"}";
+    if (imageB64.empty()) {
+        result += ",{\"role\":\"user\",\"content\":\"" + PtJson_Escape(user) + "\"}";
+    } else {
+        // Base64 needs no escaping: its alphabet never contains JSON special characters.
+        result += ",{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + PtJson_Escape(user) +
+            "\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64," + imageB64 + "\"}}]}";
+    }
+    result += "],\"max_tokens\":" + std::to_string(maxTokens) + ",\"stream\":false}";
+    return result;
 }
 
 bool PtJson_Content(const std::string& body, std::string& out) {
@@ -132,6 +140,55 @@ bool PtJson_Content(const std::string& body, std::string& out) {
     return false;
 }
 
+bool PtJson_Usage(const std::string& body, int& promptTokens, int& completionTokens) {
+    bool foundPrompt = false, foundCompletion = false;
+    promptTokens = 0;
+    completionTokens = 0;
+
+    // Scan for "prompt_tokens"
+    const std::string keyP = "\"prompt_tokens\"";
+    size_t pos = body.find(keyP);
+    if (pos != std::string::npos) {
+        size_t i = pos + keyP.size();
+        while (i < body.size() && body[i] == ' ') ++i;
+        if (i < body.size() && body[i] == ':') {
+            ++i;
+            while (i < body.size() && body[i] == ' ') ++i;
+            int val = 0;
+            while (i < body.size() && body[i] >= '0' && body[i] <= '9') {
+                val = val * 10 + (body[i] - '0');
+                ++i;
+            }
+            promptTokens = val;
+            foundPrompt = true;
+        }
+    }
+
+    // Scan for "completion_tokens"
+    const std::string keyC = "\"completion_tokens\"";
+    pos = body.find(keyC);
+    if (pos != std::string::npos) {
+        size_t i = pos + keyC.size();
+        while (i < body.size() && body[i] == ' ') ++i;
+        if (i < body.size() && body[i] == ':') {
+            ++i;
+            while (i < body.size() && body[i] == ' ') ++i;
+            int val = 0;
+            while (i < body.size() && body[i] >= '0' && body[i] <= '9') {
+                val = val * 10 + (body[i] - '0');
+                ++i;
+            }
+            completionTokens = val;
+            foundCompletion = true;
+        }
+    }
+
+    if (foundPrompt && foundCompletion) return true;
+    promptTokens = 0;
+    completionTokens = 0;
+    return false;
+}
+
 std::string PtPrompt_Build(const std::string& handbook, const std::vector<std::string>& turns, const std::string& obsText) {
     std::string prompt;
     prompt += "HANDBOOK (your own notes):\n";
@@ -168,6 +225,11 @@ TEST(PtJson, RoundTrip) {
 TEST(PtJson, Request) {
     EXPECT_EQ(PtJson_ChatRequest("m", "s", "u", 400),
         "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":\"u\"}],\"max_tokens\":400,\"stream\":false}");
+}
+
+TEST(PtJson, RequestWithImage) {
+    EXPECT_EQ(PtJson_ChatRequest("m", "s", "u", 400, "QUJD"),
+        "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"u\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]}],\"max_tokens\":400,\"stream\":false}");
 }
 
 TEST(PtJson, Escape) {
@@ -210,5 +272,18 @@ TEST(PtPrompt, Order) {
     EXPECT_NE(prompt.find("turn 2"), std::string::npos);
     EXPECT_NE(prompt.find("turn 9"), std::string::npos);
     EXPECT_NE(PtPrompt_Build("", turns, "obs").find("(empty)"), std::string::npos);
+}
+
+TEST(PtJson, UsagePresent) {
+    int p = 0, c = 0;
+    ASSERT_TRUE(PtJson_Usage("{\"usage\":{\"prompt_tokens\":123,\"completion_tokens\":45}}", p, c));
+    EXPECT_EQ(p, 123);
+    EXPECT_EQ(c, 45);
+}
+TEST(PtJson, UsageAbsent) {
+    int p = 7, c = 9;
+    EXPECT_FALSE(PtJson_Usage("{\"choices\":[]}", p, c));
+    EXPECT_EQ(p, 0);
+    EXPECT_EQ(c, 0);
 }
 #endif
