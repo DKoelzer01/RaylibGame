@@ -29,6 +29,84 @@ bool SpCellIn(const SpRect& r, int x, int y) {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
+// The massing forms: F is how much of the storey area a form's footprint gives back, so its short side shrinks
+// as the form gets less dense; vols is how many volumes it builds, the most rooms it splits over; fallback is the
+// row a form that will not hold the rooms drops to ("-" for the rectangle, which covers everything).
+struct SpFormRow { const char* name; float F; int vols; const char* fallback; };
+const SpFormRow kFormRows[] = {
+    { "rectangle", 1.f,    1, "-"        },
+    { "l_shape",   0.8f,   2, "rectangle"},
+    { "t_shape",   0.8f,   2, "l_shape"  },
+    { "u_shape",   0.75f,  3, "l_shape"  },
+    { "h_shape",   0.75f,  3, "u_shape"  },
+    { "cross",     0.6f,   3, "t_shape"  },
+    { "z_shape",   0.65f,  2, "l_shape"  },
+    { "courtyard", 0.65f,  4, "u_shape"  },
+    { "dumbbell",  0.65f,  3, "l_shape"  }, // two end blocks and the link
+};
+
+// A name outside the table (empty, unknown, a style's own form) masses as the rectangle.
+int FormRowIdx(const std::string& name) {
+    for (size_t i = 0; i < sizeof kFormRows / sizeof kFormRows[0]; ++i)
+        if (name == kFormRows[i].name) return (int)i;
+    return 0;
+}
+float FormF(const std::string& name) { return kFormRows[FormRowIdx(name)].F; }
+int FormFallback(const std::string& name) {
+    const int fb = FormRowIdx(name);
+    return fb == 0 ? 0 : FormRowIdx(kFormRows[fb].fallback);
+}
+
+// One form's rects on the W x D footprint (bu): the whole footprint for the rectangle, a handful of blocks for
+// the rest. Every rect must stay at least 4 x 4 bu, so a form is only built once the footprint is large enough.
+std::vector<SpRect> FormRects(const std::string& form, int W, int D) {
+    const auto c = [](float f) { return (int)std::ceil(f); }; // a block never comes out short of its share
+    const auto lr = [](float f) { return (int)std::lround(f); };
+    if (form == "l_shape") {
+        const int a = c(0.65f * (float)D); // the main block down the left, the wing along its top
+        const int e = D - a;
+        const int g = c(0.45f * (float)W);
+        return { SpRect{ 0, 0, W, a }, SpRect{ 0, a, g, e } };
+    }
+    if (form == "t_shape") {
+        const int b = c(0.6f * (float)D);  // the bar across the top
+        const int s = c(0.4f * (float)W);  // the stem, centred under it
+        return { SpRect{ 0, 0, W, b }, SpRect{ (W - s) / 2, b, s, D - b } };
+    }
+    if (form == "u_shape") {
+        const int b = c(0.55f * (float)D); // the back wall
+        const int g = c(0.3f * (float)W);  // and the two arms down either side
+        return { SpRect{ 0, 0, W, b }, SpRect{ 0, b, g, D - b }, SpRect{ W - g, b, g, D - b } };
+    }
+    if (form == "h_shape") {
+        const int q = c(0.3f * (float)W);          // the two arms
+        const int d = c(0.4f * (float)D);          // the crossbar, centred between them
+        return { SpRect{ 0, 0, q, D }, SpRect{ W - q, 0, q, D }, SpRect{ q, (D - d) / 2, W - 2 * q, d } };
+    }
+    if (form == "cross") {
+        const int d = c(0.4f * (float)D);          // the horizontal arm
+        const int a = c(0.35f * (float)W);         // the vertical arm
+        return { SpRect{ 0, (D - d) / 2, W, d }, SpRect{ (W - a) / 2, 0, a, (D - d) / 2 },
+                 SpRect{ (W - a) / 2, (D - d) / 2 + d, a, D - (D - d) / 2 - d } };
+    }
+    if (form == "z_shape") {
+        const int z = c(0.6f * (float)W); // the bar along the top
+        const int b = c(0.5f * (float)D); // and the half depth of the foot below it
+        return { SpRect{ 0, 0, z, b }, SpRect{ W - z, b, z, D - b } };
+    }
+    if (form == "courtyard") {
+        const int t = std::max(4, lr(0.3f * (float)std::min(W, D))); // the ring wall, at least 4 bu
+        return { SpRect{ 0, 0, W, t }, SpRect{ 0, D - t, W, t }, SpRect{ 0, t, t, D - 2 * t },
+                 SpRect{ W - t, t, t, D - 2 * t } };
+    }
+    if (form == "dumbbell") {
+        const int q = c(0.35f * (float)W); // the two end blocks
+        const int l = std::max(4, c(0.3f * (float)D)); // and the link between them, at least 4 bu deep
+        return { SpRect{ 0, 0, q, D }, SpRect{ W - q, 0, q, D }, SpRect{ q, (D - l) / 2, W - 2 * q, l } };
+    }
+    return { SpRect{ 0, 0, W, D } }; // rectangle, and any name outside the table
+}
+
 // Shared wall segment of two rects, in bu: orient 0 = vertical wall (x shared, y range), 1 = horizontal wall
 // (y shared, x range); orient -1 = no shared wall.
 struct SpSeg { int orient = -1, lo = 0, hi = 0; };
@@ -78,33 +156,50 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
     }
     int minI = 6, maxI = 10;
     if (e) {
-        minI = (int)e->minSide; maxI = (int)e->maxSide;
+        minI = (int)std::lround(e->minSide); maxI = (int)std::lround(e->maxSide);
         if (minI > maxI) std::swap(minI, maxI);
     }
     // Clamp, then recompute the other side from the area: scaling the first side loses area.
-    const int Lx = std::min(std::max(Lx0, minI), maxI);
-    int Ly = (int)std::lround(A / (float)Lx);
-    if (Ly > Lx) Ly = Lx;
-    if (Ly < 4) Ly = 4;
+    int W = std::min(std::max(Lx0, minI), maxI);
 
-    // An L needs a main block and a wing at least 4 bu wide each, otherwise it stays a rectangle.
-    if (p.form == "l_shape") {
-        const int lyMain = (int)std::ceil(0.65f * (float)Ly);
-        const int wingDepth = Ly - lyMain;
-        const int wingW = (int)std::ceil(0.45f * (float)Lx);
-        if (lyMain >= 4 && wingDepth >= 4 && wingW >= 4) {
-            m.volumes = std::vector<SpRect>{ SpRect{ 0, 0, Lx, lyMain } };
-            m.volumes.push_back(SpRect{ 0, lyMain, wingW, wingDepth });
-            m.form = "l_shape";
-        } else {
-            m.volumes = std::vector<SpRect>{ SpRect{ 0, 0, Lx, Ly } };
-            m.form = "rectangle";
+    // Walk down from the plan's form: a form only holds when every block is at least 4 x 4 bu (a courtyard ring
+    // also needs a hole of at least 4 bu) and when the volumes it builds are no more numerous than the rooms of
+    // floor 0 they have to serve. The rectangle always holds.
+    int n0 = 0;
+    for (const SpRoom& r : p.rooms) if (r.floor == 0) ++n0;
+    int row = FormRowIdx(p.form);
+    // The form's F shares the storey area between the footprint sides, so the short side follows it.
+    auto SideOf = [&](int w) {
+        return std::min(std::max((int)std::lround(A / (kFormRows[row].F * (float)w)), 4), w);
+    };
+    // Whether this row's blocks fit on a footprint side: every one at least 4 x 4 bu, a ring's hole at least 4 bu.
+    auto Fits = [&](int w) {
+        for (const SpRect& r : FormRects(kFormRows[row].name, w, SideOf(w))) {
+            if (r.w < 4 || r.h < 4) return false;
+            if (kFormRows[row].name == std::string("courtyard") && w - 2 * r.h < 4) return false;
         }
-    } else {
-        m.volumes = std::vector<SpRect>{ SpRect{ 0, 0, Lx, Ly } };
-        m.form = "rectangle";
+        return true;
+    };
+    // Too narrow for the form's own blocks: widen the footprint until they fit, never past the size class.
+    while (kFormRows[row].vols > 1 && !Fits(W) && W < maxI) ++W;
+    std::vector<SpRect> rects = FormRects(kFormRows[row].name, W, 1);
+    int D = 4;
+    for (;;) {
+        D = SideOf(W);
+        rects = FormRects(kFormRows[row].name, W, D);
+        if (Fits(W) && kFormRows[row].vols <= n0) break;
+        const int next = FormFallback(kFormRows[row].name);
+        if (next == row) break; // the fallback is this form itself: keep what it built
+        row = next;
+        while (kFormRows[row].vols > 1 && !Fits(W) && W < maxI) ++W;
     }
-    m.w = Lx; m.h = Ly;
+    // Biggest block first, so the layout fills the roomiest volume with the largest rooms.
+    std::stable_sort(rects.begin(), rects.end(), [](const SpRect& a, const SpRect& b) {
+        return a.w * a.h > b.w * b.h;
+    });
+    m.volumes = rects;
+    m.form = kFormRows[row].name;
+    m.w = W; m.h = D;
     return m;
 }
 
@@ -133,33 +228,38 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned /*se
         });
 
         const size_t nV = m.volumes.size();
-        std::vector<int> remaining(nV);
-        for (size_t v = 0; v < nV; ++v)
-            remaining[v] = m.volumes[v].w * m.volumes[v].h;
         std::vector<std::vector<int>> assigned(nV);
-        for (int room : roomsF) {
-            int best = 0;
-            for (size_t v = 1; v < nV; ++v)
-                if (remaining[v] > remaining[best]) best = (int)v;
-            assigned[best].push_back(room);
-            remaining[best] -= AreaGuess(p.rooms[room].sizeClass);
-        }
+        if (floor == 0) {
+            std::vector<int> remaining(nV);
+            for (size_t v = 0; v < nV; ++v)
+                remaining[v] = m.volumes[v].w * m.volumes[v].h;
+            for (int room : roomsF) {
+                int best = 0;
+                for (size_t v = 1; v < nV; ++v)
+                    if (remaining[v] > remaining[best]) best = (int)v;
+                assigned[best].push_back(room);
+                remaining[best] -= AreaGuess(p.rooms[room].sizeClass);
+            }
 
-        // Keep every volume occupied when a larger volume can spare its smallest room.
-        for (;;) {
-            int empty = -1;
-            for (size_t v = 0; v < nV; ++v) {
-                if (assigned[v].empty()) { empty = (int)v; break; }
+            // Keep every volume occupied when a larger volume can spare its smallest room.
+            for (;;) {
+                int empty = -1;
+                for (size_t v = 0; v < nV; ++v) {
+                    if (assigned[v].empty()) { empty = (int)v; break; }
+                }
+                if (empty < 0) break;
+                int donor = -1;
+                for (size_t v = 0; v < nV; ++v) {
+                    if (assigned[v].size() >= 2 && (donor < 0 || assigned[v].size() > assigned[donor].size()))
+                        donor = (int)v;
+                }
+                if (donor < 0) break;
+                assigned[empty].push_back(assigned[donor].back());
+                assigned[donor].pop_back();
             }
-            if (empty < 0) break;
-            int donor = -1;
-            for (size_t v = 0; v < nV; ++v) {
-                if (assigned[v].size() >= 2 && (donor < 0 || assigned[v].size() > assigned[donor].size()))
-                    donor = (int)v;
-            }
-            if (donor < 0) break;
-            assigned[empty].push_back(assigned[donor].back());
-            assigned[donor].pop_back();
+        } else {
+            assigned.assign(nV, {});
+            assigned[0] = roomsF;
         }
 
         std::function<void(const SpRect&, const std::vector<int>&)> bsp =
@@ -348,7 +448,123 @@ int StructPlan_DoorsV2(const StructPlan& p, const SpLayout& L, std::vector<SpDoo
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
+TEST(StructMass, FormsValid) {
+  // Form -> F, the same table the massing walks (a name outside it masses as the rectangle).
+  static const std::pair<const char*, float> kFormF[] = {
+    { "rectangle", 1.f }, { "l_shape", 0.8f }, { "t_shape", 0.8f }, { "u_shape", 0.75f }, { "h_shape", 0.75f },
+    { "cross", 0.6f }, { "z_shape", 0.65f }, { "courtyard", 0.65f }, { "dumbbell", 0.65f } };
+  auto FillOf = [](const std::string& form) {
+    for (const auto& f : kFormF) if (form == f.first) return f.second;
+    return 1.f;
+  };
+  for (const char* kindName : { "hall", "hab" }) {
+    const StructKind* k = StructKind_Get(kindName);
+    ASSERT_TRUE(k != nullptr) << kindName;
+    for (const char* size : { "small", "medium", "large" }) {
+      // The kind's own size line bounds the longer footprint side.
+      int maxI = 10;
+      for (const SpSizeClass& sc : k->sizes) if (std::string(size) == sc.name) { maxI = (int)sc.maxSide; break; }
+      for (const char* formName : { "rectangle", "l_shape", "t_shape", "u_shape", "h_shape", "cross", "z_shape",
+                                    "courtyard", "dumbbell", "tower" }) {
+        for (int nRooms : { 2, 4, 8 }) {
+          for (unsigned seed = 0; seed < 200; ++seed) {
+            StructPlan p;
+            p.building = kindName;
+            p.culture = "medieval";
+            p.size = size;
+            p.storeys = 1;
+            p.form = formName;
+            for (int i = 0; i < nRooms; ++i) {
+              SpRoom r;
+              r.id = "r" + std::to_string(i + 1);
+              r.sizeClass = 'M';
+              r.floor = 0;
+              p.rooms.push_back(r);
+            }
+            const SpMass m = StructPlan_Mass(p, seed);
+            const std::string at = std::string(kindName) + " " + size + " " + formName + " n" + std::to_string(nRooms)
+                                 + " seed " + std::to_string(seed);
+            ASSERT_GE(m.volumes.size(), 1u) << at;
+            for (const SpRect& v : m.volumes) {
+              EXPECT_GE(v.w, 4) << at;
+              EXPECT_GE(v.h, 4) << at;
+            }
+            for (size_t i = 0; i < m.volumes.size(); ++i)
+              for (size_t j = i + 1; j < m.volumes.size(); ++j) {
+                const SpRect& a = m.volumes[i];
+                const SpRect& b = m.volumes[j];
+                EXPECT_FALSE(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) << at;
+              }
+            // Connected: volumes touch when they share a wall segment, however they were built.
+            std::vector<bool> seen(m.volumes.size(), false);
+            std::vector<size_t> queue{ 0 };
+            seen[0] = true;
+            for (size_t head = 0; head < queue.size(); ++head)
+              for (size_t o = 0; o < m.volumes.size(); ++o)
+                if (!seen[o] && SpShared(m.volumes[queue[head]], m.volumes[o]).orient >= 0) {
+                  seen[o] = true;
+                  queue.push_back(o);
+                }
+            for (size_t o = 0; o < m.volumes.size(); ++o) EXPECT_TRUE(seen[o]) << at;
+            EXPECT_LE(std::max(m.w, m.h), maxI) << at;
+            int area = 0;
+            for (const SpRect& v : m.volumes) area += v.w * v.h;
+            // The rooms' guesswork is rounded up, so the footprint may come out under 20 n; the form's own
+            // footprint is the bound it has to stay within.
+            EXPECT_GE(area, (int)(0.9f * std::min((float)(20 * nRooms), FillOf(m.form) * (float)m.w * (float)m.w)))
+              << at;
+            // An unknown form name masses as the rectangle.
+            if (std::string(formName) == "tower") EXPECT_EQ(m.form, "rectangle") << at;
+            // Determinism: same plan and seed, every field the same again.
+            const SpMass again = StructPlan_Mass(p, seed);
+            EXPECT_EQ(again.form, m.form) << at;
+            EXPECT_EQ(again.w, m.w) << at;
+            EXPECT_EQ(again.h, m.h) << at;
+            ASSERT_EQ(again.volumes.size(), m.volumes.size()) << at;
+            for (size_t o = 0; o < m.volumes.size(); ++o) {
+              EXPECT_EQ(again.volumes[o].x, m.volumes[o].x) << at;
+              EXPECT_EQ(again.volumes[o].y, m.volumes[o].y) << at;
+              EXPECT_EQ(again.volumes[o].w, m.volumes[o].w) << at;
+              EXPECT_EQ(again.volumes[o].h, m.volumes[o].h) << at;
+            }
+          }
+        }
+      }
+    }
+  }
+  // Every form of the table is reachable: a large hall of 8 rooms in its own form, on some seed of the range.
+  for (const auto& f : kFormF) {
+    const std::string name = f.first;
+    bool found = false;
+    for (unsigned seed = 0; seed < 200 && !found; ++seed) {
+      StructPlan p;
+      p.building = "hall";
+      p.culture = "medieval";
+      p.size = "large";
+      p.storeys = 1;
+      p.form = name;
+      for (int i = 0; i < 8; ++i) {
+        SpRoom r;
+        r.id = "r" + std::to_string(i + 1);
+        r.sizeClass = 'M';
+        r.floor = 0;
+        p.rooms.push_back(r);
+      }
+      found = StructPlan_Mass(p, seed).form == name;
+    }
+    EXPECT_TRUE(found) << name;
+  }
+}
+
 TEST(StructMass, FitsProgram200Seeds) {
+  // Form -> F, the same table the massing walks (a name outside it masses as the rectangle).
+  static const std::pair<const char*, float> kFormF[] = {
+    { "rectangle", 1.f }, { "l_shape", 0.8f }, { "t_shape", 0.8f }, { "u_shape", 0.75f }, { "h_shape", 0.75f },
+    { "cross", 0.6f }, { "z_shape", 0.65f }, { "courtyard", 0.65f }, { "dumbbell", 0.65f } };
+  auto FillOf = [](const std::string& form) {
+    for (const auto& f : kFormF) if (form == f.first) return f.second;
+    return 1.f;
+  };
   for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
     const StructKind* k = StructKind_Get(kindName);
     ASSERT_TRUE(k != nullptr) << kindName;
@@ -382,7 +598,6 @@ TEST(StructMass, FitsProgram200Seeds) {
             }
             const SpMass m = StructPlan_Mass(p, seed);
             ASSERT_GE(m.volumes.size(), 1u) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
-            ASSERT_LE(m.volumes.size(), 2u) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             for (const SpRect& v : m.volumes) {
               EXPECT_GE(v.w, 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
               EXPECT_GE(v.h, 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
@@ -405,8 +620,10 @@ TEST(StructMass, FitsProgram200Seeds) {
             EXPECT_LE(std::max(m.w, m.h), maxI) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             int area = 0;
             for (const SpRect& v : m.volumes) area += v.w * v.h;
-            EXPECT_GE(area, (int)(0.9f * (float)maxA)) << kindName << " " << culture << " " << size << " "
-              << storeys << " " << seed;
+            // The form's F shares the storey area between the footprint sides, so the footprint may come out
+            // smaller than maxA: the bound is the area the form's own footprint promises.
+            EXPECT_GE(area, (int)(0.9f * std::min((float)maxA, FillOf(m.form) * (float)m.w * (float)m.w)))
+              << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             // Determinism: same plan and seed, every field the same again.
             const SpMass again = StructPlan_Mass(p, seed);
             EXPECT_EQ(again.form, m.form);
@@ -456,6 +673,7 @@ TEST(StructLayout, BspNoOverlapFullCover) {
 
             int footprintArea = 0;
             for (const SpRect& v : m.volumes) footprintArea += v.w * v.h;
+            int vol0Area = m.volumes[0].w * m.volumes[0].h;
             for (int floor : floorValues) {
               std::vector<SpRect> rects;
               for (size_t i = 0; i < p.rooms.size(); ++i)
@@ -475,7 +693,7 @@ TEST(StructLayout, BspNoOverlapFullCover) {
 
               int area = 0;
               for (const SpRect& r : rects) area += r.w * r.h;
-              EXPECT_EQ(area, footprintArea) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
+              EXPECT_EQ(area, floor == 0 ? footprintArea : vol0Area) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             }
 
             const SpLayout again = StructPlan_LayoutV2(p, m, seed);
