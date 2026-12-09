@@ -2023,14 +2023,18 @@ TEST(Creatures, DifficultyNoOverridesIdentical) {
 
     const std::vector<CreatureSpec>& all = Creature_All();
     if (all.empty()) GTEST_SKIP() << "creatures.txt not found";
+    int compared = 0;
     for (const CreatureSpec& c : all) {
+        if (c.rowLine.find('@') != std::string::npos) continue; // (#3265) a row with overrides differs on purpose
         const std::vector<float> plain = DiffDigest(c); // parsed from the shipped row at difficulty -1
         for (int d = 0; d < kDifficulties; ++d) {
             CreatureSpec r;
             ASSERT_TRUE(Creatures_ParseLine(c.rowLine, r, &err, d)) << c.id << ": " << err;
             EXPECT_EQ(DiffDigest(r), plain) << c.id << " difficulty " << d;
         }
+        ++compared;
     }
+    EXPECT_GT(compared, 0) << "no row without an override to compare";
 }
 
 // (#3265) An override changes only its own difficulty; it may come before the plain key.
@@ -2054,6 +2058,27 @@ TEST(Creatures, DifficultyOverrideChangesOnlyItsDifficulty) {
     EXPECT_FLOAT_EQ(c.cunning, 0.9f);
     EXPECT_FLOAT_EQ(c.mvHeavy, 0.5f);
     EXPECT_FLOAT_EQ(c.mt.backRange, 2.5f);
+}
+
+// (#3265) The shipped cave scavenger overrides: cunning by difficulty, and a shorter hard cooldown (s).
+TEST(Creatures, DifficultyScavengerOverrides) {
+    const std::vector<CreatureSpec>& all = Creature_All();
+    if (all.empty()) GTEST_SKIP() << "creatures.txt not found";
+    const CreatureSpec* row = nullptr;
+    for (const CreatureSpec& c : all) if (c.id == "cave_scavenger") row = &c;
+    if (row == nullptr) GTEST_SKIP() << "no cave_scavenger row in creatures.txt";
+    std::string err;
+    CreatureSpec base, peaceful, normal, hard;
+    ASSERT_TRUE(Creatures_ParseLine(row->rowLine, base, &err, -1)) << err;
+    ASSERT_TRUE(Creatures_ParseLine(row->rowLine, peaceful, &err, 0)) << err;
+    ASSERT_TRUE(Creatures_ParseLine(row->rowLine, normal, &err, 1)) << err;
+    ASSERT_TRUE(Creatures_ParseLine(row->rowLine, hard, &err, 2)) << err;
+    EXPECT_FLOAT_EQ(peaceful.cunning, 0.0f);
+    EXPECT_FLOAT_EQ(normal.cunning, 0.4f);
+    EXPECT_FLOAT_EQ(hard.cunning, 0.7f);
+    EXPECT_FLOAT_EQ(peaceful.cooldown, base.cooldown);
+    EXPECT_FLOAT_EQ(normal.cooldown, base.cooldown);
+    EXPECT_FLOAT_EQ(hard.cooldown, 1.1f); // s, the row's own override (the base is 1.3)
 }
 
 // (#3265) Only the three lowercase names, only known keys, and a bad value is rejected even for another difficulty.
