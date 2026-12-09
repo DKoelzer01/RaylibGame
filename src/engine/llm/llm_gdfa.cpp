@@ -50,9 +50,125 @@ void GMask_Flatten(const GTrie& t, GFlatTrie* out) {
     out->idStart.push_back(static_cast<uint32_t>(out->ids.size()));
 }
 
+// 64-bit FNV-1a hash over the set's ints.
+static uint64_t GDfa_Hash(const std::vector<int>& set) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int v : set) {
+        uint64_t u = static_cast<uint64_t>(static_cast<uint32_t>(v));
+        h ^= u;
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+void GDfa_Init(const LlmGrammar& g, GDfa* d) {
+    d->g = &g;
+    d->sets.clear();
+    d->intern.clear();
+    d->trans.clear();
+    d->accepting.clear();
+    d->overflow = false;
+    d->transFilled = 0;
+    d->start = -1;
+
+    // Intern Gram_Start's set as state 0 even if maxStates is 1.
+    std::vector<int> startSet;
+    Gram_Start(g, &startSet);
+    // Force intern regardless of maxStates for the start state.
+    const uint64_t h = GDfa_Hash(startSet);
+    const int32_t id = static_cast<int32_t>(d->sets.size());
+    d->sets.push_back(startSet);
+    d->trans.resize(d->sets.size() * 256, kGDfaUnknown);
+    d->accepting.push_back(Gram_Accepting(g, startSet) ? 1 : 0);
+    d->intern[h].push_back(id);
+    d->start = 0;
+}
+
+int32_t GDfa_Intern(GDfa* d, const std::vector<int>& set) {
+    const uint64_t h = GDfa_Hash(set);
+    auto it = d->intern.find(h);
+    if (it != d->intern.end()) {
+        // Hash hit: compare the full set.
+        for (int32_t id : it->second) {
+            if (d->sets[id] == set) return id;
+        }
+    }
+    // New state.
+    if (d->sets.size() >= d->maxStates) {
+        d->overflow = true;
+        return kGDfaOverflow;
+    }
+    const int32_t id = static_cast<int32_t>(d->sets.size());
+    d->sets.push_back(set);
+    // 256 x kGDfaUnknown into trans.
+    d->trans.insert(d->trans.end(), 256, kGDfaUnknown);
+    d->accepting.push_back(Gram_Accepting(*d->g, set) ? 1 : 0);
+    d->intern[h].push_back(id);
+    return id;
+}
+
+int32_t GDfa_Step(GDfa* d, int32_t s, uint8_t b) {
+    const size_t idx = static_cast<size_t>(s) * 256 + b;
+    if (d->trans[idx] != kGDfaUnknown) return d->trans[idx];
+
+    // Compute next set before touching sets (no reference may outlive an intern).
+    std::vector<int> next;
+    if (!Gram_Step(*d->g, d->sets[s], b, &next)) {
+        d->trans[idx] = kGDfaDead;
+        d->transFilled++;
+        return kGDfaDead;
+    }
+
+    int32_t ns = GDfa_Intern(d, next);
+    if (ns == kGDfaOverflow) {
+        // Leave the entry unknown.
+        return kGDfaOverflow;
+    }
+    d->trans[idx] = ns;
+    d->transFilled++;
+    return ns;
+}
+
+bool GDfa_Accepting(const GDfa& d, int32_t s) {
+    return d.accepting[s] != 0;
+}
+
+// Advance by one token's bytes. Same rules as GMask_Advance (llm_gmask.cpp:93): id == t.eos && t.eos >= 0 -> *out = s,
+// ok only if the state accepts; id out of range, type not 1 or 6, or empty raw -> 0; else GDfa_Step every byte of t.raw[id];
+// a dead step -> 0; an overflow step -> -1.
+int32_t GDfa_Advance(GDfa* d, const LlmTokenizer& t, int32_t s, int32_t id, int32_t* out) {
+    // EOS handling: leaves the state as it is, succeeds only when accepting.
+    if (id == t.eos && t.eos >= 0) {
+        *out = s;
+        return GDfa_Accepting(*d, s) ? 1 : 0;
+    }
+
+    // id must be in range with type 1 or 6.
+    if (id < 0 || id >= static_cast<int32_t>(t.tokens.size())) { *out = -1; return 0; }
+    if (t.types[id] != 1 && t.types[id] != 6) { *out = -1; return 0; }
+    if (t.raw[id].empty()) { *out = -1; return 0; }
+
+    // Walk raw[id]'s bytes.
+    int32_t cur = s;
+    for (size_t bi = 0; bi < t.raw[id].size(); ++bi) {
+        const uint8_t byte = static_cast<uint8_t>(t.raw[id][bi]);
+        int32_t next = GDfa_Step(d, cur, byte);
+        if (next == kGDfaDead) { *out = -1; return 0; }
+        if (next == kGDfaOverflow) { *out = -1; return -1; }
+        cur = next;
+    }
+
+    *out = cur;
+    return 1;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <string>
+#include <functional>
+#include "llm/aigrammar.h"
+#include "llm/aischema.h"
+#include "llm/aijson.h"
 
 namespace {
 
@@ -143,6 +259,321 @@ TEST(LlmGFlat, PreorderAndSorted) {
             prev = g.flat.kidByte[e];
         }
     }
+}
+
+// --- LlmGDfaCore tests ---
+
+TEST(LlmGDfaCore, StepMatchesNfa) {
+    LlmGrammar g;
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-c]{1,4} \"!\"", "root", &g, &err)) << err;
+
+    GDfa d;
+    GDfa_Init(g, &d);
+
+    // From state 0, for every byte 0..255, GDfa_Step is kGDfaDead iff Gram_Step is false.
+    for (int b = 0; b < 256; ++b) {
+        const uint8_t byte = static_cast<uint8_t>(b);
+        int32_t ds = GDfa_Step(&d, 0, byte);
+        std::vector<int> nfaSet;
+        bool nfaOk = Gram_Step(g, d.sets[0], byte, &nfaSet);
+        if (!nfaOk) {
+            EXPECT_EQ(ds, kGDfaDead) << "byte " << b;
+        } else {
+            EXPECT_GE(ds, 0) << "byte " << b;
+            EXPECT_EQ(d.sets[ds], nfaSet) << "byte " << b;
+            EXPECT_EQ(static_cast<bool>(GDfa_Accepting(d, ds)), Gram_Accepting(g, nfaSet)) << "byte " << b;
+        }
+    }
+
+    // Repeat from the state reached by 'a'.
+    int32_t s1 = GDfa_Step(&d, 0, 'a');
+    ASSERT_GE(s1, 0);
+    for (int b = 0; b < 256; ++b) {
+        const uint8_t byte = static_cast<uint8_t>(b);
+        int32_t ds = GDfa_Step(&d, s1, byte);
+        std::vector<int> nfaSet;
+        bool nfaOk = Gram_Step(g, d.sets[s1], byte, &nfaSet);
+        if (!nfaOk) {
+            EXPECT_EQ(ds, kGDfaDead) << "from 'a', byte " << b;
+        } else {
+            EXPECT_GE(ds, 0) << "from 'a', byte " << b;
+            EXPECT_EQ(d.sets[ds], nfaSet) << "from 'a', byte " << b;
+            EXPECT_EQ(static_cast<bool>(GDfa_Accepting(d, ds)), Gram_Accepting(g, nfaSet)) << "from 'a', byte " << b;
+        }
+    }
+
+    // Repeat from the state reached by 'a','b'.
+    int32_t s2 = GDfa_Step(&d, s1, 'b');
+    ASSERT_GE(s2, 0);
+    for (int b = 0; b < 256; ++b) {
+        const uint8_t byte = static_cast<uint8_t>(b);
+        int32_t ds = GDfa_Step(&d, s2, byte);
+        std::vector<int> nfaSet;
+        bool nfaOk = Gram_Step(g, d.sets[s2], byte, &nfaSet);
+        if (!nfaOk) {
+            EXPECT_EQ(ds, kGDfaDead) << "from 'ab', byte " << b;
+        } else {
+            EXPECT_GE(ds, 0) << "from 'ab', byte " << b;
+            EXPECT_EQ(d.sets[ds], nfaSet) << "from 'ab', byte " << b;
+            EXPECT_EQ(static_cast<bool>(GDfa_Accepting(d, ds)), Gram_Accepting(g, nfaSet)) << "from 'ab', byte " << b;
+        }
+    }
+}
+
+TEST(LlmGDfaCore, TradeGrammar) {
+    AiSchema schema;
+    std::string err;
+    ASSERT_TRUE(AiSchema_Load("trade_reply", &schema, &err)) << err;
+
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse(
+        R"({"items":[{"id":"egg","side":"sell","qty":32,"lo":99,"hi":134},{"id":"shears","side":"buy","qty":4,"lo":148,"hi":229}]})",
+        &ctx, &err)) << err;
+
+    LlmGrammar g;
+    ASSERT_TRUE(AiGrammar_Compile(schema, ctx, &g, &err)) << err;
+
+    GDfa d;
+    GDfa_Init(g, &d);
+
+    const std::string input = "offer warm\n";
+    int32_t state = d.start;
+    std::vector<int> nfaSet;
+    Gram_Start(g, &nfaSet);
+    EXPECT_EQ(d.sets[state], nfaSet);
+
+    for (size_t i = 0; i < input.size(); ++i) {
+        const uint8_t byte = static_cast<uint8_t>(input[i]);
+        int32_t next = GDfa_Step(&d, state, byte);
+        ASSERT_GE(next, 0) << "byte " << i << " = " << (int)byte;
+
+        // Lock-step: the DFA state's set must equal the NFA set from Gram_Step.
+        std::vector<int> expected;
+        ASSERT_TRUE(Gram_Step(g, nfaSet, byte, &expected)) << "byte " << i;
+        EXPECT_EQ(d.sets[next], expected) << "byte " << i;
+        nfaSet = expected;
+        state = next;
+    }
+}
+
+TEST(LlmGDfaCore, Dedup) {
+    LlmGrammar g;
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-c]{1,4} \"!\"", "root", &g, &err)) << err;
+
+    GDfa d;
+    GDfa_Init(g, &d);
+
+    // First pass: step "abc".
+    int32_t s1 = GDfa_Step(&d, 0, 'a');
+    int32_t s2 = GDfa_Step(&d, s1, 'b');
+    int32_t s3 = GDfa_Step(&d, s2, 'c');
+    ASSERT_GE(s1, 0);
+    ASSERT_GE(s2, 0);
+    ASSERT_GE(s3, 0);
+
+    size_t setsSize = d.sets.size();
+    size_t filledAfterFirst = d.transFilled;
+
+    // Second pass: step the same bytes again.
+    int32_t r1 = GDfa_Step(&d, 0, 'a');
+    int32_t r2 = GDfa_Step(&d, r1, 'b');
+    int32_t r3 = GDfa_Step(&d, r2, 'c');
+
+    EXPECT_EQ(r1, s1);
+    EXPECT_EQ(r2, s2);
+    EXPECT_EQ(r3, s3);
+    EXPECT_EQ(d.sets.size(), setsSize);
+    EXPECT_EQ(d.transFilled, filledAfterFirst);
+}
+
+TEST(LlmGDfaCore, Overflow) {
+    LlmGrammar g;
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-c]{1,4} \"!\"", "root", &g, &err)) << err;
+
+    GDfa d;
+    d.maxStates = 2;
+    GDfa_Init(g, &d);
+
+    // Stepping 'a','b','c' must return kGDfaOverflow at some step.
+    int32_t s1 = GDfa_Step(&d, 0, 'a');
+    int32_t s2 = -1;
+    int32_t s3 = -1;
+    bool gotOverflow = false;
+
+    if (s1 != kGDfaOverflow) {
+        s2 = GDfa_Step(&d, s1, 'b');
+        if (s2 != kGDfaOverflow) {
+            s3 = GDfa_Step(&d, s2, 'c');
+        }
+    }
+
+    // At least one step must have returned kGDfaOverflow.
+    gotOverflow = (s1 == kGDfaOverflow) || (s2 == kGDfaOverflow) || (s3 == kGDfaOverflow);
+    EXPECT_TRUE(gotOverflow);
+    EXPECT_TRUE(d.overflow);
+    EXPECT_LE(d.sets.size(), static_cast<size_t>(2));
+}
+
+// --- LlmGDfaAdvance tests ---
+
+TEST(LlmGDfaAdvance, MatchesGMaskAdvance) {
+    GdfaTok g;
+    std::string err;
+    ASSERT_TRUE(g.Init(&err)) << err;
+
+    // Test with [a-c]{1,4} "!" grammar.
+    {
+        LlmGrammar gram;
+        ASSERT_TRUE(Gram_CompileText("root ::= [a-c]{1,4} \"!\"", "root", &gram, &err)) << err;
+
+        GDfa d;
+        GDfa_Init(gram, &d);
+
+        // Recursive helper: at depth, for every id compare GDfa_Advance with GMask_Advance.
+        std::function<void(int32_t, const std::vector<int>&, int)> recurse = [&](int32_t s, const std::vector<int>& nset, int depth) {
+            if (depth >= 3) return;
+
+            std::vector<int32_t> okIds;
+            for (int32_t id = 0; id < g.flat.vocab; ++id) {
+                int32_t o = -1;
+                int32_t result = GDfa_Advance(&d, g.t, s, id, &o);
+
+                std::vector<int> expected;
+                bool nfaOk = GMask_Advance(gram, g.t, nset, id, &expected);
+
+                if (result == 1) {
+                    EXPECT_TRUE(nfaOk) << "id " << id << " depth " << depth;
+                    EXPECT_EQ(d.sets[o], expected) << "id " << id << " depth " << depth;
+                    EXPECT_EQ(static_cast<bool>(GDfa_Accepting(d, o)), Gram_Accepting(gram, expected)) << "id " << id << " depth " << depth;
+                    okIds.push_back(id);
+                } else {
+                    EXPECT_FALSE(nfaOk) << "id " << id << " depth " << depth;
+                    EXPECT_EQ(result, 0) << "id " << id << " depth " << depth;
+                    if (id != g.t.eos) EXPECT_EQ(o, -1) << "id " << id << " depth " << depth;  // eos leaves *out = s, like GMask_Advance
+                }
+            }
+
+            // Recurse into the first 6 ok ids in ascending order.
+            int count = 0;
+            for (int32_t id : okIds) {
+                if (count >= 6) break;
+                int32_t o = -1;
+                int32_t result = GDfa_Advance(&d, g.t, s, id, &o);
+                ASSERT_EQ(result, 1);
+
+                std::vector<int> expected;
+                bool nfaOk = GMask_Advance(gram, g.t, nset, id, &expected);
+                ASSERT_TRUE(nfaOk);
+
+                recurse(o, expected, depth + 1);
+                ++count;
+            }
+        };
+
+        std::vector<int> startSet;
+        Gram_Start(gram, &startSet);
+        recurse(d.start, startSet, 0);
+    }
+
+    // Test with trade grammar.
+    {
+        AiSchema schema;
+        ASSERT_TRUE(AiSchema_Load("trade_reply", &schema, &err)) << err;
+
+        AiJson ctx;
+        ASSERT_TRUE(AiJson_Parse(
+            R"({"items":[{"id":"egg","side":"sell","qty":32,"lo":99,"hi":134},{"id":"shears","side":"buy","qty":4,"lo":148,"hi":229}]})",
+            &ctx, &err)) << err;
+
+        LlmGrammar gram;
+        ASSERT_TRUE(AiGrammar_Compile(schema, ctx, &gram, &err)) << err;
+
+        GDfa d;
+        GDfa_Init(gram, &d);
+
+        // Recursive helper: at depth, for every id compare GDfa_Advance with GMask_Advance.
+        std::function<void(int32_t, const std::vector<int>&, int)> recurse = [&](int32_t s, const std::vector<int>& nset, int depth) {
+            if (depth >= 3) return;
+
+            std::vector<int32_t> okIds;
+            for (int32_t id = 0; id < g.flat.vocab; ++id) {
+                int32_t o = -1;
+                int32_t result = GDfa_Advance(&d, g.t, s, id, &o);
+
+                std::vector<int> expected;
+                bool nfaOk = GMask_Advance(gram, g.t, nset, id, &expected);
+
+                if (result == 1) {
+                    EXPECT_TRUE(nfaOk) << "id " << id << " depth " << depth;
+                    EXPECT_EQ(d.sets[o], expected) << "id " << id << " depth " << depth;
+                    EXPECT_EQ(static_cast<bool>(GDfa_Accepting(d, o)), Gram_Accepting(gram, expected)) << "id " << id << " depth " << depth;
+                    okIds.push_back(id);
+                } else {
+                    EXPECT_FALSE(nfaOk) << "id " << id << " depth " << depth;
+                    EXPECT_EQ(result, 0) << "id " << id << " depth " << depth;
+                    if (id != g.t.eos) EXPECT_EQ(o, -1) << "id " << id << " depth " << depth;  // eos leaves *out = s, like GMask_Advance
+                }
+            }
+
+            // Recurse into the first 6 ok ids in ascending order.
+            int count = 0;
+            for (int32_t id : okIds) {
+                if (count >= 6) break;
+                int32_t o = -1;
+                int32_t result = GDfa_Advance(&d, g.t, s, id, &o);
+                ASSERT_EQ(result, 1);
+
+                std::vector<int> expected;
+                bool nfaOk = GMask_Advance(gram, g.t, nset, id, &expected);
+                ASSERT_TRUE(nfaOk);
+
+                recurse(o, expected, depth + 1);
+                ++count;
+            }
+        };
+
+        std::vector<int> startSet;
+        Gram_Start(gram, &startSet);
+        recurse(d.start, startSet, 0);
+    }
+}
+
+TEST(LlmGDfaAdvance, OverflowReturnsMinusOne) {
+    GdfaTok tok;
+    std::string err;
+    ASSERT_TRUE(tok.Init(&err)) << err;
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-c]{1,4} \"!\"", "root", &g, &err)) << err;
+
+    GDfa d;
+    d.maxStates = 2;
+    GDfa_Init(g, &d);
+
+    // Advancing byteId 'a' then 'b' then 'c' (each from the previous result) returns -1 at some step.
+    int32_t s1 = d.start;
+    int32_t out1 = -1;
+    int32_t r1 = GDfa_Advance(&d, tok.t, s1, tok.t.byteId['a'], &out1);
+
+    int32_t out2 = -1;
+    int32_t r2 = 0;
+    if (r1 == 1) {
+        r2 = GDfa_Advance(&d, tok.t, out1, tok.t.byteId['b'], &out2);
+    }
+
+    int32_t out3 = -1;
+    int32_t r3 = 0;
+    if (r2 == 1) {
+        r3 = GDfa_Advance(&d, tok.t, out2, tok.t.byteId['c'], &out3);
+    }
+
+    // At least one step must have returned -1.
+    bool gotOverflow = (r1 == -1) || (r2 == -1) || (r3 == -1);
+    EXPECT_TRUE(gotOverflow);
+    EXPECT_TRUE(d.overflow);
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
