@@ -1247,8 +1247,10 @@ TEST(Gym, CunningSensesAreFilled) {
     cfg.cunning = 0.0f;
     const auto a = Gym_RunAll(cfg);
     const auto a2 = Gym_RunAll(cfg);
-    cfg.cunning = -1.0f; // the data row: cave_scavenger has cunning=0
+    cfg.cunning = -1.0f; // the data row: cave_scavenger has cunning=0 on peaceful (0.4 normal, 0.7 hard: #3265)
+    cfg.difficulty = 0;
     const auto d = Gym_RunAll(cfg);
+    cfg.difficulty = -1;
 
     ASSERT_EQ((int)a.size(), 12);
     ASSERT_EQ((int)a2.size(), 12);
