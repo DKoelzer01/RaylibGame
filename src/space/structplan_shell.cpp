@@ -876,8 +876,7 @@ TEST(StructPlanValidate, StairsWalkable) {
             std::vector<SpIssue> v;
             StructPlan_Validate(b, brief, "ruin", v);
             for (const SpIssue& issue : v)
-                // A prop standing on the landing closes it off (a prop matter, not the stair), so only V3 counts here.
-                if (issue.validator == "V3")
+                if (issue.validator == "V2" || issue.validator == "V3")
                     ADD_FAILURE() << culture << " seed " << seed << " " << issue.validator << ": " << issue.message;
         }
         EXPECT_GT(stairSeeds, 0) << culture;

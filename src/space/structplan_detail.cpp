@@ -202,6 +202,22 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
         for (const auto& c : fp) used.insert(std::make_tuple(c.first.x, c.first.y, c.first.z));
     };
     for (const Part& q : out.parts) addCells(q);
+    // Props keep doorways, stair flights and ladder columns clear: a prop there would shut the way through.
+    // The bu of a cell (1 bu = 2 cells), floored for the negative cells.
+    auto toBU = [](int v) { return v >= 0 ? v / 2 : (v - 1) / 2; };
+    std::set<std::pair<int, int>> keepClear;
+    auto keepAround = [&keepClear](int bx, int by) {
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) keepClear.insert({ bx + dx, by + dz });
+    };
+    for (const SpDoor& d : out.doors) keepAround(d.x, d.y); // the door gap is already in bu
+    for (const Part& q : out.parts) {
+        if (q.type != PartType::Stair) continue;
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(q, fp);
+        for (const auto& c : fp) keepAround(toBU(c.first.x), toBU(c.first.z));
+    }
+    for (const SpLadder& l : out.ladders) keepAround(toBU(l.x), toBU(l.z));
     // A part fits when none of its cells is taken; placing it takes them.
     auto fits = [&](const Part& q) {
         fp.clear();
@@ -247,6 +263,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
             std::vector<size_t> cand;
             for (size_t j : order) {
                 const SpBusCell& b = floorBus[j];
+                if (keepClear.count({ b.bx, b.by })) continue;
                 if (rp.place == "wall" && !(b.bx == R.x + 1 || b.bx == R.x + R.w - 2 || b.by == R.y + 1 || b.by == R.y + R.h - 2))
                     continue;
                 cand.push_back(j);
@@ -866,6 +883,30 @@ TEST(StructPlanDetail, DecorPlacedV2) {
             }
         }
         EXPECT_GT(total, 0) << cse.first;
+    }
+}
+
+TEST(StructPlanDetail, PropsKeepWaysClear) {
+    for (unsigned seed = 1; seed <= 20; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 2;
+        brief.wear = 0.f;
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << "seed " << seed;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            if (out.roles[j] != SpRole::Prop) continue;
+            const Int3 origin = out.parts[j].origin;
+            const int bx = origin.x / 2, bz = origin.z / 2; // the prop's bu (1 bu = 2 cells)
+            for (const SpDoor& d : out.doors) {
+                // Chebyshev distance 1: a prop on the door's bu or beside it stands in the doorway.
+                if (std::abs(bx - d.x) <= 1 && std::abs(bz - d.y) <= 1)
+                    ADD_FAILURE() << "seed " << seed << " prop at " << origin.x << "," << origin.z << " blocks a door";
+            }
+        }
     }
 }
 
