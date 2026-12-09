@@ -38,6 +38,11 @@ struct BuildToolState {
     int material = 0;       // BuildMaterial index for shapes
     int variant = 0;        // (#1427 L7a) a machine item's variant step (its Part::material)
     float reach = 8.0f;
+    // (#3289 P8) Free objects (freetool.h): Ctrl+wheel past the last shape picks a free_objects.txt kind (-1: parts).
+    int freeKind = -1;
+    int freeYaw = 0;        // degrees, 0..359, about the object's up
+    bool freeSnap = true;   // the centre on a 0.125 m grid across the face (off: where the crosshair is)
+    bool freeAlign = false; // the object's up = the aimed face's normal (wall lamps, shelves); off: upright
 };
 extern BuildToolState& buildTool; // the local PlayerSession's (#313)
 

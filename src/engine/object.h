@@ -68,6 +68,7 @@ struct RenderContext {
     // Shadow pass: the light box's column (render space): chunks farther than this from the axis are skipped
     // before their model matrix is worked out (radius < 0: no pre-cull).
     Vector3 cullAxisPoint{}, cullAxisDir{}; float cullAxisRadius = -1.0f;
+    int shadowCascade = -1;               // (#3289 P7) the shadow pass's cascade: 0 near, 1 far, 2 wide; -1 outside it
 };
 
 extern bool frustumCullingEnabled; // debug toggle

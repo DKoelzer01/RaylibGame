@@ -30,6 +30,7 @@
 #include "voxel.h"
 #include "erosion.h"
 #include "plots.h"
+#include "freestore.h" // (#3289 P11b) StoreCell edits
 #include "buildtool.h"
 #include "multiblock.h"
 #include "player.h"
@@ -226,10 +227,24 @@ namespace {
                     BuildTool_ApplyPart(*p, *plot, part);
                 } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove) { // (#2054) the server's belt layout
                     NetClient_ApplyBeltEdit(*plot, e);
+                } else if (e.op == NetPartOp::FreeAdd || e.op == NetPartOp::FreeRemove) { // (#3289 P6) the server's free objects
+                    if (e.op == NetPartOp::FreeRemove) { plot->removeFree(e.free.id); plot->freeSpilled.clear(); } // (#3289 P11)
+                    else if (e.free.id != 0) {
+                        FreeObj o; o.id = e.free.id; o.kind = e.free.kind;
+                        for (int i = 0; i < 3; ++i) { o.pos[i] = e.free.pos[i]; o.rot[i] = e.free.rot[i]; }
+                        o.anchor.x = e.free.anchor[0]; o.anchor.y = e.free.anchor[1]; o.anchor.z = e.free.anchor[2];
+                        plot->addFreeWithId(o);
+                    }
+                } else if (e.op == NetPartOp::StoreCell) { // (#3289 P11b) a free storage object's cell, as the server has it now
+                    NetClient_ApplyStoreEdit(*plot, e);
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
-                } else plot->remove((int)e.partIndex);
+                } else {
+                    plot->remove((int)e.partIndex);
+                    plot->freeDropped.clear(); // (#3289 P10) clients do not refund: the host's inventory sync covers it
+                    plot->freeSpilled.clear(); // (#3289 P11) the dropped objects' cells too
+                }
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
@@ -874,6 +889,40 @@ uint32_t NetClient_RequestBelt(NetClient& c, const Planetoid& body, const Plot& 
     }
     SendMsg(c, q);
     return q.seq;
+}
+
+uint32_t NetClient_RequestFree(NetClient& c, const Planetoid& body, const Plot& plot, const FreeObj& o, uint32_t removeId) {
+    if (c.state != NetClient::State::Joined) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.body = body.netId; q.plot = plot.id;
+    if (removeId != 0) { q.op = NetPartOp::FreeRemove; q.free.id = removeId; }
+    else {
+        q.op = NetPartOp::FreeAdd; q.free.kind = o.kind; // (id 0: the server gives it one)
+        for (int i = 0; i < 3; ++i) { q.free.pos[i] = o.pos[i]; q.free.rot[i] = o.rot[i]; }
+        q.free.anchor[0] = o.anchor.x; q.free.anchor[1] = o.anchor.y; q.free.anchor[2] = o.anchor.z;
+    }
+    SendMsg(c, q);
+    return q.seq;
+}
+
+uint32_t NetClient_RequestStore(NetClient& c, const Planetoid& body, const Plot& plot, uint32_t freeId, bool put, int cell, const std::string& item, int64_t centi) {
+    if (c.state != NetClient::State::Joined || freeId == 0) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.body = body.netId; q.plot = plot.id;
+    q.op = put ? NetPartOp::StorePut : NetPartOp::StoreTake;
+    q.free.id = freeId;
+    q.store.cell = cell < 0 ? kNetStoreAny : (uint8_t)std::min(cell, (int)kNetStoreCellsMax - 1);
+    q.store.item = item;
+    q.store.centi = (uint32_t)std::clamp<int64_t>(centi, 0, kNetStoreCentiMax);
+    SendMsg(c, q);
+    return q.seq;
+}
+
+bool NetClient_ApplyStoreEdit(Plot& plot, const MsgPlotEdit& e) {
+    if (e.op != NetPartOp::StoreCell) return false;
+    InvSlot s;
+    if (!e.store.item.empty() && e.store.centi > 0) { s.id = e.store.item; s.centi = e.store.centi; }
+    return FreeStore_SetCell(plot, e.free.id, e.store.cell, s);
 }
 
 uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& plot, int partIndex, bool formed) {

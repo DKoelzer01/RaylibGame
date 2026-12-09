@@ -1423,7 +1423,7 @@ TEST(MultiblockForming, SavesAsPlots6AndOldSavesLoadUnformed) {
     fclose(f);
     std::string text;
     { std::ifstream in(path); std::stringstream ss; ss << in.rdbuf(); text = ss.str(); }
-    EXPECT_EQ(text.compare(0, 6, "plots7"), 0) << "plots7 (#1735): plots6 plus the belts";
+    EXPECT_EQ(text.compare(0, 6, "plots8"), 0) << "plots8 (#3289): plots7 plus the free objects";
     EXPECT_NE(text.find("\nformed 1 " + std::to_string(ctl) + "\n"), std::string::npos);
     PlotSet back;
     f = fopen(path, "r");

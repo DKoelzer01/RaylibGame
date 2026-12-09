@@ -6,6 +6,9 @@ fluid/u-bend               # 1 of 5 checks; GPU 2/2
 fluid/u-bend-cpu           # 1 of 5 checks; GPU 2/2
 water/film-on-tiles        # 1 of 3 checks; GPU 20/20
 world/spawn-by-water       # 1 of 5 checks; GPU 15/16
+# (#3289) Free-object scenarios with c.shot (needsRender): the shot baselines live on the share, which a hosted shard has not.
+build/free-storage         # shot free_storage_open
+build/free-place-snap      # shots free_ghost_*, free_placed, free_picked_up
 # Baselines that fail by design everywhere (#1168: the pressure pass off, the U-bend never levels); the runner skips
 # them by tag and known_failures.txt lists them (#2034).
 fluid/u-bend-off           # 1 of 5 checks by design

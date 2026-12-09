@@ -31,6 +31,8 @@
 #include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "plots.h"
+#include "freecatalog.h" // (#3289) FreeCatalog_Get, the kind's item
+#include "freestore.h"   // (#3289 P11b) a free storage object's cells
 #include "machinetiers.h"
 #include "factory.h"
 #include "gamerng.h"
@@ -2260,16 +2262,104 @@ namespace {
         SendInventoryDeltas(conn, rm.inventory, before);
         ++partsApplied;
     }
+    void OnFreeRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
+        const FreeKind* fk = q.op == NetPartOp::FreeAdd ? FreeCatalog_Get(q.free.kind) : nullptr;
+        if (q.op == NetPartOp::FreeAdd && !fk) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
+        if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
+        std::map<std::string, double> before;
+        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = q.op; out.body = q.body; out.plot = plot->id;
+        if (q.op == NetPartOp::FreeRemove) {
+            const auto it = std::find_if(plot->freeObjs.begin(), plot->freeObjs.end(), [&](const FreeObj& f) { return f.id == q.free.id; });
+            if (q.free.id == 0 || it == plot->freeObjs.end()) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            const Vector3 at = plot->toBody({ it->pos[0] / 128.0f, it->pos[1] / 128.0f, it->pos[2] / 128.0f }); // the object's own place: a FreeRemove carries the id only
+            if (!InBuildReach(world, rm, q.body, at, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+            fk = FreeCatalog_Get(it->kind); // the refund's item, read before the object goes
+            if (!plot->removeFree(q.free.id)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (fk && !rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.add(fk->item, 1); }
+            for (const InvSlot& s : plot->freeSpilled) if (!rm.creative && !s.empty()) { before.emplace(s.id, rm.inventory.amount(s.id)); rm.inventory.addAmount(s.id, s.amount(), s.heat); } // (#3289 P11) the object's stored cells
+            plot->freeSpilled.clear();
+            out.free.id = q.free.id;
+        } else {
+            const Vector3 at = plot->toBody({ q.free.pos[0] / 128.0f, q.free.pos[1] / 128.0f, q.free.pos[2] / 128.0f }); // 1/128 m units
+            if (!InBuildReach(world, rm, q.body, at, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+            if (plot->freeObjs.size() >= kFreeMaxPerPlot) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+            if (!rm.creative && rm.inventory.count(fk->item.c_str()) < 1) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
+            FreeObj o; o.kind = q.free.kind;
+            for (int i = 0; i < 3; ++i) { o.pos[i] = q.free.pos[i]; o.rot[i] = q.free.rot[i]; }
+            o.anchor.x = q.free.anchor[0]; o.anchor.y = q.free.anchor[1]; o.anchor.z = q.free.anchor[2];
+            if (!plot->freeFits(o, fk->box)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3289 P8) into a solid cell
+            const uint32_t id = plot->addFree(o);
+            if (id == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+            if (!rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.remove(fk->item.c_str(), 1); }
+            out.free = q.free; out.free.id = id;
+        }
+        SendToJoined(out);
+        rm.partTokens -= 1.0;
+        SendInventoryDeltas(conn, rm.inventory, before);
+        ++partsApplied;
+    }
+    // (#3289 P11b) A free storage object's cells, by hand (the chest screen): checked as a chest's MachineAction is (the
+    // object there and a storage kind, the claim, the machine reach from the server's player), the items moved between the
+    // cells and the inventory the server keeps for this player. Every cell that changed goes to everyone as a StoreCell
+    // PlotEdit; the requester gets its inventory deltas. Moves cost no part tokens (the guard's PartRequest rate holds them).
+    void OnStoreRequest(uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
+        Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
+        if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
+        if (rm.survival.dead) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+        const auto it = std::find_if(plot->freeObjs.begin(), plot->freeObjs.end(), [&](const FreeObj& f) { return f.id == q.free.id; });
+        const int slots = it == plot->freeObjs.end() ? 0 : FreeStore_Slots(*plot, q.free.id);
+        if (slots <= 0) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+        const bool any = q.store.cell == kNetStoreAny;
+        if (!any && q.store.cell >= slots) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+        const Vector3 at = plot->toBody({ it->pos[0] / 128.0f, it->pos[1] / 128.0f, it->pos[2] / 128.0f });
+        if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // no opening another team's storage
+        if (rm.player.nearest != &p || Vector3Distance(at, p.toLocalD(rm.player.position).toFloat()) > kMachineReach) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+        if (!q.store.item.empty() && !itemDB.find(q.store.item)) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        std::vector<InvSlot> was(slots);
+        for (int i = 0; i < slots; ++i) was[i] = FreeStore_Cell(*plot, q.free.id, i);
+        std::map<std::string, double> before;
+        const int cell = any ? -1 : (int)q.store.cell;
+        if (q.op == NetPartOp::StorePut) {
+            const int64_t have = (int64_t)std::floor(rm.inventory.amount(q.store.item) * 100.0 + 1e-6); // plain items only (records are never stored)
+            InvSlot s; s.id = q.store.item; s.centi = std::min<int64_t>(q.store.centi, have);
+            if (s.centi <= 0) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
+            before.emplace(s.id, rm.inventory.amount(s.id));
+            const int64_t placed = FreeStore_Put(*plot, q.free.id, cell, s);
+            if (placed <= 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // full, or another item in that cell
+            rm.inventory.removeAmount(s.id, placed / 100.0);
+        } else {
+            const InvSlot got = any ? FreeStore_TakeItem(*plot, q.free.id, q.store.item, q.store.centi) : FreeStore_Take(*plot, q.free.id, cell, q.store.centi);
+            if (got.empty()) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            before.emplace(got.id, rm.inventory.amount(got.id));
+            const double over = rm.inventory.addAmount(got.id, got.amount(), got.heat);
+            if (over > 0.0) { InvSlot back = got; back.centi = (int64_t)std::llround(over * 100.0); FreeStore_Put(*plot, q.free.id, cell, back); } // what didn't fit stays
+        }
+        for (int i = 0; i < slots; ++i) {
+            const InvSlot now = FreeStore_Cell(*plot, q.free.id, i);
+            if (now.id == was[i].id && now.centi == was[i].centi) continue;
+            MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::StoreCell; out.body = q.body; out.plot = plot->id;
+            out.free.id = q.free.id; out.store.cell = (uint8_t)i;
+            if (!now.empty()) { out.store.item = now.id; out.store.centi = (uint32_t)std::min<int64_t>(now.centi, kNetStoreCentiMax); }
+            SendToJoined(out);
+        }
+        SendInventoryDeltas(conn, rm.inventory, before);
+        ++partsApplied;
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
         if (!p) { RefusePart(conn, q.seq, NetPartRefusal::Body); return; }
+        if (q.op == NetPartOp::StorePut || q.op == NetPartOp::StoreTake) { OnStoreRequest(conn, session, rm, *p, q); return; } // (#3289 P11b) no part tokens
         if (rm.partTokensAt < 0.0) rm.partTokensAt = SimTime();
         rm.partTokens = std::min(kPartBurst, rm.partTokens + (SimTime() - rm.partTokensAt) * kPartRate);
         rm.partTokensAt = SimTime();
         if (rm.partTokens < 0.999) { RefusePart(conn, q.seq, NetPartRefusal::Rate); return; }
         std::map<std::string, double> before;
         if (q.op == NetPartOp::BeltAdd || q.op == NetPartOp::BeltRemove) { OnBeltRequest(world, conn, session, rm, *p, q); return; }
+        if (q.op == NetPartOp::FreeAdd || q.op == NetPartOp::FreeRemove) { OnFreeRequest(world, conn, session, rm, *p, q); return; }
         if (q.op == NetPartOp::Form) { // (#1429 PR 3) the wrench on a multiblock controller: the server validates and tells everyone
             Plot* plot = p->plots ? p->plots->byId(q.plot) : nullptr;
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
@@ -2306,6 +2396,14 @@ namespace {
             if (bannerClaim && bannerTeam != TeamOfSession(session) && !IsOpSession(session)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             if (IsMachine(plot->parts[q.partIndex].type)) plot->refundTo = session; // (#854) its contents go to this player (the factory's next layout)
             if (!plot->remove((int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            // (#3289 P10) the free objects that rested on the part drop with it: refund their items to the remover
+            for (const FreeObj& o : plot->freeDropped) {
+                const FreeKind* fk = FreeCatalog_Get(o.kind);
+                if (fk && !rm.creative) { before.emplace(fk->item, rm.inventory.amount(fk->item)); rm.inventory.add(fk->item, 1); }
+            }
+            plot->freeDropped.clear();
+            for (const InvSlot& s : plot->freeSpilled) if (!rm.creative && !s.empty()) { before.emplace(s.id, rm.inventory.amount(s.id)); rm.inventory.addAmount(s.id, s.amount(), s.heat); } // (#3289 P11) the dropped objects' stored cells too
+            plot->freeSpilled.clear();
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {

@@ -21,6 +21,7 @@
 #include <vector>
 #include "conduit.h" // ConduitRun (#1735 belts)
 #include "dvec3.h"
+#include "inventory.h"
 #include "voxel.h" // Int3
 
 class Planetoid;
@@ -162,6 +163,30 @@ struct CellShape {
     float d[2];
 };
 
+// A free-placed object (#3289): not on the plot grid, it keeps its own position and rotation.
+struct FreeObj {
+    uint32_t id = 0;   // unique in the plot
+    uint16_t kind = 0; // catalog row (free_objects.txt)
+    int32_t pos[3] = { 0, 0, 0 }; // plot-local 1/128 m units (0.125 m = 16)
+    int16_t rot[3] = { 0, 0, 0 }; // quantised quaternion, scale 32767, w >= 0 (freegeom.h)
+    Int3 anchor = { 0, 0, 0 };    // the cell it rests on
+};
+
+// (#3289 P6) a plot holds at most this many free objects; the host refuses a FreeAdd beyond it
+constexpr uint32_t kFreeMaxPerPlot = 4096;
+
+// (#3289 P7) Free-object drawing, counted since the start (main thread; tests read differences).
+struct FreeDrawStats {
+    long long rebuilds = 0;      // plots whose free meshes were rebuilt (freeVersion moved)
+    long long sectionsBuilt = 0; // section meshes uploaded by those rebuilds
+    long long objectsBuilt = 0;  // objects meshed by them
+    double buildMs = 0.0;        // CPU time of the rebuilds
+    long long drawCalls = 0;     // lit-pass section draws
+    long long depthCalls = 0;    // shadow draws (the near cascade only)
+    long long trianglesDrawn = 0; // lit-pass triangles
+};
+const FreeDrawStats& FreeDraw_Stats();
+
 class Plot {
 public:
     uint32_t id = 0;
@@ -183,6 +208,23 @@ public:
     std::vector<ConduitRun> belts;
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
+
+    // Free-placed objects (#3289): their own version, since the factory does not resync on them.
+    std::vector<FreeObj> freeObjs;
+    uint32_t freeVersion = 0;
+    uint32_t nextFreeId = 1;
+    uint32_t addFree(FreeObj o);   // o.id = nextFreeId++, append, ++freeVersion, return the id
+    bool removeFree(uint32_t id);  // erase by id, ++freeVersion; false if absent
+    bool storePut(uint32_t freeId, int cell, const InvSlot& s, int maxSlots); // (#3289 P11) false if refused
+    InvSlot storeTake(uint32_t freeId, int cell); // (#3289 P11) the cell's stack, emptied; empty InvSlot if none
+    uint32_t addFreeWithId(FreeObj o); // a client applying the server's FreeAdd: keeps o.id, returns it, or 0
+    // (#3289 P8) The placement rule shared by single player and the server: the object's box (full extents `box`, m, at its
+    // decoded position and rotation) enters no occupied cell by more than tol (m). Every part cell counts as a full cube.
+    bool freeFits(const FreeObj& o, const float box[3], float tol = 0.02f) const;
+    std::vector<FreeObj> freeDropped; // (#3289 P10) objects removed with the part under them by the last successful remove()
+    std::unordered_map<uint32_t, std::vector<InvSlot>> freeStore; // (#3289 P11) free object id -> its cells (storage kinds only)
+    uint32_t storeVersion = 0; // (#3289 P11b) moved by storePut / storeTake (not freeVersion: a stored item rebuilds no mesh or light)
+    std::vector<InvSlot> freeSpilled; // (#3289 P11) contents of storage objects removed by the last successful remove() / removeFree()
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
@@ -253,6 +295,12 @@ private:
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
     struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
     std::unordered_map<Int3, Section> sections;
+    // (#3289 P7) Free objects, meshed per plot section (the section their centre is in) in the parts' vertex format and drawn
+    // with the parts shader; all rebuilt when freeVersion moves. Empty for a plot without free objects: nothing drawn.
+    struct FreeSection { Mesh mesh{}; int objects = 0; };
+    std::unordered_map<Int3, FreeSection> freeSections;
+    uint32_t freeBuiltVersion = 0xFFFFFFFFu; // the freeVersion the meshes show (never matches at first: a loaded plot builds once)
+    void rebuildFree(const PlanetField* field);
     int livePartCount = 0;
     void markDirty(Int3 cell);
     // Every dirty section in one pass over the cells. `field` (the body's, when it is a planet) gives each

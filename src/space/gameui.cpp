@@ -55,6 +55,8 @@
 #include "netclient.h"
 #include "gamesave.h"
 #include "slotrules.h"
+#include "freestore.h" // (#3289 P11b) a free storage object in the chest screen
+#include "freecatalog.h"
 #include <raymath.h>
 
 namespace {
@@ -63,7 +65,8 @@ namespace {
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
-    struct Container { bool open = false; uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; } container;
+    // freeId (#3289 P11b): a free storage object (crate, barrel) shown as a chest (type Chest, part -1); 0: a part
+    struct Container { bool open = false; uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; uint32_t freeId = 0; } container;
     // The game window (#821): the screen shown; Quests' view; the database pop-up (#826: alt-click an item).
     GameScreen screen = GameScreen::Inventory;
     bool databaseOpen = false;
@@ -112,9 +115,14 @@ void GameUI_ApplyStyleScale() {
     applied = s;
 }
 void GameUI_OpenContainer(uint64_t body, uint32_t plot, int part, int partType) {
-    container = { true, body, plot, part, (PartType)partType };
+    container = { true, body, plot, part, (PartType)partType, 0u };
     inventoryOpen = true;
 }
+void GameUI_OpenFreeStore(uint64_t body, uint32_t plot, uint32_t freeId) { // (#3289 P11b) the chest screen over its cells
+    container = { true, body, plot, -1, PartType::Chest, freeId };
+    inventoryOpen = true;
+}
+uint32_t GameUI_OpenFreeStoreId() { return container.open && inventoryOpen ? container.freeId : 0u; }
 bool GameUI_ContainerOpen() { return container.open && inventoryOpen; }
 void GameUI_CloseContainer() { container.open = false; }
 
@@ -187,6 +195,42 @@ static void DrawItemIcon(ImDrawList* dl, ImVec2 p, float size, const std::string
 static bool ContainerTakes(const std::string& id) { // (#1427 L7c) an assembler set to disassemble: what it takes apart
     const int mode = container.type == PartType::LvAssembler ? Factory::View(container.body, container.plot, container.part).mode : 0;
     return Factory::Accepts(container.type, id, mode);
+}
+// (#3289 P11b) A free storage object open in the chest screen (container.freeId != 0): its cells are the chest's storage
+// slots, read from the plot (FreeStore_Cell) and moved through FreeStoreAct_* (the server's, joined) instead of the factory.
+static bool FreeOpen() { return container.freeId != 0; }
+static Plot* FreePlot() {
+    Planetoid* b = Planetoid::find(container.body);
+    return b && b->plots ? b->plots->byId(container.plot) : nullptr;
+}
+// The open container's view: a machine's or chest's from the factory, a free storage object's from its cells.
+static MachineView ContainerView() {
+    if (!FreeOpen()) return Factory::View(container.body, container.plot, container.part);
+    MachineView v;
+    const Plot* pl = FreePlot();
+    const int slots = pl ? FreeStore_Slots(*pl, container.freeId) : 0;
+    if (slots <= 0) return v;
+    v.valid = true;
+    for (int i = 0; i < slots; ++i) {
+        const InvSlot s = FreeStore_Cell(*pl, container.freeId, i);
+        v.inSlots.push_back(s.empty() ? std::pair<std::string, int>{} : std::pair<std::string, int>{ s.id, (int)(s.centi / 100) });
+        v.inCenti.push_back(s.empty() ? 0 : (int)(s.centi % 100));
+        v.inData.push_back(std::string()); // (records are never stored)
+    }
+    return v;
+}
+// `n` units and `frac` hundredths of `id`, already out of the inventory, into the open chest wherever they fit (I, Shift-click).
+// A free storage object gives back what it didn't place.
+static void ContainerInsert(const std::string& id, int n, int frac) {
+    if (!FreeOpen()) { MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac); return; }
+    InvSlot s; s.id = id; s.centi = (int64_t)n * 100 + frac;
+    const int64_t placed = FreeStoreAct_Put(container.body, container.plot, container.freeId, -1, s);
+    if (placed < s.centi) { ++inventory.muted; inventory.addAmount(id, (s.centi - placed) / 100.0); --inventory.muted; }
+}
+// `count` of `id` out of the open chest into the inventory (the wheel's pull).
+static void ContainerTakeItem(const std::string& id, int count) {
+    if (FreeOpen()) FreeStoreAct_TakeItem(container.body, container.plot, container.freeId, id, count);
+    else MachineAct_Take(container.body, container.plot, container.part, id, count);
 }
 static Scene* uiWorld = nullptr; // the world the window was last drawn for (nearby chests)
 void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests and tutorials)
@@ -390,7 +434,7 @@ struct PlayerGrid : SlotGrid {
             if (n <= 0 && frac <= 0) return;
             c.centi -= (int64_t)n * 100 + frac;
             if (c.centi <= 0) c = InvSlot{};
-            MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac);
+            ContainerInsert(id, n, frac); // (#3289 P11b: a free storage object's too)
             Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
             return;
         }
@@ -412,7 +456,7 @@ struct PlayerGrid : SlotGrid {
         const InvSlot c = inventory.grid()[i];
         if (c.empty() || c.hasData()) return; // (#1730) an item with a record is not pulled in by id (one of a kind)
         if (GameUI_ContainerOpen()) {
-            if (container.type == PartType::Chest) MachineAct_Take(container.body, container.plot, container.part, c.id, (int)std::max<int64_t>(1, centi / 100));
+            if (container.type == PartType::Chest) ContainerTakeItem(c.id, (int)std::max<int64_t>(1, centi / 100));
             return;
         }
         const bool fromHotbar = i < Inventory::kGrid;
@@ -488,6 +532,16 @@ struct ContainerGrid : SlotGrid {
         return (int64_t)StackLimit(id) * 100; // a machine routes its inputs (Insert): any input slot click puts it in
     }
     int64_t put(int i, const InvSlot& held, int64_t centi) override {
+        if (FreeOpen()) { // (#3289 P11b) a free storage object: plain items into this cell (here at once; joined, the server's)
+            if (held.hasData()) { GameUI_Toast("Crates and barrels don't keep an item with its own record"); return 0; }
+            if (which != 0) return 0;
+            const int64_t amount = std::min({ centi, held.centi, room(i, held.id) });
+            InvSlot h = held; h.centi = keepsFractions() ? amount : amount / 100 * 100;
+            if (h.centi <= 0) return 0;
+            const int64_t placed = FreeStoreAct_Put(container.body, container.plot, container.freeId, i, h);
+            if (placed > 0) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+            return placed;
+        }
         if (held.hasData()) { // (#1446 2b) one item with its record: an empty chest slot, or a machine set to disassemble (L7c)
             if (which != 0) return 0;
             if (container.type == PartType::Chest) {
@@ -514,6 +568,13 @@ struct ContainerGrid : SlotGrid {
     int64_t take(int i, int64_t centi, InvSlot& held) override {
         const InvSlot s = at(i);
         if (s.empty() || (!held.empty() && held.id != s.id)) return 0;
+        if (FreeOpen()) { // (#3289 P11b) here onto the hand at once; joined, into the inventory and onto the hand when its delta comes
+            if (held.hasData()) return 0;
+            const int64_t had = held.empty() ? 0 : held.centi;
+            FreeStoreAct_Take(container.body, container.plot, container.freeId, i, centi, &held);
+            Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
+            return std::max<int64_t>(0, held.centi - had);
+        }
         if (s.hasData() || held.hasData()) { // (#1446 2b) an item with its record comes alone, onto an empty hand
             if (!held.empty()) return 0;
             MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, 1);
@@ -530,7 +591,8 @@ struct ContainerGrid : SlotGrid {
     void moveOut(int i, int64_t centi) override { // to the inventory
         const InvSlot s = at(i);
         if (s.empty()) return;
-        if (centi < s.centi && container.type == PartType::Chest && which == 0) MachineAct_Take(container.body, container.plot, container.part, s.id, (int)std::max<int64_t>(1, centi / 100));
+        if (FreeOpen()) FreeStoreAct_Take(container.body, container.plot, container.freeId, i, centi < s.centi ? centi : 0, nullptr); // (#3289 P11b)
+        else if (centi < s.centi && container.type == PartType::Chest && which == 0) MachineAct_Take(container.body, container.plot, container.part, s.id, (int)std::max<int64_t>(1, centi / 100));
         else { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); } // (a machine's slot: all of it)
         Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
     }
@@ -549,7 +611,11 @@ struct ContainerGrid : SlotGrid {
         const InvSlot s = at(i);
         if (!c.empty() && room(i, c.id) <= 0 && s.empty()) return;
         if (c.hasData() && !s.empty()) return; // (#1730) a record can only go into an empty slot, and the slot's answer comes a tick later
-        if (!s.empty()) { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); }
+        if (!s.empty()) {
+            chargeCircleStrain(i, 0);
+            if (FreeOpen()) FreeStoreAct_Take(container.body, container.plot, container.freeId, i, 0, nullptr); // (#3289 P11b)
+            else MachineAct_TakeSlot(container.body, container.plot, container.part, i, which);
+        }
         if (!c.empty() && which != 1) {
             const InvSlot moving = c;
             c = InvSlot{};
@@ -584,6 +650,7 @@ static PlayerGrid playerGrid;
 static ContainerGrid containerIn(0), containerOut(1), containerFuel(2);
 // (#1730) Shift-click of an item with its own record onto the open container: the first free chest slot (a machine routes it).
 static int64_t ContainerPutRecord(const InvSlot& item) {
+    if (FreeOpen()) { GameUI_Toast("Crates and barrels don't keep an item with its own record"); return 0; } // (#3289 P11b)
     int slot = 0;
     if (container.type == PartType::Chest) {
         slot = -1;
@@ -707,6 +774,17 @@ InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell) {
     const InvSlot after = cursorStack;
     if (!cursorStack.empty()) ReturnCursorStack();
     return after;
+}
+// (#3289 P11b tests) One whole left click through the open container screen's rules: on storage slot `slot` (cell < 0), or
+// on inventory cell `cell`; Shift for a quick move. The cursor stack is kept (a later click puts it down); it is returned.
+InvSlot GameUI_TestContainerClick(int slot, int cell, bool shift) {
+    if (cell >= 0) {
+        const MachineView v = ContainerView();
+        containerIn.slots = v.inSlots; containerIn.fracs = v.inCenti; containerIn.datas = v.inData;
+        SlotRules_SetGrids({ &playerGrid, &containerIn, &containerOut, &containerFuel });
+        RulesClick(&playerGrid, cell, false, shift);
+    } else SlotClick(slot, 0, false, shift, 0);
+    return cursorStack;
 }
 
 bool GameUI_TestCursorStack() {
@@ -1218,7 +1296,7 @@ static void DrawCrafting() {
 static ContainerGrid& ContainerPart(int which) { return which == 1 ? containerOut : which == 2 ? containerFuel : containerIn; }
 // (the tests: as a click on the screen, with the slots as the view has them now)
 static void SlotClick(int i, int which, bool right, bool shift, int) {
-    const MachineView v = Factory::View(container.body, container.plot, container.part);
+    const MachineView v = ContainerView(); // (#3289 P11b: a free storage object's cells too)
     containerIn.slots = v.inSlots; containerIn.fracs = v.inCenti; containerIn.datas = v.inData; // (#1446 2b)
     containerOut.slots = v.outSlots; containerOut.datas = v.outData; containerFuel.slots = { v.fuelSlot }; // (#1499; #1446 2c)
     SlotRules_SetGrids({ &playerGrid, &containerIn, &containerOut, &containerFuel });
@@ -1269,7 +1347,50 @@ static int ContainerTier() {
     const Part* p = ContainerPart();
     return p && MachineTiers_Tiered(p->type) ? MachineTiers_PartTier(p->type, p->material, 0) : -1;
 }
+// (#3289 P11b) A free storage object's screen: the chest's, over its cells (its name, Close, the storage slots in the
+// player's columns, Put in all / Take all). The slots' clicks, drags and keys are the chest's (ContainerGrid, FreeOpen).
+static void DrawFreeStore() {
+    const MachineView v = ContainerView();
+    const Plot* pl = FreePlot();
+    const FreeObj* o = nullptr;
+    if (pl) for (const FreeObj& f : pl->freeObjs) if (f.id == container.freeId) o = &f;
+    const FreeKind* k = o ? FreeCatalog_Get(o->kind) : nullptr;
+    std::string name = k ? k->name : std::string("Storage");
+    if (!name.empty()) name[0] = (char)toupper((unsigned char)name[0]);
+    ImGui::Text("%s", name.c_str());
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60.0f);
+    if (ImGui::Button("Close")) { container.open = false; return; }
+    ImGui::Separator();
+    if (!v.valid) { ImGui::TextDisabled("..."); return; }
+    ImGui::TextUnformatted("Storage");
+    DrawSlots(v.inSlots, 0, std::min(Inventory::kCols, std::max(1, (int)v.inSlots.size())), false, &v.inCenti, &v.inData);
+    ImGui::Spacing();
+    if (ImGui::Button("Put in all (I)") || PlayerInput_BindingPressed(Act::Insert)) {
+        const auto all = inventory.all(); // copy: we remove while walking it
+        int sent = 0;
+        for (const auto& kv : all) {
+            if (MachineAct_Remote() && sent >= (int)v.inSlots.size()) break; // joined: at most a request per cell (each is a message)
+            if (kv.second <= 0 || KindOf(kv.first) == ItemKind::Tool) continue; // tools stay with the player
+            bool bound = false;
+            for (int s = 0; s < 10; ++s) bound = bound || Hotbar_Slot(s) == kv.first;
+            if (bound || !inventory.remove(kv.first, kv.second)) continue; // keep what's on the hotbar
+            ContainerInsert(kv.first, kv.second, 0); // (what doesn't fit comes back)
+            ++sent;
+        }
+        if (sent > 0) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Take all (O)") || PlayerInput_BindingPressed(Act::Extract)) {
+        for (int i = 0; i < (int)v.inSlots.size(); ++i)
+            if (v.inSlots[i].second > 0 || (i < (int)v.inCenti.size() && v.inCenti[i] > 0)) FreeStoreAct_Take(container.body, container.plot, container.freeId, i, 0, nullptr);
+        Audio_Play(Sfx::Pickup, 0.4f, 1.2f);
+    }
+    ImGui::PushTextWrapPos(0.0f); // (wrapped: the column is narrow)
+    ImGui::TextDisabled("Click an inventory stack to store it; click a slot to take it");
+    ImGui::PopTextWrapPos();
+}
 static void DrawContainer() {
+    if (FreeOpen()) { DrawFreeStore(); return; } // (#3289 P11b)
     const MachineView v = Factory::View(container.body, container.plot, container.part);
     { // (#1427 L7d) a variant by its own name, a tiered machine with its tier and voltage
         const Part* p = ContainerPart();
@@ -1404,6 +1525,15 @@ static void CheckContainer(Scene& world) {
     if (!container.open) return;
     Planetoid* b = Planetoid::find(container.body);
     Plot* pl = b && b->plots ? b->plots->byId(container.plot) : nullptr;
+    if (FreeOpen()) { // (#3289 P11b) a free storage object: still there (not picked up) and within reach of its centre
+        const FreeObj* o = nullptr;
+        if (pl) for (const FreeObj& f : pl->freeObjs) if (f.id == container.freeId) o = &f;
+        if (!o) { container.open = false; return; }
+        const Vector3 c = pl->toBody({ o->pos[0] / 128.0f, o->pos[1] / 128.0f, o->pos[2] / 128.0f });
+        const Vector3 me = b->toLocalOf(player.position, world.renderOrigin);
+        if (Vector3Distance(c, me) * b->scale > 9.0f) { container.open = false; GameUI_Toast("Too far from it"); }
+        return;
+    }
     if (!pl || container.part >= (int)pl->parts.size() || pl->parts[container.part].type != container.type) { container.open = false; return; }
     const Part& part = pl->parts[container.part];
     const Vector3 c = pl->toBody({ (part.origin.x + 0.5f) * kCellSize, (part.origin.y + 0.5f) * kCellSize, (part.origin.z + 0.5f) * kCellSize });

@@ -649,6 +649,7 @@ void Scene::drawScene(int gamestate) {
                 shadowCtx.renderOrigin = renderOrigin;
                 shadowCtx.cullAxisPoint = boxCentre; shadowCtx.cullAxisDir = shadowSun;
                 shadowCtx.cullAxisRadius = halfExtent * 1.4143f; // the ortho box's corners
+                shadowCtx.shadowCascade = wide ? 2 : probe ? 1 : 0; // (#3289 P7) the far cascade is the probed one
                 for (const auto& obj : objects) obj->drawDepthOnly(shadowCtx);
                 for (const auto& obj : rootObject.children) obj->drawDepthOnly(shadowCtx);
                 // Trees and bushes: the instanced tree vertex shader (same sway) with the depth-only

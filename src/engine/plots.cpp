@@ -5,6 +5,8 @@
 #include "machinetiers.h"
 #include "multiblock.h"
 #include "translucent.h"
+#include "freecatalog.h"
+#include "freegeom.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -796,9 +798,25 @@ int Plot::place(const Part& p) {
 
 bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
+    freeDropped.clear(); freeSpilled.clear(); // (#3289) only this call's drops: callers that ignore them must not leave them for the next remover
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(parts[idx], fp);
     for (const auto& c : fp) { cells.erase(c.first); markDirty(c.first); changedCells.push_back(c.first); }
+    // (#3289 P10) objects resting on the removed part's cells drop with it: into freeDropped for the caller to refund
+    const size_t kept0 = freeObjs.size();
+    for (size_t i = 0; i < freeObjs.size();) {
+        bool rests = false;
+        for (const auto& c : fp) if (freeObjs[i].anchor == c.first) { rests = true; break; }
+        if (!rests) { ++i; continue; }
+        freeDropped.push_back(freeObjs[i]);
+        const auto sit = freeStore.find(freeObjs[i].id); // (#3289 P11) the object's cells spill with it
+        if (sit != freeStore.end()) {
+            for (const InvSlot& s : sit->second) if (!s.empty()) freeSpilled.push_back(s);
+            freeStore.erase(sit);
+        }
+        freeObjs.erase(freeObjs.begin() + (long)i);
+    }
+    if (freeObjs.size() != kept0) ++freeVersion;
     rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
     parts[idx].type = PartType::Count;
     damage.erase(idx);
@@ -951,6 +969,23 @@ void Plot::rebuildDirty(const PlanetField* field) {
         if (it != byDirty.end()) it->second.push_back(kv.first);
     }
     for (auto& kv : byDirty) buildSection(kv.first, sections[kv.first], kv.second, field);
+}
+
+// A section mesh in the parts' vertex format (parts.vs): positions and normals, colour (alpha = pattern), texcoord = buried.
+static void UploadPartsMesh(Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
+    if (p.empty()) return;
+    m.vertexCount = (int)(p.size() / 3);
+    m.triangleCount = m.vertexCount / 3;
+    m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
+    m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
+    m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
+    m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
+    memcpy(m.vertices, p.data(), p.size() * sizeof(float));
+    memcpy(m.normals, n.data(), n.size() * sizeof(float));
+    memcpy(m.colors, cl.data(), cl.size());
+    memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
+    GpuMemTag gm672_("parts"); // VRAM accounting (#302)
+    UploadMesh(&m, false);
 }
 
 void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
@@ -1148,21 +1183,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     }
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
-    auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
-        if (p.empty()) return;
-        m.vertexCount = (int)(p.size() / 3);
-        m.triangleCount = m.vertexCount / 3;
-        m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
-        m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
-        m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
-        m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
-        memcpy(m.vertices, p.data(), p.size() * sizeof(float));
-        memcpy(m.normals, n.data(), n.size() * sizeof(float));
-        memcpy(m.colors, cl.data(), cl.size());
-        memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
-        GpuMemTag gm672_("parts"); // VRAM accounting (#302)
-        UploadMesh(&m, false);
-    };
+    const auto upload = UploadPartsMesh;
     if (glassRanges.empty()) { upload(s.mesh, pos, nrm, col, sky); return; }
     std::vector<float> op, on, os, gp, gn, gs;
     std::vector<unsigned char> oc, gc;
@@ -1188,6 +1209,7 @@ Plot::~Plot() {
         if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
         if (kv.second.glass.vaoId) UnloadMesh(kv.second.glass);
     }
+    for (auto& kv : freeSections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
 }
 
 int Plot::meshTriangles() const {
@@ -1243,6 +1265,8 @@ static Texture2D PartTiles() {
     return tex;
 }
 
+namespace { FreeDrawStats gFreeStats; } // (#3289 P7) FreeDraw_Stats
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
@@ -1283,6 +1307,18 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             });
         }
     }
+    // (#3289 P7) Free objects: their section meshes, lit as the parts are (same shader, same section matrix built in double).
+    if (freeBuiltVersion != freeVersion) rebuildFree(dynamic_cast<const PlanetField*>(body.field.get()));
+    for (auto& kv : freeSections) {
+        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        // An object belongs to the section its centre is in and reaches up to ~1 m out of it (the largest catalog box).
+        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f + 1.0f)) continue;
+        DrawMesh(kv.second.mesh, material, model);
+        if (ctx.drawCalls) ++*ctx.drawCalls;
+        ++gFreeStats.drawCalls;
+        gFreeStats.trianglesDrawn += kv.second.mesh.triangleCount;
+    }
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
@@ -1290,6 +1326,111 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         if (kv.second.mesh.vaoId) DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
     }
+    // (#3289 P7) Free objects cast into the near cascade only (the design study: small decor; ~3 cm texels).
+    if (ctx.shadowCascade != 0) return;
+    if (freeBuiltVersion != freeVersion) rebuildFree(dynamic_cast<const PlanetField*>(body.field.get()));
+    const float half = kSectionCells * kCellSize * 0.5f;
+    for (auto& kv : freeSections) {
+        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+        if (ctx.frustum && !ctx.frustum->sphereVisible(Vector3Transform({ half, half, half }, model), half * 1.7321f + 1.0f)) continue;
+        DrawMesh(kv.second.mesh, depth, model);
+        ++gFreeStats.depthCalls;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// (#3289 P7) Free objects: meshes
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+// The shape a free object draws as, in its own frame (metres, centred on its position): for version 1 its catalog box as
+// six quads with outward normals. A per-kind .glb (art work, later) replaces this one function.
+void FreeKindShape(const FreeKind& k, std::vector<std::array<Vector3, 4>>& quads, std::vector<Vector3>& normals) {
+    quads.clear();
+    normals.clear();
+    for (int f = 0; f < 6; ++f) {
+        const std::vector<Vector3> unit = CubeFace(f); // the unit cube [0, 1]^3
+        std::array<Vector3, 4> q;
+        for (int i = 0; i < 4; ++i) q[i] = { (unit[i].x - 0.5f) * k.box[0], (unit[i].y - 0.5f) * k.box[1], (unit[i].z - 0.5f) * k.box[2] };
+        quads.push_back(q);
+        normals.push_back(kFaceN[f]);
+    }
+}
+
+// Its colour, with the parts' surface pattern id (parts.fs) in alpha. GUESS colours until the art pass gives models.
+Color FreeKindLook(const FreeKind& k) {
+    struct Look { const char* name; Color c; };
+    static const Look kLooks[] = {
+        { "crate", { 150, 108, 64, PatPlanks } },  { "barrel", { 118, 80, 48, PatPlanks } }, { "lantern", { 64, 64, 70, PatMetal } },
+        { "candle", { 236, 228, 204, PatConcrete } }, { "table", { 136, 96, 58, PatPlanks } }, { "book_pile", { 132, 42, 38, PatConcrete } },
+    };
+    for (const Look& l : kLooks) if (k.name == l.name) return l.c;
+    return { 168, 166, 158, PatConcrete };
+}
+
+// v turned by the unit quaternion q (x, y, z, w).
+Vector3 QRotate(const float q[4], Vector3 v) {
+    const Vector3 u = { q[0], q[1], q[2] };
+    const Vector3 t = Vector3Scale(Vector3CrossProduct(u, v), 2.0f);
+    return Vector3Add(Vector3Add(v, Vector3Scale(t, q[3])), Vector3CrossProduct(u, t));
+}
+}
+
+const FreeDrawStats& FreeDraw_Stats() { return gFreeStats; }
+
+void Plot::rebuildFree(const PlanetField* field) {
+    const bool had = !freeSections.empty();
+    for (auto& kv : freeSections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
+    freeSections.clear();
+    freeBuiltVersion = freeVersion;
+    if (freeObjs.empty()) { if (had) ++gFreeStats.rebuilds; return; }
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Buf { std::vector<float> pos, nrm, sky; std::vector<unsigned char> col; int objects = 0; };
+    std::unordered_map<Int3, Buf> bufs;
+    std::vector<std::array<Vector3, 4>> quads;
+    std::vector<Vector3> normals;
+    std::vector<Vector3> poly(4);
+    const float sec = kSectionCells * kCellSize;
+    for (const FreeObj& o : freeObjs) {
+        const FreeKind* k = FreeCatalog_Get(o.kind);
+        if (!k) continue;
+        const Vector3 c = { o.pos[0] / 128.0f, o.pos[1] / 128.0f, o.pos[2] / 128.0f }; // plot metres
+        const Int3 key = SectionOf(cellAt(c));
+        Buf& b = bufs[key];
+        const Vector3 rel = { c.x - key.x * sec, c.y - key.y * sec, c.z - key.z * sec }; // section-local, as parts.vs wants
+        float q[4];
+        FreeRot_Decode(o.rot, q);
+        // Sky exposure at the centre, the parts' rule (#216): buried objects take no sky ambient.
+        float cellSky = 1.0f;
+        if (field) {
+            const Vector3 bc = toBody(c);
+            const float len = Vector3Length(bc);
+            if (len > 1.0f) field->materialSky(bc, 1.0f, 1.0f, Vector3Scale(bc, 1.0f / len), cellSky);
+        }
+        const Color base = FreeKindLook(*k);
+        FreeKindShape(*k, quads, normals);
+        for (size_t i = 0; i < quads.size(); ++i) {
+            const Vector3 n = QRotate(q, normals[i]);
+            for (int j = 0; j < 4; ++j) poly[j] = Vector3Scale(Vector3Add(rel, QRotate(q, quads[i][j])), 1.0f / kCellSize); // EmitPoly works in cells
+            const float shade = 0.85f + 0.15f * n.y; // the parts' face shades: top 1, sides 0.85, bottom 0.7
+            const Color fc = { (unsigned char)(base.r * shade), (unsigned char)(base.g * shade), (unsigned char)(base.b * shade), base.a };
+            const size_t before = b.pos.size() / 3;
+            EmitPoly(poly, n, { 0, 0, 0 }, fc, b.pos, b.nrm, b.col);
+            for (size_t v = before; v < b.pos.size() / 3; ++v) { b.sky.push_back(1.0f - cellSky); b.sky.push_back(1.0f - cellSky); }
+        }
+        ++b.objects;
+        ++gFreeStats.objectsBuilt;
+    }
+    for (auto& kv : bufs) {
+        FreeSection& fs = freeSections[kv.first];
+        UploadPartsMesh(fs.mesh, kv.second.pos, kv.second.nrm, kv.second.col, kv.second.sky);
+        fs.objects = kv.second.objects;
+        if (!fs.mesh.vaoId) { freeSections.erase(kv.first); continue; }
+        ++gFreeStats.sectionsBuilt;
+    }
+    ++gFreeStats.rebuilds;
+    gFreeStats.buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1506,6 +1647,87 @@ bool Plot::removeBelt(int id) {
     return true;
 }
 
+// (#3289 P11) a guard against a corrupt save; the catalog's slots are 8
+constexpr int kFreeStoreMaxCells = 64;
+
+uint32_t Plot::addFree(FreeObj o) {
+    o.id = nextFreeId++;
+    freeObjs.push_back(o);
+    ++freeVersion;
+    return o.id;
+}
+
+bool Plot::removeFree(uint32_t id) {
+    const auto it = std::find_if(freeObjs.begin(), freeObjs.end(), [id](const FreeObj& f) { return f.id == id; });
+    if (it == freeObjs.end()) return false;
+    freeSpilled.clear(); // (#3289) only this call's spill: callers that ignore it must not leave it for the next remover
+    const auto sit = freeStore.find(id); // (#3289 P11) the object's cells spill with it
+    if (sit != freeStore.end()) {
+        for (const InvSlot& s : sit->second) if (!s.empty()) freeSpilled.push_back(s);
+        freeStore.erase(sit);
+    }
+    freeObjs.erase(it);
+    ++freeVersion;
+    return true;
+}
+
+uint32_t Plot::addFreeWithId(FreeObj o) {
+    if (o.id == 0) return 0; // no id: not the server's (as NetClient_ApplyBeltEdit refuses a belt edit with id 0)
+    for (const FreeObj& f : freeObjs) if (f.id == o.id) return 0; // that id already exists: do nothing
+    freeObjs.push_back(o); // keeps o.id
+    if (o.id >= nextFreeId) nextFreeId = o.id + 1;
+    ++freeVersion;
+    return o.id;
+}
+
+bool Plot::freeFits(const FreeObj& o, const float box[3], float tol) const {
+    const float c[3] = { o.pos[0] / 128.0f, o.pos[1] / 128.0f, o.pos[2] / 128.0f }; // plot metres
+    const float h[3] = { 0.5f * box[0], 0.5f * box[1], 0.5f * box[2] };
+    float q[4];
+    FreeRot_Decode(o.rot, q);
+    // The cells the box's axis-aligned bounds touch (each axis' reach is the box's extent along it), then the exact test.
+    Int3 lo, hi;
+    int* los[3] = { &lo.x, &lo.y, &lo.z };
+    int* his[3] = { &hi.x, &hi.y, &hi.z };
+    for (int i = 0; i < 3; ++i) {
+        const float axis[3] = { i == 0 ? 1.0f : 0.0f, i == 1 ? 1.0f : 0.0f, i == 2 ? 1.0f : 0.0f };
+        const float r = FreeBox_Extent(h, q, axis);
+        *los[i] = (int)floorf((c[i] - r) / kCellSize);
+        *his[i] = (int)floorf((c[i] + r) / kCellSize);
+    }
+    for (int x = lo.x; x <= hi.x; ++x)
+        for (int y = lo.y; y <= hi.y; ++y)
+            for (int z = lo.z; z <= hi.z; ++z) {
+                if (cells.find({ x, y, z }) == cells.end()) continue;
+                const float clo[3] = { x * kCellSize, y * kCellSize, z * kCellSize };
+                const float chi[3] = { (x + 1) * kCellSize, (y + 1) * kCellSize, (z + 1) * kCellSize };
+                if (FreeBox_OverlapsAabb(c, h, q, clo, chi, tol)) return false;
+            }
+    return true;
+}
+
+bool Plot::storePut(uint32_t freeId, int cell, const InvSlot& s, int maxSlots) {
+    if (s.hasData()) return false; // (#3289 P11) a record does not fit the save's plain stack lines
+    const auto fit = std::find_if(freeObjs.begin(), freeObjs.end(), [freeId](const FreeObj& f) { return f.id == freeId; });
+    if (fit == freeObjs.end() || cell < 0 || cell >= maxSlots) return false; // no such object, or cell outside [0, maxSlots)
+    const auto sit = freeStore.find(freeId);
+    if (sit != freeStore.end() && cell < (int)sit->second.size() && !sit->second[(size_t)cell].empty()) return false; // cell not empty
+    auto& cells = freeStore[freeId];
+    if ((int)cells.size() < maxSlots) cells.resize((size_t)maxSlots);
+    cells[(size_t)cell] = s;
+    ++storeVersion; // (#3289 P11b: not freeVersion, which rebuilds the plot's free meshes and light sources)
+    return true;
+}
+
+InvSlot Plot::storeTake(uint32_t freeId, int cell) {
+    const auto sit = freeStore.find(freeId);
+    if (sit == freeStore.end() || cell < 0 || cell >= (int)sit->second.size() || sit->second[(size_t)cell].empty()) return InvSlot{};
+    const InvSlot s = sit->second[(size_t)cell];
+    sit->second[(size_t)cell] = InvSlot{};
+    ++storeVersion;
+    return s;
+}
+
 Plot* PlotSet::byId(uint32_t id) {
     for (auto& p : plots) if (p->id == id) return p.get();
     return nullptr;
@@ -1519,7 +1741,7 @@ int PlotSet::partCount() const {
 
 void PlotSet::save(FILE* f) const {
     int live = 0;
-    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty()) ++live;
+    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->freeObjs.empty()) ++live;
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -1527,9 +1749,10 @@ void PlotSet::save(FILE* f) const {
     // plots6 (#1429 PR 3): plots5 plus a "formed <n> <part index>..." line after the wear line (the multiblock controllers whose structure is formed).
     // plots7 (#1735 PR 3): plots6 plus a "belts <n>" line after the formed line and n belt runs, one per line, in the conduit
     // save format ("run <id> belt <material> <size> <points> x y z ...").
-    fprintf(f, "plots7 %d\n", live);
+    // plots8 (#3289 P3): plots7 plus a "free <n> <nextFreeId>" line and n free-object lines after the belt runs.
+    fprintf(f, "plots8 %d\n", live);
     for (const auto& p : plots) {
-        if (p->partCount() == 0 && p->belts.empty()) continue;
+        if (p->partCount() == 0 && p->belts.empty() && p->freeObjs.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
@@ -1545,6 +1768,33 @@ void PlotSet::save(FILE* f) const {
         fprintf(f, "\n");
         fprintf(f, "belts %d\n", (int)p->belts.size());
         fputs(Conduit_SaveRuns(p->belts).c_str(), f);
+        fprintf(f, "free %d %u\n", (int)p->freeObjs.size(), p->nextFreeId);
+        for (const auto& o : p->freeObjs)
+            fprintf(f, "%u %u %d %d %d %d %d %d %d %d %d\n", o.id, (unsigned)o.kind,
+                    o.pos[0], o.pos[1], o.pos[2],
+                    (int)o.rot[0], (int)o.rot[1], (int)o.rot[2],
+                    o.anchor.x, o.anchor.y, o.anchor.z);
+        // (#3289 P11) the stored cells of this plot's free objects: one header line with count, then one line per occupied cell.
+        int fstoreCount = 0;
+        for (const auto& o : p->freeObjs) {
+            const auto sit = p->freeStore.find(o.id);
+            if (sit == p->freeStore.end()) continue;
+            for (int c = 0; c < (int)sit->second.size(); ++c) {
+                const InvSlot& s = sit->second[(size_t)c];
+                if (s.empty()) continue;
+                ++fstoreCount;
+            }
+        }
+        fprintf(f, "fstore %d\n", fstoreCount);
+        for (const auto& o : p->freeObjs) {
+            const auto sit = p->freeStore.find(o.id);
+            if (sit == p->freeStore.end()) continue;
+            for (int c = 0; c < (int)sit->second.size(); ++c) {
+                const InvSlot& s = sit->second[(size_t)c];
+                if (s.empty()) continue;
+                fprintf(f, "%u %d %s %lld %.3f\n", o.id, c, s.id.c_str(), (long long)s.centi, s.heat);
+            }
+        }
     }
 }
 
@@ -1552,8 +1802,9 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0)) return false;
-    const bool hasBelts = strcmp(tag, "plots7") == 0;               // (#1735 PR 3)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots8") != 0)) return false;
+    const bool hasBelts = strcmp(tag, "plots7") == 0 || strcmp(tag, "plots8") == 0;               // (#1735 PR 3)
+    const bool hasFree = strcmp(tag, "plots8") == 0;                                              // (#3289 P3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
     const bool wear = strcmp(tag, "plots5") == 0 || hasFormed;
     const bool materials = strcmp(tag, "plots") != 0, hasFuel = strcmp(tag, "plots3") == 0 || strcmp(tag, "plots4") == 0 || wear;
@@ -1620,6 +1871,43 @@ bool PlotSet::load(FILE* f) {
             for (ConduitRun& r : runs)
                 if (r.kind == ConduitKind::Belt && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+        }
+        if (hasFree) { // (#3289 P3) free-placed objects
+            int nf = 0;
+            unsigned int savedNextFree = 0;
+            if (fscanf(f, " free %d %u", &nf, &savedNextFree) != 2 || nf < 0) return false;
+            uint32_t largestId = 0;
+            for (int k = 0; k < nf; ++k) {
+                unsigned int oid = 0; unsigned int kind = 0;
+                int px = 0, py = 0, pz = 0;
+                int r0 = 0, r1 = 0, r2 = 0;
+                int ax = 0, ay = 0, az = 0;
+                if (fscanf(f, " %u %u %d %d %d %d %d %d %d %d %d", &oid, &kind, &px, &py, &pz, &r0, &r1, &r2, &ax, &ay, &az) != 11) return false;
+                FreeObj o;
+                o.id = oid;
+                o.kind = (uint16_t)kind;
+                o.pos[0] = px; o.pos[1] = py; o.pos[2] = pz;
+                o.rot[0] = (int16_t)r0; o.rot[1] = (int16_t)r1; o.rot[2] = (int16_t)r2;
+                o.anchor = { ax, ay, az };
+                p->freeObjs.push_back(o);
+                if (oid > largestId) largestId = oid;
+            }
+            p->nextFreeId = std::max(savedNextFree, largestId + 1);
+            // (#3289 P11) "fstore <count>" header followed by exactly count lines of "<id> <cell> <itemId> <centi> <heat>"
+            int fstoreCount = 0;
+            if (fscanf(f, " fstore %d", &fstoreCount) != 1) return false;
+            for (int k = 0; k < fstoreCount; ++k) {
+                unsigned int sid = 0; int cell = 0;
+                char item[64] = {}; long long centi = 0; float heat = 0.0f;
+                if (fscanf(f, " %u %d %63s %lld %f", &sid, &cell, item, &centi, &heat) != 5) return false;
+                if (cell < 0 || cell >= kFreeStoreMaxCells) continue; // a guard against a corrupt save
+                const auto fit = std::find_if(p->freeObjs.begin(), p->freeObjs.end(), [sid](const FreeObj& o) { return o.id == sid; });
+                if (fit == p->freeObjs.end()) continue; // an id this plot does not have: ignore the line
+                auto& cells = p->freeStore[sid];
+                if ((int)cells.size() <= cell) cells.resize((size_t)cell + 1); // maxSlots is the catalog's, not saved
+                InvSlot s; s.id = item; s.centi = centi; s.heat = heat;
+                cells[(size_t)cell] = s;
+            }
         }
         Multiblock_Recheck(*p); // a definition that changed between versions loads unformed (also sorts and dedupes)
         nextId = std::max(nextId, id + 1);
@@ -1858,5 +2146,298 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_EQ(PartPalette_MapWith(shifted, 4), PartType::Count);
     EXPECT_EQ(PartPalette_MapWith({}, (int)PartType::Chest), PartType::Chest); // no palette: identity
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
+}
+
+// #3289: free-placed objects take sequential ids, are removed by id, and change only freeVersion.
+TEST(PlotFree, AddRemoveIds) {
+    Plot p;
+    const uint32_t v0 = p.version;
+    FreeObj a; a.kind = 0; a.pos[0] = 16; a.anchor = { 1, 2, 3 };
+    FreeObj b; b.kind = 1; b.pos[2] = -8;
+    FreeObj c; c.kind = 2;
+    EXPECT_EQ(p.addFree(a), 1u);
+    EXPECT_EQ(p.addFree(b), 2u);
+    EXPECT_EQ(p.addFree(c), 3u);
+    ASSERT_EQ(p.freeObjs.size(), 3u);
+    EXPECT_TRUE(p.freeObjs[0].anchor == (Int3{ 1, 2, 3 }));
+    EXPECT_TRUE(p.removeFree(2));
+    ASSERT_EQ(p.freeObjs.size(), 2u);
+    EXPECT_EQ(p.freeObjs[0].id, 1u);
+    EXPECT_EQ(p.freeObjs[1].id, 3u);
+    EXPECT_FALSE(p.removeFree(2));
+    EXPECT_EQ(p.freeVersion, 4u) << "3 adds + 1 remove";
+    EXPECT_EQ(p.version, v0) << "must not touch the factory resync version";
+}
+
+// #3289 P3: free objects survive a save/load round trip.
+TEST(PlotFree, SaveLoadRoundTrip) {
+    auto plot = std::make_unique<Plot>();
+    plot->id = 1; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+
+    FreeObj x; x.kind = 2; x.pos[0] = 16; x.pos[1] = -8; x.pos[2] = 300;
+    x.rot[0] = 100; x.rot[1] = -200; x.rot[2] = 300; x.anchor = { 1, 2, 3 };
+    EXPECT_EQ(plot->addFree(x), 1u);
+
+    FreeObj y; // kind 5, zeros
+    y.kind = 5;
+    EXPECT_EQ(plot->addFree(y), 2u);
+
+    EXPECT_TRUE(plot->removeFree(2));
+
+    FreeObj z; z.kind = 7; z.pos[0] = 1; z.pos[1] = 2; z.pos[2] = 3;
+    EXPECT_EQ(plot->addFree(z), 3u);
+
+    PlotSet set;
+    set.plots.push_back(std::move(plot));
+    const char* path = "plot_free_test.tmp";
+    FILE* f = fopen(path, "w");
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    fclose(f);
+
+    // file starts with plots8
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    char tag[16] = {};
+    int n = 0;
+    ASSERT_EQ(fscanf(f, " %15s %d", tag, &n), 2);
+    EXPECT_STREQ(tag, "plots8");
+    fclose(f);
+
+    PlotSet back;
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    std::remove(path);
+
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(back.plots[0]->freeObjs.size(), 2u);
+
+    // [0] id 1 with x's kind/pos/rot/anchor
+    const FreeObj& got0 = back.plots[0]->freeObjs[0];
+    EXPECT_EQ(got0.id, 1u);
+    EXPECT_EQ((unsigned)got0.kind, 2u);
+    EXPECT_EQ(got0.pos[0], 16);
+    EXPECT_EQ(got0.pos[1], -8);
+    EXPECT_EQ(got0.pos[2], 300);
+    EXPECT_EQ((int)got0.rot[0], 100);
+    EXPECT_EQ((int)got0.rot[1], -200);
+    EXPECT_EQ((int)got0.rot[2], 300);
+    EXPECT_TRUE(got0.anchor == (Int3{ 1, 2, 3 }));
+
+    // [1] id 3 with kind 7 and pos {1,2,3}
+    const FreeObj& got1 = back.plots[0]->freeObjs[1];
+    EXPECT_EQ(got1.id, 3u);
+    EXPECT_EQ((unsigned)got1.kind, 7u);
+    EXPECT_EQ(got1.pos[0], 1);
+    EXPECT_EQ(got1.pos[1], 2);
+    EXPECT_EQ(got1.pos[2], 3);
+
+    EXPECT_EQ(back.plots[0]->nextFreeId, 4u);
+}
+
+// #3289 P6: a client applying the server's FreeAdd keeps the server's ids.
+TEST(PlotFree, ClientApplyKeepsServerIds) {
+    Plot p;
+    const uint32_t v0 = p.version;
+
+    FreeObj a; a.id = 10; a.kind = 2; a.pos[0] = 16; a.pos[2] = 300; a.rot[1] = -200; a.anchor = { 1, 2, 3 };
+    EXPECT_EQ(p.addFreeWithId(a), 10u);
+    ASSERT_EQ(p.freeObjs.size(), 1u);
+    EXPECT_EQ(p.freeObjs[0].id, 10u);
+    EXPECT_EQ((unsigned)p.freeObjs[0].kind, 2u);
+    EXPECT_EQ(p.freeObjs[0].pos[0], 16);
+    EXPECT_EQ(p.freeObjs[0].pos[1], 0);
+    EXPECT_EQ(p.freeObjs[0].pos[2], 300);
+    EXPECT_EQ((int)p.freeObjs[0].rot[1], -200);
+    EXPECT_TRUE(p.freeObjs[0].anchor == (Int3{ 1, 2, 3 }));
+
+    EXPECT_EQ(p.addFreeWithId(a), 0u) << "the same id twice"; // nothing added
+    EXPECT_EQ(p.freeObjs.size(), 1u);
+
+    FreeObj b; b.id = 0;
+    EXPECT_EQ(p.addFreeWithId(b), 0u);
+    EXPECT_EQ(p.freeObjs.size(), 1u);
+
+    FreeObj c; c.id = 3; c.kind = 7;
+    EXPECT_EQ(p.addFreeWithId(c), 3u);
+    EXPECT_EQ(p.freeObjs.size(), 2u);
+
+    EXPECT_EQ(p.nextFreeId, 11u) << "max(1, 10 + 1); adding id 3 did not lower it";
+    EXPECT_EQ(p.freeVersion, 2u) << "two accepts";
+    EXPECT_EQ(p.version, v0) << "the factory resync version untouched";
+}
+
+TEST(PlotFree, DropOnAnchorRemoved) {
+    Plot p;
+    const uint32_t fv0 = p.freeVersion;
+    Part b{ PartType::Block, { 2, 3, 4 }, (uint8_t)0, 0 }; // 2x2x2
+    ASSERT_EQ(p.place(b), 0);
+    FreeObj onIt; onIt.kind = 0; onIt.anchor = { 3, 4, 5 }; // a Block footprint cell
+    FreeObj away; away.kind = 1; away.anchor = { 7, 7, 7 };
+    FreeObj away2; away2.kind = 2; away2.anchor = { 8, 8, 8 };
+    EXPECT_EQ(p.addFree(onIt), 1u);
+    EXPECT_EQ(p.addFree(away), 2u);
+    EXPECT_EQ(p.addFree(away2), 3u);
+    EXPECT_TRUE(p.remove(0));
+    ASSERT_EQ(p.freeObjs.size(), 2u);
+    EXPECT_EQ(p.freeObjs[0].id, 2u);
+    EXPECT_EQ(p.freeObjs[1].id, 3u);
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 1u);
+    EXPECT_TRUE(p.freeDropped[0].anchor == (Int3{ 3, 4, 5 }));
+    EXPECT_EQ(p.freeVersion, fv0 + 4u);
+}
+
+// (#3289) the drop lists report only the last call's drops: a caller that ignores them must not leave them behind.
+TEST(PlotFree, DropListsHoldOnlyLastCall) {
+    Plot p;
+    Part a{ PartType::Block, { 2, 3, 4 }, (uint8_t)0, 0 }; // 2x2x2
+    Part b{ PartType::Block, { 10, 3, 4 }, (uint8_t)0, 0 };
+    ASSERT_EQ(p.place(a), 0);
+    ASSERT_EQ(p.place(b), 1);
+    FreeObj o1; o1.kind = 0; o1.anchor = { 3, 4, 5 }; // a Block footprint cell of a
+    FreeObj o2; o2.kind = 1; o2.anchor = { 11, 4, 5 }; // a Block footprint cell of b
+    EXPECT_EQ(p.addFree(o1), 1u);
+    EXPECT_EQ(p.addFree(o2), 2u);
+    InvSlot stone; stone.id = "stone"; stone.centi = 500;
+    ASSERT_TRUE(p.storePut(1, 0, stone, 8));
+
+    ASSERT_TRUE(p.remove(0));
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 1u);
+    ASSERT_EQ(p.freeSpilled.size(), 1u);
+    EXPECT_EQ(p.freeSpilled[0].id, "stone");
+
+    ASSERT_TRUE(p.remove(1)); // nothing cleared in between: the lists hold this call's drops only
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 2u);
+    EXPECT_TRUE(p.freeSpilled.empty());
+
+    EXPECT_FALSE(p.remove(1)); // a failed remove leaves both lists untouched
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 2u);
+
+    FreeObj o3; o3.kind = 2; o3.anchor = { 30, 30, 30 };
+    EXPECT_EQ(p.addFree(o3), 3u);
+    ASSERT_TRUE(p.removeFree(3));
+    EXPECT_TRUE(p.freeSpilled.empty());
+    ASSERT_EQ(p.freeDropped.size(), 1u) << "removeFree does not touch the P10 list";
+}
+
+// (#3289 P11) a storage object holds its cells; removal spills them for the caller.
+TEST(PlotFree, StorePutTakeSpill) {
+    Plot p;
+    const uint32_t id = p.addFree(FreeObj{});
+    ASSERT_EQ(id, 1u);
+    InvSlot a; a.id = "iron_plate"; a.centi = 25000;
+    InvSlot b; b.id = "copper_ingot"; b.centi = 300; b.heat = 0.5f;
+    EXPECT_TRUE(p.storePut(id, 0, a, 8));
+    EXPECT_TRUE(p.storePut(id, 7, b, 8));
+    EXPECT_FALSE(p.storePut(id, 8, a, 8)) << "cell 8 is outside [0, 8)";
+    EXPECT_FALSE(p.storePut(id + 777, 0, a, 8)) << "no object has that id";
+    EXPECT_FALSE(p.storePut(id, 0, b, 8)) << "cell 0 holds a stack";
+    InvSlot tool; tool.id = "hammer"; tool.centi = 100; tool.data = "{\"x\":1}";
+    EXPECT_FALSE(p.storePut(id, 1, tool, 8)) << "a stack with a record is refused";
+    const InvSlot got = p.storeTake(id, 0);
+    EXPECT_EQ(got.id, "iron_plate");
+    EXPECT_EQ(got.centi, 25000);
+    EXPECT_TRUE(p.storeTake(id, 0).empty()) << "cell 0 is empty now";
+    EXPECT_TRUE(p.storeTake(id, 5).empty()) << "an empty cell gives an empty InvSlot";
+    EXPECT_TRUE(p.storeTake(id + 777, 0).empty()) << "unknown id";
+    EXPECT_EQ(p.freeVersion, 1u) << "(#3289 P11b) stored items move storeVersion only: no free mesh or light rebuild";
+    EXPECT_EQ(p.storeVersion, 3u) << "two puts and one take changed cells";
+    const uint32_t fv = p.freeVersion;
+    ASSERT_TRUE(p.removeFree(id));
+    ASSERT_EQ(p.freeSpilled.size(), 1u) << "only cell 7 held a stack";
+    EXPECT_EQ(p.freeSpilled[0].id, "copper_ingot");
+    EXPECT_EQ(p.freeSpilled[0].centi, 300);
+    EXPECT_FLOAT_EQ(p.freeSpilled[0].heat, 0.5f);
+    EXPECT_EQ(p.freeStore.count(id), 0u) << "the removed object's entry is gone";
+    EXPECT_EQ(p.freeVersion, fv + 1u);
+    // the P10 drop path spills too: an object on the removed part takes its cells with it
+    Plot q;
+    Part blk{ PartType::Block, { 2, 3, 4 }, (uint8_t)0, 0 }; // as PlotFree.DropOnAnchorRemoved
+    ASSERT_EQ(q.place(blk), 0);
+    FreeObj onIt; onIt.kind = 0; onIt.anchor = { 3, 4, 5 };
+    const uint32_t oid = q.addFree(onIt);
+    InvSlot c; c.id = "stone"; c.centi = 700;
+    ASSERT_TRUE(q.storePut(oid, 2, c, 8));
+    ASSERT_TRUE(q.remove(0));
+    ASSERT_EQ(q.freeSpilled.size(), 1u);
+    EXPECT_EQ(q.freeSpilled[0].id, "stone");
+    EXPECT_EQ(q.freeStore.count(oid), 0u);
+}
+
+// (#3289 P11) stored cells survive a save/load round trip; the tag stays plots8.
+TEST(PlotFree, StoreSaveLoad) {
+    auto plot = std::make_unique<Plot>();
+    plot->id = 1; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    FreeObj x; x.kind = 0; x.pos[0] = 16;
+    ASSERT_EQ(plot->addFree(x), 1u);
+    FreeObj y; y.kind = 2; y.pos[2] = -8;
+    ASSERT_EQ(plot->addFree(y), 2u);
+    InvSlot a; a.id = "iron_plate"; a.centi = 25000;
+    InvSlot b; b.id = "copper_ingot"; b.centi = 350; b.heat = 0.25f;
+    ASSERT_TRUE(plot->storePut(1, 0, a, 8));
+    ASSERT_TRUE(plot->storePut(2, 3, b, 8));
+    // A second plot with no free objects exercises the header with count 0
+    auto plot2 = std::make_unique<Plot>();
+    plot2->id = 2; plot2->origin = DVec3(100.0, 0.0, 0.0);
+    plot2->up = { 1, 0, 0 }; plot2->east = { 0, 1, 0 }; plot2->north = { 0, 0, 1 };
+    Part part; part.type = PartType::Cube; part.origin = { 0, 0, 0 }; part.orient = 0; part.material = 0;
+    plot2->place(part);
+    PlotSet set;
+    set.plots.push_back(std::move(plot));
+    set.plots.push_back(std::move(plot2));
+    const char* path = "plot_fstore_test.tmp";
+    FILE* f = fopen(path, "w");
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    fclose(f);
+    f = fopen(path, "r"); // the file still starts with plots8 and holds one fstore header line, then data lines
+    ASSERT_NE(f, nullptr);
+    char tag[16] = {}; int n = 0;
+    ASSERT_EQ(fscanf(f, " %15s %d", tag, &n), 2);
+    EXPECT_STREQ(tag, "plots8");
+    // Read lines to find the "fstore 2\n" header line, then read the next two lines
+    char line[256] = {};
+    bool foundHeader = false;
+    std::string data1, data2;
+    while (fgets(line, sizeof line, f)) {
+        if (!foundHeader) {
+            if (strcmp(line, "fstore 2\n") == 0) foundHeader = true;
+        } else {
+            if (data1.empty()) data1 = line;
+            else { data2 = line; break; }
+        }
+    }
+    fclose(f);
+    ASSERT_TRUE(foundHeader) << "expected 'fstore 2\\n' header line";
+    EXPECT_EQ(data1, "1 0 iron_plate 25000 0.000\n");
+    EXPECT_EQ(data2, "2 3 copper_ingot 350 0.250\n");
+    PlotSet back;
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    std::remove(path);
+    ASSERT_EQ(back.plots.size(), 2u);
+    ASSERT_EQ(back.plots[0]->freeObjs.size(), 2u);
+    const auto& st = back.plots[0]->freeStore;
+    ASSERT_EQ(st.count(1u), 1u);
+    ASSERT_EQ(st.at(1u).size(), 1u) << "grown to the highest saved cell (0), not to maxSlots";
+    EXPECT_EQ(st.at(1u)[0].id, "iron_plate");
+    EXPECT_EQ(st.at(1u)[0].centi, 25000);
+    ASSERT_EQ(st.count(2u), 1u);
+    ASSERT_EQ(st.at(2u).size(), 4u) << "cells 0..2 empty up to the saved cell 3";
+    EXPECT_TRUE(st.at(2u)[0].empty());
+    EXPECT_EQ(st.at(2u)[3].id, "copper_ingot");
+    EXPECT_EQ(st.at(2u)[3].centi, 350);
+    EXPECT_NEAR(st.at(2u)[3].heat, 0.25f, 1e-3f);
+    EXPECT_EQ(back.plots[0]->nextFreeId, 3u);
 }
 #endif
