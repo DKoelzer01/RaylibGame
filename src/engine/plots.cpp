@@ -80,6 +80,7 @@ constexpr const char* kPartSaveNames[] = {
     "Hatch", "Airlock", // (#1275)
     // (#3244)
     "Slab2", "Slope2", "Corner2", "Pane2", "Panel2", "Stair", "Arch", "Column", "WindowFrame", "Decor", "DecorTall",
+    "SlopeLow", // (#3244 R4)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -234,6 +235,7 @@ const char* PartName(PartType t) {
         case PartType::WindowFrame: return "Window frame";
         case PartType::Decor: return "Decor";
         case PartType::DecorTall: return "Decor (tall)";
+        case PartType::SlopeLow: return "Slope 2:1";
         default: return "?";
     }
 }
@@ -246,6 +248,7 @@ int PartCostCount(PartType t) {
         case PartType::Slab2: return 2; case PartType::Slope2: return 4; case PartType::Corner2: return 3; // (#3244 E3) guessed
         case PartType::Pane2: return 1; case PartType::Panel2: return 2; case PartType::Stair: return 4;
         case PartType::Arch: return 2; case PartType::Column: return 4; case PartType::WindowFrame: return 2;
+        case PartType::SlopeLow: return 6; // (#3244 R4) guessed
         default: return 1; // cube, slope, corner; connectors and machines: one of their own item
     }
 }
@@ -761,6 +764,14 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::DecorTall: // (#3244 E1) 2 x 4 x 2 (y up to 3)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 4; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
+        case PartType::SlopeLow: { // wedge y + z/2 <= 2 over part-space x 0..1, y 0..1, z 0..3, rising toward -z
+            auto cut = [](float d) { CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0.5f }; s.d[0] = d; return s; };
+            for (int x = 0; x < 2; ++x) {
+                out.push_back({ { x, 0, 0 }, full }); out.push_back({ { x, 1, 0 }, cut(1.0f) });
+                out.push_back({ { x, 0, 1 }, full }); out.push_back({ { x, 1, 1 }, cut(0.5f) });
+                out.push_back({ { x, 0, 2 }, cut(1.0f) }); out.push_back({ { x, 0, 3 }, cut(0.5f) });
+            }
+            break; }
         default: break;
     }
 }
@@ -1991,12 +2002,13 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 }
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
-    EXPECT_EQ((int)PartType::DecorTall, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 11);
+    EXPECT_EQ((int)PartType::SlopeLow, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 12);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
+    EXPECT_TRUE(IsShape(PartType::SlopeLow));
     EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
     EXPECT_EQ(kShapeCount, 17);
 }
@@ -2043,6 +2055,34 @@ TEST(PlotsNewParts, BigShapeCells) {
     EXPECT_EQ(cellsOf(PartType::Column).size(), 8u);
     EXPECT_EQ(cellsOf(PartType::Decor).size(), 8u);
     EXPECT_EQ(cellsOf(PartType::DecorTall).size(), 16u);
+}
+
+// (#3244 R4) SlopeLow: the 2 wide x 2 high x 4 long roof wedge, 12 cells.
+TEST(PlotsNewParts, SlopeLowCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::SlopeLow);
+    ASSERT_EQ(cells.size(), 12u);
+    int full = 0, cut = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        else ++cut;
+    }
+    EXPECT_EQ(full, 4);
+    EXPECT_EQ(cut, 8);
+    int maxY = 0, maxZ = 0;
+    for (const auto& c : cells) {
+        EXPECT_TRUE(c.first.x == 0 || c.first.x == 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        maxY = std::max(maxY, c.first.y);
+        maxZ = std::max(maxZ, c.first.z);
+    }
+    EXPECT_EQ(maxY, 1);
+    EXPECT_EQ(maxZ, 3);
+    EXPECT_EQ(PartCostCount(PartType::SlopeLow), 6);
 }
 
 // (#3244 E3) The 11 new part types' costs: guessed counts, Pane2 the glass item, the rest stone brick.
