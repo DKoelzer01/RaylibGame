@@ -9,6 +9,7 @@
 #include "plots.h" // Part, Int3, BuildMaterialCount, GetBuildMaterial
 
 enum class SpLinkType : uint8_t { Door, Open, Gate, Ladder };
+enum class SpRole : uint8_t { Wall, Plinth, Trim, Window, Door, Floor, Roof, Column };
 
 struct SpRoom { std::string id; int floor = 0; int w = 0, h = 0; std::string tag; char sizeClass = 0; }; // 0 = a v1 room, 'S' 'M' 'L' = a v2 room
 struct SpLink { std::string a, b; SpLinkType type = SpLinkType::Door; }; // a or b may be "outside"
@@ -54,6 +55,7 @@ struct SpMass { std::vector<SpRect> volumes; int w = 0, h = 0; std::string form;
 
 struct SpBuilt {
     std::vector<Part> parts;                         // built parts (material = BuildMaterial index)
+    std::vector<SpRole> roles; // parallel to parts, filled by the v2 shell only
     std::vector<std::pair<std::string, Int3>> loots; // (table, cell) per chest/cache
     Int3 size = { 0, 0, 0 };                         // footprint (x, y, z), cells
     float bury = 0.f;
@@ -100,6 +102,8 @@ std::string StructPlan_Grammar(const std::string& kind);
 SpMass StructPlan_Mass(const StructPlan& p, unsigned seed);
 SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned seed);
 int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, std::vector<SpDoor>& doors, std::vector<SpIssue>& issues); // returns repairs made
+// C18-C20 structplan_shell.cpp (#3244 E7): the v2 shell builder.
+bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayout& L, const std::vector<SpDoor>& doors, SpBuilt& out);
 
 // Building generator styles (#3244 E2 C4-C6); loaded by structstyle.cpp.
 struct SpPalette { std::string plinth, wall, trim, floor, roof, glass, accent; }; // build-material item names
