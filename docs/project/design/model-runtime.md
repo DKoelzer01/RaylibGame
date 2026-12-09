@@ -63,8 +63,9 @@ or on by default.
 Gates and stop points:
 - Step 0 / 0b: if the frame cost cannot meet the pass line, report and fall back to the 0.8 B default or no live model.
 - Step 4: must match llama.cpp per layer within two spec rounds, or the work stops.
-- Step 5: the bespoke CPU path must reach at least 0.8x llama.cpp's tokens/s on the same model, quant and threads, or
-  the runtime work stops.
+- Step 5: the bespoke CPU path's tokens/s is compared with llama.cpp's on the same model, quant and threads as a
+  baseline only. The earlier "0.8x or stop" gate was lifted by the user on 2026-12-09 (see Decisions): the game must
+  never need a separate program beside it, so the runtime goes ahead whatever the ratio.
 
 Tests: per-layer golden against llama.cpp reference logits (tolerance bands; synthetic model in CI, a real 0.8 B
 golden on the runner); tokenizer golden; adapter golden against `llama.cpp --lora`; CPU/GPU parity like the terrain
@@ -94,6 +95,8 @@ refusing out-of-rules requests such as prompt injection), versioned model files 
   fallback stays for "off" and failures. This replaces U4 (23:58), the plan's "optional pack the player places" and
   #3089 Q6 "weights an optional download". Note: the #3116 body still carries the older "others may be accessory
   downloads" wording; the 00:05 ruling wins.
+- 2026-12-09 10:35 (user, #3120): the llama.cpp tokens/s comparison is a baseline for comparison, not a stop point. The
+  shipped game never requires a separate program beside it, so the bespoke runtime continues whatever the ratio.
 - 2026-12-08 01:08 (user, #3136): responsiveness features become step 7d (#3140); see voice-and-npc-dialogue.md.
 
 ## Build status and steps
@@ -107,7 +110,7 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 | 2 | `.rbm` format, GGUF reader, rbmconvert, llmrun skeleton | #3117 | core, M | 0 | open |
 | 3 | Tokenizer | #3118 | core, M | 2 | open |
 | 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | open |
-| 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; 0.8x speed gate | #3120 | core, M | 4 | open |
+| 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; llama.cpp comparison (baseline, not a gate) | #3120 | core, M | 4 | kernels, dispatch, pool, `llmrun bench` in review (see "Step 5 status") |
 | 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | open |
 | 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | open |
 | 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | open |
@@ -123,6 +126,30 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 6.48 ms; on 107 FPS / 9.33 ms (+44%, 28 GB/s); on with NTA prefetch 137 FPS / 7.30 ms (+13%); on with a 20 ms pause per
 pass 115 FPS / 8.73 ms. NTA prefetch removes about 70% of the cost. Single runs, no p99 yet; repeats, p99, NTA plus duty
 cycling and a token-rate-matched pass rate come next.
+
+## Step 5 status (#3120)
+Code (src/engine/llm/): `llm_kernels.h` (dispatch API), `llm_k_avx2.cpp` and `llm_k_avx512.cpp` (Q8_0, Q6_K, Q4_K dot
+kernels; ggml's sign/abs + maddubs technique, MIT, with a VNNI `vpdpbusd` form), `llm_dispatch.cpp` (CPUID via
+`__builtin_cpu_supports`; `RAYLIBGAME_LLM_ISA=scalar|avx2|avx512` caps it), `llm_pool.*` (`LlmPool`: the caller plus
+threads-1 workers pull row chunks from an atomic counter; priority per request kind, below normal or lowest;
+`Llm_MatVecPool`), `llm_ktest.h` (shared test helper). Kernels use per-function `target` attributes, not per-file
+`-mavx2`, so no AVX code can leak into a shared inline function, and only unaligned loads, so the MinGW stack-alignment
+problem does not arise (no workaround flag was needed). Every kernel is bit-exact against the scalar twin `Llm_DotRowQ`
+(integer sums are exact; the float step is the twin's); `LlmKernelAvx2.*`, `LlmKernelAvx512.*` and `LlmDispatch.*` pass
+on this PC's Zen 5 (MinGW, -O3) and the AVX2 ones in the Linux sandbox. `Llm_MatVec` (twin path) already uses the
+dispatch. `llmrun bench <q8|q6k|q4k> <threads> [tokens]` streams the weights of a Qwen3-1.7B-class model (28 layers,
+7 matrices each, plus the 151936-row head; matvecs only, no attention) once per token.
+
+Numbers (2026-12-09, this PC, -O3, quiet slot, 3 timed tokens after a warm-up, tokens/s of the matvecs):
+| quant | threads | scalar | AVX2 | AVX-512 VNNI |
+|---|---|---|---|---|
+| Q8_0 (1.74 GB) | 1 | 8.9 | 16.2 | 17.1 |
+| Q8_0 | 2 | 13.8 | 17.4 | 19.8 |
+| Q6_K (1.35 GB) | 1 | 0.97 | 15.5 | 21.0 |
+| Q6_K | 2 | 1.84 | 19.0 | 21.1 |
+The llama.cpp comparison is not measured yet: no llama.cpp CPU binary and no matching small Qwen GGUF exist here (the
+llama.cpp builds on deweyserver are CUDA servers; `rbmconvert --synthetic` makes only tiny models). Two threads scale
+poorly (about 30 GB/s reached); the Q8_0 kernel does one horizontal integer sum per block and is the next thing to tune.
 
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the

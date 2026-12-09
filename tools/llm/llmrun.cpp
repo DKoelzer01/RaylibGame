@@ -423,7 +423,7 @@ int Bench(const char* qname, int threads, int tokens) {
         uint8_t scaleBytes[4] = {0x00, 0x24, 0x00, 0x24};
         uint64_t numBlocks = (rowLen / blockElems) * rows;
         for (uint64_t b = 0; b < numBlocks; b++) {
-            uint8_t* blockPtr = wm.data.data() + b * rb + scaleOff;
+            uint8_t* blockPtr = wm.data.data() + b * blockBytes + scaleOff;
             std::memcpy(blockPtr, scaleBytes, scaleLen);
         }
         wm.mat.data = wm.data.data();
