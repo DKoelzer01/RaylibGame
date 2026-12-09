@@ -133,10 +133,11 @@ GymMapResult GymMap_Run(const GymSearchConfig& cfg, FILE* log) {
     const int logEvery = std::max(1, cfg.mapEvals / 10);
     double bestFitness = base.fitness;
 
-    for (int i = 1; i < cfg.mapEvals; ++i) {
+    int evaluated = 1; // the base is the first evaluation
+    for (int attempt = 1; evaluated < cfg.mapEvals && attempt < cfg.mapEvals * 20; ++attempt) {
         double child[kGymDims];
 
-        if (i <= explore || result.archive.Filled() == 0) {
+        if (evaluated <= explore || result.archive.Filled() == 0) {
             for (int g = 0; g < kGymDims; ++g) {
                 child[g] = genes0[g] + 2.0 * GymGene_Info(g).sigma * dist(rng);
                 child[g] = std::clamp(child[g], GymGene_Info(g).lo, GymGene_Info(g).hi);
@@ -160,12 +161,13 @@ GymMapResult GymMap_Run(const GymSearchConfig& cfg, FILE* log) {
         GymElite e = EvaluateMap(ctx, child);
         int cell = GymMap_Cell(e.desc, grid);
         result.archive.Insert(cell, e);
+        ++evaluated;
 
         if (e.fitness > bestFitness) bestFitness = e.fitness;
 
-        if (log && (i % logEvery == 0)) {
+        if (log && (evaluated % logEvery == 0)) {
             fprintf(log, "gym-map evals %d filled %d/%d best %.4f\n",
-                    i, result.archive.Filled(), n, bestFitness);
+                    evaluated, result.archive.Filled(), n, bestFitness);
         }
     }
 
@@ -174,7 +176,7 @@ GymMapResult GymMap_Run(const GymSearchConfig& cfg, FILE* log) {
     auto t1 = std::chrono::steady_clock::now();
     result.wallSeconds = std::chrono::duration<double>(t1 - t0).count();
     result.ok = true;
-    result.evals = cfg.mapEvals;
+    result.evals = evaluated;
 
     return result;
 }
