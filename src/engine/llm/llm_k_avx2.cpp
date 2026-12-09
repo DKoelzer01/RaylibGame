@@ -6,16 +6,19 @@
 #include <cstring>
 #define LLM_AVX2 __attribute__((target("avx2,fma,f16c")))
 static LLM_AVX2 inline int32_t Hsum8(__m256i v) {
-    __m256i shuf = _mm256_permute4x64_epi64(v, 0x4E);
-    __m256i sum = _mm256_add_epi32(v, shuf);
-    shuf = _mm256_permute4x64_epi64(sum, 0xD8);
-    sum = _mm256_add_epi32(sum, shuf);
-    __m128i lo = _mm256_castsi256_si128(sum);
-    __m128i hi = _mm256_extracti128_si256(sum, 1);
-    __m128i s128 = _mm_add_epi32(lo, hi);
-    s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(1, 0, 3, 2)));
-    s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(2, 3, 0, 1)));
-    return _mm_cvtsi128_si32(s128);
+    __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(1, 0, 3, 2)));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(2, 3, 0, 1)));
+    return _mm_cvtsi128_si32(s);
+}
+static inline void GetScaleMin(const uint8_t* sc, int j, uint8_t* s, uint8_t* m) {
+    if (j < 4) {
+        *s = static_cast<uint8_t>(sc[j] & 63);
+        *m = static_cast<uint8_t>(sc[j + 4] & 63);
+    } else {
+        *s = static_cast<uint8_t>((sc[j + 4] & 0xF) | ((static_cast<uint8_t>(sc[j - 4] >> 6)) << 4));
+        *m = static_cast<uint8_t>((sc[j + 4] >> 4) | ((static_cast<uint8_t>(sc[j] >> 6)) << 4));
+    }
 }
 static LLM_AVX2 inline float F16At(const uint8_t* p) {
     uint16_t h;
@@ -96,17 +99,15 @@ LLM_AVX2 float Llm_DotQ4_K_Avx2(const uint8_t* wrow, uint64_t n, const void* act
         __m256i acc = _mm256_setzero_si256();
         int32_t summs = 0;
         for (int j = 0; j < 4; ++j) {
-            const uint8_t s0 = static_cast<uint8_t>(sc[j] & 63);
-            const uint8_t m0 = static_cast<uint8_t>(sc[j + 4] & 63);
-            const uint8_t s1 = static_cast<uint8_t>((sc[j + 4] & 0xF) | ((static_cast<uint8_t>(sc[j] >> 6)) << 4));
-            const uint8_t m1 = static_cast<uint8_t>((sc[j + 4] >> 4) | ((static_cast<uint8_t>(sc[j]) >> 6) << 4));
-            const uint8_t s[2] = {s0, s1};
+            uint8_t s0 = 0, m0 = 0, s1 = 0, m1 = 0;
+            GetScaleMin(sc, 2 * j, &s0, &m0);
+            GetScaleMin(sc, 2 * j + 1, &s1, &m1);
             // Sub-block 2*j takes the low nibbles of qs + 32*j, sub-block 2*j + 1 the high nibbles of the same 32 bytes.
             const __m256i q = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(qs + 32 * j));
             const __m256i lo = _mm256_and_si256(q, m4);
             const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(q, 4), m4);
-            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(lo, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(aq + 64 * j))), _mm256_set1_epi16(s[0])));
-            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(hi, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(aq + 64 * j + 32))), _mm256_set1_epi16(s[1])));
+            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(lo, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(aq + 64 * j))), _mm256_set1_epi16(s0)));
+            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(hi, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(aq + 64 * j + 32))), _mm256_set1_epi16(s1)));
             summs += static_cast<int32_t>(m0) * (static_cast<int32_t>(a[b].bsums[4 * j]) + static_cast<int32_t>(a[b].bsums[4 * j + 1]));
             summs += static_cast<int32_t>(m1) * (static_cast<int32_t>(a[b].bsums[4 * j + 2]) + static_cast<int32_t>(a[b].bsums[4 * j + 3]));
         }
@@ -118,7 +119,8 @@ LLM_AVX2 float Llm_DotQ4_K_Avx2(const uint8_t* wrow, uint64_t n, const void* act
     return sumf;
 }
 #endif
-#if defined(RAYLIBGAME_UNIT_TESTS) && defined(LLM_X86_KERNELS)
+#ifdef RAYLIBGAME_UNIT_TESTS
+#ifdef LLM_X86_KERNELS
 #include "llm/llm_ktest.h"
 TEST(LlmKernelAvx2, Q8_0Twin) {
     __builtin_cpu_init();
@@ -135,4 +137,5 @@ TEST(LlmKernelAvx2, Q4_KTwin) {
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c")) GTEST_SKIP() << "no AVX2";
     LlmKt_CheckKernel(Llm_DotQ4_K_Avx2, 12);
 }
+#endif
 #endif

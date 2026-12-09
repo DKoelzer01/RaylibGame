@@ -6,16 +6,10 @@
 #include <cstring>
 #define LLM_AVX512 __attribute__((target("avx2,fma,f16c,avx512f,avx512bw,avx512vl,avx512vnni")))
 static LLM_AVX512 inline int32_t Hsum8(__m256i v) {
-    __m256i shuf = _mm256_permute4x64_epi64(v, 0x4E);
-    __m256i sum = _mm256_add_epi32(v, shuf);
-    shuf = _mm256_permute4x64_epi64(sum, 0xD8);
-    sum = _mm256_add_epi32(sum, shuf);
-    __m128i lo = _mm256_castsi256_si128(sum);
-    __m128i hi = _mm256_extracti128_si256(sum, 1);
-    __m128i s128 = _mm_add_epi32(lo, hi);
-    s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(1, 0, 3, 2)));
-    s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(2, 3, 0, 1)));
-    return _mm_cvtsi128_si32(s128);
+    __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(1, 0, 3, 2)));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(2, 3, 0, 1)));
+    return _mm_cvtsi128_si32(s);
 }
 static LLM_AVX512 inline float F16At(const uint8_t* p) {
     uint16_t h;
@@ -132,6 +126,7 @@ LLM_AVX512 float Llm_DotQ4_K_Avx512(const uint8_t* wrow, uint64_t n, const void*
 }
 #endif
 #ifdef RAYLIBGAME_UNIT_TESTS
+#ifdef LLM_X86_KERNELS
 #include "llm/llm_ktest.h"
 TEST(LlmKernelAvx512, Q8_0Twin) {
     __builtin_cpu_init();
@@ -154,4 +149,5 @@ TEST(LlmKernelAvx512, Q4_KTwin) {
         !__builtin_cpu_supports("avx512vnni")) GTEST_SKIP() << "no AVX-512 VNNI";
     LlmKt_CheckKernel(Llm_DotQ4_K_Avx512, 12);
 }
+#endif
 #endif
