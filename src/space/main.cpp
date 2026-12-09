@@ -8837,12 +8837,12 @@ int main(int argc, char** argv)
                                    Fluid::DebugCell(*p, at(damUp, damLvU - 0.3f)).c_str());
                         }
                         if (t > 10.0 && t < 10.1) TakeScreenshot("bench_dam.png");
-                        const bool verdictDue = (spillT >= 0.0 && ft > spillT + 25.0) || bypassT >= 0.0 || ft > 400.0 || t > 540.0; // fluid-time deadline 400 s; the wall time is a safety cap (GUESS 540 s)
+                        const bool verdictDue = (spillT >= 0.0 && ft > spillT + 25.0) || bypassT >= 0.0 || ft > 400.0 || t > (EnvFlag("RAYLIBGAME_DAM_CALIBRATE") ? 1000.0 : 540.0); // fluid-time deadline 400 s; the wall time is a safety cap (GUESS 540 s; 1000 s while calibrating)
                         // Calibrate the weir before the verdict: the settled head over the crest at three inflows (the natural one, then
                         // two more made by pouring upstream of the sample column), so the measured q = a L H^b can be compared with the
                         // textbook a / L = 1.7. A point needs the pool over the crest and no bypass; past 330 s the verdict runs as before.
                         if (verdictDue && calStage < 3) {
-                            if (bypassT >= 0.0 || spillT < 0.0 || (calStage == 0 && t > 330.0) || baseN == 0) calStage = 3; // nothing to calibrate: the verdict runs as before
+                            if (bypassT >= 0.0 || spillT < 0.0 || !EnvFlag("RAYLIBGAME_DAM_CALIBRATE") || baseN == 0) calStage = 3; // nothing to calibrate: the verdict runs as before
                             else if (calStage == 0) {
                                 const float weirQ0 = Fluid::ReleasedNaturalFlow();
                                 calQ[0] = weirQ0; calH[0] = baseSum / baseN - damCrest; // the head the natural inflow holds
