@@ -786,7 +786,7 @@ bool Gym_TraceRead(const char* path, std::vector<GymTraceRow>& rows) {
         ok = ok && parseField(&cur, false, true, &r.cheavy);
         ok = ok && parseField(&cur, false, true, &r.cfeint);
         ok = ok && parseField(&cur, false, true, &r.cstun);
-        ok = ok && parseField(&cur, withReason, true, &r.strike);
+        ok = ok && parseField(&cur, !withReason, true, &r.strike);
 
         if (!ok) {
             fclose(f);
@@ -1520,6 +1520,7 @@ TEST(Gym, TraceRoundTrip) {
         EXPECT_EQ(back[i].fight, rows[i].fight);
         EXPECT_EQ(back[i].step, rows[i].step);
         EXPECT_EQ(back[i].strike, rows[i].strike);
+        EXPECT_EQ(back[i].reason, rows[i].reason); // (#3267)
         EXPECT_EQ(back[i].cmove, rows[i].cmove);
         EXPECT_EQ(back[i].cmotor, rows[i].cmotor);
         EXPECT_EQ(back[i].bphase, rows[i].bphase);
