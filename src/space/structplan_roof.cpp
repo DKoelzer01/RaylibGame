@@ -420,7 +420,7 @@ TEST(StructRoof, SpanRuleCapsHeight) {
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     for (size_t i = 0; i < out.parts.size(); ++i)
-        if (out.roles[i] == SpRole::Roof) EXPECT_LE(out.parts[i].origin.y, st->storeyCells + 2);
+        if (out.roles[i] == SpRole::Roof) { EXPECT_LE(out.parts[i].origin.y, st->storeyCells + 2); }
 }
 
 // Deeper than wide (the ridge runs along z), odd spans (a Slab2 ridge row): every kind still covers the top, and no
