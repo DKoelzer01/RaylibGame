@@ -407,7 +407,9 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
     const SpLayout L = StructPlan_LayoutV2(p, m, seed);
     std::vector<SpDoor> doors;
     StructPlan_DoorsV2(p, m, L, doors, issues);
-    return StructPlan_BuildShellV2(p, m, L, doors, out);
+    const bool ok = StructPlan_BuildShellV2(p, m, L, doors, out);
+    if (ok) StructPlan_Wear(out, brief, seed);
+    return ok;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

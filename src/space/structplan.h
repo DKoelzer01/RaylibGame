@@ -148,3 +148,4 @@ bool StructKind_SizeEnabled(const std::string& sizeClass);  // from the enabled_
 
 // Building wear (#3244 E2 C6); loaded by structstyle.cpp.
 float StructWear_Durability(const std::string& material, const std::string& culture);
+void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed);
