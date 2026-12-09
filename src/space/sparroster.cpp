@@ -182,7 +182,8 @@ GymKit Gym_KitDraw(uint32_t seed, int mode) {
     h ^= h >> 13;
 
     const WeaponClass weapons[] = { WeaponClass::Knife, WeaponClass::Sword, WeaponClass::Axe, WeaponClass::Mace, WeaponClass::Spear, WeaponClass::TwoHanded };
-    const float armours[] = { 0.0f, 2.0f, 4.0f, 6.0f };
+    // GUESS (#3251, ML coordinator decision on #2479): the game has no player armour items yet and most players wear nothing today, so the draw is zero twice, then 1 and 2. A larger armour made the Scavenger's 7 damage do almost nothing (taken 8% at armour 0, 1% at armour 6). It takes real values once player armour items exist.
+    const float armours[] = { 0.0f, 0.0f, 1.0f, 2.0f };
 
     GymKit k;
     k.weapon = weapons[h % 6];
@@ -612,6 +613,21 @@ TEST(GymKit, DrawIsDeterministic) {
             EXPECT_EQ(a.ranged, b.ranged) << "seed " << seed << " mode " << mode;
         }
     }
+}
+
+TEST(GymKit, DrawArmourIsCapped) {
+    int zero = 0, one = 0, two = 0;
+    for (uint32_t seed = 1; seed <= 2000; ++seed) {
+        for (int mode = 1; mode <= 3; ++mode) {
+            auto k = Gym_KitDraw(seed, mode);
+            EXPECT_TRUE(k.armour == 0.0f || k.armour == 1.0f || k.armour == 2.0f) << "seed " << seed << " mode " << mode;
+            if (mode == 3) { if (k.armour == 0.0f) ++zero; else if (k.armour == 1.0f) ++one; else ++two; }
+        }
+    }
+    EXPECT_GT(zero, one);
+    EXPECT_GT(zero, two);
+    EXPECT_GT(one, 0);
+    EXPECT_GT(two, 0);
 }
 
 TEST(GymKit, TrainingNeverDrawsTheHeldOut) {
