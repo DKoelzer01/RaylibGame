@@ -1,7 +1,7 @@
 #pragma once
-// (#3289 P4/P5) Free-object geometry: the box tests (sphere contact, ray pick) and the rotation codec. Pure maths on
-// render-space floats (relative to world.renderOrigin), no Plot, no raylib, no GL: the same numbers serve the build
-// preview, the pick and the factory's placement checks.
+// (#3289 P4/P5) Free-object geometry: the box tests (sphere contact, ray pick) and the rotation codec. Pure maths in
+// plot-local metres, no Plot, no raylib, no GL: the build preview, the pick and the server's placement check share them
+// (the factory never reads free objects).
 #include <cstdint>
 
 // A sphere of radius `r` (m) at `p` (m) against the box at centre `c` with half extents `h` (m) and orientation `q`

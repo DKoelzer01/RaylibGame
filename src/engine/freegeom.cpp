@@ -95,10 +95,9 @@ TEST(FreeGeom, SphereVsBox) {
     float push[3] = { 0.0f, 0.0f, 0.0f };
 
     const float p1[3] = { 1.0f, 0.0f, 0.0f };
-    // The spec calls this "touching the +x face -> false", but the sphere's centre is then 0.5 m from the face and the
-    // closest point is the centre itself, so |delta| = 0: the spec's own inside branch reports a contact. Kept as the
-    // spec's algorithm says; the test records the value the algorithm gives.
-    EXPECT_TRUE(FreeBox_SphereContact(c, h, q, p1, 0.5f, push)) << "the centre sits on the face: the inside branch pushes it out";
+    // Exactly touching the +x face (closest point 0.5 m away = r): counts as contact with a zero push.
+    EXPECT_TRUE(FreeBox_SphereContact(c, h, q, p1, 0.5f, push)) << "touching counts, with no push";
+    EXPECT_NEAR(push[0], 0.0f, 1e-6f);
 
     const float p2[3] = { 0.9f, 0.0f, 0.0f };
     ASSERT_TRUE(FreeBox_SphereContact(c, h, q, p2, 0.5f, push));

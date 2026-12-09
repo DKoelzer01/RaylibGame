@@ -1508,15 +1508,15 @@ bool Plot::removeBelt(int id) {
 
 uint32_t Plot::addFree(FreeObj o) {
     o.id = nextFreeId++;
-    free.push_back(o);
+    freeObjs.push_back(o);
     ++freeVersion;
     return o.id;
 }
 
 bool Plot::removeFree(uint32_t id) {
-    const auto it = std::find_if(free.begin(), free.end(), [id](const FreeObj& f) { return f.id == id; });
-    if (it == free.end()) return false;
-    free.erase(it);
+    const auto it = std::find_if(freeObjs.begin(), freeObjs.end(), [id](const FreeObj& f) { return f.id == id; });
+    if (it == freeObjs.end()) return false;
+    freeObjs.erase(it);
     ++freeVersion;
     return true;
 }
@@ -1885,12 +1885,12 @@ TEST(PlotFree, AddRemoveIds) {
     EXPECT_EQ(p.addFree(a), 1u);
     EXPECT_EQ(p.addFree(b), 2u);
     EXPECT_EQ(p.addFree(c), 3u);
-    ASSERT_EQ(p.free.size(), 3u);
-    EXPECT_TRUE(p.free[0].anchor == (Int3{ 1, 2, 3 }));
+    ASSERT_EQ(p.freeObjs.size(), 3u);
+    EXPECT_TRUE(p.freeObjs[0].anchor == (Int3{ 1, 2, 3 }));
     EXPECT_TRUE(p.removeFree(2));
-    ASSERT_EQ(p.free.size(), 2u);
-    EXPECT_EQ(p.free[0].id, 1u);
-    EXPECT_EQ(p.free[1].id, 3u);
+    ASSERT_EQ(p.freeObjs.size(), 2u);
+    EXPECT_EQ(p.freeObjs[0].id, 1u);
+    EXPECT_EQ(p.freeObjs[1].id, 3u);
     EXPECT_FALSE(p.removeFree(2));
     EXPECT_EQ(p.freeVersion, 4u) << "3 adds + 1 remove";
     EXPECT_EQ(p.version, v0) << "must not touch the factory resync version";

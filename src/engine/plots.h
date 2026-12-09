@@ -194,7 +194,7 @@ public:
     bool removeBelt(int id);
 
     // Free-placed objects (#3289): their own version, since the factory does not resync on them.
-    std::vector<FreeObj> free;
+    std::vector<FreeObj> freeObjs;
     uint32_t freeVersion = 0;
     uint32_t nextFreeId = 1;
     uint32_t addFree(FreeObj o);   // o.id = nextFreeId++, append, ++freeVersion, return the id
