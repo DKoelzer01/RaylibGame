@@ -62,6 +62,7 @@ struct Set {
     std::string theme;
     Int3 room{ 0, 0, 0 };
     std::vector<std::pair<Int3, std::string>> breakLoot; // (#1641 slice 2c) props that break open for a loot table ("part ... <material> loot <table>"): by the part's origin
+    std::vector<std::pair<Int3, float>> mounds; // (#3244 E13 C36b) terrain fills from a worn v2 build: (cell before turning, radius m)
     std::string pool;            // (#3159) plan pool kind: "ruin" | "camp" (plans <kind>); empty = a literal set
     int plan = -1;               // (#3159) plan this set's site builds (-2: none, RuleWrite); unused for literal sets
 };
@@ -991,6 +992,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         if (forcedBuilt != nullptr) { // (#3244 E15) the gallery's prebuilt v2 building, in place of a plan build
             out.parts = forcedBuilt->parts; out.loots = forcedBuilt->loots; out.size = forcedBuilt->size;
             out.bury = forcedBuilt->bury; out.guards = forcedBuilt->guards;
+            out.mounds = forcedBuilt->mounds;
             built = true;
         } else {
             const SiteBrief brief = StructPlan_PlaceholderBrief(S0.kind, BiomeName((Biome)biome), site.seed);
@@ -1007,6 +1009,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             poolSet.bury = out.bury;
             poolSet.yOffset = 0; // the build already normalised parts to a 0 corner (structplan_detail.cpp:380-391)
             poolSet.guards.clear();
+            poolSet.mounds = out.mounds;
             for (const auto& g : out.guards) poolSet.guards.push_back({ g.first, g.second });
             Sp = &poolSet;
         } else {
@@ -1110,6 +1113,15 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
                 if (ez) box(cx0, cx1, yb, y1, z == mn.z ? cz0 - out : cz0, z == mn.z ? cz1 : cz1 + out);
                 else box(x == mn.x ? cx0 - out : cx0, x == mn.x ? cx1 : cx1 + out, yb, y1, cz0, cz1);
             }
+        // (#3244 E13 C36b) The worn plan's earth mounds: soil filled over the footprint the building stood on.
+        for (const auto& m : S.mounds) {
+            const Int3 c = TurnedCell(m.first, site.quarters);
+            TerrainEdit e{};
+            e.fill = true;
+            e.center = plot->toBody({ (c.x + shift.x + 0.5f) * cs, yb + (c.y + 0.5f) * cs, (c.z + shift.z + 0.5f) * cs });
+            e.radius = m.second;
+            siteEdits.push_back(e);
+        }
     }
     // The parts to place (decayed, moved, in the biome's stone), each chest with its loot table. They go down in a build
     // job, a few a frame (PlaceJobs): placing a site's 60-180 parts with their foundations at once was a 0.4 s frame. The

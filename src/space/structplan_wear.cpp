@@ -396,6 +396,37 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
             }
         }
     }
+
+    // (#3244 E13 C36b) Worn sites get earth mounds (design note §5.4 milestone 1): soil piles up over the footprint the
+    // building used to stand on, drawn over the bounding box of the parts that still stand.
+    if (!out.parts.empty()) {
+        int bxmin = 0, bxmax = 0, bzmin = 0, bzmax = 0;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            const Int3& o = out.parts[i].origin;
+            if (i == 0) { bxmin = bxmax = o.x; bzmin = bzmax = o.z; }
+            else {
+                bxmin = std::min(bxmin, o.x); bxmax = std::max(bxmax, o.x);
+                bzmin = std::min(bzmin, o.z); bzmax = std::max(bzmax, o.z);
+            }
+        }
+        if (w >= 0.35f) {
+            // The count grows like w^2; the centres sit 1 m under the floor so a mound crests 0.2-1 m (GUESS).
+            const int n = (int)std::lround(10.f * w * w);
+            for (int k = 0; k < n; ++k) {
+                const Part P_k{ PartType::Cube, { k, 0, 0 }, 0 };
+                const int x = bxmin + (int)(KeyedUnit(seed, 0x30d0u, P_k) * (bxmax - bxmin + 1));
+                const int z = bzmin + (int)(KeyedUnit(seed, 0x30d1u, P_k) * (bzmax - bzmin + 1));
+                const float r = 1.2f + 0.8f * KeyedUnit(seed, 0x30d2u, P_k);
+                out.mounds.push_back({ { x, -2, z }, r });
+            }
+        }
+        if (w > 0.85f) {
+            // A soil fill over the footprint half buries the plinth (GUESS 0.4 m).
+            for (int x = bxmin; x <= bxmax; x += 4)
+                for (int z = bzmin; z <= bzmax; z += 4)
+                    out.mounds.push_back({ { x, -2, z }, 1.4f });
+        }
+    }
 }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -825,5 +856,37 @@ TEST(StructWear, ScrapsAtFoundations) {
         }
     }
     EXPECT_GT(total, 0);
+}
+
+// (#3244 E13 C36b) Worn sites get earth mounds: more of them the more the site wears, none on an unworn one.
+TEST(StructWear, MoundsGrowWithWear) {
+    size_t sum05 = 0;
+    for (unsigned seed = 1; seed <= 10; ++seed) {
+        const float wears[] = { 0.f, 0.2f, 0.5f, 0.8f, 0.95f };
+        size_t counts[5] = { 0, 0, 0, 0, 0 };
+        for (int k = 0; k < 5; ++k) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "medieval";
+            brief.size = "medium";
+            brief.storeys = 1;
+            brief.wear = wears[k];
+
+            SpBuilt out;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss)) << "seed " << seed << " w " << wears[k];
+            counts[k] = out.mounds.size();
+            for (const auto& m : out.mounds) {
+                EXPECT_GT(m.second, 0.f) << "seed " << seed << " w " << wears[k];
+                EXPECT_LE(m.second, 3.f) << "seed " << seed << " w " << wears[k];
+            }
+            if (k == 2) sum05 += counts[k];
+        }
+        EXPECT_EQ(counts[1], 0u) << "seed " << seed;
+        EXPECT_LE(counts[2], counts[3]) << "seed " << seed;
+        EXPECT_LE(counts[3], counts[4]) << "seed " << seed;
+        EXPECT_LT(counts[3], counts[4]) << "seed " << seed;
+    }
+    EXPECT_GT(sum05, 0u);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -64,6 +64,7 @@ struct SpBuilt {
     int repaired = 0;                                // parts removed by support repair (V3)
     std::vector<SpDoor> doors;     // shell: door/gate gaps (room index, bu coords)
     std::vector<SpLadder> ladders; // shell: ladder columns (cells)
+    std::vector<std::pair<Int3, float>> mounds; // terrain fills: (cell, radius in metres), cell like parts' origins
 };
 
 struct SiteBrief {
