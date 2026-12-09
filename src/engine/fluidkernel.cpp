@@ -945,10 +945,8 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
     EXPECT_GT(inLater, 0u) << "and crossed into the next brick";
 }
 
-// Characterises #2762: a pair planning under 1 unit a substep moves nothing. Passes on staging today; PR 1's carry replaces it with a draining twin.
-TEST(FluidKernel, ThinSheetOnASlopeStalls) {
-    Params p = WaterParams();
-    p.columns = true;
+// A 5 % sloped bed over 3 bricks with `waterUnits` of water on the first two bricks.
+static Grid SlopedSheet(int waterUnits) {
     Grid g = DamBreak(3, true);
     // Bed falls 5 %: b(X) = 650 - (int)(12.75*X + 0.5) (12.75 units/cell), X = 0..47 (3 bricks)
     for (int s = 0; s < 3; ++s) {
@@ -971,7 +969,7 @@ TEST(FluidKernel, ThinSheetOnASlopeStalls) {
             }
         }
     }
-    // Water columns X=0..31: 18 units (r>240 -> Cell(18) at z=q+1, else fill 18 in the bed cell); dry X=32..47: none
+    // Water columns X=0..31: waterUnits (r>240 -> Cell(waterUnits) at z=q+1, else fill in the bed cell); dry X=32..47: none
     for (int s = 0; s < 2; ++s) { // X=0..31 covers bricks 0 and 1
         for (int x = 0; x < 16; ++x) {
             const int X = s * 16 + x;
@@ -980,16 +978,29 @@ TEST(FluidKernel, ThinSheetOnASlopeStalls) {
             const int r = b % 255;
             for (int y = 0; y < 16; ++y) {
                 if (r > 240) {
-                    g.a[(size_t)s * 4096 + Idx(x, y, q + 1)] = Cell(18);
+                    g.a[(size_t)s * 4096 + Idx(x, y, q + 1)] = Cell((uint32_t)waterUnits);
                 } else {
-                    // fill 18 in the bed cell (which already has ground share r)
-                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(18) | ((uint32_t)r << 24);
+                    // Guard for room: keep the ground share r and split waterUnits over the bed cell and the one above it.
+                    const int inBed = (r + waterUnits > 255) ? (255 - r) : waterUnits;
+                    const int remainder = waterUnits - inBed;
+                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell((uint32_t)inBed) | ((uint32_t)r << 24);
+                    if (remainder > 0) {
+                        g.a[(size_t)s * 4096 + Idx(x, y, q + 1)] = Cell((uint32_t)remainder);
+                    }
                 }
             }
         }
     }
     // The wall at x=0 is the domain edge (nbr = -1); add no wall cells.
     g.b = g.a;
+    return g;
+}
+
+// Characterises #2762: a pair planning under 1 unit a substep moves nothing. Passes on staging today; PR 1's carry replaces it with a draining twin.
+TEST(FluidKernel, ThinSheetOnASlopeStalls) {
+    Params p = WaterParams();
+    p.columns = true;
+    Grid g = SlopedSheet(18);
     const std::vector<uint32_t> start = g.a;
     RunSubsteps(g, p, 600); // 5 s
     // (1) the fill sum over brick 2 (X>=32, all y, z) of g.a[2*4096+Idx(x,y,z)] & 255u is 0
@@ -1001,6 +1012,21 @@ TEST(FluidKernel, ThinSheetOnASlopeStalls) {
     for (size_t i = 0; i < g.a.size(); ++i) {
         EXPECT_EQ(g.a[i] & 255u, start[i] & 255u) << "cell " << i << " changed fill";
     }
+}
+
+// Control for ThinSheetOnASlopeStalls (#2762): the same 5 % slope with a 60-unit (5.9 cm) sheet plans over 1 unit a substep and drains.
+TEST(FluidKernel, ThickSheetOnTheSameSlopeDrains) {
+    Params p = WaterParams();
+    p.columns = true;
+    Grid g = SlopedSheet(60);
+    const uint64_t before = TotalFill(g);
+    RunSubsteps(g, p, 600); // 5 s
+    uint64_t fillBrick2 = 0;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z)
+        fillBrick2 += g.a[2 * 4096 + Idx(x, y, z)] & 255u;
+    EXPECT_GT(fillBrick2, 1000u) << "a 60-unit sheet should run down the slope into brick 2";
+    EXPECT_EQ(TotalFill(g), before) << "and no water is created or lost";
+    printf("thick sheet: units in brick 2 after 5 s: %llu\n", (unsigned long long)fillBrick2);
 }
 
 // Measures, does not gate (#2762): a 0.2 % bed's per-pair head difference is 0 or 1 unit, under the dH >= 2 gate, so nothing is planned.
