@@ -67,11 +67,11 @@ GymDescriptor GymMap_Descriptor(const double mix[(int)MoveKind::Count]) {
 }
 
 int GymMap_Cell(const GymDescriptor& d, int n) {
-    auto bin = [&](double v) -> int {
-        double c = std::clamp(v, 0.0, 1.0);
-        return std::min(n - 1, (int)(c * n));
+    auto bin = [&](double v, double lo, double hi) -> int {
+        double t = std::clamp((v - lo) / (hi - lo), 0.0, 1.0);
+        return std::min(n - 1, (int)(t * n));
     };
-    return bin(d.aggression) * n + bin(d.evasion);
+    return bin(d.aggression, kGymAggrLo, kGymAggrHi) * n + bin(d.evasion, kGymEvasLo, kGymEvasHi);
 }
 
 GymArchive::GymArchive(int n) : n_(n), cells_(n * n) {}
@@ -146,9 +146,12 @@ TEST(GymArchive, DescriptorZero) {
 }
 
 TEST(GymArchive, Cell) {
-    EXPECT_EQ(GymMap_Cell({0.6, 0.3}, 5), 16);
+    EXPECT_EQ(GymMap_Cell({0.6, 0.3}, 5), 20);
     EXPECT_EQ(GymMap_Cell({1.0, 1.0}, 5), 24);
     EXPECT_EQ(GymMap_Cell({-1.0, 2.0}, 5), 4);
+    EXPECT_EQ(GymMap_Cell({0.25, 0.65}, 5), 12);
+    EXPECT_EQ(GymMap_Cell({0.05, 0.45}, 5), 0);
+    EXPECT_EQ(GymMap_Cell({0.449, 0.849}, 5), 24);
 }
 
 TEST(GymArchive, ApplyClamp) {

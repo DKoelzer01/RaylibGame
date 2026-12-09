@@ -18,7 +18,9 @@ struct GymDescriptor { double aggression = 0, evasion = 0; };
 
 GymDescriptor GymMap_Descriptor(const double mix[(int)MoveKind::Count]);
 
-int GymMap_Cell(const GymDescriptor& d, int n);
+constexpr double kGymAggrLo = 0.05, kGymAggrHi = 0.45, kGymEvasLo = 0.45, kGymEvasHi = 0.85; // the descriptor ranges the grid spans (GUESS: the 3000-eval first run saw aggression 0.10-0.42, evasion 0.50-0.81); values outside land in the edge bins
+
+int GymMap_Cell(const GymDescriptor& d, int n); // bin(v, lo, hi) = min(n-1, (int)(clamp((v-lo)/(hi-lo), 0, 1) * n)); returns bin(aggression, kGymAggrLo, kGymAggrHi)*n + bin(evasion, kGymEvasLo, kGymEvasHi).
 
 struct GymElite {
     bool filled = false;
