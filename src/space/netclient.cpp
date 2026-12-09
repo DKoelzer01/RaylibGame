@@ -113,7 +113,7 @@ namespace {
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
-                if (gNetRole == NetRole::Client) worldDifficulty = std::clamp((int)w.settings.difficulty, 0, 2); // (#3306) the host's difficulty: AllMut and the creature rows resolve from it
+                if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
                 return;
             }
             case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
@@ -1278,7 +1278,7 @@ TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
     const NetRole savedRole = gNetRole; const int savedDiff = worldDifficulty;
     gNetRole = NetRole::Client; worldDifficulty = 1;
     NetClient c; c.state = NetClient::State::AwaitingWelcome;
-    MsgWelcome w; w.settings.difficulty = 2;
+    MsgWelcome w; w.settings.difficulty = 2; // (NetRead accepts 0..2 here; #3300 extends the range to Easy = 3 and should add that case)
     NetWriter wr; NetWrite(wr, w);
     NetMessage m; m.data = wr.bytes;
     OnMessage(c, m);
