@@ -140,7 +140,7 @@ void GoalCollectRefs(const std::string& body, std::set<std::string>* refs) {
     while (pos < body.size()) {
         size_t g = body.find(" days g", pos);
         if (g == std::string::npos) break;
-        g += 7;
+        g += 6;  // at the 'g' of the rule name (" days " is 6 bytes)
         size_t numEnd = g + 1;
         while (numEnd < body.size() && body[numEnd] >= '0' && body[numEnd] <= '9') ++numEnd;
         if (numEnd < body.size() && body[numEnd] == '_') {
