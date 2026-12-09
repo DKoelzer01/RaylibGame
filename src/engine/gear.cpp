@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cctype>
 #include <fstream>
@@ -240,6 +241,91 @@ std::vector<std::string> Gear_EligibleIds(const std::string& cls, const std::str
     return out;
 }
 
+namespace {
+// Effective milli-value for an affix on a given class/row, clamped and slot-scaled.
+double EffectiveMilli(const std::string& cls, const GearRow& row, int milli) {
+    double v = (double)milli;
+    const double cap = (double)std::max(row.hi0, row.hi7) * 1000.0 * (double)GearTune::kMaxOver;
+    v = std::clamp(v, 0.0, cap);
+    // Armour affixes scale by slot share (user ruling #2479)
+    const std::string prefix = "armour_";
+    if (cls.compare(0, prefix.size(), prefix) == 0) {
+        const std::string slot = cls.substr(prefix.size());
+        if (slot == "head" || slot == "chest" || slot == "legs" || slot == "feet") {
+            const int idx = (slot == "head") ? 0 : (slot == "chest") ? 1 : (slot == "legs") ? 2 : 3;
+            const bool scaleIt = (row.id == "flat_armour" || row.id.compare(0, 4, "res_") == 0);
+            if (scaleIt) v *= (double)GearTune::kSlotShare[idx];
+        }
+    }
+    return v;
+}
+
+bool Fits(const std::string& cls, const GearRow& row) {
+    const std::vector<std::string> kinds = Gear_KindsOf(cls);
+    for (const std::string& k : row.kinds)
+        for (const std::string& want : kinds)
+            if (k == want) return true;
+    return false;
+}
+} // namespace
+
+GearMods Gear_ModsOf(const std::string& cls, const std::string& data) {
+    GearMods mods;
+    const std::vector<GearAffix> affixes = Gear_AffixesOf(data);
+    for (const GearAffix& a : affixes) {
+        const GearRow* row = Gear_Row(a.id);
+        if (!row || !row->live || !Fits(cls, *row)) continue;
+        mods.v[a.id] += (float)(EffectiveMilli(cls, *row, a.milli) / 1000.0);
+    }
+    return mods;
+}
+
+std::string Gear_FormatValue(const GearRow& r, int milli) {
+    const double x = (double)milli / 1000.0 * (double)r.scale;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.1f", x);
+    // Strip trailing '.0'
+    std::string s(buf);
+    if (s.size() >= 2 && s.substr(s.size() - 2) == ".0")
+        s.erase(s.size() - 2);
+    // Replace '{v}' in row text
+    std::string result = r.text;
+    const size_t pos = result.find("{v}");
+    if (pos != std::string::npos)
+        result = result.substr(0, pos) + s + result.substr(pos + 3);
+    return result;
+}
+
+GearLine Gear_HeaderLine(const std::string& name, const std::string& data) {
+    GearLine line;
+    const int rarity = Gear_RarityOf(data);
+    if (rarity > 0) {
+        line.text = name + "  (" + Gear_RarityName(rarity) + ")";
+        line.rgb = Gear_RarityColour(rarity);
+    }
+    return line;
+}
+
+std::vector<GearLine> Gear_AffixLines(const std::string& cls, const std::string& data, bool active) {
+    std::vector<GearLine> lines;
+    const std::vector<GearAffix> affixes = Gear_AffixesOf(data);
+    const int rarity = Gear_RarityOf(data);
+    for (const GearAffix& a : affixes) {
+        const GearRow* row = Gear_Row(a.id);
+        if (!row || !row->live || !Fits(cls, *row)) continue;
+        const double eff = EffectiveMilli(cls, *row, a.milli);
+        GearLine line;
+        line.text = Gear_FormatValue(*row, (int)lround(eff));
+        line.rgb = Gear_RarityColour(rarity);
+        if (!active) {
+            line.text += " (inactive: worn out)";
+            line.rgb = GearTune::kInactiveColour;
+        }
+        lines.push_back(line);
+    }
+    return lines;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3351): rarity and affixes of an item copy ----
 #include "unit_helpers.h"
@@ -353,5 +439,140 @@ TEST(Gear, EligibleByKindAndRarity) {
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 3), chest3);
     EXPECT_EQ(Gear_EligibleIds("tool_pickaxe", Composed_MakeData("bronze"), 2), std::vector<std::string>{ "durability" });
     EXPECT_EQ(Gear_EligibleIds("tool_axe", Composed_MakeData("bronze"), 2), sword) << "an axe is a weapon and a tool";
+}
+
+TEST(Gear, ModsClampAndSum) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string chest = Composed_MakeData("bronze", "fibre", "bronze");
+    // dmg_pct:9000 clamped to max(0.10,0.40)*1000*1.1 = 440
+    {
+        std::string d = ItemData::Set(sword, "a", "dmg_pct:9000,durability:150");
+        GearMods m = Gear_ModsOf("weapon_sword", d);
+        EXPECT_NEAR(m.get("dmg_pct"), 0.44f, 1e-4f);
+        EXPECT_NEAR(m.get("durability"), 0.15f, 1e-4f);
+    }
+    // crit_dmg is live=0 -> skipped
+    {
+        std::string d = ItemData::Set(sword, "a", "crit_dmg:100");
+        GearMods m = Gear_ModsOf("weapon_sword", d);
+        EXPECT_EQ(m.get("crit_dmg"), 0.0f);
+    }
+    // empty data -> empty mods
+    {
+        GearMods m = Gear_ModsOf("weapon_sword", sword);
+        EXPECT_EQ(m.get("dmg_pct"), 0.0f);
+    }
+    // res_slash does not fit weapon_sword
+    {
+        std::string d = ItemData::Set(sword, "a", "res_slash:50");
+        GearMods m = Gear_ModsOf("weapon_sword", d);
+        EXPECT_EQ(m.get("res_slash"), 0.0f);
+    }
+    // dmg_pct does not fit armour_chest
+    {
+        std::string d = ItemData::Set(chest, "a", "dmg_pct:100");
+        GearMods m = Gear_ModsOf("armour_chest", d);
+        EXPECT_EQ(m.get("dmg_pct"), 0.0f);
+    }
+    // flat_armour:1000 on chest: share 0.40 -> 0.4
+    {
+        std::string d = ItemData::Set(chest, "a", "flat_armour:1000");
+        GearMods m = Gear_ModsOf("armour_chest", d);
+        EXPECT_NEAR(m.get("flat_armour"), 0.4f, 1e-4f);
+    }
+    // res_slash:60 and res_all:30 on chest (slot-scaled)
+    {
+        std::string d = ItemData::Set(chest, "a", "res_slash:60,res_all:30");
+        GearMods m = Gear_ModsOf("armour_chest", d);
+        EXPECT_NEAR(m.get("res_slash"), 0.024f, 1e-4f);
+        EXPECT_NEAR(m.get("res_all"), 0.012f, 1e-4f);
+    }
+    // lighter:100 on chest (not slot-scaled)
+    {
+        std::string d = ItemData::Set(chest, "a", "lighter:100");
+        GearMods m = Gear_ModsOf("armour_chest", d);
+        EXPECT_NEAR(m.get("lighter"), 0.1f, 1e-4f);
+    }
+    // armour_legs flat_armour:1000: share 0.30 -> 0.3
+    {
+        std::string d = ItemData::Set(chest, "a", "flat_armour:1000");
+        GearMods m = Gear_ModsOf("armour_legs", d);
+        EXPECT_NEAR(m.get("flat_armour"), 0.3f, 1e-4f);
+    }
+    // repeated id counts once (Gear_AffixesOf deduplicates)
+    {
+        std::string d = ItemData::Set(sword, "a", "dmg_pct:111,dmg_pct:50");
+        GearMods m = Gear_ModsOf("weapon_sword", d);
+        EXPECT_NEAR(m.get("dmg_pct"), 0.111f, 1e-4f);
+    }
+}
+
+TEST(Gear, TextFormats) {
+    ASSERT_TRUE(Composed_Load());
+    const GearRow* r1 = Gear_Row("dmg_pct");
+    ASSERT_NE(r1, nullptr);
+    EXPECT_EQ(Gear_FormatValue(*r1, 111), "+11.1% damage");
+    const GearRow* r2 = Gear_Row("durability");
+    ASSERT_NE(r2, nullptr);
+    EXPECT_EQ(Gear_FormatValue(*r2, 183), "+18.3% durability");
+    const GearRow* r3 = Gear_Row("res_slash");
+    ASSERT_NE(r3, nullptr);
+    EXPECT_EQ(Gear_FormatValue(*r3, 65), "+6.5% slash resistance");
+    const GearRow* r4 = Gear_Row("flat_armour");
+    ASSERT_NE(r4, nullptr);
+    EXPECT_EQ(Gear_FormatValue(*r4, 2143), "+2.1 armour");
+    const GearRow* r5 = Gear_Row("stamina_cost");
+    ASSERT_NE(r5, nullptr);
+    EXPECT_EQ(Gear_FormatValue(*r5, 150), "-15% stamina per attack");
+    EXPECT_EQ(Gear_FormatValue(*r1, 100), "+10% damage");
+}
+
+TEST(Gear, HeaderAndAffixLines) {
+    ASSERT_TRUE(Composed_Load());
+    // Header with rarity > 0
+    {
+        std::string d = ItemData::Set(Composed_MakeData("bronze"), "r", "2");
+        GearLine line = Gear_HeaderLine("Bronze sword", d);
+        EXPECT_EQ(line.text, "Bronze sword  (Rare)");
+        EXPECT_EQ(line.rgb, 0x508CF0u);
+    }
+    // Header with Common rarity
+    {
+        std::string d = Composed_MakeData("bronze");
+        GearLine line = Gear_HeaderLine("Bronze sword", d);
+        EXPECT_EQ(line.text, "");
+    }
+    // AffixLines active
+    {
+        std::string d = ItemData::Set(Composed_MakeData("bronze"), "r", "2");
+        d = ItemData::Set(d, "a", "dmg_pct:111,durability:183");
+        std::vector<GearLine> lines = Gear_AffixLines("weapon_sword", d, true);
+        ASSERT_EQ(lines.size(), 2u);
+        EXPECT_EQ(lines[0].text, "+11.1% damage");
+        EXPECT_EQ(lines[0].rgb, 0x508CF0u);
+        EXPECT_EQ(lines[1].text, "+18.3% durability");
+        EXPECT_EQ(lines[1].rgb, 0x508CF0u);
+    }
+    // AffixLines inactive
+    {
+        std::string d = ItemData::Set(Composed_MakeData("bronze"), "r", "2");
+        d = ItemData::Set(d, "a", "dmg_pct:111,durability:183");
+        std::vector<GearLine> lines = Gear_AffixLines("weapon_sword", d, false);
+        ASSERT_EQ(lines.size(), 2u);
+        EXPECT_EQ(lines[0].text, "+11.1% damage (inactive: worn out)");
+        EXPECT_EQ(lines[0].rgb, 0x787878u);
+        EXPECT_EQ(lines[1].text, "+18.3% durability (inactive: worn out)");
+        EXPECT_EQ(lines[1].rgb, 0x787878u);
+    }
+    // armour_chest share-scaled display
+    {
+        std::string d = ItemData::Set(Composed_MakeData("bronze", "fibre", "bronze"), "r", "2");
+        d = ItemData::Set(d, "a", "flat_armour:1200,res_slash:60");
+        std::vector<GearLine> lines = Gear_AffixLines("armour_chest", d, true);
+        ASSERT_EQ(lines.size(), 2u);
+        EXPECT_EQ(lines[0].text, "+0.5 armour");
+        EXPECT_EQ(lines[1].text, "+2.4% slash resistance");
+    }
 }
 #endif
