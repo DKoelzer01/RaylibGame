@@ -120,7 +120,11 @@ SparRosterEntry SparRoster_Draw(uint32_t seed, uint8_t tiers, int set) {
 
 // The cell's policy: the tier row, then the style, then the kit, then the run's own noise.
 SparPolicy SparRoster_Policy(const SparRosterEntry& e, uint32_t jitterSeed) {
-    const TierRow& row = kTiers[std::clamp((int)e.tier, 0, (int)SparTier::Count - 1)];
+    TierRow row = kTiers[std::clamp((int)e.tier, 0, (int)SparTier::Count - 1)];
+    if (const char* tv = getenv("SPAR_TUNE")) { // scratch: "tier:a,b,c,d,e,f,g,h,i"
+        int ti = 0; TierRow t = row;
+        if (sscanf(tv, "%d:%f,%f,%f,%f,%f,%f,%f,%f,%f", &ti, &t.reactMin, &t.reactMax, &t.timingErr, &t.pDodge, &t.pBlock, &t.swingPerSec, &t.staminaFloor, &t.turnRate, &t.visionDeg) == 10 && ti == (int)e.tier) row = t;
+    }
     SparPolicy p;
     p.reactMin = row.reactMin; p.reactMax = row.reactMax; p.timingErr = row.timingErr;
     p.pDodge = row.pDodge; p.pBlock = row.pBlock; p.swingPerSec = row.swingPerSec;
