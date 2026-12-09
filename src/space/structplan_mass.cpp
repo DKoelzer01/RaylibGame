@@ -86,6 +86,7 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned /*se
         L.rooms.assign(p.rooms.size(), SpRect{});
         return L;
     }
+    L.rooms.assign(p.rooms.size(), SpRect{}); // filled per floor below, in StructPlan::rooms order
 
     // Each floor gets one copy of the whole massing footprint; rooms are packed by guessed area.
     std::vector<int> floorValues;
