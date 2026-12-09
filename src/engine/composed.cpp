@@ -179,6 +179,19 @@ int Composed_PartQuality(const std::string& partData) {
 std::string Composed_FromParts(const std::string& cls, const std::vector<std::string>& ingredients, int qualityPct) {
     const ComposedClass* c = Composed_Class(cls);
     if (!c) return {};
+    if (c->role == "armour") { // (#1220) a piece of armour: its plate, lining and fittings, in the same three record slots
+        std::string plate, lining, fittings;
+        for (const std::string& id : ingredients) {
+            std::string m;
+            if (plate.empty() && !(m = MaterialOf(id, "plate")).empty()) plate = m;
+            else if (lining.empty() && !(m = MaterialOf(id, "lining")).empty()) lining = m;
+            else if (fittings.empty() && !(m = MaterialOf(id, "fittings")).empty()) fittings = m;
+        }
+        if (plate.empty()) return {}; // no plate: the recipe is wrong, the piece stays plain
+        if (lining.empty()) lining = "fibre"; // the usual lining
+        if (fittings.empty()) fittings = plate; // fittings of the plate's own metal
+        return Composed_MakeData(plate, lining, fittings, qualityPct);
+    }
     const std::string headPart = HeadPartName(*c);
     std::string head, handle, binding;
     auto materialOf = MaterialOf;
@@ -229,6 +242,9 @@ ComposedStats Composed_Stats(const std::string& id, const std::string& data) {
         }
         for (const std::string& g : s.gems) if (g == "emerald") s.durability = (int)std::lround(s.durability * 1.25f);
     }
+    s.mods = Gear_ModsOf(id, data);
+    s.durability = (int)std::lround(s.durability * (1.0f + s.mods.get("durability")));
+    if (s.wear < s.durability) s.damage *= 1.0f + s.mods.get("dmg_pct"); else s.mods = GearMods{}; // worn out: the affixes switch off, the record keeps them
     std::string noun = c->noun;
     std::string mat = head->name;
     s.name = mat + " " + noun;
@@ -297,8 +313,10 @@ std::string Composed_PartsText(const std::string& id, const std::string& data) {
     char buf[160];
     if (s.tool.type != ToolType::Hands) { snprintf(buf, sizeof buf, "\nTier %d (%s)", s.tool.tier, ToolTierName(s.tool.tier)); t += buf; }
     snprintf(buf, sizeof buf, "\nDurability %d / %d", std::max(0, s.durability - s.wear), s.durability); t += buf;
-    // (#1613) the grade always (a machine-made item reads Common), the percentage when it isn't 100
-    if (s.qualityPct != 100) snprintf(buf, sizeof buf, "   %s %+d%%", Forge_Grade(s.qualityPct), s.qualityPct - 100);
+    // (#1613) the grade always (a machine-made item reads Common), the percentage when it isn't 100.
+    // (#3351) a copy above Common reads its quality, not the grade: "Rare ... Common" would contradict its rarity.
+    if (Gear_RarityOf(data) > 0) snprintf(buf, sizeof buf, "   quality %d%%", s.qualityPct);
+    else if (s.qualityPct != 100) snprintf(buf, sizeof buf, "   %s %+d%%", Forge_Grade(s.qualityPct), s.qualityPct - 100);
     else snprintf(buf, sizeof buf, "   %s", Forge_Grade(s.qualityPct));
     t += buf;
     if (s.sockets > 0) {
@@ -449,6 +467,19 @@ TEST(Composed, AssemblyFromPartItems) {
     EXPECT_EQ(ItemData::GetInt(Composed_FromParts("tool_axe", { "iron_axe_head" }, 106), "q", 100), 106) << "the anvil's quality";
 }
 
+// (#1220) Armour from part items: the first plate, lining and fittings; no plate, no piece.
+TEST(Composed, ArmourAssemblyFromPartItems) {
+    ASSERT_TRUE(Composed_Load());
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "iron_plate", "fibre_lining", "steel_fittings" }), Composed_MakeData("iron", "fibre", "steel"));
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "bronze_plate" }), Composed_MakeData("bronze", "fibre", "bronze")) << "a missing lining and fittings: their defaults";
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "leather_plate", "leather_lining", "leather_fittings" }, 120), Composed_MakeData("leather", "leather", "leather", 120));
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "fibre_lining" }), "") << "no plate";
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "bronze_blade" }), "") << "a sword's blade is no plate";
+    const ComposedStats s = Composed_Stats("armour_head", Composed_MakeData("bronze", "fibre", "bronze"));
+    ASSERT_TRUE(s.valid);
+    EXPECT_EQ(s.name, "Bronze helm");
+}
+
 TEST(Composed, NamesAndPartsForTheUi) {
     ASSERT_TRUE(Composed_Load());
     const std::string d = ItemData::SetInt(Composed_MakeData("bronze", {}, {}, 105), "w", 40);
@@ -482,5 +513,50 @@ TEST(Composed, UnknownsAreNotValid) {
     EXPECT_FALSE(Composed_FromLegacy("stone_spoon", c, d));
     EXPECT_TRUE(Composed_Is("tool_pickaxe"));
     EXPECT_FALSE(Composed_Is("stone_pickaxe"));
+}
+
+// (#3351) A Common copy is untouched: no affixes, the same stats and text as before.
+TEST(Composed, CommonIsUnchanged) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const ComposedStats s = Composed_Stats("weapon_sword", sword);
+    ASSERT_TRUE(s.valid);
+    EXPECT_NEAR(s.damage, 9.0f, 1e-3f);
+    EXPECT_EQ(s.durability, 400);
+    EXPECT_TRUE(s.mods.v.empty());
+    const std::string t = Composed_PartsText("weapon_sword", sword);
+    EXPECT_NE(t.find("Common"), std::string::npos) << t;
+    EXPECT_EQ(t.find("quality"), std::string::npos) << t;
+}
+
+// (#3351) The affixes enter the stats: durability x (1 + mods), damage x (1 + mods); worn out, they switch off.
+TEST(Composed, AffixesChangeWeaponStats) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    std::string d = ItemData::Set(ItemData::Set(sword, "r", "2"), "a", "dmg_pct:111,durability:183");
+    const ComposedStats s = Composed_Stats("weapon_sword", d);
+    ASSERT_TRUE(s.valid);
+    EXPECT_EQ(s.durability, 473) << "400 x 1.183";
+    EXPECT_NEAR(s.damage, 9.999f, 0.001f);
+    EXPECT_NEAR(s.mods.get("dmg_pct"), 0.111f, 1e-4f);
+    EXPECT_NEAR(Composed_Stats("weapon_sword", ItemData::SetInt(d, "w", 472)).damage, 9.999f, 0.001f);
+    const ComposedStats worn = Composed_Stats("weapon_sword", ItemData::SetInt(d, "w", 473));
+    EXPECT_NEAR(worn.damage, 9.0f, 0.001f) << "worn out: the affixes switch off";
+    EXPECT_TRUE(worn.mods.v.empty()) << "but the record keeps them";
+    EXPECT_EQ(Gear_AffixesOf(ItemData::SetInt(d, "w", 473)).size(), 2u);
+    const ComposedStats capped = Composed_Stats("weapon_sword", ItemData::Set(ItemData::Set(sword, "r", "2"), "a", "dmg_pct:9000"));
+    EXPECT_NEAR(capped.damage, 12.96f, 0.001f) << "clamped to 0.44";
+    const ComposedStats armour = Composed_Stats("armour_chest", ItemData::Set(ItemData::Set(Composed_MakeData("bronze", "fibre", "bronze"), "r", "2"), "a", "dmg_pct:100"));
+    EXPECT_EQ(armour.mods.get("dmg_pct"), 0.0f) << "a weapon affix does not fit armour";
+}
+
+// (#3351) Above Common the parts text reads the quality, not the grade.
+TEST(Composed, PartsTextShowsQualityOnRarityCopies) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string t = Composed_PartsText("weapon_sword", ItemData::Set(sword, "r", "2"));
+    EXPECT_NE(t.find("quality 100%"), std::string::npos) << t;
+    EXPECT_EQ(t.find("Common"), std::string::npos) << t;
+    EXPECT_NE(Composed_PartsText("weapon_sword", ItemData::Set(ItemData::Set(sword, "r", "2"), "q", "110")).find("quality 110%"), std::string::npos);
 }
 #endif

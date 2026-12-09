@@ -13,3 +13,8 @@ weapon_spear      | weapon | -         | spear        | spearhead   | spear
 weapon_greatsword | weapon | -         | twohanded    | blade       | greatsword
 # (#1613) The smith's hammer: forging at an anvil needs one in hand, its head's tier at least the metal's; each stroke wears it.
 tool_hammer       | tool   | -         | tools        | hammer head | hammer
+# (#1220) Armour: plate (the head part), lining (the handle slot) and fittings (the binding slot); stats in armour_materials.txt through ArmourStats (armour.h)
+armour_head       | armour | -         | -            | plate       | helm
+armour_chest      | armour | -         | -            | plate       | cuirass
+armour_legs       | armour | -         | -            | plate       | greaves
+armour_feet       | armour | -         | -            | plate       | boots
