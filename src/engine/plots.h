@@ -162,6 +162,15 @@ struct CellShape {
     float d[2];
 };
 
+// A free-placed object (#3289): not on the plot grid, it keeps its own position and rotation.
+struct FreeObj {
+    uint32_t id = 0;   // unique in the plot
+    uint16_t kind = 0; // catalog row (free_objects.txt)
+    int32_t pos[3] = { 0, 0, 0 }; // plot-local 1/128 m units (0.125 m = 16)
+    int16_t rot[3] = { 0, 0, 0 }; // quantised quaternion, scale 32767, w >= 0 (freegeom.h)
+    Int3 anchor = { 0, 0, 0 };    // the cell it rests on
+};
+
 class Plot {
 public:
     uint32_t id = 0;
@@ -183,6 +192,13 @@ public:
     std::vector<ConduitRun> belts;
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
+
+    // Free-placed objects (#3289): their own version, since the factory does not resync on them.
+    std::vector<FreeObj> free;
+    uint32_t freeVersion = 0;
+    uint32_t nextFreeId = 1;
+    uint32_t addFree(FreeObj o);   // o.id = nextFreeId++, append, ++freeVersion, return the id
+    bool removeFree(uint32_t id);  // erase by id, ++freeVersion; false if absent
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
