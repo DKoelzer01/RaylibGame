@@ -115,6 +115,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "pal") s.palette = ParsePalette(val);
                 else if (key == "roofs") s.roofs = ParseWeights(val);
                 else if (key == "features") s.features = ParseWeights(val);
+                else if (key == "extras") s.extras = ParseWeights(val);
                 else if (key == "forms") s.forms = ParseWeights(val);
                 else if (key == "kinds") s.kinds = ParseStrings(val);
                 else if (key == "decor") s.decor = ParseStrings(val);
@@ -367,6 +368,25 @@ TEST(StructWear, DurabilityTable) {
     EXPECT_NEAR(StructWear_Durability("brick", "native"), 1.0f, 0.0001f);       // 0.8 + 0.3, clamped
     EXPECT_NEAR(StructWear_Durability("diamond_block", "medieval"), 0.5f, 0.0001f);
     EXPECT_NEAR(StructWear_Durability("stone_brick", "no_such_culture"), 0.9f, 0.0001f);
+}
+
+TEST(StructStyle, ExtrasParsed) {
+    struct Expected { const char* name; std::vector<std::pair<std::string, float>> pairs; };
+    const Expected tests[] = {
+        { "medieval",  { { "bay", 0.35f }, { "porch", 0.3f }, { "annex", 0.25f }, { "tower", 0.15f } } },
+        { "colony",    { { "annex", 0.4f }, { "porch", 0.2f }, { "tower", 0.1f } } },
+        { "native",    { { "porch", 0.5f }, { "tower", 0.3f }, { "bay", 0.1f } } },
+        { "steampunk", { { "annex", 0.35f }, { "tower", 0.3f }, { "bay", 0.15f } } },
+    };
+    for (const auto& t : tests) {
+        const BuildingStyle* s = StructStyle_Get(t.name);
+        ASSERT_TRUE(s != nullptr) << t.name << " not found";
+        ASSERT_EQ(s->extras.size(), t.pairs.size()) << t.name << " extras count";
+        for (size_t i = 0; i < t.pairs.size(); ++i) {
+            EXPECT_EQ(s->extras[i].first, t.pairs[i].first) << t.name << " extras[" << i << "] name";
+            EXPECT_NEAR(s->extras[i].second, t.pairs[i].second, 0.0001f) << t.name << " extras[" << i << "] chance";
+        }
+    }
 }
 
 } // namespace

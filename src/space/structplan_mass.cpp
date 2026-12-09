@@ -29,6 +29,8 @@ bool SpCellIn(const SpRect& r, int x, int y) {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
+bool SpIsFormKind(const std::string& k) { return k == "main" || k == "wing"; }
+
 // The massing forms: F is how much of the storey area a form's footprint gives back, so its short side shrinks
 // as the form gets less dense; vols is how many volumes it builds, the most rooms it splits over; fallback is the
 // row a form that will not hold the rooms drops to ("-" for the rectangle, which covers everything).
@@ -200,6 +202,70 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
     m.volumes = rects;
     m.form = kFormRows[row].name;
     m.w = W; m.h = D;
+    // Volume 0 "main" carries every storey; a "wing" only serves floor 0, so its storeys are the plan's minus one, never below 1
+    m.kinds.assign(m.volumes.size(), "wing");
+    if (!m.volumes.empty()) m.kinds[0] = "main";
+    m.storeys.assign(m.volumes.size(), std::max(1, p.storeys - 1));
+    if (!m.volumes.empty()) m.storeys[0] = p.storeys;
+    // Modules (#3244 E6c): 0-3 small blocks attached outside the form; each style extra is drawn with its chance.
+    const BuildingStyle* st = StructStyle_Get(p.culture);
+    uint32_t mrng = Hash((uint64_t)seed ^ 0x6d6f64ull); // salted stream: the form's own draws never move
+    int placed = 0;
+    if (st) for (const auto& ex : st->extras) {
+        if (placed >= 3) break;
+        if (Unit(mrng) >= ex.second) continue;
+        const std::string kind = ex.first;
+        if (kind != "bay" && kind != "porch" && kind != "annex" && kind != "tower") continue;
+        const int md = kind == "bay" ? 2 : kind == "porch" ? 3 : kind == "annex" ? 4 : 5; // depth, bu
+        const int start = (int)(Unit(mrng) * 4.f) % 4; // seeded side order
+        bool ok = false;
+        for (size_t pv = 0; pv < m.volumes.size() && !ok; ++pv) {
+            if (kind != "annex" && pv != 0) continue; // bay/porch/tower attach to volume 0; annex to any form volume
+            const SpRect& V = m.volumes[pv];
+            for (int i = 0; i < 4 && !ok; ++i) {
+                const int side = (start + i) % 4; // 0 bottom, 1 right, 2 top, 3 left
+                const int L = (side == 0 || side == 2) ? V.w : V.h; // the side's length
+                const int mw = kind == "bay" ? 4 : kind == "tower" ? 5
+                             : kind == "porch" ? std::max(4, (int)std::ceil(0.4f * (float)L))
+                                               : std::max(4, (int)std::ceil(0.5f * (float)L)); // width along the side
+                if (mw > L && kind != "tower") continue; // the full width must fit the side
+                int t = 0; // offset along the side
+                if (kind == "tower") t = L >= mw ? (Unit(mrng) < 0.5f ? 0 : L - mw) : 0; // flush with a corner
+                else t = (int)(Unit(mrng) * (float)(L - mw + 1));
+                SpRect R;
+                if (side == 0)      R = SpRect{ V.x + t, V.y - md, mw, md };
+                else if (side == 1) R = SpRect{ V.x + V.w, V.y + t, md, mw };
+                else if (side == 2) R = SpRect{ V.x + t, V.y + V.h, mw, md };
+                else                R = SpRect{ V.x - md, V.y + t, md, mw };
+                bool bad = false; // overlaps no volume, form or already placed
+                for (const SpRect& o : m.volumes)
+                    if (R.x < o.x + o.w && o.x < R.x + R.w && R.y < o.y + o.h && o.y < R.y + R.h) { bad = true; break; }
+                if (bad) continue;
+                int x0 = 0, y0 = 0, x1 = m.w, y1 = m.h; // the form volumes span 0..m.w, 0..m.h
+                for (const SpRect& o : m.volumes) {
+                    x0 = std::min(x0, o.x); y0 = std::min(y0, o.y);
+                    x1 = std::max(x1, o.x + o.w); y1 = std::max(y1, o.y + o.h);
+                }
+                x0 = std::min(x0, R.x); y0 = std::min(y0, R.y);
+                x1 = std::max(x1, R.x + R.w); y1 = std::max(y1, R.y + R.h);
+                if (std::max(x1 - x0, y1 - y0) > maxI + 4) continue; // the band allows a module's reach
+                m.volumes.push_back(R);
+                m.kinds.push_back(kind);
+                m.storeys.push_back(kind == "bay" ? p.storeys : kind == "tower" ? p.storeys + 1 : 1);
+                ++placed;
+                ok = true;
+            }
+        }
+    }
+    // Recompute the bounding box; a module at negative coords shifts every volume so min x,y = 0.
+    int minX = 0, minY = 0, maxX = m.w, maxY = m.h;
+    for (const SpRect& v : m.volumes) {
+        minX = std::min(minX, v.x); minY = std::min(minY, v.y);
+        maxX = std::max(maxX, v.x + v.w); maxY = std::max(maxY, v.y + v.h);
+    }
+    if (minX < 0 || minY < 0)
+        for (SpRect& v : m.volumes) { v.x -= minX; v.y -= minY; }
+    m.w = maxX - minX; m.h = maxY - minY;
     return m;
 }
 
@@ -229,14 +295,19 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned /*se
 
         const size_t nV = m.volumes.size();
         std::vector<std::vector<int>> assigned(nV);
+        std::vector<int> formV; // floor 0 volumes: main and wing only; modules hold no rooms (E7)
+        for (size_t v = 0; v < nV; ++v)
+            if (m.kinds.size() != nV || SpIsFormKind(m.kinds[v])) formV.push_back((int)v);
         if (floor == 0) {
             std::vector<int> remaining(nV);
-            for (size_t v = 0; v < nV; ++v)
-                remaining[v] = m.volumes[v].w * m.volumes[v].h;
+            for (size_t v = 0; v < formV.size(); ++v) {
+                const int vol = formV[v];
+                remaining[vol] = m.volumes[vol].w * m.volumes[vol].h;
+            }
             for (int room : roomsF) {
-                int best = 0;
-                for (size_t v = 1; v < nV; ++v)
-                    if (remaining[v] > remaining[best]) best = (int)v;
+                int best = formV[0];
+                for (size_t v = 1; v < formV.size(); ++v)
+                    if (remaining[formV[v]] > remaining[best]) best = formV[v];
                 assigned[best].push_back(room);
                 remaining[best] -= AreaGuess(p.rooms[room].sizeClass);
             }
@@ -244,14 +315,16 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned /*se
             // Keep every volume occupied when a larger volume can spare its smallest room.
             for (;;) {
                 int empty = -1;
-                for (size_t v = 0; v < nV; ++v) {
-                    if (assigned[v].empty()) { empty = (int)v; break; }
+                for (size_t v = 0; v < formV.size(); ++v) {
+                    const int vol = formV[v];
+                    if (assigned[vol].empty()) { empty = vol; break; }
                 }
                 if (empty < 0) break;
                 int donor = -1;
-                for (size_t v = 0; v < nV; ++v) {
-                    if (assigned[v].size() >= 2 && (donor < 0 || assigned[v].size() > assigned[donor].size()))
-                        donor = (int)v;
+                for (size_t v = 0; v < formV.size(); ++v) {
+                    const int vol = formV[v];
+                    if (assigned[vol].size() >= 2 && (donor < 0 || assigned[vol].size() > assigned[donor].size()))
+                        donor = vol;
                 }
                 if (donor < 0) break;
                 assigned[empty].push_back(assigned[donor].back());
@@ -298,7 +371,7 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned /*se
                 }
             };
 
-        for (size_t v = 0; v < nV; ++v)
+        for (int v : formV)
             if (!assigned[v].empty()) bsp(m.volumes[v], assigned[v]);
     }
 
@@ -307,7 +380,7 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned /*se
 
 // Doors (#3244 E6): one gap cell per shared wall, one exterior door per "outside" link, then repairs that
 // connect rooms left unreachable. Doors are appended to `doors`; repairs are returned.
-int StructPlan_DoorsV2(const StructPlan& p, const SpLayout& L, std::vector<SpDoor>& doors, std::vector<SpIssue>& issues) {
+int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, std::vector<SpDoor>& doors, std::vector<SpIssue>& issues) {
     // 1. Per link: an exterior door for each "outside" end; a wall door on room b's side for each other pair.
     std::vector<int> extRoom; // exterior-door room index per link, -1 when the link gets no exterior door
     for (const SpLink& lnk : p.links) {
@@ -384,7 +457,10 @@ int StructPlan_DoorsV2(const StructPlan& p, const SpLayout& L, std::vector<SpDoo
                 bool inRoom = false;
                 for (size_t j = 0; j < nR; ++j)
                     if ((int)j != r && p.rooms[j].floor == f && SpCellIn(L.rooms[j], nx, ny)) { inRoom = true; break; }
-                if (!inRoom) cells.push_back(side == 0 || side == 2 ? bx : by);
+                bool inModule = false;
+                for (size_t v = 0; v < m.volumes.size(); ++v)
+                    if (!SpIsFormKind(m.kinds[v]) && SpCellIn(m.volumes[v], nx, ny)) { inModule = true; break; }
+                if (!inRoom && !inModule) cells.push_back(side == 0 || side == 2 ? bx : by);
             }
             if (cells.empty()) continue;
             const int mid = (cells.front() + cells.back()) / 2;
@@ -485,10 +561,11 @@ TEST(StructMass, FormsValid) {
             const std::string at = std::string(kindName) + " " + size + " " + formName + " n" + std::to_string(nRooms)
                                  + " seed " + std::to_string(seed);
             ASSERT_GE(m.volumes.size(), 1u) << at;
-            for (const SpRect& v : m.volumes) {
-              EXPECT_GE(v.w, 4) << at;
-              EXPECT_GE(v.h, 4) << at;
-            }
+            for (size_t v = 0; v < m.volumes.size(); ++v)
+              if (SpIsFormKind(m.kinds[v])) {
+                EXPECT_GE(m.volumes[v].w, 4) << at;
+                EXPECT_GE(m.volumes[v].h, 4) << at;
+              }
             for (size_t i = 0; i < m.volumes.size(); ++i)
               for (size_t j = i + 1; j < m.volumes.size(); ++j) {
                 const SpRect& a = m.volumes[i];
@@ -506,7 +583,8 @@ TEST(StructMass, FormsValid) {
                   queue.push_back(o);
                 }
             for (size_t o = 0; o < m.volumes.size(); ++o) EXPECT_TRUE(seen[o]) << at;
-            EXPECT_LE(std::max(m.w, m.h), maxI) << at;
+            // A module may push the bounding box past the form's band.
+            EXPECT_LE(std::max(m.w, m.h), maxI + 4) << at;
             int area = 0;
             for (const SpRect& v : m.volumes) area += v.w * v.h;
             // The rooms' guesswork is rounded up, so the footprint may come out under 20 n; the form's own
@@ -598,10 +676,11 @@ TEST(StructMass, FitsProgram200Seeds) {
             }
             const SpMass m = StructPlan_Mass(p, seed);
             ASSERT_GE(m.volumes.size(), 1u) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
-            for (const SpRect& v : m.volumes) {
-              EXPECT_GE(v.w, 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
-              EXPECT_GE(v.h, 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
-            }
+            for (size_t v = 0; v < m.volumes.size(); ++v)
+              if (SpIsFormKind(m.kinds[v])) {
+                EXPECT_GE(m.volumes[v].w, 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
+                EXPECT_GE(m.volumes[v].h, 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
+              }
             for (size_t i = 0; i < m.volumes.size(); ++i)
               for (size_t j = i + 1; j < m.volumes.size(); ++j) {
                 const SpRect& a = m.volumes[i];
@@ -617,7 +696,8 @@ TEST(StructMass, FitsProgram200Seeds) {
             EXPECT_EQ(m.w, maxX) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             EXPECT_EQ(m.h, maxY) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             EXPECT_GE(std::max(m.w, m.h), minI) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
-            EXPECT_LE(std::max(m.w, m.h), maxI) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
+            // A module may push the bounding box past the form's band.
+            EXPECT_LE(std::max(m.w, m.h), maxI + 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             int area = 0;
             for (const SpRect& v : m.volumes) area += v.w * v.h;
             // The form's F shares the storey area between the footprint sides, so the footprint may come out
@@ -672,7 +752,8 @@ TEST(StructLayout, BspNoOverlapFullCover) {
             std::sort(floorValues.begin(), floorValues.end());
 
             int footprintArea = 0;
-            for (const SpRect& v : m.volumes) footprintArea += v.w * v.h;
+            for (size_t v = 0; v < m.volumes.size(); ++v)
+              if (SpIsFormKind(m.kinds[v])) footprintArea += m.volumes[v].w * m.volumes[v].h;
             int vol0Area = m.volumes[0].w * m.volumes[0].h;
             for (int floor : floorValues) {
               std::vector<SpRect> rects;
@@ -733,7 +814,7 @@ TEST(StructLayout, AllRoomsReachable200Seeds) {
             const SpLayout L = StructPlan_LayoutV2(p, m, seed);
             std::vector<SpDoor> doors;
             std::vector<SpIssue> issues;
-            const int repairs = StructPlan_DoorsV2(p, L, doors, issues);
+            const int repairs = StructPlan_DoorsV2(p, m, L, doors, issues);
             EXPECT_TRUE(issues.empty()) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             EXPECT_LE(repairs, 3) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             for (const SpDoor& d : doors) {
@@ -763,7 +844,12 @@ TEST(StructLayout, AllRoomsReachable200Seeds) {
                 bool inVolume = false;
                 for (const SpRect& v : m.volumes)
                   if (SpCellIn(v, nx, ny)) { inVolume = true; break; }
-                if (inRoom || !inVolume) ++good;
+                bool inModule = false;
+                for (size_t v = 0; v < m.volumes.size(); ++v)
+                  if (!SpIsFormKind(m.kinds[v]) && SpCellIn(m.volumes[v], nx, ny)) { inModule = true; break; }
+                // A neighbour inside a module volume leads into the building's own shell (a bay/porch/annex/tower is
+                // part of the building, not outside) - good, like standing inside another room.
+                if (inRoom || !inVolume || inModule) ++good;
               }
               EXPECT_GE(good, 1) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             }
@@ -772,6 +858,93 @@ TEST(StructLayout, AllRoomsReachable200Seeds) {
       }
     }
   }
+}
+
+TEST(StructMass, ModulesAttach) {
+  // Every module the massing attaches must sit flush against the form it hangs off, inside the size band.
+  bool sawBay = false, sawPorch = false, sawAnnex = false, sawTower = false;
+  for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+    const StructKind* k = StructKind_Get(kindName);
+    if (k == nullptr) continue;
+    for (const std::string& culture : k->cultures) {
+      const BuildingStyle* st = StructStyle_Get(culture);
+      if (st == nullptr) continue;
+      for (const char* size : { "small", "medium", "large" }) {
+        for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
+          // The kind's own size line bounds the longer footprint side.
+          int minI = 6, maxI = 10;
+          for (const SpSizeClass& sc : k->sizes) {
+            if (sc.name == size) { minI = (int)sc.minSide; maxI = (int)sc.maxSide; break; }
+          }
+          for (unsigned seed = 0; seed < 200; ++seed) {
+            SiteBrief brief;
+            brief.building = kindName;
+            brief.culture = culture;
+            brief.size = size;
+            brief.storeys = storeys;
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+            const SpMass m = StructPlan_Mass(p, seed);
+            const std::string at = std::string(kindName) + " " + culture + " " + size + " " + std::to_string(storeys)
+                                 + " seed " + std::to_string(seed);
+            ASSERT_EQ(m.kinds.size(), m.volumes.size()) << at;
+            ASSERT_EQ(m.storeys.size(), m.volumes.size()) << at;
+            ASSERT_GE(m.volumes.size(), 1u) << at;
+            EXPECT_EQ(m.kinds[0], "main") << at;
+            EXPECT_EQ(m.storeys[0], p.storeys) << at;
+            int modules = 0;
+            for (size_t v = 0; v < m.volumes.size(); ++v) {
+              const std::string& kind = m.kinds[v];
+              const SpRect& R = m.volumes[v];
+              EXPECT_TRUE(kind == "main" || kind == "wing" || kind == "bay" || kind == "annex" || kind == "porch"
+                          || kind == "tower") << at;
+              if (SpIsFormKind(kind)) continue;
+              ++modules;
+              if (kind == "bay") sawBay = true;
+              else if (kind == "porch") sawPorch = true;
+              else if (kind == "annex") sawAnnex = true;
+              else if (kind == "tower") sawTower = true;
+              // Storeys follow the module: a bay carries the whole building, a tower one more, the rest one.
+              const int want = kind == "bay" ? p.storeys : kind == "tower" ? p.storeys + 1 : 1;
+              EXPECT_EQ(m.storeys[v], want) << at;
+              // Attached: the module shares a wall segment with some form volume, over its full width along that wall.
+              bool attached = false;
+              for (size_t o = 0; o < m.volumes.size() && !attached; ++o) {
+                if (o == v || !SpIsFormKind(m.kinds[o])) continue;
+                const SpSeg seg = SpShared(R, m.volumes[o]);
+                if (seg.orient < 0) continue;
+                const int span = seg.hi - seg.lo;
+                if (kind == "tower") { if (span >= 4) attached = true; }
+                else if ((seg.orient == 1 ? span == R.w : span == R.h)) attached = true;
+              }
+              EXPECT_TRUE(attached) << at;
+            }
+            EXPECT_LE(modules, 3) << at;
+            for (size_t i = 0; i < m.volumes.size(); ++i)
+              for (size_t j = i + 1; j < m.volumes.size(); ++j) {
+                const SpRect& a = m.volumes[i];
+                const SpRect& b = m.volumes[j];
+                EXPECT_FALSE(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) << at;
+              }
+            // The bounding box covers every volume, and a module may push it past the form's band by at most 4 bu.
+            int minX = 0, minY = 0, maxX = 0, maxY = 0;
+            for (const SpRect& v : m.volumes) {
+              minX = std::min(minX, v.x); minY = std::min(minY, v.y);
+              maxX = std::max(maxX, v.x + v.w); maxY = std::max(maxY, v.y + v.h);
+            }
+            EXPECT_EQ(m.w, maxX - minX) << at;
+            EXPECT_EQ(m.h, maxY - minY) << at;
+            EXPECT_LE(std::max(m.w, m.h), maxI + 4) << at;
+          }
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(sawBay) << "no bay attached anywhere in the sweep";
+  EXPECT_TRUE(sawPorch) << "no porch attached anywhere in the sweep";
+  EXPECT_TRUE(sawAnnex) << "no annex attached anywhere in the sweep";
+  EXPECT_TRUE(sawTower) << "no tower attached anywhere in the sweep";
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
