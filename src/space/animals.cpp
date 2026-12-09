@@ -1733,6 +1733,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 }
             for (Percept& p : bi.others) if (p.id & kPlayerPercept) p.heard = simClock - a.heardPlayerAt < 4.0;
             Brain_SeedFromId(a.brain, a.netId); // (#3092) one seed per creature, so a group does not move in lockstep
+            Brain_SeedPersonality(a.brain, *cs, a.netId); // (#3249) the individual's knobs, from its id (never saved)
             bo = Brain_Step(a.brain, *cs, bi, brainDt);
             a.lastBo = bo; a.lastDecideAt = simClock;
             if (bo.picked && bo.moveKind != MoveKind::Approach) {
@@ -1742,7 +1743,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             } else { bo = a.lastBo; bo.windUpStarted = bo.strike = false; bo.feint = bo.picked = false; ++gAiReused; } // (#1650) between decisions
             if (bo.mood == Mood::Idle && Rand01(a.rng) < step / 12.0f) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos); // (#1363) an idle call now and then (~12 s)
             if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { const Percept* pp = nullptr; for (const Percept& q : bi.others) if (q.id & kPlayerPercept) pp = &q;
-                printf("creature %s %llu: mood %s, player %.1f m seen %d heard %d safe %d, flee %.1f, health %.0f\n", s.id.c_str(), (unsigned long long)a.netId, Mood_Name(bo.mood), pp ? pp->dist : -1.0f, pp ? (int)pp->seen : -1, pp ? (int)pp->heard : -1, pp ? (int)pp->safe : -1, a.fleeTimer, a.health); }
+                printf("creature %s %llu: mood %s, player %.1f m seen %d heard %d safe %d, flee %.1f, health %.0f pers %s\n", s.id.c_str(), (unsigned long long)a.netId, Mood_Name(bo.mood), pp ? pp->dist : -1.0f, pp ? (int)pp->seen : -1, pp ? (int)pp->heard : -1, pp ? (int)pp->safe : -1, a.fleeTimer, a.health, Creature_Personality(*cs, a.netId).name.c_str()); }
             if ((bo.mood == Mood::Alert || bo.mood == Mood::Chase) && (before == Mood::Idle || before == Mood::Sleep || before == Mood::Wander))
                 FxEvent(a, *cs, CreatureEvent::Alert, body->id, selfPos);
             if (bo.mood == Mood::Flee || bo.mood == Mood::Retreat) { a.fleeTimer = std::max(a.fleeTimer, a.brain.timer); a.fleeFrom = bo.goal; a.fleeFromPlayer = false; }
