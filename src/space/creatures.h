@@ -136,6 +136,7 @@ struct CreatureSpec {
     // dartSpeed m/s; immune=bleed,poison: those effects never take.
     bool ranged = false, dart = false, immuneBleed = false, immunePoison = false;
     float dartSpeed = 28.0f;
+    std::string launcher; // (#3291) ranged=<id>: the launcher row (ranged_weapons.txt) that filled the throw/dart fields; "" none
     // (#1226) split=1: a slashing or piercing hit that leaves it with more than 6 health splits it in two (blunt and fire's burn
     // don't), up to two generations; corrode=N: its touch wears a held tool by N strokes (and a tool that hits it by a third of
     // that); wet=1: it spawns only where the cave is wet (by the water and sumps).

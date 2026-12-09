@@ -16,6 +16,7 @@
 #include "player.h"
 #include "playerinput.h"
 #include "projectiles.h"
+#include "rangedweapons.h"
 #include "scene.h"
 #include "survival.h"
 #include "terraintool.h"
@@ -33,13 +34,7 @@ namespace {
 constexpr uint8_t kListener = 2;        // the player's weapons (0: creature shots, 1: spells)
 constexpr uint8_t kRemoteListener = 3;  // (#1222) a host: its joined players' weapons
 constexpr float kMinAim = 0.1f;         // s of RMB before LMB throws (a tap of both is not a throw)
-constexpr double kCooldown = 0.6;       // s between throws (GUESS)
-constexpr float kStaminaCost = 8.0f;    // a throw (GUESS: a light swing's cost)
-constexpr float kSpearDamageScale = 1.25f; // a thrown spear: its thrust's damage x this (GUESS: committing the spear pays)
 constexpr float kArcStep = 1.0f / 30.0f, kArcTime = 3.0f; // s: the shown arc's step and length
-// A bow (combat doc section 7): a full draw takes 0.8 s and shoots 60 m/s (a quick shot: the arrow row's 45). Half the
-// damage on a quick shot, all of it drawn (GUESS); the view narrows to 70 % while drawn (GUESS).
-constexpr float kBowDraw = 0.8f, kBowFullSpeed = 60.0f, kBowQuickDamage = 0.5f, kBowZoom = 0.7f;
 
 bool gAiming = false;
 float gAimFor = 0.0f, gDraw = 0.0f, gFov = 1.0f;
@@ -49,36 +44,33 @@ int gThrows = 0, gHits = 0, gRemoteHits = 0;
 uint64_t gArcBody = 0;
 std::vector<DVec3> gArc;
 
-// What the held item shoots: the kind, and the ammo it uses (the held item itself for a thrown one; "" none carried).
+// What the held item shoots: the launcher, the kind, and the ammo it uses (the held item itself for a thrown one;
+// "" none carried).
 struct Shot {
     ProjKind kind{};
     std::string ammo;
     bool fromCell = false; // thrown: the selected cell itself (a composed spear keeps its record)
-    bool bow = false;
+    const Launcher* launcher = nullptr; // the row that says what it fires and what it costs
+    bool draws() const { return launcher && launcher->draw > 0.0f; }
 };
 // `inv`: whose ammo (the local player's, or a joined player's as the server keeps it, #1222).
 bool ShotFor(const std::string& held, const Inventory& inv, Shot& out) {
     out = Shot{};
-    if (held == "throwing_stone" || held == "weapon_spear") {
-        out.ammo = held; out.fromCell = true;
-        return Proj_KindNamed(held == "throwing_stone" ? "thrown_stone" : "thrown_spear", out.kind);
-    }
-    if (held == "weapon_sling") { // (GUESS: throwing stones first, then plain stone, then gravel)
-        for (const char* a : { "throwing_stone", "stone", "gravel" }) if (inv.count(a) >= 1) { out.ammo = a; break; }
-        return Proj_KindNamed("sling_stone", out.kind);
-    }
-    if (held == "weapon_bow") { // the best arrow carried (GUESS); each arrow is its own kind (its row's id)
-        out.bow = true;
-        for (const char* a : { "arrow_iron", "arrow_bronze", "arrow_flint" }) if (inv.count(a) >= 1) { out.ammo = a; break; }
-        return Proj_KindNamed(out.ammo.empty() ? "arrow_flint" : out.ammo, out.kind);
-    }
-    return false;
+    const Launcher* l = Launcher_ForItem(held);
+    if (!l) return false;
+    out.launcher = l;
+    if (!l->ammo.empty() && l->ammo[0] == "self") { out.ammo = held; out.fromCell = true; }
+    else { for (const std::string& a : l->ammo) if (inv.count(a) >= 1) { out.ammo = a; break; } }
+    const std::string kindId = !l->kind.empty() ? l->kind : (!out.ammo.empty() ? out.ammo : l->dryKind);
+    return Proj_KindNamed(kindId, out.kind);
 }
 float ShotSpeed(const Shot& shot, float draw) {
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
-    return shot.bow ? spec.speed + (kBowFullSpeed - spec.speed) * draw : spec.speed;
+    return Launcher_Speed(*shot.launcher, spec.speed, draw);
 }
-const char* NoAmmoText(const Shot& shot) { return shot.bow ? "No arrows" : "Nothing to sling: carry stones or gravel"; }
+const char* NoAmmoText(const Shot& shot) {
+    return shot.launcher->noAmmo.empty() ? "No ammo" : shot.launcher->noAmmo.c_str();
+}
 DamageEvent ShotDamage(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
     DamageEvent e;
@@ -180,7 +172,7 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
     Shot shot;
     if (!ShotFor(held, inv, shot)) { why = "not a ranged weapon"; return false; }
     if (shot.ammo.empty()) { why = NoAmmoText(shot); return false; }
-    draw = shot.bow ? std::clamp(draw, 0.0f, 1.0f) : 0.0f;
+    draw = shot.draws() ? std::clamp(draw, 0.0f, 1.0f) : 0.0f;
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
     out = ProjSpawn{};
     out.body = body; out.pos = from; out.vel = Vector3Scale(Vector3Normalize(dir), ShotSpeed(shot, draw)); out.kind = shot.kind;
@@ -193,13 +185,13 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
         if (inv.grid()[cell].hasData()) out.itemData = inv.takeInstance(cell).data;
         else if (!inv.removeAmount(held, 1.0)) { why = "not carried"; return false; }
     } else if (!inv.removeAmount(shot.ammo, 1.0)) { why = NoAmmoText(shot); return false; }
-    out.damage = spec.damage > 0.0f ? spec.damage : kSpearDamageScale * Weapon_BaseDamage(held, out.itemData);
-    if (shot.bow) out.damage *= kBowQuickDamage + (1.0f - kBowQuickDamage) * draw;
+    out.damage = (spec.damage > 0.0f ? spec.damage : Weapon_BaseDamage(held, out.itemData)) * shot.launcher->damage * Launcher_DamageShare(*shot.launcher, draw);
     return true;
 }
 
-double Ranged_Cooldown() { return kCooldown; }
-float Ranged_StaminaCost() { return kStaminaCost; }
+// The host has no held item to look up: the struct defaults are the player rows' cooldown and stamina cost.
+double Ranged_Cooldown() { return (double)Launcher{}.rate; }
+float Ranged_StaminaCost() { return Launcher{}.stamina; }
 int Ranged_RemoteHits() { return gRemoteHits; }
 
 uint32_t Ranged_Spawn(const ProjSpawn& s) {
@@ -214,7 +206,10 @@ bool Combat7_On() {
     return on;
 }
 
-bool Ranged_RmbAims(const std::string& held) { return Combat7_On() && (held == "throwing_stone" || held == "weapon_sling" || held == "weapon_bow"); }
+bool Ranged_RmbAims(const std::string& held) {
+    const Launcher* l = Launcher_ForItem(held);
+    return Combat7_On() && l && l->aimRmb;
+}
 float Ranged_Draw() { return gDraw; }
 float Ranged_FovScale() { return gFov; }
 bool Ranged_Aiming() { return gAiming; }
@@ -249,8 +244,8 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     gAiming = true;
     terrainTool.aimingThrow = true;
     gAimFor = was ? gAimFor + dt : 0.0f;
-    gDraw = shot.bow ? std::clamp(gAimFor / kBowDraw, 0.0f, 1.0f) : 0.0f;
-    ease(shot.bow ? 1.0f - (1.0f - kBowZoom) * gDraw : 1.0f);
+    gDraw = shot.draws() ? std::clamp(gAimFor / shot.launcher->draw, 0.0f, 1.0f) : 0.0f;
+    ease(shot.draws() ? 1.0f - (1.0f - shot.launcher->zoom) * gDraw : 1.0f);
 
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
     const float speed = ShotSpeed(shot, gDraw);
@@ -276,7 +271,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     if (!in.hit(Act::Primary) || gAimFor < kMinAim || SimTime() < gNextThrow) return;
     gPrimaryLatch.consume(); // (the press is the throw's: no dig or swing on the same hold)
     if (shot.ammo.empty()) { GameUI_Toast(NoAmmoText(shot)); Audio_Play(Sfx::Error, 0.3f); return; }
-    if (survival.stamina < kStaminaCost) { GameUI_Toast("Too tired to throw"); return; }
+    if (survival.stamina < shot.launcher->stamina) { GameUI_Toast("Too tired to throw"); return; }
 
     if (gNetRole == NetRole::Client) {
         // (#1222) A joined player: the server throws (it pays the ammo from the inventory it keeps, which comes back as
@@ -297,9 +292,9 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
         if (!Ranged_MakeShot(held, inventory, cell, here->netId, from, look, gDraw, 0, s, why)) return;
         Ranged_Spawn(s);
     }
-    survival.stamina = std::max(0.0f, survival.stamina - kStaminaCost);
+    survival.stamina = std::max(0.0f, survival.stamina - shot.launcher->stamina);
     survival.staminaUsedAt = SimTime();
-    gNextThrow = SimTime() + kCooldown;
+    gNextThrow = SimTime() + shot.launcher->rate;
     ++gThrows;
     ++terrainTool.swings; // (the hands animate a swing)
     Audio_Play(Sfx::Jump, 0.35f, 1.7f);
