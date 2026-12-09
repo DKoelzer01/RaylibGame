@@ -510,7 +510,6 @@ TEST_F(SkillsTest, SaveTextRoundTrips) {
 TEST(SkillsData, TheShippedTableLoadsCleanly) {
     UnitTest::EnsureItemDB();
     EXPECT_TRUE(Skills_Load("resources/data/skills.txt"));
-    EXPECT_GE(Skills_All().size(), 8u) << "slice 1's skills";
     for (const PerkDef& p : Skills_Perks()) {
         EXPECT_NE(Skills_Find(p.skill), nullptr) << p.id;
         for (const std::string& q : p.needs) EXPECT_NE(Skills_FindPerk(q), nullptr) << p.id << " needs " << q;
@@ -532,6 +531,26 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         for (const std::string& q : p.needs) { const PerkDef* n = Skills_FindPerk(q); if (n) EXPECT_EQ(n->skill, p.skill) << p.id << " needs " << q << " of another skill"; }
     }
     for (const SkillDef& s : Skills_All()) EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
+}
+
+TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills are one tree now; old saves pour into it
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const SkillDef* e = Skills_Find("excavation");
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->group, "work");
+    EXPECT_EQ(Skills_Find("mining"), nullptr);
+    EXPECT_EQ(Skills_Find("digging"), nullptr);
+    EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
+    EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
+    EXPECT_EQ(Skills_All().size(), 7u);
+    SkillState s;
+    ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
+    ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
+    ASSERT_TRUE(Skills_LoadLine(s, "perk quick_pick 2"));
+    ASSERT_TRUE(Skills_LoadLine(s, "perk quick_spade 1"));
+    EXPECT_NEAR(s.xp["excavation"], 2490.75, 1e-3) << "both old skills' XP pours into the new one";
+    EXPECT_EQ(s.ranks["quick_pick"], 2);
+    EXPECT_EQ(s.ranks["quick_spade"], 1);
 }
 
 TEST(SkillsData, TheNewTreesStackRankByRank) { // (#919) about +10% a rank, added across perks (then times the suit's)
