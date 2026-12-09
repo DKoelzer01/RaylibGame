@@ -17,6 +17,8 @@
 #include "avatar.h" // (#1225) humanoid creatures
 #include "artdraw.h"     // (#2452) species drawn by a .glb
 #include "artregistry.h"
+#include "creaturelegs.h" // (#3088) foot IK
+#include "legik.h"
 #include "locallights.h"
 #include "lightlevel.h"
 #include "toolwear.h" // (#1226) an ooze corrodes tools
@@ -2643,8 +2645,46 @@ static void SentinelEye(const Species& s, const Animal& a) {
     DrawCubeB({ 0, sz.y * 0.72f, sz.x * 0.36f }, sz.z * 0.22f, sz.y * 0.1f, sz.x * 0.04f, eye);
 }
 
+// (#3088) The code model's legs for the foot IK (legs::Layout): DrawAnimalModel's proportions, standing.
+static void CodeLegLayout(const Species& s, legs::Layout& L) {
+    const Vector3 sz = s.size;
+    const float legH = sz.y * (s.biped ? 0.45f : 0.42f), bodyH = sz.y - legH, len = sz.x * (s.longBody ? 1.1f : 1.0f);
+    L.n = s.biped ? 2 : s.hexa ? 6 : 4;
+    for (int l = 0; l < L.n; ++l) {
+        const bool right = l & 1, front = s.biped ? true : s.hexa ? (l >> 1) == 0 : (l & 2) != 0;
+        const int row = l >> 1;
+        const float hipZ = s.biped ? 0.0f : s.hexa ? (0.34f - 0.34f * row) * len : (front ? 0.3f : -0.33f) * len;
+        const float w = sz.z * (s.biped ? 0.1f : s.hexa ? 0.1f : 0.16f);
+        L.hip[l] = { (right ? 0.32f : -0.32f) * sz.z * (s.hexa ? 1.3f : 1.0f), legH + bodyH * 0.15f, hipZ };
+        L.upper[l] = legH * 0.55f; L.lower[l] = legH * 0.5f;
+        L.sole[l] = w * 0.25f; // the hoof's half height: its sole on the ground
+        L.out[l] = s.hexa ? (right ? 0.45f : -0.45f) * (L.upper[l] + L.lower[l]) : 0.0f; // six legs stand splayed
+        L.pole[l] = s.hexa ? Vector3{ right ? 1.0f : -1.0f, 1.0f, 0.0f } : front ? Vector3{ 0, 0, -1 } : Vector3{ 0, 0, 1 }; // as the old knees
+        L.side[l] = right ? 1 : -1;
+        L.row[l] = s.biped ? 0 : s.hexa ? row : (front ? 0 : 1);
+    }
+}
+
+// (#3088) A limb box from joint a to joint b in the current frame (its length along a->b, its width across the frame's x).
+static void SegB(Vector3 a, Vector3 b, float w, float d, Color c) {
+    const Vector3 ab = Vector3Subtract(b, a);
+    const float len = Vector3Length(ab);
+    if (len < 1e-5f) return;
+    const Vector3 y = Vector3Scale(ab, -1.0f / len); // the box hangs along -y from a
+    Vector3 x = Vector3Subtract({ 1, 0, 0 }, Vector3Scale(y, y.x));
+    if (Vector3Length(x) < 1e-4f) x = Vector3Subtract({ 0, 0, 1 }, Vector3Scale(y, y.z));
+    x = Vector3Normalize(x);
+    const Vector3 z = Vector3CrossProduct(x, y);
+    const Matrix m = { x.x, y.x, z.x, a.x, x.y, y.y, z.y, a.y, x.z, y.z, z.z, a.z, 0, 0, 0, 1 };
+    rlPushMatrix();
+    rlMultMatrixf(MatrixToFloat(m));
+    DrawCubeB({ 0, -len * 0.5f, 0 }, w, len, d, c);
+    rlPopMatrix();
+}
+
+// ik, lay (#3088): the legs' IK this frame (null, or weight under 0.5: the old cycle).
 template <typename ShadeFn>
-static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
+static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, const legs::Result* ik = nullptr, const legs::Layout* lay = nullptr) {
     const Vector3 sz = s.size;                       // length (z), height (y), width (x)
     if (s.blob) { // (#1226) a mineral ooze: a wobbling heap, half its own green and half the colour of the ore it ate, with lumps of it
         const ItemDef* od = a.ore.empty() ? nullptr : itemDB.find(a.ore);
@@ -2677,7 +2717,9 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
     const float legH = sz.y * (s.biped ? 0.45f : 0.42f);
     const float lower = resting ? legH * 0.75f : 0.0f;              // folded legs: the body sinks
     const float swing = std::min(0.75f, a.moveSpeed * 0.22f);       // stride angle grows with speed
-    auto box = [&](Vector3 at, Vector3 size, float pitchDeg, float yawDeg, Color c) {
+    const bool useIk = ik && lay && lay->n > 0 && ik->weight > 0.5f && !resting; // (#3088) feet on the ground, body to them
+    if (useIk) { rlPushMatrix(); rlMultMatrixf(MatrixToFloat(ik->figure)); }
+    auto box =[&](Vector3 at, Vector3 size, float pitchDeg, float yawDeg, Color c) {
         rlPushMatrix();
         rlTranslatef(at.x, at.y, at.z);
         if (yawDeg != 0.0f) rlRotatef(yawDeg, 0, 1, 0);
@@ -2742,6 +2784,13 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
         const float hipZ = s.biped ? 0.0f : s.hexa ? (0.34f - 0.34f * row) * len : (front ? 0.3f : -0.33f) * len;
         const Vector3 hip = { (right ? 0.32f : -0.32f) * sz.z * (s.hexa ? 1.3f : 1.0f), bodyY + bodyH * 0.15f, hipZ };
         const float upper = legH * 0.55f, lowerLen = legH * 0.5f, w = sz.z * (s.biped ? 0.1f : s.hexa ? 0.1f : 0.16f);
+        if (useIk && l < lay->n) { // (#3088) thigh and shin to the foot's target, the hoof flat under it
+            const legik::TwoBone sb = legik::SolveTwoBone(lay->hip[l], ik->foot[l], lay->upper[l], lay->lower[l], lay->pole[l]);
+            SegB(lay->hip[l], sb.knee, w * 1.15f, w * 1.15f, legC);
+            SegB(sb.knee, sb.foot, w, w, legC);
+            DrawCubeB({ sb.foot.x, sb.foot.y, sb.foot.z + w * 0.15f }, w * 1.1f, w * 0.5f, w * 1.4f, shade(s.head, 0.6f));
+            continue;
+        }
         rlPushMatrix();
         rlTranslatef(hip.x, hip.y, hip.z);
         if (s.hexa) rlRotatef(right ? 40.0f : -40.0f, 0, 0, 1); // splayed out sideways
@@ -2753,6 +2802,7 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade) {
         DrawCubeB({ 0, -lowerLen, w * 0.15f }, w * 1.1f, w * 0.5f, w * 1.4f, shade(s.head, 0.6f));   // hoof / foot
         rlPopMatrix();
     }
+    if (useIk) rlPopMatrix();
 }
 
 static int drawnLast = 0;
@@ -2760,7 +2810,7 @@ int Animals_DrawnCount() { return drawnLast; }
 
 // An animal's frame this frame (render space): its feet, axes (r, u, f; right-handed, f its heading) and size factor.
 // False when it isn't drawn: no body, over 160 m away or out of view.
-struct AnimalView { DVec3 at; Vector3 base, r, u, f; float k; }; // at: body-local, interpolated
+struct AnimalView { DVec3 at; Vector3 base, r, u, f; float k; Vector3 lr, lu, lf; }; // at: body-local, interpolated; lr, lu, lf: the axes body-local (#3088)
 static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string, Planetoid*>& bodies, AnimalView& v) {
     auto bit = bodies.find(a.body);
     Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
@@ -2780,13 +2830,30 @@ static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string
     const Vector3 lup = Vector3Normalize(at.toFloat());
     Vector3 east, north;
     TangentFrame(lup, east, north);
-    v.f = body->dirToWorld(Vector3Add(Vector3Scale(east, cosf(heading)), Vector3Scale(north, sinf(heading))));
-    v.u = body->dirToWorld(a.clinging ? Vector3Negate(lup) : lup); // (#1224) upside down on a ceiling
+    v.lf = Vector3Add(Vector3Scale(east, cosf(heading)), Vector3Scale(north, sinf(heading)));
+    v.lu = a.clinging ? Vector3Negate(lup) : lup; // (#1224) upside down on a ceiling
+    v.lr = Vector3CrossProduct(v.lu, v.lf);
+    v.f = body->dirToWorld(v.lf);
+    v.u = body->dirToWorld(v.lu);
     v.r = Vector3CrossProduct(v.u, v.f); // right-handed (r, u, f)
     v.k = 0.6f + 0.4f * a.age;
     // (#2140) Out of view: the body's box (a humanoid: 2 m tall), with room for swinging limbs, a held torch and a shield.
     const Vector3 ext = s.humanoid ? Vector3{ 1.0f, 2.0f, 1.0f } : Vector3Scale(s.size, v.k);
     return world.inView(Vector3Add(v.base, Vector3Scale(v.u, ext.y * 0.5f)), Vector3Length(ext) * 0.75f + 0.5f);
+}
+
+// (#3088) The foot IK is on unless RAYLIBGAME_FOOT_IK=0 (the old leg cycle, for A/B captures).
+static bool LegsOn() { static const bool on = !(getenv("RAYLIBGAME_FOOT_IK") && getenv("RAYLIBGAME_FOOT_IK")[0] == '0'); return on; }
+// (#3088) The legs' inputs for an animal drawn at v (body-local; no render space).
+static legs::Input LegInput(const Animal& a, const Species& s, const Planetoid* body, const AnimalView& v, Vector3 camPos) {
+    legs::Input in;
+    in.body = body; in.at = v.at; in.r = v.lr; in.u = v.lu; in.f = v.lf; in.k = v.k;
+    in.gait = a.gait; in.simCycle = 2.0f * std::max(0.25f, s.size.x * 0.45f); // Animals_Update's gait step: 2 pi per this
+    in.speed = std::max(0.0f, a.moveSpeed); in.walk = std::max(s.walk, 0.1f); in.run = std::max(s.run, in.walk + 0.1f);
+    in.near = Vector3Distance(v.base, camPos) < legs::kNearRange;
+    in.active = a.state != State::Rest && !a.clinging;
+    in.clock = GameClock();
+    return in;
 }
 
 // (#1225) A humanoid creature as an avatar: the avatar rig in its species' colours, a torch in hand (a thrower: a stone).
@@ -2819,6 +2886,7 @@ void Animals_SubmitArt(Scene& world) {
     static std::unordered_map<uint64_t, Eased> eased; // by netId
     static uint64_t frame = 0;
     ++frame;
+    legs::EndFrame(); // (#3088) the last frame's leg stats; forget creatures gone a while
     if (animals.empty()) { eased.clear(); return; }
     const float dt = GameFrameTime(), ease = std::clamp(dt / 0.3f, 0.0f, 1.0f);
     const float t = (float)GameClock();
@@ -2873,6 +2941,14 @@ void Animals_SubmitArt(Scene& world) {
         const Matrix obj = { v.r.x * v.k, v.u.x * v.k, v.f.x * v.k, v.base.x, v.r.y * v.k, v.u.y * v.k, v.f.y * v.k, v.base.y,
                              v.r.z * v.k, v.u.z * v.k, v.f.z * v.k, v.base.z, 0, 0, 0, 1 };
         Matrix local = entry->placement();
+        // (#3088) The rig's legs to the ground (stride-locked, planted near), the body tilted to the feet.
+        legs::Layout lay;
+        if (LegsOn() && !s.blob && legs::RigLayout(m, local, lay)) {
+            legs::Result ik;
+            legs::Solve(a.netId, lay, LegInput(a, s, bodies[a.body], v, world.camera.position), ik);
+            legs::ApplyToRig(m, local, ik, loco);
+            local = MatrixMultiply(local, ik.figure);
+        }
         ArtTint tint;
         if (s.blob) { // (#2672) the ooze as its code model: wobbling, smaller once split, its slime and lumps the ore's colours
             const ItemDef* od = a.ore.empty() ? nullptr : itemDB.find(a.ore);
@@ -2919,7 +2995,12 @@ void Animals_Draw3D(Scene& world) {
         rlPushMatrix();
         rlMultMatrixf(MatrixToFloat(m));
         rlScalef(k, k, k);
-        if (!SpeciesArt(s)) DrawAnimalModel(s, a, shade); // (#2452) else its .glb (Animals_SubmitArt)
+        if (!SpeciesArt(s)) { // (#2452) else its .glb (Animals_SubmitArt)
+            legs::Layout lay; legs::Result ik;
+            const bool legged = LegsOn() && !s.blob && !s.turret && !s.nest; // (#3088) foot IK
+            if (legged) { CodeLegLayout(s, lay); legs::Solve(a.netId, lay, LegInput(a, s, body, v, world.camera.position), ik); }
+            DrawAnimalModel(s, a, shade, legged ? &ik : nullptr, legged ? &lay : nullptr);
+        }
         else if (s.turret) SentinelEye(s, a);             // (#2672) the charge glow over the sentinel's .glb
         if ((int)i == aimed) DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * 1.15f, s.size.y * 1.1f, s.size.x * 1.15f, YELLOW);
         rlPopMatrix();
