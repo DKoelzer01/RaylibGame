@@ -1,4 +1,5 @@
 #include "llm/aigrammar.h"
+#include "llm/aijson.h"
 #include "llm/aischema.h"
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
@@ -24,7 +25,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
-    std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash]\n");
+    std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
@@ -401,7 +402,8 @@ int Check(const std::string& schemaId, const std::string& path) {
 //         hash = splitmix64 hash of (step * 131071 + id), pick candidate with max hash.
 // The first pass records chosen token ids; subsequent passes replay them.
 int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t steps,
-              const std::string& ctxJson, const std::string& impl, const std::string& walk) {
+              const std::string& ctxJson, const std::string& impl, const std::string& walk,
+              bool verify, const std::string& evalsPath, size_t cases) {
     LlmTokenizer tok;
     std::string err;
     if (!LoadTokenizer(modelPath, &tok, &err)) {
@@ -428,25 +430,47 @@ int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t 
         std::fprintf(stderr, "llmrun: %s\n", err.c_str());
         return 1;
     }
-    AiJson ctx;
-    if (!AiJson_Parse(ctxJson, &ctx, &err)) {
-        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-        return 1;
-    }
-    LlmGrammar g;
-    if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
-        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-        return 1;
-    }
-
     std::printf("vocab %d trie_nodes %zu build_ms %.3f flatten_ms %.3f\n", trie.vocab, trie.nodes.size(), buildMs, flatMs);
 
-    bool isNfa = (impl == "nfa");
-    bool isMidWalk = (walk == "mid");
+    std::vector<AiJson> ctxs;
+    if (!evalsPath.empty() && verify) {
+        FILE* f = fopen(evalsPath.c_str(), "rb");
+        if (f == nullptr) {
+            std::fprintf(stderr, "llmrun: cannot open %s\n", evalsPath.c_str());
+            return 1;
+        }
+        std::string text;
+        char buf[4096];
+        size_t got;
+        while ((got = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, got);
+        fclose(f);
 
-    // For replay: record the chosen token id at each step.
-    std::vector<int32_t> chosenIds;
-    chosenIds.reserve(steps);
+        size_t pos = 0;
+        while (pos < text.size() && ctxs.size() < cases) {
+            size_t nl = text.find('\n', pos);
+            std::string line = nl == std::string::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+            pos = nl == std::string::npos ? text.size() : nl + 1;
+            if (line.empty()) continue;
+            AiJson j;
+            if (!AiJson_Parse(line, &j, &err)) continue;
+            const AiJson* ctx = j.Get("ctx");
+            if (ctx == nullptr) continue;
+            ctxs.push_back(*ctx);
+        }
+    } else {
+        AiJson ctx;
+        if (!AiJson_Parse(ctxJson, &ctx, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        ctxs.push_back(ctx);
+    }
+    if (ctxs.empty()) {
+        std::fprintf(stderr, "llmrun: no contexts\n");
+        return 1;
+    }
+
+    bool isMidWalk = (walk == "mid");
 
     // Helper: compute candidates from a mask (size = trie.vocab), return ascending non-eos ids.
     auto candidatesFromMask = [&](const uint8_t* mask) {
@@ -496,6 +520,88 @@ int MaskBench(const std::string& modelPath, const std::string& schemaId, size_t 
         std::printf("%s steps %zu mean_ms %.3f p50_ms %.3f p95_ms %.3f max_ms %.3f\n",
                     label, S, mean, p50, p95, maxMs);
     };
+
+    if (verify) {
+        // --verify: check GDfa against GMask_Compute in lock-step, three runs per ctx.
+        size_t totalSteps = 0, totalMismatches = 0;
+        for (const AiJson& ctx : ctxs) {
+            LlmGrammar g;
+            if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
+            for (int pass = 0; pass < 3; ++pass) {
+                // cold: fresh GDfa with memoCap 64; warm: the same GDfa replaying the walk; memoCap 2: fresh GDfa.
+                GDfa d;
+                GDfa_Init(g, &d);
+                d.memoCap = (pass == 2) ? 2 : 64;
+                int32_t s = d.start;
+                std::vector<int> set;
+                Gram_Start(g, &set);
+                std::vector<int32_t> chosenIds;
+                for (size_t step = 0; step < steps; ++step) {
+                    std::vector<uint8_t> allowed;
+                    GMask_Compute(g, trie, set, &allowed);
+                    const uint8_t* mask = GDfa_Mask(&d, flat, s, static_cast<size_t>(trie.vocab));
+                    if (!mask) { ++totalMismatches; break; }  // overflow
+                    if (memcmp(mask, allowed.data(), static_cast<size_t>(trie.vocab)) != 0) { ++totalMismatches; break; }
+                    std::vector<int> candidates = candidatesFromMask(mask);
+                    if (candidates.empty()) break;
+                    int32_t chosenId = chooseWalk(step, candidates);
+                    chosenIds.push_back(chosenId);
+                    std::vector<int> nextSet;
+                    if (!GMask_Advance(g, tok, set, chosenId, &nextSet)) { ++totalMismatches; break; }
+                    int32_t nextS = -1;
+                    if (GDfa_Advance(&d, tok, s, chosenId, &nextS) != 1 || d.sets[nextS] != nextSet) {
+                        ++totalMismatches;
+                        break;
+                    }
+                    set = std::move(nextSet);
+                    s = nextS;
+                    ++totalSteps;
+                }
+                if (pass == 1) {
+                    // warm: replay the cold walk on the same GDfa.
+                    int32_t replayS = d.start;
+                    std::vector<int> replaySet;
+                    Gram_Start(g, &replaySet);
+                    for (int32_t id : chosenIds) {
+                        std::vector<uint8_t> allowed;
+                        GMask_Compute(g, trie, replaySet, &allowed);
+                        const uint8_t* mask = GDfa_Mask(&d, flat, replayS, static_cast<size_t>(trie.vocab));
+                        if (!mask) { ++totalMismatches; break; }
+                        if (memcmp(mask, allowed.data(), static_cast<size_t>(trie.vocab)) != 0) { ++totalMismatches; break; }
+                        std::vector<int> nextSet;
+                        if (!GMask_Advance(g, tok, replaySet, id, &nextSet)) { ++totalMismatches; break; }
+                        int32_t nextS = -1;
+                        if (GDfa_Advance(&d, tok, replayS, id, &nextS) != 1 || d.sets[nextS] != nextSet) {
+                            ++totalMismatches;
+                            break;
+                        }
+                        replaySet = std::move(nextSet);
+                        replayS = nextS;
+                        ++totalSteps;
+                    }
+                }
+            }
+        }
+        std::printf("verify cases %zu steps %zu mismatches %zu\n", ctxs.size(), totalSteps, totalMismatches);
+        return totalMismatches > 0 ? 1 : 0;
+    }
+
+    // Benchmarking: only the first ctx, as before.
+    AiJson ctx = ctxs[0];
+    LlmGrammar g;
+    if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+
+    // For replay: record the chosen token id at each step.
+    std::vector<int32_t> chosenIds;
+    chosenIds.reserve(steps);
+
+    bool isNfa = (impl == "nfa");
 
     if (isNfa) {
         // NFA: one pass exactly as today (GMask_Compute / GMask_Advance).
@@ -906,6 +1012,9 @@ int main(int argc, char** argv) {
         size_t steps = 64;
         std::string impl = "dfa";  // default
         std::string walk = "mid";  // default
+        bool verify = false;
+        std::string evalsPath;
+        size_t cases = 10;
 
         // Count positional arguments (non-flags and their values)
         std::vector<std::string> positionals;
@@ -921,6 +1030,17 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 walk = argv[i + 1];
                 if (walk != "mid" && walk != "hash") { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--verify") {
+                verify = true;
+                ++i;
+            } else if (arg == "--evals") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                evalsPath = argv[i + 1];
+                i += 2;
+            } else if (arg == "--cases") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &cases)) { Usage(); return 2; }
                 i += 2;
             } else if (arg.find("--") == 0) {
                 // Unknown flag
@@ -944,7 +1064,7 @@ int main(int argc, char** argv) {
             ctxJson = positionals[1];
         }
 
-        return MaskBench(argv[2], argv[3], steps, ctxJson, impl, walk);
+        return MaskBench(argv[2], argv[3], steps, ctxJson, impl, walk, verify, evalsPath, cases);
     }
     Usage();
     return 2;
