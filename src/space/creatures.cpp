@@ -204,6 +204,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "mv_heavy") ok = num(c.mvHeavy);
         else if (k == "mv_feint") ok = num(c.mvFeint);
         else if (k == "cunning") ok = num(c.cunning) && c.cunning >= 0.0f && c.cunning <= 1.0f;
+        else if (k == "mind") { ok = Mind_FromName(v, c.mind); if (ok) c.mindSet = true; }
         else if (k == "pers") { // (#3249) name:share:aggression:caution:patience:cunning[:stance/sound]
             const auto f = SplitOn(v, ':');
             Personality p;
@@ -247,6 +248,10 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "mt_repickvar") ok = num(c.mt.repickVar);
         else if (k == "mt_approachrepick") ok = num(c.mt.approachRepick);
         else if (k == "mt_feintbreak") ok = num(c.mt.feintBreak);
+        else if (k == "mt_efflow") ok = num(c.mt.effLow);
+        else if (k == "mt_effback") ok = num(c.mt.effBack);
+        else if (k == "mt_effattack") ok = num(c.mt.effAttack);
+        else if (k == "mt_effdecay") ok = num(c.mt.effDecay);
         else if (k == "cn_recoverattack") ok = num(c.cn.recoverAttack);
         else if (k == "cn_windback") ok = num(c.cn.windBack);
         else if (k == "cn_windattack") ok = num(c.cn.windAttack);
@@ -326,6 +331,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         const size_t at = k.find('@');
         if (at == std::string::npos) { if (!apply(c, k, v)) return false; continue; }
         const std::string suffix = k.substr(at + 1), key = k.substr(0, at);
+        if (key == "mind") return fail("mind has no per-difficulty override: it is the same on every difficulty");
         const int d = Difficulty_Index(suffix);
         if (d < 0) return fail("unknown difficulty '" + suffix + "' in '" + k + "' (peaceful, normal, hard)");
         CreatureSpec scratch; // every override is checked, whichever difficulty it is for
@@ -333,6 +339,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         if (d == difficulty) overrides.push_back({ key, v });
     }
     for (const auto& o : overrides) if (!apply(c, o.first, o.second)) return false;
+    if (!c.mindSet) c.mind = c.cunning > 0.0f ? Mind::Cunning2 : Mind::Beast;
     return true;
 }
 
@@ -977,6 +984,74 @@ void Move_NoteStrike(FightMemory& m, StrikeResult r) {
     m.avoided = m.avoided * 0.6f + 0.4f * ((r == StrikeResult::Dodged || r == StrikeResult::Parried) ? 1.0f : 0.0f);
 }
 
+const char* Mind_Name(Mind m) {
+    switch (m) {
+        case Mind::Beast: return "beast";
+        case Mind::Instinct: return "instinct";
+        case Mind::Cunning1: return "cunning1";
+        case Mind::Cunning2: return "cunning2";
+        case Mind::Intelligent: return "intelligent";
+    }
+    return "cunning2";
+}
+
+bool Mind_FromName(const std::string& s, Mind& out) {
+    if (s == "beast") { out = Mind::Beast; return true; }
+    if (s == "instinct") { out = Mind::Instinct; return true; }
+    if (s == "cunning1") { out = Mind::Cunning1; return true; }
+    if (s == "cunning2") { out = Mind::Cunning2; return true; }
+    if (s == "intelligent") { out = Mind::Intelligent; return true; }
+    return false;
+}
+
+float Mind_CunningCap(Mind m) {
+    switch (m) {
+        case Mind::Beast: return 0.0f;
+        case Mind::Instinct: return 0.0f;
+        case Mind::Cunning1: return 0.6f;
+        case Mind::Cunning2: return 1.0f;
+        case Mind::Intelligent: return 1.0f;
+    }
+    return 1.0f;
+}
+
+Senses Mind_Senses(Mind m, const Senses& s) {
+    switch (m) {
+        case Mind::Beast:
+        case Mind::Instinct:
+            return Senses{};
+        case Mind::Cunning1: {
+            Senses out = s;
+            out.weaponClass = 0;
+            out.weaponArcDeg = 0.0f;
+            return out;
+        }
+        case Mind::Cunning2:
+        case Mind::Intelligent:
+            return s;
+    }
+    return s;
+}
+
+FightMemory Mind_Memory(Mind m, const FightMemory& mem) {
+    switch (m) {
+        case Mind::Beast:
+            return FightMemory{};
+        case Mind::Instinct:
+        case Mind::Cunning1:
+        case Mind::Cunning2:
+        case Mind::Intelligent:
+            return mem;
+    }
+    return mem;
+}
+
+void Move_NoteHit(FightMemory& m, float dealt, float raw) {
+    if (raw <= 0.0f) return;
+    float ratio = std::clamp(dealt / raw, 0.0f, 1.0f);
+    m.efficacy = m.efficacy * 0.6f + 0.4f * ratio;
+}
+
 Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float delay) {
     // Push the current senses unless the newest entry already carries this same `now` (many creatures in a step push once).
     if (h.count == 0 || now > h.e[(h.next + 31) % 32].t) {
@@ -1034,6 +1109,29 @@ TEST(Creatures, ParseAndRejects) {
     EXPECT_FALSE(Creatures_ParseLine("x | beast | speed=3", c, &err));     // unknown key
     EXPECT_FALSE(Creatures_ParseLine("x | beast | aggro=angry", c, &err)); // bad value
     EXPECT_FALSE(Creatures_ParseLine("x", c, &err));                       // no faction
+}
+
+TEST(Creatures, MindKeyParse) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("m1 | beast | cunning=0.5", c, &err)) << err;
+    EXPECT_EQ(c.mind, Mind::Cunning2);
+    ASSERT_TRUE(Creatures_ParseLine("m2 | beast | aggro=territorial", c, &err)) << err;
+    EXPECT_EQ(c.mind, Mind::Beast);
+    ASSERT_TRUE(Creatures_ParseLine("m3 | beast | cunning=0.5 mind=instinct", c, &err)) << err;
+    EXPECT_EQ(c.mind, Mind::Instinct);
+    EXPECT_TRUE(c.mindSet);
+    ASSERT_TRUE(Creatures_ParseLine("m4 | beast | mind=cunning1", c, &err)) << err;
+    EXPECT_EQ(c.mind, Mind::Cunning1);
+    ASSERT_TRUE(Creatures_ParseLine("m5 | beast | mind=intelligent", c, &err)) << err;
+    EXPECT_EQ(c.mind, Mind::Intelligent);
+    EXPECT_FALSE(Creatures_ParseLine("m6 | beast | mind=wise", c, &err));
+    EXPECT_FALSE(Creatures_ParseLine("m7 | beast | mind@hard=beast", c, &err));
+    EXPECT_NE(std::string(err).find("per-difficulty"), std::string::npos) << "error text should contain per-difficulty";
+    EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Beast), 0.0f);
+    EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Instinct), 0.0f);
+    EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Cunning1), 0.6f);
+    EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Cunning2), 1.0f);
+    EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Intelligent), 1.0f);
 }
 
 TEST(Creatures, MoveKeysParse) { // (#3092)
