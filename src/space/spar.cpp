@@ -1700,6 +1700,43 @@ TEST(GymFidelity, GroupArenaRunsToTheEnd) {
     for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ(a[i].steps, b[i].steps); EXPECT_EQ(a[i].stoneHits, b[i].stoneHits); }
 }
 
+// (#3265) Normal is the difficulty the gym was tuned at: asking for it changes nothing.
+TEST(GymFidelity, DifficultyNormalIsTheDefault) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+    const std::vector<GymFight> a = Gym_RunAll(GymCfgFor("cave_scavenger", 12, 7, 1.0f, 3));
+    GymConfig cfg2 = GymCfgFor("cave_scavenger", 12, 7, 1.0f, 3);
+    cfg2.difficulty = 1;
+    const std::vector<GymFight> b = Gym_RunAll(cfg2);
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(a[i].winner, b[i].winner);
+        EXPECT_EQ(a[i].steps, b[i].steps);
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(a[i].strikes[s], b[i].strikes[s]);
+        EXPECT_EQ(a[i].botHealth, b[i].botHealth);
+    }
+}
+
+// (#3265) Hard hits harder (x1.5 and a shorter reaction delay); the world's difficulty is put back after each run.
+TEST(GymFidelity, DifficultyHardHitsHarderAndRestoresTheWorld) {
+    ASSERT_NE(Creature_Spec("cave_scavenger"), nullptr);
+    const int before = worldDifficulty;
+    GymConfig cfg = GymCfgFor("cave_scavenger", 40, 9, 1.0f);
+    cfg.difficulty = 1;
+    const std::vector<GymFight> normal = Gym_RunAll(cfg);
+    EXPECT_EQ(worldDifficulty, before);
+    cfg.difficulty = 2;
+    const std::vector<GymFight> hard = Gym_RunAll(cfg);
+    EXPECT_EQ(worldDifficulty, before);
+    ASSERT_EQ(normal.size(), 40u);
+    ASSERT_EQ(hard.size(), 40u);
+    float normalHp = 0.0f, hardHp = 0.0f;
+    for (size_t i = 0; i < normal.size(); ++i) { normalHp += normal[i].botHealth; hardHp += hard[i].botHealth; }
+    EXPECT_LT(hardHp, normalHp);
+    cfg.difficulty = 0;
+    EXPECT_EQ(Gym_RunAll(cfg).size(), 40u);
+    EXPECT_EQ(worldDifficulty, before);
+}
+
 // ---- (#3246) The gym's roster draws ----
 TEST(GymRoster, DrawnPerFightFromTheSeed) {
     // The cave scavenger's stats as the species data gives them (as GymCfgFor reads them).
