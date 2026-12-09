@@ -17,7 +17,7 @@ struct St { Mode mode = Mode::Idle; double shownAt = -1.0; std::vector<float> re
 void DrawBackdrop() {
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), BLACK); // as the loading screen: black, then the slide over it
     if (st.mode == Mode::Show || st.mode == Mode::Unload) {
-        if (Slideshow_Draw(0.0f) && st.shownAt < 0.0) st.shownAt = GetTime();
+        if (Slideshow_Draw(0.0f) && st.shownAt < 0.0) st.shownAt = GetTime(); // wall-clock: the slideshow fades in real time
         if (st.mode == Mode::Unload) { Slideshow_Unload(); st.mode = Mode::Done; } // the loading screen's order
     }
 }
@@ -57,7 +57,7 @@ SCENARIO("render/slideshow-unload") {
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (st.mode == Mode::Idle) st.mode = Mode::Show;
         if (st.shownAt < 0.0) return false; // the first decode is still running
-        if (GetTime() - st.shownAt < 2.0) return false; // fade 1.5 s
+        if (GetTime() - st.shownAt < 2.0) return false; // wall-clock: the slideshow's fade (1.5 s) runs in real time
         Image im = LoadImageFromScreen(); // the frame before: the slide, drawn and not unloaded
         st.ref = Blocks(im);
         UnloadImage(im);
