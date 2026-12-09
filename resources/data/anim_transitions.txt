@@ -1,0 +1,21 @@
+# Combat pose transitions (#3276): <key> <blend seconds> <interrupt 0|1>. All values GUESS (tuned on captures).
+# Keys: phase changes "<from>-><to>" of idle, windup, strike, recovery; guard_on, guard_off, wary_on, wary_off,
+# stagger_on, stagger_off; the reactions hit and parry. interrupt 1 cuts a running blend short; 0 never shortens one.
+default 0.12 0
+idle->windup 0.10 0
+windup->strike 0.05 1
+strike->recovery 0.06 0
+recovery->idle 0.20 0
+recovery->windup 0.08 1
+strike->idle 0.12 1
+windup->idle 0.08 1
+windup->recovery 0.08 1
+strike->windup 0.06 1
+guard_on 0.12 0
+guard_off 0.15 0
+wary_on 0.25 0
+wary_off 0.25 0
+stagger_on 0.06 1
+stagger_off 0.25 0
+hit 0.06 1
+parry 0.05 1

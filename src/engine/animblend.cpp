@@ -3,6 +3,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 
 namespace animblend {
 
@@ -66,6 +70,97 @@ void Update(Inertializer& s, const float target[kChannels], float dt, const Tran
             s.prev[i] = out[i];
         }
     }
+}
+
+namespace {
+const char* const kBuiltin =
+    "# Combat pose transitions (#3276): <key> <blend seconds> <interrupt 0|1>. All values GUESS (tuned on captures).\n"
+    "# Keys: phase changes \"<from>-><to>\" of idle, windup, strike, recovery; guard_on, guard_off, wary_on, wary_off,\n"
+    "# stagger_on, stagger_off; the reactions hit and parry. interrupt 1 cuts a running blend short; 0 never shortens one.\n"
+    "default 0.12 0\n"
+    "idle->windup 0.10 0\n"
+    "windup->strike 0.05 1\n"
+    "strike->recovery 0.06 0\n"
+    "recovery->idle 0.20 0\n"
+    "recovery->windup 0.08 1\n"
+    "strike->idle 0.12 1\n"
+    "windup->idle 0.08 1\n"
+    "windup->recovery 0.08 1\n"
+    "strike->windup 0.06 1\n"
+    "guard_on 0.12 0\n"
+    "guard_off 0.15 0\n"
+    "wary_on 0.25 0\n"
+    "wary_off 0.25 0\n"
+    "stagger_on 0.06 1\n"
+    "stagger_off 0.25 0\n"
+    "hit 0.06 1\n"
+    "parry 0.05 1\n";
+} // namespace
+
+bool ParseTable(const std::string& text, Table& out, std::string* err) {
+    Table parsed; // parse locally: a rejected line leaves `out` alone
+    std::istringstream in(text);
+    std::string line;
+    int lineNo = 0;
+    auto bad = [&](const char* why) {
+        if (err) *err = "line " + std::to_string(lineNo) + ": " + why;
+        return false;
+    };
+
+    while (std::getline(in, line)) {
+        ++lineNo;
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos) line.resize(hash); // '#' starts a comment to the end of the line
+        std::istringstream fields(line);
+        std::string key, blendText, interruptText, extra;
+        if (!(fields >> key)) continue; // a blank or comment-only line
+        if (!(fields >> blendText >> interruptText)) return bad("under 3 fields");
+        if (fields >> extra) return bad("too many fields");
+
+        // The whole field must be one finite float; strtof would otherwise accept nan and inf.
+        char* end = nullptr;
+        const float blend = strtof(blendText.c_str(), &end);
+        if (end == blendText.c_str() || *end != '\0' || !std::isfinite(blend)) return bad("blend is not a float");
+        if (!(blend > 0.0f && blend <= 2.0f)) return bad("blend is not in (0, 2]");
+        if (interruptText != "0" && interruptText != "1") return bad("interrupt is not exactly \"0\" or \"1\"");
+        const Transition t{blend, interruptText == "1"};
+        if (key == "default") parsed.fallback = t;
+        else parsed.rows[key] = t;
+    }
+
+    out = std::move(parsed);
+    return true;
+}
+
+Transition Lookup(const Table& t, const std::string& key) {
+    const auto it = t.rows.find(key);
+    return it != t.rows.end() ? it->second : t.fallback;
+}
+
+Table BuiltinTable() {
+    Table t;
+    if (!ParseTable(kBuiltin, t)) return Table{};
+    return t;
+}
+
+const Table& GameTable() {
+    static const Table table = [] {
+        std::ifstream f("resources/data/anim_transitions.txt");
+        if (!f) {
+            printf("anim_transitions: %s, using the built-in table\n", "missing");
+            return BuiltinTable();
+        }
+        std::stringstream ss;
+        ss << f.rdbuf();
+        Table t;
+        std::string reason;
+        if (!ParseTable(ss.str(), t, &reason)) {
+            printf("anim_transitions: %s, using the built-in table\n", reason.c_str());
+            return BuiltinTable();
+        }
+        return t;
+    }();
+    return table;
 }
 
 } // namespace animblend
