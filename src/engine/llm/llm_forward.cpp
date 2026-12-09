@@ -1,4 +1,5 @@
 #include "llm/llm_model.h"
+#include "llm/llm_lora.h"
 #include "llm/llm_quant.h"
 
 #include <algorithm>
@@ -26,8 +27,14 @@ void Llm_KvInit(const LlmModel& m, LlmKv* kv) {
     kv->len = 0;
 }
 
+// The LoRA delta for one slot of one layer, on the same buffers as that slot's Llm_MatVec. Null adapter or a layer the
+// adapter does not cover is a no-op (Llm_LoraAdd itself also no-ops on !present).
+static inline void LoraAt(const LlmAdapter* ad, uint32_t l, uint32_t slot, LlmPath path, const float* x, float* y) {
+    if (ad && l < ad->layers.size()) Llm_LoraAdd(ad->layers[l][slot], path, ad->scale, x, y);
+}
+
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
-                      std::vector<float>* logits, std::vector<float>* hiddenOut) {
+                      std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad) {
     const uint32_t hidden = m.hidden, ffn = m.ffn, headDim = m.headDim;
     const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
     const uint32_t headsPerKv = nHeads / nKvHeads;
@@ -48,9 +55,11 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 
         Llm_RmsNorm(h.data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
         Llm_MatVec(layer.q, path, xn.data(), q.data());
+        LoraAt(ad, l, 0, path, xn.data(), q.data());
         Llm_MatVec(layer.k, path, xn.data(), k.data());
+        LoraAt(ad, l, 1, path, xn.data(), k.data());
         Llm_MatVec(layer.v, path, xn.data(), v.data());
-
+        LoraAt(ad, l, 2, path, xn.data(), v.data());
         // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
         if (!layer.qBias.empty()) for (uint32_t i = 0; i < q.size(); ++i) q[i] += layer.qBias[i];
         if (!layer.kBias.empty()) for (uint32_t i = 0; i < k.size(); ++i) k[i] += layer.kBias[i];
@@ -103,15 +112,19 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 
         std::vector<float> o(hidden);
         Llm_MatVec(layer.o, path, attnOut.data(), o.data());
+        LoraAt(ad, l, 3, path, attnOut.data(), o.data());
         for (uint32_t i = 0; i < hidden; ++i) h[i] += o[i];
 
         Llm_RmsNorm(h.data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
         std::vector<float> g(ffn), u(ffn), a(ffn);
         Llm_MatVec(layer.gate, path, xn.data(), g.data());
+        LoraAt(ad, l, 4, path, xn.data(), g.data());
         Llm_MatVec(layer.up, path, xn.data(), u.data());
+        LoraAt(ad, l, 5, path, xn.data(), u.data());
         for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
         std::vector<float> dn(hidden);
         Llm_MatVec(layer.down, path, a.data(), dn.data());
+        LoraAt(ad, l, 6, path, a.data(), dn.data());
         for (uint32_t i = 0; i < hidden; ++i) h[i] += dn[i];
 
         if (hiddenOut) {
@@ -126,7 +139,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     return true;
 }
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens,
-                           std::vector<float>* logitsLast, std::vector<float>* hiddenLast) {
+                           std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad) {
     const size_t T = tokens.size();
     if (T == 0 || T > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
     for (size_t i = 0; i < T; ++i) {
@@ -159,9 +172,11 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
         for (size_t t = 0; t < T; ++t) {
             Llm_RmsNorm(H[t].data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
             Llm_MatVec(layer.q, path, xn.data(), Q[t].data());
+            LoraAt(ad, l, 0, path, xn.data(), Q[t].data());
             Llm_MatVec(layer.k, path, xn.data(), K[t].data());
+            LoraAt(ad, l, 1, path, xn.data(), K[t].data());
             Llm_MatVec(layer.v, path, xn.data(), V[t].data());
-
+            LoraAt(ad, l, 2, path, xn.data(), V[t].data());
             // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
             if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) Q[t][i] += layer.qBias[i];
             if (!layer.kBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) K[t][i] += layer.kBias[i];
@@ -212,6 +227,7 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
 
             std::vector<float> o(hidden);
             Llm_MatVec(layer.o, path, attnOut.data(), o.data());
+            LoraAt(ad, l, 3, path, attnOut.data(), o.data());
             for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i];
         }
 
@@ -220,10 +236,13 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
             Llm_RmsNorm(H[t].data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
             std::vector<float> g(ffn), u(ffn), a(ffn);
             Llm_MatVec(layer.gate, path, xn.data(), g.data());
+            LoraAt(ad, l, 4, path, xn.data(), g.data());
             Llm_MatVec(layer.up, path, xn.data(), u.data());
+            LoraAt(ad, l, 5, path, xn.data(), u.data());
             for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
             std::vector<float> dn(hidden);
             Llm_MatVec(layer.down, path, a.data(), dn.data());
+            LoraAt(ad, l, 6, path, a.data(), dn.data());
             for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i];
         }
 
@@ -530,5 +549,67 @@ TEST_F(LlmForward, MaskedMaxNewStopsUnfinished) {
     ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 3, tok, trie, g, &sampler, &out, &finished, nullptr)) << err;
     EXPECT_EQ(out.size(), 3u);
     EXPECT_FALSE(finished);
+}
+
+// An adapter whose B matrices are all zero adds scale * B (A x) = 0, so every logit must stay bit-identical to the
+// un-adapted forward, on both paths and in both forward functions.
+TEST_F(LlmForward, LoraZeroBIsIdentity) {
+    const std::vector<int32_t> tokens{259, 264, 10, 300, 7};
+    const uint32_t hidden = model.hidden, ffn = model.ffn;
+    const uint32_t qDim = model.nHeads * model.headDim, kvDim = model.nKvHeads * model.headDim;
+
+    // A is rank x in, B is out x rank, f32 rows (quant 0), rowBytes = rowLen*4. Buffers live until the test ends.
+    std::vector<std::vector<float>> aBufs, bBufs;
+    LlmAdapter adapter;
+    adapter.rank = 2;
+    adapter.scale = 1.0f;
+    adapter.layers.resize(model.nLayers);
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden},
+                                     {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+        for (uint32_t slot = 0; slot < 7; ++slot) {
+            const uint32_t in = dims[slot][0], out = dims[slot][1];
+            aBufs.emplace_back(static_cast<size_t>(adapter.rank) * in, 0.0f);
+            bBufs.emplace_back(static_cast<size_t>(out) * adapter.rank, 0.0f);
+            for (size_t i = 0; i < aBufs.back().size(); ++i) aBufs.back()[i] = 0.01f * static_cast<float>(i % 7 + 1);
+            for (size_t i = 0; i < bBufs.back().size(); ++i) bBufs.back()[i] = 0.0f;
+
+            LlmMat a;
+            a.data = reinterpret_cast<const uint8_t*>(aBufs.back().data());
+            a.quant = 0;
+            a.rowLen = in;
+            a.rows = adapter.rank;
+            a.rowBytes = static_cast<uint64_t>(in) * 4;
+            LlmMat b;
+            b.data = reinterpret_cast<const uint8_t*>(bBufs.back().data());
+            b.quant = 0;
+            b.rowLen = adapter.rank;
+            b.rows = out;
+            b.rowBytes = static_cast<uint64_t>(adapter.rank) * 4;
+            adapter.layers[l][slot].a = a;
+            adapter.layers[l][slot].b = b;
+            adapter.layers[l][slot].present = true;
+        }
+    }
+
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        // Llm_ForwardToken: the KV cache is per run, so the two runs start from fresh caches.
+        LlmKv kvPlain, kvLora;
+        std::vector<float> plain, lora;
+        RunSequence(model, path, tokens, &plain, &kvPlain, nullptr);
+        // RunSequence has no adapter parameter, so the adapted run is stepped by hand on a fresh cache.
+        Llm_KvInit(model, &kvLora);
+        for (int32_t t : tokens) {
+            ASSERT_TRUE(Llm_ForwardToken(model, path, &kvLora, t, &lora, nullptr, &adapter)) << "token " << t;
+        }
+        ASSERT_EQ(plain.size(), lora.size()) << "path " << path;
+        EXPECT_EQ(std::memcmp(plain.data(), lora.data(), plain.size() * sizeof(float)), 0) << "path " << path;
+
+        std::vector<float> plainSeq, adSeq;
+        ASSERT_TRUE(Llm_ForwardSeqNoCache(model, path, tokens, &plainSeq, nullptr)) << "path " << path;
+        ASSERT_TRUE(Llm_ForwardSeqNoCache(model, path, tokens, &adSeq, nullptr, &adapter)) << "path " << path;
+        ASSERT_EQ(plainSeq.size(), adSeq.size()) << "path " << path;
+        EXPECT_EQ(std::memcmp(plainSeq.data(), adSeq.data(), plainSeq.size() * sizeof(float)), 0) << "path " << path;
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
