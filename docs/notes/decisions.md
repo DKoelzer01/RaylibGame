@@ -714,3 +714,37 @@ exceptions (items 7 and 15). Each line is what that yes means, taken from the qu
 - **Body-frames save format:** format 14 (saves were already 13), as the #667 implementation plan says.
 - **Expired known-failure lines (tools/ci/known_failures.txt):** their owners fix, drop or renew them.
 - **claude.ai plan pages:** each gets a one-line banner pointing at docs/project/design/.
+
+## Gear, skills and endgame (user, 2026-12-09, ML coordinator session; #3329, #167, #166, #3330)
+Designs: docs/project/design/gear-rarity.md, skills.md, endgame.md. Every ruling below was the user's answer to a
+question with options; GUESS numbers in the designs are not rulings.
+- **Gear (#3329):** an ARPG / Apotheosis-style layer over composed gear; tier-gated, never level-gated. Six rarities
+  Common, Uncommon, Rare, Epic, Mythic, Ancient; affixes 0/1/2/3/4/4 + an Ancient implicit; rarity raises the roll floor
+  (0-50, 20-70, 40-85, 60-100, 85-110%); a Mythic of tier N ~ a Common of tier N+1.5. Crafted gear starts plain and a
+  crafting bench adds one chosen affix for shards; salvage, reforging, affix transfer to a higher-tier base (values
+  re-roll); sockets by rarity + a socketing station; at 0 durability an item gives no stats until repaired, affixes
+  never lost. Crits as affix stats (small base on knives). Elite creatures yes (8 modifiers first). Uniques and sets
+  later. No prefix/suffix split. Flat added elemental damage. Gear can add perk ranks and (Ancient) count a keystone as
+  slotted. Affix ranges as drafted are the starting point. Rarity odds = source + difficulty + combat level (the sum of
+  combat skill levels); Ancient from endgame sources and the T6-T7 reforge.
+- **Armour (#3330, with #166):** the first slice is reworked to composed armour (plate, lining, fittings, anvil quality,
+  one stat block) before it merges; a full hide set stays at ~42% (room for affixes and the Armour tree); load classes
+  light <15 kg x1, medium <25 kg x1.25, heavy x1.6 stamina, for now.
+- **Skills (#167):** like Icarus with longer trees and a grind that stays relevant. RuneScape XP curve, 99 a soft max,
+  levelling goes on and each level past 99 buys infinite perks with greatly diminished returns; 60-100 h to 99 in one
+  skill. Tiers open at 1, 15, 30, 50, 75, 99 (tier 1 at level 1). Each tier holds more ranks than the points earned in
+  its window. XP and perks uncapped, keystones only while slotted: two pools (combat, work), each 2 slots + 1 per skill at
+  99 in its group. Keystones have an upside and a real drawback; abilities cost stamina and have a cooldown, one per held
+  weapon. Combat skills by weapon family (Blades, Blunt, Polearms, Knives and Unarmed, Shields, Armour, Bows, Firearms,
+  Thrown). All trees get the overhaul, combat first. New skills: Fishing, Husbandry, Smithing, Cooking, Alchemy,
+  Engineering, Piloting. Mining and Digging merge into Excavation.
+  Supersedes the skills.txt header's "Tiers open at skill level 5, 15 and 30" (2026-11-18 slice 1) and #166's "crits,
+  rarities deferred". The 2026-11-18 "no cap, one character can master everything" stands (perks), with the loadout.
+- **Endgame scaling:** place + endless challenge tiers inside trials (x1.15 enemy health and damage per tier, +1 elite
+  affix every 5 tiers, rarity odds and XP +10% per tier; a guardian unlocks the next) + per-player scaling, full
+  (GW2-style), with per-player loot; a POI's tier is a floor.
+- **Endgame content:** trials opened with crafted keys; boss lairs on each body with summon keys for repeats; POIs reset
+  (loot and creatures) after N days; bounties; leaderboards (highest trial tier, per build); the unique and set chase;
+  base defence raids scaling with base value.
+- **Upkeep (user, 11:47):** as these get implemented, every PR also updates the docs (its design file, features.md) and
+  the knowledge store (the cards for the files it changes).
