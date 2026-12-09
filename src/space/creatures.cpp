@@ -182,8 +182,11 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
             else if (v == "0" || v == "no") c.ranged = false;
             else {
                 const Launcher* l = Launcher_Find(v);
-                if (!l) ok = false;
-                else {
+                if (!l) {
+                    // Unknown launcher id: keep the row with ranged off rather than failing it.
+                    TraceLog(LOG_ERROR, "creatures.txt: creature '%s' names unknown launcher ranged=%s; kept with ranged off", c.id.c_str(), v.c_str());
+                    c.ranged = false;
+                } else {
                     c.launcher = v;
                     c.throwDamage = l->shotDamage;
                     c.throwMin = l->rangeMin;
@@ -2239,9 +2242,17 @@ TEST(Creatures, RangedKeyTakesItsNumbersFromTheLauncherRow) {
     EXPECT_TRUE(c.ranged);
     EXPECT_EQ(c.launcher, "");
 
-    // An unknown launcher id is an error.
-    EXPECT_FALSE(Creatures_ParseLine("w | construct | ranged=no_such_launcher", c, &err));
-    EXPECT_FALSE(err.empty());
+    // An unknown launcher id keeps the row with ranged off (logged, not fatal).
+    ASSERT_TRUE(Creatures_ParseLine("w | construct | ranged=no_such_launcher", c, &err)) << err;
+    EXPECT_FALSE(c.ranged);
+    EXPECT_EQ(c.launcher, "");
+}
+
+TEST(Creatures, UnknownLauncherKeepsCreatureRangedOff) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("v | scavenger | ranged=nonexistent_launcher_row", c, &err)) << err;
+    EXPECT_FALSE(c.ranged);
+    EXPECT_EQ(c.launcher, "");
 }
 
 TEST(Creatures, TheShippedSentinelAndScavengerRowsKeepTheirOldThrowNumbers) {
