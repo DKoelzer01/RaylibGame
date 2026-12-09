@@ -142,6 +142,7 @@ struct GymConfig {
     std::vector<GymTraceRow>* trace = nullptr; int traceEvery = 1; int fightNo = 0;
     int forceMove = -1; // (#3267) a MoveKind every creature is made to pick (--gym-force-move <name>); -1 none
     int kitMode = 0; const GymKit* kitFixed = nullptr; // (#3282) kitMode 0: no kit (today), 1: a training kit per fight, 2: only the held-out kit, 3: any kit; kitFixed: every fight runs this kit
+    bool kitOnRoster = false; bool kitMelee = false; // (#3251) kitOnRoster: with a roster, the kit sets the gear and the roster only the style and tier; kitMelee: the drawn kit's ranged is forced 0 (the gym's bow always hits)
 };
 
 struct GymFight {

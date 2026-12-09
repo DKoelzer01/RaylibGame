@@ -166,6 +166,11 @@ bool GymSearch_Configs(const GymSearchConfig& cfg, GymConfig& train, GymConfig& 
     train.rosterSet = 0;
     held.rosterTiers = base.rosterTiers;
     held.rosterSet = 1;
+    // (#3251) Every search fight draws a kit: the training kits for the train, the held-out kit for the held-out set.
+    // The kit sits on top of the roster (style and tier only) and melee only: the gym's bow always hits.
+    train.kitMode = 1; held.kitMode = 2;
+    train.kitOnRoster = held.kitOnRoster = true;
+    train.kitMelee = held.kitMelee = true;
     return true;
 }
 
@@ -893,6 +898,20 @@ TEST(GymSearch, HeldOutStylesStayOutOfTraining) {
     GymSearchConfig bad;
     bad.creature = "nope";
     EXPECT_FALSE(GymSearch_Configs(bad, t, h));
+}
+
+// (#3251) Every search fight draws a kit: the training kits for the train, the held-out kit for the held-out set.
+TEST(GymSearch, ConfigsTrainWithKits) {
+    GymSearchConfig c;
+    c.creature = "cave_scavenger";
+    GymConfig t, h;
+    ASSERT_TRUE(GymSearch_Configs(c, t, h));
+    EXPECT_EQ(t.kitMode, 1);
+    EXPECT_EQ(h.kitMode, 2);
+    EXPECT_TRUE(t.kitOnRoster);
+    EXPECT_TRUE(h.kitOnRoster);
+    EXPECT_TRUE(t.kitMelee);
+    EXPECT_TRUE(h.kitMelee);
 }
 
 TEST(GymSearch, EvaluateBands) {
