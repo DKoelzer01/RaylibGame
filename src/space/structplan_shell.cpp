@@ -335,7 +335,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             SpRole role = pl ? SpRole::Plinth : SpRole::Wall;
             if (exterior && !pl) {
                 const bool winTrim = (lv == lvLo - 1 || lv == lvHi + 1)
-                    && ((lv == lvLo - 1 && (windowSet.count({ k, bx, by, lvLo, oX }) || windowSet.count({ k, bx, by, lvLo, oZ }))
+                    && (((lv == lvLo - 1 && (windowSet.count({ k, bx, by, lvLo, oX }) || windowSet.count({ k, bx, by, lvLo, oZ })))
                          || (lv == lvHi + 1 && (windowSet.count({ k, bx, by, lvHi, oX }) || windowSet.count({ k, bx, by, lvHi, oZ })))));
                 if (winTrim && st->winTrim != "none") {
                     material = swapM(st->winTrim);
