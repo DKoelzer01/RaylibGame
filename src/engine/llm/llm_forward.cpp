@@ -959,7 +959,7 @@ TEST_F(LlmForward, KvQ8CloseToF32) {
         for (size_t j = 0; j < la.size(); ++j) {
             maxDiff = std::max(maxDiff, std::fabs(la[j] - lb[j]));
             maxAbs = std::max(maxAbs, std::fabs(la[j])); sd = std::max(sd, std::fabs(la[j] - lb[j])); sa = std::max(sa, std::fabs(la[j]));
-        } if (i < 12 || i % 8 == 0) std::fprintf(stderr, "DIAG step %u diff %g absmax %g\n", i, sd, sa);
+        } if (sd > 3.0f) std::fprintf(stderr, "DIAG step %u diff %g absmax %g\n", i, sd, sa);
     }
     EXPECT_LE(maxDiff, 2e-2f) << "max |q8 - f32| logit diff over 64 steps; max |logit| " << maxAbs;
     EXPECT_GT(maxDiff, 0.0f) << "the quantisation must really change the logits";
