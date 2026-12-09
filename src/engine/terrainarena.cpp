@@ -19,6 +19,7 @@ static std::atomic<long long> gPaletteUse[17];
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <cstddef>
 #include <deque>
 #include <map>
 
@@ -29,6 +30,7 @@ namespace {
     constexpr int kRecordFloatTexels = 5;  // model rows 0-2, texturing origin, clip (float attributes 9-13)
     constexpr int kRecordTexels = 6;       // + the material palette (#480: 16 ids, a uvec4 at location 15; 14 is occlusion)
     constexpr int kPaletteLocation = 15;
+    static_assert(kRecordTexels * 16 == 6 * sizeof(unsigned) * 4, "chunk_cull.comp block Recs: 6 uvec4 per draw (model rows 0-2, texturing origin, clip, palette)");
     constexpr int kPaletteSlots = 16;      // #480 (user 2026-11-15: 16, headroom for future biomes; seed 42 has at most 7 in a chunk)
     constexpr int kCodeLocation = 7;       // the vertex's material code (lighting.vs arenaCode; raylib's bone ids slot, unused here)
 
@@ -44,9 +46,11 @@ namespace {
     constexpr int kV0 = 4 << 20, kI0 = 24 << 20; // the arena's first size (and the least compaction shrinks it to, #1603)
 
     struct Command { GLuint count, instanceCount, firstIndex; GLint baseVertex; GLuint baseInstance; };
-    static_assert(sizeof(Command) == 20, "indirect command");
+    // Mirrors resources/compute/chunk_cull.comp (std430 block Cmds) and chunk_compact.comp (blocks In, Out): struct Cmd { uint count; uint instances; uint firstIndex; int baseVertex; uint baseInstance; } and the GL indirect-draw command.
+    static_assert(sizeof(Command) == 20 && offsetof(Command, count) == 0 && offsetof(Command, instanceCount) == 4 && offsetof(Command, firstIndex) == 8 && offsetof(Command, baseVertex) == 12 && offsetof(Command, baseInstance) == 16, "indirect command: chunk_cull.comp / chunk_compact.comp Cmd");
     struct TableEntry { float origin[3], size; float clip[4]; GLuint iCount, iFirst, vFirst, pad; GLuint palette[4]; }; // chunk_cull.comp Chunk
-    static_assert(sizeof(TableEntry) == 64, "chunk table entry");
+    // std430 block Table (chunk_cull.comp): struct Chunk { vec4 originSize; vec4 clip; uvec4 draw; uvec4 palette; }; draw = iCount, iFirst, vFirst, unused.
+    static_assert(sizeof(TableEntry) == 64 && offsetof(TableEntry, origin) == 0 && offsetof(TableEntry, size) == 12 && offsetof(TableEntry, clip) == 16 && offsetof(TableEntry, iCount) == 32 && offsetof(TableEntry, iFirst) == 36 && offsetof(TableEntry, vFirst) == 40 && offsetof(TableEntry, pad) == 44 && offsetof(TableEntry, palette) == 48, "chunk table entry: chunk_cull.comp Chunk");
 
     // First-fit range allocator over [0, cap), free ranges coalesced.
     struct Ranges {

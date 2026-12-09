@@ -108,6 +108,8 @@ enum class SparStyle : uint8_t { Spammer, Turtle, Heavy, Dodger, Kiter, Counter,
 enum class SparTier : uint8_t { Novice, Mid, Competent, Expert, Count };
 enum class SparKit : uint8_t { SwordShield, Spear, TwoHander, Unarmed, Count };
 struct SparRosterEntry { SparStyle style = SparStyle::Spammer; SparTier tier = SparTier::Competent; SparKit kit = SparKit::SwordShield; };
+// (#3282) A sparring bot's per-fight kit: weapon class, shield, flat armour, a ranged option. ranged: 0 none, 1 sling, 2 bow (rows "sling" and "bow" of resources/data/ranged_weapons.txt).
+struct GymKit { WeaponClass weapon = WeaponClass::Sword; bool shield = true; float armour = 0.0f; uint8_t ranged = 0; };
 // One fight step as a trace row (read-only: the trace never changes the sim's results).
 struct GymTraceRow {
     int fight = 0, step = 0;                 // fight number, sim step (60 Hz)
@@ -139,6 +141,9 @@ struct GymConfig {
     SparPolicy policy;
     std::vector<GymTraceRow>* trace = nullptr; int traceEvery = 1; int fightNo = 0;
     int forceMove = -1; // (#3267) a MoveKind every creature is made to pick (--gym-force-move <name>); -1 none
+    int kitMode = 0; const GymKit* kitFixed = nullptr; // (#3282) kitMode 0: no kit (today), 1: a training kit per fight, 2: only the held-out kit, 3: any kit; kitFixed: every fight runs this kit
+    bool kitOnRoster = false; bool kitMelee = false; // (#3251) kitOnRoster: with a roster, the kit sets the gear and the roster only the style and tier; kitMelee: the drawn kit's ranged is forced 0 (the gym's bow always hits)
+    float styleSwitch = 0.0f; // (#3281) > 0: the bot plays a blocker until this sim time (s), then a dodger; 0 = today's policy
 };
 
 struct GymFight {
@@ -155,6 +160,8 @@ struct GymFight {
     // stones thrown and the ones that hit, creatures left standing.
     int botStaggers = 0, creatureStaggers = 0, windsBroken = 0, feints = 0, feintsBaited = 0, baitPaid = 0, stones = 0, stoneHits = 0, left = 0;
     int peakBusy = 0; // (#3252) most group members in an attack (wind-up through cooldown, a throw's wind-up) at the same step
+    bool gymKitOn = false; GymKit gymKit; float efficacy = 1.0f, efficacyMin = 1.0f; int hitsNoted = 0, botShots = 0, botShotHits = 0; // (#3282) the kit this fight ran; the first creature's own-hit efficacy at the end and its lowest; creature hits fed to Move_NoteHit; arrows or stones the bot shot and those that hit
+    bool switched = false; // (#3281) the fight reached cfg.styleSwitch
 };
 
 // (#3245) One creature of a gym fight, with the game's poise (animals.cpp TypedAmount): a bot hit wears it, broken it staggers.

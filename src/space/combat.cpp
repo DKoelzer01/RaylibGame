@@ -204,7 +204,8 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
 }
 
 // Death losses by difficulty (#165). Peaceful and normal keep the inventory with a small loss; hard leaves all of it in
-// a grave at the death spot. Graves are world state (any player who died), kept until emptied, and saved.
+// a grave at the death spot. Easy (#3278) loses like normal, without a grave. Graves are world state (any player who
+// died), kept until emptied, and saved.
 struct Grave {
     std::string body;
     DVec3 local{};                   // feet at death, body-local (double: planet scale)
@@ -258,7 +259,7 @@ void Combat_OnDeath(PlayerSession& s) { Combat_OnDeathFor(s.inventory, &s.toolWe
 bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, const std::string& owner, DeathDrops mode, bool local) {
     auto& cells = inv.grid();
     if (mode == DeathDrops::Keep) { if (local) GameUI_Toast("You kept everything you carried"); return false; }
-    if ((mode == DeathDrops::Grave || worldDifficulty >= 2) && p.nearest) {
+    if ((mode == DeathDrops::Grave || worldDifficulty == 2) && p.nearest) {
         Grave g;
         g.body = p.nearest->name;
         g.local = p.nearest->toLocalD(p.position);
@@ -294,7 +295,7 @@ bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, con
         if (k == ItemKind::Tool) {
             const int max = ToolDurability(ToolOf(c.id));
             if (max > 0 && wear) { int& u = wear->used[c.id]; u = std::min(u + max / 10, max - 1); }
-        } else if (k == ItemKind::Resource && worldDifficulty >= 1) {
+        } else if (k == ItemKind::Resource && worldDifficulty != 0) {
             const int64_t units = (int64_t)(c.amount() * 0.1);
             if (units > 0) { c.centi -= units * 100; lost += (int)units; }
         }

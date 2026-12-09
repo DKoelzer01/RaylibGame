@@ -483,7 +483,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     // The starting kit by difficulty (a save restores its own inventory and difficulty).
     if (reset) { worldDifficulty = settings.difficulty; worldXpRate = settings.xpRate; } // (xp: #883)
     if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
-    if (inventory.count("map") == 0 && worldDifficulty < 2) inventory.add("map", 1); // hard: find your own way
+    if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1); // hard: find your own way
     if (reset && worldDifficulty == 0) inventory.add("berries", 6);
 }
 
@@ -1666,7 +1666,7 @@ int main(int argc, char** argv)
         player.flyMode = false;
         if (start) { player.spawnOn(world, *start, StartSpawnDir(*start)); Nav_SetStart(start->name, StartSpawnDir(*start)); }
         if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
-        if (inventory.count("map") == 0 && worldDifficulty < 2) inventory.add("map", 1);
+        if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1);
         if (worldDifficulty == 0) inventory.add("berries", 6);
     });
     GameSave_SetServerSpawnHook([&world] { // (#2157) a dedicated server's player: at the start, as on a new world

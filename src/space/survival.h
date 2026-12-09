@@ -99,11 +99,16 @@ extern SurvivalState& survival; // the local PlayerSession's (#313)
 
 // The world's difficulty (saved with it; new worlds take settings.difficulty): 0 peaceful (no night
 // threats or hostile animals, hunger x0.6, extra food to start), 1 normal, 2 hard (no Map in the
-// starting kit, hunger x1.25, threats bite harder and come more often).
+// starting kit, hunger x1.25, threats bite harder and come more often),
+// 3 easy (hostiles on, threat x0.6, hunger x0.8, night spawns as normal).
+constexpr int kDifficultyMax = 3; // highest world difficulty value (3 = easy, appended after hard so saves keep their numbers, #3278)
 extern int worldDifficulty;
 float Difficulty_HungerScale();
-float Difficulty_ThreatScale(); // 0 peaceful, 1 normal, 1.5 hard
+float Difficulty_ThreatScale(); // 0 peaceful, 0.6 easy, 1 normal, 1.5 hard
 const char* Difficulty_Name(int d);
+const char* Difficulty_Blurb(int d); // one line for menus: 0 peaceful, 3 easy, 2 hard, else normal
+int Difficulty_MenuOrder(int slot);  // menu slot 0..3 -> difficulty value: {0, 3, 1, 2}
+int Difficulty_MenuSlot(int d);      // inverse: 0->0, 3->1, 1->2, 2->3
 
 struct PlayerInput;
 void Survival_Update(Scene& world, float dt, const PlayerInput& in);

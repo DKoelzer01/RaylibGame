@@ -1,3 +1,4 @@
+#include "llm/aischema.h"
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gguf.h"
@@ -16,6 +17,7 @@ void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
     std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
+    std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
 }
@@ -317,6 +319,33 @@ int Tokenize(const std::string& modelPath, const std::string& linesPath, bool pa
     return 0;
 }
 
+// Check a JSONL file against a schema: one report line per input line, then the failing count.
+int Check(const std::string& schemaId, const std::string& path) {
+    AiSchema s;
+    std::string err;
+    if (!AiSchema_Load(schemaId, &s, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    // Read at most the first 64 MiB with fopen/fread (bounded read, never the whole file)
+    constexpr size_t kMaxRead = 64u * 1024u * 1024u;  // 64 MiB
+    std::FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) {
+        std::fprintf(stderr, "llmrun: cannot open %s\n", path.c_str());
+        return 1;
+    }
+    std::vector<uint8_t> buf(kMaxRead);
+    size_t n = std::fread(buf.data(), 1, kMaxRead, fp);
+    std::fclose(fp);
+    buf.resize(n);
+
+    std::string report;
+    const int failures = AiSchema_CheckText(s, std::string(reinterpret_cast<const char*>(buf.data()), buf.size()), &report);
+    std::fputs(report.c_str(), stdout);
+    std::printf("checked: %d failing\n", failures);
+    return failures == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -383,6 +412,13 @@ int main(int argc, char** argv) {
             return 2;
         }
         return Fuzz(n);
+    }
+    if (cmd == "check") {
+        if (argc != 4) {
+            Usage();
+            return 2;
+        }
+        return Check(argv[2], argv[3]);
     }
     Usage();
     return 2;

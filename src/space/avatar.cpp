@@ -1,4 +1,5 @@
 #include "avatar.h"
+#include "animblend.h"
 #include "animcurves.h"
 #include "artdraw.h"
 #include "creaturelegs.h"
@@ -27,10 +28,25 @@ namespace {
     const Color kSuit = { 188, 194, 204, 255 }, kSuitDark = { 120, 128, 142, 255 }, kVisor = { 40, 70, 110, 255 };
     const Color kBoot = { 70, 72, 78, 255 }, kPack = { 96, 104, 118, 255 };
 
+    // (#3240) The whole-body combat pose: what the attack phases, a guard, a parry, a hit taken and a stagger do to the figure,
+    // shared by the code body (DrawBody) and the .glb (Avatar_SubmitArt). Angles in degrees, in the avatar's frame (x right,
+    // y up, z forward), as DrawBody turns its joints: twist + turns the weapon (right) shoulder back; lean + forward; side +
+    // tips toward the right; head + looks down, headTwist turns it back toward the foe.
+    struct CombatPose {
+        float twist = 0.0f, lean = 0.0f, side = 0.0f, drop = 0.0f, head = 0.0f, headTwist = 0.0f;
+        bool arm = false; float shoulder = 0.0f, elbow = 0.0f;   // the right arm, when the fight drives it
+        float guardW = 0.0f, lShoulder = 0.0f, lElbow = 0.0f;   // the left arm raised (a guard), by its weight
+        float stance = 0.0f;                                     // 0..1 the feet apart, the left one forward
+    };
+
     struct Anim {
-        float gait = 0.0f; double last = -1.0; float speed = 0.0f;
+        float gait = 0.0f; double last = -1.0; float speed = 0.0f; float dt = 0.0f;
         float crouchW = 0.0f, airW = 0.0f; double airSince = -1.0; // (#2452) the .glb's eased crouch and jump weights
         float fightW = 0.0f; double fightAt = -1e9;                 // (#3240) the fighting stance, eased in and held 1.2 s after
+        // (#3276) The combat pose's transitions: the inertializer's offsets, this frame's blended pose, and the last frame's
+        // state, whose changes start a transition (anim_transitions.txt).
+        animblend::Inertializer blend; CombatPose blended; double blendAt = -1.0;
+        int lastCombat = 0; bool lastGuard = false, lastStagger = false, lastWary = false; float lastHit = -1.0f, lastParry = -1.0f;
     };
     std::unordered_map<uint32_t, Anim> anims;
 
@@ -40,7 +56,7 @@ namespace {
         Anim& an = anims[a.session];
         if (an.last == now) return an;
         const float dt = an.last < 0.0 ? 0.0f : (float)std::clamp(now - an.last, 0.0, 0.1);
-        an.last = now;
+        an.last = now; an.dt = dt;
         const Vector3 flat = Vector3Subtract(a.velocity, Vector3Scale(a.up, Vector3DotProduct(a.velocity, a.up)));
         const float speed = Vector3Length(a.flying ? a.velocity : flat);
         an.speed += (speed - an.speed) * std::min(1.0f, dt * 8.0f);  // eased: no snap starting or stopping
@@ -57,17 +73,9 @@ namespace {
         return an;
     }
 
-    // (#3240) The whole-body combat pose: what the attack phases, a guard, a parry, a hit taken and a stagger do to the figure,
-    // shared by the code body (DrawBody) and the .glb (Avatar_SubmitArt). Angles in degrees, in the avatar's frame (x right,
-    // y up, z forward), as DrawBody turns its joints: twist + turns the weapon (right) shoulder back; lean + forward; side +
-    // tips toward the right; head + looks down, headTwist turns it back toward the foe. Every phase starts where the last
-    // ended, so the figure never jumps. All numbers are GUESS (tuned on the gym-replay captures).
-    struct CombatPose {
-        float twist = 0.0f, lean = 0.0f, side = 0.0f, drop = 0.0f, head = 0.0f, headTwist = 0.0f;
-        bool arm = false; float shoulder = 0.0f, elbow = 0.0f;   // the right arm, when the fight drives it
-        float guardW = 0.0f, lShoulder = 0.0f, lElbow = 0.0f;   // the left arm raised (a guard), by its weight
-        float stance = 0.0f;                                     // 0..1 the feet apart, the left one forward
-    };
+    // (#3240) The combat pose (CombatPose, above) from the state this frame. Within an attack every phase starts where the
+    // last ended; a state cut short (a hit, a stagger, the guard) jumps, and BlendCombat (#3276) smooths that. All numbers
+    // are GUESS (tuned on the gym-replay captures).
     CombatPose CombatOf(const AvatarState& a, double now) {
         CombatPose p;
         static const bool on = !(getenv("RAYLIBGAME_COMBAT_POSE") && getenv("RAYLIBGAME_COMBAT_POSE")[0] == '0'); // =0: the old arm-only swing (A/B)
@@ -121,6 +129,55 @@ namespace {
         }
         p.headTwist = -0.7f * p.twist; // the eyes stay on the foe
         return p;
+    }
+
+    // (#3276) The combat pose with its transitions: when the state changes (a phase starts or is cut short, the guard goes
+    // up or down, a stagger, a hit or a parry starts) the pose keeps where it was and the difference dies away over the
+    // transition's time (anim_transitions.txt; inertialization, animblend.h). The right arm, when the fight lets go of it,
+    // eases to the ready pose the plain draw holds it in. on = false: CombatOf as it is (RAYLIBGAME_ANIM_BLEND=0). Visual
+    // only: the state it reads is untouched.
+    const char* PhaseName(int c) { return c == 1 ? "windup" : c == 2 ? "strike" : c == 3 ? "recovery" : "idle"; }
+    CombatPose BlendCombat(Anim& an, const AvatarState& a, double now, float dt, bool on) {
+        const CombatPose p = CombatOf(a, now);
+        if (!on) return p;
+        const float readySh = a.held.empty() ? 0.0f : 35.0f, readyEl = a.held.empty() ? 15.0f : 55.0f; // as CombatOf, DrawBody
+        const float target[animblend::kChannels] = { p.twist, p.lean, p.side, p.drop, p.head, p.headTwist,
+                                                     p.arm ? p.shoulder : readySh, p.arm ? p.elbow : readyEl,
+                                                     p.guardW, p.lShoulder, p.lElbow, p.stance };
+        const animblend::Table& table = animblend::GameTable();
+        animblend::Transition ev[8];
+        int n = 0;
+        const bool stag = a.stagger > 0.0f, wary = a.wary > 0.0f;
+        if (a.combat != an.lastCombat) ev[n++] = animblend::Lookup(table, std::string(PhaseName(an.lastCombat)) + "->" + PhaseName(a.combat));
+        if (a.guard != an.lastGuard) ev[n++] = animblend::Lookup(table, a.guard ? "guard_on" : "guard_off");
+        if (wary != an.lastWary) ev[n++] = animblend::Lookup(table, wary ? "wary_on" : "wary_off");
+        if (stag != an.lastStagger) ev[n++] = animblend::Lookup(table, stag ? "stagger_on" : "stagger_off");
+        if (a.hitAge >= 0.0f && (an.lastHit < 0.0f || a.hitAge < an.lastHit)) ev[n++] = animblend::Lookup(table, "hit");
+        if (a.parryAge >= 0.0f && (an.lastParry < 0.0f || a.parryAge < an.lastParry)) ev[n++] = animblend::Lookup(table, "parry");
+        an.lastCombat = a.combat; an.lastGuard = a.guard; an.lastWary = wary; an.lastStagger = stag;
+        an.lastHit = a.hitAge; an.lastParry = a.parryAge;
+        // Several changes in one frame (a hit that cuts the wind-up short) are one transition: the longest of their times,
+        // cutting a running blend short if any of them may.
+        animblend::Transition one{ 0.0f, false };
+        for (int i = 0; i < n; ++i) { one.blend = std::max(one.blend, ev[i].blend); one.interrupt = one.interrupt || ev[i].interrupt; }
+        float o[animblend::kChannels];
+        animblend::Update(an.blend, target, dt, &one, n > 0 ? 1 : 0, o);
+        CombatPose b;
+        b.twist = o[0]; b.lean = o[1]; b.side = o[2]; b.drop = o[3]; b.head = o[4]; b.headTwist = o[5];
+        b.arm = p.arm || fabsf(an.blend.x[6]) > 0.5f || fabsf(an.blend.x[7]) > 0.5f; // still settling from the fight's arm
+        b.shoulder = o[6]; b.elbow = o[7];
+        b.guardW = std::clamp(o[8], 0.0f, 1.0f); b.lShoulder = o[9]; b.lElbow = o[10]; b.stance = std::clamp(o[11], 0.0f, 1.0f);
+        return b;
+    }
+    // Once a frame per avatar (after Animate), whichever of the art submit and the draw comes first.
+    CombatPose CombatNow(Anim& an, const AvatarState& a, double now) {
+        static const bool on = !(getenv("RAYLIBGAME_ANIM_BLEND") && getenv("RAYLIBGAME_ANIM_BLEND")[0] == '0'); // =0: no transitions (A/B)
+        if (an.blendAt != now) {
+            const float gap = an.blendAt >= 0.0 ? (float)(now - an.blendAt) : an.dt; // the real gap (s) since the last blend, not the clamped frame
+            an.blended = BlendCombat(an, a, now, std::max(an.dt, gap), on);
+            an.blendAt = now;
+        }
+        return an.blended;
     }
     // How much of the planted fighting stance to use: none on the move (the walk owns the legs then), eased.
     float StanceW(const Anim& an) { return an.fightW * std::clamp(1.0f - an.speed / 1.2f, 0.0f, 1.0f); }
@@ -377,7 +434,8 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
         if (special == -1) continue; // no clip for this state: the code body
         const Vector3 base = (a.position - world.renderOrigin).toFloat();
         if (Vector3Distance(base, world.camera.position) > 160.0f) continue;
-        const Anim& an = Animate(a, now);
+        Anim& an = Animate(a, now);
+        const CombatPose cpNow = CombatNow(an, a, now); // (#3276) every frame, in view or not: the blend stays continuous
         const Vector3 u = Vector3Normalize(a.up), f = Vector3Normalize(a.facing);
         if (!world.inView(Vector3Add(base, u), 1.8f)) continue;
         const Vector3 r = Vector3CrossProduct(u, f);
@@ -424,7 +482,7 @@ void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars) {
             Quaternion& r = pose.local[node].r;
             r = QuaternionNormalize(QuaternionMultiply(QuaternionMultiply(QuaternionMultiply(QuaternionInvert(p), q), p), r));
         };
-        const CombatPose cp = lying || a.flying ? CombatPose{} : CombatOf(a, now);
+        const CombatPose cp = lying || a.flying ? CombatPose{} : cpNow;
         if (cp.arm) { // the attack drives the right arm (DrawBody's shoulder and elbow)
             turn(rig.upperR, -cp.shoulder);
             turn(rig.foreR, -cp.elbow);
@@ -536,7 +594,8 @@ void Avatar_Draw3D(Scene& world, const std::vector<AvatarState>& avatars) {
         const Vector3 base = (a.position - world.renderOrigin).toFloat();
         const float dist = Vector3Distance(base, world.camera.position);
         if (dist > 160.0f) continue; // like the animals
-        const Anim& an = Animate(a, now);
+        Anim& an = Animate(a, now);
+        const CombatPose cpNow = CombatNow(an, a, now); // (#3276) every frame, in view or not: the blend stays continuous
         const float stride = std::clamp(an.speed / 6.0f, 0.0f, 1.0f); // 0 standing .. 1 running
         const Vector3 u = Vector3Normalize(a.up), f = Vector3Normalize(a.facing);
         // (#2140) Out of view: a 2 m figure with a held tool (after the gait update, so the stride stays continuous).
@@ -549,7 +608,7 @@ void Avatar_Draw3D(Scene& world, const std::vector<AvatarState>& avatars) {
             rlDrawRenderBatchActive();
             DrawModel(gltfModel, { 0, 0, 0 }, gltfScale, WHITE);
         } else {
-            DrawBody(a, an.gait, stride, dist > 60.0f, CombatOf(a, now), StanceW(an));
+            DrawBody(a, an.gait, stride, dist > 60.0f, cpNow, StanceW(an));
         }
         rlPopMatrix();
     }
@@ -602,3 +661,143 @@ void Avatar_DrawPreview(Scene& world, const AvatarState& a, RenderTexture2D& tar
     world.camera = saved;
     EndTextureMode();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+float Sh(const CombatPose& p) { return p.arm ? p.shoulder : 35.0f; }
+} // namespace
+
+TEST(AvatarCombatBlend, OffIsCombatOf) {
+    // Run the scenario calling both BlendCombat(on=false) and CombatOf each frame; every float field and arm must match.
+    const float dt = 1.0f / 60.0f;
+    double now = 10.0;
+    AvatarState a;
+    a.held = "torch";
+    Anim an;
+
+    for (int i = 0; i < 50; ++i) {
+        if (i < 20) {
+            a.combat = 1;
+            a.combatT = 0.9f * i / 19;
+        } else {
+            a.combat = 0;
+            a.combatT = 0.0f;
+            a.hitAge = (i - 20) * dt;
+            a.hitSide = 0.5f;
+        }
+        CombatPose blended = BlendCombat(an, a, now, dt, false);
+        CombatPose raw = CombatOf(a, now);
+
+        EXPECT_FLOAT_EQ(blended.twist, raw.twist);
+        EXPECT_FLOAT_EQ(blended.lean, raw.lean);
+        EXPECT_FLOAT_EQ(blended.side, raw.side);
+        EXPECT_FLOAT_EQ(blended.drop, raw.drop);
+        EXPECT_FLOAT_EQ(blended.head, raw.head);
+        EXPECT_FLOAT_EQ(blended.headTwist, raw.headTwist);
+        EXPECT_FLOAT_EQ(blended.shoulder, raw.shoulder);
+        EXPECT_FLOAT_EQ(blended.elbow, raw.elbow);
+        EXPECT_FLOAT_EQ(blended.guardW, raw.guardW);
+        EXPECT_FLOAT_EQ(blended.lShoulder, raw.lShoulder);
+        EXPECT_FLOAT_EQ(blended.lElbow, raw.lElbow);
+        EXPECT_FLOAT_EQ(blended.stance, raw.stance);
+        EXPECT_EQ(blended.arm, raw.arm);
+
+        now += dt;
+    }
+}
+
+TEST(AvatarCombatBlend, AHitCuttingTheWindUpIsContinuous) {
+    // Run the scenario twice: once with on=false, once with on=true. Off: the shoulder jump at frame 19->20 is > 60 degrees.
+    // On: every frame-to-frame shoulder change is < 0.5 * that off jump, the change at frame 19->20 is under a third of
+    // the snap (one frame of travel, not a freeze), and by frame 49 |Sh - 35| < 2.
+    const float dt = 1.0f / 60.0f;
+
+    auto runScenario = [&](bool on) -> std::vector<float> {
+        double now = 10.0;
+        AvatarState a;
+        a.held = "torch";
+        Anim an;
+        std::vector<float> shoulders(50);
+        for (int i = 0; i < 50; ++i) {
+            if (i < 20) {
+                a.combat = 1;
+                a.combatT = 0.9f * i / 19;
+            } else {
+                a.combat = 0;
+                a.combatT = 0.0f;
+                a.hitAge = (i - 20) * dt;
+                a.hitSide = 0.5f;
+            }
+            CombatPose p = BlendCombat(an, a, now, dt, on);
+            shoulders[i] = Sh(p);
+            now += dt;
+        }
+        return shoulders;
+    };
+
+    std::vector<float> off = runScenario(false);
+    std::vector<float> on = runScenario(true);
+
+    // Off: the shoulder change from frame 19 to 20 is > 60 degrees (the snap this fixes)
+    float offJump = fabsf(off[20] - off[19]);
+    EXPECT_GT(offJump, 60.0f);
+
+    // On: every frame-to-frame shoulder change is < 0.5 * that off jump
+    for (int i = 1; i < 50; ++i) {
+        float change = fabsf(on[i] - on[i - 1]);
+        EXPECT_LT(change, 0.5f * offJump);
+    }
+
+    // On: the change at frame 19->20 is under a third of the snap: the event frame moves one frame of travel
+    float onJump = fabsf(on[20] - on[19]);
+    EXPECT_LT(onJump, 0.35f * offJump);
+
+    // On: by frame 49 |Sh - 35| < 2
+    EXPECT_LT(fabsf(on[49] - 35.0f), 2.0f);
+}
+
+TEST(AvatarCombatBlend, GuardFades) {
+    // a.held = "torch", combat 0; 10 frames guard false, then 30 frames guard true, BlendCombat on=true:
+    // guardW is never above the previous frame's + 0.5, it is < 0.5 on the first guard frame, and > 0.95 by the last frame.
+    const float dt = 1.0f / 60.0f;
+    double now = 10.0;
+    AvatarState a;
+    a.held = "torch";
+    a.combat = 0;
+    a.combatT = 0.0f;
+    Anim an;
+
+    float prevGuardW = 0.0f;
+
+    for (int i = 0; i < 40; ++i) {
+        a.guard = (i >= 10);
+        CombatPose p = BlendCombat(an, a, now, dt, true);
+
+        // guardW is never above the previous frame's + 0.5
+        EXPECT_LE(p.guardW, prevGuardW + 0.5f);
+
+        if (i == 10) {
+            // first guard frame: guardW < 0.5
+            EXPECT_LT(p.guardW, 0.5f);
+        }
+
+        prevGuardW = p.guardW;
+        now += dt;
+    }
+
+    // by the last frame (i=39): guardW > 0.95
+    // Re-run to get the last frame's value
+    double now2 = 10.0;
+    Anim an2;
+    float lastGuardW = 0.0f;
+    for (int i = 0; i < 40; ++i) {
+        a.guard = (i >= 10);
+        CombatPose p = BlendCombat(an2, a, now2, dt, true);
+        lastGuardW = p.guardW;
+        now2 += dt;
+    }
+    EXPECT_GT(lastGuardW, 0.95f);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

@@ -2,6 +2,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "menus.h" // settings.difficulty: the last choice is the next default (#526)
+#include "survival.h" // kDifficultyMax and the Difficulty row's names (#3278)
 
 #include <raylib.h>
 #include <raymath.h>
@@ -260,7 +261,7 @@ namespace {
 void NewWorld_Open() {
     InitGpu();
     params = WorldGenParams{};
-    difficulty = std::clamp(settings.difficulty, 0, 2);
+    difficulty = std::clamp(settings.difficulty, 0, kDifficultyMax);
     xpRate = 1; for (int k = 0; k < 4; ++k) if (fabsf(settings.xpRate - kXpRates[k]) < 0.01f) xpRate = k;
     seedFocus = false;
     haveMap = false;
@@ -340,19 +341,20 @@ NewWorldChoice NewWorld_Draw() {
     y += noteFs + gap * 2;
     {   // Difficulty (#526): chosen here once; the world keeps it (no setting changes it later). Its label in the row: above
         // it, it ran into the note.
-        static const char* names[] = { "Peaceful", "Normal", "Hard" };
         const int fs = (int)(rowH * 0.5f);
-        const float bx = px + pw * 0.34f, bw = pw * 0.155f;
+        const float bx = px + pw * 0.23f, bw = pw * 0.135f;
         DrawText("Difficulty", (int)px, (int)(y + (rowH - fs) * 0.5f), fs, kText);
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 4; ++k) {
+            const int dv = Difficulty_MenuOrder(k); // severity order: peaceful, easy, normal, hard (#3278)
             const Rectangle b = { bx + k * (bw + gap * 0.5f), y, bw, rowH };
-            if (Button(b, names[k])) difficulty = k;
-            if (k == difficulty) DrawRectangleLinesEx(b, 2.0f, SKYBLUE);
+            if (Button(b, Difficulty_Name(dv))) difficulty = dv;
+            if (dv == difficulty) DrawRectangleLinesEx(b, 2.0f, SKYBLUE);
         }
+        DrawText(Difficulty_Blurb(difficulty), (int)bx, (int)(y + rowH + gap * 0.25f), (int)(rowH * 0.34f), Fade(kText, 0.75f));
         // Skill XP rate (#883, the user on #167): how fast skills level in this world, kept by it; one button in the same row
         // (a row of its own ran into the bottom buttons) that steps through 0.5x, 1x, 2x, 5x.
         static const char* rates[] = { "XP 0.5x", "XP 1x", "XP 2x", "XP 5x" };
-        const float xx = bx + 3 * (bw + gap * 0.5f) + gap * 0.5f;
+        const float xx = bx + 4 * (bw + gap * 0.5f) + gap * 0.5f;
         if (Button({ xx, y, px + pw - xx, rowH }, rates[xpRate])) xpRate = (xpRate + 1) % 4;
     }
     // The bottom row: Create World, Cancel, Defaults (#637: a Defaults row under the sliders ran into it once they were 11).

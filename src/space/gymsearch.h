@@ -14,12 +14,14 @@
 struct GymScore {
     double fitness = 0, winRate = 0, meanSeconds = 0;
     double dealt = 0, timeoutRate = 0, passiveRate = 0; // means over fights; dealt = mean (100-clamp(botHealth,0,100))/100
+    double dps = 0; // sum of dealt / sum of seconds: the share of the bot's health removed per second
     double moveMix[(int)MoveKind::Count] = {};
     int fights = 0;
 };
 
 struct GymBands {
     double pressureLo = 0.20, pressureHi = 0.40;  // share of the bot's health removed per fight (D2)
+    double dpsLo = 0.010, dpsHi = 0.040, dpsWeight = 1.0; // GUESS: creature damage per second (share of the bot's health); the single band's 20-40% in 12-30 s is 0.007-0.033
     double secondsLo = 12.0, secondsHi = 30.0;    // fight length (D2)
     double winMax = 0.10;                         // creature win-rate ceiling, lone Scavenger (D2)
     double winMin = 0.0;  // creature win-rate floor (0: none; the group band, D2)
@@ -28,6 +30,7 @@ struct GymBands {
 };
 struct GymAggregate {   // what the fights of one candidate add up to
     double dealt = 0, seconds = 0, winRate = 0, timeoutRate = 0, passiveRate = 0; // means over fights
+    double dps = -1; // < 0: not measured, the dps term is skipped
     double mix[(int)MoveKind::Count] = {};   // share of picks per move
     bool has[(int)MoveKind::Count] = { false, true, true, true, true, true }; // moves the species has
 };

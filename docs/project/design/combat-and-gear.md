@@ -77,6 +77,9 @@ and turrets. Thrown rock and spear (T0, 15/20 m/s, hold RMB to aim), sling (T0-1
 and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m over 40 m on Terra.
 
 ### Composed gear (source: design 6; decisions.md; #166)
+- 2026-12-09: the rarity and affix layer on top of this is design/gear-rarity.md; skills (combat level, keystones) are
+  design/skills.md; trials, bosses and raids are design/endgame.md. Armour (#3330) is being reworked to composed
+  armour (plate, lining, fittings) as below.
 - Weapons and all tools are composed items (#1449): one item per class (tool_pickaxe, weapon_sword...), with head,
   handle and binding materials, anvil quality, sockets and wear stored on the copy (#1446). Mining tier comes from the
   head material. Stats from part_materials.txt (hardness, toughness, density, sockets).
