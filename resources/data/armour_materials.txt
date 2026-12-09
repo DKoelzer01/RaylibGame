@@ -1,0 +1,16 @@
+# Armour materials (#1220): one row per material and role (plate, lining, fittings).
+# material | role | flat=F poise=P kg=K resist=type:share,type:share
+# flat, poise, kg and resist are for a WHOLE SET at 100% quality: a slot takes its share of them (head .15, chest .40,
+# legs .30, feet .15, ArmourTune::kSlotShare in armour.h). resist lists only the nonzero types.
+# EVERY NUMBER HERE IS A GUESS (#1220): the leather plate set reproduces the old hide set (flat 1, 6 kg, and 42 % of an
+# 8 slash hit stopped).
+leather | plate | flat=1.0 poise=0 kg=4.5 resist=blunt:0.45,slash:0.30,pierce:0.35,heat:0.10,cold:0.30
+bronze | plate | flat=1.8 poise=3 kg=12.5 resist=blunt:0.20,slash:0.45,pierce:0.35,heat:0.10
+iron | plate | flat=2.7 poise=6 kg=18 resist=blunt:0.25,slash:0.55,pierce:0.45,heat:0.15
+steel | plate | flat=3.6 poise=10 kg=22 resist=blunt:0.30,slash:0.60,pierce:0.55,heat:0.15
+fibre | lining | flat=0 poise=0 kg=1.0
+leather | lining | flat=0 poise=0 kg=1.5 resist=heat:0.05,cold:0.10
+leather | fittings | flat=0 poise=0 kg=0.5
+bronze | fittings | flat=0.2 poise=0 kg=2.5
+iron | fittings | flat=0.3 poise=0 kg=3
+steel | fittings | flat=0.4 poise=0 kg=3

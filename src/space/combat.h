@@ -60,6 +60,7 @@ DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const Dam
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in);
 void Combat_CurePoison(PlayerSession& s); // (#1215) what bitterroot does (#1374: eating it cures through Survival_UseItemFor)
 inline bool gDoubleTapDodge = true; // (#1218) double-tapping a direction dodges (Settings, on by default)
+void Combat_RefreshArmour(SurvivalState& sv, float weaponKg); // (#1220) resist, armourPoise, loadKg, loadClass, staminaScale from sv.worn
 
 // Hit feel, the local view only (never the simulation): a short camera shake after applyToCamera, and whether the held
 // tool's animation pauses (hit-stop). Reduce motion turns both off.
