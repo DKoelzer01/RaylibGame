@@ -22,7 +22,7 @@ The Design column points at docs/project/design/ (added 2026-12-08, phase 2); ea
 | Quests | progression | Shipped | - | design/progression-ladder.md | - | - |
 | Combat steps 1-4, 7 (#1215-#1222) | lighting | Shipped | COMBAT1..7=0 off | design/combat-and-gear.md | #1222, #3015 | - (#3015 approved 2026-12-08: delete after the develop playtest) |
 | Gear rarity and affixes (#3329) | lighting | Designed | - | design/gear-rarity.md | #3329, #3330 (armour, rework to composed) | - (ruled 2026-12-09; numbers GUESS) |
-| Skills overhaul (#167) | lighting, progression | Building (8 skills shipped, overhaul Designed) | - | design/skills.md | #167 | - (ruled 2026-12-09; numbers GUESS) |
+| Skills overhaul (#167) | lighting, progression | Building (7 skills shipped; framework slice 1 built: RuneScape curve, six tiers, keystone loadouts, Excavation merge; trees Designed) | - | design/skills.md | #167 | - (ruled 2026-12-09; numbers GUESS) |
 | Endgame: trials, bosses, bounties, raids | lighting | Designed | - | design/endgame.md | #3329, #3095, #171 | - (ruled 2026-12-09) |
 | Creatures (Plan 12) | lighting | Shipped | CREATURES=0 off | design/creatures.md | - | - |
 | Learned creature minds (#3089) | research | Designed | - | design/creature-minds.md | #3091-#3095 | - |
