@@ -2998,7 +2998,7 @@ TEST(Creatures, DifficultyScavengerOverrides) {
     ASSERT_TRUE(Creatures_ParseLine(row->rowLine, normal, &err, 1)) << err;
     ASSERT_TRUE(Creatures_ParseLine(row->rowLine, hard, &err, 2)) << err;
     EXPECT_FLOAT_EQ(peaceful.cunning, 0.0f);
-    EXPECT_FLOAT_EQ(normal.cunning, 0.4f);
+    EXPECT_FLOAT_EQ(normal.cunning, 0.0f); // (#3251) the fourth MAP-Elites search's value (kit armour capped at 0..2)
     EXPECT_FLOAT_EQ(hard.cunning, 0.7f);
     EXPECT_FLOAT_EQ(peaceful.cooldown, base.cooldown);
     EXPECT_FLOAT_EQ(normal.cooldown, base.cooldown);

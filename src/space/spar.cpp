@@ -1883,6 +1883,7 @@ TEST(GymFidelity, CircleCostsTheFacingBotSwings) {
     CreatureSpec circler = *base, plain = *base;
     circler.mvCircle = 3.0f; circler.mvBack = 0.0f; circler.mvHeavy = 0.0f; circler.mvFeint = 0.0f;
     plain.mvCircle = 0.0f; plain.mvBack = 0.0f; plain.mvHeavy = 0.0f; plain.mvFeint = 0.5f; // still on the move picker, never circling
+    { const CreatureSpec fresh{}; circler.mt = fresh.mt; circler.cn = fresh.cn; plain.mt = fresh.mt; plain.cn = fresh.cn; } // (#3251) the code's default picker tuning, not the shipped row's: the test is about circling, not about one row
     auto rate = [&](const CreatureSpec& c, bool legacy) {
         GymConfig cfg = GymCfgFor("cave_scavenger", 1, 3, 1.0f);
         cfg.legacy = legacy;
