@@ -538,10 +538,10 @@ void Squad_Assign(const SquadMate* mates, int n, SquadRole* out) {
     std::vector<int> rest;
     for (int i = 0; i < n; i++) if (mates[i].alive && out[i] == SquadRole::None) rest.push_back(i);
     std::sort(rest.begin(), rest.end(), [&](int a, int b) { return mates[a].id < mates[b].id; }); // ids differ: deterministic
-    for (int j = 0; j < (int)rest.size(); j++) out[rest[j]] = (j % 2 == 0) ? SquadRole::Front : SquadRole::Flanker;
+    for (int j = 0; j < (int)rest.size(); j++) out[rest[j]] = (j == 0) ? SquadRole::Front : SquadRole::Flanker; // one Front: the lowest id
 }
 ThrowerAct Squad_ThrowerAct(const CreatureSpec& c, float dist) {
-    const float lo = c.throwMin + (c.squad ? c.squadBackMargin : 0.0f);
+    const float lo = c.throwMin + (Squad_On(c) ? c.squadBackMargin : 0.0f);
     if (dist < lo) return ThrowerAct::Retreat;
     if (dist <= c.throwRange) return ThrowerAct::Throw;
     return ThrowerAct::Close;
@@ -550,7 +550,7 @@ ThrowerAct Squad_ThrowerAct(const CreatureSpec& c, float dist) {
 // (#3252) What the squad adds to the weights: a flanker circles more and attacks less; with no attack token free the
 // attacks go and, in close, it circles instead (the hold). Same arithmetic as the old inline block; tr only remembers it.
 void Move_SquadAdjust(const CreatureSpec& c, SquadRole role, bool denied, float dist, float w[(int)MoveKind::Count], PickTrace* tr) {
-    if (!c.squad || role == SquadRole::None) return;
+    if (!Squad_On(c) || role == SquadRole::None) return;
     const int L = (int)MoveKind::Light, H = (int)MoveKind::Heavy, F = (int)MoveKind::Feint, C = (int)MoveKind::Circle;
     if (role == SquadRole::Flanker) {
         w[C] *= c.squadFlankCircle; if (tr) tr->add("squad_flankcircle", "flanker", MoveKind::Circle, c.squadFlankCircle);
@@ -742,7 +742,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);
     if (best->dist < c.reach) {
         s.mood = Mood::Attack;
-        if (!(c.squad && in.attackDenied) && Motor_RequestAttack(s.motor, in.now, c.cooldown)) o.windUpStarted = true;
+        if (!(Squad_On(c) && in.attackDenied) && Motor_RequestAttack(s.motor, in.now, c.cooldown)) o.windUpStarted = true;
     } else {
         s.mood = Mood::Chase;
         o.move = true; o.goal = best->pos; o.speed = 1.0f;
@@ -1119,6 +1119,7 @@ void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, floa
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <vector>
 namespace {
 // A small world of factions for the tests (the brain reads Factions(); these tests build specs against it).
@@ -2480,6 +2481,71 @@ TEST(Creatures, SquadAssignDeterministic) {
     EXPECT_EQ(roles[2], SquadRole::Front);
 }
 
+// (#3252 finding 10) Exactly one Front among the non-thrower alive mates (the lowest id), whatever order the array is in.
+TEST(Creatures, SquadAssignOneFront) {
+    const uint64_t ids[3] = { 9, 31, 50 };
+    int idx[3] = { 0, 1, 2 };
+    do {
+        SquadMate mates[3];
+        for (int i = 0; i < 3; i++) mates[i] = { ids[idx[i]], false, true };
+        SquadRole roles[3];
+        Squad_Assign(mates, 3, roles);
+        int fronts = 0, flankers = 0;
+        for (int i = 0; i < 3; i++) {
+            if (roles[i] == SquadRole::Front) ++fronts;
+            else if (roles[i] == SquadRole::Flanker) ++flankers;
+            EXPECT_EQ(roles[i], mates[i].id == 9u ? SquadRole::Front : SquadRole::Flanker) << "id " << mates[i].id;
+        }
+        EXPECT_EQ(fronts, 1);
+        EXPECT_EQ(flankers, 2);
+    } while (std::next_permutation(idx, idx + 3));
+
+    // A thrower among four mates: one Thrower, one Front (id 9), the rest Flanker.
+    SquadMate mates4[] = { { 50, false, true }, { 31, true, true }, { 9, false, true }, { 77, false, true } };
+    SquadRole roles4[4];
+    Squad_Assign(mates4, 4, roles4);
+    int throwers = 0, fronts = 0, flankers = 0;
+    for (int i = 0; i < 4; i++) {
+        if (roles4[i] == SquadRole::Thrower) ++throwers;
+        else if (roles4[i] == SquadRole::Front) ++fronts;
+        else if (roles4[i] == SquadRole::Flanker) ++flankers;
+        EXPECT_EQ(roles4[i], mates4[i].thrower ? SquadRole::Thrower : (mates4[i].id == 9u ? SquadRole::Front : SquadRole::Flanker)) << "id " << mates4[i].id;
+    }
+    EXPECT_EQ(throwers, 1);
+    EXPECT_EQ(fronts, 1);
+    EXPECT_EQ(flankers, 2);
+}
+
+// (#3252 finding 10) The Front follows the ids: when the lowest dies the next one takes it.
+TEST(Creatures, SquadAssignReassignsOnDeath) {
+    SquadMate mates[] = { { 9, false, true }, { 31, false, true }, { 50, false, true } };
+    mates[0].alive = false;
+    SquadRole roles[3];
+    Squad_Assign(mates, 3, roles);
+    EXPECT_EQ(roles[0], SquadRole::None);
+    EXPECT_EQ(roles[1], SquadRole::Front);
+    EXPECT_EQ(roles[2], SquadRole::Flanker);
+}
+
+// (#3252 finding 10) Squad keys only reach minds that can be cunning: beast and instinct never get a role.
+TEST(Creatures, SquadMindGate) {
+    CreatureSpec c;
+    c.squad = true;
+    c.mind = Mind::Beast;
+    EXPECT_FALSE(Squad_On(c));
+    c.mind = Mind::Instinct;
+    EXPECT_FALSE(Squad_On(c));
+    c.mind = Mind::Cunning1;
+    EXPECT_TRUE(Squad_On(c));
+    c.mind = Mind::Cunning2;
+    EXPECT_TRUE(Squad_On(c));
+    c.mind = Mind::Intelligent;
+    EXPECT_TRUE(Squad_On(c));
+    c.squad = false;
+    c.mind = Mind::Cunning2;
+    EXPECT_FALSE(Squad_On(c));
+}
+
 // (#3252) Squad keys parse to the spec fields; absent keys keep the defaults.
 TEST(Creatures, SquadParseKeys) {
     CreatureSpec c; std::string err;
@@ -2507,6 +2573,7 @@ TEST(Creatures, SquadThrowerBacksOff) {
     CreatureSpec sq = c;
     sq.squad = true;
     sq.squadBackMargin = 2.0f;
+    sq.mind = Mind::Cunning2; // the back-off margin is a squad key: it needs a mind that can be cunning (finding 10)
     EXPECT_EQ(Squad_ThrowerAct(sq, 6.9f), ThrowerAct::Retreat);
     EXPECT_EQ(Squad_ThrowerAct(sq, 7.5f), ThrowerAct::Throw);
 }
@@ -2517,7 +2584,9 @@ TEST(Creatures, SquadTokenCapHolds) {
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("squad_scav | scavenger | aggro=territorial range=16 chase=30 reach=1.6 windup=0.5 cooldown=1.3 "
                                     "mv_light=1 mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5 heavywind=1.8 heavydamage=1.7 feintgap=0.7 "
-                                    "squad=1 squadtokens=2", c, &err)) << err;
+                                    "squad=1 squadtokens=2 mind=cunning2", c, &err)) << err; // mind= keeps the squad gate on (finding 10)
+    // One wind-up lasts 1.8 s (heavywind), the cooldown 1.3 s: three members can hold a token at once, so the cap is what
+    // holds them down. mind= keeps the spec a squad creature (finding 10).
     c.factionIdx = Factions().find(c.faction);
 
     BrainState bs[3];
@@ -2555,6 +2624,7 @@ TEST(Creatures, SquadTokenCapHolds) {
     // Rerun without the cap: peak busy should reach 3.
     for (int i = 0; i < 3; ++i) bs[i] = BrainState{};
     for (int i = 0; i < 3; ++i) Brain_SeedFromId(bs[i], i + 1);
+    // No roles and no token denial: nothing holds the three back, so all three hold a token at once.
     peakBusy = 0;
     now = 0.0;
     for (int step = 0; step < 60 * 40; ++step) {
@@ -2564,7 +2634,7 @@ TEST(Creatures, SquadTokenCapHolds) {
             in.now = now;
             in.others = { Player(1.2f) };
             in.others[0].heard = true;
-            in.role = roles[k];
+            in.role = SquadRole::None;
             in.attackDenied = false;
             Brain_Step(bs[k], c, in, 1.0f / 60.0f);
         }

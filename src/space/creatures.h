@@ -256,7 +256,7 @@ struct Percept {
 enum class SquadRole : uint8_t { None, Thrower, Front, Flanker };
 const char* Squad_RoleName(SquadRole r); // "none","thrower","front","flanker"
 struct SquadMate { uint64_t id = 0; bool thrower = false; bool alive = true; };
-// Roles for a group (n mates incl. the caller). out[i] belongs to mates[i]. Dead -> None; the alive mate with thrower=true -> Thrower (only the first such); the other alive mates sorted by id ascending get Front, Flanker, Front, Flanker... Deterministic from the ids alone.
+// Roles for a group (n mates incl. the caller). out[i] belongs to mates[i]. Dead -> None; the alive mate with thrower=true -> Thrower (only the first such); the other alive mates sorted by id ascending get Front, Flanker, Flanker... (one Front: the lowest id). Deterministic from the ids alone.
 void Squad_Assign(const SquadMate* mates, int n, SquadRole* out);
 enum class ThrowerAct : uint8_t { Retreat, Throw, Close };
 // What a thrower does at distance dist from its target: Retreat when dist < throwMin (+ squadBackMargin when c.squad), Throw up to throwRange, else Close.
@@ -354,6 +354,8 @@ void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 +
 const char* Mind_Name(Mind m);                    // "beast","instinct","cunning1","cunning2","intelligent"
 bool Mind_FromName(const std::string& s, Mind& out); // exact names; false otherwise
 float Mind_CunningCap(Mind m);                    // 0, 0, 0.6, 1, 1 (the personality knob moves cunning only inside it)
+// (#3252 finding 10) Squads (roles, tokens, thrower back-off) apply only to minds with cunning above 0 (cunning1 and up); beasts and instinct minds act as before with no role. GUESS: the tier the plan names is not written down; cunning1 is the lowest.
+inline bool Squad_On(const CreatureSpec& c) { return c.squad && Mind_CunningCap(c.mind) > 0.0f; }
 Senses Mind_Senses(Mind m, const Senses& s);      // Beast, Instinct: Senses{}; Cunning1: s with weaponClass=0 and weaponArcDeg=0; Cunning2, Intelligent: s
 FightMemory Mind_Memory(Mind m, const FightMemory& mem); // Beast: FightMemory{} (zeroed); others: mem
 void Move_NoteHit(FightMemory& m, float dealt, float raw); // raw <= 0: no change; else efficacy = efficacy*0.6 + 0.4*clamp(dealt/raw,0,1)
