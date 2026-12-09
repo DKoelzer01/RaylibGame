@@ -2,6 +2,7 @@
 #include "envflag.h"
 #include "headless.h"
 #include "flares.h"
+#include "freecatalog.h"
 #include "locallights.h"
 #include "player.h"
 #include "plots.h"
@@ -54,6 +55,8 @@ struct PlotCache {
     std::vector<Source> sources;
     std::unordered_map<uint64_t, std::vector<uint16_t>> opaque; // brick key -> cell indices in it
     bool inRange = false;
+    uint32_t freeVersion = 0xFFFFFFFFu;  // (#3289 P9) the plot's freeVersion freeSources were built from
+    std::vector<Source> freeSources;     // its lit free objects (lantern, candle): empty for most plots
 };
 
 struct State {
@@ -147,6 +150,29 @@ void RebuildPlot(const Planetoid& body, Plot& plot, PlotCache& c, std::vector<ui
     for (auto& kv : c.opaque) changedBricks.push_back(kv.first);
     (void)body;
 }
+
+// (#3289 P9) Free objects whose kind has a light reach are grid sources at their box centre, like a placed torch. Their colour
+// per kind (GUESS): a lantern a deep warm orange, a candle a paler yellow; any other lit kind the torch's colour. Brightness
+// comes from the reach (the grid's level is 8 per metre). The centre is built in double (no 4 mm float step at 60 km) and
+// only then floored to its 1 m cell. Rebuilt only when the plot's freeVersion moves.
+void RebuildFree(const Plot& plot, PlotCache& c) {
+    c.freeVersion = plot.freeVersion;
+    c.freeSources.clear();
+    static int lantern = -2, candle = -2;
+    if (lantern == -2) { lantern = FreeCatalog_Find("lantern"); candle = FreeCatalog_Find("candle"); }
+    for (const FreeObj& o : plot.freeObjs) {
+        const FreeKind* k = FreeCatalog_Get(o.kind);
+        if (!k || k->light <= 0.0f) continue;
+        float rgb[3] = { 1.0f, 0.62f, 0.3f };                                    // torch
+        if (o.kind == lantern) { rgb[1] = 0.66f; rgb[2] = 0.34f; }               // GUESS
+        else if (o.kind == candle) { rgb[1] = 0.78f; rgb[2] = 0.52f; }           // GUESS
+        const double x = o.pos[0] / 128.0, y = o.pos[1] / 128.0, z = o.pos[2] / 128.0;
+        const DVec3 at = plot.origin + DVec3(plot.east.x, plot.east.y, plot.east.z) * x + DVec3(plot.up.x, plot.up.y, plot.up.z) * y +
+                         DVec3(plot.north.x, plot.north.y, plot.north.z) * z;
+        c.freeSources.push_back({ (int)std::floor(at.x), (int)std::floor(at.y), (int)std::floor(at.z),
+                                  LightGrid::Emission(k->light, rgb[0], rgb[1], rgb[2]) });
+    }
+}
 }
 
 bool LightLevel_On() {
@@ -175,6 +201,8 @@ void LightLevel_Update(Scene& world, bool inGame) {
             c.inRange = true;
             if (c.version != plot->version) RebuildPlot(*body, *plot, c, changed);
             for (const Source& s : c.sources) ++want[s];
+            if (c.freeVersion != plot->freeVersion) RebuildFree(*plot, c);
+            for (const Source& s : c.freeSources) ++want[s];
         }
         for (auto it = S.plots.begin(); it != S.plots.end();) {
             if (it->second.inRange) { ++it; continue; }
