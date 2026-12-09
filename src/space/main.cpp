@@ -837,6 +837,7 @@ int main(int argc, char** argv)
     bool benchFlowMeter = false; int fmPhase = 0; Plot* fmPlot = nullptr; // --test-flow-meter (#392)
     bool benchPartWall = false; int pwPhase = 0; double pwT0 = 0.0; Plot* pwPlot = nullptr; std::vector<int> pwParts; bool pwHeld = false, pwWestWet = false; // --test-part-wall (#391)
     bool benchDam = false; int damPhase = 0; double damT0 = 0.0; Vector3 damDir{}, damDown{}, damSide{}, damUp{}, damDn{}; float damLevel = 0.0f, damHW = 0.0f, damDepth = 0.0f, damCrest = 0.0f, damLvU = 0.0f, damLvD = 0.0f, damMaxU = -1e9f, damMinD = 1e9f, damLateD = -1e9f; // --test-dam (#361)
+    long long damTick0 = 0; // --test-dam: Fluid::GetStats().ticks when the dam stood (#2205: the stall detector counts fluid time)
     bool benchDamDivert = false, benchDamDivertFull = false; int divPhase = 0; Vector3 divDir{}; float divLevel0 = 0.0f, divDepth = 0.0f; int divPiece = -1; double divDryT = -1.0, divOpenT = -1.0; std::vector<TerrainEdit> divWall; // --test-dam-divert (#656)
     bool benchForest = false; int forestPhase = 0; double forestStart = 0.0; Vector3 forestCam{}, forestTarget{}, forestUp{}; bool outcropHigh = false; // --shot-forest (--outcrop-high: the highest outcrop in range, not the nearest)
     bool benchRecipes = false; // --test-recipes
@@ -8657,7 +8658,22 @@ int main(int argc, char** argv)
                             printf("bench: dam: dam crest %.2f m (%zu edits); generated level 12 m upstream %.2f, downstream %.2f\n", damCrest, wall.size(), damLvU, damLvD);
                             player.flyMode = true; sunOverride = true;
                             sunArg = p->dirToWorld(Vector3Normalize(Vector3Add(damDir, Vector3Scale(damSide, 0.5f))));
-                            damPhase = 1; damT0 = GetTime();
+                            damPhase = benchDamDivert ? 1 : 11; damT0 = GetTime(); damTick0 = Fluid::GetStats().ticks;
+                        }
+                    } else if (damPhase == 11) {
+                        // #2205 pre-fill: the wall stands; raise the upstream reach to crest - 0.3 m with Fluid::Pour (m^3 queued, placed on the next step),
+                        // so the inflow only has to lift it ~0.3 m + the weir head. Fluid time only; the wall clock is a safety cap.
+                        static long long fillTick = -1000000, fillStart = -1; static float poured = 0.0f;
+                        const long long tk = Fluid::GetStats().ticks;
+                        if (fillStart < 0) fillStart = tk;
+                        const float target = damCrest - 0.3f, su0 = surfaceAt(damUp, damLvU);
+                        world.camera.position = p->toWorld(at(off(damDir, damDown, 14.0f), damCrest + 3.5f)); world.camera.target = p->toWorld(at(off(damDir, damDown, -20.0f), damLevel));
+                        world.camera.up = p->dirToWorld(damDir); player.position = world.renderOrigin + world.camera.position;
+                        if (tk - fillTick >= 8) { fillTick = tk; poured += Fluid::Pour(*p, at(damUp, su0 > -1e8f ? su0 + 0.2f : damLvU - 0.3f), 15.0f); }
+                        const double fillFt = (double)(tk - fillStart) * 0.025;
+                        if (su0 >= target || fillFt > 200.0 || GetTime() - damT0 > 300.0) {
+                            printf("bench: dam: pre-fill: upstream surface %.2f m (target %.2f m = crest - 0.3), %.0f m^3 poured, %.0f fluid s, %.0f wall s\n", su0, target, poured, fillFt, GetTime() - damT0);
+                            damPhase = 1; damT0 = GetTime(); damTick0 = tk;
                         }
                     } else if (benchDamDivert) {
                         // --test-dam-divert (#656): the dam holds the river (the pool fills behind it). The river 200 m downstream
@@ -8794,26 +8810,27 @@ int main(int argc, char** argv)
                         world.camera.up = p->dirToWorld(up);
                         player.position = world.renderOrigin + world.camera.position;
                         const double t = GetTime() - damT0;
+                        const double ft = (double)(Fluid::GetStats().ticks - damTick0) * 0.025; // fluid seconds since the dam stood (#2205)
                         const float su = surfaceAt(damUp, damLvU), sd = surfaceAt(damDn, damLvD);
-                        if (t > 3.0) { damMaxU = std::max(damMaxU, su); damMinD = std::min(damMinD, sd < -1e8f ? damLvD - damDepth : sd); }
+                        if (ft > 3.0) { damMaxU = std::max(damMaxU, su); damMinD = std::min(damMinD, sd < -1e8f ? damLvD - damDepth : sd); }
                         static double lastPrint = 0.0, spillT = -1.0, stallT = -1.0, bypassT = -1.0;
                         static float stallLevel = -1e9f;
-                        if (spillT < 0.0 && damMaxU >= damCrest - 0.2f) spillT = t;
+                        if (spillT < 0.0 && su >= damCrest && sd > -1e8f && sd >= damMinD + 0.05f) spillT = ft; // spills = the pool over the crest AND water arrived below the wall (>= 0.05 m over its drained level, #2205)
                         // Around the dam (#666, user: 'until it overtops or goes around the dam'): the pool rose, then held under the
                         // crest for 45 s while the springs kept feeding it - the water leaves another way. That fails (#2205: the weir was not tested) and ends the test.
-                        if (t > 20.0 && su > -1e8f) {
-                            if (stallT < 0.0 || su > stallLevel + 0.05f) { stallT = t; stallLevel = su; }
-                            else if (bypassT < 0.0 && spillT < 0.0 && t - stallT > 45.0 && damMaxU >= damLvU + 0.2f) bypassT = t;
+                        if (ft > 20.0 && su > -1e8f) {
+                            if (stallT < 0.0 || su > stallLevel + 0.05f) { stallT = ft; stallLevel = su; }
+                            else if (bypassT < 0.0 && spillT < 0.0 && ft - stallT > 45.0 && damMaxU >= damLvU + 0.2f) bypassT = ft;
                         }
-                        if (t - lastPrint >= 5.0) {
-                            lastPrint = t;
+                        if (ft - lastPrint >= 10.0) {
+                            lastPrint = ft;
                             const Fluid::Stats s = Fluid::GetStats();
-                            printf("bench: dam t=%3.0f s: upstream surface %s, downstream %s; %d reaches released, %d springs, %d bricks (%d awake), %.0f m^3, step %.2f ms (max %.2f); upstream cell %s\n",
-                                   t, su < -1e8f ? "dry" : TextFormat("%.2f", su), sd < -1e8f ? "dry" : TextFormat("%.2f", sd), Fluid::ReleasedReaches(), Fluid::SourceCount(), s.bricks, s.activeBricks, s.volume, s.stepMs, s.maxStepMs,
+                            printf("bench: dam ft=%3.0f s (wall %.0f s): upstream surface %s, downstream %s; %d reaches released, %d springs, %d bricks (%d awake), %.0f m^3, step %.2f ms (max %.2f); upstream cell %s\n",
+                                   ft, t, su < -1e8f ? "dry" : TextFormat("%.2f", su), sd < -1e8f ? "dry" : TextFormat("%.2f", sd), Fluid::ReleasedReaches(), Fluid::SourceCount(), s.bricks, s.activeBricks, s.volume, s.stepMs, s.maxStepMs,
                                    Fluid::DebugCell(*p, at(damUp, damLvU - 0.3f)).c_str());
                         }
                         if (t > 10.0 && t < 10.1) TakeScreenshot("bench_dam.png");
-                        if ((spillT >= 0.0 && t > spillT + 25.0) || bypassT >= 0.0 || t > 420.0) {
+                        if ((spillT >= 0.0 && ft > spillT + 25.0) || bypassT >= 0.0 || ft > 400.0 || t > 540.0) { // fluid-time deadline 400 s; the wall time is a safety cap (GUESS 540 s)
                             damLateD = sd < -1e8f ? damLvD - damDepth : sd;
                             TakeScreenshot("bench_dam_end.png");
                             const int released = Fluid::ReleasedReaches();
@@ -8841,9 +8858,9 @@ int main(int argc, char** argv)
                                 }
                                 printf("bench: dam: leak profile (w:ground/upstream surface/downstream surface):%s\n", prof.c_str());
                             }
-                            printf("bench: dam: %d reaches released; upstream rose %.2f -> %.2f m (crest %.2f), spilled after %.0f s and holds at %.2f m; %s; downstream %.2f -> lowest %.2f, now %.2f m -> %s\n",
-                                   released, damLvU, damMaxU, damCrest, spillT, su, around ? TextFormat("went around the dam (held at %.2f m from %.0f s)", stallLevel, stallT) : "did not go around",
-                                   damLvD, damMinD, damLateD, released >= 1 && backs && spills && !around && damDrift > 0.0f ? "PASS" : "FAIL");
+                            printf("bench: dam: %d reaches released; upstream rose %.2f -> %.2f m (crest %.2f), spilled after %.0f fluid s and holds at %.2f m; %s; downstream %.2f -> lowest %.2f, now %.2f m; verdict at %.0f fluid s, %.0f wall s -> %s\n",
+                                   released, damLvU, damMaxU, damCrest, spillT, su, around ? TextFormat("went around the dam (held at %.2f m from %.0f fluid s)", stallLevel, stallT) : "did not go around",
+                                   damLvD, damMinD, damLateD, ft, t, released >= 1 && backs && spills && !around && damDrift > 0.0f ? "PASS" : "FAIL");
                             printf("bench: dam: bench_dam.png, bench_dam_end.png\n");
                             benchDam = false;
                         }
