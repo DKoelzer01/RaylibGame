@@ -1713,7 +1713,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             bi.peaceful = !threatsOn || Difficulty_ThreatScale() <= 0.0f;
             bi.self = selfPos;
             bi.targetSwinging = sameBody && tg->session == 0 && pdist < 6.0f && PlayerSwinging(); // (#3092) a swing within 6 m: it reads as a threat
-            if (sameBody && tg->session == 0 && pdist < 6.0f) bi.sense = Senses_Delayed(gPlayerSenseHist, PlayerSenses(), simClock, SenseReactDelay()); // (#3248) the local player only: the host has no melee state for a remote one (known stays false)
+            if (sameBody && tg->session == 0 && pdist < kSenseRange) bi.sense = Senses_Delayed(gPlayerSenseHist, PlayerSenses(), simClock, SenseReactDelay()); // (#3248) the local player only: the host has no melee state for a remote one (known stays false)
             Vector3 fire{};
             bi.nearFire = cs->fireScares && NearFire(selfPos, 14.0f, fire);
             bi.fire = fire;

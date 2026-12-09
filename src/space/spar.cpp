@@ -239,6 +239,9 @@ constexpr float kSeparation = 1.0f;                                           //
 constexpr float kStoneSpeed = 16.0f, kStoneHit = 0.9f;                        // a thrown stone (animals.cpp ThrowAt: 16 m/s); how near it must land
 }
 
+// (#3290 interim) The game builds a creature's Senses only for the local player within kSenseRange (animals.cpp); the gym matches it unless legacy.
+static Senses GymSensesFor(SenseHistory& h, const Senses& cur, double now, float delay, float dist, bool legacy) { return (legacy || dist < kSenseRange) ? Senses_Delayed(h, cur, now, delay) : Senses{}; }
+
 float Gym_HitBeast(GymBeast& g, const CreatureSpec& c, float baseDamage, const MeleeState& m, const WeaponSpec& w, bool poiseOn, bool* staggered) {
     float amount = Melee_Damage(baseDamage, m);
     if (staggered) *staggered = false;
@@ -428,7 +431,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 cur.phase = (uint8_t)bot.melee.phase; cur.heavy = bot.melee.heavy;
                 cur.guardUp = bot.blocking; cur.winded = Spar_Winded(bot, now);
                 cur.weaponClass = (uint8_t)WeaponClass::Sword; cur.weaponReach = bot.weapon.reach; cur.weaponArcDeg = bot.weapon.arcDeg;
-                bi.sense = Senses_Delayed(g.sh, cur, now, cfg.senseDelay);
+                bi.sense = GymSensesFor(g.sh, cur, now, cfg.senseDelay, dist, legacy);
                 for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && Vector3Distance(beasts[(size_t)j].pos, g.pos) < 10.0f) ++bi.sense.alliesNear;
 
                 o = Brain_Step(g.bs, c, bi, dt);
@@ -1198,6 +1201,16 @@ TEST(Spar, ThinkReactsToAWindUp) {
     }
     EXPECT_EQ(dodgeCount, 1);
     EXPECT_EQ(raiseCount, 0);
+}
+
+TEST(Spar, SensesBeyondSixMetresAreEmpty) {
+    Senses cur; cur.known = true; cur.phase = 2; cur.guardUp = true;
+    SenseHistory h4, h10, hl;
+    const Senses near4 = GymSensesFor(h4, cur, 1.0, 0.0f, 4.0f, false);
+    EXPECT_TRUE(near4.known); EXPECT_EQ(near4.phase, 2); EXPECT_TRUE(near4.guardUp);
+    const Senses far10 = GymSensesFor(h10, cur, 1.0, 0.0f, 10.0f, false);
+    EXPECT_FALSE(far10.known); EXPECT_FALSE(far10.guardUp);
+    EXPECT_TRUE(GymSensesFor(hl, cur, 1.0, 0.0f, 10.0f, true).known) << "legacy keeps the old every-distance senses";
 }
 
 TEST(Spar, HeavyOddsOneHoldsAHeavy) {
