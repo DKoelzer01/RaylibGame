@@ -17,7 +17,7 @@ void Drain(Planetoid& p) { p.editLog.read(cursor, [](const EditRecord& r) { seen
 }
 
 SCENARIO("terrain/edit-log") {
-    s.tags = { "terrain" };
+    s.tags = { "world" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 60.0;
