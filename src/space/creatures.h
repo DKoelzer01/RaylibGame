@@ -69,6 +69,11 @@ struct CunningTune {
     float outreachBack = 2.0f, outreachCircle = 1.5f; // inside the target weapon's reach but outside its own
     float hurtBelow = 0.4f, hurtBack = 2.0f, hurtAttack = 0.7f; // own health01 below hurtBelow: back-off x, light and heavy x
     float allyAttack = 1.2f;      // light and heavy x per ally near (at most 2)
+    // (#3283) Counter-play per player weapon class: each value is the multiplier at cunning 1 (1 = no effect); see Weapon_Shifts in creatures.cpp. Keys cn_<field lowercase>.
+    float spearCircle = 1.8f, spearClose = 1.6f;                 // spear: circle x while inside its reach; approach x to close in
+    float knifeBack = 1.8f, knifeLight = 1.4f, knifeEdge = 0.6f; // knife: back-off x closer than knifeEdge * own reach; light x between that and own reach
+    float twoHandFeint = 1.8f, twoHandPunish = 1.6f;             // two-handed: feint x while its swing is idle; light and heavy x in its recovery
+    float shieldCircle = 1.6f, shieldHeavy = 1.5f;               // a shield: circle x and heavy x
 };
 // (#3248) What a target shows (visible state, already behind the reaction delay) and what the creature knows of itself.
 struct Senses {
@@ -81,6 +86,7 @@ struct Senses {
     float weaponReach = 0.0f, weaponArcDeg = 0.0f;
     float health01 = 1.0f;     // its own health (Brain_Moves copies BrainInput::health01)
     int alliesNear = 0;
+    bool shield = false;       // (#3283) it holds a shield
 };
 // A short history of the target's Senses, so a creature sees them `delay` s late (Senses_Delayed, implemented later).
 struct SenseHistory {
@@ -372,6 +378,8 @@ void Move_NoteHit(FightMemory& m, float dealt, float raw); // raw <= 0: no chang
 void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, float dealt, float raw);
 void Move_NoteSwing(FightMemory& m, bool heavy, float dist); // (#3281) a player swing seen: atkN += 1; heavyS = heavyS*0.7 + 0.3*(heavy?1:0); rangeEma = (atkN before the add < 0.5 ? dist : rangeEma*0.7 + 0.3*dist); if blockWatch > 0: afterBlockS = afterBlockS*0.7 + 0.3, blockWatch = 0
 void Habit_Decay(FightMemory& m, float dt); // (#3281) defN, atkN, blkN *= expf(-dt/20); if blockWatch > 0: blockWatch -= dt; when it reaches <= 0: blockWatch = 0 and afterBlockS *= 0.7 (no swing came)
+bool Creatures_WeaponRules();                     // (#3283) per-weapon-class counter-play on: unless RAYLIBGAME_WEAPONRULES is 0, false or off (read once); Creatures_SetWeaponRules overrides it (gym A/B, tests)
+void Creatures_SetWeaponRules(bool on);
 bool Creatures_Habits(); // (#3281) true unless env RAYLIBGAME_HABITS is set to 0, false or off; read once, cached
 void Creatures_SetHabits(bool on); // overrides it (the gym A/B flag)
 
