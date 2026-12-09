@@ -796,6 +796,7 @@ int Plot::place(const Part& p) {
 
 bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
+    freeDropped.clear(); freeSpilled.clear(); // (#3289) only this call's drops: callers that ignore them must not leave them for the next remover
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(parts[idx], fp);
     for (const auto& c : fp) { cells.erase(c.first); markDirty(c.first); changedCells.push_back(c.first); }
@@ -1534,6 +1535,7 @@ uint32_t Plot::addFree(FreeObj o) {
 bool Plot::removeFree(uint32_t id) {
     const auto it = std::find_if(freeObjs.begin(), freeObjs.end(), [id](const FreeObj& f) { return f.id == id; });
     if (it == freeObjs.end()) return false;
+    freeSpilled.clear(); // (#3289) only this call's spill: callers that ignore it must not leave it for the next remover
     const auto sit = freeStore.find(id); // (#3289 P11) the object's cells spill with it
     if (sit != freeStore.end()) {
         for (const InvSlot& s : sit->second) if (!s.empty()) freeSpilled.push_back(s);
@@ -2136,6 +2138,42 @@ TEST(PlotFree, DropOnAnchorRemoved) {
     EXPECT_EQ(p.freeDropped[0].id, 1u);
     EXPECT_TRUE(p.freeDropped[0].anchor == (Int3{ 3, 4, 5 }));
     EXPECT_EQ(p.freeVersion, fv0 + 4u);
+}
+
+// (#3289) the drop lists report only the last call's drops: a caller that ignores them must not leave them behind.
+TEST(PlotFree, DropListsHoldOnlyLastCall) {
+    Plot p;
+    Part a{ PartType::Block, { 2, 3, 4 }, (uint8_t)0, 0 }; // 2x2x2
+    Part b{ PartType::Block, { 10, 3, 4 }, (uint8_t)0, 0 };
+    ASSERT_EQ(p.place(a), 0);
+    ASSERT_EQ(p.place(b), 1);
+    FreeObj o1; o1.kind = 0; o1.anchor = { 3, 4, 5 }; // a Block footprint cell of a
+    FreeObj o2; o2.kind = 1; o2.anchor = { 11, 4, 5 }; // a Block footprint cell of b
+    EXPECT_EQ(p.addFree(o1), 1u);
+    EXPECT_EQ(p.addFree(o2), 2u);
+    InvSlot stone; stone.id = "stone"; stone.centi = 500;
+    ASSERT_TRUE(p.storePut(1, 0, stone, 8));
+
+    ASSERT_TRUE(p.remove(0));
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 1u);
+    ASSERT_EQ(p.freeSpilled.size(), 1u);
+    EXPECT_EQ(p.freeSpilled[0].id, "stone");
+
+    ASSERT_TRUE(p.remove(1)); // nothing cleared in between: the lists hold this call's drops only
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 2u);
+    EXPECT_TRUE(p.freeSpilled.empty());
+
+    EXPECT_FALSE(p.remove(1)); // a failed remove leaves both lists untouched
+    ASSERT_EQ(p.freeDropped.size(), 1u);
+    EXPECT_EQ(p.freeDropped[0].id, 2u);
+
+    FreeObj o3; o3.kind = 2; o3.anchor = { 30, 30, 30 };
+    EXPECT_EQ(p.addFree(o3), 3u);
+    ASSERT_TRUE(p.removeFree(3));
+    EXPECT_TRUE(p.freeSpilled.empty());
+    ASSERT_EQ(p.freeDropped.size(), 1u) << "removeFree does not touch the P10 list";
 }
 
 // (#3289 P11) a storage object holds its cells; removal spills them for the caller.

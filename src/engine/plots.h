@@ -206,9 +206,9 @@ public:
     bool storePut(uint32_t freeId, int cell, const InvSlot& s, int maxSlots); // (#3289 P11) false if refused
     InvSlot storeTake(uint32_t freeId, int cell); // (#3289 P11) the cell's stack, emptied; empty InvSlot if none
     uint32_t addFreeWithId(FreeObj o); // a client applying the server's FreeAdd: keeps o.id, returns it, or 0
-    std::vector<FreeObj> freeDropped; // (#3289 P10) objects removed with the part under them since the caller last took them
+    std::vector<FreeObj> freeDropped; // (#3289 P10) objects removed with the part under them by the last successful remove()
     std::unordered_map<uint32_t, std::vector<InvSlot>> freeStore; // (#3289 P11) free object id -> its cells (storage kinds only)
-    std::vector<InvSlot> freeSpilled; // (#3289 P11) contents of removed storage objects, for the caller to hand out
+    std::vector<InvSlot> freeSpilled; // (#3289 P11) contents of storage objects removed by the last successful remove() / removeFree()
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
