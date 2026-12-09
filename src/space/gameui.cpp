@@ -59,6 +59,7 @@
 
 namespace {
     int gTestHoverCell = -1; // (#1449) GameUI_TestHover: a cell shown as hovered (its tooltip), for scenarios
+    int gTestHoverArmour = -1; // (#1220) GameUI_TestHoverArmour: an armour slot shown as hovered (its tooltip), for scenarios
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
@@ -697,6 +698,7 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
 
 static void CursorSink(const std::string& id, int count, float heat, const std::string& data);
 void GameUI_TestHover(int cell) { gTestHoverCell = cell; }
+void GameUI_TestHoverArmour(int slot) { gTestHoverArmour = slot; }
 
 // (#1219 tests) A left click on inventory cell `cell` holding `held` on the cursor, through the slot rules; the cursor after it.
 InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell) {
@@ -1994,7 +1996,7 @@ static void ArmourSlotUI(int slot, float cell) {
         }
         else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
     }
-    const bool hover = ImGui::IsItemHovered();
+    const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
     dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
     if (!worn.empty()) DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y + cell * 0.12f), cell * 0.64f, ItemIcons_Key(worn, wornData));
     else { // (the slot's name, its first letter uppercased, in place of the module slots' "+")

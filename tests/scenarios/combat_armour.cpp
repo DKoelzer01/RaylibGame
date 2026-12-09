@@ -15,6 +15,7 @@
 #include "armour.h"
 #include "inventory.h"
 #include "itemdata.h"
+#include "gameui.h"
 #include <raymath.h>
 #include <string>
 
@@ -100,6 +101,37 @@ SCENARIO("combat/armour-damage") {
         Dress("");
         c.near("blunt 8 lands whole again", Hit(DamageType::Blunt, 8.0f), 8.0, 1e-3);
         survival.health = 100.0f;
+        return true;
+    });
+}
+
+SCENARIO("combat/armour-ui") {
+    s.tags = { "combat" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 60.0;
+
+    s.step("settle", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play and an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        player.flyMode = false;
+        player.spawnOn(c.world, *c.body, c.spawnDirWorld());
+        return true;
+    });
+    s.step("dress and open", 6.0, [](ScenarioCtx& c) {
+        static bool opened = false;
+        if (!opened) {
+            opened = true;
+            Dress("bronze");
+            GameUI_ShowScreen(GameScreen::Inventory);
+            GameUI_TestHoverArmour(1);
+        }
+        c.check("the window is open", GameUI_InventoryOpen());
+        c.check("four pieces worn", !survival.worn.id[0].empty() && !survival.worn.id[1].empty() && !survival.worn.id[2].empty() && !survival.worn.id[3].empty());
+        if (c.t < 2.5) return false;
+        c.keepCapture("You panel with a bronze set worn, the chest tooltip, Stats Armour and Load rows (#1220)");
+        GameUI_TestHoverArmour(-1);
+        if (GameUI_InventoryOpen()) GameUI_ToggleInventory();
+        Dress("");
         return true;
     });
 }
