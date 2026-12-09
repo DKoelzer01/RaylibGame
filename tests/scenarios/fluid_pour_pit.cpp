@@ -27,7 +27,7 @@ SCENARIO("fluid/pour-pit") {
         const Vector3 feet = c.body->toLocalD(player.position).toFloat();
         S.centre = Vector3Add(feet, { 0.0f, 0.0f, 6.0f }); // 6 m ahead on the flat ground (body-local +y is up)
         TerrainEdit cut{ Vector3Add(S.centre, { 0.0f, -1.6f, 0.0f }), 2.2f, -1.0f, true };
-        ApplyTerrainEdits(*c.body, &cut, 1);
+        ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
         c.cue();
         return true;
     });

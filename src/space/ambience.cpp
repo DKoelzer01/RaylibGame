@@ -139,7 +139,7 @@ static void UpdateSeeps(Planetoid& body, Vector3 local, float dt) {
                     // A bowl ~5 m across and ~1 m deep: the sphere's bottom 1 m into the ground.
                     TerrainEdit e{};
                     e.center = Vector3Add(at, Vector3Scale(up, 2.6f)); e.radius = 3.6f; e.carve = true; e.softOnly = false;
-                    ApplyTerrainEdit(body, e);
+                    ApplyTerrainEdit(body, e, EditCause::Ambience);
                 }
                 if (body.trees) body.trees->addClearing(at, st.basin ? 5.0f : 2.0f); // no plants floating over it
                 // On the real ground (the mesh strays from the height map): the first solid going down.

@@ -37,6 +37,15 @@ std::vector<uint64_t> ReadAll(const TerrainEditLog& log, EditCursor& c, EditRead
 }
 }
 
+TEST(TerrainEditLog, EveryCauseHasAName) {
+    // A value appended to the enum without a name (or without moving kLastEditCause) fails here.
+    for (unsigned i = 0; i <= (unsigned)kLastEditCause; ++i) {
+        EXPECT_STRNE(EditCauseName((EditCause)i), "?") << "cause " << i;
+        EXPECT_STRNE(EditCauseName((EditCause)i), "") << "cause " << i;
+    }
+    EXPECT_STREQ(EditCauseName((EditCause)((unsigned)kLastEditCause + 1)), "?"); // kLastEditCause really is the last
+}
+
 TEST(TerrainEditLog, AppendThenReadByCursor) {
     TerrainEditLog log;
     for (uint32_t i = 1; i <= 5; ++i) log.append(Rec(i));

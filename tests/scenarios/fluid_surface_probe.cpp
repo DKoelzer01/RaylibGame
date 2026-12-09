@@ -52,7 +52,7 @@ SCENARIO("fluid/surface-probe") {
         e.carve = true; e.box = true; e.half = { 1.0f, 1.0f, 0.5f * kDepth + 0.5f };
         e.ax = S.ax; e.ay = S.ay; e.az = Vector3Normalize(e.center);
         e.radius = Vector3Length(e.half);
-        ApplyTerrainEdits(*c.body, &e, 1);
+        ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
         c.camera(S.pt(0.0f, -6.0f, 3.0f), S.pt(0.0f, 0.0f, -1.5f), S.home);
         return true;
     });

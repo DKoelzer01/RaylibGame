@@ -261,7 +261,7 @@ int DungeonTraps_Test(Scene& world, Planetoid& body, int frame) {
         e.center = plot->toBody({ p0.x + 5.0f, fy + 1.6f, p0.z });
         e.half = { 7.0f, 1.6f, 0.75f }; e.ax = plot->east; e.ay = plot->up; e.az = plot->north;
         e.radius = Vector3Length(e.half);
-        ApplyTerrainEdit(body, e);
+        ApplyTerrainEdit(body, e, EditCause::Trap);
         auto cell = [&](float x, float z) { return Int3{ (int)floorf(x / kCellSize), (int)floorf((fy + 0.1f) / kCellSize), (int)floorf(z / kCellSize) }; };
         rubbleCell = cell(p0.x + 1.0f, p0.z);
         plot->place(Part{ PartType::PressurePlate, rubbleCell, 0, 0 });
