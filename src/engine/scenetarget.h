@@ -13,6 +13,7 @@
 // Off (old passes) without clip control or the framebuffer, or with RAYLIBGAME_REVZ=0.
 
 #include <raylib.h>
+#include <vector>
 
 bool SceneTarget_Available();
 // Binds the target (created / resized to the window), sets reverse-Z depth state and clears it.
@@ -37,6 +38,10 @@ void SceneTarget_End();
 void SceneTarget_ClearCoverage();
 // (#1164) The opaque scene so far (colour, depth) resolved for screen-space reflections; drawing continues into the target.
 bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, int& h);
+// (#3342) The last composited frame's HDR colour, before the tonemap: RGBA floats, row-major, w*h pixels (the single-sample
+// resolve texture SceneTarget_End filled). Call it outside Begin..End, on the main thread (a scenario's picture check).
+// False: no HDR scene target (RAYLIBGAME_REVZ=0, RAYLIBGAME_HDR=0, null GL) or no frame ended yet. A stall (readback): not for play.
+bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h);
 void SceneTarget_Unload();
 // #131 the tonemap curve (0 knee - the default, today's look -, 1 ACES, 2 clip): Settings sets it; RAYLIBGAME_TONEMAP wins.
 void SceneTarget_SetTonemap(int curve);

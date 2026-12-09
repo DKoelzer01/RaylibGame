@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 extern "C" void* glfwGetProcAddress(const char* name); // raylib links GLFW
 
@@ -702,6 +703,19 @@ bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, i
     glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, S.fbo);
     colorTex = S.resolveTex; depthTex = S.depthTex; w = S.w; h = S.h;
+    return true;
+}
+
+bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h) {
+    if (!S.fbo || !S.hdr || !S.resolveTex || S.frame <= 0) return false;
+    w = S.w; h = S.h;
+    if (w <= 0 || h <= 0) return false;
+    rgba.resize((size_t)w * (size_t)h * 4);
+    GLint prev = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+    glBindTexture(GL_TEXTURE_2D, S.resolveTex);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, rgba.data());
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
     return true;
 }
 
