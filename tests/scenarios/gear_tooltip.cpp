@@ -9,6 +9,8 @@
 #include "composed.h"
 #include "gameui.h"
 #include "gear.h"
+#include "hotbar.h"
+#include <utility>
 #include "geartip.h"
 #include "inventory.h"
 #include "itemdata.h"
@@ -50,32 +52,32 @@ SCENARIO("gear/tooltip-rarity") {
         // the plain sword goes on the hotbar and is selected, so the Rare one compares against it
         inventory.addInstance("weapon_sword", Composed_MakeData("bronze"));
         const int plain = inventory.findInstance("weapon_sword", Composed_MakeData("bronze"));
-        if (plain >= 0 && plain < Inventory::kGrid) { // into the first hotbar cell, selected
-            inventory.grid()[Inventory::kGrid] = inventory.grid()[plain];
-            inventory.grid()[plain] = InvSlot{};
-        }
-        inventory.preferred = Inventory::kGrid;
+        c.check("the plain sword is in the bag", plain >= 0);
+        const int held = Inventory::kGrid + Hotbar_Selected(); // the hotbar's selected cell is what a weapon compares against
+        if (plain >= 0 && plain != held) std::swap(inventory.grid()[plain], inventory.grid()[held]);
+        c.check("the sword compares against it", GearTip_Lines("weapon_sword", RareSword(), "weapon_sword", Composed_MakeData("bronze")).size() >= 1);
         return true;
     });
     s.step("open", 4.0, [](ScenarioCtx& c) {
         static bool opened = false;
         if (!opened) { opened = true; GameUI_ShowScreen(GameScreen::Inventory); }
+        if (c.t < 0.5) return false;
         c.check("the window is open", GameUI_InventoryOpen());
-        return c.t >= 0.5;
+        return true;
     });
     s.step("sword", 4.0, [](ScenarioCtx& c) {
         const int cell = inventory.findInstance("weapon_sword", RareSword());
-        c.check("the Rare sword is in the bag", cell >= 0);
         GameUI_TestHover(cell);
         if (c.t < 1.5) return false;
+        c.check("the Rare sword is in the bag", cell >= 0);
         c.keepCapture("Rare sword tooltip: blue header, blue affix lines, the cell's blue edge (#3351)");
         return true;
     });
     s.step("chest", 4.0, [](ScenarioCtx& c) {
         const int cell = inventory.findInstance("armour_chest", RareChest());
-        c.check("the Rare chest is in the bag", cell >= 0);
         GameUI_TestHover(cell);
         if (c.t < 1.5) return false;
+        c.check("the Rare chest is in the bag", cell >= 0);
         c.keepCapture("Rare chest tooltip: header, Armour_Text, affix lines, green vs worn lines (#3351)");
         GameUI_TestHover(-1);
         return true;
