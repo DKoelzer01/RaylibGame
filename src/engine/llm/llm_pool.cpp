@@ -1,6 +1,10 @@
 #include "llm/llm_pool.h"
 
+#include "llm/llm_kernels.h"
+#include "llm/llm_quant.h"
+
 #include <algorithm>
+#include <vector>
 
 #ifdef _WIN32
 // Not <windows.h> (its names clash with raylib's): the two calls the workers need.
@@ -168,8 +172,43 @@ void LlmPool::ParallelRows(uint64_t rows, uint64_t chunk, void (*fn)(void*, uint
     retireJob();
 }
 
+namespace {
+struct MatVecPoolCtx {
+    const LlmMat* w;
+    const void* act;
+    float* y;
+};
+
+void MatVecPoolRowFn(void* ctx, uint64_t begin, uint64_t end) {
+    MatVecPoolCtx& c = *static_cast<MatVecPoolCtx*>(ctx);
+    for (uint64_t r = begin; r < end; ++r) {
+        c.y[r] = Llm_DotRowQFast(c.w->quant, c.w->data + r * c.w->rowBytes, c.w->rowLen, c.act);
+    }
+}
+}  // namespace
+
+void Llm_MatVecPool(LlmPool* pool, const LlmMat& w, const float* x, float* y) {
+    if (pool == nullptr || pool->Threads() == 0 || w.rows < 32 || (w.quant != 8 && w.quant != 12 && w.quant != 14)) {
+        Llm_MatVec(w, kLlmPathTwin, x, y);
+        return;
+    }
+
+    if (w.quant == 8) {
+        std::vector<LlmQ8Block> blocks(static_cast<size_t>(w.rowLen / 32));
+        Llm_QuantizeQ8_0(x, w.rowLen, blocks.data());
+        MatVecPoolCtx ctx{ &w, blocks.data(), y };
+        pool->ParallelRows(w.rows, 16, MatVecPoolRowFn, &ctx);
+    } else {
+        std::vector<LlmQ8KBlock> blocks(static_cast<size_t>(w.rowLen / 256));
+        Llm_QuantizeQ8_K(x, w.rowLen, blocks.data());
+        MatVecPoolCtx ctx{ &w, blocks.data(), y };
+        pool->ParallelRows(w.rows, 16, MatVecPoolRowFn, &ctx);
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -234,6 +273,78 @@ TEST(LlmPool, ManyBarriers) {
         expected += 63 * 64 / 2;
     }
     EXPECT_EQ(sum.load(), expected);
+    pool.Stop();
+}
+
+TEST(LlmPool, MatVecEqualsSerial) {
+    uint64_t state = 0;
+    auto nextByte = [&state]() -> uint8_t {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<uint8_t>(state >> 56);
+    };
+
+    struct Case {
+        uint32_t quant;
+        uint64_t rows;
+        uint64_t rowLen;
+        uint64_t rowBytes;
+    };
+    const Case cases[] = {
+        { 8, 70, 128, 136 },
+        { 14, 40, 512, 420 },
+        { 12, 40, 512, 288 }
+    };
+
+    std::vector<float> x(512);
+    for (size_t i = 0; i < x.size(); ++i) {
+        x[i] = ((static_cast<int>(i) * 37) % 101) / 50.0f - 1.0f;
+    }
+
+    LlmPool pool;
+    ASSERT_TRUE(pool.Start(3));
+
+    for (const Case& c : cases) {
+        std::vector<uint8_t> data(static_cast<size_t>(c.rows * c.rowBytes));
+        for (uint8_t& b : data) b = nextByte();
+
+        // Overwrite f16 scale fields with 0x2400 little-endian
+        if (c.quant == 8) {
+            for (uint64_t r = 0; r < c.rows; ++r) {
+                uint8_t* row = data.data() + r * c.rowBytes;
+                row[0] = 0x00; row[1] = 0x24;
+            }
+        } else if (c.quant == 14) {
+            for (uint64_t r = 0; r < c.rows; ++r) {
+                uint8_t* row = data.data() + r * c.rowBytes;
+                row[208] = 0x00; row[209] = 0x24;
+            }
+        } else if (c.quant == 12) {
+            for (uint64_t r = 0; r < c.rows; ++r) {
+                uint8_t* row = data.data() + r * c.rowBytes;
+                row[0] = 0x00; row[1] = 0x24;
+                row[2] = 0x00; row[3] = 0x24;
+            }
+        }
+
+        LlmMat w;
+        w.data = data.data();
+        w.quant = c.quant;
+        w.rowLen = c.rowLen;
+        w.rows = c.rows;
+        w.rowBytes = c.rowBytes;
+
+        std::vector<float> y1(c.rows, 0.0f);
+        std::vector<float> y2(c.rows, 0.0f);
+
+        Llm_MatVecPool(&pool, w, x.data(), y1.data());
+        Llm_MatVec(w, kLlmPathTwin, x.data(), y2.data());
+        ASSERT_EQ(std::memcmp(y1.data(), y2.data(), sizeof(float) * c.rows), 0);
+
+        std::vector<float> y3(c.rows, 0.0f);
+        Llm_MatVecPool(nullptr, w, x.data(), y3.data());
+        ASSERT_EQ(std::memcmp(y3.data(), y2.data(), sizeof(float) * c.rows), 0);
+    }
+
     pool.Stop();
 }
 #endif

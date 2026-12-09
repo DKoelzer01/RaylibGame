@@ -6,6 +6,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "llm/llm_model.h"
 
 enum LlmPoolPrio : int { kLlmPrioBelowNormal = 0, kLlmPrioLowest = 1 };
 
@@ -57,3 +58,5 @@ private:
     std::atomic<bool> jobActive{ false };
     Job* job = nullptr;
 };
+
+void Llm_MatVecPool(LlmPool* pool, const LlmMat& w, const float* x, float* y);
