@@ -25,7 +25,7 @@ std::string RareChest() { return ItemData::Set(ItemData::Set(Armour_DefaultData(
 }
 
 SCENARIO("gear/tooltip-rarity") {
-    s.tags = { "gear", "ui" };
+    s.tags = { "combat", "gear", "ui" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 60.0;
     s.args = { "--day" };
