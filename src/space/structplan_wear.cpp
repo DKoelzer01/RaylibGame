@@ -70,6 +70,7 @@ float WearRate(SpRole role) {
         case SpRole::Roof: return 1.4f;
         case SpRole::Column: return 0.5f;
         case SpRole::Prop: return 1.0f; // (C30) props weather like the default
+        case SpRole::Rubble: return 0.f;
     }
     return 1.0f;
 }
@@ -153,6 +154,8 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
             if (out.roles[i] == SpRole::Roof && roofFalls(out.parts[i], 0.4f + 1.6f * StructWear_Durability(WearItem(out.parts[i]), brief.culture)))
                 holes.insert({ out.parts[i].origin.x / 2, out.parts[i].origin.z / 2 });
 
+    std::vector<Part> fallen; // removed Wall or Roof parts, in loop order
+
     for (size_t i = 0; i < out.parts.size(); ++i) {
         const Part& p = out.parts[i];
         const SpRole role = out.roles[i];
@@ -214,6 +217,8 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
             }
             keptParts.push_back(q);
             keptRoles.push_back(role);
+        } else if (role == SpRole::Wall || role == SpRole::Roof) {
+            fallen.push_back(p);
         }
     }
 
@@ -263,6 +268,81 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         out.parts.swap(kept);
         out.roles.swap(keptRoles);
     }
+
+    // design note §5.2: 1 rubble part per 4 removed wall or roof parts, capped at 15%, kept out of doorways while w < 0.6.
+    if (!fallen.empty() && !out.parts.empty()) {
+        std::set<std::tuple<int, int, int>> occupied;
+        for (const Part& p : out.parts) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(p, fp);
+            for (const auto& cell : fp)
+                occupied.insert(std::make_tuple(cell.first.x, cell.first.y, cell.first.z));
+        }
+
+        std::set<std::pair<int, int>> doorKeep;
+        if (w < 0.6f) {
+            for (const SpDoor& d : out.doors) {
+                for (int dx = -1; dx <= 1; ++dx)
+                    for (int dz = -1; dz <= 1; ++dz)
+                        doorKeep.insert({ d.x + dx, d.y + dz });
+            }
+        }
+
+        const int cap = (int)(0.15f * out.parts.size());
+        const int want = std::min(cap, (int)fallen.size() / 4);
+        int placed = 0;
+        for (size_t k = 0; k < fallen.size() && placed < want; k += 4) {
+            const Part& P = fallen[k];
+            for (const auto& col : { std::make_pair(P.origin.x, P.origin.z),
+                                     std::make_pair(P.origin.x - 2, P.origin.z),
+                                     std::make_pair(P.origin.x + 2, P.origin.z),
+                                     std::make_pair(P.origin.x, P.origin.z - 2),
+                                     std::make_pair(P.origin.x, P.origin.z + 2) }) {
+                const int cx = col.first, cz = col.second;
+                if (doorKeep.count({ cx / 2, cz / 2 })) continue;
+                int y = -1;
+                for (int yy = 0; yy < 64; ++yy) {
+                    if (occupied.count(std::make_tuple(cx, yy, cz))) continue;
+                    if (yy == 0 || occupied.count(std::make_tuple(cx, yy - 1, cz))) { y = yy; break; }
+                }
+                if (y < 0) continue;
+                Part rub;
+                rub.type = PartType::Slab;
+                rub.origin = Int3{ cx, y, cz };
+                rub.orient = 0;
+                // weather the rubble material the same way as kept parts
+                rub.material = P.material;
+                if (IsShape(rub.type) && rub.material < BuildMaterialCount()) {
+                    std::string item = GetBuildMaterial(rub.material).item;
+                    const float u = KeyedUnit(seed, 0x5a40u, rub);
+                    if (item.size() >= 8 && item.compare(item.size() - 8, 8, "_plaster") == 0 && w > 0.15f + 0.30f * u)
+                        item = "stone_brick";
+                    if (item == "stone_brick" && w > 0.25f + 0.40f * u)
+                        item = "mossy_stone_brick";
+                    if (item == "iron_plate" && w > 0.15f + 0.30f * u)
+                        item = "rusted_iron_plate";
+                    if (item == "marble_brick" && w > 0.30f + 0.40f * u)
+                        item = "cracked_marble";
+                    if (item != GetBuildMaterial(P.material).item) {
+                        const int m = BuildMaterialForItem(item.c_str());
+                        if (m >= 0) rub.material = (uint8_t)m;
+                    }
+                }
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(rub, fp);
+                bool hits = false;
+                for (const auto& cell : fp)
+                    if (occupied.count(std::make_tuple(cell.first.x, cell.first.y, cell.first.z))) { hits = true; break; }
+                if (hits) continue;
+                for (const auto& cell : fp)
+                    occupied.insert(std::make_tuple(cell.first.x, cell.first.y, cell.first.z));
+                out.parts.push_back(rub);
+                out.roles.push_back(SpRole::Rubble);
+                ++placed;
+                break;
+            }
+        }
+    }
 }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -292,6 +372,7 @@ TEST(StructWear, MonotoneSweep) {
 
             std::set<std::tuple<int, int, int, int, int>> keys;
             for (size_t i = 0; i < out.parts.size(); ++i) {
+                if (out.roles[i] == SpRole::Rubble) continue;
                 keys.insert(std::make_tuple((int)out.parts[i].type,
                                            out.parts[i].origin.x,
                                            out.parts[i].origin.y,
@@ -531,5 +612,86 @@ TEST(StructWear, SwapsByBand) {
             }
         }
     }
+}
+
+TEST(StructWear, RubbleCapAndDoorways) {
+    struct Case { const char* culture; const char* building; };
+    const Case cases[] = {
+        { "medieval", "hall" },
+        { "native", "hall" },
+        { "steampunk", "hall" },
+        { "colony", "hab" },
+    };
+
+    int sumRubble05 = 0;
+
+    for (const Case& c : cases) {
+        for (unsigned seed = 1; seed <= 10; ++seed) {
+            for (float wear : { 0.3f, 0.5f, 0.8f }) {
+                SiteBrief brief;
+                brief.building = c.building;
+                brief.culture = c.culture;
+                brief.size = "medium";
+                brief.storeys = 1;
+                brief.wear = wear;
+
+                SpBuilt out;
+                std::vector<SpIssue> iss;
+                ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss)) << c.culture << " seed " << seed << " w " << wear;
+                ASSERT_EQ(out.parts.size(), out.roles.size());
+
+                int rubble = 0;
+                for (size_t i = 0; i < out.parts.size(); ++i)
+                    if (out.roles[i] == SpRole::Rubble) ++rubble;
+
+                EXPECT_LE(rubble, (int)(0.15f * out.parts.size()) + 1) << c.culture << " seed " << seed << " w " << wear;
+
+                // no two parts share a footprint cell
+                std::set<std::tuple<int, int, int>> occupied;
+                for (size_t i = 0; i < out.parts.size(); ++i) {
+                    std::vector<std::pair<Int3, CellShape>> fp;
+                    Plot::Footprint(out.parts[i], fp);
+                    for (const auto& cell : fp) {
+                        auto key = std::make_tuple(cell.first.x, cell.first.y, cell.first.z);
+                        EXPECT_EQ(occupied.count(key), 0u) << "overlap at (" << std::get<0>(key) << "," << std::get<1>(key) << "," << std::get<2>(key) << ")";
+                        occupied.insert(key);
+                    }
+                }
+
+                // when wear < 0.6 no Rubble part's bu (origin floor-div 2) is within Chebyshev 1 of any out.doors
+                if (wear < 0.6f) {
+                    for (size_t i = 0; i < out.parts.size(); ++i) {
+                        if (out.roles[i] != SpRole::Rubble) continue;
+                        const int bx = out.parts[i].origin.x / 2;
+                        const int bz = out.parts[i].origin.z / 2;
+                        for (const SpDoor& d : out.doors) {
+                            const int dist = std::max(std::abs(bx - d.x), std::abs(bz - d.y));
+                            EXPECT_GE(dist, 2) << c.culture << " seed " << seed << " rubble too close to door";
+                        }
+                    }
+                }
+
+                if (wear == 0.5f) sumRubble05 += rubble;
+            }
+
+            // At wear 0 a build has no Rubble role
+            {
+                SiteBrief brief;
+                brief.building = c.building;
+                brief.culture = c.culture;
+                brief.size = "medium";
+                brief.storeys = 1;
+                brief.wear = 0.f;
+
+                SpBuilt out;
+                std::vector<SpIssue> iss;
+                ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss));
+                for (size_t i = 0; i < out.parts.size(); ++i)
+                    EXPECT_NE(out.roles[i], SpRole::Rubble) << c.culture << " seed " << seed << " rubble at wear 0";
+            }
+        }
+    }
+
+    EXPECT_GT(sumRubble05, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -9,7 +9,7 @@
 #include "plots.h" // Part, Int3, BuildMaterialCount, GetBuildMaterial
 
 enum class SpLinkType : uint8_t { Door, Open, Gate, Ladder };
-enum class SpRole : uint8_t { Wall, Plinth, Trim, Window, Door, Floor, Roof, Column, Prop };
+enum class SpRole : uint8_t { Wall, Plinth, Trim, Window, Door, Floor, Roof, Column, Prop, Rubble };
 
 struct SpRoom { std::string id; int floor = 0; int w = 0, h = 0; std::string tag; char sizeClass = 0; }; // 0 = a v1 room, 'S' 'M' 'L' = a v2 room
 struct SpLink { std::string a, b; SpLinkType type = SpLinkType::Door; }; // a or b may be "outside"
