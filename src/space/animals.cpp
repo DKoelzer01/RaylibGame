@@ -926,6 +926,7 @@ DamageEvent ProjectileDamage(const ProjHit& h, const DVec3& from) {
     e.kind = DamageKind::Projectile; e.type = h.kind != ProjKind::Stone ? DamageType::Pierce : DamageType::Blunt;
     e.parryable = true; e.hasSource = true; e.source = from; // (#1776) a parry turns it (no damage, no stagger)
     e.knockback = 2.0f; e.sourceId = h.owner;
+    if (h.addedAmount > 0.0f) { e.extraAmount = h.addedAmount * Difficulty_ThreatScale(); e.extraType = h.addedType; } // (#3386) a shot that carries added damage hits a player with it too
     return e;
 }
 
