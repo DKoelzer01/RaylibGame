@@ -125,6 +125,7 @@ struct BuildingStyle {
     int doorW = 2, doorH = 3;
     std::string doorTop = "flat", doorTrim; // doorTop flat|arched|round
     int columns = 0;
+    bool stairs = false; // v2 shell: emit a Stair flight up to the stairwell hole; false = ladder instead
     std::vector<std::pair<std::string, float>> features, forms; // name, weight
     std::vector<std::pair<std::string, float>> extras; // module name, chance per building
     std::vector<std::string> kinds, decor;

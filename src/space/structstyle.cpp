@@ -112,6 +112,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "door_top") s.doorTop = val;
                 else if (key == "door_trim") s.doorTrim = val;
                 else if (key == "columns") s.columns = std::atoi(val.c_str());
+                else if (key == "stairs") s.stairs = (val == "yes");
                 else if (key == "pal") s.palette = ParsePalette(val);
                 else if (key == "roofs") s.roofs = ParseWeights(val);
                 else if (key == "features") s.features = ParseWeights(val);
@@ -387,6 +388,17 @@ TEST(StructStyle, ExtrasParsed) {
             EXPECT_NEAR(s->extras[i].second, t.pairs[i].second, 0.0001f) << t.name << " extras[" << i << "] chance";
         }
     }
+}
+
+TEST(StructStyle, StairsKey) {
+    const BuildingStyle* medieval = StructStyle_Get("medieval");
+    const BuildingStyle* native = StructStyle_Get("native");
+    const BuildingStyle* steampunk = StructStyle_Get("steampunk");
+    const BuildingStyle* colony = StructStyle_Get("colony");
+    ASSERT_TRUE(medieval != nullptr); ASSERT_TRUE(native != nullptr);
+    ASSERT_TRUE(steampunk != nullptr); ASSERT_TRUE(colony != nullptr);
+    EXPECT_TRUE(medieval->stairs); EXPECT_TRUE(native->stairs);
+    EXPECT_TRUE(steampunk->stairs); EXPECT_FALSE(colony->stairs);
 }
 
 } // namespace
