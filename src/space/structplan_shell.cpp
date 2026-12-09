@@ -616,6 +616,7 @@ TEST(StructShell, PlinthMaterial) {
             if (st == nullptr) continue;
             const uint8_t plinthM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.plinth.c_str()));
             const uint8_t wallM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.wall.c_str()));
+            const uint8_t trimM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.trim.c_str()));
             for (const char* size : { "small", "medium" })
                 for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                     for (unsigned seed = 0; seed < 200; ++seed) {
@@ -637,7 +638,7 @@ TEST(StructShell, PlinthMaterial) {
                             const int y = out.parts[j].origin.y;
                             if (y != 0 && y != 2 && y != 4) continue; // floor-0 courses lv 0..2 only
                             const bool pl = (y / 2 < st->plinthCourses);
-                            EXPECT_EQ(out.parts[j].material, pl ? plinthM : wallM) << " y=" << y;
+                            EXPECT_TRUE(out.parts[j].material == (pl ? plinthM : wallM) || (!pl && (out.parts[j].material == trimM || out.parts[j].material == plinthM))) << " y=" << y; // (#3244 D2) facade swaps
                             EXPECT_EQ(out.roles[j], pl ? SpRole::Plinth : SpRole::Wall) << " y=" << y;
                         }
                     }
@@ -678,7 +679,7 @@ TEST(StructShell, ModulesWalled) {
                                         const Int3 top{ 2 * bx, 2 * (levels - 1), 2 * by };
                                         bool found = false;
                                         for (const Part& part : out.parts)
-                                            if (part.type == PartType::Block && part.origin == top) { found = true; break; }
+                                            if ((part.type == PartType::Block || part.type == PartType::Column) && part.origin == top) { found = true; break; } // native corners are Columns (D2)
                                         EXPECT_TRUE(found) << kindV << " bx=" << bx << " by=" << by;
                                     }
                             }

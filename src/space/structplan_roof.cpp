@@ -1239,7 +1239,7 @@ TEST(StructRoof, EavesOverhang) {
     size_t eaves = 0;
     std::vector<std::pair<Int3, CellShape>> fp;
     for (size_t i = 0; i < out.parts.size(); ++i) {
-        if (out.parts[i].type != PartType::Slope) continue;
+        if (out.parts[i].type != PartType::Slope || out.parts[i].origin.y != st->storeyCells - 1) continue; // the roof's own cut cells sit higher
         ++eaves;
         EXPECT_EQ(out.roles[i], SpRole::Roof);
         fp.clear();
