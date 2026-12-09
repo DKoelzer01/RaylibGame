@@ -87,7 +87,7 @@ bool Ai_ParseTradeText(const std::string& text, AiJson* out, std::string* reason
     AiJson deal;
     if (dealAct) {
         std::vector<std::string> d = Split(lines[2], ' ');
-        if (d.size() != 4 || d[0] != "sell" && d[0] != "buy" || !ItemOk(d[1]) ||
+        if (d.size() != 4 || (d[0] != "sell" && d[0] != "buy") || !ItemOk(d[1]) ||
             !DigitsOk(d[2], 3) || !DigitsOk(d[3], 5)) {
             Fail(reason, "bad deal line");
             return false;
