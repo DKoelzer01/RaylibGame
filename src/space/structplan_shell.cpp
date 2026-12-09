@@ -317,13 +317,59 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         } else if (R.w >= 3 && R.h >= 3) {
             holes.insert({ R.x + 1, R.y + 1 });
         }
+        // Stair cultures: a flight up this room's stairwell when the run fits and the landing room sits above.
+        const int N = st->storeyCells, n = N / 2, off = N % 2, b0 = base - N, km = k - 1, row = R.y + 1;
+        bool stair = st->stairs && R.w >= n + 3 + off && R.h >= 3; // odd storeys: a one-cell entry step bu first (off)
+        for (int j = 0; stair && j < n + off; ++j) {
+            const int bx = R.x + 1 + j;
+            if (wallSet.count({ km, { bx, row } })) { stair = false; break; }
+            bool inGap = false;
+            for (const auto& g : gaps)
+                if (g[0] == km && g[1] == bx && g[2] == row) { inGap = true; break; }
+            if (inGap) { stair = false; break; }
+            bool above = false;
+            for (size_t r = 0; r < p.rooms.size(); ++r)
+                if (p.rooms[r].floor == km && SpPlaced(L.rooms[r]) && SpCellIn(L.rooms[r], bx, row)) { above = true; break; }
+            if (!above) { stair = false; break; }
+        }
+        if (stair) holes = { { R.x + off + n - 1, row }, { R.x + off + n, row } };
         for (int bx = R.x; bx < R.x + R.w; ++bx)
             for (int by = R.y; by < R.y + R.h; ++by) {
                 if (wallSet.count({ k, { bx, by } })) continue;
                 if (holes.count({ bx, by })) continue;
                 add(Part{ PartType::Slab2, { 2 * bx, base, 2 * by }, 0, floorM }, SpRole::Floor);
             }
-        if (!holes.empty())
+        if (stair) {
+            // Local +z (the rising side) points to world +x.
+            int o = 0;
+            for (; o < 24; ++o) {
+                const int* m = Orientation(o);
+                if (m[2] == 1 && m[5] == 0 && m[8] == 0 && m[1] == 0 && m[4] == 1 && m[7] == 0) break;
+            }
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(Part{ PartType::Stair, { 0, 0, 0 }, (uint8_t)o, 0 }, fp);
+            Int3 mn = fp[0].first;
+            for (const auto& c : fp) {
+                mn.x = std::min(mn.x, c.first.x);
+                mn.y = std::min(mn.y, c.first.y);
+                mn.z = std::min(mn.z, c.first.z);
+            }
+            if (off == 1) // odd storeys start the flight a cell up: a one-cell entry step (4 Cubes) in the bu before it
+                for (int cx = 0; cx < 2; ++cx)
+                    for (int cz = 0; cz < 2; ++cz)
+                        add(Part{ PartType::Cube, { 2 * (R.x + 1) + cx, b0, 2 * row + cz }, 0, trimM }, SpRole::Trim);
+            for (int j = 0; j < n; ++j) {
+                const int bx = R.x + 1 + off + j;
+                const Int3 target{ 2 * bx, b0 + off + 2 * j, 2 * row };
+                add(Part{ PartType::Stair, { target.x - mn.x, target.y - mn.y, target.z - mn.z }, (uint8_t)o, trimM }, SpRole::Trim);
+                for (int q = 0; q < j; ++q)
+                    add(Part{ PartType::Block, { 2 * bx, b0 + off + 2 * q, 2 * row }, 0, trimM }, SpRole::Trim);
+                if (off == 1)
+                    for (int cx = 0; cx < 2; ++cx)
+                        for (int cz = 0; cz < 2; ++cz)
+                            add(Part{ PartType::Cube, { 2 * bx + cx, b0, 2 * row + cz }, 0, trimM }, SpRole::Trim);
+            }
+        } else if (!holes.empty())
             out.ladders.push_back(SpLadder{ (int)i, 2 * (R.x + 1), 0, 2 * (R.y + 1), base - st->storeyCells, base });
     }
     out.doors = doors;
@@ -733,6 +779,8 @@ TEST(StructShell, Slab2Floors) {
             EXPECT_EQ(out.parts[j].origin.y, 6) << " seed=" << seed << " j=" << j;
         }
         totalFloor += floorCount;
+        for (size_t j = 0; j < out.parts.size(); ++j)
+            if (out.parts[j].type == PartType::Stair) ++totalLadders; // medieval now builds stairs
         totalLadders += (int)out.ladders.size();
         // No two parts share a cell: collect cells for Floor parts and check against all others
         std::set<std::tuple<int, int, int>> allCells;
@@ -748,5 +796,66 @@ TEST(StructShell, Slab2Floors) {
     }
     EXPECT_GT(totalFloor, 0);
     EXPECT_GT(totalLadders, 0);
+}
+TEST(StructPlanValidate, StairsWalkable) {
+    for (const char* culture : { "medieval", "native", "steampunk" }) {
+        int stairSeeds = 0;
+        for (unsigned seed = 1; seed <= 30; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = culture;
+            brief.size = "medium";
+            brief.storeys = 2;
+            SpBuilt out;
+            std::vector<SpIssue> iss;
+            ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss));
+            // The flight's lowest and highest steps; skip the seed when there is no flight.
+            const Part* top = nullptr;
+            const Part* bot = nullptr;
+            for (const Part& part : out.parts) {
+                if (part.type != PartType::Stair) continue;
+                if (top == nullptr || part.origin.y > top->origin.y) top = &part;
+                if (bot == nullptr || part.origin.y < bot->origin.y) bot = &part;
+            }
+            if (top == nullptr) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(*top, fp);
+            int maxX = fp[0].first.x, topY = fp[0].first.y, z0 = fp[0].first.z;
+            for (const auto& c : fp) {
+                maxX = std::max(maxX, c.first.x);
+                topY = std::max(topY, c.first.y);
+                z0 = std::min(z0, c.first.z);
+            }
+            fp.clear();
+            Plot::Footprint(*bot, fp);
+            int footX = fp[0].first.x, footY = fp[0].first.y;
+            for (const auto& c : fp) {
+                footX = std::min(footX, c.first.x);
+                footY = std::min(footY, c.first.y);
+            }
+            auto reached = [&](Int3 cell) {
+                SpBuilt b = out;
+                b.loots = { { "test", cell } };
+                std::vector<SpIssue> v;
+                StructPlan_Validate(b, brief, "ruin", v);
+                for (const SpIssue& issue : v)
+                    if (issue.validator == "V2") return false;
+                return true;
+            };
+            // Some layouts close the lower room off from the entry (a layout matter, not the stair): only a
+            // flight whose foot is reachable must lead up.
+            if (!reached({ footX, footY, z0 + 2 }) && !reached({ footX, footY, z0 - 1 })) continue;
+            ++stairSeeds;
+            const Int3 landing{ maxX + 1, topY + 2, z0 };
+            SpBuilt b = out;
+            b.loots = { { "test", landing } };
+            std::vector<SpIssue> v;
+            StructPlan_Validate(b, brief, "ruin", v);
+            for (const SpIssue& issue : v)
+                if (issue.validator == "V2" || issue.validator == "V3")
+                    ADD_FAILURE() << culture << " seed " << seed << " " << issue.validator << ": " << issue.message;
+        }
+        EXPECT_GT(stairSeeds, 0) << culture;
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
