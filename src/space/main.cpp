@@ -8656,6 +8656,17 @@ int main(int argc, char** argv)
                             damUp = off(damDir, damDown, -12.0f); damDn = off(damDir, damDown, 12.0f);
                             damLvU = pf->waterSourceAt(damUp).level; damLvD = pf->waterSourceAt(damDn).level;
                             printf("bench: dam: dam crest %.2f m (%zu edits); generated level 12 m upstream %.2f, downstream %.2f\n", damCrest, wall.size(), damLvU, damLvD);
+                            // Wall-top probe: across the channel, the ground and the top of the solid column (density >= 0.5) around the crest.
+                            std::string text;
+                            for (float w : { -20.0f, -14.0f, -8.0f, 0.0f, 8.0f, 14.0f, 20.0f }) {
+                                const Vector3 dw = off(damDir, damSide, w);
+                                float top = -1e9f;
+                                for (float h = damCrest - 1.5f; h <= damCrest + 1.5f; h += 0.1f)
+                                    if (p->densityAt(at(dw, h)) >= 0.5f) top = h;
+                                const float ground = pf->elevation(dw);
+                                text += TextFormat("%+.0f:ground %.2f/top %.2f ", w, ground, top);
+                            }
+                            printf("bench: dam: wall top probe (density >= 0.5 over the wall, crest %.2f m): %s\n", damCrest, text.c_str());
                             player.flyMode = true; sunOverride = true;
                             sunArg = p->dirToWorld(Vector3Normalize(Vector3Add(damDir, Vector3Scale(damSide, 0.5f))));
                             damPhase = benchDamDivert ? 1 : 11; damT0 = GetTime(); damTick0 = Fluid::GetStats().ticks;
