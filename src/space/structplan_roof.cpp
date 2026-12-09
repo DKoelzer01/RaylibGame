@@ -165,13 +165,15 @@ void Shed(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8
 // Hip (and cone): stepped rings. Ring k covers the 2x2 columns i in [k, V.w-1-k], j in [k, V.h-1-k] at y = b + 2k;
 // every perimeter column gets a Slope2 facing outward. A corner column takes the facing of the row that runs along
 // the longer side (that row runs the full width; the other row skips the corners). A ring 1 column wide in one
-// dimension is a ridge row of Slab2. Rings climb while both dimensions stay >= 1 column.
+// dimension is a ridge row of Slab2. Rings climb while both dimensions stay >= 1 column. Each ring k >= 1 gets a
+// hidden tie Block at (i0, b+2k-2, j0) to connect it face-to-face to ring k-1 (the slope parts touch only along edges).
 void Hip(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM) {
     for (int k = 0; V.w - 2 * k >= 1 && V.h - 2 * k >= 1; ++k) {
         const int i0 = k, i1 = V.w - 1 - k, j0 = k, j1 = V.h - 1 - k;
         const int y = b + 2 * k;
         const auto xOf = [&](int i) { return 2 * V.x + 2 * i; };
         const auto zOf = [&](int j) { return 2 * V.y + 2 * j; };
+        if (k >= 1) AddPart(out, seen, PartType::Block, Int3{ xOf(i0), b + 2 * k - 2, zOf(j0) }, 0, roofM); // ties ring k to ring k-1 face to face (hidden under the slope)
         if (i1 == i0 || j1 == j0) { // Ridge row: one column wide.
             for (int i = i0; i <= i1; ++i)
                 for (int j = j0; j <= j1; ++j) AddPart(out, seen, PartType::Slab2, Int3{ xOf(i), y, zOf(j) }, 0, roofM);
@@ -463,6 +465,136 @@ TEST(StructRoof, HipCoversTop) {
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     CheckRoof(out, st->storeyCells, 16, 12);
     CheckNoSharedCells(out);
+}
+
+// Hip rings are connected: every part is reachable from ring 0 by face-adjacency (6 neighbours), so the six-face support
+// flood in the validator sees no floating parts.
+TEST(StructRoof, HipRingsConnected) {
+    const BuildingStyle* st = CottageStyle();
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "hip";
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 6 } };
+    m.w = 8;
+    m.h = 6;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    const int b = st->storeyCells;
+    // Collect every part's cells.
+    std::vector<std::vector<Int3>> partCells(out.parts.size());
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[i], fp);
+        for (const auto& c : fp) partCells[i].push_back(c.first);
+    }
+    // Seed: parts with a cell at y == b.
+    std::set<size_t> reached;
+    std::vector<size_t> queue;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        for (const Int3& cell : partCells[i]) {
+            if (cell.y == b) {
+                reached.insert(i);
+                queue.push_back(i);
+                break;
+            }
+        }
+    }
+    // Spread: a part is reached when one of its cells is face-adjacent to a cell of a reached part.
+    const int dx6[] = { 1, -1, 0, 0, 0, 0 };
+    const int dy6[] = { 0, 0, 1, -1, 0, 0 };
+    const int dz6[] = { 0, 0, 0, 0, 1, -1 };
+    while (!queue.empty()) {
+        size_t current = queue.back();
+        queue.pop_back();
+        for (const Int3& cell : partCells[current]) {
+            for (size_t next = 0; next < out.parts.size(); ++next) {
+                if (reached.count(next)) continue;
+                for (const Int3& otherCell : partCells[next]) {
+                    bool adjacent = false;
+                    for (int d = 0; d < 6; ++d) {
+                        if (otherCell.x == cell.x + dx6[d] && otherCell.y == cell.y + dy6[d] && otherCell.z == cell.z + dz6[d]) {
+                            adjacent = true;
+                            break;
+                        }
+                    }
+                    if (adjacent) {
+                        reached.insert(next);
+                        queue.push_back(next);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(reached.size(), out.parts.size());
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        if (!reached.count(i)) {
+            EXPECT_TRUE(false) << "Part " << i << " type " << (int)out.parts[i].type << " at (" << out.parts[i].origin.x << ","
+                               << out.parts[i].origin.y << "," << out.parts[i].origin.z << ") is floating";
+        }
+    }
+    // Also check a second volume: a square (cone-like rings up to a ridge).
+    SpMass m2;
+    m2.volumes = { { 0, 0, 6, 6 } };
+    m2.w = 6;
+    m2.h = 6;
+    m2.storeys = { 1 };
+    m2.kinds = { "main" };
+    SpBuilt out2;
+    StructPlan_BuildRoofV2(p, m2, *st, 0, out2);
+    std::vector<std::vector<Int3>> partCells2(out2.parts.size());
+    for (size_t i = 0; i < out2.parts.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out2.parts[i], fp);
+        for (const auto& c : fp) partCells2[i].push_back(c.first);
+    }
+    std::set<size_t> reached2;
+    std::vector<size_t> queue2;
+    for (size_t i = 0; i < out2.parts.size(); ++i) {
+        for (const Int3& cell : partCells2[i]) {
+            if (cell.y == b) {
+                reached2.insert(i);
+                queue2.push_back(i);
+                break;
+            }
+        }
+    }
+    while (!queue2.empty()) {
+        size_t current = queue2.back();
+        queue2.pop_back();
+        for (const Int3& cell : partCells2[current]) {
+            for (size_t next = 0; next < out2.parts.size(); ++next) {
+                if (reached2.count(next)) continue;
+                for (const Int3& otherCell : partCells2[next]) {
+                    bool adjacent = false;
+                    for (int d = 0; d < 6; ++d) {
+                        if (otherCell.x == cell.x + dx6[d] && otherCell.y == cell.y + dy6[d] && otherCell.z == cell.z + dz6[d]) {
+                            adjacent = true;
+                            break;
+                        }
+                    }
+                    if (adjacent) {
+                        reached2.insert(next);
+                        queue2.push_back(next);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(reached2.size(), out2.parts.size());
+    for (size_t i = 0; i < out2.parts.size(); ++i) {
+        if (!reached2.count(i)) {
+            EXPECT_TRUE(false) << "Part " << i << " type " << (int)out2.parts[i].type << " at (" << out2.parts[i].origin.x << ","
+                               << out2.parts[i].origin.y << "," << out2.parts[i].origin.z << ") is floating";
+        }
+    }
 }
 
 // Span rule: a gable over a volume wider and deeper than 12 bu becomes flat, so no roof part starts more than 2
