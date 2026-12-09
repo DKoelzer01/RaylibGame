@@ -120,7 +120,7 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 | 3 | Tokenizer | #3118 | core, M | 2 | open |
 | 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | open |
 | 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; llama.cpp comparison (baseline, not a gate) | #3120 | core, M | 4 | kernels, dispatch, pool, `llmrun bench` in review (see "Step 5 status") |
-| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | open |
+| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | compiler, masks, sampler and the masked decode loop in review (see "Step 6 status") |
 | 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | open |
 | 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | open |
 | 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | open |
@@ -173,6 +173,22 @@ step 4 loader was not tried on this GGUF):
 | Q6_K | 2 | 30.1 | 21.1 | 0.70 |
 llama.cpp itself saturates at 4 threads: Q8_0 27.0 (4) and 26.8 (8); Q6_K 31.4 (4) and 29.1 (8). This is a baseline, not
 a gate (ruling 2026-12-09): the bespoke runtime continues whatever the ratio.
+
+## Step 6 status (#3121, #3327)
+Code (src/engine/llm/): `llm_grammar.*` (GBNF-like text to a byte NFA), `llm_gmask.*` (token trie, `GMask_Compute`,
+`GMask_Advance`), `llm_sampler.*` (seeded greedy/top-k/top-p over the allowed tokens), `aigrammar.*` (the trade and goal
+grammars built from a ctx), and now `Llm_GenerateMasked` (`llm_forward.cpp`): per step it computes the mask for the current
+NFA set, `Samp_Pick`s among the allowed ids, advances the set by the token's bytes, and stops on eos (which the mask only
+allows when the grammar accepts) or at maxNew. The grammar is a per-request argument (`llmrun gen <model.rbm> "<prompt>"
+[maxNew] [ref|twin] --grammar <schemaId> [--ctx <json>]`). Tests: `LlmForward.MaskedGreedyStaysInGrammar`,
+`MaskedSampledStaysInGrammar`, `MaskedMaxNewStopsUnfinished` (synthetic model and fixture vocab: the output matches the
+grammar and the decode ends on eos). `llmrun check` already runs the compiled grammar on each trade reply (PR #3338).
+
+Mask cost (`llmrun maskbench <model.gguf> trade_reply 200`, 2026-12-09, this PC, -O3, quiet slot, real Qwen3 vocab of
+151,936 ids and 333,010 trie nodes, trade grammar with a two-item table, a 56-step walk of the grammar): trie build 34-36
+ms once; `GMask_Compute` mean 20.0-21.8 ms per token (three Q8_0 runs; Q6_K 20.3), p50 26-30 ms, p95 42-45 ms, max 46 ms.
+That is far over the 2 ms/token line and about a third of a token's matvec time (17-21 tokens/s): tracked in #3369
+(grammar mask costs ~21 ms per token on the real vocab). Not optimised in this step.
 
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the
