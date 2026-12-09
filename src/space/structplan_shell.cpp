@@ -302,6 +302,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     }
     out.doors = doors;
     out.size = { 2 * m.w, p.storeys * st->storeyCells + 2, 2 * m.h };
+    StructPlan_BuildRoofV2(p, m, *st, 0, out); // (#3244 E9)
     return true;
 }
 

@@ -128,6 +128,7 @@ struct BuildingStyle {
     float durabilityBias = 0.f;
 };
 const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
+void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
 
 // Building kinds (#3244 E2 C5); loaded by structstyle.cpp.
 struct SpSizeClass { std::string name; float minSide = 0.f, maxSide = 0.f; }; // footprint side length in metres (longer side)
