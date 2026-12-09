@@ -131,6 +131,7 @@ struct GymConfig {
     std::string personality; // (#3249) force this preset of the species ("" = pick from the creature id as the game does)
     bool knobsSet = false; Knobs knobs; // (#3249) force these knobs (candidate presets in the search / A-B); wins over personality
     float senseDelay = 0.18f;   // (#3248) s the creatures see the bot's phase and guard late (the game's normal difficulty)
+    int difficulty = -1; float threatScale = 1.0f; // (#3265) difficulty 0 easy / 1 normal / 2 hard: Gym_RunAll runs the fight at that world difficulty (rows resolve their @difficulty overrides and the table's multipliers, senseDelay = the table's react, threatScale = the game's creature damage scale); -1 leaves everything as set. threatScale multiplies creature melee and stone damage.
     bool legacy = false;                 // (#3245) the old gym: no poise or stagger, the bot always faces, no sweep arc, a feint is read to the end
     uint8_t rosterTiers = 0; int rosterSet = 0; // (#3246) rosterTiers: bit per SparTier, 0 = no roster; rosterSet 0 training styles, 1 held-out styles, 2 all
     const SparRosterEntry* rosterFixed = nullptr; // (#3246) a report cell: every fight runs this entry (rosterTiers must be non-zero)

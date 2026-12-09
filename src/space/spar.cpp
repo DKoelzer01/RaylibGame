@@ -2,6 +2,7 @@
 #include "spar.h"
 #include "animals.h"
 #include "sparroster.h"
+#include "survival.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -451,7 +452,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             if (o.strike) {
                 int code = 4;
                 if (dist <= c.reach + 0.4f) {
-                    const float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f);
+                    const float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f) * cfg.threatScale;
                     const StrikeResult r = Spar_Receive(bot, now, dmg, c.type, true, Spar_Faces(bot, g.pos), c.poise > 0.0f ? c.poise : -1.0f, o.heavy);
                     ++result.strikes[(int)r];
                     code = (int)r;
@@ -493,7 +494,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         for (size_t s = 0; s < stones.size();) {
             if (stones[s].landAt > now) { ++s; continue; }
             if (Vector3Distance(bot.pos, stones[s].at) <= GymTune::kStoneHit) {
-                const StrikeResult r = Spar_Receive(bot, now, stones[s].dmg, DamageType::Blunt, true, Spar_Faces(bot, stones[s].from));
+                const StrikeResult r = Spar_Receive(bot, now, stones[s].dmg * cfg.threatScale, DamageType::Blunt, true, Spar_Faces(bot, stones[s].from));
                 if (r == StrikeResult::Hit) ++result.stoneHits;
             }
             stones.erase(stones.begin() + (long)s);
@@ -617,7 +618,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     return result;
 }
 
-std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
+static std::vector<GymFight> GymRunAllAt(const GymConfig& cfg) {
     const CreatureSpec* c = Creature_Spec(cfg.creature);
     if (!c) return {};
 
@@ -667,6 +668,19 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
         uint32_t fightSeed = r.seed * 2654435761u + (uint32_t)i * 40503u + 1u;
         out.push_back(Gym_RunFight(spec, r, fightSeed));
     }
+    return out;
+}
+
+std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
+    if (cfg.difficulty < 0) return GymRunAllAt(cfg);
+    const int saved = worldDifficulty;
+    worldDifficulty = std::clamp(cfg.difficulty, 0, kDifficulties - 1); // Creature_Spec resolves its rows for this
+    GymConfig r = cfg;
+    r.difficulty = -1;
+    r.senseDelay = Difficulty_ReactDelay(worldDifficulty);
+    r.threatScale = worldDifficulty == 0 ? 1.0f : Difficulty_ThreatScale(); // Peaceful's 0 means no hostiles: the gym's easy fights at normal damage
+    std::vector<GymFight> out = GymRunAllAt(r);
+    worldDifficulty = saved;
     return out;
 }
 
@@ -850,6 +864,9 @@ int Gym_Main(int argc, char** argv) {
                 cfg.knobs = Knobs{ std::clamp(a, 0.0f, 1.0f), std::clamp(ca, 0.0f, 1.0f), std::clamp(pa, 0.0f, 1.0f), std::clamp(cu, 0.0f, 1.0f) };
                 cfg.knobsSet = true;
             }
+        } else if (!strcmp(argv[i], "--gym-difficulty") && i + 1 < argc) {
+            cfg.difficulty = Difficulty_Index(argv[++i]);   // (#3265) easy / normal / hard
+            if (cfg.difficulty < 0) { printf("gym: unknown difficulty (easy, normal, hard)\n"); return 1; }
         } else if (!strcmp(argv[i], "--gym-legacy")) {
             cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
         } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {
