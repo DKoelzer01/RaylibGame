@@ -952,14 +952,14 @@ TEST_F(LlmForward, KvQ8CloseToF32) {
     float maxDiff = 0.0f, maxAbs = 0.0f;
     for (uint32_t i = 0; i < 64u; ++i) {
         const int32_t token = static_cast<int32_t>((i * 37u + 11u) % 512u);
-        std::vector<float> la, lb;
+        std::vector<float> la, lb; float sd = 0.0f, sa = 0.0f;
         ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &a, token, &la, nullptr)) << "step " << i << " token " << token;
         ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &b, token, &lb, nullptr)) << "step " << i << " token " << token;
         ASSERT_EQ(la.size(), lb.size()) << "step " << i;
         for (size_t j = 0; j < la.size(); ++j) {
             maxDiff = std::max(maxDiff, std::fabs(la[j] - lb[j]));
-            maxAbs = std::max(maxAbs, std::fabs(la[j]));
-        }
+            maxAbs = std::max(maxAbs, std::fabs(la[j])); sd = std::max(sd, std::fabs(la[j] - lb[j])); sa = std::max(sa, std::fabs(la[j]));
+        } if (i < 12 || i % 8 == 0) std::fprintf(stderr, "DIAG step %u diff %g absmax %g\n", i, sd, sa);
     }
     EXPECT_LE(maxDiff, 2e-2f) << "max |q8 - f32| logit diff over 64 steps; max |logit| " << maxAbs;
     EXPECT_GT(maxDiff, 0.0f) << "the quantisation must really change the logits";
