@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,6 +69,11 @@ struct CunningTune {
     float outreachBack = 2.0f, outreachCircle = 1.5f; // inside the target weapon's reach but outside its own
     float hurtBelow = 0.4f, hurtBack = 2.0f, hurtAttack = 0.7f; // own health01 below hurtBelow: back-off x, light and heavy x
     float allyAttack = 1.2f;      // light and heavy x per ally near (at most 2)
+    // (#3283) Counter-play per player weapon class: each value is the multiplier at cunning 1 (1 = no effect); see Weapon_Shifts in creatures.cpp. Keys cn_<field lowercase>.
+    float spearCircle = 1.8f, spearClose = 1.6f;                 // spear: circle x while inside its reach; approach x to close in
+    float knifeBack = 1.8f, knifeLight = 1.4f, knifeEdge = 0.6f; // knife: back-off x closer than knifeEdge * own reach; light x between that and own reach
+    float twoHandFeint = 1.8f, twoHandPunish = 1.6f;             // two-handed: feint x while its swing is idle; light and heavy x in its recovery
+    float shieldCircle = 1.6f, shieldHeavy = 1.5f;               // a shield: circle x and heavy x
 };
 // (#3248) What a target shows (visible state, already behind the reaction delay) and what the creature knows of itself.
 struct Senses {
@@ -80,6 +86,7 @@ struct Senses {
     float weaponReach = 0.0f, weaponArcDeg = 0.0f;
     float health01 = 1.0f;     // its own health (Brain_Moves copies BrainInput::health01)
     int alliesNear = 0;
+    bool shield = false;       // (#3283) it holds a shield
 };
 // A short history of the target's Senses, so a creature sees them `delay` s late (Senses_Delayed, implemented later).
 struct SenseHistory {
@@ -88,6 +95,16 @@ struct SenseHistory {
     int count = 0, next = 0;   // ring: the newest is e[(next + 31) % 32]
 };
 Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float delay);
+// (#3290) One SenseHistory per target (keyed by session id), so one player's delayed samples never reach another's creature.
+// A slot untouched for 30 s of `now` is dropped (the session left).
+struct SenseBook {
+    struct Slot { SenseHistory hist; double touched = 0.0; };
+    std::map<uint32_t, Slot> slots;
+    SenseHistory& For(uint32_t session, double now); // creates the slot, marks it touched, drops OTHER slots with touched < now - 30
+    int Size() const { return (int)slots.size(); }
+};
+// (#3290) A creature builds Senses only for the local player within this range (animals.cpp); the gym (spar.cpp) uses the same rule.
+constexpr float kSenseRange = 6.0f;
 
 // (#3249) Per-individual knobs, each 0..1, 0.5 = neutral (no effect). m = Knob_M(k) in [-1,1].
 struct Knobs { float aggression = 0.5f, caution = 0.5f, patience = 0.5f, cunning = 0.5f; };
@@ -136,6 +153,7 @@ struct CreatureSpec {
     // dartSpeed m/s; immune=bleed,poison: those effects never take.
     bool ranged = false, dart = false, immuneBleed = false, immunePoison = false;
     float dartSpeed = 28.0f;
+    std::string launcher; // (#3291) ranged=<id>: the launcher row (ranged_weapons.txt) that filled the throw/dart fields; "" none
     // (#1226) split=1: a slashing or piercing hit that leaves it with more than 6 health splits it in two (blunt and fire's burn
     // don't), up to two generations; corrode=N: its touch wears a held tool by N strokes (and a tool that hits it by a third of
     // that); wet=1: it spawns only where the cave is wet (by the water and sumps).
@@ -244,7 +262,7 @@ struct Percept {
 enum class SquadRole : uint8_t { None, Thrower, Front, Flanker };
 const char* Squad_RoleName(SquadRole r); // "none","thrower","front","flanker"
 struct SquadMate { uint64_t id = 0; bool thrower = false; bool alive = true; };
-// Roles for a group (n mates incl. the caller). out[i] belongs to mates[i]. Dead -> None; the alive mate with thrower=true -> Thrower (only the first such); the other alive mates sorted by id ascending get Front, Flanker, Front, Flanker... Deterministic from the ids alone.
+// Roles for a group (n mates incl. the caller). out[i] belongs to mates[i]. Dead -> None; the alive mate with thrower=true -> Thrower (only the first such); the other alive mates sorted by id ascending get Front, Flanker, Flanker... (one Front: the lowest id). Deterministic from the ids alone.
 void Squad_Assign(const SquadMate* mates, int n, SquadRole* out);
 enum class ThrowerAct : uint8_t { Retreat, Throw, Close };
 // What a thrower does at distance dist from its target: Retreat when dist < throwMin (+ squadBackMargin when c.squad), Throw up to throwRange, else Close.
@@ -303,6 +321,15 @@ struct FightMemory {            // (#3092) what it learned of the player in this
     bool swingOn = false;       // a swing was in progress last step (a rising edge counts)
     double lastSwing = -1e9;    // sim time of the last swing start
     float efficacy = 1.0f;     // (#3280) 0..1: share of its own hits' raw damage that got through (EMA); 1 = unknown or full
+    float defN = 0.0f;        // (#3281) its own strikes the player answered, recently (+1 each, time decay tau 20 s): confidence
+    float blockS = 0.0f, parryS = 0.0f, dodgeS = 0.0f; // 0..1 shares of those strikes the player blocked / parried / dodged (EMA 0.7/0.3 per strike). The side of a dodge is not known: no left/right.
+    float atkN = 0.0f;        // the player's swings seen recently (+1 each, tau 20 s)
+    float heavyS = 0.0f;      // 0..1 share of those swings that were heavy (EMA 0.7/0.3)
+    float rangeEma = 0.0f;    // m: EMA 0.7/0.3 of the distance at the start of the player's swings (first swing sets it)
+    float afterBlockS = 0.0f; // 0..1 share of the player's blocks followed by a swing within 1.2 s (EMA 0.7/0.3)
+    float blkN = 0.0f;        // blocks watched recently (+1 each, tau 20 s)
+    float blockWatch = 0.0f;  // s left in which a swing counts as 'after the block just made' (0: none)
+    bool seenSwing = false;   // a swing was visible in Senses last step (rising edge counts)
 };
 enum class StrikeResult { Hit, Dodged, Parried, Blocked };
 inline uint32_t& Move_RngStep(uint32_t& s) { s = s * 1664525u + 1013904223u; return s; }
@@ -342,9 +369,19 @@ void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 +
 const char* Mind_Name(Mind m);                    // "beast","instinct","cunning1","cunning2","intelligent"
 bool Mind_FromName(const std::string& s, Mind& out); // exact names; false otherwise
 float Mind_CunningCap(Mind m);                    // 0, 0, 0.6, 1, 1 (the personality knob moves cunning only inside it)
+// (#3252 finding 10) Squads (roles, tokens, thrower back-off) apply only to minds with cunning above 0 (cunning1 and up); beasts and instinct minds act as before with no role. GUESS: the tier the plan names is not written down; cunning1 is the lowest.
+inline bool Squad_On(const CreatureSpec& c) { return c.squad && Mind_CunningCap(c.mind) > 0.0f; }
 Senses Mind_Senses(Mind m, const Senses& s);      // Beast, Instinct: Senses{}; Cunning1: s with weaponClass=0 and weaponArcDeg=0; Cunning2, Intelligent: s
 FightMemory Mind_Memory(Mind m, const FightMemory& mem); // Beast: FightMemory{} (zeroed); others: mem
 void Move_NoteHit(FightMemory& m, float dealt, float raw); // raw <= 0: no change; else efficacy = efficacy*0.6 + 0.4*clamp(dealt/raw,0,1)
+// (#3290) One bite's outcome into the creature's memory: Move_NoteStrike(Parried, Dodged, Blocked, else Hit, in that priority), then Move_NoteHit(dealt, raw) unless parried or dodged. The local and the remote player path both call it.
+void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, float dealt, float raw);
+void Move_NoteSwing(FightMemory& m, bool heavy, float dist); // (#3281) a player swing seen: atkN += 1; heavyS = heavyS*0.7 + 0.3*(heavy?1:0); rangeEma = (atkN before the add < 0.5 ? dist : rangeEma*0.7 + 0.3*dist); if blockWatch > 0: afterBlockS = afterBlockS*0.7 + 0.3, blockWatch = 0
+void Habit_Decay(FightMemory& m, float dt); // (#3281) defN, atkN, blkN *= expf(-dt/20); if blockWatch > 0: blockWatch -= dt; when it reaches <= 0: blockWatch = 0 and afterBlockS *= 0.7 (no swing came)
+bool Creatures_WeaponRules();                     // (#3283) per-weapon-class counter-play on: unless RAYLIBGAME_WEAPONRULES is 0, false or off (read once); Creatures_SetWeaponRules overrides it (gym A/B, tests)
+void Creatures_SetWeaponRules(bool on);
+bool Creatures_Habits(); // (#3281) true unless env RAYLIBGAME_HABITS is set to 0, false or off; read once, cached
+void Creatures_SetHabits(bool on); // overrides it (the gym A/B flag)
 
 constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {
@@ -386,6 +423,13 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
 // (#1225) A creature's throw: the launch velocity (body-local) from `from` to land on `to`, at `speed` m/s under gravity `g` along
 // -up (the flatter of the two arcs). False when out of reach at that speed (vel is then the 45-degree lob toward it).
 bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vector3& vel);
+// (#3296) The aim model. Throw_Lead: the point to aim at so a shot at `speed` under gravity g along -up meets a target at `to` moving at targetVel (body-local, per second): two refinements of t = flat distance / flat speed of the Throw_Aim arc, point = to + targetVel * t.
+Vector3 Throw_Lead(Vector3 from, Vector3 to, Vector3 targetVel, Vector3 up, float speed, float g);
+float Aim_SigmaDeg(int difficulty); // GUESS: 1-sigma aim error: 3 (Easy) 6, 1 (Normal) 3.5, 2 (Hard) 2, anything else (0 Peaceful) 0
+void Aim_Error(uint32_t& rng, float sigmaDeg, float& yawRad, float& pitchRad); // two Gaussian draws (Box-Muller from Move_Rand01(rng); u1 clamped to >= 1e-6), each * sigmaDeg in radians
+Vector3 Aim_Apply(Vector3 vel, Vector3 up, float yawRad, float pitchRad); // rotate vel: yaw about `up`, then pitch about the horizontal axis cross(up, vel dir) (if vel is within 1e-3 of parallel to up, skip the pitch); length kept
+bool Throw_LineClear(Vector3 from, Vector3 to, const std::function<float(Vector3)>& density, float iso); // false when density(p) >= iso at any sample p = from + (to-from)*t, t in [0.04,0.96], one sample per metre (at least 3, at most 48)
+bool Throw_AllyInLine(Vector3 from, Vector3 to, const std::vector<Vector3>& allies, float radius); // true when an ally centre is within `radius` of the segment from->to AND its projection parameter along it is in (0, 0.9) (before the target)
 
 // ---- Spawning (#1223) ----
 // A place a creature could appear: a cave floor (body-local) with what it is (the segment kind: 0 passage, 1 mouth, 3 chamber,

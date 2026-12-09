@@ -1253,18 +1253,20 @@ namespace {
                 else { DamageEvent e; e.amount = 10.0f; Animals_HitEvent(i, e); if (Animals_FindNet(net) < 0) { fell = true; printf("host: creature: fell (bites on players %d)\n", animalBites); } else printf("host: creature: health %.0f\n", Animals_HealthOf(i)); }
             }
         }
-        if (!gAnimalDamageRemote) gAnimalDamageRemote = [](uint32_t session, const DamageEvent& e) {
+        if (!gAnimalDamageRemote) gAnimalDamageRemote = [](uint32_t session, const DamageEvent& e) -> RemoteHit {
             auto rit = remotes.find(session);
-            if (rit == remotes.end()) return;
+            if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
             rit->second.survival.blocking = Host_BlocksWith(rit->second.lastHeld, HeldItem(session)); // (its held input; its stamina is simulated here too; #2596: a held focus casts, never blocks)
-            Combat_DamageFor(rit->second.survival, pl, e); // (#337: the server's copy takes the damage and the shove)
+            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e); // (#337: the server's copy takes the damage and the shove)
+            RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
             const uint32_t conn = ConnOf(session);
-            if (!conn || !pl.nearest) return;
+            if (!conn || !pl.nearest) return rh;
             MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
             m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
             SendMsg(conn, m);
             ++animalBites;
+            return rh;
         };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
@@ -1337,10 +1339,10 @@ namespace {
         const DVec3 feet = ps.local;
         const DVec3 eye = feet + Vector3Scale(Vector3Normalize(feet.toFloat()), 1.6f);
         if ((f.pos - eye).length() * b->scale > kFireReach) { refuse(TextFormat("%.1f m from the eye", (f.pos - eye).length() * b->scale)); return; }
-        double& last = lastFire[session];
-        if (GetTime() - last < Ranged_Cooldown() * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
-        if (rm.survival.stamina < Ranged_StaminaCost()) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         const std::string held = HeldItem(session); // (#1868) only if the player has it
+        double& last = lastFire[session];
+        if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
+        if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
         if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
             refuse(why + " (holds '" + held + "')");
@@ -1350,7 +1352,7 @@ namespace {
         last = GetTime();
         if (s.itemData.empty()) // (a composed spear's record leaves through the instance journal instead)
             if (const uint32_t conn = ConnOf(session)) SendInventoryDeltas(conn, rm.inventory, { { s.item, rm.inventory.amount(s.item) + 1.0 } });
-        rm.survival.stamina = std::max(0.0f, rm.survival.stamina - Ranged_StaminaCost());
+        rm.survival.stamina = std::max(0.0f, rm.survival.stamina - Ranged_StaminaCost(held));
         rm.survival.staminaUsedAt = SimTime();
         Ranged_Spawn(s);
         ++firesMade;

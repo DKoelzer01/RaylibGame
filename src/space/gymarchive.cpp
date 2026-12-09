@@ -16,7 +16,8 @@ static const GymGene kTable[kGymDims] = {
     {"mt_swingdecay",  3.0, 12.0, 0.9},
     {"cn_recoverattack", 1.0, 4.0, 0.3},
     {"cn_windback",      1.0, 4.0, 0.3},
-    {"cn_guardfeint",    1.0, 4.0, 0.3}
+    {"cn_guardfeint",    1.0, 4.0, 0.3},
+    {"mt_swingback",   0.0, 3.0, 0.25}
 };
 
 const GymGene& GymGene_Info(int i) { return kTable[i]; }
@@ -35,6 +36,7 @@ void GymGenes_FromSpec(const CreatureSpec& s, double g[kGymDims]) {
     g[10] = s.cn.recoverAttack;
     g[11] = s.cn.windBack;
     g[12] = s.cn.guardFeint;
+    g[13] = s.mt.swingBack;
 }
 
 CreatureSpec GymGenes_Apply(const CreatureSpec& base, const double g[kGymDims]) {
@@ -50,6 +52,7 @@ CreatureSpec GymGenes_Apply(const CreatureSpec& base, const double g[kGymDims]) 
             case 10: c.cn.recoverAttack = (float)v; break;
             case 11: c.cn.windBack = (float)v; break;
             case 12: c.cn.guardFeint = (float)v; break;
+            case 13: c.mt.swingBack = (float)v; break;
         }
     }
     return c;

@@ -945,12 +945,22 @@ ProjNext CreatureShotEvent(const ProjHit& h) {
     return ProjNext::Stop;
 }
 
-void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage, uint64_t owner, bool spear, float speed = 16.0f, bool dart = false) {
+void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage, uint64_t owner, bool spear, float speed = 16.0f, bool dart = false, Vector3 targetVel = { 0, 0, 0 }, uint32_t* aimRng = nullptr) {
     Planetoid* b = nullptr;
     for (Planetoid* p : Planetoid::All()) if (p->name == body) { b = p; break; }
     if (!b) return;
     Vector3 vel;
-    Throw_Aim(from, target, Vector3Normalize(from), speed, 9.81f * Fluid::GravityScale(*b), vel); // (the pull it will fly under)
+    // (#3296) A creature that aims (aimRng given) leads a moving target and then errs by its difficulty's sigma; without one
+    // (a beast, an instinct) the shot goes straight at the point, as before.
+    const float g = 9.81f * Fluid::GravityScale(*b); // m/s^2 under this body's gravity
+    const Vector3 up = Vector3Normalize(from);
+    Vector3 aimAt = aimRng ? Throw_Lead(from, target, targetVel, up, speed, g) : target;
+    Throw_Aim(from, aimAt, up, speed, g, vel); // (the pull it will fly under)
+    if (aimRng) {
+        float yaw, pitch;
+        Aim_Error(*aimRng, Aim_SigmaDeg(worldDifficulty), yaw, pitch);
+        vel = Aim_Apply(vel, up, yaw, pitch);
+    }
     ProjSpawn s;
     s.body = b->netId; s.pos = DVec3(from); s.vel = vel; s.kind = dart ? ProjKind::Dart : spear ? ProjKind::Spear : ProjKind::Stone;
     s.owner = owner; s.damage = damage; s.listener = 0;
@@ -1346,7 +1356,7 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
 } // namespace
 
 namespace { bool PlayerSwinging(); Senses PlayerSenses(); float SenseReactDelay(); } // (#3092) the player's melee swing runs; (#3248) what they show, and how late they react (defined with the melee state)
-SenseHistory gPlayerSenseHist; // (#3248) the local player's senses, delayed per creature's reaction delay
+SenseBook gSenseBook; // (#3290) one delayed-sense history per target session (was one global history for the local player)
 
 int Animals_CaveSpawned() { return caveSpawned; }
 bool Animals_Clinging(int i) { return i >= 0 && i < (int)animals.size() && animals[i].clinging; }
@@ -1482,6 +1492,18 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         targets.push_back({ here, playerLocal, 0, !survival.dead && !player.flyMode && !Rocket_Boarded(), Hotbar_HeldFood(), lit });
     }
     for (const AnimalTarget& t : gAnimalTargets) if (Planetoid* b = Planetoid::findNet(t.body)) targets.push_back({ b, t.local, t.session, t.vulnerable, t.held, IsCarriedLight(t.held) }); // (remote: the main hand only)
+    // (#3296) Each target's velocity, from its body-local (surface-relative) position between updates: what a thrower leads.
+    struct TgtMotion { Vector3 pos{}, vel{}; double t = -1e9; };
+    static std::map<uint32_t, TgtMotion> tgtMotion;
+    for (const Tgt& t : targets) {
+        TgtMotion& m = tgtMotion[t.session];
+        const double dt = simClock - m.t;
+        if (dt >= 0.01) {
+            Vector3 v = (dt < 0.5) ? Vector3Scale(Vector3Subtract(t.local, m.pos), (float)(1.0 / dt)) : Vector3{ 0, 0, 0 };
+            m.vel = Vector3Length(v) < 30.0f ? v : Vector3{ 0, 0, 0 }; // (m/s: a teleport, a respawn, reads as standing still)
+            m.pos = t.local; m.t = simClock;
+        }
+    }
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     // Light sources near the players (placed ones refreshed every second; carried ones every step): night hunters keep away.
     static std::vector<Vector3> placedLights;
@@ -1713,7 +1735,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             bi.peaceful = !threatsOn || Difficulty_ThreatScale() <= 0.0f;
             bi.self = selfPos;
             bi.targetSwinging = sameBody && tg->session == 0 && pdist < 6.0f && PlayerSwinging(); // (#3092) a swing within 6 m: it reads as a threat
-            if (sameBody && tg->session == 0 && pdist < 6.0f) bi.sense = Senses_Delayed(gPlayerSenseHist, PlayerSenses(), simClock, SenseReactDelay()); // (#3248) the local player only: the host has no melee state for a remote one (known stays false)
+            if (sameBody && pdist < kSenseRange) { SenseHistory& sh = gSenseBook.For(tg->session, simClock); bi.sense = Senses_Delayed(sh, tg->session == 0 ? PlayerSenses() : Senses{}, simClock, SenseReactDelay()); } // (#3248, #3290) a history per target; the host has no melee state for a remote player, so its Senses stay known=false (phase, guard, winded, weapon unknown) until the pose byte; the creature's own health01 comes from BrainInput
             Vector3 fire{};
             bi.nearFire = cs->fireScares && NearFire(selfPos, 14.0f, fire);
             bi.fire = fire;
@@ -1732,20 +1754,21 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 const Vector3 jp = animals[j].pos.toFloat();
                 const float d = Vector3Distance(jp, selfPos);
                 if (d > std::min(40.0f, cs->sight)) return;
-                if (cs->squad && a.group && animals[j].group == a.group && animals[j].health > 0.0f) squadMates.push_back(j);
+                if (Squad_On(*cs) && a.group && animals[j].group == a.group && animals[j].health > 0.0f) squadMates.push_back(j);
                 const int fj = AnimalFaction(animals[j]);
                 if (fj == cs->factionIdx && d < 10.0f) ++bi.sense.alliesNear;
                 if (Factions().stance(cs->factionIdx, fj) == Stance::Neutral) return;
                 Percept p; p.id = animals[j].netId; p.pos = jp; p.dist = d; p.faction = fj; p.seen = Sense_Sees(*cs, d, dark ? 0.0f : 1.0f, true);
                 bi.others.push_back(p);
             });
-            if (cs->squad && a.group) { // (#3252) roles from the group's ids, and the attack tokens (the thrower's wind-up counts)
-                std::vector<SquadMate> mates; mates.push_back({ a.netId, a.thrower, true });
+            if (Squad_On(*cs) && a.group) { // (#3252) roles from the group's ids, and the attack tokens (the thrower's wind-up counts)
+                std::vector<SquadMate> mates; int self = 0; // (#3252 finding 10) one table per group: all living members, in or out of sight, so every member reads the same roles
+                for (size_t j = 0; j < animals.size(); ++j) { const Animal& o = animals[j]; if (j != i && (o.group != a.group || o.body != a.body || o.health <= 0.0f)) continue; if (j == i) self = (int)mates.size(); mates.push_back({ o.netId, o.thrower, true }); }
                 int busy = 0;
-                for (int j : squadMates) { const Animal& o = animals[j]; mates.push_back({ o.netId, o.thrower, true }); if (o.thrower ? o.throwWindAt >= 0.0 : Squad_Busy(o.brain.motor, simClock, cs->cooldown)) ++busy; }
+                for (int j : squadMates) { const Animal& o = animals[j]; if (o.thrower ? o.throwWindAt >= 0.0 : Squad_Busy(o.brain.motor, simClock, cs->cooldown)) ++busy; }
                 std::vector<SquadRole> roles(mates.size());
                 Squad_Assign(mates.data(), (int)mates.size(), roles.data());
-                bi.role = roles[0]; bi.attackDenied = !Squad_TokenFree(cs->squadTokens, busy);
+                bi.role = roles[(size_t)self]; bi.attackDenied = !Squad_TokenFree(cs->squadTokens, busy);
             }
             a.squadDenied = bi.attackDenied;
             if (a.hurtPending) { bi.hurt = true; bi.hurtBy = a.hurtBy; bi.hurtFrom = (a.hurtBy & kPlayerPercept) ? tgLocal : a.hurtFrom; a.hurtPending = false; }
@@ -1890,6 +1913,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             else hunting = (pdist < 12.0f || now < a.angryUntil) && pdist < 30.0f && !playerSafe;
         }
         if (!hunting) a.windUpAt = -1.0; // a wind-up broken off (the prey gone or safe) never lands later
+        if (!ranged) a.throwWindAt = -1.0; // (#3304) a throw wind-up broken off (fled, lost the prey, went for a pile) frees the squad attack token; the busy tests (Animals_SquadBusy, the token count) read throwWindAt >= 0
         const Vector3 curPos = a.pos.toFloat(); // where it stands for the rest of the step (a.pos changes only when it moves, at the end)
         if (hunting) {
             a.state = State::Hunt;
@@ -1940,8 +1964,32 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (a.throwWindAt >= 0.0 && simClock - a.throwWindAt >= cs->throwWindUp) {
                         const Vector3 throwAt = a.pos.toFloat();
                         const Vector3 aup = Vector3Normalize(throwAt), tup = Vector3Normalize(tgLocal);
-                        ThrowAt(a.body, Vector3Add(throwAt, Vector3Scale(aup, cs->dart ? 1.1f : 1.6f)), Vector3Add(tgLocal, Vector3Scale(tup, 1.1f)), cs->throwDamage, a.netId, false, cs->dart ? cs->dartSpeed : 16.0f, cs->dart);
-                        a.throwWindAt = -1.0; a.lastThrow = simClock;
+                        const Vector3 from = Vector3Add(throwAt, Vector3Scale(aup, cs->dart ? 1.1f : 1.6f)); // (the muzzle)
+                        const Vector3 to = Vector3Add(tgLocal, Vector3Scale(tup, 1.1f)); // (its chest)
+                        const float speed = cs->dart ? cs->dartSpeed : 16.0f;
+                        // (#3296) A creature that aims checks the line first: rock in the way, or an ally standing in it, makes it
+                        // hold the throw and try again in 0.5 s.
+                        const bool smart = Mind_CunningCap(cs->mind) > 0.0f;
+                        bool blocked = false;
+                        if (smart) {
+                            const bool clear = Throw_LineClear(from, to, [&](Vector3 p) { return body->densityAt(p); }, ISO_LEVEL);
+                            std::vector<Vector3> allies;
+                            for (size_t k = 0; k < animals.size(); ++k) {
+                                const Animal& o = animals[k];
+                                if (o.body == a.body && o.health > 0.0f && k != i && AnimalFaction(o) == cs->factionIdx &&
+                                    Vector3Distance(o.pos.toFloat(), from) < 45.0f) { // (m: near enough to be in the way)
+                                    allies.push_back(Vector3Add(o.pos.toFloat(), Vector3Scale(Vector3Normalize(o.pos.toFloat()), 1.0f))); // (its centre)
+                                }
+                            }
+                            blocked = !clear || Throw_AllyInLine(from, to, allies, 0.8f); // (m: a body radius)
+                        }
+                        if (blocked) {
+                            a.throwWindAt = -1.0; a.lastThrow = simClock - cs->throwCooldown + 0.5; // (retry in 0.5 s)
+                        } else {
+                            if (smart) ThrowAt(a.body, from, to, cs->throwDamage, a.netId, false, speed, cs->dart, tgtMotion[tg->session].vel, &a.brain.rng);
+                            else ThrowAt(a.body, from, to, cs->throwDamage, a.netId, false, speed, cs->dart);
+                            a.throwWindAt = -1.0; a.lastThrow = simClock;
+                        }
                     }
                 } else a.throwWindAt = -1.0;
             }
@@ -1989,11 +2037,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
                     if (!atPlayer) creatureHits.push_back({ animals[preyIdx].netId, a.netId, curPos, e }); // (#1223) applied after the loop
                     else if (tg->session != 0) { // (#334) a remote player: its client applies the hit (shield, health), the server the shove
-                        if (gAnimalDamageRemote) gAnimalDamageRemote(tg->session, e);
+                        if (gAnimalDamageRemote) { const RemoteHit rh = gAnimalDamageRemote(tg->session, e); if (rh.known && cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, rh.parried, rh.dodged, rh.blocked, rh.dealt, e.amount); } // (#3290) the same strike and efficacy memory as against the local player
                     } else {
                         const DamageResult r = Combat_Damage(LocalSession(), e);
-                        if (cs && Creature_HasMoves(*cs)) Move_NoteStrike(a.brain.mem, r.parried ? StrikeResult::Parried : r.dodged ? StrikeResult::Dodged : r.blocked ? StrikeResult::Blocked : StrikeResult::Hit); // (#3092) what it met, so the next pick learns
-                        if (cs && Creature_HasMoves(*cs) && !r.parried && !r.dodged) Move_NoteHit(a.brain.mem, r.dealt, e.amount); // (#3280) own-hit efficacy: dealt / raw of a hit that landed or was blocked (dodges and parries are already avoided)
+                        if (cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, r.parried, r.dodged, r.blocked, r.dealt, e.amount); // (#3092, #3280, #3290) what it met and its own-hit efficacy
                         if (cs && cs->corrode > 0 && !r.dodged && !r.parried && ToolOf(terrainTool.heldTool).type != ToolType::Hands) { // (#1226) its touch eats the tool
                             ToolWear_OnStroke(terrainTool.heldTool, cs->corrode);
                             GameUI_Toast(TextFormat("The %s corrodes your %s", s.name.c_str(), terrainTool.heldTool.c_str()));
@@ -2353,7 +2400,7 @@ WeaponClass gMeleeClass = WeaponClass::Tools;
 WeaponSpec gMeleeSpec = Weapon_Spec(WeaponClass::Tools); // (#1219) this swing's spec (the held copy's timing)
 int gMeleeHits = 0;                 // hits landed (tests)
 bool PlayerSwinging() { return gMelee.phase != MeleePhase::Idle; } // (#3092) the player's melee swing is running
-Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; return s; } // (#3248) what the local player shows
+Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; s.shield = Shield_Of(inventory.offHand().id) != nullptr; return s; } // (#3248) what the local player shows
 float SenseReactDelay() { return Difficulty_ReactDelay(worldDifficulty); } // (#3248, #3265) s the creatures see the player's phase late: resources/data/difficulty.txt, 0.25 / 0.18 / 0.12 by difficulty
 
 

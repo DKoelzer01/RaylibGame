@@ -4,7 +4,7 @@
 #include "gymsearch.h"
 #include "creatures.h"
 
-constexpr int kGymDims = 13;
+constexpr int kGymDims = 14;
 
 struct GymGene { const char* name; double lo, hi, sigma; };
 
