@@ -287,9 +287,29 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 if (!(k == 0 && lv < st->plinthCourses)) jambSet.insert({ k, jx[j], jy[j], lv });
         }
     }
+    // (#3244 D2) Facade swaps: choose a trim material or column part for exterior wall blocks.
+    auto outsideBU = [&m](int k, int nx, int ny) {
+        for (size_t v = 0; v < m.volumes.size(); ++v)
+            if (m.storeys[v] > k && SpCellIn(m.volumes[v], nx, ny)) return false;
+        return true;
+    };
+    auto ext = [&outsideBU](int k, int bx, int by, int dx, int dy) {
+        return outsideBU(k, bx + dx, by + dy);
+    };
+    auto swapM = [&](const std::string& name) {
+        if (name == "trim") return trimM;
+        if (name == "plinth") return plinthM;
+        return wallM;
+    };
     for (const auto& w : wallSet) { // sorted iteration: deterministic emission order
         const int k = w.first, bx = w.second.first, by = w.second.second;
         const int base = k * st->storeyCells;
+        bool exterior = false, outerCorner = false;
+        for (int q = 0; q < 4 && !exterior; ++q)
+            if (ext(k, bx, by, d4[q][0], d4[q][1])) exterior = true;
+        const bool negX = ext(k, bx, by, -1, 0), posX = ext(k, bx, by, 1, 0);
+        const bool negZ = ext(k, bx, by, 0, -1), posZ = ext(k, bx, by, 0, 1);
+        outerCorner = ((negX || posX) && (negZ || posZ));
         for (int lv = 0; lv < levels; ++lv) {
             if (gaps.count({ k, bx, by, lv })) continue;
             if (windowSet.count({ k, bx, by, lv, oX }) || windowSet.count({ k, bx, by, lv, oZ })) {
@@ -311,8 +331,29 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 continue;
             }
             const bool pl = (k == 0 && lv < st->plinthCourses);
-            add(Part{ PartType::Block, { 2 * bx, base + 2 * lv, 2 * by }, 0, pl ? plinthM : wallM },
-                pl ? SpRole::Plinth : SpRole::Wall);
+            uint8_t material = pl ? plinthM : wallM;
+            SpRole role = pl ? SpRole::Plinth : SpRole::Wall;
+            if (exterior && !pl) {
+                const bool winTrim = (lv == lvLo - 1 || lv == lvHi + 1)
+                    && ((lv == lvLo - 1 && (windowSet.count({ k, bx, by, lvLo, oX }) || windowSet.count({ k, bx, by, lvLo, oZ }))
+                         || (lv == lvHi + 1 && (windowSet.count({ k, bx, by, lvHi, oX }) || windowSet.count({ k, bx, by, lvHi, oZ })))));
+                if (winTrim && st->winTrim != "none") {
+                    material = swapM(st->winTrim);
+                } else if (outerCorner && st->corner != "none") {
+                    if (st->corner == "column") {
+                        role = SpRole::Column;
+                        material = trimM;
+                    } else {
+                        material = swapM(st->corner);
+                    }
+                } else if (lv == levels - 1 && st->band != "none") {
+                    material = swapM(st->band);
+                } else if (st->framePosts > 0 && (bx + by) % st->framePosts == 0 && !outerCorner) {
+                    material = trimM;
+                }
+            }
+            const PartType type = (role == SpRole::Column) ? PartType::Column : PartType::Block;
+            add(Part{ type, { 2 * bx, base + 2 * lv, 2 * by }, 0, material }, role);
         }
         if (st->storeyCells % 2 == 1) { // odd storeyCells: one extra course of 4 Cubes per wall bu
             const int yTop = base + st->storeyCells - 1;
@@ -1043,5 +1084,45 @@ TEST(StructShell, ColumnsSupportPorch) {
                 ADD_FAILURE() << "seed " << seed << ": " << issue.message;
     }
     EXPECT_GT(seedsWithMid, 0);
+}
+TEST(StructShell, FacadeTrim) {
+    // (#3244 D2) Facade swaps: exterior wall blocks take trim materials and corner columns from the style.
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    const uint8_t trimM = (uint8_t)BuildMaterialForItem(st->palette.trim.c_str());
+    for (unsigned seed = 0; seed < 10; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 2;
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << " seed=" << seed;
+        int count = 0;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            if (out.parts[j].type == PartType::Block && out.roles[j] == SpRole::Wall
+                && out.parts[j].material == trimM)
+                ++count;
+        }
+        EXPECT_GE(count, 8) << " seed=" << seed;
+    }
+    const BuildingStyle* stNative = StructStyle_Get("native");
+    ASSERT_TRUE(stNative != nullptr);
+    for (unsigned seed = 0; seed < 10; ++seed) {
+        SiteBrief brief;
+        brief.building = "temple";
+        brief.culture = "native";
+        brief.size = "medium";
+        brief.storeys = 2;
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
+        int count = 0;
+        for (size_t j = 0; j < out.parts.size(); ++j)
+            if (out.roles[j] == SpRole::Column)
+                ++count;
+        EXPECT_GE(count, 4) << " seed=" << seed;
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS

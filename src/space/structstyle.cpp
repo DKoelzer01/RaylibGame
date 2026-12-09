@@ -100,6 +100,10 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "plinth_courses") s.plinthCourses = std::atoi(val.c_str());
                 else if (key == "pitch") s.pitch = std::atof(val.c_str());
                 else if (key == "overhang") s.overhang = std::atof(val.c_str());
+                else if (key == "band") s.band = val;
+                else if (key == "corner") s.corner = val;
+                else if (key == "win_trim") s.winTrim = val;
+                else if (key == "frame_posts") s.framePosts = std::atoi(val.c_str());
                 else if (key == "durability_bias") s.durabilityBias = std::atof(val.c_str());
                 else if (key == "win_frame") s.windowFrame = val;
                 else if (key == "win_w") s.windowW = std::atoi(val.c_str());
@@ -444,6 +448,26 @@ TEST(StructStyle, RoofLowKey) {
     EXPECT_EQ(steampunk->roofLow, 4);
     EXPECT_EQ(colony->roofLow, 4);
     EXPECT_EQ(native->roofLow, 0);
+}
+
+TEST(StructStyle, FacadeKeys) {
+    const BuildingStyle* medieval = StructStyle_Get("medieval");
+    const BuildingStyle* steampunk = StructStyle_Get("steampunk");
+    const BuildingStyle* colony = StructStyle_Get("colony");
+    const BuildingStyle* native = StructStyle_Get("native");
+    ASSERT_TRUE(medieval != nullptr); ASSERT_TRUE(steampunk != nullptr);
+    ASSERT_TRUE(colony != nullptr); ASSERT_TRUE(native != nullptr);
+
+    EXPECT_EQ(medieval->framePosts, 3);
+    EXPECT_EQ(medieval->band, "trim");
+    EXPECT_EQ(medieval->corner, "trim");
+    EXPECT_EQ(medieval->winTrim, "trim");
+
+    EXPECT_EQ(native->corner, "column");
+    EXPECT_EQ(colony->winTrim, "none");
+
+    EXPECT_EQ(steampunk->corner, "none");
+    EXPECT_EQ(steampunk->framePosts, 0);
 }
 
 } // namespace

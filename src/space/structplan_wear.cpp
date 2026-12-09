@@ -176,7 +176,13 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         } else if (role == SpRole::Wall || role == SpRole::Trim || role == SpRole::Window || role == SpRole::Door) {
             // (C33) The wall line is cut by one smooth top profile: s grows with w (monotone), and the noise over the
             // wall-column lattice (3 bu a step) makes the cut follow the wall instead of pitting it part by part.
-            const float s = w * rate / d;
+            // (#3244 D2) A Wall block cut by the wall material's durability, not its own: a trim swap (band, corner,
+            // post, sill) in a column must not move where the column is cut, or the wall gets pits.
+            float dCut = d;
+            if (role == SpRole::Wall)
+                if (const BuildingStyle* wst = StructStyle_Get(brief.culture))
+                    dCut = 0.4f + 1.6f * StructWear_Durability(wst->palette.wall, brief.culture);
+            const float s = w * rate / dCut;
             const int bx = p.origin.x >= 0 ? p.origin.x / 2 : (p.origin.x - 1) / 2;
             const int bz = p.origin.z >= 0 ? p.origin.z / 2 : (p.origin.z - 1) / 2;
             const float n = ValueNoise(seed, bx / 3.0f, bz / 3.0f); // 0..1
