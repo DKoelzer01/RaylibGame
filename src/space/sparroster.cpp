@@ -23,15 +23,14 @@ const SparStyle kAll[] = { SparStyle::Spammer, SparStyle::Turtle, SparStyle::Hea
                            SparStyle::Dodger, SparStyle::Kiter, SparStyle::Counter };
 
 // (#3246) One tier's policy as written. Reaction, timing error, guard odds, stamina floor, turning and vision are
-// the human-like numbers (GUESS); swingPerSec is also the calibration lever for the Scavenger gym bands (D2, #3089):
-// Mid and Competent were tuned against the CURRENT creatures.txt weights on the sword-and-shield kit (mean over the
-// four training styles, seed 7, 200 fights), so it is a patience rate and need not rise with skill. Re-tune when the
-// creature weights change.
+// the human-like numbers (GUESS); swingPerSec rises with skill (novice < mid < competent < expert, values GUESS,
+// #3251 review) and is the calibration lever for the Scavenger gym bands (D2, #3089); re-tune when the creature
+// weights change.
 struct TierRow { float reactMin, reactMax, timingErr, pDodge, pBlock, swingPerSec, staminaFloor, turnRate, visionDeg; };
 const TierRow kTiers[(int)SparTier::Count] = {
-    { 0.45f, 0.85f, 0.20f, 0.05f, 0.15f, 2.4f,  0.0f, 2.4f,  90.0f }, // novice: slow, mistimed, barely guards, swings a lot
+    { 0.45f, 0.85f, 0.20f, 0.05f, 0.15f, 0.35f, 0.0f, 2.4f,  90.0f }, // novice: slow, mistimed, barely guards, swings rarely (GUESS 0.35/s)
     { 0.35f, 0.65f, 0.15f, 0.10f, 0.25f, 0.65f, 15.0f, 3.2f, 100.0f }, // mid: tuned so 3 Scavengers with the thrower win about 30% (mean of the 4 training styles, sword and shield, seed 7)
-    { 0.30f, 0.55f, 0.12f, 0.10f, 0.30f, 0.45f, 25.0f, 3.5f, 100.0f }, // competent: tuned so a lone Scavenger takes about 18% (D2 band 20-40%), dies in about 27 s (12-30 s), wins under 1%
+    { 0.30f, 0.55f, 0.12f, 0.10f, 0.30f, 0.85f, 25.0f, 3.5f, 100.0f }, // competent: swing rate raised from 0.45 to 0.85 so the rates rise with skill (GUESS: the old 0.45 was tuned to the old weights, #3251 review); the lone-Scavenger band numbers need a re-tune
     { 0.15f, 0.30f, 0.03f, 0.30f, 0.50f, 2.0f, 30.0f, 5.5f, 120.0f }, // expert: the old full-strength bot (level 1.0), quicker senses
 };
 
@@ -428,6 +427,16 @@ TEST(SparRoster, TierReactionTimeIsHonoured) {
             EXPECT_LE(reaction, (double)p.reactMax + 1e-6) << "tier " << t << " rngSeed " << rngSeed;
         }
     }
+}
+
+TEST(SparRoster, TierSwingRatesRiseWithSkill) {
+    // swingPerSec strictly rises Novice < Mid < Competent < Expert (Dodger swingMul 1.0, so the tier row shows through)
+    float rate[(int)SparTier::Count];
+    for (int t = 0; t < (int)SparTier::Count; ++t) {
+        SparRosterEntry e; e.style = SparStyle::Dodger; e.tier = (SparTier)t; e.kit = SparKit::SwordShield;
+        rate[t] = SparRoster_Policy(e, 0).swingPerSec;
+    }
+    for (int i = 0; i + 1 < (int)SparTier::Count; ++i) EXPECT_LT(rate[i], rate[i + 1]) << "tiers " << i << "," << (i + 1);
 }
 
 TEST(SparRoster, EquipUsesTheGameWeapons) {
