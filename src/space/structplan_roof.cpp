@@ -80,6 +80,41 @@ void AddSlope(SpBuilt& out, Seen& seen, const RoofAxes& R, int a, int y, int c, 
     AddSlopeFacing(out, seen, R.World(a, y, c), R.alongX ? 0 : dc, R.alongX ? dc : 0, mat);
 }
 
+// A SlopeLow (2 x 2 x 4 cells) whose box starts at (a, y, c) in roof axes, low side facing dc (-1 or +1) across the
+// span. A duplicate origin is simply skipped.
+void AddSlopeLow(SpBuilt& out, Seen& seen, const RoofAxes& R, int a, int y, int c, int dc, uint8_t mat) {
+    const int dx = R.alongX ? 0 : dc, dz = R.alongX ? dc : 0;
+    const uint8_t o = SlopeOrientFacing(dx, dz);
+    AddPart(out, seen, PartType::SlopeLow, PlaceInBox(PartType::SlopeLow, o, R.World(a, y, c)), o, mat);
+}
+
+// Does the style's low pitch fit this volume's span? At least st.roofLow bu (0 = never) and a multiple of 4.
+bool RoofIsLow(const BuildingStyle& st, const SpRect& V) {
+    const int s = std::min(V.w, V.h);
+    return st.roofLow > 0 && s >= st.roofLow && s % 4 == 0;
+}
+
+// Low-pitch gable: rows of SlopeLow (run 4 cells) rise from both eaves over the full length; the gable ends close the
+// free cells under the slopes with wall-material Blocks, as the gable does.
+void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM) {
+    const RoofAxes R(V);
+    const int q = R.s / 4;
+    const int cFar = R.c0 + 2 * R.s;
+    for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
+        for (int r = 0; r < q; ++r) {
+            AddSlopeLow(out, seen, R, a, b + 2 * r, R.c0 + 4 * r, -1, roofM);
+            AddSlopeLow(out, seen, R, a, b + 2 * r, cFar - 4 * r - 4, 1, roofM);
+        }
+    }
+    for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
+        for (int j = 0; j < R.s; ++j) {
+            const int n = std::min(j / 2, (R.s - 1 - j) / 2);
+            for (int k = 0; k < n; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * j), 0, wallM);
+        }
+        if (R.aLen == 2) break; // one column: both ends are the same
+    }
+}
+
 // A Slope2 facing (dx, dz) whose 2x2x2 box starts at world cell (x, y, z): the hip rings place slopes this way.
 void AddSlopeXZ(SpBuilt& out, Seen& seen, int x, int y, int z, int dx, int dz, uint8_t mat) {
     AddSlopeFacing(out, seen, Int3{ x, y, z }, dx, dz, mat);
@@ -304,6 +339,7 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
             else if (pc.kind == "flat") Flat(out, seen, pc.r, b, roofM, wallM);
             else if (pc.kind == "sawtooth") Sawtooth(out, seen, pc.r, b, roofM, glassM);
             else if (pc.kind == "hip" || pc.kind == "cone") Hip(out, seen, pc.r, b, roofM);
+            else if (RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM);
             else Gable(out, seen, pc.r, b, roofM, wallM); // gable
         }
     }
@@ -412,6 +448,67 @@ TEST(StructRoof, GableCoversTop) {
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     CheckRoof(out, st->storeyCells, 16, 12);
+}
+
+// (#3244 R4) The low pitch: a span of at least roofLow bu, a multiple of 4, gets SlopeLow gables instead of Slope2.
+TEST(StructRoof, GableLowCovers) {
+    const BuildingStyle* st = StructStyle_Get("steampunk");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "gable";
+    SpMass m;
+    m.volumes = { { 0, 0, 12, 4 } };
+    m.w = 12;
+    m.h = 4;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 2 * 12, 2 * 4);
+    CheckNoSharedCells(out);
+    size_t low = 0, slope2 = 0;
+    for (const Part& part : out.parts) {
+        if (part.type == PartType::SlopeLow) ++low;
+        else if (part.type == PartType::Slope2) ++slope2;
+    }
+    EXPECT_EQ(low, 24);
+    EXPECT_EQ(slope2, 0);
+
+    st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    p.culture = st->culture;
+    m.volumes = { { 0, 0, 8, 8 } };
+    m.w = 8;
+    m.h = 8;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 8);
+    CheckNoSharedCells(out);
+    low = slope2 = 0;
+    for (const Part& part : out.parts) {
+        if (part.type == PartType::SlopeLow) ++low;
+        else if (part.type == PartType::Slope2) ++slope2;
+    }
+    EXPECT_EQ(low, 32);
+    EXPECT_EQ(slope2, 0);
+
+    m.volumes = { { 0, 0, 8, 6 } }; // span 6 is not a multiple of 4: the regular gable
+    m.w = 8;
+    m.h = 6;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 6);
+    CheckNoSharedCells(out);
+    low = slope2 = 0;
+    for (const Part& part : out.parts) {
+        if (part.type == PartType::SlopeLow) ++low;
+        else if (part.type == PartType::Slope2) ++slope2;
+    }
+    EXPECT_EQ(low, 0);
+    EXPECT_GT(slope2, 0u);
 }
 
 TEST(StructRoof, ShedCoversTop) {
