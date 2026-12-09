@@ -8895,7 +8895,7 @@ int main(int argc, char** argv)
                             const bool backs = damMaxU >= damLvU + 0.2f && damMaxU >= damCrest - 0.25f, spills = spillT >= 0.0 && su > -1e8f && su <= damCrest + 1.5f * weirH;
                             const bool around = bypassT >= 0.0; // rose, then held under the crest while fed: it went around (#666)
                             if (around) printf("bench: dam: the water went around the dam, the weir was not tested (#2205) -> FAIL\n");
-                            if (around) {
+                            if (around || EnvFlag("RAYLIBGAME_DAM_CALIBRATE")) {
                                 // #2205 diagnosis: across the dam line (w m from the channel centre) the ground, and the water surface 3 m upstream and 3 m downstream of it ("-": dry).
                                 std::string prof;
                                 for (float w = -(damHW + 30.0f); w <= damHW + 30.0f; w += 3.0f) {
