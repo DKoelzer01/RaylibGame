@@ -1,5 +1,6 @@
 #include "llm/llm_adapter.h"
 #include "llm/llm_convert.h"
+#include "llm/llm_gguf.h"
 
 #include <algorithm>
 #include <array>
@@ -317,6 +318,148 @@ bool Synth_Rba(uint64_t seed, uint32_t rank, std::vector<uint8_t>* out, std::str
             }
         }
     }
+
+    return Rba_Write(baseHash, rank, scale, tensors, out, err);
+}
+
+// ---- Rba_ConvertGgufLora ----
+
+bool Rba_ConvertGgufLora(const uint8_t* gguf, size_t size, uint64_t baseHash, std::vector<uint8_t>* out, std::string* err) {
+    if (!out) { if (err) *err = "no output"; return false; }
+
+    // Parse the GGUF header, kv and tensor table
+    GgufFile g;
+    if (!Gguf_Parse(gguf, size, &g, err)) return false;
+
+    // Map llama.cpp tensor name suffixes to slot names
+    struct NameMap { const char* gguf; const char* slot; };
+    static const NameMap kNameMap[] = {
+        {"attn_q", "q"}, {"attn_k", "k"}, {"attn_v", "v"},
+        {"attn_output", "o"}, {"ffn_gate", "gate"}, {"ffn_up", "up"}, {"ffn_down", "down"}
+    };
+
+    // Only f32, f16, Q8_0 are kept as-is
+    auto quantOk = [](uint32_t t) { return t == kRbmF32 || t == kRbmF16 || t == kRbmQ8_0; };
+
+    // First pass: identify all tensors, validate names and types, determine rank
+    std::vector<RbmBuildTensor> tensors;
+    uint32_t rank = 0;
+    bool rankSet = false;
+
+    for (const GgufTensor& t : g.tensors) {
+        // Check type
+        if (!quantOk(t.type)) {
+            if (err) *err = "unsupported type in tensor: " + t.name;
+            return false;
+        }
+
+        // Parse name: must be "blk.<l>.<name>.weight.lora_a" or ".lora_b"
+        // We need to extract layer, map name to slot, and determine if a or b
+        if (t.name.size() < 10 || t.name.compare(0, 4, "blk.") != 0) {
+            if (err) *err = "unknown tensor name: " + t.name;
+            return false;
+        }
+
+        // Find second dot
+        size_t dot1 = 4;
+        size_t dot2 = t.name.find('.', dot1);
+        if (dot2 == std::string::npos) {
+            if (err) *err = "unknown tensor name: " + t.name;
+            return false;
+        }
+
+        // Parse layer number
+        std::string layerStr = t.name.substr(dot1, dot2 - dot1);
+        char* end = nullptr;
+        long lv = std::strtol(layerStr.c_str(), &end, 10);
+        if (*end != '\0' || lv < 0 || lv > 65535) {
+            if (err) *err = "unknown tensor name: " + t.name;
+            return false;
+        }
+        uint32_t l = static_cast<uint32_t>(lv);
+
+        // Find ".weight." after the name part
+        // The format is "blk.<l>.<name>.weight.lora_a" or "blk.<l>.<name>.weight.lora_b"
+        std::string rest = t.name.substr(dot2 + 1);
+        size_t weightDot = rest.find(".weight.");
+        if (weightDot == std::string::npos) {
+            if (err) *err = "unknown tensor name: " + t.name;
+            return false;
+        }
+
+        std::string ggufName = rest.substr(0, weightDot);
+        std::string suffix = rest.substr(weightDot + 8); // skip ".weight."
+
+        bool isB;
+        if (suffix == "lora_a") isB = false;
+        else if (suffix == "lora_b") isB = true;
+        else {
+            if (err) *err = "unknown tensor name: " + t.name;
+            return false;
+        }
+
+        // Map ggufName to slot
+        const char* slotName = nullptr;
+        for (const auto& nm : kNameMap) {
+            if (ggufName == nm.gguf) { slotName = nm.slot; break; }
+        }
+        if (!slotName) {
+            if (err) *err = "unknown tensor name: " + t.name;
+            return false;
+        }
+
+        // Validate dims
+        if (t.nDims < 2) {
+            if (err) *err = "unknown tensor name: " + t.name;
+            return false;
+        }
+
+        // Determine rank from first lora_a
+        if (!isB) {
+            if (!rankSet) {
+                rank = static_cast<uint32_t>(t.dims[1]);
+                rankSet = true;
+            } else {
+                if (t.dims[1] != rank) {
+                    if (err) *err = "rank mismatch in tensor: " + t.name;
+                    return false;
+                }
+            }
+        } else {
+            if (t.dims[0] != rank) {
+                if (err) *err = "rank mismatch in tensor: " + t.name;
+                return false;
+            }
+        }
+
+        // Build the RbmBuildTensor
+        RbmBuildTensor bt;
+        bt.name = "blk." + std::to_string(l) + "." + std::string(slotName) + (isB ? ".lora_b" : ".lora_a");
+        bt.quant = t.type;
+        bt.nDims = t.nDims;
+        for (uint32_t d = 0; d < t.nDims && d < 4; ++d) bt.dims[d] = t.dims[d];
+
+        // Copy tensor data from the GGUF buffer
+        const uint8_t* dataPtr = gguf + g.dataStart + t.offset;
+        bt.data.assign(dataPtr, dataPtr + t.bytes);
+        tensors.push_back(std::move(bt));
+    }
+
+    if (tensors.empty() || rank == 0) {
+        if (err) *err = "no tensors in GGUF";
+        return false;
+    }
+
+    // Get alpha from kv "adapter.lora.alpha" (GgufKv type 6, value in .f; default = rank if absent)
+    const GgufKv* alphaKv = Gguf_FindKv(g, "adapter.lora.alpha");
+    double alpha;
+    if (alphaKv && alphaKv->type == 6) {
+        alpha = alphaKv->f;
+    } else {
+        alpha = static_cast<double>(rank);
+    }
+
+    float scale = static_cast<float>(alpha / static_cast<double>(rank));
 
     return Rba_Write(baseHash, rank, scale, tensors, out, err);
 }

@@ -31,3 +31,6 @@ bool Llm_AdapterLoad(const RbmFile& f, const LlmModel& m, uint64_t baseHash, Llm
 
 // A synthetic adapter for the Synth_Rbm(seed) model: every layer, all 7 slots, f32 A and B from an integer PRNG seeded with seed (values in [-0.05,0.05)), scale 0.5, baseHash = Llm_ModelHash of the parsed base.
 bool Synth_Rba(uint64_t seed, uint32_t rank, std::vector<uint8_t>* out, std::string* err);
+
+// Converts a llama.cpp LoRA GGUF to .rba bytes for the base with hash baseHash. Tensors "blk.<l>.<name>.weight.lora_a" / ".lora_b" with <name> attn_q->q, attn_k->k, attn_v->v, attn_output->o, ffn_gate->gate, ffn_up->up, ffn_down->down; any other tensor name or an unsupported type (only f32, f16, Q8_0 kept as-is) is an error naming the tensor. rank = dims[1] of the first lora_a (GGUF a: dims {inDim, rank}; b: dims {rank, outDim}; every a must have dims[1]==rank and every b dims[0]==rank, else error; zero tensors is an error). alpha from kv "adapter.lora.alpha" (GgufKv type 6, value in .f; default = rank if absent); scale = alpha / rank.
+bool Rba_ConvertGgufLora(const uint8_t* gguf, size_t size, uint64_t baseHash, std::vector<uint8_t>* out, std::string* err);
