@@ -653,9 +653,11 @@ const Resistances& ResistOf(const Animal& a) {
 // A typed hit's damage on an animal (#1215 types and status, #1217 poise): what to take off its health.
 float TypedAmount(Animal& a, const DamageEvent& e) {
     float amount = e.amount;
+    float extra = e.extraAmount; // (#3368) the added elemental damage that rides along with the hit
     // (#1227) A front shield (the lost miner's plank shield) takes most of a non-blunt hit that comes at its face.
     if (const CreatureSpec* sh = Creature_Spec(species[a.species].id); sh && sh->frontShield > 0.0f && e.fromFront && e.type != DamageType::Blunt) {
         amount *= 1.0f - sh->frontShield;
+        extra *= 1.0f - sh->frontShield;
         ++shieldBlocks;
     }
     // (#1217) Poise: the hit wears it (its poise damage; none given: its amount); broken, the creature staggers (its attack
@@ -664,18 +666,19 @@ float TypedAmount(Animal& a, const DamageEvent& e) {
         const Species& sp = species[a.species];
         if (a.poise.max <= 0.0f) Poise_Init(a.poise, Poise_CreatureMax(sp.health));
         const bool small = std::max(sp.size.x, std::max(sp.size.y, sp.size.z)) * (0.6f + 0.4f * a.age) <= PoiseTune::kSmallSize;
-        const PoiseHit ph = Poise_Hit(a.poise, e.poise > 0.0f ? e.poise : e.amount, e.heavy, small);
+        const PoiseHit ph = Poise_Hit(a.poise, e.poise > 0.0f ? e.poise : e.amount + e.extraAmount, e.heavy, small);
         amount *= ph.damageScale;
+        extra *= ph.damageScale; // (#3368) the added part is worn down with the primary
         if (ph.staggered) { a.windUpAt = -1.0; Motor_Cancel(a.brain.motor); }
     }
     if (Combat1_On()) {
-        amount = Damage_Apply(amount, e.type, ResistOf(a));
+        amount = Damage_ApplyEvent(amount, e.type, extra, e.extraType, ResistOf(a)); // (#3368) the added part is resisted like the primary
         Status_Apply(a.status, Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite));
         if (const CreatureSpec* im = Creature_Spec(species[a.species].id)) { // (#1228) a construct neither bleeds nor is poisoned
             if (im->immuneBleed) { a.status.bleed = 0.0f; a.status.bleedStacks = 0; }
             if (im->immunePoison) a.status.poison = 0.0f;
         }
-    }
+    } else amount += extra; // (#3368) combat 1 off: the added part lands unresisted
     return amount;
 }
 
@@ -2549,6 +2552,8 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         { const GemEffect ge = Weapon_GemEffect(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#1219) set gems
           if (ge.status != StatusKind::None) e.status = ge.status;
           e.poise *= ge.poiseScale; }
+        { const AddedDamage ad = Weapon_AddedDamage(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#3368) the held copy's added elemental damage
+          if (ad.amount > 0.0f) { e.extraAmount = Melee_Damage(ad.amount, gMelee); e.extraType = ad.type; } } // Melee_Damage applies the heavy factor as it does for the primary
         e.fromBehind = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(h.at, eye))) > 0.5f; // its back to the blade
         { const CreatureSpec* fs = Creature_Spec(species[a.species].id); // (#1227) at its face: within its shield's arc of its facing
           e.fromFront = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(eye, a.pos.toFloat()))) > cosf((fs ? fs->shieldArcDeg : 60.0f) * DEG2RAD); }
