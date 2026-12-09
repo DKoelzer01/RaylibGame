@@ -733,6 +733,9 @@ static std::vector<GymFight> GymRunAllAt(const GymConfig& cfg) {
         else if (key == "mt_backrange") spec.mt.backRange = v;
         else if (key == "mt_calmafter") spec.mt.calmAfter = v;
         else if (key == "mt_swingdecay") spec.mt.swingDecay = v;
+        else if (key == "cn_recoverattack") spec.cn.recoverAttack = v;
+        else if (key == "cn_windback") spec.cn.windBack = v;
+        else if (key == "cn_guardfeint") spec.cn.guardFeint = v;
         else { printf("gym: unknown --gym-set key '%s'\n", key.c_str()); return {}; }
         if (to == std::string::npos) break;
         at = to + 1;
