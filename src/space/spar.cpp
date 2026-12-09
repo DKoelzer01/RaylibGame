@@ -283,6 +283,11 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
         GymBeast& g = beasts[(size_t)k];
         g.hp = g.maxHp = cfg.creatureHealth;
         Brain_SeedFromId(g.bs, ((uint64_t)fightSeed + (uint64_t)k * 7919u) | 1ull);
+        // (#3249) Forced knobs win, then a forced personality, else the preset the game would draw from the creature's id.
+        if (cfg.knobsSet) { g.bs.knobs = cfg.knobs; g.bs.personaSet = true; }
+        else if (!cfg.personality.empty()) {
+            if (const Personality* p = Personality_Find(c, cfg.personality)) { g.bs.knobs = p->k; g.bs.personaSet = true; }
+        } else Brain_SeedPersonality(g.bs, c, ((uint64_t)fightSeed + (uint64_t)k * 7919u) | 1ull);
         g.thrower = n > 1 && c.thrower && k == 0;
         if (n == 1) g.pos = { 0.0f, 0.0f, 6.0f };
         else if (g.thrower) g.pos = { 0.0f, 0.0f, 10.0f };
@@ -599,6 +604,7 @@ std::vector<GymFight> Gym_RunAll(const GymConfig& cfg) {
     // (#3248) --gym-cunning overrides the species row's cunning; the cap keeps the picker's weights sane.
     CreatureSpec spec = *c;
     if (cfg.cunning >= 0.0f) spec.cunning = std::min(cfg.cunning, 1.0f);
+    if (!cfg.knobsSet && !cfg.personality.empty() && !Personality_Find(spec, cfg.personality)) return {};
 
     std::vector<GymFight> out;
     out.reserve(r.fights);
@@ -775,6 +781,15 @@ int Gym_Main(int argc, char** argv) {
             cfg.group = std::max(1, atoi(argv[++i]));       // (#3245) 3: a Scavenger group with its thrower
         } else if (!strcmp(argv[i], "--gym-cunning") && i + 1 < argc) {
             cfg.cunning = (float)atof(argv[++i]);           // (#3248) overrides the species row's cunning, for the A/B
+        } else if (!strcmp(argv[i], "--gym-personality") && i + 1 < argc) {
+            cfg.personality = argv[++i];                    // (#3249) forces this preset of the species
+        } else if (!strcmp(argv[i], "--gym-knobs") && i + 1 < argc) {
+            const char* s = argv[++i];                      // (#3249) aggression,caution,patience,cunning, each 0..1
+            float a = 0.5f, ca = 0.5f, pa = 0.5f, cu = 0.5f;
+            if (sscanf(s, "%f,%f,%f,%f", &a, &ca, &pa, &cu) == 4) {
+                cfg.knobs = Knobs{ std::clamp(a, 0.0f, 1.0f), std::clamp(ca, 0.0f, 1.0f), std::clamp(pa, 0.0f, 1.0f), std::clamp(cu, 0.0f, 1.0f) };
+                cfg.knobsSet = true;
+            }
         } else if (!strcmp(argv[i], "--gym-legacy")) {
             cfg.legacy = true;                                // (#3245) the old gym rules, for A/B
         } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {
@@ -805,7 +820,7 @@ int Gym_Main(int argc, char** argv) {
     auto t1 = std::chrono::steady_clock::now();
 
     if (fights.empty()) {
-        printf("gym: unknown creature '%s'\n", cfg.creature.c_str());
+        printf("gym: unknown creature '%s' or personality '%s'\n", cfg.creature.c_str(), cfg.personality.c_str());
         return 1;
     }
 
@@ -1313,6 +1328,45 @@ TEST(Gym, GymLevelOneSameFight) {
     EXPECT_EQ(a.seconds, b.seconds);
     EXPECT_EQ(a.steps, b.steps);
     for (int s = 0; s < 5; ++s) EXPECT_EQ(a.strikes[s], b.strikes[s]);
+}
+
+// ---- (#3249) Personality knobs in the gym ----
+TEST(Gym, PersonalityDefaultIdentical) {
+    const CreatureSpec* real = Creature_Spec("cave_scavenger");
+    ASSERT_NE(real, nullptr);
+    CreatureSpec bare = *real;
+    bare.personalities.clear(); // no preset at all: the implicit neutral one
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    GymConfig cfg;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r;
+    // The neutral "default" preset (Knob_Mul is exactly 1 at 0.5) changes no fight.
+    for (uint32_t seed : { 11u, 22u, 33u }) {
+        const GymFight a = Gym_RunFight(*real, cfg, seed);
+        const GymFight b = Gym_RunFight(bare, cfg, seed);
+        ASSERT_EQ(a.steps, b.steps) << "seed " << seed;
+        for (int m = 0; m < (int)MoveKind::Count; ++m) EXPECT_EQ(a.moves[m], b.moves[m]) << "seed " << seed << " move " << m;
+        for (int s = 0; s < 5; ++s) EXPECT_EQ(a.strikes[s], b.strikes[s]) << "seed " << seed << " strike " << s;
+    }
+}
+
+TEST(Gym, PersonalityForcedKnobsDiffer) {
+    const CreatureSpec* c = Creature_Spec("cave_scavenger");
+    ASSERT_NE(c, nullptr);
+    float h = 0, w = 0, r = 0;
+    ASSERT_TRUE(Animals_SpeciesStats("cave_scavenger", h, w, r));
+    GymConfig cfg;
+    cfg.creatureHealth = h; cfg.walk = w; cfg.run = r; cfg.knobsSet = true;
+    auto strikes = [&](float aggression) {
+        cfg.knobs = Knobs{ aggression, 0.5f, 0.5f, 0.5f };
+        int light = 0, heavy = 0, feint = 0;
+        for (uint32_t seed = 1; seed <= 6; ++seed) {
+            const GymFight f = Gym_RunFight(*c, cfg, seed);
+            light += f.moves[(int)MoveKind::Light]; heavy += f.moves[(int)MoveKind::Heavy]; feint += f.moves[(int)MoveKind::Feint];
+        }
+        return light + heavy + feint;
+    };
+    EXPECT_GT(strikes(1.0f), strikes(0.0f));
 }
 TEST(Gym, TraceRoundTrip) {
     // Run 2 fights with tracing enabled.
