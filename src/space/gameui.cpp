@@ -33,6 +33,7 @@
 #include "imgui.h"
 #include <string>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "buildtool.h"
@@ -58,6 +59,7 @@
 
 namespace {
     int gTestHoverCell = -1; // (#1449) GameUI_TestHover: a cell shown as hovered (its tooltip), for scenarios
+    int gTestHoverArmour = -1; // (#1220) GameUI_TestHoverArmour: an armour slot shown as hovered (its tooltip), for scenarios
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
@@ -696,6 +698,7 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
 
 static void CursorSink(const std::string& id, int count, float heat, const std::string& data);
 void GameUI_TestHover(int cell) { gTestHoverCell = cell; }
+void GameUI_TestHoverArmour(int slot) { gTestHoverArmour = slot; }
 
 // (#1219 tests) A left click on inventory cell `cell` holding `held` on the cursor, through the slot rules; the cursor after it.
 InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell) {
@@ -2032,6 +2035,47 @@ static void ModuleSlot(int i, float cell) {
     ImGui::PopID();
 }
 
+// An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
+// empty-handed, a click takes it off. Joined games do not replicate armour yet, so the clicks do nothing there.
+static void ArmourSlotUI(int slot, float cell) {
+    ImGui::PushID(2000 + slot);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const std::string worn = survival.worn.id[slot];
+    const std::string wornData = survival.worn.data[slot];
+    const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
+    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn) && !gNetClient;
+    if (click) {
+        if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
+            const std::string id = cursorStack.id, data = cursorStack.data;
+            ReturnCursorStack();
+            if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+        }
+        else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+    }
+    const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
+    dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
+    if (!worn.empty()) DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y + cell * 0.12f), cell * 0.64f, ItemIcons_Key(worn, wornData));
+    else { // (the slot's name, its first letter uppercased, in place of the module slots' "+")
+        const std::string letter = ArmourSlot_Name((ArmourSlot)slot);
+        const std::string cap = letter.empty() ? letter : std::string(1, (char)toupper((unsigned char)letter[0])) + letter.substr(1);
+        const ImVec2 sz = ImGui::CalcTextSize(cap.c_str());
+        dl->AddText(ImVec2(p.x + (cell - sz.x) * 0.5f, p.y + (cell - sz.y) * 0.5f), IM_COL32(110, 120, 140, 255), cap.c_str());
+    }
+    dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 76, 90, 255), 4.0f, 0, 1.0f);
+    if (hover) {
+        if (gNetClient) ImGui::SetTooltip("Armour is not available in joined games yet");
+        else if (!worn.empty()) {
+            ImGui::SetTooltip("%s\nClick: take it off", Armour_Text(worn, wornData).c_str());
+        }
+        else {
+            const std::string letter = ArmourSlot_Name((ArmourSlot)slot);
+            const std::string cap = letter.empty() ? letter : std::string(1, (char)toupper((unsigned char)letter[0])) + letter.substr(1);
+            ImGui::SetTooltip("%s armour slot: pick up a piece and click here", cap.c_str());
+        }
+    }
+    ImGui::PopID();
+}
+
 // The turning player preview (#822). An InvisibleButton takes the mouse and the image is drawn over it (#892: as a plain
 // ImGui::Image it took no input, so IsItemActive was never true and dragging never turned the player). Dragging turns it
 // 0.012 rad a pixel.
@@ -2064,6 +2108,8 @@ static void DrawYou() {
     int fitted = 0; for (const std::string& m : Suit_Modules()) fitted += m.empty() ? 0 : 1;
     ImGui::TextDisabled("Modules %d/%d", fitted, slots);
     for (int i = 0; i < slots; ++i) { if (i % modCols) ImGui::SameLine(0.0f, 4.0f); ModuleSlot(i, cell); }
+    ImGui::TextDisabled("Armour");
+    for (int a = 0; a < kArmourSlots; ++a) { if (a % modCols) ImGui::SameLine(0.0f, 4.0f); ArmourSlotUI(a, cell); }
     if (ImGui::SmallButton("Spare parts")) ImGui::OpenPopup("##spares");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Spare suits and modules you carry: wear or fit them");
     if (ImGui::BeginPopup("##spares")) { Suit_DrawCarried(); ImGui::EndPopup(); }
@@ -2107,7 +2153,9 @@ static void DrawStats() {
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
         { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
-        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
+        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" },
+        { "Armour", TextFormat("%.1f", survival.resist.armour) },
+        { "Load", TextFormat("%s %.0f kg", LoadClass_Name(survival.loadClass), survival.loadKg) } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.
     const int nRows = (int)(sizeof(rows) / sizeof(rows[0]));

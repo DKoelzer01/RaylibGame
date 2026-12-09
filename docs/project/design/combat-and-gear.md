@@ -143,7 +143,18 @@ Each step is a PR with an A/B switch and a test (design 11).
 4. Parry and dodge (#1218): open, fixed in open PR, playtest confirmed; parry rework #1776 closed.
 5. Weapons as parts, anvil, gem sockets (#1219): open, needs playtest. Composed weapons fight in game (scenario
    combat/weapons-composed); #1446 and #1449 open.
-6. Armour over the suit and load classes (#1220): open. No armour classes found in composed_classes.txt.
+6. Armour over the suit and load classes (#1220): open, PR #3330 (composed armour; numbers GUESS). Built: classes
+   armour_head/chest/legs/feet in composed_classes.txt; per-material profiles in armour_materials.txt (plate: flat,
+   resist, poise, kg; lining: heat/cold padding; fittings: flat, kg); `ArmourStats(slot, plate, lining, fittings,
+   quality)` (src/space/armour.h) is the one stat function (flat, resist[6], poise, weight, durability) that affixes
+   add to later; `Armour_Totals` sums the worn pieces (cap 0.95); `Combat_RefreshArmour` feeds the one damage path
+   (flat reduction plus resistances, poise 15 + 4.5 x armour + piece poise); load classes cost stamina only (x1,
+   x1.25, x1.6); each landed hit wears every worn piece one point, a worn-out piece protects nothing but stays worn.
+   A full hide set (leather plate) stops 42% of an 8 slash hit (user, 2026-12-09: keep it, leave room for affixes
+   and the Armour skill tree). Pieces are made at the anvil from plates, a lining and fittings (machine_recipes.txt,
+   quality = the anvil's) or assembled by hand (recipes.txt, 100%). Not built: replication to joined players (worn
+   armour is local to the host or single player, like the suit; needs a protocol bump), gems in armour, servo legs,
+   the energy shield and plating suit modules. The flat value comes from the data row, not (1 + 2 x plate hardness).
 7. Projectiles and first ranged weapons (#1221): open on GitHub, but features.md lists step 7 as shipped and the
    COMBAT7 switch exists (throws, sling, bow).
 8. Multiplayer resolution (#1222): open, fixed in open PR.

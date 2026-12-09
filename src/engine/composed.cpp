@@ -179,6 +179,19 @@ int Composed_PartQuality(const std::string& partData) {
 std::string Composed_FromParts(const std::string& cls, const std::vector<std::string>& ingredients, int qualityPct) {
     const ComposedClass* c = Composed_Class(cls);
     if (!c) return {};
+    if (c->role == "armour") { // (#1220) a piece of armour: its plate, lining and fittings, in the same three record slots
+        std::string plate, lining, fittings;
+        for (const std::string& id : ingredients) {
+            std::string m;
+            if (plate.empty() && !(m = MaterialOf(id, "plate")).empty()) plate = m;
+            else if (lining.empty() && !(m = MaterialOf(id, "lining")).empty()) lining = m;
+            else if (fittings.empty() && !(m = MaterialOf(id, "fittings")).empty()) fittings = m;
+        }
+        if (plate.empty()) return {}; // no plate: the recipe is wrong, the piece stays plain
+        if (lining.empty()) lining = "fibre"; // the usual lining
+        if (fittings.empty()) fittings = plate; // fittings of the plate's own metal
+        return Composed_MakeData(plate, lining, fittings, qualityPct);
+    }
     const std::string headPart = HeadPartName(*c);
     std::string head, handle, binding;
     auto materialOf = MaterialOf;
@@ -447,6 +460,19 @@ TEST(Composed, AssemblyFromPartItems) {
     EXPECT_EQ(Composed_FromParts("tool_pickaxe", { "unobtainium_pick_head" }), "") << "an unknown material";
     EXPECT_EQ(Composed_FromParts("stone", { "bronze_pick_head" }), "") << "not a class";
     EXPECT_EQ(ItemData::GetInt(Composed_FromParts("tool_axe", { "iron_axe_head" }, 106), "q", 100), 106) << "the anvil's quality";
+}
+
+// (#1220) Armour from part items: the first plate, lining and fittings; no plate, no piece.
+TEST(Composed, ArmourAssemblyFromPartItems) {
+    ASSERT_TRUE(Composed_Load());
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "iron_plate", "fibre_lining", "steel_fittings" }), Composed_MakeData("iron", "fibre", "steel"));
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "bronze_plate" }), Composed_MakeData("bronze", "fibre", "bronze")) << "a missing lining and fittings: their defaults";
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "leather_plate", "leather_lining", "leather_fittings" }, 120), Composed_MakeData("leather", "leather", "leather", 120));
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "fibre_lining" }), "") << "no plate";
+    EXPECT_EQ(Composed_FromParts("armour_chest", { "bronze_blade" }), "") << "a sword's blade is no plate";
+    const ComposedStats s = Composed_Stats("armour_head", Composed_MakeData("bronze", "fibre", "bronze"));
+    ASSERT_TRUE(s.valid);
+    EXPECT_EQ(s.name, "Bronze helm");
 }
 
 TEST(Composed, NamesAndPartsForTheUi) {

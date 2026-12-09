@@ -1,0 +1,465 @@
+// Armour worn over the suit (#1220): see armour.h.
+#include "armour.h"
+#include "composed.h"
+#include "inventory.h"
+#include "itemdata.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace {
+std::vector<ArmourMaterial> table;
+bool loaded = false;
+
+std::string Trim(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+std::vector<std::string> SplitOn(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    size_t start = 0, at;
+    while ((at = s.find(sep, start)) != std::string::npos) { out.push_back(Trim(s.substr(start, at - start))); start = at + 1; }
+    out.push_back(Trim(s.substr(start)));
+    return out;
+}
+// A number is the whole value: strtof leaves `*end == '\0'`, so "1.5kg" is no number.
+bool ToFloat(const std::string& v, float& out) { char* end = nullptr; out = strtof(v.c_str(), &end); return end && end != v.c_str() && *end == '\0'; }
+bool IsRole(const std::string& r) { return r == "plate" || r == "lining" || r == "fittings"; }
+void EnsureLoaded() { if (!loaded) Armour_Load(); }
+}
+
+bool Armour_ParseLine(const std::string& line, ArmourMaterial& out, std::string* err) {
+    ArmourMaterial m;
+    const auto parts = SplitOn(line, '|');
+    if (parts.size() < 3 || parts[0].empty()) { if (err) *err = "expected 'material | role | key=value ...'"; return false; }
+    m.id = parts[0]; m.role = parts[1];
+    if (!IsRole(m.role)) { if (err) *err = m.id + ": unknown role '" + m.role + "'"; return false; }
+    if (!Composed_Material(m.id)) { if (err) *err = m.id + ": not a part material (part_materials.txt)"; return false; }
+    std::istringstream is(parts[2]);
+    std::string tok;
+    while (is >> tok) {
+        const size_t eq = tok.find('=');
+        if (eq == std::string::npos) { if (err) *err = m.id + ": expected key=value, got '" + tok + "'"; return false; }
+        const std::string key = tok.substr(0, eq), v = tok.substr(eq + 1);
+        float f = 0.0f;
+        if (key == "flat" || key == "poise" || key == "kg") {
+            if (!ToFloat(v, f) || f < 0.0f) { if (err) *err = m.id + ": bad value for " + key + ": '" + v + "'"; return false; }
+            (key == "flat" ? m.flat : key == "poise" ? m.poise : m.kg) = f;
+        } else if (key == "resist") { // type:share,type:share; share 0..1
+            for (const std::string& p : SplitOn(v, ',')) {
+                const size_t colon = p.find(':');
+                bool found = false;
+                if (colon != std::string::npos && ToFloat(Trim(p.substr(colon + 1)), f) && f >= 0.0f && f <= 1.0f)
+                    for (int t = 0; t < (int)DamageType::Count; ++t)
+                        if (Trim(p.substr(0, colon)) == DamageType_Name((DamageType)t)) { m.res[t] = f; found = true; }
+                if (!found) { if (err) *err = m.id + ": bad resist entry '" + p + "'"; return false; }
+            }
+        } else { if (err) *err = m.id + ": unknown key '" + key + "'"; return false; }
+    }
+    out = m;
+    return true;
+}
+
+bool Armour_LoadText(const std::string& text) {
+    std::vector<ArmourMaterial> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        ArmourMaterial m; std::string err;
+        if (!Armour_ParseLine(line, m, &err)) return false;
+        for (const ArmourMaterial& o : out) if (o.id == m.id && o.role == m.role) return false; // a material once per role
+        out.push_back(m);
+    }
+    table = std::move(out);
+    loaded = true;
+    return true;
+}
+
+bool Armour_Load(const char* path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::stringstream ss; ss << f.rdbuf();
+    return Armour_LoadText(ss.str());
+}
+
+const ArmourMaterial* Armour_Material(const std::string& id, const std::string& role) {
+    EnsureLoaded();
+    for (const ArmourMaterial& m : table) if (m.id == id && m.role == role) return &m;
+    return nullptr;
+}
+
+const char* ArmourSlot_Name(ArmourSlot s) {
+    switch (s) {
+        case ArmourSlot::Head: return "head";
+        case ArmourSlot::Chest: return "chest";
+        case ArmourSlot::Legs: return "legs";
+        case ArmourSlot::Feet: return "feet";
+        default: return "?";
+    }
+}
+const char* LoadClass_Name(LoadClass c) {
+    switch (c) {
+        case LoadClass::Light: return "light";
+        case LoadClass::Medium: return "medium";
+        case LoadClass::Heavy: return "heavy";
+        default: return "?";
+    }
+}
+const char* Armour_ClassOf(ArmourSlot s) {
+    switch (s) {
+        case ArmourSlot::Head: return "armour_head";
+        case ArmourSlot::Chest: return "armour_chest";
+        case ArmourSlot::Legs: return "armour_legs";
+        case ArmourSlot::Feet: return "armour_feet";
+        default: return "";
+    }
+}
+int Armour_SlotOfClass(const std::string& cls) {
+    for (int i = 0; i < kArmourSlots; ++i) if (cls == Armour_ClassOf((ArmourSlot)i)) return i;
+    return -1;
+}
+
+ArmourStatBlock ArmourStats(ArmourSlot slot, const std::string& plate, const std::string& lining, const std::string& fittings, int qualityPct) {
+    ArmourStatBlock b;
+    const int si = (int)slot;
+    const ArmourMaterial* P = Armour_Material(plate, "plate");
+    const ArmourMaterial* L = Armour_Material(lining, "lining");
+    const ArmourMaterial* F = Armour_Material(fittings, "fittings");
+    const PartMaterial* cp = Composed_Material(plate);
+    const PartMaterial* cl = Composed_Material(lining);
+    const PartMaterial* cf = Composed_Material(fittings);
+    if (si < 0 || si >= kArmourSlots || !P || !L || !F || !cp || !cl || !cf) return b;
+    b.valid = true;
+    const float q = std::clamp(qualityPct, kComposedQualityMin, kComposedQualityMax) / 100.0f;
+    const float share = ArmourTune::kSlotShare[si];
+    b.flat = share * q * (P->flat + L->flat + F->flat);
+    for (int i = 0; i < (int)DamageType::Count; ++i) b.res[i] = share * q * (P->res[i] + L->res[i] + F->res[i]);
+    b.poise = share * q * (P->poise + L->poise + F->poise);
+    b.weight = share * (P->kg + L->kg + F->kg);
+    b.durability = (int)std::lround(25.0f * cp->toughness * cl->factor * cf->factor * q);
+    return b;
+}
+
+ArmourStatBlock ArmourStatsOf(const std::string& cls, const std::string& data) {
+    const int s = Armour_SlotOfClass(cls);
+    if (s < 0 || data.empty()) return ArmourStatBlock{};
+    ArmourStatBlock b = ArmourStats((ArmourSlot)s, ItemData::Get(data, "h"), ItemData::Get(data, "g"), ItemData::Get(data, "b"), ItemData::GetInt(data, "q", 100));
+    b.wear = std::max(0, ItemData::GetInt(data, "w", 0));
+    if (b.broken()) { // worn out: it keeps its weight and protects nothing
+        b.flat = 0.0f; b.poise = 0.0f;
+        for (float& r : b.res) r = 0.0f;
+    }
+    return b;
+}
+
+std::vector<std::string> Armour_Sets() {
+    EnsureLoaded();
+    std::vector<std::string> sets;
+    for (const ArmourMaterial& m : table) if (m.role == "plate") sets.push_back(m.id);
+    return sets;
+}
+std::string Armour_DefaultData(const std::string& plate, int qualityPct) { return Composed_MakeData(plate, "fibre", plate, qualityPct); }
+void Armour_Dress(ArmourWorn& w, const std::string& set) {
+    const bool known = Armour_Material(set, "plate") != nullptr;
+    for (int i = 0; i < kArmourSlots; ++i) {
+        w.id[i] = known ? Armour_ClassOf((ArmourSlot)i) : "";
+        w.data[i] = known ? Armour_DefaultData(set) : "";
+    }
+}
+Resistances Armour_SetResist(const std::string& set) {
+    ArmourWorn w;
+    Armour_Dress(w, set);
+    return Armour_Totals(w).res;
+}
+
+ArmourTotals Armour_Totals(const ArmourWorn& w) {
+    ArmourTotals t;
+    for (int s = 0; s < kArmourSlots; ++s) {
+        if (w.id[s].empty()) continue;
+        const ArmourStatBlock b = ArmourStatsOf(w.id[s], w.data[s]);
+        if (!b.valid) continue;
+        t.res.armour += b.flat;
+        t.poise += b.poise;
+        t.weight += b.weight;
+        for (int i = 0; i < (int)DamageType::Count; ++i) t.res.r[i] += b.res[i];
+    }
+    for (int i = 0; i < (int)DamageType::Count; ++i) t.res.r[i] = std::clamp(t.res.r[i], -1.0f, ArmourTune::kResistCap);
+    return t;
+}
+LoadClass Armour_LoadClassOf(float kg) {
+    if (kg < ArmourTune::kLightMaxKg) return LoadClass::Light;
+    if (kg < ArmourTune::kMediumMaxKg) return LoadClass::Medium;
+    return LoadClass::Heavy;
+}
+float Armour_StaminaScale(LoadClass c) {
+    if (c == LoadClass::Medium) return ArmourTune::kStaminaMedium;
+    if (c == LoadClass::Heavy) return ArmourTune::kStaminaHeavy;
+    return 1.0f;
+}
+void Armour_AddWear(ArmourWorn& w, int strokes) {
+    for (int s = 0; s < kArmourSlots; ++s) {
+        if (w.id[s].empty()) continue;
+        const ArmourStatBlock b = ArmourStatsOf(w.id[s], w.data[s]);
+        if (!b.valid || b.broken()) continue;
+        w.data[s] = ItemData::SetInt(w.data[s], "w", std::min(b.durability, b.wear + std::max(0, strokes)));
+    }
+}
+
+bool Armour_Wear(ArmourWorn& w, Inventory& inv, const std::string& id, const std::string& data) {
+    const int slot = Armour_SlotOfClass(id);
+    if (slot < 0 || !ArmourStatsOf(id, data).valid) return false;
+    const int cell = inv.findInstance(id, data);
+    if (cell < 0) return false;
+    inv.takeInstance(cell); // the freed cell takes the piece it replaces
+    if (!w.id[slot].empty() && inv.addInstance(w.id[slot], w.data[slot]) < 0) { // (cannot happen: a cell was just freed)
+        inv.addInstance(id, data);
+        return false;
+    }
+    w.id[slot] = id;
+    w.data[slot] = data;
+    return true;
+}
+
+bool Armour_TakeOff(ArmourWorn& w, Inventory& inv, ArmourSlot slot) {
+    const int i = (int)slot;
+    if (i < 0 || i >= kArmourSlots || w.id[i].empty()) return false;
+    if (inv.addInstance(w.id[i], w.data[i]) < 0) return false; // no free cell: it stays worn (the bag warns it is full)
+    w.id[i].clear();
+    w.data[i].clear();
+    return true;
+}
+
+void Armour_Save(FILE* f, const ArmourWorn& w) {
+    bool any = false;
+    for (int i = 0; i < kArmourSlots; ++i) if (!w.id[i].empty()) any = true;
+    if (!any) return;
+    fprintf(f, "armour_worn");
+    for (int i = 0; i < kArmourSlots; ++i) {
+        if (w.id[i].empty()) fprintf(f, " -");
+        else fprintf(f, " %s@%s", w.id[i].c_str(), w.data[i].c_str());
+    }
+    fprintf(f, "\n");
+}
+
+bool Armour_LoadLine(const char* tok, FILE* f, ArmourWorn& w) {
+    if (std::strcmp(tok, "armour_worn") != 0) return false;
+    char buf[256];
+    for (int i = 0; i < kArmourSlots; ++i) {
+        if (fscanf(f, " %255s", buf) != 1) break;
+        w.id[i].clear(); w.data[i].clear();
+        const char* at = std::strchr(buf, '@');
+        if (!at) continue; // "-" or junk: empty
+        const std::string id(buf, at - buf), data(at + 1);
+        if (Armour_SlotOfClass(id) != i || !ArmourStatsOf(id, data).valid) continue; // a piece for another slot, or unknown parts
+        w.id[i] = id; w.data[i] = data;
+    }
+    return true;
+}
+
+std::string Armour_Text(const std::string& cls, const std::string& data) {
+    const ArmourStatBlock b = ArmourStatsOf(cls, data);
+    if (!b.valid) return std::string();
+    auto nameOf = [](const std::string& m) { const PartMaterial* p = Composed_Material(m); return p ? p->name : m; };
+    std::string name = Composed_DisplayName(cls, data);
+    if (name.empty()) name = cls;
+    char buf[320];
+    std::ostringstream out;
+    out << name << "\n";
+    snprintf(buf, sizeof(buf), "%s armour, quality %d%%\n", ArmourSlot_Name((ArmourSlot)Armour_SlotOfClass(cls)),
+             std::clamp(ItemData::GetInt(data, "q", 100), kComposedQualityMin, kComposedQualityMax));
+    out << buf;
+    snprintf(buf, sizeof(buf), "Armour %.1f  Poise +%.1f  Weight %.1f kg\n", b.flat, b.poise, b.weight);
+    out << buf;
+    out << "Resists: ";
+    bool any = false;
+    for (int i = 0; i < (int)DamageType::Count; ++i) {
+        if (b.res[i] <= 0.0f) continue;
+        snprintf(buf, sizeof(buf), "%s%s %.0f%%", any ? ", " : "", DamageType_Name((DamageType)i), b.res[i] * 100.0f);
+        out << buf;
+        any = true;
+    }
+    if (!any) out << "none";
+    out << "\nPlate: " << nameOf(ItemData::Get(data, "h")) << "  Lining: " << nameOf(ItemData::Get(data, "g")) << "  Fittings: " << nameOf(ItemData::Get(data, "b")) << "\n";
+    if (b.broken()) out << "Worn out: it protects nothing\n";
+    else { snprintf(buf, sizeof(buf), "Durability %d/%d\n", b.durability - b.wear, b.durability); out << buf; }
+    return out.str();
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+struct ArmourTablesGuard { // the default table back after a test swaps it
+    ~ArmourTablesGuard() { Armour_Load(); }
+};
+}
+
+TEST(Armour, ParsesAMaterialRow) {
+    ArmourTablesGuard g;
+    ArmourMaterial m; std::string err;
+    ASSERT_TRUE(Armour_ParseLine("bronze | plate | flat=1.5 poise=2 kg=3 resist=blunt:0.2,slash:0.1", m, &err)) << err;
+    EXPECT_EQ(m.id, "bronze"); EXPECT_EQ(m.role, "plate");
+    EXPECT_FLOAT_EQ(m.flat, 1.5f); EXPECT_FLOAT_EQ(m.poise, 2.0f); EXPECT_FLOAT_EQ(m.kg, 3.0f);
+    EXPECT_FLOAT_EQ(m.res[(int)DamageType::Blunt], 0.2f);
+    EXPECT_FLOAT_EQ(m.res[(int)DamageType::Slash], 0.1f);
+    EXPECT_FLOAT_EQ(m.res[(int)DamageType::Pierce], 0.0f);
+    EXPECT_FALSE(Armour_ParseLine("bronze | cape | flat=1", m, &err)) << "unknown role";
+    EXPECT_FALSE(Armour_ParseLine("unobtainium | plate | flat=1", m, &err)) << "no such part material";
+    EXPECT_FALSE(Armour_ParseLine("bronze | plate | colour=red", m, &err)) << "unknown key";
+    EXPECT_FALSE(Armour_ParseLine("bronze | plate | resist=blunt:1.5", m, &err)) << "share over 1";
+    EXPECT_FALSE(Armour_LoadText("bronze | plate | flat=1\nbronze | plate | flat=2\n")) << "a material once per role";
+}
+
+TEST(Armour, DefaultFileLoadsFourSets) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    const std::vector<std::string> sets = Armour_Sets();
+    ASSERT_EQ(sets.size(), 4u);
+    EXPECT_EQ(sets[0], "leather"); EXPECT_EQ(sets[1], "bronze"); EXPECT_EQ(sets[2], "iron"); EXPECT_EQ(sets[3], "steel");
+    EXPECT_EQ(Armour_SlotOfClass("armour_legs"), 2);
+    EXPECT_EQ(Armour_SlotOfClass("weapon_sword"), -1);
+    EXPECT_STREQ(Armour_ClassOf(ArmourSlot::Feet), "armour_feet");
+}
+
+// The hide set (leather plate, fibre lining, leather fittings) keeps the numbers the data-only slice had: flat 1, 6 kg,
+// blunt .45 slash .30 pierce .35 heat .10 cold .30; against an 8 slash hit that is 8 x .7 - 1 = 4.6 (42% stopped).
+TEST(Armour, HideSetKeepsItsNumbers) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w; Armour_Dress(w, "leather");
+    const ArmourTotals t = Armour_Totals(w);
+    EXPECT_NEAR(t.res.armour, 1.0f, 0.01f);
+    EXPECT_NEAR(t.weight, 6.0f, 0.05f);
+    EXPECT_NEAR(t.poise, 0.0f, 0.01f);
+    EXPECT_NEAR(t.res.r[(int)DamageType::Blunt], 0.45f, 0.005f);
+    EXPECT_NEAR(t.res.r[(int)DamageType::Slash], 0.30f, 0.005f);
+    EXPECT_NEAR(t.res.r[(int)DamageType::Pierce], 0.35f, 0.005f);
+    EXPECT_EQ(Armour_LoadClassOf(t.weight), LoadClass::Light);
+    ArmourWorn s; Armour_Dress(s, "steel");
+    const ArmourTotals ts = Armour_Totals(s);
+    EXPECT_NEAR(ts.res.armour, 4.0f, 0.01f);
+    EXPECT_NEAR(ts.poise, 10.0f, 0.01f);
+    EXPECT_NEAR(ts.weight, 26.0f, 0.05f);
+    EXPECT_EQ(Armour_LoadClassOf(ts.weight), LoadClass::Heavy);
+    Armour_Dress(s, "");
+    EXPECT_FLOAT_EQ(Armour_Totals(s).weight, 0.0f);
+}
+
+TEST(Armour, StatsFollowPartsQualityAndWear) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    const ArmourStatBlock a = ArmourStats(ArmourSlot::Chest, "leather", "fibre", "leather", 100);
+    const ArmourStatBlock b = ArmourStats(ArmourSlot::Chest, "leather", "fibre", "leather", 130);
+    ASSERT_TRUE(a.valid && b.valid);
+    EXPECT_NEAR(a.res[(int)DamageType::Blunt], 0.40f * 0.45f, 0.001f);
+    EXPECT_NEAR(b.res[(int)DamageType::Blunt], 0.40f * 0.45f * 1.3f, 0.001f) << "quality multiplies protection";
+    EXPECT_NEAR(b.weight, a.weight, 0.001f) << "and not the weight";
+    EXPECT_GT(b.durability, a.durability) << "it multiplies durability";
+    EXPECT_FALSE(ArmourStats(ArmourSlot::Chest, "fibre", "fibre", "leather", 100).valid) << "fibre is no plate";
+    EXPECT_FALSE(ArmourStats(ArmourSlot::Chest, "leather", "iron", "leather", 100).valid) << "iron is no lining";
+    const ArmourStatBlock good = ArmourStatsOf("armour_chest", Armour_DefaultData("iron"));
+    ASSERT_TRUE(good.valid);
+    EXPECT_FALSE(good.broken());
+    const ArmourStatBlock worn = ArmourStatsOf("armour_chest", ItemData::SetInt(Armour_DefaultData("iron"), "w", 99999));
+    EXPECT_TRUE(worn.broken());
+    EXPECT_FLOAT_EQ(worn.flat, 0.0f);
+    EXPECT_FLOAT_EQ(worn.res[(int)DamageType::Slash], 0.0f);
+    EXPECT_FLOAT_EQ(worn.weight, good.weight);
+    EXPECT_FALSE(ArmourStatsOf("weapon_sword", Armour_DefaultData("iron")).valid);
+}
+
+TEST(Armour, TotalsAreCappedAndWearAges) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_LoadText("steel | plate | flat=1 resist=blunt:1.0\nfibre | lining | flat=0\nsteel | fittings | flat=0\n"));
+    ArmourWorn w; Armour_Dress(w, "steel");
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::SetInt(w.data[i], "q", 130);
+    EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Blunt], ArmourTune::kResistCap, 1e-5f) << "1.3 capped";
+    ASSERT_TRUE(Armour_Load());
+    Armour_Dress(w, "leather");
+    const int dur = ArmourStatsOf(w.id[0], w.data[0]).durability;
+    Armour_AddWear(w, 1);
+    EXPECT_EQ(ArmourStatsOf(w.id[0], w.data[0]).wear, 1);
+    Armour_AddWear(w, dur + 50);
+    EXPECT_TRUE(ArmourStatsOf(w.id[0], w.data[0]).broken());
+    EXPECT_EQ(ArmourStatsOf(w.id[0], w.data[0]).wear, dur) << "wear stops at the durability";
+}
+
+TEST(Armour, WearSwapsTakesOffAndNeverLosesAPiece) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    const std::string d1 = Armour_DefaultData("leather"), d2 = Armour_DefaultData("iron", 120);
+    Inventory inv;
+    inv.addInstance("armour_head", d1);
+    inv.addInstance("armour_head", d2);
+    ArmourWorn w;
+    EXPECT_FALSE(Armour_Wear(w, inv, "armour_head", "h=nonsense")) << "not in the bag, no parts";
+    EXPECT_TRUE(Armour_Wear(w, inv, "armour_head", d1));
+    EXPECT_EQ(w.data[0], d1);
+    EXPECT_EQ(inv.findInstance("armour_head", d1), -1);
+    EXPECT_TRUE(Armour_Wear(w, inv, "armour_head", d2)) << "a swap";
+    EXPECT_EQ(w.data[0], d2);
+    EXPECT_GE(inv.findInstance("armour_head", d1), 0) << "the first piece is back in the bag";
+    EXPECT_FALSE(Armour_TakeOff(w, inv, ArmourSlot::Chest)) << "nothing worn there";
+    EXPECT_FALSE(Armour_Wear(w, inv, "armour_chest", d1)) << "a head piece's record is no chest piece in the bag";
+    // A full bag: fill every cell, wear is a swap (no loss), take-off refuses.
+    Inventory full;
+    for (int i = 0; i < Inventory::kCells; ++i) if (full.addInstance("armour_head", ItemData::SetInt(d1, "w", i + 1)) < 0) break;
+    ArmourWorn w2; Armour_Dress(w2, "bronze");
+    EXPECT_FALSE(Armour_TakeOff(w2, full, ArmourSlot::Chest)) << "no free cell: refuses";
+    EXPECT_FALSE(w2.id[1].empty()) << "and it stays worn";
+    const std::string held = ItemData::SetInt(d1, "w", 1);
+    const int before = full.countInstances("armour_head");
+    EXPECT_TRUE(Armour_Wear(w2, full, "armour_head", held));
+    EXPECT_EQ(full.countInstances("armour_head"), before) << "one piece out of the bag, the worn head piece takes its cell";
+    EXPECT_EQ(w2.data[0], held);
+}
+
+TEST(Armour, SaveAndLoadKeepTheRecords) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    w.id[0] = "armour_head"; w.data[0] = Armour_DefaultData("bronze", 110);
+    w.id[3] = "armour_feet"; w.data[3] = ItemData::SetInt(Armour_DefaultData("leather"), "w", 4);
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    Armour_Save(f, w);
+    rewind(f);
+    char tok[64];
+    ASSERT_EQ(fscanf(f, "%63s", tok), 1);
+    ArmourWorn r;
+    ASSERT_TRUE(Armour_LoadLine(tok, f, r));
+    for (int i = 0; i < kArmourSlots; ++i) { EXPECT_EQ(r.id[i], w.id[i]); EXPECT_EQ(r.data[i], w.data[i]); }
+    fclose(f);
+    f = tmpfile();
+    Armour_Save(f, ArmourWorn{});
+    EXPECT_EQ(ftell(f), 0) << "nothing worn: no line";
+    fclose(f);
+    f = tmpfile();
+    fprintf(f, " - armour_head@%s - -\n", Armour_DefaultData("iron").c_str());
+    rewind(f);
+    ArmourWorn bad;
+    ASSERT_TRUE(Armour_LoadLine("armour_worn", f, bad));
+    EXPECT_TRUE(bad.id[1].empty()) << "a head piece in the chest position loads as empty";
+    fclose(f);
+    EXPECT_FALSE(Armour_LoadLine("suit", f = tmpfile(), r));
+    fclose(f);
+}
+
+TEST(Armour, TextNamesThePartsAndStats) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    const std::string t = Armour_Text("armour_chest", Armour_DefaultData("bronze"));
+    EXPECT_NE(t.find("Bronze"), std::string::npos) << t;
+    EXPECT_NE(t.find("Resists:"), std::string::npos) << t;
+    EXPECT_NE(t.find("Plate: Bronze"), std::string::npos) << t;
+    EXPECT_NE(t.find("Durability"), std::string::npos) << t;
+    EXPECT_NE(Armour_Text("armour_chest", ItemData::SetInt(Armour_DefaultData("bronze"), "w", 99999)).find("Worn out"), std::string::npos);
+    EXPECT_EQ(Armour_Text("weapon_sword", Armour_DefaultData("bronze")), "");
+}
+#endif
