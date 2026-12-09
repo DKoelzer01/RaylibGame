@@ -170,6 +170,61 @@ void SparRoster_Equip(SparBot& b, const SparRosterEntry& e, float baseDamage) {
     b.baseDamage = e.kit == SparKit::Unarmed ? Weapon_BaseDamage("", "") : baseDamage;
 }
 
+// (#3282) The kit tables.
+bool Gym_KitHeldOut(const GymKit& k) {
+    return k.weapon == WeaponClass::Mace && k.shield;
+}
+
+GymKit Gym_KitDraw(uint32_t seed, int mode) {
+    // Integer math only, in a fixed order: the same seed and mode give the same kit (the gym replays it).
+    uint32_t h = seed * 2654435761u ^ 0x9E3779B9u;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    h ^= h >> 13;
+
+    const WeaponClass weapons[] = { WeaponClass::Knife, WeaponClass::Sword, WeaponClass::Axe, WeaponClass::Mace, WeaponClass::Spear, WeaponClass::TwoHanded };
+    const float armours[] = { 0.0f, 2.0f, 4.0f, 6.0f };
+
+    GymKit k;
+    k.weapon = weapons[h % 6];
+    k.shield = ((h >> 8) & 1) && k.weapon != WeaponClass::Spear && k.weapon != WeaponClass::TwoHanded;
+    k.armour = armours[(h >> 12) & 3];
+    k.ranged = (uint8_t)((h >> 16) % 3);
+
+    if (mode == 1) {
+        if (Gym_KitHeldOut(k)) k.shield = false;
+    } else if (mode == 2) {
+        k.weapon = WeaponClass::Mace;
+        k.shield = true;
+    }
+
+    return k;
+}
+
+std::string Gym_KitName(const GymKit& k) {
+    const char* weaponNames[] = { "tools", "knife", "sword", "axe", "mace", "spear", "two_handed" };
+    std::string name = weaponNames[(int)k.weapon];
+    if (k.shield) name += "+shield";
+    name += "+a" + std::to_string((int)k.armour);
+    if (k.ranged == 1) name += "+sling";
+    else if (k.ranged == 2) name += "+bow";
+    return name;
+}
+
+void Gym_KitEquip(SparBot& b, const GymKit& k, float baseDamage) {
+    b.weapon = Weapon_Spec(k.weapon);
+    b.shield = k.shield ? Shield_Of("wooden_shield") : nullptr;
+    b.resist.armour = k.armour;
+    b.baseDamage = baseDamage;
+
+    if (!k.shield) {
+        b.pol.pDodge = std::min(0.9f, b.pol.pDodge + b.pol.pBlock);
+        b.pol.pBlock = 0.0f;
+    } else if (b.pol.pBlock <= 0.0f) {
+        b.pol.pBlock = std::min(0.25f, 1.0f - b.pol.pDodge);
+    }
+}
+
 SparCell SparRoster_RunCell(const SparRosterEntry& e, const std::string& creature, int group, int fights, uint32_t seed) {
     SparCell cell;
     cell.e = e;
@@ -535,5 +590,54 @@ TEST(SparRoster, CellRunsAndReportPrints) {
     fclose(tmp);
 
     EXPECT_EQ(SparRoster_Report("unknown_creature", 1, 2, 3, 4, 1, nullptr), 1);
+}
+
+TEST(GymKit, DrawIsDeterministic) {
+    for (uint32_t seed = 1; seed <= 200; ++seed) {
+        for (int mode = 1; mode <= 3; ++mode) {
+            auto a = Gym_KitDraw(seed, mode);
+            auto b = Gym_KitDraw(seed, mode);
+            EXPECT_EQ((int)a.weapon, (int)b.weapon) << "seed " << seed << " mode " << mode;
+            EXPECT_EQ(a.shield, b.shield) << "seed " << seed << " mode " << mode;
+            EXPECT_FLOAT_EQ(a.armour, b.armour) << "seed " << seed << " mode " << mode;
+            EXPECT_EQ(a.ranged, b.ranged) << "seed " << seed << " mode " << mode;
+        }
+    }
+}
+
+TEST(GymKit, TrainingNeverDrawsTheHeldOut) {
+    for (uint32_t seed = 1; seed <= 2000; ++seed) {
+        auto k1 = Gym_KitDraw(seed, 1);
+        EXPECT_FALSE(Gym_KitHeldOut(k1)) << "seed " << seed << " mode 1";
+        auto k2 = Gym_KitDraw(seed, 2);
+        EXPECT_TRUE(Gym_KitHeldOut(k2)) << "seed " << seed << " mode 2";
+    }
+    std::set<int> weapons, rangeds;
+    bool hasHeldOut = false;
+    for (uint32_t seed = 1; seed <= 2000; ++seed) {
+        auto k3 = Gym_KitDraw(seed, 3);
+        weapons.insert((int)k3.weapon);
+        rangeds.insert((int)k3.ranged);
+        if (Gym_KitHeldOut(k3)) hasHeldOut = true;
+    }
+    EXPECT_EQ(weapons.size(), 6u);
+    EXPECT_GE(rangeds.size(), 3u);
+    EXPECT_TRUE(hasHeldOut);
+}
+
+TEST(GymKit, NameAndEquip) {
+    EXPECT_EQ(Gym_KitName({ WeaponClass::Mace, true, 4.0f, 2 }), "mace+shield+a4+bow");
+    EXPECT_EQ(Gym_KitName({ WeaponClass::Spear, false, 0.0f, 0 }), "spear+a0");
+
+    SparBot b;
+    b.pol.pBlock = 0.3f;
+    b.pol.pDodge = 0.5f;
+    GymKit k{ WeaponClass::Knife, false, 6.0f, 0 };
+    Gym_KitEquip(b, k, 9.0f);
+    EXPECT_FLOAT_EQ(b.weapon.reach, Weapon_Spec(WeaponClass::Knife).reach);
+    EXPECT_EQ(b.shield, nullptr);
+    EXPECT_FLOAT_EQ(b.resist.armour, 6.0f);
+    EXPECT_FLOAT_EQ(b.pol.pBlock, 0.0f);
+    EXPECT_GT(b.pol.pDodge, 0.5f);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
