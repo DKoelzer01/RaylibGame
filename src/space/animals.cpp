@@ -1890,6 +1890,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             else hunting = (pdist < 12.0f || now < a.angryUntil) && pdist < 30.0f && !playerSafe;
         }
         if (!hunting) a.windUpAt = -1.0; // a wind-up broken off (the prey gone or safe) never lands later
+        if (!ranged) a.throwWindAt = -1.0; // (#3304) a throw wind-up broken off (fled, lost the prey, went for a pile) frees the squad attack token; the busy tests (Animals_SquadBusy, the token count) read throwWindAt >= 0
         const Vector3 curPos = a.pos.toFloat(); // where it stands for the rest of the step (a.pos changes only when it moves, at the end)
         if (hunting) {
             a.state = State::Hunt;
