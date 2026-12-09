@@ -22,14 +22,17 @@ const SparStyle kHeld[] = { SparStyle::Kiter, SparStyle::Counter };
 const SparStyle kAll[] = { SparStyle::Spammer, SparStyle::Turtle, SparStyle::Heavy,
                            SparStyle::Dodger, SparStyle::Kiter, SparStyle::Counter };
 
-// One tier's policy as written: reactMin, reactMax, timingErr (s), pDodge, pBlock (odds), swingPerSec (swings/s),
-// staminaFloor (0..100), turnRate (rad/s), visionDeg (deg). leadMin/leadMax and faces stay as SparPolicy's defaults.
+// (#3246) One tier's policy as written. Reaction, timing error, guard odds, stamina floor, turning and vision are
+// the human-like numbers (GUESS); swingPerSec is also the calibration lever for the Scavenger gym bands (D2, #3089):
+// Mid and Competent were tuned against the CURRENT creatures.txt weights on the sword-and-shield kit (mean over the
+// four training styles, seed 7, 200 fights), so it is a patience rate and need not rise with skill. Re-tune when the
+// creature weights change.
 struct TierRow { float reactMin, reactMax, timingErr, pDodge, pBlock, swingPerSec, staminaFloor, turnRate, visionDeg; };
 const TierRow kTiers[(int)SparTier::Count] = {
-    { 0.45f, 0.85f, 0.20f, 0.10f, 0.30f, 2.4f,  0.0f, 2.4f,  90.0f },
-    { 0.30f, 0.55f, 0.12f, 0.20f, 0.45f, 1.6f, 15.0f, 3.2f, 100.0f },
-    { 0.22f, 0.40f, 0.07f, 0.25f, 0.55f, 1.2f, 25.0f, 4.0f, 110.0f },
-    { 0.15f, 0.30f, 0.03f, 0.30f, 0.50f, 2.0f, 30.0f, 5.5f, 120.0f },
+    { 0.45f, 0.85f, 0.20f, 0.05f, 0.15f, 2.4f,  0.0f, 2.4f,  90.0f }, // novice: slow, mistimed, barely guards, swings a lot
+    { 0.35f, 0.65f, 0.15f, 0.10f, 0.25f, 0.65f, 15.0f, 3.2f, 100.0f }, // mid: tuned so 3 Scavengers with the thrower win about 30% (mean of the 4 training styles, sword and shield, seed 7)
+    { 0.30f, 0.55f, 0.12f, 0.10f, 0.30f, 0.45f, 25.0f, 3.5f, 100.0f }, // competent: tuned so a lone Scavenger takes about 18% (D2 band 20-40%), dies in about 27 s (12-30 s), wins under 1%
+    { 0.15f, 0.30f, 0.03f, 0.30f, 0.50f, 2.0f, 30.0f, 5.5f, 120.0f }, // expert: the old full-strength bot (level 1.0), quicker senses
 };
 
 // One style's change over the tier row, applied in this order; the kit's rule and the odds' 1.0 cap come last
@@ -503,7 +506,7 @@ TEST(SparRoster, JitterIsSeededAndBounded) {
     // reactMin within 0.85..1.15 of the table value
     // Table value for Competent Spammer: tier row reactMin=0.22, style Spammer swingMul=1.6, pDodgeMul=1.0, pBlockMul=0.5
     // reactMin is not modified by style, so table reactMin = 0.22 (from tier row)
-    float tableReactMin = 0.22f;
+    const float tableReactMin = SparRoster_Policy({ SparStyle::Spammer, SparTier::Competent, SparKit::SwordShield }, 0).reactMin;
     EXPECT_GE(p77a.reactMin, tableReactMin * 0.85f) << "jitterSeed 77 reactMin too low";
     EXPECT_LE(p77a.reactMin, tableReactMin * 1.15f) << "jitterSeed 77 reactMin too high";
 }
