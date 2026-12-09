@@ -97,6 +97,9 @@ double GymSearch_RosterCombine(const double style[], const int count[], int n, d
 // Full CMA-ES search. log may be null.
 GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log);
 
+// (#3251) The mapMode a --gym-map-mode flag names: 0 single, 1 group, 2 joint; -1 for null or any other name.
+int GymSearch_ParseMapMode(const char* s);
+
 // Command-line entry point for --gym-search.
 int GymSearch_Main(int argc, char** argv);
 

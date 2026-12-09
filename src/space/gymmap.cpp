@@ -27,15 +27,16 @@ GymElite EvaluateMap(const MapContext& ctx, const double genes[kGymDims]) {
     double groupFit = 0.0;
 
     if (ctx.mode != 1) {
-        const GymConfig& cfg = ctx.mode == 2 ? ctx.sHeld : ctx.sTrain;
-        const uint32_t seed = ctx.mode == 2 ? ctx.heldSeed : ctx.trainSeed;
+        // Training always scores on the train configs; the held-out ones are only used by FillHeld.
+        const GymConfig& cfg = ctx.sTrain;
+        const uint32_t seed = ctx.trainSeed;
         GymRosterScore rs = GymSearch_EvaluateRoster(spec, cfg, ctx.fights, seed, GymBands{}, ctx.worstWeight);
         e.single = rs.all;
         singleFit = rs.fitness;
     }
 
     if (ctx.mode != 0) {
-        const GymConfig& cfg = ctx.mode == 2 ? ctx.gTrain : ctx.gTrain;
+        const GymConfig& cfg = ctx.gTrain;
         const uint32_t seed = ctx.trainSeed;
         GymRosterScore rs = GymSearch_EvaluateRoster(spec, cfg, ctx.fights, seed, GymSearch_GroupBands(), ctx.worstWeight);
         e.group = rs.all;
@@ -271,5 +272,39 @@ TEST(GymMap, UnknownCreature) {
     GymSearchConfig cfg;
     cfg.creature = "no_such_creature";
     EXPECT_FALSE(GymMap_Run(cfg, nullptr).ok);
+}
+
+TEST(GymMap, BaseIsTrainScore) {
+    GymSearchConfig cfg;
+    cfg.creature = "cave_scavenger";
+    cfg.seed = 5;
+    cfg.fights = 2;
+    cfg.maxSeconds = 20.0f;
+    cfg.mapEvals = 1;
+    cfg.grid = 3;
+    cfg.mapMode = 2;
+
+    GymMapResult r = GymMap_Run(cfg, nullptr);
+    ASSERT_TRUE(r.ok);
+
+    // The train configs the way GymMap_Run builds them.
+    GymSearchConfig sc = cfg;
+    sc.group = false;
+    sc.rosterTiers = 4;
+    GymConfig sT, sH;
+    ASSERT_TRUE(GymSearch_Configs(sc, sT, sH));
+
+    GymSearchConfig gc = cfg;
+    gc.group = true;
+    gc.rosterTiers = 0;
+    GymConfig gT, gH;
+    ASSERT_TRUE(GymSearch_Configs(gc, gT, gH));
+
+    // The base is scored on the species row: GymGenes_Apply of its own genes is that row up to a float round trip.
+    const CreatureSpec* sp = Creature_Spec("cave_scavenger");
+    ASSERT_NE(sp, nullptr);
+
+    EXPECT_EQ(r.base.singleFit, GymSearch_EvaluateRoster(*sp, sT, cfg.fights, cfg.seed, GymBands{}, cfg.worstWeight).fitness);
+    EXPECT_EQ(r.base.groupFit, GymSearch_EvaluateRoster(*sp, gT, cfg.fights, cfg.seed, GymSearch_GroupBands(), cfg.worstWeight).fitness);
 }
 #endif

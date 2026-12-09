@@ -953,4 +953,12 @@ TEST(GymSearch, RosterEvaluate) {
     GymScore gs = GymSearch_Evaluate(*spec, g, fights, seed, bands);
     EXPECT_NEAR(rs1.all.fitness, gs.fitness, 1e-12);
 }
+
+TEST(GymSearch, MapFlagsParse) {
+    EXPECT_EQ(GymSearch_ParseMapMode("single"), 0);
+    EXPECT_EQ(GymSearch_ParseMapMode("group"), 1);
+    EXPECT_EQ(GymSearch_ParseMapMode("joint"), 2);
+    EXPECT_EQ(GymSearch_ParseMapMode("x"), -1);
+    EXPECT_EQ(GymSearch_ParseMapMode(nullptr), -1);
+}
 #endif
