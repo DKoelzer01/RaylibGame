@@ -129,6 +129,7 @@ struct BuildingStyle {
     std::string windowFrame;
     int windowW = 2, windowH = 2, windowSill = 1, windowSpacing = 3;
     bool windowShutters = false;
+    bool windowSillOut = false; // (#3244 D3) a projecting Slab sill outside under each window
     int doorW = 2, doorH = 3;
     std::string doorTop = "flat", doorTrim; // doorTop flat|arched|round
     int columns = 0;

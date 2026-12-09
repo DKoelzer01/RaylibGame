@@ -111,6 +111,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "win_sill") s.windowSill = std::atoi(val.c_str());
                 else if (key == "win_spacing") s.windowSpacing = std::atoi(val.c_str());
                 else if (key == "win_shutters") s.windowShutters = (val == "1");
+                else if (key == "win_sill_out") s.windowSillOut = (val == "yes" || val == "1");
                 else if (key == "door_w") s.doorW = std::atoi(val.c_str());
                 else if (key == "door_h") s.doorH = std::atoi(val.c_str());
                 else if (key == "door_top") s.doorTop = val;
@@ -468,6 +469,11 @@ TEST(StructStyle, FacadeKeys) {
 
     EXPECT_EQ(steampunk->corner, "none");
     EXPECT_EQ(steampunk->framePosts, 0);
+
+    EXPECT_TRUE(medieval->windowSillOut);
+    EXPECT_TRUE(steampunk->windowSillOut);
+    EXPECT_TRUE(native->windowSillOut);
+    EXPECT_FALSE(colony->windowSillOut);
 }
 
 } // namespace

@@ -472,6 +472,68 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         } else if (!holes.empty())
             out.ladders.push_back(SpLadder{ (int)i, 2 * (R.x + 1), 0, 2 * (R.y + 1), base - st->storeyCells, base });
     }
+    // (#3244 D3) Shutters and sills: a projecting Slab sill under each window and Panel shutters at the
+    // window sides, one cell outside the wall face.
+    std::set<std::array<int, 3>> occ; // cells already taken by built parts
+    {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            fp.clear();
+            Plot::Footprint(out.parts[j], fp);
+            for (const auto& c : fp)
+                occ.insert({ c.first.x, c.first.y, c.first.z });
+        }
+    }
+    auto tryAdd = [&](PartType type, Int3 cell, uint8_t orient, uint8_t mat, SpRole role, int k) {
+        if (occ.count({ cell.x, cell.y, cell.z })) return;
+        for (size_t v = 0; v < m.volumes.size(); ++v)
+            if (m.storeys[v] > k && SpCellIn(m.volumes[v], cell.x / 2, cell.z / 2)) return;
+        add(Part{ type, cell, orient, mat }, role);
+        occ.insert({ cell.x, cell.y, cell.z });
+    };
+    for (const auto& w : windowSet) { // sorted iteration: deterministic emission order
+        const int k = w[0], bx = w[1], by = w[2], lv = w[3];
+        if (lv < lvLo || lv > lvHi) continue;
+        const int o = w[4];
+        const bool lineX = (o == oX); // outward dirs (0,-1)/(0,1): the wall line runs along x
+        const int base = k * st->storeyCells;
+        for (int q = 0; q < 4; ++q) {
+            const int dx = d4[q][0], dz = d4[q][1];
+            if (!outsideBU(k, bx + dx, by + dz)) continue;
+            const int a0 = lineX ? 2 * bx : 2 * by;
+            for (int ai = 0; ai < 2; ++ai) {
+                const int a = a0 + ai;
+                int x, z;
+                if (lineX) { x = a; z = dz < 0 ? 2 * by - 1 : 2 * by + 2; }
+                else { z = a; x = dx < 0 ? 2 * bx - 1 : 2 * bx + 2; }
+                // (a) Sill: a projecting Slab under the window's lowest course.
+                if (st->windowSillOut && lv == lvLo)
+                    tryAdd(PartType::Slab, Int3{ x, base + 2 * lv - 1, z }, 0, trimM, SpRole::Trim, k);
+                // (b) Shutters: a two-course Panel at each side bu of the window, when that bu is an
+                // exterior wall with no window of its own.
+                if (st->windowShutters)
+                    for (int s = -1; s <= 1; s += 2) {
+                        const int nbx = lineX ? bx + s : bx;
+                        const int nby = lineX ? by : by + s;
+                        bool nbWindow = false;
+                        for (int ol = lvLo; ol <= lvHi; ++ol)
+                            if (windowSet.count({ k, nbx, nby, ol, o })) nbWindow = true;
+                        if (nbWindow) continue;
+                        if (wallSet.count({ k, { nbx, nby } }) == 0) continue;
+                        if (!outsideBU(k, nbx + dx, nby + dz)) continue;
+                        const int an = lineX ? 2 * nbx : 2 * nby; // the neighbour's along-cell nearest the window
+                        const int na = s < 0 ? an + 1 : an;
+                        for (int yy = 0; yy < 2; ++yy) {
+                            int sx2, sz2;
+                            if (lineX) { sx2 = na; sz2 = dz < 0 ? 2 * by - 1 : 2 * by + 2; }
+                            else { sz2 = na; sx2 = dx < 0 ? 2 * bx - 1 : 2 * bx + 2; }
+                            tryAdd(PartType::Panel, Int3{ sx2, base + 2 * lv + yy, sz2 },
+                                   (uint8_t)SpOrientX(Int3{ dx, 0, dz }), trimM, SpRole::Window, k);
+                        }
+                    }
+            }
+        }
+    }
     out.doors = doors;
     out.size = { 2 * m.w, p.storeys * st->storeyCells + 2, 2 * m.h };
     StructPlan_BuildRoofV2(p, m, *st, 0, out); // (#3244 E9)
@@ -1125,5 +1187,41 @@ TEST(StructShell, FacadeTrim) {
                 ++count;
         EXPECT_GE(count, 4) << " seed=" << seed;
     }
+}
+TEST(StructShell, ShuttersAndSills) {
+    // (#3244 D3) Shutters and sills: medieval cottages get Window-role Panels and Trim Slabs outside the
+    // windows; the colony style has neither.
+    int wf = 0, pn = 0, sl = 0;
+    for (unsigned seed = 0; seed < 20; ++seed) {
+        SiteBrief brief;
+        brief.building = "cottage";
+        brief.culture = "medieval";
+        brief.size = "small";
+        brief.storeys = 1;
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            if (out.parts[j].type == PartType::WindowFrame) ++wf;
+            else if (out.parts[j].type == PartType::Panel && out.roles[j] == SpRole::Window) ++pn;
+            else if (out.parts[j].type == PartType::Slab && out.roles[j] == SpRole::Trim) ++sl;
+        }
+    }
+    EXPECT_GT(pn, 0);
+    EXPECT_GT(sl, 0);
+    EXPECT_LE(pn, 4 * wf);
+    EXPECT_LE(sl, 2 * wf);
+    int cpn = 0;
+    for (unsigned seed = 0; seed < 10; ++seed) {
+        SiteBrief brief;
+        brief.building = "hab";
+        brief.culture = "colony";
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
+        for (size_t j = 0; j < out.parts.size(); ++j)
+            if (out.parts[j].type == PartType::Panel && out.roles[j] == SpRole::Window) ++cpn;
+    }
+    EXPECT_EQ(cpn, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
