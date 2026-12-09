@@ -397,6 +397,64 @@ void CheckNoSharedCells(const SpBuilt& out) {
     }
 }
 
+// Every part is reachable from the parts standing on the base (a cell at y == b) by face-adjacency (6 neighbours),
+// so the six-face support flood in the validator sees no floating parts.
+void ExpectConnected(const SpBuilt& out, int b) {
+    // Collect every part's cells.
+    std::vector<std::vector<Int3>> partCells(out.parts.size());
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[i], fp);
+        for (const auto& c : fp) partCells[i].push_back(c.first);
+    }
+    // Seed: parts with a cell at y == b.
+    std::set<size_t> reached;
+    std::vector<size_t> queue;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        for (const Int3& cell : partCells[i]) {
+            if (cell.y == b) {
+                reached.insert(i);
+                queue.push_back(i);
+                break;
+            }
+        }
+    }
+    // Spread: a part is reached when one of its cells is face-adjacent to a cell of a reached part.
+    const int dx6[] = { 1, -1, 0, 0, 0, 0 };
+    const int dy6[] = { 0, 0, 1, -1, 0, 0 };
+    const int dz6[] = { 0, 0, 0, 0, 1, -1 };
+    while (!queue.empty()) {
+        size_t current = queue.back();
+        queue.pop_back();
+        for (const Int3& cell : partCells[current]) {
+            for (size_t next = 0; next < out.parts.size(); ++next) {
+                if (reached.count(next)) continue;
+                for (const Int3& otherCell : partCells[next]) {
+                    bool adjacent = false;
+                    for (int d = 0; d < 6; ++d) {
+                        if (otherCell.x == cell.x + dx6[d] && otherCell.y == cell.y + dy6[d] && otherCell.z == cell.z + dz6[d]) {
+                            adjacent = true;
+                            break;
+                        }
+                    }
+                    if (adjacent) {
+                        reached.insert(next);
+                        queue.push_back(next);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(reached.size(), out.parts.size());
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        if (!reached.count(i)) {
+            EXPECT_TRUE(false) << "Part " << i << " type " << (int)out.parts[i].type << " at (" << out.parts[i].origin.x << ","
+                               << out.parts[i].origin.y << "," << out.parts[i].origin.z << ") is floating";
+        }
+    }
+}
+
 const BuildingStyle* CottageStyle() {
     const StructKind* k = StructKind_Get("cottage");
     if (k == nullptr) return nullptr;
@@ -689,59 +747,7 @@ TEST(StructRoof, HipRingsConnected) {
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     const int b = st->storeyCells;
-    // Collect every part's cells.
-    std::vector<std::vector<Int3>> partCells(out.parts.size());
-    for (size_t i = 0; i < out.parts.size(); ++i) {
-        std::vector<std::pair<Int3, CellShape>> fp;
-        Plot::Footprint(out.parts[i], fp);
-        for (const auto& c : fp) partCells[i].push_back(c.first);
-    }
-    // Seed: parts with a cell at y == b.
-    std::set<size_t> reached;
-    std::vector<size_t> queue;
-    for (size_t i = 0; i < out.parts.size(); ++i) {
-        for (const Int3& cell : partCells[i]) {
-            if (cell.y == b) {
-                reached.insert(i);
-                queue.push_back(i);
-                break;
-            }
-        }
-    }
-    // Spread: a part is reached when one of its cells is face-adjacent to a cell of a reached part.
-    const int dx6[] = { 1, -1, 0, 0, 0, 0 };
-    const int dy6[] = { 0, 0, 1, -1, 0, 0 };
-    const int dz6[] = { 0, 0, 0, 0, 1, -1 };
-    while (!queue.empty()) {
-        size_t current = queue.back();
-        queue.pop_back();
-        for (const Int3& cell : partCells[current]) {
-            for (size_t next = 0; next < out.parts.size(); ++next) {
-                if (reached.count(next)) continue;
-                for (const Int3& otherCell : partCells[next]) {
-                    bool adjacent = false;
-                    for (int d = 0; d < 6; ++d) {
-                        if (otherCell.x == cell.x + dx6[d] && otherCell.y == cell.y + dy6[d] && otherCell.z == cell.z + dz6[d]) {
-                            adjacent = true;
-                            break;
-                        }
-                    }
-                    if (adjacent) {
-                        reached.insert(next);
-                        queue.push_back(next);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    EXPECT_EQ(reached.size(), out.parts.size());
-    for (size_t i = 0; i < out.parts.size(); ++i) {
-        if (!reached.count(i)) {
-            EXPECT_TRUE(false) << "Part " << i << " type " << (int)out.parts[i].type << " at (" << out.parts[i].origin.x << ","
-                               << out.parts[i].origin.y << "," << out.parts[i].origin.z << ") is floating";
-        }
-    }
+    ExpectConnected(out, b);
     // Also check a second volume: a square (cone-like rings up to a ridge).
     SpMass m2;
     m2.volumes = { { 0, 0, 6, 6 } };
@@ -751,53 +757,7 @@ TEST(StructRoof, HipRingsConnected) {
     m2.kinds = { "main" };
     SpBuilt out2;
     StructPlan_BuildRoofV2(p, m2, *st, 0, out2);
-    std::vector<std::vector<Int3>> partCells2(out2.parts.size());
-    for (size_t i = 0; i < out2.parts.size(); ++i) {
-        std::vector<std::pair<Int3, CellShape>> fp;
-        Plot::Footprint(out2.parts[i], fp);
-        for (const auto& c : fp) partCells2[i].push_back(c.first);
-    }
-    std::set<size_t> reached2;
-    std::vector<size_t> queue2;
-    for (size_t i = 0; i < out2.parts.size(); ++i) {
-        for (const Int3& cell : partCells2[i]) {
-            if (cell.y == b) {
-                reached2.insert(i);
-                queue2.push_back(i);
-                break;
-            }
-        }
-    }
-    while (!queue2.empty()) {
-        size_t current = queue2.back();
-        queue2.pop_back();
-        for (const Int3& cell : partCells2[current]) {
-            for (size_t next = 0; next < out2.parts.size(); ++next) {
-                if (reached2.count(next)) continue;
-                for (const Int3& otherCell : partCells2[next]) {
-                    bool adjacent = false;
-                    for (int d = 0; d < 6; ++d) {
-                        if (otherCell.x == cell.x + dx6[d] && otherCell.y == cell.y + dy6[d] && otherCell.z == cell.z + dz6[d]) {
-                            adjacent = true;
-                            break;
-                        }
-                    }
-                    if (adjacent) {
-                        reached2.insert(next);
-                        queue2.push_back(next);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    EXPECT_EQ(reached2.size(), out2.parts.size());
-    for (size_t i = 0; i < out2.parts.size(); ++i) {
-        if (!reached2.count(i)) {
-            EXPECT_TRUE(false) << "Part " << i << " type " << (int)out2.parts[i].type << " at (" << out2.parts[i].origin.x << ","
-                               << out2.parts[i].origin.y << "," << out2.parts[i].origin.z << ") is floating";
-        }
-    }
+    ExpectConnected(out2, b);
 }
 
 // Span rule: a gable over a volume wider and deeper than 12 bu becomes flat, so no roof part starts more than 2
@@ -1107,6 +1067,84 @@ TEST(StructRoof, RoofRiseCapped) {
                         }
                     }
                     EXPECT_LE(roofTop - wallTop, 14) << kindName << " " << culture << " " << size << " seed " << seed;
+                }
+            }
+        }
+    }
+}
+
+// Wide volumes still get connected roofs: every roof kind's rings and strips reach every other part.
+TEST(StructRoof, WideRoofsConnected) {
+    for (const auto& c : { std::tuple<const char*, const char*, int, int>{ "medieval", "gable", 16, 14 },
+                           { "medieval", "hip", 20, 12 },
+                           { "native", "dome", 14, 14 },
+                           { "colony", "barrel", 12, 8 } }) {
+        const BuildingStyle* st = StructStyle_Get(std::get<0>(c));
+        ASSERT_TRUE(st != nullptr) << std::get<0>(c);
+        SCOPED_TRACE(std::get<0>(c));
+        StructPlan p;
+        p.building = "cottage";
+        p.culture = st->culture;
+        p.storeys = 1;
+        p.roofV2 = std::get<1>(c);
+        SpMass m;
+        m.volumes = { { 0, 0, std::get<2>(c), std::get<3>(c) } };
+        m.w = std::get<2>(c);
+        m.h = std::get<3>(c);
+        m.storeys = { 1 };
+        m.kinds = { "main" };
+        SpBuilt out;
+        StructPlan_BuildRoofV2(p, m, *st, 0, out);
+        ExpectConnected(out, st->storeyCells);
+    }
+}
+
+// The rise of every roof kind stays within the span caps: the highest Roof cell minus the base is at most the bound
+// of the planned pieces (slope kinds rise cap/2 rows plus the eave and ridge rows, the flat kinds stay 4 cells).
+TEST(StructRoof, RoofKindsRiseCapped) {
+    for (const char* culture : { "medieval", "steampunk", "colony", "native" }) {
+        const BuildingStyle* st = StructStyle_Get(culture);
+        ASSERT_TRUE(st != nullptr) << culture;
+        for (const auto& rw : st->roofs) {
+            for (int w = 4; w <= 20; w += 2) {
+                for (int h = 4; h <= 20; h += 2) {
+                    SCOPED_TRACE(culture);
+                    SCOPED_TRACE(rw.first);
+                    SCOPED_TRACE(std::to_string(w));
+                    SCOPED_TRACE(std::to_string(h));
+                    StructPlan p;
+                    p.building = "cottage";
+                    p.culture = st->culture;
+                    p.storeys = 1;
+                    p.roofV2 = rw.first;
+                    SpMass m;
+                    m.volumes = { { 0, 0, w, h } };
+                    m.w = w;
+                    m.h = h;
+                    m.storeys = { 1 };
+                    m.kinds = { "main" };
+                    SpBuilt out;
+                    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+                    CheckRoof(out, st->storeyCells, 2 * w, 2 * h);
+                    CheckNoSharedCells(out);
+                    int roofTop = 0;
+                    std::vector<std::pair<Int3, CellShape>> fp;
+                    for (size_t i = 0; i < out.parts.size(); ++i) {
+                        if (out.roles[i] != SpRole::Roof) continue;
+                        fp.clear();
+                        Plot::Footprint(out.parts[i], fp);
+                        for (const auto& c : fp) roofTop = std::max(roofTop, c.first.y + 1);
+                    }
+                    int bound = 0;
+                    for (const RoofPiece& pc : RoofPlan(rw.first, SpRect{ 0, 0, w, h }, *st, "main")) {
+                        int b = 0;
+                        if (pc.kind == "gable" || pc.kind == "hip" || pc.kind == "cone" || pc.kind == "shed")
+                            b = pc.dy + 2 * (std::max(RoofSpanCap(*st, pc.kind), pc.kind == "cone" ? RoofSpanCap(*st, "dome") : 0) / 2) + 3; // a cone piece may be a dome (its own cap)
+                        else
+                            b = pc.dy + 4;
+                        bound = std::max(bound, b);
+                    }
+                    EXPECT_LE(roofTop - st->storeyCells, bound);
                 }
             }
         }
