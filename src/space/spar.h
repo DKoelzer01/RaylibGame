@@ -35,6 +35,11 @@ struct SparPolicy {
     // false: the old bot (always faces its attacker, reads every wind-up to the end), kept for A/B (--gym-legacy).
     float turnRate = 4.0f, visionDeg = 110.0f;
     bool faces = true;
+    float timingErr = 0.0f;   // s: uniform +-error on when a planned block or dodge is carried out
+    float heavyOdds = 0.0f;   // odds a swing is held into a heavy
+    float staminaFloor = 0.0f; // stamina (0..100) below which it starts no swing
+    float spacing = 0.0f;     // >0: keeps this fraction of the weapon's reach from the target, backing off when nearer
+    float counterBoost = 1.0f; // x on swingPerSec for 1 s after its own parry, block or dodge
 };
 
 struct SparBot {
@@ -60,11 +65,13 @@ struct SparBot {
     PoiseState poise;
     bool hyper = false, interrupt = false;    // the wind-up now running holds against a stagger; a stagger broke the wind-up (next step)
     int staggers = 0;
+    double lastDefAt = -1e9; bool holdHeavy = false; // s of its own parry, block or dodge; this wind-up is held into a heavy
 };
 
 // One step's orders, as the player's input would give them.
 struct SparInput {
     bool swing = false, raise = false, dodge = false;
+    bool heavy = false;
     Vector3 dodgeDir{}, move{};
 };
 
@@ -97,6 +104,10 @@ SparInput Spar_Think(SparBot& b, double now, float dt, const SparSense& s);
 SparPolicy Spar_PolicyAtLevel(const SparPolicy& p, float level);
 
 // ---- The gym (later chunks define these) ----
+enum class SparStyle : uint8_t { Spammer, Turtle, Heavy, Dodger, Kiter, Counter, Count }; // Kiter and Counter are held out of training
+enum class SparTier : uint8_t { Novice, Mid, Competent, Expert, Count };
+enum class SparKit : uint8_t { SwordShield, Spear, TwoHander, Unarmed, Count };
+struct SparRosterEntry { SparStyle style = SparStyle::Spammer; SparTier tier = SparTier::Competent; SparKit kit = SparKit::SwordShield; };
 // One fight step as a trace row (read-only: the trace never changes the sim's results).
 struct GymTraceRow {
     int fight = 0, step = 0;                 // fight number, sim step (60 Hz)
@@ -117,12 +128,15 @@ struct GymConfig {
     float cunning = -1.0f;      // (#3248) >= 0: overrides the species row's cunning (the A/B of the picker's senses); -1 keeps the data
     float senseDelay = 0.18f;   // (#3248) s the creatures see the bot's phase and guard late (the game's normal difficulty)
     bool legacy = false;                 // (#3245) the old gym: no poise or stagger, the bot always faces, no sweep arc, a feint is read to the end
+    uint8_t rosterTiers = 0; int rosterSet = 0; // (#3246) rosterTiers: bit per SparTier, 0 = no roster; rosterSet 0 training styles, 1 held-out styles, 2 all
+    const SparRosterEntry* rosterFixed = nullptr; // (#3246) a report cell: every fight runs this entry (rosterTiers must be non-zero)
     SparPolicy policy;
     std::vector<GymTraceRow>* trace = nullptr; int traceEvery = 1; int fightNo = 0;
 };
 
 struct GymFight {
     int winner = 0;                           // 0: nobody in time, 1: the bot, 2: the creature
+    int style = -1, tier = -1, kit = -1; // (#3246) the roster cell it ran against
     double seconds = 0.0;
     int steps = 0;
     int strikes[5] = { 0, 0, 0, 0, 0 };        // per StrikeResult
