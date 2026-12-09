@@ -113,3 +113,4 @@ double Skills_TeamShare(double n, double distance);
 // Saves and player records: "skill_xp <id> <xp>", "perk <id> <rank>" and "keystone_slot <combat|work> <perk>" lines.
 std::string Skills_SaveText(const SkillState& s);
 bool Skills_LoadLine(SkillState& s, const char* line);     // true when it was one of ours
+void Skills_ValidateSlots(SkillState& s); // drops slots that are no longer valid

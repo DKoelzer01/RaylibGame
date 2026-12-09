@@ -333,6 +333,32 @@ bool Skills_LoadLine(SkillState& s, const char* line) {
     return false;
 }
 
+void Skills_ValidateSlots(SkillState& s) { // a loaded state's slots may be stale: the table changed, or a line was bogus
+    std::vector<std::string> kept[2];
+    for (int l = 0; l < 2; ++l) {
+        for (const std::string& id : s.slotted[l]) {
+            const PerkDef* p = Skills_FindPerk(id);
+            if (!p || p->kind != PerkKind::Keystone) continue; // unknown or not a keystone
+            auto it = s.ranks.find(id);
+            if (it == s.ranks.end() || it->second < 1) continue; // not learnt
+            if (Skills_LoadoutOf(p->skill) != (Loadout)l) continue; // slotted in the wrong loadout
+            if (kept[0].end() != std::find(kept[0].begin(), kept[0].end(), id)
+                || kept[1].end() != std::find(kept[1].begin(), kept[1].end(), id)) continue; // already kept
+            const std::string family = Skills_Family(*p);
+            bool sameFamily = false;
+            for (int k = 0; k < 2 && !sameFamily; ++k)
+                for (const std::string& q : kept[k]) {
+                    const PerkDef* qd = Skills_FindPerk(q);
+                    if (qd && Skills_Family(*qd) == family) { sameFamily = true; break; }
+                }
+            if (sameFamily) continue; // another keystone of the same family is already kept
+            if ((int)kept[l].size() >= Skills_SlotCount(s, (Loadout)l)) continue; // over the slots this loadout has
+            kept[l].push_back(id);
+        }
+        s.slotted[l] = kept[l];
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#883): the curve, XP and events, anti-farming, death, perks and their rules, stats, saves ----
 #include "unit_helpers.h"
@@ -643,6 +669,33 @@ TEST_F(SkillsLoadoutTest, SlotCountsAndRules) {
     Skills_Respec(s3, "blades");
     EXPECT_FALSE(Skills_IsSlotted(s3, "duellist"));
     EXPECT_TRUE(Skills_IsSlotted(s3, "longbow"));
+}
+
+TEST_F(SkillsLoadoutTest, BadSlotsAreDroppedAfterALoad) {
+    SkillState s;
+    s.ranks["duellist"] = 1; s.ranks["reaver"] = 1; s.ranks["longbow"] = 1; s.ranks["blunt_ks"] = 1; s.ranks["keen"] = 1; // vein 0
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat duellist"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat reaver"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat keen"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat nope"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat duellist"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat longbow"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat blunt_ks"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot work vein"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot work longbow"));
+    Skills_ValidateSlots(s);
+    // reaver: same family as duellist; keen: not a keystone; nope: unknown; the second duellist: a duplicate;
+    // blunt_ks: over the 2 combat slots. Work: vein not learnt; longbow already kept and the wrong loadout.
+    EXPECT_EQ(s.slotted[0], (std::vector<std::string>{ "duellist", "longbow" }));
+    EXPECT_TRUE(s.slotted[1].empty());
+
+    SkillState good; // a valid state comes back unchanged
+    good.ranks["duellist"] = 1; good.ranks["longbow"] = 1; good.ranks["vein"] = 1;
+    good.slotted[0] = { "duellist", "longbow" };
+    good.slotted[1] = { "vein" };
+    Skills_ValidateSlots(good);
+    EXPECT_EQ(good.slotted[0], (std::vector<std::string>{ "duellist", "longbow" }));
+    EXPECT_EQ(good.slotted[1], (std::vector<std::string>{ "vein" }));
 }
 
 TEST(SkillsMigration, OldSkillsPourIntoTheNewOne) {

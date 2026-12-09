@@ -300,6 +300,8 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
         if (!t.local) t.kept += std::string(tok) + rest; // another game's line (hotbar, pins, ...): kept as it was
     }
     fclose(f);
+    // A slot line loads unchecked (Skills_LoadLine): drop the ones that are no longer valid once the whole record is read.
+    if (t.local) Skills_ValidateSlots(LocalSession().skills); else if (t.skills) Skills_ValidateSlots(*t.skills);
     // (#1449) old per-material tools become composed ones (a remote player's per-id wear stays in its kept lines: lost here).
     // An item conversion, not a format step: it runs on every read (converting again does nothing), so no version bump.
     Composed_ConvertInventory(t.inv, t.local ? &LocalSession().toolWear.used : nullptr);
@@ -796,8 +798,8 @@ TEST_F(SaveTest, PlayerRecordSkillsRoundTrip) {
     EXPECT_EQ(m2.kept.find("skill_xp"), std::string::npos) << "the skills are not kept as text as well: " << m2.kept;
     EXPECT_EQ(m2.kept.find("perk"), std::string::npos) << m2.kept;
     EXPECT_EQ(m2.kept.find("keystone_slot"), std::string::npos) << m2.kept;
-    EXPECT_EQ(sk2.slotted[1].size(), 1u);
-    EXPECT_EQ(sk2.slotted[1][0], "vein_miner");
+    EXPECT_EQ(m2.kept.find("keystone_slot"), std::string::npos) << m2.kept;
+    EXPECT_TRUE(sk2.slotted[1].empty()) << "an unknown slot is dropped on load";
     // Written again (the server's autosave) without losing or doubling them.
     ASSERT_TRUE(PlayerRecord_Write(path, p2, inv2, sv2, m2, 0.0, &sk2));
     SkillState sk3; PlayerRecordMeta m3; Player p3; Inventory inv3; SurvivalState sv3;
