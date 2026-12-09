@@ -50,6 +50,9 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
 // parts placed, interior cells that are solid ground, chests filled, validator issues ("V3: ...").
 struct StructurePlanResult { std::string set; int plan = -1; int parts = 0; int groundInside = 0; uint32_t plot = 0; std::vector<int> chests; Vector3 centerLocal{}; std::vector<std::string> issues; };
 std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& body, Vector3 nearLocal, int maxPlans);
+// Tests (#3244 E15): up to n v2 buildings round a point (one per kind, cultures cycling), each built with
+// StructPlan_BuildV2 and forced into BuildSite; per building the fields of Structures_TestPlans except chests.
+std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoid& body, Vector3 nearLocal, int n);
 int Structures_TestPlanChests(Planetoid& body, const StructurePlanResult& r); // chests of r holding items now (the fill is queued to the factory thread: call a few ticks after TestPlans)
 int Structures_SitesBuilt();          // tests: sites built by the world placement
 int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)

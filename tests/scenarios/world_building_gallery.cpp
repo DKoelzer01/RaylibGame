@@ -1,0 +1,52 @@
+// world/building-gallery (#3244 E15): 12 v2 buildings (one per kind, cultures cycling) built forced round the start
+// (seed 42, as world/structure-plans) with Structures_TestGalleryV2: at least 10 built, each noted with its set, parts,
+// interior ground and issue count. Then a walk-by: 2.0 s of sim at each building, camera 12 m above it and 22 m to one
+// side looking down at 3 m, one grab 1.0 s after arriving.
+#include "scenario.h"
+#include "player.h"
+#include "structures.h"
+#include "voxel.h"
+#include "world.h"
+#include <raymath.h>
+#include <vector>
+
+static std::vector<StructurePlanResult> gGallery;
+static int gVisit = 0;         // step 2: the building being visited
+static double gVisitT = -1.0;  // step 2: c.T when the visit started (-1: not arrived yet)
+static bool gGrabDone = false; // step 2: this visit's grab taken
+
+SCENARIO("world/building-gallery") {
+    s.tags = { "world", "gallery" };
+    s.world = ScenarioWorld::Planet; // (the sandbox's plane is at sea level: no site is built there)
+    s.args = { "--day" };
+    s.timeout = 400.0;
+    s.step("12 v2 buildings round the start", 200.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play and an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        const Vector3 home = c.spawnDirLocal(); // (round the start: the player may not be placed yet on a slow machine, #1555)
+        const Vector3 here = Vector3Scale(home, c.field->radius + c.field->elevation(home));
+        gGallery = Structures_TestGalleryV2(c.world, *c.body, here, 12);
+        for (const StructurePlanResult& r : gGallery) {
+            c.note(TextFormat("gallery %s parts %d ground %d issues %d", r.set.c_str(), r.parts, r.groundInside, (int)r.issues.size()));
+            for (const std::string& q : r.issues) c.note("  issue " + q);
+        }
+        c.check("at least 10 of the 12 built", gGallery.size() >= 10, TextFormat("%d built", (int)gGallery.size()));
+        return true;
+    });
+    s.step("walk-by: 2.0 s of sim at each building, one grab each", 200.0, [](ScenarioCtx& c) {
+        if (gVisit >= (int)gGallery.size()) return true;
+        if (gVisitT < 0.0) { // arriving: frame the building, start its 2.0 s
+            const StructurePlanResult& r = gGallery[gVisit];
+            const Vector3 up = Vector3Normalize(r.centerLocal);
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
+            c.camera(Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(side, 22.0f))),
+                     Vector3Add(r.centerLocal, Vector3Scale(up, 3.0f)), up);
+            gVisitT = c.T;
+            gGrabDone = false;
+            return false;
+        }
+        if (!gGrabDone && c.T - gVisitT >= 1.0) { c.grab(TextFormat("gallery-%02d", gVisit)); gGrabDone = true; }
+        if (c.T - gVisitT >= 2.0) { ++gVisit; gVisitT = -1.0; }
+        return false;
+    });
+}

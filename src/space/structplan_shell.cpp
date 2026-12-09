@@ -306,6 +306,19 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     return true;
 }
 
+bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues) {
+    // (#3244 E15) The v2 chain the gallery drives, roofs included (BuildShellV2 adds them).
+    const std::string text = StructPlan_RuleWriteV2(brief, seed);
+    StructPlan p;
+    std::string err;
+    if (!StructPlan_Parse(text, p, err)) { issues.push_back({ "V2", err }); return false; }
+    const SpMass m = StructPlan_Mass(p, seed);
+    const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+    std::vector<SpDoor> doors;
+    StructPlan_DoorsV2(p, m, L, doors, issues);
+    return StructPlan_BuildShellV2(p, m, L, doors, out);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -337,6 +350,22 @@ TEST(StructShell, Skeleton) {
                         EXPECT_EQ(out.size.z, 2 * m.h);
                     }
         }
+    }
+}
+TEST(StructShell, BuildV2AllKinds) {
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;
+        std::string culture;
+        for (const std::string& c : k->cultures) {
+            if (StructStyle_Get(c) != nullptr) { culture = c; break; }
+        }
+        ASSERT_FALSE(culture.empty()) << kindName;
+        SiteBrief brief;
+        brief.building = kindName; brief.culture = culture; brief.size = "small"; brief.storeys = k->storeysMin;
+        SpBuilt out; std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, 3u, out, issues)) << kindName;
+        ASSERT_FALSE(out.parts.empty()) << kindName;
+        ASSERT_EQ(out.roles.size(), out.parts.size()) << kindName;
     }
 }
 TEST(StructShell, PlinthMaterial) {

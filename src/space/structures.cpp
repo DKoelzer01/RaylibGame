@@ -95,6 +95,8 @@ std::vector<std::pair<uint32_t, int>> testFilled; // tests: the chests Structure
 double lastCheck = -10.0;
 const char* lastSkip = "";  // why the last site was not built (tests)
 int sitesBuilt = 0;
+const SpBuilt* forcedBuilt = nullptr; // (#3244 E15) a prebuilt v2 building the pool branch uses instead of StructPlan_Build; null everywhere else (the gallery only)
+
 
 uint32_t Hash(uint64_t x) {
     x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
@@ -982,12 +984,20 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (!S0.pool.empty()) {
         const int biome = (int)pf.biomeAt(site.dir, e);
         const int k = S0.pool == "ruin" ? 0 : 1;
-        const SiteBrief brief = StructPlan_PlaceholderBrief(S0.kind, BiomeName((Biome)biome), site.seed);
-        std::string text = (site.plan >= 0 && site.plan < (int)planTexts[k].size())
-            ? planTexts[k][site.plan] : StructPlan_RuleWrite(brief, site.seed);
         SpBuilt out;
         std::vector<SpIssue> issues;
-        if (StructPlan_Build(text, brief, site.seed, out, issues)) {
+        bool built;
+        if (forcedBuilt != nullptr) { // (#3244 E15) the gallery's prebuilt v2 building, in place of a plan build
+            out.parts = forcedBuilt->parts; out.loots = forcedBuilt->loots; out.size = forcedBuilt->size;
+            out.bury = forcedBuilt->bury; out.guards = forcedBuilt->guards;
+            built = true;
+        } else {
+            const SiteBrief brief = StructPlan_PlaceholderBrief(S0.kind, BiomeName((Biome)biome), site.seed);
+            std::string text = (site.plan >= 0 && site.plan < (int)planTexts[k].size())
+                ? planTexts[k][site.plan] : StructPlan_RuleWrite(brief, site.seed);
+            built = StructPlan_Build(text, brief, site.seed, out, issues);
+        }
+        if (built) {
             poolSet = S0;
             poolSet.decay = 0.0f; // the plan decays with BuildSite's formula (#3159 phase A)
             poolSet.parts = std::move(out.parts);
@@ -1794,6 +1804,82 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
     return out;
 }
 
+std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoid& body, Vector3 nearLocal, int n) {
+    // (#3244 E15) Up to n v2 buildings round a point (one per kind, cultures cycling), each built with StructPlan_BuildV2
+    // and forced into BuildSite; per building the fields of Structures_TestPlans except chests.
+    std::vector<StructurePlanResult> out;
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || n <= 0) return out;
+    int ruinSet = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) {
+        if (sets[i].pool == "ruin") { ruinSet = i; break; }
+    }
+    if (ruinSet < 0) return out;
+    const Vector3 up = Vector3Normalize(nearLocal);
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, up);
+    noDungeons = true;
+    static const char* kGalleryKinds[] = { "cottage", "hall", "hab", "depot", "temple", "workshop" };
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+        const char* kindName = kGalleryKinds[i % 6];
+        const StructKind* kd = StructKind_Get(kindName);
+        if (kd == nullptr) continue;
+        std::vector<std::string> cultures;
+        for (const std::string& c : kd->cultures) if (StructStyle_Get(c) != nullptr) cultures.push_back(c);
+        if (cultures.empty()) continue;
+        SiteBrief brief;
+        brief.building = kindName; brief.culture = cultures[(i / 6) % (int)cultures.size()];
+        brief.size = i < 6 ? "small" : "medium"; brief.storeys = kd->storeysMin;
+        const uint32_t h = Hash((uint64_t)(i + 1));
+        SpBuilt built; std::vector<SpIssue> iss;
+        if (!StructPlan_BuildV2(brief, h, built, iss)) continue;
+        const float ang = 0.9f * (float)k, dist = 40.0f + 30.0f * (float)(k / 7);
+        ++k;
+        const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(ang)), Vector3Scale(t2, sinf(ang)));
+        Site s; s.any = true; s.set = ruinSet; s.plan = -1; s.quarters = i & 3; s.seed = h;
+        s.dir = Vector3Normalize(Vector3Add(up, Vector3Scale(side, dist / pf->radius)));
+        const Vector3 ground = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+        const Vector3 hillAt = Vector3Add(ground, Vector3Add(Vector3Scale(Vector3Normalize(Vector3CrossProduct(side, s.dir)), 7.0f), Vector3Scale(s.dir, -1.0f)));
+        TerrainEdit hill{ hillAt, 4.5f, 0.0f };
+        hill.fill = true;
+        ApplyTerrainEdit(body, hill);
+        const size_t p0 = pending.size();
+        forcedBuilt = &built;
+        const int placed = BuildSite(&world, body, *pf, kRingTile + 500 + (uint64_t)i, s, true);
+        forcedBuilt = nullptr;
+        if (pending.size() > p0) pending.erase(pending.begin() + (long)p0, pending.end()); // the gallery's chests stay empty: no FillLoot (#3244 E15)
+        Plot* plot = placed >= 0 && body.plots ? body.plots->byId(lastSitePlot) : nullptr;
+        if (placed < 0 || !plot || plot->parts.empty()) continue;
+        StructurePlanResult r;
+        r.set = std::string(kindName) + "/" + brief.culture;
+        r.plan = i;
+        r.parts = placed;
+        Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
+        std::vector<std::pair<Int3, CellShape>> fp;
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        r.plot = plot->id;
+        r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
+        for (int x = lo.x + 1; x < hi.x; ++x)
+            for (int z = lo.z + 1; z < hi.z; ++z)
+                for (int y = lo.y; y <= hi.y; ++y) {
+                    if (plot->partAt({ x, y, z }) >= 0) continue;
+                    const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
+                    if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
+                }
+        std::vector<std::pair<std::string, Int3>> loots;
+        std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
+        for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
+        std::vector<SpIssue> vissues;
+        StructPlan_ValidateParts(local, loots, kd->name, vissues);
+        for (const SpIssue& q : vissues) r.issues.push_back(q.validator + ": " + q.message);
+        out.push_back(r);
+    }
+    noDungeons = false;
+    return out;
+}
+
 int Structures_TestPlanChests(Planetoid& body, const StructurePlanResult& r) {
     int n = 0;
     for (int part : r.chests) {
@@ -2095,6 +2181,12 @@ TEST(StructurePlans, SiteSizeGuess) {
     EXPECT_EQ(SiteSize(camp).x, 48); EXPECT_EQ(SiteSize(camp).z, 48);
     Set literal; literal.size = { 7, 3, 5 };
     EXPECT_EQ(SiteSize(literal).x, 7); EXPECT_EQ(SiteSize(literal).y, 3); EXPECT_EQ(SiteSize(literal).z, 5);
+}
+
+TEST(StructurePlans, ForcedBuiltNullByDefault) {
+    // (#3244 E15) The gallery hook is off for every normal build: without the gallery nothing forces a prebuilt
+    // SpBuilt into BuildSite.
+    EXPECT_EQ(forcedBuilt, nullptr);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

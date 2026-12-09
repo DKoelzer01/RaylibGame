@@ -104,6 +104,8 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned seed
 int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, std::vector<SpDoor>& doors, std::vector<SpIssue>& issues); // returns repairs made
 // C18-C20 structplan_shell.cpp (#3244 E7): the v2 shell builder.
 bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayout& L, const std::vector<SpDoor>& doors, SpBuilt& out);
+// (#3244 E15) The whole v2 chain from a brief: rule text -> parse -> massing -> layout -> doors -> shell with roofs.
+bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues);
 
 // Building generator styles (#3244 E2 C4-C6); loaded by structstyle.cpp.
 struct SpPalette { std::string plinth, wall, trim, floor, roof, glass, accent; }; // build-material item names
