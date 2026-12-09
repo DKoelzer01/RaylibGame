@@ -47,6 +47,9 @@ struct Replay {
     GymTraceRow shown;
     bool fromFile = false;
     int passed = 0;
+    // (#3240) When the pose events last happened (sim steps): the scavenger's strike and the hits and parries each takes.
+    double cStrikeAt = -1e9, cHitAt = -1e9, bHitAt = -1e9, bParryAt = -1e9, bRecAt = -1e9;
+    int bPrevPhase = 0;
 } R;
 
 Vector3 Ground(ScenarioCtx& c, Vector3 dirNotUnit) {
@@ -74,6 +77,10 @@ double FirstWindUpStep(int f) { // the walk-in before it is skipped
 }
 void Consume(size_t i) { // a row passed by the playhead
     const GymTraceRow& r = R.rows[i];
+    if (r.strike >= 0) R.cStrikeAt = r.step;
+    if (r.strike == 0) R.bHitAt = r.step;   // HIT: the bot takes it
+    if (r.strike == 2) R.bParryAt = r.step; // PARRIED
+    if (r.bhit) R.cHitAt = r.step;
     if (r.strike >= 0) {
         ++R.strikes;
         R.flash = std::string("scavenger ") + (r.cheavy ? "heavy " : "") + "strike: " + StrikeName(r.strike);
@@ -83,6 +90,7 @@ void Consume(size_t i) { // a row passed by the playhead
 }
 void StartFight(int f) {
     R.fight = f; R.hold = -1.0; R.strikes = 0; R.havePrev = false;
+    R.cStrikeAt = R.cHitAt = R.bHitAt = R.bParryAt = R.bRecAt = -1e9; R.bPrevPhase = 0;
     R.cur = R.first[f];
     R.maxChp = std::max(1.0f, R.rows[R.cur].chp);
     const double start = std::max(0.0, FirstWindUpStep(f) - kLeadIn * 60.0);
@@ -134,12 +142,29 @@ void Place(ScenarioCtx& c, float dt) {
     bot.suitColor = Color{ 70, 110, 190, 255 };
     if (r.bdodge) bot.posture = Player::Posture::Crouch;     // a dodge: ducked, and it moves (the trace's positions)
     if (r.bphase != (int)MeleePhase::Idle) { bot.action = 1; bot.actionPhase = r.bswing; }
+    // (#3240) The whole-body pose from the trace: the bot's swing phases (bswing: 0-0.5 the wind-up, 0.5-1 the sweep), its
+    // guard, the scavenger's wind-up, strike and recovery, the hits each takes, a parry, a stun. Ages in seconds (60 steps).
+    auto age = [](double at) { return (float)((R.play - at) / 60.0); };
+    if (r.bphase == (int)MeleePhase::Recovery && R.bPrevPhase != (int)MeleePhase::Recovery) R.bRecAt = R.play;
+    R.bPrevPhase = r.bphase;
+    if (r.bphase == (int)MeleePhase::WindUp) { bot.combat = 1; bot.combatT = r.bswing * 2.0f; }
+    else if (r.bphase == (int)MeleePhase::Hit) { bot.combat = 2; bot.combatT = (r.bswing - 0.5f) * 2.0f; }
+    else if (r.bphase == (int)MeleePhase::Recovery) { bot.combat = 3; bot.combatT = std::min(1.0f, age(R.bRecAt) / 0.4f); }
+    bot.guard = r.bblock != 0;
+    if (age(R.bHitAt) < 1.0f) bot.hitAge = age(R.bHitAt);
+    if (age(R.bParryAt) < 1.0f) bot.parryAge = age(R.bParryAt);
     list.push_back(bot);
     AvatarState sc = MakeAvatar(c, 0x40003237u, cr, ch, R.velC);
     sc.held = "torch";
     sc.suitColor = Color{ 120, 95, 70, 255 };
     sc.model = "creature:cave_scavenger";
     if (r.cwind > 0.0f) { sc.action = 1; sc.actionPhase = r.cwind; } // the arm rises with the wind-up
+    const float since = age(R.cStrikeAt); // (#3240) as HumanoidOf: the strike 0.12 s, the recovery 0.45 s
+    if (r.cmotor == (int)MotorPhase::WindUp && r.cwind > 0.0f && r.strike < 0) { sc.combat = 1; sc.combatT = r.cwind; sc.heavy = r.cheavy != 0; }
+    else if (since < 0.12f) { sc.combat = 2; sc.combatT = since / 0.12f; }
+    else if (since < 0.57f) { sc.combat = 3; sc.combatT = (since - 0.12f) / 0.45f; }
+    if (age(R.cHitAt) < 1.0f) sc.hitAge = age(R.cHitAt);
+    if (r.cstun) sc.stagger = 1.0f;
     list.push_back(sc);
     R.shown = r;
 }
