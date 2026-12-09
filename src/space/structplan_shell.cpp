@@ -337,21 +337,61 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             holes.insert({ R.x + 1, R.y + 1 });
         }
         // Stair cultures: a flight up this room's stairwell when the run fits and the landing room sits above.
-        const int N = st->storeyCells, n = N / 2, off = N % 2, b0 = base - N, km = k - 1, row = R.y + 1;
-        bool stair = st->stairs && R.w >= n + 3 + off && R.h >= 3; // odd storeys: a one-cell entry step bu first (off)
-        for (int j = 0; stair && j < n + off; ++j) {
-            const int bx = R.x + 1 + j;
-            if (wallSet.count({ km, { bx, row } })) { stair = false; break; }
-            bool inGap = false;
-            for (const auto& g : gaps)
-                if (g[0] == km && g[1] == bx && g[2] == row) { inGap = true; break; }
-            if (inGap) { stair = false; break; }
-            bool above = false;
-            for (size_t r = 0; r < p.rooms.size(); ++r)
-                if (p.rooms[r].floor == km && SpPlaced(L.rooms[r]) && SpCellIn(L.rooms[r], bx, row)) { above = true; break; }
-            if (!above) { stair = false; break; }
+        // (#3372) The flight's row is not fixed: a door gap on the floor below can open onto the flight at
+        // R.y + 1 and shut the entry, so every candidate (row, entry bu) is checked for a clear run, a foot,
+        // a side lane and a landing before it wins; the first candidate that passes takes the flight.
+        const int N = st->storeyCells, n = N / 2, off = N % 2, b0 = base - N, km = k - 1;
+        int x0 = R.x + 1, row = R.y + 1;
+        bool stair = false; // odd storeys: a one-cell entry step bu first (off)
+        if (st->stairs && R.w >= n + 3 + off && R.h >= 3)
+            for (int rc = 0; rc < 2 && !stair; ++rc) {
+                const int rowc = rc == 0 ? R.y + 1 : R.y + R.h - 2;
+                if (rc == 1 && rowc == R.y + 1) continue; // a 3-bu room has one row only
+                for (int x0c = R.x + 1; x0c <= R.x + R.w - 2 - (off + n) && !stair; ++x0c) {
+                    const int last = x0c + off + n - 1; // the last bu under the flight
+                    // (a) the run lies in one placed room of the floor below, with no wall and no gap in it
+                    int lr = -1;
+                    for (size_t r = 0; r < p.rooms.size(); ++r)
+                        if (p.rooms[r].floor == km && SpPlaced(L.rooms[r]) && SpCellIn(L.rooms[r], x0c, rowc)) { lr = (int)r; break; }
+                    if (lr < 0) continue;
+                    bool run = true;
+                    for (int bx = x0c; bx <= last && run; ++bx) {
+                        if (!SpCellIn(L.rooms[lr], bx, rowc)) { run = false; break; }
+                        if (wallSet.count({ km, { bx, rowc } })) { run = false; break; }
+                        for (const auto& g : gaps)
+                            if (g[0] == km && g[1] == bx && g[2] == rowc) { run = false; break; }
+                    }
+                    if (!run) continue;
+                    // (b) the foot bu one step before the run: inside that room, no wall
+                    if (!SpCellIn(L.rooms[lr], x0c - 1, rowc) || wallSet.count({ km, { x0c - 1, rowc } })) continue;
+                    // (c) no gap beside or under the run: one would open onto the flight
+                    bool nearGap = false;
+                    for (const auto& g : gaps)
+                        if (g[0] == km && g[1] >= x0c - 2 && g[1] <= last + 1 && std::abs(g[2] - rowc) <= 1) { nearGap = true; break; }
+                    if (nearGap) continue;
+                    // (d) a side lane the whole way along the run: free bu to walk in beside the flight
+                    bool lane = false;
+                    for (int s = 0; s < 2 && !lane; ++s) {
+                        const int laneY = s == 0 ? rowc - 1 : rowc + 1;
+                        bool ok = true;
+                        for (int bx = x0c - 1; bx <= last + 1 && ok; ++bx)
+                            if (!SpCellIn(L.rooms[lr], bx, laneY) || wallSet.count({ km, { bx, laneY } })) ok = false;
+                        lane = ok;
+                    }
+                    if (!lane) continue;
+                    // (e) the landing bu past the flight: in this room's slab, no wall and no gap above
+                    if (!SpCellIn(R, last + 1, rowc) || wallSet.count({ k, { last + 1, rowc } })) continue;
+                    bool landGap = false;
+                    for (const auto& g : gaps)
+                        if (g[0] == k && g[1] == last + 1 && g[2] == rowc) { landGap = true; break; }
+                    if (landGap) continue;
+                    x0 = x0c; row = rowc; stair = true;
+                }
+            }
+        if (stair) {
+            const int last = x0 + off + n - 1;
+            holes = { { last - 1, row }, { last, row } };
         }
-        if (stair) holes = { { R.x + off + n - 1, row }, { R.x + off + n, row } };
         for (int bx = R.x; bx < R.x + R.w; ++bx)
             for (int by = R.y; by < R.y + R.h; ++by) {
                 if (wallSet.count({ k, { bx, by } })) continue;
@@ -376,9 +416,9 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             if (off == 1) // odd storeys start the flight a cell up: a one-cell entry step (4 Cubes) in the bu before it
                 for (int cx = 0; cx < 2; ++cx)
                     for (int cz = 0; cz < 2; ++cz)
-                        add(Part{ PartType::Cube, { 2 * (R.x + 1) + cx, b0, 2 * row + cz }, 0, trimM }, SpRole::Trim);
+                        add(Part{ PartType::Cube, { 2 * x0 + cx, b0, 2 * row + cz }, 0, trimM }, SpRole::Trim);
             for (int j = 0; j < n; ++j) {
-                const int bx = R.x + 1 + off + j;
+                const int bx = x0 + off + j;
                 const Int3 target{ 2 * bx, b0 + off + 2 * j, 2 * row };
                 add(Part{ PartType::Stair, { target.x - mn.x, target.y - mn.y, target.z - mn.z }, (uint8_t)o, trimM }, SpRole::Trim);
                 for (int q = 0; q < j; ++q)
