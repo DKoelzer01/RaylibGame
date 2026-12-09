@@ -187,8 +187,18 @@ grammar and the decode ends on eos). `llmrun check` already runs the compiled gr
 Mask cost (`llmrun maskbench <model.gguf> trade_reply 200`, 2026-12-09, this PC, -O3, quiet slot, real Qwen3 vocab of
 151,936 ids and 333,010 trie nodes, trade grammar with a two-item table, a 56-step walk of the grammar): trie build 34-36
 ms once; `GMask_Compute` mean 20.0-21.8 ms per token (three Q8_0 runs; Q6_K 20.3), p50 26-30 ms, p95 42-45 ms, max 46 ms.
-That is far over the 2 ms/token line and about a third of a token's matvec time (17-21 tokens/s): tracked in #3369
-(grammar mask costs ~21 ms per token on the real vocab). Not optimised in this step.
+That was far over the 2 ms/token line and about a third of a token's matvec time (17-21 tokens/s): tracked in #3369
+(grammar mask costs ~21 ms per token on the real vocab).
+
+Mask cost after #3369 (2026-12-09, same machine, -O3, quiet slot, three runs of `llmrun maskbench <model.gguf> trade_reply 56`,
+`--impl dfa`): the mask is now a lazy byte DFA (`llm_gdfa.*`: `GDfa`, `GDfa_Mask`, `GDfa_Advance`) walking a flat CSR copy of
+the trie (`GFlatTrie`, flatten 14 ms once), with a per-state mask memo (LRU, cap 64) and a state cap (20000) that falls back
+to the NFA path (`Llm_GenerateMaskedDfa`, `*fellBack`). Cold (fresh DFA, lazy fill included) mean 0.70-0.78 ms, p95
+1.4-1.6 ms; warm (DFA kept, memo off) mean 0.64-0.69 ms, p95 1.2-1.4 ms; memo hit under 0.001 ms. The trade grammar
+reaches about 295 DFA states and 30,000 filled transitions. The NFA oracle (`GMask_Compute`) stays and the new masks match
+it byte for byte, eos included (`llmrun maskbench --verify --evals resources/ai/evals/trader-v1.jsonl`: 10 cases, 2204
+steps, 0 mismatches on the real vocab; unit tests cover all 200 cases on the fixture vocab, cold, warm and memo cap 2).
+The mask is no longer a cost worth tuning; the top-k lazy pick (design note option 3) was not needed.
 
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the

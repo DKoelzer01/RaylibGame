@@ -3271,6 +3271,7 @@ bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <functional>
 // #1425: at 30 FPS two 60 Hz sim steps pass between jobs, so 33 ms is due at each start: the job must run the 1 tick plus the
 // remainder it carries, and over a second the ticks run must match real time (40), where one tick a start gave 30.
 TEST(Fluid, TicksDueKeepsRealTimeWhenFramesAreLongerThanATick) {
@@ -3292,5 +3293,204 @@ TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
     EXPECT_NE(CellKey(0, 0, 1030), CellKey(0, 1, -1018));
     EXPECT_NE(CellKey(-1100, 1100, 0), CellKey(-1100, 1099, 0));
     EXPECT_NE(CellKey(5000, -5000, 2000), CellKey(5000, -5000, -2000));
+}
+
+// Reclassifying a wet brick whose ground changed (keepFill: ground added by a terrain edit or a part, #2526 step 5). The water
+// is re-projected onto new cells, so its total in integer fill units must be exact: after = before - what the new ground
+// displaced, and that is exactly the water that stood in cells now solid plus what no longer fits a cell the ground partly fills
+// (shut). Nothing may appear, and cells the ground did not touch must be bit-identical. (The mass ledger has no cause for this
+// loss: the check here is the only accounting of it.) Site axes: e = +x, n = +z, up = +y, so the body-local y of a cell is its
+// height; ground is a signed-height field `sd` (open > 0), density as the terrain's: ISO_LEVEL - sd * gradient per voxel.
+namespace {
+class ReclassField : public DensityField {
+public:
+    explicit ReclassField(std::function<float(Vector3)> f) : sd(std::move(f)) {}
+    float baseDensity(Vector3 p) const override { return ISO_LEVEL - sd(p) * DENSITY_GRADIENT / kVoxelSize; }
+    VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Rock; }
+    Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+    float maxRadius() const override { return 1e6f; }
+private:
+    std::function<float(Vector3)> sd;
+};
+using FieldPtr = std::shared_ptr<const DensityField>;
+// Ground below height `top` cells (the site's y axis), none when top <= 0. Cell edges sit on whole cells (0.25 m by default).
+FieldPtr PlaneGround(float top) { const float cs = WaterField::CellSize(); return std::make_shared<ReclassField>([=](Vector3 p) { return p.y - top * cs; }); }
+FieldPtr SlabGround(float lo, float hi) { const float cs = WaterField::CellSize(); return std::make_shared<ReclassField>([=](Vector3 p) { return std::max(lo * cs - p.y, p.y - hi * cs); }); }
+FieldPtr WallGround(float lo, float hi) { const float cs = WaterField::CellSize(); return std::make_shared<ReclassField>([=](Vector3 p) { return std::max(lo * cs - p.x, p.x - hi * cs); }); }
+FieldPtr NoGround() { return std::make_shared<ReclassField>([](Vector3) { return 1.0f; }); }
+
+struct ReclassRig {
+    Site site;
+    ReclassRig() { site.origin = { 0, 0, 0 }; site.e = { 1, 0, 0 }; site.n = { 0, 0, 1 }; site.u = { 0, 1, 0 }; }
+    static void Classify(const Site& s, Brick& b, FieldPtr f, bool keep) {
+        BodyRef ref; ref.field = std::move(f);
+        uint8_t faces = 0;
+        b.keepFill = keep;
+        ::Classify(s, b, ref, faces);
+    }
+    // A brick classified on `ground`, then filled: each open cell takes fillOf(x, y, z), at most what it holds.
+    std::unique_ptr<Brick> Wet(int bi, int bj, int bk, FieldPtr ground, const std::function<int(int, int, int)>& fillOf) {
+        auto b = std::make_unique<Brick>();
+        b->bi = bi; b->bj = bj; b->bk = bk;
+        Classify(site, *b, ground, false);
+        for (int z = 0; z < B; ++z)
+            for (int y = 0; y < B; ++y)
+                for (int x = 0; x < B; ++x) {
+                    const int i = Idx(x, y, z);
+                    b->fill[i] = (b->flags[i] & kSolid) ? 0 : (uint8_t)std::min(fillOf(x, y, z), 255 - (int)b->shut[i]);
+                }
+        return b;
+    }
+};
+
+struct ReclassTally {
+    long long before = 0, after = 0, inGround = 0, overCap = 0; // fill units; inGround: stood in cells now solid; overCap: no longer fits
+    int solid = 0, bad = 0;                                     // solid cells after; cells not exactly 0 (solid) or min(was, room)
+    ReclassTally& operator+=(const ReclassTally& o) { before += o.before; after += o.after; inGround += o.inGround; overCap += o.overCap; solid += o.solid; bad += o.bad; return *this; }
+};
+ReclassTally ReclassAccount(const Brick& b, const std::array<uint8_t, B3>& was) {
+    ReclassTally t;
+    for (int i = 0; i < B3; ++i) {
+        const bool g = (b.flags[i] & kSolid) != 0;
+        t.before += was[i]; t.after += b.fill[i]; t.solid += g ? 1 : 0;
+        if (g) t.inGround += was[i]; else t.overCap += std::max(0, (int)was[i] - (255 - (int)b.shut[i]));
+        t.bad += (int)b.fill[i] != (g ? 0 : std::min((int)was[i], 255 - (int)b.shut[i])) || b.fill[i] > was[i] ? 1 : 0;
+    }
+    return t;
+}
+// The conservation identity every case must satisfy, then its literal numbers.
+void ExpectLedger(const ReclassTally& t) {
+    EXPECT_EQ(t.bad, 0);
+    EXPECT_EQ(t.before, t.after + t.inGround + t.overCap) << "water created or lost without account";
+}
+} // namespace
+
+// Ground added into a column of full cells: the cells it fills lose their water, every other cell is bit-identical.
+TEST(FluidReclassify, GroundIntoFullCellsDisplacesExactlyTheirWater) {
+    ReclassRig rig;
+    auto b = rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int) { return 255; });
+    EXPECT_EQ(std::count_if(b->flags.begin(), b->flags.end(), [](uint8_t f) { return (f & kSolid) != 0; }), 2 * 256) << "old ground: 2 cells";
+    const auto was = b->fill;
+    ReclassRig::Classify(rig.site, *b, PlaneGround(8.0f), true);
+    const ReclassTally t = ReclassAccount(*b, was);
+    ExpectLedger(t);
+    EXPECT_EQ(t.solid, 8 * 256) << "positive control: the ground really rose to 8 cells";
+    EXPECT_EQ(t.before, 14LL * 256 * 255);
+    EXPECT_EQ(t.inGround, 6LL * 256 * 255); // 391,680
+    EXPECT_EQ(t.overCap, 0);
+    EXPECT_EQ(t.after, 8LL * 256 * 255);    // 522,240
+    for (int z = 8; z < B; ++z) EXPECT_EQ((int)b->fill[Idx(3, 4, z)], 255) << "above the new ground, z " << z;
+}
+
+// Ground added into partly filled cells, topped by a cell it only partly fills (shut 63 of 255): water over the cell's new
+// room is lost, water under it is kept.
+TEST(FluidReclassify, GroundIntoPartlyFilledCellsKeepsWhatStillFits) {
+    ReclassRig rig;
+    auto b = rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int x, int, int z) { return z == 8 ? (x < 8 ? 200 : 100) : 100; });
+    const auto was = b->fill;
+    ReclassRig::Classify(rig.site, *b, PlaneGround(8.25f), true);
+    const ReclassTally t = ReclassAccount(*b, was);
+    ExpectLedger(t);
+    EXPECT_EQ(t.solid, 8 * 256);
+    EXPECT_EQ((int)b->shut[Idx(2, 2, 8)], 63) << "the straddled cell holds 192";
+    EXPECT_EQ((int)b->fill[Idx(2, 2, 8)], 192) << "200 over a cell with room 192";
+    EXPECT_EQ((int)b->fill[Idx(12, 2, 8)], 100) << "100 fits: kept";
+    EXPECT_EQ(t.before, 128LL * 1500 + 128 * 1400);                // 371,200
+    EXPECT_EQ(t.inGround, 256LL * 600);                            // 153,600
+    EXPECT_EQ(t.overCap, 128LL * 8);                               // 1,024
+    EXPECT_EQ(t.after, 128LL * 892 + 128 * 800);                   // 216,576
+}
+
+// Ground added into the middle of a column with water above and below: both parts keep their water exactly, the slab's own
+// cells give theirs up, nothing flows through it.
+TEST(FluidReclassify, GroundIntoTheMiddleOfAWaterColumnKeepsWaterAboveAndBelow) {
+    ReclassRig rig;
+    auto b = rig.Wet(0, 0, 0, NoGround(), [](int, int, int) { return 255; });
+    const auto was = b->fill;
+    ReclassRig::Classify(rig.site, *b, SlabGround(6.0f, 8.0f), true); // whole cells 6 and 7
+    ReclassTally t = ReclassAccount(*b, was);
+    ExpectLedger(t);
+    EXPECT_EQ(t.solid, 2 * 256) << "positive control: the slab is ground now";
+    EXPECT_EQ(t.before, 16LL * 256 * 255); // 1,044,480
+    EXPECT_EQ(t.inGround, 2LL * 256 * 255); // 130,560
+    EXPECT_EQ(t.overCap, 0);
+    EXPECT_EQ(t.after, 14LL * 256 * 255);   // 913,920
+    for (int z = 0; z < B; ++z) if (z != 6 && z != 7) EXPECT_EQ((int)b->fill[Idx(9, 9, z)], 255) << "z " << z;
+
+    // The same slab raised by a quarter cell: its top cuts cell 8 (room 192), its foot leaves cell 5 whole.
+    auto c = rig.Wet(0, 0, 0, NoGround(), [](int, int, int) { return 255; });
+    ReclassRig::Classify(rig.site, *c, SlabGround(6.25f, 8.25f), true);
+    t = ReclassAccount(*c, was);
+    ExpectLedger(t);
+    EXPECT_EQ(t.solid, 2 * 256);
+    EXPECT_EQ((int)c->shut[Idx(9, 9, 8)], 63);
+    EXPECT_EQ((int)c->shut[Idx(9, 9, 5)], 0);
+    EXPECT_EQ(t.inGround, 2LL * 256 * 255);   // 130,560
+    EXPECT_EQ(t.overCap, 256LL * 63);         // 16,128
+    EXPECT_EQ(t.after, 3507LL * 256);         // 897,792
+}
+
+// Ground rising through a brick border (z = 16 cells), and a wall across a side border (x = 16 cells): the water in both
+// bricks is accounted for, none is moved or lost at the seam.
+TEST(FluidReclassify, GroundAcrossABrickBorderAccountsBothBricks) {
+    ReclassRig rig;
+    const auto full = [](int, int, int) { return 255; };
+    auto lo = rig.Wet(0, 0, 0, NoGround(), full), hi = rig.Wet(0, 0, 1, NoGround(), full);
+    const auto wasLo = lo->fill, wasHi = hi->fill;
+    ReclassRig::Classify(rig.site, *lo, PlaneGround(18.25f), true);
+    ReclassRig::Classify(rig.site, *hi, PlaneGround(18.25f), true);
+    const ReclassTally a = ReclassAccount(*lo, wasLo), c = ReclassAccount(*hi, wasHi);
+    ExpectLedger(a); ExpectLedger(c);
+    EXPECT_EQ(a.solid, 4096) << "the lower brick is all ground";
+    EXPECT_EQ(a.after, 0);
+    EXPECT_EQ(a.inGround, 1044480LL);
+    EXPECT_EQ(c.solid, 2 * 256) << "the upper brick: cells 16 and 17";
+    EXPECT_EQ((int)hi->shut[Idx(5, 5, 2)], 63) << "cell 18 is cut by the plane";
+    EXPECT_EQ(c.inGround, 2LL * 256 * 255);
+    EXPECT_EQ(c.overCap, 256LL * 63);
+    EXPECT_EQ(c.after, 897792LL);
+    EXPECT_EQ(a.before + c.before - (a.after + c.after), a.inGround + c.inGround + a.overCap + c.overCap) << "both bricks together";
+
+    // A wall one cell either side of x = 16: the border runs through it.
+    auto w0 = rig.Wet(0, 0, 0, NoGround(), full), w1 = rig.Wet(1, 0, 0, NoGround(), full);
+    const auto was0 = w0->fill, was1 = w1->fill;
+    ReclassRig::Classify(rig.site, *w0, WallGround(15.0f, 17.0f), true);
+    ReclassRig::Classify(rig.site, *w1, WallGround(15.0f, 17.0f), true);
+    ReclassTally t = ReclassAccount(*w0, was0);
+    t += ReclassAccount(*w1, was1);
+    ExpectLedger(t);
+    EXPECT_EQ(t.solid, 2 * 256) << "one cell of the wall in each brick";
+    EXPECT_EQ((int)(w0->flags[Idx(15, 3, 3)] & kSolid), (int)kSolid);
+    EXPECT_EQ((int)(w1->flags[Idx(0, 3, 3)] & kSolid), (int)kSolid);
+    EXPECT_EQ(t.before, 2LL * 4096 * 255);  // 2,088,960
+    EXPECT_EQ(t.inGround, 2LL * 256 * 255); // 130,560
+    EXPECT_EQ(t.overCap, 0);
+    EXPECT_EQ(t.after, 2LL * 3840 * 255);   // 1,958,400
+    EXPECT_EQ((int)w0->fill[Idx(14, 3, 3)], 255);
+    EXPECT_EQ((int)w1->fill[Idx(1, 3, 3)], 255);
+}
+
+// Nothing changed: the reclassified brick is bit-identical (fill, flags, shut, target), and again on a second pass. Control:
+// raising the ground then changes it.
+TEST(FluidReclassify, ReclassifyWithNoChangeKeepsEveryCellBitIdentical) {
+    ReclassRig rig;
+    uint32_t seed = 12345;
+    auto b = rig.Wet(0, 0, 0, PlaneGround(5.25f), [&](int, int, int) { seed = seed * 1664525u + 1013904223u; return (int)(seed >> 24); });
+    const auto fill = b->fill, flags = b->flags, shut = b->shut, target = b->target;
+    long long total = 0; for (uint8_t f : fill) total += f;
+    EXPECT_GT(total, 0) << "the fixture holds water";
+    for (int pass = 0; pass < 2; ++pass) {
+        ReclassRig::Classify(rig.site, *b, PlaneGround(5.25f), true);
+        EXPECT_TRUE(b->fill == fill) << "pass " << pass;
+        EXPECT_TRUE(b->flags == flags) << "pass " << pass;
+        EXPECT_TRUE(b->shut == shut) << "pass " << pass;
+        EXPECT_TRUE(b->target == target) << "pass " << pass;
+    }
+    ReclassRig::Classify(rig.site, *b, PlaneGround(9.0f), true);
+    EXPECT_FALSE(b->fill == fill) << "positive control: ground added changes the fills";
+    EXPECT_FALSE(b->flags == flags) << "positive control: and the solid mask";
+    const ReclassTally t = ReclassAccount(*b, fill);
+    ExpectLedger(t);
+    EXPECT_GT(t.inGround, 0);
 }
 #endif

@@ -2,6 +2,7 @@
 // no resistances yet, so 4 of 4) and brings its effect: heat burns, cold chills (and slows it), energy shocks (the wind-up
 // interrupt), a slash heavy bleeds, a bite poisons; blunt and pierce bring none. Then a second of standing still: the burn,
 // bleed and poison take health over time. Last (#1374), the player is poisoned and eats bitterroot while full: it cures.
+// (#3368) A hit may also carry a second component: a slash of 4 with 2 cold on a hornhide deals 6.
 #include "scenario.h"
 #include "animals.h"
 #include "combat.h"
@@ -70,6 +71,8 @@ SCENARIO("combat/damage-types") {
             }
             c.check(std::string(k.name) + ": brings " + StatusKind_Name(k.want), got);
         }
+        // (#3368) A hornhide has no resistances, so a slash hit of 4 with a second component of 2 cold deals 6.
+        { const int i = Fresh(c); if (c.check("a hornhide for the second component", i >= 0)) { DamageEvent e; e.amount = 4.0f; e.type = DamageType::Slash; e.extraAmount = 2.0f; e.extraType = DamageType::Cold; float dealt = 0.0f; Animals_HitEvent(i, e, &dealt); c.near("second component: damage dealt is the sum", dealt, 6.0, 1e-4); } }
         // One hornhide that burns, bleeds and is poisoned at once: its health falls over time.
         S.idx = Fresh(c);
         if (S.idx < 0) { c.fail("no hornhide"); return true; }

@@ -71,7 +71,7 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
 - Multiplayer sends the copy data; a protocol number if the instance data's wire form changes.
 
 ## Build order (one PR each; after the #3330 armour rework)
-1. DONE in the slice-1 PR: item copy data + rarity + affix table + stat block + tooltips (rarity colours, compare with worn). Notes: armour affixes scale by slot share (head 0.15, chest 0.40, legs 0.30, feet 0.15; revert by dropping the multiply in Gear_ModsOf, #2479); elemental-damage affixes are live=0 (#3368); a copy above Common prints "quality NNN%" not the grade word.
+1. DONE in the slice-1 PR: item copy data + rarity + affix table + stat block + tooltips (rarity colours, compare with worn). Notes: armour affixes scale by slot share (head 0.15, chest 0.40, legs 0.30, feet 0.15; revert by dropping the multiply in Gear_ModsOf, #2479); the elemental-damage affixes (add_heat, add_cold, add_energy) went live in #3368: a second component on the weapon's DamageEvent (`extraAmount`/`extraType`), flat points per light hit (x1.8 on a heavy, GUESS), resisted on its own type; bows and thrown weapons do not carry it yet (a projectile has no weapon data); a copy above Common prints "quality NNN%" not the grade word.
 2. Loot rolls in POI chests and creature drops (per player).
 3. Salvage + crafting-bench affix.
 4. Reforging station, affix transfer, socketing station.

@@ -42,6 +42,10 @@ float Damage_Apply(float amount, DamageType type, const Resistances& res, bool i
     return std::max(amount * kMinDamageShare, afterArmour);
 }
 
+float Damage_ApplyEvent(float amount, DamageType type, float extra, DamageType extraType, const Resistances& res, bool ignoresArmour) {
+    return Damage_Apply(amount, type, res, ignoresArmour) + (extra > 0.0f ? Damage_Apply(extra, extraType, res, ignoresArmour) : 0.0f);
+}
+
 StatusKind Status_FromHit(DamageType type, StatusKind explicitStatus, bool heavy, bool fromBehind, bool bite) {
     if (explicitStatus != StatusKind::None) return explicitStatus;
     switch (type) {
@@ -151,6 +155,27 @@ TEST(Damage, FormulaResistanceArmourAndFloor) {
     EXPECT_FLOAT_EQ(Damage_Apply(20.0f, DamageType::Heat, res), 2.0f);              // immune still takes the floor
     Resistances weak; weak.r[(int)DamageType::Blunt] = -0.5f;
     EXPECT_FLOAT_EQ(Damage_Apply(20.0f, DamageType::Blunt, weak), 30.0f);           // (#1228) a weakness: x1.5
+}
+
+// (#3368) A hit's second component: resisted on its own type, and nothing at all when there is none.
+TEST(Damage, SecondComponentIsResistedOnItsOwnType) {
+    Resistances res; res.r[(int)DamageType::Slash] = 0.2f; res.r[(int)DamageType::Heat] = 0.5f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(10.0f, DamageType::Slash, 4.0f, DamageType::Heat, res), 10.0f); // 8 + 2
+}
+
+TEST(Damage, NoSecondComponentIsTheSameAsBefore) {
+    struct Case { float amount; DamageType type; Resistances res; bool ignoresArmour; float expect; };
+    const Case cases[] = {
+        { 20.0f, DamageType::Blunt, {}, false, 20.0f },
+        { 20.0f, DamageType::Slash, [] { Resistances r; r.r[(int)DamageType::Slash] = 0.5f; r.armour = 3.0f; return r; }(), false, 7.0f },
+        { 20.0f, DamageType::Slash, [] { Resistances r; r.r[(int)DamageType::Slash] = 0.5f; r.armour = 3.0f; return r; }(), true, 10.0f },
+        { 20.0f, DamageType::Blunt, [] { Resistances r; r.armour = 100.0f; return r; }(), false, 2.0f },
+        { 20.0f, DamageType::Blunt, [] { Resistances r; r.r[(int)DamageType::Blunt] = -0.5f; return r; }(), false, 30.0f },
+    };
+    for (const Case& c : cases) {
+        EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), Damage_Apply(c.amount, c.type, c.res, c.ignoresArmour));
+        EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), c.expect);
+    }
 }
 
 TEST(Damage, StatusFromHit) {
