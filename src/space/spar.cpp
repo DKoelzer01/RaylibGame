@@ -270,20 +270,27 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     bot.pos = { 0.0f, 0.0f, 0.0f };
     bot.rng = fightSeed | 1u;
     bot.baseDamage = cfg.botBaseDamage;
+    // (#3282) The kit is drawn first: with a roster on top of it (#3251) its shield rule has to reach the policy too.
+    const bool kitOn = cfg.kitMode != 0;
+    GymKit kit;
+    if (kitOn) {
+        kit = cfg.kitFixed ? *cfg.kitFixed : Gym_KitDraw(fightSeed ^ 0x5bd1e995u, cfg.kitMode);
+        if (cfg.kitMelee) kit.ranged = 0; // (#3251) melee only: the gym's bow always hits
+    }
     // (#3246) A roster draw decides the cell this fight runs against; no roster asks for the level's policy as it is.
     SparRosterEntry rosterEntry;
-    const bool rostered = cfg.rosterTiers != 0 && cfg.kitMode == 0; // (#3282) a kit replaces the roster: its shield rule is applied once, by Gym_KitEquip
+    const bool rostered = cfg.rosterTiers != 0 && (cfg.kitMode == 0 || cfg.kitOnRoster); // (#3282) a kit replaces the roster unless #3251 puts it on top: then its shield rule is applied once, by the policy
     if (rostered) {
         const SparRosterEntry e = cfg.rosterFixed ? *cfg.rosterFixed : SparRoster_Draw(fightSeed, cfg.rosterTiers, cfg.rosterSet);
-        rosterEntry = e;
-        bot.pol = SparRoster_Policy(e, fightSeed ^ 0x5BD1E995u); // (#3251) its own stream: the jitter must not repeat the fight's other draws
-        SparRoster_Equip(bot, e, cfg.botBaseDamage);
+        rosterEntry = e; // (#3251) the cell's style and tier are recorded whatever the kit does to its gear
+        SparRosterEntry pe = e;
+        if (kitOn) pe.kit = kit.shield ? SparKit::SwordShield : SparKit::Spear; // (#3251) the policy's shield rule matches the kit
+        bot.pol = SparRoster_Policy(pe, fightSeed ^ 0x5BD1E995u); // (#3251) its own stream: the jitter must not repeat the fight's other draws
+        if (!kitOn) SparRoster_Equip(bot, e, cfg.botBaseDamage); // (#3251) with a kit on top Gym_KitEquip carries the gear
     } else {
         bot.pol = Spar_PolicyAtLevel(cfg.policy, cfg.botLevel);
     }
-    const bool kitOn = cfg.kitMode != 0;
-    GymKit kit;
-    if (kitOn) { kit = cfg.kitFixed ? *cfg.kitFixed : Gym_KitDraw(fightSeed ^ 0x5bd1e995u, cfg.kitMode); Gym_KitEquip(bot, kit, cfg.botBaseDamage); }
+    if (kitOn) Gym_KitEquip(bot, kit, cfg.botBaseDamage);
     bot.pol.faces = !legacy;
     bot.heading = 0.0f; // the creatures start along +z
     const bool poiseOn = !legacy && Combat3_On();
@@ -729,6 +736,9 @@ static std::vector<GymFight> GymRunAllAt(const GymConfig& cfg) {
         else if (key == "mt_backrange") spec.mt.backRange = v;
         else if (key == "mt_calmafter") spec.mt.calmAfter = v;
         else if (key == "mt_swingdecay") spec.mt.swingDecay = v;
+        else if (key == "cn_recoverattack") spec.cn.recoverAttack = v;
+        else if (key == "cn_windback") spec.cn.windBack = v;
+        else if (key == "cn_guardfeint") spec.cn.guardFeint = v;
         else { printf("gym: unknown --gym-set key '%s'\n", key.c_str()); return {}; }
         if (to == std::string::npos) break;
         at = to + 1;
@@ -973,12 +983,14 @@ int Gym_Main(int argc, char** argv) {
             tracePath = argv[++i];
         } else if (!strcmp(argv[i], "--gym-trace-every") && i + 1 < argc) {
             cfg.traceEvery = std::max(1, atoi(argv[++i]));
+        } else if (!strcmp(argv[i], "--gym-kit-on-roster")) {
+            cfg.kitOnRoster = true; cfg.kitMelee = true; // (#3251) a kit on top of the roster (style and tier from the roster, gear from the kit), melee only, as the search runs it
         } else if (!strcmp(argv[i], "--gym-roster-report")) {
             report = true;                              // (#3246) print the roster report and stop
         }
     }
 
-    if (!report && cfg.rosterTiers != 0 && cfg.kitMode != 0) { printf("gym: --gym-roster and --gym-kits are exclusive (a kit replaces the roster)\n"); return 1; }
+    if (!report && !cfg.kitOnRoster && cfg.rosterTiers != 0 && cfg.kitMode != 0) { printf("gym: --gym-roster and --gym-kits are exclusive (a kit replaces the roster)\n"); return 1; }
 
     if (report) return SparRoster_Report(cfg.creature, cfg.group, cfg.fights, cfg.seed, cfg.rosterTiers ? cfg.rosterTiers : 15, cfg.rosterSet, stdout);
 
@@ -2077,6 +2089,42 @@ TEST(GymKitFight, KitReplacesRoster) {
     for (const GymFight& f : fights) {
         EXPECT_TRUE(f.gymKitOn);
         EXPECT_LT(f.style, 0) << "the roster is ignored when a kit is on";
+    }
+}
+
+// (#3251) A kit on top of the roster: the roster keeps the cell's style and tier, the kit takes the gear, melee only.
+TEST(GymKitFight, KitOnRosterMeleeOnly) {
+    // kitMelee: nothing is ever shot, and every fight still carries a roster cell.
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 12, 42, 1.0f);
+        cfg.rosterTiers = 15;
+        cfg.rosterSet = 0;
+        cfg.kitMode = 1;
+        cfg.kitOnRoster = true;
+        cfg.kitMelee = true;
+        const std::vector<GymFight> fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 12u);
+        for (const GymFight& f : fights) {
+            EXPECT_TRUE(f.gymKitOn);
+            EXPECT_EQ(f.gymKit.ranged, 0);
+            EXPECT_GE(f.style, 0);
+            EXPECT_GE(f.tier, 0);
+            EXPECT_EQ(f.botShots, 0);
+        }
+    }
+    // kitMelee off: the same draw still hands out its ranged (kitMode 1 draws 0..2), so some fight carries one.
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 40, 42, 1.0f);
+        cfg.rosterTiers = 15;
+        cfg.rosterSet = 0;
+        cfg.kitMode = 1;
+        cfg.kitOnRoster = true;
+        cfg.kitMelee = false;
+        const std::vector<GymFight> fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 40u);
+        bool ranged = false;
+        for (const GymFight& f : fights) if (f.gymKit.ranged != 0) { ranged = true; break; }
+        EXPECT_TRUE(ranged) << "no ranged kit among the 40 fights of seed 42";
     }
 }
 #endif
