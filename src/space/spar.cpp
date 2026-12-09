@@ -3,6 +3,8 @@
 #include "animals.h"
 #include "sparroster.h"
 #include "survival.h"
+#include "rangedweapons.h"
+#include "projectiles.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -237,6 +239,9 @@ constexpr float kSeparation = 1.0f;                                           //
 constexpr float kStoneSpeed = 16.0f, kStoneHit = 0.9f;                        // a thrown stone (animals.cpp ThrowAt: 16 m/s); how near it must land
 }
 
+// (#3290 interim) The game builds a creature's Senses only for the local player within kSenseRange (animals.cpp); the gym matches it unless legacy.
+static Senses GymSensesFor(SenseHistory& h, const Senses& cur, double now, float delay, float dist, bool legacy) { return (legacy || dist < kSenseRange) ? Senses_Delayed(h, cur, now, delay) : Senses{}; }
+
 float Gym_HitBeast(GymBeast& g, const CreatureSpec& c, float baseDamage, const MeleeState& m, const WeaponSpec& w, bool poiseOn, bool* staggered) {
     float amount = Melee_Damage(baseDamage, m);
     if (staggered) *staggered = false;
@@ -267,15 +272,18 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
     bot.baseDamage = cfg.botBaseDamage;
     // (#3246) A roster draw decides the cell this fight runs against; no roster asks for the level's policy as it is.
     SparRosterEntry rosterEntry;
-    const bool rostered = cfg.rosterTiers != 0;
+    const bool rostered = cfg.rosterTiers != 0 && cfg.kitMode == 0; // (#3282) a kit replaces the roster: its shield rule is applied once, by Gym_KitEquip
     if (rostered) {
         const SparRosterEntry e = cfg.rosterFixed ? *cfg.rosterFixed : SparRoster_Draw(fightSeed, cfg.rosterTiers, cfg.rosterSet);
         rosterEntry = e;
-        bot.pol = SparRoster_Policy(e, fightSeed);
+        bot.pol = SparRoster_Policy(e, fightSeed ^ 0x5BD1E995u); // (#3251) its own stream: the jitter must not repeat the fight's other draws
         SparRoster_Equip(bot, e, cfg.botBaseDamage);
     } else {
         bot.pol = Spar_PolicyAtLevel(cfg.policy, cfg.botLevel);
     }
+    const bool kitOn = cfg.kitMode != 0;
+    GymKit kit;
+    if (kitOn) { kit = cfg.kitFixed ? *cfg.kitFixed : Gym_KitDraw(fightSeed ^ 0x5bd1e995u, cfg.kitMode); Gym_KitEquip(bot, kit, cfg.botBaseDamage); }
     bot.pol.faces = !legacy;
     bot.heading = 0.0f; // the creatures start along +z
     const bool poiseOn = !legacy && Combat3_On();
@@ -313,11 +321,19 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
 
     GymFight result;
     if (rostered) { result.style = (int)rosterEntry.style; result.tier = (int)rosterEntry.tier; result.kit = (int)rosterEntry.kit; }
+    if (kitOn) { result.gymKitOn = true; result.gymKit = kit; }
     result.botHealth = 100.0f;
     result.creatureHealth = cfg.creatureHealth * (float)n;
     result.botStaminaMin = 100.0f;
 
     const int maxSteps = (int)(cfg.maxSeconds * 60.0f);
+
+    // (#3282) The kit's ranged option: headless, no projectile world, a simple model.
+    const Launcher* lau = (kitOn && kit.ranged) ? Launcher_Find(kit.ranged == 2 ? "bow" : "sling") : nullptr;
+    ProjKind pk{}; bool pkOk = false;
+    if (lau) pkOk = Proj_KindNamed(!lau->kind.empty() ? lau->kind : (lau->ammo.empty() ? std::string() : lau->ammo[0]), pk);
+    struct Shot { double landAt; Vector3 at; float dmg; DamageType type; float radius; };
+    std::vector<Shot> shots; double nextShot = 0.0;
 
     for (int i = 0; i < maxSteps; ++i) {
         const double now = i * (1.0 / 60.0);
@@ -415,7 +431,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 cur.phase = (uint8_t)bot.melee.phase; cur.heavy = bot.melee.heavy;
                 cur.guardUp = bot.blocking; cur.winded = Spar_Winded(bot, now);
                 cur.weaponClass = (uint8_t)WeaponClass::Sword; cur.weaponReach = bot.weapon.reach; cur.weaponArcDeg = bot.weapon.arcDeg;
-                bi.sense = Senses_Delayed(g.sh, cur, now, cfg.senseDelay);
+                bi.sense = GymSensesFor(g.sh, cur, now, cfg.senseDelay, dist, legacy);
                 for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && Vector3Distance(beasts[(size_t)j].pos, g.pos) < 10.0f) ++bi.sense.alliesNear;
 
                 o = Brain_Step(g.bs, c, bi, dt);
@@ -460,10 +476,12 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                 int code = 4;
                 if (dist <= c.reach + 0.4f) {
                     const float dmg = c.damage * (o.heavy ? c.heavyDamage : 1.0f) * cfg.threatScale;
+                    const float hp0 = bot.health;
                     const StrikeResult r = Spar_Receive(bot, now, dmg, c.type, true, Spar_Faces(bot, g.pos), c.poise > 0.0f ? c.poise : -1.0f, o.heavy);
                     ++result.strikes[(int)r];
                     code = (int)r;
                     Move_NoteStrike(g.bs.mem, r);
+                    if (!legacy && (r == StrikeResult::Hit || r == StrikeResult::Blocked)) { Move_NoteHit(g.bs.mem, hp0 - bot.health, dmg); ++result.hitsNoted; if (k == 0) result.efficacyMin = std::min(result.efficacyMin, g.bs.mem.efficacy); } // (#3282) own-hit efficacy, as animals.cpp does for a hit that landed or was blocked
                     if (r == StrikeResult::Hit && baitFlag && now - baitAt < 3.0) { ++result.baitPaid; baitFlag = false; }
                     if (r == StrikeResult::Parried) { // (#1218) the attacker staggers 2 s
                         if (poiseOn) Poise_Stagger(g.poise, PoiseTune::kParryStaggerTime);
@@ -571,6 +589,46 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             }
         }
 
+        // (#3282) Shots in the air: straight flight, the first beast on the line takes it.
+        for (size_t s = 0; s < shots.size();) {
+            if (shots[s].landAt > now) { ++s; continue; }
+            const Shot sh = shots[s];
+            shots.erase(shots.begin() + (long)s);
+            const Vector3 ray = Vector3Subtract(sh.at, bot.pos);
+            const float rayLen = Vector3Length(ray);
+            if (rayLen < 1e-6f) continue;
+            const Vector3 dir = Vector3Scale(ray, 1.0f / rayLen);
+            int best = -1; float bestAlong = 1e9f;
+            for (int k = 0; k < n; ++k) {
+                const GymBeast& g = beasts[(size_t)k];
+                if (g.hp <= 0.0f) continue;
+                const Vector3 toG = Vector3Subtract(g.pos, bot.pos);
+                const float along = toG.x * dir.x + toG.z * dir.z;
+                if (along <= 0.0f) continue; // behind the bot
+                const float lateral = sqrtf(std::max(0.0f, Vector3LengthSqr(toG) - along * along));
+                if (lateral > GymTune::kCapR + sh.radius + 0.25f) continue;
+                if (along < bestAlong) { bestAlong = along; best = k; }
+            }
+            if (best < 0) continue;
+            GymBeast& g = beasts[(size_t)best];
+            g.hp -= Damage_Apply(sh.dmg, sh.type, c.resist);
+            g.hurt = true;
+            ++result.botShotHits;
+        }
+
+        // (#3282) Fire: idle, unblocked, rested and out of melee reach.
+        if (lau && pkOk && bot.melee.phase == MeleePhase::Idle && !bot.blocking && now >= nextShot &&
+            d0[(size_t)focus] > bot.weapon.reach + 1.0f && d0[(size_t)focus] <= 30.0f &&
+            bot.stamina >= lau->stamina && !Spar_Winded(bot, now)) {
+            bot.stamina -= lau->stamina;
+            bot.staminaUsedAt = now;
+            ++result.botShots;
+            const ProjKindSpec& ks = Proj_Kind(pk);
+            const float spd = std::max(1.0f, Launcher_Speed(*lau, ks.speed, 1.0f));
+            shots.push_back({ now + lau->draw + d0[(size_t)focus] / spd, fg.pos, ks.damage * Launcher_DamageShare(*lau, 1.0f) * lau->damage, lau->hasType ? lau->type : ks.type, ks.radius });
+            nextShot = now + lau->draw + lau->rate;
+        }
+
         // Trace row (read-only; the first creature): every traceEvery steps, plus the last step and either side's last step.
         const GymBeast& t0 = beasts[0];
         int alive = 0;
@@ -618,6 +676,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
 
     result.seconds = result.steps / 60.0;
     result.botSwings = bot.swings;
+    result.efficacy = beasts[0].bs.mem.efficacy;
     result.botHealth = bot.health;
     result.botStaggers = bot.staggers;
     result.creatureHealth = 0.0f;
@@ -663,6 +722,13 @@ static std::vector<GymFight> GymRunAllAt(const GymConfig& cfg) {
         else if (key == "windup") spec.windUp = v;
         else if (key == "damage") spec.damage = v;
         else if (key == "feintgap") spec.feintGap = v;
+        else if (key == "mt_swingback") spec.mt.swingBack = v;
+        else if (key == "mt_swingheavy") spec.mt.swingHeavy = v;
+        else if (key == "mt_swingcircle") spec.mt.swingCircle = v;
+        else if (key == "mt_circlerange") spec.mt.circleRange = v;
+        else if (key == "mt_backrange") spec.mt.backRange = v;
+        else if (key == "mt_calmafter") spec.mt.calmAfter = v;
+        else if (key == "mt_swingdecay") spec.mt.swingDecay = v;
         else { printf("gym: unknown --gym-set key '%s'\n", key.c_str()); return {}; }
         if (to == std::string::npos) break;
         at = to + 1;
@@ -897,6 +963,12 @@ int Gym_Main(int argc, char** argv) {
             else if (!strcmp(set, "held")) cfg.rosterSet = 1;
             else if (!strcmp(set, "all")) cfg.rosterSet = 2;
             else { printf("gym: unknown roster set\n"); return 1; }
+        } else if (!strcmp(argv[i], "--gym-kits") && i + 1 < argc) {
+            const char* set = argv[++i];                      // (#3282) which kit sets the gym draws from
+            if (!strcmp(set, "train")) cfg.kitMode = 1;
+            else if (!strcmp(set, "held")) cfg.kitMode = 2;
+            else if (!strcmp(set, "any")) cfg.kitMode = 3;
+            else { printf("gym: unknown kit set\n"); return 1; }
         } else if (!strcmp(argv[i], "--gym-trace") && i + 1 < argc) {
             tracePath = argv[++i];
         } else if (!strcmp(argv[i], "--gym-trace-every") && i + 1 < argc) {
@@ -905,6 +977,8 @@ int Gym_Main(int argc, char** argv) {
             report = true;                              // (#3246) print the roster report and stop
         }
     }
+
+    if (!report && cfg.rosterTiers != 0 && cfg.kitMode != 0) { printf("gym: --gym-roster and --gym-kits are exclusive (a kit replaces the roster)\n"); return 1; }
 
     if (report) return SparRoster_Report(cfg.creature, cfg.group, cfg.fights, cfg.seed, cfg.rosterTiers ? cfg.rosterTiers : 15, cfg.rosterSet, stdout);
 
@@ -953,6 +1027,7 @@ int Gym_Main(int argc, char** argv) {
             f.botStaggers, f.creatureStaggers, f.windsBroken, f.feints, f.feintsBaited, f.baitPaid, f.stones, f.stoneHits, f.left);
         // (#3246) The cell the roster drew for this fight, when the gym ran one.
         if (f.style >= 0) printf(" style=%s tier=%s kit=%s", SparStyle_Name((SparStyle)f.style), SparTier_Name((SparTier)f.tier), SparKit_Name((SparKit)f.kit));
+        if (f.gymKitOn) printf(" gymkit=%s eff=%.2f effmin=%.2f noted=%d shots=%d shothits=%d", Gym_KitName(f.gymKit).c_str(), f.efficacy, f.efficacyMin, f.hitsNoted, f.botShots, f.botShotHits);
         printf("\n");
     }
 
@@ -1126,6 +1201,16 @@ TEST(Spar, ThinkReactsToAWindUp) {
     }
     EXPECT_EQ(dodgeCount, 1);
     EXPECT_EQ(raiseCount, 0);
+}
+
+TEST(Spar, SensesBeyondSixMetresAreEmpty) {
+    Senses cur; cur.known = true; cur.phase = 2; cur.guardUp = true;
+    SenseHistory h4, h10, hl;
+    const Senses near4 = GymSensesFor(h4, cur, 1.0, 0.0f, 4.0f, false);
+    EXPECT_TRUE(near4.known); EXPECT_EQ(near4.phase, 2); EXPECT_TRUE(near4.guardUp);
+    const Senses far10 = GymSensesFor(h10, cur, 1.0, 0.0f, 10.0f, false);
+    EXPECT_FALSE(far10.known); EXPECT_FALSE(far10.guardUp);
+    EXPECT_TRUE(GymSensesFor(hl, cur, 1.0, 0.0f, 10.0f, true).known) << "legacy keeps the old every-distance senses";
 }
 
 TEST(Spar, HeavyOddsOneHoldsAHeavy) {
@@ -1850,5 +1935,148 @@ TEST(GymFidelity, PlainStrikeIsDefended) {
     }
     EXPECT_GT(total, 20);
     EXPECT_GT(blocked + parried, 0) << "the bot defends plain strikes";
+}
+
+TEST(GymKitFight, KitRecordedPerFightFromTheSeed) {
+    // kitMode=1: training kits, 12 fights
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 12, 42, 1.0f);
+        cfg.kitMode = 1;
+        auto run1 = Gym_RunAll(cfg);
+        auto run2 = Gym_RunAll(cfg);
+        ASSERT_EQ(run1.size(), 12u);
+        ASSERT_EQ(run2.size(), 12u);
+        std::set<std::string> names;
+        for (size_t i = 0; i < run1.size(); ++i) {
+            EXPECT_TRUE(run1[i].gymKitOn);
+            std::string n1 = Gym_KitName(run1[i].gymKit);
+            std::string n2 = Gym_KitName(run2[i].gymKit);
+            EXPECT_EQ(n1, n2);
+            EXPECT_FALSE(Gym_KitHeldOut(run1[i].gymKit));
+            names.insert(n1);
+        }
+        EXPECT_GE((int)names.size(), 3);
+    }
+    // kitMode=2: held-out kits only
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 12, 42, 1.0f);
+        cfg.kitMode = 2;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 12u);
+        for (const GymFight& f : fights) {
+            EXPECT_TRUE(Gym_KitHeldOut(f.gymKit));
+        }
+    }
+    // kitMode=0: no kit
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 5, 42, 1.0f);
+        cfg.kitMode = 0;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 5u);
+        for (const GymFight& f : fights) {
+            EXPECT_FALSE(f.gymKitOn);
+        }
+    }
+}
+
+TEST(GymKitFight, EfficacyBacksOffUnderArmour) {
+    // No armour: efficacyMin == 1.0f for every fight with hitsNoted > 0
+    {
+        const GymKit noArmour{ WeaponClass::Sword, false, 0.0f, 0 };
+        GymConfig cfg = GymCfgFor("cave_scavenger", 30, 3, 1.0f);
+        cfg.kitMode = 3;
+        cfg.kitFixed = &noArmour;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 30u);
+        for (const GymFight& f : fights) {
+            if (f.hitsNoted > 0) {
+                EXPECT_FLOAT_EQ(f.efficacyMin, 1.0f);
+            }
+        }
+    }
+    // Armour 6: at least one fight has hitsNoted > 0 and efficacyMin < 0.8f
+    {
+        const GymKit armoured{ WeaponClass::Sword, false, 6.0f, 0 };
+        GymConfig cfg = GymCfgFor("cave_scavenger", 30, 3, 1.0f);
+        cfg.kitMode = 3;
+        cfg.kitFixed = &armoured;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 30u);
+        bool found = false;
+        for (const GymFight& f : fights) {
+            if (f.hitsNoted > 0 && f.efficacyMin < 0.8f) { found = true; break; }
+        }
+        EXPECT_TRUE(found) << "with armour 6, some fight should have efficacyMin < 0.8f";
+    }
+}
+
+TEST(GymKitFight, EfficacyFedWithoutKit) {
+    // kitMode=0, not legacy: efficacy is fed without a kit
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 30, 3, 1.0f);
+        cfg.kitMode = 0;
+        cfg.legacy = false;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 30u);
+        bool found = false;
+        for (const GymFight& f : fights) {
+            if (f.hitsNoted > 0 && f.efficacyMin < 1.0f) { found = true; break; }
+        }
+        EXPECT_TRUE(found) << "some fight should have hitsNoted > 0 and efficacyMin < 1.0f";
+    }
+    // kitMode=0, legacy: efficacy is not fed
+    {
+        GymConfig cfg = GymCfgFor("cave_scavenger", 30, 3, 1.0f);
+        cfg.kitMode = 0;
+        cfg.legacy = true;
+        auto fights = Gym_RunAll(cfg);
+        ASSERT_EQ(fights.size(), 30u);
+        for (const GymFight& f : fights) {
+            EXPECT_EQ(f.hitsNoted, 0);
+            EXPECT_FLOAT_EQ(f.efficacyMin, 1.0f);
+        }
+    }
+}
+
+// (#3282) The gym bot shoots its ranged kit: headless, a simple model.
+TEST(GymKitFight, ShootersShoot) {
+    auto runWith = [&](uint8_t ranged) {
+        const GymKit kitFixed{ WeaponClass::Knife, false, 0.0f, ranged };
+        GymConfig cfg = GymCfgFor("cave_scavenger", 20, 3, 1.0f);
+        cfg.kitMode = 3;
+        cfg.kitFixed = &kitFixed;
+        const std::vector<GymFight> fights = Gym_RunAll(cfg);
+        int shots = 0, hits = 0;
+        for (const GymFight& f : fights) { shots += f.botShots; hits += f.botShotHits; }
+        return std::make_pair(shots, hits);
+    };
+    {
+        const auto r = runWith(2); // bow
+        EXPECT_GT(r.first, 0);
+        EXPECT_GT(r.second, 0);
+    }
+    {
+        const auto r = runWith(0); // none
+        EXPECT_EQ(r.first, 0);
+    }
+    {
+        const auto r = runWith(1); // sling
+        EXPECT_GT(r.first, 0);
+    }
+}
+
+// (#3282) A kit replaces the roster: with both on, the roster is ignored.
+TEST(GymKitFight, KitReplacesRoster) {
+    const GymKit k{ WeaponClass::Knife, false, 0.0f, 0 };
+    GymConfig cfg = GymCfgFor("cave_scavenger", 6, 3, 1.0f);
+    cfg.rosterTiers = 15;
+    cfg.kitMode = 3;
+    cfg.kitFixed = &k;
+    const std::vector<GymFight> fights = Gym_RunAll(cfg);
+    ASSERT_EQ(fights.size(), 6u);
+    for (const GymFight& f : fights) {
+        EXPECT_TRUE(f.gymKitOn);
+        EXPECT_LT(f.style, 0) << "the roster is ignored when a kit is on";
+    }
 }
 #endif

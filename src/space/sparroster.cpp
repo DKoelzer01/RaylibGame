@@ -23,15 +23,14 @@ const SparStyle kAll[] = { SparStyle::Spammer, SparStyle::Turtle, SparStyle::Hea
                            SparStyle::Dodger, SparStyle::Kiter, SparStyle::Counter };
 
 // (#3246) One tier's policy as written. Reaction, timing error, guard odds, stamina floor, turning and vision are
-// the human-like numbers (GUESS); swingPerSec is also the calibration lever for the Scavenger gym bands (D2, #3089):
-// Mid and Competent were tuned against the CURRENT creatures.txt weights on the sword-and-shield kit (mean over the
-// four training styles, seed 7, 200 fights), so it is a patience rate and need not rise with skill. Re-tune when the
-// creature weights change.
+// the human-like numbers (GUESS); swingPerSec rises with skill (novice < mid < competent < expert, values GUESS,
+// #3251 review) and is the calibration lever for the Scavenger gym bands (D2, #3089); re-tune when the creature
+// weights change.
 struct TierRow { float reactMin, reactMax, timingErr, pDodge, pBlock, swingPerSec, staminaFloor, turnRate, visionDeg; };
 const TierRow kTiers[(int)SparTier::Count] = {
-    { 0.45f, 0.85f, 0.20f, 0.05f, 0.15f, 2.4f,  0.0f, 2.4f,  90.0f }, // novice: slow, mistimed, barely guards, swings a lot
+    { 0.45f, 0.85f, 0.20f, 0.05f, 0.15f, 0.35f, 0.0f, 2.4f,  90.0f }, // novice: slow, mistimed, barely guards, swings rarely (GUESS 0.35/s)
     { 0.35f, 0.65f, 0.15f, 0.10f, 0.25f, 0.65f, 15.0f, 3.2f, 100.0f }, // mid: tuned so 3 Scavengers with the thrower win about 30% (mean of the 4 training styles, sword and shield, seed 7)
-    { 0.30f, 0.55f, 0.12f, 0.10f, 0.30f, 0.45f, 25.0f, 3.5f, 100.0f }, // competent: tuned so a lone Scavenger takes about 18% (D2 band 20-40%), dies in about 27 s (12-30 s), wins under 1%
+    { 0.30f, 0.55f, 0.12f, 0.10f, 0.30f, 0.85f, 25.0f, 3.5f, 100.0f }, // competent: swing rate raised from 0.45 to 0.85 so the rates rise with skill (GUESS: the old 0.45 was tuned to the old weights, #3251 review); the lone-Scavenger band numbers need a re-tune
     { 0.15f, 0.30f, 0.03f, 0.30f, 0.50f, 2.0f, 30.0f, 5.5f, 120.0f }, // expert: the old full-strength bot (level 1.0), quicker senses
 };
 
@@ -168,6 +167,61 @@ void SparRoster_Equip(SparBot& b, const SparRosterEntry& e, float baseDamage) {
     b.shield = e.kit == SparKit::SwordShield ? Shield_Of("wooden_shield") : nullptr;
     // Unarmed hits with its hands (Weapon_BaseDamage("", ""): the hands' own damage), the other kits with the fight's number.
     b.baseDamage = e.kit == SparKit::Unarmed ? Weapon_BaseDamage("", "") : baseDamage;
+}
+
+// (#3282) The kit tables.
+bool Gym_KitHeldOut(const GymKit& k) {
+    return k.weapon == WeaponClass::Mace && k.shield;
+}
+
+GymKit Gym_KitDraw(uint32_t seed, int mode) {
+    // Integer math only, in a fixed order: the same seed and mode give the same kit (the gym replays it).
+    uint32_t h = seed * 2654435761u ^ 0x9E3779B9u;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    h ^= h >> 13;
+
+    const WeaponClass weapons[] = { WeaponClass::Knife, WeaponClass::Sword, WeaponClass::Axe, WeaponClass::Mace, WeaponClass::Spear, WeaponClass::TwoHanded };
+    const float armours[] = { 0.0f, 2.0f, 4.0f, 6.0f };
+
+    GymKit k;
+    k.weapon = weapons[h % 6];
+    k.shield = ((h >> 8) & 1) && k.weapon != WeaponClass::Spear && k.weapon != WeaponClass::TwoHanded;
+    k.armour = armours[(h >> 12) & 3];
+    k.ranged = (uint8_t)((h >> 16) % 3);
+
+    if (mode == 1) {
+        if (Gym_KitHeldOut(k)) k.shield = false;
+    } else if (mode == 2) {
+        k.weapon = WeaponClass::Mace;
+        k.shield = true;
+    }
+
+    return k;
+}
+
+std::string Gym_KitName(const GymKit& k) {
+    const char* weaponNames[] = { "tools", "knife", "sword", "axe", "mace", "spear", "two_handed" };
+    std::string name = weaponNames[(int)k.weapon];
+    if (k.shield) name += "+shield";
+    name += "+a" + std::to_string((int)k.armour);
+    if (k.ranged == 1) name += "+sling";
+    else if (k.ranged == 2) name += "+bow";
+    return name;
+}
+
+void Gym_KitEquip(SparBot& b, const GymKit& k, float baseDamage) {
+    b.weapon = Weapon_Spec(k.weapon);
+    b.shield = k.shield ? Shield_Of("wooden_shield") : nullptr;
+    b.resist.armour = k.armour;
+    b.baseDamage = baseDamage;
+
+    if (!k.shield) {
+        b.pol.pDodge = std::min(0.9f, b.pol.pDodge + b.pol.pBlock);
+        b.pol.pBlock = 0.0f;
+    } else if (b.pol.pBlock <= 0.0f) {
+        b.pol.pBlock = std::min(0.25f, 1.0f - b.pol.pDodge);
+    }
 }
 
 SparCell SparRoster_RunCell(const SparRosterEntry& e, const std::string& creature, int group, int fights, uint32_t seed) {
@@ -430,6 +484,16 @@ TEST(SparRoster, TierReactionTimeIsHonoured) {
     }
 }
 
+TEST(SparRoster, TierSwingRatesRiseWithSkill) {
+    // swingPerSec strictly rises Novice < Mid < Competent < Expert (Dodger swingMul 1.0, so the tier row shows through)
+    float rate[(int)SparTier::Count];
+    for (int t = 0; t < (int)SparTier::Count; ++t) {
+        SparRosterEntry e; e.style = SparStyle::Dodger; e.tier = (SparTier)t; e.kit = SparKit::SwordShield;
+        rate[t] = SparRoster_Policy(e, 0).swingPerSec;
+    }
+    for (int i = 0; i + 1 < (int)SparTier::Count; ++i) EXPECT_LT(rate[i], rate[i + 1]) << "tiers " << i << "," << (i + 1);
+}
+
 TEST(SparRoster, EquipUsesTheGameWeapons) {
     // SwordShield
     {
@@ -535,5 +599,54 @@ TEST(SparRoster, CellRunsAndReportPrints) {
     fclose(tmp);
 
     EXPECT_EQ(SparRoster_Report("unknown_creature", 1, 2, 3, 4, 1, nullptr), 1);
+}
+
+TEST(GymKit, DrawIsDeterministic) {
+    for (uint32_t seed = 1; seed <= 200; ++seed) {
+        for (int mode = 1; mode <= 3; ++mode) {
+            auto a = Gym_KitDraw(seed, mode);
+            auto b = Gym_KitDraw(seed, mode);
+            EXPECT_EQ((int)a.weapon, (int)b.weapon) << "seed " << seed << " mode " << mode;
+            EXPECT_EQ(a.shield, b.shield) << "seed " << seed << " mode " << mode;
+            EXPECT_FLOAT_EQ(a.armour, b.armour) << "seed " << seed << " mode " << mode;
+            EXPECT_EQ(a.ranged, b.ranged) << "seed " << seed << " mode " << mode;
+        }
+    }
+}
+
+TEST(GymKit, TrainingNeverDrawsTheHeldOut) {
+    for (uint32_t seed = 1; seed <= 2000; ++seed) {
+        auto k1 = Gym_KitDraw(seed, 1);
+        EXPECT_FALSE(Gym_KitHeldOut(k1)) << "seed " << seed << " mode 1";
+        auto k2 = Gym_KitDraw(seed, 2);
+        EXPECT_TRUE(Gym_KitHeldOut(k2)) << "seed " << seed << " mode 2";
+    }
+    std::set<int> weapons, rangeds;
+    bool hasHeldOut = false;
+    for (uint32_t seed = 1; seed <= 2000; ++seed) {
+        auto k3 = Gym_KitDraw(seed, 3);
+        weapons.insert((int)k3.weapon);
+        rangeds.insert((int)k3.ranged);
+        if (Gym_KitHeldOut(k3)) hasHeldOut = true;
+    }
+    EXPECT_EQ(weapons.size(), 6u);
+    EXPECT_GE(rangeds.size(), 3u);
+    EXPECT_TRUE(hasHeldOut);
+}
+
+TEST(GymKit, NameAndEquip) {
+    EXPECT_EQ(Gym_KitName({ WeaponClass::Mace, true, 4.0f, 2 }), "mace+shield+a4+bow");
+    EXPECT_EQ(Gym_KitName({ WeaponClass::Spear, false, 0.0f, 0 }), "spear+a0");
+
+    SparBot b;
+    b.pol.pBlock = 0.3f;
+    b.pol.pDodge = 0.5f;
+    GymKit k{ WeaponClass::Knife, false, 6.0f, 0 };
+    Gym_KitEquip(b, k, 9.0f);
+    EXPECT_FLOAT_EQ(b.weapon.reach, Weapon_Spec(WeaponClass::Knife).reach);
+    EXPECT_EQ(b.shield, nullptr);
+    EXPECT_FLOAT_EQ(b.resist.armour, 6.0f);
+    EXPECT_FLOAT_EQ(b.pol.pBlock, 0.0f);
+    EXPECT_GT(b.pol.pDodge, 0.5f);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -25,6 +25,11 @@ double GymSearch_BandScore(const GymAggregate& a, const GymBands& b) {
     if (a.seconds < b.secondsLo) penalty += (b.secondsLo - a.seconds) / secWidth;
     else if (a.seconds > b.secondsHi) penalty += (a.seconds - b.secondsHi) / secWidth;
 
+    if (a.dps >= 0.0) {
+        if (a.dps < b.dpsLo) penalty += b.dpsWeight * (b.dpsLo - a.dps) / b.dpsLo;
+        else if (a.dps > b.dpsHi) penalty += b.dpsWeight * (a.dps - b.dpsHi) / b.dpsHi;
+    }
+
     // Win rate ceiling
     if (a.winRate > b.winMax) penalty += (a.winRate - b.winMax) / b.winMax;
     if (b.winMin > 0.0 && a.winRate < b.winMin) penalty += (b.winMin - a.winRate) / b.winMin;
@@ -77,6 +82,7 @@ GymBands GymSearch_GroupBands() {
     b.pressureHi = 1.0;
     b.secondsLo = 0.0;
     b.secondsHi = 1e9;
+    b.dpsLo = 0.015; b.dpsHi = 1e9; // GUESS: the group bands switch pressure and seconds off, so a slow fight is held back by dps instead
     b.winMin = 0.25;
     b.winMax = 0.40;
     return b;
@@ -163,7 +169,8 @@ bool GymSearch_Configs(const GymSearchConfig& cfg, GymConfig& train, GymConfig& 
     return true;
 }
 
-static GymScore ScoreFights(const CreatureSpec& spec, const std::vector<GymFight>& fights, const GymBands& bands) {
+static GymScore ScoreFights(const CreatureSpec& spec, const std::vector<GymFight>& fights, const GymBands& bands, const CreatureSpec& baseRow) {
+    (void)spec;
     GymScore gs;
     gs.fights = fights.size();
     if (fights.empty()) return gs;
@@ -192,6 +199,7 @@ static GymScore ScoreFights(const CreatureSpec& spec, const std::vector<GymFight
     gs.dealt = totalDealt / n;
     gs.timeoutRate = (double)timeouts / n;
     gs.passiveRate = (double)passives / n;
+    gs.dps = totalSeconds > 0.0 ? totalDealt / totalSeconds : 0.0;
     if (totalMoves > 0) {
         for (int m = 0; m < (int)MoveKind::Count; ++m) {
             gs.moveMix[m] /= (double)totalMoves;
@@ -205,13 +213,14 @@ static GymScore ScoreFights(const CreatureSpec& spec, const std::vector<GymFight
     agg.winRate = gs.winRate;
     agg.timeoutRate = gs.timeoutRate;
     agg.passiveRate = gs.passiveRate;
+    agg.dps = gs.dps;
     for (int m = 0; m < (int)MoveKind::Count; ++m) agg.mix[m] = gs.moveMix[m];
     agg.has[0] = false;
-    agg.has[(int)MoveKind::Light] = spec.mvLight > 0.0f;
-    agg.has[(int)MoveKind::Circle] = spec.mvCircle > 0.0f;
-    agg.has[(int)MoveKind::BackOff] = spec.mvBack > 0.0f;
-    agg.has[(int)MoveKind::Heavy] = spec.mvHeavy > 0.0f;
-    agg.has[(int)MoveKind::Feint] = spec.mvFeint > 0.0f;
+    agg.has[(int)MoveKind::Light] = baseRow.mvLight > 0.0f;
+    agg.has[(int)MoveKind::Circle] = baseRow.mvCircle > 0.0f;
+    agg.has[(int)MoveKind::BackOff] = baseRow.mvBack > 0.0f;
+    agg.has[(int)MoveKind::Heavy] = baseRow.mvHeavy > 0.0f;
+    agg.has[(int)MoveKind::Feint] = baseRow.mvFeint > 0.0f;
     gs.fitness = GymSearch_BandScore(agg, bands);
     return gs;
 }
@@ -222,7 +231,8 @@ GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved,
         uint32_t fightSeed = seed * 2654435761u + (uint32_t)i * 40503u + 1u;
         run[i] = Gym_RunFight(spec, resolved, fightSeed);
     }
-    return ScoreFights(spec, run, bands);
+    const CreatureSpec* br = Creature_Spec(resolved.creature);
+    return ScoreFights(spec, run, bands, *(br ? br : &spec));
 }
 
 double GymSearch_RosterCombine(const double style[], const int count[], int n, double worstWeight, double& mean, double& worst) {
@@ -249,6 +259,8 @@ double GymSearch_RosterCombine(const double style[], const int count[], int n, d
 
 GymRosterScore GymSearch_EvaluateRoster(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed, const GymBands& bands, double worstWeight) {
     GymRosterScore rs;
+    const CreatureSpec* br = Creature_Spec(resolved.creature);
+    const CreatureSpec& baseRow = *(br ? br : &spec);
     std::vector<std::vector<GymFight>> byStyle((int)SparStyle::Count);
     std::vector<GymFight> all(fights);
 
@@ -261,7 +273,7 @@ GymRosterScore GymSearch_EvaluateRoster(const CreatureSpec& spec, const GymConfi
         }
     }
 
-    rs.all = ScoreFights(spec, all, bands);
+    rs.all = ScoreFights(spec, all, bands, baseRow);
 
     bool anyStyle = false;
     for (int s = 0; s < (int)SparStyle::Count; ++s) {
@@ -279,7 +291,7 @@ GymRosterScore GymSearch_EvaluateRoster(const CreatureSpec& spec, const GymConfi
         for (int s = 0; s < (int)SparStyle::Count; ++s) {
             styleCounts[s] = byStyle[s].size();
             if (styleCounts[s] > 0) {
-                GymScore gs = ScoreFights(spec, byStyle[s], bands);
+                GymScore gs = ScoreFights(spec, byStyle[s], bands, baseRow);
                 styleScores[s] = gs.fitness;
             }
         }
@@ -696,6 +708,57 @@ TEST(GymSearch, BandAggregate) {
     EXPECT_NEAR(GymSearch_BandScore(a4, b), 1.0, 1e-9);
 }
 
+TEST(GymSearch, SlowEvasiveScoresWorseThanFast) {
+    // Two GymAggregate with the same winRate 0.05, dealt 0.3, seconds 20 and mix (0,.2,.2,.2,.2,.2):
+    // `fast` with dps 0.015, `slow` with dps 0.004; default GymBands b.
+    GymAggregate fast;
+    fast.dealt = 0.3;
+    fast.seconds = 20;
+    fast.winRate = 0.05;
+    fast.mix[0] = 0.0;
+    fast.mix[1] = 0.2;
+    fast.mix[2] = 0.2;
+    fast.mix[3] = 0.2;
+    fast.mix[4] = 0.2;
+    fast.mix[5] = 0.2;
+    fast.dps = 0.015;
+
+    GymAggregate slow = fast;
+    slow.dps = 0.004;
+
+    GymBands b;
+    EXPECT_NEAR(GymSearch_BandScore(fast, b), 1.0, 1e-9);
+    EXPECT_LT(GymSearch_BandScore(slow, b), GymSearch_BandScore(fast, b));
+    EXPECT_NEAR(GymSearch_BandScore(slow, b), 1.0 - (0.010 - 0.004) / 0.010, 1e-9);
+
+    // A third aggregate equal to fast but dps -1 scores 1.0 within 1e-9.
+    GymAggregate noDps = fast;
+    noDps.dps = -1;
+    EXPECT_NEAR(GymSearch_BandScore(noDps, b), 1.0, 1e-9);
+}
+
+TEST(GymSearch, GroupBandsPunishASlowFight) {
+    // b = GymSearch_GroupBands(); aggregate dealt 0.7, seconds 55, winRate 0.30, mix (0,.2,.2,.2,.2,.2), dps 0.005
+    GymAggregate agg;
+    agg.dealt = 0.7;
+    agg.seconds = 55;
+    agg.winRate = 0.30;
+    agg.mix[0] = 0.0;
+    agg.mix[1] = 0.2;
+    agg.mix[2] = 0.2;
+    agg.mix[3] = 0.2;
+    agg.mix[4] = 0.2;
+    agg.mix[5] = 0.2;
+    agg.dps = 0.005;
+
+    GymBands b = GymSearch_GroupBands();
+    EXPECT_NEAR(GymSearch_BandScore(agg, b), 1.0 - (0.015 - 0.005) / 0.015, 1e-9);
+
+    // same aggregate with dps 0.02 -> EXPECT_NEAR(score, 1.0, 1e-9).
+    agg.dps = 0.02;
+    EXPECT_NEAR(GymSearch_BandScore(agg, b), 1.0, 1e-9);
+}
+
 TEST(GymSearch, LimitPenalty) {
     GymBands b;
 
@@ -855,6 +918,7 @@ TEST(GymSearch, EvaluateBands) {
     a.winRate = gs.winRate;
     a.timeoutRate = gs.timeoutRate;
     a.passiveRate = gs.passiveRate;
+    a.dps = gs.dps;
     for (int m = 0; m < (int)MoveKind::Count; ++m) a.mix[m] = gs.moveMix[m];
     a.has[0] = false;
     a.has[(int)MoveKind::Light] = spec->mvLight > 0.0f;
