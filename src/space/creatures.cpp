@@ -199,6 +199,26 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "mv_heavy") ok = num(c.mvHeavy);
         else if (k == "mv_feint") ok = num(c.mvFeint);
         else if (k == "cunning") ok = num(c.cunning) && c.cunning >= 0.0f && c.cunning <= 1.0f;
+        else if (k == "pers") { // (#3249) name:share:aggression:caution:patience:cunning[:stance/sound]
+            const auto f = SplitOn(v, ':');
+            Personality p;
+            if (f.size() < 6 || f.size() > 7 || f[0].empty()) ok = false;
+            else {
+                p.name = f[0];
+                float share, aggr, ca, pa, cu;
+                if (!ToFloat(f[1], share) || !ToFloat(f[2], aggr) || !ToFloat(f[3], ca) || !ToFloat(f[4], pa) || !ToFloat(f[5], cu)) ok = false;
+                else if (share <= 0.0f || aggr < 0.0f || aggr > 1.0f || ca < 0.0f || ca > 1.0f || pa < 0.0f || pa > 1.0f || cu < 0.0f || cu > 1.0f) ok = false;
+                else {
+                    p.share = share; p.k.aggression = aggr; p.k.caution = ca; p.k.patience = pa; p.k.cunning = cu;
+                    if (f.size() == 7) {
+                        const size_t slash = f[6].find('/');
+                        if (slash == std::string::npos) ok = false;
+                        else { p.tellStance = f[6].substr(0, slash); p.tellSound = f[6].substr(slash + 1); }
+                    }
+                }
+            }
+            if (ok) c.personalities.push_back(p); // one per pers= key; a bad value only sets ok (the other keys fall through)
+        }
         else if (k == "mt_circlerange") ok = num(c.mt.circleRange);
         else if (k == "mt_backrange") ok = num(c.mt.backRange);
         else if (k == "mt_avoidheavy") ok = num(c.mt.avoidHeavy);
@@ -409,6 +429,7 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
     }
 
     // 4. If running a circle or back-off movement.
+    const float pf = Knob_Mul(s.knobs.patience, 1.0f); // (#3249) the patience knob scales every move length and repick delay
     if (s.move == MoveKind::Circle || s.move == MoveKind::BackOff) {
         if (in.now < s.moveEnd) {
             s.mood = o.mood = Mood::Chase;
@@ -421,7 +442,7 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
             return o;
         }
         s.move = MoveKind::Approach;
-        s.nextPick = in.now + c.mt.repickMin + c.mt.repickVar * Move_Rand01(s.rng);
+        s.nextPick = in.now + (c.mt.repickMin + c.mt.repickVar * Move_Rand01(s.rng)) * pf; // (#3249) an impatient one repicks sooner
     }
 
     // 5. Pick a move when the pick timer is up.
@@ -429,7 +450,7 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
         bool attackOk = Motor_Phase(s.motor, in.now, c.cooldown) == MotorPhase::Ready && in.now >= s.gapUntil;
         float w[(int)MoveKind::Count];
         Senses sn = in.sense; sn.health01 = in.health01; // (#3248) what it knows of itself comes from the brain input
-        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w, &sn);
+        Move_Weights(c, s.mem, t.dist, attackOk, in.now, w, &sn, &s.knobs);
         MoveKind k = Move_Pick(w, Move_Rand01(s.rng));
 
         if (k == MoveKind::Light || k == MoveKind::Heavy || k == MoveKind::Feint) {
@@ -443,17 +464,17 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
             }
         } else if (k == MoveKind::Circle) {
             s.move = MoveKind::Circle;
-            s.moveEnd = in.now + c.mt.circleLen + c.mt.circleVar * Move_Rand01(s.rng);
+            s.moveEnd = in.now + (c.mt.circleLen + c.mt.circleVar * Move_Rand01(s.rng)) * pf;
             s.strafe = Move_Rand01(s.rng) < 0.5f ? 1 : -1;
             o.picked = true;
             o.moveKind = k;
         } else if (k == MoveKind::BackOff) {
             s.move = MoveKind::BackOff;
-            s.moveEnd = in.now + c.mt.backLen + c.mt.backVar * Move_Rand01(s.rng);
+            s.moveEnd = in.now + (c.mt.backLen + c.mt.backVar * Move_Rand01(s.rng)) * pf;
             o.picked = true;
             o.moveKind = k;
         } else { // Approach
-            s.nextPick = in.now + c.mt.approachRepick;
+            s.nextPick = in.now + c.mt.approachRepick * pf;
         }
     }
 
@@ -482,7 +503,10 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     if (c.fireScares && in.nearFire) { s.mood = Mood::Flee; s.timer = std::max(s.timer, 3.0f); s.goal = in.fire; }
     // Hurt: the passive run; one badly hurt retreats; the rest turn on whoever hit it for a while.
     if (in.hurt) {
-        if (c.aggro == Aggro::Passive || (c.retreatAt > 0.0f && in.health01 < c.retreatAt)) {
+        // (#3249) A cautious one backs off at a healthier share (never above 0.9, never below 0.05).
+        float ret = c.retreatAt;
+        if (ret > 0.0f) ret = std::clamp(ret + 0.15f * Knob_M(s.knobs.caution), 0.05f, 0.9f);
+        if (c.aggro == Aggro::Passive || (ret > 0.0f && in.health01 < ret)) {
             s.mood = c.aggro == Aggro::Passive ? Mood::Flee : Mood::Retreat;
             s.timer = 5.0f; s.goal = in.hurtFrom; Motor_Cancel(s.motor);
         } else { s.angryUntil = in.now + c.angryTime; s.angryAt = in.hurtBy; }
@@ -548,6 +572,51 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     return o;
 }
 
+// ---- Personality (#3249) ----
+int Personality_Index(const CreatureSpec& c, uint64_t id) {
+    const int n = (int)c.personalities.size();
+    if (n <= 1) return 0;
+    float total = 0.0f;
+    for (const Personality& p : c.personalities) total += p.share;
+    if (total <= 0.0f) return 0;
+    // Splitmix64 over the id, then u in [0, total): the same id always lands on the same preset.
+    uint64_t z = id + 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    const float u = (float)(z >> 40) * (1.0f / 16777216.0f) * total;
+    float acc = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        acc += c.personalities[i].share;
+        if (u < acc) return i;
+    }
+    return n - 1;
+}
+
+const Personality& Creature_Personality(const CreatureSpec& c, uint64_t id) {
+    if (c.personalities.empty()) {
+        static const Personality kNeutral; // neutral knobs, the whole share, no tell
+        return kNeutral;
+    }
+    return c.personalities[Personality_Index(c, id)];
+}
+
+const Personality& Creature_Personality(const std::string& species, uint64_t id) {
+    const CreatureSpec* c = Creature_Spec(species);
+    return c ? Creature_Personality(*c, id) : Creature_Personality(CreatureSpec{}, id);
+}
+
+const Personality* Personality_Find(const CreatureSpec& c, const std::string& name) {
+    for (const Personality& p : c.personalities) if (p.name == name) return &p;
+    return nullptr;
+}
+
+void Brain_SeedPersonality(BrainState& s, const CreatureSpec& c, uint64_t id) {
+    if (s.personaSet) return;
+    s.personaSet = true;
+    s.knobs = Creature_Personality(c, id).k;
+}
+
 
 // ---- Spawning (#1223) ----
 bool Spawn_Fits(const CreatureSpec& c, const SpawnSite& s) {
@@ -603,7 +672,8 @@ bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vecto
     return true;
 }
 
-void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn) {
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn, const Knobs* kn) {
+    const Knobs kk = kn ? *kn : Knobs{};
     for (int i = 0; i < (int)MoveKind::Count; ++i) out[i] = 0.0f;
     if (dist < c.reach) {
         if (attackOk) {
@@ -616,7 +686,8 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
     } else {
         out[(int)MoveKind::Approach] = 1.0f;
         if (dist < c.mt.circleRange * c.reach) out[(int)MoveKind::Circle] = c.mvCircle;
-        if (dist < c.mt.backRange * c.reach) out[(int)MoveKind::BackOff] = c.mvBack;
+        // (#3249) A cautious one keeps its distance: the back-off range grows with the caution knob.
+        if (dist < c.mt.backRange * (1.0f + 0.5f * Knob_M(kk.caution)) * c.reach) out[(int)MoveKind::BackOff] = c.mvBack;
     }
     const float av = std::clamp(m.avoided, 0.0f, 1.0f);
     const float sw = std::min(m.swings, 4.0f) / 4.0f;
@@ -626,13 +697,16 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
     out[(int)MoveKind::BackOff] *= 1.0f + c.mt.swingBack * sw;
     out[(int)MoveKind::Heavy] *= 1.0f - c.mt.swingHeavy * sw;
     out[(int)MoveKind::Circle] *= 1.0f + c.mt.swingCircle * sw;
-    if (now - m.lastSwing > (double)c.mt.calmAfter) {
+    // (#3249) An impatient one waits less for the target's swing to run down.
+    if (now - m.lastSwing > (double)(c.mt.calmAfter * Knob_Mul(kk.patience, 1.0f))) {
         out[(int)MoveKind::Heavy] *= c.mt.calmHeavy;
         out[(int)MoveKind::Light] *= c.mt.calmLight;
     }
     // (#3248) What it sees of the target and of itself: each gain is the multiplier at cunning 1, blended by c.cunning.
-    if (c.cunning > 0.0f && sn) {
-        auto mix = [&](float g) { return 1.0f + c.cunning * (g - 1.0f); };
+    // (#3249) The cunning knob moves the effective cunning (a beast can learn to read a target, a schemer less).
+    const float cun = std::clamp(c.cunning + Knob_M(kk.cunning), 0.0f, 1.0f);
+    if (cun > 0.0f && sn) {
+        auto mix = [&](float g) { return 1.0f + cun * (g - 1.0f); };
         if (sn->known) {
             if (sn->phase == 3) { // the target's swing is spent: punish it
                 out[(int)MoveKind::Light] *= mix(c.cn.recoverAttack);
@@ -668,6 +742,15 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
             out[(int)MoveKind::Heavy] *= mix(c.cn.allyAttack);
         }
     }
+    // (#3249) The personality's last word on the mix: aggression pushes into strikes, caution and aggression pull back.
+    const float aggr = Knob_Mul(kk.aggression, 1.0f), aggrBack = Knob_Mul(kk.aggression, -0.5f);
+    out[(int)MoveKind::Light] *= aggr;
+    out[(int)MoveKind::Heavy] *= aggr;
+    out[(int)MoveKind::Feint] *= aggr;
+    out[(int)MoveKind::Circle] *= aggrBack;
+    out[(int)MoveKind::BackOff] *= aggrBack;
+    out[(int)MoveKind::BackOff] *= Knob_Mul(kk.caution, 1.5f);
+    out[(int)MoveKind::Circle] *= Knob_Mul(kk.caution, 0.5f);
 }
 
 MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01) {
@@ -851,6 +934,192 @@ TEST(Creatures, MoveMemoryShiftsMix) {
     EXPECT_GT(heavyA, 2 * heavyB);
     EXPECT_GT(feintB, feintA);
     EXPECT_GT(backB, backA);
+}
+
+// (#3249) The spec's knob creature: territorial, 12 m range, retreat at 0.4 health, 1.8 m reach, all five moves.
+CreatureSpec KnobSpec() {
+    CreatureSpec c; std::string err;
+    EXPECT_TRUE(Creatures_ParseLine("x | beast | aggro=territorial range=12 retreat=0.4 reach=1.8 mv_light=1 mv_circle=0.7 mv_back=0.4 "
+                                    "mv_heavy=0.5 mv_feint=0.5", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    return c;
+}
+// One knob set on its own, the rest neutral.
+Knobs Knob(float aggression = 0.5f, float caution = 0.5f, float patience = 0.5f, float cunning = 0.5f) {
+    Knobs k; k.aggression = aggression; k.caution = caution; k.patience = patience; k.cunning = cunning; return k;
+}
+
+// (#3249) No knobs (null, or all 0.5) change nothing at all.
+TEST(Creatures, KnobNeutralIdentical) {
+    const CreatureSpec c = KnobSpec();
+    const double now = 100.0;
+    const float dists[] = {1.0f, 3.0f, 5.0f};
+    for (float dist : dists) {
+        FightMemory m; m.swings = 2.0f; m.avoided = 0.5f; m.lastSwing = now - 7.0;
+        float nul[(int)MoveKind::Count], neu[(int)MoveKind::Count];
+        Move_Weights(c, m, dist, true, now, nul, nullptr, nullptr);
+        const Knobs k = Knobs{};
+        Move_Weights(c, m, dist, true, now, neu, nullptr, &k);
+        for (int i = 0; i < (int)MoveKind::Count; ++i)
+            EXPECT_EQ(nul[i], neu[i]) << "dist " << dist << " move " << Move_Name((MoveKind)i);
+    }
+}
+
+// (#3249) Aggression: into the strikes, away from the circling and the backing off.
+TEST(Creatures, KnobAggression) {
+    const CreatureSpec c = KnobSpec();
+    const double now = 100.0;
+    FightMemory m; m.swings = 2.0f; m.avoided = 0.5f; m.lastSwing = now - 7.0;
+    float base[(int)MoveKind::Count], hi[(int)MoveKind::Count], lo[(int)MoveKind::Count];
+    Move_Weights(c, m, 1.0f, true, now, base, nullptr, nullptr);
+    const Knobs a1 = Knob(1.0f), a0 = Knob(0.0f);
+    Move_Weights(c, m, 1.0f, true, now, hi, nullptr, &a1);
+    Move_Weights(c, m, 1.0f, true, now, lo, nullptr, &a0);
+    for (MoveKind k : {MoveKind::Light, MoveKind::Heavy, MoveKind::Feint}) {
+        EXPECT_GT(hi[(int)k], base[(int)k]) << Move_Name(k);
+        EXPECT_LT(lo[(int)k], base[(int)k]) << Move_Name(k);
+    }
+    for (MoveKind k : {MoveKind::Circle, MoveKind::BackOff}) {
+        EXPECT_LT(hi[(int)k], base[(int)k]) << Move_Name(k);
+        EXPECT_GT(lo[(int)k], base[(int)k]) << Move_Name(k);
+    }
+}
+
+// (#3249) Caution: a wider back-off range, more backing off, and a retreat at a healthier share.
+TEST(Creatures, KnobCaution) {
+    const CreatureSpec c = KnobSpec();
+    const double now = 100.0;
+    FightMemory m; m.swings = 2.0f; m.avoided = 0.5f; m.lastSwing = now - 7.0;
+    // The back gate at neutral is 2.5 * 1.8 = 4.5 m, at caution 1 it is 2.5 * 1.5 * 1.8 = 6.75 m.
+    float base[(int)MoveKind::Count], hi[(int)MoveKind::Count];
+    Move_Weights(c, m, 4.8f, true, now, base, nullptr, nullptr);
+    const Knobs c1 = Knob(0.5f, 1.0f);
+    Move_Weights(c, m, 4.8f, true, now, hi, nullptr, &c1);
+    EXPECT_FLOAT_EQ(base[(int)MoveKind::BackOff], 0.0f);
+    EXPECT_GT(hi[(int)MoveKind::BackOff], 0.0f);
+    // In reach: backing off pays more.
+    Move_Weights(c, m, 1.0f, true, now, base, nullptr, nullptr);
+    Move_Weights(c, m, 1.0f, true, now, hi, nullptr, &c1);
+    EXPECT_GT(hi[(int)MoveKind::BackOff], base[(int)MoveKind::BackOff]);
+    // Hurt at 0.45 health: neutral (retreat at 0.4) turns on the attacker, a cautious one retreats.
+    BrainState s0, s1;
+    const BrainInput in = [] { BrainInput i; i.now = 100.0; i.daylight = true; i.hurt = true; i.hurtBy = 7; i.health01 = 0.45f; i.hurtFrom = { 5.0f, 0, 0 }; return i; }();
+    EXPECT_NE(Brain_Step(s0, c, in, 0.1f).mood, Mood::Retreat);
+    s1.knobs = c1;
+    EXPECT_EQ(Brain_Step(s1, c, in, 0.1f).mood, Mood::Retreat);
+}
+
+// (#3249) Patience: an impatient one strikes before the target's swing has run down.
+TEST(Creatures, KnobPatience) {
+    const CreatureSpec c = KnobSpec();
+    const double now = 100.0;
+    FightMemory m; m.swings = 2.0f; m.avoided = 0.5f; m.lastSwing = now - 7.0; // past the 5 s calm gate: light and heavy x
+    float base[(int)MoveKind::Count], hi[(int)MoveKind::Count], lo[(int)MoveKind::Count];
+    Move_Weights(c, m, 1.0f, true, now, base, nullptr, nullptr);
+    const Knobs p1 = Knob(0.5f, 0.5f, 1.0f), p0 = Knob(0.5f, 0.5f, 0.0f);
+    Move_Weights(c, m, 1.0f, true, now, hi, nullptr, &p1);
+    Move_Weights(c, m, 1.0f, true, now, lo, nullptr, &p0);
+    EXPECT_LT(hi[(int)MoveKind::Light], base[(int)MoveKind::Light]); // calm bonus gone
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(lo[i], base[i]); // 2.5 s gate: still calm
+}
+
+// (#3249) Cunning: the knob moves the effective cunning of the spec.
+TEST(Creatures, KnobCunning) {
+    const double now = 100.0;
+    FightMemory m; m.swings = 2.0f; m.avoided = 0.5f; m.lastSwing = now - 7.0;
+    Senses sn; sn.known = true; sn.phase = 3; // the target's swing is spent: punish it
+    const CreatureSpec beast = KnobSpec(); // cunning 0
+    float base[(int)MoveKind::Count], hi[(int)MoveKind::Count], lo[(int)MoveKind::Count], half[(int)MoveKind::Count];
+    Move_Weights(beast, m, 1.0f, true, now, base, &sn, nullptr);
+    const Knobs k1 = Knob(0.5f, 0.5f, 0.5f, 1.0f);
+    Move_Weights(beast, m, 1.0f, true, now, hi, &sn, &k1);
+    EXPECT_GT(hi[(int)MoveKind::Light], base[(int)MoveKind::Light]);
+    CreatureSpec sly = KnobSpec(); sly.cunning = 0.5f;
+    const Knobs k0 = Knob(0.5f, 0.5f, 0.5f, 0.0f);
+    Move_Weights(sly, m, 1.0f, true, now, lo, &sn, &k0);
+    Move_Weights(beast, m, 1.0f, true, now, half, &sn, nullptr);
+    for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_EQ(lo[i], half[i]);
+}
+
+TEST(Creatures, PersonalityParse) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | aggro=territorial pers=a:0.5:0.9:0.1:0.5:0.5:stance_bold/snarl "
+                                    "pers=b:0.5:0.2:0.8:0.5:0.5", c, &err)) << err;
+    ASSERT_EQ(c.personalities.size(), 2u);
+    EXPECT_EQ(c.personalities[0].name, "a");
+    EXPECT_FLOAT_EQ(c.personalities[0].share, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.aggression, 0.9f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.caution, 0.1f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.patience, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[0].k.cunning, 0.5f);
+    EXPECT_EQ(c.personalities[0].tellStance, "stance_bold");
+    EXPECT_EQ(c.personalities[0].tellSound, "snarl");
+    EXPECT_EQ(c.personalities[1].name, "b");
+    EXPECT_FLOAT_EQ(c.personalities[1].share, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.aggression, 0.2f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.caution, 0.8f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.patience, 0.5f);
+    EXPECT_FLOAT_EQ(c.personalities[1].k.cunning, 0.5f);
+    EXPECT_EQ(c.personalities[1].tellStance, "");
+    EXPECT_EQ(c.personalities[1].tellSound, "");
+
+    CreatureSpec zero;   // share must be > 0
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0:0.5:0.5:0.5:0.5", zero, &err));
+    CreatureSpec over;   // a knob outside 0..1
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0.5:1.5:0.5:0.5:0.5", over, &err));
+    CreatureSpec short5; // only 5 fields
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5", short5, &err));
+    CreatureSpec noSlash; // a 7th field without '/'
+    EXPECT_FALSE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5:0.5:stance_bold", noSlash, &err));
+}
+
+TEST(Creatures, PersonalityPickDeterministic) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5:0.5 pers=b:0.5:0.5:0.5:0.5:0.5", c, &err)) << err;
+    for (uint64_t id : { 1ull, 7ull, 1001ull, 123456789ull })
+        EXPECT_EQ(Personality_Index(c, id), Personality_Index(c, id));
+
+    CreatureSpec none; // 0 presets
+    CreatureSpec one;  // 1 preset
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:1:0.5:0.5:0.5:0.5", one, &err)) << err;
+    for (uint64_t id = 0; id < 100; ++id) {
+        EXPECT_EQ(Personality_Index(none, id), 0);
+        EXPECT_EQ(Personality_Index(one, id), 0);
+    }
+}
+
+TEST(Creatures, PersonalityPickShares) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:0.5:0.5:0.5:0.5:0.5 pers=b:0.3:0.5:0.5:0.5:0.5 pers=c:0.2:0.5:0.5:0.5:0.5", c, &err)) << err;
+    int count[3] = { 0, 0, 0 };
+    for (uint64_t id = 1; id <= 20000; ++id) ++count[Personality_Index(c, id)];
+    const float shares[3] = { 0.5f, 0.3f, 0.2f };
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(count[i], shares[i] * 20000.0f, 0.03f * 20000.0f) << "preset " << i;
+}
+
+TEST(Creatures, PersonalitySeedOnce) { // (#3249)
+    std::string err;
+    CreatureSpec c;
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | pers=a:0.5:0.9:0.1:0.5:0.5 pers=b:0.5:0.2:0.8:0.5:0.5", c, &err)) << err;
+    const int ia = Personality_Index(c, 1001), ib = Personality_Index(c, 2002);
+    ASSERT_NE(ia, ib) << "the two ids must pick different presets for this test";
+    BrainState s;
+    Brain_SeedPersonality(s, c, 1001);
+    EXPECT_TRUE(s.personaSet);
+    EXPECT_FLOAT_EQ(s.knobs.aggression, c.personalities[ia].k.aggression);
+    EXPECT_FLOAT_EQ(s.knobs.caution, c.personalities[ia].k.caution);
+    EXPECT_FLOAT_EQ(s.knobs.patience, c.personalities[ia].k.patience);
+    EXPECT_FLOAT_EQ(s.knobs.cunning, c.personalities[ia].k.cunning);
+    const Knobs first = s.knobs;
+    Brain_SeedPersonality(s, c, 2002); // already set: another id changes nothing
+    EXPECT_FLOAT_EQ(s.knobs.aggression, first.aggression);
+    EXPECT_FLOAT_EQ(s.knobs.caution, first.caution);
+    EXPECT_FLOAT_EQ(s.knobs.patience, first.patience);
+    EXPECT_FLOAT_EQ(s.knobs.cunning, first.cunning);
 }
 
 // (#3248) cunning 0 is a beast: the senses it sees change nothing.

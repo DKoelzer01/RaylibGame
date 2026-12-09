@@ -13,6 +13,7 @@
 #include "damage.h"
 
 #include <raylib.h>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -87,6 +88,12 @@ struct SenseHistory {
 };
 Senses Senses_Delayed(SenseHistory& h, const Senses& cur, double now, float delay);
 
+// (#3249) Per-individual knobs, each 0..1, 0.5 = neutral (no effect). m = Knob_M(k) in [-1,1].
+struct Knobs { float aggression = 0.5f, caution = 0.5f, patience = 0.5f, cunning = 0.5f; };
+inline float Knob_M(float k) { return 2.0f * (k - 0.5f); }               // exactly 0 at 0.5
+inline float Knob_Mul(float k, float strength) { return k == 0.5f ? 1.0f : exp2f(Knob_M(k) * strength); } // exactly 1 at 0.5
+// One named personality of a species: knobs, its share of the species, and its tell (resolved, not drawn yet: art and audio wire it).
+struct Personality { std::string name = "default"; float share = 1.0f; Knobs k; std::string tellStance, tellSound; };
 struct CreatureSpec {
     std::string id, faction;
     int factionIdx = -1;
@@ -131,6 +138,7 @@ struct CreatureSpec {
     // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
     float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)
+    std::vector<Personality> personalities; // (#3249) empty = one implicit "default" at neutral knobs
     float heavyWind = 1.8f, heavyDamage = 1.7f, feintGap = 0.7f; // heavy: wind-up and damage multipliers; feintGap: min s after a feint before a real wind-up
     DamageType type = DamageType::Blunt;
     bool bite = false;         // a bite (poisons through Status_FromHit)
@@ -265,7 +273,13 @@ inline uint32_t& Move_RngStep(uint32_t& s) { s = s * 1664525u + 1013904223u; ret
 inline float Move_Rand01(uint32_t& s) { return (float)(Move_RngStep(s) >> 8) * (1.0f / 16777216.0f); }
 // Weights per MoveKind (index = (int)MoveKind). dist = distance to the target; attackOk = motor ready and any feint gap over.
 // sn = what the target shows and what it knows of itself (null, or cunning 0: no effect on the weights).
-void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn = nullptr);
+// kn = the individual's personality (null, or all 0.5: no effect on the weights). With m = Knob_M(knob):
+//   aggression: Light, Heavy, Feint x 2^m; Circle, BackOff x 2^(-0.5m).
+//   caution: BackOff x 2^(1.5m); Circle x 2^(0.5m); the back-off range gate mt.backRange x (1 + 0.5m);
+//            retreat health retreatAt + 0.15m (clamped 0.05..0.9, only when retreatAt > 0).
+//   patience: mt.calmAfter x 2^m; circleLen, circleVar, backLen, backVar, repickMin, repickVar, approachRepick x 2^m.
+//   cunning: effective cunning = clamp(spec cunning + m, 0, 1).
+void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool attackOk, double now, float out[(int)MoveKind::Count], const Senses* sn = nullptr, const Knobs* kn = nullptr);
 // Roulette over w with u01 in [0,1); MoveKind::Approach when all weights are 0.
 MoveKind Move_Pick(const float w[(int)MoveKind::Count], float u01);
 void Move_NoteStrike(FightMemory& m, StrikeResult r); // avoided = avoided*0.6 + 0.4*(Dodged or Parried ? 1 : 0)
@@ -281,9 +295,16 @@ struct BrainState {
     MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem;
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
+    Knobs knobs; bool personaSet = false; // (#3249) from the creature's id, never saved
 };
 
 inline void Brain_SeedFromId(BrainState& s, uint64_t id) { if (s.rng == kBrainRngDefault) s.rng = (uint32_t)(id * 2654435761ull) | 1u; }
+
+int Personality_Index(const CreatureSpec& c, uint64_t id);               // 0 when it has 0 or 1 presets
+const Personality& Creature_Personality(const CreatureSpec& c, uint64_t id); // the preset id picks (a static neutral "default" when none)
+const Personality& Creature_Personality(const std::string& species, uint64_t id); // by species id; neutral default if unknown
+const Personality* Personality_Find(const CreatureSpec& c, const std::string& name); // null when no such preset
+void Brain_SeedPersonality(BrainState& s, const CreatureSpec& c, uint64_t id);       // sets s.knobs once (s.personaSet)
 
 struct BrainOut {
     Mood mood = Mood::Idle;
