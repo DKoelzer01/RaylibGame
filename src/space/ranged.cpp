@@ -417,4 +417,27 @@ TEST(Ranged, AddedDamageRidesTheShot) { // (#3386)
     ProjHit ph; ph.kind = p.kind; ph.damage = p.damage;
     EXPECT_FLOAT_EQ(ShotDamage(ph, nullptr).extraAmount, 0.0f);
 }
+
+TEST(Ranged, AddedDamageOnAThrownSpear) { // (#3386)
+    ASSERT_TRUE(Composed_Load());
+    const std::string copy = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    Inventory inv;
+    const int cell = inv.addInstance("weapon_spear", copy);
+    ASSERT_GE(cell, 0);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+    ProjHit h; h.kind = s.kind; h.damage = s.damage; h.addedAmount = s.addedAmount; h.addedType = s.addedType;
+    const DamageEvent e = ShotDamage(h, nullptr);
+    EXPECT_NEAR(e.extraAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(e.extraType, DamageType::Heat);
+    Inventory plain; // the same spear without an affix throws exactly what it did before
+    const int pc = plain.addInstance("weapon_spear", Composed_MakeData("bronze"));
+    ASSERT_GE(pc, 0);
+    ProjSpawn p;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", plain, pc, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, p, why)) << why;
+    EXPECT_FLOAT_EQ(p.addedAmount, 0.0f);
+    EXPECT_FLOAT_EQ(p.damage, s.damage);
+}
 #endif
