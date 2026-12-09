@@ -28,11 +28,11 @@ SparPolicy SparRoster_Policy(const SparRosterEntry& e, uint32_t jitterSeed);
 // The cell's gear: the weapon of its kit (and the wooden shield only with the sword), baseDamage as the fight gives it.
 void SparRoster_Equip(SparBot& b, const SparRosterEntry& e, float baseDamage);
 
-// (#3282) The kit tables. Weapon classes drawn: Knife Sword Axe Mace Spear TwoHanded. A shield only with Knife, Sword, Axe, Mace. Armour from {0,2,4,6} (GUESS: flat armour, damage.h; lost_miner has 3). ranged from {0,1,2}.
+// (#3282) The kit tables. Weapon classes drawn: Knife Sword Axe Mace Spear TwoHanded. A shield only with Knife, Sword, Axe, Mace. Armour is a worn set from armour.txt: none, none, hide, bronze (flat 0, 0, 1, 2). ranged from {0,1,2}.
 bool Gym_KitHeldOut(const GymKit& k);   // THE held-out kit: a Mace with a shield (any armour, any ranged), never drawn in training
 GymKit Gym_KitDraw(uint32_t seed, int mode); // mode 1 training (never held out), 2 only held out, 3 any; deterministic per (seed, mode)
 std::string Gym_KitName(const GymKit& k);    // e.g. "mace+shield+a4+bow", "spear+a0" (no shield: no +shield; ranged none: no suffix)
-void Gym_KitEquip(SparBot& b, const GymKit& k, float baseDamage); // weapon = Weapon_Spec(k.weapon), shield = Shield_Of("wooden_shield") or nullptr, b.resist.armour = k.armour, b.baseDamage = baseDamage; no shield: pDodge = min(0.9, pDodge + pBlock), pBlock = 0; a shield with pBlock <= 0: pBlock = min(0.25, 1 - pDodge)
+void Gym_KitEquip(SparBot& b, const GymKit& k, float baseDamage); // weapon = Weapon_Spec(k.weapon), shield = Shield_Of("wooden_shield") or nullptr, b.resist.armour = k.armour, b.baseDamage = baseDamage; no shield: pDodge = min(0.9, pDodge + pBlock), pBlock = 0; a shield with pBlock <= 0: pBlock = min(0.25, 1 - pDodge); a kit with armourSet takes that set's flat armour AND per-type resistances
 
 // (#3246) One cell run against one creature: the fights it ran and what they say about it.
 struct SparCell {
