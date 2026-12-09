@@ -23,6 +23,7 @@ struct GymSearchConfig {
     uint32_t seed = 1;
     float maxSeconds = 90.0f;
     float botLevel = 1.0f;
+    uint8_t rosterTiers = 0; // (#3246) bit per SparTier; 0: the single bot level
 };
 
 struct GymSearchResult {
@@ -43,6 +44,10 @@ CreatureSpec GymSearch_WithWeights(const CreatureSpec& base, const double x[5]);
 
 // Like Gym_RunAll: fill creatureHealth/walk/run from Animals_SpeciesStats when <=0; false if unknown.
 bool GymSearch_Resolve(const GymConfig& in, GymConfig& out);
+
+// (#3246) The train config (roster set 0) and the held-out config (roster set 1: the two styles never used in training)
+// of a search; false if the creature is unknown.
+bool GymSearch_Configs(const GymSearchConfig& cfg, GymConfig& train, GymConfig& held);
 
 // Run `fights` gym fights; fitness and moveMix are means over fights, winRate = share with winner==2.
 GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed);

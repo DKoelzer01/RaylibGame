@@ -1,6 +1,7 @@
 // Stage A weight search of the Scavenger move picker with CMA-ES.
 #include "gymsearch.h"
 #include "animals.h"
+#include "sparroster.h"
 
 #include <algorithm>
 #include <chrono>
@@ -49,6 +50,29 @@ bool GymSearch_Resolve(const GymConfig& in, GymConfig& out) {
     return true;
 }
 
+bool GymSearch_Configs(const GymSearchConfig& cfg, GymConfig& train, GymConfig& held) {
+    const CreatureSpec* c = Creature_Spec(cfg.creature);
+    if (!c) return false;
+
+    // Build as GymSearch_Run does now.
+    GymConfig base;
+    base.creature = cfg.creature;
+    base.seed = cfg.seed;
+    base.fights = cfg.fights;
+    base.maxSeconds = cfg.maxSeconds;
+    base.botLevel = cfg.botLevel;
+    base.rosterTiers = cfg.rosterTiers;
+
+    if (!GymSearch_Resolve(base, train)) return false;
+    held = train;
+
+    train.rosterTiers = cfg.rosterTiers;
+    train.rosterSet = 0;
+    held.rosterTiers = cfg.rosterTiers;
+    held.rosterSet = 1;
+    return true;
+}
+
 GymScore GymSearch_Evaluate(const CreatureSpec& spec, const GymConfig& resolved, int fights, uint32_t seed) {
     GymScore gs;
     gs.fights = fights;
@@ -88,13 +112,8 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
     if (!spec) return result;
 
     // Resolve gym config.
-    GymConfig gymCfg;
-    gymCfg.creature = cfg.creature;
-    gymCfg.seed = cfg.seed;
-    gymCfg.fights = cfg.fights;
-    gymCfg.maxSeconds = cfg.maxSeconds;
-    gymCfg.botLevel = cfg.botLevel;
-    if (!GymSearch_Resolve(gymCfg, gymCfg)) return result;
+    GymConfig gymCfg, heldCfg;
+    if (!GymSearch_Configs(cfg, gymCfg, heldCfg)) return result;
 
     // Base weights from the spec.
     double baseW[5] = { (double)spec->mvLight, (double)spec->mvCircle, (double)spec->mvBack,
@@ -107,7 +126,7 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
 
     CreatureSpec baseSpec = *spec;
     result.baseTrain = GymSearch_Evaluate(baseSpec, gymCfg, cfg.fights, trainSeed);
-    result.baseHeld = GymSearch_Evaluate(baseSpec, gymCfg, cfg.fights, heldSeed);
+    result.baseHeld = GymSearch_Evaluate(baseSpec, heldCfg, cfg.fights, heldSeed);
 
     if (log) {
         fprintf(log, "gym-search base fitness=%.4f win=%.3f\n", result.baseTrain.fitness, result.baseTrain.winRate);
@@ -152,7 +171,7 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
         double genBestX[5];
         for (int i = 0; i < 5; ++i) genBestX[i] = std::min(std::max(candidates[genBestIdx][i], i == 0 ? 0.0 : 0.05), 3.0); // as GymSearch_WithWeights clamps (light >= 0, the rest >= 0.05): report what was fought
         CreatureSpec bestCandidate = GymSearch_WithWeights(*spec, genBestX);
-        GymScore genBestHeld = GymSearch_Evaluate(bestCandidate, gymCfg, cfg.fights, heldSeed);
+        GymScore genBestHeld = GymSearch_Evaluate(bestCandidate, heldCfg, cfg.fights, heldSeed);
 
         // Mean fitness over population.
         double meanFitness = 0.0;
@@ -209,6 +228,9 @@ int GymSearch_Main(int argc, char** argv) {
             cfg.maxSeconds = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--gym-bot-level") && i + 1 < argc) {
             cfg.botLevel = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {
+            cfg.rosterTiers = SparRoster_ParseTiers(argv[++i]);
+            if (cfg.rosterTiers == 0) { printf("gym-search: unknown tier list\n"); return 1; }
         } else if (!strcmp(argv[i], "--gym-search-out") && i + 1 < argc) {
             outFile = argv[++i];
         }
@@ -232,6 +254,7 @@ int GymSearch_Main(int argc, char** argv) {
         g.fights = cfg.fights;
         g.maxSeconds = cfg.maxSeconds;
         g.botLevel = cfg.botLevel;
+        g.rosterTiers = cfg.rosterTiers;
         if (!GymSearch_Resolve(g, g)) return 1;
         CreatureSpec s = GymSearch_WithWeights(*spec, x);
         for (int i = 0; i < cfg.fights && i < 8; ++i) {
@@ -388,5 +411,34 @@ TEST(GymSearch, BotLevelCarried) {
     cfg.botLevel = 0.3f;
     GymSearchResult b = GymSearch_Run(cfg, nullptr);
     ASSERT_TRUE(b.ok);
+}
+
+TEST(GymSearch, HeldOutStylesStayOutOfTraining) {
+    GymSearchConfig c;
+    c.rosterTiers = 12;
+    GymConfig t, h;
+    ASSERT_TRUE(GymSearch_Configs(c, t, h));
+    EXPECT_EQ(t.rosterSet, 0);
+    EXPECT_EQ(h.rosterSet, 1);
+    EXPECT_EQ(t.rosterTiers, 12);
+    EXPECT_EQ(h.rosterTiers, 12);
+
+    const CreatureSpec* spec = Creature_Spec(c.creature);
+    ASSERT_NE(spec, nullptr);
+    t.maxSeconds = 10.0f;
+    for (uint32_t seed = 1; seed <= 300; ++seed) {
+        GymFight f = Gym_RunFight(*spec, t, seed);
+        EXPECT_NE(f.style, (int)SparStyle::Kiter);
+        EXPECT_NE(f.style, (int)SparStyle::Counter);
+    }
+    h.maxSeconds = 10.0f;
+    for (uint32_t seed = 1; seed <= 300; ++seed) {
+        GymFight f = Gym_RunFight(*spec, h, seed);
+        EXPECT_TRUE(f.style == (int)SparStyle::Kiter || f.style == (int)SparStyle::Counter);
+    }
+
+    GymSearchConfig bad;
+    bad.creature = "nope";
+    EXPECT_FALSE(GymSearch_Configs(bad, t, h));
 }
 #endif
