@@ -1622,6 +1622,10 @@ int main(int argc, char** argv)
     }
     GameSave_Register();
     gSaveNoticeHook = [](const std::string& note) { GameUI_Toast(note.c_str()); }; // (#1693) a save upgraded on load: one toast
+    gTreeFelled = [](const Planetoid& body, uint64_t, const Vector3& root, const std::string& logItem) { // (#3256) a tree whose root ground was dug out falls: one log at its root (not the chop yield), so digging doesn't clear forests for free
+        if (gNetClient || logItem.empty()) return; // a server's client: the server drops it (its pile reaches us like any drop)
+        Combat_DropFor(body.name, DVec3(root), InvSlot{ logItem, 100 }, std::string());
+    };
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
