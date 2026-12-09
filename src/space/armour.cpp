@@ -1,6 +1,7 @@
 // Armour worn over the suit (#1220): see armour.h.
 #include "armour.h"
 #include "composed.h"
+#include "gear.h"
 #include "inventory.h"
 #include "itemdata.h"
 
@@ -151,9 +152,15 @@ ArmourStatBlock ArmourStatsOf(const std::string& cls, const std::string& data) {
     if (s < 0 || data.empty()) return ArmourStatBlock{};
     ArmourStatBlock b = ArmourStats((ArmourSlot)s, ItemData::Get(data, "h"), ItemData::Get(data, "g"), ItemData::Get(data, "b"), ItemData::GetInt(data, "q", 100));
     b.wear = std::max(0, ItemData::GetInt(data, "w", 0));
+    const GearMods m = Gear_ModsOf(cls, data);
+    if (b.valid) b.durability = (int)std::lround(b.durability * (1.0f + m.get("durability")));
     if (b.broken()) { // worn out: it keeps its weight and protects nothing
         b.flat = 0.0f; b.poise = 0.0f;
         for (float& r : b.res) r = 0.0f;
+    } else if (b.valid) {
+        b.flat += m.get("flat_armour");
+        for (int i = 0; i < (int)DamageType::Count; ++i) b.res[i] += m.get(std::string("res_") + DamageType_Name((DamageType)i)) + m.get("res_all");
+        b.weight *= 1.0f - m.get("lighter");
     }
     return b;
 }
@@ -461,5 +468,88 @@ TEST(Armour, TextNamesThePartsAndStats) {
     EXPECT_NE(t.find("Durability"), std::string::npos) << t;
     EXPECT_NE(Armour_Text("armour_chest", ItemData::SetInt(Armour_DefaultData("bronze"), "w", 99999)).find("Worn out"), std::string::npos);
     EXPECT_EQ(Armour_Text("weapon_sword", Armour_DefaultData("bronze")), "");
+}
+
+TEST(Armour, AffixesAddToTheBlock) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    const std::string c = Armour_DefaultData("bronze");
+    const ArmourStatBlock plain = ArmourStatsOf("armour_chest", c);
+    ASSERT_TRUE(plain.valid);
+    EXPECT_NEAR(plain.flat, 0.8f, 0.001f);
+    EXPECT_NEAR(plain.res[(int)DamageType::Blunt], 0.08f, 0.001f);
+    EXPECT_NEAR(plain.res[(int)DamageType::Slash], 0.18f, 0.001f);
+    EXPECT_NEAR(plain.res[(int)DamageType::Pierce], 0.14f, 0.001f);
+    EXPECT_NEAR(plain.res[(int)DamageType::Heat], 0.04f, 0.001f);
+    EXPECT_NEAR(plain.poise, 1.2f, 0.001f);
+    EXPECT_NEAR(plain.weight, 6.4f, 0.001f);
+    EXPECT_EQ(plain.durability, 440);
+
+    const ArmourStatBlock resSlash = ArmourStatsOf("armour_chest", ItemData::Set(c, "a", "res_slash:60,flat_armour:1200"));
+    EXPECT_NEAR(resSlash.flat, 1.28f, 0.001f);
+    EXPECT_NEAR(resSlash.res[(int)DamageType::Slash], 0.204f, 0.001f);
+    EXPECT_NEAR(resSlash.res[(int)DamageType::Blunt], 0.08f, 0.001f);
+    EXPECT_NEAR(resSlash.res[(int)DamageType::Pierce], 0.14f, 0.001f);
+    EXPECT_NEAR(resSlash.weight, 6.4f, 0.001f);
+    EXPECT_NEAR(resSlash.poise, 1.2f, 0.001f);
+
+    const ArmourStatBlock resAll = ArmourStatsOf("armour_chest", ItemData::Set(c, "a", "res_all:30"));
+    for (int i = 0; i < (int)DamageType::Count; ++i) EXPECT_NEAR(resAll.res[i], plain.res[i] + 0.012f, 0.001f);
+    EXPECT_NEAR(resAll.res[(int)DamageType::Blunt], 0.092f, 0.001f);
+    EXPECT_NEAR(resAll.res[(int)DamageType::Slash], 0.192f, 0.001f);
+
+    const ArmourStatBlock lighter = ArmourStatsOf("armour_chest", ItemData::Set(c, "a", "lighter:100"));
+    EXPECT_NEAR(lighter.weight, 5.76f, 0.001f);
+
+    const ArmourStatBlock dur = ArmourStatsOf("armour_chest", ItemData::Set(c, "a", "durability:250"));
+    EXPECT_EQ(dur.durability, 550);
+    const ArmourStatBlock w440 = ArmourStatsOf("armour_chest", ItemData::SetInt(ItemData::Set(c, "a", "durability:250"), "w", 440));
+    EXPECT_FALSE(w440.broken()) << "440 would break the plain piece, not the lengthened one";
+    EXPECT_NEAR(w440.flat, 0.8f, 0.001f);
+    EXPECT_FALSE(ArmourStatsOf("armour_chest", ItemData::SetInt(ItemData::Set(c, "a", "durability:250"), "w", 549)).broken());
+    const ArmourStatBlock w550 = ArmourStatsOf("armour_chest", ItemData::SetInt(ItemData::Set(c, "a", "durability:250"), "w", 550));
+    EXPECT_TRUE(w550.broken());
+    EXPECT_FLOAT_EQ(w550.flat, 0.0f);
+    EXPECT_FLOAT_EQ(w550.poise, 0.0f);
+    for (int i = 0; i < (int)DamageType::Count; ++i) EXPECT_FLOAT_EQ(w550.res[i], 0.0f);
+    EXPECT_NEAR(w550.weight, 6.4f, 0.001f);
+
+    const ArmourStatBlock legsPlain = ArmourStatsOf("armour_legs", c);
+    const ArmourStatBlock legsFlat = ArmourStatsOf("armour_legs", ItemData::Set(c, "a", "flat_armour:1000"));
+    EXPECT_NEAR(legsFlat.flat - legsPlain.flat, 0.3f, 0.001f);
+}
+
+TEST(Armour, AffixTotalsKeepTheCap) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "bronze");
+    const std::string base[kArmourSlots] = { w.data[0], w.data[1], w.data[2], w.data[3] };
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(base[i], "a", "res_slash:200");
+    const ArmourTotals t = Armour_Totals(w);
+    EXPECT_NEAR(t.res.r[(int)DamageType::Slash], 0.45f + 0.2f, 1e-4f) << "each piece adds its share of 0.2: the four shares sum to 1";
+    EXPECT_NEAR(t.res.r[(int)DamageType::Blunt], 0.20f, 1e-4f);
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(base[i], "a", "res_slash:9000");
+    EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Slash], 0.45f + 0.22f, 1e-4f) << "a hostile value reads clamped to 0.22 per piece";
+    for (int i = 0; i < kArmourSlots; ++i) EXPECT_FLOAT_EQ(GearTune::kSlotShare[i], ArmourTune::kSlotShare[i]);
+}
+
+TEST(Armour, SaveKeepsAffixes) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    w.id[1] = "armour_chest";
+    w.data[1] = ItemData::Set(ItemData::Set(Armour_DefaultData("bronze"), "r", "2"), "a", "res_slash:60,flat_armour:1200");
+    ASSERT_LT(w.data[1].size(), 255u);
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    Armour_Save(f, w);
+    rewind(f);
+    char tok[64];
+    ASSERT_EQ(fscanf(f, "%63s", tok), 1);
+    ArmourWorn r;
+    ASSERT_TRUE(Armour_LoadLine(tok, f, r));
+    for (int i = 0; i < kArmourSlots; ++i) { EXPECT_EQ(r.id[i], w.id[i]); EXPECT_EQ(r.data[i], w.data[i]); }
+    fclose(f);
 }
 #endif

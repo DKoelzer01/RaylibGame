@@ -1,6 +1,6 @@
 # Gear rarity and affixes (the loot layer)
 
-State: Designed (2026-12-09). Area: lighting (combat and items); the anvil and stations with progression.
+State: Slice 1 built (2026-12-09; PR open, numbers GUESS): rarity, affix table, stat block hooks, tooltips. Area: lighting (combat and items); the anvil and stations with progression.
 Tracking: #3329 (gear rarity and affixes), parent #166 (armour and weapons); #3330 (armour first slice, being reworked to
 composed armour); #1446 (per-item instance data), #1449 (composed items), #1613 (anvil forging).
 
@@ -71,7 +71,7 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
 - Multiplayer sends the copy data; a protocol number if the instance data's wire form changes.
 
 ## Build order (one PR each; after the #3330 armour rework)
-1. Item copy data + rarity + affix table + stat block + tooltips (rarity colours, compare with worn).
+1. DONE in the slice-1 PR: item copy data + rarity + affix table + stat block + tooltips (rarity colours, compare with worn). Notes: armour affixes scale by slot share (head 0.15, chest 0.40, legs 0.30, feet 0.15; revert by dropping the multiply in Gear_ModsOf, #2479); elemental-damage affixes are live=0 (#3368); a copy above Common prints "quality NNN%" not the grade word.
 2. Loot rolls in POI chests and creature drops (per player).
 3. Salvage + crafting-bench affix.
 4. Reforging station, affix transfer, socketing station.

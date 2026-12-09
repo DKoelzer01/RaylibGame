@@ -1,0 +1,55 @@
+# Affixes (#3351, design/gear-rarity.md). id | kinds | group | minr | weight | live | scale | t0 lo-hi | t7 lo-hi | text
+# live=1: consumed in slice 1: dmg_pct (Composed_Stats.damage), atk_speed (Weapon_TimeScale), poise_dmg (Weapon_GemEffect),
+#   stamina_cost (Weapon_StaminaScale), flat_armour/res_*/res_all/lighter/durability (ArmourStatsOf, Composed_Stats).
+# live=0: in the table, never rolled, never applied until a later slice. Every number is a GUESS until a combat sim.
+# Ranges are raw units (fraction or flat) at tier 0 and tier 7; durability stays LAST (file order is the roll's tie-break).
+dmg_pct | weapon | - | 0 | 100 | 1 | 100 | 0.05-0.10 | 0.25-0.40 | +{v}% damage
+add_heat | weapon,ranged | added_elem | 0 | 40 | 0 | 1 | 1-2 | 10-16 | +{v} heat damage
+add_cold | weapon,ranged | added_elem | 0 | 40 | 0 | 1 | 1-2 | 10-16 | +{v} cold damage
+add_energy | weapon,ranged | added_elem | 0 | 40 | 0 | 1 | 1-2 | 10-16 | +{v} energy damage
+atk_speed | weapon | - | 0 | 60 | 1 | 100 | 0.03-0.05 | 0.10-0.15 | +{v}% attack speed
+crit_chance | weapon,ranged | - | 0 | 40 | 0 | 100 | 0.02-0.03 | 0.08-0.12 | +{v}% crit chance
+crit_dmg | weapon,ranged | - | 0 | 40 | 0 | 100 | 0.10-0.20 | 0.40-0.75 | +{v}% crit damage
+bleed_on_hit | weapon | - | 0 | 30 | 0 | 100 | 0.05-0.10 | 0.20-0.30 | {v}% chance to bleed on hit
+poison_on_hit | weapon | - | 0 | 30 | 0 | 100 | 0.05-0.10 | 0.20-0.30 | {v}% chance to poison on hit
+poise_dmg | weapon | - | 0 | 50 | 1 | 100 | 0.10-0.15 | 0.40-0.60 | +{v}% poise damage
+stamina_cost | weapon | - | 0 | 50 | 1 | 100 | 0.03-0.05 | 0.12-0.18 | -{v}% stamina per attack
+leech | weapon | - | 2 | 25 | 0 | 100 | 0.005-0.01 | 0.03-0.05 | {v}% of damage dealt as health
+armour_pen | weapon,ranged | - | 0 | 30 | 0 | 100 | 0.03-0.05 | 0.15-0.25 | ignores {v}% of the target's armour
+reach | weapon | - | 0 | 30 | 0 | 1 | 0.10-0.15 | 0.30-0.40 | +{v} m reach
+vs_elite | weapon,ranged | - | 0 | 30 | 0 | 100 | 0.05-0.10 | 0.25-0.40 | +{v}% damage to elites and guardians
+draw_speed | ranged | - | 0 | 40 | 0 | 100 | 0.05-0.08 | 0.15-0.20 | +{v}% draw and reload speed
+proj_speed | ranged | - | 0 | 40 | 0 | 100 | 0.10-0.15 | 0.30-0.40 | +{v}% projectile speed
+ammo_save | ranged | - | 0 | 30 | 0 | 100 | 0.05-0.08 | 0.15-0.20 | {v}% chance not to use ammo
+weakspot | ranged | - | 0 | 30 | 0 | 100 | 0.10-0.15 | 0.40-0.50 | +{v}% weak-spot damage
+flat_armour | armour | - | 0 | 100 | 1 | 1 | 1.0-1.5 | 6.0-8.0 | +{v} armour
+res_blunt | armour | res_blunt | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% blunt resistance
+res_slash | armour | res_slash | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% slash resistance
+res_pierce | armour | res_pierce | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% pierce resistance
+res_heat | armour | res_heat | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% heat resistance
+res_cold | armour | res_cold | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% cold resistance
+res_energy | armour | res_energy | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% energy resistance
+res_all | armour | res_all | 3 | 20 | 1 | 100 | 0.01-0.02 | 0.05-0.08 | +{v}% to all resistances
+max_health | armour | - | 0 | 60 | 0 | 1 | 5-10 | 40-70 | +{v} max health
+poise | armour | - | 0 | 50 | 0 | 100 | 0.10-0.15 | 0.30-0.40 | +{v}% poise
+stamina_regen | armour | - | 0 | 50 | 0 | 100 | 0.05-0.08 | 0.20-0.25 | +{v}% stamina regeneration
+status_res_burn | armour | status_res_burn | 0 | 20 | 0 | 100 | 0.10-0.15 | 0.40-0.50 | -{v}% burn duration
+status_res_chill | armour | status_res_chill | 0 | 20 | 0 | 100 | 0.10-0.15 | 0.40-0.50 | -{v}% chill duration
+status_res_bleed | armour | status_res_bleed | 0 | 20 | 0 | 100 | 0.10-0.15 | 0.40-0.50 | -{v}% bleed duration
+status_res_poison | armour | status_res_poison | 0 | 20 | 0 | 100 | 0.10-0.15 | 0.40-0.50 | -{v}% poison duration
+status_res_shock | armour | status_res_shock | 0 | 20 | 0 | 100 | 0.10-0.15 | 0.40-0.50 | -{v}% shock duration
+thorns | armour | - | 0 | 30 | 0 | 1 | 1-2 | 10-15 | reflects {v} damage to melee attackers
+health_regen | armour | - | 2 | 25 | 0 | 1 | 0.10-0.15 | 0.80-1.00 | +{v} health per second
+lighter | armour | - | 0 | 40 | 1 | 100 | 0.05-0.08 | 0.15-0.20 | -{v}% weight
+dodge_cost | legs,feet | - | 0 | 30 | 0 | 100 | 0.05-0.08 | 0.20-0.25 | -{v}% dodge stamina
+temp_comfort | head,chest | - | 0 | 30 | 0 | 1 | 2-3 | 8-10 | +{v} C comfort range
+oxygen | head | - | 0 | 30 | 0 | 100 | 0.03-0.05 | 0.10-0.12 | -{v}% oxygen use
+block_pct | shield | - | 0 | 50 | 0 | 100 | 0.03-0.05 | 0.08-0.10 | +{v}% block
+parry_window | shield | - | 0 | 40 | 0 | 1000 | 0.010-0.015 | 0.030-0.040 | +{v} ms parry window
+block_stamina | shield | - | 0 | 40 | 0 | 100 | 0.05-0.08 | 0.20-0.25 | -{v}% stamina per blocked point
+bash | shield | - | 0 | 30 | 0 | 100 | 0.10-0.15 | 0.40-0.50 | +{v}% shield bash damage
+tool_speed | tool | - | 0 | 60 | 0 | 100 | 0.05-0.08 | 0.25-0.30 | +{v}% tool speed
+yield | tool | - | 0 | 40 | 0 | 100 | 0.03-0.05 | 0.12-0.15 | {v}% chance of an extra drop
+tool_area | tool | - | 3 | 20 | 0 | 100 | 0.03-0.05 | 0.10-0.12 | +{v}% stroke radius
+skill_xp | tool | - | 2 | 20 | 0 | 100 | 0.02-0.03 | 0.08-0.10 | +{v}% skill XP
+durability | weapon,tool,armour | - | 0 | 80 | 1 | 100 | 0.10-0.20 | 0.50-0.80 | +{v}% durability
