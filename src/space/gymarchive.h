@@ -45,4 +45,7 @@ private:
     std::vector<GymElite> cells_;
 };
 
+struct GymMapResult { bool ok = false; GymArchive archive; GymElite base; int evals = 0, rejected = 0; double wallSeconds = 0; };
+GymMapResult GymMap_Run(const GymSearchConfig& cfg, FILE* log); // MAP-Elites over the 13 genes; cfg.mapEvals evaluations
+
 #endif // GYMARCHIVE_H

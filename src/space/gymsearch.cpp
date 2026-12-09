@@ -2,6 +2,7 @@
 #include "gymsearch.h"
 #include "animals.h"
 #include "sparroster.h"
+#include "gymarchive.h"
 
 #include <algorithm>
 #include <chrono>
@@ -408,10 +409,19 @@ GymSearchResult GymSearch_Run(const GymSearchConfig& cfg, FILE* log) {
     return result;
 }
 
+int GymSearch_ParseMapMode(const char* s) {
+    if (!s) return -1;
+    if (!strcmp(s, "single")) return 0;
+    if (!strcmp(s, "group")) return 1;
+    if (!strcmp(s, "joint")) return 2;
+    return -1;
+}
+
 int GymSearch_Main(int argc, char** argv) {
     GymSearchConfig cfg;
     std::string outFile;
     const char* evalWeights = nullptr;
+    bool mapModeFlag = false;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--gym-search")) {
             if (i + 1 < argc && argv[i + 1][0] != '-') cfg.generations = atoi(argv[++i]);
@@ -432,11 +442,31 @@ int GymSearch_Main(int argc, char** argv) {
         } else if (!strcmp(argv[i], "--gym-roster") && i + 1 < argc) {
             cfg.rosterTiers = SparRoster_ParseTiers(argv[++i]);
             if (cfg.rosterTiers == 0) { printf("gym-search: unknown tier list\n"); return 1; }
+        } else if (!strcmp(argv[i], "--gym-map") && i + 1 < argc) {
+            cfg.mapEvals = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-grid") && i + 1 < argc) {
+            cfg.grid = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-map-mode") && i + 1 < argc) {
+            int mode = GymSearch_ParseMapMode(argv[++i]);
+            if (mode == -1) {
+                printf("gym-search: map mode is single, group or joint\n");
+                return 1;
+            }
+            cfg.mapMode = mode;
+            mapModeFlag = true;
+        } else if (!strcmp(argv[i], "--gym-worst") && i + 1 < argc) {
+            cfg.worstWeight = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--gym-map-out") && i + 1 < argc) {
+            cfg.archiveOut = argv[++i];
         } else if (!strcmp(argv[i], "--gym-group")) {
             cfg.group = true;
         } else if (!strcmp(argv[i], "--gym-search-out") && i + 1 < argc) {
             outFile = argv[++i];
         }
+    }
+
+    if (cfg.group && cfg.mapEvals > 0 && !mapModeFlag) {
+        cfg.mapMode = 1;
     }
 
     if (evalWeights) {
@@ -477,6 +507,49 @@ int GymSearch_Main(int argc, char** argv) {
                gs.moveMix[(int)MoveKind::Approach], gs.moveMix[(int)MoveKind::Light],
                gs.moveMix[(int)MoveKind::Circle], gs.moveMix[(int)MoveKind::BackOff],
                gs.moveMix[(int)MoveKind::Heavy], gs.moveMix[(int)MoveKind::Feint]);
+        return 0;
+    }
+
+    if (cfg.mapEvals > 0) {
+        GymMapResult m = GymMap_Run(cfg, stdout);
+        if (!m.ok) {
+            printf("gym-search: unknown creature '%s'\n", cfg.creature.c_str());
+            return 1;
+        }
+        printf("gym-map: evals=%d rejected=%d filled=%d/%d wall=%.1fs\n",
+               m.evals, m.rejected, m.archive.Filled(), m.archive.N() * m.archive.N(), m.wallSeconds);
+
+        std::vector<int> cells = m.archive.FilledCells();
+        std::sort(cells.begin(), cells.end(), [&](int a, int b) {
+            return m.archive.At(a).fitness > m.archive.At(b).fitness;
+        });
+        for (int cell : cells) {
+            const GymElite& elite = m.archive.At(cell);
+            printf("gym-map cell=%d fit=%.4f held=%.4f single=%.4f group=%.4f aggression=%.2f evasion=%.2f\n",
+                   cell, elite.fitness, elite.heldFit, elite.singleFit, elite.groupFit,
+                   elite.desc.aggression, elite.desc.evasion);
+        }
+
+        if (!cfg.archiveOut.empty()) {
+            const char* modeName = "joint";
+            if (cfg.mapMode == 0) modeName = "single";
+            else if (cfg.mapMode == 1) modeName = "group";
+
+            std::string header = "gym-map creature=" + cfg.creature +
+                                 " seed=" + std::to_string(cfg.seed) +
+                                 " evals=" + std::to_string(cfg.mapEvals) +
+                                 " grid=" + std::to_string(cfg.grid) +
+                                 " mode=" + modeName +
+                                 " fights=" + std::to_string(cfg.fights) +
+                                 " worst=" + std::to_string(cfg.worstWeight) +
+                                 "\nbase fit=" + std::to_string(m.base.fitness) +
+                                 " single=" + std::to_string(m.base.singleFit) +
+                                 " group=" + std::to_string(m.base.groupFit);
+
+            if (!m.archive.Write(cfg.archiveOut.c_str(), header)) {
+                return 1;
+            }
+        }
         return 0;
     }
 
