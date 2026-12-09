@@ -118,6 +118,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "roof_span") s.roofSpan = ParseWeights(val);
                 else if (key == "roof_ridges") s.roofRidges = std::atoi(val.c_str());
                 else if (key == "roof_wide") s.roofWide = val;
+                else if (key == "roof_low") s.roofLow = std::atoi(val.c_str());
                 else if (key == "features") s.features = ParseWeights(val);
                 else if (key == "extras") s.extras = ParseWeights(val);
                 else if (key == "forms") s.forms = ParseWeights(val);
@@ -429,6 +430,20 @@ TEST(StructStyle, RoofSpanKeys) {
     EXPECT_FLOAT_EQ(spanOf(colony, "shed"), 2.f);
 
     EXPECT_EQ(native->roofWide, "dome_on_flat");
+}
+
+TEST(StructStyle, RoofLowKey) {
+    const BuildingStyle* medieval = StructStyle_Get("medieval");
+    const BuildingStyle* steampunk = StructStyle_Get("steampunk");
+    const BuildingStyle* colony = StructStyle_Get("colony");
+    const BuildingStyle* native = StructStyle_Get("native");
+    ASSERT_TRUE(medieval != nullptr); ASSERT_TRUE(steampunk != nullptr);
+    ASSERT_TRUE(colony != nullptr); ASSERT_TRUE(native != nullptr);
+
+    EXPECT_EQ(medieval->roofLow, 8);
+    EXPECT_EQ(steampunk->roofLow, 4);
+    EXPECT_EQ(colony->roofLow, 4);
+    EXPECT_EQ(native->roofLow, 0);
 }
 
 } // namespace

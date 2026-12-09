@@ -124,6 +124,7 @@ struct BuildingStyle {
     std::vector<std::pair<std::string, float>> roofSpan; // roof kind -> widest span in bu (m) one roof of that kind covers
     int roofRidges = 1;                 // at most this many parallel pieces when a gable or hip is split
     std::string roofWide = "flat";      // what a volume wider than the caps gets: flat | sawtooth | dome_on_flat
+    int roofLow = 0;  // (#3244 R4) gables on a span of at least this many bu (a multiple of 4) use the low pitch; 0 = never (GUESS values)
     std::string windowFrame;
     int windowW = 2, windowH = 2, windowSill = 1, windowSpacing = 3;
     bool windowShutters = false;
