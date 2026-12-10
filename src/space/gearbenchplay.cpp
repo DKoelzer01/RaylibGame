@@ -48,7 +48,7 @@ double GearBenchPlay_AnvilDistance(Scene& world) {
 // class and record.
 GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& item, const std::string& data, const std::string& affix, double anvilDist, uint64_t seed) {
     GearBenchResult result;
-    if (op != 1 && op != 2) { result.error = "unknown bench action"; return result; }
+    if (op < 1 || op > 4) { result.error = "unknown bench action"; return result; }
     if (item.empty() || item.size() > 64 || Gear_KindsOf(item).empty() || (!data.empty() && (data.size() > 255 || !ItemData::Valid(data)))) { result.error = "bad bench request"; return result; }
     if (op == 2) { bool ok = !affix.empty() && affix.size() <= 24; for (char c : affix) if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) ok = false; if (!ok) { result.error = "bad bench request"; return result; } }
     if (anvilDist < 0.0 || anvilDist > kGearBenchRange) { result.error = "Needs an anvil within 4 m"; return result; }
@@ -361,7 +361,9 @@ TEST(GearBenchPlay, RejectsMalformedFields) {
         EXPECT_EQ(inv.count("shard_uncommon"), 5);
     };
     refused(0, "weapon_sword", data, "", "unknown bench action");
-    refused(3, "weapon_sword", ItemData::Set(data, "r", "1"), "", "unknown bench action");
+    refused(5, "weapon_sword", ItemData::Set(data, "r", "1"), "", "unknown bench action");
+    refused(3, "weapon_sword", "not a record", "", "bad bench request");
+    refused(4, "", data, "", "bad bench request");
     refused(1, "", data, "", "bad bench request");
     refused(1, "weapon_sword", "not a record", "", "bad bench request");
     refused(1, "stone", data, "", "bad bench request");

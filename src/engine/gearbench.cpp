@@ -81,20 +81,20 @@ bool GearBench_LoadText(const std::string& text) {
                 hasAffix = true;
             } else if (p[0] == "reroll") {
                 if (p.size() != 3) return false; // reroll | rarity | cost
-                long rar = 0;
+                int rar = 0;
                 if (!ToInt(p[1], rar) || rar < 1 || rar > 5) return false;
-                long cost = 0;
+                int cost = 0;
                 if (!ToInt(p[2], cost) || cost < 1) return false;
                 if (rerollCost[rar] != 0) return false; // no duplicate rarity
-                rerollCost[rar] = (int)cost;
+                rerollCost[rar] = cost;
             } else if (p[0] == "raise") {
                 if (p.size() != 3) return false; // raise | rarity | cost
-                long rar = 0;
+                int rar = 0;
                 if (!ToInt(p[1], rar) || rar < 2 || rar > 4) return false;
-                long cost = 0;
+                int cost = 0;
                 if (!ToInt(p[2], cost) || cost < 1) return false;
                 if (raiseCost[rar] != 0) return false; // no duplicate rarity
-                raiseCost[rar] = (int)cost;
+                raiseCost[rar] = cost;
             } else {
                 return false; // unknown row type
             }
