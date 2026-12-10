@@ -542,6 +542,21 @@ int CapOf(const Machine& m, int r, int n, int r0, int p0, long long window) {
     if (work < 0) work = 0;
     return (int)(work * kCapTicks / (R * window));
 }
+// (#3485) A machine here makes a composed output (a tool with a record): the summary sim adds outputs as plain stacks,
+// without the record, so far the plot keeps the 20-tick step (as a plot with structures does).
+bool MakesComposed(const PlotSim& ps) {
+    auto makes = [](int r) {
+        if (r < 0 || r >= (int)tables.recipes.size()) return false;
+        for (const Stack& s : tables.recipes[r].out) if (Composed_Is(tables.name(s.item))) return true;
+        return false;
+    };
+    for (const Machine& m : ps.machines) {
+        if (makes(m.recipe)) return true;
+        for (const auto& [r, n] : m.crafts) if (n > 0 && makes(r)) return true;
+        for (const auto& [r, n] : m.nearCap) if (n > 0 && makes(r)) return true;
+    }
+    return false;
+}
 // The player (or a server's players) came near or went away. Leaving after 30 s or more near, each machine keeps the caps
 // of its last 30-60 s (what it really did near the player: the 20-tick measuring step loses part of a step at each craft, and a
 // window right after a start-up is low); measuring then may only raise them.
@@ -559,7 +574,7 @@ void SetNear(PlotSim& ps, bool near, long long t) {
     // (#1302) Loaded from a save in the summary sim and far before 30 s near: it goes on in the summary with its saved caps.
     const bool loaded = ps.loadedSummary;
     ps.loadedSummary = false;
-    if (loaded && !ps.bucketFull && summaryOn && !ps.hasStructures) {
+    if (loaded && !ps.bucketFull && summaryOn && !ps.hasStructures && !MakesComposed(ps)) {
         for (Machine& m : ps.machines) { m.capPerWindow = m.nearCap; m.euCap = m.nearEuCap; }
         ps.mode = PlotSim::Mode::Summary;
         ps.lastAdvance = ps.modeSince = t;
@@ -582,7 +597,7 @@ void SetNear(PlotSim& ps, bool near, long long t) {
 // the oracle test holds the summary at or under the full sim).
 void UpdateMode(PlotSim& ps, long long t) {
     if (!summaryOn || ps.mode != PlotSim::Mode::Measuring || t - ps.modeSince < kMeasureTicks) return;
-    if (ps.hasStructures) return; // (#1429 PR 4) not in the summary sim yet: far, it keeps the 20-tick step
+    if (ps.hasStructures || MakesComposed(ps)) return; // (#1429 PR 4, #3485) not in the summary sim yet: far, it keeps the 20-tick step
     const long long window = t - ps.modeSince;
     for (Machine& m : ps.machines) {
         m.capPerWindow = m.nearCap;
@@ -4854,6 +4869,43 @@ TEST(Factory, APlotSavedInTheSummaryGoesOnInItWhenLoadedFar) {
     summaryOn = was;
     tickCount = 0;
     plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, APlotMakingComposedOutputsStaysOutOfTheSummarySim) {
+    LoadRecipes();
+    const bool was = summaryOn;
+    int composed = -1, plain = -1;
+    for (int r = 0; r < (int)tables.recipes.size(); ++r) {
+        if (tables.recipes[r].out.empty()) continue;
+        if (composed >= 0 && plain >= 0) break;
+        bool any = false;
+        for (const Stack& s : tables.recipes[r].out) if (Composed_Is(tables.name(s.item))) any = true;
+        if (any) { if (composed < 0) composed = r; }
+        else if (plain < 0) plain = r;
+    }
+    ASSERT_GE(composed, 0);
+    ASSERT_GE(plain, 0);
+    if (!summaryOn) summaryOn = true;
+
+    PlotSim ps;
+    Machine m;
+    m.crafts[composed] = 3;
+    ps.machines.push_back(m);
+    ps.mode = PlotSim::Mode::Measuring;
+    ps.modeSince = 0;
+    UpdateMode(ps, kMeasureTicks + 1);
+    EXPECT_EQ(ps.mode, PlotSim::Mode::Measuring);
+
+    PlotSim ps2;
+    Machine m2;
+    m2.crafts[plain] = 3;
+    ps2.machines.push_back(m2);
+    ps2.mode = PlotSim::Mode::Measuring;
+    ps2.modeSince = 0;
+    UpdateMode(ps2, kMeasureTicks + 1);
+    EXPECT_EQ(ps2.mode, PlotSim::Mode::Summary);
+
+    summaryOn = was;
 }
 
 // (#1102) A chest keeps fractions as the player inventory does: 2.5 + 0.4 dirt is 2.9 in its slot; a slot holding only a
