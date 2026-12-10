@@ -1,6 +1,7 @@
 // (#3405) Micro: the bits (1/16 cell) a part's cell shape fills. See plots.h.
 #include "plots.h"
 #include "netproto.h" // (#3405) NetMicro, the wire form of a micro edit
+#include "microstamp.h" // (#3405) MicroStamp_ToBoxes: expand a stamp request into boxes
 
 #include <algorithm>
 #include <deque>
@@ -144,9 +145,10 @@ MicroResult Plot::microApply(const MicroEdit& e) {
 }
 
 // (#3405) The same edit as it arrives over the wire: every box of the NetMicro becomes one MicroEdit at the origin's plot
-// bits, applied in order. A Stamp (mode 2) is the client's ask the host expands into boxes itself, so it never lands here.
+// bits, applied in order. A Stamp (mode 2) is expanded into boxes via MicroStamp_ToBoxes and applied as a normal Add.
 MicroResult Plot::microApplyNet(const NetMicro& m) {
     MicroResult r;
+    if (m.mode == 2) { NetMicro e; if (!MicroStamp_ToBoxes(m, e)) { r.ok = false; return r; } return microApplyNet(e); }
     if (m.boxes.empty() || m.mode > 2) { r.ok = false; return r; } // no boxes, or a mode this plot does not apply
     std::vector<MicroEdit> edits; // the boxes, in the message's order
     edits.reserve(m.boxes.size());
@@ -156,7 +158,6 @@ MicroResult Plot::microApplyNet(const NetMicro& m) {
         for (int a = 0; a < 3; ++a) if (hi[a] - lo[a] < 1 || hi[a] - lo[a] > kMicroEditMax) { r.ok = false; return r; } // a box is 1..64 bits per axis
         edits.push_back(MicroEdit{ { lo[0], lo[1], lo[2] }, { hi[0], hi[1], hi[2] }, m.material, m.mode == 0 });
     }
-    if (m.mode == 2) { r.ok = false; return r; } // a stamp name is the client's ask: the host expands it into boxes itself
     for (const MicroEdit& e : edits) {
         const MicroResult one = microApply(e);
         r.added += one.added; r.skipped += one.skipped;
@@ -432,11 +433,11 @@ TEST(PlotMicroNet, RemoveRefundsByMaterial) {
     EXPECT_EQ(p.microVersion, 2u) << "one bump per NetMicro edit that changed a bit";
 }
 
-// A Stamp is the client's ask the host expands itself, and a mode above 2 is not a mode: both are refused outright.
+// A Stamp with an unknown name is refused, and a mode above 2 is not a mode: both are refused outright.
 TEST(PlotMicroNet, StampAndBadModeRefused) {
     Plot p;
     NetMicro stamp;
-    stamp.mode = 2; stamp.stamp = "sill";
+    stamp.mode = 2; stamp.stamp = "nope";
     stamp.boxes = { { 0, 0, 0, 4, 4, 4 } };
     const MicroResult r = p.microApplyNet(stamp);
     EXPECT_FALSE(r.ok);
@@ -447,6 +448,25 @@ TEST(PlotMicroNet, StampAndBadModeRefused) {
     EXPECT_FALSE(r2.ok);
     EXPECT_TRUE(p.micro.empty());
     EXPECT_EQ(p.microVersion, 0u) << "nothing was applied";
+}
+
+// A Stamp (mode 2) with a known name is expanded into boxes and applied as an Add.
+TEST(PlotMicroNet, StampModeAdds) {
+    ASSERT_TRUE(MicroStamps_Load());
+    Plot p;
+    NetMicro m;
+    m.mode = 2; m.material = 1; m.stamp = "sill"; // sill is one box 16 x 2 x 4 bits = 128 bits
+    // x, y, z = 0, orient = 0 (defaults)
+    const MicroResult r = p.microApplyNet(m);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.added, 128);
+    EXPECT_EQ(p.micro.at(Int3{0,0,0}).bitCount(), 128);
+    // An unknown stamp "nope" gives !r.ok on a fresh plot.
+    Plot p2;
+    NetMicro bad;
+    bad.mode = 2; bad.material = 1; bad.stamp = "nope";
+    const MicroResult r2 = p2.microApplyNet(bad);
+    EXPECT_FALSE(r2.ok);
 }
 
 // Two plots fed the same edits in the same order hold the same bits, layer by layer.

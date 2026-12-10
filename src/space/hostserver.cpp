@@ -29,6 +29,7 @@
 #include "buildtool.h"
 #include "belttool.h" // (#2054) belt runs laid and taken up for clients
 #include "microledger.h" // (#3405) microblock charges and refunds in centi
+#include "microstamp.h"
 #include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "plots.h"
@@ -2266,7 +2267,12 @@ namespace {
     void OnMicroRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
         Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
         if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
-        const NetMicro& m = q.micro;
+        static const bool stampsLoaded = MicroStamps_Load(); (void)stampsLoaded;
+        NetMicro expanded;
+        if (q.micro.mode == 2) {
+            if (!MicroStamp_ToBoxes(q.micro, expanded)) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        } else expanded = q.micro;
+        const NetMicro& m = expanded;
         if (m.mode > 1 || m.boxes.empty() || m.boxes.size() > kNetMicroBoxesMax || (m.mode == 0 && m.material >= BuildMaterialCount())) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
         for (const NetMicroBox& b : m.boxes) {
             const Vector3 at = plot->toBody(Vector3{ (m.x + b.ox + b.sx * 0.5f) / 16.0f * kCellSize, (m.y + b.oy + b.sy * 0.5f) / 16.0f * kCellSize, (m.z + b.oz + b.sz * 0.5f) / 16.0f * kCellSize });
@@ -2298,7 +2304,7 @@ namespace {
                 if (centi > 0) rm.inventory.addAmount(it2, centi / 100.0);
             }
         }
-        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Micro; out.body = q.body; out.plot = plot->id; out.micro = q.micro;
+        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Micro; out.body = q.body; out.plot = plot->id; out.micro = m;
         SendToJoined(out);
         rm.partTokens -= 1.0;
         SendInventoryDeltas(conn, rm.inventory, before);
