@@ -288,7 +288,7 @@ int Composed_ConvertInventory(Inventory& inv, std::map<std::string, int>* wearUs
             if (it != wearUsed->end()) { if (it->second > 0) data = ItemData::SetInt(data, "w", it->second); wearUsed->erase(it); }
         }
         const std::string old = s.id;
-        const int64_t extra = s.centi - 100; // tools hold one a cell; any more (an odd save) become copies of their own
+        const int64_t extra = std::min<int64_t>(s.centi - 100, (int64_t)Inventory::kCells * 100); // tools hold one a cell; any more (an odd save) become copies of their own, at most a cell each (#3551)
         s.id = cls; s.data = data; s.centi = 100;
         ++n;
         for (int64_t k = extra; k >= 100; k -= 100) { ++inv.muted; inv.addInstance(cls, Composed_MakeData(ItemData::Get(data, "h"))); --inv.muted; ++n; }
@@ -558,5 +558,23 @@ TEST(Composed, PartsTextShowsQualityOnRarityCopies) {
     EXPECT_NE(t.find("quality 100%"), std::string::npos) << t;
     EXPECT_EQ(t.find("Common"), std::string::npos) << t;
     EXPECT_NE(Composed_PartsText("weapon_sword", ItemData::Set(ItemData::Set(sword, "r", "2"), "q", "110")).find("quality 110%"), std::string::npos);
+}
+
+#include <chrono>
+
+// (#3551) An old tool stack with a damaged count converts in no time: at most one copy per cell.
+TEST(Composed, AHugeOldToolStackConvertsQuickly) {
+    UnitTest::EnsureItemDB();
+    Inventory inv;
+    InvSlot& s = inv.grid()[4];
+    s.id = "stone_pickaxe"; s.centi = 4294967295LL;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int n = Composed_ConvertInventory(inv, nullptr);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LT(seconds, 2.0);
+    EXPECT_GE(n, 1);
+    EXPECT_LE(n, Inventory::kCells + 1);
+    EXPECT_NE(inv.grid()[4].id, "stone_pickaxe") << "the old tool became a composed one";
+    EXPECT_EQ(inv.grid()[4].centi, 100);
 }
 #endif
