@@ -1063,7 +1063,8 @@ void ApplyCommand(const Command& c) {
         // column of quarter-metre cells held a tenth of a bucket).
         float left = c.m3 * 255.0f / WaterField::CellVolume();
         Brick* b; int i;
-        if (!s->cell(ci, cj, ck, b, i)) { EnsureAround(*s, c.c, 1.0f); std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; } // after classification
+        if (!s->cell(ci, cj, ck, b, i)) { EnsureAround(*s, c.c, 1.0f); if (!s->find(FloorDiv(ci, B), FloorDiv(cj, B), FloorDiv(ck, B))) { pourDroppedUnits += (long long)left; return; } // (#3487) out of range or full: the brick can never be made, so drop it
+            std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; } // after classification
         // A full footprint widens (to 4x) before any water is given up (#766: the rest was dropped silently, and Pour had
         // already reported it poured); whatever still finds no room is counted (PourDropped).
         const int hw0 = (int)(0.5f / WaterField::CellSize()), layers = (int)ceilf(6.0f / WaterField::CellSize()); // half-width (cells), layers
@@ -1092,7 +1093,8 @@ void ApplyCommand(const Command& c) {
     EnsureAround(*s, c.c, c.r, false); // (#1414) the bricks in reach as they are: a take changes no solidity
     // (#1677) Not classified yet: again after classification, as a pour does (it removed nothing while Take had already
     // reported the water taken: a free first scoop from an untouched pond).
-    { Brick* b0; int i0; if (!s->cell(ci, cj, ck, b0, i0)) { std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; } }
+    { Brick* b0; int i0; if (!s->cell(ci, cj, ck, b0, i0)) { if (!s->find(FloorDiv(ci, B), FloorDiv(cj, B), FloorDiv(ck, B))) { if (c.seq) takesApplied.push_back(c.seq); return; } // (#3487) out of range or full: the brick can never be made, so drop it (the reservation is released)
+            std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; } }
     if (c.seq) takesApplied.push_back(c.seq);
     for (int dk = R; dk >= -R && want > 0.0f; --dk)
         for (int dj = -R; dj <= R && want > 0.0f; ++dj)
@@ -4040,5 +4042,43 @@ TEST(FluidTiles, ABrickTakesATileWithItsFirstSimpleColumnAndGivesItBackDry) {
     BrickRecords(*b); TileAfterRecords(*b);
     EXPECT_EQ(b->tile, -1);
     TilesReset();
+}
+
+TEST(FluidCommand, APourOrTakeWhoseBrickCannotBeMadeIsDropped) {
+    const uint64_t body = 987654;
+    refs[body] = BodyRef{};
+    commands.clear();
+    const Vector3 p = { 0, 1000, 0 };
+    Site* s = SiteFor(body, p, true);
+
+    // Positive control: fresh site, the brick is made and queued for classification.
+    const long long before = pourDroppedUnits.load();
+    ApplyCommand({ 2, body, p, 1.0f, 1.0f, 0 });
+    EXPECT_EQ(commands.size(), 1u);
+    EXPECT_EQ(pourDroppedUnits.load(), before) << "retried, not dropped";
+    commands.clear();
+    s->bricks.clear();
+    s->pending.clear();
+
+    // Fill the site so no more bricks can be made (far away, never dereferenced).
+    for (int n = 0; n < MaxBricks(); ++n)
+        s->bricks[Key(100 + n % 40, 100 + (n / 40) % 40, 100 + n / 1600)] = nullptr;
+
+    const long long d0 = pourDroppedUnits.load();
+    ApplyCommand({ 2, body, p, 1.0f, 1.0f, 0 });
+    EXPECT_TRUE(commands.empty());
+    EXPECT_EQ(pourDroppedUnits.load() - d0, (long long)(1.0f * 255.0f / WaterField::CellVolume()));
+
+    takesApplied.clear();
+    Command t{ 1, body, p, 2.0f, 0.5f, 0 };
+    t.seq = 77;
+    ApplyCommand(t);
+    EXPECT_TRUE(commands.empty());
+    EXPECT_EQ(takesApplied, std::vector<uint64_t>{ 77 });
+
+    takesApplied.clear();
+    commands.clear();
+    refs.erase(body);
+    sites.pop_back();
 }
 #endif
