@@ -29,6 +29,7 @@ class Planetoid;
 class PlanetField;
 struct RenderContext;
 struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
+struct NetMicroBox; // (#3405) one box of a micro edit (netproto.h); only microBoxProbes needs it
 struct MicroSectionInput; // (#3405) a section's micro mesh input (micromesh.h); only microSnapshot needs it
 struct MicroSectionMesh; // (#3405) a section's micro mesh result (micromesh.h); only updateMicro's job needs it
 
@@ -195,6 +196,9 @@ public:
     std::unordered_map<Int3, MicroCell> micro; uint32_t microVersion = 0; Int3 microMin{1,1,1}, microMax{0,0,0}; // (#3405) microblocks; their own version, bounds (inclusive cells, min > max when none; grow only)
     MicroResult microApply(const MicroEdit& e); // (#3405) bits in or out of the box; the part version and the meshes stay
     MicroResult microApplyNet(const NetMicro& m); // (#3405) the shared apply for a client's PlotEdit and the host: boxes in order
+    // (#3405) The body-local points the host checks one box of a micro edit at: out[0] its centre, out[1 + dx + 2*dy + 4*dz]
+    // (dx, dy, dz in 0..1: the low or high end on x, y, z) its corners, each half a bit inside the box.
+    void microBoxProbes(const NetMicro& m, const NetMicroBox& b, Vector3 out[9]) const;
     bool microBlocks(Int3 cell, const CellShape& s) const; // any bit of the cell inside the shape
     std::unordered_set<Int3> microDirty; // (#3405) sections whose micro mesh must be rebuilt (section keys)
     bool microAllDirty = true;           // a fresh or loaded plot: the first draw marks every section holding bits

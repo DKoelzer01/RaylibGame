@@ -187,6 +187,21 @@ MicroResult Plot::microApplyNet(const NetMicro& m) {
     return r;
 }
 
+// (#3405) The host's probes of one box: its centre and its corners, each corner half a bit inside, in bits from the
+// plot origin, then through toBody like every plot point. A box reaching into a claim shows at its corners, not just
+// its centre.
+void Plot::microBoxProbes(const NetMicro& m, const NetMicroBox& b, Vector3 out[9]) const {
+    const float bit = kCellSize / 16.0f; // one plot bit in metres
+    auto toBodyBits = [&](float bx, float by, float bz) { return toBody(Vector3{ bx * bit, by * bit, bz * bit }); };
+    const float lo[3] = { (float)m.x + b.ox, (float)m.y + b.oy, (float)m.z + b.oz }; // the box's low end in plot bits
+    const float hi[3] = { lo[0] + b.sx, lo[1] + b.sy, lo[2] + b.sz };                 // its high end
+    out[0] = toBodyBits((lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f); // the centre
+    for (int dx = 0; dx < 2; ++dx) for (int dy = 0; dy < 2; ++dy) for (int dz = 0; dz < 2; ++dz) {
+        const float c[3] = { dx ? hi[0] - 0.5f : lo[0] + 0.5f, dy ? hi[1] - 0.5f : lo[1] + 0.5f, dz ? hi[2] - 0.5f : lo[2] + 0.5f };
+        out[1 + dx + 2 * dy + 4 * dz] = toBodyBits(c[0], c[1], c[2]); // half a bit inside the box
+    }
+}
+
 // (#3405) The micro mesh's dirty sections of one cell: its own section, and the neighbours' when the cell sits on a
 // section face (the micro mesh culls its faces against the neighbouring section, as the part mesh does).
 void Plot::markMicroDirty(Int3 cell) {
@@ -551,6 +566,24 @@ TEST(PlotMicroNet, RemoveRefundsByMaterial) {
     EXPECT_TRUE((r.removed == std::vector<std::pair<uint8_t,int>>{ { 3, 32768 } }));
     EXPECT_TRUE(p.micro.empty()) << "a cell without bits holds no entry";
     EXPECT_EQ(p.microVersion, 2u) << "one bump per NetMicro edit that changed a bit";
+}
+
+// (#3405) The host's probes of a box: the centre, and the eight corners half a bit inside. With m.x = 16 and a 32 x 16 x 16
+// box (2 m in x, 1 m in y and z), a bit is 1/32 m, so the centre sits at x = 1.0 m and the corners at the 16.5 and 47.5
+// bits of x and at the 0.5 and 15.5 bits of y and z.
+TEST(PlotMicroNet, BoxProbesAreCentreAndInsetCorners) {
+    Plot p;
+    p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 }; p.origin = DVec3(0, 0, 0);
+    NetMicro m; m.x = 16;
+    NetMicroBox b{ 0, 0, 0, 32, 16, 16 };
+    Vector3 o[9];
+    p.microBoxProbes(m, b, o);
+    EXPECT_NEAR(o[0].x, 1.0, 1e-5); EXPECT_NEAR(o[0].y, 0.25, 1e-5); EXPECT_NEAR(o[0].z, 0.25, 1e-5);
+    EXPECT_NEAR(o[1].x, 16.5 / 32, 1e-5); EXPECT_NEAR(o[1].y, 0.5 / 32, 1e-5); EXPECT_NEAR(o[1].z, 0.5 / 32, 1e-5);
+    EXPECT_NEAR(o[2].x, 47.5 / 32, 1e-5); EXPECT_NEAR(o[2].y, 0.5 / 32, 1e-5); EXPECT_NEAR(o[2].z, 0.5 / 32, 1e-5);
+    EXPECT_NEAR(o[3].x, 16.5 / 32, 1e-5); EXPECT_NEAR(o[3].y, 15.5 / 32, 1e-5); EXPECT_NEAR(o[3].z, 0.5 / 32, 1e-5);
+    EXPECT_NEAR(o[5].x, 16.5 / 32, 1e-5); EXPECT_NEAR(o[5].y, 0.5 / 32, 1e-5); EXPECT_NEAR(o[5].z, 15.5 / 32, 1e-5);
+    EXPECT_NEAR(o[8].x, 47.5 / 32, 1e-5); EXPECT_NEAR(o[8].y, 15.5 / 32, 1e-5); EXPECT_NEAR(o[8].z, 15.5 / 32, 1e-5);
 }
 
 // A Stamp with an unknown name is refused, and a mode above 2 is not a mode: both are refused outright.

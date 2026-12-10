@@ -2277,9 +2277,10 @@ namespace {
         const NetMicro& m = expanded;
         if (m.mode > 1 || m.boxes.empty() || m.boxes.size() > kNetMicroBoxesMax || (m.mode == 0 && m.material >= BuildMaterialCount())) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
         for (const NetMicroBox& b : m.boxes) {
-            const Vector3 at = plot->toBody(Vector3{ (m.x + b.ox + b.sx * 0.5f) / 16.0f * kCellSize, (m.y + b.oy + b.sy * 0.5f) / 16.0f * kCellSize, (m.z + b.oz + b.sz * 0.5f) / 16.0f * kCellSize });
-            if (!InBuildReach(world, rm, q.body, at, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
-            if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+            Vector3 probes[9];
+            plot->microBoxProbes(m, b, probes);
+            if (!InBuildReach(world, rm, q.body, probes[0], p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            for (const Vector3& at : probes) if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // the centre and the corners: no box reaches into a claim
         }
         const std::string item = GetBuildMaterial(m.material).item;
         if (m.mode == 0 && !rm.creative) {
