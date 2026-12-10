@@ -14774,6 +14774,7 @@ int main(int argc, char** argv)
                     Animals_Reset();
                     Particles_Clear();
                     SpellFx_Clear(); // (#2703)
+                    Nav_ReleaseMaps(); // (#3439)
                     worldFresh = false;
                     toMenu();
                     if (cancel && wasJoined) Menu_MultiplayerFailed(wasHosting, wasHosting ? "Hosting cancelled: the server stopped" : "Joining cancelled"); // back where the join started
