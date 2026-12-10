@@ -4720,7 +4720,17 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                 n = Vector3Normalize(Vector3Lerp(n, hn, w));
                             }
                         }
-                        depth = std::max(0.3f, sim.depthBelow(bp, kind));
+                        // (#3446) The real depth, no 0.3 m floor: water.fs fades a film's opacity and tint by the thickness it sees
+                        // behind each pixel, which a floor here painted over as a half-opaque 0.3 m pool with a hard edge.
+                        // RAYLIBGAME_WATER_THICKNESS=0: the floor and the old shading (A/B; the shader reads the same switch).
+                        static const bool thicknessShading = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
+                        depth = std::max(thicknessShading ? 0.0f : 0.3f, sim.depthBelow(bp, kind));
+                        if (thicknessShading && kind == 0 && Vector3DotProduct(n, radial) > 0.5f) {
+                            // A film (under ~6 cm: GUESS, as kFilmThin in water.fs) has no surface shape of its own: the fill grid's
+                            // gradient only tilts it from vertex to vertex. Blend to the planet's up as the depth goes to 0.
+                            const float tf = std::clamp((depth - 0.03f) / 0.03f, 0.0f, 1.0f), film = 1.0f - tf * tf * (3.0f - 2.0f * tf);
+                            if (film > 0.0f) n = Vector3Normalize(Vector3Lerp(n, radial, film));
+                        }
                         // Its current (#677): down the simulated surface's slope at Manning's speed, v = depth^(2/3) sqrt(slope) /
                         // n (n 0.03, at most 4 m/s): a channel runs, a level pool stands still - awake, steady or asleep alike.
                         // One point's current: the solver's own flow, published per column (#695), else Manning down the slope.

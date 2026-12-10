@@ -87,6 +87,30 @@ vec4 ssrTrace(vec3 origin, vec3 dir) {
     return vec4(0.0);
 }
 
+// (#3446) How much water lies along the view ray behind this fragment: the opaque scene's depth (the copy above) minus the
+// water's own, both as view distance along the camera's forward axis (reverse-Z: depth = near / w), scaled to the ray's length.
+// -1: unknown (no copy); 1e4: nothing drawn behind (sky). The copy may be multisampled-resolved or at another size than the
+// window: only the uv from ssrViewProj is used, never the window's pixel coordinates.
+uniform int thickOn;           // 1: opacity and tint follow the thickness; 0: the old shading (RAYLIBGAME_WATER_THICKNESS=0)
+float rayThickness(float dist) {
+    if (ssrOn == 0) return -1.0;
+    vec4 clip = ssrViewProj * vec4(fragPosition, 1.0);
+    if (clip.w <= 0.05) return -1.0;
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return -1.0;
+    float dS = texture(ssrDepth, uv).r;
+    if (dS <= 0.0) return 1e4;
+    float wS = ndc.z * clip.w / dS;
+    return max(wS - clip.w, 0.0) * dist / clip.w;
+}
+const float kFilmThin = 0.06;      // GUESS (#3446) m: under this the water is a film: smooth normal, no carried pattern, no flow foam
+// (#3446, user 2026-12-10: visibility floor) Thin water must still show. Only the last centimetre fades to nothing at the edge;
+// every wet pixel keeps a floor of opacity, a floor of sky reflection and darkens the ground under it.
+const float kEdgeFade = 0.012;     // GUESS m: opacity reaches its full share at this thickness (the film's soft edge)
+const float kWetAlpha = 0.6;       // GUESS: least opacity of a wet pixel seen from above (the tint over the bed darkens it)
+const float kWetFresnel = 0.12;    // GUESS: least share of the sky reflection on a wet pixel (a still surface from above is 2%)
+
 // (#1164) Small waves: value noise on a 2D plane of the body-aligned position, periodic with the 20 m wrap (so chunks meet
 // without a seam), two octaves drifting at different speeds and directions. A height in metres.
 float wHash(vec2 c) { return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453); }
@@ -118,6 +142,20 @@ void main()
     vec3 p = fragTexPos;
     float dist = length(viewPos - fragPosition);
     float rippleFade = 1.0 / (1.0 + dist / 60.0); // ripples finer than a pixel far away only alias
+    vec3 v = normalize(viewPos - fragPosition);
+    bool below = dot(normalize(fragNormal), v) < 0.0;
+    // (#3446) The water's thickness: the depth the vertices carry (signed for generated water), and along the view ray behind
+    // this pixel from the depth copy. thin: opacity share (0 at no water); film: 1 where it is a film; tintDepth: the depth the
+    // colour is graded by (the smaller of the two, so a bed that rises under the surface shows through).
+    float thin = 1.0, film = 0.0, wet = 0.0, tintDepth = max(fragDepth, 0.0);
+    if (thickOn != 0 && fragKind == 0 && !below) {
+        float ray = rayThickness(dist);
+        float vd = max(fragDepth, 0.0);
+        thin = smoothstep(0.0, kEdgeFade, ray >= 0.0 ? ray : vd);
+        wet = 1.0;
+        tintDepth = ray >= 0.0 ? min(vd, ray) : vd;
+        film = 1.0 - smoothstep(0.5 * kFilmThin, kFilmThin, tintDepth);
+    }
     // Rivers carry the ripples downstream (#361): two copies of the pattern advected along the current, each
     // restarting every 4 s half a period apart and cross-faded, so a speed that varies across the channel never
     // shears the pattern. Plus crests across the current running downstream, stronger where it is fast.
@@ -128,6 +166,7 @@ void main()
     // swinging across one triangle sheared the pattern into crumpled shards with foam on their edges. Such water draws
     // still; a current the vertices agree on (length near 1: rivers, chutes, falls) keeps its full look.
     speed *= smoothstep(0.6, 0.95, length(fdir));
+    speed *= 1.0 - film; // (#3446) a film carries no pattern and no flow foam
     // (#1164) The speed the pattern moves at: slow water still visibly moving, fast water capped (user: "slow rivers barely
     // show movement, fast is too extreme"). 0.05 m/s reads ~0.5 m/s, 0.5 -> 0.87, 2 -> 1.4, capped at 2.2 (5 m/s on). The
     // real speed still sets the streaks' strength and the foam.
@@ -168,12 +207,12 @@ void main()
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
     }
-    bump *= rippleFade;
+    bump *= rippleFade * (1.0 - film);
     n = normalize(n + bump - n * dot(bump, n));
     // (#1164) Surface detail: the waves' height turned into a tilt by its screen-space gradient (the surface gradient: no
     // body-to-world matrix needed), out to ~80 m; none on a 20 m wrap seam (fragTexPos jumps there) or for other fluids.
     vec3 dpx = dFdx(p), dpy = dFdy(p);
-    float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? 1.0 - smoothstep(40.0, 80.0, dist) : 0.0;
+    float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? (1.0 - smoothstep(40.0, 80.0, dist)) * (1.0 - film) : 0.0;
     if (waveFade > 0.0) {
         vec3 nb = normalize(cross(dpx, dpy));
         float hw = waveHeight(p, nb, time) * waveFade;
@@ -183,7 +222,6 @@ void main()
         if (abs(det) > 1e-10) n = normalize(n - sign(det) * (dFdx(hw) * r1 + dFdy(hw) * r2) / abs(det));
     }
 
-    vec3 v = normalize(viewPos - fragPosition);
     float nv = abs(dot(n, v));                                    // also seen from below
     float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
 
@@ -204,7 +242,7 @@ void main()
     vec3 shallow = vec3(0.02, 0.12, 0.11) * body;
     // (#1164 part 2) Absorbed per channel over the depth (red first, then green): shallows teal-green, a metre or two
     // blue-green, deeper water the dark body; the clarity (how much the bed shows, the alpha) follows the light left.
-    vec3 Tr = exp(-max(fragDepth, 0.0) * vec3(0.7, 0.28, 0.2));
+    vec3 Tr = exp(-tintDepth * vec3(0.7, 0.28, 0.2));
     float clarity = dot(Tr, vec3(0.2, 0.5, 0.3));
     // (#3448) Far, the ripples are finer than a pixel (more so at grazing angles, where a pixel spans metres of water), so a
     // reflection along each one's own normal only shimmers: the reflection (sky and SSR) takes the calmer normal from 15 m,
@@ -217,7 +255,7 @@ void main()
         vec4 hit = ssrTrace(fragPosition, rdir);
         refl = mix(refl, hit.rgb, hit.a);
     }
-    vec3 color = mix(mix(deep, shallow, Tr), refl, fresnel);
+    vec3 color = mix(mix(deep, shallow, Tr), refl, max(fresnel, kWetFresnel * wet)); // (#3446) wet: the reflection never falls under its floor
     vec3 h = normalize(sunDir + v);
     // (#3448) The sun's glint is a lobe of exponent 800 (normals spread ~1/sqrt(800) = 2 degrees). Normals that change by
     // more than that across one pixel (ripples smaller than it) add their spread: the exponents combine as 1/s' = 1/s + variance,
@@ -235,8 +273,8 @@ void main()
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles
     // (Fresnel). Seen from below, the surface is a bright, mostly opaque ceiling. The scene's stencil
     // blends one water layer per pixel, so overlapping LOD copies don't double up.
-    bool below = dot(normalize(fragNormal), v) < 0.0;
     float alpha = below ? 0.8 : clamp(max(mix(1.0, 0.5, clarity), fresnel) + glint, 0.0, 1.0); // (#1164: 0.3 -> 0.5: less see-through)
+    alpha = max(alpha, kWetAlpha * wet) * thin; // (#3446) a floor on any wet pixel (the water darkens the ground under it), none at a film's very edge
     // The current's streaks also shade the water itself (lighter and darker bands), so they show under an overcast sky
     // where the reflection is flat; foam is lit, pale and mostly opaque.
     color *= 1.0 + streak * 0.8 * flowAmt;

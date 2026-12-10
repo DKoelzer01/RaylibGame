@@ -6,7 +6,7 @@ Process (user, 2026-11-29, after the usage review: $676 API-equivalent over 11-2
 - Routine batches go to a Sonnet subagent that orchestrates code_worker (groomed easy fixes, test chunks, data
   changes); Opus sessions design and review. The coordinator's full review of the first batch (#2347-#2354) is the quality
   check; real defects found there come back here to adjust the path.
-- Session restart threshold: ~180K context (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`).
+- Session restart threshold: ~180K context for topic sessions (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`); subagents hand off near 120K, coordinators restart at 250K, `--autocompact 300000` is the safety net (#3584).
 - Sessions on branches older than #1911 merge origin/staging at their next task boundary (they load two CLAUDE.md copies).
 
 Player and building (2026-11-14)
@@ -530,6 +530,14 @@ the earlier playtest batches is in git history and the closed issues.
 - Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
   (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
 
+## Water: thin water keeps a visibility floor (user, 2026-12-10 06:15 CST, #3446)
+- Opacity and tint follow the thickness behind each pixel, but thin water must still SHOW (the first version faded opacity to 0 with
+  thickness: a poured puddle was nearly invisible and a 40 cm bowl read as dry). Ruling: keep the soft edge (opacity fades to nothing
+  only in the last ~1 cm of thickness), every wet pixel keeps a floor of opacity (0.6, which darkens the ground under it as wet), a floor
+  of sky reflection (12%, from a still surface seen from above at 2%) and the full sun glint; the opacity ramp is 1.2 cm long instead of
+  ~20 cm, so 40 cm is clearly water. Drawing only (`resources/water.fs`: `kEdgeFade`, `kWetAlpha`, `kWetFresnel`, all GUESS values).
+  Scenario `water/film-alpha` now asserts the film changes the picture by at least 8/255 and a third of the pool's change.
+
 ## Water: a GPU-built surface for near simulated water (user, 2026-12-10 01:28 CST, #3449; design `Z:\claude-media\notes\water\2026-12-10-gpu-water-surface-design-3449.md`)
 The design's hybrid was approved with the recommended answers to its open questions. Six phases, each one PR with its test
 and an env switch (#3450 to #3455).
@@ -821,3 +829,9 @@ creature's max health it took (overkill does not count); the kill pays the rest,
 before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `skillplay.h`): a fight pays
 `SkillPlay_MeleeXp x kFightHits (5)`, hits pay `kHitShare` (0.6) of it, the kill 0.4; the hit share paid per creature is capped
 (`Animal::xpPaid`) so a healer cannot be farmed. Melee now pays a `kill_<skill>` event too.
+
+## Combat: armour once on a two-part hit (user, 2026-12-10, #3475)
+- A hit with a second component (added elemental damage, #3368): each component is resisted on its own type's
+  resistance, the components are summed, flat armour is subtracted ONCE from the sum and the 10% floor applies to the
+  total (10% of the raw sum). A single-component hit is unchanged. A block stops the same share of both components and
+  its stamina cost covers the whole hit (both components), not the primary alone. Design: docs/project/design/combat-and-gear.md.

@@ -109,7 +109,7 @@ float Weapon_StaminaScale(const std::string& id, const std::string& data) {
     return std::clamp(1.0f - s.mods.get("stamina_cost"), 0.5f, 1.0f);
 }
 
-DamageEvent Weapon_HitEvent(const std::string& id, const std::string& data, bool heavy, bool fromBehind) {
+DamageEvent Weapon_HitEvent(const std::string& id, const std::string& data, bool heavy, bool fromBehind, CritStats skillCrit) {
     DamageEvent e;
     e.amount = Weapon_BaseDamage(id, data) * (heavy ? MeleeTune::kHeavyDamage : 1.0f); // (#1509) as Melee_Damage / Melee_Poise do
     e.kind = DamageKind::Melee;
@@ -125,7 +125,8 @@ DamageEvent Weapon_HitEvent(const std::string& id, const std::string& data, bool
         e.extraAmount = ad.amount * (heavy ? MeleeTune::kHeavyDamage : 1.0f);
         e.extraType = ad.type;
     } // (#3368) a heavy swing scales it like the primary (GUESS)
-    Crit_Roll(e, Weapon_CritStats(id, data)); // (#3356) both components, heavy already included
+    CritStats cs = Weapon_CritStats(id, data); cs.chance += skillCrit.chance; cs.bonus += skillCrit.bonus; // (#3433) plus the skill perks
+    Crit_Roll(e, cs); // (#3356) both components, heavy already included
     return e;
 }
 

@@ -16,6 +16,7 @@
 #include "netproto.h"
 #include "player.h"
 #include "playerinput.h"
+#include "playersession.h"
 #include "projectiles.h"
 #include "rangedweapons.h"
 #include "scene.h"
@@ -104,7 +105,7 @@ float DrawAmount(const std::string& launcher, float aimFor, float drawTime) { re
 void Land(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
     if (spec.recover.empty() || h.what == ProjEvent::Expire || !body) return;
-    if (Proj_Breaks(h.id, h.kind)) { Audio_Play(Sfx::Dig, 0.25f, 2.2f); return; }
+    if (Proj_Breaks(h.id, h.kind, h.recoverBonus)) { Audio_Play(Sfx::Dig, 0.25f, 2.2f); return; }
     InvSlot s;
     s.id = spec.recover == "self" ? h.item : spec.recover;
     s.data = spec.recover == "self" ? h.itemData : std::string();
@@ -198,7 +199,7 @@ void ShotPredictor::Expire(double now, std::vector<uint32_t>& end) {
 ShotPredictor& Ranged_Predictor() { static ShotPredictor p; return p; }
 
 bool Ranged_MakeShot(const std::string& held, Inventory& inv, const std::string& data, uint64_t body, const DVec3& from, Vector3 dir, float draw,
-                     uint64_t owner, ProjSpawn& out, std::string& why) {
+                     uint64_t owner, ProjSpawn& out, std::string& why, const SkillState* skills) {
     Shot shot;
     if (!ShotFor(held, inv, shot)) { why = "not a ranged weapon"; return false; }
     if (shot.ammo.empty()) { why = NoAmmoText(shot); return false; }
@@ -227,6 +228,7 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, const std::string&
         out.addedType = ad.type;
     }
     { const CritStats cs = Weapon_CritStats(held, shot.fromCell ? out.itemData : LauncherData(inv, held, cell)); out.critChance = cs.chance; out.critBonus = cs.bonus; } // (#3356)
+    if (skills) SkillPlay_ApplyShotLaunch(*skills, held, out); // (#3433) speed, crit and recovery perks
     return true;
 }
 
@@ -289,7 +291,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     ease(shot.draws() ? 1.0f - (1.0f - shot.launcher->zoom) * gDraw : 1.0f);
 
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
-    const float speed = ShotSpeed(shot, gDraw);
+    const float speed = ShotSpeed(shot, gDraw) * (float)SkillPlay_RangedStat(held, "speed"); // (#3433) Light Shafts: the aim arc and a joined client's predicted flight match the server's
     const DVec3 eye = here->toLocalRenderD(world.camera.position, world.renderOrigin);
     const Vector3 look = here->dirToLocal(Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)));
     const DVec3 from = eye + Vector3Scale(look, 0.5f);
@@ -330,7 +332,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     } else {
         ProjSpawn s;
         std::string why;
-        if (!Ranged_MakeShot(held, inventory, inventory.grid()[cell].data, here->netId, from, look, gDraw, 0, s, why)) return;
+        if (!Ranged_MakeShot(held, inventory, inventory.grid()[cell].data, here->netId, from, look, gDraw, 0, s, why, &LocalSession().skills)) return;
         Ranged_Spawn(s);
     }
     survival.stamina = std::max(0.0f, survival.stamina - shot.launcher->stamina);

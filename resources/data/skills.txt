@@ -223,4 +223,21 @@ perk strong_arm thrown 1 1 10 "Strong Arm" "Thrown damage +2% a rank"
 effect strong_arm thrown_damage 0.02
 perk precision_toss thrown 3 1 9 "Precision" "Thrown damage +2% a rank"
 effect precision_toss thrown_damage 0.02
+# ---- Combat skills (#3433 PR 2): the tier 1-3 nodes whose stat has a hook. Stats "<skill>_<what>": backhit (hit on a creature facing away), crit_chance and crit_dmg (added to the weapon's own crit), speed (projectile speed), recover (added to the chance a shot is recovered); armour_<class>_stamina_regen (combat.cpp). All numbers GUESS. ----
+perk backstab knives_unarmed 1 1 10 "Backstab" "Back-hit damage +4% a rank"
+effect backstab knives_unarmed_backhit 0.04
+perk vital_points knives_unarmed 2 1 5 "Vital Points" "Knife and unarmed crit chance +1% a rank"
+effect vital_points knives_unarmed_crit_chance 0.01
+perk ambush knives_unarmed 3 1 5 "Ambush" "Knife and unarmed crit damage +6% a rank"
+effect ambush knives_unarmed_crit_dmg 0.06
+perk arrow_saver bows 1 1 5 "Arrow Saver" "Arrows are recovered 3% more often a rank"
+effect arrow_saver bows_recover 0.03
+perk light_shafts bows 2 1 4 "Light Shafts" "Arrows fly 4% faster a rank"
+effect light_shafts bows_speed 0.04
+perk recovery thrown 1 1 5 "Recovery" "Thrown weapons are recovered 4% more often a rank"
+effect recovery thrown_recover 0.04
+perk shot_placement firearms 3 1 10 "Shot Placement" "Firearm crit chance +0.5% a rank"
+effect shot_placement firearms_crit_chance 0.005
+perk balanced armour 2 1 5 "Balanced (medium)" "In medium armour, stamina regen +2% a rank"
+effect balanced armour_medium_stamina_regen 0.02
 
