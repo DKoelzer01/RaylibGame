@@ -1778,4 +1778,48 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     wel.settings.difficulty = 4;
     EXPECT_FALSE(RoundTrip(wel, welBack)) << "a difficulty nobody sends is still refused";
 }
+
+// ---- Fuzz (#3526): a message of a few hundred bytes never makes a reader throw or ask for 16 MB at once ----
+#include "fuzz_util.h"
+namespace {
+std::string FuzzHex(const std::vector<uint8_t>& b) {
+    std::string s; char h[4];
+    for (size_t i = 0; i < b.size() && i < 96; ++i) { snprintf(h, sizeof h, "%02x", b[i]); s += h; }
+    return b.size() > 96 ? s + "..." : s;
+}
+}
+TEST(FuzzNet, JunkBodiesForEveryIdStayBounded) {
+    static const uint8_t edge[] = { 0x00, 0x01, 0x02, 0x7F, 0x80, 0xFF };
+    const int iters = Fuzz::Iterations(40000);
+    const uint32_t seed = Fuzz::Seed(3526);
+    int failures = 0;
+    for (int iter = 0; iter < iters && failures < 5; ++iter) {
+        std::mt19937 rng = Fuzz::RngFor(seed, iter);
+        std::vector<uint8_t> b(1 + rng() % 600);
+        for (uint8_t& x : b) x = (rng() & 1) ? edge[rng() % 6] : (uint8_t)(rng() & 255);
+        if (rng() & 1) b = Fuzz::MutateBytes(b, rng);
+        if (b.empty()) b.push_back(0);
+        b[0] = (uint8_t)(1 + iter % ((int)NetMsg::Count - 1));
+        const std::string why = Fuzz::Guarded((size_t)16 << 20, [&] { ParseAny(b); });
+        if (!why.empty()) { ++failures; ADD_FAILURE() << "iter " << iter << " seed " << seed << " " << NetMsgName((NetMsg)b[0]) << ": " << why << "\nbytes: " << FuzzHex(b); }
+    }
+}
+TEST(FuzzNet, MutatedRealMessagesStayBounded) {
+    std::vector<std::vector<uint8_t>> samples;
+    { MsgHello m{ kNetProtocol, "build", "name", "pw", "0f0f0f0f-1234-4abc-8def-0123456789ab" }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgChat m{ 3, "hello" }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgSyncData m; m.snapshot = 1; m.entry = 2; m.offset = 0; m.size = 300; m.bytes.assign(300, 7); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgGraves m; m.graves.push_back({ 1, "terra", DVec3{ 1, 2, 3 }, "a", "b", 1, 5 }); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgTeamState m; m.team = 1; m.name = "t"; m.members = { { "x", true, false, true, 50.0f } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    const int iters = Fuzz::Iterations(20000);
+    const uint32_t seed = Fuzz::Seed(3527);
+    int failures = 0;
+    for (int iter = 0; iter < iters && failures < 5; ++iter) {
+        std::mt19937 rng = Fuzz::RngFor(seed, iter);
+        const std::vector<uint8_t> m = Fuzz::MutateBytes(samples[iter % samples.size()], rng);
+        if (m.empty()) continue;
+        const std::string why = Fuzz::Guarded((size_t)16 << 20, [&] { ParseAny(m); });
+        if (!why.empty()) { ++failures; ADD_FAILURE() << "iter " << iter << " seed " << seed << " " << NetMsgName(NetPeek(m)) << ": " << why << "\nbytes: " << FuzzHex(m); }
+    }
+}
 #endif
