@@ -134,3 +134,65 @@ effect thick_skin cold -0.15
 perk hardy survival 2 2 1 "Hardy" "Hunger 15% slower again"
 needs hardy iron_stomach
 effect hardy hunger -0.15
+
+# ---- Combat skills (#3358 slice A): melee and defence. Stats are "<skill>_<what>"; animals.cpp and combat.cpp read them. ----
+skill blades "Blades" combat
+skill blunt "Blunt" combat
+skill polearms "Polearms" combat
+skill knives_unarmed "Knives and Unarmed" combat
+skill shields "Shields" combat
+skill armour "Armour" combat
+xp blades hit_blades 4
+xp blunt hit_blunt 4
+xp polearms hit_polearms 4
+xp knives_unarmed hit_knives_unarmed 4
+xp shields block 3
+xp shields parry 6
+xp armour armour_hit_light 4
+xp armour armour_hit_medium 5
+xp armour armour_hit_heavy 6
+perk keen_edge blades 1 1 10 "Keen Edge" "Blade damage +2% a rank"
+effect keen_edge blades_damage 0.02
+perk light_footwork blades 1 1 5 "Light Footwork" "Blade swings cost 3% less stamina a rank"
+effect light_footwork blades_stamina -0.03
+perk balanced_grip blades 1 1 5 "Balanced Grip" "Blade swings 2% faster a rank"
+effect balanced_grip blades_speed 0.02
+perk wide_arc blades 2 1 4 "Wide Arc" "Blade sweep 5% wider a rank"
+effect wide_arc blades_arc 0.05
+perk iron_wrist blades 3 1 10 "Iron Wrist" "Blade poise damage +3% a rank"
+effect iron_wrist blades_poise 0.03
+perk heavy_hand blunt 1 1 10 "Heavy Hand" "Blunt damage +2% a rank"
+effect heavy_hand blunt_damage 0.02
+perk bone_breaker blunt 1 1 5 "Bone Breaker" "Blunt poise damage +4% a rank"
+effect bone_breaker blunt_poise 0.04
+perk steady_swing blunt 1 1 5 "Steady Swing" "Blunt swings cost 3% less stamina a rank"
+effect steady_swing blunt_stamina -0.03
+perk rhythm blunt 2 1 4 "Rhythm" "Blunt swings 4% faster a rank"
+effect rhythm blunt_speed 0.04
+perk point_first polearms 1 1 10 "Point First" "Polearm damage +2% a rank"
+effect point_first polearms_damage 0.02
+perk long_reach polearms 1 1 5 "Long Reach" "Polearm reach +4% a rank"
+effect long_reach polearms_reach 0.04
+perk spear_sweep polearms 2 1 5 "Sweep" "Polearm sweep 4% wider a rank"
+effect spear_sweep polearms_arc 0.04
+perk haft_strike polearms 3 1 10 "Haft Strike" "Polearm poise damage +3% a rank"
+effect haft_strike polearms_poise 0.03
+perk knife_quick_hands knives_unarmed 1 1 5 "Quick Hands" "Knife and fist swings 2% faster a rank"
+effect knife_quick_hands knives_unarmed_speed 0.02
+perk fists_of_stone knives_unarmed 1 1 5 "Fists of Stone" "Knife and unarmed damage +4% a rank"
+effect fists_of_stone knives_unarmed_damage 0.04
+perk iron_knuckles knives_unarmed 2 1 5 "Iron Knuckles" "Knife and unarmed poise damage +5% a rank"
+effect iron_knuckles knives_unarmed_poise 0.05
+perk hardened_hands knives_unarmed 3 1 6 "Hardened Hands" "Knife and unarmed damage +3% a rank"
+effect hardened_hands knives_unarmed_damage 0.03
+perk firm_stance shields 1 1 10 "Firm Stance" "Shields stop 1% more of a blocked hit a rank"
+effect firm_stance shields_block 0.01
+perk parry_timing shields 1 1 5 "Parry Timing" "The parry window is 1.3% longer a rank (about 6 ms)"
+effect parry_timing shields_parry_window 0.013
+perk conditioning armour 1 1 10 "Conditioning" "Armour load costs 2% less stamina a rank"
+effect conditioning armour_load -0.02
+perk nimble armour 2 1 5 "Nimble (light)" "In light armour, load costs 3% less stamina a rank"
+effect nimble armour_light_load -0.03
+perk plated armour 2 1 5 "Plated (heavy)" "In heavy armour, flat armour +3% a rank"
+effect plated armour_heavy_flat 0.03
+

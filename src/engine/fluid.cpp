@@ -2739,6 +2739,10 @@ static void CrustLava() {
     }
 }
 
+static double gLockstepOrigin = 0.0;   // sim time of tick 0 of the lockstep grid (#3427)
+static long long gLockstepLast = -1;   // the last lockstep tick run
+void Fluid::LockstepAnchor() { gLockstepOrigin = SimTime(); gLockstepLast = -1; }
+
 void Fluid::Update(Scene& world, float dt) {
     CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
@@ -2749,10 +2753,9 @@ void Fluid::Update(Scene& world, float dt) {
     if (lockstep) {
         // Ticks on the simulation's clock (#814): accumulating frame times put them at a phase the frames before play (the
         // loading screen) decided, so two identical runs poured into different ticks.
-        static long long lastTick = -1;
-        const long long tick = (long long)std::floor(SimTime() / kTickSeconds + 1e-9);
-        if (tick == lastTick) return;
-        lastTick = tick;
+        const long long tick = (long long)std::floor((SimTime() - gLockstepOrigin) / kTickSeconds + 1e-9);
+        if (tick == gLockstepLast) return;
+        gLockstepLast = tick;
         accum = kTickSeconds;
     }
     if (accum < kTickSeconds) return;
