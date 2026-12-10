@@ -423,11 +423,12 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         const int mat = BuildMaterialForItem("green_plaster");
         if (mat >= 0 && !occ.empty()) {
             // A wall cell one step outward, with nothing of the building further out along the same line.
+            // (#3563) a wall is a Block or a 1-cell Cube.
             static const int kDir[4][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
             std::vector<std::pair<int, int>> cands; // (wall part index, direction index)
             std::vector<Int3> candCell;             // the outward cell of each candidate
             for (int i = 0; i < (int)out.parts.size(); ++i) {
-                if (out.roles[i] != SpRole::Wall || out.parts[i].type != PartType::Block) continue;
+                if (out.roles[i] != SpRole::Wall || (out.parts[i].type != PartType::Block && out.parts[i].type != PartType::Cube)) continue;
                 const Int3& o = out.parts[i].origin;
                 if (o.y < 0 || o.y >= 8) continue;
                 for (int d = 0; d < 4; ++d) {

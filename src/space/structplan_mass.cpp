@@ -17,6 +17,8 @@ uint32_t Hash(uint64_t x) {
 float Unit(uint32_t& s) { s = Hash(s + 0x9e3779b97f4a7c15ull); return (s >> 8) * (1.0f / 16777216.0f); }
 
 int AreaGuess(char c) { return c == 'S' ? 9 : (c == 'L' ? 40 : 20); } // bu^2; 'M' and anything else 20
+// (#3563) Bigger size classes give the same program more floor: GUESS factors.
+float SizeAreaScale(const std::string& size) { return size == "small" ? 1.6f : size == "medium" ? 2.4f : size == "large" ? 4.0f : 1.0f; }
 
 // Plan room index by id, or -1 when the id is unknown (links may name "outside").
 int SpRoomIdx(const StructPlan& p, const std::string& id) {
@@ -143,7 +145,7 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
             maxA = std::max(maxA, areaByFloor[r.floor]);
         }
     }
-    const float A = (float)maxA * 1.15f; // bu^2, a little circulation over the rooms themselves
+    const float A = (float)maxA * 1.15f * SizeAreaScale(p.size); // bu^2, a little circulation over the rooms themselves
 
     // Aspect from the seed, then the longer side from that area.
     uint32_t rng = Hash(seed);
@@ -689,6 +691,31 @@ TEST(StructMass, FormsValid) {
       found = StructPlan_Mass(p, seed).form == name;
     }
     EXPECT_TRUE(found) << name;
+  }
+}
+
+TEST(StructMass, AreaGrowsWithSizeClass) {
+  for (unsigned seed = 0; seed < 10; ++seed) {
+    int areaTiny = 0, areaLarge = 0;
+    for (const char* size : { "tiny", "large" }) {
+      StructPlan p;
+      p.building = "hall";
+      p.culture = "medieval";
+      p.storeys = 1;
+      p.form = "rectangle";
+      p.size = size;
+      for (int i = 0; i < 6; ++i) {
+        SpRoom r;
+        r.id = "r" + std::to_string(i + 1);
+        r.sizeClass = 'M';
+        r.floor = 0;
+        p.rooms.push_back(r);
+      }
+      const SpMass m = StructPlan_Mass(p, seed);
+      if (std::string(size) == "tiny") areaTiny = m.w * m.h;
+      else areaLarge = m.w * m.h;
+    }
+    EXPECT_GT(areaLarge, 2 * areaTiny) << "seed " << seed;
   }
 }
 

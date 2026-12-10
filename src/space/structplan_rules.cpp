@@ -162,6 +162,10 @@ std::string StructPlan_RuleWriteV2(const SiteBrief& brief, unsigned seed) {
         rooms.push_back({ "sleeping", 'M' });
     }
 
+    // (#3563) Bigger size classes carry a longer program: medium +2 rooms, large +4, alternating storage and sleeping.
+    const int moreRooms = brief.size == "medium" ? 2 : brief.size == "large" ? 4 : 0;
+    for (int i = 0; i < moreRooms; ++i) rooms.push_back({ (i % 2 == 0) ? "storage" : "sleeping", 'M' });
+
     // Two storeys with at least two rooms split the rooms in half: from index N/2 up goes to floor 1.
     const int n = (int)rooms.size();
     const int split = (storeys >= 2 && n >= 2) ? n / 2 : n;
@@ -253,7 +257,7 @@ TEST(StructPlanRules, RuleWriteV2PassesCheck200Seeds) {
       for (const char* size : { "tiny", "small" }) {
         for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
           for (unsigned seed = 0; seed < 200; ++seed) {
-            SiteBrief brief;
+          SiteBrief brief;
             brief.building = kindName;
             brief.culture = culture;
             brief.size = size;
@@ -269,6 +273,38 @@ TEST(StructPlanRules, RuleWriteV2PassesCheck200Seeds) {
             EXPECT_EQ(StructPlan_RuleWriteV2(brief, seed), text); // same brief and seed, same text
           }
         }
+      }
+    }
+  }
+}
+
+TEST(StructPlanRules, MoreRoomsInBiggerClasses) {
+  // The plan text begins "plan 2", so scanning for "\nroom " needs no check of the start.
+  const auto countRooms = [](const std::string& text) {
+    int n = 0;
+    size_t pos = 0;
+    while ((pos = text.find("\nroom ", pos)) != std::string::npos) { ++n; pos += 6; }
+    return n;
+  };
+  for (const char* building : { "cottage", "hall", "hab" }) {
+    const std::string culture = std::string(building) == "hab" ? "colony" : "medieval";
+    for (int storeys = 1; storeys <= 1; ++storeys) {
+      for (unsigned seed = 0; seed <= 9; ++seed) {
+        SiteBrief brief;
+        brief.building = building;
+        brief.culture = culture;
+        brief.storeys = storeys;
+        brief.size = "tiny";
+        const int tiny = countRooms(StructPlan_RuleWriteV2(brief, seed));
+        brief.size = "small";
+        const int small = countRooms(StructPlan_RuleWriteV2(brief, seed));
+        brief.size = "medium";
+        const int medium = countRooms(StructPlan_RuleWriteV2(brief, seed));
+        brief.size = "large";
+        const int large = countRooms(StructPlan_RuleWriteV2(brief, seed));
+        EXPECT_EQ(small, tiny) << building << " " << culture << " " << storeys << " " << seed;
+        EXPECT_EQ(medium, tiny + 2) << building << " " << culture << " " << storeys << " " << seed;
+        EXPECT_EQ(large, tiny + 4) << building << " " << culture << " " << storeys << " " << seed;
       }
     }
   }
