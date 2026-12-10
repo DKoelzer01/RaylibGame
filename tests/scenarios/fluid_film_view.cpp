@@ -153,6 +153,47 @@ void NoteBricks(ScenarioCtx& c, const char* view) {
     c.note(TextFormat("bricks at view '%s': %d with water, %d moving, %d thin cells in sleeping bricks;%s", view, wetBricks, movingBricks, thinAsleep, out.c_str()));
 }
 
+// A line of cells across the film (along `side` through its centroid, 0.25 m apart, v -8..+8): per cell the fill in units and its brick's
+// state, so a bare strip reads as dry ('.'), under FilmMinFill (digits + '<'), or wet and drawn by the rule (digits); 'a' awake, 's' asleep.
+// And the share of the film's cells (the Count box) at 1-9 units against 10-63.
+void NoteLine(ScenarioCtx& c, const char* view) {
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    if (!snap || !S.haveMid) return;
+    const float hz = 1.0f + 10.0f * S.grade;
+    const int minFill = WaterField::FilmMinFill();
+    std::string line;
+    int under = 0, over = 0, deep = 0;
+    for (float v = -8.0f; v <= 8.0f; v += 0.25f) {
+        int f = 0; bool moving = false;
+        for (float w = -hz; w <= hz && f == 0; w += 0.125f) {
+            const Vector3 p = Vector3Add(S.mid, Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w)));
+            const int fill = WaterField::CellFill(*snap, c.body->id, p, 0);
+            if (fill <= 0) continue;
+            f = fill;
+            for (const WaterField::Site& site : snap->sites) {
+                if (site.body != c.body->id) continue;
+                float fx, fy, fz;
+                site.frame(p, fx, fy, fz);
+                if (const WaterField::Brick* b = site.brick(WaterField::FloorDiv((int)floorf(fx), 16), WaterField::FloorDiv((int)floorf(fy), 16), WaterField::FloorDiv((int)floorf(fz), 16))) { moving = b->moving; break; }
+            }
+        }
+        line += f == 0 ? "." : TextFormat("%d%s%c", f, f < minFill ? "<" : "", moving ? 'a' : 's');
+        line += ' ';
+    }
+    const float hz2 = hz;
+    for (float u = -10.0f; u <= 10.0f; u += 0.25f)
+        for (float v = -8.0f; v <= 8.0f; v += 0.25f)
+            for (float w = -hz2; w <= hz2; w += 0.25f) {
+                const Vector3 p = Vector3Add(S.mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
+                const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
+                if (f <= 0) continue;
+                if (f >= 64) ++deep; else if (f < minFill) ++under; else ++over;
+            }
+    c.note(TextFormat("film line at view '%s' (v -8..+8 m across the slope; fill units, '<' = under %d, a awake / s asleep): %s", view, minFill, line.c_str()));
+    c.note(TextFormat("film cells at view '%s': %d at 1-%d units, %d at %d-63, %d deeper (share under 1 cm: %.0f%%)", view, under, minFill - 1, over, minFill, deep,
+                      under + over ? 100.0f * under / (under + over) : 0.0f));
+}
+
 // The one film rule (#3420), checked on the water mesh's own density (ChunkSampler::density, what marching cubes cuts) at every view start,
 // for awake and sleeping bricks alike. A film cell is a wet open cell resting on ground (ground share in it, or solid below, nothing wet
 // above) with fill FilmMinFill()..63. It must read as inside the water 2-5 cm under its top (the film is drawn at least 5 cm over its ground
@@ -271,6 +312,7 @@ void Build(ScenarioDef& s, bool axis) {
             c.gt(TextFormat("a film is in view: '%s' (thin cells)", kViews[view].name), thin, 8.0);
             NoteBricks(c, kViews[view].name);
             CheckFilmRule(c);
+            if (view == 0 || view == 1 || view == kDisturbView) NoteLine(c, kViews[view].name);
         }
         if (S.builds0 < 0 && c.t >= kViews[0].from) { S.builds0 = GetWorldStats().waterBuilds; S.t0 = c.t; } // water-only chunk redraws from the first view on (#3420)
         // Disturb the edge: 0.1 m^3 into the film's upper part at the start of the disturbed view.
