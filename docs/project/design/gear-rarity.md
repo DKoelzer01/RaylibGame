@@ -102,8 +102,15 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
    - Drops: `LootOdds::elite`: chance x2.5, Rare+ weights x2.0, floor at least Uncommon (`odds` keys `elite_chance_mult`,
      `elite_rare_mult`, percent). XP: `SkillPlay_MeleeXp` reads `Creature_Tier` and the elite flag (x3).
    - `Kill` passes the elite id to `GearLoot_Roll`, falls back to creature_t1/t2 for a species with no loot row
-     (`Creature_LootTier`) and drops its normal loot x1.5 (GUESS). Not yet: the modifier effects (PR B); the tell and the net
-     bits in `AnimalNet.flags` (PR C).
+     (`Creature_LootTier`) and drops its normal loot x1.5 (GUESS).
+   - PR B (modifier effects, server side only; numbers GUESS, in `elites.txt`): Frenzied attack cooldown x0.7, wind-up x0.85 and
+     speed x1.25; Armoured damage taken x0.7 and speed x0.9; Venomous every landed hit poisons the player (the existing status;
+     the extra duration is not wired yet); Vampiric heals half the damage it deals, at most 25% of max health a fight;
+     Shielded a barrier of 40% max health that regenerates after a delay (`eliteshield.*`, in `TypedAmount`); Splitting two
+     pieces on death at 35% health and 0.6 damage, no drops, they never split again; Volatile an instant blast on death (radius
+     3.5 m, 0.9 x the creature's damage, burns 4 s; queued by `Kill`, resolved in `Animals_Update`); Tracker sight, chase memory and hearing x2 and sees in the dark. The
+     effects are `elitefx.*` (pure) plus hooks in animals.cpp. Not yet: the tell and the net bits in `AnimalNet.flags` (PR C),
+     turning the spawn chances on.
 6. DONE in the slice-6 PR (#3356): `crit_chance` and `crit_dmg` are live rows (weapon and ranged kinds; the ranges were already in the table, all GUESS). One roll per hit where the hit event is built (`Crit_Roll`, combat.cpp: the local melee sweep, the host's `Weapon_HitEvent`, `ShotDamage`), from a shared LCG reseeded by `Animals_Reset` (`Crit_Seed`), so a server's crits repeat for a world and hit sequence; a 0% weapon never advances it. A crit multiplies `amount` and `extraAmount` by x1.5 + `crit_dmg` (GUESS base), sets `DamageEvent::crit` and leaves poise alone; knives and daggers have a base 5% chance (`kKnifeBaseCrit`, GUESS) on top of the affix. The floating numbers draw a crit bold and large from that flag; a heavy hit is not drawn differently (it never was). A joined client predicts its own number without the crit: the server rolls it (typed numbers over the net: #3391).
 7. Later: uniques and sets.
 7. Later: uniques and sets.
