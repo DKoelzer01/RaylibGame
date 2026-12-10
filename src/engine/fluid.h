@@ -44,6 +44,10 @@ namespace Fluid {
     // Main thread, once a frame: hands queued commands to the next step, starts a step job when one is
     // due and the last has finished, publishes the cells (waterfield.h: the chunks redraw their water).
     void Update(Scene& world, float dt);
+    // Lockstep (RAYLIBGAME_FLUID_LOCKSTEP, scenarios) only: restart the tick grid at the current sim time, so ticks fall at fixed
+    // offsets from this moment (#3427). The scenario harness calls it where a step starts: which frame that is depends on
+    // wall-clock world work, and against the absolute grid a pour at the same step time landed on a different tick each run.
+    void LockstepAnchor();
     // A terrain edit on a body (body-local centre, radius): wakes water there, refreshes solidity, and
     // starts a site if the edit opens space next to water. `adds`: the edit adds ground; into a river's water it
     // releases that reach (#361): the river there is simulated, fed upstream at its discharge and drained downstream,

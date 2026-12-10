@@ -297,7 +297,7 @@ void Build(ScenarioDef& s, bool axis) {
         int view = 0;
         while (view + 1 < kViewCount && c.t >= kViews[view + 1].from) ++view;
         Place(c, view);
-        if (c.t >= S.nextPour && c.t < 2.0) { // 1 m^3 at the slope's top, 0.05 m^3 each 0.1 s
+        if (c.t >= S.nextPour - 1e-6 && c.t < 2.0) { // (1e-6: nextPour lands on a frame; see fluid/displaced, #3427) 1 m^3 at the slope's top, 0.05 m^3 each 0.1 s
             S.nextPour = c.t + 0.1;
             Fluid::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.05f);
         }
