@@ -2286,7 +2286,7 @@ namespace {
             int64_t vol = 0; // bits the boxes ask for
             for (const NetMicroBox& b : m.boxes) vol += (int64_t)b.sx * b.sy * b.sz;
             MicroLedger tmp = rm.inventory.microCredit;
-            const int need = MicroLedger_Charge(tmp, vol);
+            const int need = MicroLedger_Charge(tmp, m.material, vol);
             if (std::llround(rm.inventory.amount(item) * 100.0) < need) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
         }
         const MicroResult res = plot->microApplyNet(m);
@@ -2296,14 +2296,19 @@ namespace {
         std::map<std::string, double> before;
         if (m.mode == 0 && !rm.creative) {
             before.emplace(item, rm.inventory.amount(item));
-            const int centi = MicroLedger_Charge(rm.inventory.microCredit, res.added);
+            const int centi = MicroLedger_Charge(rm.inventory.microCredit, m.material, res.added);
             rm.inventory.removeAmount(item, centi / 100.0);
         } else if (m.mode == 1 && !rm.creative) {
             for (const auto& [mat, bits] : res.removed) {
                 const std::string it2 = GetBuildMaterial(mat).item;
                 before.emplace(it2, rm.inventory.amount(it2));
-                const int centi = MicroLedger_Refund(rm.inventory.microCredit, bits);
-                if (centi > 0) rm.inventory.addAmount(it2, centi / 100.0);
+                const int centi = MicroLedger_Refund(rm.inventory.microCredit, mat, bits);
+                if (centi > 0) {
+                    const double had = rm.inventory.amount(it2);
+                    rm.inventory.addAmount(it2, centi / 100.0);
+                    const int got = (int)std::llround((rm.inventory.amount(it2) - had) * 100.0);
+                    if (got < centi) MicroLedger_PutBack(rm.inventory.microCredit, mat, centi - got); // a full inventory, or an item held in whole units: the rest waits as credit, nothing is lost
+                }
             }
         }
         MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Micro; out.body = q.body; out.plot = plot->id; out.micro = m;

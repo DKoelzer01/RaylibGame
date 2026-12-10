@@ -247,10 +247,10 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         return true;
     }
     if (strcmp(tok, "micro_credit") == 0) {
-        long long v = 0;
-        if (fscanf(f, " %lld", &v) == 1) {
+        long long a = 0, b = 0;
+        if (fscanf(f, " %lld %lld", &a, &b) == 2) { // "micro_credit <material> <credit>"; an old one-number line is dropped
             char line[64];
-            snprintf(line, sizeof line, "micro_credit %lld", v);
+            snprintf(line, sizeof line, "micro_credit %lld %lld", a, b);
             MicroLedger_LoadLine(t.inv.microCredit, line);
         }
         return true;
