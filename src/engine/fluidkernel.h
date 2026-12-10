@@ -52,9 +52,9 @@ struct Params {
     // Damping of the column pairs' momentum (#3437, on by default, user 2026-12-09; FLUID_DAMP=0 turns it off): a pair that is not
     // driven (head difference under 2 units) or whose flow runs against its head difference (a slosh overshooting) gets this extra
     // linear friction (1/s) on top of frictionLin, so a disturbed pool calms in seconds instead of ringing and sleeping tilted.
-    // A stream flows with its head difference and is untouched. Strength 2 /s is a GUESS (tuned by the fluid/displaced probe).
+    // A stream flows with its head difference and is untouched. Strength 20 /s is a GUESS (tuned on the fluid/displaced probe: with the carry on, 2 /s never let the pen sleep, 6 slept at ~12 s, 20 at ~8 s).
     // CPU and GPU (fluid_step.comp, uniform dampLin) run the same rule.
-    float dampLin = EnvFlagOr("FLUID_DAMP", true) ? (getenv("DAMPTMP") ? (float)atof(getenv("DAMPTMP")) : 2.0f) : 0.0f;
+    float dampLin = EnvFlagOr("FLUID_DAMP", true) ? 20.0f : 0.0f;
     void setCell(float cs, int column) {
         cellSize = cs; units = 255.0f / (cs * cs * cs); hu = 255.0f / cs; columnCells = column;
         wakeUnits = std::max(4, (int)(0.016f * hu + 0.5f));
