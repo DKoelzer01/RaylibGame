@@ -579,8 +579,11 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
         printf("bench: occlusion estimate: %d of %d plots within 500 m hidden (%d of %d parts)\n", plotsHidden, plotsSeen, partsHidden, partsSeen);
 }
 
+int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
+
 int main(int argc, char** argv)
 {
+    if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
@@ -2241,6 +2244,14 @@ int main(int argc, char** argv)
             const float D = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 80.0f;
             const float step = i + 3 < argc && argv[i + 2][0] != '-' && argv[i + 3][0] != '-' ? std::max(1.0f, (float)atof(argv[i + 3])) : 4.0f;
             caveWetStats(pf, pf->findSpawnDir(p->seed), R, D, step);
+            return 0;
+        }
+    // #3244 E8: --structure-bench <parts>: time placing a synthetic site through the real RunJob path (needs --bench 1).
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--structure-bench" && i + 1 < argc) {
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            if (!p) { printf("bench: structure-place: no planet\n"); return 1; }
+            Structures_BenchPlace(*p, atoi(argv[i + 1]));
             return 0;
         }
     for (int i = 1; i < argc; ++i) // (the loop's body is the one if below: --ore-stats has its own loop above)

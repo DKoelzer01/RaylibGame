@@ -262,6 +262,16 @@ basalt_brick       | Basalt brick      |   999 | 62,62,68    | Dressed basalt (2
 sandstone_brick    | Sandstone brick   |   999 | 212,182,132 | Dressed sandstone (2 sandstone). Build any shape with it.
 limestone_brick    | Limestone brick   |   999 | 206,202,186 | Dressed limestone (2 limestone). Build any shape with it.
 marble_brick       | Marble brick      |   999 | 236,234,230 | Dressed marble (2 marble). Build any shape with it.
+# (#3244 E5) Nine more building materials, appended.
+slate | Slate | 999 | 88,94,104 | Dark blue-grey split stone. Build any shape with it.
+thatch | Thatch | 999 | 214,186,110 | Dried plant fibre: a roofing thatch. Build any shape with it.
+mossy_stone_brick | Mossy stone brick | 999 | 118,130,108 | A stone brick grown over with moss. Build any shape with it.
+rusted_iron_plate | Rusted iron plate | 999 | 150,92,60 | Weathered iron plate. Build any shape with it.
+vines | Vines | 999 | 62,104,54 | Climbing plants, cut in lengths. Build any shape with them.
+brass | Brass | 999 | 206,168,84 | Warm gold-toned alloy plate. Build any shape with it.
+composite_panel | Composite panel | 999 | 226,224,216 | Layered iron and glass panel. Build any shape with it.
+glow_crystal | Glow crystal | 999 | 110,220,230 | A crystal that holds a soft light. Build any shape with it.
+cracked_marble | Cracked marble | 999 | 210,208,204 | Fractured marble, still pale. Build any shape with it.
 # Decoration (plan 3, M22): gems from rock, dyes from plants and minerals, and what they make.
 quartz             | Quartz             |   999 | 240,236,244 | A clear crystal from pegmatite dikes and crystal-lined vugs. Glass and lamps; polish into quartz blocks.
 amethyst           | Amethyst           |   999 | 150,100,200 | A violet gem lining vugs in limestone, sandstone and basalt. Polish into amethyst blocks; a purple dye.

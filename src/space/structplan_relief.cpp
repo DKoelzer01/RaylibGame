@@ -1,0 +1,1309 @@
+// v2 relief builder (#3244 P0): the steps, plinths and posts around a building, run between props and wear.
+// Deterministic: integer maths only, no rand().
+#include "structplan.h"
+#include "plots.h" // Orientation, Plot::Footprint, BuildMaterialForItem
+#include "voxel.h" // Int3
+
+#include <algorithm>
+#include <array>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+// (#3244 P0) The first orientation whose part-space x column is lx and y column is ly, i.e. the one that puts a part
+// facing lx with its up along ly. 255 when no such rotation exists (lx == ly: the columns must differ).
+uint8_t SpOrientXY(Int3 lx, Int3 ly) {
+    for (int o = 0; o < 24; ++o) {
+        const int* m = Orientation(o);
+        if (m[0] == lx.x && m[3] == lx.y && m[6] == lx.z && m[1] == ly.x && m[4] == ly.y && m[7] == ly.z) return (uint8_t)o;
+    }
+    return 255;
+}
+
+// The orientation whose local +x points along dir (a unit step), or 0 when none does.
+static uint8_t SpOrientX(Int3 dir) {
+    for (int o = 0; o < 24; o++) {
+        const int* m = Orientation(o);
+        if (m[0] == dir.x && m[3] == dir.y && m[6] == dir.z) return (uint8_t)o;
+    }
+    return 0;
+}
+
+// A volume rect in bu, as SpCellIn reads it (the shell's own SpCellIn is file-local).
+static bool SpCellIn(const SpRect& r, int x, int y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+
+// One part, or nothing: false and nothing added when a cell is taken (in occ, or, for a part outside, under a volume
+// rect of m), else the part and its role go in and its cells become taken.
+bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside) {
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(part, fp);
+    for (const auto& c : fp) {
+        if (occ.cells.count({ c.first.x, c.first.y, c.first.z })) return false;
+        if (outside) {
+            const int bx = c.first.x >> 1, bz = c.first.z >> 1; // floor(x/2), floor(z/2) (a cell at -1 is in bu -1): 1 bu = 2 cells (manual edit: truncating division was wrong below 0)
+            for (const SpRect& v : m.volumes)
+                if (SpCellIn(v, bx, bz)) return false;
+        }
+    }
+    out.parts.push_back(part);
+    out.roles.push_back(role);
+    for (const auto& c : fp) occ.cells.insert({ c.first.x, c.first.y, c.first.z });
+    return true;
+}
+
+// The origin that puts a part's footprint min corner at the box min corner.
+static Int3 placeInBox(PartType t, uint8_t o, Int3 box) {
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(Part{ t, { 0, 0, 0 }, o, 0 }, fp);
+    int minX = fp[0].first.x, minY = fp[0].first.y, minZ = fp[0].first.z;
+    for (const auto& c : fp) {
+        minX = std::min(minX, c.first.x);
+        minY = std::min(minY, c.first.y);
+        minZ = std::min(minZ, c.first.z);
+    }
+    return { box.x - minX, box.y - minY, box.z - minZ };
+}
+
+// (#3244 P0) The relief steps around the building; the steps themselves come later.
+void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out) {
+    (void)brief;
+
+    // Rebuild the occupancy set from every part currently in `out`.
+    auto rebuildOcc = [&out]() {
+        SpOcc o;
+        for (const Part& part : out.parts) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(part, fp);
+            for (const auto& c : fp) o.cells.insert({ c.first.x, c.first.y, c.first.z });
+        }
+        return o;
+    };
+
+    // (#3244 P0) Jetty: Panel2 cladding on the outer face of wall blocks at even storey lines, with corbels underneath.
+    if (st.Relief("jetty") >= 0 && std::find(p.features.begin(), p.features.end(), std::string("jetty")) != p.features.end()) {
+        SpOcc occ = rebuildOcc();
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y < st.storeyCells || (pos.y & 1)) continue;
+            const int bx = pos.x / 2, bz = pos.z / 2;
+
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const Int3 lx = { nz, 0, -nx };
+            const uint8_t o = SpOrientXY(lx, Int3{ 0, 1, 0 });
+            if (o == 255) continue;
+
+            const Part panelPart{ PartType::Panel2, placeInBox(PartType::Panel2, o, { x0, pos.y, z0 }), o, out.parts[i].material };
+            const bool panelAdded = SpTryAdd(out, occ, m, panelPart, SpRole::Wall, true);
+
+            if (panelAdded && pos.y == st.storeyCells) {
+                const int buIndex = (nx != 0) ? pos.z : pos.x;
+                if ((buIndex / 2) % 2 == 0) {
+                    const int corbelM = BuildMaterialForItem(st.palette.floor.c_str());
+                    if (corbelM >= 0) {
+                        const Int3 cell = (nx != 0) ? Int3{ x0, pos.y - 1, pos.z } : Int3{ pos.x, pos.y - 1, z0 };
+                        const uint8_t oCorbel = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
+                        if (oCorbel != 255) {
+                            const Part corbelPart{ PartType::Slab, placeInBox(PartType::Slab, oCorbel, cell), oCorbel, (uint8_t)corbelM };
+                            SpTryAdd(out, occ, m, corbelPart, SpRole::Trim, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // (#3244 P0) Plinth course: a Panel2 band against the outer face of every Plinth Block under the top course.
+    if (st.Relief("plinth") >= 0) {
+        SpOcc occ = rebuildOcc();
+
+        const int plM = BuildMaterialForItem(st.palette.plinth.c_str());
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        const int P = st.Relief("plinth"); // courses
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Plinth) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y >= 2 * P || (pos.y & 1)) continue;
+            const int bx = pos.x / 2, bz = pos.z / 2;
+
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const Int3 lx = { nz, 0, -nx }; // Panel2's 2 cells run across the face, its thickness (local +z) outward
+            const uint8_t o = SpOrientXY(lx, Int3{ 0, 1, 0 });
+            if (o == 255) continue;
+
+            const Int3 origin = placeInBox(PartType::Panel2, o, { x0, pos.y, z0 });
+            SpTryAdd(out, occ, m, Part{ PartType::Panel2, origin, o, (uint8_t)plM }, SpRole::Plinth, true);
+        }
+    }
+
+    // (#3244 P0) String course: a thin ledge (Slab) trim on each of the two outer-row cells of the first course above every storey line.
+    if (st.Relief("string") >= 0) {
+        SpOcc occ = rebuildOcc();
+
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y < st.storeyCells || pos.y % st.storeyCells != 0) continue;
+            const int bx = pos.x / 2, bz = pos.z / 2;
+
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const uint8_t o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 }); // local +x outward, up
+            if (o == 255) continue;
+
+            // The two cells of the outer row along the wall: across the face when it runs in x, along it otherwise.
+            Int3 cells[2];
+            if (nx != 0) {
+                cells[0] = { x0, pos.y, pos.z };
+                cells[1] = { x0, pos.y, pos.z + 1 };
+            } else {
+                cells[0] = { pos.x, pos.y, z0 };
+                cells[1] = { pos.x + 1, pos.y, z0 };
+            }
+            for (const Int3& cell : cells)
+                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+        }
+    }
+
+    // (#3244 P0) Cornice: a two-part band on the top course of every wall block.
+    if (st.Relief("cornice") >= 0) {
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        SpOcc occ = rebuildOcc();
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            const Int3 pos = out.parts[i].origin;
+            // TOP course check: no Block with Wall or Plinth role at same x,z and y+2
+            bool isTop = true;
+            for (size_t j = 0; j < n0; ++j) {
+                if (out.parts[j].type != PartType::Block) continue;
+                if (out.roles[j] != SpRole::Wall && out.roles[j] != SpRole::Plinth) continue;
+                if (out.parts[j].origin.x == pos.x && out.parts[j].origin.z == pos.z && out.parts[j].origin.y == pos.y + 2) {
+                    isTop = false;
+                    break;
+                }
+            }
+            if (!isTop) continue;
+
+            const int bx = pos.x / 2, bz = pos.z / 2;
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+
+            // The two outer-row cells along the wall
+            Int3 cells[2];
+            cells[0] = nx != 0 ? Int3{ x0, pos.y, pos.z } : Int3{ pos.x, pos.y, z0 };
+            cells[1] = nx != 0 ? Int3{ x0, pos.y, pos.z + 1 } : Int3{ pos.x + 1, pos.y, z0 };
+
+            for (int k = 0; k < 2; ++k) {
+                const Int3& cell = cells[k];
+                // (a) Panel unless prefab
+                if (st.construction != "prefab") {
+                    const uint8_t o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
+                    if (o != 255)
+                        SpTryAdd(out, occ, m, Part{ PartType::Panel, placeInBox(PartType::Panel, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+                }
+                // (b) Slab at cell shifted up one, upside-down
+                const Int3 cellUp = { cell.x, cell.y + 1, cell.z };
+                const uint8_t oS = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
+                if (oS != 255)
+                    SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oS, cellUp), oS, (uint8_t)trimM }, SpRole::Trim, true);
+            }
+        }
+    }
+
+    // (#3244 P0) Corbels: a small bracket under each eave cell that touches a wall.
+    if (st.Relief("corbels") >= 0) {
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        // Log trim would show as big log-end discs, so use the floor material for the bracket.
+        int corbelM = trimM;
+        if (st.palette.trim.size() >= 4 && st.palette.trim.compare(st.palette.trim.size() - 4, 4, "_log") == 0)
+            corbelM = BuildMaterialForItem(st.palette.floor.c_str());
+        if (corbelM < 0) corbelM = trimM;
+        SpOcc occ = rebuildOcc();
+
+        // Build wall map: cell (bu) -> part index
+        std::map<std::array<int, 3>, size_t> wallMap;
+        const size_t n0 = out.parts.size();
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                const int bx = c.first.x >> 1, bz = c.first.z >> 1;
+                wallMap[{ bx, 0, bz }] = i;
+            }
+        }
+
+        // Collect single-cell Slope parts with role Roof whose bu is outside all volumes
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Slope || out.roles[i] != SpRole::Roof) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            if (fp.size() != 1) continue;
+            const Int3 c = fp[0].first;
+            const int cbx = c.x >> 1, cbz = c.z >> 1;
+            bool inside = false;
+            for (const SpRect& v : m.volumes)
+                if (SpCellIn(v, cbx, cbz)) {
+                    inside = true;
+                    break;
+                }
+            if (inside) continue;
+
+            for (const Int3& d : dirs) {
+                const int nbx = (c.x - d.x) >> 1, nbz = (c.z - d.z) >> 1;
+                if (wallMap.count({ nbx, 0, nbz }) == 0) continue;
+                const int t = d.x != 0 ? c.z : c.x;
+                if ((t & 3) != 0) continue;
+                const Int3 corbelCell = { c.x, c.y - 1, c.z };
+                const uint8_t o = SpOrientXY(Int3{ -d.z, 0, d.x }, Int3{ 0, -1, 0 });
+                if (o == 255) continue;
+                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, corbelCell), o, (uint8_t)corbelM }, SpRole::Trim, true);
+                break;
+            }
+        }
+    }
+
+    // (#3244 P0) Door canopy: a hood over each door lintel that has an open gap below it.
+    if (st.Relief("canopy") >= 0) {
+        SpOcc occ = rebuildOcc();
+
+        const int roofM = BuildMaterialForItem(st.palette.roof.c_str());
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        const int dl = std::min(st.storeyCells / 2 - 1, (st.doorH + 1) / 2);
+        const int lintelY = 2 * dl;
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+
+        for (size_t i = 0; i < n0; ++i) {
+            // Identify door lintels: Block with role Trim or Arch with role Door at lintelY, even x and z.
+            const bool isLintel = (out.parts[i].type == PartType::Block && out.roles[i] == SpRole::Trim)
+                               || (out.parts[i].type == PartType::Arch && out.roles[i] == SpRole::Door);
+            if (!isLintel) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y != lintelY) continue;
+            if ((pos.x & 1) || (pos.z & 1)) continue;
+
+            // Check the 8 cells one course below (y-2 to y-1, x to x+1, z to z+1) are all empty (open door gap).
+            bool openGap = true;
+            for (int a = 0; a < 2 && openGap; ++a)
+                for (int b = 0; b < 2 && openGap; ++b)
+                    for (int c = 0; c < 2 && openGap; ++c)
+                        if (occ.cells.count({ pos.x + a, pos.y - 2 + b, pos.z + c }))
+                            openGap = false;
+            if (!openGap) continue;
+
+            // Face detection: exactly one of the 4 dirs has its neighbour bu outside all volumes.
+            const int bx = pos.x / 2, bz = pos.z / 2;
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            // Hood cells: the 4 outer-row cells along the wall at lintelY + 1, one cell above the lintel base so a player on the door step (feet 1 cell up) keeps 3 cells of headroom.
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            Int3 cells[4];
+            if (nx != 0) {
+                cells[0] = { x0, lintelY + 1, pos.z - 1 };
+                cells[1] = { x0, lintelY + 1, pos.z };
+                cells[2] = { x0, lintelY + 1, pos.z + 1 };
+                cells[3] = { x0, lintelY + 1, pos.z + 2 };
+            } else {
+                cells[0] = { pos.x - 1, lintelY + 1, z0 };
+                cells[1] = { pos.x, lintelY + 1, z0 };
+                cells[2] = { pos.x + 1, lintelY + 1, z0 };
+                cells[3] = { pos.x + 2, lintelY + 1, z0 };
+            }
+
+            // Per cell, by culture: medieval = Slope, steampunk = upside-down Slab, other = Slab.
+            for (const Int3& cell : cells) {
+                PartType type;
+                uint8_t o;
+                int material;
+                SpRole role;
+
+                if (st.culture == "medieval") {
+                    type = PartType::Slope;
+                    o = SpOrientXY(Int3{ nz, 0, -nx }, Int3{ 0, 1, 0 });
+                    material = roofM;
+                    role = SpRole::Roof;
+                } else if (st.culture == "steampunk") {
+                    type = PartType::Slab;
+                    o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
+                    material = trimM;
+                    role = SpRole::Trim;
+                } else {
+                    type = PartType::Slab;
+                    o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
+                    material = trimM;
+                    role = SpRole::Trim;
+                }
+
+                if (o == 255 || material < 0) continue;
+                SpTryAdd(out, occ, m, Part{ type, placeInBox(type, o, cell), o, (uint8_t)material }, role, true);
+            }
+        }
+    }
+
+    if (st.Relief("braces") >= 0) {
+        SpOcc occ = rebuildOcc();
+
+        const int wallM = BuildMaterialForItem(st.palette.wall.c_str());
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        if (wallM >= 0 && trimM >= 0) {
+            const size_t n0 = out.parts.size();
+            const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+            for (size_t i = 0; i < n0; ++i) {
+                if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall || out.parts[i].material != wallM) continue;
+                const Int3 pos = out.parts[i].origin;
+                if ((pos.x & 1) || (pos.y & 1) || (pos.z & 1)) continue;
+                const int bx = pos.x / 2, bz = pos.z / 2;
+
+                int outsideCount = 0;
+                int nx = 0, nz = 0;
+                for (const Int3& d : dirs) {
+                    bool outside = true;
+                    for (const SpRect& v : m.volumes)
+                        if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                            outside = false;
+                            break;
+                        }
+                    if (outside) {
+                        ++outsideCount;
+                        nx = d.x;
+                        nz = d.z;
+                    }
+                }
+                if (outsideCount != 1) continue;
+
+                const int t = (nz != 0 ? bx : bz);
+                const bool slash = (t % 2 == 0);
+                const Int3 right = { nz, 0, -nx };
+                const Int3 lx = slash ? right : Int3{ -right.x, -right.y, -right.z };
+                const Int3 up = { 0, 1, 0 };
+                const uint8_t o = SpOrientXY(lx, up);
+                if (o == 255) continue;
+
+                const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+                const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+                const Int3 origin = placeInBox(PartType::Brace, o, { x0, pos.y, z0 });
+                SpTryAdd(out, occ, m, Part{ PartType::Brace, origin, o, (uint8_t)trimM }, SpRole::Trim, true);
+            }
+        }
+    }
+
+    if (st.Relief("winbox") >= 0) {
+        const int oakM = BuildMaterialForItem("oak_planks");
+        if (oakM < 0) return;
+
+        // (1) Occupancy from the parts after the braces step.
+        SpOcc occ = rebuildOcc();
+
+        // (2) Ground-floor windows in index order; keep every other one.
+        std::vector<size_t> windows;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Pane2 || out.roles[i] != SpRole::Window) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            bool ground = true;
+            for (const auto& c : fp)
+                if (c.first.y >= st.storeyCells) {
+                    ground = false;
+                    break;
+                }
+            if (ground) windows.push_back(i);
+        }
+
+        // (3) A planter box cell for each kept window: outside the wall, one bu out, at the sill height.
+        std::vector<Int3> boxes;
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (size_t wi = 0; wi < windows.size(); wi += 2) {
+            const size_t i = windows[wi];
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            int yb = fp[0].first.y;
+            for (const auto& c : fp) yb = std::min(yb, c.first.y);
+            if (yb - 1 < 0) continue;
+
+            for (const auto& c : fp) {
+                if (c.first.y != yb) continue;
+                for (const Int3& d : dirs) {
+                    const int bx = (c.first.x + 2 * d.x) >> 1;
+                    const int bz = (c.first.z + 2 * d.z) >> 1;
+                    bool inside = false;
+                    for (const SpRect& v : m.volumes)
+                        if (SpCellIn(v, bx, bz)) {
+                            inside = true;
+                            break;
+                        }
+                    if (inside) continue;
+                    bool inFp = false;
+                    for (const auto& f : fp)
+                        if (f.first.x == c.first.x + d.x && f.first.z == c.first.z + d.z) {
+                            inFp = true;
+                            break;
+                        }
+                    if (inFp) continue;
+                    boxes.push_back({ c.first.x + 2 * d.x, yb - 1, c.first.z + 2 * d.z });
+                    break;
+                }
+            }
+        }
+
+        // (4) Remove the sill board under every kept window before adding boxes.
+        for (const Int3& b : boxes) {
+            for (size_t i = out.parts.size(); i-- > 0;) {
+                if (out.parts[i].type != PartType::Board || out.roles[i] != SpRole::Trim) continue;
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                bool hit = false;
+                for (const auto& c : fp)
+                    if (c.first.x == b.x && c.first.y == b.y && c.first.z == b.z) {
+                        hit = true;
+                        break;
+                    }
+                if (hit) {
+                    out.parts.erase(out.parts.begin() + i);
+                    out.roles.erase(out.roles.begin() + i);
+                }
+            }
+        }
+        occ = rebuildOcc();
+
+        // (5) The planter boxes themselves: a shallow oak slab (lower half-cell) with a slab of foliage on top.
+        const int leafM = BuildMaterialForItem("green_plaster");
+        // The oak slab is upside-down (upper half of its cell) so it meets the foliage slab on the lower half of the cell above.
+        const uint8_t oakO = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 });
+        for (const Int3& b : boxes) {
+            if (oakO == 255) break;
+            if (!SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oakO, b), oakO, (uint8_t)oakM }, SpRole::Trim, true)) continue;
+            if (leafM < 0) continue;
+            SpTryAdd(out, occ, m, Part{ PartType::Slab, Int3{ b.x, b.y + 1, b.z }, 0, (uint8_t)leafM }, SpRole::Trim, true);
+        }
+    }
+
+    if (st.Relief("balcony") >= 0 && ((uint32_t)out.parts.size() * 2654435761u >> 16) % 10 < (uint32_t)st.Relief("balcony")) {
+        // (1) Rebuild occupancy and find candidate windows: Pane2, role Window, min y >= storeyCells.
+        SpOcc occ = rebuildOcc();
+
+        std::vector<size_t> candidates;
+        int yb = -1;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Pane2 || out.roles[i] != SpRole::Window) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            int minY = fp[0].first.y;
+            for (const auto& c : fp) minY = std::min(minY, c.first.y);
+            if (minY >= st.storeyCells) {
+                if (yb < 0 || minY > yb) {
+                    yb = minY;
+                    candidates.clear();
+                    candidates.push_back(i);
+                } else if (minY == yb) {
+                    candidates.push_back(i);
+                }
+            }
+        }
+        if (candidates.empty()) return;
+
+        // Take the first candidate in index order.
+        const size_t wi = candidates[0];
+
+        // (2) Find outward dir d and the 2 bottom cells c0, c1.
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[wi], fp);
+
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        std::vector<Int3> bottomCells;
+        Int3 d = { 0, 0, 0 };
+
+        for (const auto& c : fp) {
+            if (c.first.y != yb) continue;
+            bottomCells.push_back(c.first);
+        }
+
+        if (bottomCells.size() != 2) return;
+
+        // Find outward direction: cell c+2d is in a bu inside no volume rect.
+        bool found = false;
+        for (const Int3& dir : dirs) {
+            const int bx = (bottomCells[0].x + 2 * dir.x) >> 1;
+            const int bz = (bottomCells[0].z + 2 * dir.z) >> 1;
+            bool inside = false;
+            for (const SpRect& v : m.volumes)
+                if (SpCellIn(v, bx, bz)) {
+                    inside = true;
+                    break;
+                }
+            if (!inside) {
+                d = dir;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return;
+
+        const Int3 c0 = bottomCells[0];
+        const Int3 c1 = bottomCells[1];
+
+        // (3) Erase Board with role Trim whose footprint contains c0+2d or c1+2d at y = yb - 1 (the D3 sill).
+        const Int3 sill0 = { c0.x + 2 * d.x, yb - 1, c0.z + 2 * d.z };
+        const Int3 sill1 = { c1.x + 2 * d.x, yb - 1, c1.z + 2 * d.z };
+
+        for (size_t i = out.parts.size(); i-- > 0;) {
+            if (out.parts[i].type != PartType::Board || out.roles[i] != SpRole::Trim) continue;
+            std::vector<std::pair<Int3, CellShape>> partFp;
+            Plot::Footprint(out.parts[i], partFp);
+            bool hit = false;
+            for (const auto& c : partFp)
+                if ((c.first.x == sill0.x && c.first.y == sill0.y && c.first.z == sill0.z) ||
+                    (c.first.x == sill1.x && c.first.y == sill1.y && c.first.z == sill1.z)) {
+                    hit = true;
+                    break;
+                }
+            if (hit) {
+                out.parts.erase(out.parts.begin() + i);
+                out.roles.erase(out.roles.begin() + i);
+            }
+        }
+
+        occ = rebuildOcc();
+
+        // (4) Deck: Slab2 with origin = {minx, yb - 1, minz} over the 4 deck cells.
+        const Int3 deck0 = { c0.x + 2 * d.x, yb - 1, c0.z + 2 * d.z };
+        const Int3 deck1 = { c1.x + 2 * d.x, yb - 1, c1.z + 2 * d.z };
+        const Int3 deck2 = { c0.x + 3 * d.x, yb - 1, c0.z + 3 * d.z };
+        const Int3 deck3 = { c1.x + 3 * d.x, yb - 1, c1.z + 3 * d.z };
+
+        int minx = std::min({ deck0.x, deck1.x, deck2.x, deck3.x });
+        int minz = std::min({ deck0.z, deck1.z, deck2.z, deck3.z });
+
+        const int floorM = BuildMaterialForItem(st.palette.floor.c_str());
+        if (floorM < 0) return;
+
+        if (!SpTryAdd(out, occ, m, Part{ PartType::Slab2, { minx, yb - 1, minz }, 0, (uint8_t)floorM }, SpRole::Trim, true)) // role Trim: a Floor role is a storey floor to the validators and tests (manual edit)
+            return;
+
+        // (5) Rails: Board parts at y = yb.
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+
+        // Far edge: cells c0+3d and c1+3d with v = -d.
+        const Int3 far0 = { c0.x + 3 * d.x, yb, c0.z + 3 * d.z };
+        const Int3 far1 = { c1.x + 3 * d.x, yb, c1.z + 3 * d.z };
+        const int vFar = SpOrientX(Int3{ -d.x, -d.y, -d.z });
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far0), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far1), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true);
+
+        // End rails: e = c1 - c0 (unit step).
+        const Int3 e = { c1.x - c0.x, c1.y - c0.y, c1.z - c0.z };
+
+        // First end: cells c0+2d and c0+3d with v = e.
+        const Int3 end0a = { c0.x + 2 * d.x, yb, c0.z + 2 * d.z };
+        const Int3 end0b = { c0.x + 3 * d.x, yb, c0.z + 3 * d.z };
+        const int vEnd0 = SpOrientX(e);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0a), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0b), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true);
+
+        // Second end: cells c1+2d and c1+3d with v = -e.
+        const Int3 end1a = { c1.x + 2 * d.x, yb, c1.z + 2 * d.z };
+        const Int3 end1b = { c1.x + 3 * d.x, yb, c1.z + 3 * d.z };
+        const int vEnd1 = SpOrientX(Int3{ -e.x, -e.y, -e.z });
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1a), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1b), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true);
+    }
+}
+
+// (#3244 part 11) A slab, board, arch or post cut from a log shows its end-grain rings on the cut face: small trim
+// shapes of oak_log become oak_planks. Blocks and Columns (posts, frame members) keep the log.
+void StructPlan_LogTrimToPlanks(SpBuilt& out) {
+    const int logM = BuildMaterialForItem("oak_log"), plankM = BuildMaterialForItem("oak_planks");
+    if (logM < 0 || plankM < 0) return;
+    for (Part& part : out.parts) {
+        if (part.material != (uint8_t)logM) continue;
+        switch (part.type) {
+            case PartType::Slab: case PartType::Slab2: case PartType::Board: case PartType::Arch: case PartType::Post:
+            case PartType::Panel: case PartType::Panel2: case PartType::Brace: case PartType::Slope: case PartType::Corner:
+            case PartType::Stair: case PartType::WindowFrame:
+                part.material = (uint8_t)plankM; break;
+            default: break;
+        }
+    }
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(StructRelief, OrientXY) {
+    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (const Int3& lx : dirs)
+        for (const Int3& ly : dirs) {
+            if (lx == ly) continue; // the same dir: the columns must differ, checked below
+            if (lx.x == -ly.x && lx.y == -ly.y && lx.z == -ly.z) continue; // antiparallel: no rotation sends x to -x with up on y
+            const int o = SpOrientXY(lx, ly);
+            ASSERT_NE(o, 255) << lx.x << " " << lx.y << " " << lx.z << " / " << ly.x << " " << ly.y << " " << ly.z;
+            const int* m = Orientation(o);
+            EXPECT_EQ(m[0], lx.x) << "x column of o " << o;
+            EXPECT_EQ(m[3], lx.y) << "x column of o " << o;
+            EXPECT_EQ(m[6], lx.z) << "x column of o " << o;
+            EXPECT_EQ(m[1], ly.x) << "y column of o " << o;
+            EXPECT_EQ(m[4], ly.y) << "y column of o " << o;
+            EXPECT_EQ(m[7], ly.z) << "y column of o " << o;
+        }
+    for (const Int3& lx : dirs) EXPECT_EQ(SpOrientXY(lx, lx), 255) << lx.x << " " << lx.y << " " << lx.z;
+}
+
+TEST(StructRelief, TryAdd) {
+    SpBuilt out;
+    SpOcc occ;
+    const Int3 wall = { 0, 0, 0 };
+    out.parts.push_back(Part{ PartType::Block, wall, 0, 1 });
+    out.roles.push_back(SpRole::Wall);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(out.parts[0], fp);
+    for (const auto& c : fp) occ.cells.insert({ c.first.x, c.first.y, c.first.z });
+    SpMass m;
+    m.volumes = { { 0, 0, 1, 1 } }; // the whole 2 x 2 bu footprint, so anything under it is inside a volume
+
+    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, SpRole::Wall, false));
+    EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 4, 0, 0 }, 0, 0 }, SpRole::Wall, true));
+    EXPECT_EQ(out.parts.size(), 2u);
+    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 1, 0, 1 }, 0, 0 }, SpRole::Wall, true));
+    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 1, 0, 1 }, 0, 0 }, SpRole::Wall, true));
+    // The spec also wants the same Cube with outside=false to succeed, but (1, 0, 1) is a cell of the Block already in
+    // out, so occ refuses it whatever `outside` is. A free cell inside the volume rect shows the same switch instead:
+    // (3, 0, 0) is refused with outside=true (its bu (1, 0) is in the rect) and taken with outside=false.
+    EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 }, SpRole::Wall, false));
+}
+
+TEST(StructRelief, BracesOnPlaster) {
+    BuildingStyle st = *StructStyle_Get("medieval");
+    st.relief.push_back({ "braces", 1 });
+    const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+
+    int total = 0;
+    for (unsigned seed = 0; seed < 10; ++seed) {
+        SiteBrief brief;
+        brief.building = "cottage";
+        brief.culture = "medieval";
+        brief.size = "small";
+        brief.storeys = 1;
+
+        std::string text = StructPlan_RuleWriteV2(brief, seed);
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+        SpMass m = StructPlan_Mass(p, seed);
+        SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+        SpBuilt out;
+        ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+        StructPlan_ReliefV2(p, m, st, brief, out);
+
+        std::set<std::array<int, 3>> seen;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                seen.insert(cell);
+            }
+            if (out.parts[i].type == PartType::Brace) {
+                ++total;
+                EXPECT_EQ(out.parts[i].material, trimM) << "seed " << seed;
+                EXPECT_EQ(out.roles[i], SpRole::Trim) << "seed " << seed;
+            }
+        }
+    }
+    EXPECT_GT(total, 10);
+}
+
+TEST(StructRelief, WindowBoxes) {
+    BuildingStyle st = *StructStyle_Get("medieval");
+    st.relief.push_back({ "winbox", 1 });
+    const int oakM = BuildMaterialForItem("oak_planks");
+    const int leafM = BuildMaterialForItem("green_plaster");
+
+    int total = 0;
+    int leaves = 0;
+    for (unsigned seed = 0; seed < 10; ++seed) {
+        SiteBrief brief;
+        brief.building = "cottage";
+        brief.culture = "medieval";
+        brief.size = "small";
+        brief.storeys = 1;
+
+        std::string text = StructPlan_RuleWriteV2(brief, seed);
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+        SpMass m = StructPlan_Mass(p, seed);
+        SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+        SpBuilt out;
+        ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+        StructPlan_ReliefV2(p, m, st, brief, out);
+
+        std::set<std::array<int, 3>> seen;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                seen.insert(cell);
+            }
+            if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) {
+                if (out.parts[i].material == oakM) ++total;
+                if (out.parts[i].material == leafM) ++leaves;
+            }
+        }
+    }
+    EXPECT_GT(total, 3);
+    EXPECT_GT(leaves, 3); // foliage on top of the planters (other oak slabs in the shell make total larger)
+}
+
+TEST(StructRelief, Balcony) {
+    BuildingStyle st = *StructStyle_Get("medieval");
+    st.relief.clear();
+    st.relief.push_back({ "balcony", 10 });
+
+    int total = 0;
+    for (unsigned seed = 0; seed < 30; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 2;
+
+        std::string text = StructPlan_RuleWriteV2(brief, seed);
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+        SpMass m = StructPlan_Mass(p, seed);
+        SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+        SpBuilt out;
+        ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+
+        // Count Slab2 Floor parts before the relief step.
+        int before = 0;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Trim) ++before;
+        }
+
+        StructPlan_ReliefV2(p, m, st, brief, out);
+
+        // Count Slab2 Floor parts after the relief step.
+        int after = 0;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Trim) ++after;
+        }
+
+        total += (after - before);
+
+        // Check no two parts share a footprint cell.
+        std::set<std::array<int, 3>> seen;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                seen.insert(cell);
+            }
+        }
+    }
+    EXPECT_GT(total, 5);
+}
+TEST(StructRelief, PlinthAndString) {
+    // Case A: the plinth course under a native hall.
+    {
+        BuildingStyle st = *StructStyle_Get("native");
+        st.relief.clear();
+        st.relief.push_back({ "plinth", 3 });
+        const int plM = BuildMaterialForItem(st.palette.plinth.c_str());
+
+        int total = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "native";
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Panel2 && out.roles[i] == SpRole::Plinth && out.parts[i].material == plM) {
+                    ++total;
+                    EXPECT_LT(out.parts[i].origin.y, 6) << "seed " << seed; // 3 m: the whole plinth band stays low
+                }
+            }
+        }
+        EXPECT_GT(total, 20);
+    }
+
+    // Case B: the string course on the first course of an upper storey of a steampunk hall.
+    {
+        BuildingStyle st = *StructStyle_Get("steampunk");
+        st.relief.clear();
+        st.relief.push_back({ "string", 1 });
+
+        int total = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "steampunk";
+            brief.size = "medium";
+            brief.storeys = 2;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim && out.parts[i].origin.y % st.storeyCells == 0) {
+                    ++total; // a string-course ledge on a storey line, not a mid-storey sill of the shell
+                }
+            }
+        }
+        EXPECT_GT(total, 10);
+    }
+}
+TEST(StructRelief, CorniceAndCorbels) {
+    // Case A: cornice on a steampunk hall medium storeys 1
+    {
+        BuildingStyle st = *StructStyle_Get("steampunk");
+        st.relief = { { "cornice", 1 } };
+
+        int slabs = 0, panels = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "steampunk";
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++slabs;
+                if (out.parts[i].type == PartType::Panel && out.roles[i] == SpRole::Trim) ++panels;
+            }
+        }
+        EXPECT_GT(slabs, 20);
+        EXPECT_GT(panels, 20);
+    }
+
+    // Case B: corbels on a medieval cottage small storeys 1
+    {
+        BuildingStyle st = *StructStyle_Get("medieval");
+        st.relief = { { "corbels", 1 } };
+
+        int total = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "cottage";
+            brief.culture = "medieval";
+            brief.size = "small";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_EavesV2(p, m, st, out);
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++total;
+            }
+        }
+        EXPECT_GT(total, 5);
+    }
+}
+
+TEST(StructRelief, DoorCanopy) {
+    // Case A: medieval cottage small storeys 1 — canopy adds Slope+Roof parts
+    {
+        BuildingStyle st = *StructStyle_Get("medieval");
+        st.relief = { { "canopy", 1 } };
+
+        int added = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "cottage";
+            brief.culture = "medieval";
+            brief.size = "small";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+
+            // Count Slope+Roof before relief
+            int before = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Roof) ++before;
+
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            // Count Slope+Roof after relief
+            int after = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Roof) ++after;
+
+            added += (after - before);
+
+            // Assert no two parts share a cell
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+            }
+        }
+        EXPECT_GT(added, 8);
+    }
+
+    // Case B: steampunk hall medium storeys 1 — canopy adds Slab+Trim parts
+    {
+        BuildingStyle st = *StructStyle_Get("steampunk");
+        st.relief = { { "canopy", 1 } };
+
+        int added = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "steampunk";
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+
+            // Count Slab+Trim before relief
+            int before = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++before;
+
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            // Count Slab+Trim after relief
+            int after = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++after;
+
+            added += (after - before);
+
+            // Assert no two parts share a cell
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+            }
+        }
+        EXPECT_GT(added, 8);
+    }
+}
+
+TEST(StructRelief, Jetty) {
+    BuildingStyle st = *StructStyle_Get("medieval");
+    st.relief = { { "jetty", 1 } };
+
+    int cladWith = 0, corbelsWith = 0;
+
+    for (unsigned seed = 0; seed < 200; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 2;
+
+        std::string text = StructPlan_RuleWriteV2(brief, seed);
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+        SpMass m = StructPlan_Mass(p, seed);
+        SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+        SpBuilt out;
+        ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+        StructPlan_ReliefV2(p, m, st, brief, out);
+
+        const bool hasJetty = std::find(p.features.begin(), p.features.end(), std::string("jetty")) != p.features.end();
+        int clad = 0, corbels = 0;
+
+        std::set<std::array<int, 3>> seen;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                seen.insert(cell);
+            }
+
+            if (out.parts[i].type == PartType::Panel2 && out.roles[i] == SpRole::Wall) {
+                ++clad;
+                int minY = fp[0].first.y;
+                for (const auto& c : fp) minY = std::min(minY, c.first.y);
+                EXPECT_GE(minY, st.storeyCells) << "seed " << seed << " clad panel below storey line";
+            }
+            if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) {
+                ++corbels;
+            }
+        }
+
+        if (hasJetty) {
+            cladWith += clad;
+            corbelsWith += corbels;
+        } else {
+            EXPECT_EQ(clad, 0) << "seed " << seed << " clad without jetty feature";
+        }
+    }
+
+    EXPECT_GT(cladWith, 0);
+    EXPECT_GT(corbelsWith, 0);
+}
+
+TEST(StructRelief, LogTrimToPlanks) {
+    const int logM = BuildMaterialForItem("oak_log"), plankM = BuildMaterialForItem("oak_planks");
+    ASSERT_GE(logM, 0);
+    ASSERT_GE(plankM, 0);
+
+    SpBuilt out;
+    out.parts = {
+        Part{ PartType::Slab, { 0, 0, 0 }, 0, (uint8_t)logM },
+        Part{ PartType::Arch, { 2, 0, 0 }, 0, (uint8_t)logM },
+        Part{ PartType::Board, { 4, 0, 0 }, 0, (uint8_t)logM },
+        Part{ PartType::Block, { 6, 0, 0 }, 0, (uint8_t)logM },
+    };
+    out.roles = { SpRole::Trim, SpRole::Trim, SpRole::Trim, SpRole::Trim };
+
+    StructPlan_LogTrimToPlanks(out);
+
+    EXPECT_EQ(out.parts[0].material, (uint8_t)plankM);
+    EXPECT_EQ(out.parts[1].material, (uint8_t)plankM);
+    EXPECT_EQ(out.parts[2].material, (uint8_t)plankM);
+    EXPECT_EQ(out.parts[3].material, (uint8_t)logM);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

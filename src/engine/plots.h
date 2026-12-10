@@ -80,6 +80,11 @@ enum class PartType : uint8_t {
     TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
     Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
     Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
+    Slab2, Slope2, Corner2, Pane2, Panel2, Stair,                   // (#3244 E1) structure pieces of the bigger sizes
+    Arch, Column, WindowFrame, Decor, DecorTall,                    // (#3244 E1) decoration: shapes, not a structure (built by hand, not from a material)
+    SlopeLow,   // (#3244 R4) low roof wedge: 2 wide, 2 high, 4 long (rise 1 per 2 run), material shape
+    Brace,   // (#3244 P4) diagonal board in a 2 x 2 (x,y) box, 1 cell deep (z), material shape
+    Board,   // (#3244) thin board, 1/8 cell thick: shutter, sill, trapdoor; will convert to microblocks (#3405)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -100,10 +105,11 @@ struct Part;
 extern bool (*gPartArtModelOf)(const Part& p);
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
 inline bool IsBeam(PartType t) { return t == PartType::Beam2 || t == PartType::Beam4 || t == PartType::Beam8; } // a placement mode now: a line of cubes (#200)
-inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post); } // structure: built from a material
+inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post) || (t >= PartType::Slab2 && t <= PartType::Stair) || t == PartType::SlopeLow || t == PartType::Brace || t == PartType::Board; } // structure: built from a material
 // The shapes in the build wheel's order (the detail shapes of M21 after the beams).
 constexpr PartType kShapes[] = { PartType::Cube, PartType::Block, PartType::Slope, PartType::Corner, PartType::Beam2, PartType::Beam4, PartType::Beam8,
-                                 PartType::Slab, PartType::Panel, PartType::Pane, PartType::Post };
+                                 PartType::Slab, PartType::Panel, PartType::Pane, PartType::Post,
+                                 PartType::Slab2, PartType::Slope2, PartType::Corner2, PartType::Pane2, PartType::Panel2, PartType::Stair, PartType::Board };
 constexpr int kShapeCount = (int)(sizeof(kShapes) / sizeof(kShapes[0]));
 const char* PartName(PartType t);
 // (#1881) The name a part type is saved by (its enum name, "LandingLeg"): saves and blueprints go by names through a palette,
@@ -218,6 +224,7 @@ public:
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
     ~Plot();
 
     // Collision: push a sphere (body-local centre, radius in m) out of parts; returns true and the
