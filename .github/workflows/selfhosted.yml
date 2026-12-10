@@ -213,7 +213,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -415,7 +415,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -483,7 +483,7 @@ jobs:
           grep -E "^scenario: " scenarios-affected.log | grep -vE "heartbeat|waiting" | tail -60 || true
           echo "scenarios (affected: $AFFECTED): exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
           exit $rc
-      - name: Headless scenarios, parts 1 and 2 at the same time (#1768)
+      - name: Headless scenarios in parts at the same time (#1768; RAYLIBGAME_CI_SCENARIO_PARTS, #3432)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AFFECTED == 'ALL' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 120 # (2026-12-08) was 60: the 2080 SUPER on a Gen2 x1 riser (see the job's timeout)
@@ -493,35 +493,48 @@ jobs:
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }} # #1168/#1898: the pressure pass (on unless asked off)
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
-          # Part 1: fluid, frames, factory.
-          # (#2468) how many scenarios each part is to run: a part whose log is gone later is judged by its results, which must be all of them
-          plan1=$("$OUT/bin/game" --scenario-list tag:fluid,tag:frames,tag:factory 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
-          plan2=$("$OUT/bin/game" --scenario-list tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
-          # (#2120) still "started" if the step's timeout kills it; (#2724) each part writes its own code the moment it ends,
-          # so a kill marks only the part that was still running, and save_summary.sh lists it (ran N of the planned M)
-          echo "scenarios-1.log started $plan1" > rc-part1.txt
-          echo "scenarios-2.log started $plan2" > rc-part2.txt
-          ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-              --scenario tag:fluid,tag:frames,tag:factory --scenario-no-record --scenario-out "$RUN/scenarios/part1" \
-              > scenarios-1.log 2>&1
-            rc=$?; echo "scenarios-1.log $rc $plan1" > rc-part1.txt; exit $rc ) &
-          pid1=$!
-          # Part 2: craft, skills, world, caves, combat, creatures.
-          ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-              --scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net --scenario-no-record --scenario-out "$RUN/scenarios/part2" \
-              > scenarios-2.log 2>&1
-            rc=$?; echo "scenarios-2.log $rc $plan2" > rc-part2.txt; exit $rc ) &
-          pid2=$!
+          # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
+          p1=(--scenario tag:fluid,tag:frames,tag:factory)
+          p2=(--scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net)
+          # (#3432) The runner's RAYLIBGAME_CI_SCENARIO_PARTS (default 2, 1..8) sets how many processes run at once. 2: the
+          # two lists above. More: both lists expanded to names (the skip list and RAYLIBGAME_SCENARIO_PICTURES applied by
+          # the listing) and dealt round-robin, so fluid's long scenarios spread over every part.
+          parts=${RAYLIBGAME_CI_SCENARIO_PARTS:-2}
+          [[ "$parts" =~ ^[0-9]+$ ]] || parts=2
+          [ "$parts" -lt 1 ] && parts=1
+          [ "$parts" -gt 8 ] && parts=8
+          names() { "$OUT/bin/game" --scenario-list "$1" 2> /dev/null | grep -E '^[A-Za-z0-9_.-]+/' | awk '{print $1}' || true; }
+          sels=()
+          if [ "$parts" -eq 2 ]; then sels=("${p1[1]}" "${p2[1]}")
+          elif [ "$parts" -eq 1 ]; then sels=("${p1[1]},${p2[1]}")
+          else
+            mapfile -t all < <(names "${p1[1]},${p2[1]}")
+            for ((n = 0; n < parts; n++)); do sels+=(""); done
+            for ((i = 0; i < ${#all[@]}; i++)); do n=$((i % parts)); sels[$n]+="${sels[$n]:+,}${all[$i]}"; done
+          fi
+          pids=()
+          for ((n = 1; n <= ${#sels[@]}; n++)); do
+            sel=${sels[$((n - 1))]}
+            [ -n "$sel" ] || continue
+            # (#2468) how many scenarios the part is to run: a part whose log is gone later is judged by its results, which
+            # must be all of them. (#2120, #2724) "started" until the part ends: a kill marks only the part still running.
+            plan=$(names "$sel" | wc -l)
+            echo "scenarios-$n.log started $plan" > rc-part$n.txt
+            ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+                --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/part$n" > scenarios-$n.log 2>&1
+              rc=$?; echo "scenarios-$n.log $rc $plan" > rc-part$n.txt; exit $rc ) &
+            pids+=($!)
+          done
           set +e
-          wait $pid1; rc1=$?
-          wait $pid2; rc2=$?
+          ok=1; codes=""
+          for ((n = 1; n <= ${#pids[@]}; n++)); do wait ${pids[$((n - 1))]}; rc=$?; codes+=" part $n: exit $rc;"; [ $rc -eq 0 ] || ok=0; done
           set -e
-          for n in 1 2; do
+          for ((n = 1; n <= ${#pids[@]}; n++)); do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
           done
-          echo "scenarios part 1: exit $rc1; part 2: exit $rc2 (run in parallel)" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]
+          echo "scenarios ($parts parts, run in parallel):$codes" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ $ok -eq 1 ]
       - name: Pose twins (frames/*-pose, rocket/*-pose; the full tier only, #1768, #2121)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
@@ -635,7 +648,7 @@ jobs:
         # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
         # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/join-logs" "$RUN/scenarios"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-3.log" "$RUN/scenarios-4.log" "$RUN/scenarios-5.log" "$RUN/scenarios-6.log" "$RUN/scenarios-7.log" "$RUN/scenarios-8.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ always() }}
         run: |
@@ -705,7 +718,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
