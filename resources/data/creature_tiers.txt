@@ -1,0 +1,16 @@
+# Creature tiers (#3355, PR A): the tier of every species in animals.txt. Every number below is a GUESS: none of them
+# is a ruling. A species the file does not list falls back to its health band (Skills_CreatureTier, skills.h).
+#   tier <species_id> <n>   n 1-5: 1 a farm animal or a nuisance, 5 a boss; the tier combat XP scales by (#3433)
+tier woolback 1
+tier clucker 1
+tier plains_runner 1
+tier hornhide 2
+tier thornback 2
+tier dusk_stalker 3
+tier cave_scavenger 1
+tier mineral_ooze 1
+tier lost_miner 2
+tier tunnel_lurker 3
+tier ruin_sentinel 3
+tier creature_nest 4
+tier shade 1

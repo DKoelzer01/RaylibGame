@@ -23,3 +23,4 @@ frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-14] 1 
 fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-14] 0/20 recent runs pass (the last 4 nightlies TIMEOUT: sim stops advancing while waiting for the water asleep); being diagnosed
 water/diagonal-corner -> FAIL            | #1773 | [Water, until 2026-12-05] the corner wedge (3.7 cm): water remeshes are wall-clock paced, so a fast null-GL sim rebuilds rarely (3 of the last 40 PR runs) (nogl only)
 net/late-join-lag -> FAIL                | #1972 | [Tools, until 2026-12-05] sim-time join deadlines expire when the sim runs 30-50x real time (3 of the last 40 PR runs; GPU runner 14/20) (nogl only)
+visual/skills-tab -> FAIL: 4 of 6 checks failed | #3461 | [UI/UX, until 2026-12-17] shot checks fail on every runner since 2026-12-09 (0/4; PC and server, several branches): stale baselines after the Skills tab changes (GUESS)

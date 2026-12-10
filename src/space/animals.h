@@ -35,6 +35,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in); // this frame's aim and a
 bool Animals_Aiming();                    // the crosshair is on an animal (the terrain tool holds off)
 int Animals_AimedIndex();                 // the animal under the crosshair, -1 none (#1249: studying by looking)
 std::pair<std::string, std::string> Animals_SpeciesOf(int index); // its species (id, display name); empty if none
+int Animals_EliteOf(int index); // (#3355) the elite modifier id of animal `index` (0: plain or out of range)
 bool Animals_SpeciesStats(const std::string& id, float& health, float& walk, float& run); // (#3093) a species row's health and walk/run speeds (m/s) from animals.txt; false when the species is unknown
 // (#1216) Melee in phases (melee.h): a swing under way (the terrain tool holds off too), its pose for the held tool (phase:
 // 1 wind-up, 2 hit window, 3 recovery; f its progress; charge 0..1 the heavy's extra pull; back: the chained light), the soft
@@ -48,6 +49,7 @@ int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
 void Animals_TestFlee(int index, Vector3 fromLocal, float seconds); // (#1850 tests) it flees a threat at a fixed point (not the player)
+void Animals_TestMakeElite(int index, int modifierId); // (#3355 tests) makes animal `index` an elite of that modifier id (0: plain)
 // (#1223) Cave creature spawning: spawned so far, the sites found in the last pass; spawn on the next update; forget the chunks.
 bool Animals_Clinging(int index);  // (#1224 tests) on a cave ceiling
 Vector3 Animals_ClingFloor(int index); // (#1224 tests) the floor under where it hangs (where it climbed from)
@@ -140,7 +142,7 @@ int Animals_PennedCount();                                   // near the player,
 // last heard, dropping any not heard of for 3 s. A client's swing at an animal is a request (gAnimalHitRequest); the server
 // checks it, applies the damage, and credits the drops to that player.
 inline bool gAnimalsReplicated = false;
-inline std::function<void(uint64_t netId, int flags)> gAnimalHitRequest; // flags (#1509): 1 heavy, 2 from behind
+inline std::function<void(uint64_t netId, int flags, const std::string& item, const std::string& data)> gAnimalHitRequest; // flags (#1509): 1 heavy, 2 from behind; item + data (#3472): the held copy as its record
 // A client's feed (action 1) and take-the-product (2: shear, milk, eggs) go to the server too (slice 2).
 inline std::function<void(uint64_t netId, int action)> gAnimalUseRequest;
 // The server's other players, for the animals to mind (slice 2): flee, follow their food, hunt, bite. The host lists them each

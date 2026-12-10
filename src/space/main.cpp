@@ -1834,7 +1834,7 @@ int main(int argc, char** argv)
         gJoin.syncHold = false; // the bodies exist now: the sync's messages (held since the Welcome) are handled next update
         // (#334) the server owns the animals: none decided here; a swing at one is a request to the server
         gAnimalsReplicated = true; Animals_Reset();
-        gAnimalHitRequest = [](uint64_t netId, int flags) { NetClient_HitAnimal(gJoin, netId, flags); }; // (#1509) flags
+        gAnimalHitRequest = [](uint64_t netId, int flags, const std::string& item, const std::string& data) { NetClient_HitAnimal(gJoin, netId, flags, item, data); }; // (#1509) flags
         gFireRequest = [](const MsgFire& f) { NetClient_Fire(gJoin, f); }; // (#1222) throws and shots: the server's
         gFireSession = gJoin.welcome.session; // (#2682) and our own come back with this owner
         gNavSharePin = [](bool add, const NavPin& p) { return NetClient_SendMapPin(gJoin, add, p.body, p.dir, p.name); }; // (#1886) the team's map pins
