@@ -71,7 +71,7 @@ constexpr float kKnifeBaseCrit = 0.05f; // GUESS (#3356)
 float Weapon_StaminaScale(const std::string& itemId, const std::string& data);
 // (#1509) A light melee hit with this item as the server builds it for a client's hit request: damage, type, poise and the
 // set gems' effect (heavy and from-behind don't come with the request yet).
-struct DamageEvent Weapon_HitEvent(const std::string& itemId, const std::string& data, bool heavy = false, bool fromBehind = false); // (#1509) heavy: x1.8 damage, x2 poise
+struct DamageEvent Weapon_HitEvent(const std::string& itemId, const std::string& data, bool heavy = false, bool fromBehind = false, CritStats skillCrit = CritStats{}); // (#1509) heavy: x1.8 damage, x2 poise; (#3433) skillCrit: the player's skill crit perks, added to the copy's crit stats before the roll
 WeaponSpec Weapon_SpecOf(const std::string& itemId, const std::string& data);
 
 enum class MeleePhase : uint8_t { Idle, WindUp, Hit, Recovery };

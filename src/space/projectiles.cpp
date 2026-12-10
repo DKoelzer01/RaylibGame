@@ -97,6 +97,7 @@ ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from
     h.item = p.s.item; h.itemData = p.s.itemData; h.normal = normal;
     h.addedAmount = p.s.addedAmount; h.addedType = p.s.addedType;
     h.critChance = p.s.critChance; h.critBonus = p.s.critBonus;
+    h.recoverBonus = p.s.recoverBonus;
     h.launcher = p.s.launcher;
     return it->second(h);
 }
@@ -264,7 +265,7 @@ bool Projectiles_Steer(uint32_t id, Vector3 vel) {
 }
 int Projectiles_Events(ProjEvent what) { return gEvents[(int)what]; }
 
-bool Proj_Breaks(uint32_t id, ProjKind kind) { return Roll(id) < Proj_Kind(kind).breakChance; }
+bool Proj_Breaks(uint32_t id, ProjKind kind, float recoverBonus) { return Roll(id) < std::max(0.0f, Proj_Kind(kind).breakChance - recoverBonus); }
 
 void Projectiles_Step(Scene& world, float dt) {
     (void)world;
@@ -635,6 +636,15 @@ TEST(Projectiles, TheBreakRollIsDeterministicAndNearItsChance) {
     int broke = 0;
     for (uint32_t id = 1; id <= 2000; ++id) { if (Proj_Breaks(id, k)) ++broke; EXPECT_EQ(Proj_Breaks(id, k), Proj_Breaks(id, k)); }
     EXPECT_NEAR(broke / 2000.0, Proj_Kind(k).breakChance, 0.04);
+}
+
+TEST(Projectiles, RecoverBonusLowersBreaks) { // (#3433)
+    ProjKind k;
+    ASSERT_TRUE(Proj_KindNamed("thrown_stone", k));
+    int broke0 = 0, broke1 = 0;
+    for (uint32_t id = 1; id <= 2000; ++id) { if (Proj_Breaks(id, k)) ++broke0; if (Proj_Breaks(id, k, 1.0f)) ++broke1; }
+    EXPECT_GT(broke0, 0);
+    EXPECT_EQ(broke1, 0);
 }
 
 TEST(Projectiles, ReflectOffAFloorAndAWall) {

@@ -646,7 +646,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "knives_unarmed_speed", "knives_unarmed_damage", "knives_unarmed_poise",
         "shields_block", "shields_parry_window",
         "armour_load", "armour_light_load", "armour_heavy_flat",
-        "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage" };
+        "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage",
+        "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen" };
     std::set<std::string> withTree;
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);

@@ -1,5 +1,6 @@
 #include "skillplay.h"
 #include "combat.h"
+#include "projectiles.h" // (#3433) ProjSpawn: the shot the launcher's speed, crit and recover perks change
 #include "creaturetier.h"
 #include "skills.h"
 #include "playersession.h"
@@ -120,10 +121,12 @@ double SkillPlay_MeleeXp(float baseDamage, float targetMaxHealth, const std::str
     return Skills_CombatXpScale(Creature_Tier(speciesId, targetMaxHealth), Skills_WeaponTier(baseDamage), elite);
 }
 
-// (#3433) The perks of a landed melee hit on its event: the held item's damage stat on the health, its poise stat on the poise.
+// (#3433) The perks of a landed melee hit on its event: the held item's damage stat on the health, its poise stat on the
+// poise, and the backstab stat on the health only when the hit landed on the target's back.
 void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem, DamageEvent& e) {
     e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "damage");
     e.poise *= (float)SkillPlay_MeleeStatOf(s, heldItem, "poise");
+    if (e.fromBehind) e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "backhit");
 }
 
 // (#3433) The XP events of one landed hit, in order: melee pays its hit once (no kill bonus: the table pays none), ranged
@@ -161,6 +164,25 @@ void SkillPlay_ApplyShotPerks(const SkillState& s, const std::string& launcherIt
     e.amount *= d;
     e.extraAmount *= d;
     e.poise *= (float)SkillPlay_RangedStatOf(s, launcherItem, "poise");
+}
+
+// (#3433) The item's skill crit perks on the weapon's own crit: the stat is a multiplier of the base (1: no ranks), so only
+// its part above 1 is added. ranged: the launcher's ranged skill (a bow is Bows); else the held item's melee skill.
+CritStats SkillPlay_CritStatsOf(const SkillState& s, const std::string& item, bool ranged, CritStats base) {
+    const double chance = ranged ? SkillPlay_RangedStatOf(s, item, "crit_chance") : SkillPlay_MeleeStatOf(s, item, "crit_chance");
+    const double bonus = ranged ? SkillPlay_RangedStatOf(s, item, "crit_dmg") : SkillPlay_MeleeStatOf(s, item, "crit_dmg");
+    return CritStats{ base.chance + (float)(chance - 1.0), base.bonus + (float)(bonus - 1.0) };
+}
+
+// (#3433) The launcher's perks as the shot leaves the hand: the "speed" stat on its velocity (m/s), the crit stats as
+// SkillPlay_CritStatsOf adds them, and the "recover" stat on the chance the shot is recovered (arrow_saver, recovery).
+void SkillPlay_ApplyShotLaunch(const SkillState& s, const std::string& launcherItem, ProjSpawn& out) {
+    const float speed = (float)SkillPlay_RangedStatOf(s, launcherItem, "speed");
+    out.vel = Vector3Scale(out.vel, speed);
+    const CritStats crit = SkillPlay_CritStatsOf(s, launcherItem, true, CritStats{ out.critChance, out.critBonus });
+    out.critChance = crit.chance;
+    out.critBonus = crit.bonus;
+    out.recoverBonus += (float)(SkillPlay_RangedStatOf(s, launcherItem, "recover") - 1.0);
 }
 
 void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite) {
@@ -393,5 +415,69 @@ TEST(SkillPlayJoined, MeleePerksScale) {
     SkillPlay_ApplyMeleePerks(s, "weapon_sword", e);
     EXPECT_DOUBLE_EQ(e.amount, 10.0f * dmg);
     EXPECT_DOUBLE_EQ(e.poise, 10.0f * (float)SkillPlay_MeleeStatOf(s, "weapon_sword", "poise"));
+}
+
+// ---- Unit tests (#3433 PR 2): the backstab, crit and shot-launch hooks on a SkillState of their own ----
+TEST(SkillPlayExtras, BackHitOnlyFromBehind) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["backstab"] = 10; // Knives and Unarmed: back-hit damage +4% a rank
+    DamageEvent e;
+    e.amount = 10.0f;
+    e.fromBehind = true;
+    SkillPlay_ApplyMeleePerks(s, "weapon_knife", e);
+    EXPECT_NEAR(e.amount, 14.0, 1e-5) << "damage 10 x backhit 1.4 (+4% x 10 ranks)";
+    DamageEvent front;
+    front.amount = 10.0f;
+    front.fromBehind = false;
+    SkillPlay_ApplyMeleePerks(s, "weapon_knife", front);
+    EXPECT_NEAR(front.amount, 10.0, 1e-5) << "no back, no backstab";
+    DamageEvent sword;
+    sword.amount = 10.0f;
+    sword.fromBehind = true;
+    SkillPlay_ApplyMeleePerks(s, "weapon_sword", sword);
+    EXPECT_NEAR(sword.amount, 10.0, 1e-5) << "Blades has no backstab";
+}
+
+TEST(SkillPlayExtras, CritStatsAdd) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["vital_points"] = 5; // crit chance +1% a rank
+    s.ranks["ambush"] = 5;       // crit damage +6% a rank
+    const CritStats r = SkillPlay_CritStatsOf(s, "weapon_knife", false, CritStats{ 0.1f, 0.5f });
+    EXPECT_NEAR(r.chance, 0.15, 1e-5) << "0.1 + 5 x 0.01";
+    EXPECT_NEAR(r.bonus, 0.8, 1e-5) << "0.5 + 5 x 0.06";
+    const CritStats plain = SkillPlay_CritStatsOf(s, "weapon_sword", false, CritStats{ 0.1f, 0.5f });
+    EXPECT_FLOAT_EQ(plain.chance, 0.1f) << "Blades has no crit perk";
+    EXPECT_FLOAT_EQ(plain.bonus, 0.5f);
+    SkillState s2;
+    s2.ranks["shot_placement"] = 10; // Firearms crit chance +0.5% a rank
+    const CritStats bow = SkillPlay_CritStatsOf(s2, "weapon_bow", true, CritStats{});
+    EXPECT_FLOAT_EQ(bow.chance, 0.0f) << "a bow is Bows, not Firearms";
+    EXPECT_FLOAT_EQ(bow.bonus, 0.0f);
+}
+
+TEST(SkillPlayExtras, ShotLaunch) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["light_shafts"] = 4; // bows: arrows fly 4% faster a rank
+    s.ranks["arrow_saver"] = 5;  // bows: arrows are recovered 3% more often a rank
+    ProjSpawn p;
+    p.vel = Vector3{ 0.0f, 0.0f, 10.0f };
+    SkillPlay_ApplyShotLaunch(s, "weapon_bow", p);
+    EXPECT_NEAR(p.vel.z, 11.6, 1e-4) << "10 m/s x 1.16 (4 ranks x 4%)";
+    EXPECT_NEAR(p.recoverBonus, 0.15, 1e-4) << "5 ranks x 3%";
+    EXPECT_FLOAT_EQ(p.critChance, 0.0f) << "Bows has no crit perk";
+    ProjSpawn plain;
+    plain.vel = Vector3{ 0.0f, 0.0f, 10.0f };
+    SkillPlay_ApplyShotLaunch(SkillState{}, "weapon_bow", plain);
+    EXPECT_FLOAT_EQ(plain.vel.z, 10.0f);
+    EXPECT_FLOAT_EQ(plain.recoverBonus, 0.0f);
+    SkillState s3;
+    s3.ranks["recovery"] = 5; // thrown: thrown weapons are recovered 4% more often a rank
+    ProjSpawn thrown;
+    thrown.vel = Vector3{ 0.0f, 0.0f, 10.0f };
+    SkillPlay_ApplyShotLaunch(s3, "weapon_spear", thrown);
+    EXPECT_NEAR(thrown.recoverBonus, 0.2, 1e-4) << "5 ranks x 4%";
 }
 #endif
