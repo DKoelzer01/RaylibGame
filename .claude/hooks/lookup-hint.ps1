@@ -11,10 +11,12 @@
 # (sed -i, perl -pi), any read while deweyserver is unreachable, and Read with offset/limit (a lookup gives the file and
 # line). An empty lookup no longer opens reads (#2266: one empty code_grep opened 10 minutes, 48 reads in one session):
 # the index covers the same tree a grep would, so a miss means a different lookup, not a grep.
-# This file is the gate on PCs without the user-level copy ~/.claude/hooks/rg-lookup-gate.ps1; where that copy carries
-# this version's marker it is the gate and this one stands down (one run per call). Older copies on other branches still
-# run their own rules, but a deny from any hook wins.
-# Off switch: RAYLIBGAME_LOOKUP_GATE=0. Decisions are logged to ~/.claude/lookup-gate.log (time, session, decision).
+# Runs through the user-level runner (~/.claude/hooks/rg-run-current.ps1 lookup-hint, tools/hooks/install-user-hooks.ps1),
+# which runs staging's copy and sets RAYLIBGAME_HOOK_RUNNER; the project-settings twin stands down while the runner is
+# installed (one run per call), like the stop and machine guards. Older copies on other branches still run their own
+# rules, but a deny from any hook wins.
+# Off switch: RAYLIBGAME_LOOKUP_GATE=0. Decisions are logged to ~/.claude/lookup-gate.log (time, session, decision; a deny
+# also carries the first 200 characters of the command, local log only, so false positives can be found and tested).
 # Tests: powershell -NoProfile -File .claude/hooks/lookup-gate.tests.ps1
 $ErrorActionPreference = 'SilentlyContinue'
 
@@ -49,7 +51,7 @@ function Get-SourceRead([string]$tool, $in, [string]$cwd) {
     $gitPatch = '(?<![\w-])git\s+log\b.*\s(-p|--patch|-L\S*)(\s|$)'
     $lister = '^\s*(ls|find|(?i:Get-ChildItem|gci|dir)|git\s+ls-files)(?![\w.-])'
     $searchFirst ='^\s*(rg|ag|ack|git\s+grep|grep\s+(-\w+\s+)*-\w*[rR]\w*|grep\s.*--recursive|(?i:findstr\s.*/s\b))(?![\w.-])'
-    $listFirst = '^\s*(find|(?i:Get-ChildItem|gci|dir|ls)\s.*-(?i:r\w*)|ls\s+.*-\w*R)\b'
+    $listFirst = '^\s*(find|(?i:Get-ChildItem|gci|dir|ls)(\s.*)?\s-(?i:r\w*)|ls(\s.*)?\s-\w*R)\b'
     $dir = $cwd
     $hit = $null
     foreach ($seg in ($c -split '&&|\|\||;|(?<![>&|])&(?![>&])|\r?\n')) {
@@ -74,11 +76,12 @@ function Get-SourceRead([string]$tool, $in, [string]$cwd) {
         $first = ($seg -split '\|')[0]
         $readsAfter = ($seg -split '\|', 2).Count -eq 2 -and (($seg -split '\|', 2)[1] -cmatch $reader -or $first -match '-exec')
         if (($first -cmatch $searchFirst) -or (($first -match $listFirst) -and ($readsAfter -or $first -match '\s-exec\s'))) {
-            # what it searches: arguments that exist (a log file, build/, another dir), else where it runs
+            # what it searches: absolute paths named (they exist or not: a glob or a missing file is still elsewhere) and
+            # relative arguments that exist (a log file, build/, another dir), else where it runs
             $targets = @($first -split '\s+' | Where-Object { $_ -and $_ -notmatch '^-' } | Select-Object -Skip 1 | ForEach-Object {
                 $a = $_ -replace '^/([a-zA-Z])/', '$1:/'
-                $full = if ($a -match '^([A-Za-z]:|[\\/]|~)') { $a } elseif ($dir) { Join-Path $dir $a } else { $a }
-                if (Test-Path -LiteralPath $full) { $full } })
+                if ($a -match '^([A-Za-z]:|[\\/]|~)') { $a }
+                else { $full = if ($dir) { Join-Path $dir $a } else { $a }; if (Test-Path -LiteralPath $full) { $full } } })
             if ($targets.Count -eq 0) { $targets = @($dir) }
             foreach ($d in $targets) { if (Test-RepoDir $d) { return @{ text = ''; whole = $true } } }
         }
@@ -92,8 +95,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 $p = [string]$env:CLAUDE_PROJECT_DIR
 $off = [string]$env:RAYLIBGAME_LOOKUP_GATE
 if ($off -in @('0', 'false', 'off')) { exit 0 }
-$userGate = Join-Path $env:USERPROFILE '.claude\hooks\rg-lookup-gate.ps1'
-if ((Test-Path $userGate) -and (Select-String -Path $userGate -Pattern 'LOOKUP GATE (#2266)' -SimpleMatch -Quiet)) { exit 0 }
+if (-not $env:RAYLIBGAME_HOOK_RUNNER -and (Test-Path (Join-Path $env:USERPROFILE '.claude\hooks\rg-run-current.ps1'))) { exit 0 }
 try { $evt = [Console]::In.ReadToEnd() | ConvertFrom-Json } catch { exit 0 }
 $sid = ([string]$evt.session_id) -replace '[^A-Za-z0-9_-]', ''
 if (-not $sid) { $sid = 'none' }
@@ -156,7 +158,10 @@ if (-not $read.whole -and $paths.Count -gt 0 -and $paths -notcontains '#indexed-
     if ($own) { Write-GateLog "allow own"; exit 0 }
 }
 
-Write-GateLog "deny $tool"
+$shown = if ($tool -eq 'Grep') { "pattern=$($evt.tool_input.pattern) path=$($evt.tool_input.path) glob=$($evt.tool_input.glob) type=$($evt.tool_input.type)" } else { [string]$evt.tool_input.command }
+$shown = ($shown -replace '\s+', ' ').Trim()
+if ($shown.Length -gt 200) { $shown = $shown.Substring(0, 200) }
+Write-GateLog "deny $tool $shown"
 $why = "LOOKUP REQUIRED (#1958, #2266, the user's rule: no hand searches of source): this searches or prints source files with a shell command or Grep. Use the deweyserver lookups: mcp__deweyserver__code_find(symbol), code_refs(symbol), code_outline(path), code_grep(pattern, path_glob, branch) (branch: staging, ladder or develop only, not a feature branch; load once with ToolSearch ""select:mcp__deweyserver__code_find,mcp__deweyserver__code_refs,mcp__deweyserver__code_outline,mcp__deweyserver__code_grep""), then Read the lines they point at with offset/limit. A lookup that finds nothing means try another lookup (a looser code_grep pattern, another branch), not a grep. Allowed without a lookup: files your branch changed or added, and only when every path in the call is such a file written out in full (src/engine/foo.cpp): a directory, a glob (src/**, *.cpp) or a path you did not change is searched like any other source."
 @{ hookSpecificOutput = @{ hookEventName = 'PreToolUse'; permissionDecision = 'deny'; permissionDecisionReason = $why } } | ConvertTo-Json -Compress -Depth 4
 exit 0
