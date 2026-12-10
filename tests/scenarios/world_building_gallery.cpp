@@ -15,6 +15,8 @@ static std::vector<StructurePlanResult> gGallery;
 static int gVisit = 0;         // step 2: the building being visited
 static double gVisitT = -1.0;  // step 2: c.T when the visit started (-1: not arrived yet)
 static bool gGrabDone = false; // step 2: this visit's grab taken
+static int gPhase = 0;         // step 2: close frames started (0..2)
+static double gCloseWait = -1.0; // step 2: c.T when the close camera moved
 
 SCENARIO("world/building-gallery") {
     s.tags = { "world", "gallery" };
@@ -50,7 +52,21 @@ SCENARIO("world/building-gallery") {
             return false;
         }
         if (!gGrabDone && c.T - gVisitT >= 1.0) { c.grab(TextFormat("gallery-%02d", gVisit)); gGrabDone = true; }
-        if (c.T - gVisitT >= 2.0) { ++gVisit; gVisitT = -1.0; }
+        // (#3244) two close frames from opposite sides (7 m up, 14 m out, looking at 2 m), so detail reads
+        for (int ph = 0; ph < 2; ++ph)
+            if (gGrabDone && gPhase == ph && c.T - gVisitT >= 1.6 + 0.6 * ph) {
+                const StructurePlanResult& r = gGallery[gVisit];
+                const Vector3 up = Vector3Normalize(r.centerLocal);
+                const Vector3 side = Vector3Scale(Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 })), ph == 0 ? -1.0f : 1.0f);
+                c.camera(Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 7.0f), Vector3Scale(side, 14.0f))),
+                         Vector3Add(r.centerLocal, Vector3Scale(up, 2.0f)), up);
+                gPhase = ph + 1;
+                gCloseWait = c.T;
+            }
+        if (gPhase >= 1 && gCloseWait > 0 && c.T - gCloseWait >= 0.3) {
+            c.grab(TextFormat("gallery-%02d-close%d", gVisit, gPhase)); gCloseWait = -1.0;
+        }
+        if (c.T - gVisitT >= 3.0) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
         return false;
     });
 }

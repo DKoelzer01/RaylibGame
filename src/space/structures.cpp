@@ -1856,9 +1856,23 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         brief.size = i < 6 ? "small" : "medium"; brief.storeys = kd->storeysMin;
         static const float kGalleryWear[] = { 0.f, 0.4f, 0.85f }; // (#3244 E12) design R6: wear 0 / 0.4 / 0.85, every kind shown at two
         brief.wear = i >= 6 ? 0.f : kGalleryWear[1 + i % 2]; // (#3244 D6) the medium row is unworn so the detail shows; the small row wears 0.4 / 0.85 (manual edit, gallery tuning)
-        const uint32_t h = Hash((uint64_t)(i + 1));
+        uint32_t h = Hash((uint64_t)(i + 1));
         SpBuilt built; std::vector<SpIssue> iss;
-        if (!StructPlan_BuildV2(brief, h, built, iss)) continue;
+        // (#3244 D4, manual edit, gallery tuning) the unworn medium medieval / steampunk buildings take the first seed
+        // (of 60) whose plan holds a chimney or smokestack that was built (Column blocks), so one shows on camera.
+        const bool wantStack = i >= 6 && (brief.culture == "medieval" || brief.culture == "steampunk");
+        bool okBuilt = false;
+        for (int t = 0; t < (wantStack ? 60 : 1) && !okBuilt; ++t) {
+            const uint32_t ht = Hash((uint64_t)(i + 1) + 1000ull * (uint64_t)t);
+            SpBuilt tb; std::vector<SpIssue> ti;
+            if (!StructPlan_BuildV2(brief, ht, tb, ti)) continue;
+            int stackN = 0;
+            for (size_t bi = 0; bi < tb.parts.size() && bi < tb.roles.size(); ++bi)
+                if (tb.parts[bi].type == PartType::Block && tb.roles[bi] == SpRole::Column) ++stackN;
+            if (wantStack && stackN == 0 && t + 1 < 60) continue;
+            built = tb; iss = ti; h = ht; okBuilt = true;
+        }
+        if (!okBuilt) continue;
         const float ang = 0.9f * (float)k, dist = 40.0f + 30.0f * (float)(k / 7);
         ++k;
         const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(ang)), Vector3Scale(t2, sinf(ang)));
@@ -1874,7 +1888,9 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         StructurePlanResult r;
         r.set = std::string(kindName) + "/" + brief.culture + TextFormat(" w%.2f", brief.wear);
         { int low = 0; for (const Part& bp : built.parts) if (bp.type == PartType::SlopeLow) ++low; // (#3244) low-pitch roof wedges in the building
-          r.set += TextFormat(" low-roof-wedges=%d", low); }
+          r.set += TextFormat(" low-roof-wedges=%d", low);
+          int stack = 0; for (size_t bi = 0; bi < built.parts.size() && bi < built.roles.size(); ++bi) if (built.parts[bi].type == PartType::Block && built.roles[bi] == SpRole::Column) ++stack;
+          r.set += TextFormat(" column-blocks=%d", stack); } // (manual edit, gallery log: chimney / smokestack check)
         r.plan = i;
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
