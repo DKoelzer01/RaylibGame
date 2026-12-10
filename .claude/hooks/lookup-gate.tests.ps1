@@ -34,7 +34,9 @@ $cases = @(
     @('whole', 'Grep', @{ pattern = 'Foo' }),
     @('whole', 'Grep', @{ pattern = 'Foo'; path = $repo }),
     @('whole', 'Grep', @{ pattern = 'Foo'; glob = '*.txt' }),
+    @('whole', 'Bash', 'grep -rn Foo *'),
     # --- not source reads (must stay allowed)
+    @('',      'Bash', 'grep -rn "Fixes" .claude/skills/*/SKILL.md .claude/agents/*.md'),
     @('',      'Bash', 'git add src/engine/factory.cpp tests/scenarios/x.cpp && git commit -q -m "x" && git push -q origin b 2>&1 | grep -v "^remote:" | tail -1'),
     @('',      'Bash', "sed -i 's/`$/\r/' tests/scenarios/factory_gem_byproduct.cpp"),
     @('',      'Bash', 'perl -pi -e "s/a/b/" src/engine/factory.cpp'),

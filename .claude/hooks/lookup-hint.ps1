@@ -78,7 +78,16 @@ function Get-SourceRead([string]$tool, $in, [string]$cwd) {
             $targets = @($first -split '\s+' | Where-Object { $_ -and $_ -notmatch '^-' } | Select-Object -Skip 1 | ForEach-Object {
                 $a = $_ -replace '^/([a-zA-Z])/', '$1:/'
                 $full = if ($a -match '^([A-Za-z]:|[\\/]|~)') { $a } elseif ($dir) { Join-Path $dir $a } else { $a }
-                if (Test-Path -LiteralPath $full) { $full } })
+                if (Test-Path -LiteralPath $full) { $full }
+                elseif ($full -match '[*?]') {
+                    # a glob (.claude/skills/*/SKILL.md) names what it searches: its matches, each a checkout or a source
+                    # dir (grep -r x * reaches src/) only if it is one; LiteralPath above never matches a glob (#3462)
+                    foreach ($m in @(Resolve-Path -Path $full -ErrorAction SilentlyContinue)) {
+                        $mp = $m.ProviderPath
+                        if ((Split-Path -Leaf $mp) -in @('src', 'tests', 'resources') -and (Test-RepoDir (Split-Path -Parent $mp))) { Split-Path -Parent $mp }
+                        else { $mp }
+                    }
+                } })
             if ($targets.Count -eq 0) { $targets = @($dir) }
             foreach ($d in $targets) { if (Test-RepoDir $d) { return @{ text = ''; whole = $true } } }
         }
