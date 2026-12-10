@@ -270,7 +270,7 @@ namespace {
             }
             case NetMsg::SyncData: {
                 MsgSyncData d;
-                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || !c.syncWanted[d.entry]) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || d.entry >= c.syncWanted.size() || !c.syncWanted[d.entry]) return; // (#3481) syncWanted is sized only once the index is complete
                 const NetSyncEntry& e = c.syncIndex[d.entry]; // (e.size: as stored; d.size: as sent, compressed)
                 std::vector<uint8_t>& buf = c.syncBuf[d.entry];
                 if (c.syncGot[d.entry] == 0 && buf.empty()) buf.assign(d.size, 0);
