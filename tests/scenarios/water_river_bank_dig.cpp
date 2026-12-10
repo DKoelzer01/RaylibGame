@@ -97,7 +97,7 @@ void BuildBankDig(ScenarioDef& s) {
         for (float e = ground; e >= floorE + 0.6f - 0.01f; e -= 0.6f)
             cut.push_back({ Vector3Scale(dB, R + e), 0.6f, -1.0f, true });
         cut.push_back({ Vector3Scale(dB, R + floorE + 0.6f), 0.6f, -1.0f, true });
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         B.hole = Vector3Scale(dB, R + floorE + 0.3f);
         B.floorPt = B.hole;
         const Vector3 acrossB = Vector3Scale(across, sgn);

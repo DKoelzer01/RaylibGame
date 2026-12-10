@@ -57,7 +57,7 @@ SCENARIO("light/particles-cave") {
         S.ax = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 })); S.ay = Vector3CrossProduct(S.ax, S.home);
         S.r0 = c.field->radius + c.field->elevation(S.home);
         TerrainEdit room = S.box(-8.0f, 8.0f, -8.0f, 8.0f, kFloor, kCeil);
-        ApplyTerrainEdits(*c.body, &room, 1);
+        ApplyTerrainEdits(*c.body, &room, 1, EditCause::Test);
         inventory.add("battery_pack", 1); // suit power: the basic suit's headlamp needs one (#217)
         c.check("a battery pack fitted", Suit_Fit("battery_pack"));
         survival.headlamp = false;

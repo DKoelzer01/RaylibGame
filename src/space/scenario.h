@@ -44,6 +44,8 @@ struct ScenarioCheck { std::string name, op, expected, detail; double value = 0.
 std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks);
 struct ScenarioMetric { std::string name, unit; double value = 0.0; bool lowerIsBetter = true; };
 
+// (#3342) Limits for ScenarioCtx::pictureCheck; a negative value = report the number only, judge nothing.
+struct PictureLimits { long overBright = -1; long speckles = -1; double flicker = -1.0; };
 struct ScenarioCtx {
     Scene& world;
     Planetoid* body = nullptr;            // world.objects[0]
@@ -89,6 +91,14 @@ struct ScenarioCtx {
     // goes there once as <scenario>-<name>.png (the scenario's '/' as '_'); otherwise nothing happens. Scenarios that
     // already frame their subject well call it at that moment (run them with --no-hud --native-window).
     void grab(const std::string& name);
+    // (#3342) Picture checks without a baseline: call it every frame of a step whose camera stands still, after the world has
+    // settled (it reads the frame back each call; 3 consecutive frames make one measurement). Returns false until the 3rd frame, then
+    // records, for VIEW, metrics: "VIEW: non-finite pixels" (HDR scene target before the tonemap, summed over the 3 frames; check ==0),
+    // "VIEW: over-bright pixels" (final frame, luma >= 250 of 255, max of the 3), "VIEW: speckle pixels" (final frame, a pixel
+    // 100 or more over its 8 neighbours, max of the 3), "VIEW: flicker share" (3 frames, threshold 24 of 255, 0..1); checks the three
+    // judged numbers against `lim` (<= lim; negative lim: not judged) and returns true. No-op returning true (a note, once) in a
+    // no-render run, without the HDR scene target or in a null-GL build. Never changes what is drawn.
+    bool pictureCheck(const std::string& view, const PictureLimits& lim);
     // (#1015) State hashes against goldens: one check per subsystem, "hash LABEL SUBSYSTEM", against the line
     // "<scenario> LABEL SUBSYSTEM <16 hex digits>" in tests/scenarios/golden_hashes.txt. Subsystems: "factory" (every plot's
     // machines, item networks and shafts: Factory::StateHash), "edits" (body 0's terrain edits, as the save encodes them),

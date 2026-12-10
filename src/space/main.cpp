@@ -153,6 +153,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "waterfield.h"
 #include "waterworks.h"
 #include "avatar.h"
+#include "damagenumbers.h" // (#3388)
 #include "footsteps.h"
 #include "soundscape.h"
 #include "watercaves.h"
@@ -440,6 +441,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         DungeonTraps_Reset();
         CaveGas_Reset();
         Combat_Reset();
+        DamageNumbers_Reset(); // (#3388)
         Blueprint_ResetGhosts(); // (#1018)
         Claims_Reset(); // (#343)
         Events_Reset();
@@ -1379,6 +1381,10 @@ int main(int argc, char** argv)
         const std::string a = argv[i + 1];
         SceneTarget_ForceAntiAliasing(a == "4x" ? 4 : a == "2x" ? 2 : 0, a == "fxaa");
     }
+    for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--render-scale") { // (#3383) --render-scale 67 (or 0.67): the 3D scene's size, per side (captures, A/Bs)
+        const float v = (float)atof(argv[i + 1]);
+        if (v > 0.0f) SceneTarget_ForceRenderScale(v > 1.0f ? v / 100.0f : v);
+    }
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
     if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
@@ -1977,7 +1983,7 @@ int main(int argc, char** argv)
                             }
                     TerrainEdit e{};
                     e.center = centre; e.radius = r; e.carve = true;
-                    ApplyTerrainEdit(*p, e);
+                    ApplyTerrainEdit(*p, e, EditCause::Test);
                     long inter = 0, uni = 0;
                     for (size_t j = 0; j < pts.size(); ++j) {
                         if (!before[j]) continue;
@@ -3266,7 +3272,7 @@ int main(int argc, char** argv)
                     if (RaycastTerrain(world, Ray{ eye, dir }, 300.0f, hit)) {
                         for (int s = 0; s < benchDigStrokes; ++s) {
                             const Vector3 local = hit.planetoid->toLocal(Vector3Add(hit.point, Vector3Scale(dir, 2.0f * s)));
-                            ApplyTerrainEdit(*hit.planetoid, TerrainEdit{ local, 8.0f, -1.0f });
+                            ApplyTerrainEdit(*hit.planetoid, TerrainEdit{ local, 8.0f, -1.0f }, EditCause::Test);
                         }
                         printf("bench: dug %d strokes at %.1f %.1f %.1f (%s)\n", benchDigStrokes, hit.point.x, hit.point.y, hit.point.z, VoxelMaterialName(hit.material));
                     } else {
@@ -3288,7 +3294,7 @@ int main(int argc, char** argv)
                             e.radius = 2.0f;
                             e.strength = 0.6f;
                             e.paint = (int)VoxelMaterial::Gravel;
-                            ApplyTerrainEdit(p, e);
+                            ApplyTerrainEdit(p, e, EditCause::Test);
                         }
                         TerrainHit a, b;
                         const bool hitA = RaycastTerrain(world, Ray{ eye, dir }, 300.0f, a);
@@ -3562,7 +3568,7 @@ int main(int argc, char** argv)
                             e.strength = u(rng) < 0.8f ? -0.12f - 0.18f * u(rng) : 0.12f + 0.1f * u(rng);
                         }
                         auto t = clk::now();
-                        ApplyTerrainEdits(*p, strokes.data(), strokes.size());
+                        ApplyTerrainEdits(*p, strokes.data(), strokes.size(), EditCause::Test);
                         const double foldMs = ms(t);
                         const double buildAfter = timeBuilds();
                         t = clk::now();
@@ -3573,7 +3579,7 @@ int main(int argc, char** argv)
                         // regions and this save rewrites about what the full one did (903 vs 773 ms was that, and noise). Reported
                         // with the regions it wrote; the incremental case itself is the local one below.
                         std::vector<TerrainEdit> more(strokes.begin(), strokes.begin() + std::min<size_t>(100, strokes.size()));
-                        ApplyTerrainEdits(*p, more.data(), more.size());
+                        ApplyTerrainEdits(*p, more.data(), more.size(), EditCause::Test);
                         const size_t regionsSpread = p->dirtyRegions.size();
                         t = clk::now();
                         SaveWorld(world);
@@ -3584,7 +3590,7 @@ int main(int argc, char** argv)
                             local[k].center = Vector3Add(strokes[0].center, { (float)(k % 5) - 2.0f, -(float)(k / 25), (float)((k / 5) % 5) - 2.0f });
                             local[k].radius = 1.5f;
                         }
-                        ApplyTerrainEdits(*p, local.data(), local.size());
+                        ApplyTerrainEdits(*p, local.data(), local.size(), EditCause::Test);
                         const size_t regionsLocal = p->dirtyRegions.size();
                         t = clk::now();
                         SaveWorld(world);
@@ -3895,9 +3901,9 @@ int main(int argc, char** argv)
                         const Vector3 flat = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
                         const Vector3 side = Vector3CrossProduct(flat, player.up);
                         for (int k = 0; k < 6; ++k)      // the shaft, ~3.5 m wide
-                            ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Scale(flat, 4.0f), Vector3Scale(player.up, -1.2f * k)))), 1.8f, -10.0f });
+                            ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Scale(flat, 4.0f), Vector3Scale(player.up, -1.2f * k)))), 1.8f, -10.0f }, EditCause::Test);
                         for (int k = 1; k < 5; ++k)      // a tunnel off its bottom, 2.4 m high
-                            ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Add(Vector3Scale(flat, 4.0f), Vector3Scale(side, 1.6f * k)), Vector3Scale(player.up, -5.6f)))), 1.25f, -10.0f });
+                            ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Add(Vector3Scale(flat, 4.0f), Vector3Scale(side, 1.6f * k)), Vector3Scale(player.up, -5.6f)))), 1.25f, -10.0f }, EditCause::Test);
                         player.autoWalk = true;
                         wallPhase = 2;
                         wallStart = GetTime();
@@ -3924,7 +3930,7 @@ int main(int argc, char** argv)
                             for (int k = 0; k < 8; ++k) {
                                 const float r = std::max(0.42f, 1.2f - 0.11f * k);
                                 const Vector3 along = Vector3Add(Vector3Scale(flat, 0.8f * k), Vector3Scale(side, arm * (1.6f - 0.2f * k)));
-                                ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(along, Vector3Scale(player.up, r)))), r, -10.0f });
+                                ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(along, Vector3Scale(player.up, r)))), r, -10.0f }, EditCause::Test);
                             }
                         player.forward = flat;
                         wallMaxStep = 0.0; wallMaxImpact = 0.0f; wallMaxSpeed = 0.0f; wallMinHealth = survival.health + survival.fallDamageTaken;
@@ -4419,7 +4425,7 @@ int main(int argc, char** argv)
                             const Vector3 flat = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
                             player.forward = flat;
                             for (int k = 0; k < 5; ++k) // a pit ~5 m wide and deep, its lip 2.5 m ahead
-                                ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Scale(flat, 5.0f), Vector3Scale(player.up, -1.5f * k)))), 2.5f, -10.0f });
+                                ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Scale(flat, 5.0f), Vector3Scale(player.up, -1.5f * k)))), 2.5f, -10.0f }, EditCause::Test);
                         }
                         player.walkSpeed = ledgeWalk0 * (ledgePass == 1 ? player.runMultiplier : 1.0f);
                         player.autoWalk = true;
@@ -5269,7 +5275,7 @@ int main(int argc, char** argv)
                         if (aimOk && !IsTillable(p->materialAt(aimLocal))) {
                             TerrainEdit pad{}; pad.fill = true; pad.radius = 6.0f; pad.paint = (int)VoxelMaterial::Regolith;
                             pad.center = Vector3Subtract(aimLocal, Vector3Scale(Vector3Normalize(aimLocal), 5.7f));
-                            ApplyTerrainEdit(*p, pad);
+                            ApplyTerrainEdit(*p, pad, EditCause::Test);
                             TerrainTool_Update(world, PlayerInput::None(), true); // aim again, at the pad
                             TerrainTool_AimedGround(&aimBody, &aimLocal);
                             printf("bench: tools: frozen ground under the hoe: laid a dirt pad to till\n");
@@ -6915,8 +6921,8 @@ int main(int argc, char** argv)
                         const Vector3 fl = p->dirToLocal(player.forward);
                         const Vector3 fw = Vector3Normalize(Vector3Subtract(fl, Vector3Scale(up, Vector3DotProduct(fl, up))));
                         const Vector3 pit = Vector3Add(feet, Vector3Scale(fw, 4.0f));
-                        for (int k = 0; k < 3; ++k) ApplyTerrainEdit(*p, TerrainEdit{ Vector3Subtract(pit, Vector3Scale(up, 1.2f * k)), 2.2f, -10.0f });
-                        for (int k = 1; k <= 6; ++k) ApplyTerrainEdit(*p, TerrainEdit{ Vector3Add(Vector3Subtract(pit, Vector3Scale(up, 3.0f)), Vector3Scale(fw, 1.6f * k)), 1.4f, -10.0f });
+                        for (int k = 0; k < 3; ++k) ApplyTerrainEdit(*p, TerrainEdit{ Vector3Subtract(pit, Vector3Scale(up, 1.2f * k)), 2.2f, -10.0f }, EditCause::Test);
+                        for (int k = 1; k <= 6; ++k) ApplyTerrainEdit(*p, TerrainEdit{ Vector3Add(Vector3Subtract(pit, Vector3Scale(up, 3.0f)), Vector3Scale(fw, 1.6f * k)), 1.4f, -10.0f }, EditCause::Test);
                         shelterEye = Vector3Subtract(Vector3Subtract(pit, Vector3Scale(up, 1.8f)), Vector3Scale(fw, 1.0f));
                         shelterLook = Vector3Add(Vector3Subtract(pit, Vector3Scale(up, 3.2f)), Vector3Scale(fw, 6.0f));
                         player.flyMode = true;
@@ -7422,7 +7428,7 @@ int main(int argc, char** argv)
                             // cells lie between the bed and the river's level - the generated water's band - roofed by rock.
                             TerrainEdit rock{ Vector3Scale(wdir, pf->radius + bed + 2.5f), 4.0f, 0.0f };
                             rock.fill = true;
-                            ApplyTerrainEdit(*p, rock);
+                            ApplyTerrainEdit(*p, rock, EditCause::Test);
                             // Two caves in the rock, across the river from each other: one roofed and walled (the torch in it),
                             // the control tunnelled out to the river under its surface - the river pours in through the fluid
                             // simulation. Same rock, same water (a control elsewhere read the released reach's drainage, #361).
@@ -7431,10 +7437,10 @@ int main(int argc, char** argv)
                             const Vector3 side = Vector3Normalize(Vector3CrossProduct(wdir, along));
                             auto offset = [&](float s, float h) { return Vector3Scale(Vector3Normalize(Vector3Add(wdir, Vector3Scale(side, s / pf->radius))), pf->radius + bed + h); };
                             caveAt = offset(-1.6f, 1.2f);
-                            ApplyTerrainEdit(*p, TerrainEdit{ caveAt, 1.0f, -1.0f, true });
+                            ApplyTerrainEdit(*p, TerrainEdit{ caveAt, 1.0f, -1.0f, true }, EditCause::Test);
                             caveOpenAt = offset(1.6f, 1.2f);
-                            ApplyTerrainEdit(*p, TerrainEdit{ caveOpenAt, 1.0f, -1.0f, true });
-                            for (float s = 2.2f; s <= 6.0f; s += 0.5f) ApplyTerrainEdit(*p, TerrainEdit{ offset(s, 1.2f), 1.0f, -1.0f, true }); // the tunnel out: 2 m across (water cells are 1 m)
+                            ApplyTerrainEdit(*p, TerrainEdit{ caveOpenAt, 1.0f, -1.0f, true }, EditCause::Test);
+                            for (float s = 2.2f; s <= 6.0f; s += 0.5f) ApplyTerrainEdit(*p, TerrainEdit{ offset(s, 1.2f), 1.0f, -1.0f, true }, EditCause::Test); // the tunnel out: 2 m across (water cells are 1 m)
                             if (!p->plots) p->plots = std::make_unique<PlotSet>();
                             const Vector3 torchAt = Vector3Subtract(caveAt, Vector3Scale(wdir, 0.6f)); // on the cave's floor
                             Plot* plot = p->plots->plotFor(torchAt, 0.0f, true);
@@ -7495,7 +7501,7 @@ int main(int argc, char** argv)
                             const Vector3 bd = along(shoreS + 28.0f);
                             const Vector3 b = Vector3Scale(bd, pf->radius + pf->elevation(bd));
                             const TerrainEdit bowl{ Vector3Subtract(b, Vector3Scale(bd, 0.8f)), 2.6f, -1.0f, true };
-                            ApplyTerrainEdit(*p, bowl);
+                            ApplyTerrainEdit(*p, bowl, EditCause::Test);
                             pumpBasin = Vector3Subtract(b, Vector3Scale(bd, 2.4f));
                             pumpRise = pf->elevation(bd) - level;
                             if (!p->plots) p->plots = std::make_unique<PlotSet>();
@@ -7622,7 +7628,7 @@ int main(int argc, char** argv)
                             std::vector<TerrainEdit> cut = benchLeakParts
                                 ? std::vector<TerrainEdit>{ box(-20.0f, 2.0f, -2.0f, 2.0f, -2.5f, 3.0f), box(2.0f, 40.0f, -2.0f, 2.0f, -6.0f, 3.0f) } // the dam's slot dug too: blocks fill it
                                 : std::vector<TerrainEdit>{ box(-20.0f, 0.0f, -2.0f, 2.0f, -2.5f, 3.0f), box(2.0f, 40.0f, -2.0f, 2.0f, -6.0f, 3.0f) }; // up through the air (#693: a top at the ground's height left slivers where it stood higher); a 2 m wall (#691: 1 m - one cell at 1 m cells - leaked); the channel 6 m deep: it never backs up to the hole
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             if (benchLeakParts) {
                                 // The dam: 1 m stone blocks, 2 thick (x 0-2 m), from 1 m under the floor to 0.5 m over the ground
                                 // (plot cells are 0.5 m: y -7..-1 up), 1 m into each bank (z -3..3 m). The hole's two blocks (1-2 m over
@@ -7674,7 +7680,7 @@ int main(int argc, char** argv)
                                 for (int idx : lkHole) lkPlot->remove(idx); // the hole: two blocks out, 1 x 1 m through the dam, 1-2 m over the floor
                             } else {
                                 std::vector<TerrainEdit> cut = { box(-0.2f, 2.2f, -0.5f, 0.5f, -2.0f, -1.0f) }; // the hole: 1 x 1 m through the wall, 0.5-1.5 m over the floor
-                                ApplyTerrainEdits(*p, cut.data(), cut.size());
+                                ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             }
                             printf("bench: leak: pool %.2f m deep (%.1f m^3 already past the wall); a 1 x 1 m hole opened %.1f m over the floor%s\n", h0, past(), benchLeakParts ? 1.0f : 0.5f,
                                    benchLeakParts ? TextFormat(" (%zu blocks taken out)", lkHole.size()) : "");
@@ -7746,7 +7752,7 @@ int main(int argc, char** argv)
                             ax = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })); ay = Vector3CrossProduct(ax, home);
                             r0 = pf->radius + pf->elevation(home);
                             std::vector<TerrainEdit> cut = { box(-20.0f, 0.0f), box(2.0f, 50.0f) }; // a 2 m wall (#691: 1 m - one cell at 1 m cells - leaked)
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             printf("bench: dam-break: a 20 m reservoir behind a 1 m wall, a 50 m channel, 4 m wide, 2.5 m deep (cells %.2f m)\n", WaterField::CellSize());
                             dbPhase = 1; dbT0 = SimTime();
                         }
@@ -7789,7 +7795,7 @@ int main(int argc, char** argv)
                             h0 = s > 0.0f ? s + 0.55f : 0.0f;
                             const float beyond = Fluid::WaterAt(*p, pt(10.0f, 0.0f, dbFloor + 0.5f), 4.0f);
                             std::vector<TerrainEdit> cut = { box(-0.2f, 2.2f) }; // the wall goes
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             Recorder_Cue(); // --record-on-cue: a capture shows the break, not the fill
                             printf("bench: dam-break: reservoir %.2f m deep over its floor at %.2f m (%.0f m^3 poured, %.1f found no room (#766), %.0f in the simulation, %.1f m^3 already past the wall); wall removed\n",
                                    h0, dbFloor, dbPoured, Fluid::PourDropped(), Fluid::GetStats().volume, beyond);
@@ -7853,7 +7859,7 @@ int main(int argc, char** argv)
                             const Vector3 az = Vector3Normalize(Vector3Add(Vector3Scale(up, 18.0f), Vector3Scale(fsE, 2.0f)));
                             cut.push_back(box(Vector3Add(at(-9.0f, 0.0f, -2.0f), az), { 9.6f, 1.5f, 1.0f }, ax, fsN, az));
                             cut.push_back(box(at(8.0f, 0.0f, -3.5f), { 8.0f, 8.0f, 3.5f }, fsE, fsN, up)); // the pit: 16 x 16 m, 7 m deep
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             sunOverride = true; // low, behind the water seen from the camera: a glint and the sky in it
                             sunArg = p->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(up, 0.45f), Vector3Add(Vector3Scale(fsE, -1.0f), Vector3Scale(fsN, 0.25f)))));
                             player.flyMode = true;
@@ -7904,7 +7910,7 @@ int main(int argc, char** argv)
                                 e.radius = Vector3Length(e.half);
                                 cut.push_back(e);
                             }
-                        ApplyTerrainEdits(*p, cut.data(), cut.size());
+                        ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                         const Vector3 eye = Vector3Add(tile(0.0f, -0.3f * tiles * 16.0f, 0.0f), Vector3Scale(Vector3Normalize(flMid), 12.0f + 0.9f * tiles * 16.0f));
                         world.camera.position = p->toWorld(eye); world.camera.target = p->toWorld(flMid); world.camera.up = p->dirToWorld(Vector3Normalize(flMid));
                         player.flyMode = true; player.position = world.renderOrigin + world.camera.position;
@@ -8125,7 +8131,7 @@ int main(int argc, char** argv)
                             // The basin: a bowl 50 m inland; the field 3 m beyond it.
                             const Vector3 b = ground(shoreS + 50.0f);
                             const TerrainEdit bowl{ Vector3Subtract(b, Vector3Scale(Vector3Normalize(b), 0.8f)), 2.2f, -1.0f, true };
-                            ApplyTerrainEdit(*p, bowl);
+                            ApplyTerrainEdit(*p, bowl, EditCause::Test);
                             bucketBasin = Vector3Subtract(b, Vector3Scale(Vector3Normalize(b), 2.4f)); // 0.6 m over the bowl's floor
                             bucketField = ground(shoreS + 53.0f);
                             inventory.add("bucket", 1);
@@ -8264,7 +8270,7 @@ int main(int argc, char** argv)
                                     cut.push_back({ at(d, floorH - 0.5f), 3.5f, -1.0f, true }); // shallower than the core: it fills first (swimming)
                                 }
                             }
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             pondPit = at(along(pondRB + 14.0f), floorH - 4.5f);
                             pondMid = at(along(pondRB * 0.3f), pondLevelB - 0.3f);
                             player.flyMode = true; sunOverride = true;
@@ -8398,7 +8404,7 @@ int main(int argc, char** argv)
                         while (prGround > pf->elevation(prDir) - 8.0f && p->densityAt(at(prDir, prGround)) < ISO_LEVEL) prGround -= 0.1f;
                         std::vector<TerrainEdit> cut;
                         for (float h = prGround - 0.5f; h >= prGround - 12.0f; h -= 0.8f) cut.push_back({ at(prDir, h), 1.6f, -1.0f, true });
-                        ApplyTerrainEdits(*p, cut.data(), cut.size());
+                        ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                         Fluid::AddSource(*p, at(prDir, prGround - 12.5f), 0, 3.0f, 11.0f); // fills to ~1.5 m under the rim
                         printf("bench: pressure: a 12 m shaft dug, a spring at its bottom\n");
                         prPhase = 1; prT0 = GetTime();
@@ -8452,7 +8458,7 @@ int main(int argc, char** argv)
                             std::vector<TerrainEdit> cut;
                             for (float x = -10.0f; x <= 10.0f; x += 0.8f) { cut.push_back({ at(x, -1.0f), 1.4f, -1.0f, true }); cut.push_back({ at(x, 0.2f), 1.4f, -1.0f, true }); }
                             for (int k = 0; k < 4; ++k) cut.push_back({ at(14.0f, -3.0f - 2.5f * k), 4.0f, -1.0f, true }); // the pit: ~600 m^3
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             Fluid::AddSource(*p, at(-9.5f, -2.2f), 0, 1.0f, 1.5f);
                             sunOverride = true; sunArg = p->dirToWorld(Vector3Normalize(at(0.0f, 50.0f)));
                             player.flyMode = true;
@@ -8505,7 +8511,7 @@ int main(int argc, char** argv)
                             // The trench: 16 m along the plot's east axis, ~2.8 m wide, its floor ~2.4 m down.
                             std::vector<TerrainEdit> cut;
                             for (float x = -8.0f; x <= 8.0f; x += 0.8f) { cut.push_back({ at(x, -1.0f), 1.4f, -1.0f, true }); cut.push_back({ at(x, 0.2f), 1.4f, -1.0f, true }); } // open to the sky
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             // The wall: 1 m stone blocks across it at x = 0, from 4 m down to 1 m up, 4 m to either side.
                             for (int y = -8; y <= 2; y += 2)
                                 for (int z = -8; z <= 6; z += 2) {
@@ -8639,7 +8645,7 @@ int main(int argc, char** argv)
                                 const float bed = std::min(pf->elevation(dw), damLevel - damDepth);
                                 for (float h = bed - 0.5f; h <= damCrest - 0.6f; h += 0.8f) wall.push_back({ at(dw, h), 1.3f, 5.0f, false });
                             }
-                            ApplyTerrainEdits(*p, wall.data(), wall.size());
+                            ApplyTerrainEdits(*p, wall.data(), wall.size(), EditCause::Test);
                             divWall = wall;
                             damUp = off(damDir, damDown, -12.0f); damDn = off(damDir, damDown, 12.0f);
                             damLvU = pf->waterSourceAt(damUp).level; damLvD = pf->waterSourceAt(damDn).level;
@@ -8702,7 +8708,7 @@ int main(int argc, char** argv)
                                 e.center = at(d, std::max(Vector3Length(e.center) - pf->radius, pf->elevation(d) + 1.0f));
                                 e.carve = true; e.radius = 1.4f;
                             }
-                            ApplyTerrainEdits(*p, wall.data(), wall.size());
+                            ApplyTerrainEdits(*p, wall.data(), wall.size(), EditCause::Test);
                         };
                         static std::vector<TerrainEdit> divWall2;
                         static double phaseT = 0.0, upCutT = -1.0;
@@ -8722,7 +8728,7 @@ int main(int argc, char** argv)
                                 const float bed = std::min(pf->elevation(dw), hu.level - hu.depth);
                                 for (float hh = bed - 0.5f; hh <= hu.level + 2.0f; hh += 0.8f) divWall2.push_back({ at(dw, hh), 1.3f, 5.0f, false });
                             }
-                            ApplyTerrainEdits(*p, divWall2.data(), divWall2.size());
+                            ApplyTerrainEdits(*p, divWall2.data(), divWall2.size(), EditCause::Test);
                             printf("bench: dam-divert: dry 200 m downstream after %.0f s (bench_dam_dry.png); a second dam 300 m upstream (level %.2f m, %.1f m off the centreline)\n", t, hu.level, hu.dist);
                             divPhase = 3; phaseT = t;
                         } else if (divPhase == 3) {
@@ -8915,7 +8921,7 @@ int main(int argc, char** argv)
                             // had ~200 m^3 of shaft and chamber to fill through the channel and settled only after ~220-230 s.
                             for (float h = flowLevel - 1.0f; h >= flowLevel - kFlowShaftM; h -= 0.8f) cut.push_back({ at(endDir, h), 1.3f, -1.0f, true });
                             cut.push_back({ at(endDir, flowLevel - kFlowShaftM - 1.0f), kFlowChamberR, -1.0f, true });
-                            ApplyTerrainEdits(*p, cut.data(), cut.size());
+                            ApplyTerrainEdits(*p, cut.data(), cut.size(), EditCause::Test);
                             flowEnd = at(Vector3Normalize(Vector3Add(flowDir, Vector3Scale(flowOut, (shore + 10.0f) / pf->radius))), flowLevel - 0.6f);
                             flowCave = at(endDir, flowLevel - kFlowCaveM);
                             flowEdit = GetTime();
@@ -9410,7 +9416,7 @@ int main(int argc, char** argv)
                             world.camera.target = p->toWorld(body);
                             Animals_Aim(world, PlayerInput::None());
                             const bool aimedOpen = Animals_Aiming();
-                            ApplyTerrainEdit(*p, TerrainEdit{ Vector3Lerp(eye, body, 0.5f), 0.7f, 10.0f });
+                            ApplyTerrainEdit(*p, TerrainEdit{ Vector3Lerp(eye, body, 0.5f), 0.7f, 10.0f }, EditCause::Test);
                             Animals_Aim(world, PlayerInput::None());
                             const bool aimedBehind = Animals_Aiming();
                             world.camera = keep;
@@ -9424,13 +9430,13 @@ int main(int argc, char** argv)
                             const Vector3 pitAt = Vector3Add(me, Vector3Scale(north, 25.0f));
                             Animals_Spawn(world, *p, "woolback", pitAt, 1, false, 0.0f);
                             const float r0 = Vector3Length(Animals_Position(0));
-                            ApplyTerrainEdit(*p, TerrainEdit{ Animals_Position(0), 2.0f, -10.0f });
+                            ApplyTerrainEdit(*p, TerrainEdit{ Animals_Position(0), 2.0f, -10.0f }, EditCause::Test);
                             step(2.5f);
                             const float dropped = r0 - Vector3Length(Animals_Position(0));
                             check(Animals_Count() == 1 && dropped > 0.8f && onGround(0), "an animal over a dug hole drops onto its floor");
                             Animals_Reset();
                             const Vector3 u = Vector3Normalize(pitAt);
-                            for (int k = 1; k < 4; ++k) ApplyTerrainEdit(*p, TerrainEdit{ Vector3Subtract(pitAt, Vector3Scale(u, 1.2f * k)), 2.4f, -10.0f });
+                            for (int k = 1; k < 4; ++k) ApplyTerrainEdit(*p, TerrainEdit{ Vector3Subtract(pitAt, Vector3Scale(u, 1.2f * k)), 2.4f, -10.0f }, EditCause::Test);
                             Animals_Spawn(world, *p, "woolback", Vector3Add(pitAt, Vector3Scale(east, 4.0f)), 6, false, 3.0f);
                             // Animals find the ground in 0.25 m steps with a linear guess between them (animals.cpp Ground), so on
                             // the pit's dug edges they stand up to ~0.25 m off the true surface (#373: every "inside" sample was
@@ -9510,7 +9516,7 @@ int main(int argc, char** argv)
                             if (RaycastTerrain(world, Ray{ Vector3Add(at, Vector3Scale(player.up, 3.0f)), Vector3Negate(player.up) }, 10.0f, g0) && g0.planetoid == p) {
                                 TerrainEdit fill{}; fill.fill = true; fill.radius = 1.0f; fill.paint = (int)VoxelMaterial::Regolith;
                                 fill.center = Vector3Add(g0.local, Vector3Scale(Vector3Normalize(g0.local), 0.3f));
-                                ApplyTerrainEdit(*p, fill);
+                                ApplyTerrainEdit(*p, fill, EditCause::Test);
                                 found = RaycastTerrain(world, Ray{ Vector3Add(at, Vector3Scale(player.up, 3.0f)), Vector3Negate(player.up) }, 10.0f, hit) && hit.planetoid == p &&
                                         IsTillable(p->materialAt(hit.local));
                                 placedDirt = found;
@@ -9562,7 +9568,7 @@ int main(int argc, char** argv)
                             farmGrowth = before;
                             // Dug up: the ground under it is no longer farmland, and the crop goes (#1085)
                             TerrainEdit dig{}; dig.carve = true; dig.center = ground; dig.radius = 0.6f;
-                            ApplyTerrainEdit(*p, dig);
+                            ApplyTerrainEdit(*p, dig, EditCause::Test);
                             Farm_Update(world, 1.0f);
                             check(Farm_CropCount() == 0, "a dug-up crop is gone");
                         }
@@ -10058,7 +10064,7 @@ int main(int argc, char** argv)
                         const Vector3 flat = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
                         for (int k = 0; k < 4; ++k)
                             for (int s = 0; s < 3; ++s)
-                                ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Scale(flat, 3.5f + 1.5f * s), Vector3Scale(player.up, -1.2f * k)))), 1.8f, -10.0f });
+                                ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Add(feet, Vector3Add(Vector3Scale(flat, 3.5f + 1.5f * s), Vector3Scale(player.up, -1.2f * k)))), 1.8f, -10.0f }, EditCause::Test);
                         player.autoWalk = true;
                         holePhase = 2;
                         holeStart = GetTime();
@@ -10073,7 +10079,7 @@ int main(int argc, char** argv)
                         // Build a pillar under the feet a stroke every 0.25 s, jumping now and then.
                         static double nextStroke = 0.0;
                         if (GetTime() >= nextStroke) {
-                            ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Subtract(feet, Vector3Scale(player.up, 0.6f))), 1.6f, 6.0f });
+                            ApplyTerrainEdit(*p, TerrainEdit{ p->toLocal(Vector3Subtract(feet, Vector3Scale(player.up, 0.6f))), 1.6f, 6.0f }, EditCause::Test);
                             nextStroke = GetTime() + 0.25;
                             if (((int)(t * 4.0)) % 4 == 0) player.autoJump = true;
                         }
@@ -10243,7 +10249,7 @@ int main(int argc, char** argv)
                         const Vector3 inMantle = Vector3Scale(dir, f->mantleRadius - 4.0f), inCrust = Vector3Scale(dir, f->mantleRadius + 12.0f);
                         const float mantleBefore = p->densityAt(inMantle), crustBefore = p->densityAt(inCrust);
                         const auto savedEdits = p->edits;
-                        ApplyTerrainEdit(*p, TerrainEdit{ Vector3Scale(dir, f->mantleRadius + 4.0f), 12.0f, -20.0f });
+                        ApplyTerrainEdit(*p, TerrainEdit{ Vector3Scale(dir, f->mantleRadius + 4.0f), 12.0f, -20.0f }, EditCause::Test);
                         const float mantleAfter = p->densityAt(inMantle), crustAfter = p->densityAt(inCrust);
                         p->edits = savedEdits; // leave the world as it was
                         // A hole 700 m down (above the mantle) must open: deltas saturated at ~510 m of rock.
@@ -10252,7 +10258,7 @@ int main(int argc, char** argv)
                             const Vector3 dd = randomDir();
                             const float depth = std::min(700.0f, f->radius + f->elevation(dd) - f->mantleRadius - 30.0f);
                             const Vector3 deep = Vector3Scale(dd, f->radius + f->elevation(dd) - depth);
-                            ApplyTerrainEdit(*p, TerrainEdit{ deep, 6.0f, -(DENSITY_GRADIENT * depth + 20.0f) });
+                            ApplyTerrainEdit(*p, TerrainEdit{ deep, 6.0f, -(DENSITY_GRADIENT * depth + 20.0f) }, EditCause::Test);
                             const float after = p->densityAt(deep);
                             p->edits = savedEdits;
                             deepOk = after < ISO_LEVEL;
@@ -13052,7 +13058,7 @@ int main(int argc, char** argv)
                             TerrainEdit e{}; e.center = Vector3Scale(d, pf->radius + pf->elevation(d)); e.radius = 1.5f + (float)(rng() % 100) / 100.0f; e.carve = true;
                             edits.push_back(e);
                         }
-                        ApplyTerrainEdits(*p, edits.data(), edits.size());
+                        ApplyTerrainEdits(*p, edits.data(), edits.size(), EditCause::Test);
                         strokes = (int)edits.size();
                         if (!p->plots) p->plots = std::make_unique<PlotSet>();
                         if (Plot* pl = p->plots->plotFor(Vector3Scale(home, pf->radius + pf->elevation(home) + 0.2f), 0.0f, true))
@@ -14904,6 +14910,7 @@ int main(int argc, char** argv)
                 if (Recorder_WantsFrame(false)) { rlDrawRenderBatchActive(); Recorder_Capture(); } // --record-hud 0: before the UI
                 if (!noHud && !gHeadless && !gNoRender) { // --no-hud: clean shots (the menu slides, #386); --headless: nothing (#311); no-render (#2130)
                 Avatar_DrawNameplates(world, gAvatars);
+                if (settings.damageNumbers && !GameUI_InventoryOpen()) { DamageNumbers_Update(GetFrameTime()); DamageNumbers_Draw(world); } // (#3388) real time: a hit-stop does not freeze them
                 // (#889 follow-up) While the game window is open the HUD is not drawn: its toasts, pickup lines and
                 // readouts showed through the window's panels. (The window draws its own toasts over it: GameUI_Draw.)
                 if (!GameUI_InventoryOpen()) {

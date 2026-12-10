@@ -8,6 +8,7 @@
 #include "terraintool.h"
 #include "animals.h"
 #include "combat.h"
+#include "damagenumbers.h"
 #include "teamquests.h"
 #include "teamstore.h"
 #include "tome.h"
@@ -186,7 +187,7 @@ namespace {
                     e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
                     e.az = Vector3CrossProduct(e.ax, e.ay);
                 }
-                ApplyTerrainEdit(*p, e);
+                ApplyTerrainEdit(*p, e, EditCause::Remote);
                 return;
             }
             case NetMsg::EditRefused: {
@@ -340,6 +341,8 @@ namespace {
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
+                // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
+                { Player& pl = LocalSession().player; DVec3 src{}; if (dm.hasSource) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = sb->toWorldD(dm.local); } DamageNumbers_Taken(pl.position, pl.up, dm.hasSource && src.length() > 0.0, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
@@ -1070,7 +1073,7 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
         TerrainEdit e{}; e.center = Vector3Scale(d, pf->radius + pf->elevation(d)); e.radius = 1.5f + (float)(next() % 100) / 100.0f; e.carve = true;
         edits.push_back(e);
     }
-    ApplyTerrainEdits(*p, edits.data(), edits.size());
+    ApplyTerrainEdits(*p, edits.data(), edits.size(), EditCause::Test);
     return (int)edits.size();
 }
 

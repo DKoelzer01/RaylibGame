@@ -7,6 +7,7 @@
 #include "instancebatch.h"
 #include "audio.h"
 #include "combat.h"
+#include "damagenumbers.h"
 #include "melee.h"
 #include "creatures.h" // (#1223)
 #include "magic.h"     // (#2405) Magic_Enabled: essence drops
@@ -926,6 +927,7 @@ DamageEvent ProjectileDamage(const ProjHit& h, const DVec3& from) {
     e.kind = DamageKind::Projectile; e.type = h.kind != ProjKind::Stone ? DamageType::Pierce : DamageType::Blunt;
     e.parryable = true; e.hasSource = true; e.source = from; // (#1776) a parry turns it (no damage, no stagger)
     e.knockback = 2.0f; e.sourceId = h.owner;
+    if (h.addedAmount > 0.0f) { e.extraAmount = h.addedAmount * Difficulty_ThreatScale(); e.extraType = h.addedType; } // (#3386) a shot that carries added damage hits a player with it too
     return e;
 }
 
@@ -2560,11 +2562,15 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         survival.lastDealtAt = now;
         ++gMeleeHits;
         Noise_Emit(here->id, eye, NoiseTune::kHit, simClock, kPlayerPercept); // (#1224) combat is loud
-        if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0)); } // (#334) a client: the server decides
-        else {
+        if (gAnimalsReplicated) {
+            if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0)); // (#334) a client: the server decides
+            { const Resistances& rs = ResistOf(a); const float v1 = Damage_Apply(e.amount, e.type, rs); const float v2 = e.extraAmount > 0.0f ? Damage_Apply(e.extraAmount, e.extraType, rs) : 0.0f; DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); }
+        } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
             if (hs && hs->corrode > 0 && ToolOf(terrainTool.heldTool).type != ToolType::Hands) ToolWear_OnStroke(terrainTool.heldTool, std::max(1, hs->corrode / 3)); // (#1226) a tool that strikes an ooze corrodes
-            Animals_HitEvent(h.i, e);
+            float dealt = 0.0f;
+            Animals_HitEvent(h.i, e, &dealt);
+            DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, false, false);
         }
     }
 }

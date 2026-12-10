@@ -144,7 +144,7 @@ void BuildTool_EndFoundationBatch(Planetoid& body) {
     foundationBatching = false;
     static const bool async = !(getenv("RAYLIBGAME_BLUEPRINT_ASYNC") && getenv("RAYLIBGAME_BLUEPRINT_ASYNC")[0] == '0');
     if (async) for (const TerrainEdit& e : foundationBatch) foundationsPending.push_back({ body.id, e });
-    else if (!foundationBatch.empty()) ApplyTerrainEdits(body, foundationBatch.data(), foundationBatch.size());
+    else if (!foundationBatch.empty()) ApplyTerrainEdits(body, foundationBatch.data(), foundationBatch.size(), EditCause::Structure);
     foundationBatch.clear();
 }
 void BuildTool_TakeFoundationBatch(std::vector<TerrainEdit>& out) {
@@ -169,7 +169,7 @@ void BuildTool_ApplyPendingFoundations(double budgetMs) {
         group.clear();
         while (!foundationsPending.empty() && foundationsPending.front().body == id && group.size() < kFoundationGroup) { group.push_back(foundationsPending.front().edit); foundationsPending.pop_front(); }
         const double g0 = GetTime();
-        if (Planetoid* b = Planetoid::find(id)) ApplyTerrainEdits(*b, group.data(), group.size()); // (a body gone: its edits with it)
+        if (Planetoid* b = Planetoid::find(id)) ApplyTerrainEdits(*b, group.data(), group.size(), EditCause::Structure); // (a body gone: its edits with it)
         const double ms = (GetTime() - g0) * 1000.0;
         groupMs = groupMs > 0.0 ? groupMs * 0.8 + ms * 0.2 : ms;
         ++groups;
@@ -206,7 +206,7 @@ void BuildTool_LayFoundation(Planetoid& body, Plot& plot, const Part& part) {
         edits.push_back(e);
     }
     if (foundationBatching) { foundationBatch.insert(foundationBatch.end(), edits.begin(), edits.end()); return; } // (#1167)
-    if (!edits.empty()) ApplyTerrainEdits(body, edits.data(), edits.size());
+    if (!edits.empty()) ApplyTerrainEdits(body, edits.data(), edits.size(), EditCause::Structure);
 }
 
 BuildToolNetEdit gBuildToolNetEdit;

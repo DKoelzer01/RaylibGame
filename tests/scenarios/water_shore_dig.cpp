@@ -72,7 +72,7 @@ SCENARIO("water/shore-dig") {
             const float g = c.field->elevation(d);
             for (int k = 0; k < 3; ++k) cut.push_back({ At(c, d, g - 0.6f - 0.6f * k), 1.2f, -1.0f, true });
         }
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         c.cue();
         return true;
     });

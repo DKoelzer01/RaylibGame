@@ -34,7 +34,7 @@ struct State {
     float floorTop() const { return (base.y + 1) * kCellSize; }
     float cell(int c, int b) const { return (b + c + 0.5f) * kCellSize; } // a pen cell's centre (plot metres)
 } S;
-double LedgerNet(const Fluid::Ledger& l) { return l.poured - l.taken - l.dried; }
+double LedgerNet(const Fluid::Ledger& l) { return l.poured - l.taken - l.dried - l.displaced; }
 
 void Build(ScenarioDef& s) {
     s.tags = { "fluid", "water" };

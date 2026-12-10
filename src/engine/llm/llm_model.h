@@ -1,6 +1,8 @@
 #pragma once
 // LLM forward pass and generation (#3117). Plain C++17, no raylib, no threads.
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include "llm/llm_format.h"
@@ -15,11 +17,18 @@ struct LlmMat { const uint8_t* data = nullptr; uint32_t quant = 0; uint64_t rowL
 
 struct LlmLayer { LlmMat q, k, v, o, gate, up, down; std::vector<float> attnNorm, ffnNorm, qNorm, kNorm, qBias, kBias, vBias; };
 
-struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers; };
+struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers;
+    // fnv1a64 of the .rbm bytes before the data section (header+meta+table), which holds every tensor checksum; 0 for a hand-built model.
+    uint64_t id = 0; };
 
-struct LlmKv { std::vector<float> k, v; uint32_t len = 0; };
+// A read-only shared prefix (persona tokens), built once: slabs hold nLayers * len * kvDim floats, layer stride = len.
+struct LlmKvPrefix { std::vector<float> k, v; uint32_t len = 0; uint64_t key = 0; };
+// len = ABSOLUTE position count (prefix->len + positions in the own slab); position t < prefix->len lives in the prefix.
+struct LlmKv { std::vector<float> k, v; uint32_t len = 0; std::shared_ptr<const LlmKvPrefix> prefix; };
 
 struct LlmAdapter;  // llm/llm_lora.h; only a pointer crosses this header.
+
+bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens, LlmKvPrefix* out);
 
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
@@ -29,7 +38,9 @@ void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
 void Llm_KvInit(const LlmModel& m, LlmKv* kv);
-bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr);
+// cancel (may be null) is checked at the start of every layer; when set the call returns false, `logits` is left
+// untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
+bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);

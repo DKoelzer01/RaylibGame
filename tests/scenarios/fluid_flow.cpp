@@ -71,7 +71,7 @@ SCENARIO("fluid/flow") {
         constexpr float kShaftM = 6.0f, kChamberR = 2.0f, kCaveM = 8.0f;
         for (float h = S.level - 1.0f; h >= S.level - kShaftM; h -= 0.8f) cut.push_back({ at(endDir, h), 1.3f, -1.0f, true });
         cut.push_back({ at(endDir, S.level - kShaftM - 1.0f), kChamberR, -1.0f, true });
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         S.end = at(Vector3Normalize(Vector3Add(S.dir, Vector3Scale(S.out, (S.shore + 10.0f) / pf->radius))), S.level - 0.6f);
         S.cave = at(endDir, S.level - kCaveM);
         return true;

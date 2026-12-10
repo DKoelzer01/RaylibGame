@@ -510,6 +510,15 @@ the earlier playtest batches is in git history and the closed issues.
 - Follow-up ideas from the user: express rivers/lakes (and later magma) as sources too; springs show as
   thin films on steep scree (consider a carved channel or a lower film limit for springs).
 
+## Water: ground added into wet cells (user, 2026-12-09 16:45 CST, #3394)
+- Verbatim: "Displaced into neighboring cells". Water that ground (a terrain edit or a part) takes the room of is pushed into
+  neighbouring open cells, not destroyed. Order (up the column, then the side columns by distance, across existing brick
+  borders), reach (64 cells up, 3 columns sideways) and the skipped receivers (sources, sinks, another fluid) are the
+  implementer's guesses (`PlaceOwed`, fluid.cpp); water that fits nowhere in reach is counted as the ledger's `displaced`.
+  Only edits that ADD ground displace (terrain placing, parts): lava cooling to rock (`CrustLava`) still consumes its lava.
+- Verbatim (18:45 CST): "All fluids displace". Ground placed into lava (or any other fluid kind) displaces it the same way as
+  water; kinds still never mix (a cell holding another fluid is skipped).
+
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
 - `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
@@ -761,3 +770,15 @@ question with options; GUESS numbers in the designs are not rulings.
 - **Cheap test ideas:** adopt them (steady-frame and teardown tests #3336, shader checks #3335, picture checks for
   invalid pixels, flicker and speckle under #1016).
 - All of it as reversible work: branches and PRs; pilot 2 merges.
+
+## TAA and render scale (user, 2026-12-09 12:39 CST, "Yes to suggested", #1924; design `Z:\claude-media\notes\lighting\2026-12-09-render-scale-and-taa-design-1924.md`)
+
+1. TAA is a fifth Anti-aliasing value (Off, FXAA, MSAA 2x, MSAA 4x, TAA), appended so saved values keep their meaning. The
+   default stays MSAA 2x; no preset system.
+2. Terrain detail Low forbids only MSAA; FXAA and TAA stay selectable. This changes the #302 rule that Low forces
+   anti-aliasing off.
+3. Default render scale 100 % for everyone, no automatic lowering. A one-click "Low-end" choice (Low + TAA + 67 %) can
+   come later.
+4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
+   step (B4) is built.
+5. No per-object motion vectors now; only if a capture shows creature or avatar trails.
