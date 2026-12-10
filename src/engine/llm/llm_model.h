@@ -17,7 +17,9 @@ struct LlmMat { const uint8_t* data = nullptr; uint32_t quant = 0; uint64_t rowL
 
 struct LlmLayer { LlmMat q, k, v, o, gate, up, down; std::vector<float> attnNorm, ffnNorm, qNorm, kNorm, qBias, kBias, vBias; };
 
-struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers; };
+struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers;
+    // fnv1a64 of the .rbm bytes before the data section (header+meta+table), which holds every tensor checksum; 0 for a hand-built model.
+    uint64_t id = 0; };
 
 // A read-only shared prefix (persona tokens), built once: slabs hold nLayers * len * kvDim floats, layer stride = len.
 // When q8 the f32 slabs are empty and kq/vq hold the same rows as Q8_0 blocks (layer stride len*kvDim/32 blocks).

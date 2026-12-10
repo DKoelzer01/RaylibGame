@@ -240,17 +240,27 @@ bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, co
     out->q8 = tmp.q8;
     out->len = n;
 
-    // FNV-1a over the adapter identity and the tokens, so a cache is only reused for the same persona and adapter.
+    // FNV-1a over the model identity, the adapter identity and the tokens, so a cache is only reused for the same
+    // weights, persona and adapter.
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](const void* p, size_t nBytes) {
         const uint8_t* b = static_cast<const uint8_t*>(p);
         for (size_t i = 0; i < nBytes; ++i) { h ^= b[i]; h *= 1099511628211ull; }
     };
+    const uint64_t modelId = m.id;
     const uint64_t baseHash = ad ? ad->baseHash : 0ull;
     const uint32_t rank = ad ? ad->rank : 0u;
     const uint8_t quant = tmp.q8 ? 1u : 0u;  // a q8 prefix must never be reused as an f32 one
+    const uint64_t adId = ad ? ad->id : 0ull;
+    // The scale changes every row of the delta, so it is part of the identity too; its bit pattern keeps the mix exact.
+    const float adScale = ad ? ad->scale : 0.0f;
+    uint32_t scaleBits = 0u;
+    std::memcpy(&scaleBits, &adScale, sizeof(scaleBits));
+    mix(&modelId, sizeof(modelId));
     mix(&baseHash, sizeof(baseHash));
     mix(&rank, sizeof(rank));
+    mix(&adId, sizeof(adId));
+    mix(&scaleBits, sizeof(scaleBits));
     mix(&quant, sizeof(quant));
     for (int32_t tok : tokens) {
         const uint32_t t = static_cast<uint32_t>(tok);
@@ -1192,4 +1202,45 @@ TEST_F(LlmForward, KvQ8PrefixSharedEqualsFresh) {
     EXPECT_EQ(std::memcmp(logits.data(), freshLogits.data(), logits.size() * sizeof(float)), 0);
 }
 
+// The key is the identity of the whole run: same weights, same adapter (id, weights hash, rank, scale), same tokens.
+TEST_F(LlmForward, KvPrefixKeyIdentity) {
+    const std::vector<int32_t> P{259, 264, 10};
+    EXPECT_NE(model.id, 0u);  // the .rbm bytes the model was loaded from
+
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre));
+    const uint64_t k0 = pre.key;
+
+    // Two adapters that differ only in id: the key must tell them apart.
+    LlmAdapter a1, a2;
+    a1.baseHash = 7;
+    a1.rank = 2;
+    a1.scale = 0.5f;
+    a1.id = 100;
+    a2 = a1;
+    a2.id = 200;
+
+    LlmKvPrefix p1, p1b, p2;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a1, P, &p1));
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a2, P, &p2));
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a1, P, &p1b));
+    const uint64_t k1 = p1.key, k2 = p2.key, k1b = p1b.key;
+    EXPECT_EQ(k1, k1b);
+    EXPECT_NE(k1, k2);
+    EXPECT_NE(k1, k0);
+
+    // The same adapter at another scale: the delta differs, so the cache differs.
+    LlmAdapter a3 = a1;
+    a3.scale = 0.75f;
+    LlmKvPrefix p3;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a3, P, &p3));
+    EXPECT_NE(p3.key, k1);
+
+    // Another model, same tokens: the weights differ, so the cache differs.
+    LlmModel other = model;
+    other.id = model.id + 1;
+    LlmKvPrefix pOther;
+    ASSERT_TRUE(Llm_KvPrefixBuild(other, kLlmPathRef, nullptr, P, &pOther));
+    EXPECT_NE(pOther.key, k0);
+}
 #endif // RAYLIBGAME_UNIT_TESTS
