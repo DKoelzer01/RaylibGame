@@ -211,26 +211,38 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
     const BuildingStyle* st = StructStyle_Get(p.culture);
     uint32_t mrng = Hash((uint64_t)seed ^ 0x6d6f64ull); // salted stream: the form's own draws never move
     int placed = 0;
-    if (st) for (const auto& ex : st->extras) {
+    // The gantry module comes from the plan's features, not the style's extras: it is always drawn (chance 2.0 > Unit()),
+    // listed first so it claims a slot before the style extras.
+    std::vector<std::pair<std::string, float>> extras;
+    if (st) {
+        if (std::find(p.features.begin(), p.features.end(), std::string("gantry")) != p.features.end())
+            extras.push_back({ "gantry", 2.f });
+        for (const auto& e : st->extras) extras.push_back(e);
+    }
+    for (const auto& ex : extras) {
         if (placed >= 3) break;
         if (Unit(mrng) >= ex.second) continue;
         const std::string kind = ex.first;
-        if (kind != "bay" && kind != "porch" && kind != "annex" && kind != "tower") continue;
-        const int md = kind == "bay" ? 2 : kind == "porch" ? 3 : kind == "annex" ? 4 : 5; // depth, bu
+        if (kind != "bay" && kind != "porch" && kind != "annex" && kind != "tower" && kind != "gantry") continue;
+        const int md = kind == "bay" ? 2 : kind == "porch" ? 3 : kind == "annex" ? 4 : kind == "gantry" ? 4 : 5; // depth, bu
         const int start = (int)(Unit(mrng) * 4.f) % 4; // seeded side order
         bool ok = false;
         for (size_t pv = 0; pv < m.volumes.size() && !ok; ++pv) {
-            if (kind != "annex" && pv != 0) continue; // bay/porch/tower attach to volume 0; annex to any form volume
+            if (kind != "annex" && pv != 0) continue; // bay/porch/tower/gantry attach to volume 0; annex to any form volume
             const SpRect& V = m.volumes[pv];
             for (int i = 0; i < 4 && !ok; ++i) {
                 const int side = (start + i) % 4; // 0 bottom, 1 right, 2 top, 3 left
                 const int L = (side == 0 || side == 2) ? V.w : V.h; // the side's length
+                const int Lother = (side == 0 || side == 2) ? V.h : V.w; // the other pair of sides
+                if (kind == "gantry" && L < Lother) continue; // the gantry hangs off the longer side of V only
                 const int mw = kind == "bay" ? 4 : kind == "tower" ? 5
                              : kind == "porch" ? std::max(4, (int)std::ceil(0.4f * (float)L))
+                             : kind == "gantry" ? std::max(6, (int)std::ceil(0.6f * (float)L))
                                                : std::max(4, (int)std::ceil(0.5f * (float)L)); // width along the side
                 if (mw > L && kind != "tower") continue; // the full width must fit the side
                 int t = 0; // offset along the side
                 if (kind == "tower") t = L >= mw ? (Unit(mrng) < 0.5f ? 0 : L - mw) : 0; // flush with a corner
+                else if (kind == "gantry") t = Unit(mrng) < 0.5f ? 0 : L - mw; // flush with an end
                 else t = (int)(Unit(mrng) * (float)(L - mw + 1));
                 SpRect R;
                 if (side == 0)      R = SpRect{ V.x + t, V.y - md, mw, md };
@@ -251,7 +263,7 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
                 if (std::max(x1 - x0, y1 - y0) > maxI + 4) continue; // the band allows a module's reach
                 m.volumes.push_back(R);
                 m.kinds.push_back(kind);
-                m.storeys.push_back(kind == "bay" ? p.storeys : kind == "tower" ? p.storeys + 1 : 1);
+                m.storeys.push_back(kind == "bay" ? p.storeys : kind == "tower" ? p.storeys + 1 : 1); // gantry holds no rooms: 1
                 ++placed;
                 ok = true;
             }
@@ -467,7 +479,7 @@ int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, 
                     if ((int)j != r && p.rooms[j].floor == f && SpCellIn(L.rooms[j], nx, ny)) { inRoom = true; break; }
                 bool inModule = false;
                 for (size_t v = 0; v < m.volumes.size(); ++v)
-                    if (!SpIsFormKind(m.kinds[v]) && m.kinds[v] != "porch" && SpCellIn(m.volumes[v], nx, ny)) { inModule = true; break; } // a porch has no walls: the door may open onto it
+                    if (!SpIsFormKind(m.kinds[v]) && m.kinds[v] != "porch" && m.kinds[v] != "gantry" && SpCellIn(m.volumes[v], nx, ny)) { inModule = true; break; } // a porch has no walls: the door may open onto it
                 if (!inRoom && !inModule) cells.push_back(side == 0 || side == 2 ? bx : by);
             }
             if (cells.empty()) continue;
@@ -1058,6 +1070,56 @@ TEST(StructMass, ModulesAttach) {
   EXPECT_TRUE(sawPorch) << "no porch attached anywhere in the sweep";
   EXPECT_TRUE(sawAnnex) << "no annex attached anywhere in the sweep";
   EXPECT_TRUE(sawTower) << "no tower attached anywhere in the sweep";
+}
+
+TEST(StructMass, GantryFromFeature) {
+  // The gantry module is drawn from the plan's features: one open volume on the longer side of volume 0.
+  int plansWithGantry = 0;
+  for (const char* kindName : { "workshop", "depot" }) {
+    for (const char* size : { "small", "medium" }) {
+      for (unsigned seed = 0; seed < 200; ++seed) {
+        SiteBrief brief;
+        brief.building = kindName;
+        brief.culture = "steampunk";
+        brief.size = size;
+        brief.storeys = 1;
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+        const SpMass m = StructPlan_Mass(p, seed);
+        const std::string at = std::string(kindName) + " " + size + " seed " + std::to_string(seed);
+        const bool hasFeature = std::find(p.features.begin(), p.features.end(), std::string("gantry")) != p.features.end();
+        int gantries = 0;
+        for (const std::string& k : m.kinds) if (k == "gantry") ++gantries;
+        if (hasFeature) ++plansWithGantry;
+        // Volume 0's longer side: the gantry needs at least 6 bu of it to hang off.
+        const SpRect& V0 = m.volumes[0];
+        const int longSide = std::max(V0.w, V0.h);
+        if (hasFeature && longSide >= 6) {
+          ASSERT_EQ(gantries, 1) << at;
+          int gv = -1;
+          for (size_t v = 0; v < m.kinds.size(); ++v) if (m.kinds[v] == "gantry") { gv = (int)v; break; }
+          ASSERT_GE(gv, 0) << at;
+          const SpRect& G = m.volumes[gv];
+          // Attached: the gantry shares volume 0's longer-side wall edge.
+          const bool vertical = V0.w >= V0.h; // longer side runs along x: the gantry sits above/below volume 0
+          const int span = vertical ? G.w : G.h;
+          EXPECT_GE(span, 6) << at; // the gantry's own width along the wall
+          EXPECT_TRUE(vertical ? (G.y + G.h == V0.y || G.y == V0.y + V0.h)
+                               : (G.x + G.w == V0.x || G.x == V0.x + V0.w)) << at;
+          // Overlaps no other volume.
+          for (size_t o = 0; o < m.volumes.size(); ++o) {
+            if ((int)o == gv) continue;
+            const SpRect& O = m.volumes[o];
+            EXPECT_FALSE(G.x < O.x + O.w && O.x < G.x + G.w && G.y < O.y + O.h && O.y < G.y + G.h) << at;
+          }
+        } else {
+          EXPECT_EQ(gantries, 0) << at; // no feature, or the longer side too short: no gantry
+        }
+      }
+    }
+  }
+  EXPECT_GE(plansWithGantry, 5) << "too few plans carried the gantry feature";
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
