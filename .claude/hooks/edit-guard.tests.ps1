@@ -12,13 +12,13 @@ foreach ($c in @(@('src/x.cpp', 'src'), @('tests/scenarios/a.cpp', 'tests'), @('
         @('docs/x.md', ''), @('build/manual-edit.txt', ''), @('../src/x.cpp', ''), @('src', ''))) {
     Check "top $($c[0])" (Get-GuardTop $c[0]) $c[1]
 }
-foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line') { Check "kw $k" (Test-EditGuardException $k) $true }
+foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests') { Check "kw $k" (Test-EditGuardException $k) $true }
 Check 'kw because-i-want' (Test-EditGuardException 'because-i-want') $false
 Check 'kw empty' (Test-EditGuardException '') $false
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("edit-guard-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-$root = Join-Path $tmp 'repo'; $loose = Join-Path $tmp 'loose'
-New-Item -ItemType Directory -Force "$root/.git", "$root/src", "$root/docs", "$root/build", $loose | Out-Null
+$root = Join-Path $tmp 'repo'; $loose = Join-Path $tmp 'loose'; $other = Join-Path $tmp 'other'
+New-Item -ItemType Directory -Force "$root/.git", "$root/src/space", "$root/docs/notes", "$root/build", "$other/.git", "$other/src", $loose | Out-Null
 $env:RAYLIBGAME_HOOK_RUNNER = '1'
 function Run([string]$p) {
     $j = (@{ cwd = $root; tool_input = @{ file_path = $p } } | ConvertTo-Json -Compress)
@@ -26,6 +26,7 @@ function Run([string]$p) {
     return $LASTEXITCODE
 }
 try {
+    Set-Content "$root/docs/notes/code-worker.md" 'x'
     Check 'docs allowed' (Run "$root/docs/a.md") 0
     Check 'src refused' (Run "$root/src/x.cpp") 2
     Set-Content "$root/build/manual-edit.txt" 'manual edit: failed-twice, job X failed twice'
@@ -33,6 +34,13 @@ try {
     Set-Content "$root/build/manual-edit.txt" 'random'
     Check 'src refused with bad marker' (Run "$root/src/x.cpp") 2
     Check 'outside any repo allowed' (Run "$loose/src/x.cpp") 0
+    Check 'non-RaylibGame repo with src allowed' (Run "$other/src/x.cpp") 0
+    Remove-Item "$root/build/manual-edit.txt"
+    Set-Content "$root/build/manual-edit.txt" 'manual edit: hook-tests, PC-only hook tests'
+    Check 'src allowed with hook-tests marker' (Run "$root/src/x.cpp") 0
+    Remove-Item "$root/build/manual-edit.txt"
+    Check 'RaylibGame root detected' (Test-RaylibGameRoot $root) $true
+    Check 'other root not RaylibGame' (Test-RaylibGameRoot $other) $false
     $env:RAYLIBGAME_EDIT_GUARD = '0'
     Check 'off switch' (Run "$root/src/x.cpp") 0
 } finally {

@@ -1,5 +1,5 @@
 # Tests that edit-guard is registered by the user-level installer (#3612). Run: powershell -NoProfile -ExecutionPolicy Bypass -File .claude/hooks/edit-guard-register.tests.ps1
-# Prints "N/N passed"; exit code = number of failures. (The project settings.json registration is held for the user's OK.)
+# Prints "N/N passed"; exit code = number of failures. Also checks the project .claude/settings.json entries (user OK 2026-12-10).
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $script:n = 0; $script:fail = 0
 function Check([string]$name, [bool]$ok) { $script:n++; if (-not $ok) { $script:fail++; Write-Host "FAIL $name" } }
@@ -21,5 +21,10 @@ try {
     $env:USERPROFILE = $old
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
+$ps = Get-Content (Join-Path $repo '.claude/settings.json') -Raw | ConvertFrom-Json
+$pe = @($ps.hooks.PreToolUse | Where-Object { $_.matcher -eq 'Edit|Write|MultiEdit|NotebookEdit' -and ($_.hooks.command -join ' ') -match 'edit-guard' })
+Check 'project settings registers edit-guard' ($pe.Count -eq 1)
+$ss = @($ps.hooks.SubagentStart | Where-Object { ($_.hooks.command -join ' ') -match 'claude-md-fresh' })
+Check 'project settings registers claude-md-fresh for SubagentStart' ($ss.Count -eq 1)
 Write-Host "$($script:n - $script:fail)/$($script:n) passed"
 exit $script:fail
