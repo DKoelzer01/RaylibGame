@@ -227,3 +227,137 @@ std::string GearLoot_Text(const GearDrop& d) {
     const std::string noun = u == std::string::npos ? d.cls : d.cls.substr(u + 1);
     return std::string(Gear_RarityName(d.rarity)) + " " + ItemData::Get(d.data, "h") + " " + noun;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+struct LootTablesGuard { // the shipped file back after a test swaps the table through GearLoot_LoadText
+    ~LootTablesGuard() { std::string e; GearLoot_Load(); }
+};
+// One source, chance 100 and the shipped rarity weights; `extra` carries the source's other fields.
+std::string Tiny(const char* extra) {
+    return std::string("source s | chance 100 | weights 1000 400 120 30 6 50\n") + extra;
+}
+}
+
+// (#3352) The shipped file loads: its sources, its creatures and its pools, and a tier drops what the pool line
+// with the highest tier <= it lists.
+TEST(GearLoot, DefaultFileLoads) {
+    LootTablesGuard guard;
+    ASSERT_TRUE(GearLoot_Load());
+    ASSERT_NE(GearLoot_Source("cache_small"), nullptr);
+    ASSERT_NE(GearLoot_Source("cache_vault"), nullptr);
+    ASSERT_NE(GearLoot_Source("cache_deep_vault"), nullptr);
+    ASSERT_NE(GearLoot_Source("creature_t1"), nullptr);
+    ASSERT_NE(GearLoot_Source("creature_t2"), nullptr);
+    EXPECT_TRUE(GearLoot_Source("cache_deep_vault")->endgame);
+    EXPECT_FALSE(GearLoot_Source("cache_small")->endgame);
+    std::string id;
+    EXPECT_EQ(GearLoot_CreatureTier("cave_scavenger", id), 1);
+    EXPECT_EQ(id, "creature_t1");
+    EXPECT_EQ(GearLoot_CreatureTier("lost_miner", id), 2);
+    EXPECT_EQ(GearLoot_CreatureTier("thornback", id), -1);
+    for (int tier : { 0, 1, 2, 3, 6 }) {
+        const std::vector<LootPoolItem>& pool = GearLoot_Pool(tier);
+        ASSERT_FALSE(pool.empty()) << "tier " << tier << " drops nothing";
+        for (const LootPoolItem& it : pool)
+            EXPECT_NE(Composed_Class(it.cls), nullptr) << "tier " << tier << " names an unknown class " << it.cls;
+    }
+    EXPECT_EQ(GearLoot_Pool(5).size(), GearLoot_Pool(3).size()) << "tier 5 rolls the pool line with the highest tier <= 5";
+    for (size_t i = 0; i < GearLoot_Pool(3).size(); ++i) EXPECT_EQ(GearLoot_Pool(5)[i].cls, GearLoot_Pool(3)[i].cls);
+    EXPECT_TRUE(GearLoot_Pool(-1).empty()) << "no pool line at or below tier -1";
+}
+
+// (#3352) A bad line is refused with the line it is on, and the table stays as it was.
+TEST(GearLoot, LoaderRejectsBadLines) {
+    LootTablesGuard guard;
+    std::string error;
+    EXPECT_FALSE(GearLoot_LoadText("source a | chance 10 | weights 1 2 3 4 5 6\nsource b | chance 10 | weights 1 2 3\n", error));
+    EXPECT_NE(error.find("loot_rarity.txt:2"), std::string::npos) << error;
+    EXPECT_FALSE(GearLoot_LoadText("creature x | source nope | tier 1\n", error)) << "a creature names an unknown source";
+    EXPECT_FALSE(GearLoot_LoadText("pool 0 | nonsense flint - -\n", error)) << "a pool names an unknown class";
+}
+
+// (#3352) The odds: combat level and hard difficulty lift Rare and up only, up to the cap; a source's floor and its
+// endgame flag cut the weights.
+TEST(GearLoot, OddsScaleAndCaps) {
+    LootTablesGuard guard;
+    std::string error;
+    ASSERT_TRUE(GearLoot_LoadText(Tiny("odds | per_level 2 | cap 300 | hard 125\n"), error)) << error;
+    double w[6] = {};
+    const LootSource s = *GearLoot_Source("s");
+    GearLoot_Weights(s, LootOdds{}, w);
+    EXPECT_EQ(w[0], 1000.0);
+    EXPECT_EQ(w[1], 400.0);
+    EXPECT_EQ(w[2], 120.0);
+    EXPECT_EQ(w[3], 30.0);
+    EXPECT_EQ(w[4], 6.0);
+    EXPECT_EQ(w[5], 0.0) << "Ancient only from an endgame source";
+    LootOdds lv50; lv50.combatLevel = 50; // 1 + 2% x 50 = x2 on Rare and up
+    GearLoot_Weights(s, lv50, w);
+    EXPECT_EQ(w[0], 1000.0) << "Common never changes";
+    EXPECT_EQ(w[1], 400.0) << "Uncommon never changes";
+    EXPECT_EQ(w[2], 240.0);
+    EXPECT_EQ(w[3], 60.0);
+    EXPECT_EQ(w[4], 12.0);
+    EXPECT_EQ(w[5], 0.0);
+    LootOdds lv1000; lv1000.combatLevel = 1000; // past the cap: x3
+    GearLoot_Weights(s, lv1000, w);
+    EXPECT_EQ(w[0], 1000.0);
+    EXPECT_EQ(w[1], 400.0);
+    EXPECT_EQ(w[2], 360.0);
+    EXPECT_EQ(w[3], 90.0);
+    EXPECT_EQ(w[4], 18.0);
+    EXPECT_EQ(w[5], 0.0);
+    lv50.difficulty = 2; // hard: x2 x 125% = x2.5 on Rare and up
+    GearLoot_Weights(s, lv50, w);
+    EXPECT_EQ(w[0], 1000.0);
+    EXPECT_EQ(w[1], 400.0);
+    EXPECT_EQ(w[2], 300.0);
+    EXPECT_EQ(w[3], 75.0);
+    EXPECT_EQ(w[4], 15.0);
+    EXPECT_EQ(w[5], 0.0);
+    ASSERT_TRUE(GearLoot_LoadText("source e | chance 100 | weights 0 0 0 0 0 50 | endgame 1\n", error)) << error;
+    GearLoot_Weights(*GearLoot_Source("e"), LootOdds{}, w);
+    EXPECT_EQ(w[5], 50.0) << "an endgame source drops Ancient at level 0";
+    ASSERT_TRUE(GearLoot_LoadText(Tiny("floor 3\n"), error)) << error;
+    GearLoot_Weights(*GearLoot_Source("s"), LootOdds{}, w);
+    EXPECT_EQ(w[0], 0.0) << "the floor zeroes every weight below it";
+    EXPECT_EQ(w[1], 0.0);
+    EXPECT_EQ(w[2], 0.0);
+}
+
+// (#3352) The shipped weights are the odds a pick lands on: 10000 draws of cache_small stay within 2% of their
+// shares, and the odds a caller passes in bend the same shares.
+TEST(GearLoot, RarityDistribution) {
+    LootTablesGuard guard;
+    ASSERT_TRUE(GearLoot_Load());
+    const LootSource* src = GearLoot_Source("cache_small");
+    ASSERT_NE(src, nullptr);
+    const LootOdds odds{};
+    double w[6] = {};
+    GearLoot_Weights(*src, odds, w);
+    double sum = 0;
+    for (int i = 0; i < 6; ++i) sum += w[i];
+    ASSERT_GT(sum, 0.0);
+    const LootOdds lifted{ 50, 1 };
+    double lw[6] = {};
+    GearLoot_Weights(*src, lifted, lw);
+    double lsum = 0;
+    for (int i = 0; i < 6; ++i) lsum += lw[i];
+    ASSERT_GT(lsum, 0.0);
+    int hits[6] = {};
+    int liftedHits[6] = {};
+    for (int i = 1; i <= 10000; ++i) { // one draw per pick: the roll is deterministic
+        GearSplitMix rng(GearLoot_Seed(i, "cache_small", 0));
+        hits[GearLoot_PickRarity(*src, odds, rng)]++;
+        liftedHits[GearLoot_PickRarity(*src, lifted, rng)]++;
+    }
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_NEAR(hits[i] / 10000.0, w[i] / sum, 0.02) << "rarity " << i << " of cache_small";
+        EXPECT_NEAR(liftedHits[i] / 10000.0, lw[i] / lsum, 0.02) << "rarity " << i << " at combat level 50";
+    }
+    EXPECT_EQ(hits[5], 0) << "cache_small is not endgame: it never drops Ancient";
+}
+#endif // RAYLIBGAME_UNIT_TESTS
