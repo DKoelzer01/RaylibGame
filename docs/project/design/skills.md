@@ -90,12 +90,31 @@ What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where i
   every body 4 times a second for the nearest Campfire, Bed, ResearchTable, Furnace, Kiln or Anvil (`SkillPlay_IsStationPart`,
   `SkillPlay_StationDistance`) and the hook returns that cached distance, -1 when none. GUESS: the part list (the game has no
   crafting bench part; crafting is by hand), so the set is a design call. Test: scenario `skills/swap-station`.
-- Combat level: `Skills_CombatLevel` = the sum of the levels of the group-combat skills (an unstarted one counts 1). No
-  combat skill exists in the data yet.
+- Combat level: `Skills_CombatLevel` = the sum of the levels of the group-combat skills (an unstarted one counts 1). Six
+  combat skills exist since slice 2A (below).
 - Excavation: Mining and Digging are one skill. `legacy_skill <old> <new>` and `legacy_perk <old> <new>` lines in skills.txt
   map old save lines when they are read: XP of the old skills is summed, perk ids did not change so learnt perks carry over.
   No save version bump (the skill lines are read by name).
 - The Skills tab shows six tier rows and a Loadouts section (a list).
+
+## Built: slice 2A, melee and defence skills (#3358)
+Skills `blades`, `blunt`, `polearms`, `knives_unarmed`, `shields`, `armour` (group combat) with the tier 1-3 nodes of the
+draft that a stat hook can carry today; keystones, abilities and capstones (tiers 4-6) and every node needing a hook that
+does not exist are slice B. All numbers GUESS.
+- Weapon family to skill: `Skills_WeaponSkill(itemId)` from `Weapon_ClassOf`: sword, axe, greatsword -> Blades; mace,
+  hammer, club, maul -> Blunt; spear -> Polearms; knife, dagger and bare hands -> Knives and Unarmed; other tools none.
+- XP events through the existing `gSkillEvent` -> `Skills_Event` path (`SkillPlay_MeleeHitXp`, `SkillPlay_DefendXp`): a landed
+  melee hit pays `hit_<skill>` (4); a block `block` (3) and a parry `parry` (6) pay Shields; a hit taken while the flat armour
+  is above 0 pays `armour_hit_<light|medium|heavy>` (4, 5, 6) by the worn set's load class (`LoadClass_Name`), so the three
+  branches are one skill. Local player only: a joined client's combat XP is not counted by the server yet.
+- Scaling: `Skills_CombatXpScale(targetTier, gearTier, elite)` = 1.8^(tier-1), x3 elite, x0.1 when the target is more than 2
+  tiers below the gear. There is no creature tier or elite flag in the code: the creature tier is its max-health band
+  (`Skills_CreatureTier`: <=15, 30, 50, 80, above), the gear tier is the held weapon's light-hit damage band
+  (`Skills_WeaponTier`: <5, 8, 12, 18, above), and a hit taken is tiered by its damage (`Skills_DamageTier`, no low-tier cap).
+- Stat hooks (one each): melee `<skill>_<damage|poise|stamina|speed|reach|arc>` (animals.cpp `MeleeFrame`, via
+  `SkillPlay_MeleeStat`); `shields_block` and `shields_parry_window` and `armour_load`, `armour_<class>_load`,
+  `armour_<class>_flat` (combat.cpp `Combat_Step`).
+- Test: unit `SkillsCombat.*`, `SkillsCombatData.*`; scenario `skills/combat-xp`.
 
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
