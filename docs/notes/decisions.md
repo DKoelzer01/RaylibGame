@@ -515,6 +515,7 @@ the earlier playtest batches is in git history and the closed issues.
   neighbouring open cells, not destroyed. Order (up the column, then the side columns by distance, across existing brick
   borders), reach (64 cells up, 3 columns sideways) and the skipped receivers (sources, sinks, another fluid) are the
   implementer's guesses (`PlaceOwed`, fluid.cpp); water that fits nowhere in reach is counted as the ledger's `displaced`.
+  Only edits that ADD ground displace (terrain placing, parts): lava cooling to rock (`CrustLava`) still consumes its lava.
 
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
