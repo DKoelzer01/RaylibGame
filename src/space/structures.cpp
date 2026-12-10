@@ -1904,11 +1904,14 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
-        // (#3244 part 11) the first door arch and the first ground-floor window, with the outward side, for the close-ups
-        auto outward = [&](Int3 c) {
+        // (#3244 part 11) the first door arch and ground-floor window on an outside wall (nothing 2-2.5 m in front of them), with the outward side, for the close-ups
+        auto axisOf = [&](Int3 c) -> Int3 {
             const float dx = (c.x + 0.5f - (lo.x + hi.x + 1) * 0.5f) / (float)(hi.x - lo.x + 1);
             const float dz = (c.z + 0.5f - (lo.z + hi.z + 1) * 0.5f) / (float)(hi.z - lo.z + 1);
-            const Int3 a = fabsf(dx) > fabsf(dz) ? Int3{ dx > 0 ? 1 : -1, 0, 0 } : Int3{ 0, 0, dz > 0 ? 1 : -1 };
+            return fabsf(dx) > fabsf(dz) ? Int3{ dx > 0 ? 1 : -1, 0, 0 } : Int3{ 0, 0, dz > 0 ? 1 : -1 };
+        };
+        auto outward = [&](Int3 c) {
+            const Int3 a = axisOf(c);
             const Vector3 p0 = plot->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
             const Vector3 p1 = plot->toBody({ (c.x + a.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + a.z + 0.5f) * kCellSize });
             return std::make_pair(p0, Vector3Normalize(Vector3Subtract(p1, p0)));
@@ -1916,8 +1919,11 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         for (const Part& p : plot->parts) {
             Footprint(p, fp);
             if (fp.empty()) continue;
-            if (!r.hasDoor && p.type == PartType::Arch) { auto o = outward(fp[0].first); r.hasDoor = true; r.doorLocal = o.first; r.doorOut = o.second; }
-            if (!r.hasWindow && p.type == PartType::Pane2 && fp[0].first.y - lo.y < 6) { auto o = outward(fp[0].first); r.hasWindow = true; r.windowLocal = o.first; r.windowOut = o.second; }
+            if (fp[0].first.y - lo.y >= 6) continue; // (ground floor only)
+            const Int3 a = axisOf(fp[0].first), c = fp[0].first;
+            const bool outside = plot->partAt({ c.x + 4 * a.x, c.y, c.z + 4 * a.z }) < 0 && plot->partAt({ c.x + 5 * a.x, c.y, c.z + 5 * a.z }) < 0; // (nothing 2-2.5 m out: an outside wall)
+            if (!r.hasDoor && p.type == PartType::Arch && outside) { auto o = outward(fp[0].first); r.hasDoor = true; r.doorLocal = o.first; r.doorOut = o.second; }
+            if (!r.hasWindow && p.type == PartType::Pane2 && outside) { auto o = outward(fp[0].first); r.hasWindow = true; r.windowLocal = o.first; r.windowOut = o.second; }
         }
         for (int x = lo.x + 1; x < hi.x; ++x)
             for (int z = lo.z + 1; z < hi.z; ++z)
