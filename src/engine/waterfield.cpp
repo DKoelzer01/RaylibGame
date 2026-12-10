@@ -384,6 +384,75 @@ bool ChunkSampler::wetCellMiddle(Vector3 p, int kind, Vector3& mid) const {
     return false;
 }
 
+bool ChunkSampler::filmDepth(Vector3 p, int kind, float& depth) const {
+    for (int si = 0; si < (int)sites.size(); ++si) {
+        const Site& s = *sites[si];
+        float fx, fy, fz;
+        s.frame(p, fx, fy, fz);
+        const int ci = (int)floorf(fx), cj = (int)floorf(fy), ck = (int)floorf(fz);
+        if (!brickAt(si, ci, cj, ck)) continue;
+        if (kind == 0 && generatedColumn(si, ci, cj, ck)) return false;
+        // The same four columns and linear weights as density()'s blend, so the draped film's thickness runs out where its density does.
+        const float gx = fx - 0.5f, gy = fy - 0.5f;
+        const int i0 = (int)floorf(gx), j0 = (int)floorf(gy);
+        const float tx = gx - (float)i0, ty = gy - (float)j0, cs = CellSize();
+        // One column: its film depth (m, 0 dry or undrawn-thin) or -1 for water that is not a film. The column's water near the point's
+        // row: the highest wet cell of the row and the ones either side (the bed is a cell or so off the ground, a neighbour column's film
+        // may sit a row up or down). A solid cell ends the look: ground.
+        auto filmOf = [&](int i, int j) {
+            for (int dk = 1; dk >= -1; --dk) {
+                uint8_t f, fl, sh;
+                if (!cellAt(si, i, j, ck + dk, f, fl, sh) || (fl & kSolid)) break;
+                if (f == 0 || CellKind(fl) != kind) continue;
+                if (f >= kShallow || !FilmOnGround(si, i, j, ck + dk, sh, kind)) return -1.0f; // deep water, or a layer on water (#2760)
+                uint8_t fa, fla;
+                if (cellAt(si, i, j, ck + dk + 1, fa, fla) && !(fla & kSolid) && fa > 0 && CellKind(fla) == kind) return -1.0f; // water above it
+                return f >= FilmMinFill() ? (float)f / 255.0f * cs : 0.0f;
+            }
+            return 0.0f;
+        };
+        // A dry or undrawn-thin cell resting on the ground takes its wettest side neighbour's surface, as surface() does (the water runs
+        // on into it to meet the shore): the film runs on into it at that depth, else the draped film has holes where thin cells lie in it
+        // and ground-level edges where the density still draws water.
+        auto column = [&](int i, int j) {
+            const float d = filmOf(i, j);
+            if (d != 0.0f) return d;
+            uint8_t f, fl, fb, flb;
+            const bool solid = cellAt(si, i, j, ck, f, fl) && (fl & kSolid);
+            if (!solid && !(cellAt(si, i, j, ck - 1, fb, flb) && (flb & kSolid))) return 0.0f;
+            static const int side[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+            float best = 0.0f;
+            for (const auto& o : side) {
+                if (!brickAt(si, i + o[0], j + o[1], ck)) continue;
+                const float s = filmOf(i + o[0], j + o[1]);
+                if (s < 0.0f) return -1.0f;
+                best = std::max(best, s);
+            }
+            return best;
+        };
+        const float own = column(ci, cj);
+        if (own < 0.0f) return false;
+        float sum = 0.0f;
+        bool anyFilm = false;
+        for (int b = 0; b < 2; ++b)
+            for (int a = 0; a < 2; ++a) {
+                const float w = (a ? tx : 1.0f - tx) * (b ? ty : 1.0f - ty);
+                if (w <= 0.0f) continue;
+                const int i = i0 + a, j = j0 + b;
+                // A column in no published brick counts as this one, as density() does (else the film's vertices beside a brick border
+                // were left on the stepped bed: a straight dark seam).
+                const float d = (i == ci && j == cj) || !brickAt(si, i, j, ck) ? own : column(i, j);
+                if (d < 0.0f) return false;
+                sum += w * d;
+                anyFilm = anyFilm || d > 0.0f;
+            }
+        if (!anyFilm) return false;
+        depth = sum;
+        return true;
+    }
+    return false;
+}
+
 bool ChunkSampler::moving(Vector3 p) const {
     for (int si = 0; si < (int)sites.size(); ++si) {
         float fx, fy, fz;
@@ -623,6 +692,48 @@ TEST(WaterField, FilmRuleIsPerCell) {
         ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
         EXPECT_LT(w, ISO_LEVEL) << "a 3-unit film is not, moving=" << moving;
     }
+}
+
+// #3420: the film's real depth the mesher drapes it with: its water over the ground, blended over the four nearest columns (a dry or
+// undrawn-thin column counts 0, so it tapers to the edge); not a film (false) beside deep water or for a layer on water (#2760).
+TEST(WaterField, FilmDepthIsTheRealDepthAndTapers) {
+    auto b = std::make_shared<Brick>();
+    for (int cj = 0; cj < kBrick; ++cj)
+        for (int ci = 0; ci < kBrick; ++ci)
+            for (int ck = 0; ck < 8; ++ck) {
+                const int i = CellIdx(ci, cj, ck);
+                if (ck < 4) { b->flags[i] = kSolid; continue; }
+                if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 8;      // a film, 8 units
+                if (ci == 6 && ck == 4) b->fill[i] = b->drawn[i] = 3;      // under the film threshold: not drawn
+                if (ci == 9 && ck == 4) b->fill[i] = b->drawn[i] = 255;    // deep water
+                if (ci == 9 && ck == 5) b->fill[i] = b->drawn[i] = 4;      // a layer on it (#2760)
+                if (ci == 12 && ck == 4) b->fill[i] = b->drawn[i] = 40;    // a film (under 64 units) beside...
+                if (ci == 13 && ck == 4) b->fill[i] = b->drawn[i] = 100;   // ...a sheet over 64
+            }
+    b->kinds = 1;
+    Snapshot snap;
+    Site s;
+    s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
+    const float cs = CellSize(), side = kBrick * cs;
+    s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
+    s.bricks[BrickKey(0, 0, 0)] = b;
+    snap.sites.push_back(s);
+    ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+    auto at = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
+    float d = -1.0f;
+    ASSERT_TRUE(sampler.filmDepth(at(3.5f, 4.3f), 0, d));
+    EXPECT_NEAR(d, 8.0f / 255.0f * cs, 1e-6f) << "a film cell's middle: its own water";
+    ASSERT_TRUE(sampler.filmDepth(at(4.0f, 4.3f), 0, d));
+    EXPECT_NEAR(d, 8.0f / 255.0f * cs, 1e-6f) << "on the border to a dry column beside it: that column takes its side neighbour's surface (surface())";
+    ASSERT_TRUE(sampler.filmDepth(at(5.0f, 4.3f), 0, d));
+    EXPECT_NEAR(d, 4.0f / 255.0f * cs, 1e-6f) << "one column further out: half of it, so the film tapers off";
+    d = -1.0f;
+    EXPECT_FALSE(sampler.filmDepth(at(6.5f, 4.3f), 0, d)) << "a 3-unit cell is under the threshold: not a film";
+    EXPECT_FALSE(sampler.filmDepth(at(9.5f, 4.3f), 0, d)) << "deep water";
+    EXPECT_FALSE(sampler.filmDepth(at(9.5f, 5.3f), 0, d)) << "a thin layer on water is part of that water, not a film (#2760)";
+    EXPECT_FALSE(sampler.filmDepth(at(12.99f, 4.3f), 0, d)) << "a film beside a sheet is drawn as a sheet";
+    EXPECT_FALSE(sampler.filmDepth(at(1.5f, 4.3f), 0, d)) << "dry ground";
+    EXPECT_LT(d, 0.0f) << "depth is untouched when it is not a film";
 }
 
 // #1773: the same pen with walls two cells thick (0.5 m tiles), its open corner at cell (c, c) in a 2 x 2 brick site, at and

@@ -4300,6 +4300,12 @@ static ChunkWaterGen GeneratedWaterOf(const DensityField& field, Vector3 origin,
 // water under 15 cm shows; the old 15 cm skin for sleeping bricks hid it and cut the film's edge in straight lines at brick borders).
 // Which cells are films at all is decided per cell in waterfield.cpp (kFilmMin); films are lifted ~5 cm there.
 static constexpr float kSkin = 0.02f;
+// Film draping (#3420, MeshChunkWater): a film's vertices stand on the chunk's terrain at its real depth, at least kFilmVisMin (m; GUESS 1.5 cm:
+// the terrain mesh is its own triangles, a film closer than ~1 cm shimmers) over where it is a film, fading to nothing as the depth under
+// kFilmThin (0.5 cm, the film threshold) does; kFilmReach: how far (m, vertically) the ground may be from the fluid's surface for it.
+// RAYLIBGAME_FILM_DRAPE=0: the film on the fluid's stepped bed with its 5 cm lift, as before (A/B).
+static constexpr float kFilmVisMin = 0.015f, kFilmThin = 0.005f, kFilmReach = 0.45f;
+static const bool kFilmDrape = [] { const char* e = getenv("RAYLIBGAME_FILM_DRAPE"); return !(e && e[0] == '0'); }();
 static std::atomic<long long> gWaterPhaseNs[4];
 static std::atomic<long long> gWaterSamples[2]; // exact water density samples, all samples (#381)
 void ChunkWaterPhases(long long out[6]) { for (int i = 0; i < 4; ++i) out[i] = gWaterPhaseNs[i].load(); out[4] = gWaterSamples[0].load(); out[5] = gWaterSamples[1].load(); }
@@ -4513,6 +4519,44 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                         marchCube(x, y, z, wd, S, wv, wi, cache, ISO_LEVEL);
         }
         phase(1);
+        // Draping (#3420): a film's vertices sit on the terrain, not on the fluid's stepped bed (a cell is solid where its centre is in
+        // the ground, so the bed is up to 12 cm off and the film's lift of 5 cm turned every step into a lip or a flat facet). Each
+        // vertex over film columns (WaterField::filmDepth) goes to the chunk's own ground under it (the terrain density's iso, by
+        // bisection along the grid axis nearest the radial, within kFilmReach) plus the film's real depth, at least kFilmVisMin
+        // where it is a film at all and fading to nothing as the blend's film weight does, so the film's edge tapers into the
+        // ground. Its normal is the terrain's, and its triangles skip the skin cull below (they sit above the ground by design; the
+        // shore cut still trims them per vertex). Deep water and a layer on water are not films and stay as they were.
+        std::vector<char> drp; // per vertex of wv: draped (empty: none)
+        std::vector<Vector3> drpN; // its terrain normal (zero: none)
+        if (simKind && kFilmDrape) {
+            drp.assign(wv.size(), 0);
+            drpN.assign(wv.size(), Vector3{ 0, 0, 0 });
+            for (size_t i = 0; i < wv.size(); ++i) {
+                const Vector3 g = wv[i];
+                const Vector3 bp = Vector3Add(origin, Vector3Scale(g, stride));
+                float depth;
+                if (!sim.filmDepth(bp, kind, depth)) continue;
+                const Vector3 up = Vector3Normalize(bp);
+                int ax = 0; float ra = fabsf(up.x);
+                if (fabsf(up.y) > ra) { ax = 1; ra = fabsf(up.y); }
+                if (fabsf(up.z) > ra) { ax = 2; ra = fabsf(up.z); }
+                const float sgn = (ax == 0 ? up.x : ax == 1 ? up.y : up.z) >= 0.0f ? 1.0f : -1.0f;
+                auto along = [&](float s) { Vector3 q = g; (ax == 0 ? q.x : ax == 1 ? q.y : q.z) += sgn * s / stride; return q; }; // s: metres along the axis, up is +
+                float lo = -kFilmReach / ra, hi = kFilmReach / ra;
+                if (trilinear(dens, along(lo)) < ISO_LEVEL || trilinear(dens, along(hi)) >= ISO_LEVEL) continue; // no ground within reach (a cliff, a cave): as before
+                for (int it = 0; it < 12; ++it) { const float mid = 0.5f * (lo + hi); (trilinear(dens, along(mid)) >= ISO_LEVEL ? lo : hi) = mid; }
+                const float lift = std::max(depth, kFilmVisMin * std::min(1.0f, depth / kFilmThin));
+                const Vector3 q = along(hi + lift / ra); // hi: the first open side of the ground; the film's lift is vertical, the axis may lean
+                wv[i] = q;
+                drp[i] = 1;
+                // The ground's normal from the terrain density over +-1 sample (a smoother tilt than one cube's constant gradient).
+                const auto dd = [&](Vector3 c) { return trilinear(dens, c); };
+                const Vector3 grad = { dd({ q.x + 1, q.y, q.z }) - dd({ q.x - 1, q.y, q.z }), dd({ q.x, q.y + 1, q.z }) - dd({ q.x, q.y - 1, q.z }), dd({ q.x, q.y, q.z + 1 }) - dd({ q.x, q.y, q.z - 1 }) };
+                const float gl = Vector3Length(grad);
+                if (gl > 1e-6f) { const Vector3 n = Vector3Scale(grad, -1.0f / gl); if (Vector3DotProduct(n, up) > 0.3f) drpN[i] = n; }
+            }
+        }
+        auto isDrp = [&](int v) { return v >= 0 && (size_t)v < drp.size() && drp[v]; };
         // The shore (#423): a triangle crossing the ground keeps only its part out of the ground, cut where its edges
         // cross the terrain's iso level (linear in the terrain density), so the waterline is a continuous curve instead
         // of the edge of whichever whole triangles stayed out (the cull below dropped a triangle by its centre).
@@ -4522,6 +4566,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
             auto cut = [&](int a, int b, float da, float db) {
                 const float t = da / (da - db); // da, db: terrain density - ISO, of opposite signs
                 wv.push_back(Vector3Lerp(wv[a], wv[b], t));
+                if (!drp.empty()) { // a cut between two draped vertices is draped
+                    const bool both = drp[a] && drp[b];
+                    drp.resize(wv.size(), 0); drpN.resize(wv.size(), Vector3{ 0, 0, 0 });
+                    drp.back() = both;
+                    if (both) drpN.back() = Vector3Normalize(Vector3Lerp(drpN[a], drpN[b], t));
+                }
                 return (int)wv.size() - 1;
             };
             // The terrain density at each marched vertex, once (a vertex is shared by ~6 triangles; #381).
@@ -4652,8 +4702,10 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                 // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
                 // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
                 // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
+                // A draped film is above the ground by design (it is cut against it per vertex above): no skin test for it (#3420).
+                const bool film = isDrp(wi[t]) && isDrp(wi[t + 1]) && isDrp(wi[t + 2]);
                 const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
-                if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                if (!film && trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
             } else {
                 if (!genKind) continue;
                 if (pf) {
@@ -4812,6 +4864,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                         const float surfaceE = Vector3Length(bp) - sea; // the water surface's height above sea level
                         depth = std::max(-2.0f, surfaceE - groundAt(bp, radial));
                     }
+                    if (isDrp(wi[t + e]) && Vector3LengthSqr(drpN[wi[t + e]]) > 0.5f) n = drpN[wi[t + e]]; // a draped film shades as the ground it lies on (#3420)
                     out.waterPositions.insert(out.waterPositions.end(), { lp.x, lp.y, lp.z });
                     out.waterNormals.insert(out.waterNormals.end(), { n.x, n.y, n.z });
                     out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) }); // +0.25: generated (fragKind rounds it away)
