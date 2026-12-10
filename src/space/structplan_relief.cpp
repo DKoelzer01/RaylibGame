@@ -80,6 +80,97 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         return o;
     };
 
+    // (#3244 P0) Plinth course: a Panel2 band against the outer face of every Plinth Block under the top course.
+    if (st.Relief("plinth") >= 0) {
+        SpOcc occ = rebuildOcc();
+
+        const int plM = BuildMaterialForItem(st.palette.plinth.c_str());
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        const int P = st.Relief("plinth"); // courses
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Plinth) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y >= 2 * P || (pos.y & 1)) continue;
+            const int bx = pos.x / 2, bz = pos.z / 2;
+
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const Int3 lx = { nz, 0, -nx }; // Panel2's 2 cells run across the face, its thickness (local +z) outward
+            const uint8_t o = SpOrientXY(lx, Int3{ 0, 1, 0 });
+            if (o == 255) continue;
+
+            const Int3 origin = placeInBox(PartType::Panel2, o, { x0, pos.y, z0 });
+            SpTryAdd(out, occ, m, Part{ PartType::Panel2, origin, o, (uint8_t)plM }, SpRole::Plinth, true);
+        }
+    }
+
+    // (#3244 P0) String course: a Panel trim on each of the two outer-row cells of the first course above every storey line.
+    if (st.Relief("string") >= 0) {
+        SpOcc occ = rebuildOcc();
+
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y < st.storeyCells || pos.y % st.storeyCells != 0) continue;
+            const int bx = pos.x / 2, bz = pos.z / 2;
+
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const uint8_t o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 }); // local +x outward, up
+            if (o == 255) continue;
+
+            // The two cells of the outer row along the wall: across the face when it runs in x, along it otherwise.
+            Int3 cells[2];
+            if (nx != 0) {
+                cells[0] = { x0, pos.y, pos.z };
+                cells[1] = { x0, pos.y, pos.z + 1 };
+            } else {
+                cells[0] = { pos.x, pos.y, z0 };
+                cells[1] = { pos.x + 1, pos.y, z0 };
+            }
+            for (const Int3& cell : cells)
+                SpTryAdd(out, occ, m, Part{ PartType::Panel, placeInBox(PartType::Panel, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+        }
+    }
+
     if (st.Relief("braces") >= 0) {
         SpOcc occ = rebuildOcc();
 
@@ -533,5 +624,101 @@ TEST(StructRelief, Balcony) {
         }
     }
     EXPECT_GT(total, 5);
+}
+TEST(StructRelief, PlinthAndString) {
+    // Case A: the plinth course under a native hall.
+    {
+        BuildingStyle st = *StructStyle_Get("native");
+        st.relief.clear();
+        st.relief.push_back({ "plinth", 3 });
+        const int plM = BuildMaterialForItem(st.palette.plinth.c_str());
+
+        int total = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "native";
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Panel2 && out.roles[i] == SpRole::Plinth && out.parts[i].material == plM) {
+                    ++total;
+                    EXPECT_LT(out.parts[i].origin.y, 6) << "seed " << seed; // 3 m: the whole plinth band stays low
+                }
+            }
+        }
+        EXPECT_GT(total, 20);
+    }
+
+    // Case B: the string course on the first course of an upper storey of a steampunk hall.
+    {
+        BuildingStyle st = *StructStyle_Get("steampunk");
+        st.relief.clear();
+        st.relief.push_back({ "string", 1 });
+
+        int total = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "steampunk";
+            brief.size = "medium";
+            brief.storeys = 2;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Panel && out.roles[i] == SpRole::Trim) {
+                    ++total;
+                    EXPECT_EQ(out.parts[i].origin.y % st.storeyCells, 0) << "seed " << seed; // a storey line, not a mid-storey course
+                }
+            }
+        }
+        EXPECT_GT(total, 10);
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
