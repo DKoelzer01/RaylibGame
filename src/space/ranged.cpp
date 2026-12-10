@@ -121,13 +121,16 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
         survival.lastDealtAt = SimTime();
         ++gHits;
         {
+            // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
+            const std::string speciesId = Animals_SpeciesOf(h.creature).first;
+            const bool elite = Animals_EliteOf(h.creature) != 0;
             float maxHp = 0.0f, w = 0.0f, r = 0.0f;
-            Animals_SpeciesStats(Animals_SpeciesOf(h.creature).first, maxHp, w, r); // (#3359) the XP tier's health
+            Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
             DamageEvent se = ShotDamage(h, body);
             ApplyShotPerks(se, h.launcher); // (#3359) the launcher's ranged perks
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.creature, se, &dealt);
-            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell); // (#3359) the shot pays the launcher's skill
+            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell, speciesId, elite); // (#3359) the shot pays the launcher's skill
             if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false);
         }
     }

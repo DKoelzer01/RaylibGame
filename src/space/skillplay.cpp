@@ -129,10 +129,10 @@ double SkillPlay_RangedStat(const std::string& launcherItem, const char* suffix)
     return Skills_Stat(LocalSession().skills, skill + "_" + suffix);
 }
 
-void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed) {
+void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite) {
     const std::string skill = Skills_RangedSkill(launcherItem);
     if (skill.empty()) return;
-    const double n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(shotDamage));
+    const double n = SkillPlay_MeleeXp(shotDamage, targetMaxHealth, speciesId, elite); // (#3355) melee and ranged share the XP formula
     if (gSkillEvent) gSkillEvent(("hit_" + skill).c_str(), n, Vector3{});
     if (killed && gSkillEvent) gSkillEvent(("kill_" + skill).c_str(), n, Vector3{});
 }
@@ -234,6 +234,27 @@ TEST(SkillPlayRanged, NoSkillNoXp) {
     SkillPlay_RangedHitXp("weapon_sword", 9.0f, 40.0f, true);
     SkillPlay_RangedHitXp("", 9.0f, 40.0f, true);
     EXPECT_TRUE(rec.events.empty());
+}
+
+// (#3355) A ranged hit pays the species' real tier (the creature tier file) and the elite flag - not the max-health
+// band - the same way the melee hit does.
+TEST(SkillPlayRanged, RealTierAndElite) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillEventRecorder rec;
+    const double w = Skills_WeaponTier(9.0f); // the shot's weapon tier at a damage of 9
+    // (a) hornhide is tier 2 in creature_tiers.txt; its 40 max health is band 3, so the two scales differ.
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide");
+    ASSERT_EQ(rec.events.size(), 1u);
+    EXPECT_EQ(rec.events[0].first, "hit_bows");
+    EXPECT_DOUBLE_EQ(rec.events[0].second, Skills_CombatXpScale(2, (int)w));
+    // (b) an elite pays exactly 3x the plain value (Skills_CombatXpScale's elite factor).
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide", true);
+    ASSERT_EQ(rec.events.size(), 2u);
+    EXPECT_DOUBLE_EQ(rec.events[1].second, 3.0 * Skills_CombatXpScale(2, (int)w));
+    // (c) no species id: the health band.
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "");
+    ASSERT_EQ(rec.events.size(), 3u);
+    EXPECT_NEAR(rec.events[2].second, 3.24, 1e-9) << "creature tier 3 x weapon tier 3: 1.8^2";
 }
 
 TEST(SkillPlayRanged, StatReadsLocalRanks) {
