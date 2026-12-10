@@ -1,7 +1,8 @@
 // world/building-gallery (#3244 E15): 12 v2 buildings (one per kind, cultures cycling) built forced round the start
 // (seed 42, as world/structure-plans) with Structures_TestGalleryV2: at least 10 built, each noted with its set, parts,
 // interior ground and issue count. Then a walk-by: 2.0 s of sim at each building, camera 12 m above it and 22 m to one
-// side looking down at 3 m, one grab 1.0 s after arriving. Close, inside, ground and balcony frames are taken with
+// side looking down at 3 m, one grab 1.0 s after arriving, then a door and a ground-floor window close-up (4 m / 3 m out).
+// Close, inside, ground and balcony frames are taken with
 // foliage off (grass hid the facades); RAYLIBGAME_GALLERY_ONLY picks the visited indices.
 #include "scenario.h"
 #include "player.h"
@@ -20,6 +21,7 @@ static int gVisit = 0;          // step 2: the building being visited
 static double gVisitT = -1.0;  // step 2: c.T when the visit started (-1: not arrived yet)
 static bool gGrabDone = false; // step 2: this visit's grab taken
 static int gPhase = 0;         // step 2: close frames started (0..2)
+static int gDetail = 0;        // step 2: door/window close-ups (0 door due, 1 door shown, 2 window due, 3 window shown, 4 done)
 static double gCloseWait = -1.0; // step 2: c.T when the close camera moved
 
 // (#3244) RAYLIBGAME_GALLERY_ONLY="0,9,13": visit only these gallery indices (a quick look at a few buildings); unset: all
@@ -62,6 +64,7 @@ SCENARIO("world/building-gallery") {
                      Vector3Add(r.centerLocal, Vector3Scale(up, 3.0f)), up);
             gVisitT = c.T;
             gGrabDone = false;
+            gDetail = 0;
             foliageEnabled = true; // the overview frame shows the site as played
             return false;
         }
@@ -78,7 +81,7 @@ SCENARIO("world/building-gallery") {
                 foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                 gCloseWait = c.T;
             }
-        if (gPhase >= 1 && gCloseWait > 0 && c.T - gCloseWait >= 0.3) {
+        if (gDetail == 0 && gPhase >= 1 && gCloseWait > 0 && c.T - gCloseWait >= 0.3) {
             c.grab(TextFormat("gallery-%02d-close%d", gVisit, gPhase)); gCloseWait = -1.0;
         }
         // (#3244, window-depth check) four frames from INSIDE: eye height at the building's centre, looking along +-side / +-fwd
@@ -125,7 +128,36 @@ SCENARIO("world/building-gallery") {
                     foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                     gCloseWait = c.T;
                 }
-        if (c.T - gVisitT >= (gVisit >= 12 ? 11.5 : 9.5)) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
+        // (#3244 part 11) a door and a ground-floor window close-up (4 m / 3 m out), each grabbed 0.3 s later
+        const double tDoor = gVisit >= 12 ? 11.6 : 9.6, tWindow = gVisit >= 12 ? 12.2 : 10.2;
+        if (gDetail == 0 && c.T - gVisitT >= tDoor) { // the door frame
+            const StructurePlanResult& r = gGallery[gVisit];
+            const Vector3 up = Vector3Normalize(r.centerLocal);
+            if (r.hasDoor) {
+                c.camera(Vector3Add(Vector3Add(r.doorLocal, Vector3Scale(r.doorOut, 4.0f)), Vector3Scale(up, 0.6f)),
+                         Vector3Add(r.doorLocal, Vector3Scale(up, -0.4f)), up);
+                foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
+                gDetail = 1;
+                gCloseWait = c.T;
+            } else gDetail = 2; // no door: straight to the window
+        }
+        if (gDetail == 2 && c.T - gVisitT >= tWindow) { // the window frame
+            const StructurePlanResult& r = gGallery[gVisit];
+            const Vector3 up = Vector3Normalize(r.centerLocal);
+            if (r.hasWindow) {
+                c.camera(Vector3Add(Vector3Add(r.windowLocal, Vector3Scale(r.windowOut, 3.0f)), Vector3Scale(up, 0.6f)),
+                         Vector3Add(r.windowLocal, Vector3Scale(up, -0.5f)), up);
+                foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
+                gDetail = 3;
+                gCloseWait = c.T;
+            } else gDetail = 4;
+        }
+        if (gCloseWait > 0 && c.T - gCloseWait >= 0.3 && (gDetail == 1 || gDetail == 3)) {
+            c.grab(TextFormat("gallery-%02d-%s", gVisit, gDetail == 1 ? "door" : "window"));
+            gCloseWait = -1.0;
+            gDetail += 1;
+        }
+        if (c.T - gVisitT >= (gVisit >= 12 ? 12.7 : 10.7)) { ++gVisit; gVisitT = -1.0; gPhase = 0; gDetail = 0; gCloseWait = -1.0; }
         return false;
     });
 }
