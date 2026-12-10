@@ -202,6 +202,7 @@ struct Animal {
     PoiseState poise;            // (#1217) worn down by hits; broken, it staggers (set up on its first hit)
     BrainState brain;            // (#1223) a creature's mind (creatures.txt rows only)
     bool hurtPending = false;    // (#1223) hit since its last update: by hurtBy (a player: kPlayerPercept | session), from hurtFrom
+    uint32_t hitSession = 0; bool hitLocal = false; // (#3474) who hit it last: a joined player's session, or the host's own player
     uint64_t hurtBy = 0;
     Vector3 hurtFrom{};
     double heardPlayerAt = -1e9; // (#1224) sim time it last heard a player (a blind hunter tracks by this)
@@ -697,6 +698,7 @@ struct Blast {
     DVec3 pos;
     float radius = 0.0f, damage = 0.0f, burnS = 0.0f;
     uint64_t source = 0;
+    uint32_t hitSession = 0; bool hitLocal = false;
 };
 std::vector<Blast> pendingBlasts;
 
@@ -778,7 +780,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     // (#3355 PR B) Volatile: the blast on its own body, at its death spot; it hurts no other creature itself.
     if (a.elite && Elites_Mod(a.elite) && Elites_Mod(a.elite)->key == "volatile") {
         const EliteMod* m = Elites_Mod(a.elite);
-        pendingBlasts.push_back({ a.body, a.pos, m->Num("blast_radius", 3.5f), m->Num("blast_dmg", 0.9f) * (cs ? cs->damage : 8.0f) * Difficulty_ThreatScale(), m->Num("burn_s", 4.0f), a.netId });
+        pendingBlasts.push_back({ a.body, a.pos, m->Num("blast_radius", 3.5f), m->Num("blast_dmg", 0.9f) * (cs ? cs->damage : 8.0f) * Difficulty_ThreatScale(), m->Num("burn_s", 4.0f), a.netId, a.hitSession, a.hitLocal });
     }
     animals.erase(animals.begin() + i); gAiGridDirty = true; // (#1650) indices shifted
     for (const Animal& b : pieces) animals.push_back(b); // (#3355) after the erase, indices are stable again
@@ -848,6 +850,17 @@ void MaybeSplit(int i, DamageType type) {
     ++oozeSplits;
 }
 
+// (#3474) A death by effect (burn, bleed, poison) or a blast: the last hitter gets the drops. A joined player's go through
+// gAnimalKillCredit; no hitter (or the host's own) is the plain Kill.
+void KillBy(int i, uint32_t session) {
+    if (session != 0 && gAnimalKillCredit) {
+        std::vector<std::pair<std::string, int>> drops; std::vector<InvSlot> gear;
+        const uint64_t id = animals[i].netId;
+        Kill(i, &drops, false, session, gAnimalSessionLevel ? gAnimalSessionLevel(session) : 0, &gear);
+        gAnimalKillCredit(session, id, drops, gear);
+    } else Kill(i);
+}
+
 // (#1223) One creature's strike on another: typed damage; the struck one learns who hit it (a creature turns on it, a plain
 // animal runs); a kill leaves its loot on the ground.
 void HitByCreature(int i, const DamageEvent& e, uint64_t attacker, Vector3 from) {
@@ -884,7 +897,7 @@ int ApplyBlastToAnimals(const Blast& b) {
     }
     for (uint64_t id : dead)
         for (size_t j = 0; j < animals.size(); ++j)
-            if (animals[j].netId == id) { Kill((int)j, nullptr, true); break; }
+            if (animals[j].netId == id) { if (b.hitSession != 0 && gAnimalKillCredit) KillBy((int)j, b.hitSession); else if (b.hitLocal) Kill((int)j); else Kill((int)j, nullptr, true); break; }
     return hurt;
 }
 
@@ -1058,6 +1071,7 @@ int Animals_Nearest(Vector3 local, float range) {
 bool Animals_Hit(int i, float damage) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
+    a.hitLocal = true; a.hitSession = 0;
     a.health -= damage;
     if (const CreatureSpec* cs = Creature_Spec(species[a.species].id)) {
         // (#1223) A creature: its brain hears who hit it (the local player) and decides (turn on them, retreat, run).
@@ -1856,7 +1870,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         else if (dist > 40.0f) { if ((frameNo + (int)i) % 2) continue; step = dt * 2.0f; } // (#1649) 40-80 m: every other update
         if (Combat1_On() && a.status.any()) { // (#1215) burn, bleed and poison over time (creatures on land: no water to douse)
             a.health -= Status_Step(a.status, step, false, ResistOf(a)); // (#1223: a creature's own resistances)
-            if (a.health <= 0.0f) { Kill((int)i); --i; continue; }
+            if (a.health <= 0.0f) { const uint32_t hitSession = a.hitSession; KillBy((int)i, hitSession); --i; continue; }
         }
         if ((a.settleIn -= step) <= 0.0f && !a.clinging) { AccTimer accSettleT{ accSettle }; // (#1224: not while on a ceiling)
             a.settleIn = 1.0f;
@@ -3547,6 +3561,7 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     const int i = Animals_FindNet(netId);
     if (i < 0) return false;
     Animal& a = animals[i];
+    a.hitSession = player; a.hitLocal = false;
     const float damage = raw ? e.amount : TypedAmount(a, e); // (#1509) a client's hit as a local one: resistances, poise, its effect
     if (dealtOut) *dealtOut = damage;
     a.health -= damage;
@@ -3822,6 +3837,117 @@ TEST(AnimalElite, SplittingLeavesPieces) {
     std::vector<InvSlot> gear3;
     Kill(0, &drops3, false, 0, 0, &gear3);
     EXPECT_EQ((int)animals.size(), 0);
+    animals.clear();
+}
+
+// (#3474) The last hitter is remembered, and a death by effect or blast credits their drops.
+TEST(AnimalLoot, HitNetEventRemembersTheHitter) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.health = 100.0f;
+        a.netId = 8001;
+        animals.push_back(a);
+    }
+    DamageEvent e;
+    e.amount = 1.0f;
+    std::vector<std::pair<std::string, int>> drops;
+    EXPECT_FALSE(Animals_HitNetEvent(8001, e, drops, false, nullptr, 9));
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_EQ(animals[0].hitSession, 9u);
+    EXPECT_FALSE(animals[0].hitLocal);
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#3474) A joined player's hit that fells a creature by effect credits the drops to their session.
+TEST(AnimalLoot, EffectKillCreditsTheAttacker) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.health = 1.0f;
+        a.netId = 8002;
+        a.hitSession = 5;
+        animals.push_back(a);
+    }
+    uint32_t gotSession = 0;
+    uint64_t gotNetId = 0;
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+        gotSession = session; gotNetId = netId;
+    };
+    KillBy(0, 5);
+    EXPECT_EQ(gotSession, 5u);
+    EXPECT_EQ(gotNetId, 8002u);
+    EXPECT_EQ((int)animals.size(), 0);
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#3474) A Volatile blast fells the neighbour: its drops go to the volatile's attacker (the hitSession it carried).
+TEST(AnimalLoot, VolatileBlastCreditsTheAttacker) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    int volatileId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "volatile") { volatileId = id; break; }
+    }
+    ASSERT_GT(volatileId, 0);
+    animals.clear();
+    pendingBlasts.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 0.5f;
+        a.netId = 8003;
+        a.hitSession = 7;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.pos = DVec3(11, 20, 30);
+        b.health = 0.001f;
+        b.netId = 8004;
+        animals.push_back(b);
+        Animals_TestMakeElite(0, volatileId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    uint32_t gotSession = 0;
+    uint64_t gotNetId = 0;
+    int gotCalls = 0;
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+        ++gotCalls; gotSession = session; gotNetId = netId;
+    };
+    std::vector<std::pair<std::string, int>> drops;
+    std::vector<InvSlot> gear;
+    Kill(0, &drops, false, 7, 0, &gear);
+    ResolveBlasts(nullptr, Vector3{});
+    EXPECT_EQ(gotCalls, 1);
+    EXPECT_EQ(gotSession, 7u);
+    EXPECT_EQ(gotNetId, 8004u);
+    EXPECT_EQ((int)animals.size(), 0);
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
     animals.clear();
 }
 
