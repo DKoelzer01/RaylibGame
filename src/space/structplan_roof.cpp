@@ -349,7 +349,7 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
     Seen seen;
     for (const Part& part : out.parts) seen.insert({ (int)part.type, part.origin.x, part.origin.y, part.origin.z });
     for (size_t v = 0; v < m.volumes.size(); ++v) {
-        if (m.kinds[v] == "porch") continue;
+        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
         const SpRect V = m.volumes[v];
         // (#3244 R2) The span caps per roof kind (style data) decide the pieces: split ridges, sawtooth, flat or a dome on flat.
         for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
@@ -374,7 +374,7 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
     // Roof bases from the walls, before any eave part is added (as BuildRoofV2 does).
     std::vector<int> base(m.volumes.size(), 0);
     for (size_t v = 0; v < m.volumes.size(); ++v) {
-        if (m.kinds[v] == "porch") continue;
+        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
         const int wb = WallTopBase(out, m.volumes[v]);
         base[v] = wb >= 0 ? wb : m.storeys[v] * st.storeyCells;
     }
@@ -396,7 +396,7 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
         out.roles.push_back(SpRole::Roof);
     };
     for (size_t v = 0; v < m.volumes.size(); ++v) {
-        if (m.kinds[v] == "porch") continue;
+        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
         const SpRect V = m.volumes[v];
         for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
             const int b = base[v] + pc.dy;
@@ -989,7 +989,7 @@ TEST(StructRoof, RoofAboveWalls) {
                     ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
                     ASSERT_EQ(out.roles.size(), out.parts.size());
                     for (size_t v = 0; v < m.volumes.size(); ++v) {
-                        if (m.kinds[v] == "porch") continue;
+                        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue;
                         const SpRect& V = m.volumes[v];
                         auto inV = [&](const Int3& c) { return c.x >= 2 * V.x && c.x < 2 * (V.x + V.w) && c.z >= 2 * V.y && c.z < 2 * (V.y + V.h); };
                         int wallTop = -1;
