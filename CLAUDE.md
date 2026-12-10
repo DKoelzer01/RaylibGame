@@ -32,8 +32,8 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   take a slot while the user playtests.
 - **This is the user's home PC (user, 2026-11-30):** nothing an agent runs may affect their normal use. Game windows open
   unfocused; never inject real keyboard or mouse input into the desktop (no computer-use tools, no SendKeys or SendInput;
-  scenario input is synthetic inside the game); start helper processes hidden (`-WindowStyle Hidden`). Ask the user before
-  any run that opens a window while they are at the PC. A window that steals focus is an incident: log it in `incidents.md`.
+  scenario input is synthetic inside the game); start helper processes hidden (`-WindowStyle Hidden`). A run whose windows open
+  unfocused needs no ask (user, 2026-12-10, #3584); still ask during a playtest, and before anything that takes focus or sends input. A window that steals focus is an incident: log it in `incidents.md`.
 - Prefer the self-hosted runner and the **build sandbox** (`tools/sandbox.sh '<command>'`, deweyserver, no slot) for headless
   checks. Keep captures and bench output on the share (`Z:\claude-media\...`), not under `build/` (disk rules in `testing.md`).
   Findings, plans and audits go to `Z:\claude-media\notes\<area>\<YYYY-MM-DD>-<name>.md`.
@@ -61,12 +61,13 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   user carries a short title in parentheses** (user, 2026-11-28): "#2300 (stale shared erosion bake cache)", never a bare
   "#2300". Lists, reports and board lines included.
 - Feature sessions and subagents never merge, delete branches, push to main/develop or force-push. Update a branch by
-  merging its base in. When your PR is done (tests, evidence, not a draft) label it `ready`; the merge bot merges on "CI ok"
-  (add `runner-evidence` when the evidence is a runner scenario; start that `selfhosted.yml` run yourself). Details: `sessions.md`.
+  merging its base in. When your PR is done (tests, evidence, not a draft) label it `ready`; the merge bot merges it into staging on `ready` + "CI ok"
+  (merges into develop and main need the user's explicit OK; add `runner-evidence` when the evidence is a runner scenario; start that `selfhosted.yml` run yourself). Details: `sessions.md`.
 - Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat` before
   pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
-- Commit trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: <session link>`; PR bodies
-  end with the Claude Code line and the session link.
+- Commit trailers: `Co-Authored-By: Claude <your model, e.g. Opus 5.5 or Sonnet 5.5> <noreply@anthropic.com>` (the model that wrote the
+  change; user, 2026-12-10, #3584) and `Claude-Session: <session link>`; a commit with code_worker-applied code adds `Code-Worker: <local model>`.
+  PR bodies end with the Claude Code line and the session link.
 - Save-breaking changes are fine (note them in the PR); only RGN5 terrain edits load.
 
 ## GitHub issues (required before starting work)

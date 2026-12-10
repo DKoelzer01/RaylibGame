@@ -196,7 +196,7 @@ Every line a session reads stays in its context and is re-read on each later tur
 ### The machine slot: disk, notes on the share, sandbox
 
 - **Slot detail:** `tools/slot.sh status` shows the holder and the queue; batch your runs into one request. A slot guards
-  only session against session, not against the user: ask before a run that opens a window while they are at the PC.
+  only session against session, not against the user: a run whose windows open unfocused needs no ask; still ask during a playtest, and before anything that takes focus or sends input (user, 2026-12-10, #3584).
   Playtest builds and the runner stay -O3 (only agent and sandbox builds are -O1, #1758).
 
 - **Disk (#2065, user 2026-11-30):** C: fills with run output under `build/` (one bench run was 9.6 GB). Keep captures and bench

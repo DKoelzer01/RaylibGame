@@ -3,7 +3,8 @@
 #   powershell -NoProfile -File tools/hooks/install-user-hooks.ps1 [-Uninstall]
 # Idempotent: entries whose command names rg-run-current.ps1 are replaced. Settings are backed up first
 # (~/.claude/settings.json.bak-<date>). The project hooks (stop-guard, machine-guard) stand down while the runner is
-# installed (they check RAYLIBGAME_HOOK_RUNNER), so each runs once per call.
+# installed (they check RAYLIBGAME_HOOK_RUNNER), so each runs once per call. The lookup gate (lookup-hint) is registered
+# the same way; delete the old hand copy ~/.claude/hooks/rg-lookup-gate.ps1 and its settings entries afterwards (#3584).
 param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
 $dst = Join-Path $env:USERPROFILE '.claude\hooks\rg-run-current.ps1'
@@ -24,8 +25,11 @@ function New-Entry([string]$matcher, [string]$hook, [int]$timeout) {
 }
 $want = @{
     Stop         = @(New-Entry '' 'stop-guard' 10)
-    PreToolUse   = @(New-Entry 'Bash|PowerShell' 'machine-guard' 30)
+    PreToolUse   = @((New-Entry 'Bash|PowerShell' 'machine-guard' 30), (New-Entry 'Bash|PowerShell|Grep' 'lookup-hint' 10))
     SessionStart = @(New-Entry 'startup|resume|clear' 'session-queue' 10)
+    # the lookup gate's miss telemetry (it logs an empty or failed lookup; it opens nothing)
+    PostToolUse  = @(New-Entry 'mcp__deweyserver__code_(find|grep|outline|refs|body|search)' 'lookup-hint' 10)
+    PostToolUseFailure = @(New-Entry 'mcp__deweyserver__code_(find|grep|outline|refs|body|search)' 'lookup-hint' 10)
 }
 foreach ($ev in $want.Keys) {
     $old = @()
@@ -36,4 +40,4 @@ foreach ($ev in $want.Keys) {
     if ($j.hooks.PSObject.Properties[$ev]) { $j.hooks.$ev = $new } else { $j.hooks | Add-Member -NotePropertyName $ev -NotePropertyValue $new }
 }
 [IO.File]::WriteAllText($settings, ($j | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding $false)) # no BOM
-Write-Output ("{0} rg-run-current: Stop, PreToolUse(Bash|PowerShell), SessionStart -> {1}" -f $(if ($Uninstall) { 'removed' } else { 'installed' }), $settings)
+Write-Output ("{0} rg-run-current: Stop, PreToolUse(Bash|PowerShell: machine-guard; Bash|PowerShell|Grep: lookup-hint), PostToolUse and PostToolUseFailure(lookup tools: lookup-hint), SessionStart -> {1}" -f $(if ($Uninstall) { 'removed' } else { 'installed' }), $settings)

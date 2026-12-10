@@ -116,8 +116,11 @@ through). Every other rule here applies. A local model knows less and guesses mo
   playtest).
 - Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat`
   before pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
-- Commit trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: <session link>`; PR
-  bodies end with the Claude Code line and the session link.
+- Commit trailers: `Co-Authored-By: Claude <your model, e.g. Opus 5.5 or Sonnet 5.5> <noreply@anthropic.com>` (the model that wrote the
+  change; user, 2026-12-10, #3584) and `Claude-Session: <session link>`; a commit with code_worker-applied code adds `Code-Worker: <local model>`.
+  PR bodies end with the Claude Code line and the session link.
+- **Merging (user, 2026-12-10, #3584):** the merge bot merges a PR into staging on `ready` + CI ok; merges into develop and
+  main need the user's explicit OK. Staging is the only merge target (the `ladder` branch is retired).
 - Save-breaking changes are fine (note them in the PR); only RGN5 terrain edits load (RGN1-4 are skipped);
   versioned save migration is planned in #1693.
 
