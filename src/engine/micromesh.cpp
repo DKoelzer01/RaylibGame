@@ -208,9 +208,9 @@ void MicroSection_Mesh(const MicroSectionInput& in, MicroSectionMesh& out) {
                     p[0][0] = corner[0]; p[0][1] = corner[1]; p[0][2] = corner[2];
                     int tmp[3] = {corner[0], corner[1], corner[2]}; tmp[u] += du;
                     p[1][0] = tmp[0]; p[1][1] = tmp[1]; p[1][2] = tmp[2];
-                    tmp[u] -= du; tmp[v] += dv;
+                    tmp[v] += dv; // p2 = +du +dv
                     p[2][0] = tmp[0]; p[2][1] = tmp[1]; p[2][2] = tmp[2];
-                    tmp[v] -= dv;
+                    tmp[u] -= du; // p3 = +dv
                     p[3][0] = tmp[0]; p[3][1] = tmp[1]; p[3][2] = tmp[2];
 
                     const int faceAxis = Axis(q.face);
@@ -549,5 +549,31 @@ TEST(MicroDownsample, FarMeshHasFewerTriangles) {
     MicroSection_Mesh(farIn, farOut);
     
     EXPECT_LT(farOut.triangles(), nearOut.triangles());
+}
+
+// (#3405) The quad's four corners form a rectangle: the triangles of a 16 x 16 bit board's +z face sum to its area (a swapped
+// corner made two skewed slivers that a winding test alone does not see).
+TEST(MicroSectionMesh, QuadsAreFullRectangles) {
+    MicroSectionInput in;
+    in.key = Int3{0, 0, 0};
+    MicroCell c;
+    c.setBox(0, 0, 0, 16, 16, 2, 1);
+    in.cells[Int3{0, 0, 0}] = c;
+    in.matColor = {Color{255, 255, 255, 255}, Color{255, 255, 255, 255}};
+    MicroSectionMesh out;
+    MicroSection_Mesh(in, out);
+    double area[3] = {};
+    for (size_t t = 0; t < out.pos.size(); t += 9) {
+        const float* p0 = &out.pos[t]; const float* p1 = &out.pos[t + 3]; const float* p2 = &out.pos[t + 6];
+        const float v1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]}, v2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        const float cr[3] = {v1[1] * v2[2] - v1[2] * v2[1], v1[2] * v2[0] - v1[0] * v2[2], v1[0] * v2[1] - v1[1] * v2[0]};
+        const float len = std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
+        const int axis = std::fabs(out.nrm[t + 2]) > 0.5f ? 2 : std::fabs(out.nrm[t + 1]) > 0.5f ? 1 : 0;
+        area[axis] += 0.5 * len;
+    }
+    const double m = 0.5; // the cell is 0.5 m
+    EXPECT_NEAR(area[2], 2 * m * m, 1e-4) << "the +z and -z faces: 16 x 16 bits each";
+    EXPECT_NEAR(area[0], 2 * m * (m / 8), 1e-4) << "the x faces: 16 x 2 bits each";
+    EXPECT_NEAR(area[1], 2 * m * (m / 8), 1e-4);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
