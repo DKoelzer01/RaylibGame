@@ -67,6 +67,7 @@ struct SpBuilt {
     std::vector<SpDoor> doors;     // shell: door/gate gaps (room index, bu coords)
     std::vector<SpLadder> ladders; // shell: ladder columns (cells)
     std::vector<std::pair<Int3, float>> mounds; // terrain fills: (cell, radius in metres), cell like parts' origins
+    std::vector<std::array<int, 3>> wallBus; // (#3563) v2 shell: every wall bu as { storey k, bx, by } (1 bu = 2 cells), for StructPlan_ThinWallsV2
 };
 
 struct SiteBrief {
@@ -155,6 +156,10 @@ struct SpOcc { std::set<std::array<int, 3>> cells; };
 bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside); // false and nothing added if any Plot::Footprint cell of part is in occ, or (outside true) any cell's bu (floor(x/2), floor(z/2)) is inside a volume rect of m (SpCellIn(m.volumes[v], bx, bz)); else push_back part and role and insert its cells
 void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out); // relief steps, run between props and wear
 void StructPlan_LogTrimToPlanks(SpBuilt& out); // (#3244 part 11) small trim shapes of oak_log become oak_planks (no end grain)
+// (#3563) structplan_thin.cpp: walls one cell (0.5 m) thick, built of 1-cell Cubes.
+int SpThinKeepMask(const SpMass& m, const std::set<std::array<int, 3>>& walls, int k, int bx, int by); // bit (cx + 2 * cz) set: the cell column (2 * bx + cx, 2 * by + cz) of that wall bu stays
+bool SpThinExterior(const SpMass& m, const std::set<std::array<int, 3>>& walls, int k, int bx, int by); // a side bu of that wall bu is outside the building on storey k
+void StructPlan_ThinWallsV2(const SpMass& m, const BuildingStyle& st, SpBuilt& out); // run after the relief, before the wear
 
 // Building kinds (#3244 E2 C5); loaded by structstyle.cpp.
 struct SpSizeClass { std::string name; float minSide = 0.f, maxSide = 0.f; }; // footprint side length in metres (longer side)

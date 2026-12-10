@@ -141,8 +141,12 @@ static void Budget(const std::vector<Part>& parts,
     const std::vector<std::pair<std::string, int>>& guards,
     const std::string& kind, const std::string& size, std::vector<SpIssue>& out) {
     int lim = (kind == "ruin") ? 360 : 160;            // v1 plans (no size class)
-    if (size == "small") lim = 800;                    // v2 size classes (#3244, user 2026-12-09)
-    else if (size == "medium") lim = 1600;
+    // v2 size classes (#3563, GUESS): walls are 1-cell Cubes now and the classes are bigger; the user expects cities of
+    // millions of parts, so this only catches a runaway builder.
+    if (size == "tiny") lim = 2500;
+    else if (size == "small") lim = 6000;
+    else if (size == "medium") lim = 14000;
+    else if (size == "large") lim = 30000;
     int n = (int)parts.size();
 
     if (n > lim)
@@ -305,33 +309,65 @@ TEST(StructPlanValidate, BudgetBySizeClass) {
         return parts;
     };
 
-    // size "small": limit 800
+    // size "tiny": limit 2500
     {
-        SiteBrief brief; brief.size = "small";
-        SpBuilt b; b.parts = makeParts(700); b.size = Int3{ 80, 1, 80 };
+        SiteBrief brief; brief.size = "tiny";
+        SpBuilt b; b.parts = makeParts(2400); b.size = Int3{ 80, 1, 80 };
         std::vector<SpIssue> iss;
         StructPlan_Validate(b, brief, "ruin", iss);
         EXPECT_EQ(countV5(iss), 0);
     }
     {
-        SiteBrief brief; brief.size = "small";
-        SpBuilt b; b.parts = makeParts(900); b.size = Int3{ 80, 1, 80 };
+        SiteBrief brief; brief.size = "tiny";
+        SpBuilt b; b.parts = makeParts(2600); b.size = Int3{ 80, 1, 80 };
         std::vector<SpIssue> iss;
         StructPlan_Validate(b, brief, "ruin", iss);
         EXPECT_EQ(countV5(iss), 1);
     }
 
-    // size "medium": limit 1600
+    // size "small": limit 6000
+    {
+        SiteBrief brief; brief.size = "small";
+        SpBuilt b; b.parts = makeParts(5900); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 0);
+    }
+    {
+        SiteBrief brief; brief.size = "small";
+        SpBuilt b; b.parts = makeParts(6100); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 1);
+    }
+
+    // size "medium": limit 14000
     {
         SiteBrief brief; brief.size = "medium";
-        SpBuilt b; b.parts = makeParts(1500); b.size = Int3{ 80, 1, 80 };
+        SpBuilt b; b.parts = makeParts(13900); b.size = Int3{ 80, 1, 80 };
         std::vector<SpIssue> iss;
         StructPlan_Validate(b, brief, "ruin", iss);
         EXPECT_EQ(countV5(iss), 0);
     }
     {
         SiteBrief brief; brief.size = "medium";
-        SpBuilt b; b.parts = makeParts(1700); b.size = Int3{ 80, 1, 80 };
+        SpBuilt b; b.parts = makeParts(14100); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 1);
+    }
+
+    // size "large": limit 30000
+    {
+        SiteBrief brief; brief.size = "large";
+        SpBuilt b; b.parts = makeParts(29900); b.size = Int3{ 80, 1, 80 };
+        std::vector<SpIssue> iss;
+        StructPlan_Validate(b, brief, "ruin", iss);
+        EXPECT_EQ(countV5(iss), 0);
+    }
+    {
+        SiteBrief brief; brief.size = "large";
+        SpBuilt b; b.parts = makeParts(30100); b.size = Int3{ 80, 1, 80 };
         std::vector<SpIssue> iss;
         StructPlan_Validate(b, brief, "ruin", iss);
         EXPECT_EQ(countV5(iss), 1);

@@ -756,7 +756,7 @@ TEST(StructRelief, BracesOnPlaster) {
         SiteBrief brief;
         brief.building = "cottage";
         brief.culture = "medieval";
-        brief.size = "small";
+        brief.size = "tiny";
         brief.storeys = 1;
 
         std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -815,7 +815,7 @@ TEST(StructRelief, WindowBoxes) {
         SiteBrief brief;
         brief.building = "cottage";
         brief.culture = "medieval";
-        brief.size = "small";
+        brief.size = "tiny";
         brief.storeys = 1;
 
         std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -892,7 +892,7 @@ TEST(StructRelief, Balcony) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
 
         std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -952,7 +952,7 @@ TEST(StructRelief, PlinthAndString) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = "native";
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -999,7 +999,7 @@ TEST(StructRelief, PlinthAndString) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = "steampunk";
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 2;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -1035,7 +1035,7 @@ TEST(StructRelief, PlinthAndString) {
     }
 }
 TEST(StructRelief, CorniceAndCorbels) {
-    // Case A: cornice on a steampunk hall medium storeys 1
+    // Case A: cornice on a steampunk hall small storeys 1
     {
         BuildingStyle st = *StructStyle_Get("steampunk");
         st.relief = { { "cornice", 1 } };
@@ -1045,7 +1045,7 @@ TEST(StructRelief, CorniceAndCorbels) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = "steampunk";
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -1080,7 +1080,7 @@ TEST(StructRelief, CorniceAndCorbels) {
         EXPECT_GT(panels, 20);
     }
 
-    // Case B: corbels on a medieval cottage small storeys 1
+    // Case B: corbels on a medieval cottage tiny storeys 1
     {
         BuildingStyle st = *StructStyle_Get("medieval");
         st.relief = { { "corbels", 1 } };
@@ -1090,7 +1090,7 @@ TEST(StructRelief, CorniceAndCorbels) {
             SiteBrief brief;
             brief.building = "cottage";
             brief.culture = "medieval";
-            brief.size = "small";
+            brief.size = "tiny";
             brief.storeys = 1;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -1126,7 +1126,7 @@ TEST(StructRelief, CorniceAndCorbels) {
 }
 
 TEST(StructRelief, DoorCanopy) {
-    // Case A: medieval cottage small storeys 1 — canopy adds Slab+Trim shelf parts and Post+Trim brackets
+    // Case A: medieval cottage tiny storeys 1 — canopy adds Slab+Trim shelf parts and Post+Trim brackets
     {
         BuildingStyle st = *StructStyle_Get("medieval");
         st.relief = { { "canopy", 1 } };
@@ -1138,7 +1138,7 @@ TEST(StructRelief, DoorCanopy) {
             SiteBrief brief;
             brief.building = "cottage";
             brief.culture = "medieval";
-            brief.size = "small";
+            brief.size = "tiny";
             brief.storeys = 1;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -1200,7 +1200,7 @@ TEST(StructRelief, DoorCanopy) {
         EXPECT_GT(posts, 4);
     }
 
-    // Case B: steampunk hall medium storeys 1 — canopy adds Slab+Trim shelf parts and Post+Trim brackets
+    // Case B: steampunk hall small storeys 1 — canopy adds Slab+Trim shelf parts and Post+Trim brackets
     {
         BuildingStyle st = *StructStyle_Get("steampunk");
         st.relief = { { "canopy", 1 } };
@@ -1212,7 +1212,7 @@ TEST(StructRelief, DoorCanopy) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = "steampunk";
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -1266,7 +1266,7 @@ TEST(StructRelief, DoorCanopy) {
         EXPECT_GT(posts, 4);
     }
 
-    // Case C: medieval cottage small storeys 1 — under eave, canopy adds plank door posts instead of hood
+    // Case C: medieval cottage tiny storeys 1 — under eave, canopy adds plank door posts instead of hood
     {
         BuildingStyle st = *StructStyle_Get("medieval");
         st.relief = { { "canopy", 1 } };
@@ -1277,7 +1277,7 @@ TEST(StructRelief, DoorCanopy) {
             SiteBrief brief;
             brief.building = "cottage";
             brief.culture = "medieval";
-            brief.size = "small";
+            brief.size = "tiny";
             brief.storeys = 1;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -1346,7 +1346,7 @@ TEST(StructRelief, DoorCanopy) {
         EXPECT_GT(posts, 20);
     }
 
-    // Case D: medieval cottage medium storeys 2 — under eave, canopy adds plank door posts instead of hood
+    // Case D: medieval cottage small storeys 2 — under eave, canopy adds plank door posts instead of hood
     {
         BuildingStyle st = *StructStyle_Get("medieval");
         st.relief = { { "canopy", 1 } };
@@ -1357,7 +1357,7 @@ TEST(StructRelief, DoorCanopy) {
             SiteBrief brief;
             brief.building = "cottage";
             brief.culture = "medieval";
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 2;
 
             std::string text = StructPlan_RuleWriteV2(brief, seed);
@@ -1421,7 +1421,7 @@ TEST(StructRelief, NoDoorTrimInGantry) {
         SiteBrief brief;
         brief.building = "depot";
         brief.culture = "steampunk";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 1;
 
         StructPlan p;
@@ -1467,7 +1467,7 @@ TEST(StructRelief, Jetty) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
 
         std::string text = StructPlan_RuleWriteV2(brief, seed);

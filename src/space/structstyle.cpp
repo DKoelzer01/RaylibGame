@@ -356,29 +356,57 @@ TEST(StructKinds, SizeClassSides) {
     for (const char* name : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(name);
         ASSERT_TRUE(k != nullptr) << "kind " << name << " not found";
-        ASSERT_EQ(k->sizes.size(), 3u) << name << " size classes";
+        ASSERT_EQ(k->sizes.size(), 4u) << name << " size classes";
 
+        bool seenTiny = false, seenSmall = false, seenMedium = false, seenLarge = false;
         for (const SpSizeClass& sc : k->sizes) {
-            if (sc.name == "small") {
-                EXPECT_NEAR(sc.minSide, 6.f, 0.0001f) << name << " small min";
-                EXPECT_NEAR(sc.maxSide, 10.f, 0.0001f) << name << " small max";
+            if (sc.name == "tiny") {
+                seenTiny = true;
+                EXPECT_NEAR(sc.minSide, 6.f, 0.0001f) << name << " tiny min";
+                EXPECT_NEAR(sc.maxSide, 10.f, 0.0001f) << name << " tiny max";
+            } else if (sc.name == "small") {
+                seenSmall = true;
+                if (std::string(name) == "cottage") {
+                    EXPECT_NEAR(sc.minSide, 8.f, 0.0001f) << name << " small min";
+                    EXPECT_NEAR(sc.maxSide, 12.f, 0.0001f) << name << " small max";
+                } else {
+                    EXPECT_NEAR(sc.minSide, 10.f, 0.0001f) << name << " small min";
+                    EXPECT_NEAR(sc.maxSide, 20.f, 0.0001f) << name << " small max";
+                }
             } else if (sc.name == "medium") {
-                EXPECT_NEAR(sc.minSide, 10.f, 0.0001f) << name << " medium min";
-                EXPECT_NEAR(sc.maxSide, 20.f, 0.0001f) << name << " medium max";
+                seenMedium = true;
+                if (std::string(name) == "cottage") {
+                    EXPECT_NEAR(sc.minSide, 12.f, 0.0001f) << name << " medium min";
+                    EXPECT_NEAR(sc.maxSide, 16.f, 0.0001f) << name << " medium max";
+                } else {
+                    EXPECT_NEAR(sc.minSide, 15.f, 0.0001f) << name << " medium min";
+                    EXPECT_NEAR(sc.maxSide, 30.f, 0.0001f) << name << " medium max";
+                }
             } else if (sc.name == "large") {
-                EXPECT_NEAR(sc.minSide, 20.f, 0.0001f) << name << " large min";
-                EXPECT_NEAR(sc.maxSide, 40.f, 0.0001f) << name << " large max";
+                seenLarge = true;
+                if (std::string(name) == "cottage") {
+                    EXPECT_NEAR(sc.minSide, 16.f, 0.0001f) << name << " large min";
+                    EXPECT_NEAR(sc.maxSide, 22.f, 0.0001f) << name << " large max";
+                } else {
+                    EXPECT_NEAR(sc.minSide, 22.f, 0.0001f) << name << " large min";
+                    EXPECT_NEAR(sc.maxSide, 45.f, 0.0001f) << name << " large max";
+                }
             }
         }
+        EXPECT_TRUE(seenTiny) << name << " missing tiny";
+        EXPECT_TRUE(seenSmall) << name << " missing small";
+        EXPECT_TRUE(seenMedium) << name << " missing medium";
+        EXPECT_TRUE(seenLarge) << name << " missing large";
         EXPECT_TRUE(k->storeysMin >= 1) << name << " storeysMin";
         EXPECT_TRUE(k->storeysMax >= k->storeysMin) << name << " storeysMax";
     }
 }
 
-TEST(StructKinds, LargeGatedOff) {
+TEST(StructKinds, SizesEnabled) {
+    EXPECT_TRUE(StructKind_SizeEnabled("tiny"));
     EXPECT_TRUE(StructKind_SizeEnabled("small"));
     EXPECT_TRUE(StructKind_SizeEnabled("medium"));
-    EXPECT_FALSE(StructKind_SizeEnabled("large"));
+    EXPECT_TRUE(StructKind_SizeEnabled("large"));
     EXPECT_FALSE(StructKind_SizeEnabled("huge"));
 }
 

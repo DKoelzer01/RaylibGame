@@ -1044,7 +1044,7 @@ TEST(StructRoof, RoofAboveWalls) {
             for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                 for (unsigned seed = 0; seed < 20; ++seed) {
                     SiteBrief brief;
-                    brief.building = kindName; brief.culture = culture; brief.size = "small"; brief.storeys = storeys;
+                    brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = storeys;
                     StructPlan p; std::string err;
                     ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
                     const SpMass m = StructPlan_Mass(p, seed);
@@ -1229,7 +1229,7 @@ TEST(StructRoof, RoofRiseCapped) {
         ASSERT_TRUE(k != nullptr) << kindName;
         for (const std::string& culture : k->cultures) {
             if (StructStyle_Get(culture) == nullptr) continue;
-            for (const char* size : { "small", "medium" }) {
+            for (const char* size : { "tiny", "small" }) {
                 for (unsigned seed = 0; seed < 20; ++seed) {
                     SiteBrief brief;
                     brief.building = kindName;

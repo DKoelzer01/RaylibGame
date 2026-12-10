@@ -269,6 +269,13 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 }
         }
     }
+    for (const auto& w : wallSet) {
+        // (#3563) Only the storey-0 walls go in the bus: the thinning pass thins the walls of storey 0, and a
+        // one-storey plan's module walls (bay k < p.storeys, tower k < p.storeys + 1) are the only wallSet
+        // entries that read k > 0.
+        if (w.first != 0) continue;
+        out.wallBus.push_back({ w.first, w.second.first, w.second.second });
+    }
     // C19 windows: per room side, a window starts at t with t % sb == sb / 2 and t..t+bw-1 all eligible
     // (exterior, not a door-gap bu, not adjacent to one); each (bu, lv) replaces the wall Block.
     const uint8_t winM = (uint8_t)std::max(0, BuildMaterialForItem(st->windowFrame.c_str()));
@@ -674,6 +681,7 @@ static void SpPad(SpBuilt& out, int cells) {
         door.x += cells / 2;
         door.y += cells / 2;
     }
+    for (auto& w : out.wallBus) { w[1] += cells / 2; w[2] += cells / 2; } // bu coords, as the doors
     out.size.x += 2 * cells;
     out.size.z += 2 * cells;
 }
@@ -716,6 +724,22 @@ static Int3 SpMinCell(const Part& p) {
     return mn;
 }
 
+TEST(StructShell, WallBusRecorded) {
+    for (unsigned seed = 1; seed <= 5; ++seed) {
+        SiteBrief brief;
+        brief.building = "cottage"; brief.culture = "medieval"; brief.size = "tiny"; brief.storeys = 1;
+        SpBuilt out; std::vector<SpIssue> iss;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss));
+        EXPECT_GE(out.wallBus.size(), 12u);
+        std::set<std::array<int, 3>> seen;
+        for (const auto& w : out.wallBus) {
+            EXPECT_EQ(w[0], 0); // one storey
+            EXPECT_GE(w[1], 1) << "the pad moved them 1 bu in";
+            EXPECT_GE(w[2], 1) << "the pad moved them 1 bu in";
+            EXPECT_TRUE(seen.insert(w).second) << "no entry appears twice";
+        }
+    }
+}
 TEST(StructShell, Skeleton) {
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(kindName);
@@ -723,7 +747,7 @@ TEST(StructShell, Skeleton) {
         for (const std::string& culture : k->cultures) {
             const BuildingStyle* st = StructStyle_Get(culture);
             if (st == nullptr) continue;
-            for (const char* size : { "small", "medium" })
+            for (const char* size : { "tiny", "small" })
                 for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                     for (unsigned seed = 0; seed < 200; ++seed) {
                         SiteBrief brief;
@@ -755,7 +779,7 @@ TEST(StructShell, BuildV2AllKinds) {
         }
         ASSERT_FALSE(culture.empty()) << kindName;
         SiteBrief brief;
-        brief.building = kindName; brief.culture = culture; brief.size = "small"; brief.storeys = k->storeysMin;
+        brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
         SpBuilt out; std::vector<SpIssue> issues;
         ASSERT_TRUE(StructPlan_BuildV2(brief, 3u, out, issues)) << kindName;
         ASSERT_FALSE(out.parts.empty()) << kindName;
@@ -769,7 +793,7 @@ TEST(StructShell, BuildV2Padded) {
         const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;
         for (const std::string& culture : k->cultures) {
             if (StructStyle_Get(culture) == nullptr) continue;
-            for (const char* size : { "small", "medium" })
+            for (const char* size : { "tiny", "small" })
                 for (unsigned seed = 0; seed < 20; ++seed) {
                     SiteBrief brief;
                     brief.building = kindName; brief.culture = culture; brief.size = size; brief.storeys = k->storeysMin;
@@ -803,7 +827,7 @@ TEST(StructShell, DoorStepsAndJambs) {
             if (StructStyle_Get(culture) == nullptr) continue;
             for (unsigned seed = 0; seed < 20; ++seed) {
                 SiteBrief brief;
-                brief.building = kindName; brief.culture = culture; brief.size = "small"; brief.storeys = k->storeysMin;
+                brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
                 SpBuilt out; std::vector<SpIssue> issues;
                 if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
                 const std::string where = std::string(kindName) + " " + culture + " seed " + std::to_string(seed);
@@ -829,7 +853,7 @@ TEST(StructShell, PlinthMaterial) {
             const uint8_t plinthM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.plinth.c_str()));
             const uint8_t wallM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.wall.c_str()));
             const uint8_t trimM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.trim.c_str()));
-            for (const char* size : { "small", "medium" })
+            for (const char* size : { "tiny", "small" })
                 for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                     for (unsigned seed = 0; seed < 200; ++seed) {
                         SiteBrief brief;
@@ -864,7 +888,7 @@ TEST(StructShell, ModulesWalled) {
         for (const std::string& culture : k->cultures) {
             const BuildingStyle* st = StructStyle_Get(culture);
             if (st == nullptr) continue;
-            for (const char* size : { "small", "medium" })
+            for (const char* size : { "tiny", "small" })
                 for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                     for (unsigned seed = 0; seed < 200; ++seed) {
                         SiteBrief brief;
@@ -926,7 +950,7 @@ TEST(StructShell, WindowsPerFacade) {
         for (const std::string& culture : k->cultures) {
             const BuildingStyle* st = StructStyle_Get(culture);
             if (st == nullptr) continue;
-            for (const char* size : { "small", "medium" })
+            for (const char* size : { "tiny", "small" })
                 for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                     for (unsigned seed = 0; seed < 200; ++seed) {
                         SiteBrief brief;
@@ -1011,7 +1035,7 @@ TEST(StructShell, DoorFrameTrim) {
         for (const std::string& culture : k->cultures) {
             const BuildingStyle* st = StructStyle_Get(culture);
             if (st == nullptr) continue;
-            for (const char* size : { "small", "medium" })
+            for (const char* size : { "tiny", "small" })
                 for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                     for (unsigned seed = 0; seed < 200; ++seed) {
                         SiteBrief brief;
@@ -1080,7 +1104,7 @@ TEST(StructShell, SharedWallOnce) {
         for (const std::string& culture : k->cultures) {
             const BuildingStyle* st = StructStyle_Get(culture);
             if (st == nullptr) continue;
-            for (const char* size : { "small", "medium" })
+            for (const char* size : { "tiny", "small" })
                 for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys)
                     for (unsigned seed = 0; seed < 200; ++seed) {
                         SiteBrief brief;
@@ -1156,7 +1180,7 @@ TEST(StructShell, Slab2Floors) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
         SpBuilt out;
         std::vector<SpIssue> issues;
@@ -1195,7 +1219,7 @@ TEST(StructPlanValidate, StairsWalkable) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = culture;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 2;
             SpBuilt out;
             std::vector<SpIssue> iss;
@@ -1245,7 +1269,7 @@ TEST(StructShell, AllRoomsWalkable) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = culture;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 2;
             StructPlan p;
             std::string err;
@@ -1281,7 +1305,7 @@ TEST(StructShell, ColumnsSupportPorch) {
         SiteBrief brief;
         brief.building = "temple";
         brief.culture = "native";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 1;
         SpBuilt out;
         std::vector<SpIssue> iss;
@@ -1318,7 +1342,7 @@ TEST(StructShell, FacadeTrim) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
         SpBuilt out;
         std::vector<SpIssue> issues;
@@ -1337,7 +1361,7 @@ TEST(StructShell, FacadeTrim) {
         SiteBrief brief;
         brief.building = "temple";
         brief.culture = "native";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
         SpBuilt out;
         std::vector<SpIssue> issues;
@@ -1357,7 +1381,7 @@ TEST(StructShell, ShuttersAndSills) {
         SiteBrief brief;
         brief.building = "cottage";
         brief.culture = "medieval";
-        brief.size = "small";
+        brief.size = "tiny";
         brief.storeys = 1;
         SpBuilt out;
         std::vector<SpIssue> issues;
@@ -1397,7 +1421,7 @@ TEST(StructShell, RecessedWindows) {
             SiteBrief brief;
             brief.building = c.building;
             brief.culture = c.culture;
-            brief.size = "small";
+            brief.size = "tiny";
             SpBuilt out;
             std::vector<SpIssue> issues;
             if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
@@ -1433,7 +1457,7 @@ TEST(StructShell, RecessedPaneOuterLayer) {
     ASSERT_TRUE(st != nullptr);
     ASSERT_TRUE(st->windowRecess);
     int panes = 0;
-    for (const char* size : { "small", "medium" })
+    for (const char* size : { "tiny", "small" })
         for (int storeys = 1; storeys <= 1; ++storeys)
             for (unsigned seed = 0; seed < 30; ++seed) {
                 SiteBrief brief;
@@ -1475,7 +1499,7 @@ TEST(StructShell, GantryBuilt) {
     for (const char* kindName : { "workshop", "depot" }) {
         const BuildingStyle* st = StructStyle_Get("steampunk");
         ASSERT_TRUE(st != nullptr);
-        for (const char* size : { "small", "medium" })
+        for (const char* size : { "tiny", "small" })
             for (unsigned seed = 0; seed < 200; ++seed) {
                 SiteBrief brief;
                 brief.building = kindName; brief.culture = "steampunk"; brief.size = size; brief.storeys = 1;
