@@ -11,6 +11,7 @@
 // This file is the logic only (no world, no input devices): animals.cpp drives it with this frame's aim.
 
 #include "damage.h"
+#include "combat.h" // (#3356) CritStats, Crit_Roll
 
 #include <raylib.h>
 #include <cstdint>
@@ -63,6 +64,9 @@ GemEffect Weapon_GemEffect(const std::string& itemId, const std::string& data);
 // (#3386) A bow or sling copy reads the ranged rows through Gear_ModsOf("ranged", data).
 struct AddedDamage { float amount = 0.0f; DamageType type = DamageType::Heat; };
 AddedDamage Weapon_AddedDamage(const std::string& itemId, const std::string& data);
+// (#3356) knife base crit + the copy's crit_chance / crit_dmg affixes (a launcher copy reads the ranged rows)
+CritStats Weapon_CritStats(const std::string& itemId, const std::string& data);
+constexpr float kKnifeBaseCrit = 0.05f; // GUESS (#3356)
 // (#3351) A light swing's stamina cost scaled by the copy's stamina_cost affix.
 float Weapon_StaminaScale(const std::string& itemId, const std::string& data);
 // (#1509) A light melee hit with this item as the server builds it for a client's hit request: damage, type, poise and the

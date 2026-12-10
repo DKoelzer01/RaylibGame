@@ -91,6 +91,7 @@ DamageEvent ShotDamage(const ProjHit& h, Planetoid* body) {
     if (body) e.source = body->toWorldD(h.from);
     e.sourceId = h.owner;
     if (h.addedAmount > 0.0f) { e.extraAmount = h.addedAmount; e.extraType = h.addedType; } // (#3386) the launcher's added elemental damage
+    Crit_Roll(e, CritStats{ h.critChance, h.critBonus }); // (#3356) one roll per hit, both components
     return e;
 }
 
@@ -113,7 +114,7 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
     if (h.what == ProjEvent::Creature && h.creature >= 0 && h.creature < Animals_Count()) {
         survival.lastDealtAt = SimTime();
         ++gHits;
-        { const DamageEvent se = ShotDamage(h, body); float dealt = 0.0f; Animals_HitEvent(h.creature, se, &dealt); if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, false, false); }
+        { const DamageEvent se = ShotDamage(h, body); float dealt = 0.0f; Animals_HitEvent(h.creature, se, &dealt); if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false); }
     }
     Land(h, body);
     Animals_FxEnded(h.id); // (a host's clients fly it too)
@@ -201,6 +202,7 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
         out.addedAmount = ad.amount * Launcher_DamageShare(*shot.launcher, draw);
         out.addedType = ad.type;
     }
+    { const CritStats cs = Weapon_CritStats(held, shot.fromCell ? out.itemData : LauncherData(inv, held, cell)); out.critChance = cs.chance; out.critBonus = cs.bonus; } // (#3356)
     return true;
 }
 
@@ -418,6 +420,48 @@ TEST(Ranged, AddedDamageRidesTheShot) { // (#3386)
     EXPECT_FLOAT_EQ(p.damage, s.damage);
     ProjHit ph; ph.kind = p.kind; ph.damage = p.damage;
     EXPECT_FLOAT_EQ(ShotDamage(ph, nullptr).extraAmount, 0.0f);
+}
+
+// ---- Unit tests (#3356): the launcher copy's crit stats ride on the shot and multiply its damage ----
+TEST(Ranged, CritStatsRideTheShot) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string copy = ItemData::Set(ItemData::Set("", "r", "2"), "a", "crit_chance:50000,crit_dmg:50000");
+    Inventory inv;
+    const int cell = inv.addInstance("weapon_bow", copy);
+    ASSERT_GE(cell, 0);
+    inv.add("arrow_flint", 3);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_GT(s.critChance, 0.05f);
+    EXPECT_GT(s.critBonus, 0.2f);
+    Inventory plain; // a bow with no crit affix never crits
+    plain.addInstance("weapon_bow", ItemData::Set("", "r", "1"));
+    plain.add("arrow_flint", 3);
+    ProjSpawn p;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", plain, -1, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, p, why)) << why;
+    EXPECT_FLOAT_EQ(p.critChance, 0.0f);
+    EXPECT_FLOAT_EQ(p.critBonus, 0.0f);
+}
+
+TEST(Ranged, CritMultipliesAShotsDamage) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string copy = ItemData::Set(ItemData::Set("", "r", "2"), "a", "crit_chance:50000,crit_dmg:50000");
+    Inventory inv;
+    const int cell = inv.addInstance("weapon_bow", copy);
+    ASSERT_GE(cell, 0);
+    inv.add("arrow_flint", 3);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    ProjHit h; h.kind = s.kind; h.damage = s.damage; h.addedAmount = 2.0f;
+    h.critChance = 1.0f; h.critBonus = 0.5f;
+    const DamageEvent e = ShotDamage(h, nullptr);
+    ASSERT_TRUE(e.crit);
+    EXPECT_NEAR(e.amount, h.damage * 2.0f, 1e-4f);
+    EXPECT_NEAR(e.extraAmount, 4.0f, 1e-4f);
+    h.critChance = 0.0f; // no chance: no crit, the damage rides plain
+    const DamageEvent plain = ShotDamage(h, nullptr);
+    EXPECT_FALSE(plain.crit);
+    EXPECT_NEAR(plain.amount, h.damage, 1e-4f);
 }
 
 TEST(Ranged, AddedDamageOnAThrownSpear) { // (#3386)

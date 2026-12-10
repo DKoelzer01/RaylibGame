@@ -143,6 +143,19 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
 
 void Combat_CurePoison(PlayerSession& s) { Status_CurePoison(s.survival.status); } // (#1215) a herb, when it exists
 
+static uint32_t gCritState = 0x5eed1234u; // shared crit generator (#3356)
+void Crit_Seed(uint32_t seed) { gCritState = seed ? seed : 0x5eed1234u; }
+bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state) {
+    if (c.chance <= 0.0f) return false;
+    state = state * 1664525u + 1013904223u; // the same LCG as animals.cpp Rand01
+    const float u = (state >> 8) * (1.0f / 16777216.0f);
+    if (u >= std::min(c.chance, 1.0f)) return false;
+    const float k = kCritBaseMultiplier + std::max(c.bonus, 0.0f);
+    e.amount *= k; e.extraAmount *= k; e.crit = true; // both components; poise is left alone
+    return true;
+}
+bool Crit_Roll(DamageEvent& e, const CritStats& c) { return Crit_Roll(e, c, gCritState); }
+
 DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
     // (#3388) our own player's taken damage floats over its head; only the local session's hits, never a turned-aside one.
@@ -1090,6 +1103,71 @@ TEST(Combat, SecondComponentIsSummedIntoDealt) {
     EXPECT_NEAR(sv.hitDamageTaken, expect, 0.01f);
     DamageEvent plain; plain.amount = 10.0f; plain.type = DamageType::Slash; plain.kind = DamageKind::Melee;
     EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
+}
+
+// (#3356) A 25% chance rolls about a quarter of the time; a crit event says so.
+TEST(Combat, CritChanceRolls) {
+    const CritStats c{ 0.25f, 0.0f };
+    uint32_t state = 1;
+    int crits = 0;
+    for (int i = 0; i < 4000; ++i) {
+        DamageEvent e; e.amount = 10.0f;
+        if (Crit_Roll(e, c, state)) { ++crits; EXPECT_TRUE(e.crit); }
+    }
+    EXPECT_NEAR(crits, 1000, 100);
+}
+
+// (#3356) A crit scales both components: x1.5 base plus the bonus; bonus 0 gives x1.5.
+TEST(Combat, CritScalesBothComponents) {
+    uint32_t state = 1;
+    DamageEvent e; e.amount = 10.0f; e.extraAmount = 4.0f;
+    const CritStats c{ 1.0f, 0.5f };
+    ASSERT_TRUE(Crit_Roll(e, c, state));
+    EXPECT_NEAR(e.amount, 20.0f, 0.001f);
+    EXPECT_NEAR(e.extraAmount, 8.0f, 0.001f);
+    EXPECT_TRUE(e.crit);
+    DamageEvent plain; plain.amount = 10.0f; plain.extraAmount = 4.0f;
+    const CritStats noBonus{ 1.0f, 0.0f };
+    ASSERT_TRUE(Crit_Roll(plain, noBonus, state));
+    EXPECT_NEAR(plain.amount, 15.0f, 0.001f);
+    EXPECT_NEAR(plain.extraAmount, 6.0f, 0.001f);
+    EXPECT_TRUE(plain.crit);
+}
+
+// (#3356) No chance: no roll, no change, and the generator is left alone.
+TEST(Combat, CritNoneAtZeroChance) {
+    const CritStats c{ 0.0f, 0.0f };
+    uint32_t state = 1;
+    DamageEvent e; e.amount = 10.0f;
+    EXPECT_FALSE(Crit_Roll(e, c, state));
+    EXPECT_NEAR(e.amount, 10.0f, 0.001f);
+    EXPECT_FALSE(e.crit);
+    EXPECT_EQ(state, 1u);
+}
+
+// (#3356) The roll is deterministic: equal states give equal flags; Crit_Seed makes the shared generator repeatable.
+TEST(Combat, CritIsDeterministic) {
+    const CritStats c{ 0.5f, 0.0f };
+    uint32_t a = 42, b = 42;
+    std::vector<bool> flagsA, flagsB;
+    for (int i = 0; i < 200; ++i) {
+        DamageEvent ea; ea.amount = 10.0f;
+        DamageEvent eb; eb.amount = 10.0f;
+        flagsA.push_back(Crit_Roll(ea, c, a));
+        flagsB.push_back(Crit_Roll(eb, c, b));
+    }
+    EXPECT_EQ(flagsA, flagsB);
+    std::vector<bool> shared1, shared2;
+    for (int pass = 0; pass < 2; ++pass) {
+        Crit_Seed(7);
+        std::vector<bool> flags;
+        for (int i = 0; i < 50; ++i) {
+            DamageEvent e; e.amount = 10.0f;
+            flags.push_back(Crit_Roll(e, c));
+        }
+        if (pass == 0) shared1 = flags; else shared2 = flags;
+    }
+    EXPECT_EQ(shared1, shared2);
 }
 
 TEST(Combat, RareArmourReducesAHit) {

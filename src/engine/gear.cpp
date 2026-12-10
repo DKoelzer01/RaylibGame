@@ -478,7 +478,7 @@ TEST(Gear, DefaultFilesLoad) {
         EXPECT_LE(rows[i].lo7, rows[i].hi7) << rows[i].id;
         for (size_t j = i + 1; j < rows.size(); ++j) EXPECT_NE(rows[i].id, rows[j].id) << "ids are unique";
     }
-    EXPECT_EQ(live, 17);
+    EXPECT_EQ(live, 19);
     EXPECT_EQ(rows.back().id, "durability") << "durability stays last: file order is the roll's tie-break";
     ASSERT_NE(Gear_Row("res_all"), nullptr);
     EXPECT_EQ(Gear_Row("res_all")->minRarity, 3);
@@ -524,7 +524,7 @@ TEST(Gear, RangeInterpolates) {
 
 TEST(Gear, EligibleByKindAndRarity) {
     ASSERT_TRUE(Composed_Load());
-    const std::vector<std::string> sword = { "dmg_pct", "add_heat", "add_cold", "add_energy", "atk_speed", "poise_dmg", "stamina_cost", "durability" };
+    const std::vector<std::string> sword = { "dmg_pct", "add_heat", "add_cold", "add_energy", "atk_speed", "crit_chance", "crit_dmg", "poise_dmg", "stamina_cost", "durability" };
     EXPECT_EQ(Gear_EligibleIds("weapon_sword", Composed_MakeData("bronze"), 2), sword);
     const std::vector<std::string> chest = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "lighter", "durability" };
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 2), chest);
@@ -540,7 +540,7 @@ TEST(Gear, RangedKindUsesTheRangedRows) { // (#3386)
     const GearMods m = Gear_ModsOf("ranged", d);
     EXPECT_NEAR(m.get("add_cold"), 1.5f, 1e-4f);
     EXPECT_FLOAT_EQ(m.get("dmg_pct"), 0.0f) << "dmg_pct is a weapon-kind row, not ranged";
-    const std::vector<std::string> want = { "add_heat", "add_cold", "add_energy" };
+    const std::vector<std::string> want = { "add_heat", "add_cold", "add_energy", "crit_chance", "crit_dmg" };
     EXPECT_EQ(Gear_EligibleIds("ranged", "", 2), want);
 }
 
@@ -555,11 +555,11 @@ TEST(Gear, ModsClampAndSum) {
         EXPECT_NEAR(m.get("dmg_pct"), 0.44f, 1e-4f);
         EXPECT_NEAR(m.get("durability"), 0.15f, 1e-4f);
     }
-    // crit_dmg is live=0 -> skipped
+    // crit_dmg is live since #3356: read like any affix
     {
         std::string d = ItemData::Set(sword, "a", "crit_dmg:100");
         GearMods m = Gear_ModsOf("weapon_sword", d);
-        EXPECT_EQ(m.get("crit_dmg"), 0.0f);
+        EXPECT_GT(m.get("crit_dmg"), 0.05f);
     }
     // empty data -> empty mods
     {
