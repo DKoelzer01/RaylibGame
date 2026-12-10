@@ -511,8 +511,8 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         } else if (!holes.empty())
             out.ladders.push_back(SpLadder{ (int)i, 2 * (R.x + 1), 0, 2 * (R.y + 1), base - st->storeyCells, base });
     }
-    // (#3244 D3) Shutters and sills: a projecting Slab sill under each window and Panel shutters at the
-    // window sides, one cell outside the wall face.
+    // (#3244 D3) Shutters and sills: a thin Board sill lying on the bu under each window and thin Board shutters
+    // flat against the wall face at the window sides, one cell outside the wall face.
     std::set<std::array<int, 3>> occ; // cells already taken by built parts
     {
         std::vector<std::pair<Int3, CellShape>> fp;
@@ -551,11 +551,11 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 int x, z;
                 if (lineX) { x = a; z = dz < 0 ? 2 * by - 1 : 2 * by + 2; }
                 else { z = a; x = dx < 0 ? 2 * bx - 1 : 2 * bx + 2; }
-                // (a) Sill: a projecting Slab under the window's lowest course.
+                // (a) Sill: a thin Board on top of the cell under the window's lowest course, projecting one cell.
                 if (st->windowSillOut && lv == lvLo)
-                    tryAdd(PartType::Slab, Int3{ x, base + 2 * lv - 1, z }, 0, trimM, SpRole::Trim, k);
-                // (b) Shutters: a two-course Panel at each side bu of the window, when that bu is an
-                // exterior wall with no window of its own.
+                    tryAdd(PartType::Board, Int3{ x, base + 2 * lv - 1, z }, (uint8_t)SpOrientX(Int3{ 0, -1, 0 }), trimM, SpRole::Trim, k);
+                // (b) Shutters: a two-course thin Board flat against the wall at each side bu of the window, when
+                // that bu is an exterior wall with no window of its own.
                 if (st->windowShutters)
                     for (int s = -1; s <= 1; s += 2) {
                         const int nbx = lineX ? bx + s : bx;
@@ -573,7 +573,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                             int sx2, sz2;
                             if (lineX) { sx2 = na; sz2 = dz < 0 ? 2 * by - 1 : 2 * by + 2; }
                             else { sz2 = na; sx2 = dx < 0 ? 2 * bx - 1 : 2 * bx + 2; }
-                            tryAdd(PartType::Panel, Int3{ sx2, base + 2 * lv + yy, sz2 },
+                            tryAdd(PartType::Board, Int3{ sx2, base + 2 * lv + yy, sz2 },
                                    (uint8_t)SpOrientX(Int3{ dx, 0, dz }), trimM, SpRole::Window, k);
                         }
                     }
@@ -1289,8 +1289,8 @@ TEST(StructShell, FacadeTrim) {
     }
 }
 TEST(StructShell, ShuttersAndSills) {
-    // (#3244 D3) Shutters and sills: medieval cottages get Window-role Panels and Trim Slabs outside the
-    // windows; the colony style has neither.
+    // (#3244 D3) Shutters and sills: medieval cottages get Window-role and Trim-role Boards outside the windows;
+    // the colony style has neither.
     int wf = 0, pn = 0, sl = 0;
     for (unsigned seed = 0; seed < 20; ++seed) {
         SiteBrief brief;
@@ -1303,15 +1303,14 @@ TEST(StructShell, ShuttersAndSills) {
         if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
         for (size_t j = 0; j < out.parts.size(); ++j) {
             if (SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window) ++wf;
-            else if (out.parts[j].type == PartType::Panel && out.roles[j] == SpRole::Window) ++pn;
-            else if (out.parts[j].type == PartType::Slab && out.roles[j] == SpRole::Trim) ++sl;
+            else if (out.parts[j].type == PartType::Board && out.roles[j] == SpRole::Window) ++pn;
+            else if (out.parts[j].type == PartType::Board && out.roles[j] == SpRole::Trim) ++sl;
         }
     }
     EXPECT_GT(pn, 0);
     EXPECT_GT(sl, 0);
     EXPECT_LE(pn, 4 * wf);
-    // (#3244 P1) The recessed sill course adds two Slabs per window on top of the projecting sills.
-    EXPECT_LE(sl, 4 * wf);
+    EXPECT_LE(sl, 2 * wf);
     int cpn = 0;
     for (unsigned seed = 0; seed < 10; ++seed) {
         SiteBrief brief;
@@ -1321,7 +1320,7 @@ TEST(StructShell, ShuttersAndSills) {
         std::vector<SpIssue> issues;
         if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
         for (size_t j = 0; j < out.parts.size(); ++j)
-            if (out.parts[j].type == PartType::Panel && out.roles[j] == SpRole::Window) ++cpn;
+            if (out.parts[j].type == PartType::Board && out.roles[j] == SpRole::Window) ++cpn;
     }
     EXPECT_EQ(cpn, 0);
 }
