@@ -128,7 +128,11 @@ SCENARIO("elites/strike") {
             c.waitingFor("the blast");
             return false;
         }
-        if (c.t < 0.5) { c.waitingFor("the blast"); return false; } // (the blast resolves in the next animals update)
+        // (a hit that kills is finished by the animals update, which then resolves the blast: wait for the death and a moment)
+        static double goneAt = -1.0;
+        if (Animals_FindNet(S.net) >= 0) { c.waitingFor("the volatile one to fall"); return false; }
+        if (goneAt < 0.0) goneAt = c.t;
+        if (c.t < goneAt + 0.3) { c.waitingFor("the blast"); return false; }
         c.between("the blast hurt the player (0.9 x 8 heat, resisted)", 100.0f - survival.health, 2.0, 9.0);
         c.gt("and burns it", survival.status.burn, 0.0);
         S.spawned = false;
