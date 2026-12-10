@@ -3800,6 +3800,29 @@ TEST(SpellHost, RemoteHoldingFocusNeverBlocks) {
     remotes.erase(id); sessions.pop_back();
 }
 
+TEST(HostDefence, RemoteParryPaysXp) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SetAnimalTargets(UnitTest::FieldOnlyScene());
+    // installs the hook gAnimalDamageRemote; it never touches the scene with RAYLIBGAME_JOIN_CREATURE unset
+    // and no online sessions
+    const uint32_t id = 77;
+    Remote& r = remotes[id];
+    r.survival.parryStartedAt = SimTime();
+    r.survival.blocking = true;
+    r.lastHeld = 0;
+    DamageEvent e;
+    e.amount = 12.0f;
+    e.hasSource = true;
+    e.source = DVec3(0, 0, 5); // the player stands at the origin facing +z, so the source is in front
+    const RemoteHit rh = gAnimalDamageRemote(id, e);
+    EXPECT_TRUE(rh.known);
+    EXPECT_TRUE(rh.parried);
+    EXPECT_NEAR(r.skills.xp["shields"], 10.8, 1e-9); // "xp shields parry 6" x tier-2 scale 1.8 x worldXpRate 1.0
+    EXPECT_TRUE(r.skillsDirty);
+    EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
+    remotes.erase(id);
+}
+
 // (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.
 TEST(HostLoot, AJoinedKillersDropsGoIntoTheirBag) {
     const uint32_t id = 0xF3474;

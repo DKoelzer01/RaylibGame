@@ -130,8 +130,7 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
         if (cc->role == "weapon" || cc->role == "both") weaponKg = Composed_Stats(h.id, h.data).weight; // (#1220) only real weapons weigh
     }
     Combat_RefreshArmour(sv, weaponKg);
-    Combat_ApplyArmourPerks(sv, s.skills);
-    // (#3358: Armour perks, by the worn set's load class)
+    Combat_ApplyArmourPerks(sv, s.skills); // (#3358: Armour perks, by the worn set's load class)
     // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
     s.terrainTool.rmbBlocks = Combat_IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
     Combat_BlockStepFor(sv, s.skills, s.inventory.offHand().id, s.terrainTool.rmbBlocks, in.down(Act::Secondary), dt, &s == &LocalSession());
