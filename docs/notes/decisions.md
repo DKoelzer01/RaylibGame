@@ -761,3 +761,15 @@ question with options; GUESS numbers in the designs are not rulings.
 - **Cheap test ideas:** adopt them (steady-frame and teardown tests #3336, shader checks #3335, picture checks for
   invalid pixels, flicker and speckle under #1016).
 - All of it as reversible work: branches and PRs; pilot 2 merges.
+
+## TAA and render scale (user, 2026-12-09 12:39 CST, "Yes to suggested", #1924; design `Z:\claude-media\notes\lighting\2026-12-09-render-scale-and-taa-design-1924.md`)
+
+1. TAA is a fifth Anti-aliasing value (Off, FXAA, MSAA 2x, MSAA 4x, TAA), appended so saved values keep their meaning. The
+   default stays MSAA 2x; no preset system.
+2. Terrain detail Low forbids only MSAA; FXAA and TAA stay selectable. This changes the #302 rule that Low forces
+   anti-aliasing off.
+3. Default render scale 100 % for everyone, no automatic lowering. A one-click "Low-end" choice (Low + TAA + 67 %) can
+   come later.
+4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
+   step (B4) is built.
+5. No per-object motion vectors now; only if a capture shows creature or avatar trails.
