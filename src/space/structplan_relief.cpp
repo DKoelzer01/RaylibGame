@@ -285,6 +285,100 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
     }
 
+    // (#3244 P0) Door canopy: a hood over each door lintel that has an open gap below it.
+    if (st.Relief("canopy") >= 0) {
+        SpOcc occ = rebuildOcc();
+
+        const int roofM = BuildMaterialForItem(st.palette.roof.c_str());
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        const int dl = std::min(st.storeyCells / 2 - 1, (st.doorH + 1) / 2);
+        const int lintelY = 2 * dl;
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+
+        for (size_t i = 0; i < n0; ++i) {
+            // Identify door lintels: Block with role Trim or Arch with role Door at lintelY, even x and z.
+            const bool isLintel = (out.parts[i].type == PartType::Block && out.roles[i] == SpRole::Trim)
+                               || (out.parts[i].type == PartType::Arch && out.roles[i] == SpRole::Door);
+            if (!isLintel) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y != lintelY) continue;
+            if ((pos.x & 1) || (pos.z & 1)) continue;
+
+            // Check the 8 cells one course below (y-2 to y-1, x to x+1, z to z+1) are all empty (open door gap).
+            bool openGap = true;
+            for (int a = 0; a < 2 && openGap; ++a)
+                for (int b = 0; b < 2 && openGap; ++b)
+                    for (int c = 0; c < 2 && openGap; ++c)
+                        if (occ.cells.count({ pos.x + a, pos.y - 2 + b, pos.z + c }))
+                            openGap = false;
+            if (!openGap) continue;
+
+            // Face detection: exactly one of the 4 dirs has its neighbour bu outside all volumes.
+            const int bx = pos.x / 2, bz = pos.z / 2;
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            // Hood cells: the 4 outer-row cells along the wall at height lintelY.
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            Int3 cells[4];
+            if (nx != 0) {
+                cells[0] = { x0, lintelY, pos.z - 1 };
+                cells[1] = { x0, lintelY, pos.z };
+                cells[2] = { x0, lintelY, pos.z + 1 };
+                cells[3] = { x0, lintelY, pos.z + 2 };
+            } else {
+                cells[0] = { pos.x - 1, lintelY, z0 };
+                cells[1] = { pos.x, lintelY, z0 };
+                cells[2] = { pos.x + 1, lintelY, z0 };
+                cells[3] = { pos.x + 2, lintelY, z0 };
+            }
+
+            // Per cell, by culture: medieval = Slope, steampunk = upside-down Slab, other = Slab.
+            for (const Int3& cell : cells) {
+                PartType type;
+                uint8_t o;
+                int material;
+                SpRole role;
+
+                if (st.culture == "medieval") {
+                    type = PartType::Slope;
+                    o = SpOrientXY(Int3{ nz, 0, -nx }, Int3{ 0, 1, 0 });
+                    material = roofM;
+                    role = SpRole::Roof;
+                } else if (st.culture == "steampunk") {
+                    type = PartType::Slab;
+                    o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
+                    material = trimM;
+                    role = SpRole::Trim;
+                } else {
+                    type = PartType::Slab;
+                    o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
+                    material = trimM;
+                    role = SpRole::Trim;
+                }
+
+                if (o == 255 || material < 0) continue;
+                SpTryAdd(out, occ, m, Part{ type, placeInBox(type, o, cell), o, (uint8_t)material }, role, true);
+            }
+        }
+    }
+
     if (st.Relief("braces") >= 0) {
         SpOcc occ = rebuildOcc();
 
@@ -923,6 +1017,120 @@ TEST(StructRelief, CorniceAndCorbels) {
             }
         }
         EXPECT_GT(total, 5);
+    }
+}
+
+TEST(StructRelief, DoorCanopy) {
+    // Case A: medieval cottage small storeys 1 — canopy adds Slope+Roof parts
+    {
+        BuildingStyle st = *StructStyle_Get("medieval");
+        st.relief = { { "canopy", 1 } };
+
+        int added = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "cottage";
+            brief.culture = "medieval";
+            brief.size = "small";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+
+            // Count Slope+Roof before relief
+            int before = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Roof) ++before;
+
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            // Count Slope+Roof after relief
+            int after = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Roof) ++after;
+
+            added += (after - before);
+
+            // Assert no two parts share a cell
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+            }
+        }
+        EXPECT_GT(added, 8);
+    }
+
+    // Case B: steampunk hall medium storeys 1 — canopy adds Slab+Trim parts
+    {
+        BuildingStyle st = *StructStyle_Get("steampunk");
+        st.relief = { { "canopy", 1 } };
+
+        int added = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "steampunk";
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+
+            // Count Slab+Trim before relief
+            int before = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++before;
+
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            // Count Slab+Trim after relief
+            int after = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++after;
+
+            added += (after - before);
+
+            // Assert no two parts share a cell
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+            }
+        }
+        EXPECT_GT(added, 8);
     }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
