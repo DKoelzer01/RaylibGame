@@ -21,9 +21,10 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
     tool timeout, repeating until exit 0. No repeated `code_worker_wait` / `delegate_wait` polling calls. Then pick up the
     result (`delegate_report`, the job output). (Two coordinators idled for hours on 2026-12-08 after ending a turn with a
     job or delegate pending and nothing to wake them.)
-  - **Review (reworked 2026-12-10, #3605):** every diff is read, in three layers. A `review` delegate does the first pass
-    (one verdict per job: ok / nit / wrong, with the line and why). The topic subagent checks those verdicts against the
-    issue and opens the diffs the delegate flagged or was unsure of. The coordinator does the final review before `ready`
+  - **Review (reworked 2026-12-10, #3605, #3614):** every diff is read, in three layers. A `review` delegate does the first
+    pass (one verdict per job: ok / nit / wrong, with the line and why), and Haiku gates answer the mechanical yes/no
+    questions (diff inside the job's files, named tests ran and passed). The topic subagent checks those verdicts against
+    the issue and opens the diffs the delegate or a gate flagged. The coordinator does the final review before `ready`
     (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the spec (through the delegate, one
     correction) and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the
     coordinator who does the final review).
@@ -35,5 +36,6 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
   - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
     (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
   - Architecture, high-level design, planning and the final review stay with Claude sessions; delegates draft specs,
-    splits, first-pass reviews and CI triage (CLAUDE.md, "Local models draft, Claude checks"); code_worker writes the code.
+    splits, first-pass reviews and CI triage (CLAUDE.md, "Local models draft, Claude checks"); a Sonnet subagent checks
+    the spec but not the split (#3614); Haiku runs only mechanical gates; code_worker writes the code.
   Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
