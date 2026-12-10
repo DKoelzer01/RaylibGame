@@ -2565,7 +2565,7 @@ namespace {
         for (auto& o : world.objects) {
             Planetoid* p = dynamic_cast<Planetoid*>(o.get());
             if (!p || !p->netId) continue;
-            if (p->plots && p->plots->partCount() > 0) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
+            if (p->plots && p->plots->hasContent()) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
             if (p->edits && !p->edits->empty()) snaps.push_back({ p->netId, p->edits }); // immutable: later edits make a new one
         }
         job.regions = std::async(std::launch::async, [snaps]() {

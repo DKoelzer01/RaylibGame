@@ -1783,6 +1783,11 @@ int PlotSet::partCount() const {
     return n;
 }
 
+bool PlotSet::hasContent() const {
+    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) return true;
+    return false;
+}
+
 void PlotSet::save(FILE* f) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
@@ -1951,6 +1956,29 @@ TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
     EXPECT_EQ(Plot::MicroLodFor(127.9f), 1);
     EXPECT_EQ(Plot::MicroLodFor(128.0f), 2);
     EXPECT_EQ(Plot::MicroLodFor(500.0f), 2);
+}
+
+// (#3405) A plot set whose plots hold only microblock bits (no parts) has content, survives a save and a load.
+TEST(PlotMicroSave, BitsOnlyPlotSetHasContentAndSurvivesSave) {
+    PlotSet empty;
+    EXPECT_FALSE(empty.hasContent());
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    EXPECT_FALSE(set.hasContent()) << "a plot with nothing in it";
+    ASSERT_TRUE(p->microApply(MicroEdit{ { 0, 0, 0 }, { 4, 4, 4 }, 2 }).ok);
+    EXPECT_EQ(set.partCount(), 0);
+    EXPECT_TRUE(set.hasContent());
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    EXPECT_TRUE(back.hasContent());
+    ASSERT_EQ(back.plots.size(), 1u);
+    EXPECT_EQ(back.plots[0]->micro.at(Int3{ 0, 0, 0 }).bitCount(2), 64);
 }
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any

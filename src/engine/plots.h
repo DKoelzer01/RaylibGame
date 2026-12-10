@@ -317,6 +317,7 @@ public:
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
+    bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     void save(FILE* f) const;
     bool load(FILE* f);
 private:
