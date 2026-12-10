@@ -532,6 +532,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                             if (windowSet.count({ k, nbx, nby, ol, o })) nbWindow = true;
                         if (nbWindow) continue;
                         if (wallSet.count({ k, { nbx, nby } }) == 0) continue;
+                        if (gaps.count({ k, nbx, nby, lv })) continue; // a door or module gap there: nothing behind the panels
                         if (!outsideBU(k, nbx + dx, nby + dz)) continue;
                         const int an = lineX ? 2 * nbx : 2 * nby; // the neighbour's along-cell nearest the window
                         const int na = s < 0 ? an + 1 : an;
