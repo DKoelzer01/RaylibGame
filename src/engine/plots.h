@@ -240,6 +240,8 @@ public:
     int partCount() const { return livePartCount; }
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
+    // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
+    static int MicroLodFor(float distM);
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
@@ -297,6 +299,7 @@ private:
     std::shared_ptr<MicroJobState> microJobs;
     std::unordered_map<Int3, Mesh> microMeshes;
     std::unordered_map<Int3, Mesh> microFarMeshes; // (#3405) the same sections downsampled, drawn past 48 m
+    std::unordered_map<Int3, int> microLod; // (#3405) the last draw's micro LOD per section, so drawDepth (no eye) picks the mesh draw used
     void updateMicro(const PlanetField* field);
 };
 

@@ -1452,6 +1452,15 @@ static Texture2D PartTiles() {
     return tex;
 }
 
+// (#3405) The micro meshes' near/far LOD switch, in metres of view distance.
+static constexpr float kMicroNearM = 48.0f, kMicroFarM = 128.0f;
+
+int Plot::MicroLodFor(float distM) {
+    if (distM < kMicroNearM) return 0; // the near mesh
+    if (distM < kMicroFarM) return 1; // the far mesh takes over
+    return 2; // past it the bits are not drawn at all
+}
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
@@ -1494,24 +1503,25 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
         }
     }
     // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
-    constexpr float kMicroNearM = 48.0f, kMicroFarM = 128.0f; // the near/far LOD switch, in metres of view distance
     for (const auto& kv : microMeshes) {
         if (!kv.second.vaoId) continue;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
         const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        const float d = Vector3Distance(centre, eye);
+        microLod[kv.first] = MicroLodFor(d); // drawDepth has no eye: it draws what this draw decided
         if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
-        if (Vector3Distance(centre, eye) >= kMicroNearM) continue; // the far mesh takes over from here
+        if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
         DrawMesh(kv.second, material, model);
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
     for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
         if (!kv.second.vaoId) continue;
-        if (microMeshes.count(kv.first)) continue;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
         const Vector3 centre = Vector3Transform({ half, half, half }, model);
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
         const float d = Vector3Distance(centre, eye);
-        if (d < kMicroNearM || d >= kMicroFarM) continue;
+        microLod[kv.first] = MicroLodFor(d);
+        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        if (MicroLodFor(d) != 1) continue;
         DrawMesh(kv.second, material, model);
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
@@ -1523,8 +1533,19 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         if (kv.second.mesh.vaoId) DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
     }
-    for (const auto& kv : microMeshes) // (#3405)
-        if (kv.second.vaoId) DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+    // (#3405) The micro meshes at the LOD the last draw used for them (missing: the near mesh).
+    for (const auto& kv : microMeshes) {
+        if (!kv.second.vaoId) continue;
+        auto it = microLod.find(kv.first);
+        const int lod = it != microLod.end() ? it->second : 0;
+        if (lod == 0) DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+    }
+    for (const auto& kv : microFarMeshes) {
+        if (!kv.second.vaoId) continue;
+        auto it = microLod.find(kv.first);
+        const int lod = it != microLod.end() ? it->second : 0;
+        if (lod == 1) DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1921,6 +1942,16 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1098): stone buildings need bricks; loose ground and raw stone are terrain only ----
 #include "unit_helpers.h"
+
+// (#3405) The micro LOD bands: the near mesh up to 48 m, the far one to 128 m, nothing past it.
+TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
+    EXPECT_EQ(Plot::MicroLodFor(10.0f), 0);
+    EXPECT_EQ(Plot::MicroLodFor(47.9f), 0);
+    EXPECT_EQ(Plot::MicroLodFor(48.0f), 1);
+    EXPECT_EQ(Plot::MicroLodFor(127.9f), 1);
+    EXPECT_EQ(Plot::MicroLodFor(128.0f), 2);
+    EXPECT_EQ(Plot::MicroLodFor(500.0f), 2);
+}
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
 // of the 6 faces of a block, in each of the 24 orientations, sits flush - every cell in front of the face, the nearest ones
