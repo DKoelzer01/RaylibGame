@@ -142,7 +142,7 @@ int Animals_PennedCount();                                   // near the player,
 // last heard, dropping any not heard of for 3 s. A client's swing at an animal is a request (gAnimalHitRequest); the server
 // checks it, applies the damage, and credits the drops to that player.
 inline bool gAnimalsReplicated = false;
-inline std::function<void(uint64_t netId, int flags)> gAnimalHitRequest; // flags (#1509): 1 heavy, 2 from behind
+inline std::function<void(uint64_t netId, int flags, const std::string& item, const std::string& data)> gAnimalHitRequest; // flags (#1509): 1 heavy, 2 from behind; item + data (#3472): the held copy as its record
 // A client's feed (action 1) and take-the-product (2: shear, milk, eggs) go to the server too (slice 2).
 inline std::function<void(uint64_t netId, int action)> gAnimalUseRequest;
 // The server's other players, for the animals to mind (slice 2): flee, follow their food, hunt, bite. The host lists them each

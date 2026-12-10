@@ -822,7 +822,11 @@ bool NetProto_Test() {
               fabs(b.entries[0].pos.y - a.entries[0].pos.y) < 0.001 && fabs(b.entries[0].health - 17.5f) < 0.06f && b.entries[0].flags == 3 && b.removed == a.removed, "animals");
         samples.push_back(s);
         MsgAnimalHit h{ 0x2000000000000005ull, 0, 3 }, hb; std::vector<uint8_t> s2; // (#1509) a heavy hit from behind
-        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 0 && hb.flags == 3, "animal hit (flags)"); samples.push_back(s2);
+        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 0 && hb.flags == 3 && hb.item.empty() && hb.data.empty(), "animal hit (flags)"); samples.push_back(s2);
+        MsgAnimalHit hr{ 0x2000000000000005ull, 0, 0, "weapon_sword", "r=2;a=add_heat:2000" }, hrb; // (#3472) the held copy's record
+        check(RoundTrip(hr, hrb) && hrb.item == "weapon_sword" && hrb.data == "r=2;a=add_heat:2000", "animal hit (record)");
+        MsgAnimalHit hx = hr, hxb; hx.data = "a b=c";
+        check(!RoundTrip(hx, hxb), "animal hit: a malformed record is a malformed message (#3472)");
         MsgDamage dm{ 8.0f, 2, true, 1, DVec3{ 10.0, 60000.0, -3.0 }, 3.0f, 0x2000000000000005ull }, db; std::vector<uint8_t> s3;
         check(RoundTrip(dm, db, &s3) && db.amount == 8.0f && db.kind == 2 && db.hasSource && db.knockback == 3.0f && db.sourceId == dm.sourceId && fabs(db.local.y - 60000.0) < 0.001, "damage"); samples.push_back(s3);
         { // (#1343, #1364) creature shots and events
@@ -842,11 +846,13 @@ bool NetProto_Test() {
             check(!NetRead(br, bad), "creature fx: a shot kind past the table is malformed");
         }
         { // (#1222) a throw or shot from a joined player
-            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f, 5 }, b; std::vector<uint8_t> s;
+            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f, "weapon_spear", "r=2;a=add_heat:2000" }, b; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.body == 2ull && fabs(b.pos.y - 60001.5) < 0.001 && fabs(b.dir.x - 0.6f) < 1e-3f && fabs(b.dir.z - 0.8f) < 1e-3f &&
-                  fabs(b.draw - 0.75f) < 0.005f && b.cell == 5, "fire");
-            MsgFire nc = a, nb; nc.cell = -1;
-            check(RoundTrip(nc, nb) && nb.cell == -1, "fire: no cell round-trips as -1 (#3397)");
+                  fabs(b.draw - 0.75f) < 0.005f && b.item == "weapon_spear" && b.data == "r=2;a=add_heat:2000", "fire");
+            MsgFire nc = a, nb; nc.item.clear(); nc.data.clear();
+            check(RoundTrip(nc, nb) && nb.item.empty() && nb.data.empty(), "fire: no record round-trips empty (#3472)");
+            MsgFire bad = a, badb; bad.data = "a b=c";
+            check(!RoundTrip(bad, badb), "fire: a malformed record is a malformed message (#3472)");
             samples.push_back(s);
             MsgFire z{ 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 0.0f }, 0.0f }, zb;
             check(!RoundTrip(z, zb), "fire: no aim is malformed");
@@ -1075,8 +1081,8 @@ bool NetRead(NetReader& r, MsgAnimals& m) {
     for (uint64_t i = 0; i < k && r.ok; ++i) m.removed.push_back(r.varu());
     return Done(r);
 }
-void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); w.u8(m.flags); } // (#1509) flags
-bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); m.flags = r.u8(); if (m.action > 2 || m.flags > 3) r.ok = false; return Done(r); } // (#1509)
+void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); w.u8(m.flags); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); } // (#1509) flags; (#3472) the held copy's record
+bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); m.flags = r.u8(); m.item = r.str(64); m.data = r.str(255); if (m.action > 2 || m.flags > 3 || !ItemData::Valid(m.data)) r.ok = false; return Done(r); } // (#1509); (#3472) a malformed record is a malformed message
 // (#1343, #1364) Creature shots and events.
 void NetWrite(NetWriter& w, const MsgCreatureFx& m) {
     Id(w, NetMsg::CreatureFx);
@@ -1499,11 +1505,12 @@ bool NetRead(NetReader& r, MsgTeamState& m) {
 void NetWrite(NetWriter& w, const MsgFire& m) {
     Id(w, NetMsg::Fire); w.varu(m.body); w.pos(m.pos); w.f32(m.dir.x); w.f32(m.dir.y); w.f32(m.dir.z);
     w.u8((uint8_t)std::lround(std::clamp(m.draw, 0.0f, 1.0f) * 255.0f));
-    w.varu(m.cell >= 0 && m.cell < 4096 ? (uint64_t)m.cell + 1 : 0); // (#3397) cell + 1; 0 = none
+    w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); // (#3472) the copy fired as its record (as MsgGearBench)
 }
 bool NetRead(NetReader& r, MsgFire& m) {
     m.body = r.varu(); m.pos = r.pos(); m.dir.x = r.f32(); m.dir.y = r.f32(); m.dir.z = r.f32(); m.draw = r.u8() / 255.0f;
-    const uint64_t cell1 = r.varu(); m.cell = cell1 >= 1 && cell1 <= 4096 ? (int)cell1 - 1 : -1; // (#3397) out of range = none
+    m.item = r.str(64); m.data = r.str(255);
+    if (!ItemData::Valid(m.data)) r.ok = false; // (#3472) a malformed record is a malformed message
     const float len2 = m.dir.x * m.dir.x + m.dir.y * m.dir.y + m.dir.z * m.dir.z;
     if (!(len2 > 0.81f && len2 < 1.21f)) r.ok = false; // (an aim is a unit vector; NaN fails too)
     return Done(r);
