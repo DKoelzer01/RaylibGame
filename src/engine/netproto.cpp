@@ -1556,7 +1556,8 @@ bool NetRead(NetReader& r, MsgTomePages& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) m.pages.push_back(r.str(kMaxTomePageId));
     return Done(r);
 }
-// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
+// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.
+static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
 // (#2595) inscribe a spell program into a slot of a focus
 void NetWrite(NetWriter& w, const MsgFocusEdit& m) {
     Id(w, NetMsg::FocusEdit); w.str(m.item.substr(0, kMaxFocusItemId)); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
