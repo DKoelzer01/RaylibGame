@@ -187,6 +187,7 @@ struct Animal {
     bool fleeFromPlayer = false; // (#1850) the threat is the player: fleeFrom follows them each step (else it stays put: a predator, a fire)
     uint32_t rng = 1;
     uint8_t elite = 0;                 // (#3355) 0 = plain, else the elite mod's id (1..Elites_Count())
+    double xpPaid = 0.0; // (#3477) the combat-XP hit share already paid for hits on this creature (0..kHitShare); caps healers and chip farming
     float leeched = 0.0f;              // (#3355) Vampiric: health healed this fight, capped per fight
     float dmgScale = 1.0f;             // (#3355) Splitting pieces hit at 0.6; plain creatures at 1
     float shieldHp = -1.0f;            // (#3355) Shielded: -1 = full barrier
@@ -961,6 +962,13 @@ std::pair<std::string, std::string> Animals_SpeciesOf(int i) {
 }
 int Animals_EliteOf(int index) { // (#3355) the elite modifier id of animal `index` (0: plain or out of range)
     return index >= 0 && index < (int)animals.size() ? animals[index].elite : 0;
+}
+float Animals_HealthOf(int index) { return index >= 0 && index < (int)animals.size() ? animals[index].health : 0.0f; } // (#3477) health of animal `index` (0 out of range)
+double Animals_XpPaidOf(int index) { // (#3477) its Animal::xpPaid (0 out of range)
+    return index >= 0 && index < (int)animals.size() ? animals[index].xpPaid : 0.0;
+}
+void Animals_SetXpPaid(int index, double paid) { // (#3477) no-op out of range
+    if (index >= 0 && index < (int)animals.size()) animals[index].xpPaid = paid;
 }
 bool Animals_SpeciesStats(const std::string& id, float& health, float& walk, float& run) {
     LoadSpecies();
@@ -2783,6 +2791,11 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     std::sort(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) { return x.i > y.i; }); // a kill removes it: high first
     for (const Hit& h : hits) {
         const Animal& a = animals[h.i];
+        const float hpBefore = a.health, maxHp = species[a.species].health; // (#3477) what must survive a kill
+        const std::string sid = species[a.species].id;
+        const bool eliteHit = a.elite != 0;
+        const uint64_t netIdHit = a.netId;
+        double paid = a.xpPaid;
         gMelee.struck.push_back(a.netId);
         DamageEvent e;
         e.amount = Melee_Damage(base, gMelee);
@@ -2803,18 +2816,21 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
           e.fromFront = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(eye, a.pos.toFloat()))) > cosf((fs ? fs->shieldArcDeg : 60.0f) * DEG2RAD); }
         survival.lastDealtAt = now;
         ++gMeleeHits;
-        SkillPlay_MeleeHitXp(HeldSkillItem(), base, species[a.species].health, species[a.species].id, a.elite != 0); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         Noise_Emit(here->id, eye, NoiseTune::kHit, simClock, kPlayerPercept); // (#1224) combat is loud
         if (gAnimalsReplicated) {
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
-            { const Resistances& rs = ResistOf(a); const float v1 = Damage_Apply(e.amount, e.type, rs); const float v2 = e.extraAmount > 0.0f ? Damage_Apply(e.extraAmount, e.extraType, rs) : 0.0f; DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
+            float v1 = 0.0f, v2 = 0.0f; // (#3477) the predicted amounts, kept in scope for the XP call below
+            { const Resistances& rs = ResistOf(a); v1 = Damage_Apply(e.amount, e.type, rs); v2 = e.extraAmount > 0.0f ? Damage_Apply(e.extraAmount, e.extraType, rs) : 0.0f; DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
+            SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, v1 + v2, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
             if (hs && hs->corrode > 0 && ToolOf(terrainTool.heldTool).type != ToolType::Hands) ToolWear_OnStroke(terrainTool.heldTool, std::max(1, hs->corrode / 3)); // (#1226) a tool that strikes an ooze corrodes
             float dealt = 0.0f;
-            Animals_HitEvent(h.i, e, &dealt);
+            const bool fell = Animals_HitEvent(h.i, e, &dealt);
             DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, e.crit, false);
+            SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, fell, dealt, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         }
+        if (h.i < (int)animals.size() && animals[h.i].netId == netIdHit) animals[h.i].xpPaid = paid; // (a kill removed it)
     }
 }
 } // namespace
@@ -3582,7 +3598,6 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     if (a.health <= 0.0f) { Kill(i, &drops, false, player, combatLevel, gear); return true; }
     return false;
 }
-float Animals_HealthOf(int index) { return index >= 0 && index < (int)animals.size() ? animals[index].health : 0.0f; }
 
 bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before) {
     const int i = Animals_FindNet(netId);

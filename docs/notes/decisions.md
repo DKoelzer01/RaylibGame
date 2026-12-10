@@ -813,3 +813,11 @@ question with options; GUESS numbers in the designs are not rulings.
 4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
    step (B4) is built.
 5. No per-object motion vectors now; only if a capture shows creature or avatar trails.
+
+## Combat XP scales by damage (user, 2026-12-10 06:20 CST, #3477)
+
+Combat XP (melee and ranged share the path) scales by the damage dealt. A hit pays the fight's XP times the share of the
+creature's max health it took (overkill does not count); the kill pays the rest, so a whole fight pays about what it did
+before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `skillplay.h`): a fight pays
+`SkillPlay_MeleeXp x kFightHits (5)`, hits pay `kHitShare` (0.6) of it, the kill 0.4; the hit share paid per creature is capped
+(`Animal::xpPaid`) so a healer cannot be farmed. Melee now pays a `kill_<skill>` event too.
