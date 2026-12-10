@@ -1653,14 +1653,19 @@ namespace {
         for (const Session& s : sessions) if (s.online) SendTeamState(s);
     }
     // Into another team. A joiner who was alone keeps their progress: their book is merged into the team's (#861, the user
-    // on #604), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
+    // on #604), their research into the team's research and the emptied team's stores are cleared (nothing of its id stays,
+    // #3467), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
     // across: that team keeps its book (leaving or a kick is SplitOff: a team of one with a copy, unchanged), except the
     // map they explored themselves, which comes with them (the user, on #1886).
     void JoinTeam(const Session& s, int team) {
         const int from = Teams_Of(s.uuid);
         if (from) TeamQuests_Book(from); // (loaded from its record now: Teams_Move removes an emptied team's record)
         const int emptied = Teams_Move(s.uuid, team);
-        if (emptied) { if (emptied == from) TeamQuests_Merge(from, team); TeamQuests_Forget(emptied); Claims_MoveTeam(emptied, team); } // (#343) its claims go with them
+        if (emptied) {
+            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
+            TeamQuests_Forget(emptied); TeamStore_Forget(emptied); // (#3467) the id is reused: nothing of it stays
+            Claims_MoveTeam(emptied, team);
+        } // (#343) its claims go with them
         if (Teams_Of(s.uuid) == team) TeamQuests_CarryPlayer(s.uuid, team); // (#1886)
         SendQuestBook(s.conn, team);
     }
