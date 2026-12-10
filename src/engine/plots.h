@@ -27,6 +27,7 @@
 class Planetoid;
 class PlanetField;
 struct RenderContext;
+struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
 
 constexpr float kCellSize = 0.5f;   // m
 constexpr int kSectionCells = 16;   // cells per section edge (8 m)
@@ -190,6 +191,7 @@ public:
     uint32_t refundTo = 0;              // (#854) a server: the player whose removal is next to reach the factory (its machines' contents go to them)
     std::unordered_map<Int3, MicroCell> micro; uint32_t microVersion = 0; Int3 microMin{1,1,1}, microMax{0,0,0}; // (#3405) microblocks; their own version, bounds (inclusive cells, min > max when none; grow only)
     MicroResult microApply(const MicroEdit& e); // (#3405) bits in or out of the box; the part version and the meshes stay
+    MicroResult microApplyNet(const NetMicro& m); // (#3405) the shared apply for a client's PlotEdit and the host: boxes in order
     bool microBlocks(Int3 cell, const CellShape& s) const; // any bit of the cell inside the shape
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
     // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).

@@ -1,5 +1,6 @@
 // (#3405) Micro: the bits (1/16 cell) a part's cell shape fills. See plots.h.
 #include "plots.h"
+#include "netproto.h" // (#3405) NetMicro, the wire form of a micro edit
 
 #include <algorithm>
 #include <deque>
@@ -142,6 +143,30 @@ MicroResult Plot::microApply(const MicroEdit& e) {
     return r;
 }
 
+// (#3405) The same edit as it arrives over the wire: every box of the NetMicro becomes one MicroEdit at the origin's plot
+// bits, applied in order. A Stamp (mode 2) is the client's ask the host expands into boxes itself, so it never lands here.
+MicroResult Plot::microApplyNet(const NetMicro& m) {
+    MicroResult r;
+    if (m.boxes.empty() || m.mode > 2) { r.ok = false; return r; } // no boxes, or a mode this plot does not apply
+    std::vector<MicroEdit> edits; // the boxes, in the message's order
+    edits.reserve(m.boxes.size());
+    for (const NetMicroBox& b : m.boxes) {
+        const int lo[3] = { (int)m.x + b.ox, (int)m.y + b.oy, (int)m.z + b.oz }; // the message's origin in plot bits
+        const int hi[3] = { lo[0] + b.sx, lo[1] + b.sy, lo[2] + b.sz };
+        for (int a = 0; a < 3; ++a) if (hi[a] - lo[a] < 1 || hi[a] - lo[a] > kMicroEditMax) { r.ok = false; return r; } // a box is 1..64 bits per axis
+        edits.push_back(MicroEdit{ { lo[0], lo[1], lo[2] }, { hi[0], hi[1], hi[2] }, m.material, m.mode == 0 });
+    }
+    if (m.mode == 2) { r.ok = false; return r; } // a stamp name is the client's ask: the host expands it into boxes itself
+    for (const MicroEdit& e : edits) {
+        const MicroResult one = microApply(e);
+        r.added += one.added; r.skipped += one.skipped;
+        r.removed = MergeRemoved(r.removed, one.removed);
+        r.changed = r.changed || one.changed;
+        if (!one.ok) { r.ok = false; return r; } // the layer cap: the boxes applied so far stay, the host refuses the edit
+    }
+    return r;
+}
+
 bool Plot::microBlocks(Int3 cell, const CellShape& s) const {
     auto it = micro.find(cell);
     if (it == micro.end()) return false;
@@ -174,6 +199,17 @@ int BitCount(const MicroMask& m) {
     int n = 0;
     for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z) n += BitCount16(m.rows[y][z]);
     return n;
+}
+// Two micro cells hold the same bits: the same layers, in the same order, with the same rows.
+bool SameMicro(const MicroCell& a, const MicroCell& b) {
+    if (a.layers.size() != b.layers.size()) return false;
+    for (size_t i = 0; i < a.layers.size(); ++i) {
+        if (a.layers[i].material != b.layers[i].material) return false;
+        for (int y = 0; y < kMicroBits; ++y)
+            for (int z = 0; z < kMicroBits; ++z)
+                if (a.layers[i].rows[y][z] != b.layers[i].rows[y][z]) return false;
+    }
+    return true;
 }
 }
 
@@ -310,5 +346,88 @@ TEST(PlotMicro, TooLongRefusedAtomically) {
     EXPECT_FALSE(r.changed);
     EXPECT_TRUE(p.micro.empty());
     EXPECT_EQ(p.microVersion, microVersion);
+}
+
+// ---- (#3405) Plot::microApplyNet ----
+
+// The boxes of a NetMicro land where the same two boxes would land as direct edits: the same bits, the same total.
+TEST(PlotMicroNet, AddBoxesMatchesDirectApply) {
+    Plot p, q;
+    NetMicro m; // two disjoint boxes of 4 x 2 x 2 bits, the second one cell over on x
+    m.mode = 0; m.material = 2;
+    m.boxes = { { 0, 0, 0, 4, 2, 2 }, { 16, 0, 0, 4, 2, 2 } };
+    const MicroResult r = p.microApplyNet(m);
+    EXPECT_TRUE(r.ok);
+    const MicroResult a = q.microApply(MicroEdit{ { 0, 0, 0 }, { 4, 2, 2 }, 2 });
+    const MicroResult b = q.microApply(MicroEdit{ { 16, 0, 0 }, { 20, 2, 2 }, 2 });
+    EXPECT_EQ(r.added, a.added + b.added) << "the two boxes added " << a.added << " and " << b.added << " bits";
+    EXPECT_EQ(r.skipped, a.skipped + b.skipped);
+    ASSERT_EQ(p.micro.size(), q.micro.size());
+    for (const auto& kv : q.micro) {
+        const auto it = p.micro.find(kv.first);
+        ASSERT_TRUE(it != p.micro.end()) << "cell (" << kv.first.x << ", " << kv.first.y << ", " << kv.first.z << ")";
+        EXPECT_TRUE(SameMicro(it->second, kv.second)) << "cell (" << kv.first.x << ", " << kv.first.y << ", " << kv.first.z << ")";
+    }
+}
+
+// A Remove over the bits a plot holds gives them back by material, and the cells go away.
+TEST(PlotMicroNet, RemoveRefundsByMaterial) {
+    Plot p;
+    NetMicro add; // 2 x 2 x 2 cells of material 3 at the origin: 32 x 32 x 32 plot bits
+    add.mode = 0; add.material = 3;
+    add.boxes = { { 0, 0, 0, 32, 32, 32 } };
+    const MicroResult a = p.microApplyNet(add);
+    ASSERT_TRUE(a.ok);
+    EXPECT_EQ(a.added, 32768) << "32 * 32 * 32 bits";
+    NetMicro rem; // the same box taken out again
+    rem.mode = 1; rem.material = 3;
+    rem.boxes = { { 0, 0, 0, 32, 32, 32 } };
+    const MicroResult r = p.microApplyNet(rem);
+    EXPECT_TRUE(r.ok);
+    EXPECT_TRUE((r.removed == std::vector<std::pair<uint8_t,int>>{ { 3, 32768 } }));
+    EXPECT_TRUE(p.micro.empty()) << "a cell without bits holds no entry";
+    EXPECT_EQ(p.microVersion, 2u) << "one bump per NetMicro edit that changed a bit";
+}
+
+// A Stamp is the client's ask the host expands itself, and a mode above 2 is not a mode: both are refused outright.
+TEST(PlotMicroNet, StampAndBadModeRefused) {
+    Plot p;
+    NetMicro stamp;
+    stamp.mode = 2; stamp.stamp = "sill";
+    stamp.boxes = { { 0, 0, 0, 4, 4, 4 } };
+    const MicroResult r = p.microApplyNet(stamp);
+    EXPECT_FALSE(r.ok);
+    NetMicro bad;
+    bad.mode = 5; bad.material = 1;
+    bad.boxes = { { 0, 0, 0, 4, 4, 4 } };
+    const MicroResult r2 = p.microApplyNet(bad);
+    EXPECT_FALSE(r2.ok);
+    EXPECT_TRUE(p.micro.empty());
+    EXPECT_EQ(p.microVersion, 0u) << "nothing was applied";
+}
+
+// Two plots fed the same edits in the same order hold the same bits, layer by layer.
+TEST(PlotMicroNet, TwoPlotsConverge) {
+    Plot a, b;
+    NetMicro first; // material 1 over 8 x 8 x 8 bits at the origin
+    first.mode = 0; first.material = 1;
+    first.boxes = { { 0, 0, 0, 8, 8, 8 } };
+    NetMicro second; // material 4 over the same box: a bit holds one material, so the second layer stays empty
+    second.mode = 0; second.material = 4;
+    second.boxes = { { 0, 0, 0, 8, 8, 8 } };
+    NetMicro third; // material 1 taken back out of 4 x 4 x 4 bits of it
+    third.mode = 1; third.material = 1;
+    third.boxes = { { 0, 0, 0, 4, 4, 4 } };
+    const NetMicro* edits[3] = { &first, &second, &third };
+    for (const NetMicro* m : edits) {
+        EXPECT_TRUE(a.microApplyNet(*m).ok);
+        EXPECT_TRUE(b.microApplyNet(*m).ok);
+    }
+    ASSERT_EQ(a.micro.size(), b.micro.size());
+    for (const auto& kv : a.micro) {
+        const auto it = b.micro.find(kv.first);
+        ASSERT_TRUE(it != b.micro.end()) << "cell (" << kv.first.x << ", " << kv.first.y << ", " << kv.first.z << ")";
+        EXPECT_TRUE(SameMicro(kv.second, it->second)) << "cell (" << kv.first.x << ", " << kv.first.y << ", " << kv.first.z << ")";
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
