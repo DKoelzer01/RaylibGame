@@ -1334,6 +1334,9 @@ void RunJob() {
                     else if (maxd <= kSettleDiff && volumeHeld) {
                         b.active = false; b.idle = kSleepSteps + 1; b.settled = true; b.steady = false; out.settledNow = true;
                         b.faces.clear(); b.carry.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
+                        // and no current drawn on a sleeping pool (#3417); a stream that sleeps while it still flows (lockstep has no
+                        // steady bricks, #680) keeps drawing its last one
+                        if (!flowing && !b.colFlow.empty()) std::fill(b.colFlow.begin(), b.colFlow.end(), (int16_t)0);
                     }
                     else b.steady = false;
                     b.check = b.fill; b.checkStep = stepCount; b.winTicks = b.winFlow = 0; b.winColN = 0; std::fill(b.winCol.begin(), b.winCol.end(), 0); b.checkVol = b.statVolume + b.statOther;
@@ -1557,6 +1560,7 @@ struct GpuState {
     ComputeBuffer packed;
     unsigned rbBuf = 0; unsigned char* rbPtr = nullptr; size_t rbCap = 0; void* rbFence = nullptr; size_t rbFlagsBytes = 0, rbSinkAt = 0, rbSinkBytes = 0; bool sinkOn = false; // sinkOn: some release measures its outflow (#656); rbSinkAt: its counters in the mapped buffer
     size_t rbFlowAt = 0, rbFlowBytes = 0; // the drawn current's columns in the mapped buffer (#677), after the sink counters
+    size_t flowDownBytes = 0;             // synchronous readback (lockstep, #3417): the columns waiting in flowPacked for the download
     bool asyncRb = false;
     // The dry-cell skip (#675, fluid_groups.comp): per slot 3 substeps x 64 group bits (wet), the listed groups + dispatch args.
     ComputeProgram groups;
@@ -1615,7 +1619,8 @@ bool GpuInit() {
         // Lockstep (tests) reads each dispatch back as it ends (GpuTick, #680): synchronously.
         G.asyncRb = !EnvFlag("RAYLIBGAME_FLUID_SYNC_READBACK") && !EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP") && GL_Caps().bufferStorage && glad_glFenceSync && G.pack.load("resources/compute/fluid_pack.comp");
         if (G.asyncRb) G.packed.create(64 * kCellsPerBrick * 2);
-        G.realFlow = G.asyncRb && !(getenv("RAYLIBGAME_FLUID_REALFLOW") && atoi(getenv("RAYLIBGAME_FLUID_REALFLOW")) == 0) && G.flowPack.load("resources/compute/fluid_flowpack.comp");
+        // Not tied to the async readback (#3417): lockstep and the download path read the current back synchronously too.
+        G.realFlow = !(getenv("RAYLIBGAME_FLUID_REALFLOW") && atoi(getenv("RAYLIBGAME_FLUID_REALFLOW")) == 0) && G.flowPack.load("resources/compute/fluid_flowpack.comp");
         if (G.realFlow) G.flowPacked.create(64 * 256 * 4);
         G.groupsOn = !(getenv("RAYLIBGAME_FLUID_GROUPS") && atoi(getenv("RAYLIBGAME_FLUID_GROUPS")) == 0) && glad_glDispatchComputeIndirect && G.groups.load("resources/compute/fluid_groups.comp");
         if (G.groupsOn) {
@@ -1765,6 +1770,31 @@ void creditSinks(const unsigned* units, int slots) {
     }
 }
 
+// The drawn current (#677): per column the solver's flow at its surface, 1 KB a brick (fluid_flowpack.comp), for the first
+// `count` bricks of the dispatch list. Reads the cells and the faces only: the simulated water is untouched.
+void dispatchFlowPack(size_t count, int bricks) {
+    const size_t flowBytes = count * 256 * 4;
+    if (G.flowPacked.bytes < flowBytes) G.flowPacked.resize((unsigned)(flowBytes * 2));
+    G.flowPack.use();
+    G.flowPack.setUint("count", (unsigned)count);
+    const float cs = WaterField::CellSize();
+    rlSetUniform(G.flowPack.uniform("cellSize"), &cs, RL_SHADER_UNIFORM_FLOAT, 1);
+    G.flowPack.setInt("columns", G.colOn ? 1 : 0); // #855: column records sit at run bottoms, with the units moved
+    { FluidKernel::Params kp; kp.setCell(cs, ColumnCells()); G.flowPack.setFloat("unitFlow", 1.0f / ((kGpuSubstepSeconds / SubstepScale()) * kp.units)); }
+    G.a.bind(0); G.list.bind(3); G.faceN.bind(9); G.flowPacked.bind(13);
+    G.flowPack.dispatch(1, bricks);
+}
+
+// Keeps a brick's drawn current from `fp` (256 columns, east in the low 16 bits and north in the high), and sums it into the
+// settle window (#1032).
+void takeColFlow(Brick* br, const uint32_t* fp) {
+    br->colFlow.resize(512);
+    for (int c = 0; c < 256; ++c) { const uint32_t v = fp[c]; br->colFlow[2 * c] = (int16_t)(v & 0xFFFFu); br->colFlow[2 * c + 1] = (int16_t)(v >> 16); }
+    if (br->winCol.size() != 512) br->winCol.assign(512, 0); // the settle window's sum (#1032)
+    for (int k = 0; k < 512; ++k) br->winCol[k] += br->colFlow[k];
+    ++br->winColN;
+}
+
 // 1. of GpuTick: the results of the last dispatch - which bricks changed (and want neighbours), then their cells. Also right
 // after the dispatch in lockstep (#680: a tick's commands then meet the state the GPU is about to step, as on the CPU).
 void GpuReadback() {
@@ -1796,18 +1826,24 @@ void GpuReadback() {
                 const size_t n = std::min(G.lastList.size(), G.rbFlowBytes / (256 * 4));
                 for (size_t li = 0; li < n; ++li) {
                     Brick* br = G.owner[G.lastList[li]];
-                    if (!br) continue;
-                    br->colFlow.resize(512);
-                    for (int c = 0; c < 256; ++c) { const uint32_t v = fp[li * 256 + c]; br->colFlow[2 * c] = (int16_t)(v & 0xFFFFu); br->colFlow[2 * c + 1] = (int16_t)(v >> 16); }
-                    if (br->winCol.size() != 512) br->winCol.assign(512, 0); // the settle window's sum (#1032)
-                    for (int k = 0; k < 512; ++k) br->winCol[k] += br->colFlow[k];
-                    ++br->winColN;
+                    if (br) takeColFlow(br, fp + li * 256);
                 }
             }
         } else {
             flagsV.resize(G.capacity);
             G.flags.download(flagsV.data(), G.capacity * 4);
             flags = flagsV.data();
+            // The same current by a synchronous download (lockstep and the no-buffer-storage path, #3417: they drew the
+            // surface-slope estimate instead).
+            if (G.flowDownBytes) {
+                static std::vector<uint32_t> fpv;
+                fpv.resize(G.flowDownBytes / 4);
+                G.flowPacked.download(fpv.data(), (unsigned)G.flowDownBytes);
+                const size_t n = std::min(G.lastList.size(), G.flowDownBytes / (256 * 4));
+                for (size_t li = 0; li < n; ++li)
+                    if (Brick* br = G.owner[G.lastList[li]]) takeColFlow(br, fpv.data() + li * 256);
+                G.flowDownBytes = 0;
+            }
         }
         const int flagSlots = packed ? (int)(G.rbFlagsBytes / 4) : G.capacity;
         static std::vector<unsigned> cells(kCellsPerBrick);
@@ -2110,17 +2146,7 @@ void GpuTick(int n) {
         const size_t sinkBytes = G.sinkOn ? (size_t)G.capacity * 4 : 0; // released reaches' sink counters (#656)
         // The drawn current (#677): per column the solver's flow at its surface, 1 KB a brick (fluid_flowpack.comp).
         const size_t flowBytes = G.realFlow ? (size_t)list.size() * 256 * 4 : 0;
-        if (flowBytes) {
-            if (G.flowPacked.bytes < flowBytes) G.flowPacked.resize((unsigned)(flowBytes * 2));
-            G.flowPack.use();
-            G.flowPack.setUint("count", (unsigned)list.size());
-            const float cs = WaterField::CellSize();
-            rlSetUniform(G.flowPack.uniform("cellSize"), &cs, RL_SHADER_UNIFORM_FLOAT, 1);
-            G.flowPack.setInt("columns", G.colOn ? 1 : 0); // #855: column records sit at run bottoms, with the units moved
-            { FluidKernel::Params kp; kp.setCell(cs, ColumnCells()); G.flowPack.setFloat("unitFlow", 1.0f / ((kGpuSubstepSeconds / SubstepScale()) * kp.units)); }
-            G.a.bind(0); G.list.bind(3); G.faceN.bind(9); G.flowPacked.bind(13);
-            G.flowPack.dispatch(1, bricks);
-        }
+        if (flowBytes) dispatchFlowPack(list.size(), bricks);
         const size_t total = flagsBytes + packedBytes + sinkBytes + flowBytes; // mapped: flags, cells, sink counters, current
         if (G.rbCap < total) {
             if (G.rbBuf) { glDeleteBuffers(1, (GLuint*)&G.rbBuf); G.rbBuf = 0; G.rbPtr = nullptr; }
@@ -2158,6 +2184,10 @@ void GpuTick(int n) {
         G.rbFlowAt = flagsBytes + packedBytes + sinkBytes; G.rbFlowBytes = flowBytes;
         G.rbFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         glFlush();
+    } else if (G.realFlow) {
+        // Synchronous readback (lockstep, #3417): the current is packed now and downloaded with the cells in GpuReadback.
+        dispatchFlowPack(list.size(), bricks);
+        G.flowDownBytes = list.size() * 256 * 4;
     }
     // Lockstep (tests, #680): read this dispatch back now (synchronously), so the job that follows places its commands on
     // the state the GPU just reached - the CPU's order (commands, then the substeps) - instead of a dispatch behind.
@@ -2252,6 +2282,7 @@ void CpuTick(int n) {
     ParallelSlots(processedCount, [&](int i) {
         Brick* br = slots[i];
         br->faces.assign(&g.faceP[(size_t)i * B3], &g.faceP[(size_t)i * B3] + B3);
+        if (p.columns) { br->colFlow.resize(512); FluidKernel::ColumnCurrent(g, p, i, br->colFlow.data()); } // the drawn current from the run bottoms (#3418)
         if (CarryOn()) br->carry.assign(&g.carry[(size_t)i * B3 * 4], &g.carry[(size_t)i * B3 * 4] + (size_t)B3 * 4);
         if (PressureOn()) br->press.assign(&g.pr[(size_t)i * B3], &g.pr[(size_t)i * B3] + B3); // (#1168)
         { // the skip's history for the next tick (#747): this tick's last two substeps' wet groups
@@ -3284,6 +3315,22 @@ bool Fluid::SteadyAt(const Planetoid& body, Vector3 local) {
         if (s->cell(ci, cj, ck, b, i)) return b->steady;
     }
     return false;
+}
+
+// Tests (#3417, #3418): the solver's current the mesher draws over the column holding a body-local point, m/s; -1 when the
+// brick has published none (the mesher then falls back to a slope estimate).
+float Fluid::DrawnCurrentAt(const Planetoid& body, Vector3 local) {
+    std::lock_guard<std::mutex> lock(simMx);
+    for (auto& s : sites) {
+        if (s->body != body.id) continue;
+        int ci, cj, ck;
+        s->cellOf(local, ci, cj, ck);
+        Brick* b; int i;
+        if (!s->cell(ci, cj, ck, b, i) || b->colFlow.size() != 512) continue;
+        const int col = i % 256; // x + 16 y
+        return 0.01f * hypotf((float)b->colFlow[2 * col], (float)b->colFlow[2 * col + 1]);
+    }
+    return -1.0f;
 }
 
 std::string Fluid::DebugAwake() {
