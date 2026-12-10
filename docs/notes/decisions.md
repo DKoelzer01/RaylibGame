@@ -813,3 +813,9 @@ question with options; GUESS numbers in the designs are not rulings.
 4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
    step (B4) is built.
 5. No per-object motion vectors now; only if a capture shows creature or avatar trails.
+
+## Combat: armour once on a two-part hit (user, 2026-12-10, #3475)
+- A hit with a second component (added elemental damage, #3368): each component is resisted on its own type's
+  resistance, the components are summed, flat armour is subtracted ONCE from the sum and the 10% floor applies to the
+  total (10% of the raw sum). A single-component hit is unchanged. A block stops the same share of both components and
+  its stamina cost covers the whole hit (both components), not the primary alone. Design: docs/project/design/combat-and-gear.md.

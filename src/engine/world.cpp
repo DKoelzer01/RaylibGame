@@ -21,6 +21,7 @@
 #include "gputimer.h"
 #include "scenetarget.h"
 #include "waterfield.h"
+#include "waterhf.h"
 #include "translucent.h"
 #include <array>
 #include <chrono>
@@ -748,9 +749,12 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // was simulated but never drawn). Chunks without water add nothing.
     if (!isActive || drawList.empty() || !ctx.waterMaterial || useFarSphere(ctx)) return;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
-    ChunkBatch batch(*ctx.waterMaterial);
     const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
     const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
+    // The height surface of near simulated water (#3451; off by default): before the chunks, so under the scene's stencil
+    // it claims its pixels and the marched surface it stands in for shows only round it.
+    if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
+    ChunkBatch batch(*ctx.waterMaterial);
     batch.setUniform(ctx.waterOccluderLoc, occluder, SHADER_UNIFORM_VEC4);
     if (ctx.bindSunLighting) ctx.bindSunLighting(ctx.waterMaterial->shader); // cliffs and builds shade the water (slots 6-7)
     Fluid::BindKindUniforms(ctx.waterMaterial->shader); // per-vertex fluid kinds (oil, ...): their colours

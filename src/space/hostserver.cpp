@@ -1340,8 +1340,8 @@ namespace {
         // (#1509) The hit as the client's game makes it (animals.cpp MeleeFrame): its weapon's damage, type, poise and set
         // gems, through the typed path (resistances, poise, status). A light hit: heavy and from-behind don't come with the
         // request yet (a protocol change).
-        DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0); // (#1509) heavy, from behind (the client's word: its own swing and aim)
-        SkillPlay_ApplyMeleePerks(rit->second.skills, held, ev); // (#3433) the held weapon's perks: damage, poise
+        DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0, SkillPlay_CritStatsOf(rit->second.skills, held, false, CritStats{})); // (#1509) heavy, from behind (the client's word: its own swing and aim)
+        SkillPlay_ApplyMeleePerks(rit->second.skills, held, ev); // (#3433) the held weapon's perks: damage, poise, back-hit
         // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
         const std::string speciesId = Animals_SpeciesOf(i).first;
         const bool elite = Animals_EliteOf(i) != 0;
@@ -1380,7 +1380,7 @@ namespace {
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
-        if (!Ranged_MakeShot(held, rm.inventory, f.item == held ? f.data : std::string(), b->netId, f.pos, f.dir, f.draw, session, s, why)) { // (#3472) f.data: the client's copy of two same-id launchers
+        if (!Ranged_MakeShot(held, rm.inventory, f.item == held ? f.data : std::string(), b->netId, f.pos, f.dir, f.draw, session, s, why, &rm.skills)) { // (#3472) f.data: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
             if (const uint32_t conn = ConnOf(session); conn && why != "not a ranged weapon") SendMsg(conn, MsgChat{ 0, why });
             return;

@@ -197,6 +197,10 @@ struct Brick {
     int winTicks = 0, winFlow = 0;  // this settle window: ticks published, ticks the GPU changed it
     std::vector<int32_t> winCol; int winColN = 0; // this settle window: the columns' currents summed (cm/s, per readback) and the readbacks (#1032)
     float checkVol = 0.0f;          // its water (m^3) at the window's start: a slow drain or fill changes it, jitter does not (#680)
+    // The levelling pass's marks (LevelCollect, #3511), a bit a cell: the full cells its searches reached in pass `lvlPass`, and
+    // the leaves of body `lvlBody`. A stale stamp means all clear.
+    std::array<uint64_t, B3 / 64> lvlSeen{}, lvlLeaf{};
+    long long lvlPass = -1, lvlBody = -1;
     // The water surface's column records (#3450, RAYLIBGAME_WATER_HF; all unused with it off).
     std::vector<uint32_t> rec;      // per column (x + 16 y) FluidKernel::ColumnRecord over the CPU's cells, as of its last publish that changed them (empty: none yet)
     int recSimple = 0, recWet = 0;  // of `rec`: simple columns, columns with any water
@@ -737,52 +741,81 @@ bool SpringWants(const Site& s, const Site::Spring& sp) {
 // Levelling: bodies of water joined through full cells communicate. Each body's open surfaces (the
 // partial cells and the empty cells over full ones) ease toward one level: its sources' level if it
 // has any, else the level its volume fills to.
+// A body for the levelling pass: its full cells in search order, each followed by the leaves found beside it.
+struct LevelCell { Brick* b; int i; int ck; bool leaf; };
+struct LevelBody {
+    std::vector<LevelCell> comp;
+    bool hasSource = false;
+    float srcLevel = -1e9f, srcSurface = 1e9f; // highest source top; lowest partial (surface) source
+};
+constexpr size_t kLevelMaxCells = 150000; // a search stops there, and what it found is not levelled
+inline bool LevelSeen(const Brick* b, int i, long long pass) { return b->lvlPass == pass && ((b->lvlSeen[i >> 6] >> (i & 63)) & 1u); }
+// The body of full cells around cell i0 of b0: a breadth-first search through full cells; partial and empty-above
+// neighbours are leaves. Marks what it reaches in the bricks' bits and steps through the bricks' neighbour pointers
+// (#3511: cell-key hash sets and a brick lookup per cell cost 237 ns a cell, 60-110 ms a pass over a channel cut into a
+// lake and 315 ms at 1.3 million cells; 24 ns now).
+void LevelCollect(Brick* b0, int i0, long long pass, long long body, LevelBody& out, size_t maxCells = kLevelMaxCells) {
+    static std::vector<LevelCell> q; // the search queue (the job's thread only)
+    q.clear();
+    out.comp.clear(); out.hasSource = false; out.srcLevel = -1e9f; out.srcSurface = 1e9f;
+    const uint8_t kind0 = b0->flags[i0] & kKindMask; // a body is all one kind
+    auto markSeen = [pass](Brick* b, int i) { if (b->lvlPass != pass) { b->lvlSeen.fill(0); b->lvlPass = pass; } b->lvlSeen[i >> 6] |= 1ull << (i & 63); };
+    auto source = [&out](const Brick* b, int i, int ck) {
+        const int th = b->shut[i] + b->target[i];
+        out.hasSource = true; out.srcLevel = std::max(out.srcLevel, ck + th / 255.0f);
+        if (th < 255) out.srcSurface = std::min(out.srcSurface, ck + th / 255.0f);
+    };
+    q.push_back({ b0, i0, b0->bk * B + i0 / (B * B), false });
+    markSeen(b0, i0);
+    for (size_t head = 0; head < q.size() && out.comp.size() < maxCells; ++head) {
+        const LevelCell c = q[head];
+        out.comp.push_back(c);
+        if (c.b->flags[c.i] & kSource) source(c.b, c.i, c.ck);
+        const int x = c.i % B, y = (c.i / B) % B, z = c.i / (B * B);
+        // +x -x +y -y +z -z; Brick::nbr is -x +x -y +y -z +z
+        const int at[6] = { x, x, y, y, z, z }, stride[6] = { 1, 1, B, B, B * B, B * B };
+        for (int k = 0; k < 6; ++k) {
+            const bool up = (k & 1) == 0;
+            Brick* nb = c.b; int ni;
+            if (up ? at[k] < B - 1 : at[k] > 0) ni = c.i + (up ? stride[k] : -stride[k]);
+            else { nb = c.b->nbr[k ^ 1]; ni = c.i + (up ? -1 : 1) * stride[k] * (B - 1); }
+            if (!nb || !nb->ready || (nb->flags[ni] & kSolid)) continue;
+            if (nb->fill[ni] > 0 && (nb->flags[ni] & kKindMask) != kind0) continue; // the other fluid
+            const int nck = c.ck + (k == 4 ? 1 : k == 5 ? -1 : 0);
+            if (nb->fill[ni] >= Cap(nb, ni)) {
+                if (!LevelSeen(nb, ni, pass)) { markSeen(nb, ni); q.push_back({ nb, ni, nck, false }); }
+            } else if (nb->fill[ni] > 0 || k == 4) {
+                if (nb->lvlBody != body) { nb->lvlLeaf.fill(0); nb->lvlBody = body; }
+                uint64_t& w = nb->lvlLeaf[ni >> 6];
+                if (w & (1ull << (ni & 63))) continue;
+                w |= 1ull << (ni & 63);
+                out.comp.push_back({ nb, ni, nck, true });
+                if (nb->flags[ni] & kSource) source(nb, ni, nck);
+            }
+        }
+    }
+}
+
 void LevelSite(Site& s) {
     // In metres (W4c: in cells, a quarter-metre channel's sloping surface - more than 7.5 cm end to end - was levelled, moving its
     // water at once instead of the face flows carrying it: a flow meter read a third of the stream). Cells: / CellSize().
     const float kLevelSpread = 0.3f / WaterField::CellSize(), kLevelNear = 0.25f / WaterField::CellSize();
-    std::unordered_set<int64_t> seen;
-    struct C { Brick* b; int i; int ck; bool leaf; };
+    static long long pass = 0, bodies = 0; // stamps for the bricks' marks (the job's thread only)
+    ++pass;
+    static LevelBody body;
+    typedef LevelCell C;
     for (auto& kv : s.bricks) {
         Brick* b0 = kv.second.get();
         if (!b0->ready || !b0->active) continue;
         for (int i0 = 0; i0 < B3; ++i0) {
             if (b0->fill[i0] < Cap(b0, i0) || (b0->flags[i0] & kSolid)) continue; // full: at its capacity (#454)
-            const int x0 = i0 % B, y0 = (i0 / B) % B, z0 = i0 / (B * B);
-            const int64_t k0 = CellKey(b0->bi * B + x0, b0->bj * B + y0, b0->bk * B + z0);
-            if (seen.count(k0)) continue;
+            if (LevelSeen(b0, i0, pass)) continue;
             const uint8_t kind0 = b0->flags[i0] & kKindMask; // a body is all one kind
-            // BFS through full cells; partial and empty-above neighbours are leaves.
-            std::vector<C> comp;
-            std::deque<std::array<int, 3>> q;
-            q.push_back({ b0->bi * B + x0, b0->bj * B + y0, b0->bk * B + z0 });
-            seen.insert(k0);
-            bool hasSource = false;
-            float srcLevel = -1e9f, srcSurface = 1e9f; // highest source top; lowest partial (surface) source
-            std::unordered_set<int64_t> leafSeen;
-            while (!q.empty() && comp.size() < 150000) {
-                const auto c = q.front(); q.pop_front();
-                Brick* b; int i;
-                if (!s.cell(c[0], c[1], c[2], b, i)) continue;
-                comp.push_back({ b, i, c[2], false });
-                if (b->flags[i] & kSource) { const int th = b->shut[i] + b->target[i]; hasSource = true; srcLevel = std::max(srcLevel, c[2] + th / 255.0f); if (th < 255) srcSurface = std::min(srcSurface, c[2] + th / 255.0f); }
-                const int d[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-                for (int k = 0; k < 6; ++k) {
-                    const int nc[3] = { c[0] + d[k][0], c[1] + d[k][1], c[2] + d[k][2] };
-                    Brick* nb; int ni;
-                    if (!s.cell(nc[0], nc[1], nc[2], nb, ni) || (nb->flags[ni] & kSolid)) continue;
-                    if (nb->fill[ni] > 0 && (nb->flags[ni] & kKindMask) != kind0) continue; // the other fluid
-                    const int64_t nk = CellKey(nc[0], nc[1], nc[2]);
-                    if (nb->fill[ni] >= Cap(nb, ni)) {
-                        if (!seen.count(nk)) { seen.insert(nk); q.push_back({ nc[0], nc[1], nc[2] }); }
-                    } else if ((nb->fill[ni] > 0 || k == 4) && !leafSeen.count(nk)) {
-                        leafSeen.insert(nk);
-                        comp.push_back({ nb, ni, nc[2], true });
-                        if (nb->flags[ni] & kSource) { const int th = nb->shut[ni] + nb->target[ni]; hasSource = true; srcLevel = std::max(srcLevel, nc[2] + th / 255.0f); if (th < 255) srcSurface = std::min(srcSurface, nc[2] + th / 255.0f); }
-                    }
-                }
-            }
-            if (comp.size() >= 150000) continue;
+            LevelCollect(b0, i0, pass, ++bodies, body);
+            const std::vector<C>& comp = body.comp;
+            const bool hasSource = body.hasSource;
+            const float srcLevel = body.srcLevel, srcSurface = body.srcSurface;
+            if (comp.size() >= kLevelMaxCells) continue;
             // Only bodies whose open surfaces are apart - a U-bend's arms, a flooded chamber under its shaft - are levelled. One
             // surface joined side to side (a step up or down for a slope) is the face flows' to carry: levelling it moved a
             // channel's water at once (W4c: a quarter-metre trench's meter read a third of its stream, the rest teleported).
@@ -1194,10 +1227,14 @@ long long PlaceOwed(Site& s) {
 // (-x +x -y +y -z +z, kNoTile: none), [1031] unused.
 // ---------------------------------------------------------------------------------------------
 inline bool TilesOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF"); return on; }
-constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // fluid_flowpack.comp: TILE_WORDS, TILE_CUR, TILE_TICK
+using Fluid::kTileWords; using Fluid::kTileCur; using Fluid::kTileTick; using Fluid::kTileNbr; // fluid.h; fluid_flowpack.comp: TILE_WORDS, TILE_CUR, TILE_TICK; water_surface.vs
 constexpr int kTilesStart = 1024, kTilesMax = 4096; // GUESS (user, 2026-12-10): 1024 tiles = 16,000 m^2 of water surface, doubling to 4096
-constexpr uint32_t kNoTile = 0xFFFFFFFFu;
+using Fluid::kNoTile;
 struct TileStore {
+    // The height surface's draw list (#3451, Fluid::GetSurfaceTiles): the tiles that hold a brick, rebuilt by TilesSync when
+    // a tile was handed out or given back (drawDirty). Main thread only.
+    std::vector<Fluid::SurfaceTile> draw;
+    bool drawDirty = false;
     std::vector<Brick*> owner;        // tile -> its brick (nullptr: free); the size is the capacity
     std::vector<int> freeTiles;       // handed out from the back
     int used = 0;
@@ -1228,12 +1265,14 @@ bool TileAlloc(Brick& b) {
     const int t = T.freeTiles.back(); T.freeTiles.pop_back();
     T.owner[t] = &b; b.tile = t; b.tileNew = true; ++T.used;
     TileHeadDirty(t); TileNeighboursDirty(b);
+    T.drawDirty = true;
     return true;
 }
 void TileRelease(Brick& b) {
     T.owner[b.tile] = nullptr; T.freeTiles.push_back(b.tile); --T.used;
     b.tile = -1; b.tileNew = false;
     TileNeighboursDirty(b);
+    T.drawDirty = true;
 }
 
 // The CPU feeder's records of one brick, from the CPU's cells and those of the ready bricks over and under it.
@@ -1332,6 +1371,25 @@ void TilesSync() {
         b->tileNew = false;
     }
     T.feed.clear();
+    // The height surface's draw list (#3451): after the uploads above, so every listed tile holds its brick's records and
+    // its neighbour words. A brick's low corner is worked out in doubles (the site's origin is whole metres, exact in float).
+    if (T.drawDirty && Fluid::SurfaceDrawOn()) {
+        T.drawDirty = false;
+        T.draw.clear();
+        const double side = (double)B * (double)WaterField::CellSize();
+        for (const auto& s : sites)
+            for (const auto& kv : s->bricks) {
+                const Brick& b = *kv.second;
+                if (b.tile < 0 || b.tile >= T.bufTiles) continue;
+                Fluid::SurfaceTile d;
+                d.tile = b.tile; d.body = s->body;
+                d.e = s->e; d.n = s->n; d.u = s->u;
+                d.origin = DVec3((double)s->origin.x + ((double)s->e.x * b.bi + (double)s->n.x * b.bj + (double)s->u.x * b.bk) * side,
+                                 (double)s->origin.y + ((double)s->e.y * b.bi + (double)s->n.y * b.bj + (double)s->u.y * b.bk) * side,
+                                 (double)s->origin.z + ((double)s->e.z * b.bi + (double)s->n.z * b.bj + (double)s->u.z * b.bk) * side);
+                T.draw.push_back(d);
+            }
+    }
 }
 
 // Tests (RAYLIBGAME_WATER_HF_CHECK=1, in lockstep; scenario fluid/column-records): the rule "GPU and C++ column records are
@@ -1367,6 +1425,7 @@ void TilesCheck() {
 // A new world or a load: every tile and the buffer go (the bricks holding them go with their sites).
 void TilesReset() {
     T.owner.clear(); T.freeTiles.clear(); T.headQueued.clear(); T.headDirty.clear(); T.feed.clear();
+    T.draw.clear(); T.drawDirty = false;
     T.used = 0;
     if (T.buf.id) T.buf.destroy();
     T.bufTiles = 0;
@@ -2626,6 +2685,16 @@ Fluid::TileStats Fluid::GetTileStats() {
     return s;
 }
 
+bool Fluid::SurfaceDrawOn() { static const bool on = TilesOn() && EnvFlag("RAYLIBGAME_WATER_HF_DRAW"); return on; }
+
+// No lock: the buffer and the draw list change only in TilesSync and TilesReset, on the main thread like the caller.
+Fluid::SurfaceTiles Fluid::GetSurfaceTiles() {
+    SurfaceTiles s;
+    if (!SurfaceDrawOn()) return s;
+    s.buffer = T.bufTiles > 0 ? T.buf.id : 0u; s.capacity = T.bufTiles; s.tiles = &T.draw;
+    return s;
+}
+
 void Fluid::OnTerrainEdit(Planetoid& body, Vector3 localCentre, float radius, bool adds) {
     if (!dynamic_cast<const PlanetField*>(body.field.get())) return;
     std::lock_guard<std::mutex> c(cmdMx);
@@ -3695,6 +3764,106 @@ TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
     EXPECT_NE(CellKey(0, 0, 1030), CellKey(0, 1, -1018));
     EXPECT_NE(CellKey(-1100, 1100, 0), CellKey(-1100, 1099, 0));
     EXPECT_NE(CellKey(5000, -5000, 2000), CellKey(5000, -5000, -2000));
+}
+
+// #3511: the levelling pass's search by brick marks finds each body as the search by cell keys it replaced did: the same
+// cells in the same order (the pass carries its rounding from cell to cell in that order), the same leaves and source levels.
+namespace {
+// The search before #3511: cells by key in hash sets, a brick lookup per cell.
+void LevelCollectByKeys(const Site& s, Brick* b0, int i0, std::unordered_set<int64_t>& seen, size_t maxCells, LevelBody& out) {
+    out = LevelBody();
+    const int x0 = i0 % B, y0 = (i0 / B) % B, z0 = i0 / (B * B);
+    const uint8_t kind0 = b0->flags[i0] & kKindMask;
+    std::deque<std::array<int, 3>> q;
+    q.push_back({ b0->bi * B + x0, b0->bj * B + y0, b0->bk * B + z0 });
+    seen.insert(CellKey(b0->bi * B + x0, b0->bj * B + y0, b0->bk * B + z0));
+    std::unordered_set<int64_t> leafSeen;
+    auto source = [&out](const Brick* b, int i, int ck) {
+        const int th = b->shut[i] + b->target[i];
+        out.hasSource = true; out.srcLevel = std::max(out.srcLevel, ck + th / 255.0f);
+        if (th < 255) out.srcSurface = std::min(out.srcSurface, ck + th / 255.0f);
+    };
+    while (!q.empty() && out.comp.size() < maxCells) {
+        const auto c = q.front(); q.pop_front();
+        Brick* b; int i;
+        if (!s.cell(c[0], c[1], c[2], b, i)) continue;
+        out.comp.push_back({ b, i, c[2], false });
+        if (b->flags[i] & kSource) source(b, i, c[2]);
+        const int d[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (int k = 0; k < 6; ++k) {
+            const int nc[3] = { c[0] + d[k][0], c[1] + d[k][1], c[2] + d[k][2] };
+            Brick* nb; int ni;
+            if (!s.cell(nc[0], nc[1], nc[2], nb, ni) || (nb->flags[ni] & kSolid)) continue;
+            if (nb->fill[ni] > 0 && (nb->flags[ni] & kKindMask) != kind0) continue;
+            const int64_t nk = CellKey(nc[0], nc[1], nc[2]);
+            if (nb->fill[ni] >= Cap(nb, ni)) {
+                if (!seen.count(nk)) { seen.insert(nk); q.push_back({ nc[0], nc[1], nc[2] }); }
+            } else if ((nb->fill[ni] > 0 || k == 4) && !leafSeen.count(nk)) {
+                leafSeen.insert(nk);
+                out.comp.push_back({ nb, ni, nc[2], true });
+                if (nb->flags[ni] & kSource) source(nb, ni, nc[2]);
+            }
+        }
+    }
+}
+}
+TEST(FluidLevel, TheSearchByBrickMarksFindsTheBodiesTheSearchByKeysFound) {
+    for (const size_t maxCells : { kLevelMaxCells, (size_t)700 }) { // 700: bodies cut off at the limit, their rest found by later searches
+        // 3 x 3 x 3 bricks around the site's origin (negative coordinates too), one missing and one not classified; stepped
+        // water surfaces, some ground, partly solid cells, sources, stray drops and a second fluid on one side.
+        Site s;
+        unsigned state = 3511u;
+        auto rnd = [&state] { state = state * 1664525u + 1013904223u; return state >> 8; };
+        for (int bk = -1; bk <= 1; ++bk)
+            for (int bj = -1; bj <= 1; ++bj)
+                for (int bi = -1; bi <= 1; ++bi) {
+                    if (bi == 1 && bj == 1 && bk == 1) continue;
+                    Brick* b = s.ensure(bi, bj, bk);
+                    ASSERT_NE(b, nullptr);
+                    b->ready = !(bi == 0 && bj == -1 && bk == 0);
+                    for (int i = 0; i < B3; ++i) {
+                        const int gx = bi * B + i % B, gy = bj * B + (i / B) % B, gz = bk * B + i / (B * B);
+                        const int level = ((gx + 16) / 6 + (gy + 16) / 5) % 3 * 9 - 6;
+                        const unsigned r = rnd() % 100;
+                        if (r < 12) { b->flags[i] = kSolid; continue; }
+                        if (r < 30) b->shut[i] = (uint8_t)(rnd() % 200);
+                        const int cap = Cap(b, i);
+                        b->fill[i] = (uint8_t)(gz < level ? cap : gz == level ? (int)(rnd() % cap) : r > 97 ? 1 + (int)(rnd() % 50) : 0);
+                        if (b->fill[i] > 0 && gx >= 8) b->flags[i] |= (uint8_t)(1u << kKindShift);
+                        if (r >= 30 && r < 32 && b->fill[i] > 0) { b->flags[i] |= kSource; b->target[i] = (uint8_t)(rnd() % (cap + 1)); }
+                    }
+                }
+        s.pending.clear();
+        static long long pass = 1000000, bodyId = 1000000; // apart from LevelSite's own stamps
+        ++pass;
+        std::unordered_set<int64_t> seen;
+        LevelBody byKeys, byMarks;
+        int bodies = 0, cut = 0; size_t largest = 0;
+        for (auto& kv : s.bricks) {
+            Brick* b0 = kv.second.get();
+            if (!b0->ready) continue;
+            for (int i0 = 0; i0 < B3; ++i0) {
+                if (b0->fill[i0] < Cap(b0, i0) || (b0->flags[i0] & kSolid)) continue;
+                const bool was = seen.count(CellKey(b0->bi * B + i0 % B, b0->bj * B + (i0 / B) % B, b0->bk * B + i0 / (B * B))) != 0;
+                ASSERT_EQ(LevelSeen(b0, i0, pass), was) << "brick " << b0->bi << "," << b0->bj << "," << b0->bk << " cell " << i0;
+                if (was) continue;
+                LevelCollectByKeys(s, b0, i0, seen, maxCells, byKeys);
+                LevelCollect(b0, i0, pass, ++bodyId, byMarks, maxCells);
+                ASSERT_EQ(byMarks.comp.size(), byKeys.comp.size());
+                for (size_t c = 0; c < byKeys.comp.size(); ++c) {
+                    const LevelCell& a = byKeys.comp[c]; const LevelCell& m = byMarks.comp[c];
+                    ASSERT_TRUE(a.b == m.b && a.i == m.i && a.ck == m.ck && a.leaf == m.leaf) << "body " << bodies << ", cell " << c;
+                }
+                EXPECT_EQ(byMarks.hasSource, byKeys.hasSource);
+                EXPECT_EQ(byMarks.srcLevel, byKeys.srcLevel);
+                EXPECT_EQ(byMarks.srcSurface, byKeys.srcSurface);
+                ++bodies; cut += byKeys.comp.size() >= maxCells ? 1 : 0; largest = std::max(largest, byKeys.comp.size());
+            }
+        }
+        EXPECT_GE(bodies, 3) << "the scene holds several bodies";
+        if (maxCells < kLevelMaxCells) { EXPECT_GT(cut, 0) << "a search stopped at the limit"; }
+        else { EXPECT_GT(largest, (size_t)2000) << "a body across bricks"; }
+    }
 }
 
 // Reclassifying a wet brick whose ground changed (keepFill: ground added by a terrain edit or a part, #2526 step 5). The water

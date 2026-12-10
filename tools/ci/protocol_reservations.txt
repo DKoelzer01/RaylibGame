@@ -71,3 +71,4 @@ erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input
 101 | pilot2-3405-micro | #3405 | NetPartOp Micro: microblock edits (boxes of 1/16-cell bits) in MsgPartRequest and MsgPlotEdit (was reserved as 93, then 98; 99 and 100 landed first)
 99 | gear-slice3-3353 | #3353 | GearBench: a joined player's salvage or bench affix (NetMsg 66); the server checks the anvil, shards and copy
 100 | fix-3472-held-copy | #3472 | MsgFire and MsgAnimalHit carry the held copy as its record (item + data); MsgFire.cell is gone (Fire and AnimalHit layouts change)
+102 | gear-3354a-reforge | #3354 | MsgGearBench ops 3 (reroll) and 4 (raise rarity), no affix needed; the range check is the only change
