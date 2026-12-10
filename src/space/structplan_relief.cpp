@@ -335,6 +335,10 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 if (!openGap) continue;
 
                 const int bx = pos.x / 2, bz = pos.z / 2;
+                bool openModule = false; // a gantry or porch has no door: its runway / roof edge is not a lintel
+                for (size_t v = 0; v < m.volumes.size() && v < m.kinds.size(); ++v)
+                    if ((m.kinds[v] == "gantry" || m.kinds[v] == "porch") && SpCellIn(m.volumes[v], bx, bz)) { openModule = true; break; }
+                if (openModule) continue;
                 int nx = 0, nz = 0;
                 if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
@@ -1410,6 +1414,52 @@ TEST(StructRelief, DoorCanopy) {
         }
         EXPECT_GT(added + posts, 0);
     }
+}
+
+TEST(StructRelief, NoDoorTrimInGantry) {
+    // A gantry runway Block (Trim at the lintel height, open air below) is not a door lintel: no canopy Post under it.
+    BuildingStyle st = *StructStyle_Get("steampunk");
+    st.relief = { { "canopy", 1 } };
+
+    int gantrySeeds = 0;
+    for (unsigned seed = 0; seed < 200; ++seed) {
+        SiteBrief brief;
+        brief.building = "depot";
+        brief.culture = "steampunk";
+        brief.size = "medium";
+        brief.storeys = 1;
+
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+
+        SpMass m = StructPlan_Mass(p, seed);
+        const bool hasGantryVol = std::any_of(m.kinds.begin(), m.kinds.end(), [](const std::string& k) { return k == "gantry"; });
+        if (!hasGantryVol) continue;
+        ++gantrySeeds;
+
+        SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+        SpBuilt out;
+        ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+        StructPlan_ReliefV2(p, m, st, brief, out);
+
+        // Post+Trim parts whose cell bu lies inside a gantry volume: the colonnade under a runway.
+        int postsInGantry = 0;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Post || out.roles[i] != SpRole::Trim) continue;
+            const Int3 pos = out.parts[i].origin;
+            const int bx = pos.x / 2, bz = pos.z / 2;
+            for (size_t v = 0; v < m.volumes.size() && v < m.kinds.size(); ++v)
+                if (m.kinds[v] == "gantry" && SpCellIn(m.volumes[v], bx, bz)) { ++postsInGantry; break; }
+        }
+        EXPECT_EQ(postsInGantry, 0) << "seed " << seed;
+    }
+
+    EXPECT_GT(gantrySeeds, 0);
 }
 
 TEST(StructRelief, Jetty) {
