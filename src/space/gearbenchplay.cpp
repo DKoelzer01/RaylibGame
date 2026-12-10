@@ -48,7 +48,7 @@ double GearBenchPlay_AnvilDistance(Scene& world) {
 GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& item, const std::string& data, const std::string& affix, double anvilDist, uint64_t seed) {
     GearBenchResult result;
     if (op != 1 && op != 2) { result.error = "unknown bench action"; return result; }
-    if (item.empty() || item.size() > 64 || data.empty() || data.size() > 255 || !ItemData::Valid(data) || Gear_KindsOf(item).empty()) { result.error = "bad bench request"; return result; }
+    if (item.empty() || item.size() > 64 || Gear_KindsOf(item).empty() || (!data.empty() && (data.size() > 255 || !ItemData::Valid(data)))) { result.error = "bad bench request"; return result; }
     if (op == 2) { bool ok = !affix.empty() && affix.size() <= 24; for (char c : affix) if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) ok = false; if (!ok) { result.error = "bad bench request"; return result; } }
     if (anvilDist < 0.0 || anvilDist > kGearBenchRange) { result.error = "Needs an anvil within 4 m"; return result; }
     const int cell = inv.findInstance(item, data);
@@ -281,5 +281,24 @@ TEST(GearBenchPlay, RejectsMalformedFields) {
     refused(2, "weapon_sword", data, "", "bad bench request");
     refused(2, "weapon_sword", data, "Dmg Pct;x", "bad bench request");
     refused(2, "weapon_sword", data, std::string(30, 'a'), "bad bench request");
+}
+
+TEST(GearBenchPlay, EmptyRecordIsNotMalformed) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    Inventory inv;
+    inv.add("shard_uncommon", 5);
+
+    // An empty record is a plain stack, not a bench copy: it is only refused once the copy is looked for.
+    GearBenchResult r = GearBenchPlay_Apply(inv, 1, "weapon_sword", "", "", 2.0, 1);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "no such item");
+    r = GearBenchPlay_Apply(inv, 2, "weapon_sword", "", "dmg_pct", 2.0, 1);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "no such item");
+    EXPECT_EQ(inv.count("shard_uncommon"), 5);
 }
 #endif
