@@ -1,0 +1,131 @@
+# Sessions, coordination and local mode
+
+Moved from CLAUDE.md (#3584) so it is not read on every call. The core rules (thresholds, one task per subagent, waits, refusals) stay in CLAUDE.md.
+
+## Local mode (claude-local, `CLAUDE_LOCAL=1`, #2929)
+
+**Local mode (claude-local, `CLAUDE_LOCAL=1`, #2929):** a session the user runs on the local model skips the code_worker
+rule (code_worker is paused in local mode: edit files directly), the machine slot and the stop guard (their hooks let it
+through). Every other rule here applies. A local model knows less and guesses more, so in local mode also:
+- Start from current code: `git fetch` and check how far the checkout is behind `origin/staging` before reviewing or
+  changing anything; say so if it is behind.
+- Look facts up, never recall them: every issue or PR number through `gh issue view`/`issue_search` before you cite it;
+  every file, function, hook or setting read before you describe, change or duplicate it (code_find/code_grep, Read).
+- Check what exists before proposing something new: a hook, script or rule that already does the job is extended, not copied.
+- Propose before changing hooks, settings, CLAUDE.md, CI or anything on deweyserver: show the diff and wait for the
+  user's yes. Small, reversible steps; no deletes, force-pushes, merges, or service restarts unless the user asks.
+- Say how sure you are and what you did not check. "I don't know" beats a guess.
+- Check behaviour against evidence, not only code: logs (`%TEMP%\stop-guard.log`), transcripts, a test run, or the tool's
+  docs for runtime behaviour (what a hook's "block" does). Mark each claim as seen or inferred.
+- Before loosening a guard, hook or rule, find why it exists (`git log -S`, its issue, `docs/notes/incidents.md`) and say
+  why the change does not reopen that problem.
+
+## How work runs
+
+- **How work runs now (user, 2026-12-08, #3224):** the user -> duet (the user's Claude chat; optional) -> the
+  coordinators -> one-off Sonnet topic subagents -> delegates (local model, write specs) -> code_worker (local model,
+  writes code and tests). The old permanent topic sessions are archived; the areas named below are still the ownership
+  map. `docs/queues/` (retired 2026-12-08) and the stop guard (off since 2026-12-04) no longer describe how work runs;
+  what is next comes from `docs/project/roadmap.md`.
+  - **Two coordinators:** **Pilot 2** (merges, promotion staging -> develop -> main, the board, everything not listed
+    next) and **RaylibGame Local Work** (the AI/ML stream: the model runtime #3104, #3105, training data, the creature
+    and humanoid minds, the Qwen4 serving stack). Each sets board Status only on its own issues. Either announces a
+    restart or config change of the Qwen4 servers (llm-small, this PC's :8096) to the other first and waits for its go.
+
+## Subagents (full text; the thresholds and one-task rule are in CLAUDE.md)
+
+  - **Subagents:** a coordinator starts a one-off Sonnet subagent per task, with a brief (goal, known, constraints,
+    escalate when) and, for the first subagent in an area, the old topic session's `build/session-handoff.md` to read.
+    At most **2 active code subagents per coordinator**: deweyserver's delegate and code_worker capacity, the one GPU
+    runner and this PC's one machine slot are the limit, not sessions. **Plus one design-only subagent (user,
+    2026-12-09, #3347):** design notes, reviews and research; it writes no code, queues no delegate or code_worker jobs,
+    runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
+    opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
+    code_worker job it starts, reviews every diff, and puts its results in the PR, the issue or
+    `Z:\claude-media\notes\` (its final message is lost when it ends); delegate results it did not review go back to its
+    coordinator, listed in its report.
+
+## Session roster, restarts and models
+
+- Sessions: **Lighting and Graphics** (rendering, streaming, combat #1215-#1222, creatures, item data #1446, composed
+  tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
+  scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
+  #1030). **Magic** (#1001) is split by feature (user, 2026-11-23): crafting, machines and essence logistics go to
+  Progression; spells, rituals and the adventure side to UI/UX and Adventure. **Space** (Plan 13), **Art** (the art pass and asset pipeline, tracking #2450; started 2026-11-29: small PRs into staging, no long-lived art branch; the editor #2455 belongs to Tools and CI), and the **coordinator** (merges, the board, routing the user's decisions). Unclear ownership: ask
+  the coordinator.
+- **Restarts (#1897, user 2026-11-26; cost per call scales with context). Thresholds (#3584): subagent 120K handoff, topic
+  session 180K self-restart, coordinator 250K restart (also the backstop for topic sessions); `--autocompact 300000` is only
+  the safety net above all of them.** The coordinator restarts a topic session above ~180K context at a task boundary:
+  `tools/coord/cycle_session.sh check <name>`, ask it to finish and write `build/session-handoff.md` (wait for idle),
+  then `restart <id|name>`. **A topic session restarts itself (user, 2026-11-30):** at a task boundary above ~180K
+  (`cycle_session.sh check <your name>`), write your handoff (done, PRs, next, blocked), run `tools/coord/cycle_session.sh self`
+  (detached restart; needs a handoff written in the last 60 min), and end the turn with no further tool calls. The coordinator
+  stays the backstop above 250K. (The coordinator's own form: `restart <id|name>` or `restart <id|name> --when-idle <minutes>`: it writes the `build/restart-requested` marker, which
+  lets the Stop guard end the session's turn, and waits for two idle reads; #2469). Keep your handoff file current. A SessionStart(compact) hook loads that file after an
+  auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
+  `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
+- **Models (user, 2026-11-28, #2327):** routine sessions and work run on Sonnet (Tools and CI, Progression, and the
+  coordinator once #2297 and #2328 are merged). Design and architecture decisions (plan docs, cross-area architecture,
+  audits, a second opinion before a big merge) go to an on-demand Fable or Opus subagent or short session that reads the
+  evidence, writes its plan or report and stops. There is no standing design session.
+  **Routine batches (user, 2026-11-29):** groomed easy fixes, test chunks and data changes go to a Sonnet subagent that
+  orchestrates `code_worker` (batched; `must_fail_on_base=true` for test+fix chunks), in the sandbox. Opus sessions
+  design and do the final review. (First run: 16 fixes in 6 PRs for about $6.)
+
+## Messages, protocol, part order, lead session
+
+- **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
+  "noted"); a message marked "FYI" needs no reply. Batch your requests. **No "PR ready" message to the coordinator (#2469):**
+  label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
+  is listed by `tools/coord/pr_sweep.sh [hours]` for the coordinator's report.
+- **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
+  note each number in netproto.h's history comment. Read the current number from `src/engine/netproto.h` (88 on 2026-12-04),
+  never from here.
+- **Part/type order:** new part types append at the end: `NetPart::type`, the join fingerprint and the part range predicates
+  depend on the order. Saves do not (since save version 14 they name parts through a `part_palette` line, #1881).
+- **The lead session and resume requests (user, 2026-12-01):** when the user names a lead session (e.g. UI/UX on Magic) it may
+  wake a stopped or parked session with a message that says exactly what it needs. The woken session does that task and
+  nothing else (no queue items, no restart of its own work, no new scope), reports done in one line, and stops; the lead
+  pauses until then. The user's parking order (usage-limit saving) stays in force for everything not asked. This never
+  covers a refusal, CLAUDE.md, settings, hooks or root (next bullet).
+
+## Do not wait, reports, playtest board
+
+- **Don't wait (user, 2026-11-29, #2466, #2467):** never end a turn on "Next: X" or "waiting for your go": do X, or take
+  the next Ready issue of your area (until a queue lookup exists: the board's Ready items for your area, found with
+  `issue_search`/`board_get`, else ask the coordinator once). A revertible choice with a recommendation is yours: take it,
+  add one comment (what, why, how to revert, issue) to the pinned issue #2479 (decisions for review; the user reads it
+  there and replies REVERTED), and carry on. Guessed values are marked "GUESS" for the user to confirm. Held for the
+  user: anything irreversible or outward-facing (merges to develop/main, deletions, force-pushes, edits to
+  CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
+  on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
+  your queue is done or blocked, and say which and on what.
+- Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
+- Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
+  Roadmap: `docs/project/roadmap.md` (the older Work Queue page https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA is
+  read or written only when the user asks).
+
+## Merge bot and git details
+
+- **Merge bot (#1744, deweyserver `mergebot`):** when your PR into staging is done (tests, evidence, not a draft), label
+  it `ready`; the bot turns on auto-merge (merges on "CI ok"). Add `runner-evidence` too when the evidence is a runner
+  scenario: the bot waits for a passing `selfhosted.yml` run on the PR's head SHA (known failures allowed) - start that
+  run yourself. CI red or conflicts on a `ready` PR reach the board inbox once per head SHA; fix and push. It also
+  retargets a stacked PR after its base merges. The coordinator keeps staging -> develop -> main (the user's OK after a
+  playtest).
+- Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat`
+  before pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
+- Commit trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: <session link>`; PR
+  bodies end with the Claude Code line and the session link.
+- Save-breaking changes are fine (note them in the PR); only RGN5 terrain edits load (RGN1-4 are skipped);
+  versioned save migration is planned in #1693.
+
+## Current plans (all links: docs/notes/plans.md)
+
+- Since 2026-12-08 each feature's design text is in `docs/project/design/<feature>.md` (condensed from the pages below,
+  with sources); its state is in `docs/project/features.md`. The pages below are kept for history and detail.
+- Plan 11 body frames (#667, P1, Water): https://claude.ai/artifact/2nJjsd4cSHYP6rj4UAnxSK - behind `RAYLIBGAME_FRAMES=1`.
+- Factory and Progression (ladder #1271, research #1030, factory #997): https://claude.ai/artifact/F68hF9Yd8aXM4J9KLeGPCn.
+- Combat (#1215-#1222): https://claude.ai/artifact/EH4w7X5sJ6YS6Hm9vMJ3XJ; creatures, Plan 12: https://claude.ai/artifact/BAuGD4A613nu9LZyuDvjPG.
+- Space, Plan 13 (#1262): https://claude.ai/artifact/NaNNSfcfJs6r1an5SFU7m7. Magic (#1001): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf.
+- Audio (#1003): https://claude.ai/artifact/2DUKL3mr2JMLTfZRFN3ccA. Underground (#1465, after the ladder and Plan 11).
