@@ -34,7 +34,7 @@ water mesh: up to 8 kinds are marched into the same buffers; a vertex carries it
   water) are drawn only as part of a sheet (`ChunkSampler::openSurface`): a side neighbour of the same kind
   with 64+ units or a surface within 8 units, or a full fluid cell below.
 - A film resting on ground (`FilmOnGround`, #2760) is one rule per cell, awake or asleep (#3420, user 2026-12-09): from
-  `WaterField::FilmMinFill()` = 10 units (1 cm) up it is drawn at least `kFilmLift` over its ground share (#649):
+  `WaterField::FilmMinFill()` = 5 units (0.5 cm, was 1 cm until 2026-12-09 23:15) up it is drawn at least `kFilmLift` over its ground share (#649):
   `min(128, round(13 / CellSize))` = 52 units, about 5 cm; thinner is not drawn. Unit tests
   `WaterField.MovingFilmLiftOnlyOnGround`, `WaterField.FilmRuleIsPerCell`.
 - A brick counts as moving for `kFilmHoldSteps` = 300 steps (5 s at 60 steps a second, fluid.cpp) after it was last
