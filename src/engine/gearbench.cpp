@@ -1,4 +1,5 @@
 #include "gearbench.h"
+#include "composed.h"
 #include "gear.h"
 #include "itemdata.h"
 #include "inventory.h"
@@ -18,6 +19,7 @@ struct SalvageRow { int rarity; int y0, y7; };
 std::vector<SalvageRow> gSalvage;
 int gAffixC0 = 0, gAffixC7 = 0;
 int gRerollCost[6] = {0,0,0,0,0,0}; int gRaiseCost[6] = {0,0,0,0,0,0};
+int gSocketCost[6] = {0,0,0,0,0,0}; // shards per socket, rarity 0..5
 int gTransferCost[6] = {0,0,0,0,0,0};
 bool gLoaded = false;
 
@@ -50,6 +52,7 @@ bool GearBench_LoadText(const std::string& text) {
     int affixC0 = 0, affixC7 = 0;
     bool hasAffix = false;
     int rerollCost[6] = {0,0,0,0,0,0};
+    int socketCost[6] = {0,0,0,0,0,0};
     int raiseCost[6] = {0,0,0,0,0,0};
     int transferCost[6] = {0,0,0,0,0,0};
     {
@@ -89,6 +92,14 @@ bool GearBench_LoadText(const std::string& text) {
                 if (!ToInt(p[2], cost) || cost < 1) return false;
                 if (rerollCost[rar] != 0) return false; // no duplicate rarity
                 rerollCost[rar] = cost;
+            } else if (p[0] == "socket") {
+                if (p.size() != 3) return false; // socket | rarity | cost (#3354): one socket on a copy of this rarity
+                int rar = 0;
+                if (!ToInt(p[1], rar) || rar < 0 || rar > 5) return false;
+                int cost = 0;
+                if (!ToInt(p[2], cost) || cost < 1) return false;
+                if (socketCost[rar] != 0) return false; // no duplicate rarity
+                socketCost[rar] = cost;
             } else if (p[0] == "raise") {
                 if (p.size() != 3) return false; // raise | rarity | cost
                 int rar = 0;
@@ -120,7 +131,7 @@ bool GearBench_LoadText(const std::string& text) {
     gSalvage = std::move(salvage);
     gAffixC0 = affixC0;
     gAffixC7 = affixC7;
-    for (int i = 0; i < 6; ++i) { gRerollCost[i] = rerollCost[i]; gRaiseCost[i] = raiseCost[i]; gTransferCost[i] = transferCost[i]; }
+    for (int i = 0; i < 6; ++i) { gRerollCost[i] = rerollCost[i]; gSocketCost[i] = socketCost[i]; gRaiseCost[i] = raiseCost[i]; gTransferCost[i] = transferCost[i]; }
     gLoaded = true;
     return true;
 }
@@ -163,6 +174,19 @@ int GearBench_RaiseCost(int toRarity) {
     if (toRarity < 2 || toRarity > 4) return 0;
     EnsureLoaded();
     return gRaiseCost[toRarity];
+}
+
+int GearBench_SocketCap(int rarity) {
+    // (#3354) sockets a copy of this rarity may hold: one from Common to Uncommon, then two and three (docs/project/design/gear-rarity.md)
+    static const int caps[] = { 1, 1, 1, 2, 3, 3 };
+    if (rarity < 0 || rarity > 5) return 0;
+    return caps[rarity];
+}
+
+int GearBench_SocketCost(int rarity) {
+    if (rarity < 0 || rarity > 5) return 0;
+    EnsureLoaded();
+    return gSocketCost[rarity];
 }
 
 int GearBench_TransferCost(int rarity) {
@@ -385,6 +409,40 @@ GearBenchResult GearBench_Raise(Inventory& inv, int cell, uint64_t seed) {
     result.shard = shard;
     result.shards = cost;
     result.rarity = to;
+    return result;
+}
+
+GearBenchResult GearBench_Socket(Inventory& inv, int cell) {
+    GearBenchResult result;
+    if (cell < 0 || cell >= Inventory::kCells) { result.error = "no such item"; return result; }
+    const InvSlot& slot = inv.grid()[cell];
+    if (slot.empty() || !slot.hasData()) { result.error = "no such item"; return result; }
+    const std::string cls = slot.id;
+    if (Gear_KindsOf(cls).empty()) { result.error = "not a gear item"; return result; }
+    const std::string& data = slot.data;
+    const ComposedStats stats = Composed_Stats(cls, data);
+    if (!stats.valid) { result.error = "not a socketable item"; return result; }
+    const int rarity = Gear_RarityOf(data);
+    const int cur = stats.sockets;
+    const int cap = GearBench_SocketCap(rarity);
+    if (cur >= cap) {
+        result.error = "already at the socket cap for " + std::string(Gear_RarityName(rarity));
+        return result;
+    }
+    const int cost = GearBench_SocketCost(rarity);
+    const int payR = rarity > 1 ? rarity : 1; // Common pays Uncommon shards, as the affix row does
+    const std::string shard = GearBench_ShardId(payR);
+    if (inv.count(shard) < cost) {
+        result.error = "needs " + std::to_string(cost) + " " + std::string(Gear_RarityName(payR)) + " shards";
+        return result;
+    }
+    inv.remove(shard, cost);
+    // (#3354) the total is max(material sockets, k): k = cur + 1 raises it by one and never stacks on a material socket
+    inv.setInstanceData(cell, ItemData::Set(data, "k", std::to_string(cur + 1)));
+    result.ok = true;
+    result.shard = shard;
+    result.shards = cost;
+    result.rarity = rarity;
     return result;
 }
 
@@ -934,6 +992,151 @@ TEST(GearBench, ReforgeRefused) {
     EXPECT_EQ(r.error, "a Common item has no affixes to reroll");
     EXPECT_EQ(inv.grid()[commonCell].data, common);
     EXPECT_EQ(inv.count("shard_uncommon"), 0);
+}
+
+TEST(GearBench, SocketCosts) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    EXPECT_EQ(GearBench_SocketCap(0), 1);
+    EXPECT_EQ(GearBench_SocketCap(1), 1);
+    EXPECT_EQ(GearBench_SocketCap(2), 1);
+    EXPECT_EQ(GearBench_SocketCap(3), 2);
+    EXPECT_EQ(GearBench_SocketCap(4), 3);
+    EXPECT_EQ(GearBench_SocketCap(5), 3);
+    EXPECT_EQ(GearBench_SocketCap(-1), 0);
+    EXPECT_EQ(GearBench_SocketCap(6), 0);
+
+    EXPECT_EQ(GearBench_SocketCost(0), 2);
+    EXPECT_EQ(GearBench_SocketCost(1), 2);
+    EXPECT_EQ(GearBench_SocketCost(2), 3);
+    EXPECT_EQ(GearBench_SocketCost(3), 4);
+    EXPECT_EQ(GearBench_SocketCost(4), 6);
+    EXPECT_EQ(GearBench_SocketCost(5), 8);
+    EXPECT_EQ(GearBench_SocketCost(-1), 0);
+    EXPECT_EQ(GearBench_SocketCost(6), 0);
+
+    // The salvage-and-affix-only text (no socket rows) loads and leaves every socket cost at 0
+    const std::string minimalText = "salvage | 1 | 1 | 3\nsalvage | 2 | 2 | 5\nsalvage | 3 | 3 | 8\nsalvage | 4 | 5 | 12\nsalvage | 5 | 8 | 20\naffix | 2 | 6\n";
+    EXPECT_TRUE(GearBench_LoadText(minimalText));
+    EXPECT_EQ(GearBench_SocketCost(1), 0);
+    EXPECT_EQ(GearBench_SocketCost(5), 0);
+
+    // A duplicate socket rarity is refused and the costs stay as they were
+    EXPECT_FALSE(GearBench_LoadText(minimalText + "socket | 1 | 2\nsocket | 1 | 2\n"));
+    EXPECT_EQ(GearBench_SocketCost(1), 0);
+    EXPECT_EQ(GearBench_SocketCost(5), 0);
+}
+
+TEST(GearBench, SocketUpToTheCap) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    Inventory inv;
+    UnitTest::EnsureItemDB();
+    // An iron head gives no sockets, so a plain copy is Common (cap 1)
+    const std::string base = Composed_MakeData("iron");
+    const int cell = inv.addInstance("weapon_sword", base);
+    ASSERT_GE(cell, 0);
+    inv.add("shard_uncommon", 4);
+
+    GearBenchResult r = GearBench_Socket(inv, cell);
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(r.shard, "shard_uncommon");
+    EXPECT_EQ(r.shards, 2);
+    EXPECT_EQ(inv.count("shard_uncommon"), 2);
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k", 0), 1);
+    EXPECT_EQ(Composed_Stats("weapon_sword", inv.grid()[cell].data).sockets, 1);
+
+    const std::string socketed = inv.grid()[cell].data;
+    r = GearBench_Socket(inv, cell);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "already at the socket cap for Common");
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k", 0), 1);
+    EXPECT_EQ(inv.count("shard_uncommon"), 2);
+    EXPECT_EQ(inv.grid()[cell].data, socketed);
+}
+
+TEST(GearBench, SocketNeverStacks) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    Inventory inv;
+    UnitTest::EnsureItemDB();
+    // A steel head gives 2 sockets, so the Mythic copy (cap 3) may take exactly one bench socket
+    const std::string base = ItemData::Set(Composed_MakeData("steel"), "r", "4");
+    const int cell = inv.addInstance("weapon_sword", base);
+    ASSERT_GE(cell, 0);
+    inv.add("shard_mythic", 6);
+
+    GearBenchResult r = GearBench_Socket(inv, cell);
+    ASSERT_TRUE(r.ok);
+    // (#3354) the bench writes k = cur + 1 (3 here); the sockets stay at the cap of 3 because the total is a max, not a sum
+    EXPECT_EQ(Composed_Stats("weapon_sword", inv.grid()[cell].data).sockets, 3); // the cap, not 2+1+1
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k", 0), 3);
+    EXPECT_EQ(inv.count("shard_mythic"), 0); // the Mythic row of the table costs 6
+
+    r = GearBench_Socket(inv, cell);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "already at the socket cap for Mythic");
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k", 0), 3);
+    EXPECT_EQ(inv.count("shard_mythic"), 0); // the refusal takes no shards
+}
+
+TEST(GearBench, SocketRefused) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    Inventory inv;
+    UnitTest::EnsureItemDB();
+    const std::string base = Composed_MakeData("iron");
+    const int cell = inv.addInstance("weapon_sword", base);
+    ASSERT_GE(cell, 0);
+
+    GearBenchResult r = GearBench_Socket(inv, cell);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "needs 2 Uncommon shards");
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k", 0), 0);
+    EXPECT_EQ(inv.grid()[cell].data, base);
+
+    const std::string notComposed = ItemData::Set(Composed_MakeData("iron"), "h", "zzz_nope");
+    const int otherCell = inv.addInstance("weapon_sword", notComposed);
+    ASSERT_GE(otherCell, 0);
+    inv.add("shard_uncommon", 4);
+    r = GearBench_Socket(inv, otherCell);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "not a socketable item");
+}
+
+TEST(GearBench, SocketKeepsTheRecordKeys) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    Inventory inv;
+    UnitTest::EnsureItemDB();
+    const std::string rolled = ItemData::Set(Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 1, 7), "k", "1");
+    const int cell = inv.addInstance("weapon_sword", rolled);
+    ASSERT_GE(cell, 0);
+    inv.add("shard_uncommon", 2);
+
+    GearBenchResult r = GearBench_Reroll(inv, cell, 7);
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k", 0), 1);
+
+    inv.add("shard_rare", 3);
+    r = GearBench_Raise(inv, cell, 11);
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k", 0), 1);
 }
 
 #include <set>

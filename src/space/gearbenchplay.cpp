@@ -45,11 +45,11 @@ double GearBenchPlay_AnvilDistance(Scene& world) {
 
 // (#3353) One bench action on the copy `item`/`data` holds (op 5 moves its affixes onto the plain same-or-higher-tier copy
 // `item2`/`data2`): op 1 salvages it, op 2 adds `affix` to it, op 3 rerolls the
-// affixes, op 4 raises the rarity by one. The range check comes first (the bench is the anvil), then the copy is found by its
+// affixes, op 4 raises the rarity by one, op 6 adds one socket. The range check comes first (the bench is the anvil), then the copy is found by its
 // class and record.
 GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& item, const std::string& data, const std::string& affix, double anvilDist, uint64_t seed, const std::string& item2, const std::string& data2) {
     GearBenchResult result;
-    if (op < 1 || op > 5) { result.error = "unknown bench action"; return result; }
+    if (op < 1 || op > 6 || op == 5) { result.error = "unknown bench action"; return result; } // (op 5 is the affix transfer's (#3604) and is refused here)
     if (item.empty() || item.size() > 64 || Gear_KindsOf(item).empty() || (!data.empty() && (data.size() > 255 || !ItemData::Valid(data)))) { result.error = "bad bench request"; return result; }
     if (op == 5) { if (item2.empty() || item2.size() > 64 || Gear_KindsOf(item2).empty() || (!data2.empty() && (data2.size() > 255 || !ItemData::Valid(data2)))) { result.error = "bad bench request"; return result; } }
     if (op == 2) { bool ok = !affix.empty() && affix.size() <= 24; for (char c : affix) if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) ok = false; if (!ok) { result.error = "bad bench request"; return result; } }
@@ -60,6 +60,7 @@ GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& i
     if (op == 2) return GearBench_AddAffix(inv, cell, affix, seed);
     if (op == 3) return GearBench_Reroll(inv, cell, seed);
     if (op == 4) return GearBench_Raise(inv, cell, seed);
+    if (op == 6) return GearBench_Socket(inv, cell); // (#3354) one socket, up to the rarity's cap
     if (op == 5) {
         const int cell2 = inv.findInstance(item2, data2);
         if (cell2 < 0) { result.error = "no such item"; return result; }
@@ -109,6 +110,11 @@ void GearBenchPlay_Do(Scene& world, int op, const std::string& item, const std::
 // the click changes the slot it was read from.
 namespace { std::string gXferItem, gXferData; } // (#3353) the copy a Transfer takes its affixes from; "" when none is picked
 void GearBenchPlay_SelectTransferSource(const std::string& item, const std::string& data) { gXferItem = item; gXferData = data; }
+
+// The Socket button's state for one copy (#3354): greyed once the copy is at its rarity's cap.
+static bool SocketAtCap(const std::string& cls, const std::string& data) { return Composed_Stats(cls, data).sockets >= GearBench_SocketCap(Gear_RarityOf(data)); }
+// Its text: the shard cost of one socket, or the refusal.
+static std::string SocketLabel(const std::string& cls, const std::string& data) { return SocketAtCap(cls, data) ? "Socket: at the cap for " + std::string(Gear_RarityName(Gear_RarityOf(data))) : "Socket (" + std::to_string(GearBench_SocketCost(Gear_RarityOf(data))) + " shards)"; }
 
 void GearBenchPlay_DrawUI(Scene& world) {
     const double dist = GearBenchPlay_AnvilDistance(world);
@@ -244,6 +250,13 @@ void GearBenchPlay_DrawUI(Scene& world) {
             }
             ImGui::Unindent();
         }
+        // One socket per use up to the cap (#3354); the click asks the bench like the others.
+        const bool atCap = SocketAtCap(row.id, row.data);
+        const std::string label = SocketLabel(row.id, row.data);
+        ImGui::BeginDisabled(!near || atCap);
+        const bool socketGo = ImGui::SmallButton(label.c_str());
+        ImGui::EndDisabled();
+        if (socketGo) act = { 6, row, "" };
         ImGui::PopID();
     }
     ImGui::PopTextWrapPos();
@@ -346,6 +359,49 @@ TEST(GearBenchPlay, ReforgeWithinRange) {
     r = GearBenchPlay_Apply(inv, 4, "weapon_sword", rerolled, "", 2.0, 5);
     ASSERT_TRUE(r.ok) << r.error.c_str();
     EXPECT_EQ(Gear_RarityOf(inv.grid()[cell].data), 3);
+}
+
+TEST(GearBenchPlay, SocketOpIsDispatched) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    Inventory inv;
+    const std::string data = Composed_MakeData("iron");
+    const int cell = inv.addInstance("weapon_sword", data);
+    ASSERT_GE(cell, 0);
+    inv.add("shard_uncommon", 4);
+
+    GearBenchResult r = GearBenchPlay_Apply(inv, 6, "weapon_sword", data, "", 2.5, 7);
+    ASSERT_TRUE(r.ok) << r.error.c_str();
+    EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k"), 1); // (#3354) the bench writes the record's k= key, one socket
+    EXPECT_EQ(inv.count("shard_uncommon"), 2);
+
+    // The refused op 5 leaves the socketed copy (its record, now holding k=) and the shards untouched.
+    const std::string socketed = inv.grid()[cell].data;
+    r = GearBenchPlay_Apply(inv, 5, "weapon_sword", data, "", 2.5, 7); // (#3604) the affix transfer is not this branch's
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "unknown bench action");
+    EXPECT_EQ(inv.grid()[cell].data, socketed);
+    EXPECT_EQ(inv.count("shard_uncommon"), 2);
+}
+
+TEST(GearBenchPlay, SocketButtonLabel) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    const std::string iron = Composed_MakeData("iron"); // 0 material sockets: Common, cap 1
+    EXPECT_FALSE(SocketAtCap("weapon_sword", iron));
+    EXPECT_EQ(SocketLabel("weapon_sword", iron), "Socket (2 shards)");
+    const std::string full = ItemData::Set(iron, "k", "1");
+    EXPECT_TRUE(SocketAtCap("weapon_sword", full));
+    EXPECT_EQ(SocketLabel("weapon_sword", full), "Socket: at the cap for Common");
+    const std::string epic = ItemData::Set(Composed_MakeData("bronze"), "r", "3"); // 1 material socket, Epic, cap 2
+    EXPECT_FALSE(SocketAtCap("weapon_sword", epic));
+    EXPECT_EQ(SocketLabel("weapon_sword", epic), "Socket (4 shards)");
 }
 
 TEST(GearBenchPlay, ReforgeNeedsAnvilAndShards) {
