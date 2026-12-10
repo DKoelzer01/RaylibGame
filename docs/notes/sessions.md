@@ -42,9 +42,22 @@ through). Every other rule here applies. A local model knows less and guesses mo
     go in the coordinator's handoff. A **design** subagent (user, 2026-12-09, #3347) does design notes, reviews and
     research; it writes no code, queues no delegate or code_worker jobs, runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
     opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
-    code_worker job it starts, reviews every diff, and puts its results in the PR, the issue or
-    `Z:\claude-media\notes\` (its final message is lost when it ends); delegate results it did not review go back to its
-    coordinator, listed in its report.
+    code_worker job it starts, checks the `review` delegate's verdict on every diff (opening the flagged ones), and puts
+    its results in the PR, the issue or `Z:\claude-media\notes\` (its final message is lost when it ends); delegate
+    results it did not check go back to its coordinator, listed in its report.
+  - **Local models draft, Claude checks (user, 2026-12-10, #3605; reversible):** the Qwen4 delegates draft specs, the
+    split into code_worker jobs, first-pass diff reviews and CI failure triage (envelope kinds `build`, `review`,
+    `triage`, docs/delegates/protocol.md). The subagent checks each draft against the issue and the vision
+    (docs/project/README.md, decisions.md) and accepts it or sends ONE correction (a new envelope naming what was wrong);
+    a second miss goes to its coordinator, who decides whether the subagent does that one item by hand. The coordinator
+    keeps architecture, cross-topic design and the final review before `ready`.
+    **A subagent still writes by hand:** the delegate envelopes (goal, known, constraints, escalate when, pinned files)
+    and its one correction; its accept/correct verdict; the design notes for its task when the coordinator asked for a
+    design; PR bodies, issue comments, results notes and handoffs; the manual-edit exceptions in code-worker.md (visual or
+    interactive tuning with captures, protocol or save changes, a one-line fix to code_worker's output or to docs,
+    deweyserver or the model down); and anything a delegate failed twice after its coordinator agreed. It does not write
+    code_worker chunk specs, job splits, line-by-line diff reviews or CI failure triage while a delegate can draft them.
+    **Undo:** revert the #3605 PR; the old rule (the subagent writes specs and reads every diff) comes back.
 
 ## Session roster, restarts and models
 
