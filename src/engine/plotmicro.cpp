@@ -766,6 +766,21 @@ TEST(PlotMicroMesh, SnapshotCopiesRingAndMasks) {
     EXPECT_EQ((int)in.matColor.size(), BuildMaterialCount());
 }
 
+// A bit's face against a neighbouring cell's part is culled only when that part blocks the view: glass is seen through.
+TEST(PlotMicroMesh, BitNextToGlassKeepsItsFace) {
+  Plot p;
+  ASSERT_GE(p.place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 3 }), 0); // build material 3 is "glass"
+  ASSERT_GE(p.place(Part{ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 0); // material 0, stone brick: opaque
+  ASSERT_STREQ(GetBuildMaterial(3).item, "glass");
+  ASSERT_TRUE(p.microApply(MicroEdit{ { 16, 4, 4 }, { 17, 5, 5 } }).ok); // cell (1,0,0), local x 0: touches the glass cube
+  ASSERT_TRUE(p.microApply(MicroEdit{ { 31, 4, 4 }, { 32, 5, 5 } }).ok); // cell (1,0,0), local x 15: touches the stone cube
+  MicroSectionInput in; ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+  EXPECT_TRUE(in.masks.count({ 0, 0, 0 }) == 0) << "glass does not cull";
+  EXPECT_TRUE(in.masks.count({ 2, 0, 0 }) == 1) << "stone does";
+  MicroSectionMesh out; MicroSection_Mesh(in, out);
+  EXPECT_EQ(out.triangles(), 22) << "two single bits = 12 quads, minus the one face against the stone cube";
+}
+
 // ---- (#3405 M15) Plot::raycastFine ----
 
 // A ray misses a single stud when it passes beside it.

@@ -899,7 +899,8 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
                 auto it = micro.find(c);
                 if (it != micro.end()) out.cells[c] = it->second;
                 auto cp = cells.find(c);
-                if (cp != cells.end()) out.masks[c] = MicroShapeMask(cp->second.shape);
+                // (#3405) only opaque shape parts cull a bit's face: glass and machines are seen through or around.
+                if (cp != cells.end() && PartBlocksSky(parts[cp->second.part])) out.masks[c] = MicroShapeMask(cp->second.shape);
             }
     out.matColor.clear();
     for (int i = 0; i < BuildMaterialCount(); ++i) {
