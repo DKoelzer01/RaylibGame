@@ -589,7 +589,7 @@ float colPair(int gi, ColRun A, int dx, int dy, float qPrev, bool owner, int car
         }
     }
     precise float speed = divRN(abs(q), cellSize * max(hm, 0.02));
-    precise float damp = (dampLin > 0.0 && (dH < 2 || q * (aUp ? 1.0 : -1.0) < 0.0)) ? dampLin : 0.0; // #3437 (fluidkernel.cpp)
+    precise float damp = (dampLin > 0.0 && (q * (aUp ? 1.0 : -1.0) < 0.0)) ? dampLin : 0.0; // #3437 (fluidkernel.cpp)
     precise float fricDiv = 1.0 + dt * (frictionLin[kind] + damp + divRN(frictionQuad[kind] * speed, max(hm, 0.02)));
     q = divRN(q, fricDiv);
     precise float plan = abs(q) * dt * UNITS;

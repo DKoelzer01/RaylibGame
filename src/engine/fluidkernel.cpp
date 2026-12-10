@@ -553,7 +553,7 @@ struct Pass {
             }
         }
         const float speed = std::fabs(q) / (p.cellSize * std::max(hm, 0.02f));
-        const float damp = (p.dampLin > 0.0f && (dH < 2 || q * (aUp ? 1.0f : -1.0f) < 0.0f)) ? p.dampLin : 0.0f; // #3437
+        const float damp = (p.dampLin > 0.0f && (q * (aUp ? 1.0f : -1.0f) < 0.0f)) ? p.dampLin : 0.0f; // #3437
         const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
