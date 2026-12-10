@@ -14,6 +14,7 @@
 #include "world.h"
 #include <raymath.h>
 #include <cmath>
+#include <string>
 #include <vector>
 
 namespace {
@@ -61,6 +62,12 @@ void Build(ScenarioDef& s, bool cpu) {
         c.note(TextFormat("DIAG volume %.3f, within 5 m of the centre %.3f, pit lower %.3f, pit mid %.3f, groove top %.3f, dropped %.3f", Fluid::GetStats().volume,
                           Fluid::FluidAt(*c.body, S.centre, 5.0f, 0), inPit, Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 0.0f, -2.0f, 0.0f }), 2.5f, 0),
                           Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 7.0f, -0.5f, 0.0f }), 2.0f, 0), Fluid::PourDropped()));
+        for (int x = -2; x <= 10; ++x) {
+            std::string row = TextFormat("DIAG x=%d:", x);
+            for (float y : { 0.6f, 0.2f, -0.2f, -0.6f, -1.0f, -1.6f, -2.4f, -3.2f }) row += TextFormat(" %.2f", Fluid::FluidAt(*c.body, Vector3Add(S.centre, { (float)x, y, 0.0f }), 0.5f, 0));
+            row += TextFormat(" | z+2: %.2f z-2: %.2f", Fluid::FluidAt(*c.body, Vector3Add(S.centre, { (float)x, 0.1f, 2.0f }), 0.6f, 0), Fluid::FluidAt(*c.body, Vector3Add(S.centre, { (float)x, 0.1f, -2.0f }), 0.6f, 0));
+            c.note(row);
+        }
         c.note(TextFormat("%lld ticks compared: %lld tiles (%lld written by the GPU's flow pack), %lld columns (%lld simple, %lld complex), %lld differ; %d tiles held of %d; after 3 s: %lld ticks, %lld columns",
                           st.checks, st.checkedTiles, st.checkedGpuTiles, st.checkedColumns, st.checkedSimple, st.checkedComplex, st.mismatches, st.tiles, st.capacity, S.mid.checks, S.mid.checkedColumns));
         c.check("the step runs on the GPU (or on the CPU in the -cpu twin)", Fluid::GpuMode() == !cpu);
