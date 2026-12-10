@@ -69,3 +69,4 @@ erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input
 96 | skills-slot-net-3377 | #3377 | SkillSlot: a joined player's keystone slot or unslot (NetMsg 65; 90-93 and 95 are other open PRs', 94 is #3397's)
 94 | net-launcher-cell-3397 | #3397 | MsgFire.cell: the held inventory cell, so the host picks the right copy of two same-id launchers (Fire layout gains a varint)
 99 | gear-slice3-3353 | #3353 | GearBench: a joined player's salvage or bench affix (NetMsg 66); the server checks the anvil, shards and copy
+100 | fix-3472-held-copy | #3472 | MsgFire and MsgAnimalHit carry the held copy as its record (item + data); MsgFire.cell is gone (Fire and AnimalHit layouts change)
