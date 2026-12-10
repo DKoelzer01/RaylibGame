@@ -1,7 +1,7 @@
 // world/building-gallery (#3244 E15): 12 v2 buildings (one per kind, cultures cycling) built forced round the start
 // (seed 42, as world/structure-plans) with Structures_TestGalleryV2: at least 10 built, each noted with its set, parts,
 // interior ground and issue count. Then a walk-by: 2.0 s of sim at each building, camera 12 m above it and 22 m to one
-// side looking down at 3 m, one grab 1.0 s after arriving, then a door and a ground-floor window close-up (4.5 m / 3.5 m out).
+// side looking down at 3 m, one grab 1.0 s after arriving, then a door and a ground-floor window close-up (7 m / 3.5 m out).
 // Close, inside, ground and balcony frames are taken with
 // foliage off (grass hid the facades); RAYLIBGAME_GALLERY_ONLY picks the visited indices.
 #include "scenario.h"
@@ -128,14 +128,15 @@ SCENARIO("world/building-gallery") {
                     foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                     gCloseWait = c.T;
                 }
-        // (#3244 part 11) a door and a ground-floor window close-up (4.5 m / 3.5 m out), each grabbed 0.3 s later
+        // (#3244 part 11) a door and a ground-floor window close-up (7 m / 3.5 m out), each grabbed 0.3 s later
         const double tDoor = gVisit >= 12 ? 11.6 : 9.6, tWindow = gVisit >= 12 ? 12.2 : 10.2;
         if (gDetail == 0 && c.T - gVisitT >= tDoor) { // the door frame
             const StructurePlanResult& r = gGallery[gVisit];
             const Vector3 up = Vector3Normalize(r.centerLocal);
             if (r.hasDoor) {
-                c.camera(Vector3Add(Vector3Add(r.doorLocal, Vector3Scale(r.doorOut, 4.5f)), Vector3Scale(up, 1.0f)),
-                         Vector3Add(r.doorLocal, Vector3Scale(up, -0.4f)), up);
+                // (7 m out, eye level with the door head, looking at the door: under the eaves, so a hood shows)
+                c.camera(Vector3Add(Vector3Add(r.doorLocal, Vector3Scale(r.doorOut, 7.0f)), Vector3Scale(up, -0.5f)),
+                         Vector3Add(r.doorLocal, Vector3Scale(up, -0.9f)), up);
                 foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                 gDetail = 1;
                 gCloseWait = c.T;

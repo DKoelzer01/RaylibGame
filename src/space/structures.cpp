@@ -1867,6 +1867,13 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         bool okBuilt = false;
         for (int t = 0; t < (wantStack || twoStorey ? 60 : 1) && !okBuilt; ++t) {
             const uint32_t ht = Hash((uint64_t)(i + 1) + 1000ull * (uint64_t)t);
+            // (#3244 part 11) 12 wants a plan with feature jetty, 13 one with feature gantry, so both show on camera
+            const char* wantFeature = i == 12 ? "jetty" : i == 13 ? "gantry" : nullptr;
+            if (wantFeature && t + 1 < 60) {
+                StructPlan fp0; std::string ferr;
+                if (!StructPlan_Parse(StructPlan_RuleWriteV2(brief, ht), fp0, ferr)) continue;
+                if (std::find(fp0.features.begin(), fp0.features.end(), std::string(wantFeature)) == fp0.features.end()) continue;
+            }
             SpBuilt tb; std::vector<SpIssue> ti;
             if (!StructPlan_BuildV2(brief, ht, tb, ti)) continue;
             int stackN = 0, deckN = 0;
