@@ -865,6 +865,14 @@ void Plot::markDirty(Int3 cell) {
         sections[SectionOf(c)].dirty = true;
     }
     markMicroDirty(cell); // (#3405) a part edit changes the micro mesh's culling too
+    // (#3405 M12) The part shades the micro cells below it: drop their sky probes, and those within 20 cells (10 m) in x and
+    // z of its column, whose 50-degree rays reach out past the cell itself. microApply never touches the cache: a bit does
+    // not shade.
+    for (auto it = microSkyCache.begin(); it != microSkyCache.end(); ) {
+        const Int3& k = it->first;
+        const bool nearColumn = abs(k.x - cell.x) <= 20 && abs(k.z - cell.z) <= 20; // the same column is within it
+        if (nearColumn && k.y <= cell.y + 1) it = microSkyCache.erase(it); else ++it;
+    }
 }
 
 // (#3405) The micro mesh's own dirty sections: the same rule as markDirty, over the sections holding bits.
@@ -908,9 +916,54 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             const float len = Vector3Length(centre);
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
-        out.sky[c] = s;
+        out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
     }
     return true;
+}
+
+// (#3405 M12) The open share (0..1) of the sky above a micro cell, cached. The probe is buildSection's faceSky over the cell:
+// the same 37 rays from the cell's centre (up, and rings of 12 at 50, 20 and -20 degrees), each stopped by the plot's own
+// solid cells (glass lets light by) within 16 cells (8 m), weighted by the cosine to up and the ring's brightness. The open
+// share is the weight that reaches the sky over the total. Main thread only: the cache is not locked.
+float Plot::microCellSky(Int3 cell) const {
+    auto cached = microSkyCache.find(cell);
+    if (cached != microSkyCache.end()) return cached->second;
+    if (!gSkyProbes) return 1.0f; // (#369) the probes are off: every cell keeps the terrain's sky
+    struct SkyRay { Vector3 d; float w; };
+    static const std::vector<SkyRay> kSkyRays = [] {
+        std::vector<SkyRay> r{ { { 0, 1, 0 }, 1.0f } };
+        const float elev[3] = { 50.0f, 20.0f, -20.0f }, bright[3] = { 1.0f, 0.8f, 0.35f };
+        for (int e = 0; e < 3; ++e)
+            for (int a = 0; a < 12; ++a) {
+                const float el = elev[e] * DEG2RAD, az = (a + 0.5f * e) * (2.0f * PI / 12.0f);
+                r.push_back({ { cosf(el) * cosf(az), sinf(el), cosf(el) * sinf(az) }, bright[e] });
+            }
+        return r;
+    }();
+    ++microProbeCount;
+    const Vector3 n = { 0, 1, 0 }; // the cell's ceiling: the micro mesh's own faces look up out of it
+    const Vector3 centre = { (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize };
+    static const float dist[10] = { 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f, 6.5f, 8.0f, 11.0f, 16.0f }; // cells (0.5 m)
+    const Vector3 o = Vector3Add(centre, Vector3Scale(n, 0.6f)); // the rays start just above the ceiling
+    float open = 0.0f, total = 0.0f;
+    for (const SkyRay& ray : kSkyRays) {
+        const float w = Vector3DotProduct(ray.d, n) * ray.w;
+        if (w <= 0.02f) continue;
+        total += w;
+        bool blocked = false;
+        for (float s : dist) {
+            const Vector3 q = Vector3Add(o, Vector3Scale(ray.d, s));
+            const Int3 qc = { (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
+            auto it = cells.find(qc);
+            if (it == cells.end()) continue;
+            const Part& bp = parts[it->second.part];
+            if (IsShape(bp.type) && PartPatternOf(bp) != PatGlass) { blocked = true; break; }
+        }
+        if (!blocked) open += w;
+    }
+    const float share = total > 0.0f ? open / total : 1.0f;
+    microSkyCache[cell] = share;
+    return share;
 }
 
 // The shape of the part cell at c (full cube if none / for full parts).

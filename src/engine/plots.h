@@ -200,6 +200,11 @@ public:
     bool microAllDirty = true;           // a fresh or loaded plot: the first draw marks every section holding bits
     void markMicroDirty(Int3 cell); // (#3405) the cell's section, and the neighbours' when it sits on a section face
     bool microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const; // (#3405) main thread: the section's mesh input
+    // (#3405 M12) The open share (0..1) of the sky above a micro cell: the same rays buildSection probes a part face with,
+    // from the cell's centre, so bits under a roof read dim. Cached per cell; markDirty drops the entries a part edit shades.
+    mutable std::unordered_map<Int3, float> microSkyCache;
+    mutable int microProbeCount = 0; // probes made since the plot was made: the cache's hit rate, and what the tests read
+    float microCellSky(Int3 cell) const; // main thread only
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
     // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
     std::vector<ConduitRun> belts;

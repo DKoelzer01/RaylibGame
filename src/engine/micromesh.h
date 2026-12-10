@@ -11,12 +11,15 @@ struct MicroQuad { uint8_t face = 0, material = 0, x = 0, y = 0, z = 0, du = 0, 
 struct MicroNeighbors { const MicroCell* cell[6] = {}; const MicroMask* part[6] = {}; }; // per face direction: the adjacent micro cell and the adjacent cell's part shape raster; nullptr = nothing there
 void MicroMesh_Build(const MicroCell& c, const MicroNeighbors& n, std::vector<MicroQuad>& out); // appends; deterministic order: layer, face 0..5, slice 0..15, greedy
 
+MicroCell MicroCell_Downsample(const MicroCell& c); // far LOD: 4x4x4-bit blocks (bx,by,bz in 0..3) become solid if >=16 bits set
+
 struct MicroSectionInput {
     Int3 key; // section key; its cells are key*16 .. key*16+15
     std::unordered_map<Int3, MicroCell> cells; // copies: the section's micro cells and the ring of cells around it
     std::unordered_map<Int3, MicroMask> masks; // part shape raster of cells holding a part (same range)
     std::unordered_map<Int3, float> sky; // per micro cell sky exposure 0..1; missing = 1
     std::vector<Color> matColor; // by material id; alpha = pattern id
+    bool far = false; // far LOD: downsample cells by 4x4x4-bit blocks before meshing
 };
 struct MicroSectionMesh {
     std::vector<float> pos, nrm, sky;

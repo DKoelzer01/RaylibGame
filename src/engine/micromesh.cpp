@@ -85,11 +85,66 @@ void MicroMesh_Build(const MicroCell& c, const MicroNeighbors& n, std::vector<Mi
     }
 }
 
+MicroCell MicroCell_Downsample(const MicroCell& c) {
+    MicroCell out;
+    // Split the 16x16x16 cell into 4x4x4-bit blocks (bx, by, bz in 0..3).
+    // Iterate blocks x, then y, then z ascending to be deterministic.
+    for (int bx = 0; bx < 4; ++bx) {
+        for (int by = 0; by < 4; ++by) {
+            for (int bz = 0; bz < 4; ++bz) {
+                // Count bits in this 4x4x4 block (64 bits total) per material.
+                int counts[256] = {};
+                int total = 0;
+                for (int dx = 0; dx < 4; ++dx) {
+                    for (int dy = 0; dy < 4; ++dy) {
+                        for (int dz = 0; dz < 4; ++dz) {
+                            const int x = bx * 4 + dx;
+                            const int y = by * 4 + dy;
+                            const int z = bz * 4 + dz;
+                            if (c.get(x, y, z)) {
+                                const int mat = c.materialAt(x, y, z);
+                                if (mat >= 0) {
+                                    counts[mat]++;
+                                    total++;
+                                }
+                            }
+                        }
+                    }
+                }
+                // A block becomes solid if at least 16 of its 64 bits are set.
+                if (total >= 16) {
+                    // Find the material with the most bits; ties go to the lower layer index.
+                    int bestMat = -1;
+                    int bestCount = -1;
+                    for (int li = 0; li < (int)c.layers.size(); ++li) {
+                        const int mat = c.layers[li].material;
+                        if (counts[mat] > bestCount) {
+                            bestCount = counts[mat];
+                            bestMat = mat;
+                        }
+                    }
+                    // Set the full 4x4x4 box of bits at the block's original position.
+                    out.setBox(bx * 4, by * 4, bz * 4, bx * 4 + 4, by * 4 + 4, bz * 4 + 4, (uint8_t)bestMat);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 void MicroSection_Mesh(const MicroSectionInput& in, MicroSectionMesh& out) {
     const int base = in.key.x * kSectionCells;
     const int baseY = in.key.y * kSectionCells;
     const int baseZ = in.key.z * kSectionCells;
     const float scale = kCellSize / 16.0f; // metres per bit
+
+    // Far LOD: downsample all cells (including ring neighbours) before meshing.
+    std::unordered_map<Int3, MicroCell> downsampled;
+    if (in.far) {
+        for (const auto& pair : in.cells) {
+            downsampled[pair.first] = MicroCell_Downsample(pair.second);
+        }
+    }
 
     for (int ix = 0; ix < kSectionCells; ++ix) {
         for (int iy = 0; iy < kSectionCells; ++iy) {
@@ -97,13 +152,27 @@ void MicroSection_Mesh(const MicroSectionInput& in, MicroSectionMesh& out) {
                 const Int3 key{base + ix, baseY + iy, baseZ + iz};
                 auto it = in.cells.find(key);
                 if (it == in.cells.end()) continue;
-                const MicroCell& c = it->second;
+                
+                const MicroCell* cPtr = nullptr;
+                if (in.far) {
+                    auto dsIt = downsampled.find(key);
+                    if (dsIt != downsampled.end()) cPtr = &dsIt->second;
+                } else {
+                    cPtr = &it->second;
+                }
+                if (!cPtr) continue;
+                const MicroCell& c = *cPtr;
 
                 MicroNeighbors n;
                 for (int f = 0; f < 6; ++f) {
                     Int3 nb{key.x + kDir[f][0], key.y + kDir[f][1], key.z + kDir[f][2]};
-                    auto cellIt = in.cells.find(nb);
-                    if (cellIt != in.cells.end()) n.cell[f] = &cellIt->second;
+                    if (in.far) {
+                        auto dsIt = downsampled.find(nb);
+                        if (dsIt != downsampled.end()) n.cell[f] = &dsIt->second;
+                    } else {
+                        auto cellIt = in.cells.find(nb);
+                        if (cellIt != in.cells.end()) n.cell[f] = &cellIt->second;
+                    }
                     auto maskIt = in.masks.find(nb);
                     if (maskIt != in.masks.end()) n.part[f] = &maskIt->second;
                 }
@@ -402,5 +471,83 @@ TEST(MicroSectionMesh, OutsideSectionSkipped) {
     // Only c1 emits, but its +x face is culled by c2.
     // 5 quads = 30 vertices.
     EXPECT_EQ(out.pos.size(), 90u);
+}
+
+TEST(MicroDownsample, FullCellStaysFull) {
+    MicroCell c;
+    c.setBox(0, 0, 0, 16, 16, 16, 1); // full 16x16x16 cell
+    MicroCell ds = MicroCell_Downsample(c);
+    
+    // Every 4x4x4 block should have 64 bits, which is >= 16, so all blocks become solid.
+    // The downsampled cell should have all bits set.
+    for (int x = 0; x < 16; ++x) {
+        for (int y = 0; y < 16; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                EXPECT_TRUE(ds.get(x, y, z)) << "bit (" << x << "," << y << "," << z << ") should be set";
+            }
+        }
+    }
+}
+
+TEST(MicroDownsample, RodSurvives) {
+    MicroCell c;
+    c.setBox(4, 4, 0, 8, 8, 16, 1); // a 4 x 4 bit rod fills whole blocks: 64 bits each
+    const MicroCell ds = MicroCell_Downsample(c);
+    EXPECT_TRUE(ds.get(5, 5, 0));
+    EXPECT_TRUE(ds.get(7, 7, 15));
+    EXPECT_FALSE(ds.get(0, 0, 0));
+    // A 2 x 2 bit rod holds 4 bits in a block's column of 4: below the 16 of 64, it vanishes.
+    MicroCell thin;
+    thin.setBox(7, 7, 0, 9, 9, 16, 1);
+    EXPECT_TRUE(MicroCell_Downsample(thin).empty());
+}
+
+TEST(MicroDownsample, SparseVanishes) {
+    MicroCell c;
+    // Three single bits, far apart.
+    c.setBox(0, 0, 0, 1, 1, 1, 1);
+    c.setBox(8, 8, 8, 9, 9, 9, 1);
+    c.setBox(15, 15, 15, 16, 16, 16, 1);
+    MicroCell ds = MicroCell_Downsample(c);
+    
+    // Each bit is alone in its block, so no block reaches 16 bits.
+    EXPECT_TRUE(ds.empty());
+}
+
+TEST(MicroDownsample, MajorityMaterial) {
+    MicroCell c;
+    // Block (0,0,0) covers bits x=0..3, y=0..3, z=0..3.
+    // Set 10 bits of material 1 and 20 bits of material 2 in this block.
+    // Material 2 should win (20 > 10).
+    c.setBox(0, 0, 0, 2, 2, 2, 1);  // 8 bits of material 1 (x=0..1, y=0..1, z=0..1)
+    c.setBox(0, 2, 2, 4, 4, 4, 2);  // more bits of material 2
+    c.setBox(2, 0, 0, 4, 2, 2, 2);  // even more bits of material 2
+    
+    MicroCell ds = MicroCell_Downsample(c);
+    
+    // The box should have material 2.
+    EXPECT_EQ(ds.materialAt(0, 0, 0), 2);
+}
+
+TEST(MicroDownsample, FarMeshHasFewerTriangles) {
+    MicroSectionInput nearIn;
+    nearIn.key = Int3{0, 0, 0};
+    MicroCell c;
+    // A staircase of 1-bit steps: 16 bits of setBox(i,i,0,i+1,i+1,16,1) for i 0..15.
+    for (int i = 0; i < 16; ++i) {
+        c.setBox(i, i, 0, i + 1, i + 1, 16, 1);
+    }
+    nearIn.cells[Int3{0, 0, 0}] = c;
+    nearIn.matColor = {Color{0,0,0,0}, Color{100, 200, 50, 7}};
+    
+    MicroSectionMesh nearOut;
+    MicroSection_Mesh(nearIn, nearOut);
+    
+    MicroSectionInput farIn = nearIn;
+    farIn.far = true;
+    MicroSectionMesh farOut;
+    MicroSection_Mesh(farIn, farOut);
+    
+    EXPECT_LT(farOut.triangles(), nearOut.triangles());
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -657,4 +657,45 @@ TEST(PlotMicroMesh, SnapshotCopiesRingAndMasks) {
     EXPECT_TRUE(in.masks.count({ 15, 0, 0 }) == 1) << "the part in the section";
     EXPECT_EQ((int)in.matColor.size(), BuildMaterialCount());
 }
+
+// ---- (#3405 M12) the cached under-roof sky probe of a micro cell ----
+
+// Bits in one cell probe the sky above it once: the cache holds the answer, and a second bit in the same cell (which does
+// not shade) reads it back without another probe.
+TEST(MicroSky, MicroEditsDoNotReprobe) {
+    Plot p;
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 32, 0, 32 }, { 33, 1, 33 } }).ok); // one bit of cell (2,0,2)
+    MicroSectionInput in;
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_EQ(p.microProbeCount, 1) << "the cell's one probe";
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_EQ(p.microProbeCount, 1) << "the second snapshot reads the cache";
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 34, 0, 34 }, { 35, 1, 35 } }).ok); // another bit of the same cell
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_EQ(p.microProbeCount, 1) << "a bit does not shade";
+}
+
+// A part over the cell drops its probe: the next snapshot probes again and the cell reads dimmer than the open sky. A part
+// in a column 30 cells (15 m) away leaves the cache alone.
+TEST(MicroSky, RoofDarkens) {
+    gSkyProbes = true; // (#369) the probes are on: RAYLIBGAME_SKY_PROBES=0 turns them off
+    Plot p;
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 32, 0, 32 }, { 33, 1, 33 } }).ok); // one bit of cell (2,0,2)
+    MicroSectionInput in;
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    ASSERT_EQ(p.microProbeCount, 1);
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 2, 3, 2 }, 0, 0 }), 0) << "the roof over the cell";
+    EXPECT_TRUE(p.microSkyCache.empty()) << "markDirty dropped the probe of the shaded cell";
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_EQ(p.microProbeCount, 2);
+    ASSERT_TRUE(in.sky.count({ 2, 0, 2 }) == 1); // the cell's own share
+    const float underRoof = in.sky[{ 2, 0, 2 }];
+    EXPECT_LT(underRoof, 1.0f) << "the roof stops the rays above the cell";
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 32, 0, 32 }, { 33, 1, 33 } }).ok); // the probe is back in the cache
+    ASSERT_EQ(p.microProbeCount, 2);
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 32, 3, 2 }, 0, 0 }), 0) << "a column 30 cells (15 m) away";
+    EXPECT_EQ(p.microProbeCount, 2) << "the far column is out of reach";
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_EQ(p.microProbeCount, 2) << "and leaves the cache untouched";
+}
 #endif // RAYLIBGAME_UNIT_TESTS
