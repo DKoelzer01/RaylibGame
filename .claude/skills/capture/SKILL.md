@@ -14,8 +14,8 @@ powershell -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}/scripts/capture.ps
 ```
 - `-Name`: a short label. The script appends the time; the game files it under `<root>/<YYYY-MM-DD>/<name>-<HHMMSS>/`.
 - `-GameArgs`: the scenario that shows the problem. Always include `--seed N`. Options:
-  - a scripted bench or test (`--bench 10 --test-walk`, `--test-ledge`, `--shot-forest`, `--day`, ...; see CLAUDE.md "Testing");
-  - a saved world (`--load --at-save`, a read-only copy as in CLAUDE.md);
+  - a scripted bench or test (`--bench 10 --test-walk`, `--test-ledge`, `--shot-forest`, `--day`, ...; see docs/notes/testing.md);
+  - a saved world (`--load --at-save`, a read-only copy as in docs/notes/testing.md);
   - a fixed camera (`--cam dx dy dz`).
   The recorder waits for the loading screen and `WorldIdle()` before frame 0, and recording implies `--fixed-dt 1/60` with gameplay randomness seeded from `--seed`, so runs are reproducible.
 - `-Frames` (120) and `-Every` (1): 120 frames, one per rendered frame (2 s at 60 FPS). Use `-Every 1` for flicker or jitter; `-Every 5` to cover a longer action.
