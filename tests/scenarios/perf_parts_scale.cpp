@@ -30,7 +30,6 @@ struct St {
     Clock::time_point t0, last;
     double placeMs = 0.0, worstMs = 0.0, rss0 = 0.0, commit0 = 0.0;
 } S;
-unsigned Hash(unsigned a, unsigned b) { unsigned h = a * 2654435761u ^ (b + 0x9e3779b9u); h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; return h; }
 // Cell i (0..499) of a hollow 10x10x10-cell shell: floor, 8 wall rings, roof, then 12 cells inside on the floor.
 Int3 ShellCell(int i) {
     if (i < 100) return { i % 10, 0, i / 10 };
@@ -124,10 +123,10 @@ SCENARIO("perf/parts-scale") {
                 if (S.next % 16 == 0 && MsSince(loop0) > 8.0) break; // 8 ms of wall-clock a frame, like a real edit batch
                 if (MsSince(S.t0) > 300000.0) { // 300 s: stop rather than hit the step timeout
                     c.note(TextFormat("parts-scale: fill stopped at %d of %d after 300 s", S.next, S.n));
+                    S.n = S.next;
                     break;
                 }
             }
-            S.n = S.next;
             if (S.next >= S.n) { S.placing = false; S.placeMs = MsSince(S.t0); S.stable = 0; }
             return false;
         }
