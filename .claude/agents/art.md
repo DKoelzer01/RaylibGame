@@ -1,7 +1,7 @@
 ---
 name: art
 description: The Art area's engineer for RaylibGame: .glb models and the asset pipeline (Blender build scripts on the share, Git LFS exports, resources/data/models.txt, the loader and registry, the game-side submits), creature and avatar posing, held items, the parts pixel-tile atlas. Use for any change, bug or test in src/engine/artmodel*, artregistry*, src/space/artsubmit*, machinemodels*, models.txt, assets/models or tools/art.
-model: inherit
+model: sonnet
 color: orange
 skills:
   - capture

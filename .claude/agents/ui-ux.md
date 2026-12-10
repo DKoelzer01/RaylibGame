@@ -1,7 +1,7 @@
 ---
 name: ui-ux
 description: The UI/UX and Adventure area's engineer for RaylibGame: menus, settings, the game window and HUD, accessibility, multiplayer (protocol, client, host server, NetGuard, claims and team store), the scenario harness, audio, and spells (grammar pipeline, cast flow, editor, focus books, player magic state). Use for any change, bug or test in src/space menus/gameui/settings, net*/host*/client* files, scenario.*, audio*, spell* files or tests/scenarios harness work.
-model: inherit
+model: sonnet
 color: pink
 skills:
   - capture

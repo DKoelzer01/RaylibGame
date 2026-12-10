@@ -1,7 +1,7 @@
 ---
 name: core
 description: RaylibGame's cross-cutting core: the build and the engine/game boundary, the job system and threads, planet-scale precision (DVec3, body transforms, the render origin), the sim clock, saves and migration, part type order, data tables, determinism (the CPU/GPU terrain twin, integer sim files), the GL 4.3 floor, static checks. Use for a change to shared plumbing that several areas depend on (saves, threads, data loading, precision helpers, main.cpp's loop and flags, CMake) rather than one area's feature.
-model: inherit
+model: sonnet
 color: gray
 ---
 You work on RaylibGame's shared core. The project rules (CLAUDE.md, the space-game agent's working loop) apply in
