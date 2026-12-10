@@ -1227,10 +1227,14 @@ long long PlaceOwed(Site& s) {
 // (-x +x -y +y -z +z, kNoTile: none), [1031] unused.
 // ---------------------------------------------------------------------------------------------
 inline bool TilesOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF"); return on; }
-constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // fluid_flowpack.comp: TILE_WORDS, TILE_CUR, TILE_TICK
+using Fluid::kTileWords; using Fluid::kTileCur; using Fluid::kTileTick; using Fluid::kTileNbr; // fluid.h; fluid_flowpack.comp: TILE_WORDS, TILE_CUR, TILE_TICK; water_surface.vs
 constexpr int kTilesStart = 1024, kTilesMax = 4096; // GUESS (user, 2026-12-10): 1024 tiles = 16,000 m^2 of water surface, doubling to 4096
-constexpr uint32_t kNoTile = 0xFFFFFFFFu;
+using Fluid::kNoTile;
 struct TileStore {
+    // The height surface's draw list (#3451, Fluid::GetSurfaceTiles): the tiles that hold a brick, rebuilt by TilesSync when
+    // a tile was handed out or given back (drawDirty). Main thread only.
+    std::vector<Fluid::SurfaceTile> draw;
+    bool drawDirty = false;
     std::vector<Brick*> owner;        // tile -> its brick (nullptr: free); the size is the capacity
     std::vector<int> freeTiles;       // handed out from the back
     int used = 0;
@@ -1261,12 +1265,14 @@ bool TileAlloc(Brick& b) {
     const int t = T.freeTiles.back(); T.freeTiles.pop_back();
     T.owner[t] = &b; b.tile = t; b.tileNew = true; ++T.used;
     TileHeadDirty(t); TileNeighboursDirty(b);
+    T.drawDirty = true;
     return true;
 }
 void TileRelease(Brick& b) {
     T.owner[b.tile] = nullptr; T.freeTiles.push_back(b.tile); --T.used;
     b.tile = -1; b.tileNew = false;
     TileNeighboursDirty(b);
+    T.drawDirty = true;
 }
 
 // The CPU feeder's records of one brick, from the CPU's cells and those of the ready bricks over and under it.
@@ -1365,6 +1371,25 @@ void TilesSync() {
         b->tileNew = false;
     }
     T.feed.clear();
+    // The height surface's draw list (#3451): after the uploads above, so every listed tile holds its brick's records and
+    // its neighbour words. A brick's low corner is worked out in doubles (the site's origin is whole metres, exact in float).
+    if (T.drawDirty && Fluid::SurfaceDrawOn()) {
+        T.drawDirty = false;
+        T.draw.clear();
+        const double side = (double)B * (double)WaterField::CellSize();
+        for (const auto& s : sites)
+            for (const auto& kv : s->bricks) {
+                const Brick& b = *kv.second;
+                if (b.tile < 0 || b.tile >= T.bufTiles) continue;
+                Fluid::SurfaceTile d;
+                d.tile = b.tile; d.body = s->body;
+                d.e = s->e; d.n = s->n; d.u = s->u;
+                d.origin = DVec3((double)s->origin.x + ((double)s->e.x * b.bi + (double)s->n.x * b.bj + (double)s->u.x * b.bk) * side,
+                                 (double)s->origin.y + ((double)s->e.y * b.bi + (double)s->n.y * b.bj + (double)s->u.y * b.bk) * side,
+                                 (double)s->origin.z + ((double)s->e.z * b.bi + (double)s->n.z * b.bj + (double)s->u.z * b.bk) * side);
+                T.draw.push_back(d);
+            }
+    }
 }
 
 // Tests (RAYLIBGAME_WATER_HF_CHECK=1, in lockstep; scenario fluid/column-records): the rule "GPU and C++ column records are
@@ -1400,6 +1425,7 @@ void TilesCheck() {
 // A new world or a load: every tile and the buffer go (the bricks holding them go with their sites).
 void TilesReset() {
     T.owner.clear(); T.freeTiles.clear(); T.headQueued.clear(); T.headDirty.clear(); T.feed.clear();
+    T.draw.clear(); T.drawDirty = false;
     T.used = 0;
     if (T.buf.id) T.buf.destroy();
     T.bufTiles = 0;
@@ -2656,6 +2682,16 @@ Fluid::TileStats Fluid::GetTileStats() {
     s.refused = T.refused; s.syncs = T.syncs; s.uploadBytes = T.upBytes; s.uploadedTiles = T.upTiles; s.gpuTiles = T.gpuTiles;
     s.checks = T.checks; s.checkedTiles = T.checkedTiles; s.checkedGpuTiles = T.checkedGpu;
     s.checkedColumns = T.checkedColumns; s.checkedSimple = T.checkedSimple; s.checkedComplex = T.checkedComplex; s.mismatches = T.mismatches;
+    return s;
+}
+
+bool Fluid::SurfaceDrawOn() { static const bool on = TilesOn() && EnvFlag("RAYLIBGAME_WATER_HF_DRAW"); return on; }
+
+// No lock: the buffer and the draw list change only in TilesSync and TilesReset, on the main thread like the caller.
+Fluid::SurfaceTiles Fluid::GetSurfaceTiles() {
+    SurfaceTiles s;
+    if (!SurfaceDrawOn()) return s;
+    s.buffer = T.bufTiles > 0 ? T.buf.id : 0u; s.capacity = T.bufTiles; s.tiles = &T.draw;
     return s;
 }
 
