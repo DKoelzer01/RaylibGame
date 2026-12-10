@@ -802,12 +802,16 @@ namespace {
         std::vector<std::pair<std::string, int>> overflow;
         std::vector<PartEdit> edits;
         std::string why;
-        if (!Cache_Open(b, plot, part, rm.inventory, TeamOfSession(session), rolls, overflow, &edits, &why)) { refuse(why); return; }
+        CacheGear gear; // (#3352) the gear drop: this session's player, rolled with their combat level
+        gear.player = session;
+        gear.combatLevel = Skills_CombatLevel(rm.skills);
+        if (!Cache_Open(b, plot, part, rm.inventory, TeamOfSession(session), rolls, overflow, &edits, &why, &gear)) { refuse(why); return; }
         SendPartEdits(b.netId, plot.id, edits);
         SendChangedItems(conn, rm.inventory, before);
         std::string name;
         for (const Session& s : sessions) if (s.id == session) name = s.name;
         for (const auto& [item, n] : overflow) Combat_DropFor(b.name, DVec3(at), InvSlot{ item, (int64_t)n * 100 }, name); // what didn't fit: at the cache
+        for (const InvSlot& s : gear.found) if (rm.inventory.addInstance(s.id, s.data) < 0) Combat_DropFor(b.name, DVec3(at), s, name); // (#3352) after the deltas: a full bag drops it at the cache
         SendMsg(conn, MsgChat{ 0, std::string("Opened the ") + CacheKindName(CacheKindOf(pt)) + ":" }); // (the client's result panel: RuinCache_TakeHostLine)
         for (const CacheRoll& r : rolls) SendMsg(conn, MsgChat{ 0, "  " + r.text });
         ++machineActions;
@@ -1272,7 +1276,7 @@ namespace {
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
     // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
     // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
-    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops) {
+    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
         TeamEvent(session, "count", "slain");
         auto rit = remotes.find(session);
         if (rit == remotes.end()) return;
@@ -1282,6 +1286,10 @@ namespace {
         std::string got;
         for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
+        // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
+        for (const InvSlot& s : gear)
+            if (rm.inventory.addInstance(s.id, s.data) < 0 && rm.player.nearest)
+                Combat_DropFor(rm.player.nearest->name, rm.player.nearest->toLocalD(rm.player.position), s, "");
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
     }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0) { // flags (#1509): 1 heavy, 2 from behind
@@ -1317,8 +1325,9 @@ namespace {
         // request yet (a protocol change).
         const DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0); // (#1509) heavy, from behind (the client's word: its own swing and aim)
         std::vector<std::pair<std::string, int>> drops;
+        std::vector<InvSlot> gear;
         ++animalHits;
-        if (Animals_HitNetEvent(netId, ev, drops)) CreditKill(session, netId, drops);
+        if (Animals_HitNetEvent(netId, ev, drops, false, nullptr, session, Skills_CombatLevel(rit->second.skills), &gear)) CreditKill(session, netId, drops, gear);
         (void)world;
     }
     // (#1222) A joined player's throw or shot: the server's copy of them must be on that body, alive, rested, past the
@@ -3124,8 +3133,11 @@ int Host_LoadoutsRefused() { return loadoutsRefused; }
 std::string Host_HeldItem(uint32_t session) { return HeldItem(session); }
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut) {
     std::vector<std::pair<std::string, int>> drops;
-    if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut)) return false;
-    CreditKill(session, netId, drops);
+    std::vector<InvSlot> gear;
+    auto rit = remotes.find(session);
+    const int lvl = rit == remotes.end() ? 0 : Skills_CombatLevel(rit->second.skills);
+    if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut, session, lvl, &gear)) return false;
+    CreditKill(session, netId, drops, gear);
     return true;
 }
 bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem) { return ((heldBits >> (int)Act::Secondary) & 1ull) != 0 && Foci_Find(heldItem) < 0; }

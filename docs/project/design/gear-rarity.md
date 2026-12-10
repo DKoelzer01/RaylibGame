@@ -72,7 +72,21 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
 
 ## Build order (one PR each; after the #3330 armour rework)
 1. DONE in the slice-1 PR: item copy data + rarity + affix table + stat block + tooltips (rarity colours, compare with worn). Notes: armour affixes scale by slot share (head 0.15, chest 0.40, legs 0.30, feet 0.15; revert by dropping the multiply in Gear_ModsOf, #2479); the elemental-damage affixes (add_heat, add_cold, add_energy) went live in #3368: a second component on the weapon's DamageEvent (`extraAmount`/`extraType`), flat points per light hit (x1.8 on a heavy, GUESS), resisted on its own type; bows, slings and thrown weapons carry it too since #3386: `Ranged_MakeShot` reads the launcher copy's record (`Weapon_AddedDamage`; a bow or sling copy uses the pseudo-class `ranged` of `Gear_ModsOf`) into `ProjSpawn::addedAmount`/`addedType`, and the shot's `DamageEvent` gets it as its second component (a quick bow shot scales it like the primary, GUESS); creature and spell shots carry none; a copy above Common prints "quality NNN%" not the grade word.
-2. Loot rolls in POI chests and creature drops (per player).
+2. DONE in the slice-2 PR (#3352; numbers GUESS): loot rolls in ruin caches and creature drops, per opener and per killer.
+   - Data: `resources/data/loot_rarity.txt`: `source` rows (chance that an opening or kill carries gear, rarity weights, a floor
+     rarity, `endgame`), `creature` rows (species -> source and tier), `pool` rows (the weapons, tools and armour a ladder tier
+     can hold, as class + head/handle/binding materials) and the `odds` row. Module: `src/engine/gearloot.*`.
+   - Draw order (`GearLoot_Roll`): chance, pool entry, rarity, then `Gear_Roll`'s own draws (shared with `Gear_RollForTest`).
+     Seed: FNV-1a-64 of "<worldSeed>|<source key>|<player id>" into `GearSplitMix`; a chest's key is "cache:<CacheId>", a
+     kill's "kill:<netId>" (its world seed is the animal's spawn rng).
+   - Odds: the source's weights; Rare+ weights x min(3, 1 + 0.02 x combat level) (`Skills_CombatLevel`), x1.25 more on Hard;
+     Common and Uncommon never scale; Ancient only where the source has `endgame 1` (the deep vault); `floor` zeroes lower rarities.
+   - Hooks: `Cache_Open` (a `CacheGear` out-param: the opener's id and combat level in, the copies out; the callers add them as
+     instances after their inventory deltas) and `Kill` (animals.cpp) with its server path through `CreditKill`. Gear that
+     doesn't fit is dropped at the player. Joined players need no protocol change: their inventory journal sends the instances.
+   - Per player today: a cache opens once per world, so the OPENER gets the roll (seeded by their id); a creature's gear goes to
+     the player who lands the killing blow (or a pile for a creature-on-creature kill). Gear for every contributor and a chest
+     that each player can open once (per-player opened state) are not built; filed as follow-ups.
 3. Salvage + crafting-bench affix.
 4. Reforging station, affix transfer, socketing station.
 5. Elite creatures.
