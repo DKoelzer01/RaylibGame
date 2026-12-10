@@ -4695,7 +4695,10 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
         std::vector<int> remap(wv.size(), -1);
         for (size_t t = 0; t + 2 < wi.size(); t += 3) {
             const Vector3 c = Vector3Scale(Vector3Add(Vector3Add(wv[wi[t]], wv[wi[t + 1]]), wv[wi[t + 2]]), 1.0f / 3.0f);
-            if (trilinear(dens, c) >= ISO_LEVEL) continue; // under land
+            // A draped film (#3420) has all three vertices on the open side of the ground (the shore cut above made sure), so its centre
+            // is not "under land" either: a thin sliver of it over a terrain bump read so and was dropped, a hairline gap in the film.
+            const bool film = isDrp(wi[t]) && isDrp(wi[t + 1]) && isDrp(wi[t + 2]);
+            if (!film && trilinear(dens, c) >= ISO_LEVEL) continue; // under land
             const Vector3 wc = Vector3Add(origin, Vector3Scale(c, stride));
             const bool covered = simKind && sim.covered(wc);
             if (covered) {
@@ -4703,7 +4706,6 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                 // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
                 // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
                 // A draped film is above the ground by design (it is cut against it per vertex above): no skin test for it (#3420).
-                const bool film = isDrp(wi[t]) && isDrp(wi[t + 1]) && isDrp(wi[t + 2]);
                 const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
                 if (!film && trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
             } else {
