@@ -216,6 +216,26 @@ struct Pass {
         }
         return kind;
     }
+    // The column flow's version (#3437 / #2762 carry): a pair's taker can lie a row above or below its giver (a dry floor higher
+    // than the giver's bed), so no side neighbour at the taker's own row may hold the water. Then the rows above and below
+    // the side neighbours are asked (the lava puddle's cell turned water in ViscousKindKeepsItsVolumeUnderColumnFlow once the
+    // carry let thin pairs move). Same-row neighbours win, as in kindFor.
+    uint32_t kindForColumn(int slot, int x, int y, int z) const {
+        uint32_t best = 0u, kind = 0u;
+        for (int pass = 0; pass < 3 && best == 0u; ++pass) { // same row, then below, then above
+            for (int k = 0; k < 4; ++k) {
+                const int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0;
+                bool proc; int face;
+                int gi = neighbour(slot, x, y, z, dx, dy, 0, proc, face);
+                if (gi >= 0 && pass > 0) gi = stepZ(gi, pass == 1 ? -1 : 1, proc);
+                if (gi < 0) continue;
+                const uint32_t c = readCell(gi, proc);
+                if ((FL(c) & SOLID) || F(c) <= best) continue;
+                best = F(c); kind = KIND(c);
+            }
+        }
+        return kind;
+    }
     static bool sameWater(uint32_t c, uint32_t kind) { return !(FL(c) & SOLID) && F(c) > 0u && KIND(c) == kind; }
     int headOf(int gi, uint32_t c) const {
         int h = (int)(SH(c) + F(c));
@@ -730,7 +750,7 @@ struct Pass {
             int nf = colApply(gi, c, inKind);
             // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
             // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
-            if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindFor(slot, x, y, z);
+            if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindForColumn(slot, x, y, z);
             if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) g.sinkOut[slot] += (uint32_t)(nf - (int)TG(c)); // a sink's net intake (#656, #875: the columns counted none)
             if (fl & SOURCE) nf = (int)TG(c);
             else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && g.delta[gi] == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
