@@ -23,6 +23,7 @@
 #include "startphases.h"
 #include "picturemetrics.h"
 #include "scenetarget.h"
+#include "net.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -66,6 +67,14 @@ std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     if (failed > 0) r += ": " + names;
     if (failed > kNamed) r += " and " + std::to_string(failed - kNamed) + " more";
     return r;
+}
+
+const char* Scenario_NotListeningFailure(bool netAvailable) {
+    return netAvailable ? "the host is not listening on a build with GameNetworkingSockets (network init failed, or its port is taken)" : nullptr;
+}
+void Scenario_NotListening(ScenarioCtx& c) {
+    if (const char* why = Scenario_NotListeningFailure(Net_Available())) c.fail(why);
+    else c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
 }
 
 // (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
@@ -1072,6 +1081,11 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
     EXPECT_EQ(FailedChecksReason({ check("a", false), check("b", false), check("c", false), check("d", false), check("e", false) }),
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
+}
+TEST(ScenarioVerdict, AHostNotListeningIsASkipOnlyWithoutGns) {
+    EXPECT_EQ(Scenario_NotListeningFailure(false), nullptr) << "no GameNetworkingSockets: a skip";
+    ASSERT_NE(Scenario_NotListeningFailure(true), nullptr) << "with it: the host failed to start";
+    EXPECT_NE(std::string(Scenario_NotListeningFailure(true)).find("not listening"), std::string::npos);
 }
 // (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
 TEST(Scenario, ReplaceFileOverwrites) {
