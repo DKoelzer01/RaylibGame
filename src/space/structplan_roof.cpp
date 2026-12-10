@@ -607,13 +607,15 @@ TEST(StructRoof, GableInfillFramed) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes = { { 0, 0, 8, 8 } };
     m.w = 8;
-    m.h = 6;
+    m.h = 8;
     m.storeys = { 1 };
     m.kinds = { "main" };
     SpBuilt out;
-    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    BuildingStyle steep = *st; // (manual edit) a steep gable: the low pitch's two-Block ends are all frame
+    steep.roofLow = 0;
+    StructPlan_BuildRoofV2(p, m, steep, 0, out);
     const int trim = BuildMaterialForItem(st->palette.trim.c_str());
     std::vector<uint8_t> mats;
     for (size_t i = 0; i < out.parts.size(); ++i)
