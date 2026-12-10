@@ -415,10 +415,10 @@ TEST(GearLoot, SeededChestRollIsExact) {
     EXPECT_EQ(Gear_AffixesOf(d.data).size(), 4u);
     EXPECT_EQ(ItemData::Get(d.data, "h"), "bronze");
 
-    // These literals pin the deterministic SplitMix64 affix roll for this seed, source key and player.
-    EXPECT_EQ(ItemData::Get(d.data, "a"), "dmg_pct:124,add_heat:3358,stamina_cost:62,durability:260");
+    // These literals pin the deterministic SplitMix64 affix roll for this seed, source key and player. Re-pinned in #3356 when crit_chance and crit_dmg went live.
+    EXPECT_EQ(ItemData::Get(d.data, "a"), "dmg_pct:124,add_heat:3358,poise_dmg:196,stamina_cost:63");
     GearDrop d4 = GearLoot_Roll("c", 1, 42, "cache:7", 4, LootOdds{});
-    EXPECT_EQ(ItemData::Get(d4.data, "a"), "stamina_cost:68,atk_speed:55,add_energy:3429,poise_dmg:211");
+    EXPECT_EQ(ItemData::Get(d4.data, "a"), "stamina_cost:68,crit_dmg:225,atk_speed:56,add_energy:3925");
     EXPECT_NE(ItemData::Get(d.data, "a"), ItemData::Get(d4.data, "a"));
 
     EXPECT_EQ(GearLoot_Seed(1, "k", 2), GearLoot_Seed(1, "k", 2));
