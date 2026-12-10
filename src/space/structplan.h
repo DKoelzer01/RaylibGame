@@ -147,6 +147,7 @@ struct BuildingStyle {
 const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
 void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) 1-cell Slope eaves (role Roof) outside the pitched roofs
+void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 P6) slope rows carried one cell past the gable ends
 void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D4) chimney / smokestack from p.features (role Column)
 // (#3244 P0) Relief infrastructure: the steps, plinths and posts around a building, run between props and wear.
 uint8_t SpOrientXY(Int3 lx, Int3 ly); // first o in 0..23 whose Orientation(o) column 0 equals lx and column 1 equals ly (column k = {m[k], m[3+k], m[6+k]}, as SlopeOrientFacing reads columns 1 and 2); 255 if none

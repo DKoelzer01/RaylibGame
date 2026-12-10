@@ -432,6 +432,72 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
     }
 }
 
+// (#3244 P6) Verges: each slope row of a pitched gable carried one cell past both gable ends (a = a0 - 1, a0 + aLen),
+// as the eaves carry the roof past the long walls: per row and side, the end cell column of a Slope2 box just past the
+// end, full cells as Cube and cut cells as Slope (the same planes). Low gables, decks and hips get none. A cell inside
+// any volume rect (a neighbouring wing) or already taken is skipped. Nothing when st.overhang < 1.
+void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out) {
+    if (st.overhang < 1.f) return;
+    const uint8_t roofM = RoofMaterial(st, false);
+    // Roof bases from the walls, before any verge part is added (as BuildRoofV2 does).
+    std::vector<int> base(m.volumes.size(), 0);
+    for (size_t v = 0; v < m.volumes.size(); ++v) {
+        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
+        const int wb = WallTopBase(out, m.volumes[v]);
+        base[v] = wb >= 0 ? wb : m.storeys[v] * st.storeyCells;
+    }
+    // Occupancy: every cell of every existing part, so a verge never lands on a built cell.
+    std::set<std::array<int, 3>> occupied;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& part : out.parts) {
+        fp.clear();
+        Plot::Footprint(part, fp);
+        for (const auto& c : fp) occupied.insert({ c.first.x, c.first.y, c.first.z });
+    }
+    for (size_t v = 0; v < m.volumes.size(); ++v) {
+        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
+        const SpRect V = m.volumes[v];
+        for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
+            if (pc.kind != "gable" || RoofIsLow(st, pc.r)) continue; // a low gable, a deck or a hip gets no verge
+            const int b = base[v] + pc.dy;
+            const RoofAxes R(pc.r);
+            const int rows = R.s / 2;
+            const int cFar = R.c0 + 2 * R.s;
+            for (int end = 0; end < 2; ++end) {
+                // The box one cell past the end (full cells only) and the cell column kept from it.
+                const int aBox = end == 0 ? R.a0 - 2 : R.a0 + R.aLen;
+                const int aKeep = end == 0 ? R.a0 - 1 : R.a0 + R.aLen;
+                for (int r = 0; r < rows; ++r) {
+                    for (int side = 0; side < 2; ++side) {
+                        const int c = side == 0 ? R.c0 + 2 * r : cFar - 2 * r - 2;
+                        const int dc = side == 0 ? -1 : 1;
+                        const uint8_t o = SlopeOrientFacing(R.alongX ? 0 : dc, R.alongX ? dc : 0);
+                        const Int3 box = PlaceInBox(PartType::Slope2, o, R.World(aBox, b + 2 * r, c));
+                        fp.clear();
+                        Plot::Footprint(Part{ PartType::Slope2, box, o, roofM }, fp);
+                        for (const auto& cell : fp) {
+                            if ((R.alongX ? cell.first.x : cell.first.z) != aKeep) continue; // (the a coordinate)
+                            // Inside a volume rect (a neighbouring wing) or already built: no verge cell there (world x, z).
+                            const int x = cell.first.x, z = cell.first.z;
+                            bool inside = false;
+                            for (const SpRect& W : m.volumes)
+                                if (x >= 2 * W.x && x < 2 * (W.x + W.w) && z >= 2 * W.y && z < 2 * (W.y + W.h)) inside = true;
+                            if (inside) continue;
+                            if (!occupied.insert({ cell.first.x, cell.first.y, cell.first.z }).second) continue;
+                            if (cell.second.full) {
+                                out.parts.push_back(Part{ PartType::Cube, cell.first, 0, roofM });
+                            } else {
+                                out.parts.push_back(Part{ PartType::Slope, PlaceInBox(PartType::Slope, o, cell.first), o, roofM });
+                            }
+                            out.roles.push_back(SpRole::Roof);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -1317,5 +1383,76 @@ TEST(StructRoof, EavesOverhang) {
     for (const Part& part : out.parts)
         if (part.type == PartType::Slope) ++after;
     EXPECT_EQ(after, before);
+}
+
+// (#3244 P6) The verges: one cell past each gable end, per slope row and side, role Roof.
+TEST(StructRoof, GableVerges) {
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "gable";
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 4 } };
+    m.w = 8;
+    m.h = 4;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    StructPlan_EavesV2(p, m, *st, out);
+    const size_t n0 = out.parts.size();
+    StructPlan_VergesV2(p, m, *st, out);
+    // Every footprint cell of the built parts, so a verge cell's neighbour (the roof's own slope) can be checked.
+    std::set<std::array<int, 3>> cells;
+    for (const Part& part : out.parts) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(part, fp);
+        for (const auto& c : fp) cells.insert({ c.first.x, c.first.y, c.first.z });
+    }
+    // 2 ends x 2 sides x 2 rows x 3 cells: the end column of the Slope2 box just past the end.
+    EXPECT_EQ(out.parts.size(), n0 + 24);
+    for (size_t i = n0; i < out.parts.size(); ++i) {
+        EXPECT_EQ(out.roles[i], SpRole::Roof);
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        const Int3 at = fp[0].first;
+        ASSERT_TRUE(at.x == -1 || at.x == 16) << at.x << "," << at.y << "," << at.z;
+        const Int3 in{ at.x == -1 ? 0 : 15, at.y, at.z }; // the roof's end cell of the same row
+        EXPECT_TRUE(cells.count({ in.x, in.y, in.z }) > 0) << in.x << "," << in.y << "," << in.z;
+    }
+
+    // A wing next to the far end: no verge cell inside it, the near end still gets its verge.
+    m.volumes = { { 0, 0, 8, 4 }, { 8, 0, 4, 4 } };
+    m.kinds = { "main", "wing" };
+    m.storeys = { 1, 1 };
+    m.w = 12;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    StructPlan_EavesV2(p, m, *st, out);
+    const size_t n1 = out.parts.size();
+    StructPlan_VergesV2(p, m, *st, out);
+    size_t nearEnd = 0;
+    for (size_t i = n1; i < out.parts.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        EXPECT_FALSE(fp[0].first.x >= 16 && fp[0].first.x < 24) << fp[0].first.x << "," << fp[0].first.z; // inside the wing
+        if (fp[0].first.x == -1) ++nearEnd;
+    }
+    EXPECT_EQ(nearEnd, 12);
+
+    // Colony (overhang 0): no verge parts at all.
+    st = StructStyle_Get("colony");
+    ASSERT_TRUE(st != nullptr);
+    p.culture = st->culture;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    const size_t n2 = out.parts.size();
+    StructPlan_VergesV2(p, m, *st, out);
+    EXPECT_EQ(out.parts.size(), n2);
 }
 #endif
