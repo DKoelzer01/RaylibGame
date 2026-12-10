@@ -98,6 +98,11 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
     if (st.Relief("jetty") >= 0 && std::find(p.features.begin(), p.features.end(), std::string("jetty")) != p.features.end()) {
         SpOcc occ = rebuildOcc();
         const size_t n0 = out.parts.size();
+        // (manual visual tuning, part 12) one cladding material, the trim as planks: each block's own material gave a patchwork of
+        // plaster and timber boxes on the upper storey; boards all over read as a weatherboarded jetty
+        std::string jettyItem = st.palette.trim;
+        if (jettyItem.find("_log") != std::string::npos) jettyItem = "oak_planks";
+        const int jettyM = BuildMaterialForItem(jettyItem.c_str());
 
         for (size_t i = 0; i < n0; ++i) {
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
@@ -114,7 +119,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             const uint8_t o = SpOrientXY(lx, Int3{ 0, 1, 0 });
             if (o == 255) continue;
 
-            const Part panelPart{ PartType::Panel2, placeInBox(PartType::Panel2, o, { x0, pos.y, z0 }), o, out.parts[i].material };
+            const Part panelPart{ PartType::Panel2, placeInBox(PartType::Panel2, o, { x0, pos.y, z0 }), o, jettyM >= 0 ? (uint8_t)jettyM : out.parts[i].material };
             const bool panelAdded = SpTryAdd(out, occ, m, panelPart, SpRole::Wall, true);
 
             if (panelAdded && pos.y == st.storeyCells) {
