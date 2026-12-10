@@ -65,6 +65,20 @@ static Int3 placeInBox(PartType t, uint8_t o, Int3 box) {
     return { box.x - minX, box.y - minY, box.z - minZ };
 }
 
+// (#3244 part 11) The outer face of a wall bu: true, with (nx, nz) the unit step out, when exactly one of the 4 side
+// bus is outside every volume rect of m (a corner bu, with two, and an inner bu, with none, give false).
+static bool SpOuterFace(const SpMass& m, int bx, int bz, int& nx, int& nz) {
+    static const Int3 kDirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    int n = 0;
+    for (const Int3& d : kDirs) {
+        bool outside = true;
+        for (const SpRect& v : m.volumes)
+            if (SpCellIn(v, bx + d.x, bz + d.z)) { outside = false; break; }
+        if (outside) { ++n; nx = d.x; nz = d.z; }
+    }
+    return n == 1;
+}
+
 // (#3244 P0) The relief steps around the building; the steps themselves come later.
 void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out) {
     (void)brief;
@@ -84,7 +98,6 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
     if (st.Relief("jetty") >= 0 && std::find(p.features.begin(), p.features.end(), std::string("jetty")) != p.features.end()) {
         SpOcc occ = rebuildOcc();
         const size_t n0 = out.parts.size();
-        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
 
         for (size_t i = 0; i < n0; ++i) {
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
@@ -92,22 +105,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (pos.y < st.storeyCells || (pos.y & 1)) continue;
             const int bx = pos.x / 2, bz = pos.z / 2;
 
-            int outsideCount = 0;
             int nx = 0, nz = 0;
-            for (const Int3& d : dirs) {
-                bool outside = true;
-                for (const SpRect& v : m.volumes)
-                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
-                        outside = false;
-                        break;
-                    }
-                if (outside) {
-                    ++outsideCount;
-                    nx = d.x;
-                    nz = d.z;
-                }
-            }
-            if (outsideCount != 1) continue;
+            if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
             const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
             const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
@@ -141,7 +140,6 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
 
         const int plM = BuildMaterialForItem(st.palette.plinth.c_str());
         const size_t n0 = out.parts.size();
-        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
         const int P = st.Relief("plinth"); // courses
         for (size_t i = 0; i < n0; ++i) {
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Plinth) continue;
@@ -149,22 +147,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (pos.y >= 2 * P || (pos.y & 1)) continue;
             const int bx = pos.x / 2, bz = pos.z / 2;
 
-            int outsideCount = 0;
             int nx = 0, nz = 0;
-            for (const Int3& d : dirs) {
-                bool outside = true;
-                for (const SpRect& v : m.volumes)
-                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
-                        outside = false;
-                        break;
-                    }
-                if (outside) {
-                    ++outsideCount;
-                    nx = d.x;
-                    nz = d.z;
-                }
-            }
-            if (outsideCount != 1) continue;
+            if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
             const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
             const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
@@ -183,29 +167,14 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
 
         const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
         const size_t n0 = out.parts.size();
-        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
         for (size_t i = 0; i < n0; ++i) {
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
             const Int3 pos = out.parts[i].origin;
             if (pos.y < st.storeyCells || pos.y % st.storeyCells != 0) continue;
             const int bx = pos.x / 2, bz = pos.z / 2;
 
-            int outsideCount = 0;
             int nx = 0, nz = 0;
-            for (const Int3& d : dirs) {
-                bool outside = true;
-                for (const SpRect& v : m.volumes)
-                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
-                        outside = false;
-                        break;
-                    }
-                if (outside) {
-                    ++outsideCount;
-                    nx = d.x;
-                    nz = d.z;
-                }
-            }
-            if (outsideCount != 1) continue;
+            if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
             const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
             const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
@@ -231,7 +200,6 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
         SpOcc occ = rebuildOcc();
         const size_t n0 = out.parts.size();
-        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
         for (size_t i = 0; i < n0; ++i) {
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
             const Int3 pos = out.parts[i].origin;
@@ -248,22 +216,9 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (!isTop) continue;
 
             const int bx = pos.x / 2, bz = pos.z / 2;
-            int outsideCount = 0;
+
             int nx = 0, nz = 0;
-            for (const Int3& d : dirs) {
-                bool outside = true;
-                for (const SpRect& v : m.volumes)
-                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
-                        outside = false;
-                        break;
-                    }
-                if (outside) {
-                    ++outsideCount;
-                    nx = d.x;
-                    nz = d.z;
-                }
-            }
-            if (outsideCount != 1) continue;
+            if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
             const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
             const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
@@ -355,7 +310,6 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             const int dl = std::min(st.storeyCells / 2 - 1, (st.doorH + 1) / 2);
             const int lintelY = 2 * dl;
             const size_t n0 = out.parts.size();
-            const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
 
             for (size_t i = 0; i < n0; ++i) {
                 // Identify door lintels: Block with role Trim or Arch with role Door at lintelY, even x and z.
@@ -375,24 +329,9 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                                 openGap = false;
                 if (!openGap) continue;
 
-                // Face detection: exactly one of the 4 dirs has its neighbour bu outside all volumes.
                 const int bx = pos.x / 2, bz = pos.z / 2;
-                int outsideCount = 0;
                 int nx = 0, nz = 0;
-                for (const Int3& d : dirs) {
-                    bool outside = true;
-                    for (const SpRect& v : m.volumes)
-                        if (SpCellIn(v, bx + d.x, bz + d.z)) {
-                            outside = false;
-                            break;
-                        }
-                    if (outside) {
-                        ++outsideCount;
-                        nx = d.x;
-                        nz = d.z;
-                    }
-                }
-                if (outsideCount != 1) continue;
+                if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
                 // Hood cells: the 4 outer-row cells along the wall at lintelY + 1, one cell above the lintel base so a player on the door step (feet 1 cell up) keeps 3 cells of headroom.
                 const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
@@ -437,29 +376,14 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
         if (wallM >= 0 && trimM >= 0) {
             const size_t n0 = out.parts.size();
-            const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
             for (size_t i = 0; i < n0; ++i) {
                 if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall || out.parts[i].material != wallM) continue;
                 const Int3 pos = out.parts[i].origin;
                 if ((pos.x & 1) || (pos.y & 1) || (pos.z & 1)) continue;
                 const int bx = pos.x / 2, bz = pos.z / 2;
 
-                int outsideCount = 0;
                 int nx = 0, nz = 0;
-                for (const Int3& d : dirs) {
-                    bool outside = true;
-                    for (const SpRect& v : m.volumes)
-                        if (SpCellIn(v, bx + d.x, bz + d.z)) {
-                            outside = false;
-                            break;
-                        }
-                    if (outside) {
-                        ++outsideCount;
-                        nx = d.x;
-                        nz = d.z;
-                    }
-                }
-                if (outsideCount != 1) continue;
+                if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
                 const int t = (nz != 0 ? bx : bz);
                 const bool slash = (t % 2 == 0);
@@ -759,6 +683,26 @@ TEST(StructRelief, TryAdd) {
     // out, so occ refuses it whatever `outside` is. A free cell inside the volume rect shows the same switch instead:
     // (3, 0, 0) is refused with outside=true (its bu (1, 0) is in the rect) and taken with outside=false.
     EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 }, SpRole::Wall, false));
+}
+
+TEST(StructRelief, OuterFace) {
+    SpMass m;
+    SpRect r;
+    r.x = 0;
+    r.y = 0;
+    r.w = 4;
+    r.h = 3;
+    m.volumes.push_back(r);
+
+    int nx = 9, nz = 9;
+    EXPECT_TRUE(SpOuterFace(m, 0, 1, nx, nz));
+    EXPECT_EQ(nx, -1);
+    EXPECT_EQ(nz, 0);
+    EXPECT_TRUE(SpOuterFace(m, 2, 2, nx, nz));
+    EXPECT_EQ(nx, 0);
+    EXPECT_EQ(nz, 1);
+    EXPECT_FALSE(SpOuterFace(m, 1, 1, nx, nz)); // inner
+    EXPECT_FALSE(SpOuterFace(m, 0, 0, nx, nz)); // corner
 }
 
 TEST(StructRelief, BracesOnPlaster) {
