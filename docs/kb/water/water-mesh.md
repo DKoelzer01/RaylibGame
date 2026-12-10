@@ -30,14 +30,15 @@ water mesh: up to 8 kinds are marched into the same buffers; a vertex carries it
 **What is drawn is not what is simulated.** Fill units: 255 = one full cell.
 - `WaterField::Brick::drawn` eases toward `fill` (#366): rising 40% of the gap a tick (25 ms), draining 1/8 a tick. The
   mesher reads `drawn`; queries, buckets and pumps read `fill` (exact volume).
-- Fills under `kShallow` = 64 units (waterfield.cpp; 6.3 cm at 0.25 m cells)
-  on the ground are drawn only as part of a sheet (`ChunkSampler::openSurface`): a side neighbour of the same kind
+- Fills under `kShallow` = 64 units (waterfield.cpp; 6.3 cm at 0.25 m cells) that do NOT rest on ground (a thin layer over
+  water) are drawn only as part of a sheet (`ChunkSampler::openSurface`): a side neighbour of the same kind
   with 64+ units or a surface within 8 units, or a full fluid cell below.
-- In a moving brick a film is drawn at least `kFilmLift` over its ground share (#649): `min(128, round(13 / CellSize))`
-  = 52 units, about 5 cm, at 0.25 m cells. Only when `FilmOnGround` holds (#2760; unit test
-  `WaterField.MovingFilmLiftOnlyOnGround`).
+- A film resting on ground (`FilmOnGround`, #2760) is one rule per cell, awake or asleep (#3420, user 2026-12-09): from
+  `WaterField::FilmMinFill()` = 10 units (1 cm) up it is drawn at least `kFilmLift` over its ground share (#649):
+  `min(128, round(13 / CellSize))` = 52 units, about 5 cm; thinner is not drawn. Unit tests
+  `WaterField.MovingFilmLiftOnlyOnGround`, `WaterField.FilmRuleIsPerCell`.
 - A brick counts as moving for `kFilmHoldSteps` = 300 steps (5 s at 60 steps a second, fluid.cpp) after it was last
-  awake or easing (#660).
+  awake or easing (#660). That flag now only decides the drawn current (voxel.cpp), not whether a film is drawn.
 - The mesher's skin cull: `water.mesh-chunk-water`.
 
 **Pacing (wall clock).** `UpdateWater` uses `GetTime()`. A frame starts at most 64 water jobs, with at most half the

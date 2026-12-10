@@ -15,7 +15,9 @@ namespace {
     std::vector<Dirty> dirtyQueue;
     constexpr float kNone = -1e9f;
     constexpr int kShallow = 64; // fills under 25 cm on the ground: drawn only as part of a sheet (openSurface)
-    const int kFilmLift = std::min(128, (int)lroundf(13.0f / CellSize())); // a moving film is drawn at least ~5 cm over its ground share (#649)
+    // A film is drawn at least ~5 cm over its ground share (#649): the fluid's bed is stepped (-3..+12 cm off the real ground), so a film at
+    // its true 1 cm would be buried or gapped. A stopgap until the film is draped on the terrain (#3420).
+    const int kFilmLift = std::min(128, (int)lroundf(13.0f / CellSize()));
 
 }
 
@@ -38,6 +40,12 @@ void Site::cellBounds(int i0, int j0, int k0, int i1, int j1, int k1, Vector3& b
         const Vector3 p = Vector3Add(origin, Vector3Add(Vector3Add(Vector3Scale(e, x), Vector3Scale(n, y)), Vector3Scale(u, z)));
         blo = Vector3Min(blo, p); bhi = Vector3Max(bhi, p);
     }
+}
+
+// 1 cm of water in fill units (255 = one cell): 10 at the default 0.25 m cell.
+int FilmMinFill() {
+    static const int v = std::max(1, (int)lroundf(2.55f / CellSize()));
+    return v;
 }
 
 SnapshotPtr Current() {
@@ -168,13 +176,13 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
     if (!cellAt(si, ci, cj, ck, fill, flags, sh) || (flags & kSolid)) return kNone;
     const int f = CellKind(flags) == kind ? fill : 0;
     if (f > 0) {
-        const Brick* own = brickPtr(si, ci >> 4, cj >> 4, ck >> 4);
-        if (f < kShallow && own && own->moving && FilmOnGround(si, ci, cj, ck, sh, kind)) {
-            // A moving film (#649): drawn wherever it is, at least kFilmLift over its ground share - a film running down a
-            // trench or across dry ground showed nothing until it pooled (the water seemed to skip to where it settled).
+        if (f < kShallow && FilmOnGround(si, ci, cj, ck, sh, kind)) {
+            // A film (#649, #3420): one rule per cell, awake or asleep. From FilmMinFill() (~1 cm) up it is drawn, at least
+            // kFilmLift over its ground share; thinner is not drawn. (Before, a moving brick drew 1 mm as a 5 cm sheet and a
+            // sleeping one drew nothing under 15 cm: straight brick edges with bare ground over wet cells, and a drained
+            // pond's resting films were hidden: the user ruled they show, 2026-12-09.)
             // Only a film that rests on ground (#2760): a thin layer over water is part of that water's surface, not a 5 cm column.
-            // Resting films keep the sheet rule below (a drained pond's films read as a grid of spikes, #360).
-            return ck + (sh + std::max(f, kFilmLift)) / 255.0f;
+            return f < FilmMinFill() ? kNone : ck + (sh + std::max(f, kFilmLift)) / 255.0f;
         }
         if (f < kShallow) {
             // Shallow water on no fluid (the ground is in this cell): drawn as part of a sheet - a side neighbour at the
@@ -203,9 +211,9 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
     uint8_t fb, flb, shb;
     if (cellAt(si, ci, cj, ck - 1, fb, flb, shb) && !(flb & kSolid) && fb > 0 && CellKind(flb) == kind) {
         // The film below is drawn lifted (above): the row over it agrees, or the surface steps 5 cm at the row border (#2760).
-        const Brick* below = brickPtr(si, ci >> 4, cj >> 4, (ck - 1) >> 4);
-        const int lifted = fb < kShallow && below && below->moving && FilmOnGround(si, ci, cj, ck - 1, shb, kind) ? std::max<int>(fb, kFilmLift) : fb;
-        return (ck - 1) + (shb + lifted) / 255.0f;
+        const bool film = fb < kShallow && FilmOnGround(si, ci, cj, ck - 1, shb, kind);
+        if (film && fb < FilmMinFill()) return kNone; // an undrawn film: nothing to continue
+        return (ck - 1) + (shb + (film ? std::max<int>(fb, kFilmLift) : fb)) / 255.0f;
     }
     return kNone;
 }
@@ -565,7 +573,7 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
                 if (ci == 2 && ck == 4) b->fill[i] = b->drawn[i] = 255; // a full cell under a 2-unit layer (below)
                 if (ci == 2 && ck == 5) b->fill[i] = b->drawn[i] = 2;
                 if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 255; // a full cell, nothing over it
-                if (ci == 6 && ck == 4) b->fill[i] = b->drawn[i] = 2; // a film on the ground
+                if (ci == 6 && ck == 4) b->fill[i] = b->drawn[i] = 12; // a film on the ground (over 1 cm: FilmMinFill)
             }
     b->kinds = 1;
     b->moving = true;
@@ -582,7 +590,39 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
     ASSERT_TRUE(sampler.density(cell(2.5f, 5.1f), 0, w));
     EXPECT_LT(w, ISO_LEVEL) << "a 2-unit layer over a full cell is drawn at 2/255 of a cell, not lifted by 5 cm";
     ASSERT_TRUE(sampler.density(cell(6.5f, 4.1f), 0, w));
-    EXPECT_GT(w, ISO_LEVEL) << "a 2-unit film on the ground keeps its lift (#649)";
+    EXPECT_GT(w, ISO_LEVEL) << "a 12-unit film on the ground keeps its lift (#649)";
+}
+
+// #3420: a film is drawn per cell, awake or asleep: 12 units (over 1 cm) is water in a sleeping brick as in a moving one, 5 units
+// (under it) in neither; the brick's `moving` flag no longer decides.
+TEST(WaterField, FilmRuleIsPerCell) {
+    for (const bool moving : { false, true }) {
+        auto b = std::make_shared<Brick>();
+        for (int cj = 0; cj < kBrick; ++cj)
+            for (int ci = 0; ci < kBrick; ++ci)
+                for (int ck = 0; ck < 8; ++ck) {
+                    const int i = CellIdx(ci, cj, ck);
+                    if (ck < 4) { b->flags[i] = kSolid; continue; }
+                    if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 12;
+                    if (ci == 9 && ck == 4) b->fill[i] = b->drawn[i] = 5;
+                }
+        b->kinds = 1;
+        b->moving = moving;
+        Snapshot snap;
+        Site s;
+        s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
+        const float cs = CellSize(), side = kBrick * cs;
+        s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
+        s.bricks[BrickKey(0, 0, 0)] = b;
+        snap.sites.push_back(s);
+        ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+        auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
+        float w = 0.0f;
+        ASSERT_TRUE(sampler.density(cell(3.5f, 4.1f), 0, w));
+        EXPECT_GT(w, ISO_LEVEL) << "a 12-unit film is drawn, moving=" << moving;
+        ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
+        EXPECT_LT(w, ISO_LEVEL) << "a 5-unit film is not, moving=" << moving;
+    }
 }
 
 // #1773: the same pen with walls two cells thick (0.5 m tiles), its open corner at cell (c, c) in a 2 x 2 brick site, at and

@@ -113,6 +113,7 @@ inline float Knob_Mul(float k, float strength) { return k == 0.5f ? 1.0f : exp2f
 // One named personality of a species: knobs, its share of the species, and its tell (resolved, not drawn yet: art and audio wire it).
 struct Personality { std::string name = "default"; float share = 1.0f; Knobs k; std::string tellStance, tellSound; };
 enum class Mind : uint8_t { Beast, Instinct, Cunning1, Cunning2, Intelligent }; // (#3280) what a creature may sense and remember
+struct MindDiffTune { float cunningCap = 1.0f, habitCap = 1.5f, habitEvidence = 4.0f, habitTau = 20.0f, aimSigma = 3.5f; int tokenDelta = 0, tokenBigBonus = 0, tokenBigAt = 4; };
 struct CreatureSpec {
     std::string id, faction;
     std::string rowLine; // (#3265) the row text this was parsed from (re-resolved when the difficulty changes)
@@ -165,6 +166,7 @@ struct CreatureSpec {
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
     float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)
     Mind mind = Mind::Cunning2; bool mindSet = false; // (#3280) the struct default is Cunning2 so specs built by hand keep today's behaviour; Creatures_ParseLine sets it: the mind= key, else Cunning2 when cunning>0 and Beast otherwise
+    MindDiffTune md; bool mdCunningOverride = false, mdTokensOverride = false; // (#3294) the resolved table row for the world difficulty; true when this row has a cunning@ / squadtokens@ exception for it (the exception wins over the table)
     std::vector<Personality> personalities; // (#3249) empty = one implicit "default" at neutral knobs
     float heavyWind = 1.8f, heavyDamage = 1.7f, feintGap = 0.7f; // heavy: wind-up and damage multipliers; feintGap: min s after a feint before a real wind-up
     DamageType type = DamageType::Blunt;
@@ -219,6 +221,18 @@ const DifficultyTable& Difficulty_Table();           // resources/data/difficult
 const DifficultyTune& Difficulty_Tune(int d);        // d clamped to 0..3
 float Difficulty_ReactDelay(int d);                  // Difficulty_Tune(d).react
 void Difficulty_Apply(CreatureSpec& c, int d);       // c.sight, c.hearing, c.cooldown *= the multipliers of d
+
+// (#3294) Per-difficulty tuning of the mind features (mind_difficulty.txt): the same shape as difficulty.txt.
+struct MindDiffTable { MindDiffTune t[kDifficulties]; MindDiffTable(); }; // defaults = the four rows above
+bool MindDiff_ParseTable(const std::string& text, MindDiffTable& out, std::string* error = nullptr);
+const MindDiffTable& MindDiff_Table(); // resources/data/mind_difficulty.txt, loaded once; missing file or a bad line: the defaults
+const MindDiffTune& MindDiff_Tune(int d); // d clamped to 0..3
+void MindDiff_Apply(CreatureSpec& c, int d); // c.md = MindDiff_Tune(d)
+bool Creature_ResolveFor(const std::string& id, int d, CreatureSpec& out); // the row of Creature_Spec(id) re-parsed from its rowLine for difficulty d, Difficulty_Apply and MindDiff_Apply done; false if there is no such row
+int Squad_Tokens(const CreatureSpec& c, int members); // mdTokensOverride ? c.squadTokens : max(1, c.squadTokens + md.tokenDelta + (members >= md.tokenBigAt ? md.tokenBigBonus : 0))
+float Mind_EffCunningCap(const CreatureSpec& c); // Mind_CunningCap(c.mind) * (mdCunningOverride ? 1 : md.cunningCap)
+struct MindDiffMeasure { float aimSigmaDeg = 0, cunningCap = 0, habitUp = 0, habitEvidence = 0, habitTau = 0; int tokens = 0; };
+bool MindDiff_Measure(const std::string& species, int d, int members, MindDiffMeasure& out); // the row resolved for d, measured: false if there is no such row
 
 // Events for sound and effects (#1246 plugs in as data): idle now and then, alert (a noise or a sighting), the attack's
 // telegraph (its wind-up), hurt, death. The hook gets the species, the event, where, and the row's sound name for it.
@@ -377,7 +391,7 @@ void Move_NoteHit(FightMemory& m, float dealt, float raw); // raw <= 0: no chang
 // (#3290) One bite's outcome into the creature's memory: Move_NoteStrike(Parried, Dodged, Blocked, else Hit, in that priority), then Move_NoteHit(dealt, raw) unless parried or dodged. The local and the remote player path both call it.
 void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, float dealt, float raw);
 void Move_NoteSwing(FightMemory& m, bool heavy, float dist); // (#3281) a player swing seen: atkN += 1; heavyS = heavyS*0.7 + 0.3*(heavy?1:0); rangeEma = (atkN before the add < 0.5 ? dist : rangeEma*0.7 + 0.3*dist); if blockWatch > 0: afterBlockS = afterBlockS*0.7 + 0.3, blockWatch = 0
-void Habit_Decay(FightMemory& m, float dt); // (#3281) defN, atkN, blkN *= expf(-dt/20); if blockWatch > 0: blockWatch -= dt; when it reaches <= 0: blockWatch = 0 and afterBlockS *= 0.7 (no swing came)
+void Habit_Decay(FightMemory& m, float dt, float tau = 20.0f); // (#3281) defN, atkN, blkN *= expf(-dt/tau); if blockWatch > 0: blockWatch -= dt; when it reaches <= 0: blockWatch = 0 and afterBlockS *= 0.7 (no swing came)
 bool Creatures_WeaponRules();                     // (#3283) per-weapon-class counter-play on: unless RAYLIBGAME_WEAPONRULES is 0, false or off (read once); Creatures_SetWeaponRules overrides it (gym A/B, tests)
 void Creatures_SetWeaponRules(bool on);
 bool Creatures_Habits(); // (#3281) true unless env RAYLIBGAME_HABITS is set to 0, false or off; read once, cached
