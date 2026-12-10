@@ -98,6 +98,9 @@ bool Skills_Unslot(SkillState& s, const std::string& perk);
 constexpr double kSkillSwapRange = 4.0; // m (GUESS: no camp/bed/bench helper exists yet, so any crafting station within 4 m)
 inline std::function<double()> gSkillNearestStation; // metres to the nearest crafting station, bed or camp; unset or a negative result means none
 std::string Skills_SwapBlocked(); // "" when keystones may be swapped here, else why not
+std::string Skills_SwapBlockedAt(double stationDist); // "" when a swap is allowed at that distance (m; negative: no station), else why not
+bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why = nullptr); // the server's slot change: swap range, then the slot rules
+inline std::function<void(const std::string& perk, bool slot)> gSkillSlotRequest; // (#3377) set while joined (main.cpp): slotting is a request to the server
 void Skills_Respec(SkillState& s, const std::string& skill); // every point of that tree back (the cost is the caller's: an item)
 
 // A stat's multiplier: 1 + the sum over perks of ranks x per rank (negative for wear: 1 - 0.1 x ranks, never below 0.1).

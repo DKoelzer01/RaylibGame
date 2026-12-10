@@ -1774,7 +1774,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 for (int j : squadMates) { const Animal& o = animals[j]; if (o.thrower ? o.throwWindAt >= 0.0 : Squad_Busy(o.brain.motor, simClock, cs->cooldown)) ++busy; }
                 std::vector<SquadRole> roles(mates.size());
                 Squad_Assign(mates.data(), (int)mates.size(), roles.data());
-                bi.role = roles[(size_t)self]; bi.attackDenied = !Squad_TokenFree(cs->squadTokens, busy);
+                bi.role = roles[(size_t)self]; bi.attackDenied = !Squad_TokenFree(Squad_Tokens(*cs, (int)mates.size()), busy);
             }
             a.squadDenied = bi.attackDenied;
             if (a.hurtPending) { bi.hurt = true; bi.hurtBy = a.hurtBy; bi.hurtFrom = (a.hurtBy & kPlayerPercept) ? tgLocal : a.hurtFrom; a.hurtPending = false; }

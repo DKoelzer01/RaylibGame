@@ -111,6 +111,20 @@ Issue states from gh api on 2026-12-08; code_grep on staging 770d59b8 finds no m
 Owners: S1a, S1, #3094, #3095 Lighting and Graphics (Art for poses in S1); S2 UI/UX and Adventure with Tools and CI.
 #3089 comment of 2026-12-08 07:19: no open user questions remain in the mind stack.
 
+### Difficulty x mind features (#3294)
+`resources/data/mind_difficulty.txt` has one row per difficulty (peaceful, easy, normal, hard); the mind level never changes with it (rule R4). All values GUESS:
+
+| Feature | Easy | Normal | Hard |
+|---|---|---|---|
+| `cunning_cap` (x on the mind level's cap) | 0.5 | 1 | 1 |
+| `habit_cap` (per-habit shift cap) | 1.25 | 1.5 | 2 |
+| `habit_evidence` (events for full confidence) | 5 | 4 | 2 |
+| `habit_tau` (s, decay time constant) | 10 | 20 | 30 |
+| `aim_sigma` (deg, 1 sigma) | 6 | 3.5 | 2 |
+| squad tokens (`tokens_delta`, `tokens_big_bonus` at 4+ members) | -1 | 0 | +1 at 4+ |
+
+Normal equals what shipped before (habit cap 1.5, 4 events, tau 20 s); the plan's x1.6 and 3 events were not taken so Normal does not move. The table is applied once per world difficulty: `AllMut()` resolves each row (`MindDiff_Apply`), like `Difficulty_Apply`. A row's `squadtokens@<difficulty>=` or `cunning@<difficulty>=` exception wins over the table. `game.exe --gym-mind-difficulty --gym-creature <id>` prints the measured features per difficulty and exits 1 unless they are ordered.
+
 ## Open questions
 - #3094: region size, decay rate and weights (guesses), and whether danger differs per species (a predator could be
   drawn to it). Asked in #3094.

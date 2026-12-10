@@ -28,6 +28,7 @@ The Design column points at docs/project/design/ (added 2026-12-08, phase 2); ea
 | Endgame: trials, bosses, bounties, raids | lighting | Designed | - | design/endgame.md | #3329, #3095, #171 | - (ruled 2026-12-09) |
 | Creatures (Plan 12) | lighting | Shipped | CREATURES=0 off | design/creatures.md | - | - |
 | Learned creature minds (#3089) | research | Designed | - | design/creature-minds.md | #3091-#3095 | - |
+| Difficulty table over the mind features (#3294) | lighting | Building | `--gym-mind-difficulty` (gym check) | design/creature-minds.md | #3294 (in PR) | - (all table values GUESS) |
 | Dungeons (#719) | terrain | Shipped | DUNGEONS=0 off | #719; design/underground.md | - | - |
 | Magic crafting and essence (#1001) | progression | Flagged | RAYLIBGAME_MAGIC=1 on | design/magic-crafting.md | #1402, #2394-#2399, #2409 | - (pass 2 answered 2026-12-01, recorded) |
 | Spell grammar (#2578) | ui-ux | Building | magic flag | design/spells.md | #2916 ready, #2917, #2919, #2920, #2922, #2782 (#2918, #2921, #2923 on staging) | - (#2920 approved 2026-12-08) |

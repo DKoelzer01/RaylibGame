@@ -315,11 +315,28 @@ bool Skills_Unslot(SkillState& s, const std::string& perk) {
     return false;
 }
 
-std::string Skills_SwapBlocked() {
-    if (!gSkillNearestStation) return "Swap keystones at a camp, bed or bench";
-    const double d = gSkillNearestStation();
-    if (d < 0.0 || d > kSkillSwapRange) return "Swap keystones at a camp, bed or bench";
+std::string Skills_SwapBlockedAt(double stationDist) { // metres to the nearest camp, bed or bench; negative: none nearby
+    if (stationDist < 0.0 || stationDist > kSkillSwapRange) return "Swap keystones at a camp, bed or bench";
     return "";
+}
+
+std::string Skills_SwapBlocked() {
+    return Skills_SwapBlockedAt(gSkillNearestStation ? gSkillNearestStation() : -1.0);
+}
+
+bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why) {
+    std::string r = Skills_SwapBlockedAt(stationDist);
+    if (!r.empty()) { if (why) *why = r; return false; }
+    if (slot) {
+        r = Skills_CanSlot(s, perk);
+        if (!r.empty()) { if (why) *why = r; return false; }
+        Skills_Slot(s, perk);
+    } else {
+        if (!Skills_IsSlotted(s, perk)) { if (why) *why = "Not slotted"; return false; }
+        Skills_Unslot(s, perk);
+    }
+    Skills_ValidateSlots(s);
+    return true;
 }
 
 void Skills_Respec(SkillState& s, const std::string& skill) {
@@ -835,6 +852,47 @@ TEST_F(SkillsLoadoutTest, BadSlotsAreDroppedAfterALoad) {
     Skills_ValidateSlots(good);
     EXPECT_EQ(good.slotted[0], (std::vector<std::string>{ "duellist", "longbow" }));
     EXPECT_EQ(good.slotted[1], (std::vector<std::string>{ "vein" }));
+}
+
+namespace {
+const char* kTestSlotNet = R"(
+skill blades "Blades" combat
+skill mining "Mining"
+perk duellist blades 1 1 1 "Duellist" "x"
+kind duellist keystone
+perk reaver blades 1 1 1 "Reaver" "y"
+kind reaver keystone
+perk keen blades 1 1 3 "Keen" "z"
+)";
+struct SkillsSlotNetTest : ::testing::Test { void SetUp() override { ASSERT_TRUE(Skills_LoadText(kTestSlotNet)); } };
+}
+
+TEST_F(SkillsSlotNetTest, SwapBlockedAtUsesTheRange) { // (#3377) the swap range, given the distance in metres
+    EXPECT_FALSE(Skills_SwapBlockedAt(-1.0).empty()) << "negative: no camp, bed or bench nearby";
+    EXPECT_TRUE(Skills_SwapBlockedAt(2.0).empty());
+    EXPECT_TRUE(Skills_SwapBlockedAt(kSkillSwapRange).empty()) << "the range itself still counts";
+    EXPECT_FALSE(Skills_SwapBlockedAt(kSkillSwapRange + 0.1).empty());
+}
+
+TEST_F(SkillsSlotNetTest, ApplySlotRules) {
+    SkillState s;
+    s.ranks["duellist"] = 1; s.ranks["keen"] = 2;
+    std::string why;
+    EXPECT_FALSE(Skills_ApplySlot(s, "duellist", true, 6.0, &why));
+    EXPECT_EQ(why, Skills_SwapBlockedAt(6.0));
+    EXPECT_FALSE(Skills_IsSlotted(s, "duellist")) << "too far from a camp, bed or bench: nothing slotted";
+    EXPECT_TRUE(Skills_ApplySlot(s, "duellist", true, 3.0));
+    EXPECT_TRUE(Skills_IsSlotted(s, "duellist"));
+    EXPECT_FALSE(Skills_ApplySlot(s, "keen", true, 3.0, &why));
+    EXPECT_FALSE(Skills_IsSlotted(s, "keen")) << "not a keystone";
+    EXPECT_FALSE(Skills_ApplySlot(s, "reaver", true, 3.0, &why));
+    EXPECT_EQ(why, "Not learnt");
+    EXPECT_FALSE(Skills_ApplySlot(s, "duellist", false, 6.0));
+    EXPECT_TRUE(Skills_IsSlotted(s, "duellist")) << "too far: it stays slotted";
+    EXPECT_TRUE(Skills_ApplySlot(s, "duellist", false, 3.0));
+    EXPECT_FALSE(Skills_IsSlotted(s, "duellist"));
+    EXPECT_FALSE(Skills_ApplySlot(s, "duellist", false, 3.0, &why));
+    EXPECT_EQ(why, "Not slotted");
 }
 
 TEST(SkillsMigration, OldSkillsPourIntoTheNewOne) {
