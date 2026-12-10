@@ -99,9 +99,12 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 - **Local models draft, Claude checks (user, 2026-12-10, #3605; reversible):** Claude does high-level planning, design and
   architecture; the Qwen4 stack does mid-level design and implementation. Topic subagents no longer write specs, the split
   into code_worker jobs, first-pass diff reviews or CI failure triage themselves: a delegate drafts each one (`delegate_request`;
-  envelope kinds `build`, `review`, `triage` in docs/delegates/protocol.md). The subagent checks the draft against the issue
-  and the vision (docs/project/README.md, decisions.md), then accepts it or sends ONE correction back; after a second miss it
-  escalates to its coordinator. Coordinators keep architecture, cross-topic design and the final review before `ready`.
+  envelope kinds `spec`, `build`, `review`, `triage` in docs/delegates/protocol.md). **Spec:** a Sonnet subagent checks the
+  delegate's spec against the issue and the vision (docs/project/README.md, decisions.md), then accepts it or sends ONE
+  correction back; after a second miss it escalates to its coordinator. **Split (v2, user 2026-12-10, #3614):** no Claude
+  check: the approved spec goes straight back to a `build` delegate, which splits it into code_worker jobs and queues them.
+  **Haiku** (`model: "haiku"`) only for mechanical yes/no gates: did a diff stay inside its job's files, did the named tests
+  run, a first sort of CI failures. Coordinators keep architecture, cross-topic design and the final review before `ready`.
   What a subagent still writes by hand (envelopes, its one correction, verdicts, PR bodies, notes, the code-worker.md
   manual-edit exceptions): docs/notes/sessions.md ("Subagents").
 - **Restart thresholds (#1897, #3584):** subagent 120K handoff; topic session 180K, restarting itself at a task boundary

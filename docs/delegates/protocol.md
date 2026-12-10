@@ -24,14 +24,18 @@ Conditions that stop the delegate and come back: a decision only the user can ma
 files, a test that cannot be written, two failed jobs on one chunk, any doubt about a card marked session-claim.
 ```
 
-### Envelope kinds (user, 2026-12-10, #3605: local models draft, Claude checks)
-Add a line `kind: build | review | triage` under `issue:` (no line = `build`). The requester (a Claude subagent) checks
-the result against the issue and the vision and accepts it or sends ONE correction: a new envelope of the same kind
-whose Known section names what was wrong. A second miss goes to the requester's coordinator.
-- **build** (today's flow): the delegate writes the specs, splits them into code_worker chunks, runs `spec_lint` and
-  queues the batch (section 2). For a task too big for one envelope, the first `build` run may return only the split
-  (`status: partial`, the chunk list with files, ranges and tests under "Not done"), for the requester to accept before
-  the specs are queued.
+### Envelope kinds (user, 2026-12-10, #3605: local models draft, Claude checks; v2 #3614)
+Add a line `kind: spec | build | review | triage` under `issue:` (no line = `build`). The requester (a Claude subagent)
+checks a `spec` against the issue and the vision and accepts it or sends ONE correction: a new envelope of the same kind
+whose Known section names what was wrong. A second miss goes to the requester's coordinator. **The split is not checked
+by Claude (v2):** an approved spec goes straight to `build`.
+- **spec** (budget 0 jobs): the delegate reads the pinned code and writes the task's spec to `out/spec.md`: the
+  behaviour, the files and functions (path:symbol, line ranges), the values, the declarations the code needs, and the
+  tests that must pass. It does not split it into chunks and queues nothing.
+- **build** (today's flow): Known names the approved spec (its path on the server, or the text pasted). The delegate
+  splits it into code_worker chunks (section 1 size limits, chunk rules in tools/llm-bench/worker-rules.md section 3),
+  runs `spec_lint` and queues the batch (section 2), with no check of the split in between. A `build` without an
+  approved spec (a small, fully pinned task) writes and queues the chunks itself as before.
 - **review** (budget 0 jobs): Known names the batch (`code_worker_batch`) or the job ids, the issue's acceptance points
   and anything to watch. The delegate reads every job's diff and its test result and reports one verdict per job under
   "Done": `<job id> ok | nit | wrong | unsure: <file:line> <why>`, plus, for `wrong`, the spec change that would fix it.
