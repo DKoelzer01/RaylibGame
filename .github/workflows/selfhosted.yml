@@ -707,10 +707,12 @@ jobs:
   perf:
     name: Perf budgets (report-only, server GPU)
     needs: [plan, package, linux-cpu, linux-gpu] # (#3408) after the GPU job: they share the GPU lock
+    # (#3568) the nightly or on demand only: it held the GPU 50+ min per full run. (A comment cannot sit inside the ${{ }} below:
+    # GitHub fails to parse the whole workflow and every dispatch is refused.)
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && needs.plan.outputs.tier == 'full'
-      && (github.event_name == 'schedule' || inputs.perf) # (#3568) the nightly or on demand: it held the GPU 50+ min per full run
+      && (github.event_name == 'schedule' || inputs.perf)
       && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 240

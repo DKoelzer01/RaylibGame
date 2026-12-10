@@ -15,6 +15,10 @@ if (-not (Test-Path $f)) { exit 0 }
 $ref = 'origin/staging'
 $want = git -C $root rev-parse --verify -q "${ref}:CLAUDE.md" 2>$null
 if (-not $want) { exit 0 }
+# (#3584) Already current (same content as the ref, line endings aside): inject nothing. A plain diff of the working file
+# against the ref does not depend on the blob-hash filters below, so a checkout that is current never gets the file twice.
+git -C $root diff --quiet --ignore-cr-at-eol $ref -- CLAUDE.md 2>$null
+if ($LASTEXITCODE -eq 0) { exit 0 }
 # hash-object applies the checkout filters (CRLF), so this is the blob the file would commit as
 $have = git -C $root hash-object -- $f 2>$null
 if (-not $have -or $have -eq $want) { exit 0 }
