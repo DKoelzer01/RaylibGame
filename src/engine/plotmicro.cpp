@@ -564,7 +564,7 @@ TEST(PlotMicroSave, OldTagLoads) {
     const char* text = "plots7 1\nplot 1 0.0000 100.0000 0.0000 0 0.0\nwear 0 0.00\nformed 0\nbelts 0\n";
     FILE* f = tmpfile();
     ASSERT_NE(f, nullptr);
-    ASSERT_GT(fputs(text, f), 0);
+    ASSERT_GE(fputs(text, f), 0);
     rewind(f);
     PlotSet set;
     EXPECT_TRUE(set.load(f));
@@ -597,7 +597,7 @@ TEST(PlotMicroSave, CorruptMicroLineFails) {
     text.replace(end + 1, std::string::npos, "zz\n"); // the encoded text, corrupted
     f = tmpfile();
     ASSERT_NE(f, nullptr);
-    ASSERT_GT(fputs(text.c_str(), f), 0);
+    ASSERT_GE(fputs(text.c_str(), f), 0);
     rewind(f);
     PlotSet back;
     EXPECT_FALSE(back.load(f));
