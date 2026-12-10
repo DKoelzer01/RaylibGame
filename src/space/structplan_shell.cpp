@@ -328,20 +328,21 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                     const int glassM0 = BuildMaterialForItem(st->palette.glass.c_str());
                     const uint8_t glassM = (uint8_t)(glassM0 > 0 ? glassM0 : winM);
                     const uint8_t po = SpOrientFacing(odx, odz);
-                    // The pane fills the inner cell layer of the bu: the box's min corner, then the footprint's
-                    // min corner off it (a turned part's footprint cell is not at its origin, as in tryAdd below).
-                    const int cx = lineXw ? 2 * bx : 2 * bx + (odx < 0 ? 1 : 0);
-                    const int cz = lineXw ? 2 * by + (odz < 0 ? 1 : 0) : 2 * by;
+                    // The pane fills the outer cell layer of the bu (0.5 cell behind the facade plane): the box's
+                    // min corner, then the footprint's min corner off it (a turned part's footprint cell is not at
+                    // its origin, as in tryAdd below).
+                    const int cx = lineXw ? 2 * bx : 2 * bx + (odx < 0 ? 0 : 1);
+                    const int cz = lineXw ? 2 * by + (odz < 0 ? 0 : 1) : 2 * by;
                     const Int3 cell{ cx, base + 2 * lv, cz };
                     std::vector<std::pair<Int3, CellShape>> pfp;
                     Plot::Footprint(Part{ PartType::Pane2, { 0, 0, 0 }, po, glassM }, pfp);
                     Int3 mn = pfp[0].first;
                     for (const auto& c : pfp) mn = { std::min(mn.x, c.first.x), std::min(mn.y, c.first.y), std::min(mn.z, c.first.z) };
                     add(Part{ PartType::Pane2, { cell.x - mn.x, cell.y - mn.y, cell.z - mn.z }, po, glassM }, SpRole::Window);
-                    if (lv == lvLo) // a trim course over the two along cells of the outer layer, at the sill row
+                    if (lv == lvLo) // a trim course over the two along cells of the inner layer, at the sill row
                         for (int a = 0; a < 2; ++a) {
-                            const int sx = lineXw ? 2 * bx + a : 2 * bx + (odx < 0 ? 0 : 1);
-                            const int sz = lineXw ? 2 * by + (odz < 0 ? 0 : 1) : 2 * by + a;
+                            const int sx = lineXw ? 2 * bx + a : 2 * bx + (odx < 0 ? 1 : 0);
+                            const int sz = lineXw ? 2 * by + (odz < 0 ? 1 : 0) : 2 * by + a;
                             add(Part{ PartType::Slab, { sx, base + 2 * lv, sz }, 0, trimM }, SpRole::Trim);
                         }
                 } else {
@@ -1361,5 +1362,52 @@ TEST(StructShell, RecessedWindows) {
             EXPECT_GE(panes, 1) << where;
         }
     }
+}
+// (#3244 P1) A recessed window's Pane2 glass fills the outer cell layer of the wall bu: of the two cells either
+// side of the pane along the facade normal, exactly one (the outward one) lies outside every mass volume.
+TEST(StructShell, RecessedPaneOuterLayer) {
+    const StructKind* k = StructKind_Get("cottage");
+    ASSERT_TRUE(k != nullptr);
+    ASSERT_TRUE(std::find(k->cultures.begin(), k->cultures.end(), std::string("medieval")) != k->cultures.end());
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    ASSERT_TRUE(st->windowRecess);
+    int panes = 0;
+    for (const char* size : { "small", "medium" })
+        for (int storeys = 1; storeys <= 1; ++storeys)
+            for (unsigned seed = 0; seed < 30; ++seed) {
+                SiteBrief brief;
+                brief.building = "cottage"; brief.culture = "medieval"; brief.size = size; brief.storeys = storeys;
+                StructPlan p; std::string err;
+                ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+                const SpMass m = StructPlan_Mass(p, seed);
+                const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+                std::vector<SpDoor> doors; std::vector<SpIssue> issues;
+                StructPlan_DoorsV2(p, m, L, doors, issues);
+                SpBuilt out;
+                if (!StructPlan_BuildShellV2(p, m, L, doors, out)) continue;
+                for (size_t j = 0; j < out.parts.size(); ++j) {
+                    if (!(out.parts[j].type == PartType::Pane2 && out.roles[j] == SpRole::Window)) continue;
+                    ++panes;
+                    std::vector<std::pair<Int3, CellShape>> fp;
+                    Plot::Footprint(out.parts[j], fp);
+                    ASSERT_EQ(fp.size(), 4u) << " seed " << seed;
+                    const Int3 c = SpMinCell(out.parts[j]);
+                    bool oneZ = true;
+                    for (size_t q = 1; q < fp.size(); ++q)
+                        if (fp[q].first.z != fp[0].first.z) oneZ = false;
+                    const int ax = oneZ ? 0 : 1, az = oneZ ? 1 : 0; // the pane's plane axis: the facade normal
+                    int outside = 0;
+                    for (int s = -1; s <= 1; s += 2) { // the two neighbours of the pane's min cell along the axis
+                        const int bx = (c.x + s * ax) >> 1, by = (c.z + s * az) >> 1;
+                        bool inVol = false;
+                        for (size_t v = 0; v < m.volumes.size(); ++v)
+                            if (SpCellIn(m.volumes[v], bx, by)) inVol = true;
+                        if (!inVol) ++outside;
+                    }
+                    EXPECT_EQ(outside, 1) << " seed " << seed << " pane at " << c.x << "," << c.y << "," << c.z;
+                }
+            }
+    EXPECT_GT(panes, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

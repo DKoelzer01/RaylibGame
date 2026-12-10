@@ -79,7 +79,20 @@ SCENARIO("world/building-gallery") {
                 gPhase = ph + 1;
                 gCloseWait = c.T;
             }
-        if (c.T - gVisitT >= 6.5) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
+        // four ground-level frames from outside (eye 1.4 m, 6 m out from the centre, looking at it): the facades and their windows
+        for (int ph = 6; ph < 10; ++ph)
+            if (gPhase == ph && c.T - gVisitT >= 1.6 + 0.6 * ph) {
+                const StructurePlanResult& r = gGallery[gVisit];
+                const Vector3 up = Vector3Normalize(r.centerLocal);
+                const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
+                const Vector3 fwd = Vector3CrossProduct(side, up);
+                const Vector3 dir = ph == 6 ? side : ph == 7 ? Vector3Negate(side) : ph == 8 ? fwd : Vector3Negate(fwd);
+                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 1.4f), Vector3Scale(dir, -6.0f)));
+                c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 1.4f)), up);
+                gPhase = ph + 1;
+                gCloseWait = c.T;
+            }
+        if (c.T - gVisitT >= 9.5) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
         return false;
     });
 }
