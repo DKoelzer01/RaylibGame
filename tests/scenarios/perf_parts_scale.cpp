@@ -209,7 +209,8 @@ SCENARIO("perf/parts-scale") {
         ms.push_back(MsSince(last));
         last = Clock::now(); // wall-clock: a timing metric
         calls += c.world.lastDrawCalls;
-        if (++n[v] <= 120) return false;
+        static const int window = getenv("RAYLIBGAME_PARTS_SCALE_FRAMES") ? std::max(30, atoi(getenv("RAYLIBGAME_PARTS_SCALE_FRAMES"))) : 120; // longer: a sampler can attach
+        if (++n[v] <= window) return false;
         std::vector<double> sorted = ms;
         std::sort(sorted.begin(), sorted.end());
         double sum = 0.0; for (double x : sorted) sum += x;
