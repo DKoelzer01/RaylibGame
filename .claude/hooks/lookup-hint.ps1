@@ -14,7 +14,8 @@
 # This file is the gate on PCs without the user-level copy ~/.claude/hooks/rg-lookup-gate.ps1; where that copy carries
 # this version's marker it is the gate and this one stands down (one run per call). Older copies on other branches still
 # run their own rules, but a deny from any hook wins.
-# Off switch: RAYLIBGAME_LOOKUP_GATE=0. Decisions are logged to ~/.claude/lookup-gate.log (time, session, decision).
+# Off switch: RAYLIBGAME_LOOKUP_GATE=0. Decisions are logged to ~/.claude/lookup-gate.log (time, session, decision;
+# a deny also has " | " and the first 200 characters of the denied command, #3523).
 # Tests: powershell -NoProfile -File .claude/hooks/lookup-gate.tests.ps1
 $ErrorActionPreference = 'SilentlyContinue'
 
@@ -84,6 +85,15 @@ function Get-SourceRead([string]$tool, $in, [string]$cwd) {
         }
     }
     return $hit
+}
+
+# (#3523) what a deny line in the log shows of the call: the command (or the Grep arguments) on one line, printable
+# ASCII only, cut to 200 characters. Enough to tell a false positive from a real hand search; the log stays on this PC.
+function Get-DenyLogText([string]$tool, $in) {
+    $t = if ($tool -eq 'Grep') { "pattern=$([string]$in.pattern) path=$([string]$in.path) glob=$([string]$in.glob) type=$([string]$in.type)" } else { [string]$in.command }
+    $t = ($t -replace '\s+', ' ' -replace '[^\x20-\x7E]', '?').Trim()
+    if ($t.Length -gt 200) { $t = $t.Substring(0, 200) }
+    return $t
 }
 
 # the tests dot-source this file for the classifier
@@ -156,7 +166,7 @@ if (-not $read.whole -and $paths.Count -gt 0 -and $paths -notcontains '#indexed-
     if ($own) { Write-GateLog "allow own"; exit 0 }
 }
 
-Write-GateLog "deny $tool"
+Write-GateLog "deny $tool | $(Get-DenyLogText $tool $evt.tool_input)"
 $why = "LOOKUP REQUIRED (#1958, #2266, the user's rule: no hand searches of source): this searches or prints source files with a shell command or Grep. Use the deweyserver lookups: mcp__deweyserver__code_find(symbol), code_refs(symbol), code_outline(path), code_grep(pattern, path_glob, branch) (branch: staging, ladder or develop only, not a feature branch; load once with ToolSearch ""select:mcp__deweyserver__code_find,mcp__deweyserver__code_refs,mcp__deweyserver__code_outline,mcp__deweyserver__code_grep""), then Read the lines they point at with offset/limit. A lookup that finds nothing means try another lookup (a looser code_grep pattern, another branch), not a grep. Allowed without a lookup: files your branch changed or added, and only when every path in the call is such a file written out in full (src/engine/foo.cpp): a directory, a glob (src/**, *.cpp) or a path you did not change is searched like any other source."
 @{ hookSpecificOutput = @{ hookEventName = 'PreToolUse'; permissionDecision = 'deny'; permissionDecisionReason = $why } } | ConvertTo-Json -Compress -Depth 4
 exit 0
