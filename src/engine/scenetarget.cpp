@@ -2,6 +2,8 @@
 #include "gpumem.h"
 #include "glcaps.h"
 #include "utils/logger.h"
+#include "envflag.h"
+#include "taa.h"
 
 #include "external/glad.h"
 #include <rlgl.h>
@@ -70,6 +72,17 @@ namespace {
         bool scaleForced = false;
         int outW = 0, outH = 0;
         GLuint upProgRs = 0; // the upscale pass (Catmull-Rom / bilinear); the FXAA pass upscales when FXAA is on
+        // (#3410, #1924 B1) TAA groundwork. RAYLIBGAME_TAA_JITTER=1 jitters the scene's projection by a Halton offset (render
+        // pixels) and keeps the previous camera in the ground body's frame; nothing resolves it yet (B2), and with the
+        // switch off none of this runs. The index counts frames ended since the last reset (not the clock: reproducible).
+        int taaIndex = 0, taaJitterIndex = -1;    // the frame index; the index the last jitter was drawn with (-1: none yet)
+        float taaJitter[2] = { 0.0f, 0.0f };      // this frame's offset, render pixels
+        bool taaJittered = false;                 // ApplyProjection jittered this frame (until End): the plain matrix below is live
+        Matrix plainProj{};                       // the projection before the jitter
+        bool taaResetPending = true;              // the next frame has no usable history (start, re-create, cut, explicit reset)
+        bool taaHistoryValid = false;             // this frame's reprojection matches a previous frame
+        Taa::Stored taaPrev;                      // last frame's camera, body-local
+        Matrix taaReproj{};                       // this frame's clip -> previous frame's clip (valid when taaHistoryValid)
     } S;
     constexpr GLuint kExposureBinding = 5;
 
@@ -500,8 +513,11 @@ void main() {
         glBindVertexArray(0);
     }
 
+    bool TaaOn() { static const bool on = EnvFlag("RAYLIBGAME_TAA_JITTER"); return on; } // (#3410) off unless asked
+
     bool Create(int w, int h) {
         Release();
+        S.taaResetPending = true; S.taaIndex = 0; // (#3410) a new target (resize, scale or AA change): no history carries over
         glGenFramebuffers(1, &S.fbo);
         glGenRenderbuffers(1, &S.color);
         glGenRenderbuffers(1, &S.depth);
@@ -735,7 +751,32 @@ void SceneTarget_ApplyProjection() {
     r.m8 = p.m8; r.m9 = p.m9; // off-centre terms (none in practice)
     r.m14 = n;                // z' = n, w' = -z: depth n / -z, 1 at the near plane, 0 at infinity
     r.m11 = -1.0f;
+    S.plainProj = r; S.taaJittered = false;
+    if (TaaOn()) { // (#3410) the sub-pixel shift, in pixels of the scene target (the render size, whatever the window's)
+        Taa::Jitter(S.taaIndex, Taa::PhaseCount(S.w, S.h, S.outW, S.outH), S.taaJitter[0], S.taaJitter[1]);
+        S.taaJitterIndex = S.taaIndex;
+        Taa::ApplyJitter(r, S.taaJitter[0], S.taaJitter[1], S.w, S.h);
+        S.taaJittered = true;
+    }
     rlSetMatrixProjection(r);
+}
+
+// (#3410) What the culling, Hi-Z and any other geometric reader of the camera's projection use: the matrix without the jitter.
+Matrix SceneTarget_PlainProjection() { return S.taaJittered ? S.plainProj : rlGetMatrixProjection(); }
+bool SceneTarget_TaaJitterOn() { return TaaOn(); }
+int SceneTarget_TaaJitter(float& jx, float& jy) { jx = S.taaJitter[0]; jy = S.taaJitter[1]; return S.taaJitterIndex; }
+int SceneTarget_TaaFrameIndex() { return S.taaIndex; }
+void SceneTarget_ResetHistory() { S.taaResetPending = true; S.taaIndex = 0; }
+bool SceneTarget_TaaHistoryValid() { return S.taaHistoryValid; }
+Matrix SceneTarget_TaaReprojection() { return S.taaReproj; }
+const Taa::Stored& SceneTarget_TaaPrevious() { return S.taaPrev; }
+
+void SceneTarget_TaaFrame(const Taa::Pose& cur, const Taa::Pose* prevInNow, const Taa::Stored& storeNow, double dt) {
+    const bool usable = prevInNow && S.taaPrev.valid && !S.taaResetPending && !Taa::IsCut(*prevInNow, cur, dt);
+    if (usable) S.taaReproj = Taa::Reprojection(*prevInNow, cur);
+    S.taaHistoryValid = usable;
+    S.taaResetPending = false;
+    S.taaPrev = storeNow;
 }
 
 void SceneTarget_SetContact(Vector3 sunView, float strength) {
@@ -835,6 +876,7 @@ void SceneTarget_End() {
     }
     S.hizPending = false;
     ++S.frame;
+    if (TaaOn()) { ++S.taaIndex; S.taaJittered = false; } // (#3410) the next frame's phase
     if (S.hdr) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kExposureBinding, S.expBuf);
         if (S.autoExposure) {
