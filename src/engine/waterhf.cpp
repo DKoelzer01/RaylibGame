@@ -1,4 +1,5 @@
 #include "waterhf.h"
+#include "envflag.h"
 #include "fluid.h"
 #include "gpucompute.h"
 #include "object.h"
@@ -24,6 +25,9 @@ constexpr int kTilesUnit = 18; // the buffer texture's unit: past the SSR's (16,
 constexpr float kRange = 56.0f;
 constexpr float kBrickUnits = 4080.0f; // 16 rows of 255 fill units
 constexpr float kHandOver = 0.25f;     // water_surface.vs HAND_OVER
+// RunProbe's "thin sheet on a slope" (tests): every simple column round the corner under kSheetDeep, and the surfaces
+// round it at least kSheetRise apart (m).
+constexpr float kSheetDeep = 0.08f, kSheetRise = 0.02f;
 
 // ---------------------------------------------------------------------------------------------
 // The corner rule on the CPU: water_surface.vs line for line (the miplands join rule, MIT; the notice is in the shader's
@@ -47,11 +51,13 @@ struct Tiles {
         return a != kNoTile ? a : lateral(step(t, fz), dx, dy);
     }
 };
-struct Col { bool ok = false; float bed = 0.0f, top = 0.0f; Vector2 flow{}; uint32_t kind = 0; uint32_t tile = kNoTile; int col = 0; float lift = 0.0f; };
+enum : int { kDry = 0, kSimple = 1, kFilm = 2, kOther = 3 }; // water_surface.vs IS_DRY, IS_SIMPLE, IS_FILM, IS_OTHER
+struct Col { int is = kDry; float bed = 0.0f, top = 0.0f; Vector2 flow{}; uint32_t kind = 0; uint32_t tile = kNoTile; int col = 0; float lift = 0.0f; };
 
 inline bool Simple(uint32_t r) { return ((r >> 27) & 3u) == 1u; }
+inline bool FilmRecord(uint32_t r) { return r != 0u && ((r >> 27) & 3u) == 0u && ((r >> 30) & 1u) == 0u; }
 
-Col ColOf(const Tiles& T, uint32_t t, int c, float lift, float cellSize) {
+Col ColOf(const Tiles& T, uint32_t t, int c, float lift, float cellSize, int is = kSimple) {
     const uint32_t r = T.word(t, kTileCur + 2 * c);
     float bed = (float)((r >> 12) & 0xFFFu);
     if ((r >> 29) & 1u) {
@@ -62,7 +68,7 @@ Col ColOf(const Tiles& T, uint32_t t, int c, float lift, float cellSize) {
     const uint32_t f = T.word(t, kTileCur + 2 * c + 1);
     const float m = cellSize / 255.0f;
     Col o;
-    o.ok = true; o.bed = (bed + lift) * m; o.top = ((float)(r & 0xFFFu) + lift) * m;
+    o.is = is; o.bed = (bed + lift) * m; o.top = ((float)(r & 0xFFFu) + lift) * m;
     o.flow = { (float)(int16_t)(f & 0xFFFFu) * 0.01f, (float)(int16_t)(f >> 16) * 0.01f };
     o.kind = (r >> 24) & 7u; o.tile = t; o.col = c; o.lift = lift;
     return o;
@@ -75,15 +81,23 @@ Col ColumnAt(const Tiles& T, uint32_t base, int x, int y, float cellSize) {
     const uint32_t r = t0 != kNoTile ? T.word(t0, kTileCur + 2 * c) : 0u;
     const uint32_t cls = (r >> 27) & 3u;
     if (cls == 1u) return ColOf(T, t0, c, 0.0f, cellSize);
-    if (cls == 0u) {
-        const uint32_t tu = T.tileAt(base, dx, dy, 1);
-        if (tu != kNoTile && Simple(T.word(tu, kTileCur + 2 * c))) return ColOf(T, tu, c, kBrickUnits, cellSize);
-        if (((r >> 30) & 1u) == 0u) {
-            const uint32_t td = T.tileAt(base, dx, dy, -1);
-            if (td != kNoTile && Simple(T.word(td, kTileCur + 2 * c))) return ColOf(T, td, c, -kBrickUnits, cellSize);
-        }
+    Col none;
+    none.is = kOther;
+    if (cls != 0u) return none;
+    const uint32_t tu = T.tileAt(base, dx, dy, 1);
+    const uint32_t ru = tu != kNoTile ? T.word(tu, kTileCur + 2 * c) : 0u;
+    if (Simple(ru)) return ColOf(T, tu, c, kBrickUnits, cellSize);
+    uint32_t td = kNoTile, rd = 0u;
+    if (((r >> 30) & 1u) == 0u) {
+        td = T.tileAt(base, dx, dy, -1);
+        rd = td != kNoTile ? T.word(td, kTileCur + 2 * c) : 0u;
+        if (Simple(rd)) return ColOf(T, td, c, -kBrickUnits, cellSize);
     }
-    return Col{};
+    if (FilmRecord(r)) return ColOf(T, t0, c, 0.0f, cellSize, kFilm);
+    if (FilmRecord(ru)) return ColOf(T, tu, c, kBrickUnits, cellSize, kFilm);
+    if (FilmRecord(rd)) return ColOf(T, td, c, -kBrickUnits, cellSize, kFilm);
+    none.is = (r | ru | rd) != 0u ? kOther : kDry;
+    return none;
 }
 
 inline float Mix(float a, float b, float t) { return a * (1.0f - t) + b * t; }
@@ -99,7 +113,7 @@ Edge EdgeOf(float aBed, float aTop, float bBed, float bTop, float cellSize) {
     return { Mix(lowTop, highTop, joined), joined };
 }
 
-struct Around { float top, deep; Vector2 slope, flow; Col cols[4]; };
+struct Around { float top, deep; Vector2 slope, flow; Col cols[4]; float drop; }; // drop: the sheet rule's share of "a real drop" (0..1)
 Around AroundCorner(const Tiles& T, uint32_t tile, int cx, int cy, const Col& own, float cellSize) {
     Around A{};
     float grounds[4] = {}, surfaces[4] = {}, heights[4] = { -1e9f, -1e9f, -1e9f, -1e9f }, joined[4] = {};
@@ -108,7 +122,7 @@ Around AroundCorner(const Tiles& T, uint32_t tile, int cx, int cy, const Col& ow
     for (int n = 0; n < 4; ++n) {
         const Col c = ColumnAt(T, tile, cx - (n & 1), cy - (n >> 1), cellSize);
         A.cols[n] = c;
-        if (!c.ok || c.kind != own.kind) { A.cols[n].ok = false; continue; }
+        if (c.is != kSimple || c.kind != own.kind) { if (c.is == kSimple) A.cols[n].is = kOther; continue; }
         wet[n] = true;
         grounds[n] = c.bed; surfaces[n] = c.top; flows[n] = c.flow;
         if (c.top <= own.top) { heights[n] = c.top; joined[n] = 1.0f; }
@@ -164,6 +178,61 @@ Around AroundCorner(const Tiles& T, uint32_t tile, int cx, int cy, const Col& ow
     A.slope = { (hs[0] + hs[2] - hs[1] - hs[3]) * 0.5f, (hs[0] + hs[1] - hs[2] - hs[3]) * 0.5f };
     A.flow = { sumFlow.x * mean, sumFlow.y * mean };
     return A;
+}
+
+// The sheet rule (#3531): water_surface.vs sheetCorner line for line (the rule is described there). The corner does not
+// depend on which of its columns asks, only on that column's kind.
+constexpr float kDropFrom = 1.0f, kDropFull = 2.0f;    // water_surface.vs DROP_FROM, DROP_FULL (cells, GUESS)
+constexpr float kTaperFrom = 0.25f, kTaperFull = 0.5f; // TAPER_FROM, TAPER_FULL (cells of depth, GUESS)
+Around SheetCorner(const Tiles& T, uint32_t tile, int cx, int cy, const Col& own, float cellSize) {
+    Around A{};
+    float count = 0.0f, sumTop = 0.0f, sumDeep = 0.0f, lip = -1e9f;
+    Vector2 sumFlow{};
+    for (int n = 0; n < 4; ++n) {
+        Col c = ColumnAt(T, tile, cx - (n & 1), cy - (n >> 1), cellSize);
+        if (c.is != kDry && c.is != kOther && c.kind != own.kind) c.is = kOther;
+        A.cols[n] = c;
+        if (c.is != kSimple) continue;
+        count += 1.0f; sumTop += c.top; sumDeep += c.top - c.bed; sumFlow.x += c.flow.x; sumFlow.y += c.flow.y;
+        lip = std::max(lip, c.top);
+    }
+    float drop = 0.0f;
+    for (int n = 1; n < 4; ++n)
+        for (int m = 0; m < n; ++m) {
+            if (A.cols[n].is != kSimple || A.cols[m].is != kSimple) continue;
+            const float under = A.cols[n].top >= A.cols[m].top ? A.cols[n].bed - A.cols[m].top : A.cols[m].bed - A.cols[n].top;
+            drop = std::max(drop, Smoothstep(kDropFrom * cellSize, kDropFull * cellSize, under));
+        }
+    const float level = Mix(sumTop / count, lip, drop);
+    const float meanDeep = sumDeep / count;
+    const float ground = level - meanDeep;
+    const float taper = 1.0f - Smoothstep(kTaperFrom * cellSize, kTaperFull * cellSize, meanDeep);
+    float heights[4] = { level, level, level, level }, weights[4] = {};
+    float sumH = level * count, sumW = count;
+    for (int n = 0; n < 4; ++n) {
+        if (A.cols[n].is == kFilm) {
+            heights[n] = A.cols[n].top;
+            weights[n] = 1.0f - Smoothstep(kDropFrom * cellSize, kDropFull * cellSize, fabsf(A.cols[n].top - level));
+            sumDeep += (A.cols[n].top - A.cols[n].bed) * weights[n];
+        } else if (A.cols[n].is == kDry) {
+            heights[n] = ground;
+            weights[n] = taper;
+        } else continue;
+        sumH += heights[n] * weights[n];
+        sumW += weights[n];
+    }
+    A.top = sumH / sumW;
+    float hs[4];
+    for (int n = 0; n < 4; ++n) hs[n] = A.cols[n].is == kSimple ? A.cols[n].top : Mix(A.top, heights[n], weights[n]);
+    A.slope = { (hs[0] + hs[2] - hs[1] - hs[3]) * 0.5f, (hs[0] + hs[1] - hs[2] - hs[3]) * 0.5f };
+    A.deep = sumDeep / sumW;
+    A.flow = { sumFlow.x / count, sumFlow.y / count };
+    A.drop = drop;
+    return A;
+}
+
+inline Around CornerOf(const Tiles& T, uint32_t tile, int cx, int cy, const Col& own, float cellSize, bool joinRule) {
+    return joinRule ? AroundCorner(T, tile, cx, cy, own, cellSize) : SheetCorner(T, tile, cx, cy, own, cellSize);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -238,12 +307,14 @@ bool MakeProbeProgram() {
 
 } // namespace
 
-WaterHF::Corner WaterHF::CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize) {
+bool WaterHF::JoinRuleOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF_JOIN"); return on; }
+
+WaterHF::Corner WaterHF::CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize, bool joinRule) {
     Corner out;
     const Tiles T{ tiles, capacity };
     if (tile < 0 || tile >= capacity || !Simple(T.word((uint32_t)tile, kTileCur + 2 * col))) return out;
     const Col own = ColOf(T, (uint32_t)tile, col, 0.0f, cellSize);
-    const Around a = AroundCorner(T, (uint32_t)tile, (col & 15) + kx, (col >> 4) + ky, own, cellSize);
+    const Around a = CornerOf(T, (uint32_t)tile, (col & 15) + kx, (col >> 4) + ky, own, cellSize, joinRule);
     out.drawn = true; out.top = a.top; out.deep = a.deep; out.slope = a.slope; out.flow = a.flow;
     return out;
 }
@@ -288,6 +359,8 @@ void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float 
     const int unit = kTilesUnit;
     rlSetUniform(rlGetLocationUniform(sh.id, "tiles"), &unit, RL_SHADER_UNIFORM_INT, 1);
     rlSetUniform(rlGetLocationUniform(sh.id, "cellSize"), &cs, RL_SHADER_UNIFORM_FLOAT, 1);
+    const int joinRule = JoinRuleOn() ? 1 : 0;
+    rlSetUniform(rlGetLocationUniform(sh.id, "joinRule"), &joinRule, RL_SHADER_UNIFORM_INT, 1);
     const float noClip[3] = { 1e9f, 1e9f, 1e9f }; // water.fs's overlap clip is the chunks': none here
     rlSetUniform(rlGetLocationUniform(sh.id, "chunkClipMax"), noClip, RL_SHADER_UNIFORM_VEC3, 1);
     rlSetUniform(rlGetLocationUniform(sh.id, "sunOccluder"), sunOccluder, RL_SHADER_UNIFORM_VEC4, 1);
@@ -352,6 +425,8 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
     rlSetUniformMatrix(glGetUniformLocation(gProbeProgram, "matModel"), id);
     glUniform1i(glGetUniformLocation(gProbeProgram, "tiles"), kTilesUnit);
     glUniform1f(glGetUniformLocation(gProbeProgram, "cellSize"), cs);
+    const bool joinRule = JoinRuleOn();
+    glUniform1i(glGetUniformLocation(gProbeProgram, "joinRule"), joinRule ? 1 : 0);
     glUniform3f(glGetUniformLocation(gProbeProgram, "tileOrigin"), 0.0f, 0.0f, 0.0f);
     glUniform3f(glGetUniformLocation(gProbeProgram, "chunkTexOrigin"), 0.0f, 0.0f, 0.0f);
     glUniform3f(glGetUniformLocation(gProbeProgram, "siteE"), 1.0f, 0.0f, 0.0f);
@@ -403,17 +478,38 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
             for (int ky = 0; ky < 2; ++ky)
                 for (int kx = 0; kx < 2; ++kx) {
                     const float* g = drawn((int)i, col, kx, ky);
-                    const Around a = AroundCorner(T, (uint32_t)t.tile, x + kx, y + ky, own, cs);
+                    const Around a = CornerOf(T, (uint32_t)t.tile, x + kx, y + ky, own, cs, joinRule);
                     ++P.vertices;
                     P.maxTwinDiff = std::max(P.maxTwinDiff, fabsf(g[2] - a.top));
                     const Vector3 nrm = Vector3Normalize({ -a.slope.x, -a.slope.y, cs });
                     P.maxTwinSlopeDiff = std::max({ P.maxTwinSlopeDiff, fabsf(g[3] - nrm.x), fabsf(g[4] - nrm.y), fabsf(g[5] - nrm.z) });
-                    float lo = 1e9f, hi = -1e9f;
-                    for (const Col& c : a.cols) if (c.ok) { lo = std::min(lo, c.top); hi = std::max(hi, c.top); }
-                    // Four joined columns meet on a plane (mean + half the two slopes), which passes the highest of
-                    // them by up to a quarter of their range where three stand high and one low.
-                    const float past = 0.25f * (hi - lo) + 0.001f;
-                    if (g[2] < lo - past || g[2] > hi + past) ++P.outOfRange;
+                    float lo = 1e9f, hi = -1e9f, loAll = 1e9f, hiAll = -1e9f, deepest = 0.0f;
+                    int simples = 0, known = 0; // known: simple or a film (a bed and a surface are in the record)
+                    bool dry = false;
+                    for (const Col& c : a.cols) {
+                        if (c.is == kSimple) { ++simples; lo = std::min(lo, c.top); hi = std::max(hi, c.top); deepest = std::max(deepest, c.top - c.bed); }
+                        if (c.is == kSimple || c.is == kFilm) { ++known; loAll = std::min(loAll, c.top); hiAll = std::max(hiAll, c.top); }
+                        if (c.is == kDry) dry = true;
+                    }
+                    // The join rule: four joined columns meet on a plane (mean + half the two slopes), which passes the
+                    // highest of them by up to a quarter of their range where three stand high and one low. The sheet rule
+                    // stays between the surfaces round the corner, films included, and goes down by at most the depth at a
+                    // dry column.
+                    const float past = (joinRule ? 0.25f * (hi - lo) : 0.0f) + 0.001f;
+                    const float least = joinRule ? lo : (dry ? loAll - deepest : loAll), most = joinRule ? hi : hiAll;
+                    if (g[2] < least - past || g[2] > most + past) ++P.outOfRange;
+                    // A thin sheet on a slope, away from its edges (the column's far corner only, so each corner once):
+                    // where the drawn corner is on the body, for the caller to hold against the terrain.
+                    bool dropHere = false; // a real drop between two of them (either rule: the sheet rule's measure): a lip, not a slope
+                    for (int n = 1; n < 4; ++n)
+                        for (int m = 0; m < n; ++m) {
+                            const Col& p = a.cols[n], & q = a.cols[m];
+                            if (p.is == kSimple && q.is == kSimple && (p.top >= q.top ? p.bed - q.top : q.bed - p.top) > kDropFrom * cs) dropHere = true;
+                        }
+                    if (kx == 1 && ky == 1 && known == 4 && simples >= 2 && !dropHere && deepest < kSheetDeep && hiAll - loAll >= kSheetRise) {
+                        const DVec3 at = t.origin + DVec3(Vector3Add(Vector3Add(Vector3Scale(t.e, (float)(x + 1) * cs), Vector3Scale(t.n, (float)(y + 1) * cs)), Vector3Scale(t.u, g[2])));
+                        P.sheetCorners.push_back(at.toFloat());
+                    }
                     if (inRegion) {
                         const float h = g[2] - rz;
                         P.regionMin = std::min(P.regionMin, h); P.regionMax = std::max(P.regionMax, h);
@@ -424,7 +520,7 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
             // Its +x and +y neighbours, where simple and of its kind: the two corners they share.
             for (int side = 0; side < 2; ++side) {
                 const Col nb = ColumnAt(T, (uint32_t)t.tile, x + (side == 0 ? 1 : 0), y + (side == 1 ? 1 : 0), cs);
-                if (!nb.ok || nb.kind != own.kind || nb.tile >= (uint32_t)st.capacity || slotOf[nb.tile] < 0) continue;
+                if (nb.is != kSimple || nb.kind != own.kind || nb.tile >= (uint32_t)st.capacity || slotOf[nb.tile] < 0) continue;
                 const bool joined = EdgeOf(own.bed, own.top, nb.bed, nb.top, cs).joined >= 1.0f;
                 float step = 0.0f;
                 for (int k = 0; k < 2; ++k) {
@@ -434,7 +530,10 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
                     step = std::max(step, fabsf(mine - theirs));
                 }
                 if (joined) { ++P.joinedPairs; if (nb.tile != (uint32_t)t.tile) ++P.joinedBorderPairs; P.maxJoinedStep = std::max(P.maxJoinedStep, step); }
-                else { ++P.openPairs; P.maxOpenStep = std::max(P.maxOpenStep, step); }
+                else { ++P.openPairs; if (nb.tile != (uint32_t)t.tile) ++P.openBorderPairs; P.maxOpenStep = std::max(P.maxOpenStep, step); }
+                // A real drop by the sheet rule's measure: the lower surface over kDropFrom cells under the higher bed.
+                const float under = own.top >= nb.top ? own.bed - nb.top : nb.bed - own.top;
+                if (under > kDropFrom * cs) { ++P.dropPairs; P.maxDropStep = std::max(P.maxDropStep, step); P.maxDrop = std::max(P.maxDrop, fabsf(own.top - nb.top)); }
             }
         }
     }
@@ -459,32 +558,128 @@ std::vector<uint32_t> DryTiles(int n) {
 }
 void Set(std::vector<uint32_t>& w, int tile, int x, int y, uint32_t rec) { w[(size_t)tile * kTileWords + kTileCur + 2 * (x + 16 * y)] = rec; }
 void Link(std::vector<uint32_t>& w, int a, int face, int b) { w[(size_t)a * kTileWords + kTileNbr + face] = (uint32_t)b; w[(size_t)b * kTileWords + kTileNbr + (face ^ 1)] = (uint32_t)a; }
+bool gJoin = false; // the rule the helpers below ask for: the sheet rule, or (in a JoinRule scope) phase 2's join rule
+struct JoinRule { JoinRule() { gJoin = true; } ~JoinRule() { gJoin = false; } };
+WaterHF::Corner At(const std::vector<uint32_t>& w, int tile, int x, int y, int kx, int ky) {
+    return WaterHF::CornerAt(w.data(), (int)(w.size() / kTileWords), tile, x + 16 * y, kx, ky, kCs, gJoin);
+}
 float Top(const std::vector<uint32_t>& w, int tile, int x, int y, int kx, int ky) {
-    const WaterHF::Corner c = WaterHF::CornerAt(w.data(), (int)(w.size() / kTileWords), tile, x + 16 * y, kx, ky, kCs);
+    const WaterHF::Corner c = At(w, tile, x, y, kx, ky);
     EXPECT_TRUE(c.drawn);
     return c.top;
 }
 }
 
+// Both rules: a pool is level, to its banks.
 TEST(WaterHeightSurface, ALevelPoolIsLevelAtEveryCornerAlsoAtItsBanks) {
     auto w = DryTiles(1);
     for (int y = 4; y < 12; ++y) for (int x = 4; x < 12; ++x) Set(w, 0, x, y, Rec(1000, 500));
-    for (int y = 4; y < 12; ++y)
-        for (int x = 4; x < 12; ++x)
-            for (int k = 0; k < 4; ++k) {
-                const WaterHF::Corner c = WaterHF::CornerAt(w.data(), 1, 0, x + 16 * y, k & 1, k >> 1, kCs);
-                ASSERT_TRUE(c.drawn);
-                EXPECT_FLOAT_EQ(c.top, 1000 * kUnit);
-                EXPECT_FLOAT_EQ(c.deep, 500 * kUnit);
-                EXPECT_FLOAT_EQ(c.slope.x, 0.0f);
-                EXPECT_FLOAT_EQ(c.slope.y, 0.0f);
-            }
+    for (int rule = 0; rule < 2; ++rule)
+        for (int y = 4; y < 12; ++y)
+            for (int x = 4; x < 12; ++x)
+                for (int k = 0; k < 4; ++k) {
+                    const WaterHF::Corner c = WaterHF::CornerAt(w.data(), 1, 0, x + 16 * y, k & 1, k >> 1, kCs, rule == 1);
+                    ASSERT_TRUE(c.drawn);
+                    EXPECT_FLOAT_EQ(c.top, 1000 * kUnit);
+                    EXPECT_FLOAT_EQ(c.deep, 500 * kUnit);
+                    EXPECT_FLOAT_EQ(c.slope.x, 0.0f);
+                    EXPECT_FLOAT_EQ(c.slope.y, 0.0f);
+                }
     EXPECT_FALSE(WaterHF::CornerAt(w.data(), 1, 0, 0, 0, 0, kCs).drawn); // a dry column draws nothing
 }
+
+// ---- The sheet rule (#3531) ----
+
+TEST(WaterHeightSurface, AThinSheetOnASlopeIsOneSurfaceThatFollowsItsBed) {
+    // 30 units (3 cm) of water on a bed that falls 150 units (15 cm) a column along +x: no lower surface reaches the
+    // higher bed, so the join rule draws every column as a level square at its own height. The sheet rule gives every
+    // corner one height for the columns round it: the mean bed plus the depth.
+    auto w = DryTiles(1);
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) Set(w, 0, x, y, Rec(3030 - 150 * x, 3000 - 150 * x));
+    for (int y = 1; y < 15; ++y)
+        for (int x = 1; x < 15; ++x) {
+            const float a = Top(w, 0, x, y, 1, 1);
+            EXPECT_NEAR(a, Top(w, 0, x + 1, y, 0, 1), 1e-6f);
+            EXPECT_NEAR(a, Top(w, 0, x, y + 1, 1, 0), 1e-6f);
+            EXPECT_NEAR(a, Top(w, 0, x + 1, y + 1, 0, 0), 1e-6f);
+            EXPECT_NEAR(a, (3000 - 150 * x - 75 + 30) * kUnit, 1e-5f); // the bed between the two columns + the depth
+            const WaterHF::Corner c = At(w, 0, x, y, 1, 1);
+            EXPECT_NEAR(c.slope.x, -150 * kUnit, 1e-5f);
+            EXPECT_NEAR(c.deep, 30 * kUnit, 1e-5f);
+        }
+    const JoinRule old;
+    EXPECT_NEAR(Top(w, 0, 5, 5, 1, 1) - Top(w, 0, 6, 5, 0, 1), 150 * kUnit, 1e-5f); // the terrace this rule removes
+}
+
+TEST(WaterHeightSurface, ARealDropStaysLevelToItsLipAndTheLowerColumnClosesIt) {
+    // A ledge (bed 2800, surface 3000) beside a pool whose surface (1000) is seven cells under the ledge's bed.
+    auto w = DryTiles(1);
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) Set(w, 0, x, y, x < 8 ? Rec(3000, 2800) : Rec(1000, 800));
+    EXPECT_FLOAT_EQ(Top(w, 0, 7, 5, 0, 0), 3000 * kUnit); // the ledge, level ...
+    EXPECT_FLOAT_EQ(Top(w, 0, 7, 5, 1, 0), 3000 * kUnit); // ... to its lip
+    EXPECT_FLOAT_EQ(Top(w, 0, 8, 5, 0, 0), 3000 * kUnit); // the pool's first column starts at the lip: no gap
+    EXPECT_FLOAT_EQ(Top(w, 0, 8, 5, 1, 0), 1000 * kUnit); // and is down at the pool's level a cell on: the ramp
+    EXPECT_FLOAT_EQ(Top(w, 0, 9, 5, 0, 0), 1000 * kUnit);
+    // Between a slope and a drop (the lower surface 1.5 cells under the higher bed): one height for both sides, between
+    // the mean and the lip.
+    for (int y = 0; y < 16; ++y) for (int x = 8; x < 16; ++x) Set(w, 0, x, y, Rec(2800 - 382, 800));
+    const float lipSide = Top(w, 0, 7, 5, 1, 0);
+    EXPECT_FLOAT_EQ(lipSide, Top(w, 0, 8, 5, 0, 0));
+    EXPECT_GT(lipSide, (3000 + 2418) / 2 * kUnit + 0.01f);
+    EXPECT_LT(lipSide, 3000 * kUnit - 0.01f);
+    // The lower surface within a cell of the higher bed (a slope): the mean.
+    for (int y = 0; y < 16; ++y) for (int x = 8; x < 16; ++x) Set(w, 0, x, y, Rec(2600, 800));
+    EXPECT_FLOAT_EQ(Top(w, 0, 7, 5, 1, 0), 2800 * kUnit);
+    EXPECT_FLOAT_EQ(Top(w, 0, 8, 5, 0, 0), 2800 * kUnit);
+}
+
+TEST(WaterHeightSurface, AShallowEdgeMeetsTheGroundAtADryColumnAndRunsOntoAFilm) {
+    // One column 40 units (4 cm) deep with dry columns all round: at each corner it is one of four, the other three give
+    // its bed (depth nothing), so the corner stands a quarter of the depth over the bed.
+    auto w = DryTiles(1);
+    Set(w, 0, 5, 5, Rec(1040, 1000));
+    for (int k = 0; k < 4; ++k) EXPECT_NEAR(Top(w, 0, 5, 5, k & 1, k >> 1), 1010 * kUnit, 1e-6f);
+    EXPECT_NEAR(At(w, 0, 5, 5, 0, 0).deep, 10 * kUnit, 1e-6f);
+    // A film beside it (class none with a run: 5 units on a bed 100 units higher) counts with its own surface.
+    Set(w, 0, 6, 5, Rec(1105, 1100, 0u));
+    EXPECT_NEAR(Top(w, 0, 5, 5, 1, 0), (1040 + 1105 + 2 * 1000) / 4.0f * kUnit, 1e-6f);
+    EXPECT_NEAR(Top(w, 0, 5, 5, 0, 0), 1010 * kUnit, 1e-6f); // the far corner does not see it
+    EXPECT_FALSE(At(w, 0, 6, 5, 0, 0).drawn);                // and the film itself is not drawn
+    // Deep water at a bank stays level (500 units, half a metre: the bank is a wall, not a beach).
+    Set(w, 0, 5, 5, Rec(1500, 1000));
+    Set(w, 0, 6, 5, 0u);
+    for (int k = 0; k < 4; ++k) EXPECT_FLOAT_EQ(Top(w, 0, 5, 5, k & 1, k >> 1), 1500 * kUnit);
+    // Water the marched mesh draws (complex, generated) and another fluid give the corner nothing.
+    Set(w, 0, 5, 5, Rec(1040, 1000));
+    Set(w, 0, 6, 5, Rec(1500, 900, 2u));
+    Set(w, 0, 4, 5, Rec(1500, 900, 3u));
+    Set(w, 0, 5, 6, Rec(1500, 900, 1u, 1u));
+    EXPECT_NEAR(Top(w, 0, 5, 5, 1, 0), (1040 + 2 * 1000) / 3.0f * kUnit, 1e-6f); // (6, 5) complex: nothing; (5, 4) and (6, 4) dry
+    EXPECT_NEAR(Top(w, 0, 5, 5, 0, 1), (1040 + 1000) / 2.0f * kUnit, 1e-6f);     // (4, 5) generated and (5, 6) oil: nothing; (4, 6) dry
+}
+
+TEST(WaterHeightSurface, TheSheetRuleSharesCornersAcrossABrickBorderAndABrickLayer) {
+    auto w = DryTiles(3);
+    Link(w, 0, 1, 1); Link(w, 1, 5, 2); // tile 1 is tile 0's +x neighbour, tile 2 lies over tile 1
+    for (int y = 0; y < 16; ++y) { Set(w, 0, 15, y, Rec(1000 + 3 * y, 400)); Set(w, 1, 0, y, Rec(1010 + 2 * y, 380)); }
+    for (int y = 0; y < 16; ++y)
+        for (int k = 0; k < 2; ++k) EXPECT_NEAR(Top(w, 0, 15, y, 1, k), Top(w, 1, 0, y, 0, k), 1e-6f) << "row " << y;
+    // A sheet that climbs into the brick layer above: tile 0's edge column near its roof, the next column in tile 2.
+    auto v = DryTiles(3);
+    Link(v, 0, 1, 1); Link(v, 1, 5, 2);
+    for (int y = 0; y < 16; ++y) { Set(v, 0, 15, y, Rec(4070, 4040)); Set(v, 2, 0, y, Rec(120, 90)); }
+    for (int y = 1; y < 15; ++y) {
+        EXPECT_NEAR(Top(v, 0, 15, y, 1, 0), Top(v, 2, 0, y, 0, 0) + 16 * kCs, 1e-5f) << "row " << y;
+        EXPECT_NEAR(Top(v, 0, 15, y, 1, 0), (4070 + 4200) / 2 * kUnit, 1e-5f);
+    }
+}
+
+// ---- Phase 2's join rule (RAYLIBGAME_WATER_HF_JOIN=1; ported from miplands) ----
 
 TEST(WaterHeightSurface, ColumnsOfOneBodyShareTheirCornersOnASlope) {
     // A stream falling 20 units (2 cm) a column along +x, 100 units deep: each corner is one height for the columns
     // round it, and the surface keeps the slope.
+    const JoinRule old;
     auto w = DryTiles(1);
     for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) Set(w, 0, x, y, Rec(2000 - 20 * x, 1900 - 20 * x));
     for (int y = 1; y < 15; ++y)
@@ -495,11 +690,12 @@ TEST(WaterHeightSurface, ColumnsOfOneBodyShareTheirCornersOnASlope) {
             EXPECT_NEAR(a, Top(w, 0, x + 1, y + 1, 0, 0), 1e-6f);
             EXPECT_NEAR(a, (2000 - 20 * x) * kUnit, 1e-6f); // the higher side's level: the plane through the four tops, half a cell uphill
             EXPECT_NEAR(Top(w, 0, x, y, 0, 1) - a, 20 * kUnit, 1e-6f);
-            EXPECT_NEAR(WaterHF::CornerAt(w.data(), 1, 0, x + 16 * y, 1, 1, kCs).slope.x, -20 * kUnit, 1e-6f);
+            EXPECT_NEAR(At(w, 0, x, y, 1, 1).slope.x, -20 * kUnit, 1e-6f);
         }
 }
 
 TEST(WaterHeightSurface, CornersMatchAcrossABrickBorderThroughTheNeighbourWords) {
+    const JoinRule old;
     auto w = DryTiles(2);
     Link(w, 0, 1, 1); // tile 1 is tile 0's +x neighbour
     for (int y = 0; y < 16; ++y) { Set(w, 0, 15, y, Rec(1000 + 3 * y, 400)); Set(w, 1, 0, y, Rec(1010 + 2 * y, 380)); }
@@ -514,6 +710,7 @@ TEST(WaterHeightSurface, CornersMatchAcrossABrickBorderThroughTheNeighbourWords)
 
 TEST(WaterHeightSurface, AnOpenDropKeepsEachSideAtItsOwnLevelAndClosesOverTheLastQuarterCell) {
     // A ledge pool (bed 2800, surface 3000) beside a lower pool whose surface (1000) is far under the ledge's bed.
+    const JoinRule old;
     auto w = DryTiles(1);
     for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) Set(w, 0, x, y, x < 8 ? Rec(3000, 2800) : Rec(1000, 800));
     EXPECT_FLOAT_EQ(Top(w, 0, 7, 5, 1, 0), 3000 * kUnit); // the lip
@@ -530,6 +727,7 @@ TEST(WaterHeightSurface, AnOpenDropKeepsEachSideAtItsOwnLevelAndClosesOverTheLas
 }
 
 TEST(WaterHeightSurface, OnlySimpleColumnsOfTheSameKindCount) {
+    const JoinRule old;
     auto w = DryTiles(1);
     Set(w, 0, 5, 5, Rec(1000, 900));
     Set(w, 0, 6, 5, Rec(1500, 900, 2u));      // complex: the marched mesh's
@@ -537,12 +735,13 @@ TEST(WaterHeightSurface, OnlySimpleColumnsOfTheSameKindCount) {
     Set(w, 0, 5, 6, Rec(1500, 900, 1u, 1u));  // another fluid
     Set(w, 0, 5, 4, Rec(1500, 900, 0u));      // a film under FilmMinFill
     for (int k = 0; k < 4; ++k) EXPECT_FLOAT_EQ(Top(w, 0, 5, 5, k & 1, k >> 1), 1000 * kUnit);
-    EXPECT_FALSE(WaterHF::CornerAt(w.data(), 1, 0, 6 + 16 * 5, 0, 0, kCs).drawn);
+    EXPECT_FALSE(At(w, 0, 6, 5, 0, 0).drawn);
 }
 
 TEST(WaterHeightSurface, AStreamChangingBrickLayerJoinsTheColumnInTheTileOverOrUnder) {
     // Tile 0 with tile 1 beside it (+x); tile 2 lies over tile 1. The stream's column at tile 0's edge fills its top row;
     // beside it the brick at that layer is dry there and the water is in the brick above (surface 100 units over its floor).
+    const JoinRule old;
     auto w = DryTiles(3);
     Link(w, 0, 1, 1); Link(w, 1, 5, 2);
     Set(w, 0, 15, 3, Rec(4080, 3900));
@@ -553,6 +752,6 @@ TEST(WaterHeightSurface, AStreamChangingBrickLayerJoinsTheColumnInTheTileOverOrU
     // A run that goes on into the brick below takes its bed from that tile: tile 1's column joins tile 2's bed.
     Set(w, 2, 1, 3, Rec(100, 0, 1u, 0u, true));
     Set(w, 1, 1, 3, Rec(4080, 3000, 0u, 0u, false, true));
-    EXPECT_FLOAT_EQ(WaterHF::CornerAt(w.data(), 3, 2, 1 + 16 * 3, 1, 1, kCs).deep, (100 + 4080 - 3000) * kUnit);
+    EXPECT_FLOAT_EQ(At(w, 2, 1, 3, 1, 1).deep, (100 + 4080 - 3000) * kUnit);
 }
 #endif
