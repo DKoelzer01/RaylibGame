@@ -152,6 +152,9 @@ struct Brick {
     // fluid kind of the cell. Classify (parallel, own brick only) lists it; the step job moves it into neighbouring cells.
     struct Lost { uint16_t cell; uint8_t units, kind; };
     std::vector<Lost> lost;
+    // Set by an edit that ADDS ground (a dig, a lava crust or a removed part give none): only then is the water displaced. Lava
+    // cooling to rock (CrustLava) consumes its cell's lava: the rock is the lava. Cleared by the classification.
+    bool displace = false;
     bool basin = false;             // holds finite generated water (a pond): saved even once drained (#360)
     bool reach = false;             // inside a released river reach (#361): saved even once drained
     bool active = true;
@@ -562,7 +565,7 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                 else b.fill[i] = solid ? 0 : (uint8_t)tf;
                 // (#3394) What the cell gave up is listed, to be pushed into the cells beside it; a source's water is not (the
                 // source is infinite: it holds its level again).
-                if (b.keepFill && oldFill > b.fill[i] && !(oldFl & kSource)) b.lost.push_back({ (uint16_t)i, (uint8_t)(oldFill - b.fill[i]), (uint8_t)CellKind(oldFl) });
+                if (b.keepFill && b.displace && oldFill > b.fill[i] && !(oldFl & kSource)) b.lost.push_back({ (uint16_t)i, (uint8_t)(oldFill - b.fill[i]), (uint8_t)CellKind(oldFl) });
             }
         }
     // Kept (loaded or reclassified) bricks pull their pond neighbours in too (#382 review): ensure() is a no-op for those
@@ -572,7 +575,7 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
     b.upload = true; // GPU mode: the classified brick goes up whole
     b.faces.clear(); // CPU mode: a (re)classified brick starts at rest (#654)
     b.press.clear(); // and without heads (#1168: both modes; the GPU upload then gives its slot none)
-    b.keepFill = false;
+    b.keepFill = false; b.displace = false;
     b.active = true; b.idle = 0; b.changed = true;
 }
 
@@ -916,7 +919,7 @@ bool SiteHasWaterNear(Site& s, Vector3 c, float r) {
 // The bricks around a point exist (new ones queued for classification). reclassify: the ones that exist are classified again,
 // keeping their water (a terrain edit changed solidity there); false only makes the missing ones (#1414: a take ran this
 // with reclassify on, so every brick in reach went not-ready and the take, which skips those, removed nothing).
-void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true) {
+void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true, bool displace = false) {
     int ci, cj, ck;
     s.cellOf(c, ci, cj, ck);
     const int R = (int)ceilf(r / WaterField::CellSize()) + 2;
@@ -925,7 +928,7 @@ void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true) {
             for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
                 if (Brick* b = s.ensure(bi, bj, bk)) {
                     if (reclassify && b->ready) { // reclassify (solidity changed); keep the water
-                        b->ready = false; b->keepFill = true;
+                        b->ready = false; b->keepFill = true; b->displace = b->displace || displace;
                         if (std::find(s.pending.begin(), s.pending.end(), b) == s.pending.end()) s.pending.push_front(b);
                     }
                 }
@@ -975,7 +978,7 @@ void MaybeRelease(Site& s, const BodyRef& ref, Vector3 c, float r) {
             }
             for (int bk = FloorDiv((int)floorf(lo - (h.depth + 3.0f) / WaterField::CellSize()), B); bk <= FloorDiv((int)ceilf(hi + 8.0f / WaterField::CellSize()), B); ++bk)
                 if (Brick* b = s.ensure(bi, bj, bk); b && b->ready) {
-                    b->ready = false; b->keepFill = true;
+                    b->ready = false; b->keepFill = true; b->displace = true; // (MaybeRelease: ground was added)
                     if (std::find(s.pending.begin(), s.pending.end(), b) == s.pending.end()) s.pending.push_front(b);
                 }
         }
@@ -1016,7 +1019,7 @@ void ApplyCommand(const Command& c) {
         if (!s && !near) return;
         if (!s) s = SiteFor(c.body, c.c, true);
         if (near) {
-            EnsureAround(*s, c.c, c.r);
+            EnsureAround(*s, c.c, c.r, true, c.m3 > 0.0f);
             if (c.m3 > 0.0f) MaybeRelease(*s, ref, c.c, c.r); // ground added into a river: release the reach (#361)
         } else {
             // Only bricks that exist: their solidity changed.
@@ -1025,7 +1028,7 @@ void ApplyCommand(const Command& c) {
             for (int bk = FloorDiv(ck - R, B); bk <= FloorDiv(ck + R, B); ++bk)
                 for (int bj = FloorDiv(cj - R, B); bj <= FloorDiv(cj + R, B); ++bj)
                     for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
-                        if (Brick* b = s->find(bi, bj, bk); b && b->ready) { b->ready = false; b->keepFill = true; s->pending.push_front(b); }
+                        if (Brick* b = s->find(bi, bj, bk); b && b->ready) { b->ready = false; b->keepFill = true; b->displace = b->displace || c.m3 > 0.0f; s->pending.push_front(b); }
         }
         return;
     }
@@ -3399,10 +3402,10 @@ struct ReclassRig {
     Site site;
     long long ledger0 = 0; // the displaced counter when the rig was made
     ReclassRig() { site.origin = { 0, 0, 0 }; site.e = { 1, 0, 0 }; site.n = { 0, 0, 1 }; site.u = { 0, 1, 0 }; ledger0 = ledgerUnits[kLedgerDisplaced].load(); }
-    static void Classify(const Site& s, Brick& b, FieldPtr f, bool keep) {
+    static void Classify(const Site& s, Brick& b, FieldPtr f, bool keep, bool displace = true) {
         BodyRef ref; ref.field = std::move(f);
         uint8_t faces = 0;
-        b.keepFill = keep;
+        b.keepFill = keep; b.displace = keep && displace;
         ::Classify(s, b, ref, faces);
     }
     // A brick classified on `ground`, then filled: each open cell takes fillOf(x, y, z), at most what it holds.
@@ -3422,8 +3425,9 @@ struct ReclassRig {
     long long Water() const { long long t = 0; for (const auto& kv : site.bricks) for (uint8_t f : kv.second->fill) t += f; return t; }
     long long displacedLedger() const { return ledgerUnits[kLedgerDisplaced].load() - ledger0; }
     // The step job's part: classify the bricks again on the new ground, collect what they gave up; place it unless `hold`.
+    bool displace = true; // false: an edit that adds no ground (a lava crust, a dig)
     long long Reclassify(FieldPtr ground, bool place = true) {
-        for (auto& kv : site.bricks) Classify(site, *kv.second, ground, true);
+        for (auto& kv : site.bricks) Classify(site, *kv.second, ground, true, displace);
         for (auto& kv : site.bricks) CollectLost(site, *kv.second);
         return place ? PlaceOwed(site) : 0;
     }
@@ -3557,6 +3561,23 @@ TEST(FluidReclassify, SourcesSinksAndOtherFluidsTakeNoDisplacedWater) {
     EXPECT_EQ(rig.Water(), before + 50) << "all else placed";
     EXPECT_EQ((int)b->fill[Idx(3, 4, 8)], 255) << "past them, the same column goes on";
     EXPECT_EQ((int)b->fill[Idx(3, 4, 9)], 255);
+}
+
+// An edit that adds no ground (a lava crust: the rock is the lava; strength 0 fills) keeps the old behaviour: the cell's fluid
+// is consumed, nothing is pushed into the neighbours and the ledger counts nothing.
+TEST(FluidReclassify, AnEditThatAddsNoGroundDisplacesNothing) {
+    ReclassRig rig;
+    rig.displace = false;
+    rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 10 ? 255 : 0; }));
+    rig.Reclassify(PlaneGround(8.0f), false);
+    EXPECT_EQ(rig.Owed(), 0);
+    EXPECT_EQ(rig.Water(), 2LL * 256 * 255) << "the water over the new ground's cells is gone, as before #3394";
+    EXPECT_EQ(PlaceOwed(rig.site), 0);
+    EXPECT_EQ(rig.displacedLedger(), 0);
+    rig.displace = true;
+    rig.Put(rig.Wet(0, 1, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 10 ? 255 : 0; }));
+    rig.Reclassify(PlaneGround(8.0f), false);
+    EXPECT_GT(rig.Owed(), 0) << "positive control: an edit that adds ground displaces";
 }
 
 // Nothing changed: the reclassified brick is bit-identical (fill, flags, shut, target), and again on a second pass; nothing is
