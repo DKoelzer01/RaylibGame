@@ -19,6 +19,8 @@
 #include "magic.h"
 #include "composed.h"
 #include "armour.h"
+#include "skillplay.h"
+#include "skills.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -75,9 +77,11 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
         if (cc->role == "weapon" || cc->role == "both") weaponKg = Composed_Stats(h.id, h.data).weight; // (#1220) only real weapons weigh
     }
     Combat_RefreshArmour(sv, weaponKg);
+    // (#3358: Armour perks, by the worn set's load class)
+    { const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(s.skills, "armour_load") * Skills_Stat(s.skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(s.skills, "armour_" + cls + "_flat"); }
     // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
     s.terrainTool.rmbBlocks = IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
-    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; }
+    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(s.skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(s.skills, "shields_parry_window"); }
     // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
     // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
     // the block. After each tap a short recovery before the next can parry (no spamming the window).
@@ -150,6 +154,12 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
         float p1 = 0.0f, p2 = 0.0f;
         DamageNumbers_Split(r.dealt, e.amount, e.extraAmount, p1, p2);
         DamageNumbers_Taken(s.player.position, s.player.up, e.hasSource, e.source, p1, e.type, p2, e.extraType);
+    }
+    // (#3358) The defending skills train on the hits the local player takes: a parry, a block, or a blow the armour stops.
+    if (&s == &LocalSession()) {
+        if (r.parried) SkillPlay_DefendXp("parry", e.amount, nullptr);
+        else if (r.blocked) SkillPlay_DefendXp("block", e.amount, nullptr);
+        if (r.dealt > 0.0f && !r.dodged && !r.parried && e.kind != DamageKind::Other && s.survival.resist.armour > 0.0f) SkillPlay_DefendXp("armour_hit", e.amount, LoadClass_Name(s.survival.loadClass));
     }
     return r;
 }
