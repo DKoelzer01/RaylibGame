@@ -49,16 +49,6 @@ struct State {
         const float h = Fluid::SurfaceAbove(body, at(cell(1, base.x), floorTop() + 0.1f, cell(1, base.z)), 1.5f);
         return h < 0.0f ? -1.0 : (double)h;
     }
-    // E4 probe: the surface at the pen's two opposite corner cells every 0.5 s, and whether the fluid sleeps (tilt = a - b).
-    void probe(ScenarioCtx& c, const char* phase) {
-        if (c.t < nextProbe) return;
-        nextProbe = c.t + 0.5;
-        const Planetoid& body = *c.body;
-        const float ha = Fluid::SurfaceAbove(body, at(cell(1, base.x), floorTop() + 0.1f, cell(1, base.z)), 1.5f);
-        const float hb = Fluid::SurfaceAbove(body, at(cell(kPen - 1, base.x), floorTop() + 0.1f, cell(kPen - 1, base.z)), 1.5f);
-        c.note(TextFormat("PROBE %s t=%.1f a=%.4f b=%.4f tilt_cm=%.2f asleep=%d", phase, c.t, ha, hb, (ha - hb) * 100.0f, (int)Fluid::Asleep()));
-    }
-    double nextProbe = 0.0;
 } S;
 
 void Build(ScenarioDef& s) {
@@ -92,8 +82,7 @@ void Build(ScenarioDef& s) {
     });
     s.step("pour 1.9 m^3 into a corner and let it rest", 60.0, [](ScenarioCtx& c) {
         static double nextPour = 0.0;
-        if (c.t < 0.1) { nextPour = 0.0; S.nextProbe = 0.0; }
-        if (c.t >= 4.0) S.probe(c, "rest");
+        if (c.t < 0.1) nextPour = 0.0;
         // The 1e-6 s: nextPour lands exactly on a frame (6 frames after the last pour) and `>=` on it is decided by rounding,
         // which made the pours come every 6 or 7 frames (#3427).
         if (c.t >= nextPour - 1e-6 && c.t < 4.0) { // gently: 0.05 m^3 every 0.1 s (2 m^3), so the pen is not sloshing when the block goes in
@@ -103,7 +92,6 @@ void Build(ScenarioDef& s) {
         return c.t > 24.0;
     });
     s.step("build the block in the water, let the level settle", 60.0, [](ScenarioCtx& c) {
-        if (S.placed) S.probe(c, "block"); else S.nextProbe = 0.0;
         if (!S.placed) {
             S.placed = true;
             c.cue(); // --record-start finds the moment the block goes in

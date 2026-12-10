@@ -72,7 +72,6 @@ void Build(ScenarioDef& s) {
     s.step("let the stream run", 60.0, [](ScenarioCtx& c) {
         if (c.t > 12.0 && c.t <= 30.0) { // developed: sampled from 12 s to 30 s
             const double v = S.mid(*c.body);
-            if (v < 0.5 && fmod(c.t, 0.25) < 0.02) c.note(TextFormat("DIAG low %.3f t=%.2f x4 %.2f x6 %.2f x8 %.2f", v, c.t, Fluid::DrawnCurrentAt(*c.body, S.at(S.cell(4, S.base.x), S.floorTop() + 0.1f, S.cell(2, S.base.z))), Fluid::DrawnCurrentAt(*c.body, S.at(S.cell(6, S.base.x), S.floorTop() + 0.1f, S.cell(2, S.base.z))), Fluid::DrawnCurrentAt(*c.body, S.at(S.cell(8, S.base.x), S.floorTop() + 0.1f, S.cell(2, S.base.z))))); // TEMP
             if (v < 0.0) ++S.missing; else { S.lo = std::min(S.lo, v); S.hi = std::max(S.hi, v); }
         }
         return c.t > 30.0;

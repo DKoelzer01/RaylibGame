@@ -115,8 +115,9 @@ Water (Plan 4, user answers)
 - Fluid cells are 0.25 m by default (user, 2026-11-17, #714); `RAYLIBGAME_FLUID_CELL=1` is the old 1 m grid (opt-in).
   A save records its cell size; sites saved at another size are dropped on load (their simulated water starts over).
 - Fluid damping and the sub-unit carry are on by default (user, 2026-12-09 and 2026-12-10, #3437, #2762): `FLUID_DAMP=0` and
-  `FLUID_CARRY=0` turn them off. The damping adds 20 /s (a GUESS, tuned on fluid/displaced) of friction to column pairs that are
-  undriven or flow against their head difference; with the carry on, 2 /s left a closed pool ringing at +-2 cm for good.
+  `FLUID_CARRY=0` turn them off. The damping adds 12 /s (a GUESS, tuned on fluid/displaced, stream-draw and leak) of friction to column pairs that
+  flow against their head difference; with the carry on, 2 /s left a closed pool ringing at +-2 cm for good. A brick whose
+  columns carry a net current (>= 5 cm/s) no longer settles, even with its levels held: settling dropped the momentum.
 
 Rulings 2026-11-19 to 2026-11-21 (user)
 - Order: Plan 11 body frames (#667) is P0; the research/tech tree (#1030) follows it. Combat 5-8 (#1219-#1222) are built in
