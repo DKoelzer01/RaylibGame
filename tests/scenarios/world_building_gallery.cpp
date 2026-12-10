@@ -87,7 +87,7 @@ SCENARIO("world/building-gallery") {
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
                 const Vector3 fwd = Vector3CrossProduct(side, up);
                 const Vector3 dir = ph == 6 ? side : ph == 7 ? Vector3Negate(side) : ph == 8 ? fwd : Vector3Negate(fwd);
-                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 1.4f), Vector3Scale(dir, -6.0f)));
+                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 1.4f), Vector3Scale(dir, -11.0f)));
                 c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 1.4f)), up);
                 gPhase = ph + 1;
                 gCloseWait = c.T;
