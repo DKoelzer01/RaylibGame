@@ -107,6 +107,51 @@ SCENARIO("perf/parts-scale") {
         return true;
     });
 
+    s.step("fill", 1000.0, [](ScenarioCtx& c) {
+        Overview(c);
+        ++S.frames;
+        if (S.placing) {
+            const double frameMs = MsSince(S.last);
+            S.last = Clock::now(); // wall-clock: a timing metric
+            if (S.frames > 1) S.worstMs = std::max(S.worstMs, frameMs); // the first frame is the world's, not the fill's
+            Clock::time_point loop0 = Clock::now(); // wall-clock: a timing metric
+            while (S.next < S.n) {
+                const int b = S.next / kPerBuilding, i = S.next % kPerBuilding;
+                const Int3 q = ShellCell(i), base = BuildingBase(b);
+                const Part part{ PartType::Cube, { base.x + q.x, base.y + q.y, base.z + q.z }, 0, 0 };
+                if (S.plots[b]->place(part) >= 0) ++S.placed; else ++S.skipped;
+                ++S.next;
+                if (S.next % 16 == 0 && MsSince(loop0) > 8.0) break; // 8 ms of wall-clock a frame, like a real edit batch
+                if (MsSince(S.t0) > 300000.0) { // 300 s: stop rather than hit the step timeout
+                    c.note(TextFormat("parts-scale: fill stopped at %d of %d after 300 s", S.next, S.n));
+                    break;
+                }
+            }
+            S.n = S.next;
+            if (S.next >= S.n) { S.placing = false; S.placeMs = MsSince(S.t0); S.stable = 0; }
+            return false;
+        }
+        int dirty = 0, sections = 0; // the same plot repeats in the mega layout: count it once
+        Plot* prev = nullptr;
+        for (Plot* p : S.plots) { if (p == prev) continue; prev = p; dirty += p->dirtySectionCount(); sections += p->sectionCount(); }
+        if (dirty == 0 || ++S.stable > 900) {
+            c.eq("parts placed", S.placed, S.n - S.skipped);
+            c.metric("fill: parts", S.placed);
+            c.metric("fill: skipped", S.skipped);
+            c.metric("fill: place wall", S.placeMs, "ms");
+            c.metric("fill: place per part", 1000.0 * S.placeMs / std::max(1, S.placed), "us");
+            c.metric("fill: worst frame", S.worstMs, "ms");
+            c.metric("fill: frames to settle", S.stable, "frames");
+            c.metric("fill: sections", sections);
+            c.metric("fill: section builds", Plot_Stats().sectionBuilds);
+            c.metric("fill: section build ms", Plot_Stats().buildMs, "ms");
+            c.metric("fill: RSS", Profiler_RssMB() - S.rss0, "MB");
+            c.metric("fill: commit", Profiler_CommitMB() - S.commit0, "MB");
+            return true;
+        }
+        return false;
+    });
+
     s.step("single edits", 100000.0, [](ScenarioCtx& c) { // 20 cubes onto the middle roof (every other one on a section face), then removed; one edit every 10 frames
         static std::vector<Edit> ed;
         static int f = 0;
