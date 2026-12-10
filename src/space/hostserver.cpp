@@ -1336,8 +1336,8 @@ namespace {
         // (#1509) The hit as the client's game makes it (animals.cpp MeleeFrame): its weapon's damage, type, poise and set
         // gems, through the typed path (resistances, poise, status). A light hit: heavy and from-behind don't come with the
         // request yet (a protocol change).
-        DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0); // (#1509) heavy, from behind (the client's word: its own swing and aim)
-        SkillPlay_ApplyMeleePerks(rit->second.skills, held, ev); // (#3433) the held weapon's perks: damage, poise
+        DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0, SkillPlay_CritStatsOf(rit->second.skills, held, false, CritStats{})); // (#1509) heavy, from behind (the client's word: its own swing and aim)
+        SkillPlay_ApplyMeleePerks(rit->second.skills, held, ev); // (#3433) the held weapon's perks: damage, poise, back-hit
         // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
         const std::string speciesId = Animals_SpeciesOf(i).first;
         const bool elite = Animals_EliteOf(i) != 0;

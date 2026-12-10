@@ -100,8 +100,8 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     const bool wasBlocking = sv.blocking;
     sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6);
     if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
-    // Stamina comes back a second after the last spend.
-    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt);
+    // Stamina comes back a second after the last spend. (#3433: the worn set's regen perk)
+    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt * (float)Skills_Stat(s.skills, "armour_" + std::string(LoadClass_Name(sv.loadClass)) + "_stamina_regen"));
     // (#1215) Status effects: their damage over time, and chill's slow (frozen: no moving) on the walk speed.
     if (Combat1_On() && !sv.dead) {
         if (sv.status.interrupted) ++sv.shocks; // (#1216) seen by the melee wind-up before Status_Step clears it
