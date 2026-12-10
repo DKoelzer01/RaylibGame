@@ -119,6 +119,25 @@ does not exist are slice B. All numbers GUESS.
   `armour_<class>_flat` (combat.cpp `Combat_Step`).
 - Test: unit `SkillsCombat.*`, `SkillsCombatData.*`; scenario `skills/combat-xp`.
 
+## Built: ranged skills (#3359)
+Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum of nine). All numbers GUESS.
+- Launcher to skill: `Skills_RangedSkill(itemId)` from `Launcher_ForItem` and the launcher class (`Skills_LauncherSkill`): Bow,
+  Crossbow -> Bows; Firearm -> Firearms; Thrown (stone, spear) and Sling -> Thrown. A thrown spear pays Thrown, not Polearms.
+  Firearms have no item yet (no `class=firearm` row): the skill and tree exist and train once one does.
+- Shots carry their launcher (`ProjSpawn::launcher`, `ProjHit::launcher`, set in `Ranged_MakeShot`), so the XP and perks follow
+  the weapon that fired, not the item in hand when the shot lands.
+- XP (`PlayerShotEvent`, `SkillPlay_RangedHitXp`): a landed creature hit pays `hit_<skill>` (4), a killing hit also
+  `kill_<skill>` (6), each x `Skills_CombatXpScale(Skills_CreatureTier(target max health), Skills_WeaponTier(shot damage))`
+  (health-band stand-in, no `Creature_Tier` yet). Local player and a host's own player only; a joined player's ranged XP
+  and perks are slice B (#3433).
+- Stat hooks: `<skill>_damage` on both damage parts of the hit (`ApplyShotPerks`), `firearms_poise` on its poise, `bows_draw`
+  shortens the draw (`DrawAmount`, Ranged_Frame). Perks: Steady Aim, Quick Draw, Quiver Discipline (Bows); Powder Care, Ball
+  Weight (Firearms); Strong Arm, Precision (Thrown).
+- Skipped for slice B (#3433), no hook yet: weak-spot damage, projectile speed and range, spread and recoil, reload speed,
+  crit chance, bleed and root chances, arrow and thrown recovery, bomb nodes, sling damage, stack size, Power Shot, Javelin Arm
+  (Polearms, thrown-spear damage), every tier 4+ node.
+- Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
+
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
 - Alchemy and Piloting trees: confirm with progression and space before building.
