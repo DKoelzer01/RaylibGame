@@ -230,8 +230,11 @@ SCENARIO("perf/parts-scale") {
     s.step("save and load", 100000.0, [](ScenarioCtx& c) { // write the whole set out and read it back: round-trip cost at scale
         PlotSet& ps = *c.body->plots;
         const int before = ps.partCount();
-        FILE* f = tmpfile();
-        if (!f) { c.note("parts-scale: tmpfile failed"); return true; }
+        // tmpfile() fails on Windows (it writes to the drive root), so a file in the temp dir, removed below.
+        const char* tmpDir = getenv("TEMP") ? getenv("TEMP") : getenv("TMPDIR") ? getenv("TMPDIR") : ".";
+        const std::string path = std::string(tmpDir) + "/raylibgame-parts-scale-save.tmp";
+        FILE* f = fopen(path.c_str(), "w+b");
+        if (!f) { c.note(TextFormat("parts-scale: could not open %s", path.c_str())); return true; }
         double saveMs = 0.0, loadMs = 0.0;
         Clock::time_point t = Clock::now(); // wall-clock: a timing metric
         ps.save(f);
@@ -243,6 +246,7 @@ SCENARIO("perf/parts-scale") {
         bool ok = loaded.load(f);
         loadMs = MsSince(t);
         fclose(f);
+        remove(path.c_str());
         c.eq("save/load ok", ok ? 1 : 0, 1);
         c.eq("save/load parts", loaded.partCount(), before);
         c.metric("save: wall", saveMs, "ms");
