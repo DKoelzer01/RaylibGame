@@ -1077,9 +1077,9 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
     return (int)edits.size();
 }
 
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags) {
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags, const std::string& item, const std::string& data) {
     if (c.state != NetClient::State::Joined || !netId) return;
-    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3) });
+    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3), item, data });
 }
 void NetClient_Fire(NetClient& c, const MsgFire& f) {
     if (c.state != NetClient::State::Joined || !f.body) return;

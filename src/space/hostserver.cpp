@@ -315,7 +315,7 @@ namespace {
     void FlushInstanceDeltas(); // (below, #1446)
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
-    std::string RemoteHeldData(uint32_t session, const std::string& held); // (below, #1219)
+    std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item = std::string(), const std::string& data = std::string()); // (below, #3472)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     template <class M> void SendToJoined(const M& m); // (below)
     // ---- #334 animals ----
@@ -1296,7 +1296,7 @@ namespace {
                 Combat_DropFor(rm.player.nearest->name, rm.player.nearest->toLocalD(rm.player.position), s, "");
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
     }
-    void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0) { // flags (#1509): 1 heavy, 2 from behind
+    void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
         uint64_t body = 0; Vector3 at{}; double scale = 1.0;
         const int i = Animals_FindNet(netId);
@@ -1323,7 +1323,7 @@ namespace {
             return;
         }
         const std::string held = HeldItem(session); // (#1868) only if the player has it
-        const std::string heldData = RemoteHeldData(session, held);
+        const std::string heldData = RemoteHeldData(session, held, item, data);
         // (#1509) The hit as the client's game makes it (animals.cpp MeleeFrame): its weapon's damage, type, poise and set
         // gems, through the typed path (resistances, poise, status). A light hit: heavy and from-behind don't come with the
         // request yet (a protocol change).
@@ -1357,7 +1357,7 @@ namespace {
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
-        if (!Ranged_MakeShot(held, rm.inventory, f.cell, b->netId, f.pos, f.dir, f.draw, session, s, why)) { // (#3397) f.cell: the client's copy of two same-id launchers
+        if (!Ranged_MakeShot(held, rm.inventory, f.item == held ? f.data : std::string(), b->netId, f.pos, f.dir, f.draw, session, s, why)) { // (#3472) f.data: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
             if (const uint32_t conn = ConnOf(session); conn && why != "not a ranged weapon") SendMsg(conn, MsgChat{ 0, why });
             return;
@@ -1972,12 +1972,18 @@ namespace {
     // (#1446) Each remote player's journal of items with their own data (added, taken, record changed) as InventoryDeltas,
     // in order, once a tick; an offline player's journal is dropped (their client gets their record on the next join).
     // (#1449) A remote player's tool by its loadout id: a composed class takes its parts from that player's own copy (the
-    // first held: the loadout names only the id), never from gToolDataOf (the server's local player).
-    std::string RemoteHeldData(uint32_t session, const std::string& held) { // (#1219) the record of that player's held composed copy
+    // held copy, named by id), never from gToolDataOf (the server's local player).
+    // (#3472) The record of that player's held composed copy: the client names the one it swung (item, data). The fallback to
+    // the first held copy with a record is safe: the id is still checked against the player's own inventory, so the worst case
+    // is the copy chosen before #3472, never an item the player does not own.
+    std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item, const std::string& data) { // (#1219) the record of that player's held composed copy
         if (!Composed_Is(held)) return {};
         auto rit = remotes.find(session);
-        if (rit != remotes.end())
-            for (const InvSlot& c : rit->second.inventory.grid()) if (c.id == held && c.hasData()) return c.data;
+        if (rit == remotes.end()) return {};
+        const Inventory& inv = rit->second.inventory;
+        // (#3472) The client's copy by its record, "" for a copy with none: findInstance looks it up among the player's own cells.
+        if (item == held) { if (inv.findInstance(held, data) >= 0) return data; }
+        for (const InvSlot& c : inv.grid()) if (c.id == held && c.hasData()) return c.data;
         return {};
     }
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held) {
@@ -2985,7 +2991,7 @@ namespace {
             case NetMsg::AnimalHit: { // (#334) a swing at an animal: checked and applied here
                 MsgAnimalHit h;
                 if (!it->second.joined || !NetRead(r, h)) return;
-                OnAnimalHit(world, it->second.session, h.netId, h.action, h.flags);
+                OnAnimalHit(world, it->second.session, h.netId, h.action, h.flags, h.item, h.data);
                 return;
             }
             case NetMsg::Fire: { // (#1222) a throw or shot: made, paid and flown here
@@ -3571,6 +3577,7 @@ bool Host_SetCreative(const std::string& name, bool on) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include "itemdata.h" // (#3472) a copy's record in the tests below
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_EQ(Build_CommitOf("playtest-20261124b e5f5f13"), "e5f5f13");
@@ -3711,5 +3718,70 @@ TEST(HostServerAnimals, ASuccessfulUseSendsNoFailureMessage) {
     EXPECT_EQ(AnimalUseFailure(true, 2, ""), "") << "done, action 2: no message";
     EXPECT_EQ(AnimalUseFailure(false, 1, "full"), "It won't eat: full") << "not done, action 1";
     EXPECT_EQ(AnimalUseFailure(false, 2, "nothing yet"), "Nothing to take: nothing yet") << "not done, action 2";
+}
+
+// (#3472) The held copy the server picks is the one the melee hit reads.
+TEST(HostMelee, TheHeldCopyIsTheOneTheClientSwung) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+
+    // The rare copy first: the swung record wins over the first cell.
+    const uint32_t id = 0xF3472u;
+    Session s; s.id = id; s.loadout.session = id; s.loadout.held = "weapon_sword"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", rare), 0);
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", plain), 0);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", plain), plain);
+    EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", RemoteHeldData(id, "weapon_sword", "weapon_sword", plain)).extraAmount, 0.0f);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", rare), rare);
+    EXPECT_NEAR(Weapon_HitEvent("weapon_sword", RemoteHeldData(id, "weapon_sword", "weapon_sword", rare)).extraAmount, 2.0f, 1e-4f);
+    remotes.erase(id); sessions.pop_back();
+
+    // The plain copy first: the swung record still wins.
+    const uint32_t reverse = 0xF3473u;
+    Session s2; s2.id = reverse; s2.loadout.session = reverse; s2.loadout.held = "weapon_sword"; sessions.push_back(s2);
+    Remote& r2 = remotes[reverse];
+    ASSERT_GE(r2.inventory.addInstance("weapon_sword", plain), 0);
+    ASSERT_GE(r2.inventory.addInstance("weapon_sword", rare), 0);
+    EXPECT_EQ(RemoteHeldData(reverse, "weapon_sword", "weapon_sword", plain), plain);
+    EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", RemoteHeldData(reverse, "weapon_sword", "weapon_sword", plain)).extraAmount, 0.0f);
+    EXPECT_EQ(RemoteHeldData(reverse, "weapon_sword", "weapon_sword", rare), rare);
+    EXPECT_NEAR(Weapon_HitEvent("weapon_sword", RemoteHeldData(reverse, "weapon_sword", "weapon_sword", rare)).extraAmount, 2.0f, 1e-4f);
+    remotes.erase(reverse); sessions.pop_back();
+}
+
+// (#3472) Without a known record, the first held copy serves; another item's record is ignored.
+TEST(HostMelee, NoRecordOrAnUnknownOneTakesTheFirstCopy) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+
+    const uint32_t id = 0xF3472u;
+    Session s; s.id = id; s.loadout.session = id; s.loadout.held = "weapon_sword"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", rare), 0);
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", plain), 0);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword"), rare) << "the first copy with a record";
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", "r=9;a=add_cold:1"), rare) << "an unknown record";
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_axe", plain), rare) << "another item's record is ignored";
+    EXPECT_EQ(RemoteHeldData(id, "stone"), "") << "not composed";
+    remotes.erase(id); sessions.pop_back();
+}
+
+// (#3472) A joined player swinging a plain weapon with no record: the copy without one is theirs, not the bag's rare copy.
+TEST(HostMelee, ARecordlessCopyIsNotTheRareOne) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+
+    const uint32_t id = 0xF3474u;
+    Session s; s.id = id; s.loadout.session = id; s.loadout.held = "weapon_sword"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", rare), 0);
+    r.inventory.add("weapon_sword", 1);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", ""), "");
+    EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", "").extraAmount, 0.0f);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", rare), rare);
+    remotes.erase(id); sessions.pop_back();
 }
 #endif
