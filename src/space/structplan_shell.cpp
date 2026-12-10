@@ -678,10 +678,10 @@ TEST(StructShell, BuildV2Padded) {
                         }
                     }
                     const std::string where = std::string(kindName) + " " + culture + " " + size + " seed " + std::to_string(seed);
-                    EXPECT_GE(minX, 1) << where; // eaves hang 1 cell out of the shell (D1)
-                    EXPECT_GE(minZ, 1) << where;
-                    EXPECT_LE(maxX, out.size.x - 2) << where;
-                    EXPECT_LE(maxZ, out.size.z - 2) << where;
+                    EXPECT_GE(minX, 0) << where; // eaves hang 1 cell out of the shell (D1); chimney and smokestack stacks (D4) 2 cells
+                    EXPECT_GE(minZ, 0) << where;
+                    EXPECT_LE(maxX, out.size.x - 1) << where;
+                    EXPECT_LE(maxZ, out.size.z - 1) << where;
                 }
         }
     }
@@ -706,7 +706,7 @@ TEST(StructShell, DoorStepsAndJambs) {
                     if (out.parts[i].type == PartType::Column && out.roles[i] == SpRole::Column) ++columns;
                 }
                 ++built; if (steps >= 1) ++withStep; // a porch volume over the door leaves no step (manual edit: the worker asserted every building)
-                if (culture == "native") EXPECT_GE(columns, 2) << where;
+                if (culture == "native") { EXPECT_GE(columns, 2) << where; }
             }
         }
     }
@@ -935,7 +935,8 @@ TEST(StructShell, DoorFrameTrim) {
                                     const Int3 cell2{ across.x, base + 2 * lv, across.z };
                                     bool occupied = false; // an upper floor's slab under the across bu is the walk surface (E10)
                                     for (size_t q = 0; q < out.parts.size() && !occupied; ++q)
-                                        occupied = out.roles[q] != SpRole::Floor && (out.parts[q].origin == cell || out.parts[q].origin == cell2);
+                                        occupied = out.roles[q] != SpRole::Floor && !(out.parts[q].type == PartType::Slab2 && out.roles[q] == SpRole::Trim) // a door step (D5) lies on the across bu
+                                                   && (out.parts[q].origin == cell || out.parts[q].origin == cell2);
                                     EXPECT_FALSE(occupied) << " bu " << g[1] << "," << g[2] << " lv " << lv;
                                 }
                                 const Int3 top{ gap.x, base + 2 * dl, gap.z };
