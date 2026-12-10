@@ -76,13 +76,13 @@ SCENARIO("gear/bench-affix") {
         GearBenchPlay_Do(c.world, 2, "weapon_sword", plain, "dmg_pct");
         // The copy is found by its new record: an Uncommon sword carrying the chosen affix.
         int cell = -1;
-        for (int i = 0; i < Inventory::kGrid; ++i) {
+        for (int i = 0; i < Inventory::kCells; ++i) {
             const InvSlot& slot = inventory.grid()[i];
             if (!slot.empty() && slot.id == "weapon_sword" && Gear_RarityOf(slot.data) == 1) { cell = i; break; }
         }
         c.check("bench affix: an Uncommon sword is held", cell >= 0);
         const std::string data = cell >= 0 ? inventory.grid()[cell].data : std::string();
-        c.check("bench affix: the affix is on it", data.compare(0, 8, "dmg_pct:") == 0);
+        c.check("bench affix: the affix is on it", ItemData::Get(data, "a").compare(0, 8, "dmg_pct:") == 0);
         c.eq("bench affix: rarity 1", (double)Gear_RarityOf(data), 1.0);
         c.eq("bench affix: the shards are spent", (double)inventory.count("shard_uncommon"), 0.0);
         return true;
@@ -90,7 +90,7 @@ SCENARIO("gear/bench-affix") {
     s.step("refuse a second affix", 10.0, [](ScenarioCtx& c) {
         inventory.add("shard_uncommon", 3);
         int cell = -1;
-        for (int i = 0; i < Inventory::kGrid; ++i) {
+        for (int i = 0; i < Inventory::kCells; ++i) {
             const InvSlot& slot = inventory.grid()[i];
             if (!slot.empty() && slot.id == "weapon_sword" && Gear_RarityOf(slot.data) == 1) { cell = i; break; }
         }
