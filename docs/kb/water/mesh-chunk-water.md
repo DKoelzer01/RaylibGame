@@ -28,8 +28,8 @@ the current snapshot.
 4. **Shore clip** (#423): triangles are cut where their edges cross the terrain's iso level in `dens`.
 5. **Placed blocks** (#1773, stride <= 1 m, simulated kinds): triangles are cut out of open 0.5 m plot cells beside a
    whole block when neither they nor their side and lower neighbours hold a wet fluid cell's middle.
-6. **Per-triangle culls** by its centre: under land; simulated water with ground within `kSkin` = 0.15 m below
-   (`kSkinMoving` = 0.02 m in a moving brick); generated water under original ground (caves) or steeper than about
+6. **Per-triangle culls** by its centre: under land; simulated water with ground within `kSkin` = 0.02 m below
+   (the same awake or asleep, #3420); generated water under original ground (caves) or steeper than about
    45 degrees (#613). A kind other than water is never drawn outside published bricks.
 7. **Vertices** (16-bit indices: a kind that would pass 65535 vertices in the mesh is dropped alone):
    - position: chunk-local metres;

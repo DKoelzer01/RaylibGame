@@ -16,6 +16,7 @@
 #include "player.h"
 #include "world.h"
 #include "waterfield.h"
+#include "voxel.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,8 @@ struct State {
     double nextPour = 0.0;
     int view = -1;
     int siteIndex = 0;
+    long long builds0 = -1;
+    double t0 = 0.0;
 } S;
 
 Vector3 Ortho(Vector3 me) { return Vector3Normalize(Vector3CrossProduct(me, fabsf(me.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })); }
@@ -150,6 +153,71 @@ void NoteBricks(ScenarioCtx& c, const char* view) {
     c.note(TextFormat("bricks at view '%s': %d with water, %d moving, %d thin cells in sleeping bricks;%s", view, wetBricks, movingBricks, thinAsleep, out.c_str()));
 }
 
+// The one film rule (#3420), checked on the water mesh's own density (ChunkSampler::density, what marching cubes cuts) at every view start,
+// for awake and sleeping bricks alike. A film cell is a wet open cell resting on ground (ground share in it, or solid below, nothing wet
+// above) with fill FilmMinFill()..63. It must read as inside the water 2-5 cm under its top (the film is drawn at least 5 cm over its ground
+// share); an isolated cell under FilmMinFill() (no 4-neighbour at or over it) must not. Aggregated over the run and checked at its end.
+struct FilmTally { int qual = 0, qualIn = 0, qualSleep = 0, qualSleepIn = 0, thin = 0, thinIn = 0; };
+FilmTally gFilm;
+
+void CheckFilmRule(ScenarioCtx& c) {
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    if (!snap) return;
+    const int minFill = WaterField::FilmMinFill();
+    const float cs = WaterField::CellSize();
+    for (const WaterField::Site& site : snap->sites) {
+        if (site.body != c.body->id) continue;
+        for (const auto& kv : site.bricks) {
+            const WaterField::Brick& b = *kv.second;
+            bool any = false;
+            for (int i = 0; i < WaterField::kBrick3 && !any; ++i) any = b.fill[i] > 0 && b.fill[i] < 64;
+            if (!any) continue;
+            const int bi = (int)((kv.first >> 22) & 0x7FF) - 1024, bj = (int)((kv.first >> 11) & 0x7FF) - 1024, bk = (int)(kv.first & 0x7FF) - 1024;
+            Vector3 lo, hi;
+            site.brickBounds(bi, bj, bk, lo, hi);
+            WaterField::ChunkSampler sampler(snap.get(), c.body->id, lo, hi);
+            for (int z = 0; z < WaterField::kBrick; ++z)
+                for (int y = 0; y < WaterField::kBrick; ++y)
+                    for (int x = 0; x < WaterField::kBrick; ++x) {
+                        const int i = WaterField::CellIdx(x, y, z);
+                        const int f = b.fill[i];
+                        if (f <= 0 || f >= 64 || (b.flags[i] & WaterField::kSolid) || WaterField::CellKind(b.flags[i]) != 0) continue;
+                        const int ci = bi * 16 + x, cj = bj * 16 + y, ck = bk * 16 + z;
+                        uint8_t fl = 0, fi = 0, sh = 0;
+                        auto at = [&](int a, int bb, int cc, uint8_t& fillOut) { return site.cell(a, bb, cc, fillOut, fl) && !(fl & WaterField::kSolid); };
+                        uint8_t fb = 0, flb = 0;
+                        const bool solidBelow = site.cell(ci, cj, ck - 1, fb, flb) && (flb & WaterField::kSolid);
+                        site.cell(ci, cj, ck, fi, fl, sh);
+                        if (sh == 0 && !solidBelow) continue;                                 // not resting on ground
+                        uint8_t fa = 0;
+                        if (at(ci, cj, ck + 1, fa) && fa > 0) continue;                       // water above: not a film
+                        bool isolated = true;
+                        static const int side[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+                        for (const auto& d : side) { uint8_t fo = 0; if (at(ci + d[0], cj + d[1], ck, fo) && fo >= minFill) isolated = false; }
+                        const bool qualifies = f >= minFill;
+                        if (!qualifies && !isolated) continue;
+                        const float h = ((float)ck + ((float)sh + (float)f * 0.5f) / 255.0f) * cs;
+                        const Vector3 p = Vector3Add(site.origin, Vector3Add(Vector3Add(Vector3Scale(site.e, ((float)ci + 0.5f) * cs), Vector3Scale(site.n, ((float)cj + 0.5f) * cs)), Vector3Scale(site.u, h)));
+                        float wd = 0.0f;
+                        const bool inWater = sampler.density(p, 0, wd) && wd > ISO_LEVEL;
+                        if (qualifies) { ++gFilm.qual; gFilm.qualIn += inWater; if (!b.moving) { ++gFilm.qualSleep; gFilm.qualSleepIn += inWater; } }
+                        else { ++gFilm.thin; gFilm.thinIn += inWater; }
+                    }
+        }
+    }
+}
+
+void ReportFilmRule(ScenarioCtx& c) {
+    c.note(TextFormat("film rule (water density): %d film cells over %d units (1 cm), %d read as water; in sleeping bricks %d of them, %d read as water; %d isolated cells under it, %d read as water",
+                      gFilm.qual, WaterField::FilmMinFill(), gFilm.qualIn, gFilm.qualSleep, gFilm.qualSleepIn, gFilm.thin, gFilm.thinIn));
+    c.metric("film cells drawn (share)", gFilm.qual ? (float)gFilm.qualIn / gFilm.qual : 0.0f, "", false);
+    c.gt("film cells over 1 cm were sampled", gFilm.qual, 50);
+    c.gt("some of them were in sleeping bricks (else this checks nothing about asleep)", gFilm.qualSleep, 0);
+    c.gt("film cells over 1 cm are water, awake or asleep (share)", gFilm.qual ? (float)gFilm.qualIn / gFilm.qual : 0.0f, 0.9f);
+    c.gt("... in sleeping bricks (share)", gFilm.qualSleep ? (float)gFilm.qualSleepIn / gFilm.qualSleep : 0.0f, 0.9f);
+    c.check("isolated cells under 1 cm are not water (at most 10%)", gFilm.thin == 0 || gFilm.thinIn * 10 <= gFilm.thin);
+}
+
 void Build(ScenarioDef& s, bool axis) {
     s.tags = { "fluid", "water" };
     s.world = ScenarioWorld::Planet;
@@ -184,7 +252,7 @@ void Build(ScenarioDef& s, bool axis) {
         return c.t > 3.0 && WorldIdle();
     });
     s.step("pour, wait, and look at the film from five views", 200.0, [](ScenarioCtx& c) {
-        if (c.t < 0.1) S.nextPour = 0.0;
+        if (c.t < 0.1) { S.nextPour = 0.0; gFilm = FilmTally{}; S.builds0 = -1; }
         int view = 0;
         while (view + 1 < kViewCount && c.t >= kViews[view + 1].from) ++view;
         Place(c, view);
@@ -202,13 +270,20 @@ void Build(ScenarioDef& s, bool axis) {
             c.metric(TextFormat("thin cells at view %d", view), thin, "cells", false);
             c.gt(TextFormat("a film is in view: '%s' (thin cells)", kViews[view].name), thin, 8.0);
             NoteBricks(c, kViews[view].name);
+            CheckFilmRule(c);
         }
+        if (S.builds0 < 0 && c.t >= kViews[0].from) { S.builds0 = GetWorldStats().waterBuilds; S.t0 = c.t; } // water-only chunk redraws from the first view on (#3420)
         // Disturb the edge: 0.1 m^3 into the film's upper part at the start of the disturbed view.
         if (c.t >= kViews[kDisturbView].from && !S.disturbed) {
             S.disturbed = true;
             for (int i = 0; i < 5; ++i) Fluid::Pour(*c.body, Vector3Add(Vector3Add(S.top, Vector3Scale(S.down, 2.0f)), Vector3Scale(S.up, 0.3f)), 0.02f);
         }
-        return c.t >= kEnd;
+        if (c.t < kEnd) return false;
+        ReportFilmRule(c);
+        const long long builds = GetWorldStats().waterBuilds - S.builds0;
+        c.note(TextFormat("water chunk redraws over the %.0f s of views: %lld (%.2f a second)", c.t - S.t0, builds, (double)builds / std::max(1.0, c.t - S.t0)));
+        c.metric("water chunk redraws a second", (double)builds / std::max(1.0, c.t - S.t0), "1/s", false);
+        return true;
     });
 }
 }
