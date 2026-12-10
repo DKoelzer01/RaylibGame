@@ -19,6 +19,7 @@
 #include "projectiles.h"
 #include "rangedweapons.h"
 #include "scene.h"
+#include "skillplay.h"
 #include "survival.h"
 #include "terraintool.h"
 #include "tools.h"
@@ -95,6 +96,11 @@ DamageEvent ShotDamage(const ProjHit& h, Planetoid* body) {
     return e;
 }
 
+// (#3359) The local player's ranged-skill perks on a hit: the launcher's damage stat on both damage components, its poise stat on the poise.
+void ApplyShotPerks(DamageEvent& e, const std::string& launcher) { const float d = (float)SkillPlay_RangedStat(launcher, "damage"); e.amount *= d; e.extraAmount *= d; e.poise *= (float)SkillPlay_RangedStat(launcher, "poise"); }
+// (#3359) The draw fraction after `aimFor` s of RMB: the launcher's draw time shortened by the draw stat (Quick Draw).
+float DrawAmount(const std::string& launcher, float aimFor, float drawTime) { return std::clamp(aimFor * (float)SkillPlay_RangedStat(launcher, "draw") / drawTime, 0.0f, 1.0f); }
+
 void Land(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
     if (spec.recover.empty() || h.what == ProjEvent::Expire || !body) return;
@@ -114,7 +120,16 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
     if (h.what == ProjEvent::Creature && h.creature >= 0 && h.creature < Animals_Count()) {
         survival.lastDealtAt = SimTime();
         ++gHits;
-        { const DamageEvent se = ShotDamage(h, body); float dealt = 0.0f; Animals_HitEvent(h.creature, se, &dealt); if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false); }
+        {
+            float maxHp = 0.0f, w = 0.0f, r = 0.0f;
+            Animals_SpeciesStats(Animals_SpeciesOf(h.creature).first, maxHp, w, r); // (#3359) the XP tier's health
+            DamageEvent se = ShotDamage(h, body);
+            ApplyShotPerks(se, h.launcher); // (#3359) the launcher's ranged perks
+            float dealt = 0.0f;
+            const bool fell = Animals_HitEvent(h.creature, se, &dealt);
+            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell); // (#3359) the shot pays the launcher's skill
+            if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false);
+        }
     }
     Land(h, body);
     Animals_FxEnded(h.id); // (a host's clients fly it too)
@@ -190,6 +205,7 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
     out.owner = owner; out.listener = owner ? kRemoteListener : kListener;
     out.targets = kProjHitsCreatures; // (no friendly fire: other players are never hit; PvP is a server setting, off by default)
     out.item = shot.ammo;
+    out.launcher = held; // (#3359) the shot carries its launcher: the ranged skill's key
     if (shot.fromCell) { // thrown itself: that cell (a composed spear keeps its record)
         if (cell < 0) for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == held) { cell = i; break; }
         if (cell < 0 || cell >= (int)inv.grid().size() || inv.grid()[cell].id != held) { why = "not carried"; return false; }
@@ -261,7 +277,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     gAiming = true;
     terrainTool.aimingThrow = true;
     gAimFor = was ? gAimFor + dt : 0.0f;
-    gDraw = shot.draws() ? std::clamp(gAimFor / shot.launcher->draw, 0.0f, 1.0f) : 0.0f;
+    gDraw = shot.draws() ? DrawAmount(held, gAimFor, shot.launcher->draw) : 0.0f; // (#3359) Quick Draw shortens it
     ease(shot.draws() ? 1.0f - (1.0f - shot.launcher->zoom) * gDraw : 1.0f);
 
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
@@ -527,5 +543,63 @@ TEST(Ranged, FireCellBadForAThrownSpear) {
     ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, 9999, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
     EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
     EXPECT_EQ(s.addedType, DamageType::Heat);
+}
+
+// ---- Unit tests (#3359): the shot carries its launcher, and the local player's ranged perks ride on the hit ----
+#include "skills.h"
+#include "playersession.h"
+
+TEST(Ranged, ShotCarriesItsLauncher) {
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    inv.add("arrow_flint", 3);
+    const int cell = inv.addInstance("weapon_bow", ItemData::Set("", "r", "1"));
+    ASSERT_GE(cell, 0);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.launcher, "weapon_bow");
+    Inventory thrown; // a spear is thrown itself: the held cell is the launcher
+    const int pc = thrown.addInstance("weapon_spear", Composed_MakeData("bronze"));
+    ASSERT_GE(pc, 0);
+    ProjSpawn t;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", thrown, pc, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, t, why)) << why;
+    EXPECT_EQ(t.launcher, "weapon_spear");
+}
+
+TEST(Ranged, PerksScaleTheHit) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    LocalSession().skills.ranks["steady_aim"] = 10; // a bow's damage +20%
+    ProjHit h; h.kind = ProjKind::Stone; h.damage = 10.0f;
+    DamageEvent e = ShotDamage(h, nullptr);
+    e.extraAmount = 4.0f;
+    ApplyShotPerks(e, "weapon_bow");
+    EXPECT_NEAR(e.amount, 12.0f, 1e-4f);
+    EXPECT_NEAR(e.extraAmount, 4.8f, 1e-4f);
+    DamageEvent plain = ShotDamage(h, nullptr); // a sling's damage: no thrown perk yet, so nothing scales
+    ApplyShotPerks(plain, "weapon_sling");
+    EXPECT_FLOAT_EQ(plain.amount, 10.0f);
+    DamageEvent none = ShotDamage(h, nullptr); // a shot from no launcher at all
+    ApplyShotPerks(none, "");
+    EXPECT_FLOAT_EQ(none.amount, 10.0f);
+    LocalSession().skills.ranks.erase("steady_aim");
+    LocalSession().skills.ranks["strong_arm"] = 10; // a sling's damage +20%
+    DamageEvent thrown = ShotDamage(h, nullptr);
+    ApplyShotPerks(thrown, "weapon_sling");
+    EXPECT_NEAR(thrown.amount, 12.0f, 1e-4f);
+    DamageEvent bow = ShotDamage(h, nullptr); // Ball Weight is a firearms poise stat: a bow's poise stays
+    LocalSession().skills.ranks["ball_weight"] = 5;
+    ApplyShotPerks(bow, "weapon_bow");
+    EXPECT_FLOAT_EQ(bow.poise, h.damage);
+    LocalSession().skills.ranks.erase("strong_arm");
+    LocalSession().skills.ranks.erase("ball_weight");
+}
+
+TEST(Ranged, QuickDrawShortensTheDraw) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    EXPECT_NEAR(DrawAmount("weapon_bow", 0.4f, 0.8f), 0.5f, 1e-4f); // no perk: 0.4 s of an 0.8 s draw
+    LocalSession().skills.ranks["quick_draw"] = 5; // +15% draw
+    EXPECT_NEAR(DrawAmount("weapon_bow", 0.4f, 0.8f), 0.575f, 1e-4f);
+    EXPECT_FLOAT_EQ(DrawAmount("weapon_bow", 2.0f, 0.8f), 1.0f); // (never past full)
+    LocalSession().skills.ranks.erase("quick_draw");
 }
 #endif
