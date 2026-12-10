@@ -183,6 +183,7 @@ MicroResult Plot::microApplyNet(const NetMicro& m) {
 // (#3405) The micro mesh's dirty sections of one cell: its own section, and the neighbours' when the cell sits on a
 // section face (the micro mesh culls its faces against the neighbouring section, as the part mesh does).
 void Plot::markMicroDirty(Int3 cell) {
+    if (micro.empty() && microVersion == 0) return; // (#3405) a plot that never held bits has no micro mesh; one whose last bit just went still marks (its mesh must be dropped)
     for (int a = 0; a < 7; ++a) {
         Int3 c = cell;
         if (a == 1) c.x--; else if (a == 2) c.x++; else if (a == 3) c.y--; else if (a == 4) c.y++; else if (a == 5) c.z--; else if (a == 6) c.z++;
@@ -703,11 +704,20 @@ TEST(PlotMicroMesh, DirtyMarksSectionAndNeighbour) {
     EXPECT_TRUE(p.microDirty.count({ 2, 0, 0 }) == 0);
 }
 
-// Placing a part marks the sections around its cell too: a part edit changes the micro mesh's culling.
+// Placing a part marks the sections around its cell too, once the plot holds bits (without bits there is no micro mesh).
 TEST(PlotMicroMesh, PartEditMarksDirty) {
     Plot p;
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 0, 0, 0 }, { 1, 1, 1 } }).ok); // one bit of cell (0,0,0)
+    p.microDirty.clear();
     ASSERT_GE(p.place(Part{ PartType::Cube, { 3, 3, 3 }, 0, 0 }), 0);
     EXPECT_TRUE(p.microDirty.count({ 0, 0, 0 }) == 1);
+}
+
+// A plot without bits marks no dirty section: the part edit is of no interest to a micro mesh that does not exist.
+TEST(PlotMicroMesh, NoBitsNoMicroDirty) {
+    Plot p;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 3, 3, 3 }, 0, 0 }), 0);
+    EXPECT_TRUE(p.microDirty.empty());
 }
 
 // A snapshot copies the section's bits, the ring around them and the parts' shape rasters, and refuses an empty section.
