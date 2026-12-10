@@ -17,7 +17,6 @@ struct State {
     Vector3 home{}, ax{}, ay{}, up{}, sea{}, at{}, out{};
     float r0 = 0.0f;
     bool shore = false, mouth = false;
-    PictureLimits lim;
 };
 inline State st;
 inline Vector3 Pt(float x, float y, float h) {
@@ -27,9 +26,10 @@ inline Vector3 Pt(float x, float y, float h) {
 }
 }
 
-inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
+// Per-view limits (negative fields: report only). The cave limits are used when `cave` is true.
+inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& surfaceLim, const PictureLimits& waterLim,
+                         const PictureLimits& caveLim = PictureLimits{}) {
     using namespace picture_views;
-    st.lim = lim;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of play and an idle world");
@@ -69,7 +69,7 @@ inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
         return true;
     });
 
-    auto AddView = [&s](const std::string& name, std::function<void(ScenarioCtx&)> cam) {
+    auto AddView = [&s](const std::string& name, const PictureLimits& lim, std::function<void(ScenarioCtx&)> cam) {
         auto idleAt = std::make_shared<double>(-1.0);
         s.step(name + ": settle", 60.0, [cam, idleAt](ScenarioCtx& c) {
             cam(c);
@@ -77,17 +77,17 @@ inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
             if (*idleAt < 0 && c.t > 1.0 && WorldIdle()) *idleAt = c.t;
             return *idleAt >= 0 && c.t > *idleAt + 2.0;
         });
-        s.step(name + ": picture", 30.0, [cam, name](ScenarioCtx& c) {
+        s.step(name + ": picture", 30.0, [cam, name, lim](ScenarioCtx& c) {
             cam(c);
-            return c.pictureCheck(name, st.lim);
+            return c.pictureCheck(name, lim);
         });
     };
 
-    AddView("surface", [](ScenarioCtx& c) {
+    AddView("surface", surfaceLim, [](ScenarioCtx& c) {
         c.camera(Pt(0, 0, 1.7f), Pt(80, 0, 1.7f), st.home);
     });
 
-    AddView("water", [](ScenarioCtx& c) {
+    AddView("water", waterLim, [](ScenarioCtx& c) {
         const float R = c.field->radius;
         const Vector3 up = Vector3Normalize(st.up);
         const float e = std::max(0.0f, c.field->elevation(up));
@@ -98,12 +98,11 @@ inline void PictureViews(ScenarioDef& s, bool cave, const PictureLimits& lim) {
     });
 
     if (cave) {
-        AddView("cave", [](ScenarioCtx& c) {
-            const Vector3 in = Vector3Scale(st.out, -1.0f);
-            const Vector3 eye = Vector3Add(st.at, Vector3Scale(in, 8.0f));
-            const Vector3 target = Vector3Add(st.at, Vector3Scale(in, 20.0f));
+        AddView("cave", caveLim, [](ScenarioCtx& c) {
+            // Outside the mouth, looking in: an eye 8 m inside the cave (the first version) is in the dark or in rock, a black frame.
             const Vector3 up = Vector3Normalize(st.at);
-            c.camera(eye, target, up);
+            const Vector3 eye = Vector3Add(Vector3Add(st.at, Vector3Scale(st.out, 12.0f)), Vector3Scale(up, 2.0f));
+            c.camera(eye, st.at, up);
         });
     }
 }
