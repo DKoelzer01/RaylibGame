@@ -59,65 +59,95 @@ bool GearLoot_LoadText(const std::string& text, std::string& error) {
         if (line.empty() || line[0] == '#') continue;
         const std::vector<std::string> f = Fields(line);
         if (f.empty() || f[0].empty()) return bad("empty line");
-        const std::string& word = f[0];
+        std::string word, arg; // the first field is `<word> <arg>`: `odds` carries no arg
+        { std::istringstream head(f[0]); head >> word >> arg; }
+        if (word.empty()) return bad("empty line");
         if (word == "source") {
             // source <id> | chance <0-100> | weights a b c d e f | floor <0-5> | endgame <0|1>
-            if (f.size() < 3) return bad("source <id> | chance <0-100> | weights a b c d e f | floor <0-5> | endgame <0|1>");
+            if (arg.empty()) return bad("source needs an id");
             LootSource s;
-            s.id = f[1];
-            if (s.id.empty()) return bad("source needs an id");
-            long n = 0;
-            std::istringstream chance(f[2]);
-            std::string key;
-            if (!(chance >> key >> n) || key != "chance" || n < 0 || n > 100) return bad("chance is a percent 0-100");
-            s.chance = (int)n;
-            if (f.size() < 4) return bad("source needs 6 rarity weights");
-            std::istringstream weights(f[3]);
-            for (int i = 0; i < 6; ++i) {
-                long w = 0;
-                if (!(weights >> w) || w < 0) return bad("weights are 6 integers >= 0");
-                s.w[i] = (double)w;
-            }
-            long extra = 0;
-            if (weights >> extra) return bad("weights are 6 integers >= 0");
-            for (size_t i = 4; i < f.size(); ++i) {
+            s.id = arg;
+            bool hasChance = false, hasWeights = false;
+            for (size_t i = 1; i < f.size(); ++i) {
                 std::istringstream field(f[i]);
                 std::string k;
                 long v = 0;
-                if (!(field >> k >> v)) return bad("floor <0-5> | endgame <0|1>");
-                if (k == "floor") {
-                    if (v < 0 || v > 5) return bad("floor is 0-5");
+                if (!(field >> k) || k.empty()) return bad("unknown field '" + f[i] + "'");
+                if (k == "chance") {
+                    if (hasChance || !(field >> v) || v < 0 || v > 100) return bad("chance is a percent 0-100");
+                    std::string extra;
+                    if (field >> extra) return bad("chance is a percent 0-100");
+                    hasChance = true;
+                    s.chance = (int)v;
+                } else if (k == "weights") {
+                    if (hasWeights) return bad("weights are 6 integers >= 0");
+                    long w[6] = {};
+                    for (int j = 0; j < 6; ++j) {
+                        if (!(field >> w[j]) || w[j] < 0) return bad("weights are 6 integers >= 0");
+                    }
+                    long extra = 0;
+                    if (field >> extra) return bad("weights are 6 integers >= 0");
+                    for (int j = 0; j < 6; ++j) s.w[j] = (double)w[j];
+                    hasWeights = true;
+                } else if (k == "floor") {
+                    if (!(field >> v) || v < 0 || v > 5) return bad("floor is 0-5");
+                    std::string extra;
+                    if (field >> extra) return bad("floor is 0-5");
                     s.floor = (int)v;
                 } else if (k == "endgame") {
-                    if (v != 0 && v != 1) return bad("endgame is 0 or 1");
+                    if (!(field >> v) || (v != 0 && v != 1)) return bad("endgame is 0 or 1");
+                    std::string extra;
+                    if (field >> extra) return bad("endgame is 0 or 1");
                     s.endgame = v == 1;
                 } else return bad("unknown field '" + k + "'");
             }
+            if (!hasChance) return bad("source needs a chance");
+            if (!hasWeights) return bad("source needs 6 rarity weights");
             for (const LootSource& o : p.sources) if (o.id == s.id) return bad("source '" + s.id + "' is used twice");
             p.sources.push_back(s);
         } else if (word == "creature") {
             // creature <species> | source <id> | tier <n>
-            if (f.size() != 3) return bad("creature <species> | source <id> | tier <n>");
-            std::istringstream src(f[1]), tier(f[2]);
-            std::string sk, tk, srcId;
-            long n = 0;
-            if (!(src >> sk >> srcId) || sk != "source" || srcId.empty()) return bad("creature <species> | source <id> | tier <n>");
-            if (!(tier >> tk >> n) || tk != "tier" || n < 0) return bad("tier is a number >= 0");
-            const std::string species = f[0];
+            if (arg.empty()) return bad("creature <species> | source <id> | tier <n>");
+            const std::string species = arg;
+            std::string srcId;
+            long tier = 0;
+            bool hasSource = false, hasTier = false;
+            for (size_t i = 1; i < f.size(); ++i) {
+                std::istringstream field(f[i]);
+                std::string k;
+                long v = 0;
+                if (!(field >> k) || k.empty()) return bad("unknown field '" + f[i] + "'");
+                if (k == "source") {
+                    if (hasSource || !(field >> srcId) || srcId.empty()) return bad("source <id>");
+                    std::string extra;
+                    if (field >> extra) return bad("source <id>");
+                    hasSource = true;
+                } else if (k == "tier") {
+                    if (hasTier || !(field >> v) || v < 0) return bad("tier is a number >= 0");
+                    std::string extra;
+                    if (field >> extra) return bad("tier is a number >= 0");
+                    hasTier = true;
+                    tier = v;
+                } else return bad("unknown field '" + k + "'");
+            }
+            if (!hasSource) return bad("creature <species> | source <id> | tier <n>");
+            if (!hasTier) return bad("creature <species> | source <id> | tier <n>");
             bool known = false;
             for (const LootSource& s : p.sources) if (s.id == srcId) known = true;
             if (!known) return bad("creature '" + species + "' names unknown source '" + srcId + "'");
-            p.creatures[species] = { srcId, (int)n };
+            p.creatures[species] = { srcId, (int)tier };
         } else if (word == "pool") {
             // pool <tier 0-20> | <cls> <head> <handle> <binding> | ...
-            if (f.size() < 2) return bad("pool <tier 0-20> | <cls> <head> <handle> <binding> | ...");
             long n = 0;
-            if (!ToInt(f[0], n) || n < 0 || n > 20) return bad("tier is 0-20");
+            if (!ToInt(arg, n) || n < 0 || n > 20) return bad("tier is 0-20");
+            if (p.pool.count((int)n)) return bad("pool " + std::to_string(n) + " is listed twice");
             std::vector<LootPoolItem>& items = p.pool[(int)n];
             for (size_t i = 1; i < f.size(); ++i) {
                 std::istringstream item(f[i]);
                 LootPoolItem it;
                 if (!(item >> it.cls >> it.head >> it.handle >> it.binding)) return bad("an entry is '<cls> <head> <handle> <binding>'");
+                std::string extra;
+                if (item >> extra) return bad("an entry is '<cls> <head> <handle> <binding>'");
                 if (Composed_Class(it.cls) == nullptr) return bad("unknown class '" + it.cls + "'");
                 if (it.handle == "-") it.handle.clear(); // '-' means the head's default handle
                 if (it.binding == "-") it.binding.clear();
@@ -125,16 +155,29 @@ bool GearLoot_LoadText(const std::string& text, std::string& error) {
             }
         } else if (word == "odds") {
             // odds | per_level <pct> | cap <pct> | hard <pct>
-            if (f.size() != 4) return bad("odds | per_level <pct> | cap <pct> | hard <pct>");
-            long v = 0;
-            std::istringstream per(f[1]), cap(f[2]), hard(f[3]);
-            std::string k;
-            if (!(per >> k >> v) || k != "per_level" || v < 0) return bad("odds | per_level <pct> | cap <pct> | hard <pct>");
-            p.perLevelPct = (int)v;
-            if (!(cap >> k >> v) || k != "cap" || v < 0) return bad("odds | per_level <pct> | cap <pct> | hard <pct>");
-            p.capPct = (int)v;
-            if (!(hard >> k >> v) || k != "hard" || v < 0) return bad("odds | per_level <pct> | cap <pct> | hard <pct>");
-            p.hardPct = (int)v;
+            if (!arg.empty()) return bad("odds takes no argument");
+            for (size_t i = 1; i < f.size(); ++i) {
+                std::istringstream field(f[i]);
+                std::string k;
+                long v = 0;
+                if (!(field >> k) || k.empty()) return bad("unknown field '" + f[i] + "'");
+                if (k == "per_level") {
+                    if (!(field >> v) || v < 0) return bad("per_level is a percent >= 0");
+                    std::string extra;
+                    if (field >> extra) return bad("per_level is a percent >= 0");
+                    p.perLevelPct = (int)v;
+                } else if (k == "cap") {
+                    if (!(field >> v) || v < 0) return bad("cap is a percent >= 0");
+                    std::string extra;
+                    if (field >> extra) return bad("cap is a percent >= 0");
+                    p.capPct = (int)v;
+                } else if (k == "hard") {
+                    if (!(field >> v) || v < 0) return bad("hard is a percent >= 0");
+                    std::string extra;
+                    if (field >> extra) return bad("hard is a percent >= 0");
+                    p.hardPct = (int)v;
+                } else return bad("unknown field '" + k + "'");
+            }
         } else return bad("unknown line '" + word + "'");
     }
     st = std::move(p); // every line was good: swap the table in
@@ -166,12 +209,10 @@ int GearLoot_CreatureTier(const std::string& species, std::string& sourceId) {
 const std::vector<LootPoolItem>& GearLoot_Pool(int tier) {
     EnsureLoaded();
     static const std::vector<LootPoolItem> empty;
-    const auto it = st.pool.lower_bound(tier); // the pool line with the highest tier <= tier
-    if (it == st.pool.begin() || std::next(it) == st.pool.end()) return empty;
-    auto best = it;
-    --best;
-    if (best->first > tier) return empty;
-    return best->second;
+    auto it = st.pool.upper_bound(tier); // the pool line with the highest tier <= tier
+    if (it == st.pool.begin()) return empty;
+    --it;
+    return it->second;
 }
 
 void GearLoot_Weights(const LootSource& s, const LootOdds& o, double out[6]) {
@@ -359,5 +400,104 @@ TEST(GearLoot, RarityDistribution) {
         EXPECT_NEAR(liftedHits[i] / 10000.0, lw[i] / lsum, 0.02) << "rarity " << i << " at combat level 50";
     }
     EXPECT_EQ(hits[5], 0) << "cache_small is not endgame: it never drops Ancient";
+}
+
+TEST(GearLoot, SeededChestRollIsExact) {
+    LootTablesGuard guard;
+    std::string error;
+    ASSERT_TRUE(GearLoot_LoadText(
+        "source c | chance 100 | weights 0 0 0 0 1 0\n"
+        "pool 1 | weapon_sword bronze - -\n", error)) << error;
+    GearDrop d = GearLoot_Roll("c", 1, 42, "cache:7", 3, LootOdds{});
+    EXPECT_EQ(d.cls, "weapon_sword");
+    EXPECT_EQ(d.rarity, 4);
+    EXPECT_EQ(Gear_RarityOf(d.data), 4);
+    EXPECT_EQ(Gear_AffixesOf(d.data).size(), 4u);
+    EXPECT_EQ(ItemData::Get(d.data, "h"), "bronze");
+
+    // These literals pin the deterministic SplitMix64 affix roll for this seed, source key and player.
+    EXPECT_EQ(ItemData::Get(d.data, "a"), "dmg_pct:124,add_heat:3358,stamina_cost:62,durability:260");
+    GearDrop d4 = GearLoot_Roll("c", 1, 42, "cache:7", 4, LootOdds{});
+    EXPECT_EQ(ItemData::Get(d4.data, "a"), "stamina_cost:68,atk_speed:55,add_energy:3429,poise_dmg:211");
+    EXPECT_NE(ItemData::Get(d.data, "a"), ItemData::Get(d4.data, "a"));
+
+    EXPECT_EQ(GearLoot_Seed(1, "k", 2), GearLoot_Seed(1, "k", 2));
+    EXPECT_NE(GearLoot_Seed(1, "k", 2), GearLoot_Seed(1, "k", 3));
+    EXPECT_NE(GearLoot_Seed(1, "k", 2), GearLoot_Seed(2, "k", 2));
+}
+
+TEST(GearLoot, ChanceZeroAndNoPool) {
+    LootTablesGuard guard;
+    std::string error;
+    ASSERT_TRUE(GearLoot_LoadText(
+        "source zero | chance 0 | weights 1000 400 120 30 6 0\n"
+        "source any | chance 100 | weights 1000 400 120 30 6 0\n"
+        "pool 3 | weapon_sword bronze - -\n", error)) << error;
+
+    for (int i = 0; i < 100; ++i)
+        EXPECT_TRUE(GearLoot_Roll("zero", 1, 42, "cache:" + std::to_string(i), 0, LootOdds{}).cls.empty());
+    EXPECT_TRUE(GearLoot_Roll("unknown", 1, 42, "cache:0", 0, LootOdds{}).cls.empty());
+    EXPECT_TRUE(GearLoot_Roll("any", 2, 42, "cache:0", 0, LootOdds{}).cls.empty());
+}
+
+TEST(GearLoot, CreatureDropGetsARoll) {
+    LootTablesGuard guard;
+    ASSERT_TRUE(GearLoot_Load());
+    std::string sourceId;
+    ASSERT_EQ(GearLoot_CreatureTier("cave_scavenger", sourceId), 1);
+    ASSERT_EQ(sourceId, "creature_t1");
+
+    int drops = 0;
+    for (int i = 0; i < 3000; ++i) {
+        GearDrop d = GearLoot_Roll(sourceId, 1, 42, "kill:" + std::to_string(i), 0, LootOdds{});
+        if (d.cls.empty()) continue;
+        ++drops;
+        EXPECT_EQ(Gear_RarityOf(d.data), d.rarity);
+        EXPECT_FALSE(ItemData::Get(d.data, "h").empty());
+        EXPECT_EQ(GearLoot_Text(d).rfind(Gear_RarityName(d.rarity), 0), 0u);
+    }
+    EXPECT_GE(drops, 3000 * 8 / 100);
+    EXPECT_LE(drops, 3000 * 16 / 100);
+}
+
+TEST(GearLoot, TwoPlayersRollIndependently) {
+    LootTablesGuard guard;
+    ASSERT_TRUE(GearLoot_Load());
+    int different = 0;
+    for (int i = 0; i < 200; ++i) {
+        const std::string key = "cache:" + std::to_string(i);
+        const GearDrop d1 = GearLoot_Roll("cache_deep_vault", 3, 42, key, 1, LootOdds{});
+        const GearDrop d2 = GearLoot_Roll("cache_deep_vault", 3, 42, key, 2, LootOdds{});
+        if (d1.data != d2.data) ++different;
+        EXPECT_EQ(GearLoot_Roll("cache_deep_vault", 3, 42, key, 1, LootOdds{}).data, d1.data);
+    }
+    EXPECT_GE(different, 150);
+}
+
+TEST(GearLoot, RollsRespectCountAndEligibility) {
+    LootTablesGuard guard;
+    ASSERT_TRUE(GearLoot_Load());
+    for (const char* source : { "cache_small", "cache_vault", "cache_deep_vault", "creature_t2" }) {
+        for (int tier : { 0, 1, 2, 3, 6 }) {
+            for (int player : { 0, 1, 9 }) {
+                for (int i = 0; i < 40; ++i) {
+                    const std::string key = std::string(source) + ":" + std::to_string(i);
+                    const GearDrop d = GearLoot_Roll(source, tier, 42, key, player, LootOdds{});
+                    if (d.cls.empty()) continue;
+                    const std::vector<GearAffix> affixes = Gear_AffixesOf(d.data);
+                    EXPECT_LE(affixes.size(), (size_t)GearTune::kCount[d.rarity]);
+                    const std::vector<std::string> eligible = Gear_EligibleIds(d.cls, d.data, d.rarity);
+                    std::vector<std::string> seen;
+                    for (const GearAffix& a : affixes) {
+                        EXPECT_NE(std::find(eligible.begin(), eligible.end(), a.id), eligible.end()) << a.id;
+                        EXPECT_EQ(std::find(seen.begin(), seen.end(), a.id), seen.end()) << a.id;
+                        seen.push_back(a.id);
+                    }
+                    if (std::string(source) != "cache_deep_vault") EXPECT_LE(d.rarity, 4);
+                    EXPECT_EQ(Gear_RarityOf(d.data), d.rarity);
+                }
+            }
+        }
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
