@@ -10,6 +10,7 @@
 #include "damagenumbers.h"
 #include "melee.h"
 #include "creatures.h" // (#1223)
+#include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
 #include "magic.h"     // (#2405) Magic_Enabled: essence drops
 #include "subtitles.h" // (#1635) the telegraph captions
 #include "profiler.h" // (#1649) zones in the update
@@ -180,6 +181,7 @@ struct Animal {
     Vector3 fleeFrom{};
     bool fleeFromPlayer = false; // (#1850) the threat is the player: fleeFrom follows them each step (else it stays put: a predator, a fire)
     uint32_t rng = 1;
+    uint8_t elite = 0;                 // (#3355) 0 = plain, else the elite mod's id (1..Elites_Count())
     double angryUntil = -1.0, lastBite = -1.0; // hostile: charging until (world time); the last bite
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
     float windUpHeading = 0.0f;  // (#1227) its heading when the wind-up began: held until the strike
@@ -3184,6 +3186,7 @@ void Animals_Save(FILE* f) {
                 a.heading, a.health, a.age, a.fed ? 1 : 0, a.lastBred, a.productReady);
         fprintf(f, "animal_id %llu\n", (unsigned long long)a.netId); // its own line: older builds skip it (#317)
         if (a.hasHome) fprintf(f, "animal_home %f %f %f\n", a.home.x, a.home.y, a.home.z); // (#1633) a cave creature's home (older builds skip it)
+        if (a.elite) fprintf(f, "animal_elite %d\n", (int)a.elite); // (#3355) older builds skip the unknown line; the roll is saved, not re-derived: a load reseeds a.rng
     }
     for (const auto& kv : spawnedTiles) {
         fprintf(f, "animal_tiles %s %zu", kv.first.c_str(), kv.second.size());
@@ -3230,6 +3233,11 @@ bool Animals_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "animal_home") == 0) { // (#1633)
         Vector3 h{};
         if (fscanf(f, " %f %f %f", &h.x, &h.y, &h.z) == 3 && lastLoaded >= 0 && lastLoaded < (int)animals.size()) { animals[lastLoaded].home = h; animals[lastLoaded].hasHome = true; }
+        return true;
+    }
+    if (strcmp(tok, "animal_elite") == 0) { // (#3355) an id above Elites_Count() is ignored: elite stays 0
+        int id = 0;
+        if (fscanf(f, " %d", &id) == 1 && lastLoaded >= 0 && lastLoaded < (int)animals.size() && id >= 0 && id <= Elites_Count()) animals[lastLoaded].elite = (uint8_t)id;
         return true;
     }
     if (strcmp(tok, "animal_tiles") == 0) {
@@ -3373,6 +3381,65 @@ TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
     EXPECT_EQ(ProjectileDamage(spear, {}).type, DamageType::Pierce);
     EXPECT_EQ(ProjectileDamage(dart, {}).type, DamageType::Pierce);
     EXPECT_EQ(ProjectileDamage(dart, {}).kind, DamageKind::Projectile);
+}
+// (#3355) The elite roll survives a save/load: the id is written, read back and kept within the table.
+TEST(AnimalElite, SaveRoundTrip) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    for (uint64_t id : { (uint64_t)7001, (uint64_t)7002 }) {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 31.5f;
+        a.netId = id;
+        if (id == 7001) { a.elite = 3; a.rng = 111; }
+        animals.push_back(a);
+    }
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    Animals_Save(f);
+    fflush(f);
+    rewind(f);
+    std::string text;
+    for (char buf[256]; fgets(buf, sizeof buf, f);) text += buf;
+    int eliteLines = 0;
+    for (size_t at = text.find("animal_elite"); at != std::string::npos; at = text.find("animal_elite", at + 1)) ++eliteLines;
+    EXPECT_EQ(eliteLines, 1) << text; // the plain animal writes no line: only the first one's roll is in the text
+    rewind(f);
+    animals.clear();
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) Animals_LoadLine(tok, f);
+    ASSERT_EQ((int)animals.size(), 2);
+    EXPECT_EQ((int)animals[0].elite, 3);
+    EXPECT_EQ(animals[0].netId, 7001u);
+    EXPECT_FLOAT_EQ(animals[0].health, 31.5f);
+    EXPECT_EQ((int)animals[1].elite, 0);
+    EXPECT_EQ(animals[1].netId, 7002u);
+    fclose(f);
+
+    f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "animal thornback earth 1 2 3 0 20 1 0 0 0\nanimal_id 7003\n");
+    rewind(f);
+    animals.clear();
+    while (fscanf(f, " %63s", tok) == 1) Animals_LoadLine(tok, f);
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_EQ((int)animals[0].elite, 0);
+    fclose(f);
+
+    f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "animal thornback earth 1 2 3 0 20 1 0 0 0\nanimal_id 7003\nanimal_elite 99\n");
+    rewind(f);
+    animals.clear();
+    while (fscanf(f, " %63s", tok) == 1) Animals_LoadLine(tok, f);
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_EQ((int)animals[0].elite, 0);
+    fclose(f);
+    animals.clear();
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

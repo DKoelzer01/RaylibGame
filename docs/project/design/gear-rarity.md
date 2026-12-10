@@ -89,7 +89,18 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
      that each player can open once (per-player opened state) are not built; filed as follow-ups.
 3. Salvage + crafting-bench affix.
 4. Reforging station, affix transfer, socketing station.
-5. Elite creatures.
+5. Elite creatures (#3355), built in three PRs. PR A DONE (numbers GUESS, every spawn chance ships at 0 so play does not change):
+   - Data: `resources/data/elites.txt` (8 modifiers in a fixed order, id 1..8: tell colour and numbers; `elite_chance` rows per
+     spawn source surface/cave/poi_t1/poi_t3/trial: percent and the Hard multiplier, at most 40 percent; intended values 2, 3, 6,
+     15, 25, x1.5 Hard) and `resources/data/creature_tiers.txt` (the real tier of all 13 species of animals.txt; an unlisted species
+     falls back to its health band). Modules: `src/space/elites.*` (`Elite_Roll`), `src/space/creaturetier.*` (`Creature_Tier`).
+   - Roll: once at spawn (`RollElite` in animals.cpp: SpawnHerds with source surface, SpawnAt with cave, or poi_t1/poi_t3 by the
+     site's depth, a stand-in until POIs carry a tier): FNV-1a-64 of "<foliageSeed>|elite|<netId>" into `GearSplitMix`, never the
+     animal's own rng. Only non-Passive creatures.txt species can roll (`Creature_CanBeElite`; `elite=0` opts out: ruin_sentinel,
+     shade); one modifier per elite. Saved as an `animal_elite <id>` line (older builds skip it); the roll is not redone on load.
+   - Drops: `LootOdds::elite`: chance x2.5, Rare+ weights x2.0, floor at least Uncommon (`odds` keys `elite_chance_mult`,
+     `elite_rare_mult`, percent). XP: `SkillPlay_MeleeXp` reads `Creature_Tier` and the elite flag (x3).
+   - PR B (modifier effects) and PR C (tell, net bits in `AnimalNet.flags`) follow.
 6. Crits.
 7. Later: uniques and sets.
 
