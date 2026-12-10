@@ -850,15 +850,25 @@ void MaybeSplit(int i, DamageType type) {
     ++oozeSplits;
 }
 
+// (#3515) The departed hitter's loot lies where it fell: one pile per drop count and the gear, owned by `who`.
+void DropPileAt(const std::string& body, const DVec3& pos, const std::string& who, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+    for (const auto& [item, n] : drops) { InvSlot st; st.id = item; st.centi = (int64_t)n * 100; Combat_DropFor(body, pos, st, who); }
+    for (const InvSlot& g : gear) Combat_DropFor(body, pos, g, who);
+}
+
 // (#3474) A death by effect (burn, bleed, poison) or a blast: the last hitter gets the drops. A joined player's go through
 // gAnimalKillCredit; no hitter (or the host's own) is the plain Kill.
 void KillBy(int i, uint32_t session) {
     if (session != 0 && gAnimalKillCredit) {
         std::vector<std::pair<std::string, int>> drops; std::vector<InvSlot> gear;
         const uint64_t id = animals[i].netId;
+        const std::string body = animals[i].body; // (#3515) a credit refused (the hitter left) leaves the loot where the animal fell
+        const DVec3 pos = animals[i].pos;
         Kill(i, &drops, false, session, gAnimalSessionLevel ? gAnimalSessionLevel(session) : 0, &gear);
-        gAnimalKillCredit(session, id, drops, gear);
-    } else Kill(i);
+        if (!gAnimalKillCredit(session, id, drops, gear))
+            DropPileAt(body, pos, gAnimalSessionName ? gAnimalSessionName(session) : std::string(), drops, gear);
+    } else if (session == 0 && Headless() && !animals[i].hitLocal) Kill(i, nullptr, true); // (#3515) a dedicated server: no host player to credit
+    else Kill(i);
 }
 
 // (#1223) One creature's strike on another: typed damage; the struck one learns who hit it (a creature turns on it, a plain
@@ -3885,6 +3895,7 @@ TEST(AnimalLoot, EffectKillCreditsTheAttacker) {
     uint64_t gotNetId = 0;
     gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
         gotSession = session; gotNetId = netId;
+        return true;
     };
     KillBy(0, 5);
     EXPECT_EQ(gotSession, 5u);
@@ -3935,6 +3946,7 @@ TEST(AnimalLoot, VolatileBlastCreditsTheAttacker) {
     int gotCalls = 0;
     gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
         ++gotCalls; gotSession = session; gotNetId = netId;
+        return true;
     };
     std::vector<std::pair<std::string, int>> drops;
     std::vector<InvSlot> gear;
@@ -3949,6 +3961,145 @@ TEST(AnimalLoot, VolatileBlastCreditsTheAttacker) {
     gAnimalTargets.clear();
     pendingBlasts.clear();
     animals.clear();
+}
+
+// (#3515) The hitter left before the death settled: its loot lies in a pile owned by its name.
+TEST(AnimalLoot, DepartedHitterMakesAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        a.hitSession = 5;
+        animals.push_back(a);
+    }
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return false; };
+    gAnimalSessionName = [](uint32_t session) { return std::string("unit-gone"); };
+    KillBy(0, 5);
+    EXPECT_EQ((int)animals.size(), 0);
+    const std::vector<GraveInfo> list = Combat_GraveList();
+    ASSERT_FALSE(list.empty());
+    EXPECT_EQ(list[0].owner, "unit-gone");
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
+}
+
+// (#3515) The departed hitter's name is unknown: the pile has no owner.
+TEST(AnimalLoot, DepartedHitterUnknownNameMakesAnUnownedPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        a.hitSession = 5;
+        animals.push_back(a);
+    }
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return false; };
+    gAnimalSessionName = nullptr;
+    KillBy(0, 5);
+    EXPECT_EQ((int)animals.size(), 0);
+    const std::vector<GraveInfo> list = Combat_GraveList();
+    ASSERT_FALSE(list.empty());
+    EXPECT_EQ(list[0].owner, "");
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
+}
+
+// (#3515) A dedicated server, no hitter: the loot lies where the animal fell; the credit hook is never asked.
+TEST(AnimalLoot, DedicatedServerNoHitterMakesAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        animals.push_back(a);
+    }
+    int gotCalls = 0;
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { ++gotCalls; return true; };
+    const bool wasHeadless = gHeadless;
+    gHeadless = true;
+    KillBy(0, 0);
+    gHeadless = wasHeadless;
+    EXPECT_EQ(gotCalls, 0);
+    EXPECT_EQ((int)animals.size(), 0);
+    EXPECT_FALSE(Combat_GraveList().empty());
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
+}
+
+// (#3515) A listen server, no hitter: the host player gets the drops, no pile is left.
+TEST(AnimalLoot, ListenServerNoHitterPaysTheHost) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        animals.push_back(a);
+    }
+    const bool wasHeadless = gHeadless;
+    gHeadless = false;
+    KillBy(0, 0);
+    gHeadless = wasHeadless;
+    EXPECT_EQ((int)animals.size(), 0);
+    EXPECT_TRUE(Combat_GraveList().empty());
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
 }
 
 // (#3355) Armoured elite takes 30% less damage from any source.
