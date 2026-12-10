@@ -22,6 +22,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
         case NetMsg::CastRequest: return "cast request"; case NetMsg::CastResult: return "cast result"; case NetMsg::SpellFx: return "spell fx"; // (#2597)
         case NetMsg::SkillSlot: return "skill slot"; // (#3377)
+        case NetMsg::GearBench: return "gear bench"; // (#3353)
         default: return "?";
     }
 }
@@ -630,6 +631,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
     case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
+    case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
@@ -1008,6 +1010,11 @@ bool NetProto_Test() {
     { MsgSkillSlot a{ "duellist", false }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "duellist" && !b.slot, "skill slot (#3377)"); samples.push_back(s);
       MsgSkillSlot on{ "duellist", true }, onb; check(RoundTrip(on, onb) && onb.slot, "skill slot: slot on (#3377)");
       MsgSkillSlot none{ "", true }, nb; check(!RoundTrip(none, nb), "skill slot: an empty perk id is malformed (#3377)"); }
+    { MsgGearBench a{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.op == 2 && b.item == "weapon_sword" && b.data == "h=bronze;g=wood;b=bronze" && b.affix == "dmg_pct", "gear bench (#3353)"); samples.push_back(s);
+      MsgGearBench bad3{ 3, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b3; check(!RoundTrip(bad3, b3), "gear bench: op 3 is malformed (#3353)");
+      MsgGearBench bad0{ 0, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b0; check(!RoundTrip(bad0, b0), "gear bench: op 0 is malformed (#3353)");
+      MsgGearBench empty{ 1, "", "h=bronze;g=wood;b=bronze", "" }, be; check(!RoundTrip(empty, be), "gear bench: an empty item is malformed (#3353)");
+      MsgGearBench noaffix{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, ba; check(!RoundTrip(noaffix, ba), "gear bench: op 2 with an empty affix is malformed (#3353)"); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
     int truncValid = 0, truncTotal = 0;
@@ -1591,6 +1598,8 @@ void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend);
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
 bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
+void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); } // (#3353)
+bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; return Done(r) && (op == 1 || op == 2) && !m.item.empty() && (op == 1 || !m.affix.empty()) && ((m.op = (uint8_t)op), true); } // (#3353)
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
@@ -1741,6 +1750,17 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_EQ(fireBack.item, "packed_coke");
     MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
+    MsgGearBench big; big.op = 2; big.item = std::string(64, 'a'); big.data = "h=" + std::string(253, 'a'); big.affix = std::string(24, 'b'); // (#3353) item 64, data 255, affix 24
+    MsgGearBench back;
+    EXPECT_TRUE(RoundTrip(big, back)) << "the largest bench request (#3353) reaches the server";
+    EXPECT_EQ(back.item.size(), 64u);
+    EXPECT_EQ(back.data.size(), 255u);
+    EXPECT_EQ(back.affix.size(), 24u);
+    EXPECT_EQ(back.op, 2);
+    big.op = 1; big.affix.clear();
+    EXPECT_TRUE(RoundTrip(big, back)) << "a salvage needs no affix";
+    big.op = 2;
+    EXPECT_FALSE(RoundTrip(big, back)) << "an affix request names an affix";
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;
     EXPECT_TRUE(RoundTrip(q, qBack)) << "the till request (kind Till) reaches the server";

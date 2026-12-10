@@ -1,0 +1,9 @@
+# Gear bench (#3353, design/gear-rarity.md Crafting loop). Every number is a GUESS until play shows the economy.
+# salvage | rarity (1 Uncommon .. 5 Ancient) | shards at item tier 0 | shards at item tier 7 (linear in between, rounded). Common gives nothing (GUESS).
+salvage | 1 | 1 | 3
+salvage | 2 | 2 | 5
+salvage | 3 | 3 | 8
+salvage | 4 | 5 | 12
+salvage | 5 | 8 | 20
+# affix | Uncommon shards the bench takes to add one chosen affix to a plain item, at item tier 0 and tier 7 (GUESS). The item becomes Uncommon (r=1, one affix).
+affix | 2 | 6
