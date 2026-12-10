@@ -197,6 +197,14 @@ struct Brick {
     int winTicks = 0, winFlow = 0;  // this settle window: ticks published, ticks the GPU changed it
     std::vector<int32_t> winCol; int winColN = 0; // this settle window: the columns' currents summed (cm/s, per readback) and the readbacks (#1032)
     float checkVol = 0.0f;          // its water (m^3) at the window's start: a slow drain or fill changes it, jitter does not (#680)
+    // The water surface's column records (#3450, RAYLIBGAME_WATER_HF; all unused with it off).
+    std::vector<uint32_t> rec;      // per column (x + 16 y) FluidKernel::ColumnRecord over the CPU's cells, as of its last publish that changed them (empty: none yet)
+    int recSimple = 0, recWet = 0;  // of `rec`: simple columns, columns with any water
+    bool recDirty = false;          // this publish: its cells changed, so its records and those of the bricks over and under it are computed again
+    int tile = -1;                  // its tile in the tile store (-1: none)
+    bool tileNew = false;           // the tile was handed out since the last upload: its previous records are set with its current ones
+    bool tileFeed = false;          // queued for an upload of `rec` to its tile (the CPU feeder)
+    long long recDispatch = -1;     // GPU mode: the last dispatch whose flow pack wrote its tile
 };
 inline int Cap(const Brick* b, int i) { return 255 - b->shut[i]; }          // what the cell holds (#454)
 inline int Height(const Brick* b, int i) { return b->shut[i] + b->fill[i]; } // where its water stands, in 255ths of the cell
@@ -1164,8 +1172,208 @@ long long PlaceOwed(Site& s) {
 // The commands a tick's job applies, taken on the main thread as it launches the job (#814): the job took them itself
 // when a worker started it, so a pour issued the same frame landed in this tick or the next by thread timing, and two
 // identical runs drifted apart.
+// ---------------------------------------------------------------------------------------------
+// The water surface's tiles (#3450, phase 1 of #3449; RAYLIBGAME_WATER_HF=1, default off). Nothing is drawn from them yet.
+//
+// A tile holds one brick's 16 x 16 column records (FluidKernel::ColumnRecord: bed, surface, kind, class) with each column's
+// current, for the last write and the one before it, so a later phase can blend between two ticks. A brick takes a tile when
+// it first has a simple column and gives it back when it holds no water. Tiles do not follow GPU slots: a sleeping brick
+// that gave its slot back keeps its tile and its last records.
+//
+// Two feeders, one rule: whoever stepped the brick last writes its tile.
+// - GPU: the flow pack (fluid_flowpack.comp) writes the tiles of the bricks it lists, every dispatch, on the GPU.
+// - CPU: the publish computes the same records from the CPU's cells for every brick whose cells (or those of the brick over
+//   or under it) changed, and queues an upload unless the last dispatch's flow pack wrote the tile from cells at least as
+//   new (card water.gotcha-gpu-mirror-lag: an upload must not overwrite a fresher GPU record). That is every changed brick
+//   in CPU mode, and in GPU mode the bricks outside the dispatch (asleep: film drying, levelling nudges), a tile just handed
+//   out, and bricks the CPU changed after the dispatch (an upload pending).
+// TilesSync (main thread, before the tick's dispatch) uploads the queue.
+//
+// The buffer, kTileWords uint32 a tile: [0, 512) the previous write (per column: record, current as the flow pack packs
+// it), [512, 1024) the current one, [1024] the tick that wrote it, [1025, 1031) the tiles of the six face neighbours
+// (-x +x -y +y -z +z, kNoTile: none), [1031] unused.
+// ---------------------------------------------------------------------------------------------
+inline bool TilesOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF"); return on; }
+constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // fluid_flowpack.comp: TILE_WORDS, TILE_CUR, TILE_TICK
+constexpr int kTilesStart = 1024, kTilesMax = 4096; // GUESS (user, 2026-12-10): 1024 tiles = 16,000 m^2 of water surface, doubling to 4096
+constexpr uint32_t kNoTile = 0xFFFFFFFFu;
+struct TileStore {
+    std::vector<Brick*> owner;        // tile -> its brick (nullptr: free); the size is the capacity
+    std::vector<int> freeTiles;       // handed out from the back
+    int used = 0;
+    std::vector<Brick*> feed;         // bricks whose records wait for an upload (Brick::tileFeed)
+    std::vector<int> headDirty;       // tiles whose neighbour words changed
+    std::vector<uint8_t> headQueued;  // per tile: in headDirty
+    ComputeBuffer buf, listTiles;     // the tiles; per dispatch-list entry its tile (the flow pack's binding 4)
+    int bufTiles = 0;                 // tiles the buffer holds (0: not made)
+    long long dispatchSeq = 0;        // GpuTick calls: Brick::recDispatch equal to it = the last dispatch wrote the brick's tile
+    uint32_t tick = 0;                // stamped on the tiles written this tick
+    // Fluid::GetTileStats
+    long long refused = 0, syncs = 0, upBytes = 0, upTiles = 0, gpuTiles = 0;
+    long long checks = 0, checkedTiles = 0, checkedGpu = 0, checkedColumns = 0, checkedSimple = 0, checkedComplex = 0, mismatches = 0;
+} T;
+
+inline void TileHeadDirty(int t) { if (!T.headQueued[t]) { T.headQueued[t] = 1; T.headDirty.push_back(t); } }
+inline void TileNeighboursDirty(const Brick& b) { for (const Brick* o : b.nbr) if (o && o->tile >= 0) TileHeadDirty(o->tile); }
+
+// A tile for a brick; false when the store is full (the brick stays on the marched mesh: nothing disappears).
+bool TileAlloc(Brick& b) {
+    if (T.freeTiles.empty()) {
+        const int cap = (int)T.owner.size();
+        if (cap >= kTilesMax) { ++T.refused; return false; }
+        const int grown = cap ? cap * 2 : kTilesStart;
+        T.owner.resize(grown, nullptr); T.headQueued.resize(grown, 0);
+        for (int t = grown - 1; t >= cap; --t) T.freeTiles.push_back(t); // the lowest first
+    }
+    const int t = T.freeTiles.back(); T.freeTiles.pop_back();
+    T.owner[t] = &b; b.tile = t; b.tileNew = true; ++T.used;
+    TileHeadDirty(t); TileNeighboursDirty(b);
+    return true;
+}
+void TileRelease(Brick& b) {
+    T.owner[b.tile] = nullptr; T.freeTiles.push_back(b.tile); --T.used;
+    b.tile = -1; b.tileNew = false;
+    TileNeighboursDirty(b);
+}
+
+// The CPU feeder's records of one brick, from the CPU's cells and those of the ready bricks over and under it.
+void BrickRecords(Brick& b) {
+    const Brick* up = b.nbr[5] && b.nbr[5]->ready ? b.nbr[5] : nullptr;
+    const Brick* down = b.nbr[4] && b.nbr[4]->ready ? b.nbr[4] : nullptr;
+    const auto word = [](const Brick* o, int i) { return (uint32_t)o->fill[i] | ((uint32_t)o->flags[i] << 8) | ((uint32_t)o->shut[i] << 24); };
+    const int filmMin = WaterField::FilmMinFill();
+    b.rec.resize(256);
+    b.recSimple = b.recWet = 0;
+    for (int col = 0; col < 256; ++col) {
+        uint32_t c[16];
+        for (int z = 0; z < B; ++z) c[z] = word(&b, col + B * B * z);
+        const uint32_t r = FluidKernel::ColumnRecord(c, up ? word(up, col) : FluidKernel::kNoCell, down ? word(down, col + B * B * (B - 1)) : FluidKernel::kNoCell, filmMin);
+        b.rec[col] = r;
+        b.recSimple += FluidKernel::ColClass(r) == FluidKernel::kColSimple ? 1 : 0;
+        b.recWet += r != 0u ? 1 : 0;
+    }
+}
+
+// After a publish computed a brick's records (the step job, in brick order): its tile is handed out or given back, and the
+// records are queued for upload unless the GPU's own are at least as new.
+void TileAfterRecords(Brick& b) {
+    if (b.tile < 0 && b.recSimple > 0) TileAlloc(b);
+    else if (b.tile >= 0 && b.recWet == 0) TileRelease(b);
+    if (b.tile < 0) return;
+    const auto pending = [](const Brick* o) { return o && o->upload; };
+    const bool gpuWrote = gpuMode && b.recDispatch == T.dispatchSeq && !b.upload && !pending(b.nbr[4]) && !pending(b.nbr[5]);
+    if ((b.tileNew || !gpuWrote) && !b.tileFeed) { b.tileFeed = true; T.feed.push_back(&b); }
+}
+
+// Main thread, once a tick before the step (no job running): the tile buffer is made or grown, and the queued neighbour
+// words and CPU records go up. Without compute (a headless server) there is no buffer: the records stay on the bricks.
+void TilesSync() {
+    T.tick = (uint32_t)diagTicks.load();
+    if (T.owner.empty()) return;
+    ++T.syncs;
+    if (!Compute_Available()) {
+        for (Brick* b : T.feed) b->tileFeed = false;
+        T.feed.clear();
+        for (int t : T.headDirty) T.headQueued[t] = 0;
+        T.headDirty.clear();
+        return;
+    }
+    const int cap = (int)T.owner.size();
+    if (T.bufTiles < cap) { // made, or grown: the old tiles are copied, the new ones start empty with no neighbours
+        GpuMemTag gm_("water tiles"); // VRAM accounting (#302)
+        const size_t tileBytes = (size_t)kTileWords * 4;
+        std::vector<uint32_t> init((size_t)(cap - T.bufTiles) * kTileWords, 0u);
+        for (int t = 0; t < cap - T.bufTiles; ++t) for (int f = 0; f < 6; ++f) init[(size_t)t * kTileWords + kTileNbr + f] = kNoTile;
+        ComputeBuffer nb;
+        nb.create((unsigned)(cap * tileBytes));
+        if (T.bufTiles > 0) { // glCopyBufferSubData is GL 3.1 (rlCopyShaderBuffer's direct-state call is 4.5)
+            glBindBuffer(GL_COPY_READ_BUFFER, T.buf.id);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, nb.id);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (GLsizeiptr)(T.bufTiles * tileBytes));
+            glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            T.buf.destroy();
+        }
+        T.buf = nb;
+        T.buf.upload(init.data(), (unsigned)(init.size() * 4), (unsigned)(T.bufTiles * tileBytes));
+        T.bufTiles = cap;
+    }
+    for (int t : T.headDirty) {
+        T.headQueued[t] = 0;
+        const Brick* b = T.owner[t];
+        if (!b) continue;
+        uint32_t nb[6];
+        for (int f = 0; f < 6; ++f) nb[f] = b->nbr[f] && b->nbr[f]->tile >= 0 ? (uint32_t)b->nbr[f]->tile : kNoTile;
+        T.buf.upload(nb, sizeof nb, (unsigned)((t * kTileWords + kTileNbr) * 4));
+        T.upBytes += sizeof nb;
+    }
+    T.headDirty.clear();
+    for (Brick* b : T.feed) {
+        b->tileFeed = false;
+        if (b->tile < 0 || b->rec.size() != 256) continue;
+        static uint32_t words[kTileCur + 1]; // the records with their currents, then the tick: contiguous in the tile
+        for (int c = 0; c < 256; ++c) {
+            words[2 * c] = b->rec[c];
+            words[2 * c + 1] = b->colFlow.size() == 512 ? ((uint32_t)(uint16_t)b->colFlow[2 * c] | ((uint32_t)(uint16_t)b->colFlow[2 * c + 1] << 16)) : 0u;
+        }
+        words[kTileCur] = T.tick;
+        const unsigned at = (unsigned)(b->tile * kTileWords * 4), half = kTileCur * 4;
+        if (b->tileNew) { T.buf.upload(words, half, at); T.upBytes += half; } // a fresh tile has no history: previous = current
+        else { // the tile's last write becomes its previous one, on the GPU
+            glBindBuffer(GL_COPY_READ_BUFFER, T.buf.id);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, T.buf.id);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr)(at + half), (GLintptr)at, (GLsizeiptr)half);
+            glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        }
+        T.buf.upload(words, half + 4, at + half);
+        T.upBytes += half + 4;
+        ++T.upTiles;
+        b->tileNew = false;
+    }
+    T.feed.clear();
+}
+
+// Tests (RAYLIBGAME_WATER_HF_CHECK=1, in lockstep; scenario fluid/column-records): the rule "GPU and C++ column records are
+// equal". Every tick, after the sync and before the step, the tile buffer is downloaded and each tile's current records are
+// compared with the C++ records of its brick: in lockstep the CPU's cells are the GPU's, so the tiles the last dispatch's
+// flow pack wrote must equal them word for word, and so must the uploaded ones (the upload path).
+void TilesCheck() {
+    if (T.bufTiles <= 0) return;
+    static std::vector<uint32_t> all;
+    all.resize((size_t)T.bufTiles * kTileWords);
+    T.buf.download(all.data(), (unsigned)(all.size() * 4));
+    ++T.checks;
+    for (int t = 0; t < T.bufTiles; ++t) {
+        const Brick* b = T.owner[t];
+        if (!b || b->rec.size() != 256) continue;
+        const uint32_t* tw = &all[(size_t)t * kTileWords];
+        ++T.checkedTiles;
+        if (gpuMode && b->recDispatch == T.dispatchSeq && tw[kTileTick] != T.tick) ++T.checkedGpu; // written by the last flow pack, not uploaded since
+        for (int c = 0; c < 256; ++c) {
+            const uint32_t gpu = tw[kTileCur + 2 * c], cpu = b->rec[c];
+            ++T.checkedColumns;
+            T.checkedSimple += FluidKernel::ColClass(cpu) == FluidKernel::kColSimple ? 1 : 0;
+            T.checkedComplex += FluidKernel::ColClass(cpu) == FluidKernel::kColComplex ? 1 : 0;
+            if (gpu == cpu) continue;
+            if (++T.mismatches <= 16)
+                printf("fluid tiles: MISMATCH tick %u brick %d,%d,%d column %d,%d: tile %08x (surface %d bed %d kind %d class %u), C++ %08x (surface %d bed %d kind %d class %u); stamp %u, dispatch %lld of %lld\n",
+                       T.tick, b->bi, b->bj, b->bk, c % B, c / B, gpu, FluidKernel::ColSurface(gpu), FluidKernel::ColBed(gpu), FluidKernel::ColKind(gpu), FluidKernel::ColClass(gpu),
+                       cpu, FluidKernel::ColSurface(cpu), FluidKernel::ColBed(cpu), FluidKernel::ColKind(cpu), FluidKernel::ColClass(cpu), tw[kTileTick], b->recDispatch, T.dispatchSeq);
+        }
+    }
+}
+
+// A new world or a load: every tile and the buffer go (the bricks holding them go with their sites).
+void TilesReset() {
+    T.owner.clear(); T.freeTiles.clear(); T.headQueued.clear(); T.headDirty.clear(); T.feed.clear();
+    T.used = 0;
+    if (T.buf.id) T.buf.destroy();
+    T.bufTiles = 0;
+}
+
 std::vector<Command> jobCommands;
-bool gInlineGpu = false;   // GPU lockstep: RunJob runs on the main thread and calls GpuTick itself (#680)
+bool gInlineGpu = false;  // GPU lockstep: RunJob runs on the main thread and calls GpuTick itself (#680)
 void GpuTick(int n);       // GPU mode's step (below)
 
 void RunJob() {
@@ -1235,6 +1443,7 @@ void RunJob() {
         std::shared_ptr<WaterField::Brick> pb;
         int box[8][7]; int boxes = 0; // per 8^3 octant: cell range (x0 y0 z0 x1 y1 z1, brick-local) and the largest change
         bool settledNow = false, flip = false;
+        bool records = false; // its column records were computed this publish (#3450)
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1275,6 +1484,7 @@ void RunJob() {
                         }
                 if (dried) { b.changed = true; b.statSet = false; if (gpuMode && b.slot >= 0) b.upload = true; }
             }
+            if (TilesOn()) b.recDirty = b.changed || b.rec.empty(); // (#3450) its column records are computed again below
             if (b.changed || !b.statSet) { // kinds in the brick (bit k), wet cells, volumes: recounted when it changed
                 uint8_t kindsHere = 0;
                 int wet = 0, vol = 0, other = 0, solid = 0;
@@ -1416,7 +1626,7 @@ void RunJob() {
             for (int o = 0; o < 8; ++o) { c0[o][0] = c0[o][1] = c0[o][2] = B; c1[o][0] = c1[o][1] = c1[o][2] = -1; }
             const int filmMin = WaterField::FilmMinFill();
             for (int i = 0; i < B3; ++i) {
-                // A cell crossing the film rule (wet <-> dry, ~1 cm, #3420) redraws even when it moved under 6 units: a film cell
+                // A cell crossing the film rule (wet <-> dry, ~0.5 cm, #3420) redraws even when it moved under 6 units: a film cell
                 // draining to 0 or gaining 1-5 units left a hole or a patch until a neighbour's change rebuilt the chunk.
                 const bool v = !b.drawnSet || abs((int)b.disp[i] - (int)b.drawn[i]) >= 6 || ((b.disp[i] >= filmMin) != (b.drawn[i] >= filmMin)) || ((b.flags[i] ^ b.drawnFlags[i]) & kSolid) ||
                                (b.disp[i] && ((b.flags[i] ^ b.drawnFlags[i]) & kKindMask)) || (movedFlip && b.disp[i] > 0 && b.disp[i] < 64) ||
@@ -1441,6 +1651,21 @@ void RunJob() {
         const int n = (int)outs.size();
         const int parts = std::max(1, std::min(n / 64, (int)std::thread::hardware_concurrency()));
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
+        // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
+        // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.
+        if (TilesOn()) {
+            ParallelParts(WorldJobs(), parts, [&](int part) {
+                for (int k = part; k < n; k += parts) {
+                    Brick& b = *outs[k].b;
+                    outs[k].records = b.recDirty || (b.nbr[4] && b.nbr[4]->recDirty) || (b.nbr[5] && b.nbr[5]->recDirty);
+                    if (outs[k].records) BrickRecords(b);
+                }
+            }, -3.0f, JobTag::Fluid);
+            for (PubOut& out : outs) {
+                out.b->recDirty = false;
+                if (out.records) TileAfterRecords(*out.b);
+            }
+        }
     }
     for (PubOut& out : outs) {
         const Brick& b = *out.b;
@@ -1785,6 +2010,28 @@ void dispatchFlowPack(size_t count, int bricks) {
     G.flowPack.setInt("columns", G.colOn ? 1 : 0); // #855: column records sit at run bottoms, with the units moved
     { FluidKernel::Params kp; kp.setCell(cs, ColumnCells()); G.flowPack.setFloat("unitFlow", 1.0f / ((kGpuSubstepSeconds / SubstepScale()) * kp.units)); }
     G.a.bind(0); G.list.bind(3); G.faceN.bind(9); G.flowPacked.bind(13);
+    // The water surface's column records (#3450): the listed bricks that hold a tile get theirs written in the same pass
+    // (bindings 2, 4 and 5; the step binds its own buffers there again before its next dispatch).
+    const bool records = TilesOn() && T.bufTiles > 0;
+    G.flowPack.setInt("records", records ? 1 : 0);
+    if (records) {
+        static std::vector<uint32_t> tileOf;
+        tileOf.resize(count);
+        for (size_t li = 0; li < count; ++li) {
+            Brick* br = G.owner[G.lastList[li]];
+            const bool has = br && br->tile >= 0 && br->tile < T.bufTiles;
+            tileOf[li] = has ? (uint32_t)br->tile : kNoTile;
+            if (has) { br->recDispatch = T.dispatchSeq; ++T.gpuTiles; }
+        }
+        const unsigned listBytes = (unsigned)(count * 4);
+        if (!T.listTiles.id) T.listTiles.create(std::max(listBytes * 2, 256u));
+        else if (T.listTiles.bytes < listBytes) T.listTiles.resize(listBytes * 2);
+        T.listTiles.upload(tileOf.data(), listBytes);
+        T.upBytes += listBytes;
+        G.flowPack.setInt("filmMin", WaterField::FilmMinFill());
+        G.flowPack.setUint("tick", T.tick);
+        G.nbrs.bind(2); T.listTiles.bind(4); T.buf.bind(5);
+    }
     G.flowPack.dispatch(1, bricks);
 }
 
@@ -1936,6 +2183,7 @@ void GpuReadback() {
 
 void GpuTick(int n) {
     ++diagDispatches;
+    ++T.dispatchSeq; // (#3450) a tile is the GPU's only if this dispatch's flow pack writes it
     G.sinkOn = false;
     for (auto& s : sites) for (const Site::Release& r : s->releases) G.sinkOn = G.sinkOn || r.piece >= 0;
     static int sinkTick = 0;
@@ -2352,6 +2600,7 @@ void Fluid::Reset() {
     WaitIdle();
     std::lock_guard<std::mutex> lock(simMx);
     GpuReset(); // the GPU pool forgets its bricks (before the sites holding them go)
+    TilesReset(); // and the water surface's tiles (#3450)
     partSnaps.clear(); // build parts are read again from the new world (#391)
     sites.clear();
     refs.clear();
@@ -2365,6 +2614,16 @@ void Fluid::Reset() {
     WaterField::Clear(); // only generated water until the simulation publishes again
     WaterSurface::Clear(); // the old world's water surface map (#639): a new field may reuse its address
     accum = 0.0;
+}
+
+Fluid::TileStats Fluid::GetTileStats() {
+    std::lock_guard<std::mutex> lock(simMx);
+    TileStats s;
+    s.tiles = T.used; s.capacity = (int)T.owner.size(); s.onGpu = T.bufTiles > 0;
+    s.refused = T.refused; s.syncs = T.syncs; s.uploadBytes = T.upBytes; s.uploadedTiles = T.upTiles; s.gpuTiles = T.gpuTiles;
+    s.checks = T.checks; s.checkedTiles = T.checkedTiles; s.checkedGpuTiles = T.checkedGpu;
+    s.checkedColumns = T.checkedColumns; s.checkedSimple = T.checkedSimple; s.checkedComplex = T.checkedComplex; s.mismatches = T.mismatches;
+    return s;
 }
 
 void Fluid::OnTerrainEdit(Planetoid& body, Vector3 localCentre, float radius, bool adds) {
@@ -2739,6 +2998,10 @@ static void CrustLava() {
     }
 }
 
+static double gLockstepOrigin = 0.0;   // sim time of tick 0 of the lockstep grid (#3427)
+static long long gLockstepLast = -1;   // the last lockstep tick run
+void Fluid::LockstepAnchor() { gLockstepOrigin = SimTime(); gLockstepLast = -1; }
+
 void Fluid::Update(Scene& world, float dt) {
     CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
@@ -2749,10 +3012,9 @@ void Fluid::Update(Scene& world, float dt) {
     if (lockstep) {
         // Ticks on the simulation's clock (#814): accumulating frame times put them at a phase the frames before play (the
         // loading screen) decided, so two identical runs poured into different ticks.
-        static long long lastTick = -1;
-        const long long tick = (long long)std::floor(SimTime() / kTickSeconds + 1e-9);
-        if (tick == lastTick) return;
-        lastTick = tick;
+        const long long tick = (long long)std::floor((SimTime() - gLockstepOrigin) / kTickSeconds + 1e-9);
+        if (tick == gLockstepLast) return;
+        gLockstepLast = tick;
         accum = kTickSeconds;
     }
     if (accum < kTickSeconds) return;
@@ -2774,6 +3036,11 @@ void Fluid::Update(Scene& world, float dt) {
         std::lock_guard<std::mutex> lock(simMx); // free: no job is running
         static bool decided = false;
         if (!decided) { decided = true; gpuMode = !EnvFlag("FLUID_CPU") && GpuInit(); }
+        if (TilesOn()) { // (#3450) the water surface's tiles: the last publish's uploads, before this tick's dispatch
+            TilesSync();
+            static const bool check = EnvFlag("RAYLIBGAME_WATER_HF_CHECK") && lockstep;
+            if (check) TilesCheck();
+        }
         if (gpuMode && !G.lastList.empty()) work = true; // the last dispatch's results still to read back
         for (auto& s : sites) {
             if (!s->pending.empty()) work = true;
@@ -3695,5 +3962,83 @@ TEST(FluidReclassify, ReclassifyWithNoChangeKeepsEveryCellBitIdentical) {
     EXPECT_GT(rig.Owed(), 0);
     const long long unplaced = PlaceOwed(rig.site);
     ExpectBalanced(rig, total, unplaced);
+}
+
+// ---- The water surface's tiles (#3450): the store's table and the CPU feeder's records (no GL) ----
+namespace {
+// A ready brick with rows 0..floor-1 solid and `depth` fill units of water standing on them in every column.
+std::unique_ptr<Brick> PoolBrick(int floorRows, int depth) {
+    auto b = std::make_unique<Brick>();
+    b->ready = true;
+    for (int z = 0; z < floorRows; ++z) for (int i = 0; i < B * B; ++i) b->flags[i + B * B * z] = kSolid;
+    for (int z = floorRows; z < B && depth > 0; ++z, depth -= 255) for (int i = 0; i < B * B; ++i) b->fill[i + B * B * z] = (uint8_t)std::min(255, depth);
+    return b;
+}
+}
+
+TEST(FluidTiles, ABricksRecordsReadTheBricksOverAndUnderIt) {
+    auto low = PoolBrick(4, 12 * 255), high = PoolBrick(0, 300); // a pool filling `low` to its top and 300 units into `high`
+    low->nbr[5] = high.get(); high->nbr[4] = low.get();
+    BrickRecords(*low); BrickRecords(*high);
+    EXPECT_EQ(low->recSimple, 0) << "the surface is in the brick above";
+    EXPECT_EQ(low->recWet, 256);
+    EXPECT_TRUE(FluidKernel::ColJoinsAbove(low->rec[37]));
+    EXPECT_EQ(high->recSimple, 256);
+    EXPECT_TRUE(FluidKernel::ColJoinsBelow(high->rec[37]));
+    EXPECT_EQ(FluidKernel::ColSurface(high->rec[37]), 300);
+    // A brick still being classified is no neighbour, as on the GPU (no slot): the lower pool's top is then open.
+    high->ready = false;
+    BrickRecords(*low);
+    EXPECT_EQ(low->recSimple, 256);
+}
+
+TEST(FluidTiles, TheStoreGrowsFrom1024To4096ThenRefusesAndReusesReleasedTiles) {
+    TilesReset();
+    // Three bricks watched; one stand-in takes every other tile (the table only keeps the pointer).
+    auto first = std::make_unique<Brick>(), seventh = std::make_unique<Brick>(), late = std::make_unique<Brick>(), filler = std::make_unique<Brick>();
+    EXPECT_TRUE(TileAlloc(*first));
+    EXPECT_EQ(first->tile, 0);
+    EXPECT_TRUE(first->tileNew);
+    EXPECT_EQ((int)T.owner.size(), kTilesStart);
+    for (int k = 1; k < kTilesMax; ++k) {
+        ASSERT_TRUE(TileAlloc(k == 7 ? *seventh : *filler)) << k;
+        ASSERT_EQ((k == 7 ? *seventh : *filler).tile, k) << "tiles are handed out in order and keep their numbers when the store grows";
+    }
+    EXPECT_EQ((int)T.owner.size(), kTilesMax);
+    EXPECT_EQ(T.used, kTilesMax);
+    const long long refused = T.refused;
+    EXPECT_FALSE(TileAlloc(*late));
+    EXPECT_EQ(late->tile, -1);
+    EXPECT_EQ(T.refused, refused + 1);
+    TileRelease(*seventh);
+    EXPECT_EQ(seventh->tile, -1);
+    EXPECT_TRUE(TileAlloc(*late));
+    EXPECT_EQ(late->tile, 7);
+    TilesReset();
+    EXPECT_EQ(T.used, 0);
+    EXPECT_TRUE(T.owner.empty());
+}
+
+TEST(FluidTiles, ABrickTakesATileWithItsFirstSimpleColumnAndGivesItBackDry) {
+    TilesReset();
+    auto b = PoolBrick(4, 100), side = PoolBrick(4, 100);
+    b->nbr[1] = side.get(); side->nbr[0] = b.get();
+    BrickRecords(*b); TileAfterRecords(*b);
+    BrickRecords(*side); TileAfterRecords(*side);
+    ASSERT_GE(b->tile, 0);
+    ASSERT_GE(side->tile, 0);
+    EXPECT_TRUE(b->tileFeed) << "a fresh tile is seeded from the C++ records";
+    EXPECT_EQ(T.feed.size(), 2u);
+    EXPECT_NE(std::find(T.headDirty.begin(), T.headDirty.end(), b->tile), T.headDirty.end()) << "its neighbour words go up: the brick beside it took a tile";
+    // A film under the drawing limit holds no simple column but is still water: the tile stays. Dry: it goes.
+    b->fill.fill(0);
+    for (int i = 0; i < B * B; ++i) b->fill[i + B * B * 4] = 2;
+    BrickRecords(*b); TileAfterRecords(*b);
+    EXPECT_EQ(b->recSimple, 0);
+    EXPECT_GE(b->tile, 0);
+    b->fill.fill(0);
+    BrickRecords(*b); TileAfterRecords(*b);
+    EXPECT_EQ(b->tile, -1);
+    TilesReset();
 }
 #endif

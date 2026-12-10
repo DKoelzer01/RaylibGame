@@ -68,6 +68,23 @@ std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     return r;
 }
 
+// (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
+// perf/ measures frame and pass times, and the draw is most of what they time.
+static bool NeedsPictures(const ScenarioDef& d) {
+    if (d.needsRender || d.legacyDrives || d.hasTag("visual")) return true;
+    for (const char* area : { "visual/", "light/", "perf/" }) if (d.name.rfind(area, 0) == 0) return true;
+    return false;
+}
+
+// (#3408) RAYLIBGAME_SCENARIO_PICTURES=skip on a runner that can't draw (the PC runner, WSL D3D12); =only in the server
+// GPU job, which runs those. Unset or any other value: every match runs.
+static bool PictureFilterKeeps(const char* mode, bool needsPictures) {
+    if (!mode) return true;
+    if (strcmp(mode, "skip") == 0) return !needsPictures;
+    if (strcmp(mode, "only") == 0) return needsPictures;
+    return true;
+}
+
 namespace {
 
 struct Entry { std::string name, file; ScenarioBuild build; };
@@ -108,8 +125,9 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
     std::vector<std::string> parts;
     for (size_t a = 0; a <= sel.size();) { const size_t b = std::min(sel.find(',', a), sel.size()); if (b > a) parts.push_back(sel.substr(a, b - a)); a = b + 1; }
     const std::set<std::string> skip = SkipList();
+    const char* pic = getenv("RAYLIBGAME_SCENARIO_PICTURES");
     std::vector<ScenarioDef> out;
-    std::string skipped;
+    std::string skipped, leftPic;
     for (ScenarioDef& d : AllDefs()) {
         bool named = false, byTag = false;
         for (const std::string& p : parts) {
@@ -117,9 +135,11 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
             else if (p == "all" || (p.rfind("tag:", 0) == 0 && d.hasTag(p.substr(4)))) byTag = true;
         }
         if (!named && byTag && skip.count(d.name)) { skipped += (skipped.empty() ? "" : ", ") + d.name; continue; }
+        if ((named || byTag) && !PictureFilterKeeps(pic, NeedsPictures(d))) { leftPic += (leftPic.empty() ? "" : ", ") + d.name; continue; }
         if (named || byTag) out.push_back(std::move(d));
     }
     if (!skipped.empty()) printf("scenario: left out by the skip list (#2121, nightly only): %s\n", skipped.c_str());
+    if (!leftPic.empty()) printf("scenario: left out by RAYLIBGAME_SCENARIO_PICTURES=%s (#3408): %s\n", pic, leftPic.c_str());
     return out;
 }
 
@@ -162,6 +182,7 @@ struct Run {
     struct StepTime { std::string name; double sim = 0.0, wall = 0.0; bool done = false; };
     std::vector<StepTime> stepTimes;
     int step = 0;
+    long long simStartTick = 0, stepTick = 0; // the sim ticks of simStart and stepSim: c.T and c.t are exact multiples of 1/kSimHz (#3427)
     double simStart = -1.0, stepSim = 0.0, wallStart = 0.0, stepWall = 0.0, lastBeat = 0.0, startedAt = 0.0;
     // (#2119, #2335) Sim seconds of the current step spent held by wall-clock work: a step while the world streams or
     // builds, a loading screen, or the sim running ahead of the wall in a named wall wait (c.waitingForWall, realTime).
@@ -450,14 +471,6 @@ ScenarioRegistrar::ScenarioRegistrar(const char* name, const char* file, Scenari
 
 bool Scenario_Active() { return R.active; }
 
-// (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
-// perf/ measures frame and pass times, and the draw is most of what they time.
-static bool NeedsPictures(const ScenarioDef& d) {
-    if (d.needsRender || d.legacyDrives || d.hasTag("visual")) return true;
-    for (const char* area : { "visual/", "light/", "perf/" }) if (d.name.rfind(area, 0) == 0) return true;
-    return false;
-}
-
 void Scenario_PrepareArgs(int& argc, char**& argv) {
     std::string sel, outDir;
     bool list = false, parity = false;
@@ -576,6 +589,8 @@ bool Scenario_Frame(Scene& world) {
     const double now = Wall();
     gLastTouch = now; // (#1422) the watchdog's clock
     if (R.simStart < 0.0) {
+        Fluid::LockstepAnchor(); // (#3427)
+        R.simStartTick = R.stepTick = SimTick();
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
         R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
@@ -607,8 +622,10 @@ bool Scenario_Frame(Scene& world) {
     ScenarioCtx c{ world };
     c.body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     c.field = c.body ? dynamic_cast<const PlanetField*>(c.body->field.get()) : nullptr;
-    c.T = SimTime() - R.simStart;
-    c.t = SimTime() - R.stepSim;
+    // From the tick counts, not SimTime() differences: a step's `c.t >= 0.1` (a pour every 0.1 s) came out one frame apart in
+    // two runs whose steps began at different absolute times, as the subtraction rounds differently there (#3427).
+    c.T = (double)(SimTick() - R.simStartTick) / (double)kSimHz;
+    c.t = (double)(SimTick() - R.stepTick) / (double)kSimHz;
     c.wall = now - R.stepWall;
     c.clock = c.t - R.stepHeld;
     c.frame = R.frames++;
@@ -649,7 +666,8 @@ bool Scenario_Frame(Scene& world) {
         printf("scenario: %s: step '%s' done after %.1f s sim\n", R.def.name.c_str(), st.name.c_str(), SimTime() - R.stepSim);
         R.waiting.clear();
         R.wallWait = false;
-        R.stepSim = SimTime(); R.stepWall = now; R.stepHeld = 0.0;
+        R.stepSim = SimTime(); R.stepTick = SimTick(); R.stepWall = now; R.stepHeld = 0.0;
+        Fluid::LockstepAnchor(); // (#3427) the water's ticks at fixed offsets from this step's start, whichever frame that was
         if (++R.step >= (int)R.def.steps.size()) {
             int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
             Finish(failed || R.checks.empty() ? "FAIL" : "PASS", failed ? FailedChecksReason(R.checks) : R.checks.empty() ? "no checks" : "");
@@ -1073,5 +1091,14 @@ TEST(Scenario, ReplaceFileOverwrites) {
     fclose(f);
     EXPECT_STREQ(buf, "new");
     fs::remove_all(dir, ec);
+}
+// (#3408) The PC runner skips scenarios that look at the screen; the server GPU job runs only those.
+TEST(ScenarioPictures, FilterModes) {
+    EXPECT_TRUE(PictureFilterKeeps(nullptr, true));
+    EXPECT_TRUE(PictureFilterKeeps("", false));
+    EXPECT_FALSE(PictureFilterKeeps("skip", true));
+    EXPECT_TRUE(PictureFilterKeeps("skip", false));
+    EXPECT_TRUE(PictureFilterKeeps("only", true));
+    EXPECT_FALSE(PictureFilterKeeps("only", false));
 }
 #endif

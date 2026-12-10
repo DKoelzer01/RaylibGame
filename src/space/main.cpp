@@ -147,6 +147,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "factory.h"
 #include "machineact.h"
 #include "skillplay.h"
+#include "gearbenchplay.h"
 #include "fluid.h"
 #include "fluidkernel.h" // --test-half (#968): FluidKernel::HalfRound
 #include "watersurface.h"
@@ -1377,9 +1378,9 @@ int main(int argc, char** argv)
     bool msaa = true;
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--no-msaa") msaa = false;
     if (!msaa) SceneTarget_ForceAntiAliasing(0, false); // (#1610) the scene too, whatever the settings say
-    for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--aa") { // (#1610) --aa off|fxaa|2x|4x: the scene's anti-aliasing (captures, A/Bs)
+    for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--aa") { // (#1610) --aa off|fxaa|2x|4x|taa: the scene's anti-aliasing (captures, A/Bs)
         const std::string a = argv[i + 1];
-        SceneTarget_ForceAntiAliasing(a == "4x" ? 4 : a == "2x" ? 2 : 0, a == "fxaa");
+        SceneTarget_ForceAntiAliasing(a == "4x" ? 4 : a == "2x" ? 2 : 0, a == "fxaa", a == "taa"); // (#3430) taa: the temporal resolve, one sample
     }
     for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--render-scale") { // (#3383) --render-scale 67 (or 0.67): the 3D scene's size, per side (captures, A/Bs)
         const float v = (float)atof(argv[i + 1]);
@@ -1833,7 +1834,7 @@ int main(int argc, char** argv)
         gJoin.syncHold = false; // the bodies exist now: the sync's messages (held since the Welcome) are handled next update
         // (#334) the server owns the animals: none decided here; a swing at one is a request to the server
         gAnimalsReplicated = true; Animals_Reset();
-        gAnimalHitRequest = [](uint64_t netId, int flags) { NetClient_HitAnimal(gJoin, netId, flags); }; // (#1509) flags
+        gAnimalHitRequest = [](uint64_t netId, int flags, const std::string& item, const std::string& data) { NetClient_HitAnimal(gJoin, netId, flags, item, data); }; // (#1509) flags
         gFireRequest = [](const MsgFire& f) { NetClient_Fire(gJoin, f); }; // (#1222) throws and shots: the server's
         gFireSession = gJoin.welcome.session; // (#2682) and our own come back with this owner
         gNavSharePin = [](bool add, const NavPin& p) { return NetClient_SendMapPin(gJoin, add, p.body, p.dir, p.name); }; // (#1886) the team's map pins
@@ -1846,6 +1847,7 @@ int main(int argc, char** argv)
         gCraftRequest = [](int index, const std::string& output, int count, bool useChests, bool recursive) { NetClient_Craft(gJoin, index, output, count, useChests, recursive); }; // (#338) and our crafting
         gSkillSpendRequest = [](const std::string& perk) { NetClient_SkillSpend(gJoin, perk); }; // (#920) perk points are the server's
         gSkillSlotRequest = [](const std::string& perk, bool slot) { NetClient_SkillSlot(gJoin, perk, slot); }; // (#3377)
+        gGearBenchRequest = [](int op, const std::string& item, const std::string& data, const std::string& affix) { NetClient_GearBench(gJoin, op, item, data, affix); }; // (#3353)
         gTomeUnlockRequest = [](const std::string& page) { NetClient_SendTomeUnlock(gJoin, page); }; // (#2592) and the team's tome pages
         // (#335) plants and farms are the server's: a fell, sowing, harvesting and tilling are requests
         gPlantRequest = [](Planetoid& b, uint64_t id) { NetClient_PlantAction(gJoin, 1, b.netId, id, Vector3{}, ""); };
@@ -14666,7 +14668,7 @@ int main(int argc, char** argv)
                     NetClient_SaveCache(world, WorldSavePath(), gJoin.welcome.seed, gJoin.welcome.fingerprint);
                     NetClient_Disconnect(gJoin);
                 }
-                gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
+                gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
                 gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gBeltToolNetEdit = nullptr;
                 gPlantRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
@@ -14774,6 +14776,7 @@ int main(int argc, char** argv)
                     Animals_Reset();
                     Particles_Clear();
                     SpellFx_Clear(); // (#2703)
+                    Nav_ReleaseMaps(); // (#3439)
                     worldFresh = false;
                     toMenu();
                     if (cancel && wasJoined) Menu_MultiplayerFailed(wasHosting, wasHosting ? "Hosting cancelled: the server stopped" : "Joining cancelled"); // back where the join started

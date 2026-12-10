@@ -96,6 +96,8 @@ ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from
     h.owner = p.s.owner; h.damage = p.s.damage; h.session = session; h.creature = creature; h.pierceLeft = p.s.pierce; h.bouncesLeft = p.s.bounces; h.tag = p.s.tag; h.authoritative = p.s.authoritative;
     h.item = p.s.item; h.itemData = p.s.itemData; h.normal = normal;
     h.addedAmount = p.s.addedAmount; h.addedType = p.s.addedType;
+    h.critChance = p.s.critChance; h.critBonus = p.s.critBonus;
+    h.launcher = p.s.launcher;
     return it->second(h);
 }
 }

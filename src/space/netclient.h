@@ -238,7 +238,7 @@ bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page);
 uint32_t NetClient_Cast(NetClient& c, uint32_t book, int slot, uint64_t hint, int predictedWindupMs = kCastPredictedWindupMs);
 // Tests: one CastRequest as given, below the gate (the server's Busy and NetGuard are reached this way).
 bool NetClient_SendCastRaw(NetClient& c, const MsgCastRequest& m); // (#2592) write a tome page for the team: the server decides, TomePages answers
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
 void NetClient_Fire(NetClient& c, const MsgFire& f); // (#1222) a throw or shot: the server makes it from what it keeps for us
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)
 void NetClient_UseItem(NetClient& c, const std::string& item);       // (#337) eat or use an item: the server applies it to its copy
@@ -246,6 +246,7 @@ void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, cons
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data = {}); // (#865) a pile at the feet, made by the server; data (#1446): that one item
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count);         // (#866) creative items ("" clears the inventory)
 void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem); // (#1219)

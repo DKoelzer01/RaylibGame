@@ -82,6 +82,8 @@ struct ProjSpawn {
     // resisted on their own type. 0: none.
     float addedAmount = 0.0f;
     DamageType addedType = DamageType::Heat;
+    float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
 
@@ -107,6 +109,8 @@ struct ProjHit {
     // (#3386) ProjSpawn::addedAmount / addedType
     float addedAmount = 0.0f;
     DamageType addedType = DamageType::Heat;
+    float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     bool authoritative = true;
     std::string item, itemData;
 };

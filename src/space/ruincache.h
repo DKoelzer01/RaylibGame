@@ -11,6 +11,7 @@
 #include <vector>
 #include "caches.h"
 #include "cacheopeners.h" // kCacheOpened, CacheOpened (the factory reads them too)
+#include "inventory.h"    // InvSlot: the gear copies a cache rolls out
 #include "plots.h"
 
 class Planetoid;
@@ -33,10 +34,17 @@ uint64_t CacheId(const Planetoid& body, const Plot& plot, const Part& p);
 // The opening team's progress, as the roll takes it: its research, and its tier as the highest tier of its done nodes.
 CacheTeam CacheTeamOf(int team);
 
+// (#3352) The gear a cache rolls for its opener: the opener's id (0 = the local or host player, else the session id) and
+// combat level in; the copies it rolled out (not added to the inventory: the caller adds them as instances, after its
+// inventory deltas).
+struct CacheGear { uint32_t player = 0; int combatLevel = 0; std::vector<InvSlot> found; };
+
 // The authority opens it: checks it is sealed and the need, spends it, rolls, applies the parts to `inv` (what doesn't fit
 // goes to `overflow`) and the team rewards, and marks the part opened (the edits for the clients). False + why: nothing done.
+// `gear` (nullptr: no gear is rolled, as before) takes the gear drop, and adds its line to `rolls`.
 bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team, std::vector<CacheRoll>& rolls,
-                std::vector<std::pair<std::string, int>>& overflow, std::vector<PartEdit>* edits, std::string* why);
+                std::vector<std::pair<std::string, int>>& overflow, std::vector<PartEdit>* edits, std::string* why,
+                CacheGear* gear = nullptr);
 
 // The opener's screen: the rolls' lines for a few seconds, and the hold ring while E is held (progress 0..1, <0 none).
 void RuinCache_ShowResult(CacheKind kind, const std::vector<std::string>& lines);

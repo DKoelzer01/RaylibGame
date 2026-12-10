@@ -1088,9 +1088,9 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
     return (int)edits.size();
 }
 
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags) {
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags, const std::string& item, const std::string& data) {
     if (c.state != NetClient::State::Joined || !netId) return;
-    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3) });
+    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3), item, data });
 }
 void NetClient_Fire(NetClient& c, const MsgFire& f) {
     if (c.state != NetClient::State::Joined || !f.body) return;
@@ -1123,6 +1123,11 @@ void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSlot q; q.perk = perk; q.slot = slot;
+    SendMsg(c, q);
+}
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || item.empty()) return;
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)
