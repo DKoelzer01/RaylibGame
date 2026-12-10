@@ -1750,6 +1750,17 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_EQ(fireBack.item, "packed_coke");
     MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
+    MsgGearBench big; big.op = 2; big.item = std::string(64, 'a'); big.data = "h=" + std::string(253, 'a'); big.affix = std::string(24, 'b'); // (#3353) item 64, data 255, affix 24
+    MsgGearBench back;
+    EXPECT_TRUE(RoundTrip(big, back)) << "the largest bench request (#3353) reaches the server";
+    EXPECT_EQ(back.item.size(), 64u);
+    EXPECT_EQ(back.data.size(), 255u);
+    EXPECT_EQ(back.affix.size(), 24u);
+    EXPECT_EQ(back.op, 2);
+    big.op = 1; big.affix.clear();
+    EXPECT_TRUE(RoundTrip(big, back)) << "a salvage needs no affix";
+    big.op = 2;
+    EXPECT_FALSE(RoundTrip(big, back)) << "an affix request names an affix";
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;
     EXPECT_TRUE(RoundTrip(q, qBack)) << "the till request (kind Till) reaches the server";
