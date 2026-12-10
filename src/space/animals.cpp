@@ -656,9 +656,31 @@ static std::vector<EliteTag> gEliteTags; // (#3355) this frame's tags, built in 
 static std::unordered_map<uint64_t, double> gEliteFx; // (#3355 PR C) by netId: when each elite's next puff is due
 
 // (#3355 PR C) The tell's colour: the elite mod's row colour; plain white when its row is missing.
-Color EliteTell(const Animal& a) {
+static Color EliteTell(const Animal& a) {
     const EliteMod* m = a.elite ? Elites_Mod(a.elite) : nullptr;
     return m ? Color{ m->r, m->g, m->b, 255 } : WHITE;
+}
+
+// (#3355 PR C) The tell's pulse: a 0.5-1.0 sine at ~3 rad/s.
+static float ElitePulse(float t) { return 0.5f + 0.5f * sinf(t * 3.0f); }
+
+// (#3355) Shade `c` 35% toward the tell colour `tell`.
+static Color EliteShadeToward(Color c, Color tell) {
+    auto mix = [](unsigned char a, unsigned char b) { return (unsigned char)(a + (b - a) * 0.35f); };
+    return Color{ mix(c.r, tell.r), mix(c.g, tell.g), mix(c.b, tell.b), c.a };
+}
+
+// (#3355 PR C) The elite's pulsing wire aura: two boxes in the tell colour, drawn at the current matrix.
+static void DrawEliteAura(const Species& s, const Animal& a, bool humanoid) {
+    if (!a.elite) return;
+    const Color tc = EliteTell(a);
+    const unsigned char al = (unsigned char)(120 + 135 * ElitePulse((float)GameClock()));
+    for (float g : { 1.18f, 1.30f }) {
+        if (humanoid)
+            DrawCubeWires({ 0, 1.0f, 0 }, 0.9f * g, 1.9f * g, 0.9f * g, Color{ tc.r, tc.g, tc.b, al });
+        else
+            DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * g, s.size.y * (g + 0.05f), s.size.x * g, Color{ tc.r, tc.g, tc.b, al });
+    }
 }
 
 // (#3355 PR C) The name tag's shield bar fraction: the barrier's share of 0.40 x its species' health; 2.0 = no bar.
@@ -3259,6 +3281,13 @@ void Animals_SubmitArt(Scene& world) {
             tint.add(m.materialIndex("slime"), lin((unsigned char)((s.body.r + oc.r) / 2)), lin((unsigned char)((s.body.g + oc.g) / 2)), lin((unsigned char)((s.body.b + oc.b) / 2)));
             tint.add(m.materialIndex("ore"), lin(oc.r), lin(oc.g), lin(oc.b));
         }
+        if (a.elite && !s.blob) {
+            const Color tc = EliteTell(a);
+            auto lin = [](unsigned char c) { return powf(c / 255.0f, 2.2f); };
+            const float k = 0.5f;
+            for (int mi = 0; mi < (int)m.materials.size() && mi < 4; ++mi)
+                tint.add(mi, 1.0f + (lin(tc.r) - 1.0f) * k, 1.0f + (lin(tc.g) - 1.0f) * k, 1.0f + (lin(tc.b) - 1.0f) * k);
+        }
         ArtDraw_Submit(model, MatrixMultiply(local, obj), tint, &loco);
     }
     Avatar_SubmitArt(world, humanoids);
@@ -3311,8 +3340,15 @@ void Animals_Draw3D(Scene& world) {
             }
         }
         const float light = 1.0f; // lit by the instance batch shader (sun, shadows, headlamp)
-        auto shade = [&](Color c, float m) { return Color{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; };
+        auto shade = [&](Color c, float m) { Color out{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; return a.elite ? EliteShadeToward(out, EliteTell(a)) : out; };
         if (s.humanoid) { // (#1225) a cave scavenger: the avatar rig in ragged colours, a torch in hand (the thrower: a stone)
+            Matrix m2 = { r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 };
+            if (a.elite) {
+                rlPushMatrix();
+                rlMultMatrixf(MatrixToFloat(m2));
+                DrawEliteAura(s, a, true);
+                rlPopMatrix();
+            }
             humanoids.push_back(HumanoidOf(a, s, *body, v));
             if (s.plankShield) shieldMats.push_back(Matrix{ r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 }); // (#1227)
             continue;
@@ -3329,6 +3365,7 @@ void Animals_Draw3D(Scene& world) {
         }
         else if (s.turret) SentinelEye(s, a);             // (#2672) the charge glow over the sentinel's .glb
         if ((int)i == aimed) DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * 1.15f, s.size.y * 1.1f, s.size.x * 1.15f, YELLOW);
+        DrawEliteAura(s, a, false);
         rlPopMatrix();
     }
     if (!humanoids.empty()) Avatar_Draw3D(world, humanoids); // (#1225)
@@ -3949,6 +3986,29 @@ TEST(AnimalElite, ShieldTagFraction) {
     animals[1].shieldHp = 9.0f; // not Shielded: no bar at all
     EXPECT_FLOAT_EQ(EliteShieldFull(animals[1]), 2.0f);
     animals.clear();
+}
+
+// (#3355 PR C) The tell's colour and shade helpers.
+TEST(AnimalElite, TellColourAndShade) {
+    ASSERT_TRUE(Elites_Load());
+    int venomous = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "venomous") venomous = id;
+    }
+    ASSERT_GT(venomous, 0);
+    const EliteMod* vm = Elites_Mod(venomous);
+    ASSERT_EQ(vm->r, 120); ASSERT_EQ(vm->g, 220); ASSERT_EQ(vm->b, 60);
+    Animal a; a.elite = 0;
+    Color c0 = EliteTell(a);
+    EXPECT_EQ(c0.r, 255); EXPECT_EQ(c0.g, 255); EXPECT_EQ(c0.b, 255); EXPECT_EQ(c0.a, 255);
+    a.elite = (uint8_t)venomous;
+    Color c1 = EliteTell(a);
+    EXPECT_EQ(c1.r, 120); EXPECT_EQ(c1.g, 220); EXPECT_EQ(c1.b, 60); EXPECT_EQ(c1.a, 255);
+    Color mixed = EliteShadeToward(Color{ 100, 100, 100, 255 }, Color{ 200, 0, 0, 255 });
+    EXPECT_NEAR(mixed.r, 135, 1); EXPECT_NEAR(mixed.g, 65, 1); EXPECT_NEAR(mixed.b, 65, 1); EXPECT_EQ(mixed.a, 255);
+    EXPECT_FLOAT_EQ(ElitePulse(0.0f), 0.5f);
+    EXPECT_NEAR(ElitePulse(PI / 6.0f), 1.0f, 1e-3f);
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
