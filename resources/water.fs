@@ -105,7 +105,11 @@ float rayThickness(float dist) {
     return max(wS - clip.w, 0.0) * dist / clip.w;
 }
 const float kFilmThin = 0.06;      // GUESS (#3446) m: under this the water is a film: smooth normal, no carried pattern, no flow foam
-const float kAlphaScale = 0.2;     // GUESS (#3446) m: opacity rises as 1 - exp(-thickness / this); ~1 at 1 m, so deep water is as before
+// (#3446, user 2026-12-10: visibility floor) Thin water must still show. Only the last centimetre fades to nothing at the edge;
+// every wet pixel keeps a floor of opacity, a floor of sky reflection and darkens the ground under it.
+const float kEdgeFade = 0.012;     // GUESS m: opacity reaches its full share at this thickness (the film's soft edge)
+const float kWetAlpha = 0.6;       // GUESS: least opacity of a wet pixel seen from above (the tint over the bed darkens it)
+const float kWetFresnel = 0.12;    // GUESS: least share of the sky reflection on a wet pixel (a still surface from above is 2%)
 
 // (#1164) Small waves: value noise on a 2D plane of the body-aligned position, periodic with the 20 m wrap (so chunks meet
 // without a seam), two octaves drifting at different speeds and directions. A height in metres.
@@ -143,11 +147,12 @@ void main()
     // (#3446) The water's thickness: the depth the vertices carry (signed for generated water), and along the view ray behind
     // this pixel from the depth copy. thin: opacity share (0 at no water); film: 1 where it is a film; tintDepth: the depth the
     // colour is graded by (the smaller of the two, so a bed that rises under the surface shows through).
-    float thin = 1.0, film = 0.0, tintDepth = max(fragDepth, 0.0);
+    float thin = 1.0, film = 0.0, wet = 0.0, tintDepth = max(fragDepth, 0.0);
     if (thickOn != 0 && fragKind == 0 && !below) {
         float ray = rayThickness(dist);
         float vd = max(fragDepth, 0.0);
-        thin = 1.0 - exp(-(ray >= 0.0 ? ray : vd) / kAlphaScale);
+        thin = smoothstep(0.0, kEdgeFade, ray >= 0.0 ? ray : vd);
+        wet = 1.0;
         tintDepth = ray >= 0.0 ? min(vd, ray) : vd;
         film = 1.0 - smoothstep(0.5 * kFilmThin, kFilmThin, tintDepth);
     }
@@ -250,7 +255,7 @@ void main()
         vec4 hit = ssrTrace(fragPosition, rdir);
         refl = mix(refl, hit.rgb, hit.a);
     }
-    vec3 color = mix(mix(deep, shallow, Tr), refl, fresnel);
+    vec3 color = mix(mix(deep, shallow, Tr), refl, max(fresnel, kWetFresnel * wet)); // (#3446) wet: the reflection never falls under its floor
     vec3 h = normalize(sunDir + v);
     // (#3448) The sun's glint is a lobe of exponent 800 (normals spread ~1/sqrt(800) = 2 degrees). Normals that change by
     // more than that across one pixel (ripples smaller than it) add their spread: the exponents combine as 1/s' = 1/s + variance,
@@ -269,7 +274,7 @@ void main()
     // (Fresnel). Seen from below, the surface is a bright, mostly opaque ceiling. The scene's stencil
     // blends one water layer per pixel, so overlapping LOD copies don't double up.
     float alpha = below ? 0.8 : clamp(max(mix(1.0, 0.5, clarity), fresnel) + glint, 0.0, 1.0); // (#1164: 0.3 -> 0.5: less see-through)
-    alpha *= thin; // (#3446) none where there is no water (a film's edge), ~as before from ~1 m
+    alpha = max(alpha, kWetAlpha * wet) * thin; // (#3446) a floor on any wet pixel (the water darkens the ground under it), none at a film's very edge
     // The current's streaks also shade the water itself (lighter and darker bands), so they show under an overcast sky
     // where the reflection is flat; foam is lit, pale and mostly opaque.
     color *= 1.0 + streak * 0.8 * flowAmt;

@@ -1,10 +1,12 @@
-// water/film-alpha (#3446): a ~1 cm film of water must be nearly see-through, a 40 cm pool must not. In the sandbox, a bowl (as in
+// water/film-alpha (#3446): a ~1 cm film of water must show (a visibility floor: opacity, sky reflection, wet ground; only its very
+// edge fades), and a 40 cm pool shows more. In the sandbox, a bowl (as in
 // fluid/pond-shore, ~0.4 m of water at rest) and, 6 m beside it on the ground, a poured puddle that spreads to a film of a few
 // millimetres to ~3 cm. From straight above the camera sees both. The same view is read before any water (the dry ground) and after the
 // water has settled; the screen pixels over film cells (fill 1-32 units, under about 3 cm) and over the pool's middle (fill 64+) are compared
 // with the dry view: the mean absolute colour change. Old shading (RAYLIBGAME_WATER_THICKNESS=0: every simulated vertex at least 0.3 m deep,
-// alpha at least 50%) painted the film nearly as strongly as the pool; the thickness-based shading must leave the film's change under 45%
-// of the pool's. The body-local "up" is the radial direction here (the sandbox is a body of its own, its spawn far from the +y axis).
+// alpha at least 50%) painted the film nearly as strongly as the pool. A first version of the thickness shading faded opacity to 0 with
+// the thickness and left the film at ~4.7/255 (invisible from above, the user's ruling of 2026-12-10); now the film must change the
+// picture by at least 8/255 and a third of the pool's change. The body-local "up" is the radial direction here (the sandbox is a body of its own, its spawn far from the +y axis).
 #include "scenario.h"
 #include "fluid.h"
 #include "player.h"
@@ -125,7 +127,8 @@ SCENARIO("water/film-alpha") {
         c.gt("film samples (cells of 1-32 units on the puddle)", films, 30.0);
         c.gt("pool samples (deep cells in the bowl)", pools, 8.0);
         c.gt("the pool is visible against the dry view (/255)", pool, 12.0);
-        c.check("a ~1 cm film changes the picture under 45% of what a 40 cm pool does", film < 0.45 * pool);
+        c.gt("a ~1 cm film shows against the dry view (/255; the visibility floor, user 2026-12-10)", film, 8.0);
+        c.check("a film changes the picture at least a third as much as a 40 cm pool does", film > 0.33 * pool);
         return true;
     });
 }
