@@ -152,8 +152,8 @@ SCENARIO("net/ruin-cache") {
         c.note("bob's reward: " + Said(S.bob));
         c.check("bob saw it opened too", SawOpened(S.bob));
         c.check("bob heard his gear line", std::find(rewards.begin(), rewards.end(), std::string("Rare stone sword")) != rewards.end());
-        c.eq("bob's sword copy on the host", Host_ItemCount(S.bob.welcome.session, "weapon_sword"), 1);
-        c.eq("carol has none", Host_ItemCount(S.carol.welcome.session, "weapon_sword"), 0);
+        c.eq("bob's sword copy on the host", Host_InstanceCount(S.bob.welcome.session, "weapon_sword"), 1);
+        c.eq("carol has none", Host_InstanceCount(S.carol.welcome.session, "weapon_sword"), 0);
         GearLoot_Load();
         c.check("carol heard no result", !HeardStart(S.carol, "Opened the ") && Rewards(S.carol).empty());
         // bob's game: its chat loop gives each line from the server to the result panel (main.cpp)

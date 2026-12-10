@@ -3474,6 +3474,10 @@ bool Host_HasInstance(uint32_t session, const std::string& item, const std::stri
     auto it = remotes.find(session);
     return it != remotes.end() && it->second.inventory.findInstance(item, data) >= 0;
 }
+int Host_InstanceCount(uint32_t session, const std::string& item) {
+    auto it = remotes.find(session);
+    return it == remotes.end() ? -1 : it->second.inventory.countInstances(item);
+}
 bool Host_ForgetPlayers() {
     for (const Session& s : sessions) if (s.online) return false;
     sessions.clear(); remotes.clear();
