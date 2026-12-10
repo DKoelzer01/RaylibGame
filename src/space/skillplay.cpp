@@ -401,4 +401,77 @@ TEST(SkillPlayJoined, MeleePerksScale) {
     EXPECT_DOUBLE_EQ(e.amount, 10.0f * dmg);
     EXPECT_DOUBLE_EQ(e.poise, 10.0f * (float)SkillPlay_MeleeStatOf(s, "weapon_sword", "poise"));
 }
+
+// ---- Unit tests (#3477): how a landed hit's share of the fight is paid ----
+namespace {
+double fight(double dmg, double hp) { return SkillPlay_MeleeXp((float)dmg, (float)hp) * kFightHits; }
+}
+
+TEST(SkillPlayDamageShare, TenPercentPaysTenPercentOfTheHitShare) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    // dealt 4 of the creature's 40 max health, no cap on what this creature has already paid.
+    const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 40.0f, false, "", false, 4.0f, 40.0f, nullptr);
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_NEAR(ev[0].n, fight(8.0, 40.0) * kHitShare * 0.1, 1e-9) << "the 4-health share of the fight, x kHitShare";
+}
+
+TEST(SkillPlayDamageShare, ChipOnAPennedAnimalPaysAlmostNothing) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    // 1 health chipped off a 400 max-health creature: its share of the fight is tiny.
+    const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 400.0f, false, "", false, 1.0f, 400.0f, nullptr);
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_LT(ev[0].n, 0.01 * fight(8.0, 400.0) * kHitShare) << "a chip pays almost nothing";
+}
+
+TEST(SkillPlayDamageShare, WholeFightTotalsFightXp) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    double paid = 0.0;
+    double sum = 0.0;
+    for (int k = 0; k < 5; ++k) { // five 8-health hits kill the 40 max-health creature on the last one
+        const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 40.0f, k == 4, "", false, 8.0f, 40.0f - 8.0f * k, &paid);
+        for (const SkillXpEvent& e : ev) sum += e.n;
+    }
+    EXPECT_NEAR(sum, fight(8.0, 40.0), 0.01 * fight(8.0, 40.0)) << "the hits' shares plus the kill total the fight";
+}
+
+TEST(SkillPlayDamageShare, OverkillPaysNoExtra) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    // 999 damage dealt to a 5-health creature left: the last health's share only, not the overkill.
+    const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 40.0f, true, "", false, 999.0f, 5.0f, nullptr);
+    ASSERT_FALSE(ev.empty());
+    EXPECT_NEAR(ev[0].n, fight(8.0, 40.0) * kHitShare * (5.0 / 40.0), 1e-9);
+}
+
+TEST(SkillPlayDamageShare, PerCreatureCapHolds) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    double paid = 0.0;
+    double sum = 0.0;
+    for (int k = 0; k < 10; ++k) { // ten full-share hits on one creature, healed back to full each time: the hits pay no more than the hit share
+        const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 40.0f, false, "", false, 20.0f, 40.0f, &paid);
+        for (const SkillXpEvent& e : ev) sum += e.n;
+    }
+    EXPECT_LE(sum, fight(8.0, 40.0) * kHitShare + 1e-9) << "a healer cannot be farmed past the hit share";
+    EXPECT_NEAR(paid, kHitShare, 1e-9) << "the creature's paid share fills to the cap";
+    const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 40.0f, false, "", false, 20.0f, 40.0f, &paid);
+    EXPECT_TRUE(ev.empty()) << "an 11th hit pays no event once the cap holds";
+}
+
+TEST(SkillPlayDamageShare, HostAndRangedFollowTheSameRule) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    // (a) a 4-health shot off a 40 max-health creature: the same share rule as melee, in bows.
+    const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(true, "weapon_bow", 9.0f, 40.0f, false, "", false, 4.0f, 40.0f, nullptr);
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0].event, "hit_bows");
+    EXPECT_NEAR(ev[0].n, fight(9.0, 40.0) * kHitShare * 0.1, 1e-9);
+    // (b) the kill shot: 36 of the creature's 40 health taken, a tenth of the hit share already paid.
+    double paid = 0.1 * kHitShare;
+    const std::vector<SkillXpEvent> kill = SkillPlay_HitEvents(true, "weapon_bow", 9.0f, 40.0f, true, "", false, 36.0f, 36.0f, &paid);
+    ASSERT_EQ(kill.size(), 2u);
+    EXPECT_NEAR(kill[0].n, fight(9.0, 40.0) * std::min(kHitShare * (36.0 / 40.0), kHitShare - 0.1 * kHitShare), 1e-9) << "the hit's share, capped by what the creature has paid";
+    EXPECT_NEAR(kill[1].n, fight(9.0, 40.0) * (1.0 - kHitShare), 1e-9);
+    // (c) a joined player's own state gains the bows XP of the first shot's event.
+    SkillState joined;
+    for (const SkillXpEvent& e : ev) Skills_Event(joined, e.event, e.n, 1.0);
+    EXPECT_GT(joined.xp["bows"], 0.0);
+}
 #endif
