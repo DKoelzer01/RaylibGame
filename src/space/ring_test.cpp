@@ -120,7 +120,7 @@ int RingTest_Update(Scene& world) {
             float rS = b->radius;
             while (rS > 1.0f && b->densityAt(Vector3Scale(toCam, rS)) < ISO_LEVEL) rS -= 0.5f;
             digLocal = Vector3Scale(toCam, rS - 1.0f);
-            for (int k = 0; k < 6; ++k) ApplyTerrainEdit(*b, TerrainEdit{ Vector3Scale(toCam, rS - 0.5f * k), 2.5f, -3.0f });
+            for (int k = 0; k < 6; ++k) ApplyTerrainEdit(*b, TerrainEdit{ Vector3Scale(toCam, rS - 0.5f * k), 2.5f, -3.0f }, EditCause::Test);
             printf("bench: ring: dug into rock %d at %.1f m from its centre: density there %.2f (solid >= %.2f)\n", rock, rS, DugDensity(ring), ISO_LEVEL);
             ok &= DugDensity(ring) < ISO_LEVEL;
             Next();

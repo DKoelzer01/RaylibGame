@@ -2,6 +2,8 @@
 #include "gpumem.h"
 #include "glcaps.h"
 #include "utils/logger.h"
+#include "envflag.h"
+#include "taa.h"
 
 #include "external/glad.h"
 #include <rlgl.h>
@@ -10,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 extern "C" void* glfwGetProcAddress(const char* name); // raylib links GLFW
 
@@ -64,6 +67,22 @@ namespace {
         GLuint ldrFbo = 0, ldrTex = 0, fxaaProg = 0;
         int ldrW = 0, ldrH = 0;
         bool coverage = false; // (#2581) SceneTarget_ClearCoverage ran this frame: the composite reads alpha as coverage
+        // (#3383) Render scale: the scene is w x h = round(out x scale); the last pass draws it to the outW x outH window.
+        float scale = 1.0f;
+        bool scaleForced = false;
+        int outW = 0, outH = 0;
+        GLuint upProgRs = 0; // the upscale pass (Catmull-Rom / bilinear); the FXAA pass upscales when FXAA is on
+        // (#3410, #1924 B1) TAA groundwork. RAYLIBGAME_TAA_JITTER=1 jitters the scene's projection by a Halton offset (render
+        // pixels) and keeps the previous camera in the ground body's frame; nothing resolves it yet (B2), and with the
+        // switch off none of this runs. The index counts frames ended since the last reset (not the clock: reproducible).
+        int taaIndex = 0, taaJitterIndex = -1;    // the frame index; the index the last jitter was drawn with (-1: none yet)
+        float taaJitter[2] = { 0.0f, 0.0f };      // this frame's offset, render pixels
+        bool taaJittered = false;                 // ApplyProjection jittered this frame (until End): the plain matrix below is live
+        Matrix plainProj{};                       // the projection before the jitter
+        bool taaResetPending = true;              // the next frame has no usable history (start, re-create, cut, explicit reset)
+        bool taaHistoryValid = false;             // this frame's reprojection matches a previous frame
+        Taa::Stored taaPrev;                      // last frame's camera, body-local
+        Matrix taaReproj{};                       // this frame's clip -> previous frame's clip (valid when taaHistoryValid)
     } S;
     constexpr GLuint kExposureBinding = 5;
 
@@ -95,6 +114,34 @@ void main() {
     vec3 b = a * 0.5 + 0.25 * (texture(src, uv - dir * 0.5).rgb + texture(src, uv + dir * 0.5).rgb);
     float lB = luma(b);
     color = vec4(lB < lMin || lB > lMax ? a : b, 1.0);
+}
+)";
+    // (#3383) Upscale from the render-scale target (the tonemapped, display-encoded image, linear filtering): Catmull-Rom
+    // through 5 bilinear taps (the corners' weights are dropped), or one bilinear tap (bicubic = 0).
+    const char* kFsUpscale = R"(#version 330
+in vec2 uv;
+uniform sampler2D src;
+uniform int bicubic;
+out vec4 color;
+void main() {
+    if (bicubic == 0) { color = vec4(texture(src, uv).rgb, 1.0); return; }
+    vec2 sz = vec2(textureSize(src, 0));
+    vec2 pos = uv * sz;
+    vec2 c = floor(pos - 0.5) + 0.5;
+    vec2 f = pos - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 t0 = (c - 1.0) / sz, t3 = (c + 2.0) / sz, t12 = (c + w2 / w12) / sz;
+    vec3 r = texture(src, vec2(t12.x, t0.y)).rgb * (w12.x * w0.y)
+           + texture(src, vec2(t0.x, t12.y)).rgb * (w0.x * w12.y)
+           + texture(src, t12).rgb * (w12.x * w12.y)
+           + texture(src, vec2(t3.x, t12.y)).rgb * (w3.x * w12.y)
+           + texture(src, vec2(t12.x, t3.y)).rgb * (w12.x * w3.y);
+    float wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    color = vec4(max(r / wsum, 0.0), 1.0);
 }
 )";
     // HDR composite (#131). The world shaders still write display-encoded colour (pow 1/2.2, and the atmosphere, sky,
@@ -466,8 +513,11 @@ void main() {
         glBindVertexArray(0);
     }
 
+    bool TaaOn() { static const bool on = EnvFlag("RAYLIBGAME_TAA_JITTER"); return on; } // (#3410) off unless asked
+
     bool Create(int w, int h) {
         Release();
+        S.taaResetPending = true; S.taaIndex = 0; // (#3410) a new target (resize, scale or AA change): no history carries over
         glGenFramebuffers(1, &S.fbo);
         glGenRenderbuffers(1, &S.color);
         glGenRenderbuffers(1, &S.depth);
@@ -552,6 +602,24 @@ void main() {
     // context exposes it.
     bool ClipControlSupported() { return GL_Caps().clipControl; } // 4.5 or ARB_clip_control (glcaps, #286)
 
+    // (#3383) RAYLIBGAME_RENDER_SCALE wins over the setting; "50" and "0.5" both mean half (a value over 1 is a percent).
+    float EffectiveScale() {
+        if (!S.upProgRs) return 1.0f; // the upscale shader failed: no scaling
+        static const float env = [] {
+            const char* v = getenv("RAYLIBGAME_RENDER_SCALE");
+            if (!v || !v[0]) return 0.0f;
+            const float f = (float)atof(v);
+            return f > 1.0f ? f / 100.0f : f;
+        }();
+        return std::clamp(env > 0.0f ? env : S.scale, 0.25f, 1.0f);
+    }
+    // The scene's size for an output of ow x oh. 1: the output's own size, untouched.
+    void ScaledSize(int ow, int oh, int& w, int& h) {
+        const float sc = EffectiveScale();
+        w = sc >= 1.0f ? ow : std::max(1, (int)lroundf(ow * sc));
+        h = sc >= 1.0f ? oh : std::max(1, (int)lroundf(oh * sc));
+    }
+
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
@@ -621,6 +689,8 @@ void main() {
         if (!S.prog) { LOG_WARN("SceneTarget", "resolve shader failed: reverse-Z off\n"); return false; }
         { const unsigned fvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ffs = rlCompileShader(kFsFxaa, RL_FRAGMENT_SHADER); // (#1610)
           S.fxaaProg = (fvs && ffs) ? rlLoadShaderProgram(fvs, ffs) : 0; }
+        { const unsigned uvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ufs = rlCompileShader(kFsUpscale, RL_FRAGMENT_SHADER); // (#3383)
+          S.upProgRs = (uvs && ufs) ? rlLoadShaderProgram(uvs, ufs) : 0; }
         glGenVertexArrays(1, &S.vao);
         GLint samples = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -634,7 +704,9 @@ void main() {
             S.hizProg = hcs ? rlLoadComputeShaderProgram(hcs) : 0;
             if (!S.hizProg) { LOG_WARN("SceneTarget", "Hi-Z shader failed: no occlusion culling\n"); S.hiz = false; }
         }
-        S.ok = Create(GetRenderWidth(), GetRenderHeight());
+        S.outW = GetRenderWidth(); S.outH = GetRenderHeight();
+        int sw, sh; ScaledSize(S.outW, S.outH, sw, sh);
+        S.ok = Create(sw, sh);
         return S.ok;
     }
 }
@@ -644,10 +716,20 @@ bool SceneTarget_Available() { return Init(); }
 bool SceneTarget_Begin(Color clear) {
     if (!Init()) return false;
     rlDrawRenderBatchActive();
-    const int w = GetRenderWidth(), h = GetRenderHeight();
-    if ((w != S.w || h != S.h || S.samplesDirty) && w > 0 && h > 0 && !Create(w, h)) { S.ok = false; return false; }
+    const int ow = GetRenderWidth(), oh = GetRenderHeight(); // the window; the scene is drawn at the render scale of it (#3383)
+    int w, h;
+    ScaledSize(ow, oh, w, h);
+    if ((w != S.w || h != S.h || S.samplesDirty) && ow > 0 && oh > 0 && !Create(w, h)) { S.ok = false; return false; }
     S.samplesDirty = false;
+    if (ow > 0 && oh > 0) { S.outW = ow; S.outH = oh; }
+    // Scaled: the composite goes into the LDR texture first. Without it, drop the scale rather than draw a corner.
+    if ((S.w != S.outW || S.h != S.outH) && !EnsureLdr()) {
+        LOG_WARN("SceneTarget", "render scale: no LDR target, back to 100%%\n");
+        if (S.upProgRs) { rlUnloadShaderProgram(S.upProgRs); S.upProgRs = 0; } // EffectiveScale() is 1 without it
+        if (!Create(S.outW, S.outH)) { S.ok = false; return false; }
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, S.fbo);
+    glViewport(0, 0, S.w, S.h); // the window's viewport at 100 %; the scaled size otherwise (nothing else may reset it mid-scene)
     S.clipControl(kLowerLeft, kZeroToOne);
     glDepthFunc(GL_GREATER);
     glDepthMask(GL_TRUE);
@@ -669,7 +751,32 @@ void SceneTarget_ApplyProjection() {
     r.m8 = p.m8; r.m9 = p.m9; // off-centre terms (none in practice)
     r.m14 = n;                // z' = n, w' = -z: depth n / -z, 1 at the near plane, 0 at infinity
     r.m11 = -1.0f;
+    S.plainProj = r; S.taaJittered = false;
+    if (TaaOn()) { // (#3410) the sub-pixel shift, in pixels of the scene target (the render size, whatever the window's)
+        Taa::Jitter(S.taaIndex, Taa::PhaseCount(S.w, S.h, S.outW, S.outH), S.taaJitter[0], S.taaJitter[1]);
+        S.taaJitterIndex = S.taaIndex;
+        Taa::ApplyJitter(r, S.taaJitter[0], S.taaJitter[1], S.w, S.h);
+        S.taaJittered = true;
+    }
     rlSetMatrixProjection(r);
+}
+
+// (#3410) What the culling, Hi-Z and any other geometric reader of the camera's projection use: the matrix without the jitter.
+Matrix SceneTarget_PlainProjection() { return S.taaJittered ? S.plainProj : rlGetMatrixProjection(); }
+bool SceneTarget_TaaJitterOn() { return TaaOn(); }
+int SceneTarget_TaaJitter(float& jx, float& jy) { jx = S.taaJitter[0]; jy = S.taaJitter[1]; return S.taaJitterIndex; }
+int SceneTarget_TaaFrameIndex() { return S.taaIndex; }
+void SceneTarget_ResetHistory() { S.taaResetPending = true; S.taaIndex = 0; }
+bool SceneTarget_TaaHistoryValid() { return S.taaHistoryValid; }
+Matrix SceneTarget_TaaReprojection() { return S.taaReproj; }
+const Taa::Stored& SceneTarget_TaaPrevious() { return S.taaPrev; }
+
+void SceneTarget_TaaFrame(const Taa::Pose& cur, const Taa::Pose* prevInNow, const Taa::Stored& storeNow, double dt) {
+    const bool usable = prevInNow && S.taaPrev.valid && !S.taaResetPending && !Taa::IsCut(*prevInNow, cur, dt);
+    if (usable) S.taaReproj = Taa::Reprojection(*prevInNow, cur);
+    S.taaHistoryValid = usable;
+    S.taaResetPending = false;
+    S.taaPrev = storeNow;
 }
 
 void SceneTarget_SetContact(Vector3 sunView, float strength) {
@@ -702,6 +809,19 @@ bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, i
     glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, S.fbo);
     colorTex = S.resolveTex; depthTex = S.depthTex; w = S.w; h = S.h;
+    return true;
+}
+
+bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h) {
+    if (!S.fbo || !S.hdr || !S.resolveTex || S.frame <= 0) return false;
+    w = S.w; h = S.h;
+    if (w <= 0 || h <= 0) return false;
+    rgba.resize((size_t)w * (size_t)h * 4);
+    GLint prev = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+    glBindTexture(GL_TEXTURE_2D, S.resolveTex);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, rgba.data());
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
     return true;
 }
 
@@ -756,6 +876,7 @@ void SceneTarget_End() {
     }
     S.hizPending = false;
     ++S.frame;
+    if (TaaOn()) { ++S.taaIndex; S.taaJittered = false; } // (#3410) the next frame's phase
     if (S.hdr) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kExposureBinding, S.expBuf);
         if (S.autoExposure) {
@@ -790,9 +911,11 @@ void SceneTarget_End() {
     glDepthFunc(GL_LEQUAL);
     glClearDepth(1.0);
     // (#1610) FXAA: the composite goes into the LDR texture, and FXAA from there to the window.
-    const bool fxaaOn = S.fxaa && S.fxaaProg && EnsureLdr();
+    // (#3383) Render scale: a scene smaller than the window goes through the LDR texture too, then an upscale pass.
+    const bool scaled = S.w != S.outW || S.h != S.outH;
+    const bool fxaaOn = ((S.fxaa && S.fxaaProg) || scaled) && EnsureLdr();
     if (fxaaOn) glBindFramebuffer(GL_FRAMEBUFFER, S.ldrFbo);
-    // Draw it to the window.
+    // Draw it to the window (the LDR texture, at the scene's size, when FXAA or the upscale follows).
     glViewport(0, 0, S.w, S.h);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -833,11 +956,19 @@ void SceneTarget_End() {
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (fxaaOn) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glUseProgram(S.fxaaProg);
+        glViewport(0, 0, S.outW, S.outH); // the window (the same as the scene's size at 100 %)
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, S.ldrTex);
-        glUniform1i(glGetUniformLocation(S.fxaaProg, "src"), 0);
-        glUniform2f(glGetUniformLocation(S.fxaaProg, "rcpFrame"), 1.0f / S.w, 1.0f / S.h);
+        if (S.fxaa && S.fxaaProg) { // FXAA samples with a linear filter: it upscales in the same pass (rcpFrame: the scene's texel)
+            glUseProgram(S.fxaaProg);
+            glUniform1i(glGetUniformLocation(S.fxaaProg, "src"), 0);
+            glUniform2f(glGetUniformLocation(S.fxaaProg, "rcpFrame"), 1.0f / S.w, 1.0f / S.h);
+        } else {
+            static const bool bilinear = getenv("RAYLIBGAME_UPSCALE") && !strcmp(getenv("RAYLIBGAME_UPSCALE"), "bilinear");
+            glUseProgram(S.upProgRs);
+            glUniform1i(glGetUniformLocation(S.upProgRs, "src"), 0);
+            glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear ? 0 : 1);
+        }
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
     glBindVertexArray(0);
@@ -851,6 +982,7 @@ void SceneTarget_End() {
 void SceneTarget_Unload() {
     if (S.ok) Release();
     if (S.fxaaProg) rlUnloadShaderProgram(S.fxaaProg); // (#1610)
+    if (S.upProgRs) rlUnloadShaderProgram(S.upProgRs); // (#3383)
     if (S.prog) rlUnloadShaderProgram(S.prog);
     if (S.downProg) rlUnloadShaderProgram(S.downProg);
     if (S.upProg) rlUnloadShaderProgram(S.upProg);
@@ -885,3 +1017,14 @@ void SceneTarget_SetAntiAliasing(int samples, bool fxaa) {
 void SceneTarget_ForceAntiAliasing(int samples, bool fxaa) { S.aaForced = false; SceneTarget_SetAntiAliasing(samples, fxaa); S.aaForced = true; }
 int SceneTarget_Samples() { return S.samples > 1 ? S.samples : 0; }
 bool SceneTarget_Fxaa() { return S.fxaa; }
+
+// (#3383) Render scale. The target follows at the next Begin (its size no longer matches). --render-scale makes later Set
+// calls no-ops (benches, captures); RAYLIBGAME_RENDER_SCALE wins over both (EffectiveScale).
+void SceneTarget_SetRenderScale(float scale) {
+    if (S.scaleForced) return;
+    S.scale = std::clamp(scale, 0.25f, 1.0f);
+}
+void SceneTarget_ForceRenderScale(float scale) { S.scaleForced = false; SceneTarget_SetRenderScale(scale); S.scaleForced = true; }
+float SceneTarget_RenderScale() { return EffectiveScale(); }
+void SceneTarget_RenderSize(int& w, int& h) { w = S.w; h = S.h; }
+void SceneTarget_OutputSize(int& w, int& h) { w = S.outW; h = S.outH; }

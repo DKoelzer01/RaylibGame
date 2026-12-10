@@ -45,6 +45,10 @@ struct Params {
     // of a U-bend. CPU and GPU (fluid_step.comp) run the same pass; on by default since #1898, RAYLIBGAME_FLUID_PRESSURE=0
     // turns it off (the fluid/u-bend-off baselines).
     bool pressure = EnvFlagOr("RAYLIBGAME_FLUID_PRESSURE", true);
+    // The sub-unit carry (#2762, FLUID_CARRY=1, default off; EnvFlag style: unset, "", "0", "false", "off" are off): a column pair keeps the
+    // fraction of a unit it planned but did not move (Grid::carry) instead of dropping it every substep, so a thin sheet's slow flow still arrives.
+    // CPU and GPU (fluid_step.comp, uniform carryOn) run the same integer rule. Only with columns.
+    bool carry = EnvFlag("FLUID_CARRY");
     void setCell(float cs, int column) {
         cellSize = cs; units = 255.0f / (cs * cs * cs); hu = 255.0f / cs; columnCells = column;
         wakeUnits = std::max(4, (int)(0.016f * hu + 0.5f));
@@ -71,6 +75,10 @@ struct Grid {
     //   pair out of that range plans no move.
     std::vector<uint32_t> dem, cap;
     std::vector<uint16_t> pairCode;
+    // #2762, with Params::carry: per run bottom cell and pair (index 4 * gi + k, k as pairCode), the planned volume a pair has not moved yet,
+    // in 1/16384 fill unit, |value| < 16384, signed like the flow. Only the cell that owns the pair reads or writes it. The host keeps it
+    // per brick as the face flows (Brick::carry); the GPU's twin is ColCell carry01 / carry23 (fluid_step.comp).
+    std::vector<int16_t> carry;
     std::vector<uint32_t> sinkOut; // per slot: fill units its sinks took in (river flow, #656; the caller zeroes it)
     // Per slot: the root of its body's gravity over Terra's (#1942; 1 on Terra): G k k drives the momentum, k scales the
     // levelling share. The GPU reads it from inS.

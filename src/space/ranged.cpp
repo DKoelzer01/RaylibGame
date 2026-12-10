@@ -5,6 +5,7 @@
 #include "audio.h"
 #include "buildtool.h"
 #include "combat.h"
+#include "damagenumbers.h"
 #include "fluid.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -71,6 +72,13 @@ float ShotSpeed(const Shot& shot, float draw) {
 const char* NoAmmoText(const Shot& shot) {
     return shot.launcher->noAmmo.empty() ? "No ammo" : shot.launcher->noAmmo.c_str();
 }
+// (#3386) The record of the launcher copy that fires: the cell if it holds `held`, else the first carried copy with a record ("" for a plain one).
+std::string LauncherData(const Inventory& inv, const std::string& held, int cell) {
+    const std::vector<InvSlot>& g = inv.grid();
+    if (cell >= 0 && cell < (int)g.size() && g[cell].id == held) return g[cell].data;
+    for (const InvSlot& s : g) if (s.id == held && s.hasData()) return s.data;
+    return std::string();
+}
 DamageEvent ShotDamage(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
     DamageEvent e;
@@ -82,6 +90,7 @@ DamageEvent ShotDamage(const ProjHit& h, Planetoid* body) {
     e.hasSource = body != nullptr;
     if (body) e.source = body->toWorldD(h.from);
     e.sourceId = h.owner;
+    if (h.addedAmount > 0.0f) { e.extraAmount = h.addedAmount; e.extraType = h.addedType; } // (#3386) the launcher's added elemental damage
     return e;
 }
 
@@ -104,7 +113,7 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
     if (h.what == ProjEvent::Creature && h.creature >= 0 && h.creature < Animals_Count()) {
         survival.lastDealtAt = SimTime();
         ++gHits;
-        Animals_HitEvent(h.creature, ShotDamage(h, body));
+        { const DamageEvent se = ShotDamage(h, body); float dealt = 0.0f; Animals_HitEvent(h.creature, se, &dealt); if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, false, false); }
     }
     Land(h, body);
     Animals_FxEnded(h.id); // (a host's clients fly it too)
@@ -172,6 +181,7 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
     Shot shot;
     if (!ShotFor(held, inv, shot)) { why = "not a ranged weapon"; return false; }
     if (shot.ammo.empty()) { why = NoAmmoText(shot); return false; }
+    if (cell < 0 || cell >= (int)inv.grid().size() || inv.grid()[cell].id != held) cell = -1; // (#3397) a hint from a client: only a cell holding the held item counts, else the first copy
     draw = shot.draws() ? std::clamp(draw, 0.0f, 1.0f) : 0.0f;
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
     out = ProjSpawn{};
@@ -186,6 +196,11 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
         else if (!inv.removeAmount(held, 1.0)) { why = "not carried"; return false; }
     } else if (!inv.removeAmount(shot.ammo, 1.0)) { why = NoAmmoText(shot); return false; }
     out.damage = (spec.damage > 0.0f ? spec.damage : Weapon_BaseDamage(held, out.itemData)) * shot.launcher->damage * Launcher_DamageShare(*shot.launcher, draw);
+    { // (#3386) the launcher copy's added elemental damage rides on the shot; a quick bow shot scales it like the primary (GUESS)
+        const AddedDamage ad = Weapon_AddedDamage(held, shot.fromCell ? out.itemData : LauncherData(inv, held, cell));
+        out.addedAmount = ad.amount * Launcher_DamageShare(*shot.launcher, draw);
+        out.addedType = ad.type;
+    }
     return true;
 }
 
@@ -279,7 +294,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
         // copy in the creature fx is matched to it (Animals_ApplyFx), and the server's end ends it.
         if (!gFireRequest) return;
         MsgFire f;
-        f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw;
+        f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw; f.cell = cell;
         gFireRequest(f);
         ProjSpawn s;
         s.body = here->netId; s.pos = from; s.vel = vel; s.kind = shot.kind; s.owner = gFireSession;
@@ -371,5 +386,102 @@ TEST(Launcher, HostCooldownUsesHeldRow) {
     EXPECT_FLOAT_EQ(Ranged_StaminaCost("weapon_sling"), 11.0f);
     EXPECT_DOUBLE_EQ(Ranged_Cooldown("no_such_item"), (double)Launcher{}.rate) << "not a launcher: the struct defaults";
     EXPECT_FLOAT_EQ(Ranged_StaminaCost("no_such_item"), Launcher{}.stamina);
+}
+
+// ---- Unit tests (#3386): the launcher copy's added elemental damage rides on the shot and on its hit ----
+#include "composed.h"
+#include "gear.h"
+#include "itemdata.h"
+
+TEST(Ranged, AddedDamageRidesTheShot) { // (#3386)
+    ASSERT_TRUE(Composed_Load());
+    const std::string copy = ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:3000");
+    Inventory inv;
+    const int cell = inv.addInstance("weapon_bow", copy);
+    ASSERT_GE(cell, 0);
+    inv.add("arrow_flint", 3);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 3.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Cold);
+    ProjHit h; h.kind = s.kind; h.damage = s.damage; h.addedAmount = s.addedAmount; h.addedType = s.addedType;
+    const DamageEvent e = ShotDamage(h, nullptr);
+    EXPECT_EQ(e.extraType, DamageType::Cold);
+    Resistances res; res.r[(int)DamageType::Cold] = 0.5f;
+    EXPECT_NEAR(Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, res), Damage_Apply(e.amount, e.type, res) + 1.5f, 1e-3f);
+    Inventory plain; // a bow with no affix: exactly what it did before
+    plain.addInstance("weapon_bow", ItemData::Set("", "r", "1"));
+    plain.add("arrow_flint", 3);
+    ProjSpawn p;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", plain, -1, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, p, why)) << why;
+    EXPECT_FLOAT_EQ(p.addedAmount, 0.0f);
+    EXPECT_FLOAT_EQ(p.damage, s.damage);
+    ProjHit ph; ph.kind = p.kind; ph.damage = p.damage;
+    EXPECT_FLOAT_EQ(ShotDamage(ph, nullptr).extraAmount, 0.0f);
+}
+
+TEST(Ranged, AddedDamageOnAThrownSpear) { // (#3386)
+    ASSERT_TRUE(Composed_Load());
+    const std::string copy = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    Inventory inv;
+    const int cell = inv.addInstance("weapon_spear", copy);
+    ASSERT_GE(cell, 0);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+    ProjHit h; h.kind = s.kind; h.damage = s.damage; h.addedAmount = s.addedAmount; h.addedType = s.addedType;
+    const DamageEvent e = ShotDamage(h, nullptr);
+    EXPECT_NEAR(e.extraAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(e.extraType, DamageType::Heat);
+    Inventory plain; // the same spear without an affix throws exactly what it did before
+    const int pc = plain.addInstance("weapon_spear", Composed_MakeData("bronze"));
+    ASSERT_GE(pc, 0);
+    ProjSpawn p;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", plain, pc, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, p, why)) << why;
+    EXPECT_FLOAT_EQ(p.addedAmount, 0.0f);
+    EXPECT_FLOAT_EQ(p.damage, s.damage);
+}
+
+// ---- Unit tests (#3397): the launcher cell the shot is fired from picks the copy whose affix rides on the shot ----
+TEST(Ranged, FireCellPicksTheCopy) {
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    inv.add("arrow_flint", 6);
+    const int cold = inv.addInstance("weapon_bow", ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:3000"));
+    const int heat = inv.addInstance("weapon_bow", ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_heat:2000"));
+    ASSERT_GE(cold, 0);
+    ASSERT_GE(heat, 0);
+    ASSERT_NE(cold, heat);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, heat, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cold, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 3.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Cold);
+    // A bad cell is no hint: the first copy with a record (the cold one) fires instead.
+    int ar = -1;
+    for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == "arrow_flint") { ar = i; break; }
+    ASSERT_GE(ar, 0);
+    const int bad[] = { 9999, -1, ar };
+    for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); ++i) {
+        ProjSpawn b;
+        ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, bad[i], 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, b, why)) << why;
+        EXPECT_NEAR(b.addedAmount, 3.0f, 1e-4f) << "cell " << bad[i];
+        EXPECT_EQ(b.addedType, DamageType::Cold) << "cell " << bad[i];
+    }
+}
+
+TEST(Ranged, FireCellBadForAThrownSpear) {
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    const int a = inv.addInstance("weapon_spear", ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000"));
+    ASSERT_GE(a, 0);
+    inv.add("arrow_flint", 1); // another cell exists, so the spear is not the only thing carried
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, 9999, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
 }
 #endif

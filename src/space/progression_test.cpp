@@ -582,7 +582,7 @@ namespace {
             if (!IsTillable(body->materialAt(g))) { // frozen ground or rock: a cold start places dirt and tills that
                 TerrainEdit fill{}; fill.fill = true; fill.radius = 1.0f; fill.paint = (int)VoxelMaterial::Regolith;
                 fill.center = Vector3Add(g, Vector3Scale(col, 0.3f));
-                ApplyTerrainEdit(*body, fill);
+                ApplyTerrainEdit(*body, fill, EditCause::Test);
                 g = ground();
             }
             if (!Farm_Till(*scene, *body, g)) { printf("bench: progression: could not till\n"); failed = 1; return false; }

@@ -13,6 +13,8 @@
 // Off (old passes) without clip control or the framebuffer, or with RAYLIBGAME_REVZ=0.
 
 #include <raylib.h>
+#include <vector>
+#include "taa.h"
 
 bool SceneTarget_Available();
 // Binds the target (created / resized to the window), sets reverse-Z depth state and clears it.
@@ -37,6 +39,10 @@ void SceneTarget_End();
 void SceneTarget_ClearCoverage();
 // (#1164) The opaque scene so far (colour, depth) resolved for screen-space reflections; drawing continues into the target.
 bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, int& h);
+// (#3342) The last composited frame's HDR colour, before the tonemap: RGBA floats, row-major, w*h pixels (the single-sample
+// resolve texture SceneTarget_End filled). Call it outside Begin..End, on the main thread (a scenario's picture check).
+// False: no HDR scene target (RAYLIBGAME_REVZ=0, RAYLIBGAME_HDR=0, null GL) or no frame ended yet. A stall (readback): not for play.
+bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h);
 void SceneTarget_Unload();
 // #131 the tonemap curve (0 knee - the default, today's look -, 1 ACES, 2 clip): Settings sets it; RAYLIBGAME_TONEMAP wins.
 void SceneTarget_SetTonemap(int curve);
@@ -48,5 +54,30 @@ void SceneTarget_SetAntiAliasing(int samples, bool fxaa);
 void SceneTarget_ForceAntiAliasing(int samples, bool fxaa);
 int SceneTarget_Samples();
 bool SceneTarget_Fxaa();
+// (#3383, #1924) Render scale: the 3D scene is drawn at round(output x scale) per side (0.25..1) and the last pass upscales it
+// to the window (Catmull-Rom, or the FXAA pass when FXAA is on); hands, HUD and screenshots stay at the window's size. 1: the
+// old path, bit for bit. Settings sets it (live: the target is re-created at the next frame); RAYLIBGAME_RENDER_SCALE
+// (0.5 or 50 = half) and --render-scale (SceneTarget_ForceRenderScale) win. RAYLIBGAME_UPSCALE=bilinear: the A/B filter.
+void SceneTarget_SetRenderScale(float scale);
+void SceneTarget_ForceRenderScale(float scale);
+// (#3410, #1924 B1) TAA groundwork, off unless RAYLIBGAME_TAA_JITTER=1 (no menu value yet, nothing resolves the history: B2). On,
+// SceneTarget_ApplyProjection shifts the picture by a Halton(2, 3) sub-pixel offset in pixels of the scene target (the render
+// size). Anything that reads the camera's projection for geometry (culling frusta, Hi-Z) calls SceneTarget_PlainProjection(),
+// which is rlGetMatrixProjection() without the jitter (and exactly that when the jitter is off). The previous camera is kept in
+// the ground body's frame (taa.h), so the reprojection survives a render-origin shift and the body's spin and orbit.
+Matrix SceneTarget_PlainProjection();
+bool SceneTarget_TaaJitterOn();
+int SceneTarget_TaaJitter(float& jx, float& jy);    // the last applied offset in render pixels; returns its frame index (-1: none yet)
+int SceneTarget_TaaFrameIndex();                    // frames ended since the last reset (the Halton index)
+void SceneTarget_ResetHistory();                    // the next frame has no history: teleport, respawn, load, warp, recorder start
+bool SceneTarget_TaaHistoryValid();                 // this frame's reprojection maps onto a previous frame
+Matrix SceneTarget_TaaReprojection();               // this frame's un-jittered clip -> the previous frame's (valid with the flag)
+const Taa::Stored& SceneTarget_TaaPrevious();       // last frame's camera, body-local
+// Once a frame after SceneTarget_ApplyProjection: this frame's camera, last frame's in THIS frame's render space (null: its
+// body is gone or another one) and this frame's, stored for the next. dt: the frame gap in seconds.
+void SceneTarget_TaaFrame(const Taa::Pose& cur, const Taa::Pose* prevInNow, const Taa::Stored& storeNow, double dt);
+float SceneTarget_RenderScale();                 // the scale in effect
+void SceneTarget_RenderSize(int& w, int& h);     // the scene target's size now (0, 0 before the first frame)
+void SceneTarget_OutputSize(int& w, int& h);     // the window size the last frame was upscaled to
 
 #endif

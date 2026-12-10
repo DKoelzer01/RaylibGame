@@ -214,6 +214,7 @@ void Gear_Range(const GearRow& r, int tier, float& lo, float& hi) {
 }
 
 std::vector<std::string> Gear_KindsOf(const std::string& cls) {
+    if (cls == "ranged") return { "ranged" }; // (#3386) the pseudo-class of a launcher copy (bow, sling): affix rows of kind `ranged`
     std::vector<std::string> out;
     const ComposedClass* c = Composed_Class(cls);
     if (!c) return out;
@@ -531,6 +532,16 @@ TEST(Gear, EligibleByKindAndRarity) {
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 3), chest3);
     EXPECT_EQ(Gear_EligibleIds("tool_pickaxe", Composed_MakeData("bronze"), 2), std::vector<std::string>{ "durability" });
     EXPECT_EQ(Gear_EligibleIds("tool_axe", Composed_MakeData("bronze"), 2), sword) << "an axe is a weapon and a tool";
+}
+
+TEST(Gear, RangedKindUsesTheRangedRows) { // (#3386)
+    ASSERT_TRUE(Composed_Load());
+    const std::string d = ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:1500,dmg_pct:100");
+    const GearMods m = Gear_ModsOf("ranged", d);
+    EXPECT_NEAR(m.get("add_cold"), 1.5f, 1e-4f);
+    EXPECT_FLOAT_EQ(m.get("dmg_pct"), 0.0f) << "dmg_pct is a weapon-kind row, not ranged";
+    const std::vector<std::string> want = { "add_heat", "add_cold", "add_energy" };
+    EXPECT_EQ(Gear_EligibleIds("ranged", "", 2), want);
 }
 
 TEST(Gear, ModsClampAndSum) {

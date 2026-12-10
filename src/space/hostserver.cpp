@@ -1344,7 +1344,7 @@ namespace {
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
-        if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
+        if (!Ranged_MakeShot(held, rm.inventory, f.cell, b->netId, f.pos, f.dir, f.draw, session, s, why)) { // (#3397) f.cell: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
             if (const uint32_t conn = ConnOf(session); conn && why != "not a ranged weapon") SendMsg(conn, MsgChat{ 0, why });
             return;
@@ -2176,7 +2176,7 @@ namespace {
             out.strength = e.strength; out.paint = (int8_t)paint;
         }
         rm.editTokens -= 1.0;
-        ApplyTerrainEdit(*p, e);
+        ApplyTerrainEdit(*p, e, EditCause::Player); // a joined player's brush, resolved on the host
         SendToJoined(out); // everyone, the asker too, in the server's order
         SendInventoryDeltas(conn, rm.inventory, before);
         ++editsApplied;

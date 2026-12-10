@@ -92,7 +92,7 @@ SCENARIO("saves/golden-write") {
         const Vector3 along = Vector3Normalize(Vector3Add(dir, Vector3Scale(side, 12.0f / c.field->radius)));
         B.dig = Vector3Scale(along, c.field->radius + c.field->elevation(along) - 0.5f);
         const TerrainEdit pit{ B.dig, 2.5f, -1.0f, true };
-        ApplyTerrainEdits(*c.body, &pit, 1);
+        ApplyTerrainEdits(*c.body, &pit, 1, EditCause::Test);
         c.camera(Vector3Add(B.dig, Vector3Scale(dir, 6.0f)), B.dig, dir);
         return true;
     });

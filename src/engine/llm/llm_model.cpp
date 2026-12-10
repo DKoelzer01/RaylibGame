@@ -368,6 +368,8 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
         if (!LoadVec(f, prefix + "attn_v.bias", true, static_cast<uint32_t>(nKvHeads) * headDim, &layer.vBias, err)) return false;
     }
 
+    m.id = Rbm_Fnv1a64(f.buf, static_cast<size_t>(f.dataOffset));
+
     *out = m;
     return true;
 }

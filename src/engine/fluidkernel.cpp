@@ -12,6 +12,7 @@
 namespace FluidKernel {
 
 constexpr float kMatchPlan = 3.0f; // column pairs planning fewer units a substep carry only the momentum they moved (#855)
+constexpr int kCarryOne = 16384; // #2762: one fill unit in the carry's fixed point (2^14)
 
 void Grid::resize(int slots) {
     a.assign((size_t)slots * 4096, 0u); b.assign((size_t)slots * 4096, 0u);
@@ -19,6 +20,7 @@ void Grid::resize(int slots) {
     nbr.assign((size_t)slots * 6, -1); processed.assign(slots, 0); flags.assign(slots, 0u); delta.assign((size_t)slots * 4096, 0); sinkOut.assign(slots, 0u);
     dem.assign((size_t)slots * 4096, 0u); cap.assign((size_t)slots * 4096, 0u);
     pairCode.assign((size_t)slots * 4096 * 4, (uint16_t)0);
+    carry.assign((size_t)slots * 4096 * 4, (int16_t)0);
     pr.assign((size_t)slots * 4096, 0); prN.assign((size_t)slots * 4096, 0);
     gmask.assign((size_t)slots * 6, 0u); gon.assign(slots, ~0ull); groupsFull = true;
     gRoot.assign(slots, 1.0f);
@@ -414,6 +416,9 @@ struct Pass {
     // A: this run (runUp(gi, 0)), walked once for its four pairs (#747: each pair walked it again).
     float colPair(int gi, const ColRun& A, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
         planned = 0.0f;
+        const size_t ci = (size_t)4 * gi + k; // #2762: this pair's carry, cleared here so every early return below leaves it 0
+        int carryIn = 0;
+        if (p.carry) { carryIn = g.carry[ci]; g.carry[ci] = 0; }
         const uint32_t c = inC[gi];
         const uint32_t kind = KIND(c);
         if (!A.ok) return 0.0f;
@@ -531,7 +536,14 @@ struct Pass {
         const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
-        if (plan < 1.0f) { return q; }
+        int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
+        if (p.carry) {
+            if (q == 0.0f) return q;
+            const int planFx = (int)std::floor(std::min(plan, 32767.0f) * 16384.0f);
+            acc = carryIn + (q > 0.0f ? planFx : -planFx);
+            want = std::abs(acc) >> 14;
+            if (want == 0) { g.carry[ci] = (int16_t)acc; return q; } // less than a unit: keep the fraction
+        } else if (plan < 1.0f) { return q; }
         const bool aGives = q > 0.0f;
         const int giverTop = aGives ? A.top : B.top;
         const int avail = aGives ? runAvail(A) : runAvail(B);
@@ -552,14 +564,15 @@ struct Pass {
         // min(1, avail / out, room / in): exact conservation, any order (integer atomics), no choke.
         // FLUID_COL_QUARTER=1: the old quarter limit, moved here (A/B).
         static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
-        const int units = (int)std::floor(std::min({ plan, (float)avail / (quarter ? 4.0f : 1.0f), (float)room / (quarter ? 4.0f : 1.0f) }));
+        const int units = (int)std::floor(std::min({ p.carry ? (float)want : plan, (float)avail / (quarter ? 4.0f : 1.0f), (float)room / (quarter ? 4.0f : 1.0f) }));
         if (units <= 0) { return q * 0.5f; }
         // A slow, nearly level pair's momentum is what it moved (#855): below kMatchPlan units a substep and 2 x wakeUnits of
         // head (3 cm), keeping the fraction floor() left behind carried momentum the water never had - it stuck, then slipped
         // a unit too far - and a basin at rest rocked by a few cm for good (no pond slept). Other pairs keep it: a thin front
         // moves a few units a substep (dropping up to one every substep stalled the dam-break's front at 5 m), and a stream on
         // a slope plans as few (dropping it there, the flow meter read a 1 m^3/s stream as 1.4).
-        if ((float)units < std::floor(plan) || ((float)units < plan && plan < kMatchPlan && dH < 2 * p.wakeUnits)) q = (aGives ? 1.0f : -1.0f) * (float)units / (p.dt * p.units);
+        // With the carry the fraction is not lost: only a choked pair (fewer units than due) takes what moved; the slow-and-level clause is off.
+        if (p.carry ? units < want : ((float)units < std::floor(plan) || ((float)units < plan && plan < kMatchPlan && dH < 2 * p.wakeUnits))) q = (aGives ? 1.0f : -1.0f) * (float)units / (p.dt * p.units);
         if (quarter) {
             __atomic_fetch_sub(&g.delta[giverTop], units, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g.delta[taker], units, __ATOMIC_RELAXED);
@@ -567,6 +580,7 @@ struct Pass {
         }
         const int rowDiff = takerRow - giverRow;
         if (giverRow < -64 || giverRow > 191 || rowDiff < -110 || rowDiff > 17) return q; // out of the 16-bit code's reach: no move
+        if (p.carry && units == want) { const int rem = std::abs(acc) & (kCarryOne - 1); g.carry[ci] = (int16_t)(acc < 0 ? -rem : rem); } // #2762: the remainder; a choked pair keeps none
         planned = (float)units;
         g.pairCode[(size_t)4 * gi + k] = (uint16_t)((aGives ? 1u : 0u) | ((uint32_t)(giverRow + 64) << 1) | ((uint32_t)(rowDiff + 110) << 9));
         __atomic_fetch_add(&g.dem[giverTop], (uint32_t)units << 16, __ATOMIC_RELAXED); // out
@@ -622,6 +636,7 @@ struct Pass {
                 Q.w = colPair(gi, A, 0, -1, P.w, false, 3, U.w);
                 if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
             }
+            if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
             g.faceN[(size_t)2 * gi] = H(Q); // in half precision, as the GPU stores it (#680 GPU layout)
             g.faceN[(size_t)2 * gi + 1] = U;
             return;
@@ -651,6 +666,7 @@ struct Pass {
                 if (out > av) units = std::min(units, planned * av / out);
                 if (in > rm) units = std::min(units, planned * rm / in);
                 if (units < planned) *q4[k] = H(*q4[k] * ((float)units / (float)planned));
+                if (p.carry && units < planned) g.carry[(size_t)4 * gi + k] = 0; // #2762: a pair the limiter scaled keeps no fraction
                 if (units <= 0) continue;
                 __atomic_fetch_sub(&g.delta[giver], units, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&g.delta[taker], units, __ATOMIC_RELAXED);
@@ -1074,6 +1090,57 @@ TEST(FluidKernel, GentleChannelDischarge) {
     printf("units crossed brick 2 -> brick 3: %lld\n", units_crossed);
     // Assert only EXPECT_EQ(TotalFill(g), before); — conservation (closed ends)
     EXPECT_EQ(TotalFill(g), before);
+}
+
+// #2762: the same 18-unit sheet as ThinSheetOnASlopeStalls, with the carry on, drains: the fraction a pair plans is kept. The 1000 units are a GUESS (the 60-unit control moves 4,272); tune it from the printed number.
+TEST(FluidKernel, ThinSheetOnASlopeDrainsWithCarry) {
+    Params p = WaterParams();
+    p.columns = true;
+    p.carry = true;
+    Grid g = SlopedSheet(18);
+    const uint64_t before = TotalFill(g);
+    RunSubsteps(g, p, 600); // 5 s
+    uint64_t fillBrick2 = 0;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z)
+        fillBrick2 += g.a[2 * 4096 + Idx(x, y, z)] & 255u;
+    printf("thin sheet with carry: units in brick 2 after 5 s: %llu\n", (unsigned long long)fillBrick2);
+    EXPECT_GT(fillBrick2, 1000u) << "a sheet the carry lets run down the slope into brick 2";
+    EXPECT_EQ(TotalFill(g), before) << "and no water is created or lost";
+}
+
+// Every unit kept with the carry on, after every substep, and no carry reaches a whole unit.
+TEST(FluidKernel, CarryKeepsEveryUnit) {
+    Params p = WaterParams();
+    p.columns = true;
+    p.carry = true;
+    Grid g = DamBreak(3, true);
+    const uint64_t before = TotalFill(g);
+    const std::vector<int> list = AllSlots(3);
+    BeginTick(g, list, 3);
+    for (int k = 0; k < 300; ++k) {
+        Substep(g, p, list);
+        ASSERT_EQ(TotalFill(g), before) << "substep " << k;
+    }
+    for (size_t i = 0; i < g.carry.size(); ++i) ASSERT_LT(std::abs((int)g.carry[i]), 16384) << "carry " << i;
+}
+
+// The same state stepped twice with the carry on gives the same bits: cells, face flows and carries.
+TEST(FluidKernel, IsDeterministicWithCarry) {
+    Params p = WaterParams();
+    p.columns = true;
+    p.carry = true;
+    Grid g1 = SlopedSheet(18), g2 = SlopedSheet(18);
+    RunSubsteps(g1, p, 240);
+    RunSubsteps(g2, p, 240);
+    EXPECT_TRUE(g1.a == g2.a) << "cells differ";
+    EXPECT_TRUE(g1.carry == g2.carry) << "carries differ";
+    bool facesSame = g1.faceP.size() == g2.faceP.size();
+    for (size_t i = 0; facesSame && i < g1.faceP.size(); ++i)
+        facesSame = memcmp(&g1.faceP[i], &g2.faceP[i], sizeof(Vec4)) == 0;
+    EXPECT_TRUE(facesSame) << "face momenta differ";
+    bool any = false;
+    for (int16_t v : g1.carry) any = any || v != 0;
+    EXPECT_TRUE(any) << "the sheet should hold some carry (the test would prove nothing otherwise)";
 }
 
 // Water flows by its body's gravity (#1942): the same dam break at Luna's scale (0.98 / 5.9 m/s^2) moves less water past the
