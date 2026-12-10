@@ -17,6 +17,17 @@ static size_t KvOffset(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t 
     return (static_cast<size_t>(l) * cap + p) * kvDim;
 }
 
+// One cached row (key or value) of layer l at ABSOLUTE position t: the shared prefix owns t < its length, the cache's
+// own slab owns the rest, so the caller never has to know which of the two segments a position fell in.
+static const float* KvRow(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t t, bool key) {
+    const uint32_t kvDim = m.nKvHeads * m.headDim;
+    if (kv.prefix && t < kv.prefix->len) {
+        return (key ? kv.prefix->k : kv.prefix->v).data() + (static_cast<size_t>(l) * kv.prefix->len + t) * kvDim;
+    }
+    const uint32_t p = t - (kv.prefix ? kv.prefix->len : 0u);
+    return (key ? kv.k : kv.v).data() + KvOffset(m, kv, l, p);
+}
+
 void Llm_KvInit(const LlmModel& m, LlmKv* kv) {
     const uint32_t kvDim = m.nKvHeads * m.headDim;
     // A cache longer than the model context is never read, so the budget stays flat at 4096 positions per layer.
@@ -40,9 +51,11 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     const uint32_t headsPerKv = nHeads / nKvHeads;
     const uint32_t kvDim = nKvHeads * headDim;
     const uint32_t cap = static_cast<uint32_t>(kv->k.size()) / (static_cast<size_t>(m.nLayers) * kvDim);
-    const uint32_t pos = kv->len;
+    const uint32_t pos = kv->len;  // absolute position: prefix positions plus own positions, RoPE angles included
+    const uint32_t plen = kv->prefix ? kv->prefix->len : 0u;
+    const uint32_t ownPos = pos - plen;  // where this row lands in the own slab
 
-    if (pos >= cap || token < 0 || static_cast<uint32_t>(token) >= m.vocab) return false;  // logits untouched
+    if (pos >= m.ctx || ownPos >= cap || token < 0 || static_cast<uint32_t>(token) >= m.vocab) return false;  // logits untouched
 
     if (hiddenOut) hiddenOut->assign(static_cast<size_t>(m.nLayers) * hidden, 0.0f);
 
@@ -85,7 +98,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
         for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * headDim, headDim, pos, m.ropeBase);
 
         // Cache this position before attending: the query attends over positions 0..pos inclusive.
-        const size_t off = KvOffset(m, *kv, l, pos);
+        const size_t off = KvOffset(m, *kv, l, ownPos);
         std::memcpy(kv->k.data() + off, k.data(), kvDim * sizeof(float));
         std::memcpy(kv->v.data() + off, v.data(), kvDim * sizeof(float));
 
@@ -96,7 +109,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             const uint32_t kvh = hq / headsPerKv;
             const float* qh = q.data() + hq * headDim;
             for (uint32_t t = 0; t <= pos; ++t) {
-                const float* kh = kv->k.data() + KvOffset(m, *kv, l, t) + kvh * headDim;
+                const float* kh = KvRow(m, *kv, l, t, true) + kvh * headDim;
                 float acc = 0.0f;
                 for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
                 s[t] = acc * scale;
@@ -105,7 +118,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             float* out = attnOut.data() + hq * headDim;
             for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
             for (uint32_t t = 0; t <= pos; ++t) {
-                const float* vh = kv->v.data() + KvOffset(m, *kv, l, t) + kvh * headDim;
+                const float* vh = KvRow(m, *kv, l, t, false) + kvh * headDim;
                 for (uint32_t d = 0; d < headDim; ++d) out[d] += s[t] * vh[d];
             }
         }
@@ -138,6 +151,60 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     Llm_MatVec(m.head, path, xn.data(), logits->data());
     return true;
 }
+
+// The shared prefix is the cache of the persona tokens, replayed once on a throwaway cache and then copied out: the
+// caller shares it by const reference instead of re-running those positions on every session.
+bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens,
+                       LlmKvPrefix* out) {
+    if (tokens.empty()) return false;
+    LlmKv tmp;
+    Llm_KvInit(m, &tmp);
+    std::vector<float> logits;
+    for (int32_t tok : tokens) {
+        if (!Llm_ForwardToken(m, path, &tmp, tok, &logits, nullptr, ad)) return false;
+    }
+    const uint32_t n = tmp.len;
+    const uint32_t kvDim = m.nKvHeads * m.headDim;
+    out->k.assign(static_cast<size_t>(m.nLayers) * n * kvDim, 0.0f);
+    out->v.assign(static_cast<size_t>(m.nLayers) * n * kvDim, 0.0f);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        // The throwaway cache has no prefix, so its layer stride is its own capacity and its first n positions are the
+        // whole prefix; the copy re-packs them with a layer stride of n.
+        const size_t src = KvOffset(m, tmp, l, 0);
+        const size_t dst = static_cast<size_t>(l) * n * kvDim;
+        std::memcpy(out->k.data() + dst, tmp.k.data() + src, static_cast<size_t>(n) * kvDim * sizeof(float));
+        std::memcpy(out->v.data() + dst, tmp.v.data() + src, static_cast<size_t>(n) * kvDim * sizeof(float));
+    }
+    out->len = n;
+
+    // FNV-1a over the model identity, the adapter identity and the tokens, so a cache is only reused for the same
+    // weights, persona and adapter.
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const void* p, size_t nBytes) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        for (size_t i = 0; i < nBytes; ++i) { h ^= b[i]; h *= 1099511628211ull; }
+    };
+    const uint64_t modelId = m.id;
+    const uint64_t baseHash = ad ? ad->baseHash : 0ull;
+    const uint32_t rank = ad ? ad->rank : 0u;
+    const uint64_t adId = ad ? ad->id : 0ull;
+    // The scale changes every row of the delta, so it is part of the identity too; its bit pattern keeps the mix exact.
+    const float adScale = ad ? ad->scale : 0.0f;
+    uint32_t scaleBits = 0u;
+    std::memcpy(&scaleBits, &adScale, sizeof(scaleBits));
+    mix(&modelId, sizeof(modelId));
+    mix(&baseHash, sizeof(baseHash));
+    mix(&rank, sizeof(rank));
+    mix(&adId, sizeof(adId));
+    mix(&scaleBits, sizeof(scaleBits));
+    for (int32_t tok : tokens) {
+        const uint32_t t = static_cast<uint32_t>(tok);
+        mix(&t, sizeof(t));
+    }
+    out->key = h;
+    return true;
+}
+
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens,
                            std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad) {
     const size_t T = tokens.size();
@@ -922,5 +989,116 @@ TEST_F(LlmForward, LoraMatchesMergedF32) {
         if (diff > maxDiffNoAdapter) maxDiffNoAdapter = diff;
     }
     EXPECT_GT(maxDiffNoAdapter, 1e-4f) << "adapter vs no adapter";
+}
+
+// A cache started on a shared prefix must be bit-equal to a fresh run of the same sequence: the prefix rows are the
+// rows the fresh run would have written, so the only difference is where they live.
+TEST_F(LlmForward, KvPrefixSharedEqualsFresh) {
+    const std::vector<int32_t> P{259, 264, 10}, S{300, 7, 12};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        LlmKv freshKv;
+        std::vector<float> fresh;
+        RunSequence(model, path, {259, 264, 10, 300, 7, 12}, &fresh, &freshKv, nullptr);
+
+        LlmKvPrefix pre;
+        ASSERT_TRUE(Llm_KvPrefixBuild(model, path, nullptr, P, &pre)) << "path " << path;
+        EXPECT_EQ(pre.len, 3u) << "path " << path;
+
+        LlmKv kv;
+        Llm_KvInit(model, &kv);
+        kv.prefix = std::make_shared<const LlmKvPrefix>(pre);
+        kv.len = pre.len;  // len is the ABSOLUTE position count: the prefix already owns its three positions
+        std::vector<float> logits;
+        for (int32_t t : S) {
+            ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, t, &logits, nullptr)) << "path " << path << " token " << t;
+        }
+        EXPECT_EQ(kv.len, 6u) << "path " << path;
+        ASSERT_EQ(logits.size(), fresh.size()) << "path " << path;
+        EXPECT_EQ(std::memcmp(logits.data(), fresh.data(), logits.size() * sizeof(float)), 0) << "path " << path;
+    }
+}
+
+// One prefix object shared by two sessions: the rows are read-only, so the second session must not see the first's
+// own-slab writes, and the key must identify the token list (and the adapter) it was built from.
+TEST_F(LlmForward, KvPrefixTwoSequencesShareOne) {
+    const std::vector<int32_t> P{259, 264, 10}, S1{300, 7}, S2{5, 400, 9};
+
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre));
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+
+    LlmKv kv1, kv2;
+    std::vector<float> last1, last2;
+    {
+        Llm_KvInit(model, &kv1);
+        kv1.prefix = shared;
+        kv1.len = shared->len;
+        for (int32_t t : S1) ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv1, t, &last1, nullptr)) << "token " << t;
+
+        Llm_KvInit(model, &kv2);
+        kv2.prefix = shared;
+        kv2.len = shared->len;
+        for (int32_t t : S2) ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv2, t, &last2, nullptr)) << "token " << t;
+
+        EXPECT_GT(shared.use_count(), 1);  // both sessions hold the one prefix object
+
+        std::vector<float> ref1, ref2;
+        LlmKv refKv1, refKv2;
+        RunSequence(model, kLlmPathRef, {259, 264, 10, 300, 7}, &ref1, &refKv1, nullptr);
+        RunSequence(model, kLlmPathRef, {259, 264, 10, 5, 400, 9}, &ref2, &refKv2, nullptr);
+        ASSERT_EQ(last1.size(), ref1.size());
+        EXPECT_EQ(std::memcmp(last1.data(), ref1.data(), last1.size() * sizeof(float)), 0);
+        ASSERT_EQ(last2.size(), ref2.size());
+        EXPECT_EQ(std::memcmp(last2.data(), ref2.data(), last2.size() * sizeof(float)), 0);
+    }
+
+    EXPECT_NE(pre.key, 0u);
+    LlmKvPrefix again, other;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &again));
+    EXPECT_EQ(again.key, pre.key);  // same tokens, same adapter: the same cache may be reused
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, {259, 264, 11}, &other));
+    EXPECT_NE(other.key, pre.key);
+}
+
+// The key is the identity of the whole run: same weights, same adapter (id, weights hash, rank, scale), same tokens.
+TEST_F(LlmForward, KvPrefixKeyIdentity) {
+    const std::vector<int32_t> P{259, 264, 10};
+    EXPECT_NE(model.id, 0u);  // the .rbm bytes the model was loaded from
+
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre));
+    const uint64_t k0 = pre.key;
+
+    // Two adapters that differ only in id: the key must tell them apart.
+    LlmAdapter a1, a2;
+    a1.baseHash = 7;
+    a1.rank = 2;
+    a1.scale = 0.5f;
+    a1.id = 100;
+    a2 = a1;
+    a2.id = 200;
+
+    LlmKvPrefix p1, p1b, p2;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a1, P, &p1));
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a2, P, &p2));
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a1, P, &p1b));
+    const uint64_t k1 = p1.key, k2 = p2.key, k1b = p1b.key;
+    EXPECT_EQ(k1, k1b);
+    EXPECT_NE(k1, k2);
+    EXPECT_NE(k1, k0);
+
+    // The same adapter at another scale: the delta differs, so the cache differs.
+    LlmAdapter a3 = a1;
+    a3.scale = 0.75f;
+    LlmKvPrefix p3;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &a3, P, &p3));
+    EXPECT_NE(p3.key, k1);
+
+    // Another model, same tokens: the weights differ, so the cache differs.
+    LlmModel other = model;
+    other.id = model.id + 1;
+    LlmKvPrefix pOther;
+    ASSERT_TRUE(Llm_KvPrefixBuild(other, kLlmPathRef, nullptr, P, &pOther));
+    EXPECT_NE(pOther.key, k0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
