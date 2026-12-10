@@ -4,6 +4,7 @@
 // side looking down at 3 m, one grab 1.0 s after arriving, then a door and a ground-floor window close-up (7 m / 3.5 m out).
 // Close, inside, ground and balcony frames are taken with
 // foliage off (grass hid the facades); RAYLIBGAME_GALLERY_ONLY picks the visited indices.
+// Camera distances grow with the building's size (halfSpan over 5 m).
 #include "scenario.h"
 #include "player.h"
 #include "foliage.h"
@@ -12,6 +13,7 @@
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -58,9 +60,10 @@ SCENARIO("world/building-gallery") {
         if (gVisitT < 0.0) { // arriving: frame the building, start its 2.0 s
             if (!WorldIdle()) { c.waitingFor("the cleared tree tiles to rebuild"); return false; }
             const StructurePlanResult& r = gGallery[gVisit];
+            const float out = std::max(0.0f, r.halfSpan - 5.0f); // (extra distance for a building bigger than a 10 m one)
             const Vector3 up = Vector3Normalize(r.centerLocal);
             const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
-            c.camera(Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(side, 22.0f))),
+            c.camera(Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(side, 22.0f + out))),
                      Vector3Add(r.centerLocal, Vector3Scale(up, 3.0f)), up);
             gVisitT = c.T;
             gGrabDone = false;
@@ -73,9 +76,10 @@ SCENARIO("world/building-gallery") {
         for (int ph = 0; ph < 2; ++ph)
             if (gGrabDone && gPhase == ph && c.T - gVisitT >= 1.6 + 0.6 * ph) {
                 const StructurePlanResult& r = gGallery[gVisit];
+                const float out = std::max(0.0f, r.halfSpan - 5.0f); // (extra distance for a building bigger than a 10 m one)
                 const Vector3 up = Vector3Normalize(r.centerLocal);
                 const Vector3 side = Vector3Scale(Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 })), ph == 0 ? -1.0f : 1.0f);
-                c.camera(Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 7.0f), Vector3Scale(side, 14.0f))),
+                c.camera(Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 7.0f), Vector3Scale(side, 14.0f + out))),
                          Vector3Add(r.centerLocal, Vector3Scale(up, 2.0f)), up);
                 gPhase = ph + 1;
                 foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
@@ -102,12 +106,13 @@ SCENARIO("world/building-gallery") {
         for (int ph = 6; ph < 10; ++ph)
             if (gPhase == ph && c.T - gVisitT >= 1.6 + 0.6 * ph) {
                 const StructurePlanResult& r = gGallery[gVisit];
+                const float out = std::max(0.0f, r.halfSpan - 5.0f); // (extra distance for a building bigger than a 10 m one)
                 const Vector3 up = Vector3Normalize(r.centerLocal);
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
                 const Vector3 fwd = Vector3CrossProduct(side, up);
                 const Vector3 dir = ph == 6 ? side : ph == 7 ? Vector3Negate(side) : ph == 8 ? fwd : Vector3Negate(fwd);
                 // (eye 3.2 m: the building sits in a dug pit with the grass at its rim, so 1.4 m looked through grass)
-                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 3.2f), Vector3Scale(dir, -11.0f)));
+                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 3.2f), Vector3Scale(dir, -(11.0f + out))));
                 c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 1.8f)), up);
                 gPhase = ph + 1;
                 foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
@@ -118,11 +123,12 @@ SCENARIO("world/building-gallery") {
             for (int ph = 10; ph < 14; ++ph)
                 if (gPhase == ph && c.T - gVisitT >= 1.6 + 0.6 * ph) {
                     const StructurePlanResult& r = gGallery[gVisit];
+                    const float out = std::max(0.0f, r.halfSpan - 5.0f); // (extra distance for a building bigger than a 10 m one)
                     const Vector3 up = Vector3Normalize(r.centerLocal);
                     const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
                     const Vector3 fwd = Vector3CrossProduct(side, up);
                     const Vector3 dir = ph == 10 ? side : ph == 11 ? Vector3Negate(side) : ph == 12 ? fwd : Vector3Negate(fwd);
-                    const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 5.5f), Vector3Scale(dir, -9.0f)));
+                    const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 5.5f), Vector3Scale(dir, -(9.0f + out))));
                     c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 4.0f)), up);
                     gPhase = ph + 1;
                     foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade

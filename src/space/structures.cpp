@@ -1911,6 +1911,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
+        r.halfSpan = 0.5f * (float)std::max(hi.x - lo.x + 1, hi.z - lo.z + 1) * kCellSize;
         // (#3244 part 11) the first door arch and ground-floor window on an outside wall (nothing 2-2.5 m in front of them), with the outward side, for the close-ups
         auto axisOf = [&](Int3 c) -> Int3 {
             const float dx = (c.x + 0.5f - (lo.x + hi.x + 1) * 0.5f) / (float)(hi.x - lo.x + 1);

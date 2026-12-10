@@ -1455,4 +1455,59 @@ TEST(StructRoof, GableVerges) {
     StructPlan_VergesV2(p, m, *st, out);
     EXPECT_EQ(out.parts.size(), n2);
 }
+
+// (#3244 P6) The same verges with the ridge along z: a volume taller than wide (RoofAxes alongX = V.w >= V.h) runs its
+// ridge along z, so a = world z and the verges land one cell past each z end.
+TEST(StructRoof, GableVergesRidgeAlongZ) {
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "gable";
+    SpMass m;
+    m.volumes = { { 0, 0, 4, 8 } };
+    m.w = 4;
+    m.h = 8;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    StructPlan_EavesV2(p, m, *st, out);
+    const size_t n0 = out.parts.size();
+    StructPlan_VergesV2(p, m, *st, out);
+    // 2 ends x 2 sides x 2 rows x 3 cells: the end column of the Slope2 box just past the end, now in world z.
+    EXPECT_EQ(out.parts.size(), n0 + 24);
+    for (size_t i = n0; i < out.parts.size(); ++i) {
+        EXPECT_EQ(out.roles[i], SpRole::Roof);
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        const Int3 at = fp[0].first;
+        ASSERT_TRUE(at.z == -1 || at.z == 16) << at.x << "," << at.y << "," << at.z;
+        EXPECT_GE(at.x, 0);
+        EXPECT_LT(at.x, 8);
+    }
+
+    // A wing past the far z end: the main volume's near end keeps its verge, and the far end's cells fall inside the
+    // wing's own gable, which carries verges of its own (StructPlan_VergesV2 skips only porch and gantry) at z 18..21.
+    m.volumes = { { 0, 0, 4, 8 }, { 0, 8, 4, 4 } };
+    m.kinds = { "main", "wing" };
+    m.storeys = { 1, 1 };
+    m.h = 12;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    StructPlan_EavesV2(p, m, *st, out);
+    const size_t n1 = out.parts.size();
+    StructPlan_VergesV2(p, m, *st, out);
+    size_t nearEnd = 0;
+    for (size_t i = n1; i < out.parts.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        if (fp[0].first.z == -1) ++nearEnd;
+    }
+    EXPECT_EQ(nearEnd, 12);
+}
 #endif
