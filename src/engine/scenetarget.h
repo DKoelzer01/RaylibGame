@@ -50,8 +50,10 @@ int SceneTarget_Tonemap();
 void SceneTarget_SetBrightness(float ev); // (#1166) Settings > Brightness: stops, -1..+1
 // (#1610) Settings > Anti-aliasing: the scene target's MSAA samples (0: none) and FXAA (after the tonemap). Live: a new
 // sample count re-creates the target at the next frame. Force (--aa) makes later Set calls no-ops (benches, captures).
-void SceneTarget_SetAntiAliasing(int samples, bool fxaa);
-void SceneTarget_ForceAntiAliasing(int samples, bool fxaa);
+// (#3430, #1924 B2) taa: the temporal mode (--aa taa, Settings value 4): the scene is drawn with one sample (samples and fxaa are
+// ignored), its projection jittered, and SceneTarget_End resolves it against the history (resources/post/taa.fs). Not the default.
+void SceneTarget_SetAntiAliasing(int samples, bool fxaa, bool taa = false);
+void SceneTarget_ForceAntiAliasing(int samples, bool fxaa, bool taa = false);
 int SceneTarget_Samples();
 bool SceneTarget_Fxaa();
 // (#3383, #1924) Render scale: the 3D scene is drawn at round(output x scale) per side (0.25..1) and the last pass upscales it
@@ -60,7 +62,8 @@ bool SceneTarget_Fxaa();
 // (0.5 or 50 = half) and --render-scale (SceneTarget_ForceRenderScale) win. RAYLIBGAME_UPSCALE=bilinear: the A/B filter.
 void SceneTarget_SetRenderScale(float scale);
 void SceneTarget_ForceRenderScale(float scale);
-// (#3410, #1924 B1) TAA groundwork, off unless RAYLIBGAME_TAA_JITTER=1 (no menu value yet, nothing resolves the history: B2). On,
+// (#3410, #1924 B1) TAA groundwork, on in the TAA mode (#3430) or with RAYLIBGAME_TAA_JITTER=1 (the jitter and the previous camera
+// without a resolve; =0 in the TAA mode holds the jitter at zero for A/Bs and still pictures). On,
 // SceneTarget_ApplyProjection shifts the picture by a Halton(2, 3) sub-pixel offset in pixels of the scene target (the render
 // size). Anything that reads the camera's projection for geometry (culling frusta, Hi-Z) calls SceneTarget_PlainProjection(),
 // which is rlGetMatrixProjection() without the jitter (and exactly that when the jitter is off). The previous camera is kept in
@@ -73,6 +76,11 @@ void SceneTarget_ResetHistory();                    // the next frame has no his
 bool SceneTarget_TaaHistoryValid();                 // this frame's reprojection maps onto a previous frame
 Matrix SceneTarget_TaaReprojection();               // this frame's un-jittered clip -> the previous frame's (valid with the flag)
 const Taa::Stored& SceneTarget_TaaPrevious();       // last frame's camera, body-local
+bool SceneTarget_TaaMode();                         // (#3430) the Anti-aliasing mode is TAA (whether or not the resolve could run)
+bool SceneTarget_TaaResolved();                     // the last frame ran the resolve (the shader, depth and history targets exist)
+// The last resolve's output (the history texture just written), RGB floats, row-major, w*h pixels, after the tonemap (0..1). A stall
+// (readback): for scenarios. False: no resolve has run since the target was created.
+bool SceneTarget_ReadTaaOutput(std::vector<float>& rgb, int& w, int& h);
 // Once a frame after SceneTarget_ApplyProjection: this frame's camera, last frame's in THIS frame's render space (null: its
 // body is gone or another one) and this frame's, stored for the next. dt: the frame gap in seconds.
 void SceneTarget_TaaFrame(const Taa::Pose& cur, const Taa::Pose* prevInNow, const Taa::Stored& storeNow, double dt);
