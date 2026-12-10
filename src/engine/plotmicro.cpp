@@ -6,6 +6,7 @@
 #include "voxel.h" // (#3405) PlanetField::materialSky, the sky probe of microSnapshot
 
 #include <algorithm>
+#include <climits>
 #include <deque>
 #include <mutex>
 #include <raymath.h>
@@ -197,6 +198,73 @@ bool Plot::microBlocks(Int3 cell, const CellShape& s) const {
         for (int y = 0; y < kMicroBits; ++y)
             for (int z = 0; z < kMicroBits; ++z)
                 if (l.rows[y][z] & m.rows[y][z]) return true;
+    return false;
+}
+
+bool Plot::raycastFine(const DVec3& o, Vector3 d, float maxDist, FineHit& hit) const {
+    if (cells.empty() && micro.empty()) return false;
+    const float bitSize = kCellSize / kMicroBits;
+    Vector3 p = Vector3Scale(toPlot(o), 1.0f / bitSize);
+    const Vector3 bd = { Vector3DotProduct(d, east), Vector3DotProduct(d, up), Vector3DotProduct(d, north) };
+    Int3 b = { (int)floorf(p.x), (int)floorf(p.y), (int)floorf(p.z) };
+    const int sx = bd.x > 0 ? 1 : -1, sy = bd.y > 0 ? 1 : -1, sz = bd.z > 0 ? 1 : -1;
+    auto inv = [](float v) { return fabsf(v) > 1e-9f ? 1.0f / fabsf(v) : 1e30f; };
+    const float tdx = inv(bd.x), tdy = inv(bd.y), tdz = inv(bd.z);
+    float tx = (bd.x > 0 ? (b.x + 1 - p.x) : (p.x - b.x)) * tdx;
+    float ty = (bd.y > 0 ? (b.y + 1 - p.y) : (p.y - b.y)) * tdy;
+    float tz = (bd.z > 0 ? (b.z + 1 - p.z) : (p.z - b.z)) * tdz;
+    const float maxT = maxDist / bitSize;
+
+    Int3 lastCell = { INT_MIN, INT_MIN, INT_MIN };
+    const MicroMask* lastMask = nullptr;
+    const MicroCell* lastMicro = nullptr;
+    int lastPart = -1;
+
+    auto solid = [&](Int3 bit, Int3 face, float t) {
+        Int3 cell = { BitCell(bit.x), BitCell(bit.y), BitCell(bit.z) };
+        if (!(cell == lastCell)) {
+            lastCell = cell;
+            lastMask = nullptr;
+            lastMicro = nullptr;
+            lastPart = -1;
+            auto cr = cells.find(cell);
+            if (cr != cells.end()) {
+                lastMask = &MicroShapeMask(cr->second.shape);
+                lastPart = cr->second.part;
+            }
+            auto mr = micro.find(cell);
+            if (mr != micro.end()) lastMicro = &mr->second;
+        }
+        Int3 local = { bit.x - cell.x * kMicroBits, bit.y - cell.y * kMicroBits, bit.z - cell.z * kMicroBits };
+        if (lastMask && (lastMask->rows[local.y][local.z] & (1u << local.x))) {
+            hit.cell = cell;
+            hit.bit = bit;
+            hit.face = face;
+            hit.micro = false;
+            hit.part = lastPart;
+            hit.dist = t * bitSize;
+            return true;
+        }
+        if (lastMicro && lastMicro->get(local.x, local.y, local.z)) {
+            hit.cell = cell;
+            hit.bit = bit;
+            hit.face = face;
+            hit.micro = true;
+            hit.part = -1;
+            hit.dist = t * bitSize;
+            return true;
+        }
+        return false;
+    };
+
+    Int3 face = { 0, 0, 0 };
+    float t = 0.0f;
+    while (t <= maxT) {
+        if (solid(b, face, t)) return true;
+        if (tx < ty && tx < tz) { b.x += sx; t = tx; tx += tdx; face = { -sx, 0, 0 }; }
+        else if (ty < tz) { b.y += sy; t = ty; ty += tdy; face = { 0, -sy, 0 }; }
+        else { b.z += sz; t = tz; tz += tdz; face = { 0, 0, -sz }; }
+    }
     return false;
 }
 
@@ -656,6 +724,54 @@ TEST(PlotMicroMesh, SnapshotCopiesRingAndMasks) {
     EXPECT_TRUE(in.cells.count({ 16, 0, 0 }) == 1) << "the ring around the section is copied too";
     EXPECT_TRUE(in.masks.count({ 15, 0, 0 }) == 1) << "the part in the section";
     EXPECT_EQ((int)in.matColor.size(), BuildMaterialCount());
+}
+
+// ---- (#3405 M15) Plot::raycastFine ----
+
+// A ray misses a single stud when it passes beside it.
+TEST(PlotRay, PassesEmptyBits) {
+    Plot p;
+    p.east = { 1, 0, 0 };
+    p.up = { 0, 1, 0 };
+    p.north = { 0, 0, 1 };
+    p.origin = DVec3(0, 0, 0);
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 4, 4, 0 }, { 5, 5, 1 } }).ok);
+    Plot::FineHit hit;
+    EXPECT_FALSE(p.raycastFine(DVec3(10.5 / 32.0, 4.5 / 32.0, -1.0), { 0, 0, 1 }, 3.0f, hit)) << "miss: bit x 10";
+}
+
+// A ray hits the face of a stud.
+TEST(PlotRay, HitsStudFace) {
+    Plot p;
+    p.east = { 1, 0, 0 };
+    p.up = { 0, 1, 0 };
+    p.north = { 0, 0, 1 };
+    p.origin = DVec3(0, 0, 0);
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 4, 4, 0 }, { 5, 5, 1 } }).ok);
+    Plot::FineHit hit;
+    ASSERT_TRUE(p.raycastFine(DVec3(4.5 / 32.0, 4.5 / 32.0, -1.0), { 0, 0, 1 }, 3.0f, hit));
+    EXPECT_TRUE(hit.micro);
+    EXPECT_EQ(hit.cell, (Int3{ 0, 0, 0 }));
+    EXPECT_EQ(hit.bit, (Int3{ 4, 4, 0 }));
+    EXPECT_EQ(hit.face, (Int3{ 0, 0, -1 }));
+    EXPECT_NEAR(hit.dist, 1.0f, 0.04f);
+}
+
+// A ray hits a part's shape, not its whole cell.
+TEST(PlotRay, HitsPaneNotItsCell) {
+    Plot p;
+    p.east = { 1, 0, 0 };
+    p.up = { 0, 1, 0 };
+    p.north = { 0, 0, 1 };
+    p.origin = DVec3(0, 0, 0);
+    const int idx = p.place(Part{ PartType::Slab, { 0, 0, 0 }, 0, 0 });
+    ASSERT_GE(idx, 0);
+    Plot::FineHit hit;
+    ASSERT_TRUE(p.raycastFine(DVec3(0.25, 0.25, 0.25), { 0, -1, 0 }, 2.0f, hit)) << "hits the slab's top";
+    EXPECT_FALSE(hit.micro);
+    EXPECT_GE(hit.part, 0);
+    EXPECT_NEAR(hit.dist, 0.25 - 8.0 / 32.0, 0.04f);
+    EXPECT_FALSE(p.raycastFine(DVec3(-1.0, 12.5 / 32.0, 0.25), { 1, 0, 0 }, 3.0f, hit)) << "passes through the empty half";
 }
 
 // ---- (#3405 M12) the cached under-roof sky probe of a micro cell ----

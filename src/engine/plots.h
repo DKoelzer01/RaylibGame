@@ -269,6 +269,8 @@ public:
     // Ray (body-local) against part cells: the nearest hit cell, its face normal (plot space), distance.
     bool raycast(Vector3 o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const;
     bool raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const; // (#1277) aim rays
+    struct FineHit { Int3 cell{0,0,0}, bit{0,0,0}, face{0,0,0}; bool micro = false; int part = -1; float dist = 0.0f; }; // cell: the plot cell; bit: absolute plot bits (cell*16 + 0..15); face: the unit normal (plot space, integers) of the face the ray entered through; micro: the bit is a microblock (else a part's shape); part: part index when it is a part; dist: metres
+    bool raycastFine(const DVec3& o, Vector3 d, float maxDist, FineHit& hit) const; // (#3405) o body-local, d body-local unit; nearest solid bit
     // (#2733) The occupied cells' bounding box (inclusive cell indices; min > max when there are none), kept by place and
     // remove. The queries above return early when they can't reach it: they walked the cell hash for every plot on the
     // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
