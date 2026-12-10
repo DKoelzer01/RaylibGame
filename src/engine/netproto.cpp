@@ -463,12 +463,44 @@ static void ReadBelt(NetReader& r, NetPartOp op, NetBelt& b) {
         v = (int32_t)s;
     }
 }
+// (#3405) Micro: bits of 1/16 cell. A Stamp (mode 2) is a request only - the host expands the name into boxes itself, so a
+// PlotEdit always carries the boxes. request: false reads a PlotEdit.
+static void WriteMicro(NetWriter& w, const NetMicro& u) {
+    w.u8(u.mode); w.u8(u.material); w.u8(u.orient); w.vari(u.x); w.vari(u.y); w.vari(u.z);
+    if (u.mode == 2) { w.str(u.stamp); return; }
+    const size_t n = std::min(u.boxes.size(), kNetMicroBoxesMax); // a request never asks for more than one message carries
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) { const NetMicroBox& b = u.boxes[i]; w.u8(b.ox); w.u8(b.oy); w.u8(b.oz); w.u8(b.sx); w.u8(b.sy); w.u8(b.sz); }
+}
+static void ReadMicro(NetReader& r, NetMicro& u, bool request) {
+    u = NetMicro{};
+    u.mode = r.u8(); u.material = r.u8(); u.orient = r.u8();
+    const int64_t x = r.vari(), y = r.vari(), z = r.vari();
+    if (u.mode > 2) r.ok = false;
+    if (u.mode == 2 && !request) r.ok = false; // a stamp is the client's ask, never the host's edit
+    if ((u.orient & 0x7F) >= 24) r.ok = false; // bit 7 is the mirror, not an orientation
+    if (std::llabs(x) > 16000000 || std::llabs(y) > 16000000 || std::llabs(z) > 16000000) r.ok = false; // plot bits: 1000000 cells * 16
+    u.x = (int32_t)x; u.y = (int32_t)y; u.z = (int32_t)z;
+    if (u.mode == 2) {
+        u.stamp = r.str(32);
+        if (u.stamp.empty() || u.stamp.size() > 32) r.ok = false;
+        return;
+    }
+    const uint64_t n = r.varu();
+    if (n == 0 || n > kNetMicroBoxesMax) { r.ok = false; return; }
+    u.boxes.resize((size_t)n);
+    for (NetMicroBox& b : u.boxes) {
+        b.ox = r.u8(); b.oy = r.u8(); b.oz = r.u8(); b.sx = r.u8(); b.sy = r.u8(); b.sz = r.u8();
+        if (b.sx == 0 || b.sy == 0 || b.sz == 0 || b.sx > 64 || b.sy > 64 || b.sz > 64) r.ok = false; // a box is 1..64 bits
+    }
+}
 static void ReadAnchor(NetReader& r, float a[3]) { a[0] = r.f32(); a[1] = r.f32(); a[2] = r.f32(); for (int i = 0; i < 3; ++i) if (!(std::fabs(a[i]) < 1e8f)) r.ok = false; }
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
     w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::Place) { if (m.plot == 0) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); } WritePart(w, m.part); }
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPartRequest& m) {
@@ -481,6 +513,7 @@ bool NetRead(NetReader& r, MsgPartRequest& m) {
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::Place) { if (m.plot == 0) ReadAnchor(r, m.anchor); ReadPart(r, m.part); }
     else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
+    else if (m.op == NetPartOp::Micro) { if (m.plot == 0) r.ok = false; ReadMicro(r, m.micro, true); } // (#3405) into a plot there is
     else {
         const uint64_t i = r.varu();
         if (i > 0xFFFFFFFFull || m.plot == 0) r.ok = false;
@@ -503,6 +536,7 @@ void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     if (m.op == NetPartOp::NewPlot) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); }
     else if (m.op == NetPartOp::Place) WritePart(w, m.part);
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPlotEdit& m) {
@@ -517,6 +551,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     if (m.op == NetPartOp::NewPlot) ReadAnchor(r, m.anchor);
     else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
     else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
+    else if (m.op == NetPartOp::Micro) ReadMicro(r, m.micro, false); // (#3405) the host's expanded boxes
     else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; } }
     return Done(r);
 }
@@ -1543,7 +1578,8 @@ bool NetRead(NetReader& r, MsgTomePages& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) m.pages.push_back(r.str(kMaxTomePageId));
     return Done(r);
 }
-// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
+// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.
+static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
 // (#2595) inscribe a spell program into a slot of a focus
 void NetWrite(NetWriter& w, const MsgFocusEdit& m) {
     Id(w, NetMsg::FocusEdit); w.str(m.item.substr(0, kMaxFocusItemId)); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
@@ -1728,6 +1764,69 @@ TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
     EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
     q.plot = 9; q.op = NetPartOp::NewPlot;
     EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
+// (#3405) Micro: bits of 1/16 cell, a request into a plot there is, a Stamp only as a request (the host expands it).
+TEST(NetProto, MicroRoundTrip) {
+    MsgPartRequest q, back; q.seq = 8; q.op = NetPartOp::Micro; q.body = 2; q.plot = 3;
+    q.micro.mode = 0; q.micro.material = 7; q.micro.orient = 5; q.micro.x = -17; q.micro.y = 40; q.micro.z = 99999;
+    q.micro.boxes = { { 0, 0, 0, 16, 16, 16 }, { 3, 255, 200, 1, 2, 64 } };
+    EXPECT_TRUE(RoundTrip(q, back)) << "an Add request with two boxes";
+    EXPECT_EQ(back.op, NetPartOp::Micro);
+    EXPECT_EQ(back.plot, 3);
+    EXPECT_EQ(back.micro.mode, 0);
+    EXPECT_EQ(back.micro.material, 7);
+    EXPECT_EQ(back.micro.orient, 5);
+    EXPECT_EQ(back.micro.x, -17);
+    EXPECT_EQ(back.micro.y, 40);
+    EXPECT_EQ(back.micro.z, 99999);
+    ASSERT_EQ(back.micro.boxes.size(), 2u);
+    EXPECT_EQ(back.micro.boxes[0].ox, 0); EXPECT_EQ(back.micro.boxes[0].sx, 16);
+    EXPECT_EQ(back.micro.boxes[1].oy, 255); EXPECT_EQ(back.micro.boxes[1].sz, 64);
+    q.micro.mode = 2; q.micro.orient = (uint8_t)(0x80 | 3); q.micro.stamp = "sill"; // a Stamp: mirrored, the host expands it
+    EXPECT_TRUE(RoundTrip(q, back)) << "a Stamp request";
+    EXPECT_EQ(back.micro.mode, 2);
+    EXPECT_EQ(back.micro.orient, (uint8_t)(0x80 | 3));
+    EXPECT_EQ(back.micro.stamp, "sill");
+    MsgPlotEdit e, eb; e.session = 2; e.seq = 8; e.op = NetPartOp::Micro; e.body = 2; e.plot = 9;
+    e.micro.mode = 0; e.micro.material = 7; e.micro.orient = 5; e.micro.x = -17; e.micro.y = 40; e.micro.z = 99999;
+    e.micro.boxes = { { 0, 0, 0, 16, 16, 16 }, { 3, 255, 200, 1, 2, 64 }, { 16, 16, 16, 8, 8, 8 } };
+    EXPECT_TRUE(RoundTrip(e, eb)) << "the host's expanded boxes";
+    EXPECT_EQ(eb.micro.boxes.size(), 3u);
+    EXPECT_EQ(eb.micro.boxes[2].sx, 8);
+    // Bad inputs never read as valid.
+    MsgPlotEdit bad = e; bad.micro.mode = 2; bad.micro.stamp = "sill";
+    EXPECT_FALSE(RoundTrip(bad, eb)) << "a Stamp is a request, not an edit";
+    MsgPartRequest many; many.seq = 8; many.op = NetPartOp::Micro; many.body = 2; many.plot = 3;
+    many.micro.mode = 0; many.micro.material = 7; many.micro.orient = 5; many.micro.x = -17; many.micro.y = 40; many.micro.z = 99999;
+    many.micro.boxes.assign(kNetMicroBoxesMax + 1, NetMicroBox{}); // 65 boxes, written raw (a writer would clamp to 64)
+    { // written raw: the reader's box count is what the message says, not what a writer would clamp to
+        NetWriter w; Id(w, NetMsg::PartRequest); w.u32(many.seq); w.u8((uint8_t)many.op); w.varu(many.body); w.varu(many.plot);
+        w.u8(many.micro.mode); w.u8(many.micro.material); w.u8(many.micro.orient); w.vari(many.micro.x); w.vari(many.micro.y); w.vari(many.micro.z);
+        w.varu(many.micro.boxes.size());
+        for (const NetMicroBox& b : many.micro.boxes) { w.u8(b.ox); w.u8(b.oy); w.u8(b.oz); w.u8(b.sx); w.u8(b.sy); w.u8(b.sz); }
+        NetReader r(w.bytes.data() + 1, w.bytes.size() - 1);
+        MsgPartRequest mb;
+        EXPECT_FALSE(NetRead(r, mb)) << "more boxes than one message carries";
+    }
+    MsgPartRequest thin; thin.seq = 8; thin.op = NetPartOp::Micro; thin.body = 2; thin.plot = 3;
+    thin.micro.mode = 0; thin.micro.material = 7; thin.micro.orient = 5; thin.micro.x = -17; thin.micro.y = 40; thin.micro.z = 99999;
+    thin.micro.boxes = { { 0, 0, 0, 0, 16, 16 } };
+    EXPECT_FALSE(RoundTrip(thin, back)) << "a box of no size at all";
+}
+
+// (#3405) The new op is its own branch: the parts around it still read as before.
+TEST(NetProto, MicroOpsLeaveOthersAlone) {
+    MsgPartRequest q, back; q.seq = 4; q.op = NetPartOp::Place; q.body = 2; q.plot = 0; q.anchor[0] = 12.5f; q.anchor[1] = 59991.123f; q.anchor[2] = -3.0f;
+    q.part = { 1, -3, 7, 120, 5, 2 };
+    EXPECT_TRUE(RoundTrip(q, back)) << "a Place request still reads";
+    EXPECT_EQ(back.op, NetPartOp::Place);
+    EXPECT_EQ(back.part.type, 1);
+    EXPECT_EQ(back.part.x, -3);
+    MsgPlotEdit e, eb; e.session = 2; e.seq = 4; e.op = NetPartOp::Remove; e.body = 2; e.plot = 9; e.partIndex = 17;
+    EXPECT_TRUE(RoundTrip(e, eb)) << "a Remove edit still reads";
+    EXPECT_EQ(eb.op, NetPartOp::Remove);
+    EXPECT_EQ(eb.partIndex, 17);
 }
 
 TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
