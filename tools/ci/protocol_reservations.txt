@@ -70,3 +70,4 @@ erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input
 94 | net-launcher-cell-3397 | #3397 | MsgFire.cell: the held inventory cell, so the host picks the right copy of two same-id launchers (Fire layout gains a varint)
 99 | gear-slice3-3353 | #3353 | GearBench: a joined player's salvage or bench affix (NetMsg 66); the server checks the anvil, shards and copy
 100 | fix-3472-held-copy | #3472 | MsgFire and MsgAnimalHit carry the held copy as its record (item + data); MsgFire.cell is gone (Fire and AnimalHit layouts change)
+101 | gear-3354a-reforge | #3354 | MsgGearBench ops 3 (reroll) and 4 (raise rarity), no affix needed; the range check is the only change
