@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio> // (#3563) snprintf sizes the gallery's save-bytes count
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -2035,6 +2036,20 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         r.halfSpan = 0.5f * (float)std::max(hi.x - lo.x + 1, hi.z - lo.z + 1) * kCellSize;
+        { // (#3563) gallery log: this building's size class, its part box in metres, one full mesh rebuild of its plot in ms, and the bytes its parts take in a save (PlotSet::save's line per part)
+            double meshMs = -1.0;
+            if (IsWindowReady()) {
+                plot->remeshAll();
+                const double t0 = GetTime();
+                plot->rebuildNow(pf);
+                meshMs = (GetTime() - t0) * 1000.0;
+            }
+            int saveBytes = 0;
+            for (const Part& sp : plot->parts)
+                saveBytes += sp.type == PartType::Count ? 3 : snprintf(nullptr, 0, "%d %d %d %d %d %d\n", (int)sp.type, sp.origin.x, sp.origin.y, sp.origin.z, (int)sp.orient, (int)sp.material);
+            r.set += TextFormat(" size=%s box=%.1fx%.1fx%.1fm mesh-ms=%.1f save-bytes=%d", brief.size.c_str(), (float)(hi.x - lo.x + 1) * kCellSize,
+                                (float)(hi.z - lo.z + 1) * kCellSize, (float)(hi.y - lo.y + 1) * kCellSize, meshMs, saveBytes);
+        }
         // (#3244 part 11) the first door arch and ground-floor window on an outside wall (nothing 2-2.5 m in front of them), with the outward side, for the close-ups
         auto axisOf = [&](Int3 c) -> Int3 {
             const float dx = (c.x + 0.5f - (lo.x + hi.x + 1) * 0.5f) / (float)(hi.x - lo.x + 1);
