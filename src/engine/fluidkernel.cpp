@@ -935,13 +935,8 @@ void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out) {
             const Vec4 Q = g.faceN[(size_t)2 * bottom], U = g.faceN[(size_t)2 * bottom + 1];
             const auto sgn = [](float v) { return v > 0.0f ? 1.0f : v < 0.0f ? -1.0f : 0.0f; };
             const float area = cs * std::max(depth, 0.02f);
-            if (p.carry) { // #3437: with the carry a pair moves whole units only now and then, so what moved in one substep flickers 0 / 1 / 2: the pair's flow is the current
-                vx = (Q.x - Q.z) / area;
-                vy = (Q.y - Q.w) / area;
-            } else {
-                vx = (sgn(Q.x) * U.x - sgn(Q.z) * U.z) * unitFlow / area;
-                vy = (sgn(Q.y) * U.y - sgn(Q.w) * U.w) * unitFlow / area;
-            }
+            vx = (sgn(Q.x) * U.x - sgn(Q.z) * U.z) * unitFlow / area;
+            vy = (sgn(Q.y) * U.y - sgn(Q.w) * U.w) * unitFlow / area;
         }
         out[2 * col] = (int16_t)std::clamp(std::round(vx * 100.0f), -32000.0f, 32000.0f);
         out[2 * col + 1] = (int16_t)std::clamp(std::round(vy * 100.0f), -32000.0f, 32000.0f);
