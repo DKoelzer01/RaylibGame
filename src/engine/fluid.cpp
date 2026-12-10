@@ -1334,7 +1334,9 @@ void RunJob() {
                     else if (maxd <= kSettleDiff && volumeHeld) {
                         b.active = false; b.idle = kSleepSteps + 1; b.settled = true; b.steady = false; out.settledNow = true;
                         b.faces.clear(); b.carry.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
-                        if (!b.colFlow.empty()) std::fill(b.colFlow.begin(), b.colFlow.end(), (int16_t)0); // and no current drawn on a sleeping pool (#3417)
+                        // and no current drawn on a sleeping pool (#3417); a stream that sleeps while it still flows (lockstep has no
+                        // steady bricks, #680) keeps drawing its last one
+                        if (!flowing && !b.colFlow.empty()) std::fill(b.colFlow.begin(), b.colFlow.end(), (int16_t)0);
                     }
                     else b.steady = false;
                     b.check = b.fill; b.checkStep = stepCount; b.winTicks = b.winFlow = 0; b.winColN = 0; std::fill(b.winCol.begin(), b.winCol.end(), 0); b.checkVol = b.statVolume + b.statOther;
