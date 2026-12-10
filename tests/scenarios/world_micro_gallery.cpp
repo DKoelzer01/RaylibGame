@@ -1,7 +1,8 @@
 // world/micro-gallery (#3405 microblocks): a wall of cubes (x 0..7, y 0..3) and the stamps of micro_stamps.txt on its
 // +z front face (bits 16..31 are z cell 1, the plane in front of the wall), plus a stair of single-material steps
 // floating beyond the wall's end. Checks: every part and every stamp box applies, the micro meshes upload with nothing
-// left dirty. Shots: micro_gallery, micro_gallery_close.
+// left dirty. Shots: micro_gallery, micro_gallery_close, micro_gallery_30m, micro_gallery_60m, micro_gallery_110m,
+// micro_gallery_150m.
 #include "scenario.h"
 #include "plots.h"
 #include "terraintool.h"
@@ -11,13 +12,18 @@
 
 namespace {
 Plot* plot = nullptr;
+
+// The eye D metres from the wall's middle (plot-local (2, 1, 0.5) m), out along +z and lifted so the ground stays below the view.
+void PullBack(ScenarioCtx& c, float D) {
+    c.camera(plot->toBody({ 2.0f, 1.0f + 0.4f * D, 0.5f + 0.92f * D }), plot->toBody({ 2.0f, 1.0f, 0.5f }), plot->up);
+}
 }
 
 SCENARIO("world/micro-gallery") {
     s.tags = { "visual", "micro" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 90.0;
+    s.timeout = 150.0;
     s.needsRender = true;
     s.step("place the wall and the stamps", 15.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play");
@@ -74,6 +80,41 @@ SCENARIO("world/micro-gallery") {
         c.waitingFor("0.5 s for the camera");
         if (c.t < 0.5) return false;
         c.shot("micro_gallery_close", 100.0);
+        PullBack(c, 30.0f);
+        return true;
+    });
+    s.step("pull back 30 m", 10.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s at the new distance");
+        if (c.t < 1.0) return false;
+        c.check("near LOD at 30 m", Plot::MicroLodFor(30.0f) == 0);
+        c.check("near mesh built", plot->microTriangles() > 0, std::to_string(plot->microTriangles()));
+        c.shot("micro_gallery_30m", 100.0);
+        PullBack(c, 60.0f);
+        return true;
+    });
+    s.step("pull back 60 m", 10.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s at the new distance");
+        if (c.t < 1.0) return false;
+        c.check("far LOD at 60 m", Plot::MicroLodFor(60.0f) == 1);
+        c.check("far mesh built", plot->microFarTriangles() > 0, std::to_string(plot->microFarTriangles()));
+        c.check("far mesh is smaller", plot->microFarTriangles() < plot->microTriangles());
+        c.shot("micro_gallery_60m", 100.0);
+        PullBack(c, 110.0f);
+        return true;
+    });
+    s.step("pull back 110 m", 10.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s at the new distance");
+        if (c.t < 1.0) return false;
+        c.check("far LOD at 110 m", Plot::MicroLodFor(110.0f) == 1);
+        c.shot("micro_gallery_110m", 100.0);
+        PullBack(c, 150.0f);
+        return true;
+    });
+    s.step("pull back 150 m", 10.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s at the new distance");
+        if (c.t < 1.0) return false;
+        c.check("no micro mesh at 150 m", Plot::MicroLodFor(150.0f) == 2);
+        c.shot("micro_gallery_150m", 100.0);
         return true;
     });
 }
