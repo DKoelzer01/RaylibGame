@@ -54,6 +54,12 @@ Vector3 Centre() { return Vector3Scale(S.dir, S.ground); }
 void Overview(ScenarioCtx& c) {
     c.camera(Vector3Add(Centre(), Vector3Add(Vector3Scale(S.east, -(S.half + 30.0f)), Vector3Scale(S.dir, 20.0f))), Vector3Add(Centre(), Vector3Scale(S.dir, 3.0f)), S.dir);
 }
+struct Edit { Int3 cell{}; int part = -1, frames = 0; bool timed = false; double callMs = 0.0, frameMs = 0.0, visibleMs = -1.0; Clock::time_point t0; };
+void EditCamera(ScenarioCtx& c) { // above the middle building, its roof in view
+    const Vector3 at = BuildingPos(c, S.mid);
+    c.camera(Vector3Add(at, Vector3Add(Vector3Scale(S.east, -12.0f), Vector3Scale(S.dir, 12.0f))), Vector3Add(at, Vector3Add(Vector3Scale(S.east, 2.5f), Vector3Scale(S.dir, 5.0f))), S.dir);
+}
+double Pct(std::vector<double> v, double q) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(q * v.size()))]; }
 }
 
 SCENARIO("perf/parts-scale") {
@@ -87,6 +93,48 @@ SCENARIO("perf/parts-scale") {
         S.rss0 = Profiler_RssMB(); S.commit0 = Profiler_CommitMB();
         Plot_Stats() = PlotStats{};
         S.t0 = S.last = Clock::now(); // wall-clock: a timing metric
+        return true;
+    });
+
+    s.step("single edits", 100000.0, [](ScenarioCtx& c) { // 20 cubes onto the middle roof (every other one on a section face), then removed; one edit every 10 frames
+        static std::vector<Edit> ed;
+        static int f = 0;
+        static Clock::time_point last;
+        Plot* pl = S.plots[S.mid];
+        const Int3 base = BuildingBase(S.mid);
+        EditCamera(c);
+        const double frameMs = MsSince(last);
+        last = Clock::now(); // wall-clock: a timing metric
+        if (f == 0) Profiler_Reset();
+        if (!ed.empty() && !ed.back().timed) { ed.back().frameMs = frameMs; ed.back().timed = true; } // the frame the edit was made in
+        for (Edit& e : ed) if (e.visibleMs < 0.0) { ++e.frames; if (!pl->sectionDirtyAt(e.cell) || e.frames > 600) e.visibleMs = MsSince(e.t0); }
+        if (f++ % 10 == 5 && ed.size() < 40) {
+            const int k = (int)ed.size(), j = k % 20;
+            Edit e;
+            e.cell = { base.x + ((j % 2) ? 0 : 5), 10, base.z + j / 2 };
+            e.t0 = Clock::now(); // wall-clock: a timing metric
+            if (k < 20) e.part = pl->place({ PartType::Cube, e.cell, 0, 0 }); else e.part = pl->remove(ed[k - 20].part) ? 0 : -1;
+            e.callMs = MsSince(e.t0);
+            ed.push_back(e);
+        }
+        if (ed.size() < 40 || !ed.back().timed || ed.back().visibleMs < 0.0) return false;
+        for (int g = 0; g < 2; ++g) {
+            std::vector<double> call, frame, vis, frames; int ok = 0;
+            for (int k = g * 20; k < g * 20 + 20; ++k) { call.push_back(ed[k].callMs); frame.push_back(ed[k].frameMs); vis.push_back(ed[k].visibleMs); frames.push_back(ed[k].frames); ok += ed[k].part >= 0; }
+            const std::string p = g == 0 ? "edit place: " : "edit remove: ";
+            c.eq(p + "edits made", ok, 20);
+            c.metric(p + "call p50", Pct(call, 0.5), "ms");
+            c.metric(p + "call max", Pct(call, 1.0), "ms");
+            c.metric(p + "edit frame p50", Pct(frame, 0.5), "ms");
+            c.metric(p + "edit frame max", Pct(frame, 1.0), "ms");
+            c.metric(p + "to visible p50", Pct(vis, 0.5), "ms");
+            c.metric(p + "to visible max", Pct(vis, 1.0), "ms");
+            c.metric(p + "frames to visible max", Pct(frames, 1.0), "frames");
+        }
+        for (const char* z : { "plot remesh", "plot section build", "grass blockers" }) {
+            c.metric(std::string("edits: zone ") + z + " mean", std::max(0.0, Profiler_ZoneMeanMs(z)), "ms");
+            c.metric(std::string("edits: zone ") + z + " max", std::max(0.0, Profiler_ZoneMaxMs(z)), "ms");
+        }
         return true;
     });
 }
