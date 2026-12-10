@@ -42,7 +42,7 @@ CritStats SkillPlay_CritStatsOf(const SkillState& s, const std::string& item, bo
 // (#3433) a shot as it leaves: vel *= ranged "speed" stat; critChance, critBonus add the "crit_chance" and "crit_dmg" stats minus 1; recoverBonus += stat "recover" - 1.
 void SkillPlay_ApplyShotLaunch(const SkillState& s, const std::string& launcherItem, ProjSpawn& out);
 struct SkillXpEvent { std::string event; double n = 0.0; };
-constexpr double kFightHits = 5.0; // GUESS: typical hits to kill; a whole fight pays SkillPlay_MeleeXp x this (in event n)
+constexpr double kFightHits = 5.0; // typical hits to kill (confirmed by the user 2026-12-10); a whole fight pays SkillPlay_MeleeXp x this (in event n)
 constexpr double kHitShare = 0.6;  // the share of the fight paid by hits; the kill pays 1 - this
 // (#3433) (#3477) The XP events of one landed hit, in order: melee (ranged=false) pays "hit_<Skills_WeaponSkill(item)>", ranged "hit_<Skills_RangedSkill(item)>"; both pay "kill_<same skill>" too when killed.
 // n = SkillPlay_MeleeXp(damage, targetMaxHealth, speciesId, elite) x kFightHits x kHitShare for a hit, x kFightHits x (1 - kHitShare) for the kill.
