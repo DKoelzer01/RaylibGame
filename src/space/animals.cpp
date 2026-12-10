@@ -12,6 +12,7 @@
 #include "creatures.h" // (#1223)
 #include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
 #include "elitefx.h"   // (#3355) Elite_StrikeStatus, Elite_Leech
+#include "eliteshield.h" // (#3355) EliteShield_Absorb
 #include "magic.h"     // (#2405) Magic_Enabled: essence drops
 #include "subtitles.h" // (#1635) the telegraph captions
 #include "profiler.h" // (#1649) zones in the update
@@ -65,6 +66,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -187,6 +189,7 @@ struct Animal {
     float leeched = 0.0f;              // (#3355) Vampiric: health healed this fight, capped per fight
     float dmgScale = 1.0f;             // (#3355) Splitting pieces hit at 0.6; plain creatures at 1
     float shieldHp = -1.0f;            // (#3355) Shielded: -1 = full barrier
+    double shieldHitAt = -1e9; // (#3355) Shielded: when the barrier was last hit (simClock); not saved, a load refills it
     bool noDrops = false;              // (#3355) Splitting piece: drops nothing
     double angryUntil = -1.0, lastBite = -1.0; // hostile: charging until (world time); the last bite
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
@@ -757,12 +760,14 @@ float TypedAmount(Animal& a, const DamageEvent& e) {
     }
     if (Combat1_On()) {
         amount = Damage_ApplyEvent(amount, e.type, extra, e.extraType, ResistOf(a)); // (#3368) the added part is resisted like the primary
+        amount *= Elite_TakenMul(a.elite); // (#3355) Armoured takes 30% less, after the species' resists
         Status_Apply(a.status, Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite));
         if (const CreatureSpec* im = Creature_Spec(species[a.species].id)) { // (#1228) a construct neither bleeds nor is poisoned
             if (im->immuneBleed) { a.status.bleed = 0.0f; a.status.bleedStacks = 0; }
             if (im->immunePoison) a.status.poison = 0.0f;
         }
     } else amount += extra; // (#3368) combat 1 off: the added part lands unresisted
+    amount = EliteShield_Absorb(a.elite, species[a.species].health, a.shieldHp, a.shieldHitAt, simClock, amount); // (#3355) Shielded: the barrier takes damage first
     return amount;
 }
 
@@ -1800,6 +1805,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         // RAYLIBGAME_CREATURES=0: the code below it (the brain's thornback and stalker rows reproduce that code).
         const CreatureSpec* cs = Creature_Spec(s.id);
         if (cs && cs->split) OozeOre(a); // (#1226) an ooze takes the colour of the ore where it lives
+        std::optional<CreatureSpec> eliteView; if (cs && a.elite) { eliteView = Elite_Spec(a.elite, *cs); cs = &*eliteView; } // (#3355) Frenzied cooldown and wind-up, Tracker senses: the brain and the strike read this view
         BrainOut bo;
         int preyIdx = -1;                      // another creature it goes for (infighting)
         Vector3 huntAt = tgLocal; float huntDist = pdist;
@@ -2276,6 +2282,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             }
         }
         if (Combat1_On()) speed *= Status_SpeedFactor(a.status); // (#1215) chilled 0.7, frozen 0
+        speed *= Elite_SpeedMul(a.elite); // (#3355) Frenzied x1.25, Armoured x0.9
         if (speed <= 0.0f) { a.moveSpeed = 0.0f; continue; }
         // Move along the surface; turn away from water, cliffs and build parts.
         const float stepLen = speed * step * (0.6f + 0.4f * a.age);
@@ -3625,6 +3632,88 @@ TEST(AnimalElite, SplittingLeavesPieces) {
     std::vector<InvSlot> gear3;
     Kill(0, &drops3, false, 0, 0, &gear3);
     EXPECT_EQ((int)animals.size(), 0);
+    animals.clear();
+}
+
+// (#3355) Armoured elite takes 30% less damage from any source.
+TEST(AnimalElite, ArmouredTakesLess) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int armouredId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "armoured") { armouredId = id; break; }
+    }
+    ASSERT_GT(armouredId, 0);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 9001;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.health = 45.0f;
+        b.netId = 9002;
+        animals.push_back(b);
+        Animals_TestMakeElite(1, armouredId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    DamageEvent e;
+    e.amount = 10.0f;
+    e.type = DamageType::Slash;
+    const float p = TypedAmount(animals[0], e);
+    const float q = TypedAmount(animals[1], e);
+    EXPECT_NEAR(q, 0.7f * p, 1e-4f);
+    animals.clear();
+}
+
+// (#3355) Shielded elite's barrier takes damage first; a second hit at once meets the (now empty) barrier.
+TEST(AnimalElite, ShieldedAbsorbsFirst) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int shieldedId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "shielded") { shieldedId = id; break; }
+    }
+    ASSERT_GT(shieldedId, 0);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 9001;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.health = 45.0f;
+        b.netId = 9002;
+        animals.push_back(b);
+        Animals_TestMakeElite(1, shieldedId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    DamageEvent e;
+    e.amount = 100.0f;
+    e.type = DamageType::Slash;
+    const float p = TypedAmount(animals[0], e);
+    const float q = TypedAmount(animals[1], e);
+    // The barrier is 0.40 x 45 = 18 HP, so it stops 18 of the hit: p - q is that 18.
+    EXPECT_NEAR(p - q, 0.4f * 45.0f, 1e-3f);
+    // A second hit at once meets the barrier empty (its regen delay has not run): nothing more is stopped, so it lands
+    // for what the plain animal's second hit does (both are staggered by the first).
+    const float p2 = TypedAmount(animals[0], e);
+    const float q2 = TypedAmount(animals[1], e);
+    EXPECT_NEAR(q2, p2, 1e-3f);
     animals.clear();
 }
 #endif
