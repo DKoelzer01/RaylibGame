@@ -155,7 +155,7 @@ void NoteBricks(ScenarioCtx& c, const char* view) {
 
 // A line of cells across the film (along `side` through its centroid, 0.25 m apart, v -8..+8): per cell the fill in units and its brick's
 // state, so a bare strip reads as dry ('.'), under FilmMinFill (digits + '<'), or wet and drawn by the rule (digits); 'a' awake, 's' asleep.
-// And the share of the film's cells (the Count box) at 1-9 units against 10-63.
+// And the share of the film's cells (the Count box) at 1-4 units against 5-63.
 void NoteLine(ScenarioCtx& c, const char* view) {
     const WaterField::SnapshotPtr snap = WaterField::Current();
     if (!snap || !S.haveMid) return;
@@ -190,7 +190,7 @@ void NoteLine(ScenarioCtx& c, const char* view) {
                 if (f >= 64) ++deep; else if (f < minFill) ++under; else ++over;
             }
     c.note(TextFormat("film line at view '%s' (v -8..+8 m across the slope; fill units, '<' = under %d, a awake / s asleep): %s", view, minFill, line.c_str()));
-    c.note(TextFormat("film cells at view '%s': %d at 1-%d units, %d at %d-63, %d deeper (share under 1 cm: %.0f%%)", view, under, minFill - 1, over, minFill, deep,
+    c.note(TextFormat("film cells at view '%s': %d at 1-%d units, %d at %d-63, %d deeper (share under 0.5 cm: %.0f%%)", view, under, minFill - 1, over, minFill, deep,
                       under + over ? 100.0f * under / (under + over) : 0.0f));
 }
 
@@ -249,14 +249,14 @@ void CheckFilmRule(ScenarioCtx& c) {
 }
 
 void ReportFilmRule(ScenarioCtx& c) {
-    c.note(TextFormat("film rule (water density): %d film cells over %d units (1 cm), %d read as water; in sleeping bricks %d of them, %d read as water; %d isolated cells under it, %d read as water",
+    c.note(TextFormat("film rule (water density): %d film cells over %d units (0.5 cm), %d read as water; in sleeping bricks %d of them, %d read as water; %d isolated cells under it, %d read as water",
                       gFilm.qual, WaterField::FilmMinFill(), gFilm.qualIn, gFilm.qualSleep, gFilm.qualSleepIn, gFilm.thin, gFilm.thinIn));
     c.metric("film cells drawn (share)", gFilm.qual ? (float)gFilm.qualIn / gFilm.qual : 0.0f, "", false);
-    c.gt("film cells over 1 cm were sampled", gFilm.qual, 50);
+    c.gt("film cells over 0.5 cm were sampled", gFilm.qual, 50);
     c.gt("some of them were in sleeping bricks (else this checks nothing about asleep)", gFilm.qualSleep, 0);
-    c.gt("film cells over 1 cm are water, awake or asleep (share)", gFilm.qual ? (float)gFilm.qualIn / gFilm.qual : 0.0f, 0.9f);
+    c.gt("film cells over 0.5 cm are water, awake or asleep (share)", gFilm.qual ? (float)gFilm.qualIn / gFilm.qual : 0.0f, 0.9f);
     c.gt("... in sleeping bricks (share)", gFilm.qualSleep ? (float)gFilm.qualSleepIn / gFilm.qualSleep : 0.0f, 0.9f);
-    c.check("isolated cells under 1 cm are not water (at most 10%)", gFilm.thin == 0 || gFilm.thinIn * 10 <= gFilm.thin);
+    c.check("isolated cells under 0.5 cm are not water (at most 10%)", gFilm.thin == 0 || gFilm.thinIn * 10 <= gFilm.thin);
 }
 
 void Build(ScenarioDef& s, bool axis) {

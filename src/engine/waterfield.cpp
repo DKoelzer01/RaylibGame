@@ -42,9 +42,9 @@ void Site::cellBounds(int i0, int j0, int k0, int i1, int j1, int k1, Vector3& b
     }
 }
 
-// 1 cm of water in fill units (255 = one cell): 10 at the default 0.25 m cell.
+// 0.5 cm of water in fill units (255 = one cell): 5 at the default 0.25 m cell (user 2026-12-09: "0.5 cm", was 1 cm).
 int FilmMinFill() {
-    static const int v = std::max(1, (int)lroundf(2.55f / CellSize()));
+    static const int v = std::max(1, (int)lroundf(1.275f / CellSize()));
     return v;
 }
 
@@ -573,7 +573,7 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
                 if (ci == 2 && ck == 4) b->fill[i] = b->drawn[i] = 255; // a full cell under a 2-unit layer (below)
                 if (ci == 2 && ck == 5) b->fill[i] = b->drawn[i] = 2;
                 if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 255; // a full cell, nothing over it
-                if (ci == 6 && ck == 4) b->fill[i] = b->drawn[i] = 12; // a film on the ground (over 1 cm: FilmMinFill)
+                if (ci == 6 && ck == 4) b->fill[i] = b->drawn[i] = 8; // a film on the ground (over 0.5 cm: FilmMinFill)
             }
     b->kinds = 1;
     b->moving = true;
@@ -590,10 +590,10 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
     ASSERT_TRUE(sampler.density(cell(2.5f, 5.1f), 0, w));
     EXPECT_LT(w, ISO_LEVEL) << "a 2-unit layer over a full cell is drawn at 2/255 of a cell, not lifted by 5 cm";
     ASSERT_TRUE(sampler.density(cell(6.5f, 4.1f), 0, w));
-    EXPECT_GT(w, ISO_LEVEL) << "a 12-unit film on the ground keeps its lift (#649)";
+    EXPECT_GT(w, ISO_LEVEL) << "an 8-unit film on the ground keeps its lift (#649)";
 }
 
-// #3420: a film is drawn per cell, awake or asleep: 12 units (over 1 cm) is water in a sleeping brick as in a moving one, 5 units
+// #3420: a film is drawn per cell, awake or asleep: 8 units (over 0.5 cm) is water in a sleeping brick as in a moving one, 3 units
 // (under it) in neither; the brick's `moving` flag no longer decides.
 TEST(WaterField, FilmRuleIsPerCell) {
     for (const bool moving : { false, true }) {
@@ -603,8 +603,8 @@ TEST(WaterField, FilmRuleIsPerCell) {
                 for (int ck = 0; ck < 8; ++ck) {
                     const int i = CellIdx(ci, cj, ck);
                     if (ck < 4) { b->flags[i] = kSolid; continue; }
-                    if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 12;
-                    if (ci == 9 && ck == 4) b->fill[i] = b->drawn[i] = 5;
+                    if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 8;
+                    if (ci == 9 && ck == 4) b->fill[i] = b->drawn[i] = 3;
                 }
         b->kinds = 1;
         b->moving = moving;
@@ -619,9 +619,9 @@ TEST(WaterField, FilmRuleIsPerCell) {
         auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
         float w = 0.0f;
         ASSERT_TRUE(sampler.density(cell(3.5f, 4.1f), 0, w));
-        EXPECT_GT(w, ISO_LEVEL) << "a 12-unit film is drawn, moving=" << moving;
+        EXPECT_GT(w, ISO_LEVEL) << "an 8-unit film is drawn, moving=" << moving;
         ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
-        EXPECT_LT(w, ISO_LEVEL) << "a 5-unit film is not, moving=" << moving;
+        EXPECT_LT(w, ISO_LEVEL) << "a 3-unit film is not, moving=" << moving;
     }
 }
 

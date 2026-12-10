@@ -527,6 +527,8 @@ the earlier playtest batches is in git history and the closed issues.
 - How far: films show to about 150 m, fading ("Go with suggested"). Not done yet (needs the film on the terrain at every level).
 - Resting water under 15 cm SHOWS. Verbatim: "yes it should show (likely causing the jagged edges as suddenly the thin water meshing
   with the terrain is invisible)". The 15 cm `kSkin` cull of sleeping bricks (#360) is gone: one 2 cm skin for all simulated water.
+- Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
+  (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
 
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
