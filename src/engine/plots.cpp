@@ -82,6 +82,7 @@ constexpr const char* kPartSaveNames[] = {
     "Slab2", "Slope2", "Corner2", "Pane2", "Panel2", "Stair", "Arch", "Column", "WindowFrame", "Decor", "DecorTall",
     "SlopeLow", // (#3244 R4)
     "Brace", // (#3244 P4)
+    "Board", // (#3244)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -238,6 +239,7 @@ const char* PartName(PartType t) {
         case PartType::DecorTall: return "Decor (tall)";
         case PartType::SlopeLow: return "Slope 2:1";
         case PartType::Brace: return "Brace";
+        case PartType::Board: return "Board";
         default: return "?";
     }
 }
@@ -251,6 +253,7 @@ int PartCostCount(PartType t) {
         case PartType::Pane2: return 1; case PartType::Panel2: return 2; case PartType::Stair: return 4;
         case PartType::Arch: return 2; case PartType::Column: return 4; case PartType::WindowFrame: return 2;
         case PartType::SlopeLow: return 6; // (#3244 R4) guessed
+        case PartType::Board: return 1; // (#3244) one cell of material
         default: return 1; // cube, slope, corner; connectors and machines: one of their own item
     }
 }
@@ -780,6 +783,10 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             CellShape lower; lower.full = false; lower.planes = 1; lower.n[0] = { 1, -1, 0 }; lower.d[0] = -0.5f; // cell (x 1, y 0)
             out.push_back({ { 0, 0, 0 }, both }); out.push_back({ { 1, 1, 0 }, both });
             out.push_back({ { 0, 1, 0 }, upper }); out.push_back({ { 1, 0, 0 }, lower });
+            break; }
+        case PartType::Board: { // (#3244) a thin board on the x=0 face: 1/8 of a cell (6.25 cm) thick, the full 0.5 x 0.5 m face
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 1, 0, 0 }; s.d[0] = 0.125f;
+            out.push_back({ { 0, 0, 0 }, s });
             break; }
         default: break;
     }
@@ -2011,14 +2018,15 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 }
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
-    EXPECT_EQ((int)PartType::Brace, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 13);
+    EXPECT_EQ((int)PartType::Board, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 14);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
     EXPECT_TRUE(IsShape(PartType::SlopeLow));
     EXPECT_TRUE(IsShape(PartType::Brace));
+    EXPECT_TRUE(IsShape(PartType::Board));
     EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
     EXPECT_EQ(kShapeCount, 17);
 }
@@ -2121,6 +2129,42 @@ TEST(PlotsNewParts, BraceCells) {
     EXPECT_EQ(maxX, 1);
     EXPECT_EQ(maxY, 1);
     EXPECT_EQ(PartCostCount(PartType::Brace), 1);
+}
+
+// (#3244) Board: one cell, a 1/8-cell-thick board on the x=0 face; turned so its +x is world +y it still fills one cell.
+TEST(PlotsNewParts, BoardCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::Board);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].first.x, 0);
+    EXPECT_EQ(cells[0].first.y, 0);
+    EXPECT_EQ(cells[0].first.z, 0);
+    EXPECT_FALSE(cells[0].second.full);
+    EXPECT_EQ(cells[0].second.planes, 1);
+    EXPECT_EQ(cells[0].second.n[0].x, 1);
+    EXPECT_EQ(cells[0].second.n[0].y, 0);
+    EXPECT_EQ(cells[0].second.n[0].z, 0);
+    EXPECT_FLOAT_EQ(cells[0].second.d[0], 0.125f);
+    EXPECT_EQ(PartCostCount(PartType::Board), 1);
+
+    // The orientation whose local +x is world +y: the board lies flat on the y face, still one cell at the origin.
+    int o = -1;
+    for (int i = 0; i < 24; ++i) {
+        const int* m = Orientation(i);
+        if (m[0] == 0 && m[3] == 1 && m[6] == 0) { o = i; break; }
+    }
+    ASSERT_GE(o, 0);
+    cells.clear();
+    Plot::Footprint(Part{ PartType::Board, { 0, 0, 0 }, (uint8_t)o, 0 }, cells);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].second.n[0].x, 0);
+    EXPECT_EQ(cells[0].second.n[0].y, 1);
+    EXPECT_EQ(cells[0].second.n[0].z, 0);
 }
 
 // (#3244 E3) The 11 new part types' costs: guessed counts, Pane2 the glass item, the rest stone brick.
