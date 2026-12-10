@@ -1219,6 +1219,11 @@ void Scene::drawScene(int gamestate) {
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
             SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
+            // (#3446) Opacity and tint from the water's thickness (the depth copy here, else the vertex depth). Same switch as the
+            // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
+            static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
+            const int thickOn = thicknessAllowed ? 1 : 0;
+            SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
             if (ssr) {
                 rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
                 rlActiveTextureSlot(17); rlEnableTexture(sd);
