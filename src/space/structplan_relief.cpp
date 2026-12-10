@@ -512,9 +512,16 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (!SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oakO, b), oakO, (uint8_t)oakM }, SpRole::Trim, true)) continue;
             const Int3 n = boxes[k].second; // the unit step out of the wall
             const Int3 up = Int3{ 0, 1, 0 };
-            // Both put the Corner's high edge at the wall; they mirror each other along the wall.
-            const uint8_t o = (k % 2 == 0) ? SpOrientXY(Int3{ n.z, 0, -n.x }, up) : SpOrientXY(n, up);
-            int mat = (k % 3 == 2) ? redM : (k % 2 == 0) ? vinesM : greenM;
+            // Both put the Corner's high edge at the wall; they mirror each other along the wall. (Manual visual tuning, part 12:
+            // the high edge goes to the side of the window's other box, so the two halves make one mound, a clipped bush,
+            // not a V-shaped notch; one colour per mound: no red half, it read as a flag.)
+            const Int3 t = Int3{ n.z, 0, -n.x };
+            bool partnerPlus = false;
+            for (const auto& ob : boxes)
+                if (ob.first.x == b.x + t.x && ob.first.y == b.y && ob.first.z == b.z + t.z) partnerPlus = true;
+            const uint8_t o = partnerPlus ? SpOrientXY(n, up) : SpOrientXY(t, up);
+            (void)redM;
+            int mat = ((k / 2) % 3 == 2) ? greenM : vinesM;
             if (mat < 0) mat = greenM;
             if (mat < 0 || o == 255) continue;
             const Int3 cell = Int3{ b.x, b.y + 1, b.z };

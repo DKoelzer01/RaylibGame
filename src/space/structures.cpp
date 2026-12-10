@@ -1204,7 +1204,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             const bool turf = biome == Biome::Forest || biome == Biome::Meadow; // GUESS: the biomes whose ground is grass
             for (const SiteCut& c : SiteBatterCuts(wallGrid, gridW, gridH, insideRects, margin, groundAt)) {
                 const float bx0 = (mn.x + c.x0 + shift.x) * cs, bx1 = (mn.x + c.x1 + 1 + shift.x) * cs, bz0 = (mn.z + c.z + shift.z) * cs, bz1 = bz0 + cs;
-                const float sod = turf ? 0.25f : 0.0f;
+                const float sod = turf ? 0.5f : 0.0f; // (manual visual tuning: 0.25 m, one lattice step, left bare arcs where no lattice point fell in the sod)
                 box(bx0, bx1, floorY + c.yTo - sod, floorY + c.yTop, bz0, bz1);
                 if (!turf) continue;
                 TerrainEdit t{}; // the sod relaid on the cut: placed grass
